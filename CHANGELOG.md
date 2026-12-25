@@ -187,6 +187,8 @@ All notable changes to this project are documented in this file. The format is b
 
 - **The HTTP probe records the real size of a large page.** The enrichment probe reads at most 1 MiB of a page and stored the number of bytes it had read as the asset's `content_length`, so every larger page was listed as exactly 1 MiB, also when a scanner had already recorded the right size. The probe now stores the length the server declares. Without one, it stores the bytes read only when it read the whole body; otherwise the size stays as it was.
 
+- **`probe_body_contract` reads empty lists and objects, and coverage epochs only move on what the operator changes.** An answer that adds `"tags":[]` or `"meta":{}` counted as the same answer, so a field that opens it was `IGNORED`. A candidate whose object was never sent (budget, rate limit, lost connection) was `IGNORED` too and is now `UNCLEAR`. A credential with spaces that an HTML page writes as `&#32;` or `&nbsp;` is redacted from the result. A worker that records the password of an account the operator declared without one no longer starts the coverage epochs again, and saving or deleting an account of the operator waits for a refresh that is under way, which could write the old epochs back over the reset.
+
 ## [0.7.2] - 2026-12-14
 
 ### Security

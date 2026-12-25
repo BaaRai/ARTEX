@@ -152,6 +152,10 @@ type ProbeMask struct{ Word, Mask string }
 
 var probeVaryingRe = regexp.MustCompile(`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\b(?:[0-9]+[a-f]|[a-f]+[0-9])[0-9a-f]{6,}\b|[0-9]+(?:[-:.,TZ/+]+[0-9]+)*Z?`)
 
+var probeSpaceRefRe = regexp.MustCompile(`(?i)&(?:nbsp|tab|newline|#0*(?:9|10|13|32|160)|#x0*(?:9|a|d|20|a0));`)
+
+func oneSpace(s string) string { return strings.Join(strings.Fields(s), " ") }
+
 // NewProbeSays reads an answer. secrets never reach the result.
 func NewProbeSays(a AccessAnswer, secrets []string, masks ...ProbeMask) ProbeSays {
 	out := ProbeSays{Status: a.Status, said: map[string]string{}}
@@ -174,14 +178,33 @@ func NewProbeSays(a AccessAnswer, secrets []string, masks ...ProbeMask) ProbeSay
 	}
 	if v, ok := identityJSON(a.Body); ok {
 		used := 0
-		if walkProbeJSON(v, "", &used, func(path, value string, container bool) bool {
-			// Container markers ({} and [n]) only repeat the structure that the paths already show.
-			if container {
-				return true
-			}
+		say := func(path, value string) bool {
 			used += len(path) + len(value)
 			return used <= probeJSONMaxBytes && add(path, value)
-		}) {
+		}
+		// The paths of its content show a container; an empty one has none and is
+		// said itself. The walk visits the content right after the container.
+		open, empty := "", ""
+		flush := func() bool {
+			text := empty
+			empty = ""
+			return text == "" || say(open, text)
+		}
+		if walkProbeJSON(v, "", &used, func(path, value string, container bool) bool {
+			if empty != "" && strings.HasPrefix(path, open+"/") {
+				empty = ""
+			}
+			if !flush() {
+				return false
+			}
+			if !container {
+				return say(path, value)
+			}
+			if open, empty = path, "(empty object)"; value != "{}" {
+				empty = "(empty array)"
+			}
+			return true
+		}) && flush() {
 			return out
 		}
 		out.Unusable = true
@@ -194,6 +217,12 @@ func NewProbeSays(a AccessAnswer, secrets []string, masks ...ProbeMask) ProbeSay
 		for _, secret := range secrets {
 			body = RedactProbeSecret(body, secret, "&lt;redacted&gt;")
 		}
+		// The page keeps each word once, so a secret that shares a word with the
+		// text before it has to go here too, whatever its spaces are written as.
+		body = strings.Join(strings.Fields(probeSpaceRefRe.ReplaceAllString(body, " ")), " ")
+		for _, secret := range secrets {
+			body = RedactProbeSecret(body, oneSpace(secret), "&lt;redacted&gt;")
+		}
 		raw.Body = []byte(body)
 	}
 	page := NewProbePage(raw, "", "")
@@ -202,7 +231,13 @@ func NewProbeSays(a AccessAnswer, secrets []string, masks ...ProbeMask) ProbeSay
 		out.said = nil
 		return out
 	}
-	add("", clipUTF8(strings.Join(page.order, " "), 4096))
+	// The page joins its words with one space, whatever stood between them, a tag
+	// included.
+	text := strings.Join(page.order, " ")
+	for _, secret := range secrets {
+		text = RedactProbeSecret(text, oneSpace(secret), "<redacted>")
+	}
+	add("", clipUTF8(text, 4096))
 	return out
 }
 

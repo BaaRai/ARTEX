@@ -419,6 +419,7 @@ func (c *contractProbe) checkCandidates(names []string) {
 		for _, kind := range []string{"string", "object"} {
 			sent, ok := c.add(name, kind)
 			if !ok {
+				label = "UNCLEAR" // the string was ignored, and the object, which may be read, was not tried
 				break
 			}
 			result, said := c.compare(sent, controls[kind])

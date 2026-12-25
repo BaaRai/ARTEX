@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCoverageEpochsNext(t *testing.T) {
@@ -240,12 +241,28 @@ func TestCoverageEpochsPG(t *testing.T) {
 	}
 	look("updated user credential resets epochs", 1, rCred.StaticOpenCount+1, 0)
 
+	// The operator declares an account without a password and a worker records the
+	// one it set. That is no input of the operator, though the row was theirs.
+	declared := TaskCredentialInput{Domain: "epochs.test", Username: "bob", Source: "user"}
+	bob, err := f.d.UpsertTaskCredential(f.task, declared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	look("an account to register", 1, rCred.StaticOpenCount+1, 0)
+	f.addMethods("CONNECT")
+	look("late before the password", 1, rCred.StaticOpenCount+1, 1)
+	declared.Password, declared.Source = "set-by-the-worker", "agent"
+	if c, err := f.d.UpsertTaskCredential(f.task, declared); err != nil || c.ID != bob.ID {
+		t.Fatalf("%+v %v", c, err)
+	}
+	look("a password from a worker", 1, rCred.StaticOpenCount+1, 1)
+
 	f.addMethods("TRACE")
-	look("late before revive", 1, rCred.StaticOpenCount+1, 1)
+	look("late before revive", 1, rCred.StaticOpenCount+1, 2)
 	if err := f.d.ResetCoverageEpochs(f.task); err != nil {
 		t.Fatal(err)
 	}
-	look("a revived run", 1, rCred.StaticOpenCount+2, 0)
+	look("a revived run", 1, rCred.StaticOpenCount+3, 0)
 
 	if err := f.d.DeleteTask(f.task); err != nil {
 		t.Fatal(err)
@@ -253,6 +270,59 @@ func TestCoverageEpochsPG(t *testing.T) {
 	var left int
 	if err := f.d.QueryRow(`SELECT COUNT(*) FROM settings WHERE key=$1`, coverageEpochKey(f.task)).Scan(&left); err != nil || left != 0 {
 		t.Fatalf("%d settings left, %v", left, err)
+	}
+}
+
+// A reset waits for a refresh that has read the epochs and not yet written them
+// back: without the lock the refresh would put the old ones over it.
+func TestCredentialWritesWaitForTheEpochLockPG(t *testing.T) {
+	f := newMethodFixture(t, "epoch-lock.test", "GET")
+	in := TaskCredentialInput{Domain: "epoch-lock.test", Username: "alice", Password: "first", Source: "user"}
+	alice, err := f.d.UpsertTaskCredential(f.task, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.Password = "second"
+	for _, c := range []struct {
+		name  string
+		write func() error
+	}{
+		{"update", func() error { _, err := f.d.UpsertTaskCredential(f.task, in); return err }},
+		{"delete", func() error { return f.d.DeleteTaskCredential(f.task, alice.ID) }},
+	} {
+		f.refresh()
+		tx, err := f.d.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := lockTaskForEpochs(tx, f.task); err != nil {
+			t.Fatal(err)
+		}
+		epochs, err := readCoverageEpochs(tx, f.task)
+		if err != nil || len(epochs.Bounds) != 1 {
+			t.Fatalf("%s: %+v %v", c.name, epochs, err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- c.write() }()
+		select {
+		case err := <-done:
+			t.Errorf("%s did not wait (%v)", c.name, err)
+			done <- err
+		case <-time.After(300 * time.Millisecond):
+		}
+		// The refresh writes back what it read.
+		if _, err := tx.Exec(`UPDATE settings SET value=value WHERE key=$1`, coverageEpochKey(f.task)); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if epochs, err := readCoverageEpochs(f.d, f.task); err != nil || len(epochs.Bounds) != 0 {
+			t.Errorf("%s: the epochs outlived the reset: %+v %v", c.name, epochs, err)
+		}
 	}
 }
 

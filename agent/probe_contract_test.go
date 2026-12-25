@@ -394,6 +394,51 @@ func TestProbeBodyContractEdgeCases(t *testing.T) {
 		}
 	})
 
+	t.Run("a candidate whose object was not tried is not ignored", func(t *testing.T) {
+		for _, c := range []struct {
+			drop   int
+			labels string
+		}{{0, "extra=IGNORED"}, {9, "extra=UNCLEAR"}, {8, ""}} {
+			s := &probeShop{matrixRun: newMatrixRun(t)}
+			var calls int
+			s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				// 2 baselines, 1 without the field, 4 controls, then the string and the object.
+				if calls++; calls == c.drop {
+					panic(http.ErrAbortHandler)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"ok":true}`)
+			}))
+			t.Cleanup(s.srv.Close)
+			var out contractOutput
+			text := s.call(NewToolSet(nil, "worker").probeBodyContractTool(), s.ctx,
+				contractRequest(s, "/cut", `{"name":"alice"}`, map[string]any{"fields": []string{}, "candidates": []string{"extra"}}), &out)
+			if got := contractLabels(out.Candidates); got != c.labels {
+				t.Errorf("request %d fails: candidates = %q, want %q\n%s", c.drop, got, c.labels, text)
+			}
+		}
+	})
+
+	t.Run("an empty list in the answer shows a field that is read", func(t *testing.T) {
+		s := &probeShop{matrixRun: newMatrixRun(t)}
+		s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			body := `{"ok":true}`
+			if strings.Contains(string(raw), `"expand"`) {
+				body = `{"ok":true,"tags":[]}`
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, body)
+		}))
+		t.Cleanup(s.srv.Close)
+		var out contractOutput
+		text := s.call(NewToolSet(nil, "worker").probeBodyContractTool(), s.ctx,
+			contractRequest(s, "/expand", `{"name":"alice"}`, map[string]any{"candidates": []string{"expand", "other"}}), &out)
+		if got := contractLabels(out.Candidates); got != "expand=RECOGNIZED other=IGNORED" {
+			t.Fatalf("candidates = %q\n%s", got, text)
+		}
+	})
+
 	t.Run("final baseline transport failure is recorded", func(t *testing.T) {
 		s := &probeShop{matrixRun: newMatrixRun(t)}
 		var calls int
