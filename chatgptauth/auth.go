@@ -133,10 +133,11 @@ func newManager(store *db.DB, callbackURL, connID, legacyDir string) (*Manager, 
 	if rec != nil {
 		m.data = *rec
 	}
-	// Migrate the legacy file whenever the row is new or still has no live
-	// session (e.g. created empty by a version of this code that ran before
-	// migration existed): never overwrite a connection that is actually in use.
-	if rec == nil || (rec.AccessToken == "" && rec.RefreshToken == "") {
+	// Migrate the legacy file exactly once per connection, tracked by the
+	// durable LegacyMigrated marker rather than by empty tokens: a real
+	// Disconnect also leaves tokens empty, and must never re-import the old
+	// file and restore a session the user explicitly revoked.
+	if rec == nil || !rec.LegacyMigrated {
 		if rec == nil {
 			m.data = db.ChatGPTConnection{ID: connID}
 		}
@@ -152,7 +153,14 @@ func newManager(store *db.DB, callbackURL, connID, legacyDir string) (*Manager, 
 			m.data.RefreshToken = legacy.RefreshToken
 			m.data.Scopes = legacy.Scopes
 			m.data.ExpiresAt = legacy.ExpiresAt
-			if err := m.saveLocked(ctx); err != nil {
+		}
+		m.data.LegacyMigrated = true
+		if err := m.saveLocked(ctx); err != nil {
+			if errors.Is(err, db.ErrChatGPTConnectionStale) {
+				if rerr := m.reloadLocked(ctx); rerr != nil {
+					return nil, rerr
+				}
+			} else {
 				return nil, fmt.Errorf("migrate legacy chatgpt credential file: %w", err)
 			}
 		}
@@ -168,7 +176,13 @@ func newManager(store *db.DB, callbackURL, connID, legacyDir string) (*Manager, 
 		u[8] = (u[8] & 0x3f) | 0x80
 		m.data.HostID = fmt.Sprintf("urn:uuid:%x-%x-%x-%x-%x", u[0:4], u[4:6], u[6:8], u[8:10], u[10:16])
 		if err := m.saveLocked(ctx); err != nil {
-			return nil, err
+			if errors.Is(err, db.ErrChatGPTConnectionStale) {
+				if rerr := m.reloadLocked(ctx); rerr != nil {
+					return nil, rerr
+				}
+			} else {
+				return nil, err
+			}
 		}
 	}
 	return m, nil
@@ -191,9 +205,42 @@ func scopesContain(scopes []string, name string) bool {
 	return false
 }
 
+// saveLocked persists m.data, retrying a handful of times on a plain
+// (non-stale) database error: once OpenAI has handed over a token, losing it
+// to a transient save failure would strand it only in memory, gone on the
+// next restart or request served by a different replica. A conflict with
+// another replica's own save (db.ErrChatGPTConnectionStale) is returned
+// immediately — retrying the same write would not resolve it; the caller
+// must reloadLocked and decide how to proceed against the fresher row.
 func (m *Manager) saveLocked(ctx context.Context) error {
 	m.data.ID = m.connID
-	return m.store.SaveChatGPTConnectionContext(ctx, &m.data)
+	var err error
+	for attempt := 0; attempt < 3; attempt++ {
+		err = m.store.SaveChatGPTConnectionContext(ctx, &m.data)
+		if err == nil || errors.Is(err, db.ErrChatGPTConnectionStale) {
+			return err
+		}
+		if attempt < 2 {
+			time.Sleep(time.Duration(200*(attempt+1)) * time.Millisecond)
+		}
+	}
+	return err
+}
+
+// reloadLocked replaces m.data with the connection's current row, so a read
+// (Status, Token) reflects what another replica saved, and a conflicted write
+// can be retried against the state that beat it. A connection that no longer
+// has a row (never happens outside tests; see db.DeleteChatGPTConnection)
+// leaves m.data as is.
+func (m *Manager) reloadLocked(ctx context.Context) error {
+	fresh, err := m.store.ChatGPTConnectionContext(ctx, m.connID)
+	if err != nil {
+		return err
+	}
+	if fresh != nil {
+		m.data = *fresh
+	}
+	return nil
 }
 
 func (m *Manager) Start(ctx context.Context) (string, error) {
@@ -242,6 +289,11 @@ func (m *Manager) Start(ctx context.Context) (string, error) {
 func (m *Manager) Status() Status {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	// Reload before answering: this process's cached copy may be stale if
+	// another replica signed in, refreshed, or disconnected since it was last
+	// read. A reload failure falls back to the cached copy rather than
+	// reporting disconnected on a transient database hiccup.
+	_ = m.reloadLocked(context.Background())
 	connected := m.data.AccessToken != "" && m.data.RefreshToken != ""
 	return Status{Connected: connected, Sharing: connected && scopesContain(m.data.Scopes, requiredScope) && scopesContain(m.data.Scopes, "resource.invoke"), Email: m.data.Email}
 }
@@ -307,6 +359,10 @@ func (m *Manager) Callback(ctx context.Context, values url.Values) error {
 		// Preserve the registration even if one-time code exchange fails.
 		m.data.ClientID = clientID
 		if err := m.saveLocked(ctx); err != nil {
+			if errors.Is(err, db.ErrChatGPTConnectionStale) {
+				_ = m.reloadLocked(ctx)
+				return errors.New("chatgpt connection changed while signing in; try again")
+			}
 			return err
 		}
 	} else if got := values.Get("client_id"); got != "" && got != clientID {
@@ -338,12 +394,25 @@ func (m *Manager) Callback(ctx context.Context, values url.Values) error {
 	m.data.RefreshToken = t.RefreshToken
 	m.data.ExpiresAt = time.Now().Add(time.Duration(t.ExpiresIn) * time.Second).Unix()
 	m.data.Scopes = strings.Fields(t.Scope)
-	return m.saveLocked(ctx)
+	if err := m.saveLocked(ctx); err != nil {
+		if errors.Is(err, db.ErrChatGPTConnectionStale) {
+			_ = m.reloadLocked(ctx)
+			return errors.New("chatgpt connection changed while signing in; try again")
+		}
+		return err
+	}
+	return nil
 }
 
 func (m *Manager) Token(ctx context.Context) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	// Reload first: another replica's refresh (or disconnect) since this
+	// process last read the row may already have what's needed, or mean a
+	// refresh here would only race that replica's own save. A reload failure
+	// falls back to the in-memory copy; its own expiry check below still
+	// catches a token that is actually stale.
+	_ = m.reloadLocked(ctx)
 	if m.data.RefreshToken == "" || m.data.AccessToken == "" {
 		return "", ErrNotConnected
 	}
@@ -375,7 +444,20 @@ func (m *Manager) Token(ctx context.Context) (string, error) {
 	}
 	m.data.ExpiresAt = time.Now().Add(time.Duration(t.ExpiresIn) * time.Second).Unix()
 	if err := m.saveLocked(ctx); err != nil {
-		return "", err
+		if !errors.Is(err, db.ErrChatGPTConnectionStale) {
+			return "", err
+		}
+		// Another replica saved first (its own refresh or a disconnect). Our
+		// freshly exchanged tokens above are discarded rather than clobbering
+		// that write; use its state if it is still usable, otherwise ask the
+		// caller to retry so the next Token() call reloads and decides again.
+		if rerr := m.reloadLocked(ctx); rerr != nil {
+			return "", rerr
+		}
+		if m.data.RefreshToken != "" && m.data.AccessToken != "" && time.Until(time.Unix(m.data.ExpiresAt, 0)) > 0 {
+			return m.data.AccessToken, nil
+		}
+		return "", errors.New("chatgpt connection changed; retry the request")
 	}
 	return t.AccessToken, nil
 }
@@ -383,6 +465,7 @@ func (m *Manager) Token(ctx context.Context) (string, error) {
 func (m *Manager) Disconnect(ctx context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	_ = m.reloadLocked(ctx)
 	var revokeErr error
 	if m.data.RefreshToken != "" {
 		_, revokeErr = postForm(ctx, m.client, m.revokeURL, url.Values{"token": {m.data.RefreshToken}, "token_type_hint": {"refresh_token"}, "client_id": {m.data.ClientID}})
@@ -393,7 +476,23 @@ func (m *Manager) Disconnect(ctx context.Context) error {
 	m.data.ExpiresAt = 0
 	m.data.Scopes = nil
 	if err := m.saveLocked(ctx); err != nil {
-		return err
+		if !errors.Is(err, db.ErrChatGPTConnectionStale) {
+			return err
+		}
+		// Someone else changed the row between our reload and our clear (e.g.
+		// a concurrent sign-in). Disconnecting must still win: reload once
+		// more and clear again on top of whatever that write left behind.
+		if rerr := m.reloadLocked(ctx); rerr != nil {
+			return rerr
+		}
+		m.data.AccessToken = ""
+		m.data.RefreshToken = ""
+		m.data.IDToken = ""
+		m.data.ExpiresAt = 0
+		m.data.Scopes = nil
+		if err := m.saveLocked(ctx); err != nil {
+			return err
+		}
 	}
 	return revokeErr
 }

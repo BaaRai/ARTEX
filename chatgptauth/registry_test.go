@@ -38,12 +38,20 @@ func TestRegistryKeepsConnectionsIndependent(t *testing.T) {
 	}
 	ma.data.AccessToken, ma.data.RefreshToken = "tok-a", "refresh-a"
 	ma.data.Scopes = []string{requiredScope, "resource.invoke"}
+	// Status() now reloads from the database first, so the mutation above must
+	// be persisted rather than left in memory only.
+	if err := d.SaveChatGPTConnection(&ma.data); err != nil {
+		t.Fatal(err)
+	}
 	mb, err := r.Manager(idB)
 	if err != nil {
 		t.Fatal(err)
 	}
 	mb.data.AccessToken, mb.data.RefreshToken = "tok-b", "refresh-b"
 	mb.data.Scopes = []string{requiredScope, "resource.invoke"}
+	if err := d.SaveChatGPTConnection(&mb.data); err != nil {
+		t.Fatal(err)
+	}
 
 	if !r.Status(idA).Connected || !r.Status(idB).Connected {
 		t.Fatal("expected both connections to report connected")

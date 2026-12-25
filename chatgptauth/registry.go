@@ -14,6 +14,15 @@ import (
 
 var validConnectionID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
+// ValidConnectionID reports whether id is a connection id Manager/Registry
+// would accept (or "", meaning "default"). Callers that persist an explicit
+// id outside this package — a profile's chatgpt_connection_id, say — should
+// check it before saving: an id Registry.Manager would reject leaves that
+// profile permanently unable to connect or activate until corrected by hand.
+func ValidConnectionID(id string) bool {
+	return id == "" || validConnectionID.MatchString(id)
+}
+
 // Registry holds one Manager per named ChatGPT connection, so independent
 // ChatGPT Subscription profiles each keep their own Sign-in-with-ChatGPT OAuth
 // session (own dynamic client registration, own workspace) instead of sharing

@@ -1808,6 +1808,16 @@ CREATE TABLE IF NOT EXISTS chatgpt_connections (
     refresh_token TEXT NOT NULL DEFAULT '',
     scopes        TEXT NOT NULL DEFAULT '',
     expires_at    BIGINT NOT NULL DEFAULT 0,
+    -- Optimistic-concurrency counter: every save checks it against the value the
+    -- writer last read and bumps it by one, so a replica's stale read-modify-write
+    -- (e.g. a token refresh racing another replica's disconnect) is rejected
+    -- instead of silently overwriting the newer row. See db.ErrChatGPTConnectionStale.
+    version       INTEGER NOT NULL DEFAULT 0,
+    -- Set once the legacy single-file credential (chatgpt-auth.json, "default"
+    -- connection only) has been checked and imported if present, so a later
+    -- Disconnect's empty tokens are never mistaken for "never migrated" and
+    -- re-import the old file, resurrecting a session the user revoked.
+    legacy_migrated BOOLEAN NOT NULL DEFAULT false,
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );

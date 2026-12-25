@@ -21,6 +21,9 @@ import (
 )
 
 // chatgptTestDB opens the test database that holds chatgpt_connections rows.
+// AccessToken/RefreshToken are encrypted at rest (db/secrets.go), which needs
+// a key: this process never ran the normal startup path that initializes
+// one, so every save/load would otherwise fail with "key not initialized".
 func chatgptTestDB(t *testing.T) *db.DB {
 	t.Helper()
 	dsn, _, err := db.DSN()
@@ -32,6 +35,10 @@ func chatgptTestDB(t *testing.T) *db.DB {
 		db.SkipPGUnavailable(t, err)
 	}
 	t.Cleanup(func() { d.Close() })
+	t.Setenv("ARTEX_SECRET_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=") // 32 raw bytes, base64
+	if err := d.InitSecrets(t.TempDir()); err != nil {
+		t.Fatalf("init secrets: %v", err)
+	}
 	return d
 }
 
@@ -149,7 +156,14 @@ func TestSignInRefreshModelsAndDisconnect(t *testing.T) {
 	if stored == nil || stored.ClientID != "oaiapp_test" || stored.AccessToken == "" {
 		t.Fatal("registration not saved")
 	}
+	// Token() now reloads from the database before deciding whether to refresh
+	// (so a cross-replica sign-in or refresh is picked up); mutating m.data
+	// alone would be overwritten by that reload, so the near-expiry has to be
+	// the row's own state.
 	m.data.ExpiresAt = time.Now().Unix() + 1
+	if err := d.SaveChatGPTConnection(&m.data); err != nil {
+		t.Fatal(err)
+	}
 	tok, err := m.AccessToken(context.Background())
 	if err != nil || tok != "access-2" {
 		t.Fatalf("refresh: %q %v", tok, err)
@@ -193,13 +207,21 @@ func TestSignatureScopeAndCallbackValidation(t *testing.T) {
 	if _, err := m.Token(context.Background()); err != ErrNotConnected {
 		t.Fatalf("unexpected token error: %v", err)
 	}
+	// Token() and Status() now reload from the database first, so these
+	// mutations must be persisted rather than left in memory only.
 	m.data.AccessToken = "x"
 	m.data.RefreshToken = "y"
 	m.data.Scopes = []string{"openid"}
+	if err := d.SaveChatGPTConnection(&m.data); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := m.Token(context.Background()); err != ErrNoPlanPermission {
 		t.Fatalf("scope ignored: %v", err)
 	}
 	m.data.Scopes = []string{requiredScope}
+	if err := d.SaveChatGPTConnection(&m.data); err != nil {
+		t.Fatal(err)
+	}
 	if m.Status().Sharing {
 		t.Fatal("resource.invoke was not granted")
 	}
