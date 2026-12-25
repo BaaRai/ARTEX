@@ -797,6 +797,10 @@ says so; at 1600 the command is stopped. A new route starts the count again. A h
 every unknown path with the same page counts as "not found". `ARTEX_NOT_FOUND_STORM` sets the 400,
 and `off` turns the detection off.
 
+**CTF / lab mode (opt-in per task)**: `"task_mode": "ctf"`, or **CTF / lab** in the task form, turns
+the pacing rules for production targets off for one task on an isolated target you own. Scope,
+network policy, credential handling and the sandbox stay. See [docs/ctf-mode.md](docs/ctf-mode.md).
+
 **Tool hints (on by default, with traffic capture)**: when a worker does by hand in Bash what a
 compiled tool does exactly, the result of the command names the tool. Three different requests that
 a WAF refuses on one endpoint (403/406) point to RawHTTP `waf_differential`; parallel copies of one

@@ -74,7 +74,7 @@ type Task struct {
 	PlanHeartbeatSeconds int                    `json:"plan_heartbeat_seconds"` // planner heartbeat trigger interval (seconds)
 	PlanQuietMode        bool                   `json:"plan_quiet_mode"`        // planner quiet-mode switch (#86), editable mid-run
 	CoverageEnabled      bool                   `json:"coverage_enabled"`       // asset coverage feature switch (fixed at creation, on by default)
-	TaskMode             string                 `json:"task_mode"`              // "goal" (default) or "coverage" (Active-SLAM frontier)
+	TaskMode             string                 `json:"task_mode"`              // "goal" (default), "coverage" (Active-SLAM frontier) or "ctf" (isolated lab)
 	CoverageProfile      string                 `json:"coverage_profile,omitempty"`
 	CoverageRiskClasses  []string               `json:"coverage_risk_classes,omitempty"`
 	FirstRunAt           int64                  `json:"first_run_at,omitempty"`
@@ -735,6 +735,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	if m.traffic != nil {
 		m.traffic.BashLoopGuard().SetCaptureEnabled(m.trafficOn)
 		m.traffic.SetTaskLogins(taskLogins(pg))
+		m.traffic.SetRelaxedTasks(m.ctfTask)
 	}
 	m.initOOB()
 	// LLM recording switch (off by default). The recorder reads this flag on every call.
@@ -2855,13 +2856,33 @@ func (t *Task) hasPendingOOB() bool {
 	return false
 }
 
+// pendingDone returns the intents of the queued worker-finished triggers.
+func (t *Task) pendingDone() []int64 {
+	t.trigMu.Lock()
+	defer t.trigMu.Unlock()
+	var ids []int64
+	for _, ev := range t.pendingTriggers {
+		if ev.Kind == "done" {
+			ids = append(ids, ev.IntentID)
+		}
+	}
+	return ids
+}
+
 // drainTriggersIfNoOOB atomically clears pending triggers and returns true
 // unless an asynchronous oob_callback, approval or target-health trigger is
-// queued, in which case all pending triggers are preserved and it returns false.
-func (t *Task) drainTriggersIfNoOOB() bool {
+// queued, or more workers finished than the done ones the caller looked at, in
+// which case all pending triggers are preserved and it returns false.
+func (t *Task) drainTriggersIfNoOOB(done int) bool {
 	t.trigMu.Lock()
 	defer t.trigMu.Unlock()
 	for _, ev := range t.pendingTriggers {
+		if ev.Kind == "done" {
+			done--
+		}
+		if done < 0 {
+			return false
+		}
 		if ev.Kind == "oob_callback" || ev.Kind == "approval" || (ev.Kind == "hint" && ev.HintOrigin == "target_health") {
 			return false
 		}

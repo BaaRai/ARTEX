@@ -763,6 +763,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		ctx = WithWireUpstreamProxy(ctx, w.wireProxy)
 	}
 	tsx := NewToolSet(ts, name)
+	tsx.setCTFMode(ctfModeFrom(ctx))
 	if turboFromContext(ctx) && !gateConstantEnvExplicit() {
 		tsx.SetGateConstantStrict(false)
 	}
@@ -803,13 +804,13 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// the engine's settle path handles ErrFailLoopDetected for this run.
 	ctx = WithFailLoopGuard(ctx)
 	gateTraffic := w.gateTraffic
-	ctx = WithGateConstantHooks(ctx, GateConstantHooks{
+	ctx = WithGateConstantHooks(ctx, ctfGateHooks(ctx, GateConstantHooks{
 		Traffic:           gateTraffic,
 		DisableSweepAbort: turboFromContext(ctx) && !tsx.isGateConstantStrict(),
 		RecordGateConstant: func(gRec GateConstantRecord) (int64, error) {
 			return RecordGateConstantFact(ts, intent.ID, gRec)
 		},
-	})
+	}))
 	tools, def, cleanup := AugmentTools(WithToolQuery(ctx, nodeSummary(intent)), "worker", base)
 	defer cleanup()
 

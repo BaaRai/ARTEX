@@ -148,6 +148,9 @@ func TestPlannerRoleFiles(t *testing.T) {
 			if !refusedForRole(t, h, tool, `{}`) {
 				t.Fatalf("%s was allowed (workers ran: %v)", tool, ran)
 			}
+			if hasResolvedTool(plannerDefaultTools(t.TempDir()), tool) || !hasResolvedTool(defaultTools(t.TempDir()), tool) {
+				t.Fatalf("%s must be offered to workers and not to the planner", tool)
+			}
 		}
 		for n, tool := range []string{"Read", "LS", "Glob", "Grep", "Read", "Read"} {
 			if refusedForRole(t, h, tool, `{}`) {
@@ -282,14 +285,14 @@ func TestPlannerRoleInPlanningRounds(t *testing.T) {
 		bash, progressTool("WebFetch", map[string]any{"url": "http://app.example.com/"}),
 		progressTool("Write", map[string]any{"file_path": "x.py", "content": "print(1)"}),
 		add("Read the exhausted comparison and finish its missing fields"))
-	if !slices.Equal(calls, []string{"add_intent"}) || refused != 3 {
-		t.Fatalf("after a worker ran: inner calls %v, %d refusals; want add_intent only and three refusals", calls, refused)
+	if !slices.Equal(calls, []string{"add_intent"}) || refused != 2 {
+		t.Fatalf("after a worker ran: inner calls %v, %d refusals; want add_intent only and the refusals of Bash and WebFetch", calls, refused)
 	}
 	if ready, err := s.ReadyFrontier(10); err != nil || len(ready) != 1 {
 		t.Fatalf("the refused planner did not dispatch: %v, %v", ready, err)
 	}
-	if !slices.Contains(cold, "Bash") || !slices.Equal(cold, warm) {
+	if !slices.Contains(cold, "Bash") || slices.Contains(cold, "Write") || !slices.Equal(cold, warm) {
 		raw, _ := json.Marshal([][]string{cold, warm})
-		t.Fatalf("the tool list changed between the rounds: %s", raw)
+		t.Fatalf("the tool list changed between the rounds, or offers Write: %s", raw)
 	}
 }
