@@ -32,6 +32,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/chatgptauth"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/llmpolicy"
@@ -2382,19 +2383,32 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 		if strings.TrimSpace(p.ChatGPTConnectionID) == "" && stored != nil {
 			p.ChatGPTConnectionID = stored.ChatGPTConnectionID
 		}
+		// An id the registry itself would reject (Registry.Manager) must never
+		// reach the row: a malformed id would otherwise save, then leave this
+		// profile permanently unable to connect or activate until hand-fixed.
+		if !chatgptauth.ValidConnectionID(strings.TrimSpace(p.ChatGPTConnectionID)) {
+			writeErr(w, 400, "invalid chatgpt_connection_id")
+			return
+		}
 	}
-	key, opts, affinityErr := resolveAffinityInput(affinityInput{body.SessionHeaderKey, body.SessionHeaderMode, body.SessionRecoveryMode, body.PromptCacheKeyMode}, stored)
-	if affinityErr != nil {
-		writeErr(w, 400, affinityErr.Error())
-		return
-	}
-	p.SessionHeaderKey, p.Options = key, opts
 	if p.Format == "chatgpt-subscription" {
+		// Affinity settings are hidden (and meaningless) for this format, so a
+		// stale value left over from switching an existing profile away from
+		// a custom-header format must not block the save: validate nothing
+		// and clear them outright instead of running it through
+		// resolveAffinityInput.
 		p.SessionHeaderKey = ""
 		p.Options = llmpolicy.Options{}
 		p.SessionHeaderMode = "off"
 		p.SessionRecoveryMode = "off"
 		p.PromptCacheKeyMode = "off"
+	} else {
+		key, opts, affinityErr := resolveAffinityInput(affinityInput{body.SessionHeaderKey, body.SessionHeaderMode, body.SessionRecoveryMode, body.PromptCacheKeyMode}, stored)
+		if affinityErr != nil {
+			writeErr(w, 400, affinityErr.Error())
+			return
+		}
+		p.SessionHeaderKey, p.Options = key, opts
 	}
 	if p.PromptCacheKeyMode == "session" && p.Format != "openai" && p.Format != "openai-responses" && p.Format != "ollama" {
 		writeErr(w, 400, "prompt_cache_key requires Chat Completions or Responses")
@@ -2529,10 +2543,13 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	// Editing a profile rebuilds any task pinned to it on its next round. Reapply
-	// the active profile too: the global fallback and explicit task chains must
-	// repopulate the same provider-cache entry and therefore share one limiter.
-	s.invalidateProfileAgents()
+	if p.Format == "chatgpt-subscription" {
+		// A fresh sign-in or connection change must not be served by an agent
+		// cached from before it: drop only this profile's own entry. Every
+		// other profile's cached provider stays untouched, so a failed reload
+		// below still leaves them exactly as installed (TestProfileEditsKeepInstalledPoolUntilRetry).
+		s.invalidateOneProfileAgents(id)
+	}
 	// Even a standby edit can change the active failover chain.
 	resp := map[string]any{
 		"id":                      id,

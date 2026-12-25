@@ -753,9 +753,12 @@ function ProfileSheet({
       if (saved.id === undefined) draft.current = null;
       onSaved(String(id));
       onOpenChange(false);
-      if (saved.format === CHATGPT_FORMAT && saved.id === undefined && !subscription?.sharing) {
+      if (saved.format === CHATGPT_FORMAT && saved.id === undefined) {
+        // Consume the handoff regardless of outcome: a second new ChatGPT
+        // profile created afterward must start its own connection, not
+        // silently inherit this one's id from a leftover pending key.
         sessionStorage.removeItem(PENDING_CHATGPT_CONNECTION_KEY);
-        void startChatGPTSignIn(chatgpt_connection_id);
+        if (!subscription?.sharing) void startChatGPTSignIn(chatgpt_connection_id);
       }
     },
     onError: (e) => toast.error(t("Save failed: {error}", { error: e.message })),
@@ -1328,7 +1331,14 @@ function ProfileSheet({
                   <SelectItem value="anthropic">Anthropic</SelectItem>
                   <SelectItem value="openai">OpenAI (Chat Completions)</SelectItem>
                   <SelectItem value="openai-responses">OpenAI (Responses API)</SelectItem>
-                  <SelectItem value={CHATGPT_FORMAT}>ChatGPT Subscription (Codex)</SelectItem>
+                  <SelectItem
+                    value={CHATGPT_FORMAT}
+                    disabled={!isNew && profile?.format !== CHATGPT_FORMAT}
+                  >
+                    {t("ChatGPT Subscription (Codex){suffix}", {
+                      suffix: !isNew && profile?.format !== CHATGPT_FORMAT ? t(" — create a separate profile instead") : "",
+                    })}
+                  </SelectItem>
                   <SelectItem value={OPENAI_COMPATIBLE_PRESET}>Custom OpenAI-compatible</SelectItem>
                   <SelectItem value="ollama">{t("Ollama (local, no key needed)")}</SelectItem>
                   <SelectItem value="bedrock-gateway">Bedrock gateway</SelectItem>
@@ -1608,6 +1618,10 @@ function ProfileCard({
       tabIndex={0}
       onClick={onOpen}
       onKeyDown={(e) => {
+        // A child control (Connect, Manage usage) handles its own Enter/Space;
+        // this only fires for the card itself, which bubbling would otherwise
+        // also trigger from inside those children.
+        if (e.target !== e.currentTarget) return;
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
           onOpen();

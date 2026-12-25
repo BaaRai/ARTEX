@@ -708,6 +708,7 @@ func (s *Server) prepareLegacyLLMProfile(cfg agent.Config) (*db.LLMProfile, erro
 	var userAgent string
 	var affinityOptions llmpolicy.Options
 	var retry db.RetryOverride
+	var chatgptConnectionID string
 	clearCustomHeaders := format != "bedrock-gateway"
 	profs, err := s.m.pg.ListProfiles()
 	if err != nil {
@@ -729,6 +730,11 @@ func (s *Server) prepareLegacyLLMProfile(cfg agent.Config) (*db.LLMProfile, erro
 			userAgent = p.UserAgent
 			affinityOptions = p.Options
 			retry = p.Retry
+			// Carried through even though this legacy endpoint never sets a
+			// ChatGPT connection itself: omitting it would make SaveProfile
+			// mint a brand new connection id on every legacy-path save,
+			// disconnecting an already-connected "default" subscription profile.
+			chatgptConnectionID = p.ChatGPTConnectionID
 			break
 		}
 	}
@@ -738,7 +744,7 @@ func (s *Server) prepareLegacyLLMProfile(cfg agent.Config) (*db.LLMProfile, erro
 		ContextWindowK: cfg.ContextWindowK, ThinkingType: cfg.ThinkingType, ReasoningEffort: cfg.ReasoningEffort, IsDefault: true,
 		Priority: priority, PoolExclude: poolExclude, Streaming: streaming,
 		MaxTokens: maxTokens, MaxTokensField: maxTokensField, KeepRequestTimeout: true, ExtraBody: extraBody, SessionHeaderKey: sessionHeaderKey, UserAgent: userAgent, Options: affinityOptions,
-		Retry: retry, CustomHeaders: cfg.CustomHeaders, ClearCustomHeaders: clearCustomHeaders,
+		Retry: retry, CustomHeaders: cfg.CustomHeaders, ClearCustomHeaders: clearCustomHeaders, ChatGPTConnectionID: chatgptConnectionID,
 	}, nil
 }
 
@@ -1116,6 +1122,18 @@ func (s *Server) publishProfileChat(id int64, generation uint64, ca *agent.ChatA
 // (and re-resolves each agent's bound model) on their next round.
 func (s *Server) invalidateProfileAgents() {
 	s.resetProfileAgents(true)
+}
+
+// invalidateOneProfileAgents drops only the given profile's cached ChatAgent and
+// provider (with its rate limiter), leaving every other profile's cache intact
+// and provCacheGen unchanged — so a reload that fails after this call still
+// leaves every other profile's provider exactly as it was cached, matching
+// resetProfileAgents(true)'s all-or-nothing effect only for this one id.
+func (s *Server) invalidateOneProfileAgents(id int64) {
+	s.provCacheMu.Lock()
+	delete(s.profChatAgents, id)
+	delete(s.provByProfile, id)
+	s.provCacheMu.Unlock()
 }
 
 func (s *Server) resetProfileAgents(dropProviders bool) {
