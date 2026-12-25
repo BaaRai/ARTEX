@@ -70,15 +70,28 @@ func (rs *RunnerServer) withAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		auth := r.Header.Get("Authorization")
 		if !strings.HasPrefix(auth, "Bearer ") {
+			rs.auditAuth(r, "missing bearer token")
 			writeRunnerErr(w, http.StatusUnauthorized, "missing bearer token")
 			return
 		}
 		got := strings.TrimPrefix(auth, "Bearer ")
 		if subtle.ConstantTimeCompare([]byte(got), []byte(rs.token)) != 1 {
+			rs.auditAuth(r, "invalid bearer token")
 			writeRunnerErr(w, http.StatusUnauthorized, "invalid bearer token")
 			return
 		}
 		next(w, r)
+	}
+}
+
+// auditAuth records an authentication denial. The token value is never
+// logged; only the fact and the request path.
+func (rs *RunnerServer) auditAuth(r *http.Request, detail string) {
+	if sa, ok := rs.backend.(interface{ AuditEvent(SecurityEvent) }); ok {
+		sa.AuditEvent(SecurityEvent{
+			Type: "auth", Actor: "anonymous", Action: "authenticate",
+			Resource: r.URL.Path, Outcome: "denied", Detail: detail,
+		})
 	}
 }
 
@@ -141,6 +154,9 @@ func (rs *RunnerServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 	if reporter, ok := rs.backend.(interface{ LandlockMode() string }); ok {
 		resp.LandlockMode = reporter.LandlockMode()
 	}
+	if auditor, ok := rs.backend.(interface{ AuditStatus() (bool, uint64) }); ok {
+		resp.AuditDegraded, resp.AuditFailures = auditor.AuditStatus()
+	}
 	if !dockerOK {
 		writeRunnerJSON(w, http.StatusConflict, resp)
 		return
@@ -171,6 +187,26 @@ func (rs *RunnerServer) handleExec(w http.ResponseWriter, r *http.Request) {
 		log.Printf("[runner] task %s: dropped %d invalid scope entries: %q", taskID, len(req.droppedScope), d)
 	}
 	res, err := rs.backend.Exec(r.Context(), taskID, req)
+	if sa, ok := rs.backend.(interface{ AuditEvent(SecurityEvent) }); ok {
+		cid := req.ExecID
+		if cid == "" {
+			cid = newAuditCorrelationID()
+		}
+		outcome := "success"
+		detail := ""
+		if err != nil {
+			outcome = "error"
+			detail = err.Error()
+			if len(detail) > 200 {
+				detail = detail[:200]
+			}
+		}
+		sa.AuditEvent(SecurityEvent{
+			Type: "exec", Actor: securityActorRunner, TaskID: taskID,
+			Action: "exec", Resource: "artex-worker-" + taskID,
+			Outcome: outcome, CorrelationID: cid, Detail: detail,
+		})
+	}
 	if err != nil {
 		rs.writeBackendErr(w, err)
 		return

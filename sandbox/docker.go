@@ -40,10 +40,14 @@ type DockerConfig struct {
 	HostWorkspaceRoot string                // host path used in Docker bind mounts (defaults to WorkspaceRoot)
 	AuditRoot         string                // proxy-only egress audit log dir (never mounted into worker)
 	HostAuditRoot     string                // host path used in Docker bind mounts for AuditRoot
-	KeysRoot          string                // key dir (jwt.key, secret.key); resolved only to refuse extra binds into it
-	HostKeysRoot      string                // host path backing KeysRoot, for the refused-roots gate
-	TaskNetPrefix     string                // default artex-task-
-	EgressNet         string                // default egress-net
+	// AuditMaxBytes/AuditKeep size the security-events.jsonl rotation
+	// (defaults 64 MiB / 5 generations when <= 0).
+	AuditMaxBytes int64
+	AuditKeep     int
+	KeysRoot      string // key dir (jwt.key, secret.key); resolved only to refuse extra binds into it
+	HostKeysRoot  string // host path backing KeysRoot, for the refused-roots gate
+	TaskNetPrefix string // default artex-task-
+	EgressNet     string // default egress-net
 	// TaskDNS overrides the DNS servers of the egress proxy. The worker does
 	// not resolve names, so it keeps no DNS configuration. Empty keeps
 	// Docker's default (the embedded resolver at 127.0.0.11). On Docker
@@ -222,6 +226,9 @@ type DockerBackend struct {
 	// engineKnown/podman record which engine answered /_ping.
 	engineKnown atomic.Bool
 	podman      atomic.Bool
+	// audit is the structured security event sink (security-events.jsonl
+	// under AuditRoot). nil-safe: auditf no-ops without it.
+	audit *SecurityAudit
 }
 
 // hostRoot reads one of the host roots hostRootMu guards.
@@ -244,6 +251,19 @@ func (b *DockerBackend) workerMemoryBytes() int64 {
 		mib = DefaultWorkerMemoryMiB
 	}
 	return mib << 20
+}
+
+// taskUlimits is the per-container rlimit policy for workers and egress
+// proxies. nproc is deliberately absent: it is enforced per-UID and every
+// task shares uid 10001, so a container-scoped nproc limit would cap all
+// workers on the host collectively; PidsLimit already bounds each container.
+// core=0 keeps a crash from writing secrets to a core dump; nofile=65536
+// gives scanners headroom over the runtime default.
+func taskUlimits() []map[string]any {
+	return []map[string]any{
+		{"Name": "nofile", "Soft": 65536, "Hard": 65536},
+		{"Name": "core", "Soft": 0, "Hard": 0},
+	}
 }
 
 // NewDockerBackend creates a DockerBackend talking to cfg.SocketPath.
@@ -299,6 +319,7 @@ func NewDockerBackend(cfg DockerConfig) *DockerBackend {
 		tasks: map[string]*taskContainers{},
 
 		reclaiming: make(chan struct{}, 1),
+		audit:      NewSecurityAudit(filepath.Join(cfg.AuditRoot, "security-events.jsonl"), cfg.AuditMaxBytes, cfg.AuditKeep),
 	}
 }
 
@@ -1856,6 +1877,7 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 				"PidsLimit":      int64(128),
 				"Memory":         int64(256 << 20),
 				"NanoCpus":       int64(500_000_000),
+				"Ulimits":        taskUlimits(),
 				"NetworkMode":    netName,
 				"Binds":          []string{b.hostAuditDir(ctx, taskID) + ":/audit:rw"},
 			},
@@ -1880,8 +1902,10 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 		}
 		pid, err := b.createContainer(ctx, proxyName, proxySpec)
 		if err != nil {
+			b.auditf(SecurityEvent{Type: "container.create", Actor: securityActorRunner, TaskID: taskID, Action: "create", Resource: proxyName, Outcome: "error", Detail: err.Error()})
 			return nil, err
 		}
+		b.auditf(SecurityEvent{Type: "container.create", Actor: securityActorRunner, TaskID: taskID, Action: "create", Resource: proxyName, Outcome: "success"})
 		if err := b.connectNetwork(ctx, b.cfg.EgressNet, pid); err != nil {
 			b.removeContainer(ctx, pid)
 			return nil, err
@@ -1957,6 +1981,7 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 				"PidsLimit":      int64(512),
 				"Memory":         b.workerMemoryBytes(),
 				"NanoCpus":       int64(2_000_000_000),
+				"Ulimits":        taskUlimits(),
 				// The pycache prefix mirrors absolute source paths. Only the subtrees for
 				// writable source directories are writable, so py_compile still works and
 				// the prebuilt stdlib entries stay on the read-only rootfs.
@@ -2000,8 +2025,10 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 		}
 		wid, err := b.createContainer(ctx, workerName, workerSpec)
 		if err != nil {
+			b.auditf(SecurityEvent{Type: "container.create", Actor: securityActorRunner, TaskID: taskID, Action: "create", Resource: workerName, Outcome: "error", Detail: err.Error()})
 			return nil, err
 		}
+		b.auditf(SecurityEvent{Type: "container.create", Actor: securityActorRunner, TaskID: taskID, Action: "create", Resource: workerName, Outcome: "success"})
 		if err := b.startContainer(ctx, wid); err != nil {
 			if rmErr := b.removeContainer(ctx, wid); rmErr != nil {
 				log.Printf("[runner] remove failed worker %s after start error: %v", wid, rmErr)
@@ -2947,6 +2974,7 @@ func (b *DockerBackend) deleteTask(ctx context.Context, taskID, generation strin
 		tc.netName = ""
 	}
 	if len(errs) > 0 {
+		b.auditf(SecurityEvent{Type: "task.delete", Actor: securityActorRunner, TaskID: taskID, Action: "delete", Resource: workerID, Outcome: "error", Detail: errors.Join(errs...).Error()})
 		return fmt.Errorf("delete task %s: %w", taskID, errors.Join(errs...))
 	}
 
@@ -2958,6 +2986,7 @@ func (b *DockerBackend) deleteTask(ctx context.Context, taskID, generation strin
 		delete(b.tasks, taskID)
 	}
 	b.mu.Unlock()
+	b.auditf(SecurityEvent{Type: "task.delete", Actor: securityActorRunner, TaskID: taskID, Action: "delete", Resource: workerID, Outcome: "success"})
 	return nil
 }
 
