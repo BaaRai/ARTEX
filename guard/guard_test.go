@@ -270,6 +270,14 @@ func TestTargetBlockReasonIsCapped(t *testing.T) {
 	}
 }
 
+// codedSystemBlock is what the model sees for a platform block whose decision
+// carries a typed cause: the banner first, then the code, then the prose.
+func codedSystemBlock(reason string, cause blockCause) string {
+	return strings.Replace(systemBlockMessage(reason),
+		"[ARTEX platform control, not target defense] ",
+		"[ARTEX platform control, not target defense] "+string(cause)+" ", 1)
+}
+
 // A reason within the cap passes through byte for byte.
 func TestShortBlockReasonUnchanged(t *testing.T) {
 	for _, s := range []string{"", "Destructive command rejected", strings.Repeat("日", maxBlockReasonRunes)} {
