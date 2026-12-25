@@ -186,6 +186,10 @@ func (d *DB) RetargetTask(ctx context.Context, taskID int64, oldHost, newBaseURL
 			}
 		}
 	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
 	rows.Close()
 	for _, gu := range goalUpds {
 		if _, err := tx.ExecContext(ctx, `UPDATE exploration_nodes SET payload=$1 WHERE id=$2`, gu.payload, gu.id); err != nil {
@@ -214,6 +218,10 @@ func (d *DB) RetargetTask(ctx context.Context, taskID int64, oldHost, newBaseURL
 		if updated, ok := replaceHostCaseInsensitive(txt, oldH, newH); ok {
 			cUpds = append(cUpds, cUpd{id: id, text: updated})
 		}
+	}
+	if err := cRows.Err(); err != nil {
+		cRows.Close()
+		return nil, err
 	}
 	cRows.Close()
 	for _, cu := range cUpds {
