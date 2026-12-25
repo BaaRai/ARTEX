@@ -32,6 +32,11 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-artex}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Please set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: ${POSTGRES_DB:-artex}
+      # Same as docker-compose.yml: password (SCRAM) for every TCP
+      # connection from another container, so the agent executor cannot
+      # reach PostgreSQL without it. Applied when the database is first
+      # initialised (a new pgdata volume).
+      POSTGRES_HOST_AUTH_METHOD: scram-sha-256
     volumes:
       - pgdata:/var/lib/postgresql/data
     # Smooth background checkpoints under sustained traffic capture: a longer
@@ -106,6 +111,8 @@ services:
       # Untrusted-output boundary: on by default (empty = on); set 0 to disable.
       ARTEX_UNTRUSTED_BOUNDARY: ${ARTEX_UNTRUSTED_BOUNDARY:-}
       ARTEX_UPDATE_CHECK: ${ARTEX_UPDATE_CHECK:-}
+      # Clean-room re-verification of high and critical findings: off (empty) by default.
+      ARTEX_CLEAN_ROOM_RETEST: ${ARTEX_CLEAN_ROOM_RETEST:-}
       ARTEX_DNSLOG_POLL_INTERVAL: ${ARTEX_DNSLOG_POLL_INTERVAL:-}
       # Noise profile for target requests: off (default) | quiet | balanced | aggressive.
       ARTEX_NOISE_PROFILE: ${ARTEX_NOISE_PROFILE:-}
@@ -142,6 +149,9 @@ services:
       # Agent execution runs in disposable per-task worker containers. The
       # sandbox images are published beside the panel image.
       ARTEX_SANDBOX: ${ARTEX_SANDBOX:-required}
+      ARTEX_STATEFUL_GUARD: ${ARTEX_STATEFUL_GUARD:-on}
+      ARTEX_STATEFUL_LEASE_TTL_S: ${ARTEX_STATEFUL_LEASE_TTL_S:-}
+      ARTEX_SANDBOX_INTERACTIVE_SHELL: ${ARTEX_SANDBOX_INTERACTIVE_SHELL:-}
       ARTEX_RUNNER_URL: ${ARTEX_RUNNER_URL:-http://artex-runner:8789}
       ARTEX_RUNNER_TOKEN: ${ARTEX_RUNNER_TOKEN:?Please set ARTEX_RUNNER_TOKEN in .env}
     ports:
@@ -209,6 +219,7 @@ services:
       ARTEX_LANDLOCK: ${ARTEX_LANDLOCK:-enforce}
       ARTEX_EGRESS_NET: ${ARTEX_EGRESS_NET:-egress-net}
       ARTEX_TASK_DNS: ${ARTEX_TASK_DNS:-}
+      ARTEX_TASK_EXTRA_HOSTS: ${ARTEX_TASK_EXTRA_HOSTS:-}
       ARTEX_WORKER_KVM: ${ARTEX_WORKER_KVM:-}
       ARTEX_WORKER_KVM_GID: ${ARTEX_WORKER_KVM_GID:-}
       ARTEX_WORKER_MEMORY_MIB: ${ARTEX_WORKER_MEMORY_MIB:-}
