@@ -3,6 +3,7 @@ package intercept
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"testing"
 )
 
@@ -44,6 +45,8 @@ func TestStatefulGuardWrapperOptions(t *testing.T) {
 		{"env_split_string_trailing_args", `env -S http POST https://target.lab.local/api`, true},
 		{"env_split_string_quotes", `env -S "sh -c '` + post + `'"`, true},
 		{"env_split_string_operator_is_text", `env -S "` + post + `?a=1&b=2"`, true},
+		{"env_split_string_escaped_blank", `env -S '-i curl\_' -X POST https://target.lab.local/api`, true},
+		{"env_split_string_quoted_payload_and_operator", `env -S '-i sh -c "curl -X POST \"\$1\"" sh https://target.lab.local/api?a=1&b=2'`, true},
 		{"env_unset_named_S", `env -u S ` + post, true},
 
 		{"nested_shell", `sh -c 'sudo --user root ` + post + `'`, true},
@@ -64,6 +67,7 @@ func TestStatefulGuardWrapperOptions(t *testing.T) {
 		{"sudo_long_user_get", `sudo --user root curl https://target.lab.local/api`, false},
 		{"setsid_get", `setsid curl https://target.lab.local/api`, false},
 		{"env_split_string_get", `env -S "curl https://target.lab.local/api"`, false},
+		{"env_help_before_split_string", `env --help -S "` + post + `"`, false},
 		{"env_split_string_echo", `env -S "echo ` + post + `"`, false},
 		{"sudo_echo", `sudo --user root echo ` + post, false},
 	}
@@ -85,5 +89,24 @@ func TestStatefulGuardWrapperOptions(t *testing.T) {
 				t.Errorf("CheckStatefulTool(%q) = %v, want a missing-baseline error: %v", tc.command, err, tc.wantMut)
 			}
 		})
+	}
+}
+
+// TestStatefulGuardSplitStringKeepsPayloadHosts covers a split string whose shell
+// payload also has a skipped local-only request: the host the mutation reads from
+// an assignment inside the string must still be charged.
+func TestStatefulGuardSplitStringKeepsPayloadHosts(t *testing.T) {
+	cmd := `env -S '-i URL=https://target.lab.local/api sh -c "http --offline https://preview.lab.local; curl -X POST \$URL"'`
+	input, err := json.Marshal(map[string]string{"command": cmd})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hosts, mutating := ClassifyHTTPAction("Bash", input, cmd, "")
+	if !mutating || !slices.Contains(hosts, "target.lab.local") {
+		t.Errorf("ClassifyHTTPAction(%q) = %v, %v, want target.lab.local and mutating", cmd, hosts, mutating)
+	}
+	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), NewStatefulTargetGuard()), "task-1", 1)
+	if err := CheckStatefulTool(ctx, "Bash", input, cmd, ""); err == nil {
+		t.Errorf("CheckStatefulTool(%q) = nil, want a missing-baseline error", cmd)
 	}
 }

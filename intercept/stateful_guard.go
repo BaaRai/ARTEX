@@ -1884,6 +1884,9 @@ func envSplitStringWords(args []callWord) (words []callWord, ok bool) {
 		text, attached, found := "", false, false
 		if name, isLong := strings.CutPrefix(tok, "--"); isLong {
 			name, text, attached = strings.Cut(name, "=")
+			if name == "help" || name == "version" {
+				return nil, false
+			}
 			found = name == "split-string"
 			if !found && !attached && spec.longArg[name] {
 				i++
@@ -1912,23 +1915,59 @@ func envSplitStringWords(args []callWord) (words []callWord, ok bool) {
 	return nil, false
 }
 
-// splitStringWords splits text the way env -S does. The quoting it honours is
-// close to the shell's, but shell operators are plain text to it, so text that
-// is not a single simple command is split on blanks.
+// splitStringWords splits text by the rules of GNU env -S. They differ from the
+// shell's: operators are plain text, \_ is a blank, \c drops the rest and a #
+// that starts a word begins a comment. ${NAME} is kept as text.
 func splitStringWords(text string) []callWord {
-	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(text), "")
-	if err != nil || len(f.Stmts) != 1 || len(f.Stmts[0].Redirs) > 0 || f.Stmts[0].Background {
-		return wrapperWords(text)
+	var words []callWord
+	var sb strings.Builder
+	inWord := false
+	flush := func() {
+		if inWord {
+			v := sb.String()
+			words = append(words, callWord{Value: v, Literal: true, AssignLike: hasAssignPrefix(v)})
+		}
+		sb.Reset()
+		inWord = false
 	}
-	call, ok := f.Stmts[0].Cmd.(*syntax.CallExpr)
-	if !ok {
-		return wrapperWords(text)
+	var quote byte
+	for i := 0; i < len(text); i++ {
+		c := text[i]
+		switch {
+		case c == '\\' && i+1 < len(text):
+			i++
+			e := text[i]
+			switch {
+			case quote == '\'' && e != '\\' && e != '\'':
+				sb.WriteByte('\\')
+				sb.WriteByte(e)
+			case quote == 0 && strings.IndexByte("_fnrtv", e) >= 0:
+				flush()
+				continue
+			case quote == 0 && e == 'c':
+				flush()
+				return words
+			case quote == '"' && strings.IndexByte("_fnrtv", e) >= 0:
+				sb.WriteByte(' ')
+			default:
+				sb.WriteByte(e)
+			}
+			inWord = true
+		case quote != 0 && c == quote:
+			quote = 0
+		case quote == 0 && (c == '\'' || c == '"'):
+			quote = c
+			inWord = true
+		case quote == 0 && strings.IndexByte(" \t\n\v\f\r", c) >= 0:
+			flush()
+		case quote == 0 && c == '#' && !inWord:
+			return words
+		default:
+			sb.WriteByte(c)
+			inWord = true
+		}
 	}
-	words := make([]callWord, len(call.Args))
-	for i, a := range call.Args {
-		words[i] = callWordOf(a)
-		words[i].word = a
-	}
+	flush()
 	return words
 }
 
@@ -2482,6 +2521,11 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 	addWrapperWords := func(words, rest []callWord, segment bool) map[string]bool {
 		localNames := map[string]bool{}
 		prefix := len(words) - len(rest) - 1
+		if tail := len(words) - len(rest); tail < 0 || (len(rest) > 0 && &words[tail] != &rest[0]) {
+			// env -S replaced the words, so rest is not their tail. Keep them
+			// all: the split string holds the assignments and the payload.
+			prefix = len(words)
+		}
 		if prefix <= 0 {
 			return localNames
 		}
