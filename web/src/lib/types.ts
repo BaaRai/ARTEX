@@ -982,6 +982,7 @@ export interface TrafficExchange {
   id: string;
   ts: string;
   host: string;
+  task_id?: string;
   method: string;
   url: string;
   status: number;

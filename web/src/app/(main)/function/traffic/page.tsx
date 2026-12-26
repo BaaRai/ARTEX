@@ -59,7 +59,7 @@ import { useActiveCompanyID } from "@/stores/company/company-store";
 import { ReplayPanel } from "./_components/replay-panel";
 import { StreamMessagesPanel } from "./_components/stream-messages";
 import { TamperHooksPanel } from "./_components/tamper-hooks-panel";
-import { createTrafficPageState, trafficPageReducer } from "./_state/traffic-page.reducer";
+import { createTrafficPageState, normalizeTrafficTaskId, trafficPageReducer } from "./_state/traffic-page.reducer";
 
 function MethodBadge({ method }: { method: string }) {
   return <Badge className="shrink-0 font-mono">{method}</Badge>;
@@ -143,6 +143,7 @@ export default function TrafficPage() {
   }, [
     filters.input.host,
     filters.input.query,
+    filters.input.taskId,
     filters.input.body,
     filters.input.path,
     filters.input.respMin,
@@ -152,11 +153,23 @@ export default function TrafficPage() {
   ]);
 
   const { applied } = filters;
+  const taskIdInput = normalizeTrafficTaskId(filters.input.taskId);
+  const taskIdInvalid = taskIdInput === null;
+  const taskFilterReady = taskIdInput === applied.taskId;
   // datetime-local uses the operator's timezone; the API always receives an explicit UTC offset.
   const since = applied.since ? new Date(applied.since).toISOString() : "";
   const until = applied.until ? new Date(applied.until).toISOString() : "";
   const hasAdvancedFilter =
-    Boolean(applied.body || applied.path || applied.respMin || applied.respMax || applied.since || applied.until) ||
+    Boolean(
+      filters.input.taskId ||
+        applied.taskId ||
+        applied.body ||
+        applied.path ||
+        applied.respMin ||
+        applied.respMax ||
+        applied.since ||
+        applied.until,
+    ) ||
     filters.status !== "all" ||
     filters.rewritten !== "all";
 
@@ -175,6 +188,7 @@ export default function TrafficPage() {
     const load = () => {
       api
         .traffic(page, size, applied.host, filters.method, applied.query, {
+          taskId: applied.taskId,
           body: applied.body,
           path: applied.path,
           status: filters.status,
@@ -188,7 +202,7 @@ export default function TrafficPage() {
           company: companyId,
         })
         .then((r) => {
-          if (alive) dispatch({ type: "trafficLoaded", traffic: r });
+          if (alive) dispatch({ type: "trafficLoaded", traffic: r, taskId: applied.taskId });
         })
         .catch(() => {
           // Keep the last successful snapshot during transient refresh failures.
@@ -217,6 +231,7 @@ export default function TrafficPage() {
     applied.host,
     filters.method,
     applied.query,
+    applied.taskId,
     applied.body,
     applied.path,
     filters.status,
@@ -362,6 +377,7 @@ export default function TrafficPage() {
   };
 
   const handleHarExport = async () => {
+    if (!taskFilterReady) return;
     dispatch({ type: "request/started", key: "harExport" });
     try {
       const meta = await api.trafficExportHAR({
@@ -369,6 +385,7 @@ export default function TrafficPage() {
         host: applied.host,
         method: filters.method,
         q: applied.query,
+        taskId: applied.taskId,
         body: applied.body,
         path: applied.path,
         status: filters.status,
@@ -450,7 +467,7 @@ export default function TrafficPage() {
             variant="outline"
             size="sm"
             className="h-8"
-            disabled={harExporting || !traffic?.count}
+            disabled={harExporting || !traffic?.count || !taskFilterReady}
             onClick={() => void handleHarExport()}
           >
             {harExporting ? <Loader2Icon className="size-3.5 animate-spin" /> : <DownloadIcon className="size-3.5" />}
@@ -732,6 +749,23 @@ export default function TrafficPage() {
           {/* Advanced filters (issue #177): narrow 660k+ exchanges down to the one packet. */}
           <div className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/30 px-2 py-1.5">
             <span className="ps-1 text-xs font-medium text-muted-foreground">{t("Advanced filters")}</span>
+            <div className="flex flex-wrap items-center gap-2">
+              <Input
+                inputMode="numeric"
+                placeholder={t("Task ID")}
+                aria-label={t("Task ID")}
+                aria-invalid={taskIdInvalid}
+                aria-describedby={taskIdInvalid ? "traffic-task-filter-error" : undefined}
+                value={filters.input.taskId}
+                onChange={(e) => dispatch({ type: "filterInputChanged", field: "taskId", value: e.target.value })}
+                className="h-8 w-36"
+              />
+              {taskIdInvalid && (
+                <span id="traffic-task-filter-error" role="alert" className="text-xs text-destructive">
+                  {t("Invalid task ID")}
+                </span>
+              )}
+            </div>
             <div className="relative w-56">
               <Input
                 placeholder={t("Response content (body keyword, ≥3 chars)")}
@@ -891,6 +925,7 @@ export default function TrafficPage() {
                         className="w-36"
                       />
                       <TableHead className="w-44">host</TableHead>
+                      <TableHead className="w-24">{t("Task ID")}</TableHead>
                       <TableHead className="w-20">{t("Method")}</TableHead>
                       <TableHead>URL</TableHead>
                       <SortableHead
@@ -934,6 +969,7 @@ export default function TrafficPage() {
                           {formatShortDateTime(e.ts)}
                         </TableCell>
                         <TableCell className="font-mono text-xs">{e.host}</TableCell>
+                        <TableCell className="font-mono text-xs tabular-nums">{e.task_id || "—"}</TableCell>
                         <TableCell>
                           <MethodBadge method={e.method} />
                         </TableCell>
@@ -963,7 +999,7 @@ export default function TrafficPage() {
                     ))}
                     {exchanges.length === 0 && (
                       <TableRow>
-                        <TableCell colSpan={8} className="py-12 text-center text-sm text-muted-foreground">
+                        <TableCell colSpan={9} className="py-12 text-center text-sm text-muted-foreground">
                           {traffic === null ? t("Loading…") : t("No matching traffic.")}
                         </TableCell>
                       </TableRow>
@@ -1131,6 +1167,15 @@ export default function TrafficPage() {
                       )}
                     </>
                   )}
+                  {(deleteMode === "filter" || deleteMode === "selected") &&
+                    (filters.input.taskId || applied.taskId) && (
+                      <>
+                        <br />
+                        {t(
+                          "Deletion includes matching traffic from every task and unassigned traffic, regardless of the task filter.",
+                        )}
+                      </>
+                    )}
                 </AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>
