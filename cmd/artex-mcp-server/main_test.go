@@ -327,14 +327,13 @@ func TestFindingRetestListToolsSchemaAndValidation(t *testing.T) {
 		})
 	}
 
-	// Positive cases for artex_list_active_retests.
+	// Positive cases for artex_list_active_retests (omitted arguments normalize to {}).
 	for _, tc := range []struct {
 		name string
 		args json.RawMessage
 	}{
 		{"empty_object", json.RawMessage(`{}`)},
 		{"omitted_args", nil},
-		{"null_args", json.RawMessage(`null`)},
 	} {
 		t.Run("active_"+tc.name, func(t *testing.T) {
 			resetRecorded()
@@ -361,7 +360,7 @@ func TestFindingRetestListToolsSchemaAndValidation(t *testing.T) {
 	}{
 		{"list_omitted_args", "artex_list_finding_retests", nil, "positive integer"},
 		{"list_empty_object", "artex_list_finding_retests", json.RawMessage(`{}`), "positive integer"},
-		{"list_null_args", "artex_list_finding_retests", json.RawMessage(`null`), "positive integer"},
+		{"list_null_args", "artex_list_finding_retests", json.RawMessage(`null`), "expected JSON object"},
 		{"list_null_id", "artex_list_finding_retests", json.RawMessage(`{"finding_id":null}`), "positive integer"},
 		{"list_empty_id", "artex_list_finding_retests", json.RawMessage(`{"finding_id":""}`), "positive integer"},
 		{"list_whitespace_id", "artex_list_finding_retests", json.RawMessage(`{"finding_id":"   "}`), "positive integer"},
@@ -373,15 +372,27 @@ func TestFindingRetestListToolsSchemaAndValidation(t *testing.T) {
 		{"list_query_injection", "artex_list_finding_retests", json.RawMessage(`{"finding_id":"9?x=1"}`), "positive integer"},
 		{"list_int64_overflow", "artex_list_finding_retests", json.RawMessage(`{"finding_id":"99999999999999999999"}`), "positive integer"},
 		{"list_numeric_type", "artex_list_finding_retests", json.RawMessage(`{"finding_id":9}`), "invalid arguments"},
+		{"list_uppercase_key", "artex_list_finding_retests", json.RawMessage(`{"FINDING_ID":"9"}`), "unknown field"},
+		{"list_unicode_uppercase_key", "artex_list_finding_retests", json.RawMessage(`{"\u0046INDING_ID":"9"}`), "unknown field"},
+		{"list_mixedcase_override", "artex_list_finding_retests", json.RawMessage(`{"finding_id":"9","FINDING_ID":"42"}`), "unknown field"},
+		{"list_duplicate_key", "artex_list_finding_retests", json.RawMessage(`{"finding_id":"9","finding_id":"42"}`), "duplicate field"},
+		{"list_unicode_duplicate_key", "artex_list_finding_retests", json.RawMessage(`{"finding_id":"9","\u0066inding_id":"42"}`), "duplicate field"},
 		{"list_unknown_field", "artex_list_finding_retests", json.RawMessage(`{"finding_id":"9","task_id":"1"}`), "unknown field"},
 		{"list_trailing_json", "artex_list_finding_retests", json.RawMessage(`{"finding_id":"9"}{"finding_id":"9"}`), "trailing JSON"},
-		{"list_array_args", "artex_list_finding_retests", json.RawMessage(`[]`), "invalid arguments"},
+		{"list_trailing_null", "artex_list_finding_retests", json.RawMessage(`{"finding_id":"9"} null`), "trailing JSON"},
+		{"list_malformed_open_brace", "artex_list_finding_retests", json.RawMessage(`{`), "invalid arguments"},
+		{"list_malformed_missing_val", "artex_list_finding_retests", json.RawMessage(`{"finding_id":}`), "invalid arguments"},
+		{"list_malformed_trailing_comma", "artex_list_finding_retests", json.RawMessage(`{"finding_id":"9",}`), "invalid arguments"},
+		{"list_array_args", "artex_list_finding_retests", json.RawMessage(`[]`), "expected JSON object"},
+		{"active_null_args", "artex_list_active_retests", json.RawMessage(`null`), "expected JSON object"},
+		{"active_bool_args", "artex_list_active_retests", json.RawMessage(`false`), "expected JSON object"},
 		{"active_unknown_task_id", "artex_list_active_retests", json.RawMessage(`{"task_id":"1"}`), "unknown field"},
 		{"active_unknown_finding_id", "artex_list_active_retests", json.RawMessage(`{"finding_id":"9"}`), "unknown field"},
-		{"active_array_args", "artex_list_active_retests", json.RawMessage(`[]`), "invalid arguments"},
-		{"active_string_args", "artex_list_active_retests", json.RawMessage(`"active"`), "invalid arguments"},
-		{"active_number_args", "artex_list_active_retests", json.RawMessage(`123`), "invalid arguments"},
+		{"active_array_args", "artex_list_active_retests", json.RawMessage(`[]`), "expected JSON object"},
+		{"active_string_args", "artex_list_active_retests", json.RawMessage(`"active"`), "expected JSON object"},
+		{"active_number_args", "artex_list_active_retests", json.RawMessage(`123`), "expected JSON object"},
 		{"active_trailing_json", "artex_list_active_retests", json.RawMessage(`{}{}`), "trailing JSON"},
+		{"active_trailing_comma", "artex_list_active_retests", json.RawMessage(`{} ,`), "trailing JSON"},
 	}
 	for _, tc := range invalidCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -395,6 +406,70 @@ func TestFindingRetestListToolsSchemaAndValidation(t *testing.T) {
 			}
 			if calls, _, _ := snapshotRecorded(); calls != 0 {
 				t.Errorf("%s(%s) made %d HTTP calls, want 0", tc.tool, string(tc.args), calls)
+			}
+		})
+	}
+
+	// End-to-end JSON-RPC serve checks: omitted "arguments" stays valid for
+	// artex_list_active_retests while explicit "arguments": null is rejected on both tools.
+	for _, tc := range []struct {
+		name      string
+		reqLine   string
+		wantErr   bool
+		wantSub   string
+		wantCalls int
+	}{
+		{
+			name:      "serve_active_omitted_arguments",
+			reqLine:   `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"artex_list_active_retests"}}`,
+			wantErr:   false,
+			wantSub:   `"conversation_id":21`,
+			wantCalls: 1,
+		},
+		{
+			name:      "serve_active_explicit_null_arguments",
+			reqLine:   `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"artex_list_active_retests","arguments":null}}`,
+			wantErr:   true,
+			wantSub:   "expected JSON object",
+			wantCalls: 0,
+		},
+		{
+			name:      "serve_list_explicit_null_arguments",
+			reqLine:   `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"artex_list_finding_retests","arguments":null}}`,
+			wantErr:   true,
+			wantSub:   "expected JSON object",
+			wantCalls: 0,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetRecorded()
+			var out bytes.Buffer
+			if err := srv.serve(context.Background(), strings.NewReader(tc.reqLine+"\n"), &out); err != nil {
+				t.Fatalf("serve failed: %v", err)
+			}
+			var env struct {
+				Result struct {
+					Content []struct {
+						Text string `json:"text"`
+					} `json:"content"`
+					IsError bool `json:"isError"`
+				} `json:"result"`
+				Error *rpcError `json:"error"`
+			}
+			if err := json.Unmarshal(out.Bytes(), &env); err != nil {
+				t.Fatalf("unmarshal RPC response: %v (raw=%s)", err, out.String())
+			}
+			if env.Error != nil || len(env.Result.Content) == 0 {
+				t.Fatalf("unexpected RPC envelope: %s", out.String())
+			}
+			if env.Result.IsError != tc.wantErr {
+				t.Fatalf("isError = %v, want %v (text=%q)", env.Result.IsError, tc.wantErr, env.Result.Content[0].Text)
+			}
+			if !strings.Contains(env.Result.Content[0].Text, tc.wantSub) {
+				t.Fatalf("text = %q, want substring %q", env.Result.Content[0].Text, tc.wantSub)
+			}
+			if calls, _, _ := snapshotRecorded(); calls != tc.wantCalls {
+				t.Fatalf("httpCalls = %d, want %d", calls, tc.wantCalls)
 			}
 		})
 	}
@@ -429,5 +504,113 @@ func TestFindingRetestListToolsSchemaAndValidation(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), token) || !strings.Contains(err.Error(), "[REDACTED]") {
 		t.Fatalf("500 error must redact token with [REDACTED]: %v", err)
+	}
+}
+
+func TestFindingRetestListToolsTruncationReturnsError(t *testing.T) {
+	t.Parallel()
+	const token = "retest-trunc-token"
+
+	makePayload := func(totalLen int) []byte {
+		prefix := `{"retests":[{"id":1,"evidence":"`
+		suffix := `"}]}`
+		padLen := totalLen - len(prefix) - len(suffix)
+		if padLen < 0 {
+			t.Fatalf("totalLen %d too small", totalLen)
+		}
+		return []byte(prefix + strings.Repeat("a", padLen) + suffix)
+	}
+	exactPayload := makePayload(maxHTTPBodyBytes)
+	overPayload := makePayload(maxHTTPBodyBytes + 1)
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/exploration/findings/1/retests":
+			_, _ = w.Write(exactPayload)
+		case "/api/exploration/findings/2/retests":
+			_, _ = w.Write(overPayload)
+		case "/api/exploration/findings/3/retests":
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte("boom " + token + " " + strings.Repeat("x", maxHTTPBodyBytes)))
+		case "/api/exploration/findings/4/retests":
+			w.Header().Set("Location", "http://evil.invalid/steal")
+			w.WriteHeader(http.StatusFound)
+			_, _ = w.Write(overPayload)
+		case "/api/exploration/findings/retests/active":
+			_, _ = w.Write(overPayload)
+		case "/api/health":
+			_, _ = w.Write(overPayload)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer ts.Close()
+
+	client, err := newAPIClient(ts.URL, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := newMCPServer(client)
+
+	invoke := func(name string, args string) (string, bool) {
+		t.Helper()
+		req := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"` + name + `","arguments":` + args + `}}` + "\n"
+		var out bytes.Buffer
+		if err := srv.serve(context.Background(), strings.NewReader(req), &out); err != nil {
+			t.Fatalf("serve %s: %v", name, err)
+		}
+		var env struct {
+			Result struct {
+				Content []struct {
+					Text string `json:"text"`
+				} `json:"content"`
+				IsError bool `json:"isError"`
+			} `json:"result"`
+			Error *rpcError `json:"error"`
+		}
+		if err := json.Unmarshal(out.Bytes(), &env); err != nil {
+			t.Fatalf("unmarshal response for %s: %v", name, err)
+		}
+		if env.Error != nil || len(env.Result.Content) == 0 {
+			t.Fatalf("unexpected RPC envelope for %s: %s", name, out.String())
+		}
+		return env.Result.Content[0].Text, env.Result.IsError
+	}
+
+	// Exactly 512 KiB succeeds and preserves valid JSON.
+	text, isErr := invoke("artex_list_finding_retests", `{"finding_id":"1"}`)
+	if isErr {
+		t.Fatalf("exact 512 KiB history returned isError=true: %s", text)
+	}
+	if len(text) != maxHTTPBodyBytes || !json.Valid([]byte(text)) {
+		t.Fatalf("exact 512 KiB history len=%d valid=%v, want %d valid JSON", len(text), json.Valid([]byte(text)), maxHTTPBodyBytes)
+	}
+
+	// 512 KiB + 1 byte returns isError=true instead of cut-off JSON for both retest list tools.
+	text, isErr = invoke("artex_list_finding_retests", `{"finding_id":"2"}`)
+	if !isErr || !strings.Contains(text, "512 KiB") || !strings.Contains(text, "truncated") {
+		t.Fatalf("oversized history got isErr=%v text=%q, want isErr=true mentioning 512 KiB truncated", isErr, text)
+	}
+	text, isErr = invoke("artex_list_active_retests", `{}`)
+	if !isErr || !strings.Contains(text, "512 KiB") || !strings.Contains(text, "truncated") {
+		t.Fatalf("oversized active retests got isErr=%v text=%q, want isErr=true mentioning 512 KiB truncated", isErr, text)
+	}
+
+	// Oversized non-2xx responses must report HTTP status/redirect (with token redaction),
+	// never a misleading truncation error.
+	text, isErr = invoke("artex_list_finding_retests", `{"finding_id":"3"}`)
+	if !isErr || !strings.Contains(text, "HTTP 500") || !strings.Contains(text, "[REDACTED]") || strings.Contains(text, token) || strings.Contains(text, "truncated") {
+		t.Fatalf("oversized 500 got isErr=%v text=%q, want HTTP 500 with [REDACTED] and no truncation error", isErr, text)
+	}
+	text, isErr = invoke("artex_list_finding_retests", `{"finding_id":"4"}`)
+	if !isErr || !strings.Contains(text, "redirect") || strings.Contains(text, "truncated") {
+		t.Fatalf("oversized 302 got isErr=%v text=%q, want redirect refusal and no truncation error", isErr, text)
+	}
+
+	// Existing tools using apiClient.do keep the 512 KiB cap + truncation marker unchanged.
+	text, isErr = invoke("artex_health", `{}`)
+	if isErr || !strings.HasSuffix(text, "\n[response truncated at 512 KiB]") {
+		t.Fatalf("existing route behavior changed: isErr=%v suffix=%q", isErr, text[max(0, len(text)-40):])
 	}
 }
