@@ -48,8 +48,10 @@ func TestStatefulGuardWrapperOptions(t *testing.T) {
 		{"env_split_string_escaped_blank", `env -S '-i curl\_' -X POST https://target.lab.local/api`, true},
 		{"env_split_string_quoted_payload_and_operator", `env -S '-i sh -c "curl -X POST \"\$1\"" sh https://target.lab.local/api?a=1&b=2'`, true},
 		{"env_split_string_expanded_body_item", `ITEM=a=1 env -S 'http --ignore-stdin https://target.lab.local/api ${ITEM}'`, true},
+		{"env_split_string_expanded_body_item_with_blank", `ITEM=a=1 env -S 'http --ignore-stdin https://target.lab.local/api "${ITEM} "'`, true},
 		{"env_split_string_expansion_in_payload", `env -S 'sh -c "curl -X POST https://target.lab.local/api/${ID}"'`, true},
 		{"env_split_string_newline_in_payload", `env -S 'sh -c "echo ok\ncurl -X POST https://target.lab.local/api"'`, true},
+		{"env_split_string_unquoted_newline_in_payload", `env -S 'sh -c "echo ok"\n"curl -X POST https://target.lab.local/api"'`, true},
 		{"env_unset_named_S", `env -u S ` + post, true},
 
 		{"nested_shell", `sh -c 'sudo --user root ` + post + `'`, true},
@@ -72,6 +74,8 @@ func TestStatefulGuardWrapperOptions(t *testing.T) {
 		{"env_split_string_get", `env -S "curl https://target.lab.local/api"`, false},
 		{"env_help_before_split_string", `env --help -S "` + post + `"`, false},
 		{"env_split_string_literal_dollar", `env -S "http https://target.lab.local/api '\${ITEM}'"`, false},
+		{"env_split_string_expanded_header", `env -S 'http https://target.lab.local/api "Authorization:Bearer ${TOKEN}"'`, false},
+		{"env_split_string_expanded_query", `env -S 'http https://target.lab.local/api q==${TERM}'`, false},
 		{"env_split_string_echo", `env -S "echo ` + post + `"`, false},
 		{"sudo_echo", `sudo --user root echo ` + post, false},
 	}
