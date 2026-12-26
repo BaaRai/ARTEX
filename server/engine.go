@@ -2124,6 +2124,9 @@ func (e *Engine) workerLoop(ctx context.Context, t *Task, name string) {
 			}
 			continue
 		}
+		if e.isSettling(t.ID) || isTerminalStatus(e.m.TaskStatus(t.ID)) {
+			continue // the task ended while the agents were read; the checks above wait
+		}
 		if !e.beginTaskOperation(t.ID) {
 			return
 		}

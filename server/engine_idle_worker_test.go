@@ -44,3 +44,23 @@ func TestIdleWorkerLoopDoesNotResolveAgents(t *testing.T) {
 		})
 	}
 }
+
+// A task can end while its agents are read, after the loop has checked its status.
+func TestWorkerLoopDoesNotClaimForTaskEndedMeanwhile(t *testing.T) {
+	clearBudgetEnv(t)
+	synctest.Test(t, func(t *testing.T) {
+		task := &Task{ID: "1"}
+		e := NewEngine(&Manager{tasks: map[string]*Task{task.ID: task}})
+		e.draining = true // the loop returns when it gets as far as claiming
+		e.SetAuthoritativeAgentResolver(func(*Task) (*agent.Planner, *agent.Worker) {
+			task.Status = "done"
+			return nil, &agent.Worker{}
+		})
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		e.workerLoop(ctx, task, "worker-1")
+		if ctx.Err() == nil {
+			t.Error("the worker went on to claim work of a task that had ended")
+		}
+	})
+}
