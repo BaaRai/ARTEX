@@ -914,6 +914,12 @@ func httpieArgsMutating(prog string, rest []callWord) (mutating bool, localOnlyM
 		}
 	}
 
+	if len(positionals) >= 2 && (!positionals[0].Literal || positionals[0].envExpands) && httpieURLLike(positionals[1]) {
+		// The URL comes second, so the expanded word before it is the
+		// method, and it may be a mutating one.
+		return !localOnly(), localOnly()
+	}
+
 	items := positionals
 	if len(positionals) >= 2 && positionals[0].Literal && !positionals[0].envExpands {
 		if isMutatingHTTPMethod(positionals[0].Value) {
@@ -997,6 +1003,29 @@ func httpieExpandedItemClearlyNonBody(item callWord) bool {
 		}
 	}
 	return false
+}
+
+// httpieURLLike reports whether the word after an expanded first positional
+// reads as the URL rather than as a request item. An item is a name followed by
+// a separator, so a word with no separator, or with a slash before it, is a URL.
+func httpieURLLike(w callWord) bool {
+	tok := w.Value
+	if !w.Literal && w.word != nil {
+		tok = renderWordUnquotedShallow(w.word)
+	}
+	i := strings.IndexAny(tok, ":=@")
+	if i < 0 || strings.Contains(tok[:i], "/") {
+		return true
+	}
+	if tok[i] != ':' {
+		return false
+	}
+	name, value := tok[:i], tok[i+1:]
+	if name == "" || strings.HasPrefix(value, "//") {
+		return true // :8080/path is HTTPie's shorthand for localhost
+	}
+	port, _, _ := strings.Cut(value, "/")
+	return isAllDigits(port) && (name == "localhost" || strings.Contains(name, "."))
 }
 
 // httpieMethodLike reports whether a positional reads as an explicit HTTP
@@ -1807,23 +1836,33 @@ func extractShellCommandText(toolName string, input json.RawMessage, renderedTex
 }
 
 func unwrapSimpleCommand(words []callWord) (string, []callWord) {
+	prog, rest, _ := unwrapWrapperWords(words)
+	return prog, rest
+}
+
+// unwrapWrapperWords is unwrapSimpleCommand that also returns the words in front
+// of the program: the wrappers with their options and assignments, those from an
+// env -S string included.
+func unwrapWrapperWords(words []callWord) (prog string, rest, wrappers []callWord) {
+	all := words
+	defer func() { wrappers = all[:len(all)-len(words)] }()
 	for len(words) > 0 {
 		if !words[0].Literal {
 			if words[0].word != nil && len(words[0].word.Parts) == 1 {
 				if lit, ok := words[0].word.Parts[0].(*syntax.Lit); ok && path.Base(lit.Value) == "[" {
-					return "[", words[1:]
+					return "[", words[1:], nil
 				}
 			}
 			base, ok := programBase(words[0].word)
 			if !ok {
-				return "", words
+				return "", words, nil
 			}
-			return base, words[1:]
+			return base, words[1:], nil
 		}
 		prog := path.Base(words[0].Value)
 		rest := words[1:]
 		if !isCommandWrapperName(prog) {
-			return prog, rest
+			return prog, rest, nil
 		}
 		switch prog {
 		case "time":
@@ -1839,12 +1878,13 @@ func unwrapSimpleCommand(words []callWord) (string, []callWord) {
 			continue
 		case "busybox":
 			if len(rest) == 0 || (rest[0].Literal && strings.HasPrefix(rest[0].Value, "-")) {
-				return prog, rest
+				return prog, rest, nil
 			}
 			words = rest
 			continue
 		case "env":
 			if split, ok := envSplitStringWords(rest); ok {
+				all = slices.Concat(all[:len(all)-len(words)], split)
 				words = split
 				continue
 			}
@@ -1857,11 +1897,11 @@ func unwrapSimpleCommand(words []callWord) (string, []callWord) {
 			candidates, _ = stripOneWrapperCandidates(prog, candidates[0])
 		}
 		if len(candidates) == 0 {
-			return prog, rest
+			return prog, rest, nil
 		}
 		words = candidates[0]
 	}
-	return "", nil
+	return "", nil, nil
 }
 
 // isWrapperOption reports whether stripOneWrapperCandidates reads w as an option
@@ -2520,7 +2560,7 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 		}
 		return idxs
 	}
-	// addWrapperWords handles the words unwrapSimpleCommand stripped
+	// addWrapperWords handles the words unwrapWrapperWords stripped
 	// before the nested shell or eval program (env assignments,
 	// timeout durations, sudo options). It returns the assignment
 	// names among them, whose values the payload reads as local
@@ -2528,18 +2568,9 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 	// segment, assignments under their variable name, so a value
 	// supplied through a wrapper is filtered by payload reads the
 	// same way as a prefix assignment.
-	addWrapperWords := func(words, rest []callWord, segment bool) map[string]bool {
+	addWrapperWords := func(wrappers []callWord, segment bool) map[string]bool {
 		localNames := map[string]bool{}
-		prefix := len(words) - len(rest) - 1
-		if tail := len(words) - len(rest); tail < 0 || (len(rest) > 0 && &words[tail] != &rest[0]) {
-			// env -S replaced the words, so rest is not their tail. Keep them
-			// all: the split string holds the assignments and the payload.
-			prefix = len(words)
-		}
-		if prefix <= 0 {
-			return localNames
-		}
-		for _, w := range words[:prefix] {
+		for _, w := range wrappers {
 			text := w.Value
 			if !w.Literal && w.word != nil {
 				text = renderWordShallow(w.word)
@@ -2738,7 +2769,7 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 			words[i] = callWordOf(a)
 			words[i].word = a
 		}
-		prog, rest := unwrapSimpleCommand(words)
+		prog, rest, wrappers := unwrapWrapperWords(words)
 
 		if prog == "adb" {
 			skippedNonHTTP = true
@@ -2819,7 +2850,7 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 				} else if shallow := renderStmtShallow(stmt); shallow != "" {
 					addSegment(shallow, "")
 				}
-				localNames := addWrapperWords(words, rest, subSkipped)
+				localNames := addWrapperWords(wrappers, subSkipped)
 				addPayloadUses(call, stmt, subSkippedOnly, subOther, positionalCount, assignSegIdx, localNames)
 				return true
 			}
@@ -2845,7 +2876,7 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 				} else if shallow := renderStmtShallow(stmt); shallow != "" {
 					addSegment(shallow, "")
 				}
-				localNames := addWrapperWords(words, rest, subSkipped)
+				localNames := addWrapperWords(wrappers, subSkipped)
 				addPayloadUses(call, stmt, subSkippedOnly, subOther, -1, assignSegIdx, localNames)
 				return true
 			}

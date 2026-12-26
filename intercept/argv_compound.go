@@ -2154,8 +2154,8 @@ var wrapperSpecs = map[string]wrapperSpec{
 		shortOptAtt: "ei",
 		shortOptAmb: "l",
 		longNoArg:   strSet("null", "open-tty", "interactive", "no-run-if-empty", "verbose", "exit", "show-limits"),
-		longArg:     strSet("arg-file", "delimiter", "eof", "max-lines", "max-args", "max-procs", "max-chars", "process-slot-var"),
-		longOptVal:  strSet("replace"), // --replace[=R]: the next word is the command
+		longArg:     strSet("arg-file", "delimiter", "max-args", "max-procs", "max-chars", "process-slot-var"),
+		longOptVal:  strSet("replace", "eof", "max-lines"), // optional value, only after "=": the next word is the command
 	},
 	"busybox": {
 		stopLong: strSet("list", "list-full", "list-modules", "install"),
