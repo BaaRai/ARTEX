@@ -1622,6 +1622,9 @@ func TestDreamerMaskSecretsBoundaryFragments(t *testing.T) {
 	if got := dreamerMaskSecrets("safe\nfixture-first-line\r\nfixture-second-line\nafter", []string{multiline}, false); got != "safe\n[redacted]\nafter" {
 		t.Fatalf("CRLF normalized full match = %q, want %q", got, "safe\n[redacted]\nafter")
 	}
+	if got := dreamerMaskSecrets("safe\nsecretval-first\r\r\nsecretval-second\nafter", []string{"secretval-first\r\r\nsecretval-second"}, false); got != "safe\n[redacted]\nafter" {
+		t.Fatalf("double-CR LF normalized full match = %q, want %q", got, "safe\n[redacted]\nafter")
+	}
 	if got := dreamerMaskSecrets("prefix \u6f22\u5b57\n\u79d8", []string{"\u6f22\u5b57\n\u79d8\u5bc6"}, true); got != "prefix [redacted]" {
 		t.Fatalf("UTF-8 multiline truncated secret = %q, want %q", got, "prefix [redacted]")
 	}
@@ -1640,13 +1643,14 @@ func TestDreamerProjectActivityTextMultilineSecretBoundary(t *testing.T) {
 		secret     string
 		rawDetail  string
 		forbidden  []string
+		wantSubstr string
 		wantSource bool
 	}{
 		{
 			name:       "two-line secret split after dropped code block",
-			secret:     "fixture-first-line\nfixture-second-line",
-			rawDetail:  "safe intro\n```\n" + strings.Repeat("c", 16340) + "\n```\nfixture-first-line\nfixture-second-line",
-			forbidden:  []string{"fixture-first-line", "fixture-second-line", "fixtu"},
+			secret:     "secretval-first-line\nsecretval-second-line",
+			rawDetail:  "safe intro\n```\n" + strings.Repeat("c", 16340) + "\n```\nsecretval-first-line\nsecretval-second-line",
+			forbidden:  []string{"secretval-first-line", "secretval-second-line", "secr"},
 			wantSource: true,
 		},
 		{
@@ -1658,9 +1662,9 @@ func TestDreamerProjectActivityTextMultilineSecretBoundary(t *testing.T) {
 		},
 		{
 			name:       "multiline secret split between CR and LF at read boundary",
-			secret:     "fixture-first-line\nfixture-second-line",
-			rawDetail:  "safe intro\n```\n" + strings.Repeat("c", 16345) + "\n```\nfixture-first-line\r\nfixture-second-line",
-			forbidden:  []string{"fixture-first-line", "fixture-second-line", "fixture-"},
+			secret:     "secretval-first-line\nsecretval-second-line",
+			rawDetail:  "safe intro\n```\n" + strings.Repeat("c", 16344) + "\n```\nsecretval-first-line\r\nsecretval-second-line",
+			forbidden:  []string{"secretval-first-line", "secretval-second-line", "secretval-"},
 			wantSource: true,
 		},
 		{
@@ -1670,9 +1674,17 @@ func TestDreamerProjectActivityTextMultilineSecretBoundary(t *testing.T) {
 			forbidden:  []string{"LONGSECRET", "ZZZZZZ"},
 			wantSource: false,
 		},
+		{
+			name:       "complete record of exact read limit keeps final line",
+			secret:     "secretval-first-line\nsecretval-second-line",
+			rawDetail:  "safe intro\n```\n" + strings.Repeat("c", 16360) + "\n```\nDONE",
+			forbidden:  []string{"secretval-"},
+			wantSubstr: "DONE",
+			wantSource: true,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			read := sqlLeft(tc.rawDetail, dreamerReadRunes)
+			read := sqlLeft(tc.rawDetail, dreamerReadRunes+1)
 			got := dreamerProjectActivityText(read, []string{tc.secret})
 			if tc.wantSource != (got != "") {
 				t.Fatalf("dreamerProjectActivityText returned %q, wantSource=%v", got, tc.wantSource)
@@ -1687,6 +1699,9 @@ func TestDreamerProjectActivityTextMultilineSecretBoundary(t *testing.T) {
 			}
 			if !strings.HasPrefix(got, "safe intro") {
 				t.Fatalf("safe intro dropped from projected text: %q", got)
+			}
+			if tc.wantSubstr != "" && !strings.Contains(got, tc.wantSubstr) {
+				t.Fatalf("expected %q in projected text: %q", tc.wantSubstr, got)
 			}
 			snapshot := agent.DreamerSnapshot{
 				TaskID: 1,
@@ -1718,18 +1733,20 @@ func TestDreamerCutLeavesNoPartOfMultilineSecret(t *testing.T) {
 		name       string
 		secret     string
 		activity   db.Activity
+		factSum    string
 		forbidden  []string
+		wantSubstr string
 		wantSource bool
 	}{
 		{
 			name:   "two-line secret split after dropped code block",
-			secret: "fixture-first-line\nfixture-second-line",
+			secret: "secretval-first-line\nsecretval-second-line",
 			activity: db.Activity{
-				// 15 + 16340 + 5 = 16360 runes before the secret; the 16384-rune SQL read
-				// retains "fixture-first-line\nfixtu" (24 runes).
-				Detail: "safe intro\n```\n" + strings.Repeat("c", 16340) + "\n```\nfixture-first-line\nfixture-second-line",
+				// 15 + 16340 + 5 = 16360 runes before the secret; the 16385-rune SQL read
+				// retains "secretval-first-line\nsecr" (25 runes).
+				Detail: "safe intro\n```\n" + strings.Repeat("c", 16340) + "\n```\nsecretval-first-line\nsecretval-second-line",
 			},
-			forbidden:  []string{"fixture-first-line", "fixture-second-line", "fixtu"},
+			forbidden:  []string{"secretval-first-line", "secretval-second-line", "secr"},
 			wantSource: true,
 		},
 		{
@@ -1737,7 +1754,7 @@ func TestDreamerCutLeavesNoPartOfMultilineSecret(t *testing.T) {
 			secret: "alpha-secret-line\nbeta-secret-line\ngamma-secret-line",
 			activity: db.Activity{
 				// 15 + 16325 + 5 = 16345 runes before the secret; SQL read retains
-				// "alpha-secret-line\nbeta-secret-line\ngamm" (39 runes).
+				// "alpha-secret-line\nbeta-secret-line\ngamma" (40 runes).
 				Detail: "safe intro\n```\n" + strings.Repeat("c", 16325) + "\n```\nalpha-secret-line\nbeta-secret-line\ngamma-secret-line",
 			},
 			forbidden:  []string{"alpha-secret", "beta-secret", "gamma-secret", "gamm"},
@@ -1745,34 +1762,61 @@ func TestDreamerCutLeavesNoPartOfMultilineSecret(t *testing.T) {
 		},
 		{
 			name:   "multiline secret split between CR and LF at read boundary",
-			secret: "fixture-first-line\nfixture-second-line",
+			secret: "secretval-first-line\nsecretval-second-line",
 			activity: db.Activity{
-				// 15 + 16345 + 5 = 16365 runes before the secret; 16365 + 18 + 1 = 16384
+				// 15 + 16344 + 5 = 16364 runes before the secret; 16364 + 20 + 1 = 16385
 				// cuts right between '\r' and '\n'.
-				Detail: "safe intro\n```\n" + strings.Repeat("c", 16345) + "\n```\nfixture-first-line\r\nfixture-second-line",
+				Detail: "safe intro\n```\n" + strings.Repeat("c", 16344) + "\n```\nsecretval-first-line\r\nsecretval-second-line",
 			},
-			forbidden:  []string{"fixture-first-line", "fixture-second-line", "fixture-"},
+			forbidden:  []string{"secretval-first-line", "secretval-second-line", "secretval-"},
 			wantSource: true,
 		},
 		{
 			name:   "multiline secret split in summary read",
-			secret: "fixture-first-line\nfixture-second-line",
+			secret: "secretval-first-line\nsecretval-second-line",
 			activity: db.Activity{
-				Summary: "safe intro\n```\n" + strings.Repeat("c", 16340) + "\n```\nfixture-first-line\nfixture-second-line",
+				Summary: "safe intro\n```\n" + strings.Repeat("c", 16340) + "\n```\nsecretval-first-line\nsecretval-second-line",
 			},
-			forbidden:  []string{"fixture-first-line", "fixture-second-line", "fixtu"},
+			forbidden:  []string{"secretval-first-line", "secretval-second-line", "secr"},
 			wantSource: true,
 		},
 		{
 			name:   "single-line secret longer than read tail split on one line",
 			secret: "LONGSECRET-" + strings.Repeat("Z", 10000),
 			activity: db.Activity{
-				// 11 + 7000 + 1 = 7012 runes before the secret; 9372 runes of the
-				// 10011-rune secret sit inside the 16384-rune SQL read, exceeding dreamerReadTail (8192).
+				// 11 + 7000 + 1 = 7012 runes before the secret; 9373 runes of the
+				// 10011-rune secret sit inside the 16385-rune SQL read, exceeding dreamerReadTail (8192).
 				Detail: "safe intro " + strings.Repeat("a", 7000) + " " + "LONGSECRET-" + strings.Repeat("Z", 10000),
 			},
 			forbidden:  []string{"LONGSECRET", "ZZZZZZ"},
 			wantSource: false,
+		},
+		{
+			name:   "complete record of exact read limit keeps final line",
+			secret: "secretval-first-line\nsecretval-second-line",
+			activity: db.Activity{
+				// 15 + 16360 + 5 + 4 = 16384 runes exactly.
+				Detail: "safe intro\n```\n" + strings.Repeat("c", 16360) + "\n```\nDONE",
+			},
+			forbidden:  []string{"secretval-"},
+			wantSubstr: "DONE",
+			wantSource: true,
+		},
+		{
+			name:       "interior double-CR LF password masked in fact summary",
+			secret:     "secretval-first\r\r\nsecretval-second",
+			activity:   db.Activity{Detail: "safe intro"},
+			factSum:    "copied credential secretval-first\r\r\nsecretval-second observed",
+			forbidden:  []string{"secretval-first", "secretval-second"},
+			wantSource: true,
+		},
+		{
+			name:       "ordinary CRLF password masked in fact summary",
+			secret:     "secretval-crlf-one\r\nsecretval-crlf-two",
+			activity:   db.Activity{Detail: "safe intro"},
+			factSum:    "copied credential secretval-crlf-one\r\nsecretval-crlf-two observed",
+			forbidden:  []string{"secretval-crlf-one", "secretval-crlf-two"},
+			wantSource: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1781,6 +1825,10 @@ func TestDreamerCutLeavesNoPartOfMultilineSecret(t *testing.T) {
 				Domain: "fixture.example", Username: "fixture", Password: tc.secret, Source: "user",
 			}); err != nil {
 				t.Fatal(err)
+			}
+			var factID int64
+			if tc.factSum != "" {
+				factID = mustDreamerFact(t, task, map[string]any{"summary": tc.factSum})
 			}
 			activity := tc.activity
 			activity.Kind, activity.Worker = "tool_result", "worker#1"
@@ -1803,6 +1851,17 @@ func TestDreamerCutLeavesNoPartOfMultilineSecret(t *testing.T) {
 			}
 			if !strings.HasPrefix(got, "safe intro") {
 				t.Fatalf("safe intro dropped from source text: %q", got)
+			}
+			if tc.wantSubstr != "" && !strings.Contains(got, tc.wantSubstr) {
+				t.Fatalf("expected %q in source text: %q", tc.wantSubstr, got)
+			}
+			if factID != 0 {
+				factText := dreamerSourceText(t, snapshot, "fact", factID)
+				for _, frag := range tc.forbidden {
+					if strings.Contains(factText, frag) {
+						t.Fatalf("secret fragment %q survived in fact text: %q", frag, factText)
+					}
+				}
 			}
 			modelText := dreamerModelText(t, snapshot)
 			for _, frag := range tc.forbidden {

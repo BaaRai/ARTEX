@@ -163,11 +163,11 @@ func dreamerMaskSecrets(text string, secrets []string, truncated bool) string {
 }
 
 // dreamerProjectActivityText cleans and bounds one activity text read with SQL
-// left(..., dreamerReadRunes), masking complete stored secrets and any partial
+// left(..., dreamerReadRunes+1), masking complete stored secrets and any partial
 // secret prefix split at the read boundary before code omission, marker
 // neutralisation, and trailing-line/tail trimming.
 func dreamerProjectActivityText(detail string, secrets []string) string {
-	truncated := utf8.RuneCountInString(detail) >= dreamerReadRunes
+	truncated := utf8.RuneCountInString(detail) > dreamerReadRunes
 	text := dreamerMaskSecrets(detail, secrets, truncated)
 	text = agent.NeutraliseDataMarker(chatbridge.SafeText(text, secrets, 0))
 	if truncated {
@@ -543,7 +543,7 @@ func (s *Server) dreamerSnapshot(ctx context.Context, t *Task) (agent.DreamerSna
 	secrets := []string{}
 	for _, c := range creds {
 		if c.Password != "" {
-			secrets = append(secrets, strings.ReplaceAll(c.Password, "\r\n", "\n"))
+			secrets = append(secrets, c.Password)
 		}
 	}
 	// Cut only the result of clean: a cut before the masking could leave a part of
@@ -574,7 +574,7 @@ CASE WHEN kind='thinking' THEN '' ELSE left(COALESCE(summary,''),$3) END,created
 FROM activity a WHERE a.exploration_id=$1
 AND `+db.DreamerEligibleActivitySQL("a")+`
 AND NOT EXISTS(SELECT 1 FROM task_dreamer_activity seen WHERE seen.task_id=$2 AND seen.activity_id=a.id)
-ORDER BY a.id LIMIT 20`, t.ExpID, id, dreamerReadRunes)
+ORDER BY a.id LIMIT 20`, t.ExpID, id, dreamerReadRunes+1)
 	if err != nil {
 		return out, nil, err
 	}
