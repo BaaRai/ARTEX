@@ -1623,7 +1623,16 @@ func TestDreamerMaskSecretsBoundaryFragments(t *testing.T) {
 		t.Fatalf("CRLF normalized full match = %q, want %q", got, "safe\n[redacted]\nafter")
 	}
 	if got := dreamerMaskSecrets("safe\nsecretval-first\r\r\nsecretval-second\nafter", []string{"secretval-first\r\r\nsecretval-second"}, false); got != "safe\n[redacted]\nafter" {
-		t.Fatalf("double-CR LF normalized full match = %q, want %q", got, "safe\n[redacted]\nafter")
+		t.Fatalf("double-CR LF raw match = %q, want %q", got, "safe\n[redacted]\nafter")
+	}
+	if got := dreamerMaskSecrets("safe\nsecretval-first\r\nsecretval-second\nafter", []string{"secretval-first\r\r\nsecretval-second"}, false); got != "safe\n[redacted]\nafter" {
+		t.Fatalf("double-CR LF secret vs CRLF text = %q, want %q", got, "safe\n[redacted]\nafter")
+	}
+	if got := dreamerMaskSecrets("safe\nsecretval-first\nsecretval-second\nafter", []string{"secretval-first\r\r\nsecretval-second"}, false); got != "safe\n[redacted]\nafter" {
+		t.Fatalf("double-CR LF secret vs LF text = %q, want %q", got, "safe\n[redacted]\nafter")
+	}
+	if got := dreamerMaskSecrets("safe\nsecretval-first\r\r", []string{"secretval-first\r\r\nsecretval-second"}, true); got != "safe\n[redacted]" {
+		t.Fatalf("double-CR LF truncated before LF = %q, want %q", got, "safe\n[redacted]")
 	}
 	if got := dreamerMaskSecrets("prefix \u6f22\u5b57\n\u79d8", []string{"\u6f22\u5b57\n\u79d8\u5bc6"}, true); got != "prefix [redacted]" {
 		t.Fatalf("UTF-8 multiline truncated secret = %q, want %q", got, "prefix [redacted]")
@@ -1734,6 +1743,7 @@ func TestDreamerCutLeavesNoPartOfMultilineSecret(t *testing.T) {
 		secret     string
 		activity   db.Activity
 		factSum    string
+		factNote   string
 		forbidden  []string
 		wantSubstr string
 		wantSource bool
@@ -1803,18 +1813,20 @@ func TestDreamerCutLeavesNoPartOfMultilineSecret(t *testing.T) {
 			wantSource: true,
 		},
 		{
-			name:       "interior double-CR LF password masked in fact summary",
+			name:       "interior double-CR LF password masked across activity, fact summary, and qualifier",
 			secret:     "secretval-first\r\r\nsecretval-second",
-			activity:   db.Activity{Detail: "safe intro"},
-			factSum:    "copied credential secretval-first\r\r\nsecretval-second observed",
+			activity:   db.Activity{Detail: "safe intro secretval-first\r\nsecretval-second"},
+			factSum:    "copied raw secretval-first\r\r\nsecretval-second and crlf secretval-first\r\nsecretval-second and lf secretval-first\nsecretval-second",
+			factNote:   "qual secretval-first\r\nsecretval-second",
 			forbidden:  []string{"secretval-first", "secretval-second"},
 			wantSource: true,
 		},
 		{
-			name:       "ordinary CRLF password masked in fact summary",
+			name:       "ordinary CRLF password masked in fact summary and qualifier",
 			secret:     "secretval-crlf-one\r\nsecretval-crlf-two",
 			activity:   db.Activity{Detail: "safe intro"},
 			factSum:    "copied credential secretval-crlf-one\r\nsecretval-crlf-two observed",
+			factNote:   "note secretval-crlf-one\nsecretval-crlf-two",
 			forbidden:  []string{"secretval-crlf-one", "secretval-crlf-two"},
 			wantSource: true,
 		},
@@ -1828,7 +1840,11 @@ func TestDreamerCutLeavesNoPartOfMultilineSecret(t *testing.T) {
 			}
 			var factID int64
 			if tc.factSum != "" {
-				factID = mustDreamerFact(t, task, map[string]any{"summary": tc.factSum})
+				payload := map[string]any{"summary": tc.factSum}
+				if tc.factNote != "" {
+					payload["provenance_note"] = tc.factNote
+				}
+				factID = mustDreamerFact(t, task, payload)
 			}
 			activity := tc.activity
 			activity.Kind, activity.Worker = "tool_result", "worker#1"

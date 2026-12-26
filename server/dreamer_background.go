@@ -107,23 +107,54 @@ func dreamerSecretPrefixSuffixLen(secret, text string) int {
 	return j
 }
 
-// dreamerMaskSecrets masks every stored credential in text, normalizing CRLF
-// line endings first so multiline credentials match regardless of line-ending
-// style. When truncated is true, any trailing prefix of a stored credential
-// split by the SQL read boundary is also masked in the same span-merging pass
-// so no lines or fragments survive code omission or line trimming.
+// dreamerCanonEOL collapses every \r+\n sequence to \n so line-ending
+// canonicalization is idempotent (dreamerCanonEOL(dreamerCanonEOL(s)) ==
+// dreamerCanonEOL(s)) and matches raw, CRLF, multi-CR LF, and LF copies alike.
+func dreamerCanonEOL(s string) string {
+	if !strings.ContainsRune(s, '\r') {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		if s[i] == '\r' {
+			j := i + 1
+			for j < len(s) && s[j] == '\r' {
+				j++
+			}
+			if j < len(s) && s[j] == '\n' {
+				b.WriteByte('\n')
+				i = j + 1
+				continue
+			}
+			b.WriteString(s[i:j])
+			i = j
+			continue
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
+}
+
+// dreamerMaskSecrets masks every stored credential in text, applying idempotent
+// line-ending canonicalization first so multiline credentials match regardless
+// of raw, CRLF, multi-CR LF, or LF line-ending variants. When truncated is true,
+// any trailing prefix of a stored credential split by the SQL read boundary is
+// also masked in the same span-merging pass so no lines or fragments survive
+// code omission or line trimming.
 func dreamerMaskSecrets(text string, secrets []string, truncated bool) string {
-	norm := strings.ReplaceAll(text, "\r\n", "\n")
+	norm := dreamerCanonEOL(text)
 	if len(secrets) == 0 || norm == "" {
 		return norm
 	}
 	var spans [][2]int
 	var trailingCRNorm string
 	if truncated && strings.HasSuffix(norm, "\r") {
-		trailingCRNorm = norm[:len(norm)-1] + "\n"
+		trailingCRNorm = strings.TrimRight(norm, "\r") + "\n"
 	}
 	for _, raw := range secrets {
-		s := strings.ReplaceAll(raw, "\r\n", "\n")
+		s := dreamerCanonEOL(raw)
 		if s == "" {
 			continue
 		}
@@ -136,12 +167,13 @@ func dreamerMaskSecrets(text string, secrets []string, truncated bool) string {
 			from += i + 1
 		}
 		if truncated {
-			k := dreamerSecretPrefixSuffixLen(s, norm)
-			if trailingCRNorm != "" {
-				k = max(k, dreamerSecretPrefixSuffixLen(s, trailingCRNorm))
-			}
-			if k > 0 {
+			if k := dreamerSecretPrefixSuffixLen(s, norm); k > 0 {
 				spans = append(spans, [2]int{len(norm) - k, len(norm)})
+			}
+			if trailingCRNorm != "" {
+				if k := dreamerSecretPrefixSuffixLen(s, trailingCRNorm); k > 0 {
+					spans = append(spans, [2]int{len(trailingCRNorm) - k, len(norm)})
+				}
 			}
 		}
 	}
