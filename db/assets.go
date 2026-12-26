@@ -806,6 +806,18 @@ type UpsertHTTPServiceReq struct {
 	OriginCompanyID *int64
 }
 
+// HasHTTPService reports whether an HTTP service of the host (a name or an address) is
+// stored on the port.
+func (s *AssetStore) HasHTTPService(host string, port int) (bool, error) {
+	var ok bool
+	err := s.db.QueryRow(`
+SELECT EXISTS (
+    SELECT 1 FROM assets
+    WHERE type = 'service' AND service_type = 'http' AND port = $2 AND (domain = $1 OR ip = $1)
+)`, strings.ToLower(host), port).Scan(&ok)
+	return ok, err
+}
+
 // UpsertHTTPService inserts or merges an HTTP service asset. Domain, port,
 // service_name, and root_domain are auto-extracted from URL.
 func (s *AssetStore) UpsertHTTPService(req UpsertHTTPServiceReq) (int64, error) {
