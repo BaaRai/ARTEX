@@ -32,6 +32,11 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-artex}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Please set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: ${POSTGRES_DB:-artex}
+      # Same as docker-compose.yml: password (SCRAM) for every TCP
+      # connection from another container, so the agent executor cannot
+      # reach PostgreSQL without it. Applied when the database is first
+      # initialised (a new pgdata volume).
+      POSTGRES_HOST_AUTH_METHOD: scram-sha-256
     volumes:
       - pgdata:/var/lib/postgresql/data
     # Smooth background checkpoints under sustained traffic capture: a longer
@@ -132,7 +137,9 @@ services:
       ARTEX_FAILLOOP_REPEAT: ${ARTEX_FAILLOOP_REPEAT:-}
       ARTEX_BASH_PREEMPT_REPEAT: ${ARTEX_BASH_PREEMPT_REPEAT:-}
       # Stall escalation: LLM profile (id or name) for workers after that many finished intents in
-      # a row without a verified fact, capability or finding (empty = off; default 2). See .env.example.
+      # a row on a target host without a verified fact, capability or finding, and for a planning
+      # round after as many without progress, at most 2 when they queued no work (empty = off;
+      # default 2). See .env.example.
       ARTEX_ESCALATION_LLM_PROFILE: ${ARTEX_ESCALATION_LLM_PROFILE:-}
       ARTEX_ESCALATION_AFTER_STALLS: ${ARTEX_ESCALATION_AFTER_STALLS:-}
       # DNS-enrichment resolvers (empty = /etc/resolv.conf, off = disabled),
@@ -147,6 +154,8 @@ services:
       # many besides the essential ones (empty = 12). See docs/OPS.md.
       ARTEX_TOOL_RAG: ${ARTEX_TOOL_RAG:-}
       ARTEX_TOOL_RAG_TOPK: ${ARTEX_TOOL_RAG_TOPK:-}
+      # Send workers the specialised built-in tools by name only, to be loaded when needed (empty = off). See docs/OPS.md.
+      ARTEX_DEFERRED_BUILTIN_TOOLS: ${ARTEX_DEFERRED_BUILTIN_TOOLS:-}
       # Shortest planner heartbeat a task may ask for, in seconds (default 600, at least 60).
       ARTEX_MIN_PLAN_HEARTBEAT_S: ${ARTEX_MIN_PLAN_HEARTBEAT_S:-}
       # Opt-in shared browser with live view and operator take-over (Function -> Browser),

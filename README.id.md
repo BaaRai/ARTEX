@@ -10,6 +10,7 @@ Keamanan ofensif multi-agent yang di-host sendiri. Planner mengeksplorasi, worke
 dan setiap temuan tetap terikat pada aset dan lalu lintas HTTP yang membuktikannya.
 
 [![Release](https://badgen.net/github/release/BaaRai/ARTEX?label=release&color=6b34db)](https://github.com/BaaRai/ARTEX/releases)
+[![Downloads](https://img.shields.io/github/downloads/BaaRai/ARTEX/total?color=6b34db)](https://github.com/BaaRai/ARTEX/releases)
 [![License](https://img.shields.io/github/license/BaaRai/ARTEX?color=6b34db)](LICENSE)
 [![X](web/public/x-badge.svg)](https://x.com/racem_m3lm)
 [![CI](https://github.com/BaaRai/ARTEX/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/BaaRai/ARTEX/actions/workflows/ci.yml)
@@ -595,7 +596,7 @@ Overlay opt-in menjalankan image `ghidra-headless-rest` yang dipin digest pada j
 `internal: true` yang terisolasi (tanpa port host, tanpa egress keluar, `read_only`, `cap_drop: ALL`,
 `no-new-privileges`, `pids_limit`/`mem_limit`/`cpus`) dan menempelkan `artex` ke `default` dan
 `ghidra-internal` (`ARTEX_GHIDRA_URL=http://ghidra:9090`). Tanpa overlay tidak ada yang berubah dan
-tool melaporkan bahwa layanan belum dikonfigurasi. Lihat [`docs/ghidra.md`](docs/ghidra.md) untuk
+agent tidak diberi tool ini. Lihat [`docs/ghidra.md`](docs/ghidra.md) untuk
 trust boundary, daftar tool, penggunaan resource dan troubleshooting.
 
 ### Opsi 3: binary siap pakai (Releases)
