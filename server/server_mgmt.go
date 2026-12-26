@@ -1708,28 +1708,55 @@ const (
 	maxSkillTotalBytes = 100 << 20 // 100MB total uncompressed
 	maxSkillFileBytes  = 20 << 20  // 20MB per extracted file
 	maxSkillEntries    = 4000      // max files in the archive
+	maxSkillYAMLBytes  = 16 << 10  // frontmatter read as YAML: its parser compares every pair of keys
 )
 
 // skillNameFromFrontmatter extracts the `name:` value from a SKILL.md's YAML
 // frontmatter (the block between the first two `---` lines). "" if absent.
-func skillNameFromFrontmatter(md []byte) string {
+// It fails when a field has a type the skill loader refuses: the loader would
+// silently drop the whole frontmatter, mcps included.
+func skillNameFromFrontmatter(md []byte) (string, error) {
 	lines := strings.Split(string(md), "\n")
 	inFM := false
+	var block []string
 	for _, ln := range lines {
-		t := strings.TrimSpace(ln)
-		if t == "---" {
-			if !inFM {
-				inFM = true
-				continue
-			}
+		if !inFM {
+			inFM = strings.TrimSpace(ln) == "---"
+			continue
+		}
+		if strings.TrimRight(ln, " \t\r") == "---" { // indented, it is part of a value
 			break // end of frontmatter
 		}
-		if inFM && strings.HasPrefix(t, "name:") {
-			v := strings.TrimSpace(strings.TrimPrefix(t, "name:"))
-			return strings.Trim(v, `"'`) // a quoted Chinese name is accepted too
+		block = append(block, ln)
+	}
+	// Read it as YAML, like the skill parser does. These are its text fields.
+	var fm struct {
+		Name          string `yaml:"name"`
+		Description   string `yaml:"description"`
+		License       string `yaml:"license"`
+		Compatibility string `yaml:"compatibility"`
+		WhenToUse     string `yaml:"whenToUse"`
+		WhenToUseUS   string `yaml:"when_to_use"`
+	}
+	if raw := strings.Join(block, "\n"); len(raw) <= maxSkillYAMLBytes {
+		err := yaml.Unmarshal([]byte(raw), &fm)
+		if err == nil {
+			return fm.Name, nil // as the loader reads it: validSkillName rejects outer spaces
+		}
+		var typeErr *yaml.TypeError
+		// The loader reads frontmatter only at the very start of the file.
+		if errors.As(err, &typeErr) && bytes.HasPrefix(md, []byte("---")) {
+			return "", err
 		}
 	}
-	return ""
+	// Too long, or invalid YAML (an unquoted ": " in the description, say): take
+	// the name line.
+	for _, ln := range block {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(ln), "name:"); ok {
+			return strings.Trim(strings.TrimSpace(v), `"'`), nil
+		}
+	}
+	return "", nil
 }
 
 // fsUploadSkill installs a skill from an uploaded .zip. The archive must contain a
@@ -1790,7 +1817,11 @@ func (s *Server) fsUploadSkill(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "failed to read SKILL.md: "+err.Error())
 		return
 	}
-	name := skillNameFromFrontmatter(md)
+	name, err := skillNameFromFrontmatter(md)
+	if err != nil {
+		writeErr(w, 400, "invalid SKILL.md frontmatter: "+err.Error())
+		return
+	}
 	if name == "" && prefix != "" {
 		name = path.Base(strings.TrimSuffix(prefix, "/"))
 	}
