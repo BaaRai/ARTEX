@@ -1,6 +1,6 @@
 # ARTEX MCP Stdio Server (`artex-mcp-server`)
 
-`cmd/artex-mcp-server` exposes a running ARTEX instance over the Model Context Protocol (MCP) JSON-RPC 2.0 stdio transport so external MCP clients and IDEs can inspect tasks, coverage, findings, egress posture, and reports, or start tasks and finding retests via ARTEX's authenticated HTTP API.
+`cmd/artex-mcp-server` exposes a running ARTEX instance over the Model Context Protocol (MCP) JSON-RPC 2.0 stdio transport so external MCP clients and IDEs can inspect companies, tasks, coverage, findings, egress posture, and reports, or start tasks and finding retests via ARTEX's authenticated HTTP API.
 
 ## Build
 
@@ -17,15 +17,15 @@ go build -trimpath -o artex-mcp-server ./cmd/artex-mcp-server
 
 ## Security Boundaries
 
-- **No approval bypass**: target-gate and command-intercept approvals remain human-only in the ARTEX Web UI and are intentionally not exposed as MCP tools.
+- **No approval-decision tools and Turbo off by default**: `artex-mcp-server` does not expose target-gate or command-intercept decision endpoints. `artex_create_task` explicitly sends `"turbo": false` unless the caller passes `turbo: true`, so target-gate prompts, command intercepts, and agent-discovered scope additions stay pending for an operator in the Web UI by default. Linking `company_ids` through the operator-authenticated `POST /api/tasks` API enables `target_gate` and records the operator-linked company scope; passing `turbo: true` opts in to Turbo auto-acceptance for non-`HumanOnly` approval requests and auto-promotion of in-scope agent-discovered scope additions.
 - **No redirect following**: HTTP redirects are refused so Bearer tokens cannot leak to another origin.
-- **Strict argument validation**: `task_id` and `finding_id` must be positive integers before constructing API paths; `artex_list_finding_retests` and `artex_list_active_retests` require a JSON object, enforce exact case-sensitive field names without duplicates, and reject unknown arguments and trailing JSON before sending a request.
-- **Bounded payloads**: JSON-RPC input lines are capped at 1 MiB and HTTP responses at 512 KiB (`artex_list_finding_retests` and `artex_list_active_retests` return `isError: true` if a response exceeds 512 KiB rather than returning truncated JSON).
+- **Strict argument validation**: `task_id`, `finding_id`, `company_id`, and each entry in `company_ids` (at most 32 unique IDs) must be positive integers before constructing API requests; `artex_list_companies`, `artex_list_tasks`, `artex_create_task`, `artex_list_finding_retests`, and `artex_list_active_retests` require a JSON object, enforce exact case-sensitive field names without duplicates, and reject unknown arguments and trailing JSON before sending a request.
+- **Bounded payloads**: JSON-RPC input lines are capped at 1 MiB and HTTP responses at 512 KiB (`artex_list_companies`, `artex_list_finding_retests`, and `artex_list_active_retests` return `isError: true` if a response exceeds 512 KiB rather than returning truncated JSON).
 
 ## Available Tools
 
-- Read-only: `artex_health`, `artex_list_tasks`, `artex_get_task`, `artex_list_findings`, `artex_get_task_coverage`, `artex_get_task_frontier`, `artex_get_task_egress`, `artex_get_task_report`, `artex_list_finding_retests`, `artex_list_active_retests`
-- Operator actions: `artex_create_task`, `artex_start_finding_retest`
+- Read-only: `artex_health`, `artex_list_companies`, `artex_list_tasks` (optional `company_id` filter), `artex_get_task`, `artex_list_findings`, `artex_get_task_coverage`, `artex_get_task_frontier`, `artex_get_task_egress`, `artex_get_task_report`, `artex_list_finding_retests`, `artex_list_active_retests`
+- Operator actions: `artex_create_task` (supports optional `company_ids` and `turbo`, defaulting to `turbo: false`), `artex_start_finding_retest`
 
 ### Finding Retests (`artex_list_finding_retests`, `artex_list_active_retests`)
 
