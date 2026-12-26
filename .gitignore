@@ -8,6 +8,9 @@ scheduler_state.json
 __pycache__/
 *.pyc
 *.pyo
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
 jepa_service/.venv/
 jepa_service/.pytest_cache/
 
