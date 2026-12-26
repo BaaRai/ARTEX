@@ -107,6 +107,39 @@ func TestOpenActivityStreamDoesNotBlockShutdown(t *testing.T) {
 	}
 }
 
+// The replay can also wait inside a query, for example behind a table lock.
+func TestBlockedReplayQueryDoesNotBlockShutdown(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	task, err := m.CreateTask("blocked activity replay", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id, err := strconv.ParseInt(task.ID, 10, 64); err == nil {
+		t.Cleanup(func() { _ = m.pg.DeleteTask(id) })
+	}
+	// The lock outlasts the shutdown limit, but not forever: a failing run must end too.
+	lockCtx, unlock := context.WithTimeout(t.Context(), 8*time.Second)
+	defer unlock()
+	tx, err := m.pg.BeginTx(lockCtx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(`LOCK TABLE activity IN ACCESS EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: newMemSessions()}
+	if err := shutdownWithOpenStream(t, s, stop, s.streamActivity, "/api/activity/stream?task="+task.ID); err != nil {
+		t.Errorf("shutdown during the replay query: %v", err)
+	}
+}
+
 // replayWriter counts the activity events written to it. onEvent and onFlush
 // decide the result of each event write and of the flush that follows it.
 type replayWriter struct {
@@ -156,11 +189,13 @@ func TestActivityReplayStopsEarly(t *testing.T) {
 	fail := func() error { return errors.New("client gone") }
 	for _, tc := range []struct {
 		name             string
+		body             io.Reader
 		onEvent, onFlush func() error
 		stopAt, want     int
 	}{
 		{name: "write fails", onEvent: fail, onFlush: ok, want: 1},
 		{name: "flush fails", onEvent: ok, onFlush: fail, want: 1},
+		{name: "flush fails behind the body limit", body: strings.NewReader("{}"), onEvent: ok, onFlush: fail, want: 1},
 		{name: "server stops", onEvent: ok, onFlush: ok, stopAt: 1, want: 1},
 		{name: "server stops at the end of a batch", onEvent: ok, onFlush: ok, stopAt: 500, want: 500},
 	} {
@@ -181,9 +216,9 @@ func TestActivityReplayStopsEarly(t *testing.T) {
 			}
 			reqCtx, cancel := context.WithTimeout(t.Context(), 10*time.Second) // ends a handler that keeps going
 			defer cancel()
-			req := httptest.NewRequestWithContext(reqCtx, "GET", "/api/activity/stream?task="+task.ID, nil)
+			req := httptest.NewRequestWithContext(reqCtx, "GET", "/api/activity/stream?task="+task.ID, tc.body)
 			req.Header.Set("Authorization", "Bearer "+tok)
-			s.requireAuth(http.HandlerFunc(s.streamActivity)).ServeHTTP(w, req)
+			limitRequestBody(s.requireAuth(http.HandlerFunc(s.streamActivity))).ServeHTTP(w, req)
 			if w.events != tc.want {
 				t.Errorf("events written = %d, want %d", w.events, tc.want)
 			}

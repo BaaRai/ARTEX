@@ -4515,11 +4515,17 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 	// the id<=since skip below drops any that this replay already covered.
 	const replayBatch = 500
 	ctx := r.Context()
+	queryCtx, cancelQuery := context.WithCancel(ctx) // a slow page must not hold the shutdown either
+	defer cancelQuery()
+	defer context.AfterFunc(s.ctx, cancelQuery)()
 	for {
 		if ctx.Err() != nil || s.ctx.Err() != nil {
 			return
 		}
-		items, cursor, err := t.Store.ActivityList(intentPtr, since, replayBatch)
+		items, cursor, err := t.Store.ActivityListContext(queryCtx, intentPtr, since, replayBatch)
+		if queryCtx.Err() != nil {
+			return
+		}
 		if err != nil {
 			log.Printf("[activity/stream] task=%s replay since=%d: %v", t.ID, since, err)
 			return
