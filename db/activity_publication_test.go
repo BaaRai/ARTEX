@@ -2,6 +2,7 @@ package db
 
 import (
 	"io/fs"
+	"slices"
 	"testing"
 	"time"
 )
@@ -93,5 +94,48 @@ func TestActivityPublicationKeepsOldCursors(t *testing.T) {
 	items, err := es.ActivityPublished(nil, old[1], 10)
 	if err != nil || len(items) != 2 || items[0].ID != old[2] || items[1].ID != id {
 		t.Fatalf("published %+v (%v), want %d then %d", items, err, old[2], id)
+	}
+}
+
+// Restoring an archive publishes its steps again, in their order. A page that
+// was open before the archive gets them, and new steps come after them.
+func TestActivityPublicationAfterArchiveRestore(t *testing.T) {
+	d := openTargetDB(t)
+	task := targetTask(t, d, TaskCreateOptions{})
+	es := d.Exploration(task.ExplorationID)
+	add := func() int64 {
+		t.Helper()
+		id, err := es.AppendActivity(Activity{Kind: "text"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	want := []int64{add(), add(), add()}
+	cursor, err := es.ActivityCursor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, snap, records := archiveTargetTask(t, d, task.ID)
+	if _, err := d.QueueTaskArchiveRestore(id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.ClaimTaskArchiveJob(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.RestoreTaskArchiveWithLLMRecords(id, snap, 0, records); err != nil {
+		t.Fatal(err)
+	}
+	want = append(want, add())
+	items, err := es.ActivityPublished(nil, cursor, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []int64
+	for _, a := range items {
+		got = append(got, a.ID)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("published %v after the restore, want %v", got, want)
 	}
 }

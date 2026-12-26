@@ -7,7 +7,7 @@
 -- starts above them, so the cursors that clients already hold stay valid.
 ALTER TABLE activity ADD COLUMN IF NOT EXISTS pub_seq BIGINT;
 CREATE SEQUENCE IF NOT EXISTS activity_pub_seq OWNED BY activity.pub_seq;
-SELECT setval('activity_pub_seq', (SELECT COALESCE(MAX(GREATEST(id, pub_seq)), 0) + 1 FROM activity), false);
+SELECT setval('activity_pub_seq', GREATEST((SELECT MAX(id) FROM activity), (SELECT last_value FROM activity_pub_seq)));
 CREATE INDEX IF NOT EXISTS idx_act_published ON activity(exploration_id, (COALESCE(pub_seq, id)));
 
 CREATE OR REPLACE FUNCTION publish_activity() RETURNS trigger LANGUAGE plpgsql AS $$
