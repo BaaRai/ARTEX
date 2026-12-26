@@ -323,6 +323,7 @@ function Workbench() {
                   <Checkbox
                     checked={rows.length > 0 && selection.size === rows.length}
                     disabled={loading}
+                    aria-label={t("Select all on this page")}
                     onCheckedChange={() => dispatch({ type: "allRowsToggled" })}
                   />
                 </TableHead>
@@ -347,6 +348,7 @@ function Workbench() {
                     <TableCell onClick={(e) => e.stopPropagation()}>
                       <Checkbox
                         checked={selection.has(row.id)}
+                        aria-label={row.name}
                         onCheckedChange={() => dispatch({ type: "selection/toggled", id: row.id })}
                       />
                     </TableCell>
