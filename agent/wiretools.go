@@ -71,7 +71,7 @@ func withWireTools(ctx context.Context, tsx *ToolSet, tools []actool.CoreTool) [
 		return tools
 	}
 	return append(tools, tsx.rawHTTPTool(), tsx.raceHTTPTool(), tsx.authMatrixTool(),
-		tsx.verifySQLiTool(), tsx.verifyTimingTool(), tsx.batchProbeTool())
+		tsx.verifySQLiTool(), tsx.verifyTimingTool(), tsx.batchProbeTool(), tsx.probeBodyContractTool())
 }
 
 type wireRecorderKey struct{}
@@ -321,6 +321,9 @@ func desyncProbeSchema() map[string]any {
 func wireTaskID(ctx context.Context) string {
 	if info, ok := SandboxRunInfoFromContext(ctx); ok && strings.TrimSpace(info.TaskID) != "" {
 		return strings.TrimSpace(info.TaskID)
+	}
+	if id := TrafficTaskIDFrom(ctx); id != "" {
+		return id
 	}
 	if ri := RunInfoFrom(ctx); ri.TaskID > 0 {
 		return strconv.FormatInt(ri.TaskID, 10)
