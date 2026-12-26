@@ -215,17 +215,22 @@ if [ "$GO_ONLY" -eq 0 ] && [ "$WEB_ONLY" -eq 0 ]; then
       reset-password.sh scripts/test-reset-password.sh scripts/extract-changelog-section.sh \
       scripts/test-extract-changelog-section.sh .github/scripts/bot.sh \
       scripts/test-bot-context.sh scripts/test-bot-mention.sh \
-      scripts/test-docker-sock.sh scripts/test-verify.sh \
-      scripts/test-build-packaging.sh scripts/test-runner-token.sh
+      scripts/test-start-sh.sh scripts/test-docker-sock.sh scripts/test-verify.sh \
+      scripts/test-build-packaging.sh scripts/test-runner-token.sh \
+      deploy/helm/test/check.sh deploy/helm/test/e2e-k3d.sh
   else
     printf 'note: shellcheck is not installed; skipping the shellcheck step\n'
   fi
   run_step "posture check" python3 scripts/posture_check_test.py
+  run_step "xbow bench tests" python3 scripts/test_xbow_bench.py
+  run_step "assessment waf check tests" python3 -m unittest discover -s scripts -p 'test_assessment_waf_check.py' -v
   run_step "benchmark tests" python3 -m unittest discover -s scripts/benchmark -p 'test_*.py' -v
+  run_step "api-recon script tests" python3 -m unittest discover -s skills/api-recon/scripts -p 'test_*.py' -v
   run_step "submission review tests" python3 -m unittest discover -s scripts/submission_review -p 'test_*.py' -v
   run_step "changelog section tests" bash scripts/test-extract-changelog-section.sh
   run_step "bot context tests" bash scripts/test-bot-context.sh
   run_step "bot mention tests" bash scripts/test-bot-mention.sh
+  run_step "start.sh tests" bash scripts/test-start-sh.sh
   run_step "docker socket tests" bash scripts/test-docker-sock.sh
   run_step "runner token tests" bash scripts/test-runner-token.sh
   run_step "build packaging tests" bash scripts/test-build-packaging.sh
