@@ -139,6 +139,8 @@ func TestDeleteKeepsProxyAfterInspectFailure(t *testing.T) {
 		case "DELETE /containers/proxy-1":
 			w.WriteHeader(http.StatusConflict)
 			_, _ = w.Write([]byte(`{"message":"container is marked for removal"}`))
+		case "GET /networks/net-1":
+			w.WriteHeader(http.StatusNotFound)
 		case "GET /containers/proxy-1/json":
 			if polls.Add(1) == 1 {
 				w.WriteHeader(http.StatusForbidden)

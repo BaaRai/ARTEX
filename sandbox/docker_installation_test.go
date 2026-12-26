@@ -293,6 +293,55 @@ func TestCommandFailsWhileItsContainerNamesCannotBeInspected(t *testing.T) {
 	}
 }
 
+// Deleting a task removes its network by ID, and neither another installation's
+// network of the same name nor anything after a failed inspect.
+func TestDeleteRemovesOnlyItsOwnNetwork(t *testing.T) {
+	const name = "artex-task-7"
+	for _, tc := range []struct {
+		name    string
+		code    int
+		labels  map[string]string
+		removed bool
+		wantErr bool
+	}{
+		{"own", 200, ownedBy(testInstallation, "7", ""), true, false},
+		{"from before the label", 200, ownedBy("", "7", ""), true, false},
+		{"other installation", 200, ownedBy("installation-b", "7", ""), false, false},
+		{"not the runner's", 200, nil, false, false},
+		{"gone", 404, nil, false, false},
+		{"unavailable", 503, nil, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var removed []string
+			b := newFakeDockerBackendWithConfig(t, DockerConfig{AuditRoot: t.TempDir()}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodDelete {
+					mu.Lock()
+					removed = append(removed, r.URL.Path)
+					mu.Unlock()
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+				w.WriteHeader(tc.code)
+				_ = json.NewEncoder(w).Encode(map[string]any{"Id": "net-id", "Labels": tc.labels})
+			}))
+			b.installID = testInstallation
+			seedTask(b, "7", "", "", name)
+			if err := b.Delete(t.Context(), "7"); (err != nil) != tc.wantErr {
+				t.Errorf("Delete = %v, want an error: %v", err, tc.wantErr)
+			}
+			if tracked := b.tasks["7"] != nil; tracked != tc.wantErr {
+				t.Errorf("task still tracked: %v, want %v", tracked, tc.wantErr)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if tc.removed != slices.Equal(removed, []string{"/networks/net-id"}) || (!tc.removed && len(removed) != 0) {
+				t.Errorf("removed %v, want the network by ID: %v", removed, tc.removed)
+			}
+		})
+	}
+}
+
 // A create that hits a container from before the label reclaims the name only
 // from this installation's own.
 func TestCreateConflictWithAnUnlabelledHolder(t *testing.T) {

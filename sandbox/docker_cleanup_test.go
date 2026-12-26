@@ -112,6 +112,10 @@ func (f *fakeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
+	case r.Method == http.MethodGet && strings.HasPrefix(p, "/networks/"):
+		name := strings.TrimPrefix(p, "/networks/")
+		_ = json.NewEncoder(w).Encode(map[string]any{"Id": name, "Internal": true, "Driver": "bridge", "Options": fakeIsolatedBridgeOptions(),
+			"Labels": map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: strings.TrimPrefix(name, "artex-task-")}})
 	case r.Method == http.MethodDelete && strings.HasPrefix(p, "/networks/"):
 		if f.requireWorkerRemoval && !f.seen("DELETE /containers/worker-1") {
 			http.Error(w, "network has active endpoints", http.StatusForbidden)

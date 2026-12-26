@@ -3043,7 +3043,7 @@ func (b *DockerBackend) deleteTask(ctx context.Context, taskID, generation strin
 	} else {
 		tc.proxyID = ""
 	}
-	if err := b.removeNetwork(cctx, tc.netName); err != nil {
+	if err := b.removeTaskNetwork(cctx, tc.netName); err != nil {
 		errs = append(errs, err)
 	} else {
 		tc.netName = ""

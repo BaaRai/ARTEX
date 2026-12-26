@@ -119,6 +119,44 @@ func (b *DockerBackend) removeContainerNamed(ctx context.Context, name, bind str
 	return b.removeContainer(ctx, info.ID)
 }
 
+// removeTaskNetwork removes a task's network, given by name or ID, by its ID.
+// A network that the runner did not create, or that another installation did,
+// stays: the task has none then. As in removeContainerNamed, only a 404 proves
+// that there is none, and any other failed inspect removes nothing.
+func (b *DockerBackend) removeTaskNetwork(ctx context.Context, ref string) error {
+	if ref == "" {
+		return nil
+	}
+	resp, err := b.dockerDo(ctx, http.MethodGet, "/networks/"+url.PathEscape(ref), nil)
+	if err != nil {
+		return fmt.Errorf("inspect network %s before removal: %w", ref, err)
+	}
+	defer drainClose(resp)
+	if resp.StatusCode == http.StatusNotFound {
+		return nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("inspect network %s before removal: HTTP %d", ref, resp.StatusCode)
+	}
+	var info struct {
+		ID     string `json:"Id"`
+		Labels map[string]string
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
+		return fmt.Errorf("inspect network %s before removal: %w", ref, err)
+	}
+	if info.ID == "" {
+		return fmt.Errorf("inspect network %s before removal: the answer has no network ID", ref)
+	}
+	if info.Labels[LabelManagedBy] != ManagedByRunner {
+		return nil
+	}
+	if other, err := b.ofOtherInstallation(ctx, info.Labels); err != nil || other {
+		return err
+	}
+	return b.removeNetwork(ctx, info.ID)
+}
+
 // attributedTaskIDs lists the tracked tasks that are known to be this
 // installation's, and the others. Those have an old worker, or nothing but
 // objects that Recover found, without LabelInstallation, and could be another

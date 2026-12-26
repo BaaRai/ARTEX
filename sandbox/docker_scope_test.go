@@ -564,7 +564,7 @@ func TestDockerBackendRecoversFromFailedFirstProxyInspect(t *testing.T) {
 					case "GET /containers/json":
 						_ = json.NewEncoder(w).Encode([]map[string]any{{"Id": proxyID, "Labels": labels}})
 					case "GET /networks/artex-task-11":
-						_ = json.NewEncoder(w).Encode(map[string]any{"Internal": true, "Driver": "bridge", "Options": fakeIsolatedBridgeOptions(), "Labels": labels})
+						_ = json.NewEncoder(w).Encode(map[string]any{"Id": "net-11", "Internal": true, "Driver": "bridge", "Options": fakeIsolatedBridgeOptions(), "Labels": labels})
 					case "GET /networks/egress-net":
 						_, _ = w.Write([]byte("{}"))
 					case "GET /networks":
