@@ -2794,8 +2794,10 @@ func (m *Manager) List() []*Task {
 }
 
 // Notify signals that the asset/exploration graph changed (debounced consumer
-// wakes the planner). Non-blocking.
+// wakes the planner). Non-blocking. The change may be an intent that is open again, so
+// it also wakes the idle workers.
 func (t *Task) Notify() {
+	t.Store.WakeWorkers()
 	select {
 	case t.notify <- struct{}{}:
 	default:

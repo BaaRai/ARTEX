@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -202,6 +203,9 @@ func (d *DB) TokenDailyAll(days int) ([]DailyTokenBucket, error) {
 type ExplorationStore struct {
 	db    *DB
 	expID int64
+
+	wakeMu sync.Mutex
+	wake   chan struct{} // see IntentWake
 }
 
 // CreateExploration creates a new exploration root and returns its id.
