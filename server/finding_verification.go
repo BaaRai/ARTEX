@@ -44,6 +44,8 @@ type boundBody struct {
 	restrictOutput bool
 	truncated      bool // body was longer than verificationReadCap
 	nonText        bool // binary or non-UTF-8 content: never claimed as a match
+	// messages are those of a WebSocket or SSE exchange (stream_evidence.go).
+	messages []string
 }
 
 // normalizeEvidenceText trims and collapses every run of whitespace to one space.
@@ -66,7 +68,7 @@ func decodeEvidenceBody(respHead string, raw []byte, limit int) (out []byte, tru
 		}
 		for v := range strings.SplitSeq(value, ",") {
 			switch v = strings.ToLower(strings.TrimSpace(v)); v {
-			case "", "identity":
+			case "", "identity", "none": // streaming servers send "none" to keep proxies from compressing
 			case "gzip", "deflate", "br":
 				if coding != "" {
 					return nil, false, fmt.Errorf("unsupported content-encoding: more than one compressed layer")
@@ -141,6 +143,7 @@ func readBoundResponse(store *evidence.Store, snap db.TrafficEvidenceSnapshot) (
 		return bb, nil
 	}
 	bb.text = normalizeEvidenceText(string(raw))
+	bb.messages = streamMessages(snap, raw)
 	return bb, nil
 }
 
@@ -262,6 +265,11 @@ func assessBoundQuotes(quotes []string, bodies []boundBody) (status, note string
 				return db.VerificationNotAssessed, "evidence read incomplete: quote not found within read cap of bound evidence"
 			}
 		}
+		for _, bb := range bodies {
+			if len(bb.messages) > 0 && strings.HasPrefix(nq, "hex:") {
+				return db.VerificationUnverified, "a binary message is no text evidence"
+			}
+		}
 		return db.VerificationUnverified, "quote not found in bound evidence: " + shortQuote(q)
 	}
 	return db.VerificationVerified, ""
@@ -288,6 +296,9 @@ func classifyBoundBody(snap db.TrafficEvidenceSnapshot, body boundBody) boundCla
 	}
 	if body.nonText {
 		return boundClaim{}
+	}
+	if len(body.messages) > 0 {
+		return streamClaim(snap, body.messages)
 	}
 	// A truncated body can still hold a complete JSON object when padding
 	// after it is what reached the read cap. Unmarshal decides whether the
