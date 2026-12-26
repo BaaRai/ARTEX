@@ -89,3 +89,61 @@ func TestTaskLessonsProvenanceGate(t *testing.T) {
 		t.Fatalf("dream lesson %q was not selected after a finding corroborated it", cueDream)
 	}
 }
+
+// TestInjectionGatesDoNotAffectOperatorReads guards the split between the
+// injection-gated path and the operator read path: the staleness/provenance
+// gates must apply ONLY to injection, never to TaskLessons, which backs the
+// operator-facing read endpoint. Same lesson, same task, so the gate is the
+// only variable — read returns it (positive), injection holds it out (negative).
+func TestInjectionGatesDoNotAffectOperatorReads(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { d.Close() })
+	stamp := time.Now().UnixNano()
+
+	task, err := d.CreateTaskWithOptions("rsi read-vs-inject", "goal", TaskCreateOptions{
+		Name: fmt.Sprintf("rsi-rvi-%d", stamp)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cleanupErr(t, "rvi task", d.DeleteTask(task.ID)) })
+
+	cue := fmt.Sprintf("rvi-dream-%d", stamp)
+	var lessonID int64
+	if err := d.QueryRow(`INSERT INTO rsi_lessons(dedupe_key,kind,cue,action)
+		VALUES ($1,'positive',$2,'act') RETURNING id`, cue, cue).Scan(&lessonID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cleanupExec(t, d, `DELETE FROM rsi_lessons WHERE id=$1`, lessonID) })
+	// Dream-only evidence: uncorroborated, so injection must hold it out.
+	if _, err := d.Exec(`INSERT INTO rsi_lesson_evidence(lesson_id,source_kind,source_id,detail,grounded_evidence_version)
+		VALUES ($1,'dream',888001,'e',0)`, lessonID); err != nil {
+		t.Fatal(err)
+	}
+
+	has := func(ls []Lesson) bool {
+		for _, l := range ls {
+			if l.ID == lessonID {
+				return true
+			}
+		}
+		return false
+	}
+
+	read, err := d.TaskLessons(t.Context(), task.ID, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !has(read) {
+		t.Fatalf("operator read (TaskLessons) did not return dream-only lesson %d; injection gates leaked into reads", lessonID)
+	}
+	inj, err := d.TaskLessonsForInjection(t.Context(), task.ID, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if has(inj) {
+		t.Fatalf("injection (TaskLessonsForInjection) returned uncorroborated dream-only lesson %d; provenance gate not applied", lessonID)
+	}
+}
