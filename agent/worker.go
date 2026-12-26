@@ -692,6 +692,7 @@ func renderWorkerGraphOverview(data map[string]any, env dataEnvelope) string {
 	delete(data, "host_cooldowns")
 	delete(data, "host_budget")
 	delete(data, "source_exposure")
+	delete(data, "attack_state") // hostStateBlock gives the part about its hosts
 	if digests, ok := data["cold_digests"].([]map[string]any); ok {
 		for _, digest := range digests {
 			if body, ok := digest["body"].(string); ok && len([]rune(body)) > 300 {
@@ -850,6 +851,13 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		}
 	}
 	overview += deadEndsBlock(ts, workerEnv)
+	if state := tsx.hostStateBlock(ctx, intent, workerEnv); state != "" {
+		if strings.TrimSpace(overview) == "" {
+			overview = workerEnv.intro() + state
+		} else {
+			overview += state
+		}
+	}
 	staticPart, dynamicTail := workerSystemParts(w.proxyAddr, w.proxyCACert, w.workDir, runDir)
 	staticPart += workerSearchNotice(staticPart, tools)
 	dynamicTail += toolAvailabilityBlock(ctx)
