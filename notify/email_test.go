@@ -427,6 +427,9 @@ func TestEmailSendAuthInterruptAndTimeoutRetryable(t *testing.T) {
 		defer cancel()
 		cfg := emailCfg(t, f, map[string]any{"username": "artex", "password": "pw"})
 		kept, sendErr := (emailChannel{}).Send(ctx, cfg, singleMsg())
+		if !f.sawCommand("AUTH PLAIN") {
+			t.Fatal("fixture never received AUTH PLAIN before the deadline")
+		}
 		if kept != 0 || !errors.Is(sendErr, context.DeadlineExceeded) || IsPermanent(sendErr) {
 			t.Fatalf("timed-out AUTH PLAIN must be retryable deadline exceeded, got kept=%d err=%v (permanent=%v)", kept, sendErr, IsPermanent(sendErr))
 		}
@@ -457,6 +460,9 @@ func TestEmailSendAuthInterruptAndTimeoutRetryable(t *testing.T) {
 		defer cancel()
 		cfg := emailCfg(t, f, map[string]any{"username": "artex", "password": "pw"})
 		kept, sendErr := (emailChannel{}).Send(ctx, cfg, singleMsg())
+		if !f.sawCommand("Password:") {
+			t.Fatal("fixture never received the AUTH LOGIN password response before the deadline")
+		}
 		if kept != 0 || !errors.Is(sendErr, context.DeadlineExceeded) || IsPermanent(sendErr) {
 			t.Fatalf("timed-out AUTH LOGIN must be retryable deadline exceeded, got kept=%d err=%v (permanent=%v)", kept, sendErr, IsPermanent(sendErr))
 		}
