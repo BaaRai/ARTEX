@@ -11,6 +11,14 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Least privilege by default: the jobs below only check out and test.
+# A job that needs more, or less, declares its own permissions, which
+# replace this block (changes and migration-overlap also read pull
+# requests; the go gate needs nothing at all). Without this block the
+# jobs without one inherit the repository default token permissions.
+permissions:
+  contents: read
+
 jobs:
   # Which areas a pull request, or a push to main, changes. Each job below runs
   # only for its area; a manual run, and any failure of this job, run every job.
