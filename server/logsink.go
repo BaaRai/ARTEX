@@ -20,8 +20,8 @@ type LogLine struct {
 	Seq   int64  `json:"seq"`
 	DBID  int64  `json:"db_id,omitempty"` // server_logs.id; 0 for pre-persistence entries
 	TS    string `json:"ts"`              // when it was printed; the same value live and restored, so it identifies the line
-	Level string `json:"level"` // info | warn | error
-	Tag   string `json:"tag"`   // the leading [tag] (pg / planner / activity / …), if any
+	Level string `json:"level"`           // info | warn | error
+	Tag   string `json:"tag"`             // the leading [tag] (pg / planner / activity / …), if any
 	Text  string `json:"text"`
 
 	at time.Time // TS, as stored in server_logs.created_at
