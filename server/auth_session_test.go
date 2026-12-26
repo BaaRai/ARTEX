@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -778,7 +777,7 @@ func TestChangePasswordStoreErrorIs503(t *testing.T) {
 
 // An open log stream closes once its session is signed out.
 func TestStreamLogsStopsAfterLogout(t *testing.T) {
-	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: newMemSessions()}
+	s := &Server{ctx: t.Context(), jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: newMemSessions()}
 	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), artexUser(t, s), 0)
 	if err != nil {
 		t.Fatal(err)
@@ -964,9 +963,7 @@ func TestStreamActivityStopsAfterLogout(t *testing.T) {
 	if id, err := strconv.ParseInt(task.ID, 10, 64); err == nil {
 		t.Cleanup(func() { _ = m.pg.DeleteTask(id) })
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: newMemSessions()}
+	s := &Server{m: m, engine: NewEngine(m), ctx: t.Context(), jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: newMemSessions()}
 	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), artexUser(t, s), 0)
 	if err != nil {
 		t.Fatal(err)
