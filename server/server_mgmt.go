@@ -976,6 +976,10 @@ func (s *Server) pgUpdateTool(w http.ResponseWriter, r *http.Request) {
 	}
 	agents, _ := json.Marshal(body.Agents)
 	if err := pg.UpdateTool(key, body.Description, body.Schema, agents, body.Enabled); err != nil {
+		if errors.Is(err, db.ErrInvalidToolSchema) {
+			writeErr(w, 400, err.Error())
+			return
+		}
 		writeErr(w, 500, err.Error())
 		return
 	}
@@ -2715,6 +2719,13 @@ func sameRedirectHost(a, b *url.URL) bool {
 	return ha != "" && ha == hb
 }
 
+// Addresses a container runtime gives its host that the checks below would
+// refuse. An allow-listed endpoint may resolve to one. Add single addresses
+// only, never a range.
+var modelHostGatewayAddrs = []netip.Addr{
+	netip.MustParseAddr("0.250.250.254"), // OrbStack host.docker.internal
+}
+
 // Ranges that are not public Internet addresses and that
 // intercept.IsNonPublicAddr does not cover. The shared ones are in use on
 // private networks (overlay networks, fake-IP resolvers), so an allow-listed
@@ -2776,7 +2787,8 @@ func (s *Server) isBlockedModelAddr(addr netip.Addr, allowPrivate bool) bool {
 		// unique-local private addresses, or the shared ranges above, but never
 		// link-local, unspecified, multicast, reserved, or instance-metadata
 		// addresses (such as 169.254.169.254, 100.100.100.200 or fd00:ec2::254).
-		if addr.IsLoopback() {
+		// The listed host gateway addresses are allowed too.
+		if addr.IsLoopback() || slices.Contains(modelHostGatewayAddrs, addr) {
 			return false
 		}
 		if (addr.IsPrivate() || shared) && intercept.ValidateExemptionHost(addr.String()) == nil {

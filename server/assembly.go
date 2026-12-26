@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -64,8 +63,12 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 		// the Skill meta-tool or MCP execution tools (it dispatches via spawn_task
 		// and manages skills/MCP through platform tools instead). ---
 		var reg *skill.Registry
-		var closers []io.Closer
+		clients := &mcpClients{}
+		// Connections that are made on demand end with the run.
+		runCtx, endRun := context.WithCancel(ctx)
 		serverTools := map[string][]string{} // server name → its tool names
+		// The same for the servers that wait for their skill.
+		lazyServers := map[string][]*lazyMCP{}
 		var allNames, globalNames []string
 		globalSet := map[string]bool{}
 		if agentKey != "auto" {
@@ -103,7 +106,8 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 			// --- mcp: connect enabled servers that are directly visible to this agent
 			// OR skill-gated (named in a visible skill's mcps field). Directly-visible
 			// and NOT gated → global (unlocked from session start). Skill-gated →
-			// deferred until that skill is invoked (regardless of direct visibility).
+			// deferred until that skill is invoked (regardless of direct visibility),
+			// and connected only then if the cache knows its tools.
 			mcpIDs, _ := pg.AgentVisible(a.ID, "mcp")
 			want := idSet(mcpIDs)
 			all, _ := pg.ListMCP()
@@ -115,6 +119,19 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 				skillGated := gated[mcpGateKey(m.Name)]
 				if !directVisible && !skillGated {
 					continue // neither directly visible nor referenced by a visible skill
+				}
+				// The browser stays out: it is prepared per run below, and a clean room
+				// reads the presence of its tools as a working browser.
+				if skillGated && m.Name != browserMCPName {
+					if l := newLazyMCP(runCtx, pg, m, priv, clients); l != nil {
+						for _, t := range l.tools {
+							extra = append(extra, t)
+							allNames = append(allNames, t.Name())
+						}
+						k := mcpGateKey(m.Name)
+						lazyServers[k] = append(lazyServers[k], l)
+						continue
+					}
 				}
 				// The browser MCP drives the shared browser the operator can watch and
 				// take over, instead of a private headless one (sharedbrowser.go).
@@ -177,7 +194,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 					_ = pg.UpdateMCPHealth(m.ID, false, "connect: "+err.Error())
 					continue
 				}
-				closers = append(closers, cl)
+				clients.add(cl)
 				ts, err := cl.Tools(ctx)
 				if err != nil {
 					handleMCPToolsListError(m, err, pg.UpdateMCPHealth, logMCPFailure, log.Printf)
@@ -216,16 +233,33 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 		// Shared call-gate: global MCP tools are unlocked from the start; skill-gated
 		// ones are unlocked when their skill loads (or replayed from history — C2).
 		unlock := actool.NewUnlockSet(globalNames...)
+		unlockMCPs := func(s skill.Skill, retry bool) (names, down []string) {
+			seen := map[string]bool{}
+			for _, srv := range s.MCPs {
+				k := mcpGateKey(srv)
+				if seen[k] {
+					continue
+				}
+				seen[k] = true
+				names = append(names, serverTools[k]...)
+				for _, l := range lazyServers[k] {
+					live, ok := l.open(retry)
+					if !ok {
+						down = append(down, l.row.Name)
+					}
+					names = append(names, live...)
+				}
+			}
+			unlock.Add(names...)
+			return names, down
+		}
+		// History replay: a server that is down costs one attempt, not one per call.
 		unlockSkill := func(skillName string) {
 			if reg == nil {
 				return
 			}
 			if s, ok := reg.Get(skillName); ok {
-				for _, srv := range s.MCPs {
-					if k := mcpGateKey(srv); k != "" {
-						unlock.Add(serverTools[k]...)
-					}
-				}
+				unlockMCPs(s, false)
 			}
 		}
 
@@ -233,22 +267,23 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 		// (the ones not already in the global block).
 		if reg != nil {
 			reg.OnInvoke = func(s skill.Skill) string {
-				unlockSkill(s.Name)
+				names, down := unlockMCPs(s, true)
 				var reveal []string
-				for _, srv := range s.MCPs {
-					k := mcpGateKey(srv)
-					if k == "" {
-						continue
-					}
-					for _, n := range serverTools[k] {
-						if !globalSet[n] {
-							reveal = append(reveal, n)
-						}
+				for _, n := range names {
+					if !globalSet[n] {
+						reveal = append(reveal, n)
 					}
 				}
 				slices.Sort(reveal)
 				reveal = slices.Compact(reveal)
-				return actool.RenderDeferredToolsBlock(reveal)
+				var notes []string
+				if block := actool.RenderDeferredToolsBlock(reveal); block != "" {
+					notes = append(notes, block)
+				}
+				for _, server := range down {
+					notes = append(notes, mcpDownNote(server))
+				}
+				return strings.Join(notes, "\n\n")
 			}
 			// Attribution for the usage ledger: ToolAugment only gets (ctx, agentKey),
 			// so the run's task/session ids ride in on the ctx (agent.RunInfo). Read it
@@ -282,9 +317,8 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 		}
 
 		cleanup := func() {
-			for _, c := range closers {
-				_ = c.Close()
-			}
+			endRun()
+			clients.closeAll()
 			for _, rev := range browserRevokes {
 				rev()
 			}

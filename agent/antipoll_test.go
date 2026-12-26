@@ -483,3 +483,25 @@ func TestPollLoopExtraConfig(t *testing.T) {
 		}
 	})
 }
+
+// A specialised built-in tool counts as in a direct call when it is deferred: a
+// wait for a Ghidra job is no poll of the target.
+func TestPollLoopDeferredBuiltinTools(t *testing.T) {
+	setPollDefaults(t)
+	for _, name := range []string{"ghidra_job", "ingest_scan_output", "traffic_object_flow", "cve_lookup"} {
+		direct, wrapped := classifyPollCall(name, `{"job_id":"j1"}`), classifyPollCall("ExecuteExtraTool", extraCall(name, map[string]string{"job_id": "j1"}))
+		if !direct.reset || wrapped != direct {
+			t.Errorf("%s: wrapped = %#v, direct = %#v, want a reset for both", name, wrapped, direct)
+		}
+	}
+	// Custom tools keep their handling, also those that share the prefix of a built-in group.
+	for _, name := range []string{"ghidra_acme", "acme_job"} {
+		if call := classifyPollCall("ExecuteExtraTool", extraCall(name, map[string]string{"job_id": "j1"})); call.reset || call.sig == "" {
+			t.Errorf("%s: wrapped = %#v, want a poll", name, call)
+		}
+	}
+	t.Setenv("ARTEX_ANTIPOLL_EXTRA_TOOLS", "ghidra_*")
+	if call := classifyPollCall("ExecuteExtraTool", extraCall("ghidra_job", map[string]string{"job_id": "j1"})); call.reset {
+		t.Error("the operator's list of extra poll tools must keep counting")
+	}
+}

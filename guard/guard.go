@@ -270,16 +270,22 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string, d
 		d.consider(dec, ev.ToolName, ev.Input, ok)
 	}
 	if rules {
-		if dec, ok := g.interceptor.Match(ev.ToolName, ev.Input); ok {
-			d.consider(dec, ev.ToolName, ev.Input, true)
-		} else if !d.ok && !intercept.ToolOwnsFallbackJudge(ev.ToolName) {
-			// No rule matched. Ask the LLM fallback judge (if enabled); when it is off
-			// or unwired, keep current behavior and allow. Tools that own their
-			// permission review (path_access) skip this generic judge: their
-			// implementation decides after validating the request.
-			dec, _ := g.interceptor.Judge(ctx, ev.ToolName, ev.Input)
-			d.consider(dec, ev.ToolName, ev.Input, true)
-		}
+		dec, ok := g.interceptor.Match(ev.ToolName, ev.Input)
+		d.consider(dec, ev.ToolName, ev.Input, ok)
+	}
+	judged := rules
+	if innerRules && intercept.DeferrableBuiltin(innerTool) {
+		// A built-in tool is judged when the operator put it under the rules, no
+		// matter whether its schema is deferred.
+		judged = g.interceptor.IsToolEnabled(innerTool)
+	}
+	if judged && !d.ok && !intercept.ToolOwnsFallbackJudge(ev.ToolName) {
+		// No rule matched. Ask the LLM fallback judge (if enabled); when it is off
+		// or unwired, keep current behavior and allow. Tools that own their
+		// permission review (path_access) skip this generic judge: their
+		// implementation decides after validating the request.
+		dec, _ := g.interceptor.Judge(ctx, ev.ToolName, ev.Input)
+		d.consider(dec, ev.ToolName, ev.Input, true)
 	}
 	dec := d.dec
 	if dec.Action == "deny" {
