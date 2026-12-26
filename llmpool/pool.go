@@ -92,7 +92,7 @@ func (p *Pool) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[
 			var held []llm.StreamEvent // message_start events not yet passed on
 			var failed error
 			for ev, err := range m.Prov.Stream(ctx, req) {
-				if err != nil && !emitted && shouldFailover(ctx, err) {
+				if err != nil && !emitted && tryNext(ctx, lastErr, err) {
 					failed = err
 					break // safe window: nothing reached the caller yet
 				}
@@ -123,7 +123,9 @@ func (p *Pool) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[
 				p.health.RecordCall(ctx, m.ID, true, false, nil) // completed: Pass
 				return
 			}
-			lastErr = failed
+			if !tooLarge(lastErr) {
+				lastErr = failed
+			}
 			if tripped, msg := p.health.RecordCall(ctx, m.ID, true, false, failed); tripped {
 				slog.Warn("[llmpool] profile breaker tripped", "profile", m.Name, "model", m.Model, "reason", msg)
 			}
@@ -177,14 +179,16 @@ func (p *Pool) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Mes
 			p.health.RecordCall(ctx, m.ID, false, false, nil) // Pass
 			return msg, sr, total, nil
 		}
-		if !shouldFailover(ctx, err) {
+		if !tryNext(ctx, lastErr, err) {
 			// Non-failover error (e.g. ctx cancel, deterministic 4xx): surface as-is
 			// without tripping health. RecordCall clears state on provider 4xx
 			// responses while leaving breaker state untouched on ctx cancellation.
 			p.health.RecordCall(ctx, m.ID, false, false, err)
 			return llm.Message{}, "", total, err
 		}
-		lastErr = err
+		if !tooLarge(lastErr) {
+			lastErr = err
+		}
 		if tripped, msg := p.health.RecordCall(ctx, m.ID, false, false, err); tripped {
 			slog.Warn("[llmpool] profile breaker tripped", "profile", m.Name, "model", m.Model, "reason", msg)
 		}
@@ -255,6 +259,17 @@ func statusOf(err error) int {
 	return llmpolicy.HTTPStatus(err.Error())
 }
 
+// tooLarge reports a 413 from the endpoint or its gateway.
+func tooLarge(err error) bool { return err != nil && statusOf(err) == 413 }
+
+// tryNext reports whether the chain moves on after err. Once a profile has
+// answered 413 (last), a later failure of any kind only ends that attempt: the
+// caller must still get the 413, because the harness compacts the context on it
+// and the smaller request may then fit the profile that sent it.
+func tryNext(ctx context.Context, last, err error) bool {
+	return shouldFailover(ctx, err) || tooLarge(last) && !isContextErr(ctx, err)
+}
+
 // shouldFailover reports whether err justifies trying the next profile.
 //
 // Never fails over on context cancellation — that's the user stopping a task or a
@@ -297,6 +312,8 @@ func shouldFailover(ctx context.Context, err error) bool {
 		return isContentPolicyRefusal(err) || llmpolicy.IsQuotaExhaustedMessage(err.Error())
 	case code == 401, code == 402, code == 403, code == 404, code == 408, code == 429:
 		return true
+	case code == 413:
+		return true // the body limit belongs to this endpoint or its gateway; another profile may take the request
 	case code >= 500:
 		return true
 	}

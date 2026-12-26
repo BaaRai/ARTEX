@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/norma/compaction"
 	"github.com/Autumn-27/norma/llm"
 )
 
@@ -113,6 +114,61 @@ func TestFailoverOnNoCredit(t *testing.T) {
 	}
 	if a.calls != 1 || b.calls != 1 {
 		t.Fatalf("calls: a=%d b=%d, want 1/1", a.calls, b.calls)
+	}
+}
+
+// A 413 is about this request and this endpoint: the next profile gets the
+// request, and the one that refused it stays available for smaller ones.
+func TestFailoverOnRequestTooLarge(t *testing.T) {
+	a, b := failProv("a", 413), okProv("b", "hello")
+	p := New([]*Member{member(1, "a", 10, a), member(2, "b", 5, b)}, NewRegistry(nil, nil))
+
+	for i := range 5 {
+		got, err := drain(p.Stream(context.Background(), llm.CompletionRequest{}))
+		if err != nil || got != "hello" {
+			t.Fatalf("stream %d = %q, %v, want the second profile's answer", i+1, got, err)
+		}
+		msg, _, _, err := p.Complete(context.Background(), llm.CompletionRequest{})
+		if err != nil || len(msg.Content) != 1 || msg.Content[0].Text != "hello" {
+			t.Fatalf("complete %d = %+v, %v, want the second profile's answer", i+1, msg, err)
+		}
+	}
+	if st := p.health.Get(1); st.Open() || st.Fails != 0 {
+		t.Fatalf("state = %+v after 413 answers, want the profile untouched", st)
+	}
+
+	// Nor does a 413 clear the failures that the profile already has.
+	p.health.Trip(1, "seed", false)
+	p.health.Trip(1, "seed", false)
+	if _, err := drain(p.Stream(context.Background(), llm.CompletionRequest{})); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := p.Complete(context.Background(), llm.CompletionRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	if st := p.health.Get(1); st.Open() || st.Fails != 2 {
+		t.Fatalf("state = %+v after 413 answers, want the 2 failures from before", st)
+	}
+}
+
+// When no profile takes the request, the 413 must survive a later failure of
+// another kind: it is what makes the harness compact the context and try again.
+// A 400 does not fail over by itself, but it must not hide the 413 either.
+func TestExhaustedChainKeepsRequestTooLarge(t *testing.T) {
+	for _, later := range []int{503, 400} {
+		p := New([]*Member{
+			member(1, "a", 10, failProv("a", 413)),
+			member(2, "b", 5, failProv("b", later)),
+		}, NewRegistry(nil, nil))
+
+		_, err := drain(p.Stream(context.Background(), llm.CompletionRequest{}))
+		if !errors.Is(err, ErrExhausted) || !compaction.IsOverflow(err) {
+			t.Errorf("413 then %d: stream err = %v, want an exhausted chain that reports the 413", later, err)
+		}
+		_, _, _, err = p.Complete(context.Background(), llm.CompletionRequest{})
+		if !errors.Is(err, ErrExhausted) || !compaction.IsOverflow(err) {
+			t.Errorf("413 then %d: complete err = %v, want an exhausted chain that reports the 413", later, err)
+		}
 	}
 }
 
@@ -310,7 +366,7 @@ func TestShouldFailoverByStatus(t *testing.T) {
 	}{
 		{400, false}, // bad/over-long request fails identically everywhere
 		{401, true}, {402, true}, {403, true}, {404, true},
-		{408, true}, {429, true}, {500, true}, {503, true},
+		{408, true}, {413, true}, {429, true}, {500, true}, {503, true},
 		{200, false},
 	}
 	for _, c := range cases {
