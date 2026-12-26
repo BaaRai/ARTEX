@@ -37,8 +37,43 @@ func TestRetargetGoalSuffixMatchesWholeHostOnly(t *testing.T) {
 		{"scan the app", "scan the app [Target: http://10.0.0.1/]"},
 	}
 	for _, c := range cases {
-		if got := retargetGoal(c.goal, "10.0.0.9", "10.0.0.1", "http://10.0.0.1/"); got != c.want {
+		if got := retargetGoal(c.goal, "10.0.0.9", "10.0.0.1", "", "", "http://10.0.0.1/"); got != c.want {
 			t.Errorf("retargetGoal(%q) = %q, want %q", c.goal, got, c.want)
 		}
+	}
+}
+
+func TestRetargetGoalFollowsThePort(t *testing.T) {
+	cases := []struct{ goal, oldHost, newHost, newPort, newURL, want string }{
+		{"http://127.0.0.1:31001/login", "127.0.0.1", "127.0.0.1", "31002", "http://127.0.0.1:31002", "http://127.0.0.1:31002/login"},
+		{"http://old.test:31001/ and old.test:31001.", "old.test", "new.test", "31002", "http://new.test:31002", "http://new.test:31002/ and new.test:31002."},
+		{"http://old.test:8080/a", "old.test", "new.test", "", "http://new.test", "http://new.test/a"},
+		{"http://[fe80::1]:80/", "fe80::1", "fe80::2", "81", "http://[fe80::2]:81", "http://[fe80::2]:81/"},
+		{"http://old.test/a", "old.test", "new.test", "81", "http://new.test:81", "http://new.test/a [Target: http://new.test:81]"},
+		{"old.test:80 and old.test:22", "old.test", "new.test", "81", "http://new.test:81", "new.test:80 and new.test:22 [Target: http://new.test:81]"},
+		{"new.test:80 and new.test:22 [Target: http://new.test:81]", "new.test", "new.test", "81", "http://new.test:81", "new.test:80 and new.test:22 [Target: http://new.test:81]"},
+		{"scan old.test:80,443", "old.test", "new.test", "81", "http://new.test:81", "scan new.test:80,443 [Target: http://new.test:81]"},
+		{"scan old.test:80-90", "old.test", "new.test", "81", "http://new.test:81", "scan new.test:80-90 [Target: http://new.test:81]"},
+		{"new.test:80 and new.test:22 [Target: http://new.test:81]", "new.test", "new.test", "82", "http://new.test:82", "new.test:80 and new.test:22 [Target: http://new.test:82]"},
+		{"new.test:80 and new.test:22 [Target: http://new.test:81] [Target: http://new.test:82]", "new.test", "new.test", "81", "http://new.test:81", "new.test:80 and new.test:22 [Target: http://new.test:81]"},
+		{"scan the app [Target: http://[fe80::1]:80/]", "fe80::1", "fe80::2", "81", "http://[fe80::2]:81/", "scan the app [Target: http://[fe80::2]:81/]"},
+		{"scan old.test:80 [Target: http://other.test:9]", "old.test", "new.test", "81", "http://new.test:81", "scan new.test:81 [Target: http://other.test:9]"},
+		{"scan new.test:80,443 [Target: http://old.test/]", "old.test", "new.test", "", "http://new.test/", "scan new.test:80,443 [Target: http://new.test/]"},
+		{"scan old.test:80, 443", "old.test", "new.test", "81", "http://new.test:81", "scan new.test:80, 443 [Target: http://new.test:81]"},
+		{"scan old.test.:80/a", "old.test", "new.test", "81", "http://new.test:81", "scan new.test.:81/a"},
+		{"scan old.test:80, then report", "old.test", "new.test", "81", "http://new.test:81", "scan new.test:81, then report"},
+		{"scan old.test:31001 [Target: http://old.test:31001]", "old.test", "old.test", "5", "http://old.test:5", "scan old.test:5"},
+	}
+	for _, c := range cases {
+		if got := retargetGoal(c.goal, c.oldHost, c.newHost, goalPort(c.goal, c.oldHost), c.newPort, c.newURL); got != c.want {
+			t.Errorf("retarget %q to %s = %q, want %q", c.goal, c.newURL, got, c.want)
+		}
+	}
+	// Only the port of the retired target moves.
+	if got, _ := retargetText("not old.test:22, only old.test:80", "old.test", "new.test", "80", "81"); got != "not new.test:22, only new.test:81" {
+		t.Errorf("constraint = %q", got)
+	}
+	if got, _ := retargetText("only old.test:80,443", "old.test", "new.test", "80", "81"); got != "only new.test:80,443" {
+		t.Errorf("port list = %q", got)
 	}
 }
