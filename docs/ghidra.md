@@ -17,9 +17,11 @@ are optional.
 Ghidra only analyzes a file uploaded to its sidecar. With the host setup REA
 reads the shared data mount; the container image in `docs/MCP-CONTAINERS.md`
 runs the same server inside the task container. The REA flow described here is
-read-only. If Ghidra is not configured, the `ghidra` skill points to `rea` when
-that skill is present; if REA is not configured, Ghidra still covers native
-binaries.
+read-only. Pick one path per task: for a native binary, Ghidra directly is
+usually faster; for an APK/IPA with native code, REA can hand the native part
+to its Ghidra provider while still covering the managed and JavaScript side.
+If Ghidra is not configured, the `ghidra` skill points to `rea` when that skill
+is present; if REA is not configured, Ghidra still covers native binaries.
 
 ## Enabling it
 
