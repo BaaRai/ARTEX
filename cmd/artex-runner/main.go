@@ -28,6 +28,30 @@ func envOr(k, def string) string {
 	return def
 }
 
+// parseStartTiming reads the backend-independent start budget. An unset
+// deadline leaves starts unbounded, which is the behaviour a runner had before
+// the setting existed; only a value that is set and invalid is a hard error,
+// because a typo there would silently reintroduce the unbounded start.
+func parseStartTiming(get func(string) string) (sandbox.StartTiming, error) {
+	t := sandbox.StartTiming{Attempts: sandbox.DefaultStartAttempts}
+	if v := get(sandbox.EnvStartDeadline); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d <= 0 {
+			return sandbox.StartTiming{}, fmt.Errorf("%s: %q is not a positive duration", sandbox.EnvStartDeadline, v)
+		}
+		t.Deadline = d
+	}
+	if v := get(sandbox.EnvStartAttempts); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > sandbox.MaxStartAttempts {
+			return sandbox.StartTiming{}, fmt.Errorf("%s: %q is not an integer between 1 and %d",
+				sandbox.EnvStartAttempts, v, sandbox.MaxStartAttempts)
+		}
+		t.Attempts = n
+	}
+	return t, nil
+}
+
 // parseWorkerMemoryMiB returns zero to use the Docker default when the
 // setting is empty or invalid. Only invalid values produce a warning.
 func parseWorkerMemoryMiB(v string) int64 {
@@ -194,8 +218,15 @@ func buildBackend() (sandbox.Backend, error) {
 			log.Printf("[runner] %s is not set; ADB protocol traffic on configured endpoints will be refused", sandbox.EnvADBSerial)
 		}
 		captureUpstream := strings.TrimSpace(os.Getenv(sandbox.EnvCaptureUpstream))
-		log.Printf("[runner] backend=docker socket=%s adb_endpoints=%d adb_serial=%t", sock, len(adbEndpoints), adbSerial != "")
+		startTiming, err := parseStartTiming(func(k string) string { return strings.TrimSpace(os.Getenv(k)) })
+		if err != nil {
+			return nil, err
+		}
+		startTiming = startTiming.Normalize()
+		log.Printf("[runner] backend=docker socket=%s adb_endpoints=%d adb_serial=%t start_timeout=%s start_attempts=%d",
+			sock, len(adbEndpoints), adbSerial != "", startTiming.Deadline, startTiming.Attempts)
 		return sandbox.NewDockerBackend(sandbox.DockerConfig{
+			Start:             startTiming,
 			Landlock:          landlockMode,
 			SocketPath:        sock,
 			MCPProfiles:       profiles,

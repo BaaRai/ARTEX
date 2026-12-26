@@ -91,6 +91,14 @@ type KubeConfig struct {
 
 	PodReadyTimeout time.Duration
 
+	// StartDeadline bounds one pod-ready wait (create → scheduled → ready).
+	// Zero keeps PodReadyTimeout as the only bound, which is the behaviour of a
+	// runner that predates it. Set, the deadline is per attempt and a pod that
+	// is slow but not broken is retried rather than failed outright.
+	StartDeadline time.Duration
+	// StartAttempts is the total number of waits, so 2 retries once.
+	StartAttempts int
+
 	// PinNode, when set, schedules task pods onto that node (nodeAffinity on
 	// metadata.name). Needed when DataClaim is ReadWriteOnce: every pod mounting it
 	// must share a node.
@@ -444,6 +452,20 @@ func KubeConfigFromEnv() (KubeConfig, error) {
 			return KubeConfig{}, fmt.Errorf("ARTEX_KUBE_POD_READY_TIMEOUT: %q is not a positive duration", v)
 		}
 		cfg.PodReadyTimeout = d
+	}
+	if v := get(EnvStartDeadline); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d <= 0 {
+			return KubeConfig{}, fmt.Errorf("%s: %q is not a positive duration", EnvStartDeadline, v)
+		}
+		cfg.StartDeadline = d
+	}
+	if v := get(EnvStartAttempts); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > MaxStartAttempts {
+			return KubeConfig{}, fmt.Errorf("%s: %q is not an integer between 1 and %d", EnvStartAttempts, v, MaxStartAttempts)
+		}
+		cfg.StartAttempts = n
 	}
 	switch cfg.ImagePullPolicy {
 	case "", "Always", "IfNotPresent", "Never":
@@ -1107,6 +1129,44 @@ func (b *KubernetesBackend) applyPolicy(ctx context.Context, obj map[string]any)
 // waitPodReady polls until every container of the pod is ready. It fails fast on
 // image pull and container creation errors, crash loops and exited containers.
 func (b *KubernetesBackend) waitPodReady(ctx context.Context, name string) error {
+	// The pod-ready wait is the Kubernetes half of the same start path Docker
+	// bounds in startContainerStatus. StartDeadline keeps it configurable per
+	// attempt and StartAttempts allows one retry, so a node that is merely slow
+	// to schedule or pull is not reported as a dead intent.
+	timing := StartTiming{Deadline: b.cfg.StartDeadline, Attempts: b.cfg.StartAttempts}
+	if timing.Deadline > 0 {
+		return retryStart(ctx, timing, PhaseStart, name, b.podDetail(),
+			func(attemptCtx context.Context) error {
+				return b.waitPodReadyOnce(attemptCtx, name)
+			},
+			retryablePodStartFailure)
+	}
+	return b.waitPodReadyOnce(ctx, name)
+}
+
+// podDetail names the namespace the pod lives in, so a failing start says which
+// cluster scope the runner was looking at.
+func (b *KubernetesBackend) podDetail() string {
+	if b.cfg.Namespace == "" {
+		return ""
+	}
+	return "namespace=" + b.cfg.Namespace
+}
+
+// retryablePodStartFailure reports whether another wait can plausibly succeed.
+// A pod the scheduler or the puller rejected repeats itself, and a cancelled
+// caller is done, so neither is retried.
+func retryablePodStartFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	return true
+}
+
+func (b *KubernetesBackend) waitPodReadyOnce(ctx context.Context, name string) error {
 	ctx, cancel := context.WithTimeout(ctx, b.cfg.PodReadyTimeout)
 	defer cancel()
 	for {
