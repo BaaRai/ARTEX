@@ -49,8 +49,8 @@ type CompanyStore struct{ db *DB }
 var (
 	ErrCompanyNameConflict = errors.New("company name already exists")
 	ErrCompanyNotFound     = errors.New("company not found")
-	// ErrCompanyScopeForeign refuses an import into a scope that holds other rules.
-	ErrCompanyScopeForeign = errors.New("the company has a scope of its own")
+	// ErrCompanyNotImported refuses an import into a company that the import does not manage.
+	ErrCompanyNotImported = errors.New("the company is not managed by this import")
 )
 
 const (
@@ -341,27 +341,37 @@ func (s *CompanyStore) AddScopeInputs(companyID int64, inputs []ScopeInput, reas
 	return added, skipped, invalid, validationErrors
 }
 
-// AddImportedScope adds unapproved rules that come from another inventory. The name of such
-// a company is chosen there and can match one of the operator. Saving a company approves all
-// of its rules, so a company that has an approved rule or one with another reason is left
-// unchanged (ErrCompanyScopeForeign). The check runs under the lock of the insertion.
-func (s *CompanyStore) AddImportedScope(companyID int64, lines []string, reason string) (problems []string, err error) {
+// ImportCompany creates a company with unapproved rules from another inventory, or extends
+// one that an earlier import created. The name is chosen there and can match a company of the
+// operator, and saving a company approves the rules shown with it. So an existing company is
+// left unchanged (ErrCompanyNotImported) unless all of its rules, at least one, are
+// unapproved and have this reason. The check runs under the lock of the insertion.
+func (s *CompanyStore) ImportCompany(name string, lines []string, reason string) (problems []string, err error) {
 	inputs := make([]ScopeInput, 0, len(lines))
 	for _, line := range lines {
 		inputs = append(inputs, ScopeInput{Value: line})
 	}
-	_, _, _, problems, err = s.addScopeInputs(companyID, inputs, reason, false, func(tx *sql.Tx) error {
-		var foreign bool
+	_, _, _, _, problems, err = s.CreateCompanyWithScope(name, "", inputs, reason, false)
+	if !errors.Is(err, ErrCompanyNameConflict) {
+		return problems, err
+	}
+	company, err := s.GetCompanyByName(name)
+	if err != nil {
+		return nil, err
+	}
+	if company == nil { // deleted since the conflict
+		return nil, ErrCompanyNotFound
+	}
+	_, _, _, problems, err = s.addScopeInputs(company.ID, inputs, reason, false, func(tx *sql.Tx) error {
+		var imported bool
 		if err := tx.QueryRow(`
-SELECT EXISTS (
-    SELECT 1 FROM company_scope
-    WHERE company_id = $1 AND (approved_by_operator OR reason IS DISTINCT FROM $2)
-)`,
-			companyID, reason).Scan(&foreign); err != nil {
+SELECT COALESCE(bool_and(NOT approved_by_operator AND reason IS NOT DISTINCT FROM $2), FALSE)
+FROM company_scope WHERE company_id = $1`,
+			company.ID, reason).Scan(&imported); err != nil {
 			return err
 		}
-		if foreign {
-			return ErrCompanyScopeForeign
+		if !imported {
+			return ErrCompanyNotImported
 		}
 		return nil
 	})

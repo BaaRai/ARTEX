@@ -691,9 +691,8 @@ func (o *oasmSync) company(ctx context.Context, cs *db.CompanyStore, projectID s
 	if !ok {
 		return
 	}
-	companyID, err := cs.UpsertByName(name)
-	if err != nil {
-		o.warnings = append(o.warnings, fmt.Sprintf("failed to create company %s: %v", name, err))
+	if len(targets) == 0 {
+		o.warnings = append(o.warnings, fmt.Sprintf("project %s has no targets; no company created", name))
 		return
 	}
 	lines := make([]string, 0, len(targets))
@@ -702,13 +701,13 @@ func (o *oasmSync) company(ctx context.Context, cs *db.CompanyStore, projectID s
 	}
 	// Imported from OASM, not entered by the operator: until an operator approves the rules
 	// they neither attribute assets to the company nor grant sandbox egress.
-	problems, err := cs.AddImportedScope(companyID, lines, "oasm:"+name)
-	if errors.Is(err, db.ErrCompanyScopeForeign) {
-		o.warnings = append(o.warnings, fmt.Sprintf("company %s has a scope of its own; it was not changed", name))
+	problems, err := cs.ImportCompany(name, lines, "oasm:"+name)
+	if errors.Is(err, db.ErrCompanyNotImported) {
+		o.warnings = append(o.warnings, fmt.Sprintf("company %s already exists with a scope that is not managed by this sync; it was not changed", name))
 		return
 	}
 	if err != nil {
-		o.warnings = append(o.warnings, fmt.Sprintf("failed to write the scope of company %s: %v", name, err))
+		o.warnings = append(o.warnings, fmt.Sprintf("failed to import company %s: %v", name, err))
 		return
 	}
 	o.companies = append(o.companies, name)

@@ -581,7 +581,7 @@ func TestOASMSyncIngestsAssets(t *testing.T) {
 	}
 }
 
-func TestOASMSyncLeavesTheScopeOfAnOperatorAlone(t *testing.T) {
+func TestOASMSyncLeavesACompanyOfAnOperatorAlone(t *testing.T) {
 	s, _ := newOASMSyncServer(t)
 	fake := newFakeOASM(t)
 	oasmRequest(t, s.syncOASMDatasource, "POST", "/", map[string]string{"url": fake.URL, "api_key": oasmTestKey})
@@ -590,18 +590,23 @@ func TestOASMSyncLeavesTheScopeOfAnOperatorAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	sync := func(want int) {
+		t.Helper()
+		code, out, text := oasmRequest(t, s.syncOASMRun, "POST", "/", map[string]any{
+			"dimension": "project", "targets": []string{oasmTestProject}, "create_company": true,
+		})
+		if code != 200 || out["companies"] != nil || !strings.Contains(text, "it was not changed") {
+			t.Fatalf("sync: %d %s", code, text)
+		}
+		if scope, err := cs.GetScope(id); err != nil || len(scope) != want {
+			t.Fatalf("scope = %v err = %v, want %d rules", scope, err, want)
+		}
+	}
+	sync(0)
 	if added, _, _, problems := cs.AddScope(id, []string{"operator.example"}, "mine", true); added != 1 {
 		t.Fatalf("added = %d problems = %v", added, problems)
 	}
-	code, out, text := oasmRequest(t, s.syncOASMRun, "POST", "/", map[string]any{
-		"dimension": "project", "targets": []string{oasmTestProject}, "create_company": true,
-	})
-	if code != 200 || out["companies"] != nil || !strings.Contains(text, "scope of its own") {
-		t.Fatalf("sync: %d %s", code, text)
-	}
-	if scope, err := cs.GetScope(id); err != nil || len(scope) != 1 {
-		t.Fatalf("scope = %v err = %v, want only the rule of the operator", scope, err)
-	}
+	sync(1)
 }
 
 func TestOASMDatasourceResetsInsecureForAnotherURL(t *testing.T) {
