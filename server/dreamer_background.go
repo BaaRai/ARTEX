@@ -70,6 +70,114 @@ func dreamerCut(text string, runes, size int) string {
 	return strings.TrimSpace(text[:end]) + mark
 }
 
+// dreamerSecretPrefixSuffixLen returns the byte length of the longest non-empty
+// proper prefix of secret that is a suffix of text (0 if none), using the KMP
+// prefix function in O(len(secret)) time.
+func dreamerSecretPrefixSuffixLen(secret, text string) int {
+	if len(secret) <= 1 || len(text) == 0 {
+		return 0
+	}
+	// Only the final len(secret)-1 bytes of text can form a proper prefix of secret.
+	tail := text
+	if len(tail) >= len(secret) {
+		tail = tail[len(tail)-(len(secret)-1):]
+	}
+	pi := make([]int, len(secret)-1)
+	for i, j := 1, 0; i < len(pi); i++ {
+		for j > 0 && secret[i] != secret[j] {
+			j = pi[j-1]
+		}
+		if secret[i] == secret[j] {
+			j++
+		}
+		pi[i] = j
+	}
+	j := 0
+	for i := 0; i < len(tail); i++ {
+		for j > 0 && tail[i] != secret[j] {
+			j = pi[j-1]
+		}
+		if tail[i] == secret[j] {
+			j++
+		}
+	}
+	for j > 0 && !utf8.RuneStart(secret[j]) {
+		j = pi[j-1]
+	}
+	return j
+}
+
+// dreamerMaskSecrets masks every stored credential in text, normalizing CRLF
+// line endings first so multiline credentials match regardless of line-ending
+// style. When truncated is true, any trailing prefix of a stored credential
+// split by the SQL read boundary is also masked in the same span-merging pass
+// so no lines or fragments survive code omission or line trimming.
+func dreamerMaskSecrets(text string, secrets []string, truncated bool) string {
+	norm := strings.ReplaceAll(text, "\r\n", "\n")
+	if len(secrets) == 0 || norm == "" {
+		return norm
+	}
+	var spans [][2]int
+	var trailingCRNorm string
+	if truncated && strings.HasSuffix(norm, "\r") {
+		trailingCRNorm = norm[:len(norm)-1] + "\n"
+	}
+	for _, raw := range secrets {
+		s := strings.ReplaceAll(raw, "\r\n", "\n")
+		if s == "" {
+			continue
+		}
+		for from := 0; ; {
+			i := strings.Index(norm[from:], s)
+			if i < 0 {
+				break
+			}
+			spans = append(spans, [2]int{from + i, from + i + len(s)})
+			from += i + 1
+		}
+		if truncated {
+			k := dreamerSecretPrefixSuffixLen(s, norm)
+			if trailingCRNorm != "" {
+				k = max(k, dreamerSecretPrefixSuffixLen(s, trailingCRNorm))
+			}
+			if k > 0 {
+				spans = append(spans, [2]int{len(norm) - k, len(norm)})
+			}
+		}
+	}
+	if len(spans) == 0 {
+		return norm
+	}
+	slices.SortFunc(spans, func(a, b [2]int) int { return a[0] - b[0] })
+	var out strings.Builder
+	end := 0
+	for i, sp := range spans {
+		if i == 0 || sp[0] >= end {
+			out.WriteString(norm[end:sp[0]])
+			out.WriteString(chatbridge.Redacted)
+		}
+		end = max(end, sp[1])
+	}
+	out.WriteString(norm[end:])
+	return out.String()
+}
+
+// dreamerProjectActivityText cleans and bounds one activity text read with SQL
+// left(..., dreamerReadRunes), masking complete stored secrets and any partial
+// secret prefix split at the read boundary before code omission, marker
+// neutralisation, and trailing-line/tail trimming.
+func dreamerProjectActivityText(detail string, secrets []string) string {
+	truncated := utf8.RuneCountInString(detail) >= dreamerReadRunes
+	text := dreamerMaskSecrets(detail, secrets, truncated)
+	text = agent.NeutraliseDataMarker(chatbridge.SafeText(text, secrets, 0))
+	if truncated {
+		// The read can end inside a secret not in task_credentials (e.g. a
+		// pattern-matched token). Drop the final cleaned line or tail.
+		text = strings.ToValidUTF8(text[:max(strings.LastIndexByte(text, '\n'), len(text)-dreamerReadTail, 0)], "")
+	}
+	return dreamerCut(text, dreamerTextRunes, dreamerSourceBytes)
+}
+
 // dreamerRequestConfig prepares the per-pass provider config for Dreamer's JSON
 // reflection without changing the stored profile or task agents. A larger
 // profile output cap is kept. For OpenAI Chat Completions profiles that
@@ -435,13 +543,13 @@ func (s *Server) dreamerSnapshot(ctx context.Context, t *Task) (agent.DreamerSna
 	secrets := []string{}
 	for _, c := range creds {
 		if c.Password != "" {
-			secrets = append(secrets, c.Password)
+			secrets = append(secrets, strings.ReplaceAll(c.Password, "\r\n", "\n"))
 		}
 	}
 	// Cut only the result of clean: a cut before the masking could leave a part of
 	// a secret, and one before the neutralising could grow beyond the limits.
 	clean := func(text string) string {
-		text = chatbridge.MaskSecrets(text, secrets)
+		text = dreamerMaskSecrets(text, secrets, false)
 		return agent.NeutraliseDataMarker(chatbridge.SafeText(text, secrets, 0))
 	}
 	appendSource := func(source agent.DreamerSource, window int) bool {
@@ -486,13 +594,7 @@ ORDER BY a.id LIMIT 20`, t.ExpID, id, dreamerReadRunes)
 			if worker == "" {
 				worker = "activity"
 			}
-			text := clean(detail)
-			if utf8.RuneCountInString(detail) >= dreamerReadRunes {
-				// The read can end inside a secret, which is then not recognised.
-				// What is left of it stands in the last line.
-				text = strings.ToValidUTF8(text[:max(strings.LastIndexByte(text, '\n'), len(text)-dreamerReadTail, 0)], "")
-			}
-			text = dreamerCut(text, dreamerTextRunes, dreamerSourceBytes)
+			text := dreamerProjectActivityText(detail, secrets)
 			if !appendSource(agent.DreamerSource{TaskID: id, Kind: "activity", ID: record, Origin: worker, RecordedAt: at.Format(time.RFC3339Nano), Text: text}, dreamerActivityBytes) {
 				break
 			}
