@@ -242,8 +242,12 @@ func TestMCPStdioServeFullProtocolAndTools(t *testing.T) {
 	if !strings.Contains(lines[4], `home`) || strings.Contains(lines[4], `"isError":true`) {
 		t.Errorf("unexpected artex_list_companies response: %s", lines[4])
 	}
-	// Verify invalid company_id ("", "   ", "1&admin=true") on artex_list_tasks were rejected with isError:true and never hit HTTP server.
-	for _, idx := range []int{8, 9, 10} {
+	// Verify artex_list_tasks with {} succeeded without error.
+	if strings.Contains(lines[5], `"isError":true`) || !strings.Contains(lines[5], `\"active\":\"12\"`) {
+		t.Errorf("unexpected unfiltered artex_list_tasks response: %s", lines[5])
+	}
+	// Verify invalid company_id (null, "", "   ", "1&admin=true") on artex_list_tasks were rejected with isError:true and never hit HTTP server.
+	for _, idx := range []int{6, 8, 9, 10} {
 		if !strings.Contains(lines[idx], `"isError":true`) || !strings.Contains(lines[idx], "positive integer") {
 			t.Errorf("expected invalid company_id error at response %d, got %s", idx, lines[idx])
 		}
@@ -317,7 +321,6 @@ func TestMCPStdioServeFullProtocolAndTools(t *testing.T) {
 	wantPaths := []string{
 		"GET /api/health",
 		"GET /api/companies",
-		"GET /api/tasks",
 		"GET /api/tasks",
 		"GET /api/tasks?company=1",
 		"POST /api/tasks",
@@ -932,6 +935,7 @@ func TestCompanyToolsStrictValidationAndTruncation(t *testing.T) {
 			{name: "tasks_mixedcase_override", tool: "artex_list_tasks", args: json.RawMessage(`{"company_id":"1","COMPANY_ID":"2"}`), wantErr: "unknown field"},
 			{name: "tasks_duplicate_key", tool: "artex_list_tasks", args: json.RawMessage(`{"company_id":"1","company_id":"2"}`), wantErr: "duplicate field"},
 			{name: "tasks_unicode_duplicate_key", tool: "artex_list_tasks", args: json.RawMessage(`{"company_id":"1","\u0063ompany_id":"2"}`), wantErr: "duplicate field"},
+			{name: "tasks_null_company_id", tool: "artex_list_tasks", args: json.RawMessage(`{"company_id":null}`), wantErr: "positive integer"},
 			{name: "tasks_numeric_company_id", tool: "artex_list_tasks", args: json.RawMessage(`{"company_id":1}`), wantErr: "invalid arguments"},
 			{name: "tasks_int64_overflow_company_id", tool: "artex_list_tasks", args: json.RawMessage(`{"company_id":"9223372036854775808"}`), wantErr: "positive integer"},
 			{name: "tasks_trailing_json", tool: "artex_list_tasks", args: json.RawMessage(`{"company_id":"1"}{}`), wantErr: "trailing JSON"},
@@ -982,8 +986,13 @@ func TestCompanyToolsStrictValidationAndTruncation(t *testing.T) {
 				wantSub: "expected JSON object",
 			},
 			{
+				name:    "serve_tasks_null_company_id",
+				reqLine: `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"artex_list_tasks","arguments":{"company_id":null}}}`,
+				wantSub: "positive integer",
+			},
+			{
 				name:    "serve_create_mixedcase_turbo",
-				reqLine: `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"artex_create_task","arguments":{"description":"d","goal":"g","turbo":false,"TURBO":true}}}`,
+				reqLine: `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"artex_create_task","arguments":{"description":"d","goal":"g","turbo":false,"TURBO":true}}}`,
 				wantSub: "unknown field",
 			},
 		} {

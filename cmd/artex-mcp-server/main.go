@@ -393,14 +393,21 @@ func (s *mcpServer) callTool(ctx context.Context, name string, rawArgs json.RawM
 		return s.client.doComplete(ctx, http.MethodGet, "/api/companies", nil)
 	case "artex_list_tasks":
 		var a struct {
-			CompanyID *string `json:"company_id"`
+			CompanyID json.RawMessage `json:"company_id"`
 		}
 		if err := decodeStrictObjectArgs(rawArgs, &a, "company_id"); err != nil {
 			return "", err
 		}
 		path := "/api/tasks"
-		if a.CompanyID != nil {
-			id, err := validateNumericID(*a.CompanyID, "company_id")
+		if len(a.CompanyID) > 0 {
+			var rawID *string
+			if err := json.Unmarshal(a.CompanyID, &rawID); err != nil {
+				return "", fmt.Errorf("invalid arguments: %w", err)
+			}
+			if rawID == nil {
+				return "", errors.New("invalid company_id: must be a positive integer")
+			}
+			id, err := validateNumericID(*rawID, "company_id")
 			if err != nil {
 				return "", err
 			}
