@@ -199,9 +199,11 @@ func isCompatibilityLetter(r rune) bool {
 	return (r >= 0xFF01 && r <= 0xFF5E) || (r >= 0x1D400 && r <= 0x1D7FF)
 }
 
-// scriptOf returns the Unicode script of r. Letters from scripts this
-// package does not track (for example CJK) are ScriptOther; fullwidth or
-// mathematical letters and non-letters are ScriptCommon.
+// scriptOf returns the Unicode script of r. Detect only calls it with
+// letters (it filters with unicode.IsLetter first), but the function is
+// generic: fullwidth/mathematical forms are ScriptCommon, letters from
+// scripts this package does not track (for example CJK) are ScriptOther,
+// and Latin, Cyrillic, and Greek letters get their own scripts.
 func scriptOf(r rune) Script {
 	if isCompatibilityLetter(r) {
 		return ScriptCommon
