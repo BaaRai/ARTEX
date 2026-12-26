@@ -279,10 +279,16 @@ func (c *cappedBuffer) Write(p []byte) {
 // hostile peer and fails the exec before its payload is read into memory.
 const kubeExecReadLimit = 4 << 20
 
+// kubeExecStdinChunk is how much stdin one message carries. The API server reads
+// only the first frame of a message, so the client's write buffer must hold a
+// whole one: gorilla/websocket splits what does not fit, 4 KiB by default, and
+// the rest would be lost without an error.
+const kubeExecStdinChunk = 32 << 10
+
 // writeExecStdin sends data as the command's stdin and, on v5, closes it. A
 // failed write needs no report: the stream then ends without a status.
 func writeExecStdin(conn *websocket.Conn, data []byte) {
-	for chunk := range slices.Chunk(data, 32<<10) {
+	for chunk := range slices.Chunk(data, kubeExecStdinChunk) {
 		if conn.WriteMessage(websocket.BinaryMessage, append([]byte{0}, chunk...)) != nil {
 			return
 		}
@@ -328,6 +334,7 @@ func (c *kubeClient) containerExec(ctx context.Context, pod, container string, a
 		Proxy:            nil,
 		TLSClientConfig:  c.tls,
 		HandshakeTimeout: 30 * time.Second,
+		WriteBufferSize:  kubeExecStdinChunk + 1, // with the channel byte
 		Subprotocols:     []string{"v5.channel.k8s.io", "v4.channel.k8s.io"},
 	}
 	hdr := http.Header{}

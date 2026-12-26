@@ -1,10 +1,16 @@
 package sandbox
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -15,6 +21,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/gorilla/websocket"
 )
 
 var kubeTestMCPProfile = MCPProfile{Image: "artex-mcp:test", Command: "/usr/bin/python3", Args: []string{"/workspace/fixture.py"},
@@ -308,6 +316,71 @@ func TestKubeMCPCallNeverInURL(t *testing.T) {
 			}
 		}
 		f.mu.Unlock()
+	}
+}
+
+// The API server reads one frame per message and drops the rest of a fragmented
+// one: every message must be a single frame.
+func TestKubeExecStdinUnfragmented(t *testing.T) {
+	var got []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		up := websocket.Upgrader{Subprotocols: []string{"v5.channel.k8s.io"}}
+		conn, err := up.Upgrade(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		in := bufio.NewReader(conn.NetConn())
+		for {
+			var head [2]byte
+			if _, err := io.ReadFull(in, head[:]); err != nil {
+				t.Errorf("read a frame: %v", err)
+				return
+			}
+			if head[0] != 0x82 {
+				t.Errorf("frame starts with %#x, want a final binary frame", head[0])
+				return
+			}
+			n := uint64(head[1] & 0x7f)
+			if ext := map[uint64]int{126: 2, 127: 8}[n]; ext > 0 {
+				var size [8]byte
+				if _, err := io.ReadFull(in, size[8-ext:]); err != nil {
+					t.Error(err)
+					return
+				}
+				n = binary.BigEndian.Uint64(size[:])
+			}
+			msg := make([]byte, 4+n) // the mask first
+			if _, err := io.ReadFull(in, msg); err != nil {
+				t.Error(err)
+				return
+			}
+			for i := range msg[4:] {
+				msg[4+i] ^= msg[i%4]
+			}
+			if msg = msg[4:]; msg[0] == 255 {
+				break
+			}
+			got = append(got, msg[1:]...)
+		}
+		_ = conn.WriteMessage(websocket.BinaryMessage, append([]byte{3}, `{"status":"Success"}`...))
+	}))
+	defer srv.Close()
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("t"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := newKubeClient(srv.URL, token, "", "ns", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := bytes.Repeat([]byte("0123456789a"), 10000)
+	if _, _, _, code, err := c.containerExec(t.Context(), "pod", kubeMCPName, []string{"x"}, want, 4096); err != nil || code != 0 {
+		t.Fatalf("exec = %d, %v", code, err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Errorf("%d of %d bytes arrived", len(got), len(want))
 	}
 }
 

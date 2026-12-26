@@ -230,6 +230,7 @@ for line in sys.stdin:
     if m=="tools/call":
         try: socket.create_connection(("1.1.1.1",443),timeout=3).close(); t="open"
         except OSError as e: t="blocked: %s"%e
+        t+=" pad=%d"%len(r["params"].get("arguments",{}).get("pad",""))
         res={"content":[{"type":"text","text":t}]}
     print(json.dumps({"jsonrpc":"2.0","id":r["id"],"result":res}),flush=True)'
 # shellcheck disable=SC2016 # expanded by bash in the worker
@@ -251,8 +252,8 @@ echo "the MCP server has no direct egress ($(jq -r '.result | tostring' <<<"$out
 # The request goes to the bridge on the exec's stdin, up to 900 KiB.
 # shellcheck disable=SC2016 # $pad is a jq variable
 out=$(mcp '.method = "call" | .name = "mcp__probe__direct" | .input = {pad: $pad}')
-jq -e '.error == null' <<<"$out" >/dev/null || die "an 880 KB MCP call failed: $(head -c 300 <<<"$out")"
-echo "an 880 KB MCP call went through"
+jq -e '.error == null and (.result | tostring | test("pad=880000"))' <<<"$out" >/dev/null || die "an 880 KB MCP call failed or lost data: $(head -c 300 <<<"$out")"
+echo "an 880 KB MCP call arrived whole"
 rm -f "$body"
 mcppod=$(kubectl -n "$NS" get pods -l "artex.task_hash=$hash,artex.component=mcp" -o jsonpath='{.items[*].metadata.name}')
 [[ $mcppod == artex-m-$hash-* && $mcppod != *" "* ]] || die "MCP pods of the task: $mcppod"
