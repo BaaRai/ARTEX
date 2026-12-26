@@ -320,6 +320,7 @@
   "Archived": "Arşivlenenler",
   "Archived at": "Arşivlenme zamanı",
   "Archived task overview": "Arşivlenmiş görev özeti",
+  "Task archive is no longer available.": "Görev arşivi artık kullanılamıyor.",
   "Archiving": "Arşivleniyor",
   "Archiving stops task scheduling and compresses the graph, LLM history, files, and exclusive assets and traffic into the configured archive storage. Once archived, a task can be restored from \"Archived\". Restoring requires free space on this server.": "Arşivleme, görev zamanlamasını durdurur ve grafiği, LLM geçmişini, dosyaları, özel varlıkları ve trafiği yapılandırılmış arşiv depolama alanına sıkıştırır. Arşivlenen bir görev, \"Arşivlenenler\" bölümünden geri yüklenebilir. Geri yükleme, bu sunucuda boş alan gerektirir.",
   "Are you sure you want to delete asset interception rule \"{pattern}\"?": "\"{pattern}\" varlık yakalama kuralını silmek istediğinizden emin misiniz?",

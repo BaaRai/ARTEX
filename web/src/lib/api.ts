@@ -551,7 +551,7 @@ export const api = {
       items: arr(response.items),
     }));
   },
-  taskArchive: (id: number) => get<TaskArchive>(`/task-archives/${id}`),
+  taskArchive: (id: number) => http<TaskArchive>(`/task-archives/${id}`, { cache: "no-store" }),
   archiveTask: (id: string) => post<TaskArchive>(`/tasks/${id}/archive`),
   archiveTasks: (taskIds: string[]) =>
     post<{ items: ArchiveBatchItem[] }>("/tasks/archive/batch", { task_ids: taskIds }),

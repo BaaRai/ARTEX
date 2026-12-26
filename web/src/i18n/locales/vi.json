@@ -320,6 +320,7 @@
   "Archived": "Đã lưu trữ",
   "Archived at": "Thời điểm lưu trữ",
   "Archived task overview": "Tổng quan tác vụ đã lưu trữ",
+  "Task archive is no longer available.": "Bản lưu trữ tác vụ không còn khả dụng.",
   "Archiving": "Đang lưu trữ",
   "Archiving stops task scheduling and compresses the graph, LLM history, files, and exclusive assets and traffic into the configured archive storage. Once archived, a task can be restored from \"Archived\". Restoring requires free space on this server.": "Lưu trữ sẽ dừng việc lập lịch tác vụ và nén đồ thị, lịch sử LLM, tệp, cùng các tài sản và lưu lượng độc quyền vào kho lưu trữ đã cấu hình. Sau khi lưu trữ, tác vụ có thể được khôi phục từ mục \"Đã lưu trữ\". Việc khôi phục cần dung lượng trống trên máy chủ này.",
   "Are you sure you want to delete asset interception rule \"{pattern}\"?": "Bạn có chắc muốn xóa quy tắc chặn tài sản \"{pattern}\" không?",

@@ -320,6 +320,7 @@
   "Archived": "Diarsipkan",
   "Archived at": "Diarsipkan pada",
   "Archived task overview": "Ringkasan tugas yang diarsipkan",
+  "Task archive is no longer available.": "Arsip tugas tidak lagi tersedia.",
   "Archiving": "Mengarsipkan",
   "Archiving stops task scheduling and compresses the graph, LLM history, files, and exclusive assets and traffic into the configured archive storage. Once archived, a task can be restored from \"Archived\". Restoring requires free space on this server.": "Pengarsipan menghentikan penjadwalan tugas dan mengompresi graph, riwayat LLM, file, serta aset eksklusif dan traffic ke penyimpanan arsip yang dikonfigurasi. Setelah diarsipkan, tugas dapat dipulihkan dari \"Diarsipkan\". Pemulihan memerlukan ruang kosong di server ini.",
   "Are you sure you want to delete asset interception rule \"{pattern}\"?": "Apakah Anda yakin ingin menghapus aturan intersepsi aset \"{pattern}\"?",

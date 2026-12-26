@@ -320,6 +320,7 @@
   "Archived": "Archivée",
   "Archived at": "Archivée le",
   "Archived task overview": "Aperçu de la tâche archivée",
+  "Task archive is no longer available.": "Cette archive de tâche n’est plus disponible.",
   "Archiving": "Archivage en cours",
   "Archiving stops task scheduling and compresses the graph, LLM history, files, and exclusive assets and traffic into the configured archive storage. Once archived, a task can be restored from \"Archived\". Restoring requires free space on this server.": "L'archivage arrête la planification de la tâche et compresse le graphe, l'historique LLM, les fichiers ainsi que les actifs et le trafic exclusifs dans le stockage d'archive configuré. Une fois archivée, une tâche peut être restaurée depuis « Archivées ». La restauration nécessite de l'espace libre sur ce serveur.",
   "Are you sure you want to delete asset interception rule \"{pattern}\"?": "Voulez-vous vraiment supprimer la règle d'interception d'actifs « {pattern} » ?",

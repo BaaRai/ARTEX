@@ -320,6 +320,7 @@
   "Archived": "已歸檔",
   "Archived at": "歸檔時間",
   "Archived task overview": "封存任務總覽",
+  "Task archive is no longer available.": "這個任務封存已無法使用。",
   "Archiving": "歸檔中",
   "Archiving stops task scheduling and compresses the graph, LLM history, files, and exclusive assets and traffic into the configured archive storage. Once archived, a task can be restored from \"Archived\". Restoring requires free space on this server.": "歸檔會停止任務排程，將圖譜、LLM 歷史、檔案以及獨佔資產和流量壓縮到已配置的歸檔儲存中。歸檔完成後可從“已歸檔”中還原。還原需要此伺服器有足夠的可用空間。",
   "Are you sure you want to delete asset interception rule \"{pattern}\"?": "確定刪除資產攔截規則“{pattern}”？",
