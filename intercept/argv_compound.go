@@ -2229,6 +2229,56 @@ var wrapperSpecs = map[string]wrapperSpec{
 	"busybox": {
 		stopLong: strSet("list", "list-full", "list-modules", "install"),
 	},
+	// The simple launchers below run their first positional argument as a
+	// command, the same shape as busybox. The always-allow denylist already
+	// names them as launchers; without a spec here an argv deny or ask rule
+	// never saw the wrapped command.
+	"toybox": {
+		stopLong: strSet("list", "version", "help"),
+	},
+	"unbuffer": {
+		shortNoArg: "p",
+		stopShort:  "h",
+	},
+	"rlwrap": {
+		shortNoArg:  "cEiNnoRrUv",
+		shortArg:    "bCDefFgHlLMOPQStwz",
+		shortOptAtt: "aAmp",
+		stopShort:   "h",
+		longNoArg:   strSet("complete-filenames", "always-echo", "case-insensitive", "no-children", "one-shot", "no-warnings"),
+		longArg:     strSet("break-chars", "command-name", "history-no-dupes", "file", "forget-matching", "history-filename", "histsize", "logfile", "multi-line-ext", "only-cook", "pre-given", "quote-characters", "substitute-prompt", "term-name", "wait-before-prompt", "filter"),
+		longOptVal:  strSet("always-readline", "ansi-colour-aware", "multi-line", "prompt-colour"),
+		stopLong:    strSet("help", "version"),
+	},
+	"proxychains": {
+		shortNoArg: "q",
+		shortArg:   "f",
+		stopShort:  "h",
+	},
+	"proxychains4": {
+		shortNoArg: "q",
+		shortArg:   "f",
+		stopShort:  "h",
+	},
+	"torsocks": {
+		shortNoArg: "idq",
+		shortArg:   "upaP",
+		stopShort:  "hv",
+		longNoArg:  strSet("shell", "isolate", "debug", "quiet"),
+		longArg:    strSet("user", "pass", "address", "port", "conf-file"),
+		stopLong:   strSet("help", "version"),
+	},
+	"ssh-agent": {
+		shortNoArg: "csd",
+		shortArg:   "atPE",
+		stopShort:  "k",
+	},
+	"screen": {
+		shortNoArg:  "ADdfimOqRU",
+		shortArg:    "cehLpSstTX",
+		shortOptAmb: "rx",
+		stopShort:   "v",
+	},
 	"chroot": {
 		longNoArg:    strSet("skip-chdir"),
 		longArg:      strSet("userspec", "groups"),
