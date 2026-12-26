@@ -164,11 +164,12 @@ func HoldReport() (release func()) {
 
 // Governor holds the per-host state and the per-task response cache.
 type Governor struct {
-	p       Profile
-	global  chan struct{}
-	mu      sync.Mutex
-	hosts   map[string]*hostState
-	flights map[string]*flight
+	p           Profile
+	scanHeaders http.Header
+	global      chan struct{}
+	mu          sync.Mutex
+	hosts       map[string]*hostState
+	flights     map[string]*flight
 }
 
 type hostState struct {
@@ -191,7 +192,13 @@ type flight struct {
 
 // New builds a Governor for p.
 func New(p Profile) *Governor {
-	return &Governor{p: p, global: make(chan struct{}, max(p.MaxGlobal, 1)), hosts: map[string]*hostState{}, flights: map[string]*flight{}}
+	return &Governor{
+		p:           p,
+		scanHeaders: intercept.ScanHeadersFromEnv(),
+		global:      make(chan struct{}, max(p.MaxGlobal, 1)),
+		hosts:       map[string]*hostState{},
+		flights:     map[string]*flight{},
+	}
 }
 
 func (g *Governor) off() bool { return g.p.RPS <= 0 }
@@ -514,7 +521,7 @@ func (g *Governor) Transport(namespace string, base http.RoundTripper) http.Roun
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	if g.off() {
+	if g.off() && len(g.scanHeaders) == 0 {
 		return base
 	}
 	return &transport{g, namespace, base}
@@ -548,6 +555,10 @@ func (d dynamicTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 const maxSharedBody = 2 << 20 // a larger response is neither coalesced nor cached
 
 func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
+	req, _ = intercept.ApplyScanHeaders(req, t.g.scanHeaders)
+	if t.g.off() {
+		return t.base.RoundTrip(req)
+	}
 	if ua := t.g.p.UserAgent; ua != "" && req.Header.Get("User-Agent") == "" {
 		req = req.Clone(req.Context())
 		req.Header.Set("User-Agent", ua)
