@@ -538,7 +538,10 @@ func (s *Server) sideEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("requestID")
-	first, err := s.m.pg.SideRequest(r.Context(), id)
+	queryCtx, cancelQuery := context.WithCancel(r.Context()) // a slow query must not hold the shutdown
+	defer cancelQuery()
+	defer context.AfterFunc(s.ctx, cancelQuery)()
+	first, err := s.m.pg.SideRequest(queryCtx, id)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -563,7 +566,7 @@ func (s *Server) sideEvents(w http.ResponseWriter, r *http.Request) {
 		e := first
 		first = nil
 		if e == nil {
-			e, err = s.m.pg.SideRequest(r.Context(), id)
+			e, err = s.m.pg.SideRequest(queryCtx, id)
 		}
 		if err != nil {
 			return

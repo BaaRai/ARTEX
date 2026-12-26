@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/sidequestion"
 )
 
 // shutdownWithOpenStream opens target as a browser tab does, stops the server
@@ -141,6 +142,72 @@ func TestBlockedReplayQueryDoesNotBlockShutdown(t *testing.T) {
 	}
 	if err := shutdownWithOpenStream(t, s, stopInQuery, s.streamActivity, "/api/activity/stream?task="+task.ID); err != nil {
 		t.Errorf("shutdown during the replay query: %v", err)
+	}
+}
+
+// A side question stream reads its row before it opens and then on every poll.
+// Either query can wait behind a lock.
+func TestBlockedSideQueryDoesNotBlockShutdown(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	conv, err := m.pg.CreateConversation("mainagent", "blocked side question", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.pg.DeleteConversation(conv.ID) })
+	snap := sidequestion.Snapshot{Parent: sidequestion.Parent{ConversationID: conv.ID}, RunID: 1, Version: 1, CapturedAt: time.Now().UTC()}
+	if err := m.pg.SaveSideSnapshot(t.Context(), snap); err != nil {
+		t.Fatal(err)
+	}
+	e, _, err := m.pg.StartSideRequest(t.Context(), snap, "blocked", "still running")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name      string
+		lockFirst bool
+	}{{"first query", true}, {"poll", false}} {
+		t.Run(c.name, func(t *testing.T) {
+			// The lock outlasts the shutdown limit, but not forever: a failing run must end too.
+			lockCtx, unlock := context.WithTimeout(t.Context(), 12*time.Second)
+			defer unlock()
+			tx, err := m.pg.BeginTx(lockCtx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback() }()
+			lock := func() {
+				if _, err := tx.Exec(`LOCK TABLE side_question_requests IN ACCESS EXCLUSIVE MODE`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			s := &Server{m: m, ctx: ctx, jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: newMemSessions()}
+			h := func(w http.ResponseWriter, r *http.Request) {
+				r.SetPathValue("requestID", e.ID)
+				if c.lockFirst {
+					w.(http.Flusher).Flush() // the client must have its headers while the first query waits
+				}
+				s.sideEvents(w, r)
+			}
+			if c.lockFirst {
+				lock()
+			}
+			stopInQuery := func() {
+				if !c.lockFirst {
+					lock()
+				}
+				waitForPGLockWaiter(t, m.pg, "%FROM side_question_requests WHERE id=%")
+				stop()
+			}
+			if err := shutdownWithOpenStream(t, s, stopInQuery, h, "/api/side-questions/"+e.ID+"/events"); err != nil {
+				t.Errorf("shutdown during the query: %v", err)
+			}
+		})
 	}
 }
 
