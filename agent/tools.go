@@ -161,6 +161,7 @@ type ToolSet struct {
 	ts                 *db.ExplorationStore
 	statefulGuard      *intercept.StatefulTargetGuard
 	strictGateConstant *bool
+	ctfMode            bool // task in ctf mode: no reporter agent runs
 	worker             string
 	proxyAddr          string
 	proxyCACert        string
@@ -728,7 +729,10 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 		if factTruncated {
 			chainFacts = t.withOlderCapabilities(factNodes)
 		}
-		chains := perceiveUnlockedChains(chainFacts, vulnNodes, activeIntents, credsMeta, chainHistory{intents: all, yieldsOf: yieldsOf})
+		history := chainHistory{intents: all, yieldsOf: yieldsOf}
+		chains := perceiveUnlockedChains(chainFacts, vulnNodes, activeIntents, credsMeta, history)
+		chains = append(chains, variantSweeps(chainFacts, vulnNodes, activeIntents, history, maxUnlockedChains-len(chains),
+			func() []sweepRoute { return collectSweepRoutes(t.as, t.taskID) })...)
 		if len(chains) > 0 {
 			out["unlocked_chains"] = chains
 		}
@@ -813,6 +817,9 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 		recentFacts = append(recentFacts, m)
 	}
 	out["recent_facts"] = recentFacts
+	if exposure := sourceExposures.overview(t.taskID); exposure != nil {
+		out["source_exposure"] = exposure
+	}
 	// recent_done_intents: the latest window (≤N) of non-folded finished intents
 	// (recentDone is already id-DESC). For older ones see the done_intents_total count
 	// + node_detail(id).
@@ -1929,6 +1936,9 @@ func (t *ToolSet) validateGoalEvidenceNode(ctx context.Context, goal int64, evid
 		if err != nil {
 			return fmt.Sprintf("prove_goal refused (fail-closed): finding %d proof verification unavailable (%v). Goal %d stays open.", ev, err, goal), nil
 		}
+		if !check.Proven && t.ctfMode {
+			return fmt.Sprintf("prove_goal refused: finding %d cannot close goal %d (%s). No reporter agent runs on this task: attach verified traffic_refs via report_finding on the same finding, or prove the goal with an observed tool_output fact tied to a recorded tool_result. Goal %d stays open.", ev, goal, check.Reason, goal), nil
+		}
 		if !check.Proven {
 			return fmt.Sprintf("prove_goal refused: finding %d cannot close goal %d (%s). The finding remains recorded and visible; wait for the reporter agent to bind verified traffic (check get_finding_traffic) or attach verified traffic_refs via report_finding on the same finding (do not search for bind_finding_traffic, which is reporter-only, and do not register a duplicate finding). For non-HTTP goals, prove with an observed tool_output fact tied to a recorded tool_result or an operator_input fact backed by a recorded operator message. Goal %d stays open.", ev, goal, check.Reason, goal), nil
 		}
@@ -2110,7 +2120,8 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			if decoyDoubt != "" {
 				res["decoy_check"] = decoyDoubt
 			}
-			t.bindDuplicateTraffic(ctx, res, dup.FindingID, input.IntentID, a.Summary, refs, impact.doubt, decoyDoubt)
+			bound := t.improveDuplicate(ctx, res, dup.FindingID, a.Evidence, refs, impact.doubt+decoyDoubt)
+			t.bindDuplicateTrafficWithBound(ctx, res, dup.FindingID, input.IntentID, a.Summary, refs, impact.doubt, decoyDoubt, bound)
 			raw, _ := json.Marshal(res)
 			return actool.Text(fmt.Sprintf("finding matched existing finding_id %d (node %d, fingerprint %s) — not registered again\n%s", dup.FindingID, dup.NodeID, dup.Fingerprint, raw)), nil
 		} else if ans, ok := t.triageDuplicate(ctx, input); ok && triageDuplicateHit(ans) {
@@ -2133,7 +2144,8 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			if decoyDoubt != "" {
 				res["decoy_check"] = decoyDoubt
 			}
-			t.bindDuplicateTraffic(ctx, res, ans.DuplicateOf, input.IntentID, a.Summary, refs, impact.doubt, decoyDoubt)
+			bound := t.improveDuplicate(ctx, res, ans.DuplicateOf, a.Evidence, refs, impact.doubt+decoyDoubt)
+			t.bindDuplicateTrafficWithBound(ctx, res, ans.DuplicateOf, input.IntentID, a.Summary, refs, impact.doubt, decoyDoubt, bound)
 			raw, _ := json.Marshal(res)
 			return actool.Text(fmt.Sprintf("finding matched to existing finding_id %d (node %d, triage confidence %.2f) — not registered again\n%s", ans.DuplicateOf, ans.DuplicateOfNode, ans.Confidence, raw)), nil
 		}
@@ -2177,6 +2189,9 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		if len(recorded.Traffic.Bindings) == 0 {
 			result.EvidenceStatus = "not_bound"
 			result.EvidenceNote = "Finding saved without bound traffic (recorded and visible, but cannot close a goal via prove_goal until verified traffic matching its asset is bound). The reporter agent binds matching HTTP traffic asynchronously (check get_finding_traffic), or traffic can be bound on the findings page; do not call bind_finding_traffic (reporter-only) and do not create the finding again. For non-HTTP goals, prove the goal with an observed tool_output fact tied to a recorded tool_result or an operator_input fact backed by a recorded operator message."
+			if t.ctfMode {
+				result.EvidenceNote = ctfUnboundFindingNote
+			}
 			if !findingTrafficBindingEnabled() {
 				result.EvidenceNote = "Finding saved without bound traffic. Automatic agent traffic binding is off: this finding remains visible but cannot close a goal unless traffic is bound manually later (or a non-HTTP goal is proven with an observed tool_output fact tied to a recorded tool_result or an operator_input fact backed by a recorded operator message)."
 			}
@@ -2202,20 +2217,28 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 // The recorder refuses a finding of another task, and an exchange that is not
 // this task's: res then carries the reason and the report stays a duplicate.
 func (t *ToolSet) bindDuplicateTraffic(ctx context.Context, res map[string]any, findingID, intentID int64, summary string, refs []db.TrafficRef, impactDoubt, decoyDoubt string) {
+	t.bindDuplicateTrafficWithBound(ctx, res, findingID, intentID, summary, refs, impactDoubt, decoyDoubt, nil)
+}
+
+func (t *ToolSet) bindDuplicateTrafficWithBound(ctx context.Context, res map[string]any, findingID, intentID int64, summary string, refs []db.TrafficRef, impactDoubt, decoyDoubt string, bound *db.FindingTraffic) {
 	if len(refs) == 0 {
 		return
 	}
-	binder, ok := t.findingRecorder.(DuplicateTrafficBinder)
-	if !ok {
-		res["traffic_refs_status"] = "not_bound"
-		res["traffic_refs_note"] = "The traffic_refs of this report were not added to the existing finding: no traffic evidence store is available."
-		return
-	}
-	list, err := binder.BindForTask(ctx, t.taskID, findingID, refs)
-	if err != nil {
-		res["traffic_refs_status"] = "not_bound"
-		res["traffic_refs_note"] = "The traffic_refs of this report were not added to the existing finding: " + err.Error()
-		return
+	list := bound
+	if list == nil {
+		binder, ok := t.findingRecorder.(DuplicateTrafficBinder)
+		if !ok {
+			res["traffic_refs_status"] = "not_bound"
+			res["traffic_refs_note"] = "The traffic_refs of this report were not added to the existing finding: no traffic evidence store is available."
+			return
+		}
+		var err error
+		list, err = binder.BindForTask(ctx, t.taskID, findingID, refs)
+		if err != nil {
+			res["traffic_refs_status"] = "not_bound"
+			res["traffic_refs_note"] = "The traffic_refs of this report were not added to the existing finding: " + err.Error()
+			return
+		}
 	}
 	res["traffic_refs_status"] = "bound_to_existing_finding"
 	res["existing_finding_bound_traffic"] = len(list.Bindings)
@@ -2282,7 +2305,8 @@ type factItem struct {
 	IntentID         json.RawMessage       `json:"intent_id"`
 	AssetIDs         []json.RawMessage     `json:"asset_ids"`
 	TestedAssetIDs   []json.RawMessage     `json:"tested_asset_ids"`
-	Grants           []capabilityGrant     `json:"grants"` // see grantFromFact
+	Grants           []capabilityGrant     `json:"grants"`            // see grantFromFact
+	ProjectInvariant string                `json:"project_invariant"` // one of projectInvariantKinds
 }
 
 // Fact sources (#124, F4): where a fact's content came from, as declared by the
@@ -2513,6 +2537,12 @@ func (t *ToolSet) recordOneFactWithAudit(it factItem, defaultIntent int64) (int6
 	if err != nil {
 		return 0, factNegationAudit{}, err
 	}
+	if err := checkProjectInvariant(it.ProjectInvariant); err != nil {
+		return 0, factNegationAudit{}, err
+	}
+	if it.ProjectInvariant != "" {
+		payload["subtype"], payload["invariant_kind"] = db.FactSubtypeProjectInvariant, it.ProjectInvariant
+	}
 	for key, value := range map[string]string{"outcome": it.Outcome, "checkpoint": it.Checkpoint, "revisit_condition": it.RevisitCondition, "test_dimension": it.TestDimension} {
 		if strings.TrimSpace(value) == "" {
 			continue
@@ -2556,13 +2586,17 @@ func (t *ToolSet) recordOneFactWithAudit(it factItem, defaultIntent int64) (int6
 	}
 	negAudit := t.auditFactNegation(it.Summary)
 	applyFactNegationAudit(payload, negAudit)
-	// a fact is its OWN node kind (distinct from a vuln finding).
-	id, err := t.ts.AddNode(db.KindFact, payload, 5, "confirmed", t.worker, anchors)
+	// a fact is its OWN node kind (distinct from a vuln finding). Write the
+	// intent->yields edge in the same transaction so the fact cannot be observed
+	// without its lineage (and Dreamer cannot mistake it for independent input).
+	var id int64
+	if intent > 0 {
+		id, err = t.ts.AddNodeWithLinks(db.KindFact, payload, 5, "confirmed", t.worker, anchors, db.NodeLink{From: intent, Rel: db.RelYields})
+	} else {
+		id, err = t.ts.AddNode(db.KindFact, payload, 5, "confirmed", t.worker, anchors)
+	}
 	if err != nil {
 		return 0, factNegationAudit{}, err
-	}
-	if intent > 0 {
-		_ = t.ts.Link(intent, db.RelYields, id) // chain: intent -> fact
 	}
 	t.writes.Facts++
 	return id, negAudit, nil
