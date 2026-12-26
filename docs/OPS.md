@@ -159,3 +159,22 @@ What the script does:
 4. Invalidates all existing JWT sessions (both by replacing `jwt.key` and by
    incrementing `auth.password_version`). Restart ARTEX immediately afterwards so
    the running server loads the new keys.
+
+**Executable/database compatibility.** The executable the script selects
+(`--artex-bin`/`ARTEX_BIN`, then `artex` on `PATH`, then the source checkout)
+must understand the database schema, in both directions:
+
+- If the database has already applied a migration the selected executable
+  predates, opening it fails closed (`migration NNNN ... is applied in the
+  database but missing from this binary`) before anything is re-encrypted or
+  revoked, and the key files stay unchanged. The exposure is **not** ended:
+  select a compatible executable (or a source checkout at least as new as the
+  database), re-run the script, and confirm it succeeds before restarting.
+  Restarting alone does not rotate anything.
+- If the selected executable is newer than the database, opening it applies
+  the pending migrations first, before the rotation transaction, so the
+  rotation is also a schema upgrade. Even if the rotation then fails and the
+  key files stay unchanged, the database stays upgraded and an older panel
+  binary can no longer open it. Either rotate with the executable matching
+  the current database version, or treat it as an upgrade: back up first,
+  then restart the panel on a binary compatible with the upgraded schema.

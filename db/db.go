@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"math"
 	"net/url"
 	"os"
@@ -821,6 +822,13 @@ ON CONFLICT (name) DO NOTHING`,
 	}
 	if err := d.seedTargetGateExemptions(); err != nil {
 		return fmt.Errorf("seed target-gate exemptions: %w", err)
+	}
+	// Objective templates are optional presets: a seed failure must not keep
+	// the panel — or secret rotation, which opens the same database — from
+	// starting. The seed marker stays unset, so the next startup retries;
+	// log the failure so the missing library is not silent.
+	if err := d.seedObjectiveTemplates(); err != nil {
+		slog.Warn("seed objective templates failed; continuing without the built-in objective templates", "err", err)
 	}
 	return nil
 }
