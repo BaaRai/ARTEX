@@ -1,4 +1,4 @@
-import { loadFullGoal, matchesTaskSearch, NO_TASK_SEARCH, startTaskSearch } from "./task-list.ts";
+import { excerptKey, loadFullGoal, matchesTaskSearch, NO_TASK_SEARCH, startTaskSearch } from "./task-list.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
@@ -34,7 +34,7 @@ const before = (text) => {
 };
 const run = (text, tasks, search) =>
   new Promise((resolve, reject) => {
-    startTaskSearch(text, tasks, search, resolve, reject);
+    startTaskSearch(text, excerptKey(tasks), search, resolve, reject);
   });
 
 test("the search finds the same tasks as with full goals in the list", async () => {
@@ -76,7 +76,7 @@ test("typing sends one request, and a cancelled search reports nothing", async (
   let cancel = () => undefined;
   const type = (text) => {
     cancel();
-    cancel = startTaskSearch(text, listed, search, (r) => results.push(r.query), assert.fail);
+    cancel = startTaskSearch(text, excerptKey(listed), search, (r) => results.push(r.query), assert.fail);
   };
   for (const text of ["z", "ze", "zeb", "zebr", "Zebra"]) {
     type(text);
@@ -107,7 +107,7 @@ test("a failed goal search is reported and still matches the other fields", asyn
   const [error, partial] = await new Promise((resolve) => {
     startTaskSearch(
       "zebra",
-      listed,
+      excerptKey(listed),
       async () => Promise.reject(Error("offline")),
       assert.fail,
       (...args) => resolve(args),
@@ -133,4 +133,12 @@ test("the full goal is loaded only for an excerpt", async () => {
     loadFullGoal(listed[0], async () => Promise.reject(Error("offline"))),
     /offline/,
   );
+});
+
+test("only a changed excerpt repeats the search, not new activity or another order", () => {
+  const key = excerptKey(listed);
+  assert.equal(excerptKey(listed.map((task) => ({ ...task, last_activity_unix: 1 })).reverse()), key);
+  assert.notEqual(excerptKey(listed.map((task) => ({ ...task, goal: `New ${task.goal}` }))), key);
+  assert.notEqual(excerptKey(listed.slice(1)), key);
+  assert.equal(excerptKey([listed[1]]), "");
 });

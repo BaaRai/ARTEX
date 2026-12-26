@@ -36,7 +36,7 @@ func TestTaskListGoalExcerptAndSearch(t *testing.T) {
 		db.SkipPGUnavailable(t, err)
 	}
 	defer m.Close()
-	goal := strings.Repeat("Check https://shop.example.com. ", 400) + "Last word: ZebraFinch, 100% & more"
+	goal := strings.Repeat("Check https://shop.example.com. ", 400) + "Last word: ZebraFinch, 100% & more ΛΟΓΟΣ"
 	task, err := m.CreateTaskWithOptions("list excerpt", goal, db.TaskCreateOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -97,6 +97,8 @@ func TestTaskListGoalExcerptAndSearch(t *testing.T) {
 		"zebrafinch":            true, // only at the end of the goal
 		"  LAST word: ZEBRA ":   true,
 		"100% & more":           true,
+		"λογος":                 true, // final sigma
+		"λογοσ":                 true,
 		"%":                     true, // plain text, not a pattern
 		"zebra_inch":            false,
 		"shop.example.com. che": true,

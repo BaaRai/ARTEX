@@ -25,14 +25,20 @@ func excerptGoal(dto *TaskDTO) {
 	}
 }
 
+// foldGoal lowers s for the search. The final sigma counts as a sigma, because
+// browsers lower a capital one at the end of a word to it and Go does not.
+func foldGoal(s string) string {
+	return strings.ReplaceAll(strings.ToLower(s), "ς", "σ")
+}
+
 // searchTaskGoals handles GET /api/tasks/search?q=: the ids of the tasks whose
 // full goal contains q, ignoring case. It serves clients that list tasks with
 // goal excerpts; they match the other fields themselves.
 func (s *Server) searchTaskGoals(w http.ResponseWriter, r *http.Request) {
 	ids := []string{}
-	if q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q"))); q != "" {
+	if q := foldGoal(strings.TrimSpace(r.URL.Query().Get("q"))); q != "" {
 		for _, t := range s.m.List() {
-			if strings.Contains(strings.ToLower(t.Goal), q) {
+			if strings.Contains(foldGoal(t.Goal), q) {
 				ids = append(ids, t.ID)
 			}
 		}

@@ -128,7 +128,14 @@ import { formatBytes, formatTokens } from "@/lib/format";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { setVisibleInterval } from "@/lib/polling";
 import { type SortDirection, useStoredSortPreference } from "@/lib/sort-preference";
-import { GOAL_HOVER_DELAY_MS, loadFullGoal, matchesTaskSearch, NO_TASK_SEARCH, startTaskSearch } from "@/lib/task-list";
+import {
+  excerptKey,
+  GOAL_HOVER_DELAY_MS,
+  loadFullGoal,
+  matchesTaskSearch,
+  NO_TASK_SEARCH,
+  startTaskSearch,
+} from "@/lib/task-list";
 import type {
   Company,
   CoverageProfile,
@@ -348,16 +355,19 @@ export default function TasksPage() {
   // The list has only excerpts of long goals, so the server searches the goals.
   // Until its answer is here, the rows of the previous search stay.
   const [search, setSearch] = React.useState(NO_TASK_SEARCH);
+  // Changes with the listed excerpts only, so that a poll with new activity does not
+  // cancel a search that takes longer than POLL_MS.
+  const excerpts = React.useMemo(() => excerptKey(tasks), [tasks]);
   React.useEffect(
     () =>
-      startTaskSearch(query, tasks, api.searchTaskGoals, setSearch, (error, partial) => {
+      startTaskSearch(query, excerpts, api.searchTaskGoals, setSearch, (error, partial) => {
         // A failed repeat after a list refresh keeps the good result.
         setSearch((current) => (current.query === partial.query ? current : partial));
         toast.error(t("Search failed: {error}. Please retype and try again.", { error: error.message }), {
           id: "task-goal-search",
         });
       }),
-    [query, tasks],
+    [query, excerpts],
   );
 
   const filtered = React.useMemo(() => {
