@@ -199,9 +199,9 @@ func isCompatibilityLetter(r rune) bool {
 	return (r >= 0xFF01 && r <= 0xFF5E) || (r >= 0x1D400 && r <= 0x1D7FF)
 }
 
-// scriptOf returns the Unicode script of r. Common is returned for
-// non-letters, fullwidth/mathematical letters, and characters whose script
-// is not one we track.
+// scriptOf returns the Unicode script of r. Letters from scripts this
+// package does not track (for example CJK) are ScriptOther; fullwidth or
+// mathematical letters and non-letters are ScriptCommon.
 func scriptOf(r rune) Script {
 	if isCompatibilityLetter(r) {
 		return ScriptCommon
