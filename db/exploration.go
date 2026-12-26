@@ -1216,11 +1216,15 @@ WHERE exploration_id=$1 AND id IN (`+marks+`) ORDER BY id`, args...)
 // EdgesTouching returns every edge with one end among ids — the broadcast board
 // uses it to spell out where a node came from and what it produced.
 func (s *ExplorationStore) EdgesTouching(ids []int64) ([]Edge, error) {
+	return s.EdgesTouchingContext(context.Background(), ids)
+}
+
+func (s *ExplorationStore) EdgesTouchingContext(ctx context.Context, ids []int64) ([]Edge, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
 	list, args := inListArgs(s.expID, ids)
-	return queryList(s.db, scanEdge, `SELECT src_id, rel, dst_id FROM exploration_edges
+	return queryListContext(ctx, s.db, scanEdge, `SELECT src_id, rel, dst_id FROM exploration_edges
 WHERE exploration_id=$1 AND (src_id IN (`+list+`) OR dst_id IN (`+list+`))`, args...)
 }
 
@@ -2287,8 +2291,12 @@ func EvidenceLinesIn(output string, quoted []string) bool {
 // THIS exploration whose detail, or else whose summary, holds every quoted
 // line (EvidenceLinesIn).
 func (s *ExplorationStore) ToolResultContainsQuotedLines(activityID int64, quoted []string) (bool, error) {
+	return s.ToolResultContainsQuotedLinesContext(context.Background(), activityID, quoted)
+}
+
+func (s *ExplorationStore) ToolResultContainsQuotedLinesContext(ctx context.Context, activityID int64, quoted []string) (bool, error) {
 	var summary, detail string
-	err := s.db.QueryRow(`SELECT COALESCE(summary,''), COALESCE(detail,'') FROM activity
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(summary,''), COALESCE(detail,'') FROM activity
 WHERE exploration_id=$1 AND id=$2 AND `+authoritativeToolResultFilter, s.expID, activityID).Scan(&summary, &detail)
 	if err == sql.ErrNoRows {
 		return false, nil
@@ -2479,16 +2487,20 @@ ORDER BY id DESC LIMIT $4`, s.expID, nodeID, marker, hookRefusalsMax)
 // the row must be a human turn (worker='user' AND kind='user'); otherwise it
 // must be a recorded tool_result row.
 func (s *ExplorationStore) ActivityMatchesProvenance(activityID int64, wantOperator bool) (bool, error) {
+	return s.ActivityMatchesProvenanceContext(context.Background(), activityID, wantOperator)
+}
+
+func (s *ExplorationStore) ActivityMatchesProvenanceContext(ctx context.Context, activityID int64, wantOperator bool) (bool, error) {
 	if activityID <= 0 {
 		return false, nil
 	}
 	var ok bool
 	var err error
 	if wantOperator {
-		err = s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM activity
+		err = s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM activity
 WHERE exploration_id=$1 AND id=$2 AND worker='user' AND kind='user')`, s.expID, activityID).Scan(&ok)
 	} else {
-		err = s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM activity
+		err = s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM activity
 WHERE exploration_id=$1 AND id=$2 AND `+authoritativeToolResultFilter+`)`, s.expID, activityID).Scan(&ok)
 	}
 	return ok, err
