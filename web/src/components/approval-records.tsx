@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   BotIcon,
   CheckIcon,
@@ -40,18 +41,25 @@ import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { approvalReason, approvalTitle } from "@/lib/approval-presentation";
 import { formatShortDateTime } from "@/lib/format";
-import { setVisibleInterval } from "@/lib/polling";
+import { POLL, writeQueryData } from "@/lib/query/client";
+import { queryKeys } from "@/lib/query/keys";
 import type {
   InterceptApprovalFilter,
   InterceptApprovalRow,
   InterceptAudit,
   InterceptDetail,
+  InterceptPending,
   InterceptReviewInput,
   InterceptRisk,
 } from "@/lib/types";
 import { cn, copyText } from "@/lib/utils";
 
-import { approvalRecordsReducer, initialApprovalRecordsState } from "./_state/approval-records.reducer";
+import {
+  type ApprovalDecision,
+  approvalRecordsReducer,
+  type BatchFailure,
+  initialApprovalRecordsState,
+} from "./_state/approval-records.reducer";
 
 function source(row: InterceptApprovalRow) {
   if (row.decision_source) return row.decision_source;
@@ -982,21 +990,15 @@ function ApprovalTable({
 
 export function ApprovalRecords({ taskId }: { taskId?: string }) {
   const [state, dispatch] = React.useReducer(approvalRecordsReducer, initialApprovalRecordsState);
-  const { filter, pagination, list, pendingRows, revision, batch } = state;
+  const { filter, pagination, revision, batch } = state;
   const { page, size: pageSize } = pagination;
-  const { items: rows, total } = list;
-  // Skeleton until the first load for the current filter settles; spinner while a manual refresh runs.
-  const loading = !list.loaded;
-  const refreshing = list.loading;
-  const { history: error, pending: pendingError } = state.errors;
-  const deciding = state.requests.decide.pending;
   const selected = state.selection;
   const { decision: batchDecision, errors: batchErrors } = batch;
-  const request = React.useRef(0);
   const decisionLock = React.useRef(false);
   const filterID = React.useId();
   const [allowEgress, setAllowEgress] = React.useState(false);
   const filtered = Boolean(filter.status || filter.decision_source || filter.decided_by);
+  const queryClient = useQueryClient();
 
   // A task can stay mounted while the user switches between task details.
   // Reset the cursor so the new scope always starts at its newest records.
@@ -1005,81 +1007,85 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
     dispatch({ type: "pagination/pageChanged", page: 1 });
   }, [taskId]);
 
-  const load = React.useCallback(
-    async (manual = false) => {
-      const id = ++request.current;
-      if (manual) dispatch({ type: "list/loadStarted" });
-      try {
-        // The approval queue is independent of the current history page and its
-        // filter. Older requests must remain actionable even when newer decisions
-        // fill the page or a filter would hide them.
-        const [history, pending] = await Promise.allSettled([
-          taskId
-            ? api.interceptTaskPage(taskId, page, pageSize, filter)
-            : api.interceptHistoryPage(page, pageSize, filter),
-          api.interceptPending(),
-        ]);
-        if (id !== request.current) return;
-        dispatch({
-          type: "loadSettled",
-          history:
-            history.status === "fulfilled"
-              ? { ok: true, value: history.value }
-              : { ok: false, error: (history.reason as Error).message || t("Failed to load") },
-          pending:
-            pending.status === "fulfilled"
-              ? { ok: true, value: pending.value }
-              : { ok: false, error: (pending.reason as Error).message || t("Failed to load") },
-          manual,
-        });
-      } catch (e) {
-        if (id === request.current)
-          dispatch({ type: "historyFailed", error: (e as Error).message || t("Failed to load") });
-      } finally {
-        if (id === request.current) dispatch({ type: "list/loadFinished" });
-      }
-    },
-    [taskId, page, pageSize, filter],
-  );
-  const latestLoad = React.useRef(load);
-  latestLoad.current = load;
+  const historyKey = taskId
+    ? queryKeys.interceptTaskPage(taskId, page, pageSize, filter)
+    : queryKeys.interceptHistoryPage(page, pageSize, filter);
+  const historyQuery = useQuery({
+    queryKey: historyKey,
+    queryFn: () =>
+      taskId ? api.interceptTaskPage(taskId, page, pageSize, filter) : api.interceptHistoryPage(page, pageSize, filter),
+    placeholderData: (previous, previousQuery) =>
+      previousQuery && JSON.stringify(previousQuery.queryKey.at(-1)) === JSON.stringify(filter) ? previous : undefined,
+    gcTime: 0,
+    refetchInterval: 5000,
+    ...POLL,
+  });
+  // The approval queue is independent of the current history page and its
+  // filter. Older requests must remain actionable even when newer decisions
+  // fill the page or a filter would hide them.
+  const pendingQuery = useQuery({
+    queryKey: queryKeys.interceptPending(),
+    queryFn: api.interceptPending,
+    gcTime: 0,
+    refetchInterval: 5000,
+    ...POLL,
+  });
+  const rows = historyQuery.data?.items ?? [];
+  const total = historyQuery.data?.total ?? 0;
+  const pendingRows = pendingQuery.data ?? [];
+  const error = historyQuery.error ? historyQuery.error.message || t("Failed to load") : "";
+  const pendingError = pendingQuery.error ? pendingQuery.error.message || t("Failed to load") : "";
+  const loading = historyQuery.isPending;
 
-  React.useEffect(() => {
-    void load();
-    const stopPolling = setVisibleInterval(() => void load(), 5000);
-    return () => {
-      request.current++;
-      stopPolling();
-    };
-  }, [load]);
+  const reload = useMutation({
+    mutationFn: async () => {
+      await Promise.all([
+        queryClient.cancelQueries({ queryKey: historyKey, exact: true }),
+        queryClient.cancelQueries({ queryKey: queryKeys.interceptPending(), exact: true }),
+      ]);
+      await Promise.all([historyQuery.refetch(), pendingQuery.refetch()]);
+      dispatch({ type: "revisionBumped" });
+    },
+  });
+  const refreshing = reload.isPending;
 
   const changeFilter = (next: InterceptApprovalFilter) => {
-    // An in-flight response for the old filter must not repopulate the table.
-    request.current++;
     dispatch({ type: "filterChanged", filter: next });
   };
 
-  const decide: Decide = async (id, decision, allowEgress) => {
-    if (decisionLock.current) return;
-    decisionLock.current = true;
-    dispatch({ type: "request/started", key: "decide" });
-    try {
-      await api.interceptDecide(id, decision, allowEgress);
-      // Invalidate a list request started before this decision.
-      request.current++;
+  const decideMutation = useMutation({
+    mutationFn: ({ id, decision, grant }: { id: number; decision: ApprovalDecision; grant: boolean }) =>
+      api.interceptDecide(id, decision, grant),
+    onSuccess: (_, { id, decision }) => {
       // Optimistically drop the decided item from the independent pending queue
       // for instant feedback; the re-fetch below reconciles with server truth.
-      dispatch({ type: "decided", id, decision, at: new Date().toISOString() });
+      const at = new Date().toISOString();
+      void writeQueryData(queryClient, historyKey, (old: typeof historyQuery.data) =>
+        old
+          ? {
+              ...old,
+              items: old.items.map((row) =>
+                row.id === id ? { ...row, status: decision, decided_by: "human" as const, decided_at: at } : row,
+              ),
+            }
+          : old,
+      );
+      void writeQueryData(queryClient, queryKeys.interceptPending(), (old: InterceptPending[] | undefined) =>
+        old?.filter((row) => row.id !== id),
+      );
+      dispatch({ type: "revisionBumped" });
       toast.success(decision === "allowed" ? t("Execution allowed") : t("Execution denied"));
-      // Re-fetch counts and rows: a decided item may no longer match the filter.
-      await latestLoad.current(true);
-    } catch (e) {
-      toast.error((e as Error).message);
-      await latestLoad.current(true);
-    } finally {
-      decisionLock.current = false;
-      dispatch({ type: "request/finished", key: "decide" });
-    }
+    },
+    onError: (e) => toast.error(e.message),
+    // Re-fetch counts and rows: a decided item may no longer match the filter.
+    onSettled: () => reload.mutateAsync(),
+  });
+
+  const decide: Decide = async (id, decision, grant) => {
+    if (decisionLock.current) return;
+    decisionLock.current = true;
+    await decideMutation.mutateAsync({ id, decision, grant: grant === true }).catch(() => undefined);
+    decisionLock.current = false;
   };
 
   const historyById = new Map(rows.map((row) => [row.id, row]));
@@ -1113,14 +1119,10 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
   // error, 400), sending stops: its ids and the later ones stay selected with
   // the error, and chunks already decided stay decided. A failed id stays
   // pending and selected, with its error listed.
-  const batchDecide = async (decision: "allowed" | "denied") => {
-    const ids = selectedRows.map((row) => row.id);
-    if (!ids.length || decisionLock.current) return;
-    decisionLock.current = true;
-    dispatch({ type: "request/started", key: "decide" });
-    let decided = 0;
-    const failed: { id: number; error: string }[] = [];
-    try {
+  const batchMutation = useMutation({
+    mutationFn: async ({ ids, decision }: { ids: number[]; decision: ApprovalDecision }) => {
+      let decided = 0;
+      const failed: BatchFailure[] = [];
       for (let start = 0; start < ids.length; start += batchDecideMax) {
         try {
           const res = await api.interceptBatchDecide(
@@ -1138,7 +1140,9 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
           break;
         }
       }
-      request.current++;
+      return { decided, failed };
+    },
+    onSuccess: ({ decided, failed }, { decision }) => {
       dispatch({ type: "batchDecided", failed });
       if (failed.length)
         toast.error(
@@ -1156,13 +1160,21 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
         toast.success(
           decision === "allowed" ? t("{count} allowed", { count: decided }) : t("{count} denied", { count: decided }),
         );
-    } finally {
+    },
+    onSettled: () => {
       decisionLock.current = false;
-      dispatch({ type: "request/finished", key: "decide" });
       dispatch({ type: "batchChanged", patch: { decision: null } });
       setAllowEgress(false);
-      await latestLoad.current(true);
-    }
+      void reload.mutateAsync();
+    },
+  });
+  const deciding = decideMutation.isPending || batchMutation.isPending;
+
+  const batchDecide = (decision: ApprovalDecision) => {
+    const ids = selectedRows.map((row) => row.id);
+    if (!ids.length || decisionLock.current) return;
+    decisionLock.current = true;
+    batchMutation.mutate({ ids, decision });
   };
   const title = taskId ? t("Interception approval") : t("Approval records");
   return (
@@ -1173,7 +1185,7 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
           <h1 className="font-semibold text-xl">{title}</h1>
           {pending.length ? <Badge variant="secondary">{t("{count} pending", { count: pending.length })}</Badge> : null}
         </div>
-        <Button variant="outline" size="sm" onClick={() => void load(true)} disabled={loading || refreshing}>
+        <Button variant="outline" size="sm" onClick={() => reload.mutate()} disabled={loading || refreshing}>
           <RefreshCwIcon data-icon="inline-start" className={cn(refreshing && "animate-spin")} />
           {t("Refresh")}
         </Button>
@@ -1276,6 +1288,9 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
         <Alert variant="destructive">
           <AlertDescription>
             {t("Failed to load pending approvals: {error}. Click Refresh to retry.", { error: pendingError })}
+            <Button variant="outline" size="sm" onClick={() => void pendingQuery.refetch()}>
+              {t("Retry")}
+            </Button>
           </AlertDescription>
         </Alert>
       ) : null}
@@ -1373,7 +1388,7 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
               disabled={deciding || !selectedRows.length}
               onClick={(event) => {
                 event.preventDefault();
-                if (batchDecision) void batchDecide(batchDecision);
+                if (batchDecision) batchDecide(batchDecision);
               }}
             >
               {batchDecision === "denied" ? t("Deny selected") : t("Approve selected")}

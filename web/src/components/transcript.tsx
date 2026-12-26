@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CheckIcon,
   ChevronDown,
@@ -29,11 +30,13 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { intlLocale, t } from "@/i18n";
-import { ApiError, api } from "@/lib/api";
+import { api } from "@/lib/api";
 import { approvalTitle } from "@/lib/approval-presentation";
 import { reportsBashExit127 } from "@/lib/bash-exit-status";
 import { formatBytes } from "@/lib/format";
-import type { Activity } from "@/lib/types";
+import { refreshQueries, writeQueryData } from "@/lib/query/client";
+import { queryKeys } from "@/lib/query/keys";
+import type { Activity, InterceptPending } from "@/lib/types";
 
 // ---- per-agent lane color (planner + work#1/#2/#3 …) ---------------------------
 const workerColors = ["bg-sky-600", "bg-violet-600", "bg-teal-600", "bg-pink-600", "bg-orange-600"];
@@ -204,8 +207,7 @@ function InterceptCard({ step, getDetail }: { step: Activity; getDetail: (seq: n
 
   const [state, dispatch] = React.useReducer(interceptCardReducer, initialInterceptCardState);
   const { detail, expanded } = state;
-  const { pending, decided, statusError, retry } = state.approval;
-  const deciding = state.requests.decide.pending;
+  const { decided, retry } = state.approval;
   const [allowEgress, setAllowEgress] = React.useState(false);
   // Stable: ApprovalDetail reloads whenever onResolved changes.
   const onResolved = React.useCallback((decision: InterceptDecision) => dispatch({ type: "decided", decision }), []);
@@ -231,43 +233,44 @@ function InterceptCard({ step, getDetail }: { step: Activity; getDetail: (seq: n
     };
   }, [step.seq, getDetail]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: Retry explicitly reloads the same approval after a failed request.
+  const queryClient = useQueryClient();
+  const approvalQuery = useQuery({
+    queryKey: queryKeys.interceptGetOne(pendingId ?? 0),
+    queryFn: () => api.interceptGetOne(pendingId ?? 0),
+    enabled: !!pendingId,
+    gcTime: 0,
+  });
+  const pending = approvalQuery.isError ? null : (approvalQuery.data ?? null);
+  const statusError = approvalQuery.error ? approvalQuery.error.message || t("Failed to load approval details") : "";
   React.useEffect(() => {
-    if (!pendingId) return;
-    let live = true;
-    api
-      .interceptGetOne(pendingId)
-      .then((p) => {
-        if (live) dispatch({ type: "approvalLoaded", pending: p });
-      })
-      .catch((error) => {
-        if (live)
-          dispatch({
-            type: "approvalLoadFailed",
-            error: (error as Error).message || t("Failed to load approval details"),
-          });
-      });
-    return () => {
-      live = false;
-    };
-  }, [pendingId, retry]);
+    if (approvalQuery.data && approvalQuery.dataUpdatedAt)
+      dispatch({ type: "approvalLoaded", status: approvalQuery.data.status });
+  }, [approvalQuery.data, approvalQuery.dataUpdatedAt]);
+
+  const decideRequest = useMutation({
+    mutationFn: ({ id, decision, grant }: { id: number; decision: "allowed" | "denied"; grant: boolean }) =>
+      api.interceptDecide(id, decision, grant),
+    onSuccess: (_r, { id, decision }) => {
+      void writeQueryData<InterceptPending>(
+        queryClient,
+        queryKeys.interceptGetOne(id),
+        (cur) => cur && { ...cur, status: decision },
+      );
+      dispatch({ type: "decided", decision });
+      toast.success(decision === "allowed" ? t("Execution allowed") : t("Execution denied"));
+    },
+    onError: (e, { id }) => {
+      toast.error(e.message);
+      void refreshQueries(queryClient, { queryKey: queryKeys.interceptGetOne(id) });
+    },
+  });
+  const deciding = decideRequest.isPending;
 
   async function decide(decision: "allowed" | "denied", egress?: boolean) {
     if (step.inherited || !pendingId || deciding) return;
-    dispatch({ type: "request/started", key: "decide" });
-    try {
-      const grant = egress ?? allowEgress;
-      await api.interceptDecide(pendingId, decision, decision === "allowed" && grant);
-      dispatch({ type: "decided", decision });
-      toast.success(decision === "allowed" ? t("Execution allowed") : t("Execution denied"));
-    } catch (e) {
-      toast.error((e as Error).message);
-      // 409: the request was already decided, possibly by the system. Reload
-      // it so the card shows that decision instead of the buttons.
-      if (e instanceof ApiError && e.status === 409) dispatch({ type: "retryRequested" });
-    } finally {
-      dispatch({ type: "request/finished", key: "decide" });
-    }
+    await decideRequest
+      .mutateAsync({ id: pendingId, decision, grant: decision === "allowed" && (egress ?? allowEgress) })
+      .catch(() => undefined);
   }
 
   const inputStr = detail?.input ? JSON.stringify(detail.input).slice(0, 200) : null;
@@ -374,7 +377,14 @@ function InterceptCard({ step, getDetail }: { step: Activity; getDetail: (seq: n
             ) : statusError ? (
               <div className="flex flex-wrap items-center gap-2 p-3" role="alert">
                 <span>{statusError}</span>
-                <Button variant="outline" size="sm" onClick={() => dispatch({ type: "retryRequested" })}>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    dispatch({ type: "retryRequested" });
+                    void approvalQuery.refetch();
+                  }}
+                >
                   {t("Retry details")}
                 </Button>
               </div>

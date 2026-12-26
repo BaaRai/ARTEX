@@ -4,6 +4,7 @@ import * as React from "react";
 
 import Link from "next/link";
 
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowUpIcon,
   BrainIcon,
@@ -62,17 +63,23 @@ import { formatBytes, formatDurationMs, formatTokens } from "@/lib/format";
 import { MOCK } from "@/lib/mock/enabled";
 import { updateQuery } from "@/lib/navigation";
 import { setVisibleInterval } from "@/lib/polling";
+import { POLL, refreshQueries, writeQueryData } from "@/lib/query/client";
+import { queryKeys } from "@/lib/query/keys";
+import { useReadState } from "@/lib/query/use-fresh-read";
 import { isBtwCommand } from "@/lib/side-questions";
 import { taskAssetSourceLabel, taskAssetTypeLabel } from "@/lib/task-assets";
 import type {
   Activity,
+  ChatAttachment,
   IntentAsset,
   InterceptPendingSummary,
   Session,
   SessionStatus,
+  SessionTokenUsage,
   TaskLLMResolution,
   TaskNode,
   TokenTotal,
+  WorkspaceListing,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -199,6 +206,20 @@ const roleMeta = {
   system: { label: t("System audit"), icon: HistoryIcon },
 } as const;
 
+const NO_INTENT_ASSETS: IntentAsset[] = [];
+const NO_DIRS: string[] = [];
+
+function workerDirNames(listing: WorkspaceListing | undefined): string[] {
+  return listing ? listing.entries.filter((e) => e.dir).map((e) => e.name) : NO_DIRS;
+}
+
+function waitsForWorkerDir(sessions: Session[], dirs: string[]): boolean {
+  const have = new Set(dirs);
+  return sessions.some(
+    (s) => !s.inherited && (s.status === "running" || s.status === "paused") && !have.has(`i${s.intent_id}`),
+  );
+}
+
 // The main-agent session is the interactive entry point of this tab and has no
 // dedicated backend "sessions" endpoint — it is a fixed UI affordance whose
 // transcript is the main-agent activity stream (worker="mainagent") for the task.
@@ -247,13 +268,9 @@ const SYSTEM_SESSION: Session = {
   last_activity: "",
 };
 
-// The fixed, non-worker session ids (main segments, planner, system). A ?session=
-// deep link whose value isn't one of these is treated as a worker (intent) id.
 const FIXED_SESSION_ID = /^s-(main-\d+|planner|system)$/;
 
-// Build a minimal worker Session for a deep-linked intent id that may not be on the
-// first page of the intent list, so it stays selectable and its transcript loads
-// (keyed intent:<id>). A real list entry, when present, is preferred over this.
+// Stands in for a deep-linked worker that is not on the first page of the intent list.
 function syntheticWorkerSession(intentId: string): Session {
   return {
     id: intentId,
@@ -265,6 +282,11 @@ function syntheticWorkerSession(intentId: string): Session {
     last_activity: "",
     synthetic: true,
   };
+}
+
+// The default main session stays paramless only while it is the current segment.
+function setSessionQuery(id: string, currentSeg: number) {
+  updateQuery({ session: id === MAIN_ID && currentSeg === 0 ? null : id }, "replace");
 }
 
 // keyForSession maps a UI Session → its stable store key (main:<seg> | plan | intent:<id>).
@@ -487,10 +509,8 @@ export function SessionsTab({
   const [state, dispatch] = React.useReducer(sessionsTabReducer, MAIN_ID, initSessionsTabState);
   const { store } = state;
   const { selectedSessionId, locatedSession, listOpen } = state.nav;
-  // The active session is mirrored in the URL (?session=<id>) so a particular session
-  // is linkable — e.g. the exploration-graph node drawer links an intent here.
   const [sessionParam] = useQueryState("session", "");
-  const { segs: mainSegs, currentSeg, confirmNew: confirmNewMain, chatRunning: mainChatRunning } = state.main;
+  const { segs: mainSegs, currentSeg, confirmNew: confirmNewMain } = state.main;
   const {
     intents,
     olderIntents,
@@ -498,18 +518,50 @@ export function SessionsTab({
     olderHasMore: olderIntentsHasMore,
     hasLoadedOlderPage: hasLoadedOlderIntentsPage,
     loadingOlder: loadingOlderIntents,
-    assets: intentAssets,
-    dirs: taskDirs,
   } = state.workers;
   const { input, attachments } = state.composer;
   const { message: workerMessage, requestId: workerMessageRequestId } = state.workerChat;
-  const creatingMain = state.requests.createMain.pending;
-  const uploading = state.requests.upload.pending;
-  const sending = state.requests.send.pending;
-  const stopping = state.requests.stop.pending;
-  const workerMessageSending = state.requests.workerSend.pending;
   const { controllingIntent, cancelIntent, cancelReason, deleteMode } = state.workerControl;
-  const { sseLive, taskTokens, sessionTokens, llmResolutions } = state.taskStatus;
+  const { sseLive } = state.taskStatus;
+  const queryClient = useQueryClient();
+  const tokenStats = useQuery({
+    queryKey: queryKeys.tokenStats(taskId),
+    queryFn: () => api.tokenStats(taskId),
+    refetchInterval: 5000,
+    ...POLL,
+  }).data;
+  const taskTokens = tokenStats?.total ?? null;
+  const sessionTokens = React.useMemo<Record<string, SessionTokenUsage>>(
+    () => Object.fromEntries((tokenStats?.sessions ?? []).map((item) => [item.session, item])),
+    [tokenStats?.sessions],
+  );
+  // Keep the last authoritative value. Before the first success, recent
+  // activity remains a conservative fallback.
+  const chatStatusQuery = useQuery({
+    queryKey: queryKeys.chatStatus(taskId),
+    queryFn: () => api.chatStatus(taskId),
+    refetchInterval: 2000,
+    ...POLL,
+  });
+  const chatStatusSeen = useReadState(queryKeys.chatStatus(taskId), { quietAfterSeen: true }).seen;
+  const visit = React.useRef({ task: taskId, sent: false });
+  if (visit.current.task !== taskId) visit.current = { task: taskId, sent: false };
+  const mainChatRunning =
+    (chatStatusSeen || visit.current.sent) && chatStatusQuery.data ? chatStatusQuery.data.running : null;
+  const llmResolutions =
+    useQuery({
+      queryKey: queryKeys.taskLLMResolution(taskId),
+      queryFn: () => api.taskLLMResolution(taskId),
+      refetchInterval: 10_000,
+      ...POLL,
+    }).data ?? null;
+  const intentAssets =
+    useQuery({
+      queryKey: queryKeys.taskIntentAssets(taskId),
+      queryFn: () => api.taskIntentAssets(taskId),
+      refetchInterval: 5000,
+      ...POLL,
+    }).data ?? NO_INTENT_ASSETS;
   const focusSession = React.useMemo<Session | undefined>(() => {
     const source = approvalFocus.state?.source;
     if (!source) return undefined;
@@ -540,66 +592,98 @@ export function SessionsTab({
   const activeId = focusSession?.id ?? selectedSessionId;
   const fileInputRef = React.useRef<HTMLInputElement>(null);
 
-  async function pickFiles(files: FileList | null) {
-    if (!files || files.length === 0) return;
-    dispatch({ type: "request/started", key: "upload" });
-    try {
-      const r = await api.chatUpload("task", taskId, Array.from(files));
-      dispatch({ type: "attachmentsUploaded", attachments: r.attachments });
-    } catch (e) {
-      toast.error(t("Upload failed: {error}", { error: (e as Error).message }));
-    } finally {
-      dispatch({ type: "request/finished", key: "upload" });
+  const uploadRequest = useMutation({
+    mutationFn: ({ task, files }: { task: string; files: File[] }) => api.chatUpload("task", task, files),
+    onSuccess: (r, { task }) => {
+      if (task === taskId) dispatch({ type: "attachmentsUploaded", attachments: r.attachments });
+    },
+    onError: (e) => toast.error(t("Upload failed: {error}", { error: e.message })),
+    onSettled: () => {
       if (fileInputRef.current) fileInputRef.current.value = "";
-    }
-  }
+      uploadRequest.reset();
+    },
+    gcTime: 0,
+  });
+  const uploading = uploadRequest.isPending;
 
-  // A fresh identity for each mounted view, cleared on unmount. SessionsTab stays
-  // mounted across task changes, so comparing taskId alone would also pass for a request
-  // started on task A that completes after an A→B→A round trip; this token would not.
-  const viewTokenRef = React.useRef<object | null>(null);
-  React.useEffect(() => {
-    const token = { taskId };
-    viewTokenRef.current = token;
-    return () => {
-      if (viewTokenRef.current === token) viewTokenRef.current = null;
-    };
-  }, [taskId]);
+  function pickFiles(files: FileList | null) {
+    if (!files || files.length === 0) return;
+    uploadRequest.mutate({ task: taskId, files: Array.from(files) });
+  }
 
   // Start a fresh main-agent session: only the segment counter advances — the task's
   // graph/assets/goal are untouched, so the agent continues over the same task with a
   // clean context. The old segment stays as read-only history you can switch back to.
-  async function createMainSession() {
+  const createMainRequest = useMutation({
+    mutationKey: ["createMainSession", taskId],
+    mutationFn: () => api.newMainSession(taskId),
+    onError: (e) => toast.error(t("Failed to create session: {error}", { error: e.message })),
+    onSettled: () => dispatch({ type: "mainChanged", patch: { confirmNew: false } }),
+  });
+  const creatingMain = createMainRequest.isPending;
+
+  function createMainSession() {
     if (creatingMain) return;
-    dispatch({ type: "request/started", key: "createMain" });
-    const token = viewTokenRef.current;
-    try {
-      const r = await api.newMainSession(taskId);
-      // The view was replaced (task change or unmount) while the request was in flight:
-      // drop the result so it cannot seed a segment or rewrite the URL of the new view.
-      if (viewTokenRef.current !== token) return;
-      // Also seeds an empty, loaded state so the new (empty) session renders immediately.
-      dispatch({
-        type: "mainSessionCreated",
-        segment: { seq: r.seq, created_at: r.created_at },
-        current: r.current ?? r.seq,
-        key: mainSessionKey(r.seq),
-        id: mainSessionId(r.seq),
-      });
-      // Mirror the new session into the URL so a reload or share reopens it rather than
-      // the worker the URL may still name.
-      const createdId = mainSessionId(r.seq);
-      updateQuery({ session: createdId === MAIN_ID && (r.current ?? r.seq) === 0 ? null : createdId }, "replace");
-    } catch (e) {
-      toast.error(t("Failed to create session: {error}", { error: (e as Error).message }));
-    } finally {
-      dispatch({ type: "mainSessionCreateFinished" });
-    }
+    createMainRequest.mutate(undefined, {
+      onSuccess: (r) => {
+        const current = r.current ?? r.seq;
+        dispatch({
+          type: "mainSessionCreated",
+          segment: { seq: r.seq, created_at: r.created_at },
+          current,
+          key: mainSessionKey(r.seq),
+          id: mainSessionId(r.seq),
+        });
+        setSessionQuery(mainSessionId(r.seq), current);
+      },
+    });
   }
 
   const patchIntentState = React.useCallback((intentId: string, state?: string) => {
     dispatch({ type: "intentStatePatched", intentId, state });
   }, []);
+
+  const stopRequest = useMutation({
+    mutationFn: () => api.stopChat(taskId),
+    onError: (e) => toast.error(t("Stop failed: {error}", { error: e.message })),
+  });
+  const stopping = stopRequest.isPending;
+
+  const sendRequest = useMutation({
+    mutationFn: (v: { task: string; text: string; atts: ChatAttachment[]; seg: number }) =>
+      api.chat(v.text, v.task, v.atts.length > 0 ? v.atts : undefined, v.seg),
+    onSuccess: ({ mode }, v) => {
+      if (visit.current.task === v.task) visit.current.sent = true;
+      void writeQueryData(queryClient, queryKeys.chatStatus(v.task), { running: mode === "llm" });
+    },
+    onError: (e, v) => {
+      dispatch({ type: "messageSendFailed", input: v.text, attachments: v.atts }); // restore so the user doesn't lose their text / attachments
+      toast.error(t("Send failed: {error}", { error: e.message || t("please retry later") }));
+    },
+    onSettled: () => {
+      sendRequest.reset();
+    },
+    gcTime: 0,
+  });
+  const sending = sendRequest.isPending;
+
+  const workerSendRequest = useMutation({
+    mutationFn: (v: { intentId: string; message: string; requestId: string }) =>
+      api.sendWorkerMessage(taskId, v.intentId, v.message, v.requestId),
+    onSuccess: (result, v) => {
+      // The server records the user turn and streams the run over SSE, so there is
+      // no optimistic insert: the message and the continuation arrive live.
+      patchIntentState(v.intentId, result.state);
+      dispatch({ type: "workerMessageSent" });
+      toast.success(t("Message sent to Worker #{id}; execution resumed immediately", { id: v.intentId }));
+    },
+    onError: (error) => toast.error(t("Send failed: {error}", { error: error.message || t("please retry later") })),
+    onSettled: () => {
+      workerSendRequest.reset();
+    },
+    gcTime: 0,
+  });
+  const workerMessageSending = workerSendRequest.isPending;
 
   const controlWorker = React.useCallback(
     async (session: Session, action: "pause" | "resume" | "cancel", reason?: string, mode?: "soft" | "hard") => {
@@ -655,15 +739,12 @@ export function SessionsTab({
   const activeKeyRef = React.useRef(mainSessionKey(0)); // current session key (for SSE dispatch/unread)
   const atBottomRef = React.useRef(true); // transcript pinned to bottom?
   const llmToastSeqRef = React.useRef<Set<number>>(new Set());
-  const chatStatusRequestRef = React.useRef(0);
   const firstIntentsRef = React.useRef<TaskNode[]>([]);
   // Per-key request token: a stale response for a key is ignored (guards fast
   // latest/older interleaving). Writes are ALWAYS keyed, so a late response can only
   // touch its own session cache — never the currently-viewed one (see §7.5).
   const reqTokenRef = React.useRef<Record<string, number>>({});
-  // The task this view currently shows. A load started for the previous task compares
-  // against it before writing, since the task switch reset the token counter and its
-  // delayed response could otherwise pass the token check.
+  // Task switches reset the token counter, so a late response also checks the task.
   const taskIdRef = React.useRef(taskId);
   // Keys with a latest-page load in flight — dedups the double trigger where the
   // first-load effect and the active-session effect both want "main" on mount (the
@@ -680,8 +761,6 @@ export function SessionsTab({
       const token = (reqTokenRef.current[key] ?? 0) + 1;
       reqTokenRef.current[key] = token;
       dispatch({ type: "sessionLoadStarted", key });
-      // A response is current only while its token is the latest AND the task has not
-      // changed; both the write and the in-flight-guard cleanup are gated on it.
       const current = () => reqTokenRef.current[key] === token && taskIdRef.current === taskId;
 
       if (key === "system") {
@@ -748,70 +827,6 @@ export function SessionsTab({
     },
     [taskId, store],
   );
-
-  // ── task token total (whole task, all agents) ───────────────────────────────────
-  React.useEffect(() => {
-    let alive = true;
-    const load = () =>
-      api
-        .tokenStats(taskId)
-        .then((r) => {
-          if (!alive) return;
-          dispatch({ type: "tokenStatsLoaded", total: r.total, sessions: r.sessions });
-        })
-        .catch(() => {
-          // Polling is best-effort; the next interval retries automatically.
-        });
-    void load();
-    const stopPolling = setVisibleInterval(load, 5000);
-    return () => {
-      alive = false;
-      stopPolling();
-    };
-  }, [taskId]);
-
-  React.useEffect(() => {
-    let alive = true;
-    dispatch({ type: "mainChanged", patch: { chatRunning: null } });
-    const load = () => {
-      const request = ++chatStatusRequestRef.current;
-      return api
-        .chatStatus(taskId)
-        .then(({ running }) => {
-          if (alive && chatStatusRequestRef.current === request)
-            dispatch({ type: "mainChanged", patch: { chatRunning: running } });
-        })
-        .catch(() => {
-          // Keep the last authoritative value. Before the first success, recent
-          // activity remains a conservative fallback.
-        });
-    };
-    void load();
-    const stopPolling = setVisibleInterval(load, 2000);
-    return () => {
-      alive = false;
-      stopPolling();
-    };
-  }, [taskId]);
-
-  React.useEffect(() => {
-    let alive = true;
-    const load = () =>
-      api
-        .taskLLMResolution(taskId)
-        .then((value) => {
-          if (alive) dispatch({ type: "taskStatusChanged", patch: { llmResolutions: value } });
-        })
-        .catch(() => {
-          // Polling is best-effort; the next interval retries automatically.
-        });
-    void load();
-    const stopPolling = setVisibleInterval(load, 10_000);
-    return () => {
-      alive = false;
-      stopPolling();
-    };
-  }, [taskId]);
 
   // Re-render on a timer so "streaming" liveness recomputes as activity goes stale.
   React.useEffect(() => {
@@ -925,14 +940,7 @@ export function SessionsTab({
             } else {
               toast.info(a.summary, { id: `task-${taskId}-llm-${a.seq}` });
             }
-            void api
-              .taskLLMResolution(taskId)
-              .then((value) => {
-                if (alive) dispatch({ type: "taskStatusChanged", patch: { llmResolutions: value } });
-              })
-              .catch(() => {
-                // The periodic resolver poll will retry if this event-triggered refresh fails.
-              });
+            void refreshQueries(queryClient, { queryKey: queryKeys.taskLLMResolution(taskId) });
           }
           const k = sessionKeyOf(a);
           // Merged into the session cache by the reducer (loaded/loading/active sessions get
@@ -960,33 +968,22 @@ export function SessionsTab({
       esRef.current?.close();
       esRef.current = null;
     };
-  }, [taskId]);
+  }, [taskId, queryClient]);
 
-  // appliedSessionRef records the (taskId, session) last applied, so the URL value is
-  // applied once per task even when it equals the previous task's selection (back or
-  // forward between two tasks that name the same session).
   const appliedSessionRef = React.useRef<{ taskId: string; session: string }>({ taskId: "", session: "" });
-  // URL → selection: apply a ?session= deep link (initial open, a graph-node link, or
-  // back/forward). Runs after the boot effect, so its selection wins over the main
-  // session that boot resolves; mainSegmentsResolved is guarded to not clobber it.
+  // Applies ?session= after the boot effect, so a deep link wins over the boot's default.
   React.useEffect(() => {
     const prev = appliedSessionRef.current;
     if (prev.taskId === taskId && prev.session === sessionParam) return;
     appliedSessionRef.current = { taskId, session: sessionParam };
     if (!sessionParam) {
-      // Cleared while on this task (e.g. back/forward to a URL without it): restore the
-      // default selection. A fresh paramless open has nothing to restore — boot selects
-      // the current segment.
       if (prev.taskId === taskId && prev.session !== "") dispatch({ type: "sessionSelected", id: MAIN_ID });
       return;
     }
     const isFixed = FIXED_SESSION_ID.test(sessionParam);
-    // A non-fixed deep link is a worker (intent) id, always numeric. Ignore anything
-    // else so a crafted ?session= value can't reach a control call as a path segment.
+    // Worker ids are numeric; anything else must not reach a control call's path.
     if (!isFixed && !/^\d+$/.test(sessionParam)) return;
     dispatch({ type: "sessionSelected", id: sessionParam });
-    // A deep-linked worker (intent) may sit beyond the first page of the list; retain
-    // a minimal session so it stays selectable and its transcript loads.
     if (!isFixed) {
       dispatch({
         type: "navChanged",
@@ -994,25 +991,6 @@ export function SessionsTab({
       });
     }
   }, [sessionParam, taskId]);
-
-  React.useEffect(() => {
-    let active = true;
-    const load = () =>
-      api
-        .taskIntentAssets(taskId)
-        .then((assets) => {
-          if (active) dispatch({ type: "workersChanged", patch: { assets } });
-        })
-        .catch(() => {
-          // The next poll retries; Worker controls and transcripts remain available.
-        });
-    void load();
-    const stopPolling = setVisibleInterval(load, 5000);
-    return () => {
-      active = false;
-      stopPolling();
-    };
-  }, [taskId]);
 
   // ── worker (intent) session list — paged, poll first page lightly ───────────────
   React.useEffect(() => {
@@ -1084,29 +1062,23 @@ export function SessionsTab({
   // A worker works in tasks/<task>/i<intent>, made when it starts. One listing of the
   // task folder says which workers have one; while a started worker's folder is not
   // there yet, list again every 10 s.
+  const taskDirs =
+    useQuery({
+      queryKey: queryKeys.workspaceList(`tasks/${taskId}`),
+      queryFn: () => api.workspaceList(`tasks/${taskId}`),
+      select: workerDirNames,
+      refetchInterval: (q) => (waitsForWorkerDir(workerSessions, workerDirNames(q.state.data)) ? 10_000 : false),
+      refetchOnWindowFocus: (q) =>
+        waitsForWorkerDir(workerSessions, workerDirNames(q.state.data)) && POLL.refetchOnWindowFocus,
+    }).data ?? NO_DIRS;
   const workerDirs = React.useMemo(() => new Set(taskDirs), [taskDirs]);
-  const waitingForWorkerDir = workerSessions.some(
-    (s) => !s.inherited && (s.status === "running" || s.status === "paused") && !workerDirs.has(`i${s.intent_id}`),
-  );
+  const waitingForWorkerDir = waitsForWorkerDir(workerSessions, taskDirs);
+  const waitingForWorkerDirRef = React.useRef(waitingForWorkerDir);
   React.useEffect(() => {
-    let alive = true;
-    const load = () =>
-      api
-        .workspaceList(`tasks/${taskId}`)
-        .then((r) => {
-          if (alive)
-            dispatch({ type: "workersChanged", patch: { dirs: r.entries.filter((e) => e.dir).map((e) => e.name) } });
-        })
-        .catch(() => {
-          // No task folder yet (nothing has run): no worker gets a link.
-        });
-    void load();
-    const stopPolling = waitingForWorkerDir ? setVisibleInterval(load, 10_000) : undefined;
-    return () => {
-      alive = false;
-      stopPolling?.();
-    };
-  }, [taskId, waitingForWorkerDir]);
+    if (waitingForWorkerDirRef.current === waitingForWorkerDir) return;
+    waitingForWorkerDirRef.current = waitingForWorkerDir;
+    void refreshQueries(queryClient, { queryKey: queryKeys.workspaceList(`tasks/${taskId}`) });
+  }, [queryClient, taskId, waitingForWorkerDir]);
   const workerFilesHref = (s: Session) =>
     s.role === "worker" && !s.inherited && workerDirs.has(`i${s.intent_id}`)
       ? `/function/workspace?path=${encodeURIComponent(`tasks/${taskId}/i${s.intent_id}`)}`
@@ -1223,10 +1195,7 @@ export function SessionsTab({
   };
 
   const resolvedActive = sessions.find((s) => s.id === activeId);
-  // An explicitly selected main segment the boot has not resolved (a deep link to a
-  // segment still loading, or one that does not exist). Falling back to the writable
-  // segment zero would let send() post active.seg = 0 and land the turn in the wrong
-  // conversation, so keep it non-actionable and shown as unavailable until it resolves.
+  // Read-only until it resolves: falling back to segment 0 would send the turn there.
   const mainSegmentUnresolved = !resolvedActive && activeId.startsWith("s-main-");
   const active = resolvedActive ?? MAIN_SESSION;
   const side = useSideQuestions(
@@ -1243,11 +1212,7 @@ export function SessionsTab({
   const isSystem = active.role === "system";
   const activeKey = keyForSession(active);
   const activeState = store[activeKey];
-  // True when the active session's cache is missing or unloaded, including after a task
-  // change clears the store. Drives the lazy-load effect so a session kept selected
-  // across a task change reloads even though activeKey is unchanged. A failed load keeps
-  // its error, so this stays false and the effect does not spin on a persistent error
-  // (the transcript shows a Retry button); a new task or manual retry clears it.
+  // A failed load keeps its error, so the effect below does not retry it in a loop.
   const activeNeedsLoad = !activeState || (!activeState.loaded && !activeState.loading && !activeState.error);
   // A main turn is serialized per task (chat lock), so "busy" is task-wide: while any
   // main segment is mid-turn the active composer is disabled. Clear it the moment the
@@ -1267,11 +1232,7 @@ export function SessionsTab({
   );
 
   // Keep the SSE dispatcher's notion of the active session current, and lazily load
-  // + clear unread whenever the active session changes. currentSeg is a dependency so an
-  // explicitly selected s-main-0 loads once boot resolves a later current segment and
-  // drops its initial main:0 reservation. activeNeedsLoad is a dependency so a session
-  // kept selected across a task change (store cleared to {}) reloads: activeKey does not
-  // change, but its cache entry flips back to needing a load.
+  // + clear unread whenever the active session changes or its cache is cleared.
   // biome-ignore lint/correctness/useExhaustiveDependencies: cache updates other than the active session's load state must not reactivate it.
   React.useEffect(() => {
     activeKeyRef.current = activeKey;
@@ -1450,8 +1411,7 @@ export function SessionsTab({
 
   function stop() {
     if (stopping) return;
-    dispatch({ type: "request/started", key: "stop" });
-    void api.stopChat(taskId).finally(() => dispatch({ type: "request/finished", key: "stop" }));
+    stopRequest.mutate();
   }
 
   function send() {
@@ -1465,18 +1425,8 @@ export function SessionsTab({
     // seq — the transcript renders it from server data like every other step. Clear
     // the composer eagerly for responsiveness; restore it if the send fails.
     dispatch({ type: "messageSendStarted" });
-    chatStatusRequestRef.current++;
-    api
-      .chat(text, taskId, atts.length > 0 ? atts : undefined, active.seg ?? 0)
-      .then(({ mode }) => {
-        chatStatusRequestRef.current++;
-        dispatch({ type: "mainChanged", patch: { chatRunning: mode === "llm" } });
-      })
-      .catch((e) => {
-        dispatch({ type: "messageSendFailed", input: text, attachments: atts }); // restore so the user doesn't lose their text / attachments
-        toast.error(t("Send failed: {error}", { error: (e as Error).message || t("please retry later") }));
-      })
-      .finally(() => dispatch({ type: "request/finished", key: "send" }));
+    void queryClient.cancelQueries({ queryKey: queryKeys.chatStatus(taskId) });
+    sendRequest.mutate({ task: taskId, text, atts, seg: active.seg ?? 0 });
   }
 
   function sendWorkerChat() {
@@ -1490,19 +1440,7 @@ export function SessionsTab({
     }
     const requestId = workerMessageRequestId || newWorkerMessageRequestID();
     dispatch({ type: "workerMessageSendStarted", requestId });
-    api
-      .sendWorkerMessage(taskId, intentId, message, requestId)
-      .then((result) => {
-        // The server records the user turn and streams the run over SSE, so there is
-        // no optimistic insert: the message and the continuation arrive live.
-        patchIntentState(intentId, result.state);
-        dispatch({ type: "workerMessageSent" });
-        toast.success(t("Message sent to Worker #{id}; execution resumed immediately", { id: intentId }));
-      })
-      .catch((error) => {
-        toast.error(t("Send failed: {error}", { error: (error as Error).message || t("please retry later") }));
-      })
-      .finally(() => dispatch({ type: "request/finished", key: "workerSend" }));
+    workerSendRequest.mutate({ intentId, message, requestId });
   }
 
   const mainLoaded = !!store[currentMainKey]?.loaded;
@@ -1661,10 +1599,7 @@ export function SessionsTab({
                             approvalFocus.close();
                             // On mobile this also collapses the list to give the height back to the transcript.
                             dispatch({ type: "sessionSelected", id: s.id });
-                            // Mirror into the URL so the session is linkable. Keep the
-                            // default main session paramless only while it is the current
-                            // segment, so a reload reopens the segment that is selected.
-                            updateQuery({ session: s.id === MAIN_ID && currentSeg === 0 ? null : s.id }, "replace");
+                            setSessionQuery(s.id, currentSeg);
                           }}
                           controlling={controllingIntent === s.intent_id}
                           deleted={meta?.deleted}
@@ -2104,7 +2039,7 @@ export function SessionsTab({
         <AlertDialog
           open={cancelIntent !== null}
           onOpenChange={(open) => {
-            if (!open) {
+            if (!open && !controllingIntent) {
               dispatch({ type: "cancelDialogClosed" });
             }
           }}
@@ -2168,7 +2103,7 @@ export function SessionsTab({
               </div>
             </div>
             <AlertDialogFooter>
-              <AlertDialogCancel>{t("Back")}</AlertDialogCancel>
+              <AlertDialogCancel disabled={controllingIntent !== null}>{t("Back")}</AlertDialogCancel>
               <AlertDialogAction
                 variant="destructive"
                 disabled={!cancelIntent || controllingIntent !== null || !cancelReason.trim()}

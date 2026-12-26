@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ActivityIcon,
   AlertTriangleIcon,
@@ -20,7 +20,9 @@ import {
   Trash2Icon,
   XIcon,
 } from "lucide-react";
+import { toast } from "sonner";
 
+import { ReadErrorNotice } from "@/components/read-error-notice";
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -30,7 +32,7 @@ import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Progress } from "@/components/ui/progress";
 import { Switch } from "@/components/ui/switch";
 import { intlLocale, t } from "@/i18n";
-import { api, type TaskEgressView } from "@/lib/api";
+import { api } from "@/lib/api";
 import {
   canSubmitWaiver,
   frontierCellKey,
@@ -40,8 +42,10 @@ import {
   MAX_WAIVER_REASON_LEN,
 } from "@/lib/coverage-frontier";
 import { formatBytes, formatShortDateTime, formatTokens } from "@/lib/format";
-import { setVisibleInterval } from "@/lib/polling";
+import { POLL, refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
+import { useReadState } from "@/lib/query/use-fresh-read";
+import { usePendingVariables } from "@/lib/query/use-pending";
 import { scopeAddTarget } from "@/lib/scope-approval";
 import { taskAssetTypeLabel } from "@/lib/task-assets";
 import {
@@ -53,9 +57,12 @@ import {
 import type {
   AssetInterceptKind,
   AssetInterceptRule,
+  Finding,
+  FrontierCell,
   NewAssetType,
   TaskConstraint,
   TaskGoal,
+  TaskNode,
   TaskScopeRow,
 } from "@/lib/types";
 
@@ -64,6 +71,15 @@ import {
   initialTaskInterceptRulesCardState,
   taskInterceptRulesCardReducer,
 } from "../_state/task-intercept-rules-card.reducer";
+
+type TaskCoverage = Awaited<ReturnType<typeof api.taskCoverage>>;
+
+const NO_INTENTS: TaskNode[] = [];
+const NO_FINDINGS: Finding[] = [];
+
+function errorText(error: unknown, fallback: string): string {
+  return error instanceof Error ? error.message : fallback;
+}
 
 // Cache hit rate = cache read / input (InputTokens already includes the cache_read subset, so the ratio is 0–100%).
 function cacheHitRate(cacheRead: number, input: number): string {
@@ -122,19 +138,19 @@ function StatCard({
   );
 }
 
+const REMOVAL_KEY = ["removeTaskItem"] as const;
+type Removal = { task: string } & ({ list: "goals" | "constraints"; id: string } | { list: "scope"; id: number });
+
+function removalQueryKey(task: string, list: Removal["list"]) {
+  if (list === "goals") return queryKeys.taskGoals(task);
+  return list === "constraints" ? queryKeys.taskConstraints(task) : queryKeys.taskScope(task);
+}
+
 export function OverviewTab({ taskId }: { taskId: string }) {
   const [state, dispatch] = React.useReducer(overviewTabReducer, initialOverviewTabState);
-  const { data, rerunning, modelTokens } = state;
-  const { task, stats, intents, findings, coverage, frontier } = data;
+  const { rerunning } = state;
   const { cell: waiveCell, reason: waiveReason } = state.frontierWaive;
-  const { pending: waiveBusy, error: waiveErr } = state.requests.frontierWaive;
-  // Test scope list + add-form state.
-  const { rows: scope } = state.scope;
-  const { pending: scopeBusy, error: scopeErr } = state.requests.scope;
   const { kind: scopeKind, value: scopeValueInput } = state.scope.form;
-  // Goal management: goal list + add form + inline edit state.
-  const { items: goals } = state.goals;
-  const { pending: goalBusy, error: goalErr } = state.requests.goals;
   const { text: goalText, vulnclass: goalVuln } = state.goals.form;
   const { id: editingGoalId, text: editText, vulnclass: editVuln } = state.goals.editor;
   // Inline operator-waiver form for a single goal (see waiveGoal below).
@@ -142,90 +158,142 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   const [goalWaiveReason, setGoalWaiveReason] = React.useState("");
   const [goalWaiveBusy, setGoalWaiveBusy] = React.useState(false);
   const [goalWaiveErr, setGoalWaiveErr] = React.useState("");
-  // Constraint management: constraint list + add form + inline edit state.
-  const { items: constraints } = state.constraints;
-  const { pending: conBusy, error: conErr } = state.requests.constraints;
   const { text: conText, kind: conKind } = state.constraints.form;
   const { id: editingConId, text: editConText, kind: editConKind } = state.constraints.editor;
 
-  const loadTokens = React.useCallback(async () => {
-    try {
-      const resp = await api.tokensByModel(taskId);
-      dispatch({ type: "tokensLoaded", models: resp.models });
-    } catch {
-      // Ignore: without PG the endpoint errors and the card stays empty
-    }
-  }, [taskId]);
+  const queryClient = useQueryClient();
+  const poll = { refetchInterval: 3000, ...POLL };
+  const taskQuery = useQuery({ queryKey: queryKeys.task(taskId), queryFn: () => api.task(taskId), ...poll });
+  const stats = useQuery({ queryKey: queryKeys.stats(taskId), queryFn: () => api.stats(taskId), ...poll }).data ?? null;
+  const intents =
+    useQuery({ queryKey: queryKeys.intents(taskId), queryFn: () => api.intents(taskId), ...poll }).data ?? NO_INTENTS;
+  const findings =
+    useQuery({ queryKey: queryKeys.findings(taskId), queryFn: () => api.findings(taskId), ...poll }).data ??
+    NO_FINDINGS;
+  const activeTask = stats?.active_task;
+  let task = taskQuery.data ?? null;
+  if (task && activeTask) {
+    task = {
+      ...task,
+      in_flight: activeTask.in_flight,
+      goals_total: activeTask.goals_total,
+      goals_met: activeTask.goals_met,
+      engine_mode: stats.engine_mode ?? activeTask.engine_mode,
+      paused: activeTask.paused,
+    };
+  }
+  // coverage is independent + may 503 when no asset store — fetch separately so
+  // its failure never blocks the others. GET /tasks/{id}/coverage already embeds
+  // `frontier` in coverage mode; only fall back to /coverage/frontier if absent.
+  const coverage =
+    useQuery({ queryKey: queryKeys.taskCoverage(taskId), queryFn: () => api.taskCoverage(taskId), ...poll }).data ??
+    null;
+  const fallbackFrontier = useQuery({
+    queryKey: queryKeys.taskCoverageFrontier(taskId),
+    queryFn: () => api.taskCoverageFrontier(taskId),
+    enabled: coverage != null && !coverage.frontier && taskQuery.data?.task_mode === "coverage",
+    ...poll,
+  }).data;
+  const frontier = coverage?.frontier ?? fallbackFrontier ?? null;
+  const modelTokens =
+    useQuery({
+      queryKey: queryKeys.tokensByModel(taskId),
+      queryFn: () => api.tokensByModel(taskId),
+      select: (resp) => resp.models,
+      ...poll,
+    }).data ?? [];
+  const pendingRemovals = usePendingVariables<Removal>(REMOVAL_KEY);
+  const withoutPending = <T extends { id: string | number }>(list: Removal["list"], rows: T[]) =>
+    pendingRemovals.length === 0
+      ? rows
+      : rows.filter((row) => !pendingRemovals.some((r) => r.task === taskId && r.list === list && r.id === row.id));
+  const scopeQuery = useQuery({
+    queryKey: queryKeys.taskScope(taskId),
+    queryFn: () => api.taskScope(taskId),
+    select: (resp) => resp.scope,
+  });
+  const scope = withoutPending("scope", scopeQuery.data ?? []);
+  const goalsQuery = useQuery({
+    queryKey: queryKeys.taskGoals(taskId),
+    queryFn: () => api.taskGoals(taskId),
+    select: (resp) => resp.goals,
+    ...poll,
+  });
+  const goals = withoutPending("goals", goalsQuery.data ?? []);
+  const constraintsQuery = useQuery({
+    queryKey: queryKeys.taskConstraints(taskId),
+    queryFn: () => api.taskConstraints(taskId),
+    select: (resp) => resp.constraints,
+    ...poll,
+  });
+  const constraints = withoutPending("constraints", constraintsQuery.data ?? []);
 
-  const loadScope = React.useCallback(async () => {
-    try {
-      const resp = await api.taskScope(taskId);
-      dispatch({ type: "scopeLoaded", rows: resp.scope });
-    } catch {
-      // Ignore: without an asset store the endpoint 503s and the scope card stays empty
-    }
-  }, [taskId]);
+  const goalsRead = useReadState(queryKeys.taskGoals(taskId), { silent: true });
+  const goalsFresh = goalsRead.fresh;
+  const constraintsRead = useReadState(queryKeys.taskConstraints(taskId), { silent: true });
+  const constraintsFresh = constraintsRead.fresh;
+  const scopeSeen = useReadState(queryKeys.taskScope(taskId), { silent: true }).seen;
 
-  const loadGoals = React.useCallback(async () => {
-    try {
-      const resp = await api.taskGoals(taskId);
-      dispatch({ type: "goalsLoaded", goals: resp.goals });
-    } catch {
-      // Ignore: transient error, the next poll retries
-    }
-  }, [taskId]);
+  const goalSave = useMutation({
+    mutationFn: ({ task, goal }: { task: string; goal: TaskGoal | null }) =>
+      goal
+        ? api.updateGoal(task, goal.id, editText.trim(), editVuln.trim() || undefined)
+        : api.addGoal(task, goalText.trim(), goalVuln.trim() || undefined),
+    onSuccess: (_, { task, goal }) => {
+      dispatch({ type: goal ? "goalEditCancelled" : "goalAdded" });
+      return refreshQueries(queryClient, { queryKey: queryKeys.taskGoals(task) });
+    },
+  });
+  const goalBusy = goalSave.isPending;
+  const goalErr = goalSave.isError
+    ? errorText(goalSave.error, goalSave.variables?.goal ? t("Failed to save") : t("Failed to add"))
+    : "";
 
-  const addGoal = async () => {
-    const text = goalText.trim();
-    if (!text) return;
-    dispatch({ type: "request/started", key: "goals" });
-    try {
-      await api.addGoal(taskId, text, goalVuln.trim() || undefined);
-      dispatch({ type: "goalAdded" });
-      await loadGoals();
-    } catch (e) {
-      dispatch({ type: "request/failed", key: "goals", error: e instanceof Error ? e.message : t("Failed to add") });
-    } finally {
-      dispatch({ type: "request/finished", key: "goals" });
-    }
+  const addGoal = () => {
+    if (!goalText.trim()) return;
+    goalSave.mutate({ task: taskId, goal: null });
   };
 
-  const saveEditGoal = async (g: TaskGoal) => {
-    const text = editText.trim();
-    if (!text) return;
-    dispatch({ type: "request/started", key: "goals" });
-    try {
-      await api.updateGoal(taskId, g.id, text, editVuln.trim() || undefined);
-      dispatch({ type: "goalEditCancelled" });
-      await loadGoals();
-    } catch (e) {
-      dispatch({ type: "request/failed", key: "goals", error: e instanceof Error ? e.message : t("Failed to save") });
-    } finally {
-      dispatch({ type: "request/finished", key: "goals" });
-    }
+  const saveEditGoal = (g: TaskGoal) => {
+    if (!goalsFresh || !editText.trim()) return;
+    goalSave.mutate({ task: taskId, goal: g });
   };
 
-  const removeGoal = async (g: TaskGoal) => {
-    dispatch({ type: "goalRemoved", id: g.id });
-    try {
-      await api.deleteGoal(taskId, g.id);
-    } catch {
-      await loadGoals(); // delete failed: re-fetch to restore
-    }
+  const removal = useMutation({
+    mutationKey: REMOVAL_KEY,
+    mutationFn: async (v: Removal) => {
+      if (v.list === "scope") await api.deleteTaskScope(v.task, v.id);
+      else if (v.list === "goals") await api.deleteGoal(v.task, v.id);
+      else await api.deleteConstraint(v.task, v.id);
+    },
+    onSuccess: (_, { task, list, id }) =>
+      writeQueryData<Partial<Record<Removal["list"], { id: string | number }[]>>>(
+        queryClient,
+        removalQueryKey(task, list),
+        (cur) => cur && { ...cur, [list]: cur[list]?.filter((x) => x.id !== id) },
+      ),
+    onError: (e) => toast.error(t("Delete failed: {error}", { error: e.message })),
+    onSettled: (_data, _error, { task, list }) =>
+      refreshQueries(queryClient, { queryKey: removalQueryKey(task, list) }),
+  });
+
+  const removeGoal = (g: TaskGoal) => {
+    if (goalsRead.seen) removal.mutate({ task: taskId, list: "goals", id: g.id });
   };
 
   // Operator waiver of a single goal. Kept in local state: it is a transient
   // inline form, unlike the add/edit forms the reducer owns.
   const waiveGoal = async (g: TaskGoal) => {
     const reason = goalWaiveReason.trim();
-    if (!reason || goalWaiveBusy) return;
+    if (!reason || goalWaiveBusy || !goalsFresh) return;
+    const task = taskId;
     setGoalWaiveBusy(true);
     setGoalWaiveErr("");
     try {
-      await api.waiveGoal(taskId, g.id, reason);
+      await api.waiveGoal(task, g.id, reason);
       setGoalWaiveId(null);
       setGoalWaiveReason("");
-      await loadGoals();
+      await refreshQueries(queryClient, { queryKey: queryKeys.taskGoals(task) });
     } catch (e) {
       setGoalWaiveErr(e instanceof Error ? e.message : t("Failed to save"));
     } finally {
@@ -233,97 +301,73 @@ export function OverviewTab({ taskId }: { taskId: string }) {
     }
   };
 
-  const loadConstraints = React.useCallback(async () => {
-    try {
-      const resp = await api.taskConstraints(taskId);
-      dispatch({ type: "constraintsLoaded", constraints: resp.constraints });
-    } catch {
-      // Ignore: transient error, the next poll retries
-    }
-  }, [taskId]);
+  const constraintSave = useMutation({
+    mutationFn: ({ task, constraint }: { task: string; constraint: TaskConstraint | null }) =>
+      constraint
+        ? api.updateConstraint(task, constraint.id, editConText.trim(), editConKind)
+        : api.addConstraint(task, conText.trim(), conKind),
+    onSuccess: (_, { task, constraint }) => {
+      dispatch({ type: constraint ? "constraintEditCancelled" : "constraintAdded" });
+      return refreshQueries(queryClient, { queryKey: queryKeys.taskConstraints(task) });
+    },
+  });
+  const conBusy = constraintSave.isPending;
+  const conErr = constraintSave.isError
+    ? errorText(constraintSave.error, constraintSave.variables?.constraint ? t("Failed to save") : t("Failed to add"))
+    : "";
 
-  const addConstraint = async () => {
-    const text = conText.trim();
-    if (!text) return;
-    dispatch({ type: "request/started", key: "constraints" });
-    try {
-      await api.addConstraint(taskId, text, conKind);
-      dispatch({ type: "constraintAdded" });
-      await loadConstraints();
-    } catch (e) {
-      dispatch({
-        type: "request/failed",
-        key: "constraints",
-        error: e instanceof Error ? e.message : t("Failed to add"),
-      });
-    } finally {
-      dispatch({ type: "request/finished", key: "constraints" });
-    }
+  const addConstraint = () => {
+    if (!conText.trim()) return;
+    constraintSave.mutate({ task: taskId, constraint: null });
   };
 
-  const saveEditConstraint = async (c: TaskConstraint) => {
-    const text = editConText.trim();
-    if (!text) return;
-    dispatch({ type: "request/started", key: "constraints" });
-    try {
-      await api.updateConstraint(taskId, c.id, text, editConKind);
-      dispatch({ type: "constraintEditCancelled" });
-      await loadConstraints();
-    } catch (e) {
-      dispatch({
-        type: "request/failed",
-        key: "constraints",
-        error: e instanceof Error ? e.message : t("Failed to save"),
-      });
-    } finally {
-      dispatch({ type: "request/finished", key: "constraints" });
-    }
+  const saveEditConstraint = (c: TaskConstraint) => {
+    if (!constraintsFresh || !editConText.trim()) return;
+    constraintSave.mutate({ task: taskId, constraint: c });
   };
 
-  const removeConstraint = async (c: TaskConstraint) => {
-    dispatch({ type: "constraintRemoved", id: c.id });
-    try {
-      await api.deleteConstraint(taskId, c.id);
-    } catch {
-      await loadConstraints(); // delete failed: re-fetch to restore
-    }
+  const removeConstraint = (c: TaskConstraint) => {
+    if (constraintsRead.seen) removal.mutate({ task: taskId, list: "constraints", id: c.id });
   };
 
-  const addScope = async () => {
-    const value = scopeValueInput.trim();
-    if (!value) return;
-    dispatch({ type: "request/started", key: "scope" });
-    try {
+  const scopeAdd = useMutation({
+    mutationFn: async (v: { task: string; kind: typeof scopeKind; value: string }) => {
       // Read scope first: the banner may have approved a host since this tab
       // loaded, and reusing a stale row would create a second grant because the
       // server's conflict key includes kind.
-      const current = (await api.taskScope(taskId)).scope;
-      const target = scopeAddTarget(scopeKind, value, current, taskId);
-      await api.addTaskScope(taskId, target.kind, target.value);
-      dispatch({ type: "scopeAdded" });
-      await loadScope();
-    } catch (e) {
-      dispatch({ type: "request/failed", key: "scope", error: e instanceof Error ? e.message : t("Failed to add") });
-    } finally {
-      dispatch({ type: "request/finished", key: "scope" });
-    }
+      const current = (await api.taskScope(v.task)).scope;
+      const target = scopeAddTarget(v.kind, v.value, current, v.task);
+      return api.addTaskScope(v.task, target.kind, target.value);
+    },
+    onSuccess: (_, v) => {
+      if (v.task === taskId) dispatch({ type: "scopeAdded" });
+      return refreshQueries(queryClient, { queryKey: queryKeys.taskScope(v.task) });
+    },
+  });
+  const scopeBusy = scopeAdd.isPending;
+  const scopeErr = scopeAdd.isError ? errorText(scopeAdd.error, t("Failed to add")) : "";
+
+  const addScope = () => {
+    const value = scopeValueInput.trim();
+    if (!value) return;
+    scopeAdd.mutate({ task: taskId, kind: scopeKind, value });
   };
 
-  const removeScope = async (row: TaskScopeRow) => {
-    dispatch({ type: "scopeRemoved", id: row.id });
-    try {
-      await api.deleteTaskScope(taskId, row.id);
-    } catch {
-      await loadScope(); // delete failed: re-fetch to restore
-    }
+  const removeScope = (row: TaskScopeRow) => {
+    if (scopeSeen) removal.mutate({ task: taskId, list: "scope", id: row.id });
   };
+
+  const reopenIntents = (reopen: (intent: TaskNode) => boolean) =>
+    void writeQueryData<TaskNode[]>(queryClient, queryKeys.intents(taskId), (cur) =>
+      cur?.map((i) => (reopen(i) ? { ...i, state: "open" } : i)),
+    );
 
   // Re-run one: set back to open (optimistic local state update, 3s poll as backstop); a worker re-claims it and runs from scratch.
   const rerunOne = async (id: string) => {
     dispatch({ type: "rerunMarked", key: id, on: true });
     try {
       await api.rerunIntent(taskId, id);
-      dispatch({ type: "intentRerun", id });
+      reopenIntents((i) => i.id === id);
     } catch {
       // Ignore failures: the next poll still shows blocked and the user can click again
     } finally {
@@ -336,7 +380,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
     dispatch({ type: "rerunMarked", key: "__all__", on: true });
     try {
       await api.rerunBlocked(taskId);
-      dispatch({ type: "blockedIntentsRerun" });
+      reopenIntents((i) => i.state === "blocked");
     } catch {
       // ignore
     } finally {
@@ -344,103 +388,32 @@ export function OverviewTab({ taskId }: { taskId: string }) {
     }
   };
 
-  React.useEffect(() => {
-    let cancelled = false;
-    let loading = false;
-
-    const load = async () => {
-      if (loading) return;
-      loading = true;
-      try {
-        const [taskResp, statsResp, intentsResp, findingsResp] = await Promise.all([
-          api.task(taskId),
-          api.stats(taskId),
-          api.intents(taskId),
-          api.findings(taskId),
-        ]);
-        if (cancelled) return;
-        const activeTask = statsResp.active_task;
-        dispatch({
-          type: "overviewLoaded",
-          task: activeTask
-            ? {
-                ...taskResp,
-                in_flight: activeTask.in_flight,
-                goals_total: activeTask.goals_total,
-                goals_met: activeTask.goals_met,
-                engine_mode: statsResp.engine_mode ?? activeTask.engine_mode,
-                paused: activeTask.paused,
-              }
-            : taskResp,
-          stats: statsResp,
-          intents: intentsResp,
-          findings: findingsResp,
-        });
-        // coverage is independent + may 503 when no asset store — fetch separately so
-        // its failure never blocks the others. GET /tasks/{id}/coverage already embeds
-        // `frontier` in coverage mode; only fall back to /coverage/frontier if absent.
-        api
-          .taskCoverage(taskId)
-          .then((c) => {
-            if (cancelled) return;
-            dispatch({ type: "coverageLoaded", coverage: c });
-            if (c.frontier) {
-              dispatch({ type: "frontierLoaded", frontier: c.frontier });
-            } else if (taskResp.task_mode === "coverage") {
-              api
-                .taskCoverageFrontier(taskId)
-                .then((f) => {
-                  if (!cancelled) dispatch({ type: "frontierLoaded", frontier: f });
-                })
-                .catch(() => {
-                  // Degrade gracefully when frontier endpoint is unavailable or transient.
-                });
-            }
-          })
-          .catch(() => {
-            // A transient coverage failure is retried by the next poll.
-          });
-      } catch {
-        // transient errors are ignored; the next poll will retry
-      } finally {
-        loading = false;
-      }
-    };
-
-    void load();
-    void loadScope();
-    void loadTokens();
-    void loadGoals();
-    void loadConstraints();
-    const stopPolling = setVisibleInterval(() => {
-      void load();
-      void loadTokens();
-      void loadGoals();
-      void loadConstraints();
-    }, 3000);
-    return () => {
-      cancelled = true;
-      stopPolling();
-    };
-  }, [taskId, loadScope, loadTokens, loadGoals, loadConstraints]);
-
   const running = intents.filter((i) => i.state === "running");
   const open = intents.filter((i) => i.state === "open");
   const blocked = intents.filter((i) => i.state === "blocked");
   const taskFindings = findings.filter((f) => f.task_id === taskId);
   const goalsPct = task?.goals_total ? Math.round(((task.goals_met ?? 0) / task.goals_total) * 100) : 0;
   const frontierPct = frontier ? frontierProgressPct(frontier) : null;
-  const submitFrontierWaive = async () => {
+  const waive = useMutation({
+    mutationFn: (v: { task: string; cell: FrontierCell; reason: string }) =>
+      api.waiveTaskCoverageFrontier(v.task, [frontierWaiveKey(v.cell)], v.reason),
+    onSuccess: (resp, v) => {
+      void writeQueryData<TaskCoverage>(queryClient, queryKeys.taskCoverage(v.task), (cur) =>
+        cur?.frontier ? { ...cur, frontier: resp.frontier } : cur,
+      );
+      void writeQueryData(queryClient, queryKeys.taskCoverageFrontier(v.task), resp.frontier);
+      if (v.task === taskId) dispatch({ type: "frontierWaiveClosed" });
+    },
+  });
+  const waiveBusy = waive.isPending;
+  const waiveErr = waive.error?.message ?? "";
+  const submitFrontierWaive = () => {
     if (!waiveCell || !canSubmitWaiver(waiveReason)) return;
-    dispatch({ type: "request/started", key: "frontierWaive" });
-    try {
-      const resp = await api.waiveTaskCoverageFrontier(taskId, [frontierWaiveKey(waiveCell)], waiveReason.trim());
-      dispatch({ type: "frontierWaived", frontier: resp.frontier });
-    } catch (e) {
-      dispatch({ type: "request/failed", key: "frontierWaive", error: (e as Error).message });
-    } finally {
-      dispatch({ type: "request/finished", key: "frontierWaive" });
-    }
+    waive.mutate({ task: taskId, cell: waiveCell, reason: waiveReason.trim() });
+  };
+  const openFrontierWaive = (cell: FrontierCell) => {
+    waive.reset();
+    dispatch({ type: "frontierWaiveOpened", cell });
   };
   // Token totals (across all models) for the card header overview.
   const tokenTotals = modelTokens.reduce(
@@ -497,7 +470,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
               value={goalText}
               onChange={(e) => dispatch({ type: "goalFormChanged", patch: { text: e.target.value } })}
               onKeyDown={(e) => {
-                if (e.key === "Enter") void addGoal();
+                if (e.key === "Enter") addGoal();
               }}
               disabled={goalBusy}
             />
@@ -507,16 +480,17 @@ export function OverviewTab({ taskId }: { taskId: string }) {
               value={goalVuln}
               onChange={(e) => dispatch({ type: "goalFormChanged", patch: { vulnclass: e.target.value } })}
               onKeyDown={(e) => {
-                if (e.key === "Enter") void addGoal();
+                if (e.key === "Enter") addGoal();
               }}
               disabled={goalBusy}
             />
-            <Button size="sm" variant="outline" disabled={goalBusy || !goalText.trim()} onClick={() => void addGoal()}>
+            <Button size="sm" variant="outline" disabled={goalBusy || !goalText.trim()} onClick={() => addGoal()}>
               <PlusIcon className="size-3.5" /> {t("Add")}
             </Button>
             {goalErr && <span className="text-xs text-red-500">{goalErr}</span>}
           </div>
           {/* Goal list */}
+          {goalsQuery.isError && <ReadErrorNotice error={goalsQuery.error} onRetry={() => void goalsQuery.refetch()} />}
           {goals.length > 0 ? (
             <div className="flex flex-col gap-1.5">
               {goals.map((g) =>
@@ -538,7 +512,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                     <Button
                       size="sm"
                       className="h-7 px-2.5 text-xs"
-                      disabled={goalWaiveBusy || !canSubmitWaiver(goalWaiveReason)}
+                      disabled={goalWaiveBusy || !goalsFresh || !canSubmitWaiver(goalWaiveReason)}
                       onClick={() => void waiveGoal(g)}
                     >
                       {t("Confirm waive")}
@@ -561,7 +535,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                       value={editText}
                       onChange={(e) => dispatch({ type: "goalEditorChanged", patch: { text: e.target.value } })}
                       onKeyDown={(e) => {
-                        if (e.key === "Enter") void saveEditGoal(g);
+                        if (e.key === "Enter") saveEditGoal(g);
                         if (e.key === "Escape") dispatch({ type: "goalEditCancelled" });
                       }}
                       disabled={goalBusy}
@@ -573,7 +547,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                       value={editVuln}
                       onChange={(e) => dispatch({ type: "goalEditorChanged", patch: { vulnclass: e.target.value } })}
                       onKeyDown={(e) => {
-                        if (e.key === "Enter") void saveEditGoal(g);
+                        if (e.key === "Enter") saveEditGoal(g);
                         if (e.key === "Escape") dispatch({ type: "goalEditCancelled" });
                       }}
                       disabled={goalBusy}
@@ -582,8 +556,8 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                       size="sm"
                       variant="ghost"
                       className="h-6 shrink-0 px-1.5"
-                      disabled={goalBusy || !editText.trim()}
-                      onClick={() => void saveEditGoal(g)}
+                      disabled={goalBusy || !goalsFresh || !editText.trim()}
+                      onClick={() => saveEditGoal(g)}
                     >
                       <CheckIcon className="size-3.5 text-emerald-500" />
                     </Button>
@@ -621,7 +595,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                         size="sm"
                         variant="ghost"
                         className="h-6 shrink-0 px-1.5"
-                        disabled={goalBusy}
+                        disabled={goalBusy || !goalsFresh}
                         title={t("Waive")}
                         onClick={() => {
                           setGoalWaiveId(g.id);
@@ -637,7 +611,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                         size="sm"
                         variant="ghost"
                         className="h-6 shrink-0 px-1.5"
-                        disabled={goalBusy}
+                        disabled={goalBusy || !goalsFresh}
                         onClick={() => dispatch({ type: "goalEditStarted", goal: g })}
                       >
                         <PencilIcon className="size-3.5" />
@@ -647,8 +621,8 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                       size="sm"
                       variant="ghost"
                       className="h-6 shrink-0 px-1.5"
-                      disabled={goalBusy}
-                      onClick={() => void removeGoal(g)}
+                      disabled={goalBusy || !goalsRead.seen}
+                      onClick={() => removeGoal(g)}
                     >
                       <Trash2Icon className="size-3.5 text-red-500" />
                     </Button>
@@ -656,13 +630,13 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                 ),
               )}
             </div>
-          ) : (
+          ) : goalsQuery.isSuccess ? (
             <p className="text-muted-foreground text-sm">
               {t(
                 "No goals yet. Once added, the planner dispatches exploration intents from them and judges completion.",
               )}
             </p>
-          )}
+          ) : null}
         </CardContent>
       </Card>
       {/* Operation constraints: allow / deny. Constraints are injected into the planner/worker system prompt at the next
@@ -699,21 +673,19 @@ export function OverviewTab({ taskId }: { taskId: string }) {
               value={conText}
               onChange={(e) => dispatch({ type: "constraintFormChanged", patch: { text: e.target.value } })}
               onKeyDown={(e) => {
-                if (e.key === "Enter") void addConstraint();
+                if (e.key === "Enter") addConstraint();
               }}
               disabled={conBusy}
             />
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={conBusy || !conText.trim()}
-              onClick={() => void addConstraint()}
-            >
+            <Button size="sm" variant="outline" disabled={conBusy || !conText.trim()} onClick={() => addConstraint()}>
               <PlusIcon className="size-3.5" /> {t("Add")}
             </Button>
             {conErr && <span className="text-xs text-red-500">{conErr}</span>}
           </div>
           {/* Constraint list */}
+          {constraintsQuery.isError && (
+            <ReadErrorNotice error={constraintsQuery.error} onRetry={() => void constraintsQuery.refetch()} />
+          )}
           {constraints.length > 0 ? (
             <div className="flex flex-col gap-1.5">
               {constraints.map((c) =>
@@ -737,7 +709,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                       value={editConText}
                       onChange={(e) => dispatch({ type: "constraintEditorChanged", patch: { text: e.target.value } })}
                       onKeyDown={(e) => {
-                        if (e.key === "Enter") void saveEditConstraint(c);
+                        if (e.key === "Enter") saveEditConstraint(c);
                         if (e.key === "Escape") dispatch({ type: "constraintEditCancelled" });
                       }}
                       disabled={conBusy}
@@ -747,8 +719,8 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                       size="sm"
                       variant="ghost"
                       className="h-6 shrink-0 px-1.5"
-                      disabled={conBusy || !editConText.trim()}
-                      onClick={() => void saveEditConstraint(c)}
+                      disabled={conBusy || !constraintsFresh || !editConText.trim()}
+                      onClick={() => saveEditConstraint(c)}
                     >
                       <CheckIcon className="size-3.5 text-emerald-500" />
                     </Button>
@@ -778,7 +750,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                       size="sm"
                       variant="ghost"
                       className="h-6 shrink-0 px-1.5"
-                      disabled={conBusy}
+                      disabled={conBusy || !constraintsFresh}
                       onClick={() => dispatch({ type: "constraintEditStarted", constraint: c })}
                     >
                       <PencilIcon className="size-3.5" />
@@ -787,8 +759,8 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                       size="sm"
                       variant="ghost"
                       className="h-6 shrink-0 px-1.5"
-                      disabled={conBusy}
-                      onClick={() => void removeConstraint(c)}
+                      disabled={conBusy || !constraintsRead.seen}
+                      onClick={() => removeConstraint(c)}
                     >
                       <Trash2Icon className="size-3.5 text-red-500" />
                     </Button>
@@ -796,13 +768,13 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                 ),
               )}
             </div>
-          ) : (
+          ) : constraintsQuery.isSuccess ? (
             <p className="text-muted-foreground text-sm">
               {t(
                 "No operation constraints yet. They are extracted automatically from the description/goal at task creation; you can also add, edit, or delete them here to bound which operations are allowed/denied.",
               )}
             </p>
-          )}
+          ) : null}
         </CardContent>
       </Card>
       <TaskInterceptRulesCard taskId={taskId} />
@@ -883,7 +855,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                             variant="outline"
                             className="h-6 px-2 text-xs"
                             disabled={waiveBusy}
-                            onClick={() => dispatch({ type: "frontierWaiveOpened", cell })}
+                            onClick={() => openFrontierWaive(cell)}
                           >
                             {t("Waive")}
                           </Button>
@@ -902,7 +874,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                                   dispatch({ type: "frontierWaiveReasonChanged", reason: e.target.value })
                                 }
                                 onKeyDown={(e) => {
-                                  if (e.key === "Enter" && canSubmitWaiver(waiveReason)) void submitFrontierWaive();
+                                  if (e.key === "Enter" && canSubmitWaiver(waiveReason)) submitFrontierWaive();
                                   if (e.key === "Escape") dispatch({ type: "frontierWaiveClosed" });
                                 }}
                               />
@@ -911,7 +883,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                                 size="sm"
                                 className="h-7 px-2.5 text-xs"
                                 disabled={waiveBusy || !canSubmitWaiver(waiveReason)}
-                                onClick={() => void submitFrontierWaive()}
+                                onClick={() => submitFrontierWaive()}
                               >
                                 {t("Confirm waive")}
                               </Button>
@@ -1116,7 +1088,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
               value={scopeValueInput}
               onChange={(e) => dispatch({ type: "scopeFormChanged", patch: { value: e.target.value } })}
               onKeyDown={(e) => {
-                if (e.key === "Enter") void addScope();
+                if (e.key === "Enter") addScope();
               }}
               disabled={scopeBusy}
             />
@@ -1124,13 +1096,14 @@ export function OverviewTab({ taskId }: { taskId: string }) {
               size="sm"
               variant="outline"
               disabled={scopeBusy || !scopeValueInput.trim()}
-              onClick={() => void addScope()}
+              onClick={() => addScope()}
             >
               <PlusIcon className="size-3.5" /> {t("Add")}
             </Button>
             {scopeErr && <span className="text-xs text-red-500">{scopeErr}</span>}
           </div>
           {/* Scope list */}
+          {scopeQuery.isError && <ReadErrorNotice error={scopeQuery.error} onRetry={() => void scopeQuery.refetch()} />}
           {scope.length > 0 ? (
             <div className="flex flex-col gap-1.5">
               {scope.map((row) => (
@@ -1145,7 +1118,8 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                       size="sm"
                       variant="ghost"
                       className="h-6 shrink-0 px-1.5"
-                      onClick={() => void removeScope(row)}
+                      disabled={!scopeSeen}
+                      onClick={() => removeScope(row)}
                     >
                       <Trash2Icon className="size-3.5 text-red-500" />
                     </Button>
@@ -1155,11 +1129,11 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                 </div>
               ))}
             </div>
-          ) : (
+          ) : scopeQuery.isSuccess ? (
             <p className="text-muted-foreground text-sm">
               {t("No test scope yet; once added it serves as the asset coverage denominator.")}
             </p>
-          )}
+          ) : null}
         </CardContent>
       </Card>
       {/* Egress: what the per-task proxy enforces and its recent decisions */}
@@ -1344,35 +1318,10 @@ function egressDecisionVariant(decision: string) {
 // with) and what it decided lately, so an operator can tell a blocked host from an unapproved one.
 // Read-only; no polling — refresh re-reads on demand.
 function TaskEgressCard({ taskId }: { taskId: string }) {
-  const [view, setView] = React.useState<TaskEgressView | null>(null);
-  const [err, setErr] = React.useState("");
-  const [busy, setBusy] = React.useState(false);
-  // Switching between two task details keeps this card mounted, so a response must not land on the
-  // task shown now; the request counter drops a response a newer read has superseded.
-  const taskIdRef = React.useRef(taskId);
-  taskIdRef.current = taskId;
-  const requestRef = React.useRef(0);
-
-  const load = React.useCallback(async () => {
-    const request = ++requestRef.current;
-    setBusy(true);
-    setErr("");
-    try {
-      const next = await api.taskEgress(taskId);
-      if (taskIdRef.current !== taskId || requestRef.current !== request) return;
-      setView(next);
-    } catch (e) {
-      if (taskIdRef.current !== taskId || requestRef.current !== request) return;
-      setErr((e as Error).message);
-    } finally {
-      if (taskIdRef.current === taskId && requestRef.current === request) setBusy(false);
-    }
-  }, [taskId]);
-
-  React.useEffect(() => {
-    setView(null);
-    void load();
-  }, [load]);
+  const egress = useQuery({ queryKey: queryKeys.taskEgress(taskId), queryFn: () => api.taskEgress(taskId) });
+  const view = egress.data ?? null;
+  const busy = egress.isFetching;
+  const err = egress.isError && !busy ? egress.error.message : "";
 
   // Until the first answer arrives, every field is unknown: rendering defaults here would warn about an
   // empty allowlist and a missing audit file that the response has not denied yet.
@@ -1395,68 +1344,83 @@ function TaskEgressCard({ taskId }: { taskId: string }) {
           <ShieldCheckIcon className="size-4 text-emerald-500" /> {t("Task egress")}
           {view?.sandbox_mode ? <Badge variant="secondary">{view.sandbox_mode}</Badge> : null}
         </CardTitle>
-        <Button size="icon-xs" variant="ghost" aria-label={t("Refresh")} disabled={busy} onClick={() => void load()}>
+        <Button
+          size="icon-xs"
+          variant="ghost"
+          aria-label={t("Refresh")}
+          disabled={busy}
+          onClick={() => void egress.refetch()}
+        >
           <RefreshCwIcon className={busy ? "animate-spin" : undefined} />
         </Button>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
         {err ? <p className="text-xs text-red-500">{err}</p> : null}
-        {view?.scope_error ? <p className="text-xs text-amber-600 dark:text-amber-400">{view.scope_error}</p> : null}
-
-        <div className="flex flex-col gap-1.5">
-          <div className="text-muted-foreground text-xs">{t("Enforced allowlist")}</div>
-          {domains.length + cidrs.length > 0 ? (
-            <div className="flex flex-wrap gap-1">
-              {[...domains, ...cidrs].map((value) => (
-                <Badge key={value} variant="outline" className="font-mono">
-                  {value}
-                </Badge>
-              ))}
+        {view?.scope_error && !egress.isError ? (
+          <p className="text-xs text-amber-600 dark:text-amber-400">{view.scope_error}</p>
+        ) : null}
+        {view ? (
+          <>
+            <div className="flex flex-col gap-1.5">
+              <div className="text-muted-foreground text-xs">{t("Enforced allowlist")}</div>
+              {domains.length + cidrs.length > 0 ? (
+                <div className="flex flex-wrap gap-1">
+                  {[...domains, ...cidrs].map((value) => (
+                    <Badge key={value} variant="outline" className="font-mono">
+                      {value}
+                    </Badge>
+                  ))}
+                </div>
+              ) : egress.isError ? (
+                <p className="text-muted-foreground text-xs">—</p>
+              ) : (
+                <p className="text-xs text-amber-600 dark:text-amber-400">
+                  {t(
+                    "The allowlist is empty: the proxy denies every connection until an operator approves task scope.",
+                  )}
+                </p>
+              )}
+              {allowRuleCount > 0 ? (
+                <p className="text-muted-foreground text-xs">
+                  {t("Task allow rules also grant egress: {count}.", { count: allowRuleCount })}
+                </p>
+              ) : null}
             </div>
-          ) : (
-            <p className="text-xs text-amber-600 dark:text-amber-400">
-              {t("The allowlist is empty: the proxy denies every connection until an operator approves task scope.")}
-            </p>
-          )}
-          {allowRuleCount > 0 ? (
-            <p className="text-muted-foreground text-xs">
-              {t("Task allow rules also grant egress: {count}.", { count: allowRuleCount })}
-            </p>
-          ) : null}
-        </div>
 
-        <div className="text-muted-foreground text-xs">
-          {view?.audit_written ? (
-            <span>
-              {formatBytes(view.audit_size)} ·{" "}
-              {view.audit_mtime ? new Date(view.audit_mtime).toLocaleString(intlLocale) : "—"} ·{" "}
-              {t("decisions from egress.jsonl")}
-            </span>
-          ) : (
-            <span>{t("The per-task audit file is not being written yet.")}</span>
-          )}
-        </div>
-
-        {recent.length > 0 ? (
-          <div className="flex flex-col gap-1">
-            {recent.map((entry, i) => (
-              <div
-                key={egressEntryKey(i, entry)}
-                className="flex items-center gap-2 rounded-md border px-2 py-1 text-xs"
-              >
-                <span className="min-w-0 flex-1 truncate font-mono">
-                  {entry.host}:{entry.port}
+            <div className="text-muted-foreground text-xs">
+              {view?.audit_written ? (
+                <span>
+                  {formatBytes(view.audit_size)} ·{" "}
+                  {view.audit_mtime ? new Date(view.audit_mtime).toLocaleString(intlLocale) : "—"} ·{" "}
+                  {t("decisions from egress.jsonl")}
                 </span>
-                <Badge variant={egressDecisionVariant(entry.decision)}>{entry.decision}</Badge>
-                <span className="text-muted-foreground truncate font-mono">{entry.resolved_ip}</span>
-                <span className="text-muted-foreground shrink-0">{formatShortDateTime(entry.ts)}</span>
+              ) : egress.isError ? null : (
+                <span>{t("The per-task audit file is not being written yet.")}</span>
+              )}
+            </div>
+
+            {recent.length > 0 ? (
+              <div className="flex flex-col gap-1">
+                {recent.map((entry, i) => (
+                  <div
+                    key={egressEntryKey(i, entry)}
+                    className="flex items-center gap-2 rounded-md border px-2 py-1 text-xs"
+                  >
+                    <span className="min-w-0 flex-1 truncate font-mono">
+                      {entry.host}:{entry.port}
+                    </span>
+                    <Badge variant={egressDecisionVariant(entry.decision)}>{entry.decision}</Badge>
+                    <span className="text-muted-foreground truncate font-mono">{entry.resolved_ip}</span>
+                    <span className="text-muted-foreground shrink-0">{formatShortDateTime(entry.ts)}</span>
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
-        ) : (
-          <p className="text-muted-foreground text-xs">{t("No decisions recorded yet.")}</p>
-        )}
-        {olderHidden ? <p className="text-muted-foreground text-xs">{t("Older entries are not shown.")}</p> : null}
+            ) : (
+              <p className="text-muted-foreground text-xs">{t("No decisions recorded yet.")}</p>
+            )}
+            {olderHidden ? <p className="text-muted-foreground text-xs">{t("Older entries are not shown.")}</p> : null}
+          </>
+        ) : null}
       </CardContent>
     </Card>
   );
@@ -1635,6 +1599,15 @@ function TaskJepaCard({ taskId }: { taskId: string }) {
   );
 }
 
+const RULE_CHANGE_KEY = ["taskInterceptRuleChange"] as const;
+type RuleChange = { task: string; id: number; change: "remove" | { enabled: boolean } };
+
+function applyRuleChange(rules: AssetInterceptRule[], { id, change }: RuleChange): AssetInterceptRule[] {
+  return change === "remove"
+    ? rules.filter((r) => r.id !== id)
+    : rules.map((r) => (r.id === id ? { ...r, ...change } : r));
+}
+
 const TASK_RULE_KIND_OPTIONS: { value: AssetInterceptKind; label: string; placeholder: string }[] = [
   { value: "exact_domain", label: t("Domain (exact)"), placeholder: "example.gov.cn" },
   { value: "exact_ip", label: t("IP (exact)"), placeholder: "203.0.113.10" },
@@ -1654,8 +1627,6 @@ const TASK_RULE_KIND_LABEL: Record<AssetInterceptKind, string> = Object.fromEntr
 // list + add + inline edit + delete + enable toggle. Rules apply to this task only and never enter the global table.
 function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
   const [state, dispatch] = React.useReducer(taskInterceptRulesCardReducer, initialTaskInterceptRulesCardState);
-  const { rules } = state;
-  const { pending: busy, error: err } = state.requests.save;
   const { action: newAction, kind: newKind, pattern: newPattern, note: newNote } = state.form;
   const { id: editId, action: editAction, kind: editKind, pattern: editPattern, note: editNote } = state.editor;
   // The gate is its own read and its own write, so it keeps local state beside the reducer.
@@ -1675,21 +1646,41 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
   // a response that a newer request for the same task has already superseded.
   const taskIdRef = React.useRef(taskId);
   taskIdRef.current = taskId;
-  const rulesRequestRef = React.useRef(0);
   const gateRequestRef = React.useRef(0);
   const turboRequestRef = React.useRef(0);
 
-  const load = React.useCallback(async () => {
-    if (taskIdRef.current !== taskId) return;
-    const request = ++rulesRequestRef.current;
-    try {
-      const next = await api.taskInterceptRules(taskId);
-      if (taskIdRef.current !== taskId || rulesRequestRef.current !== request) return;
-      dispatch({ type: "rulesLoaded", rules: next });
-    } catch {
-      // Ignore transient errors
-    }
-  }, [taskId]);
+  const queryClient = useQueryClient();
+  const rulesQuery = useQuery({
+    queryKey: queryKeys.taskInterceptRules(taskId),
+    queryFn: () => api.taskInterceptRules(taskId),
+  });
+  const pendingRules = usePendingVariables<RuleChange>(RULE_CHANGE_KEY).filter((c) => c.task === taskId);
+  const rules = pendingRules.reduce(applyRuleChange, rulesQuery.data ?? []);
+  const changeRule = useMutation({
+    mutationKey: RULE_CHANGE_KEY,
+    scope: { id: "task-intercept-rule" },
+    mutationFn: async ({ task, id, change }: RuleChange) => {
+      if (change === "remove") await api.deleteTaskInterceptRule(task, id);
+      else await api.toggleTaskInterceptRule(task, id, change.enabled);
+    },
+    onSuccess: (_, v) =>
+      writeQueryData<AssetInterceptRule[]>(
+        queryClient,
+        queryKeys.taskInterceptRules(v.task),
+        (cur) => cur && applyRuleChange(cur, v),
+      ),
+    onError: (e, { change }) =>
+      toast.error(
+        change === "remove"
+          ? t("Delete failed: {error}", { error: e.message })
+          : t("Update failed: {error}", { error: e.message }),
+      ),
+    onSettled: (_data, _error, { task }) =>
+      void refreshQueries(queryClient, { queryKey: queryKeys.taskInterceptRules(task) }),
+  });
+  const rulesRead = useReadState(queryKeys.taskInterceptRules(taskId), { silent: true });
+  const rulesFresh = rulesRead.fresh;
+  const reloadRules = () => refreshQueries(queryClient, { queryKey: queryKeys.taskInterceptRules(taskId) });
 
   const loadGate = React.useCallback(async () => {
     if (taskIdRef.current !== taskId) return;
@@ -1722,9 +1713,8 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
     setTurbo(undefined);
     setTurboErr("");
     setTurboBusy(false);
-    void load();
     void loadGate();
-  }, [load, loadGate]);
+  }, [loadGate]);
 
   // toggleTargetGate flips the task's target gate. The API answers the patched task, so the switch shows
   // the state the backend actually stored rather than the one that was clicked.
@@ -1762,73 +1752,59 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
     }
   }
 
-  async function add() {
+  const save = useMutation({
+    mutationFn: ({ taskId: id, rule }: { taskId: string; rule: AssetInterceptRule | null }) =>
+      rule
+        ? api.updateTaskInterceptRule(id, rule.id, {
+            action: editAction,
+            kind: editKind,
+            pattern: editPattern.trim(),
+            note: editNote.trim(),
+            enabled: rule.enabled,
+          })
+        : api.createTaskInterceptRule(id, {
+            action: newAction,
+            kind: newKind,
+            pattern: newPattern.trim(),
+            note: newNote.trim(),
+            enabled: true,
+          }),
+    onSuccess: (_, { taskId: id, rule }) => {
+      if (taskIdRef.current === id) dispatch({ type: rule ? "ruleSaved" : "ruleAdded" });
+      return refreshQueries(queryClient, { queryKey: queryKeys.taskInterceptRules(id) });
+    },
+  });
+  const busy = save.isPending;
+  const err = save.isError && save.variables.taskId === taskId ? save.error.message : "";
+
+  function add() {
     if (!newPattern.trim()) return;
-    dispatch({ type: "request/started", key: "save" });
-    try {
-      await api.createTaskInterceptRule(taskId, {
-        action: newAction,
-        kind: newKind,
-        pattern: newPattern.trim(),
-        note: newNote.trim(),
-        enabled: true,
-      });
-      if (taskIdRef.current !== taskId) return;
-      dispatch({ type: "ruleAdded" });
-      await load();
-    } catch (e) {
-      if (taskIdRef.current !== taskId) return;
-      dispatch({ type: "request/failed", key: "save", error: (e as Error).message });
-    } finally {
-      // The pending flag is shared state, so it is always cleared: a request that belongs to the
-      // previous task must not leave the next task's form disabled.
-      dispatch({ type: "request/finished", key: "save" });
-    }
+    save.mutate({ taskId, rule: null });
   }
 
-  async function saveEdit(r: AssetInterceptRule) {
-    if (!editPattern.trim()) return;
-    dispatch({ type: "request/started", key: "save" });
-    try {
-      await api.updateTaskInterceptRule(taskId, r.id, {
-        action: editAction,
-        kind: editKind,
-        pattern: editPattern.trim(),
-        note: editNote.trim(),
-        enabled: r.enabled,
-      });
-      if (taskIdRef.current !== taskId) return;
-      dispatch({ type: "ruleSaved" });
-      await load();
-    } catch (e) {
-      if (taskIdRef.current !== taskId) return;
-      dispatch({ type: "request/failed", key: "save", error: (e as Error).message });
-    } finally {
-      dispatch({ type: "request/finished", key: "save" });
-    }
+  function saveEdit(r: AssetInterceptRule) {
+    if (!rulesFresh || !editPattern.trim()) return;
+    save.mutate({ taskId, rule: r });
   }
 
-  async function remove(r: AssetInterceptRule) {
-    dispatch({ type: "ruleRemoved", id: r.id });
-    try {
-      await api.deleteTaskInterceptRule(taskId, r.id);
-    } catch {
-      await load();
-    }
+  function startEdit(r: AssetInterceptRule) {
+    if (!rulesFresh) return;
+    save.reset();
+    dispatch({ type: "editStarted", rule: r });
   }
 
-  async function toggle(r: AssetInterceptRule) {
-    dispatch({ type: "ruleToggled", id: r.id });
-    try {
-      await api.toggleTaskInterceptRule(taskId, r.id, !r.enabled);
-    } catch {
-      await load();
-    }
+  function remove(r: AssetInterceptRule) {
+    if (rulesRead.seen) changeRule.mutate({ task: taskId, id: r.id, change: "remove" });
+  }
+
+  function toggle(r: AssetInterceptRule) {
+    if (rulesRead.seen) changeRule.mutate({ task: taskId, id: r.id, change: { enabled: !r.enabled } });
   }
 
   // Only an enabled block rule is affected by the gate; an allow rule or a switched-off rule is not, so the
   // amber warning below must not fire for them.
   const blockRuleCount = rules.filter((r) => r.enabled && r.action !== "allow").length;
+  const mayHaveBlockRules = blockRuleCount > 0 || !rulesQuery.isSuccess;
   const placeholder = TASK_RULE_KIND_OPTIONS.find((o) => o.value === newKind)?.placeholder ?? "";
 
   return (
@@ -1865,9 +1841,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
           <span
             id={`task-target-gate-note-${taskId}`}
             className={`text-xs ${
-              targetGate === false && blockRuleCount > 0
-                ? "text-amber-600 dark:text-amber-400"
-                : "text-muted-foreground"
+              targetGate === false && mayHaveBlockRules ? "text-amber-600 dark:text-amber-400" : "text-muted-foreground"
             }`}
           >
             {targetGate === undefined
@@ -1878,7 +1852,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
                 ? t(
                     "On: a block rule stops the call before it runs. A target that no approval pin covers waits about five minutes for your decision, then the call is refused.",
                   )
-                : blockRuleCount > 0
+                : mayHaveBlockRules
                   ? t(
                       "Off: outbound connections are not checked, so the block rules below are NOT evaluated for network targets. Turn the gate on to enforce them.",
                     )
@@ -1959,7 +1933,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
             value={newPattern}
             onChange={(e) => dispatch({ type: "formChanged", patch: { pattern: e.target.value } })}
             onKeyDown={(e) => {
-              if (e.key === "Enter") void add();
+              if (e.key === "Enter") add();
             }}
             disabled={busy}
           />
@@ -1970,12 +1944,13 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
             onChange={(e) => dispatch({ type: "formChanged", patch: { note: e.target.value } })}
             disabled={busy}
           />
-          <Button size="sm" variant="outline" disabled={busy || !newPattern.trim()} onClick={() => void add()}>
+          <Button size="sm" variant="outline" disabled={busy || !newPattern.trim()} onClick={() => add()}>
             <PlusIcon className="size-3.5" /> {t("Add")}
           </Button>
           {err && <span className="text-xs text-red-500">{err}</span>}
         </div>
         {/* Rule list */}
+        {rulesQuery.isError && <ReadErrorNotice error={rulesQuery.error} onRetry={() => void rulesQuery.refetch()} />}
         {rules.length > 0 ? (
           <div className="flex flex-col gap-1.5">
             {rules.map((r) =>
@@ -2009,7 +1984,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
                     value={editPattern}
                     onChange={(e) => dispatch({ type: "editorChanged", patch: { pattern: e.target.value } })}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter") void saveEdit(r);
+                      if (e.key === "Enter") saveEdit(r);
                       if (e.key === "Escape") dispatch({ type: "editCancelled" });
                     }}
                     disabled={busy}
@@ -2026,8 +2001,8 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
                     size="sm"
                     variant="ghost"
                     className="h-6 shrink-0 px-1.5"
-                    disabled={busy || !editPattern.trim()}
-                    onClick={() => void saveEdit(r)}
+                    disabled={busy || !rulesFresh || !editPattern.trim()}
+                    onClick={() => saveEdit(r)}
                   >
                     <CheckIcon className="size-3.5 text-emerald-500" />
                   </Button>
@@ -2057,13 +2032,13 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
                   {r.note && (
                     <span className="text-muted-foreground max-w-[120px] shrink-0 truncate text-xs">{r.note}</span>
                   )}
-                  <Switch checked={r.enabled} onCheckedChange={() => void toggle(r)} />
+                  <Switch checked={r.enabled} disabled={!rulesRead.seen} onCheckedChange={() => toggle(r)} />
                   <Button
                     size="sm"
                     variant="ghost"
                     className="h-6 shrink-0 px-1.5"
-                    disabled={busy}
-                    onClick={() => dispatch({ type: "editStarted", rule: r })}
+                    disabled={busy || !rulesFresh}
+                    onClick={() => startEdit(r)}
                   >
                     <PencilIcon className="size-3.5" />
                   </Button>
@@ -2071,8 +2046,8 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
                     size="sm"
                     variant="ghost"
                     className="h-6 shrink-0 px-1.5"
-                    disabled={busy}
-                    onClick={() => void remove(r)}
+                    disabled={busy || !rulesRead.seen}
+                    onClick={() => remove(r)}
                   >
                     <Trash2Icon className="size-3.5 text-red-500" />
                   </Button>
@@ -2080,13 +2055,13 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
               ),
             )}
           </div>
-        ) : (
+        ) : rulesQuery.isSuccess ? (
           <p className="text-muted-foreground text-sm">
             {t(
               'No task-level rules. A "Block" hit forbids testing; "Allow" is a whitelist — once configured, this task only permits assets that match an allow rule (no whitelist when unconfigured).',
             )}
           </p>
-        )}
+        ) : null}
       </CardContent>
     </Card>
   );

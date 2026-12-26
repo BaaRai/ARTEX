@@ -1,11 +1,4 @@
-import {
-  createRequests,
-  isRequestAction,
-  type RequestAction,
-  type Requests,
-  requestReducer,
-} from "@/lib/reducers/request";
-import { setSlice } from "@/lib/reducers/slice";
+import { rebaseDraft } from "@/lib/reducers/draft";
 
 /** Editable copy of the task's LLM profile chain, reset from the task whenever the popover opens. */
 export type TaskLLMDraft = {
@@ -17,28 +10,34 @@ export type TaskLLMDraft = {
 export type TaskLLMControlState = {
   open: boolean;
   draft: TaskLLMDraft;
-  requests: Requests<"save">;
 };
 
 export type TaskLLMControlAction =
-  | RequestAction<"save">
   | { type: "openChanged"; open: boolean }
   | { type: "draftReset"; draft: TaskLLMDraft }
+  | { type: "draftRebased"; base: TaskLLMDraft; next: TaskLLMDraft }
   | { type: "profileIDsChanged"; profileIDs: string[] }
   | { type: "rotateChanged"; rotate: boolean }
   | { type: "activeProfileChanged"; activeProfileID: string };
 
 export function initTaskLLMControlState(draft: TaskLLMDraft): TaskLLMControlState {
-  return { open: false, draft, requests: createRequests(["save"]) };
+  return { open: false, draft };
 }
 
 export function taskLLMControlReducer(state: TaskLLMControlState, action: TaskLLMControlAction): TaskLLMControlState {
-  if (isRequestAction<"save">(action)) return setSlice(state, "requests", requestReducer(state.requests, action));
   switch (action.type) {
     case "openChanged":
       return { ...state, open: action.open };
     case "draftReset":
       return { ...state, draft: action.draft };
+    case "draftRebased": {
+      const draft = rebaseDraft(state.draft, action.base, action.next);
+      if (draft === state.draft) return state;
+      const activeProfileID = draft.profileIDs.includes(draft.activeProfileID)
+        ? draft.activeProfileID
+        : (draft.profileIDs[0] ?? "");
+      return { ...state, draft: { ...draft, activeProfileID } };
+    }
     case "profileIDsChanged": {
       // Keep the active profile while it is still in the chain; otherwise fall back to the first one.
       const { profileIDs } = action;
