@@ -2089,6 +2089,21 @@ func (e *Engine) workerLoop(ctx context.Context, t *Task, name string) {
 			return
 		default:
 		}
+		// Resolving the agents below reads their rows from the database, which an idle task must
+		// not do on every tick. The checks after it stay: the state can change during that read.
+		if !e.IsDeleting(t.ID) && (e.IsPaused(t.ID) || isTerminalStatus(e.m.TaskStatus(t.ID))) {
+			if sleepCtx(ctx, 1000*time.Millisecond) {
+				return
+			}
+			continue
+		}
+		_, worker := e.snapshotFor(t)
+		if worker == nil {
+			if sleepCtx(ctx, 1500*time.Millisecond) {
+				return
+			}
+			continue
+		}
 		if e.IsPaused(t.ID) {
 			if sleepCtx(ctx, 1000*time.Millisecond) {
 				return
@@ -2115,17 +2130,6 @@ func (e *Engine) workerLoop(ctx context.Context, t *Task, name string) {
 				return
 			}
 			continue // task already terminal (done/failed/timeout): stop claiming leftover intents; do not churn the frontier after completion
-		}
-		// Resolved last: it reads the agent rows from the database, which an idle task must not do on every tick.
-		_, worker := e.snapshotFor(t)
-		if worker == nil {
-			if sleepCtx(ctx, 1500*time.Millisecond) {
-				return
-			}
-			continue
-		}
-		if e.isSettling(t.ID) || isTerminalStatus(e.m.TaskStatus(t.ID)) {
-			continue // the task ended while the agents were read; the checks above wait
 		}
 		if !e.beginTaskOperation(t.ID) {
 			return
