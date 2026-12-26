@@ -29,6 +29,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/archivestore"
+	"github.com/Autumn-27/artex/chatgptauth"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/intercept"
@@ -62,8 +63,9 @@ type Server struct {
 
 	proxyChecks sync.Map // ids of the proxy pool entries being checked
 
-	skillDir string // root directory for skill subdirectories
-	jwtKey   []byte // HS256 signing key loaded from / generated into keyDir/jwt.key
+	skillDir    string                // root directory for skill subdirectories
+	jwtKey      []byte                // HS256 signing key loaded from / generated into keyDir/jwt.key
+	chatgptAuth *chatgptauth.Registry // local Sign in with ChatGPT connections, one per profile
 
 	scrubSecrets bool // drop ARTEX_PG_DSN and the API keys from the environment once read (binary only)
 
@@ -287,6 +289,13 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	}
 	s.engine.SetActivityHook(func(taskID string) { s.clearPausedSandboxSeen(taskID) })
 	s.engine.SetMirroredStopHook(s.cleanupMirroredStop, s.currentChatTurn)
+	if m != nil {
+		if auth, authErr := chatgptauth.NewRegistry(m.pg, "http://127.0.0.1:8787/auth/callback", keyDir); authErr == nil {
+			s.chatgptAuth = auth
+		} else {
+			log.Printf("[chatgpt] connection unavailable: %v", authErr)
+		}
+	}
 	if m != nil && m.stagnation != nil {
 		m.stagnation.setUnreachableHandler(func(ev traffic.TargetHealthEvent) {
 			s.pauseTaskForTargetHealth(ev)
@@ -636,7 +645,7 @@ func (s *Server) loadLLMConfig() (agent.Config, bool) {
 }
 
 func (s *Server) profileConfig(p *db.LLMProfile) (agent.Config, bool) {
-	cfg, ok := configFromProfile(p)
+	cfg, ok := s.configFromProfile(p)
 	s.applyProfileRetry(&cfg, p)
 	return cfg, ok
 }
@@ -652,8 +661,15 @@ func profileTimeoutSeconds(value *int, stored *db.LLMProfile) int {
 	return 0
 }
 
-func configFromProfile(p *db.LLMProfile) (agent.Config, bool) {
+func (s *Server) configFromProfile(p *db.LLMProfile) (agent.Config, bool) {
 	cfg := agent.ConfigFrom(p.Format, p.Model, p.BaseURL, p.APIKey, p.Proxy)
+	if p.Format == "chatgpt-subscription" {
+		m := s.chatgptConnection(p.ChatGPTConnectionID)
+		if m == nil || !m.Status().Sharing {
+			return cfg, false
+		}
+		cfg.ChatGPTTokenSource = m
+	}
 	cfg.RatePerSecond, cfg.RatePerMinute = p.RatePerSecond, p.RatePerMinute
 	cfg.ContextWindowK = p.ContextWindowK
 	cfg.ThinkingType = p.ThinkingType
@@ -692,6 +708,7 @@ func (s *Server) prepareLegacyLLMProfile(cfg agent.Config) (*db.LLMProfile, erro
 	var userAgent string
 	var affinityOptions llmpolicy.Options
 	var retry db.RetryOverride
+	var chatgptConnectionID string
 	clearCustomHeaders := format != "bedrock-gateway"
 	profs, err := s.m.pg.ListProfiles()
 	if err != nil {
@@ -713,6 +730,11 @@ func (s *Server) prepareLegacyLLMProfile(cfg agent.Config) (*db.LLMProfile, erro
 			userAgent = p.UserAgent
 			affinityOptions = p.Options
 			retry = p.Retry
+			// Carried through even though this legacy endpoint never sets a
+			// ChatGPT connection itself: omitting it would make SaveProfile
+			// mint a brand new connection id on every legacy-path save,
+			// disconnecting an already-connected "default" subscription profile.
+			chatgptConnectionID = p.ChatGPTConnectionID
 			break
 		}
 	}
@@ -722,7 +744,7 @@ func (s *Server) prepareLegacyLLMProfile(cfg agent.Config) (*db.LLMProfile, erro
 		ContextWindowK: cfg.ContextWindowK, ThinkingType: cfg.ThinkingType, ReasoningEffort: cfg.ReasoningEffort, IsDefault: true,
 		Priority: priority, PoolExclude: poolExclude, Streaming: streaming,
 		MaxTokens: maxTokens, MaxTokensField: maxTokensField, KeepRequestTimeout: true, ExtraBody: extraBody, SessionHeaderKey: sessionHeaderKey, UserAgent: userAgent, Options: affinityOptions,
-		Retry: retry, CustomHeaders: cfg.CustomHeaders, ClearCustomHeaders: clearCustomHeaders,
+		Retry: retry, CustomHeaders: cfg.CustomHeaders, ClearCustomHeaders: clearCustomHeaders, ChatGPTConnectionID: chatgptConnectionID,
 	}, nil
 }
 
@@ -1102,6 +1124,18 @@ func (s *Server) invalidateProfileAgents() {
 	s.resetProfileAgents(true)
 }
 
+// invalidateOneProfileAgents drops only the given profile's cached ChatAgent and
+// provider (with its rate limiter), leaving every other profile's cache intact
+// and provCacheGen unchanged — so a reload that fails after this call still
+// leaves every other profile's provider exactly as it was cached, matching
+// resetProfileAgents(true)'s all-or-nothing effect only for this one id.
+func (s *Server) invalidateOneProfileAgents(id int64) {
+	s.provCacheMu.Lock()
+	delete(s.profChatAgents, id)
+	delete(s.provByProfile, id)
+	s.provCacheMu.Unlock()
+}
+
 func (s *Server) resetProfileAgents(dropProviders bool) {
 	s.provCacheMu.Lock()
 	s.provCacheGen++
@@ -1421,6 +1455,11 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/visibility/skill/toggle", perm.Authenticated, s.pgToggleSkillVisibility)
 	// LLM multi-profile
 	s.handle(mux, "GET /api/llm/profiles", perm.Authenticated, s.pgListProfiles)
+	s.handle(mux, "POST /api/llm/chatgpt/connect/start", perm.Authenticated, s.chatgptConnectStart)
+	s.handle(mux, "GET /api/llm/chatgpt/status", perm.Authenticated, s.chatgptStatus)
+	s.handle(mux, "GET /api/llm/chatgpt/models", perm.Authenticated, s.chatgptModels)
+	s.handle(mux, "GET /api/llm/chatgpt/usage", perm.Authenticated, s.chatgptUsage)
+	s.handle(mux, "POST /api/llm/chatgpt/disconnect", perm.Authenticated, s.chatgptDisconnect)
 	s.handle(mux, "POST /api/llm/profiles", perm.Authenticated, s.pgSaveProfile)
 	s.handle(mux, "DELETE /api/llm/profiles/{id}", perm.Authenticated, s.pgDeleteProfile)
 	s.handle(mux, "POST /api/llm/profiles/active", perm.Authenticated, s.pgActivateProfile)
@@ -1518,6 +1557,10 @@ func (s *Server) handlerFor(mux *apiMux) http.Handler {
 	root.Handle("/api/", api)
 	webui := s.webuiHandler()
 	root.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/auth/callback" && r.Method == http.MethodGet {
+			s.chatgptCallback(w, r)
+			return
+		}
 		// Document-only headers; the shared ones come from securityHeaders.
 		consoleHeaders(w.Header())
 		webui.ServeHTTP(w, r)
@@ -1954,6 +1997,14 @@ func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 		s.cfgMu.Unlock()
 	}
 	cfg := agent.ConfigFrom(req.Provider, req.Model, req.BaseURL, req.APIKey, req.Proxy)
+	if req.Provider == "chatgpt-subscription" {
+		m := s.chatgptConnection("")
+		if m == nil || !m.Status().Sharing {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": "Connect ChatGPT and allow plan usage first"})
+			return
+		}
+		cfg.ChatGPTTokenSource = m
+	}
 	cfg.RatePerSecond, cfg.RatePerMinute = req.RatePerSecond, req.RatePerMinute
 	cfg.ThinkingType = req.ThinkingType
 	cfg.ReasoningEffort = req.ReasoningEffort
@@ -2102,6 +2153,18 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	cfg := agent.ConfigFrom(req.Provider, req.Model, req.BaseURL, req.APIKey, req.Proxy)
+	if req.Provider == "chatgpt-subscription" {
+		connID := ""
+		if stored != nil {
+			connID = stored.ChatGPTConnectionID
+		}
+		m := s.chatgptConnection(connID)
+		if m == nil || !m.Status().Sharing {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": "Connect ChatGPT and allow plan usage first"})
+			return
+		}
+		cfg.ChatGPTTokenSource = m
+	}
 	// mirror production: send the SAME thinking params so a provider that rejects the
 	// reasoning_effort/thinking field fails the test too (no false "test ok, run 400").
 	cfg.ThinkingType = req.ThinkingType
@@ -2126,6 +2189,11 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg.ExtraBody = resolveExtraBody(req.ExtraBody, stored,
 		stored != nil && sameLLMCredentialRoute(cfg, stored.Format, stored.BaseURL, stored.Proxy))
+	if req.Provider == "chatgpt-subscription" {
+		cfg.ExtraBody = ""
+		cfg.Stream = true
+		cfg.MaxTokens = 0
+	}
 	extra, err := agent.ParseExtraBody(cfg.ExtraBody)
 	if err != nil {
 		writeErr(w, 400, err.Error())

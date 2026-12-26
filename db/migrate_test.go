@@ -151,6 +151,9 @@ func assertEmbeddedApplied(t *testing.T, d *DB) []appliedMigration {
 
 // The embedded migrations are numbered 1..N with no gap. Open applies them in
 // version order, so a missing number is a migration left out of the tree.
+// The one exception is reservedAhead: other open pull requests claim 0050-0059,
+// so it may follow 0049 directly. A later migration must be numbered above it,
+// because Open refuses a pending version below the newest applied one.
 func TestEmbeddedMigrationsContiguous(t *testing.T) {
 	ms, err := loadMigrations(migrationsFS())
 	if err != nil {
@@ -163,10 +166,16 @@ func TestEmbeddedMigrationsContiguous(t *testing.T) {
 	for i, m := range ms {
 		versions[i] = m.version
 	}
+	const reservedAhead = "0060_chatgpt_subscription_profiles.sql"
+	want := 1
 	for i, m := range ms {
-		if m.version != i+1 {
-			t.Fatalf("embedded migration versions %v are not contiguous: %s is at position %d, want version %d", versions, m.name, i+1, i+1)
+		if want == 50 && m.name == reservedAhead {
+			want = m.version
 		}
+		if m.version != want {
+			t.Fatalf("embedded migration versions %v are not contiguous: %s is at position %d, want version %d", versions, m.name, i+1, want)
+		}
+		want++
 	}
 }
 

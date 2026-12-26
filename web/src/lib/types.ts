@@ -1316,7 +1316,7 @@ export interface LLMModelLimits {
 export interface LLMProfile {
   id: string;
   name: string;
-  format: "openai" | "anthropic" | "openai-responses" | "ollama" | "bedrock-gateway";
+  format: "openai" | "anthropic" | "openai-responses" | "ollama" | "bedrock-gateway" | "chatgpt-subscription";
   base_url?: string;
   proxy?: string;
   model: string;
@@ -1358,6 +1358,10 @@ export interface LLMProfile {
   session_header_mode?: "auto" | "custom" | "off";
   session_recovery_mode?: "auto" | "off";
   prompt_cache_key_mode?: "auto" | "session" | "off";
+  // Which Sign-in-with-ChatGPT connection this profile uses, for
+  // format="chatgpt-subscription" only. Each id has its own OAuth session, so
+  // independent accounts never share one workspace-locked client registration.
+  chatgpt_connection_id?: string;
 
   // This profile's retry overrides (connect / empty response / same-provider safety window). Empty / all zeros = follow the global policy.
   retry?: LLMRetryOverride;

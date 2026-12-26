@@ -44,11 +44,41 @@ services:
       - data:/app/data
       - keys:/app/keys
       - skills:/app/skills
-
   artex-runner:
-    # The runner shares the panel's skills volume read-only into every worker.
+    # The runner must see the SAME /app/data the artex service writes to (it
+    # creates worker bind mounts at ARTEX_HOST_WORKSPACE_ROOT/<task>/i<intent>,
+    # which must resolve, on the Docker daemon's own filesystem, to the exact
+    # same bytes). Replaces the base ./data/tasks and ./data/egress-audit host
+    # bind mounts (same container targets, so Compose overrides them in place)
+    # with subpaths of the same named data volume the artex service uses;
+    # ARTEX_HOST_WORKSPACE_ROOT and ARTEX_HOST_AUDIT_ROOT below point at that
+    # volume's real location on the Docker host (`docker volume inspect
+    # artex_data`) so the daemon can mount it into each worker container.
     volumes:
+      - ${ARTEX_DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock
+      - type: volume
+        source: data
+        target: /app/data/tasks
+        volume:
+          subpath: tasks
+      - type: volume
+        source: data
+        target: /app/data/egress-audit
+        volume:
+          subpath: egress-audit
+      # The runner shares the panel's skills volume read-only into every worker.
       - skills:/app/skills:ro
+    environment:
+      # Left unset, the runner falls back to its container-internal path,
+      # which does not resolve on the Docker daemon's own filesystem: worker
+      # mounts then fail to see the right bytes. A REQUIRED ("${VAR:?msg}")
+      # var here would say so loudly, but Compose evaluates every service's
+      # interpolation just to load the file, so it would abort `config`,
+      # `create` and `ps` for the WHOLE file, artex-runner included, even
+      # when only artex is targeted. install.sh/README resolve and persist
+      # the real values into .env before `up` starts this service.
+      ARTEX_HOST_WORKSPACE_ROOT: ${ARTEX_HOST_WORKSPACE_ROOT:-}
+      ARTEX_HOST_AUDIT_ROOT: ${ARTEX_HOST_AUDIT_ROOT:-}
 
 volumes:
   data:

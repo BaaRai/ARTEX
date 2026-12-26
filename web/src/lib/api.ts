@@ -261,6 +261,16 @@ const del = <T>(p: string, body?: unknown) =>
 // Go serializes nil slices as JSON null — coerce to [].
 const arr = <T>(x: T[] | null | undefined): T[] => x ?? [];
 const tq = (task?: string, sep: "?" | "&" = "?") => (task ? `${sep}task=${encodeURIComponent(task)}` : "");
+const cq = (connectionId?: string, sep: "?" | "&" = "?") =>
+  connectionId ? `${sep}connection_id=${encodeURIComponent(connectionId)}` : "";
+
+export type ChatGPTSubscriptionStatus = {
+  connected: boolean;
+  sharing: boolean;
+  email?: string;
+  plan?: string;
+  model?: string;
+};
 
 // findingFilterParams serializes the findings page filters into a query string. List /
 // groups / asset tree / export all share this one copy; add new filters only here (the backend parses only this one too).
@@ -1459,6 +1469,18 @@ export const api = {
       request_timeout_seconds,
     }),
   llmProfiles: () => get<{ profiles: LLMProfile[] }>("/llm/profiles").then((r) => arr(r.profiles)),
+  // connectionId selects which Sign-in-with-ChatGPT connection to read/act on: each
+  // ChatGPT Subscription profile keeps its own, so independent accounts never share
+  // one OAuth client registration (and its workspace lock). "" = the connection
+  // every install had before per-profile connections existed.
+  chatGPTSubscriptionStatus: (connectionId?: string) =>
+    get<ChatGPTSubscriptionStatus>(`/llm/chatgpt/status${cq(connectionId)}`),
+  chatGPTSubscriptionModels: (connectionId?: string) =>
+    get<{ models: Array<{ slug: string; display_name: string }> }>(`/llm/chatgpt/models${cq(connectionId)}`),
+  startChatGPTSubscription: (connectionId?: string) =>
+    post<{ url: string; connection_id?: string }>(`/llm/chatgpt/connect/start${cq(connectionId)}`),
+  disconnectChatGPTSubscription: (connectionId?: string) =>
+    post<{ ok: boolean }>(`/llm/chatgpt/disconnect${cq(connectionId)}`),
   saveLLMProfile: (p: {
     id?: number; // omit/0 = create; set = update that profile
     name: string;
@@ -1492,7 +1514,12 @@ export const api = {
     custom_headers?: string; // static Bedrock gateway headers; values are write-only
     clear_custom_headers?: boolean;
     retry?: LLMRetryOverride; // this profile's retry override; all zeros = follow the global retry policy
-  }) => post<ProfileReload & { id: number; request_timeout_seconds?: number }>("/llm/profiles", p),
+    chatgpt_connection_id?: string; // format="chatgpt-subscription" only; omit on update to keep the existing connection
+  }) =>
+    post<ProfileReload & { id: number; request_timeout_seconds?: number; chatgpt_connection_id?: string }>(
+      "/llm/profiles",
+      p,
+    ),
   deleteLLMProfile: (id: string) => del<{ deleted: number }>(`/llm/profiles/${id}`),
   activateLLMProfile: (id: string) => post<ProfileReload & { ok: boolean }>("/llm/profiles/active", { id: Number(id) }),
   reloadActiveLLMProfile: () => post<ProfileReload>("/llm/profiles/reload"),
@@ -1503,13 +1530,21 @@ export const api = {
   // Global retry policy (count + interval for each of the five layers). All zeros = built-in defaults everywhere.
   llmRetryPolicy: () => get<LLMRetryPolicy>("/llm/retry-policy"),
   saveLLMRetryPolicy: (p: LLMRetryPolicy) => post<LLMRetryPolicy>("/llm/retry-policy", p),
-  fetchLLMModels: (provider: string, base_url: string, api_key: string, proxy = "", profile_id?: number) =>
+  fetchLLMModels: (
+    provider: string,
+    base_url: string,
+    api_key: string,
+    proxy = "",
+    profile_id?: number,
+    chatgpt_connection_id?: string,
+  ) =>
     post<{ ok: boolean; error?: string; models?: string[]; limits?: Record<string, LLMModelLimits> }>("/llm/models", {
       provider,
       base_url,
       api_key,
       proxy,
       profile_id,
+      chatgpt_connection_id,
     }),
 
   // ---- agents ----

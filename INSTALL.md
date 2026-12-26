@@ -98,12 +98,22 @@ Docker Desktop serves host bind mounts in a way that defeats the agent isolation
 # From this checkout — the build-only sandbox images need an explicit build (#900):
 docker compose build artex artex-runner
 docker compose --profile build-only build artex-worker artex-egress-proxy
+# artex-runner bind-mounts worker containers directly on the Docker host, so it needs
+# the exact host-side path backing the "data" named volume, resolved once it exists.
+docker compose -f docker-compose.yml -f docker-compose.desktop.yml create artex
+VOL="$(docker inspect -f '{{ range .Mounts }}{{ if eq .Destination "/app/data" }}{{ .Name }}{{ end }}{{ end }}' \
+  "$(docker compose -f docker-compose.yml -f docker-compose.desktop.yml ps -a -q artex)")"
+MOUNT="$(docker volume inspect -f '{{ .Mountpoint }}' "$VOL")"
+echo "ARTEX_HOST_WORKSPACE_ROOT=${MOUNT}/tasks" >> .env
+echo "ARTEX_HOST_AUDIT_ROOT=${MOUNT}/egress-audit" >> .env
 docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d
 ```
 
 Use the same `-f` pair for later commands (`logs`, `up -d artex`, `down`). On Windows, `./install.sh`
-(Git Bash) layers the overlay itself by setting `COMPOSE_FILE` in `.env`, which later `docker compose`
-commands and `./update.sh` pick up. If `./keys` already holds a bind-mount deployment's keys, it
+(Git Bash) layers the overlay itself by setting `COMPOSE_FILE` in `.env`, and also resolves and
+persists `ARTEX_HOST_WORKSPACE_ROOT`/`ARTEX_HOST_AUDIT_ROOT` the first time it runs with the overlay
+active, so the steps above are only needed for a manual setup. Later `docker compose`
+commands and `./update.sh` pick both up. If `./keys` already holds a bind-mount deployment's keys, it
 leaves `COMPOSE_FILE` unset: seed the volumes as the README section below describes, then set it. Docker Engine inside WSL2
 with the repository under `/mnt/c` has the same problem: use the overlay or move the checkout to the
 WSL2 native filesystem. See the README section

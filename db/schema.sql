@@ -371,7 +371,7 @@ CREATE TABLE IF NOT EXISTS settings (
 CREATE TABLE IF NOT EXISTS llm_profiles (
     id               BIGSERIAL PRIMARY KEY,
     name             TEXT NOT NULL UNIQUE,
-    format           TEXT NOT NULL CHECK (format IN ('openai','anthropic','openai-responses','ollama','bedrock-gateway')),
+    format           TEXT NOT NULL CHECK (format IN ('openai','anthropic','openai-responses','ollama','bedrock-gateway','chatgpt-subscription')),
     base_url         TEXT,
     proxy            TEXT,
     model            TEXT NOT NULL,
@@ -436,7 +436,7 @@ ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS streaming    BOOLEAN NOT NULL 
 -- Runs at every startup, idempotent: drop the old CHECK first, then create the current format CHECK.
 ALTER TABLE llm_profiles DROP CONSTRAINT IF EXISTS llm_profiles_format_check;
 ALTER TABLE llm_profiles ADD  CONSTRAINT llm_profiles_format_check
-    CHECK (format IN ('openai','anthropic','openai-responses','ollama','bedrock-gateway'));
+    CHECK (format IN ('openai','anthropic','openai-responses','ollama','bedrock-gateway','chatgpt-subscription'));
 
 -- Output cap and its field name; backfills old databases. Defaults 0 / '' = send no cap and keep the max_tokens field name;
 -- old configs behave exactly as before.
@@ -488,6 +488,15 @@ ALTER TABLE llm_profiles DROP CONSTRAINT IF EXISTS llm_profiles_retry_check;
 ALTER TABLE llm_profiles ADD  CONSTRAINT llm_profiles_retry_check CHECK (
     retry_connect_attempts >= -1 AND retry_empty_attempts >= -1 AND retry_stream_attempts >= -1
     AND retry_connect_interval_ms >= 0 AND retry_empty_interval_ms >= 0 AND retry_stream_interval_ms >= 0);
+
+-- ChatGPT Subscription connection id: each chatgpt-subscription profile keeps its own
+-- Sign-in-with-ChatGPT OAuth session (own dynamic client registration, own workspace),
+-- instead of every profile sharing one global connection. ''=not yet assigned; backend
+-- assigns one on save. Old installs: backfill existing chatgpt-subscription profiles to
+-- 'default' so they keep using the connection already on disk.
+ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS chatgpt_connection_id TEXT NOT NULL DEFAULT '';
+UPDATE llm_profiles SET chatgpt_connection_id='default'
+    WHERE format='chatgpt-subscription' AND chatgpt_connection_id='';
 
 -- The thinking toggle field thinking_type was split out of the old single reasoning_effort semantic in one pass.
 -- schema.sql runs at every startup, so the migration must run only once: backfill only when the column does not
@@ -1784,3 +1793,31 @@ CREATE TABLE IF NOT EXISTS task_path_scope (
     UNIQUE (task_id, path, access)
 );
 CREATE INDEX IF NOT EXISTS idx_task_path_scope_task ON task_path_scope(task_id);
+
+-- Sign-in-with-ChatGPT connections: one row per connection id (llm_profiles.chatgpt_connection_id
+-- points here). Replaces per-connection local JSON files so every artex/artex-worker
+-- replica shares the same OAuth session instead of each needing its own disk state.
+CREATE TABLE IF NOT EXISTS chatgpt_connections (
+    id            TEXT PRIMARY KEY,
+    host_id       TEXT NOT NULL DEFAULT '',
+    client_id     TEXT NOT NULL DEFAULT '',
+    subject       TEXT NOT NULL DEFAULT '',
+    email         TEXT NOT NULL DEFAULT '',
+    id_token      TEXT NOT NULL DEFAULT '',
+    access_token  TEXT NOT NULL DEFAULT '',
+    refresh_token TEXT NOT NULL DEFAULT '',
+    scopes        TEXT NOT NULL DEFAULT '',
+    expires_at    BIGINT NOT NULL DEFAULT 0,
+    -- Optimistic-concurrency counter: every save checks it against the value the
+    -- writer last read and bumps it by one, so a replica's stale read-modify-write
+    -- (e.g. a token refresh racing another replica's disconnect) is rejected
+    -- instead of silently overwriting the newer row. See db.ErrChatGPTConnectionStale.
+    version       INTEGER NOT NULL DEFAULT 0,
+    -- Set once the legacy single-file credential (chatgpt-auth.json, "default"
+    -- connection only) has been checked and imported if present, so a later
+    -- Disconnect's empty tokens are never mistaken for "never migrated" and
+    -- re-import the old file, resurrecting a session the user revoked.
+    legacy_migrated BOOLEAN NOT NULL DEFAULT false,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);

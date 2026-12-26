@@ -352,6 +352,40 @@ use_desktop_overlay_on_windows(){
   ok "Docker Desktop on Windows: using $(grep -E "$assignment" .env | tail -n1 | sed -E "s/${assignment}[[:space:]]*//")"
 }
 
+# desktop_overlay_active reports whether docker-compose.desktop.yml is layered in
+# COMPOSE_FILE: set automatically on Windows by use_desktop_overlay_on_windows, or
+# by hand on macOS per README, "Docker Desktop on Windows and macOS".
+desktop_overlay_active(){
+  [ -f .env ] || return 1
+  grep -E '^[[:space:]]*(export[[:space:]]+)?COMPOSE_FILE[[:space:]]*[=:]' .env 2>/dev/null \
+    | tail -n1 | grep -q 'docker-compose\.desktop\.yml'
+}
+
+# ensure_desktop_runner_host_roots resolves and persists ARTEX_HOST_WORKSPACE_ROOT
+# and ARTEX_HOST_AUDIT_ROOT in .env when the desktop overlay is active. The
+# artex-runner service it adds (docker-compose.desktop.yml) binds worker
+# containers directly on the Docker host at those paths, which must be the exact
+# host-side directory backing the "data" named volume (`docker volume inspect`) —
+# only known once that volume exists. Idempotent: an existing value is kept.
+ensure_desktop_runner_host_roots(){
+  desktop_overlay_active || return 0
+  if grep -Eq '^[[:space:]]*(export[[:space:]]+)?ARTEX_HOST_WORKSPACE_ROOT[[:space:]]*=.+' .env 2>/dev/null; then
+    return 0
+  fi
+  info "provisioning the data volume and resolving its host path for the runner..."
+  "${COMPOSE_CMD[@]}" create artex >/dev/null \
+    || die "could not provision the named volumes; run '${COMPOSE_CMD[*]} create artex' manually, then rerun"
+  local cid vol mountpoint
+  cid="$("${COMPOSE_CMD[@]}" ps -a -q artex)"
+  vol="$(docker inspect -f '{{ range .Mounts }}{{ if eq .Destination "/app/data" }}{{ .Name }}{{ end }}{{ end }}' "$cid")"
+  [ -n "$vol" ] || die "could not find the artex service's /app/data volume; inspect manually with 'docker inspect $cid'"
+  mountpoint="$(docker volume inspect -f '{{ .Mountpoint }}' "$vol")"
+  [ -n "$mountpoint" ] || die "could not resolve volume '$vol''s Mountpoint"
+  set_env ARTEX_HOST_WORKSPACE_ROOT "${mountpoint}/tasks"
+  set_env ARTEX_HOST_AUDIT_ROOT "${mountpoint}/egress-audit"
+  ok "ARTEX_HOST_WORKSPACE_ROOT and ARTEX_HOST_AUDIT_ROOT set in .env (volume: $vol)"
+}
+
 # ── 1) All-Docker ───────────────────────────────
 install_docker(){
   ensure_docker
@@ -375,6 +409,7 @@ install_docker(){
   ensure_runner_token
   persist_docker_sock
   use_desktop_overlay_on_windows
+  ensure_desktop_runner_host_roots
   info "building the panel and the sandbox images from this checkout..."
   "${COMPOSE_CMD[@]}" build artex artex-runner
   "${COMPOSE_CMD[@]}" --profile build-only build artex-worker artex-egress-proxy
