@@ -453,18 +453,18 @@ func rolesOf(t *testing.T, d *DB, name string) []string {
 	return roles
 }
 
-// An upgrade gives every user that exists before 0051 a global admin binding,
+// An upgrade gives every user that exists before role_bindings.sql a global admin binding,
 // so every user keeps the access it had. A rerun adds no second binding.
 func TestRoleBindingsMigrationGivesExistingUsersAdmin(t *testing.T) {
 	dsn, d := openScratch(t, "roles_upgrade")
-	// Simulate a database from before 0051 with users besides ARTEX.
+	// Simulate a database from before role_bindings.sql with users besides ARTEX.
 	if _, err := d.Exec(`DROP TABLE role_bindings, group_members, groups`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := d.Exec(`INSERT INTO users (username, disabled_at) VALUES ('alice', NULL), ('bob', now())`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.Exec(`DELETE FROM schema_migrations WHERE version >= 51`); err != nil {
+	if _, err := d.Exec(`DELETE FROM schema_migrations WHERE name = 'role_bindings.sql'`); err != nil {
 		t.Fatal(err)
 	}
 	d.Close()

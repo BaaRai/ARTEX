@@ -1,3 +1,4 @@
+-- depends-on: 0029_users
 -- Groups and role bindings (#790, phase 3a).
 --
 -- A role binding gives one role to a user or to a group. A user's roles are
