@@ -136,6 +136,19 @@ func TestFailoverOnRequestTooLarge(t *testing.T) {
 	if st := p.health.Get(1); st.Open() || st.Fails != 0 {
 		t.Fatalf("state = %+v after 413 answers, want the profile untouched", st)
 	}
+
+	// Nor does a 413 clear the failures that the profile already has.
+	p.health.Trip(1, "seed", false)
+	p.health.Trip(1, "seed", false)
+	if _, err := drain(p.Stream(context.Background(), llm.CompletionRequest{})); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := p.Complete(context.Background(), llm.CompletionRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	if st := p.health.Get(1); st.Open() || st.Fails != 2 {
+		t.Fatalf("state = %+v after 413 answers, want the 2 failures from before", st)
+	}
 }
 
 // When no profile takes the request, the 413 must survive a later failure of
