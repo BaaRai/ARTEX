@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -203,6 +204,9 @@ func (d *DB) TokenDailyAll(days int) ([]DailyTokenBucket, error) {
 type ExplorationStore struct {
 	db    *DB
 	expID int64
+
+	wakeMu sync.Mutex
+	wake   chan struct{} // see IntentWake
 }
 
 // CreateExploration creates a new exploration root and returns its id.
@@ -229,9 +233,30 @@ func (s *ExplorationStore) AddNode(kind string, payload map[string]any, priority
 	return s.AddNodeContext(context.Background(), kind, payload, priority, state, origin, anchors)
 }
 
+// NodeLink describes an edge from an existing node to a node being inserted.
+type NodeLink struct {
+	From int64
+	Rel  string
+}
+
 // AddNodeContext is AddNode with a caller-supplied context bounding the
 // transaction, statement execution and commit.
 func (s *ExplorationStore) AddNodeContext(ctx context.Context, kind string, payload map[string]any, priority int, state, origin string, anchors []int64) (int64, error) {
+	return s.addNodeContext(ctx, kind, payload, priority, state, origin, anchors, nil)
+}
+
+// AddNodeWithLinks inserts a node and its incoming edges in one transaction, so
+// callers such as record_fact cannot leave a node visible without its lineage.
+func (s *ExplorationStore) AddNodeWithLinks(kind string, payload map[string]any, priority int, state, origin string, anchors []int64, links ...NodeLink) (int64, error) {
+	return s.addNodeContext(context.Background(), kind, payload, priority, state, origin, anchors, links)
+}
+
+// AddNodeWithLinksContext is AddNodeWithLinks with a caller-supplied context.
+func (s *ExplorationStore) AddNodeWithLinksContext(ctx context.Context, kind string, payload map[string]any, priority int, state, origin string, anchors []int64, links ...NodeLink) (int64, error) {
+	return s.addNodeContext(ctx, kind, payload, priority, state, origin, anchors, links)
+}
+
+func (s *ExplorationStore) addNodeContext(ctx context.Context, kind string, payload map[string]any, priority int, state, origin string, anchors []int64, links []NodeLink) (int64, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -269,6 +294,24 @@ VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
 	}
 	for _, a := range anchors {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO exploration_anchors(node_id, asset_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`, id, a); err != nil {
+			return 0, err
+		}
+	}
+	for _, link := range links {
+		if link.From <= 0 || link.Rel == "" {
+			return 0, errors.New("node link requires a source node and relation")
+		}
+		var sourceOK bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM exploration_nodes WHERE id=$1 AND exploration_id=$2)`,
+			link.From, s.expID).Scan(&sourceOK); err != nil {
+			return 0, err
+		}
+		if !sourceOK {
+			return 0, fmt.Errorf("node link source %d is not in exploration %d", link.From, s.expID)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO exploration_edges(exploration_id, src_id, rel, dst_id)
+VALUES ($1,$2,$3,$4) ON CONFLICT (exploration_id, src_id, rel, dst_id) DO NOTHING`,
+			s.expID, link.From, link.Rel, id); err != nil {
 			return 0, err
 		}
 	}
@@ -639,18 +682,20 @@ func (s *ExplorationStore) CancelIntent(id int64) (IntentCleanup, error) {
 	// downward reachability + the parent sets). The graph is small for real tasks.
 	kind := map[int64]string{}
 	protected := map[int64]bool{}
-	nrows, err := tx.Query(`SELECT id, kind, state FROM exploration_nodes WHERE exploration_id=$1`, s.expID)
+	relation := map[int64]bool{}
+	nrows, err := tx.Query(`SELECT id, kind, state, COALESCE(origin,'') FROM exploration_nodes WHERE exploration_id=$1`, s.expID)
 	if err != nil {
 		return out, err
 	}
 	for nrows.Next() {
 		var nid int64
-		var k, st string
-		if err := nrows.Scan(&nid, &k, &st); err != nil {
+		var k, st, origin string
+		if err := nrows.Scan(&nid, &k, &st, &origin); err != nil {
 			nrows.Close()
 			return out, err
 		}
 		kind[nid] = k
+		relation[nid] = k == KindFact && origin == "dreamer"
 		if k == KindGoal || (k == KindFact && st == StateOrigin) {
 			protected[nid] = true // goals and task root facts are never deleted with an intent
 		}
@@ -693,6 +738,11 @@ func (s *ExplorationStore) CancelIntent(id int64) (IntentCleanup, error) {
 		for src := range del {
 			for _, dst := range downOf[src] {
 				if del[dst] || protected[dst] {
+					continue
+				}
+				// A relation is a guess of Dreamer, so work opened from it is not
+				// supported only by the facts that it links.
+				if relation[dst] && len(downOf[dst]) > 0 {
 					continue
 				}
 				exclusive := true
@@ -1167,11 +1217,15 @@ WHERE exploration_id=$1 AND id IN (`+marks+`) ORDER BY id`, args...)
 // EdgesTouching returns every edge with one end among ids — the broadcast board
 // uses it to spell out where a node came from and what it produced.
 func (s *ExplorationStore) EdgesTouching(ids []int64) ([]Edge, error) {
+	return s.EdgesTouchingContext(context.Background(), ids)
+}
+
+func (s *ExplorationStore) EdgesTouchingContext(ctx context.Context, ids []int64) ([]Edge, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
 	list, args := inListArgs(s.expID, ids)
-	return queryList(s.db, scanEdge, `SELECT src_id, rel, dst_id FROM exploration_edges
+	return queryListContext(ctx, s.db, scanEdge, `SELECT src_id, rel, dst_id FROM exploration_edges
 WHERE exploration_id=$1 AND (src_id IN (`+list+`) OR dst_id IN (`+list+`))`, args...)
 }
 
@@ -2252,8 +2306,12 @@ func EvidenceLinesIn(output string, quoted []string) bool {
 // THIS exploration whose detail, or else whose summary, holds every quoted
 // line (EvidenceLinesIn).
 func (s *ExplorationStore) ToolResultContainsQuotedLines(activityID int64, quoted []string) (bool, error) {
+	return s.ToolResultContainsQuotedLinesContext(context.Background(), activityID, quoted)
+}
+
+func (s *ExplorationStore) ToolResultContainsQuotedLinesContext(ctx context.Context, activityID int64, quoted []string) (bool, error) {
 	var summary, detail string
-	err := s.db.QueryRow(`SELECT COALESCE(summary,''), COALESCE(detail,'') FROM activity
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(summary,''), COALESCE(detail,'') FROM activity
 WHERE exploration_id=$1 AND id=$2 AND `+authoritativeToolResultFilter, s.expID, activityID).Scan(&summary, &detail)
 	if err == sql.ErrNoRows {
 		return false, nil
@@ -2444,16 +2502,20 @@ ORDER BY id DESC LIMIT $4`, s.expID, nodeID, marker, hookRefusalsMax)
 // the row must be a human turn (worker='user' AND kind='user'); otherwise it
 // must be a recorded tool_result row.
 func (s *ExplorationStore) ActivityMatchesProvenance(activityID int64, wantOperator bool) (bool, error) {
+	return s.ActivityMatchesProvenanceContext(context.Background(), activityID, wantOperator)
+}
+
+func (s *ExplorationStore) ActivityMatchesProvenanceContext(ctx context.Context, activityID int64, wantOperator bool) (bool, error) {
 	if activityID <= 0 {
 		return false, nil
 	}
 	var ok bool
 	var err error
 	if wantOperator {
-		err = s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM activity
+		err = s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM activity
 WHERE exploration_id=$1 AND id=$2 AND worker='user' AND kind='user')`, s.expID, activityID).Scan(&ok)
 	} else {
-		err = s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM activity
+		err = s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM activity
 WHERE exploration_id=$1 AND id=$2 AND `+authoritativeToolResultFilter+`)`, s.expID, activityID).Scan(&ok)
 	}
 	return ok, err

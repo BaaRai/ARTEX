@@ -11,6 +11,7 @@ Self-hosted multi-agent offensive security. A planner explores, workers run real
 and every finding stays bound to the assets and HTTP traffic that prove it.
 
 [![Release](https://badgen.net/github/release/BaaRai/ARTEX?label=release&color=6b34db)](https://github.com/BaaRai/ARTEX/releases)
+[![Downloads](https://img.shields.io/github/downloads/BaaRai/ARTEX/total?color=6b34db)](https://github.com/BaaRai/ARTEX/releases)
 [![License](https://img.shields.io/github/license/BaaRai/ARTEX?color=6b34db)](LICENSE)
 [![X](web/public/x-badge.svg)](https://x.com/racem_m3lm)
 [![CI](https://github.com/BaaRai/ARTEX/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/BaaRai/ARTEX/actions/workflows/ci.yml)
@@ -597,7 +598,7 @@ The opt-in overlay starts the digest-pinned `ghidra-headless-rest` image on an i
 `internal: true` Compose network (no host port, no outbound egress, `read_only`, `cap_drop: ALL`,
 `no-new-privileges`, `pids_limit`/`mem_limit`/`cpus`) and attaches `artex` to both `default` and
 `ghidra-internal` (`ARTEX_GHIDRA_URL=http://ghidra:9090`). Without the overlay nothing changes and
-the tools report that the service is not configured. See [`docs/ghidra.md`](docs/ghidra.md) for the
+no agent is given these tools. See [`docs/ghidra.md`](docs/ghidra.md) for the
 trust boundary, tool list, resource use and troubleshooting.
 
 ### Option 3: prebuilt binaries (Releases)
@@ -624,6 +625,36 @@ neither.
 sha256sum -c SHA256SUMS                           # add --ignore-missing if you downloaded only some zips
 gh attestation verify <zip> --repo BaaRai/ARTEX   # built by this repository's release workflow
 ```
+
+For a release ZIP available for inspection on Windows, open PowerShell in the directory
+containing the ZIP and `SHA256SUMS`:
+
+```powershell
+$zip = 'artex-<version>-windows-amd64.zip' # replace with the exact downloaded asset filename
+Get-FileHash -LiteralPath $zip -Algorithm SHA256
+Get-Content -LiteralPath 'SHA256SUMS'
+```
+
+Compare the `Hash` value with the checksum next to that exact filename in `SHA256SUMS`
+(hexadecimal letter case is immaterial). If the entry is missing, the hashes differ, or
+attestation verification fails, treat the archive as unverified until investigated.
+
+The checksums and attestations produced by the [release workflow](.github/workflows/release.yml)
+cover its built ZIP assets. GitHub separately generates source archives such as
+`ARTEX-main.zip` and the release page's "Source code (zip)" and "Source code (tar.gz)".
+A branch snapshot changes as the branch advances, and even an archive of a fixed commit
+can have different compressed bytes over time. See [GitHub's source archive guidance](https://docs.github.com/en/repositories/working-with-files/using-files/downloading-source-code-archives).
+
+**If antivirus software flags a download**, stop using the flagged file, keep quarantined
+or removed files in that state, and leave antivirus protection enabled. A checksum
+comparison checks the archive against the published manifest, and a verified attestation
+establishes build provenance. The detection still requires separate assessment.
+On Windows, the [Protection History](https://support.microsoft.com/en-us/windows/security/windows-security/protection-history-in-the-windows-security-app)
+page can provide the alert details. For a suspected compromise, report it privately using
+[SECURITY.md](SECURITY.md#reporting-a-vulnerability). Include the exact download URL,
+release tag or commit if known, detection name, time, security software and signature
+version, and SHA-256 if already available without restoring the file. Redact sensitive
+information before reporting.
 
 ### Option 4: build the single binary from source
 
@@ -676,6 +707,8 @@ runtime supports it.
 "Ollama", default base URL `http://127.0.0.1:11434/v1`). Optional:
 `ARTEX_LLM_PROVIDER` (`anthropic | openai | openai-responses | ollama | bedrock-gateway`), `ARTEX_LLM_MODEL`,
 `ARTEX_LLM_BASE_URL`, `ARTEX_LLM_PROXY`. The model list and the connection test only reach public addresses; to test a local server, add its exact `host:port` to `ARTEX_LLM_PRIVATE_ENDPOINTS` (comma-separated, for example `host.docker.internal:11434`). On a self-hosted model, see [docs/local-models.md](docs/local-models.md) for the four settings that decide whether a task can finish by proof.
+
+See [LLM data retention](docs/llm-data-retention.md) for what ARTEX stores and how to remove it.
 
 **Base URL gotcha**: for the Anthropic format, enter the host **without** `/v1` (for example
 `https://api.anthropic.com`); ARTEX appends `/v1/messages`. OpenAI-format providers append
@@ -796,6 +829,10 @@ again as it answers normally. `ARTEX_TARGET_BACKOFF=off` turns this off. When a 
 says so; at 1600 the command is stopped. A new route starts the count again. A host that answers
 every unknown path with the same page counts as "not found". `ARTEX_NOT_FOUND_STORM` sets the 400,
 and `off` turns the detection off.
+
+**CTF / lab mode (opt-in per task)**: `"task_mode": "ctf"`, or **CTF / lab** in the task form, turns
+the pacing rules for production targets off for one task on an isolated target you own. Scope,
+network policy, credential handling and the sandbox stay. See [docs/ctf-mode.md](docs/ctf-mode.md).
 
 **Tool hints (on by default, with traffic capture)**: when a worker does by hand in Bash what a
 compiled tool does exactly, the result of the command names the tool. Three different requests that
@@ -1077,7 +1114,7 @@ Daily cron example (03:20, operator crontab):
 > Upgrading swaps the program and never touches data: the Postgres volume `pgdata`, `./data`
 > (traffic index, task files, transcripts), `./keys` (`jwt.key`, `secret.key`) and `./skills` are
 > preserved. **No manual database step is needed**: on every start ARTEX applies its embedded
-> `schema.sql` baseline, then any pending numbered migration from `db/migrations/`, in order, each
+> `schema.sql` baseline, then [pending migrations](docs/ARCHITECTURE.md#database-migrations) in dependency order, each
 > in its own transaction. Restarting the new binary is the upgrade. Back up `./data`, `keys/` and
 > the database before upgrading.
 
@@ -1245,7 +1282,7 @@ flowchart TB
 | **server** | `net/http` routing, JWT auth, SSE; `Manager` owns tasks, engines and DB stores |
 | **engine** | One `plannerLoop` + N worker goroutines per task; intent claiming, timeout/pause/drain |
 | **agent** | goals / planner / worker / mainagent; `ToolSet` exposes the dual graphs as LLM tools |
-| **db** | PostgreSQL persistence (pgx); embedded schema and numbered migrations applied at startup |
+| **db** | PostgreSQL persistence (pgx); embedded schema and migrations applied at startup |
 | **Supporting** | Recording MITM proxy, approval gate, async enrichment, MCP/skills/memory/report |
 
 For the code-level map (execution flow, trust boundaries, decisions) see
