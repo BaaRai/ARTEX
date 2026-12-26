@@ -1912,7 +1912,7 @@ func (t *ToolSet) validateGoalEvidenceNode(ctx context.Context, goal int64, evid
 		if rawID, ok := fp["provenance_activity_id"].(float64); ok && rawID > 0 {
 			actID = int64(rawID)
 		}
-		okAct, err := t.ts.ActivityMatchesProvenance(actID, wantOperator)
+		okAct, err := t.ts.ActivityMatchesProvenanceContext(ctx, actID, wantOperator)
 		if err != nil {
 			return fmt.Sprintf("prove_goal refused (fail-closed): fact %d activity verification unavailable (%v). Goal %d stays open.", ev, err, goal), nil
 		}
@@ -1925,7 +1925,7 @@ func (t *ToolSet) validateGoalEvidenceNode(ctx context.Context, goal int64, evid
 		if !wantOperator {
 			evidenceRaw, _ := fp["evidence"].(string)
 			quoted, fits := factQuotedLines(evidenceRaw)
-			holds, err := t.ts.ToolResultContainsQuotedLines(actID, quoted)
+			holds, err := t.ts.ToolResultContainsQuotedLinesContext(ctx, actID, quoted)
 			if err != nil {
 				return fmt.Sprintf("prove_goal refused (fail-closed): fact %d evidence verification unavailable (%v). Goal %d stays open.", ev, err, goal), nil
 			}
