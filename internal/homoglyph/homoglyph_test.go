@@ -26,6 +26,7 @@ func TestDetect(t *testing.T) {
 		{name: "cjk without latin skeleton is benign", input: "abc東", wantClean: true},
 		{name: "cjk among latin is benign", input: "abc東def", wantClean: true},
 		{name: "greek at half is benign", input: "aβ", wantClean: true},
+		{name: "tied cyrillic and latin is benign", input: "аb", wantClean: true},
 		{name: "latin homoglyph with strict majority", input: "abβ", wantRune: 'β', wantCount: 1},
 		{name: "two cyrillic lookalikes", input: "p\u0430qr\u0430s", wantRune: '\u0430', wantCount: 2},
 		{name: "fullwidth letters", input: "\uff4c\uff4f\uff47\uff49\uff4e", wantRune: '\uff4c', wantCount: 5},
@@ -111,6 +112,78 @@ func TestDetectFullwidthFindings(t *testing.T) {
 		if f.Reason != "confusable" {
 			t.Errorf("finding %d reason = %q, want confusable", i, f.Reason)
 		}
+	}
+}
+
+func TestDetectPreservesRawTokenBytes(t *testing.T) {
+	got := Detect("ab\xffа")
+	if len(got.Findings) != 1 {
+		t.Fatalf("got %d findings, want 1: %v", len(got.Findings), got.Findings)
+	}
+	f := got.Findings[0]
+	if f.Token != "ab\xffа" {
+		t.Errorf("token = %q, want raw bytes %q", f.Token, "ab\xffа")
+	}
+	if f.Offset != 3 {
+		t.Errorf("offset = %d, want 3", f.Offset)
+	}
+	if f.Rune != 'а' {
+		t.Errorf("rune = %U, want U+0430", f.Rune)
+	}
+}
+
+func TestDetectCompatibilityIndependentOfCounts(t *testing.T) {
+	tests := []struct {
+		name        string
+		input       string
+		wantRunes   []rune
+		wantScripts []Script
+		wantReasons []string
+		wantOffsets []int
+	}{
+		{"fullwidth standalone", "ａ", []rune{'ａ'}, []Script{ScriptCommon}, []string{"confusable"}, []int{0}},
+		{"fullwidth in tied token", "ａbа", []rune{'ａ'}, []Script{ScriptCommon}, []string{"confusable"}, []int{0}},
+		{"fullwidth with latin majority", "ａbcа", []rune{'ａ', 'а'}, []Script{ScriptCommon, ScriptCyrillic}, []string{"confusable", "mixed-script"}, []int{0, 5}}, {"mixed before fullwidth", "bc\u0430\uff41", []rune{'\u0430', '\uff41'}, []Script{ScriptCyrillic, ScriptCommon}, []string{"mixed-script", "confusable"}, []int{2, 4}},
+		{"math in latin token", "a𝐩𝐚", []rune{'𝐩', '𝐚'}, []Script{ScriptCommon, ScriptCommon}, []string{"confusable", "confusable"}, []int{1, 5}},
+		{"math standalone", "𝐚", []rune{'𝐚'}, []Script{ScriptCommon}, []string{"confusable"}, []int{0}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := Detect(tc.input)
+			if len(got.Findings) != len(tc.wantRunes) {
+				t.Fatalf("Detect(%q) returned %d findings, want %d: %v",
+					tc.input, len(got.Findings), len(tc.wantRunes), got.Findings)
+			}
+			for i, want := range tc.wantRunes {
+				f := got.Findings[i]
+				if f.Rune != want {
+					t.Errorf("finding %d rune = %U, want %U", i, f.Rune, want)
+				}
+				if f.Script != tc.wantScripts[i] {
+					t.Errorf("finding %d script = %s, want %s", i, f.Script, tc.wantScripts[i])
+				}
+				if f.Offset != tc.wantOffsets[i] {
+					t.Errorf("finding %d offset = %d, want %d", i, f.Offset, tc.wantOffsets[i])
+				}
+				if f.Reason != tc.wantReasons[i] {
+					t.Errorf("finding %d reason = %q, want %q", i, f.Reason, tc.wantReasons[i])
+				}
+			}
+		})
+	}
+}
+
+func TestDetectCompatibilityRangeLimit(t *testing.T) {
+	for _, input := range []string{"1\u00aa", "\u017F", "\u212A"} {
+		if got := Detect(input); got.Suspicious() {
+			t.Errorf("Detect(%q) = %v, want clean", input, got.Findings)
+		}
+	}
+}
+
+func TestDetectNonLatinDecomposition(t *testing.T) {
+	if got := Detect("\uFF8A"); got.Suspicious() {
+		t.Errorf("Detect(%q) = %v, want clean", "\uFF8A", got.Findings)
 	}
 }
 

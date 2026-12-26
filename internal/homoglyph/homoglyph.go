@@ -24,6 +24,7 @@ package homoglyph
 
 import (
 	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
 )
@@ -78,23 +79,34 @@ func Detect(text string) Result {
 		return res
 	}
 
-	var token []rune
 	var letters []letter
+	tokenStart, tokenEnd := 0, 0
+	inToken := false
 	flush := func() {
-		analyzeToken(string(token), letters, &res)
-		token = nil
+		if inToken {
+			analyzeToken(text[tokenStart:tokenEnd], letters, &res)
+		}
 		letters = nil
+		inToken = false
 	}
 
-	for offset, r := range text {
+	for i := 0; i < len(text); {
+		r, size := utf8.DecodeRuneInString(text[i:])
+		offset := i
 		if unicode.IsSpace(r) {
 			flush()
+			i += size
 			continue
 		}
-		token = append(token, r)
+		if !inToken {
+			tokenStart = offset
+			inToken = true
+		}
+		tokenEnd = offset + size
 		if unicode.IsLetter(r) {
 			letters = append(letters, letter{r: r, script: scriptOf(r), offset: offset})
 		}
+		i += size
 	}
 	flush()
 	return res
@@ -106,8 +118,11 @@ func IsSuspicious(text string) bool {
 	return Detect(text).Suspicious()
 }
 
-// analyzeToken reports letters whose script differs from the token's
-// dominant script, plus fullwidth/mathematical letters outside any script.
+// analyzeToken reports compatibility letters (fullwidth/mathematical) as
+// confusables and, in a Latin-dominant mixed token, non-Latin letters with
+// a known Latin lookalike. Compatibility is checked independently of the
+// script counts so it survives mixed and all-compatibility tokens; findings
+// stay in input order and each rune produces at most one.
 func analyzeToken(token string, letters []letter, res *Result) {
 	if len(letters) == 0 {
 		return
@@ -119,48 +134,30 @@ func analyzeToken(token string, letters []letter, res *Result) {
 			counts[l.script]++
 		}
 	}
-	if len(counts) == 0 {
-		// Only digits and punctuation: nothing to compare.
-		return
-	}
 
+	mixed := false
 	if len(counts) > 1 {
-		// Only flag a mixed token when Latin characters strictly outnumber the
-		// other-script letters, and only when the other-script letter has a
-		// known Latin lookalike. That is the "Latin word with hidden
-		// homoglyphs" pattern. A non-Latin character without a Latin skeleton
-		// (for example 東 in "abc東") is ordinary mixed-script text, and
-		// a 50/50 split is not a majority.
 		other := counts[ScriptCyrillic] + counts[ScriptGreek] + counts[ScriptOther]
-		if counts[ScriptLatin] <= other {
-			return
-		}
-		for _, l := range letters {
-			if l.script == ScriptCommon || l.script == ScriptLatin {
-				continue
-			}
-			skeleton, ok := skeletonOf(l.r)
-			if !ok || skeleton == l.r {
-				// No known Latin lookalike: ordinary mixed-script text
-				// such as "abc東", not a homoglyph.
-				continue
-			}
-			res.Findings = append(res.Findings, newFinding(token, l, "mixed-script", ScriptLatin))
-		}
-		return
+		mixed = counts[ScriptLatin] > other
 	}
 
-	// One script only: report compatibility letters (fullwidth or
-	// mathematical alphanumeric) that decompose to a Latin letter. A
-	// non-Latin word is left alone, since it may be a legitimate foreign
-	// word.
 	for _, l := range letters {
-		if l.script != ScriptLatin && l.script != ScriptCommon && l.script != ScriptOther {
+		if isCompatibilityLetter(l.r) {
+			if skeleton, ok := skeletonOf(l.r); ok && skeleton != l.r {
+				res.Findings = append(res.Findings, newFinding(token, l, "confusable", ""))
+			}
 			continue
 		}
-		if skeleton, ok := skeletonOf(l.r); ok && skeleton != l.r {
-			res.Findings = append(res.Findings, newFinding(token, l, "confusable", ""))
+		if !mixed || l.script == ScriptLatin || l.script == ScriptCommon {
+			continue
 		}
+		skeleton, ok := skeletonOf(l.r)
+		if !ok || skeleton == l.r {
+			// No known Latin lookalike: ordinary mixed-script text
+			// such as 東 in "abc東", not a homoglyph.
+			continue
+		}
+		res.Findings = append(res.Findings, newFinding(token, l, "mixed-script", ScriptLatin))
 	}
 }
 
@@ -188,9 +185,23 @@ func newFinding(token string, l letter, reason string, dominant Script) Finding 
 	return f
 }
 
+// isCompatibilityLetter reports whether r is a fullwidth or
+// mathematical-alphanumeric letter, the only families reported as
+// confusables.
+func isCompatibilityLetter(r rune) bool {
+	if !unicode.IsLetter(r) {
+		return false
+	}
+	return (r >= 0xFF01 && r <= 0xFF5E) || (r >= 0x1D400 && r <= 0x1D7FF)
+}
+
 // scriptOf returns the Unicode script of r. Common is returned for
-// non-letters and for characters whose script is not one we track.
+// non-letters, fullwidth/mathematical letters, and characters whose script
+// is not one we track.
 func scriptOf(r rune) Script {
+	if isCompatibilityLetter(r) {
+		return ScriptCommon
+	}
 	switch {
 	case unicode.Is(unicode.Latin, r):
 		return ScriptLatin
@@ -233,7 +244,7 @@ func skeletonOf(r rune) (rune, bool) {
 		return s, true
 	}
 	folded := []rune(norm.NFKD.String(string(r)))
-	if len(folded) == 1 && folded[0] != r && unicode.IsLetter(folded[0]) {
+	if len(folded) == 1 && folded[0] != r && unicode.Is(unicode.Latin, folded[0]) {
 		return folded[0], true
 	}
 	return r, false
