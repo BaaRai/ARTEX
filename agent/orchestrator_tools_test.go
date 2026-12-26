@@ -149,7 +149,7 @@ func TestOrchestratorAgentsExcludeExecutionTools(t *testing.T) {
 		tools, _, cleanup := AugmentTools(t.Context(), "mainagent", ts.DropCoverageTools(ts.MainAgentTools()))
 		defer cleanup()
 		got := toolNameSet(tools)
-		for _, want := range []string{"graph_overview", "add_hint", "add_intent", "steer_work", "set_goals", "set_constraints", "list_findings"} {
+		for _, want := range []string{"graph_overview", "add_hint", "add_intent", "steer_work", "set_goals", "set_constraints", "list_findings", "save_task_credential", "list_task_credentials"} {
 			if !got[want] {
 				t.Errorf("mainagent missing domain tool %q", want)
 			}
@@ -175,7 +175,7 @@ func TestOrchestratorAgentsExcludeExecutionTools(t *testing.T) {
 			t.Fatal(err)
 		}
 		got := prov.seen()
-		for _, want := range []string{"graph_overview", "add_hint", "add_intent", "set_goals", "set_constraints"} {
+		for _, want := range []string{"graph_overview", "add_hint", "add_intent", "set_goals", "set_constraints", "save_task_credential", "list_task_credentials"} {
 			if !got[want] {
 				t.Errorf("mainagent chat missing %q", want)
 			}

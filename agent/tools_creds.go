@@ -54,6 +54,9 @@ func (t *ToolSet) saveTaskCredential() actool.CoreTool {
 			if err != nil {
 				return actool.Errorf("save_task_credential failed: " + err.Error()), nil
 			}
+			if t.notify != nil {
+				t.notify()
+			}
 			return jsonResult(map[string]any{
 				"id": c.ID, "domain": c.Domain, "username": c.Username, "source": c.Source,
 			})

@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -37,6 +38,12 @@ func TestBuiltinToolSeeds(t *testing.T) {
 	// add_task_scope is bound to the planner (deliberate scope widening).
 	if ts, ok := byKey["add_task_scope"]; !ok || len(ts.Agents) == 0 {
 		t.Errorf("add_task_scope not seeded / has no agent binding: %v", ts.Agents)
+	}
+	// The human-facing agent can inspect and update saved task credentials.
+	for _, key := range []string{"save_task_credential", "list_task_credentials"} {
+		if ts, ok := byKey[key]; !ok || !slices.Contains(ts.Agents, "mainagent") {
+			t.Errorf("%s not seeded for mainagent: %v", key, ts.Agents)
+		}
 	}
 	// SDK generic tools (incl. sleep, now part of DefaultTools) are deliberately NOT
 	// seeded — every agent owns them; they flow through ToolResolve untouched.
