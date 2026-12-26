@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -2046,6 +2047,20 @@ FROM activity WHERE exploration_id=$1 AND node_id=$2 AND id>$3 ORDER BY id LIMIT
 		return nil, sinceID, err
 	}
 	return out, activityCursor(out, sinceID), nil
+}
+
+// ActivityOverlap returns the steps below sinceID that were created at most
+// window before it, oldest first. Transactions can commit in another order than
+// their IDs, so one of these may have become visible after sinceID was read. If
+// sinceID was deleted, the window counts from the newest step left before it.
+func (s *ExplorationStore) ActivityOverlap(nodeID *int64, sinceID int64, window time.Duration, limit int) ([]Activity, error) {
+	out, err := queryList(s.db, scanActivity, `SELECT id, node_id, COALESCE(worker,''), COALESCE(kind,''), COALESCE(tool,''), COALESCE(tool_use_id,''), is_error, COALESCE(summary,''), metadata, created_at, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, main_seg
+FROM activity
+WHERE exploration_id=$1 AND id<$2 AND ($3::bigint IS NULL OR node_id=$3)
+  AND created_at >= (SELECT created_at FROM activity WHERE exploration_id=$1 AND id<=$2 ORDER BY id DESC LIMIT 1) - make_interval(secs => $4)
+ORDER BY id DESC LIMIT $5`, s.expID, sinceID, nodeID, window.Seconds(), limit)
+	slices.Reverse(out)
+	return out, err
 }
 
 func scanActivity(rows *sql.Rows) (Activity, error) {

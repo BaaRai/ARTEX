@@ -321,3 +321,20 @@ test("unchanged chat-running and SSE flags return the same state", () => {
     false,
   );
 });
+
+test("a late step from the history snapshot is merged without unread", () => {
+  const s = reduce([
+    // The later instant has the earlier clock text: daylight saving ended.
+    frame("intent:9", act(7, { ts: "2026-11-01T01:00:00-05:00" })),
+    frame("intent:9", act(3, { ts: "2026-11-01T01:59:59-04:00" }), { fromHistory: true }),
+    { type: "sessionLatestLoaded", key: "plan", items: [act(5)], hasMore: false },
+    frame("plan", act(4), { fromHistory: true }),
+  ]);
+  assert.equal(s.store["intent:9"].unread, 1);
+  assert.equal(s.store["intent:9"].lastTs, "2026-11-01T01:00:00-05:00");
+  assert.equal(s.store.plan.unread, 0);
+  assert.deepEqual(
+    s.store.plan.items.map((a) => a.seq),
+    [4, 5],
+  );
+});

@@ -4425,6 +4425,10 @@ func (s *Server) streamLogsFrom(w http.ResponseWriter, r *http.Request, sink *lo
 	}
 }
 
+// activityOverlap is how far before the last received step the replay starts.
+// It has to be longer than a transaction that stores an activity.
+const activityOverlap = 30 * time.Second
+
 func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 	if _, ok := requestPrincipal(r); !ok {
 		writeErr(w, 401, "Unauthorized")
@@ -4476,10 +4480,13 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 	flusher.Flush()
 
 	// Emit a standard SSE id: line so the browser echoes it as Last-Event-ID on
-	// auto-reconnect (see cursor precedence above).
+	// auto-reconnect (see cursor precedence above). It never goes back: a notice
+	// with no ID, or a lower one, would replay what the client already has.
+	resume := since
 	sendSSE := func(a db.Activity) {
 		b, _ := json.Marshal(activityDTO(a))
-		fmt.Fprintf(w, "id: %d\ndata: %s\n\n", a.ID, b)
+		resume = max(resume, a.ID)
+		fmt.Fprintf(w, "id: %d\ndata: %s\n\n", resume, b)
 		flusher.Flush()
 	}
 
@@ -4489,8 +4496,27 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 	// batch, so loop instead of a single fixed read; on a query error log it and close
 	// so the client reconnects and retries from its last id (broadcast is lossy — the
 	// DB is the source of truth). The Broadcaster keeps buffering live events meanwhile;
-	// the id<=since skip below drops any that this replay already covered.
+	// the skip below drops any that this replay already sent.
 	const replayBatch = 500
+	replayed := map[int64]struct{}{}
+	if since > 0 {
+		// The client already has the cursor step; suppress a late live broadcast of it.
+		replayed[since] = struct{}{}
+		// A lower ID can commit after the last one the client received, so repeat
+		// the steps created shortly before it. The client skips those it has.
+		items, err := t.Store.ActivityOverlap(intentPtr, since, activityOverlap, replayBatch)
+		if err != nil {
+			log.Printf("[activity/stream] task=%s overlap since=%d: %v", t.ID, since, err)
+			return
+		}
+		for _, a := range items {
+			if !s.sessionOK(tok) {
+				return
+			}
+			replayed[a.ID] = struct{}{}
+			sendSSE(a)
+		}
+	}
 	for {
 		items, cursor, err := t.Store.ActivityList(intentPtr, since, replayBatch)
 		if err != nil {
@@ -4501,6 +4527,7 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 			if !s.sessionOK(tok) {
 				return
 			}
+			replayed[a.ID] = struct{}{}
 			sendSSE(a)
 		}
 		if cursor > since {
@@ -4523,13 +4550,14 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 			if !ok || !s.sessionOK(tok) {
 				return
 			}
-			if a.ID <= since {
-				continue // already replayed
+			// Compare with what was sent, not with the last ID: concurrent
+			// emitters can commit and publish a lower ID after a higher one.
+			if _, ok := replayed[a.ID]; ok {
+				continue
 			}
 			if intentPtr != nil && (a.NodeID == nil || *a.NodeID != *intentPtr) {
 				continue // scoped session: only this intent's steps
 			}
-			since = a.ID
 			sendSSE(a)
 		case <-ping.C:
 			if !s.sessionOK(tok) {

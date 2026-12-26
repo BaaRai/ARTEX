@@ -654,7 +654,7 @@ export function SessionsTab({
   const esRef = React.useRef<ReturnType<typeof openSSE> | null>(null);
   const activeKeyRef = React.useRef(mainSessionKey(0)); // current session key (for SSE dispatch/unread)
   const atBottomRef = React.useRef(true); // transcript pinned to bottom?
-  const llmToastSeqRef = React.useRef<Set<number>>(new Set());
+  const frameSeqRef = React.useRef<Set<number>>(new Set()); // steps the SSE already delivered
   const chatStatusRequestRef = React.useRef(0);
   const firstIntentsRef = React.useRef<TaskNode[]>([]);
   // Per-key request token: a stale response for a key is ignored (guards fast
@@ -829,7 +829,7 @@ export function SessionsTab({
     taskIdRef.current = taskId;
     dispatch({ type: "taskChanged", mainId: MAIN_ID }); // a stale worker id from the previous task must not leak in
     snapshotRef.current = 0;
-    llmToastSeqRef.current = new Set();
+    frameSeqRef.current = new Set();
     reqTokenRef.current = {};
     // Reserve the initial main key so the active-session effect (which fires for main on
     // mount) won't double-load it and pre-empt the SSE opened here.
@@ -899,7 +899,9 @@ export function SessionsTab({
       })
       .then((r) => {
         if (!alive || reqTokenRef.current.mainboot !== token) return;
-        snapshotRef.current = r.snapshotCursor;
+        // Opening another session moves snapshotRef on, but not what this page has shown.
+        const bootCursor = r.snapshotCursor;
+        snapshotRef.current = bootCursor;
         dispatch({ type: "mainBootHistoryLoaded", key: bootKey, items: r.items, hasMore: r.hasMore });
         // Open the single task SSE from the snapshot cursor.
         const es = openSSE(
@@ -915,8 +917,12 @@ export function SessionsTab({
           } catch {
             return; // ignore malformed frame
           }
-          if ((a.kind === "llm_switch" || a.kind === "llm_failover") && !llmToastSeqRef.current.has(a.seq)) {
-            llmToastSeqRef.current.add(a.seq);
+          // Every connection repeats the last seconds, in case a step was stored late.
+          // A step that could not be stored has seq 0 and is never a repeat.
+          if (a.seq && frameSeqRef.current.has(a.seq)) return;
+          frameSeqRef.current.add(a.seq);
+          const fromHistory = a.seq > 0 && a.seq <= bootCursor;
+          if ((a.kind === "llm_switch" || a.kind === "llm_failover") && !fromHistory) {
             const transition = a.metadata?.llm_transition;
             if (transition?.mode === "exhausted" || a.is_error) {
               toast.error(a.summary, { id: `task-${taskId}-llm-${a.seq}` });
@@ -945,6 +951,7 @@ export function SessionsTab({
             activeKey: activeKeyRef.current,
             atBottom: atBottomRef.current,
             maxKeep: MAX_KEEP,
+            fromHistory,
           });
         };
       })
