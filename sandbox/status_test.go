@@ -295,8 +295,9 @@ func (f *statusDocker) add(id, task, component, state string) {
 
 func TestDockerTaskStatus(t *testing.T) {
 	f := &statusDocker{t: t, env: map[string][]string{"p7": {
-		"ARTEX_SCOPE_DOMAINS=example.com,example.org", "ARTEX_SCOPE_CIDRS=", `ARTEX_DENY_RULES=[{"kind":"a"},{"kind":"b"}]`,
+		"ARTEX_SCOPE_DOMAINS=example.com,example.org", "ARTEX_SCOPE_CIDRS=10.1.0.0/16," + EgressNeedsUpstream, `ARTEX_DENY_RULES=[{"kind":"a"},{"kind":"b"}]`,
 		EnvCaptureToken + "=capture-token-value", EnvADBSerial + "=device-serial", "PATH=/bin",
+		EnvEgressUpstreamProxy + "=http://operator:upstream-password@192.0.2.1:3128",
 	}}}
 	f.add("w7", "7", ComponentWorker, "running")
 	f.add("p7", "7", ComponentProxy, "running")
@@ -326,7 +327,7 @@ func TestDockerTaskStatus(t *testing.T) {
 		TaskID: "7", Health: HealthHealthy, Tracked: true, Extra: 1,
 		Worker: ComponentStatus{Name: "w7", State: StateRunning, Ready: true, CreatedAt: "2026-06-21T00:00:00Z"},
 		Proxy:  ComponentStatus{Name: "p7", State: StateRunning, Ready: true, CreatedAt: "2026-06-21T00:00:01Z"},
-		Scope:  ScopeStatus{Known: true, Domains: []string{"example.com", "example.org"}, CIDRs: []string{}, DenyRules: 2},
+		Scope:  ScopeStatus{Known: true, Domains: []string{"example.com", "example.org"}, CIDRs: []string{"10.1.0.0/16"}, DenyRules: 2},
 	}
 	if got := res.Tasks[0]; !reflect.DeepEqual(got, want) {
 		t.Errorf("task 7 = %+v\nwant     %+v", got, want)
@@ -335,7 +336,7 @@ func TestDockerTaskStatus(t *testing.T) {
 		t.Errorf("task 8 = %+v, want stopped with a scope that is not known", ts)
 	}
 	_, body := rawTasks(t, base)
-	for _, secret := range []string{"capture-token-value", "device-serial", "PATH"} {
+	for _, secret := range []string{"capture-token-value", "device-serial", "upstream-password", EgressNeedsUpstream, "PATH"} {
 		if strings.Contains(body, secret) {
 			t.Errorf("the response holds %q: %s", secret, body)
 		}

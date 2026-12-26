@@ -265,7 +265,8 @@ func newScopeStatus() ScopeStatus {
 // leave the runner: the environment also holds the capture token.
 func (s *ScopeStatus) setEnv(name, value string) {
 	list := func() []string {
-		l := ParseCSV(value)
+		// The runner's mark for an upstream proxy is no network of the scope.
+		l := slices.DeleteFunc(ParseCSV(value), func(v string) bool { return v == EgressNeedsUpstream })
 		if len(l) > maxStatusScope {
 			l, s.Truncated = l[:maxStatusScope], true
 		}
