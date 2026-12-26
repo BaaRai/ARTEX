@@ -1114,6 +1114,7 @@ const routePermissions = `
 /api/intercept/judge/usage                               GET    view
 /api/intercept/pending                                   GET    view
 /api/intercept/pending/batch-decide                      POST   approve
+/api/intercept/pending/count                             GET    view
 /api/intercept/pending/{id}                              GET    view
 /api/intercept/pending/{id}/always-allow                 POST   admin
 /api/intercept/pending/{id}/decide                       POST   approve
