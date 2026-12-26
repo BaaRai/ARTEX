@@ -176,6 +176,29 @@ type targetList struct {
 	targets []Target
 	seen    map[Target]bool
 	urls    []string // the URLs that name a target, as written
+	// payload marks the scan of a tool's JSON strings: a namespace URL there
+	// is a declaration, not a connection target. Command strings keep every
+	// host so approval and rule checks still see it.
+	payload bool
+	// netArg marks a payload string held by a network argument key (target,
+	// url, ...): its hosts are connections, not namespace declarations.
+	netArg bool
+}
+
+// namespaceHosts are URIs that identify a schema/namespace rather than name a
+// network target; a command carrying them (XML namespaces, Android schemas) must
+// not be gated on them.
+// networkArgKeys are the JSON keys whose value names a connection target,
+// not a declaration inside payload text.
+var networkArgKeys = map[string]bool{
+	"target": true, "url": true, "uri": true, "endpoint": true,
+	"host": true, "address": true, "link": true, "href": true,
+}
+
+var namespaceHosts = map[string]bool{
+	"www.w3.org": true, "xml.apache.org": true, "purl.org": true,
+	"schemas.android.com": true, "schemas.microsoft.com": true,
+	"www.opengroup.org": true, "oasis-open.org": true, "whatwg.org": true,
 }
 
 func (l *targetList) add(t Target) {
@@ -190,17 +213,59 @@ func (l *targetList) add(t Target) {
 }
 
 // scanStrings reads every string of a JSON input, in document order. It walks
-// the tokens instead of decoding into a map, so both values of a duplicated key
-// are read: the gate cannot know which one the tool behind the call keeps.
+// the tokens with a small container stack instead of decoding into a map, so
+// both values of a duplicated key are read: the gate cannot know which one the
+// tool behind the call keeps. json.Decoder emits no comma token between object
+// members, so "a key follows an opening brace" alone would miss every key but
+// the first; the stack tracks, per container, whether the next string is a key
+// or a value at any nesting depth (BaaRai review on #1693).
 func (l *targetList) scanStrings(input []byte) {
+	l.payload = true
 	dec := json.NewDecoder(bytes.NewReader(input))
+	type frame struct {
+		kind      byte // '{' or '['
+		expectKey bool
+	}
+	var stack []frame
+	lastKey := ""
 	for {
 		tok, err := dec.Token()
 		if err != nil {
 			return
 		}
-		if s, ok := tok.(string); ok {
-			l.scan(s)
+		switch v := tok.(type) {
+		case json.Delim:
+			switch v {
+			case '{':
+				stack = append(stack, frame{'{', true})
+			case '[':
+				stack = append(stack, frame{'[', false})
+			case '}', ']':
+				if len(stack) > 0 {
+					stack = stack[:len(stack)-1]
+				}
+				if len(stack) > 0 && stack[len(stack)-1].kind == '{' {
+					// a nested value just closed: the object expects its next key
+					stack[len(stack)-1].expectKey = true
+				}
+			}
+		case string:
+			inObject := len(stack) > 0 && stack[len(stack)-1].kind == '{'
+			if inObject && stack[len(stack)-1].expectKey {
+				stack[len(stack)-1].expectKey = false
+				lastKey = v
+				continue
+			}
+			l.netArg = networkArgKeys[lastKey]
+			l.scan(v)
+			if inObject {
+				stack[len(stack)-1].expectKey = true
+			}
+		default:
+			// numbers, booleans and null are values too
+			if len(stack) > 0 && stack[len(stack)-1].kind == '{' {
+				stack[len(stack)-1].expectKey = true
+			}
 		}
 	}
 }
@@ -340,13 +405,27 @@ func (l *targetList) scanWithDepth(s string, depth int) {
 			if strings.EqualFold(scheme, "intent://") {
 				found = l.scanIntent(s[m[0]:m[1]], string(b[m[4]:m[5]]), string(b[m[5]:m[1]]), depth)
 			} else {
+				skippedNs := false
 				for _, host := range urlHosts(string(b[m[4]:m[5]])) {
 					// A host that is not a name ($HOST, a glob) is what the shell or the
 					// client will make of it, which the gate cannot read.
 					if t, ok := NormalizeTarget(scheme + host); ok && (t.Kind != TargetDomain || validHostname(t.Host)) && !appSchemeLabel(scheme, t) {
+						if l.payload && !l.netArg && namespaceHosts[t.Host] {
+							// A namespace declaration in payload text is neither a
+							// target nor a URL-rule candidate; skip this reading and
+							// keep the others of the same authority.
+							skippedNs = true
+							continue
+						}
 						l.add(t)
 						found = true
 					}
+				}
+				if !found && skippedNs {
+					// Consume the whole token so its userinfo does not leak into
+					// the IPv4 passes as a false target.
+					blank(m[0], m[1])
+					return false
 				}
 				if found {
 					// The whole token, path and query included, from the original string.
