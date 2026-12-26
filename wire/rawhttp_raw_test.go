@@ -104,8 +104,7 @@ func TestDoRawHTTPRawWireSendsExactBytesAndAllowsVHost(t *testing.T) {
 			return
 		}
 		defer conn.Close()
-		_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
-		data, _ := io.ReadAll(conn)
+		data := readSent(conn)
 		received <- data
 		_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
 	}()

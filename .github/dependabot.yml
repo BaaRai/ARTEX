@@ -21,6 +21,21 @@ updates:
       - dependency-name: "golang"
         update-types: ["version-update:semver-minor", "version-update:semver-major"]
 
+  # egress-guard/Dockerfile sits outside the root directory above, and
+  # Dependabot does not walk subdirectories, so its digest-pinned alpine
+  # base needs its own entry or it is never refreshed. Minor alpine
+  # bumps arrive as reviewable pull requests; only a major jump is held
+  # back, matching the node entry above.
+  - package-ecosystem: "docker"
+    directory: "/egress-guard"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "deps(docker)"
+    ignore:
+      - dependency-name: "alpine"
+        update-types: ["version-update:semver-major"]
+
   # Keep the SHA-pinned action references current. Dependabot understands the
   # " # vN.N.N" comment next to a pinned commit and bumps both when a tag moves.
   - package-ecosystem: "github-actions"
