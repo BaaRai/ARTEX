@@ -16,6 +16,7 @@ func TestSkillNameFromFrontmatterYAML(t *testing.T) {
 	cases := map[string]string{
 		"trailing comment":   "---\nname: web-recon # internal\ndescription: x\n---\n",
 		"nested name before": "---\nmetadata:\n  name: Jane Doe\nname: web-recon\ndescription: x\n---\n",
+		"text after closing": "---\nmetadata:\n  name: Jane Doe\nname: web-recon\n--- # end of metadata\n\tbody\n",
 	}
 	for label, md := range cases {
 		if got, err := skillNameFromFrontmatter([]byte(md)); err != nil || got != "web-recon" {
@@ -89,6 +90,28 @@ func TestUploadSkillNameMatchesLoader(t *testing.T) {
 	}
 	if got := reg.List()[0].Name; got != "web-recon" || out["name"] != got {
 		t.Fatalf("uploaded as %v, loaded as %q, want web-recon", out["name"], got)
+	}
+}
+
+// The size limit is for the frontmatter alone, which ends where the skill loader
+// ends it: at the first line that starts with "---", even with a comment on it.
+func TestUploadSkillBodyIsNotFrontmatter(t *testing.T) {
+	for _, closing := range []string{"---", "--- # end of metadata", "---\r"} {
+		body := strings.Repeat("Check every host.\n", maxSkillYAMLBytes/10)
+		md := "---\nmetadata:\n  name: nested\nname: web-recon\ndescription: finds hosts\n" + closing + "\n" + body
+		dir := t.TempDir()
+		rr, out := uploadZip(t, dir, "demo.zip", buildZip(t, zipFile{name: "SKILL.md", body: md}))
+		if rr.Code != 201 {
+			t.Errorf("closing %q: status = %d, body = %s", closing, rr.Code, rr.Body)
+			continue
+		}
+		reg, err := skill.LoadDir(dir)
+		if err != nil || len(reg.List()) != 1 {
+			t.Fatalf("closing %q: LoadDir: %v", closing, err)
+		}
+		if got := reg.List()[0]; got.Name != "web-recon" || got.Description != "finds hosts" || out["name"] != got.Name {
+			t.Errorf("closing %q: uploaded as %v, loaded as %q (%q)", closing, out["name"], got.Name, got.Description)
+		}
 	}
 }
 

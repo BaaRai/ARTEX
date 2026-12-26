@@ -1718,18 +1718,26 @@ const (
 // frontmatter is too long to read as YAML: any other reading could give another
 // name than the loader does.
 func skillNameFromFrontmatter(md []byte) (string, error) {
-	lines := strings.Split(string(md), "\n")
-	inFM := false
-	var block []string
-	for _, ln := range lines {
-		if !inFM {
-			inFM = strings.TrimSpace(ln) == "---"
-			continue
+	// The loader reads frontmatter only at the very start of the file, up to the
+	// first line that starts with "---", whatever follows on that line.
+	raw, loaded := strings.CutPrefix(string(md), "---")
+	if loaded {
+		raw, _, loaded = strings.Cut(strings.TrimLeft(raw, "\r\n"), "\n---")
+	}
+	if !loaded { // not frontmatter for the loader: take the first block between --- lines
+		inFM := false
+		var block []string
+		for ln := range strings.SplitSeq(string(md), "\n") {
+			if !inFM {
+				inFM = strings.TrimSpace(ln) == "---"
+				continue
+			}
+			if strings.TrimRight(ln, " \t\r") == "---" { // indented, it is part of a value
+				break
+			}
+			block = append(block, ln)
 		}
-		if strings.TrimRight(ln, " \t\r") == "---" { // indented, it is part of a value
-			break // end of frontmatter
-		}
-		block = append(block, ln)
+		raw = strings.Join(block, "\n")
 	}
 	// Read it as YAML, like the skill parser does. These are its text fields.
 	var fm struct {
@@ -1740,9 +1748,6 @@ func skillNameFromFrontmatter(md []byte) (string, error) {
 		WhenToUse     string `yaml:"whenToUse"`
 		WhenToUseUS   string `yaml:"when_to_use"`
 	}
-	// The loader reads frontmatter only at the very start of the file.
-	loaded := bytes.HasPrefix(md, []byte("---"))
-	raw := strings.Join(block, "\n")
 	if len(raw) <= maxSkillYAMLBytes {
 		err := yaml.Unmarshal([]byte(raw), &fm)
 		if err == nil {
@@ -1757,7 +1762,7 @@ func skillNameFromFrontmatter(md []byte) (string, error) {
 	}
 	// Invalid YAML (an unquoted ": " in the description, say), or not frontmatter
 	// for the loader: take the name line.
-	for _, ln := range block {
+	for ln := range strings.SplitSeq(raw, "\n") {
 		if v, ok := strings.CutPrefix(strings.TrimSpace(ln), "name:"); ok {
 			return strings.Trim(strings.TrimSpace(v), `"'`), nil
 		}
