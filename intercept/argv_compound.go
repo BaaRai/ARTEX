@@ -2277,7 +2277,7 @@ var wrapperSpecs = map[string]wrapperSpec{
 	// the -X/-Q remote-control modes are handled in
 	// stripOneWrapperCandidates, which the flag tables cannot express.
 	"screen": {
-		shortNoArg:  "ADdfilmOqRUL",
+		shortNoArg:  "aADdfilmOPqRUL",
 		shortArg:    "cehpSstT",
 		shortOptAmb: "rx",
 		stopShort:   "v",
@@ -2361,10 +2361,21 @@ func stripOneWrapperCandidates(prog string, args []callWord) (out [][]callWord, 
 		return nil, false
 	}
 	seenIdx := map[int]bool{}
-	visited := map[int]bool{}
-	// addCandidate records a suffix of args as a wrapped-command
-	// candidate, deduplicated by its start position.
-	addCandidate := func(cand []callWord) {
+	// A walk is identified by its start position and, for screen, the
+	// remote-control mode in force there: -X and -Q only set a mode
+	// and option parsing continues after them, so the same position
+	// can be reached with different modes on ambiguous branches.
+	type walkKey struct {
+		i      int
+		remote byte
+	}
+	visited := map[walkKey]bool{}
+	// addCandidateKey records a wrapped-command candidate,
+	// deduplicated by key. Suffix candidates key on their start
+	// position in args; a candidate whose first word was rewritten
+	// (a screen exec fdpat attached to the command name) keys on the
+	// negated start position so it cannot collide with a suffix.
+	addCandidateKey := func(cand []callWord, key int) {
 		if len(cand) == 0 {
 			return
 		}
@@ -2372,19 +2383,21 @@ func stripOneWrapperCandidates(prog string, args []callWord) (out [][]callWord, 
 			truncated = true
 			return
 		}
-		idx := len(args) - len(cand)
-		if seenIdx[idx] {
+		if seenIdx[key] {
 			return
 		}
-		seenIdx[idx] = true
+		seenIdx[key] = true
 		out = append(out, cand)
 	}
-	var walk func(i int)
-	walk = func(i int) {
-		if visited[i] {
+	addCandidate := func(cand []callWord) {
+		addCandidateKey(cand, len(args)-len(cand))
+	}
+	var walk func(i int, remote byte)
+	walk = func(i int, remote byte) {
+		if visited[walkKey{i, remote}] {
 			return
 		}
-		visited[i] = true
+		visited[walkKey{i, remote}] = true
 		if len(out) >= argvMaxWrapperCandidates {
 			truncated = true
 			return
@@ -2399,7 +2412,9 @@ func stripOneWrapperCandidates(prog string, args []callWord) (out [][]callWord, 
 				break
 			}
 			if tok == "-" {
-				if spec.allowBareMin {
+				// Screen's option loop skips a bare "-" and keeps
+				// parsing the words after it as options.
+				if spec.allowBareMin || prog == "screen" {
 					i++
 					continue
 				}
@@ -2433,9 +2448,9 @@ func stripOneWrapperCandidates(prog string, args []callWord) (out [][]callWord, 
 					continue
 				}
 				// Unknown long option without "=": try both 0-arg and 1-arg.
-				walk(i + 1)
+				walk(i+1, remote)
 				if i+1 < len(args) {
-					walk(i + 2)
+					walk(i+2, remote)
 				}
 				return
 			}
@@ -2447,8 +2462,17 @@ func stripOneWrapperCandidates(prog string, args []callWord) (out [][]callWord, 
 					return
 				}
 				// -Logfile takes the next word as its file; plain
-				// -L (logging on) takes no value at all.
+				// -L (logging on) takes no value at all. A remote
+				// mode bundled before it (-XLogfile) still counts,
+				// even though the token never reaches the flag loop.
 				if screenModeToken(spec, tok, "Logfile") {
+					for k := 1; k+len("Logfile") < len(tok); k++ {
+						if tok[k] == 'Q' {
+							remote = 'Q'
+						} else if tok[k] == 'X' && remote == 0 {
+							remote = 'X'
+						}
+					}
 					if i+1 >= len(args) {
 						return
 					}
@@ -2468,48 +2492,28 @@ func stripOneWrapperCandidates(prog string, args []callWord) (out [][]callWord, 
 				ch := flags[j]
 				switch {
 				case prog == "screen" && (ch == 'X' || ch == 'Q'):
-					// Remote control: the rest of this token, or
-					// the next word, is an internal screen command
-					// and the remaining words are its operands, not
-					// a wrapped command. Query mode (-Q) only allows
-					// query commands (echo, info, windows, ...), so
-					// it never launches anything. With -X, only the
-					// exec and screen commands launch their operands
-					// as a real command; keep those, drop the rest.
-					var control callWord
-					var operands []callWord
-					if j+1 < len(flags) {
-						control = callWord{Value: flags[j+1:], Literal: true}
-						operands = args[i+1:]
-					} else {
-						if i+1 >= len(args) {
-							return
-						}
-						control = args[i+1]
-						operands = args[i+2:]
+					// Remote control is a mode, not a value: -X
+					// and -Q set it and option parsing continues
+					// with the rest of this token and the words
+					// after it, so -Xexec parses on into -e with
+					// the value xec and -X -- exec still reaches
+					// the exec command. The first positional word
+					// is the internal command, handled below.
+					// Query mode dominates: -Q only allows query
+					// commands (echo, info, windows, ...), so it
+					// never launches anything even with -X.
+					if ch == 'Q' || remote == 0 {
+						remote = ch
 					}
-					if ch == 'Q' {
-						return
-					}
-					switch {
-					case !control.Literal:
-						// Built at run time: it may be exec or
-						// screen, so keep the operands.
-						addCandidate(operands)
-					case control.Value == "exec":
-						addCandidate(operands)
-						if len(operands) > 1 && operands[0].Literal && isScreenExecFdpat(operands[0].Value) {
-							addCandidate(operands[1:])
-						}
-					case control.Value == "screen":
-						inner, innerTruncated := stripOneWrapperCandidates("screen", operands)
-						if innerTruncated {
-							truncated = true
-						}
-						for _, cand := range inner {
-							addCandidate(cand)
-						}
-					}
+					continue
+				case prog == "screen" && ch == 'l' && j+1 < len(flags) && (flags[j+1] == 's' || flags[j+1] == 'i'):
+					// A listing mode bundled after flags the
+					// mode-token check does not accept as a
+					// prefix, such as the r in -rXls. Listing
+					// wins over remote control and runs nothing.
+					return
+				case prog == "screen" && ch == 'w' && flags[j+1:] == "ipe":
+					// The wipe mode bundled the same way.
 					return
 				case strings.IndexByte(spec.stopShort, ch) >= 0:
 					return
@@ -2542,19 +2546,19 @@ func stripOneWrapperCandidates(prog string, args []callWord) (out [][]callWord, 
 				}
 			}
 			if unknownNext {
-				walk(i + 1)
+				walk(i+1, remote)
 				if i+1 < len(args) {
-					walk(i + 2)
+					walk(i+2, remote)
 				}
 				return
 			}
 			if ambiguousNext && !consumedNext {
 				// Interpretation 1: no-arg.
-				walk(i + 1)
+				walk(i+1, remote)
 				// Interpretation 2: consumes next token as optional value
 				// (e.g. xargs -l 5 nmap, watch -d permanent nmap).
 				if i+1 < len(args) && optAmbMayConsume(prog, args[i+1]) {
-					walk(i + 2)
+					walk(i+2, remote)
 				}
 				return
 			}
@@ -2565,6 +2569,35 @@ func stripOneWrapperCandidates(prog string, args []callWord) (out [][]callWord, 
 			}
 		}
 
+		if prog == "screen" && remote != 0 {
+			// The first positional word is an internal screen
+			// command and the remaining words are its operands,
+			// not a wrapped command. Query mode never launches
+			// anything. With -X, only the exec and screen
+			// commands launch their operands as a real command;
+			// keep those, drop the rest. A leading @ or - on the
+			// command name only suppresses messages.
+			if remote == 'Q' || i >= len(args) {
+				return
+			}
+			control := args[i]
+			operands := args[i+1:]
+			if !control.Literal {
+				// Built at run time: it may be exec or
+				// screen, so keep the operands.
+				addCandidate(operands)
+				return
+			}
+			name := strings.TrimPrefix(control.Value, "@")
+			name = strings.TrimPrefix(name, "-")
+			switch name {
+			case "exec":
+				screenExecCandidates(operands, i+1, addCandidateKey)
+			case "screen":
+				screenInternalCandidates(operands, i+1, addCandidateKey)
+			}
+			return
+		}
 		if spec.skipAssigns {
 			for i < len(args) && args[i].AssignLike {
 				i++
@@ -2581,16 +2614,16 @@ func stripOneWrapperCandidates(prog string, args []callWord) (out [][]callWord, 
 		}
 		addCandidate(args[i:])
 	}
-	walk(0)
+	walk(0, 0)
 	return out, truncated
 }
 
 // screenModeToken reports whether tok is one of screen's multi-letter
 // single-dash modes (-ls, -list, -wipe, -Logfile), optionally bundled
-// after no-argument flags such as -dm. A mode word sitting in an option
-// value position never reaches here: the walk skips consumed values, and
-// a value-taking flag bundled before it (the t in -tls) makes the prefix
-// check fail.
+// after no-argument flags such as -dm or a remote mode such as -X. A
+// mode word sitting in an option value position never reaches here: the
+// walk skips consumed values, and a value-taking flag bundled before it
+// (the t in -tls) makes the prefix check fail.
 func screenModeToken(spec wrapperSpec, tok string, modes ...string) bool {
 	flags := tok[1:]
 	for _, mode := range modes {
@@ -2600,7 +2633,7 @@ func screenModeToken(spec wrapperSpec, tok string, modes ...string) bool {
 		prefix := flags[:len(flags)-len(mode)]
 		bundled := true
 		for k := 0; k < len(prefix); k++ {
-			if strings.IndexByte(spec.shortNoArg, prefix[k]) < 0 {
+			if strings.IndexByte(spec.shortNoArg, prefix[k]) < 0 && prefix[k] != 'X' && prefix[k] != 'Q' {
 				bundled = false
 				break
 			}
@@ -2612,24 +2645,97 @@ func screenModeToken(spec wrapperSpec, tok string, modes ...string) bool {
 	return false
 }
 
-// isScreenExecFdpat reports whether s looks like the optional fdpat word
-// of screen's exec command (for example "!.!.!"), which sits between
-// exec and the command it runs.
-func isScreenExecFdpat(s string) bool {
-	if len(s) == 0 || len(s) > 5 {
-		return false
+// screenExecCandidates records the command screen's exec command runs.
+// Its first operand may carry an fdpat: a run of . ! and : characters
+// (stdin, stdout and stderr wiring), optionally followed by |. Screen
+// scans that run off the front of the word, gives back any trailing
+// dots when a command name follows in the same word, and treats what
+// remains as the command, so ::: and !..| as whole words and !rm and
+// :::rm attached all name the word after them. A word with no such
+// prefix, such as the numeric name 1.5, is the command itself. start
+// is the position of operands in the original argument list, used only
+// to key candidates for deduplication.
+func screenExecCandidates(operands []callWord, start int, add func(cand []callWord, key int)) {
+	if len(operands) == 0 {
+		return
 	}
-	marker := false
-	for k := 0; k < len(s); k++ {
-		switch {
-		case s[k] == '.' || s[k] == '!':
-			marker = true
-		case s[k] == '-' || (s[k] >= '0' && s[k] <= '9'):
-		default:
-			return false
+	if !operands[0].Literal {
+		add(operands, start)
+		return
+	}
+	// Screen skips leading spaces in the word before scanning it.
+	s := strings.TrimLeft(operands[0].Value, " ")
+	k := 0
+	for k < len(s) && (s[k] == ':' || s[k] == '.' || s[k] == '!') {
+		k++
+	}
+	if k < len(s) && s[k] != '|' {
+		for k > 0 && s[k-1] == '.' {
+			k--
 		}
 	}
-	return marker
+	if k < len(s) && s[k] == '|' {
+		k++
+	}
+	switch {
+	case k >= len(s):
+		// The whole word was the fdpat; the command follows it.
+		add(operands[1:], start+1)
+	case k == 0 && s == operands[0].Value:
+		add(operands, start)
+	default:
+		cand := make([]callWord, 0, len(operands))
+		cand = append(cand, callWord{Value: s[k:], Literal: true})
+		cand = append(cand, operands[1:]...)
+		add(cand, -start-1)
+	}
+}
+
+// screenInternalCandidates records the command screen's internal screen
+// command runs in a new window. It does not use the executable's option
+// grammar: only the second character of each dash word is examined, so
+// -ls, -list and -wipe are ignored options rather than listing modes,
+// -S and -Logfile take no value, and an unknown option is skipped with
+// a message. The -t, -T and -h options take a value, attached or in
+// the next word; a word starting -- ends the options; a bare number
+// (optionally number:title) after the options is the window number.
+// start is the position of operands in the original argument list,
+// used only to key the candidate for deduplication.
+func screenInternalCandidates(operands []callWord, start int, add func(cand []callWord, key int)) {
+	i := 0
+	for i < len(operands) {
+		if !operands[i].Literal {
+			break
+		}
+		tok := operands[i].Value
+		if !strings.HasPrefix(tok, "-") {
+			break
+		}
+		if strings.HasPrefix(tok, "--") {
+			i++
+			break
+		}
+		if len(tok) == 2 && (tok[1] == 't' || tok[1] == 'T' || tok[1] == 'h') {
+			// The value is the next word; with no next word
+			// there is no command either.
+			i += 2
+			continue
+		}
+		i++
+	}
+	if i < len(operands) && operands[i].Literal && isScreenWindowNumber(operands[i].Value) {
+		i++
+	}
+	if i < len(operands) {
+		add(operands[i:], start+i)
+	}
+}
+
+// isScreenWindowNumber reports whether s is a window number for the
+// internal screen command: digits, optionally followed by :title.
+func isScreenWindowNumber(s string) bool {
+	num, _, _ := strings.Cut(s, ":")
+	return isAllDigits(num)
 }
 
 func optAmbMayConsume(prog string, next callWord) bool {

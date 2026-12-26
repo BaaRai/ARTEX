@@ -44,8 +44,33 @@ func TestArgvDenyRuleUnwrapsSimpleLaunchers(t *testing.T) {
 		`screen -S work -X screen -t work rm -rf /tmp/x`,
 		`screen -dmL rm -rf /tmp/x`,
 		`screen -dmLogfile screen.log rm -rf /tmp/x`,
-		`screen -S work -Xexec rm -rf /tmp/x`,
 		`screen -S work -X exec !.!.! rm -rf /tmp/x`,
+		// -X only sets remote-control mode: option parsing continues
+		// after it, and the first positional word is the internal
+		// command. -- ends the options as usual.
+		`screen -S work -X -- exec rm -rf /tmp/x`,
+		`screen -S work -X -t title exec rm -rf /tmp/x`,
+		`screen -X -S work exec rm -rf /tmp/x`,
+		`screen -S work -Xe^Aa exec rm -rf /tmp/x`,
+		`screen -S work -X @exec rm -rf /tmp/x`,
+		`screen -XLogfile screen.log exec rm -rf /tmp/x`,
+		// The internal screen command has its own option grammar:
+		// -ls, -list and -wipe are ignored options there, not the
+		// executable's listing modes, an unknown option such as -c
+		// is skipped, and a bare number is the window number.
+		`screen -S work -X screen -ls rm -rf /tmp/x`,
+		`screen -S work -X screen -list rm -rf /tmp/x`,
+		`screen -S work -X screen -wipe rm -rf /tmp/x`,
+		`screen -S work -X screen -c rm printf ok`,
+		`screen -S work -X screen 2 rm -rf /tmp/x`,
+		// The exec fdpat is one to three characters from . ! and :,
+		// optionally followed by |, and it may be attached to the
+		// command name.
+		`screen -S work -X exec ::: rm -rf /tmp/x`,
+		`screen -S work -X exec '!..|' rm -rf /tmp/x`,
+		`screen -S work -X exec '|' rm -rf /tmp/x`,
+		`screen -S work -X exec !rm -rf /tmp/x`,
+		`screen -S work -X exec :::rm -rf /tmp/x`,
 	} {
 		dec, ok := matchSingleArgvRule("deny", `["rm"]`, "Bash", bashInput(cmd))
 		if !ok || dec.Action != "deny" {
@@ -81,6 +106,24 @@ func TestArgvDenyRuleUnwrapsSimpleLaunchers(t *testing.T) {
 		`screen -dm -Logfile rm printf ok`,
 		`screen -Qecho rm`,
 		`screen -S work -Xecho rm`,
+		// -Xexec is not an attached exec command: parsing continues
+		// into -e with the value xec, which screen rejects, and rm
+		// is never launched either way.
+		`screen -S work -Xexec rm -rf /tmp/x`,
+		// A numeric first exec operand is the command name, not an
+		// fdpat, so rm is only its argument.
+		`screen -S work -X exec 1.5 rm`,
+		// Listing mode and query mode still run nothing when they
+		// appear after -X, and -- does not turn echo into a launch.
+		`screen -X -ls exec rm`,
+		`screen -Xls exec rm`,
+		`screen -S work -X -- echo rm`,
+		`screen -Q -- exec rm`,
+		// In the internal screen grammar -S and -Logfile are not
+		// value options: the next word is the command and rm is
+		// only its argument.
+		`screen -S work -X screen -S work rm`,
+		`screen -S work -X screen -Logfile screen.log rm`,
 	} {
 		if dec, ok := matchSingleArgvRule("deny", `["rm"]`, "Bash", bashInput(cmd)); ok {
 			t.Errorf("deny rm on %q: got %s, want no match", cmd, dec.Action)
