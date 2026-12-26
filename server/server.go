@@ -4356,10 +4356,17 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 // endWritesOnStop makes the writes of a stream fail shortly after the server stops.
 // A client that no longer reads blocks them, and http.Server.Shutdown waits for the
 // handler. The second lets the other clients get the end of the stream.
-func (s *Server) endWritesOnStop(w http.ResponseWriter) (release func() bool) {
-	return context.AfterFunc(s.ctx, func() {
+func (s *Server) endWritesOnStop(w http.ResponseWriter) (release func()) {
+	done := make(chan struct{})
+	stop := context.AfterFunc(s.ctx, func() {
+		defer close(done)
 		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(time.Second))
 	})
+	return func() {
+		if !stop() {
+			<-done // w must not be used after the handler returns
+		}
+	}
 }
 
 func (s *Server) streamLogsFrom(w http.ResponseWriter, r *http.Request, sink *logSinkT) {
