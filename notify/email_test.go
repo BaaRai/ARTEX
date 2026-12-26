@@ -883,3 +883,110 @@ func TestFilterValidateIsWriteTimeOnly(t *testing.T) {
 	// And the channel can still judge events (no panic, no blocking).
 	_ = Match(f, Snapshot{Kind: EventFindingCreated, Severity: "critical"})
 }
+
+// TestEmailEncodesNonASCIIDisplayNames verifies that display names are RFC 2047
+// encoded in headers while the SMTP envelope carries only bare addresses.
+func TestEmailEncodesNonASCIIDisplayNames(t *testing.T) {
+	const (
+		from = "安全告警 <artex@corp.example>"
+		to   = "运维 <ops@example.com>"
+	)
+	raw, err := buildEmailMessage(from, []string{to}, singleMsg())
+	if err != nil {
+		t.Fatalf("buildEmailMessage: %v", err)
+	}
+	msg, err := mail.ReadMessage(strings.NewReader(raw))
+	if err != nil {
+		t.Fatalf("message does not parse: %v\n%s", err, raw)
+	}
+	for _, want := range []struct {
+		header string
+		name   string
+		addr   string
+	}{
+		{"From", "安全告警", "artex@corp.example"},
+		{"To", "运维", "ops@example.com"},
+	} {
+		value := msg.Header.Get(want.header)
+		if strings.Contains(value, want.name) {
+			t.Errorf("%s header contains raw non-ASCII display name: %q", want.header, value)
+		}
+		if !strings.Contains(value, "=?utf-8?") {
+			t.Errorf("%s header is not RFC 2047 encoded: %q", want.header, value)
+		}
+		parsed, err := mail.ParseAddress(value)
+		if err != nil {
+			t.Errorf("%s header does not parse: %v (%q)", want.header, err, value)
+			continue
+		}
+		if parsed.Name != want.name || parsed.Address != want.addr {
+			t.Errorf("%s parsed to %q <%s>, want %q <%s>", want.header, parsed.Name, parsed.Address, want.name, want.addr)
+		}
+	}
+
+	// An ASCII display name is quoted, and bare addresses keep the unquoted
+	// header shape.
+	rawASCII, err := buildEmailMessage("Alert Bot <artex@example.com>", []string{"ops@example.com"}, singleMsg())
+	if err != nil {
+		t.Fatalf("buildEmailMessage: %v", err)
+	}
+	msgASCII, err := mail.ReadMessage(strings.NewReader(rawASCII))
+	if err != nil {
+		t.Fatalf("message does not parse: %v\n%s", err, rawASCII)
+	}
+	if got, want := msgASCII.Header.Get("From"), `"Alert Bot" <artex@example.com>`; got != want {
+		t.Errorf("From header = %q, want %q", got, want)
+	}
+	rawBare, err := buildEmailMessage("artex@example.com", []string{"a@example.com", "b@example.com"}, singleMsg())
+	if err != nil {
+		t.Fatalf("buildEmailMessage: %v", err)
+	}
+	msgBare, err := mail.ReadMessage(strings.NewReader(rawBare))
+	if err != nil {
+		t.Fatalf("message does not parse: %v\n%s", err, rawBare)
+	}
+	if got, want := msgBare.Header.Get("From"), "artex@example.com"; got != want {
+		t.Errorf("From header = %q, want %q", got, want)
+	}
+	if got, want := msgBare.Header.Get("To"), "a@example.com, b@example.com"; got != want {
+		t.Errorf("To header = %q, want %q", got, want)
+	}
+
+	// The SMTP envelope must use the bare addresses, never the display names.
+	f := newFakeSMTP(t)
+	cfg := emailCfg(t, f, map[string]any{"from": from, "to": []any{to}})
+	if _, err := (emailChannel{}).Send(context.Background(), cfg, singleMsg()); err != nil {
+		t.Fatalf("delivery failed: %v", err)
+	}
+	for _, want := range []string{"MAIL FROM:<artex@corp.example>", "RCPT TO:<ops@example.com>"} {
+		if !f.sawCommand(want) {
+			t.Errorf("SMTP session missing %q, actual commands: %v", want, f.commands)
+		}
+	}
+}
+
+// TestEmailValidateRejectsBadRecipient verifies recipients are parsed at
+// validation time, while line breaks remain refused.
+func TestEmailValidateRejectsBadRecipient(t *testing.T) {
+	cfg := func(rcpt string) map[string]any {
+		return map[string]any{
+			"host": "smtp.example.com",
+			"port": float64(587),
+			"from": "artex@example.com",
+			"to":   []any{rcpt},
+		}
+	}
+	if err := (emailChannel{}).Validate(cfg("not an address")); err == nil {
+		t.Fatal("unparseable recipient must be rejected")
+	} else if !strings.Contains(err.Error(), "invalid recipient address") {
+		t.Errorf("error should explain the recipient is invalid: %v", err)
+	}
+	if err := (emailChannel{}).Validate(cfg("ops@example.com\r\nBcc: x@example.com")); err == nil {
+		t.Fatal("recipient with a line break must be rejected")
+	} else if !strings.Contains(err.Error(), "line breaks") {
+		t.Errorf("error should mention line breaks: %v", err)
+	}
+	if err := (emailChannel{}).Validate(cfg("运维 <ops@example.com>")); err != nil {
+		t.Errorf("recipient with a display name should be accepted: %v", err)
+	}
+}

@@ -60,11 +60,14 @@ func (emailChannel) Validate(cfg map[string]any) error {
 	if cfgString(cfg, "from") == "" {
 		return errors.New("missing sender address")
 	}
-	if len(cfgStrings(cfg, "to")) == 0 {
+	to := cfgStrings(cfg, "to")
+	if len(to) == 0 {
 		return errors.New("at least one recipient address is required")
 	}
-	if slices.ContainsFunc(cfgStrings(cfg, "to"), hasLineBreak) {
-		return errors.New("recipient address must not contain line breaks")
+	for _, raw := range to {
+		if _, err := recipientAddress(raw); err != nil {
+			return err
+		}
 	}
 	if _, err := senderAddress(cfgString(cfg, "from")); err != nil {
 		return err
@@ -87,6 +90,14 @@ func (c emailChannel) Send(ctx context.Context, cfg map[string]any, m Message) (
 	sender, err := senderAddress(from)
 	if err != nil {
 		return 0, Permanent(err)
+	}
+	recipients := make([]*mail.Address, 0, len(to))
+	for _, raw := range to {
+		rcpt, err := recipientAddress(raw)
+		if err != nil {
+			return 0, Permanent(err)
+		}
+		recipients = append(recipients, rcpt)
 	}
 	msg, err := buildEmailMessage(from, to, m)
 	if err != nil {
@@ -135,16 +146,16 @@ func (c emailChannel) Send(ctx context.Context, cfg map[string]any, m Message) (
 	// skips that recipient. A temporary one still ends the session, so the retry
 	// reaches everyone and nobody gets the message twice.
 	var rejected []error
-	for _, rcpt := range to {
-		if err := client.Rcpt(rcpt); err != nil {
-			err = smtpStageError(fmt.Sprintf("recipient %s rejected", rcpt), err)
+	for _, rcpt := range recipients {
+		if err := client.Rcpt(rcpt.Address); err != nil {
+			err = smtpStageError(fmt.Sprintf("recipient %s rejected", rcpt.Address), err)
 			if !IsPermanent(err) {
 				return 0, err
 			}
 			rejected = append(rejected, err)
 		}
 	}
-	if len(rejected) == len(to) {
+	if len(rejected) == len(recipients) {
 		return 0, Permanent(joinErrors(rejected))
 	}
 	if err := sendSMTPData(client, msg); err != nil {
@@ -477,15 +488,21 @@ func smtpReplyCode(text string) int {
 // avoiding SMTP dot-stuffing entirely.
 func buildEmailMessage(from string, to []string, m Message) (string, error) {
 	// From and To go into header lines: a CR or LF would start a new header.
-	if hasLineBreak(from) {
-		return "", errors.New("sender address must not contain line breaks")
+	sender, err := senderAddress(from)
+	if err != nil {
+		return "", err
 	}
-	if slices.ContainsFunc(to, hasLineBreak) {
-		return "", errors.New("recipient address must not contain line breaks")
+	formatted := make([]string, 0, len(to))
+	for _, raw := range to {
+		rcpt, err := recipientAddress(raw)
+		if err != nil {
+			return "", err
+		}
+		formatted = append(formatted, formatAddress(rcpt))
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "From: %s\r\n", from)
-	fmt.Fprintf(&b, "To: %s\r\n", strings.Join(to, ", "))
+	fmt.Fprintf(&b, "From: %s\r\n", formatAddress(sender))
+	fmt.Fprintf(&b, "To: %s\r\n", strings.Join(formatted, ", "))
 	// RFC 5322 requires Date and recommends Message-ID. Not every submission
 	// server adds them, and spam filters penalize mail without them.
 	fmt.Fprintf(&b, "Date: %s\r\n", time.Now().Format(time.RFC1123Z))
@@ -520,6 +537,29 @@ func senderAddress(from string) (*mail.Address, error) {
 		return nil, fmt.Errorf("invalid sender address: %w", err)
 	}
 	return addr, nil
+}
+
+// recipientAddress parses one configured recipient with net/mail, so a display
+// name is accepted for the header while the envelope uses the bare address. A
+// line break is refused before parsing: the value lands in header lines.
+func recipientAddress(raw string) (*mail.Address, error) {
+	if hasLineBreak(raw) {
+		return nil, errors.New("recipient address must not contain line breaks")
+	}
+	addr, err := mail.ParseAddress(raw)
+	if err != nil {
+		return nil, fmt.Errorf("invalid recipient address: %w", err)
+	}
+	return addr, nil
+}
+
+// formatAddress renders a parsed address for a header line: a bare address stays
+// bare, while a display name is quoted or RFC 2047 encoded by Address.String.
+func formatAddress(addr *mail.Address) string {
+	if addr.Name == "" {
+		return addr.Address
+	}
+	return addr.String()
 }
 
 // hasLineBreak reports whether s contains CR or LF.
