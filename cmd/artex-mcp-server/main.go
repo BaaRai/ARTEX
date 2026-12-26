@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -30,6 +31,21 @@ const (
 	maxHTTPBodyBytes = 512 << 10
 	defaultTimeout   = 30 * time.Second
 )
+
+// validFindingStatuses mirrors db.ValidFindingStatus without pulling the db
+// package (and its PostgreSQL driver) into the standalone MCP stdio binary.
+// Parity is enforced by TestValidFindingStatusesMatchDB.
+var validFindingStatuses = []string{
+	"pending",
+	"in_progress",
+	"confirmed",
+	"resolved",
+	"fixed",
+	"false_positive",
+	"ignored",
+	"duplicate",
+	"risk_accepted",
+}
 
 type apiClient struct {
 	baseURL string
@@ -248,6 +264,19 @@ func newMCPServer(client *apiClient) *mcpServer {
 				}, "finding_id"),
 				Annotations: wr,
 			},
+			{
+				Name:        "artex_set_finding_status",
+				Description: "Update the triage status of a standalone vulnerability finding (PATCH /api/exploration/findings/{id}). Updates the finding row, mirrors the status onto its originating exploration node, and registers a status-change notification when changed. Setting false_positive, duplicate, or ignored excludes the finding from generated reports and reopens any task goal proved solely by it; fixed and risk_accepted keep it counted as a valid finding.",
+				InputSchema: obj(map[string]any{
+					"finding_id": str("numeric standalone finding ID"),
+					"status": map[string]any{
+						"type":        "string",
+						"enum":        slices.Clone(validFindingStatuses),
+						"description": "new triage status for the finding",
+					},
+				}, "finding_id", "status"),
+				Annotations: wr,
+			},
 		},
 	}
 }
@@ -259,6 +288,26 @@ func validateNumericID(raw, label string) (string, error) {
 		return "", fmt.Errorf("invalid %s: must be a positive integer", label)
 	}
 	return strconv.FormatInt(n, 10), nil
+}
+
+func validateFindingStatus(raw string) (string, error) {
+	if !slices.Contains(validFindingStatuses, raw) {
+		return "", fmt.Errorf("invalid status: must be one of %s", strings.Join(validFindingStatuses, ", "))
+	}
+	return raw, nil
+}
+
+func decodeStrictArgs(raw json.RawMessage, dst any) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return fmt.Errorf("invalid arguments: %w", err)
+	}
+	var extra json.RawMessage
+	if err := dec.Decode(&extra); err != io.EOF {
+		return errors.New("invalid arguments: unexpected trailing JSON")
+	}
+	return nil
 }
 
 func (s *mcpServer) callTool(ctx context.Context, name string, rawArgs json.RawMessage) (string, error) {
@@ -397,6 +446,31 @@ func (s *mcpServer) callTool(ctx context.Context, name string, rawArgs json.RawM
 			body["notes"] = notes
 		}
 		return s.client.do(ctx, http.MethodPost, "/api/exploration/findings/"+id+"/retests", body)
+	case "artex_set_finding_status":
+		var a struct {
+			FindingID *string `json:"finding_id"`
+			Status    *string `json:"status"`
+		}
+		if err := decodeStrictArgs(rawArgs, &a); err != nil {
+			return "", err
+		}
+		if a.FindingID == nil {
+			return "", errors.New("invalid finding_id: must be a positive integer")
+		}
+		id, err := validateNumericID(*a.FindingID, "finding_id")
+		if err != nil {
+			return "", err
+		}
+		if a.Status == nil {
+			return "", fmt.Errorf("invalid status: must be one of %s", strings.Join(validFindingStatuses, ", "))
+		}
+		status, err := validateFindingStatus(*a.Status)
+		if err != nil {
+			return "", err
+		}
+		return s.client.do(ctx, http.MethodPatch, "/api/exploration/findings/"+id, map[string]any{
+			"status": status,
+		})
 	default:
 		return "", fmt.Errorf("unknown tool: %s", name)
 	}
