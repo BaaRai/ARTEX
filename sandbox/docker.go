@@ -90,6 +90,12 @@ type DockerConfig struct {
 	// LandlockEnforce when empty, LandlockRequired to fail closed where the
 	// kernel cannot enforce it, or LandlockOff.
 	Landlock string
+	// Start bounds creating and starting a task container. On a slow host the
+	// daemon can take minutes to pull an image or create a container; without
+	// a deadline of its own the only bound was the caller's, so a slow start
+	// surfaced as "context deadline exceeded" from whichever request happened
+	// to run last. Zero keeps an unbounded start.
+	Start StartTiming
 }
 
 // captureRequest is the capture state one exec request asks for.
@@ -858,9 +864,37 @@ func (b *DockerBackend) startContainer(ctx context.Context, id string) error {
 
 // startContainerStatus reports started=false when the container was already
 // running (HTTP 304).
+//
+// A start that runs out of b.cfg.Start.Deadline is retried once with a fresh
+// deadline, because a daemon that was merely slow is worth another attempt;
+// every other failure is reported after the first attempt.
 func (b *DockerBackend) startContainerStatus(ctx context.Context, id string) (started bool, err error) {
+	var wasStarted bool
+	err = retryStart(ctx, b.cfg.Start, PhaseStart, id, "",
+		func(attemptCtx context.Context) error {
+			s, e := b.startContainerOnce(attemptCtx, id)
+			if e == nil {
+				wasStarted = s
+			}
+			return e
+		},
+		retryableStartFailure)
+	if err != nil {
+		return false, err
+	}
+	return wasStarted, nil
+}
+
+func (b *DockerBackend) startContainerOnce(ctx context.Context, id string) (started bool, err error) {
 	resp, err := b.dockerDo(ctx, http.MethodPost, "/containers/"+url.PathEscape(id)+"/start", nil)
 	if err != nil {
+		// A start that ran out of its own deadline says the host was slow, not
+		// that the daemon is gone. Reporting it as ErrDockerUnavailable would
+		// mark a healthy-but-slow runner as an outage and, on the panel side,
+		// throw away the intent this deadline exists to save.
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) && errors.Is(err, ErrDockerUnavailable) {
+			return false, ctx.Err()
+		}
 		return false, err
 	}
 	defer resp.Body.Close()
@@ -872,6 +906,23 @@ func (b *DockerBackend) startContainerStatus(ctx context.Context, id string) (st
 		return false, fmt.Errorf("start container %s: HTTP %d: %s", id, resp.StatusCode, string(raw))
 	}
 	return true, nil
+}
+
+// retryableStartFailure reports whether another start attempt can plausibly
+// succeed. A cancelled or expired caller never can, and a rejected request
+// (unknown container, bad image, permission) repeats itself, so neither is
+// retried.
+func retryableStartFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrBadRequest) || errors.Is(err, ErrDockerUnavailable) {
+		return false
+	}
+	return true
 }
 
 // A create that fails with 409 is usually an artifact of daemon contention:
