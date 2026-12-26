@@ -257,6 +257,16 @@ func run() int {
 		TrustedProxies:    trustedAddrs,
 	})
 
+	// Bind before anything that a live server on the same data also uses. Preparing
+	// the exec privilege changes the group of its run directories, and opening the
+	// stores marks every running retest and side question as interrupted by a
+	// restart, so a second start on a busy port must fail before both.
+	ln, err := net.Listen("tcp", cmp.Or(*addr, ":http")) // the default of ListenAndServe
+	if err != nil {
+		slog.Error("[http] listen failed", "err", err)
+		return 1
+	}
+
 	// Agent processes run as the executor identity, never as the server's root (see
 	// server/execpriv.go). An explicit option that cannot be applied stops the start.
 	priv, err := server.ResolveExecPrivilege(*execUID, *execGID, flagWasSet("exec-uid") || flagWasSet("exec-gid"))
@@ -305,15 +315,6 @@ func run() int {
 		slog.Error("[telemetry] init failed, continuing without trace export", "err", err)
 	} else if telemetry.Enabled() {
 		slog.Info("[telemetry] OpenTelemetry trace export enabled")
-	}
-
-	// Bind before opening the stores. Opening them marks every running retest and
-	// side question as interrupted by a restart, so a second start on a busy port
-	// must fail before it touches the work of the live server.
-	ln, err := net.Listen("tcp", cmp.Or(*addr, ":http")) // the default of ListenAndServe
-	if err != nil {
-		slog.Error("[http] listen failed", "err", err)
-		return 1
 	}
 
 	mgr, err := server.NewManager(*dataDir, *proxy)
