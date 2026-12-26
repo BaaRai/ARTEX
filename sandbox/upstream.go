@@ -57,7 +57,11 @@ func ParseEgressUpstream(raw string) (*EgressUpstream, error) {
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		return nil, fmt.Errorf("invalid %s: %v", EnvEgressUpstream, err)
+		// url.Parse errors embed the raw URL (and with it any password in the
+		// userinfo). The value is runner/operator input that can end up in a
+		// startup log, so never echo it or the parser error: report a fixed
+		// message instead.
+		return nil, fmt.Errorf("invalid %s: malformed URL", EnvEgressUpstream)
 	}
 	switch strings.ToLower(u.Scheme) {
 	case "socks5", "socks5h":
@@ -118,10 +122,25 @@ func (u *EgressUpstream) dialTarget(ctx context.Context, addr netip.Addr, port i
 	if err != nil {
 		return nil, fmt.Errorf("dial egress upstream %s: %w", u.Addr, err)
 	}
+	// The handshake reads and writes can block. Closing the connection when the
+	// caller's context ends aborts them promptly instead of waiting for the
+	// socket deadline. stop() detaches the watcher before returning a live
+	// connection.
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	br, err := u.handshake(conn, addr, port, timeout)
+	detached := stop()
 	if err != nil {
 		_ = conn.Close()
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("dial egress upstream %s: %w", u.Addr, ctx.Err())
+		}
 		return nil, err
+	}
+	if !detached {
+		// The context ended while the handshake was finishing; the conn may
+		// already be closed by the watcher, so never hand it out.
+		_ = conn.Close()
+		return nil, fmt.Errorf("dial egress upstream %s: %w", u.Addr, context.Cause(ctx))
 	}
 	// Keep bytes the upstream buffered after its reply (the target may have
 	// sent a banner already, as SSH does) readable through the returned conn.

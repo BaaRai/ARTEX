@@ -68,6 +68,26 @@ func TestParseEgressUpstream(t *testing.T) {
 	}
 }
 
+func TestParseEgressUpstreamMalformedDoesNotLeakCredentials(t *testing.T) {
+	const secret = "s3cr3t-pass"
+	// url.Parse itself embeds the raw URL (with the password) in its error.
+	for _, raw := range []string{
+		"socks5h://user:" + secret + "@upstream.example:notaport",
+		"socks5h://user:" + secret + "@[2001:db8::1",
+	} {
+		_, err := ParseEgressUpstream(raw)
+		if err == nil {
+			t.Fatalf("ParseEgressUpstream(%q) accepted a malformed URL", raw)
+		}
+		if strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), raw) {
+			t.Fatalf("parse error leaks URL or credentials: %v", err)
+		}
+		if !strings.Contains(err.Error(), EnvEgressUpstream) {
+			t.Fatalf("parse error %q does not name %s", err, EnvEgressUpstream)
+		}
+	}
+}
+
 // fakeSOCKS5 is a minimal RFC 1928 server: it records the CONNECT destination
 // and, unless recordOnly or refuseCode is set, relays to the requested target.
 type fakeSOCKS5 struct {
@@ -706,5 +726,111 @@ func TestDockerEgressUpstreamUnsetKeepsEnvUnchanged(t *testing.T) {
 	proxies, _, _ := f.snapshot()
 	if len(proxies) != 1 || hasEnv(proxies[0], EnvEgressUpstream) {
 		t.Fatalf("proxy env = %v, want no %s entry", proxies, EnvEgressUpstream)
+	}
+}
+
+// TestEgressUpstreamRefusalCodeMapping pins the reply the task proxy sends to
+// its own SOCKS5 client when the upstream refuses CONNECT with a specific REP
+// code (RFC 1928 §6). The mapping is deliberate: every upstream failure maps
+// to 0x05 (connection refused), whatever the upstream REP was. A REP such as
+// 0x02 "connection not allowed by ruleset" describes the upstream's rules, not
+// the task policy's refusal (which is 0x02 only for the policy's own deny), and
+// the HTTP path reports all upstream failures as 502 the same way. See
+// socksReplyCode in proxy.go.
+func TestEgressUpstreamRefusalCodeMapping(t *testing.T) {
+	cases := []struct {
+		code byte
+		text string
+	}{
+		{0x01, "general SOCKS server failure"},
+		{0x02, "connection not allowed by ruleset"},
+		{0x05, "connection refused"},
+	}
+	for _, tc := range cases {
+		t.Run(fmt.Sprintf("0x%02x", tc.code), func(t *testing.T) {
+			targetPort, _ := startEchoTarget(t)
+			fake := startFakeSOCKS5(t, &fakeSOCKS5{refuseCode: tc.code})
+			pol, err := NewEgressPolicy("task-rep", nil, []string{"127.0.0.1/32"}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pol.Upstream = &EgressUpstream{Addr: fake.addr(), Timeout: 5 * time.Second}
+			_, _, err = pol.DialPinned(context.Background(), "127.0.0.1", targetPort, "https-connect")
+			if !errors.Is(err, ErrEgressUpstream) {
+				t.Fatalf("DialPinned error = %v, want ErrEgressUpstream", err)
+			}
+			if !strings.Contains(err.Error(), tc.text) {
+				t.Fatalf("error %q does not name upstream reply 0x%02x (%s)", err, tc.code, tc.text)
+			}
+			if got := socksReplyCode(err); got != 0x05 {
+				t.Fatalf("client SOCKS reply = 0x%02x, want 0x05 for upstream reply 0x%02x", got, tc.code)
+			}
+			if got := egressErrorStatus(err); got != http.StatusBadGateway {
+				t.Fatalf("status = %d, want 502", got)
+			}
+		})
+	}
+}
+
+// TestEgressUpstreamHandshakeAbortsOnContextEnd proves a blocked SOCKS5
+// handshake (the upstream accepted the TCP connection and never replies) ends
+// as soon as the caller's context is canceled or expires, instead of waiting
+// for the upstream timeout.
+func TestEgressUpstreamHandshakeAbortsOnContextEnd(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		newCtx func() (context.Context, context.CancelFunc)
+		want   error
+	}{
+		{"cancel", func() (context.Context, context.CancelFunc) {
+			ctx, cancel := context.WithCancel(context.Background())
+			go func() {
+				time.Sleep(100 * time.Millisecond)
+				cancel()
+			}()
+			return ctx, cancel
+		}, context.Canceled},
+		{"deadline", func() (context.Context, context.CancelFunc) {
+			return context.WithTimeout(context.Background(), 100*time.Millisecond)
+		}, context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = ln.Close() })
+			accepted := make(chan net.Conn, 1)
+			go func() {
+				if c, err := ln.Accept(); err == nil {
+					accepted <- c
+				}
+			}()
+			t.Cleanup(func() {
+				select {
+				case c := <-accepted:
+					_ = c.Close()
+				default:
+				}
+			})
+			// Upstream accepts the connection and never sends a greeting reply,
+			// so the handshake blocks in a read; the timeout is far above the
+			// context end.
+			u := &EgressUpstream{Addr: ln.Addr().String(), Timeout: 30 * time.Second}
+			ctx, cancel := tc.newCtx()
+			defer cancel()
+			start := time.Now()
+			conn, err := u.dialTarget(ctx, netip.MustParseAddr("127.0.0.1"), 80)
+			if conn != nil {
+				_ = conn.Close()
+				t.Fatal("dialTarget returned a connection although the context ended")
+			}
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("error = %v, want %v", err, tc.want)
+			}
+			if elapsed := time.Since(start); elapsed > 3*time.Second {
+				t.Fatalf("handshake waited %s after context end, want prompt abort", elapsed)
+			}
+		})
 	}
 }
