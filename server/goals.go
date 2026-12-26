@@ -2,9 +2,11 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"sort"
 	"strconv"
 	"strings"
@@ -23,10 +25,10 @@ type goalSpec struct {
 //  1. seed the root assets to feed the event-driven loop;
 //  2. an optional seed intent so the worker starts without waiting for the first planner round;
 //  3. decompose goals asynchronously in the background (emit a "round 0 goal decomposition" round + LLM decomposition steps + each goal, visible in the UI),
-//     then engine.Run once done — the engine starts only after the goal nodes are ready, avoiding a race where the planner runs before the goals exist.
+//     then engine.Run once done; with skipGoals the goal is seeded as typed here and that step makes no LLM call — the engine starts only after the goal nodes are ready, avoiding a race where the planner runs before the goals exist.
 //
 // Asynchronous (goroutine) so the caller returns immediately; both paths behave the same: the task exists in seconds and goals decompose in the background.
-func (s *Server) launchTask(t *Task, seedText string, seedFirstIntent bool) {
+func (s *Server) launchTask(t *Task, seedText string, seedFirstIntent, skipGoals bool) {
 	if !s.engine.beginTaskOperation(t.ID) {
 		return
 	}
@@ -34,6 +36,9 @@ func (s *Server) launchTask(t *Task, seedText string, seedFirstIntent bool) {
 	s.fingerprintTaskAsync(t, seedText)
 	if seedFirstIntent {
 		s.seedFirstIntent(t)
+	}
+	if skipGoals {
+		s.skipGoalDecomposition(t)
 	}
 	s.engine.decInflight(t.ID)
 	if _, err := s.admitTask(t, "bootstrap"); err != nil {
@@ -618,6 +623,58 @@ func (s *Server) reviveTaskFromAgent(t *Task) {
 	}
 }
 
+// goalDecompositionSkipped marks the goal node of a task that was created with
+// skip_goal_decomposition. It lives in the graph, so it holds while the task waits in
+// the queue and after a restart.
+const goalDecompositionSkipped = "skipped"
+
+// seedRawGoal makes the goal of the task, as typed, its single goal node. extra adds
+// payload fields.
+func seedRawGoal(t *Task, extra map[string]any) ([]goalSpec, error) {
+	g := strings.TrimSpace(t.Goal)
+	payload := map[string]any{"text": g}
+	maps.Copy(payload, extra)
+	origin, _ := t.Store.OriginFactID()
+	id, err := t.Store.AddNode(db.KindGoal, payload, 0, "open", "system", nil)
+	if err != nil {
+		return nil, fmt.Errorf("seed raw goal: %w", err)
+	}
+	if origin > 0 && id > 0 {
+		_ = t.Store.Link(origin, db.RelSpawns, id) // goal descends from the task root (origin fact)
+	}
+	return []goalSpec{{Text: g}}, nil
+}
+
+// skipGoalDecomposition seeds the goal of a new task directly, so its start does not
+// wait for the model call that decomposes it. On an error the task decomposes its
+// goal as usual.
+func (s *Server) skipGoalDecomposition(t *Task) {
+	if strings.TrimSpace(t.Goal) == "" {
+		return
+	}
+	if _, err := seedRawGoal(t, map[string]any{"decomposition": goalDecompositionSkipped}); err != nil {
+		log.Printf("[goals] task %s: %v; decomposing the goal instead", t.ID, err)
+	}
+}
+
+// skippedGoals returns the goal that skipGoalDecomposition seeded, if it did.
+func skippedGoals(t *Task) ([]goalSpec, error) {
+	nodes, err := t.Store.ListByKind(db.KindGoal, 20)
+	if err != nil {
+		return nil, fmt.Errorf("read goals: %w", err)
+	}
+	for _, n := range nodes {
+		var p struct {
+			Text          string `json:"text"`
+			Decomposition string `json:"decomposition"`
+		}
+		if json.Unmarshal(n.Payload, &p) == nil && p.Decomposition == goalDecompositionSkipped {
+			return []goalSpec{{Text: p.Text}}, nil
+		}
+	}
+	return nil, nil
+}
+
 // createGoals materializes the goal node(s) under the task root (rel objective)
 // through the LLM Goal Decomposer's structured set_goals tool call. It returns an
 // explicit error if the task has no goal or if the decomposer fails to submit at
@@ -630,6 +687,9 @@ func (s *Server) createGoals(ctx context.Context, t *Task, emit func(db.Activity
 	}
 	if strings.TrimSpace(t.Goal) == "" {
 		return nil, fmt.Errorf("task %s has empty goal", t.ID)
+	}
+	if goals, err := skippedGoals(t); err != nil || len(goals) > 0 {
+		return goals, err
 	}
 	// Use the SAME LLM the task runs on (its pinned profile, else the active profile),
 	// NOT agent.FromEnv() — the LLM is configured via the UI (DB profile), not env vars.
@@ -648,17 +708,8 @@ func (s *Server) createGoals(ctx context.Context, t *Task, emit func(db.Activity
 			// so the task gets a single raw goal node linked to its origin fact and
 			// stays alive until an LLM is configured. Structured contract failures
 			// from an actual model remain strict and fail the task.
-			g := strings.TrimSpace(t.Goal)
 			log.Printf("[goals] task %s: no LLM provider configured, seeding raw goal as a single goal", t.ID)
-			origin, _ := t.Store.OriginFactID()
-			id, addErr := t.Store.AddNode(db.KindGoal, map[string]any{"text": g}, 0, "open", "system", nil)
-			if addErr != nil {
-				return nil, fmt.Errorf("seed raw goal: %w", addErr)
-			}
-			if origin > 0 && id > 0 {
-				_ = t.Store.Link(origin, db.RelSpawns, id) // goal descends from the task root (origin fact)
-			}
-			return []goalSpec{{Text: g}}, nil
+			return seedRawGoal(t, nil)
 		}
 		return nil, err
 	}

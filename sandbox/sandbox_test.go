@@ -393,9 +393,10 @@ func renderComposeFiles(t *testing.T, files []string, extra ...string) composePr
 	}
 	cmd := exec.Command("docker", append(args, "config", "--format", "json")...)
 	cmd.Env = env
-	out, err := cmd.CombinedOutput()
+	// Compose can emit warnings on stderr and sensitive values in the rendered JSON.
+	out, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("docker compose config failed: %v\n%s", err, out)
+		t.Fatalf("docker compose config failed: %v", err)
 	}
 	var cfg composeProject
 	if err := json.Unmarshal(out, &cfg); err != nil {

@@ -171,6 +171,9 @@ func (d *DB) UpsertTaskCredential(taskID int64, in TaskCredentialInput) (TaskCre
 		return TaskCredential{}, err
 	}
 	defer tx.Rollback() //nolint:errcheck
+	if err := lockTaskForEpochs(tx, taskID); err != nil {
+		return TaskCredential{}, err
+	}
 	if _, err := tx.ExecContext(ctx, `LOCK TABLE task_credentials IN ROW EXCLUSIVE MODE`); err != nil {
 		return TaskCredential{}, err
 	}
@@ -297,6 +300,9 @@ func (d *DB) DeleteTaskCredential(taskID, id int64) error {
 		return err
 	}
 	defer tx.Rollback() //nolint:errcheck
+	if err := lockTaskForEpochs(tx, taskID); err != nil {
+		return err
+	}
 	var source string
 	err = tx.QueryRow(`DELETE FROM task_credentials WHERE id = $1 AND task_id = $2 RETURNING source`, id, taskID).Scan(&source)
 	if errors.Is(err, sql.ErrNoRows) {

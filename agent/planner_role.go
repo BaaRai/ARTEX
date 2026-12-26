@@ -22,10 +22,16 @@ const (
 
 const plannerRoleRefusal = platformControlBanner + " PLANNER_ROLE: "
 
+// plannerNeverUses reports the tools the planner's role refuses at any time. They are
+// not offered to it; the refusal below stays for a call that names one anyway.
+func plannerNeverUses(tool string) bool {
+	return tool == "Write" || tool == "Edit" || tool == "MultiEdit"
+}
+
 // plannerRoleHooks holds the planner to its role in code: it plans, workers
-// execute. The tools stay in its list, so the list and the prompt cache do not
-// change during a task; a call outside the role is refused with the way to go
-// on. One value covers one planning round, its internal retry included.
+// execute. The tools it may use for a while stay in its list, so the list and the
+// prompt cache do not change during a task; a call outside the role is refused with
+// the way to go on. One value covers one planning round, its internal retry included.
 type plannerRoleHooks struct {
 	inner   harness.HookRunner
 	started func(context.Context) (bool, error) // did workers already run?
@@ -53,10 +59,11 @@ func (h *plannerRoleHooks) PreToolUse(ctx context.Context, name string, input []
 // refusal returns why the planner may not make this call, "" when it may.
 func (h *plannerRoleHooks) refusal(ctx context.Context, name string, input []byte) string {
 	tool, _, _ := intercept.UnwrapExtraTool(name, input)
-	switch tool {
-	case "Write", "Edit", "MultiEdit":
+	if plannerNeverUses(tool) {
 		return fmt.Sprintf("%s%s was not executed: the planner does not write files. Describe the work, script or payload included, in an intent and dispatch it with add_intent, or use steer_work on a running worker. TodoWrite keeps your plan.", plannerRoleRefusal, tool)
-	case "Bash", "WebFetch", "shell_open", "shell_send":
+	}
+	switch tool {
+	case "Bash", "py_exec", "WebFetch", "shell_open", "shell_send":
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		if h.workersRan(ctx) {

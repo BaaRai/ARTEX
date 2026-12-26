@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -623,10 +624,11 @@ func plannerSituationalWithMode(evs []TriggerEvent, look triggerLookup, data map
 }
 
 // plannerDefaultTools is defaultTools with the confined Grep description
-// exposed to the planner. The planner's file tools are rooted in the task's
-// main directory, not the task root or worker intent directories.
+// exposed to the planner, without the tools its role never allows. The planner's
+// file tools are rooted in the task's main directory, not the task root or worker
+// intent directories. Read, LS and Grep also open the task's spill directory.
 func plannerDefaultTools(base string) []actool.CoreTool {
-	tools := defaultTools(base)
+	tools := slices.DeleteFunc(defaultTools(base), func(tool actool.CoreTool) bool { return plannerNeverUses(tool.Name()) })
 	for _, tool := range tools {
 		if file, ok := tool.(*confinedFileTool); ok && file.Name() == "Grep" {
 			file.CoreTool = DecorateTool(file.CoreTool, confinedGrepDescription, nil)
@@ -658,7 +660,7 @@ func plannerSearchNotice(body string, tools []actool.CoreTool) string {
 	}
 	return missingSearchHints(body,
 		searchHint{scope, scope + "."},
-		searchHint{text: `Use relative paths or "." here. The task root, worker intent directories and spill files stored outside this directory are out of scope.`},
+		searchHint{text: `Use relative paths or "." here. ` + spillReadHint + ` The task root, worker intent directories and spill files of other tasks are out of scope.`},
 		searchHint{text: shell}, searchHint{text: history})
 }
 
@@ -809,6 +811,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// runs in a detached goroutine so it never adds latency to this round.
 	// Compactor advances once in Plan, not on an internal retry.
 	tsx := NewToolSet(ts, "planner")
+	tsx.setCTFMode(ctfModeFrom(ctx))
 	if turboFromContext(ctx) && !gateConstantEnvExplicit() {
 		tsx.SetGateConstantStrict(false)
 	}
@@ -834,7 +837,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	if origin, _ := ts.OriginFactID(); origin > 0 {
 		tsx.SetOwnerNode(origin) // planner-side anchors default to the task root (origin fact)
 	}
-	// Domain tools + the basic default tool set (Read/Write/Edit/MultiEdit/LS/Glob/Grep/Bash).
+	// Domain tools + the basic default tool set (Read/LS/Glob/Grep/Bash).
 	// When the asset-coverage feature is off, drop add_task_scope/list_untested_assets (not in the prompt).
 	base := append(tsx.DropCoverageTools(tsx.PlannerTools()), plannerDefaultTools(p.workDir)...)
 	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts)})
@@ -849,7 +852,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// One envelope (one fresh nonce) per user message (#124, F3).
 	env := newDataEnvelope()
 	overview, compactView := plannerOverviewData(ctx, tsx)
-	situational := plannerSituationalWithMode(triggers, storeTriggerLookup(ts), overview, env, compactView)
+	situational := plannerSituationalWithMode(triggers, plannerLookup(ctx, ts, tools), overview, env, compactView)
 	// Task-level deadline / endgame mode (injected via ctx, see taskclock.go). On the
 	// endgame round, the task-timeout planner wrap-up prompt is spliced into this
 	// round's user input (along with situational) as [this round's operating
@@ -867,6 +870,8 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	situational += tsx.coverageLedgerBlock(tc.Final || budgetRound.WrapUp, env)
 	// Hosts the sandbox egress proxy refused, and which the operator approved since.
 	situational += p.egressDenialsBlock(taskID, env)
+	// Here and not in the overview, so that the compact view and ctf mode keep it.
+	situational += deadEndsBlock(ts, env)
 	// Deterministic passive vulnerability leads from recorded traffic on declared scope hosts.
 	var passiveAll []PassiveSignalSummary
 	if p.passiveSignals != nil && taskID > 0 {
