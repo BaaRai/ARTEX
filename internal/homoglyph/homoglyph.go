@@ -85,7 +85,9 @@ func Detect(text string) Result {
 	inToken := false
 	flush := func() {
 		if inToken {
-			analyzeToken(text[tokenStart:tokenEnd], letters, &res)
+			// Clone once per token: findings must not alias the input, and a
+			// token with several findings must not be cloned per finding.
+			analyzeToken(strings.Clone(text[tokenStart:tokenEnd]), letters, &res)
 		}
 		letters = nil
 		inToken = false
@@ -169,13 +171,12 @@ type letter struct {
 	offset int
 }
 
-// newFinding builds a finding for l. dominant is empty when the token has a
-// single script.
+// newFinding builds a finding for l. Token must already be owned by the
+// caller (Detect clones each token once); dominant is empty for a token with
+// a single script.
 func newFinding(token string, l letter, reason string, dominant Script) Finding {
 	f := Finding{
-		// Clone so a retained finding does not keep the whole input
-		// allocation reachable (CodeRabbit review).
-		Token:    strings.Clone(token),
+		Token:    token,
 		Offset:   l.offset,
 		Rune:     l.r,
 		Script:   l.script,
