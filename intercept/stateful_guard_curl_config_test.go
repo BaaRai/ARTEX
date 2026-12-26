@@ -118,6 +118,21 @@ func TestClassifyHTTPActionCurlConfigAndAbbreviatedOptions(t *testing.T) {
 		{`wget -qO- -e body-file=/tmp/payload https://target.lab.local/api`, true},
 		{`wget -qO- -e me-thod=POST https://target.lab.local/api`, true},
 		{`wget -qO- -e method=GET https://target.lab.local/`, false},
+		// An attached expansion is the option value, so the next word is
+		// still an option, not the value: -o"$OUT" must not swallow -K,
+		// and -e"$COMMAND" is an unknown wgetrc command.
+		{`curl -o"$OUT" -K /tmp/cfg https://target.lab.local/api`, true},
+		{`wget -O"$OUT" --config /tmp/cfg https://target.lab.local/api`, true},
+		{`wget -e"$COMMAND" --config /tmp/cfg https://target.lab.local/api`, true},
+		{`wget -qe"$COMMAND" https://target.lab.local/api`, true},
+		{`curl -o"$OUT" https://target.lab.local/`, false},
+		{`wget -O"$OUT" https://target.lab.local/`, false},
+		// The same attached expansion after a long option name
+		// (--output"$OUT" with OUT set to "=/tmp/out") must not
+		// swallow the next word either.
+		{`curl --output"$OUT" -K /tmp/cfg https://target.lab.local/api`, true},
+		{`wget --output-document"$OUT" --config /tmp/cfg https://target.lab.local/api`, true},
+		{`wget --execute"$COMMAND" https://target.lab.local/api`, true},
 	}
 	for _, c := range cases {
 		input, _ := json.Marshal(map[string]string{"command": c.command})
@@ -144,6 +159,24 @@ func TestClassifyHTTPActionCurlConfigThroughWrappers(t *testing.T) {
 		{`grep --config https://target.lab.local/ /tmp/notes`, false},
 		// Unparseable shell falls back to the command text and fails closed.
 		{`curl -K /tmp/cfg https://target.lab.local/api '`, true},
+		// The text fallback matches a bundled -e behind no-value flags,
+		// for body and method commands alike, but in -Oe the e is the
+		// output filename.
+		{`wget -qe post_data=x https://target.lab.local/api '`, true},
+		{`wget -qe method=POST https://target.lab.local/api '`, true},
+		{`wget -Oe post_data=x https://target.lab.local/ '`, false},
+		{`wget -qe robots=off https://target.lab.local/ '`, false},
+		// wgetrc keys in the text fallback ignore case and leading,
+		// internal and trailing hyphens or underscores, as the argv
+		// path does.
+		{`wget -e _postdata=x https://target.lab.local/api '`, true},
+		{`wget -e postdata_=x https://target.lab.local/api '`, true},
+		{`wget -e Post_Data=x https://target.lab.local/api '`, true},
+		{`wget -e POSTDATA=x https://target.lab.local/api '`, true},
+		{`wget -e Method=POST https://target.lab.local/api '`, true},
+		{`wget -e _method_=POST https://target.lab.local/api '`, true},
+		{`wget -e Method=GET https://target.lab.local/ '`, false},
+		{`wget -e robots=off https://target.lab.local/ '`, false},
 	}
 	for _, c := range cases {
 		input, _ := json.Marshal(map[string]string{"command": c.command})
