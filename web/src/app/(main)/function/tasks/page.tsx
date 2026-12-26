@@ -143,6 +143,7 @@ import type {
 import { cn } from "@/lib/utils";
 import { useActiveCompanyID } from "@/stores/company/company-store";
 
+import { TaskArchiveOverview } from "./_components/task-archive-overview";
 import {
   categoryManagementSheetReducer,
   initialCategoryManagementSheetState,
@@ -1704,6 +1705,82 @@ function ArchiveDeleteDialog({
   );
 }
 
+function ArchiveOverviewDialog({
+  archive,
+  onRestore,
+  onDelete,
+}: {
+  archive: TaskArchive;
+  onRestore: () => Promise<void>;
+  onDelete: () => Promise<void>;
+}) {
+  const [restoring, setRestoring] = React.useState(false);
+  const titleRef = React.useRef<HTMLHeadingElement>(null);
+  const canRestore = archive.state === "ready" || archive.state === "restore_failed";
+  const canDelete = archive.state === "ready" || archive.state === "delete_failed";
+  return (
+    <Dialog>
+      <DialogTrigger asChild>
+        <Button size="icon" variant="ghost" aria-label={t("Overview")} title={t("Overview")}>
+          <EyeIcon />
+        </Button>
+      </DialogTrigger>
+      <DialogContent
+        className="text-start sm:max-w-2xl"
+        onOpenAutoFocus={(event) => {
+          // Start at the heading of this read-only overview instead of focusing a restore/delete action.
+          if (titleRef.current) {
+            event.preventDefault();
+            titleRef.current.focus();
+          }
+        }}
+      >
+        <DialogHeader>
+          <DialogTitle ref={titleRef} tabIndex={-1}>
+            {t("Archived task overview")}
+          </DialogTitle>
+          <DialogDescription>{t("Task #{id}", { id: archive.task_id })}</DialogDescription>
+          <div>
+            <ArchiveStateBadge state={archive.state} />
+          </div>
+        </DialogHeader>
+        <TaskArchiveOverview archive={archive} />
+        <DialogFooter showCloseButton onFocus={(event) => event.target.scrollIntoView({ block: "nearest" })}>
+          {canRestore && (
+            <Button
+              variant="outline"
+              disabled={restoring}
+              onClick={async () => {
+                setRestoring(true);
+                try {
+                  await onRestore();
+                } finally {
+                  setRestoring(false);
+                }
+              }}
+            >
+              {restoring ? <Spinner data-icon="inline-start" /> : <Undo2Icon data-icon="inline-start" />}
+              {t("Restore task")}
+            </Button>
+          )}
+          {canDelete && (
+            <ArchiveDeleteDialog
+              archives={[archive]}
+              onConfirm={onDelete}
+              trigger={
+                <Button variant="destructive" disabled={restoring}>
+                  <Trash2Icon data-icon="inline-start" />
+                  {t("Delete permanently")}
+                </Button>
+              }
+            />
+          )}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
   const [panelState, dispatch] = React.useReducer(taskArchivesPanelReducer, initialTaskArchivesPanelState);
   const { query, state: stateFilter } = panelState.filters;
@@ -2009,6 +2086,11 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
                     </TableCell>
                     <TableCell className="text-end">
                       <div className="flex justify-end gap-0.5">
+                        <ArchiveOverviewDialog
+                          archive={archive}
+                          onRestore={() => restoreMany([archive])}
+                          onDelete={() => deleteMany([archive])}
+                        />
                         {ARCHIVE_FAILED_STATES.has(archive.state) && (
                           <Button
                             size="icon"
