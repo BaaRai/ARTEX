@@ -261,7 +261,8 @@ atau `latest`), atau gunakan build dari checkout di [Opsi 2](#opsi-2-docker-comp
 Perbarui build dari checkout dengan `./update.sh`, atau setelah `git pull` bangun ulang image dengan
 dua perintah `docker compose … build` dari [Opsi 2](#opsi-2-docker-compose-manual) (yang
 `--profile build-only` juga membangun ulang image sandbox per tugas) lalu jalankan
-`docker compose up -d`. Backup PostgreSQL, `./data` dan `./keys`: lihat
+`docker compose up -d`. Backup PostgreSQL, `./data` dan `./keys` dengan
+`scripts/backup.sh --with-data --with-keys` dan pulihkan dengan `scripts/restore.sh`: lihat
 [Backups](README.md#backups). Dump database tanpa `keys/secret.key` tidak dapat memulihkan secret
 yang terenkripsi.
 

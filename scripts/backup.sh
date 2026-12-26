@@ -1,32 +1,50 @@
 #!/usr/bin/env bash
-# Backup the ARTEX database (and optionally the data directory) with rotation.
+# Backup the ARTEX database and optional state directories with rotation.
 #
 # Usage:
-#   scripts/backup.sh [--with-data] [--keep N] [--output-dir DIR]
+#   scripts/backup.sh [--with-data] [--with-keys] [--with-skills] [--encrypt KEY] [--keep N] [--output-dir DIR]
 #
-#   --with-data    also archive the bind-mounted data/ directory (worker
-#                  artifacts, evidence, skills state) as a tar.gz
-#   --keep N       number of db dumps to keep (default 14; data archives rotate
-#                  to the same count)
+#   --with-data    also archive the data/ state (worker artifacts, evidence,
+#                  transcripts) — bind mount or Compose named volume
+#   --with-keys    also archive the keys/ directory (jwt.key, secret.key).
+#                  Required to restore secrets encrypted at rest
+#   --with-skills  also archive the skills/ directory (named volume on the
+#                  Docker Desktop overlay, bind mount ./skills otherwise;
+#                  skipped when the deployment has no /app/skills mount)
+#   --encrypt KEY  gpg-encrypt every archive to KEY (key ID or recipient
+#                  email); the matching secret key is needed to restore
+#   --keep N       backups of each kind to keep (default 14)
 #   --output-dir   where to write (default backups/, relative to the repo root)
 #
+# Each run writes a JSON manifest (artex-backup-<ts>.json) recording the
+# ARTEX revision, the resolved Compose file set and each artifact's source
+# (bind path or named volume). Restore with scripts/restore.sh.
+#
+# Consistency: the Postgres dump is transactionally consistent, but the
+# data/keys/skills archives are crash-consistent snapshots. For a coherent
+# set, stop the writers first: docker compose stop artex artex-runner
+#
 # The database dump runs inside the postgres compose service, so no psql client
-# is needed on the host. Restore into an empty database:
-#   gunzip -c backups/artex-db-<ts>.sql.gz | docker compose exec -T postgres \
-#     sh -c 'exec psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+# is needed on the host.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-usage() { sed -n '2,16p' "$0" | sed -E 's/^# ?//'; }
+usage() { sed -n '2,28p' "$0" | sed -E 's/^# ?//'; }
 
 KEEP=14
 OUTPUT_DIR="backups"
 WITH_DATA=0
+WITH_KEYS=0
+WITH_SKILLS=0
+ENCRYPT_KEY=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --keep) KEEP="${2:?}"; shift 2 ;;
     --output-dir) OUTPUT_DIR="${2:?}"; shift 2 ;;
     --with-data) WITH_DATA=1; shift ;;
+    --with-keys) WITH_KEYS=1; shift ;;
+    --with-skills) WITH_SKILLS=1; shift ;;
+    --encrypt) ENCRYPT_KEY="${2:?}"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "unknown option: $1" >&2; usage >&2; exit 2 ;;
   esac
@@ -452,58 +470,279 @@ if [ -e "$DB_OUT" ]; then
   exit 1
 fi
 
-COMPOSE_CMD=()
-detect_compose() {
-  local ver
-  if docker compose version >/dev/null 2>&1; then
-    COMPOSE_CMD=(docker compose)
-    return 0
-  elif command -v docker-compose >/dev/null 2>&1; then
-    ver="$(docker-compose --version 2>/dev/null || true)"
-    if [[ "$ver" =~ version[[:space:]]+v?([2-9]|[1-9][0-9]+)\. ]]; then
-      COMPOSE_CMD=(docker-compose)
-      return 0
-    fi
-  fi
-  return 1
-}
-detect_compose || { echo "Compose v2 ('docker compose' or standalone 'docker-compose' v2) not found" >&2; exit 1; }
-
-if ! "${COMPOSE_CMD[@]}" exec -T postgres pg_dump -U "$PGUSER_NAME" "$PGDATABASE_NAME" | gzip > "$DB_OUT"; then
-  rm -f "$DB_OUT"
-  echo "pg_dump failed (is the stack running?)" >&2
+# jq builds the manifest and resolves Compose mounts; gpg is needed up front
+# when --encrypt was requested so a missing binary fails before the dump runs.
+command -v jq >/dev/null 2>&1 || { echo "jq is required for backup manifests" >&2; exit 1; }
+if [ -n "$ENCRYPT_KEY" ] && ! command -v gpg >/dev/null 2>&1; then
+  echo "gpg is required for --encrypt" >&2
   exit 1
 fi
-gzip -t "$DB_OUT"
-echo "wrote $DB_OUT ($(du -h "$DB_OUT" | cut -f1))"
 
-if [ "$WITH_DATA" -eq 1 ]; then
-  DATA_OUT="$OUTPUT_DIR/artex-data-$TS.tar.gz"
-  # data/ contains files written by the container (root); unreadable ones make
-  # tar exit 2. Fail loudly rather than ship a partial archive.
-  # Note: with docker-compose.desktop.yml, data lives in a named Docker volume
-  # rather than host ./data; back it up via:
-  #   docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp artex:/app/data ./data
-  # or archive the Compose project's data volume (check names with
-  # `docker compose -f docker-compose.yml -f docker-compose.desktop.yml config --volumes`):
-  #   docker run --rm -v <project>_data:/from:ro -v "$PWD/backups":/to alpine tar -czf /to/artex-data.tar.gz -C /from .
-  if ! tar -czf "$DATA_OUT" data 2>"$OUTPUT_DIR/.tar.err"; then
-    rm -f "$DATA_OUT"
-    echo "data archive failed (run as root so container-written files are readable):" >&2
-    head -5 "$OUTPUT_DIR/.tar.err" >&2
-    rm -f "$OUTPUT_DIR/.tar.err"
+# install.sh records multi-file deployments (for example the Docker Desktop
+# overlay) as COMPOSE_FILE inside .env; honour it so named volumes are found
+# from the same files the stack actually runs with.
+COMPOSE_FILE_LIST=(docker-compose.yml)
+COMPOSE_ARGS=()
+load_compose_files() {
+  local line val f
+  line="$(grep -E '^[[:space:]]*(export[[:space:]]+)?COMPOSE_FILE[[:space:]]*[=:]' .env 2>/dev/null | tail -n1 || true)"
+  if [ -n "$line" ]; then
+    val="${line#*[=:]}"
+    val="${val#"${val%%[![:space:]]*}"}"
+    val="${val%"${val##*[![:space:]]}"}"
+    case "$val" in
+      \'*\'|\"*\") val="${val#?}"; val="${val%?}" ;;
+    esac
+    if [ -n "$val" ]; then
+      local IFS=';:'
+      # intentional word splitting on the Compose file-list separator
+      # shellcheck disable=SC2206
+      COMPOSE_FILE_LIST=($val)
+    fi
+  fi
+  COMPOSE_ARGS=()
+  for f in "${COMPOSE_FILE_LIST[@]}"; do
+    f="${f#"${f%%[![:space:]]*}"}"
+    f="${f%"${f##*[![:space:]]}"}"
+    [ -n "$f" ] || continue
+    if [ ! -f "$f" ]; then
+      echo "COMPOSE_FILE lists $f but it does not exist" >&2
+      exit 1
+    fi
+    COMPOSE_ARGS+=(-f "$f")
+  done
+  if [ "${#COMPOSE_ARGS[@]}" -eq 0 ]; then
+    COMPOSE_ARGS=(-f docker-compose.yml)
+  fi
+}
+
+RESOLVED=""
+PROJECT_NAME=""
+resolve_compose() {
+  [ -n "$RESOLVED" ] && return 0
+  load_compose_files
+  RESOLVED="$OUTPUT_DIR/.compose-resolved.json"
+  if ! "${COMPOSE_CMD[@]}" "${COMPOSE_ARGS[@]}" config --format json >"$RESOLVED" 2>"$OUTPUT_DIR/.compose.err"; then
+    echo "cannot resolve the Compose configuration (is .env complete?):" >&2
+    head -5 "$OUTPUT_DIR/.compose.err" >&2
+    rm -f "$RESOLVED" "$OUTPUT_DIR/.compose.err"
     exit 1
   fi
+  rm -f "$OUTPUT_DIR/.compose.err"
+  PROJECT_NAME="$(jq -r '.name // empty' "$RESOLVED")"
+}
+
+# mount_source prints "<type> <source>" for the first service mount whose
+# container target matches, or nothing when the path is not mounted.
+mount_source() {
+  jq -r --arg t "$1" '
+    [.services[].volumes[]? | select(.target == $t and (.type == "volume" or .type == "bind"))] | first
+    | if . == null then "" else "\(.type) \(.source)" end' "$RESOLVED"
+}
+
+volume_actual_name() {
+  jq -r --arg s "$1" '.volumes[$s].name // $s' "$RESOLVED"
+}
+
+# backup_state_dir archives one container state directory. On success it sets
+# ART_FILE_B (archive basename), ART_SRCTYPE ("named-volume" or "bind-mount"),
+# ART_SRC1 (volume logical name, or bind host path) and ART_SRC2 (resolved
+# volume name, or empty). All stay empty when the deployment has no such mount
+# or the source does not exist yet.
+ART_FILE_B=""
+ART_SRCTYPE=""
+ART_SRC1=""
+ART_SRC2=""
+ARTIFACT_PATHS=()
+backup_state_dir() {
+  local label="$1" target="$2" prefix="$3"
+  ART_FILE_B=""
+  ART_SRCTYPE=""
+  ART_SRC1=""
+  ART_SRC2=""
+  local info mtype msrc actual host_out tar_image
+  info="$(mount_source "$target")"
+  if [ -z "$info" ]; then
+    echo "note: $target is not mounted in the resolved Compose config; skipping $label"
+    return 0
+  fi
+  mtype="${info%% *}"
+  msrc="${info#* }"
+  if [ "$mtype" = "volume" ]; then
+    actual="$(volume_actual_name "$msrc")"
+    if ! docker volume inspect "$actual" >/dev/null 2>&1; then
+      echo "note: named volume $actual does not exist yet; skipping $label"
+      return 0
+    fi
+    # tar runs inside the stack's own postgres image (always present) so no
+    # extra image pull is needed; alpine is the fallback.
+    tar_image="$(jq -r '.services.postgres.image // empty' "$RESOLVED")"
+    tar_image="${tar_image:-alpine}"
+    host_out="$PWD/$OUTPUT_DIR"
+    case "$OUTPUT_DIR" in /*) host_out="$OUTPUT_DIR" ;; esac
+    ART_FILE_B="${prefix}-$TS.tar.gz"
+    echo "backing up $label from named volume $actual"
+    if ! docker run --rm -v "$actual:/from:ro" -v "$host_out:/to" "$tar_image" \
+         tar -czf "/to/$ART_FILE_B" -C /from . 2>"$OUTPUT_DIR/.tar.err"; then
+      cat "$OUTPUT_DIR/.tar.err" >&2
+      rm -f "$OUTPUT_DIR/$ART_FILE_B" "$OUTPUT_DIR/.tar.err"
+      echo "named volume $actual archive failed" >&2
+      return 1
+    fi
+    ART_SRCTYPE="named-volume"
+    ART_SRC1="$msrc"
+    ART_SRC2="$actual"
+  else
+    if [ ! -d "$msrc" ]; then
+      echo "note: $msrc does not exist yet; skipping $label"
+      return 0
+    fi
+    ART_FILE_B="${prefix}-$TS.tar.gz"
+    echo "backing up $label from bind mount $msrc"
+    # Archive contents at the root so bind and named-volume backups share one
+    # layout that restore can extract into either target.
+    if ! tar -czf "$OUTPUT_DIR/$ART_FILE_B" -C "$msrc" . 2>"$OUTPUT_DIR/.tar.err"; then
+      rm -f "$OUTPUT_DIR/$ART_FILE_B"
+      echo "$label archive failed (run as root so container-written files are readable):" >&2
+      head -5 "$OUTPUT_DIR/.tar.err" >&2
+      rm -f "$OUTPUT_DIR/.tar.err"
+      return 1
+    fi
+    ART_SRCTYPE="bind-mount"
+    ART_SRC1="$msrc"
+  fi
   rm -f "$OUTPUT_DIR/.tar.err"
-  echo "wrote $DATA_OUT ($(du -h "$DATA_OUT" | cut -f1))"
+  if ! gzip -t "$OUTPUT_DIR/$ART_FILE_B" || ! tar -tzf "$OUTPUT_DIR/$ART_FILE_B" >/dev/null; then
+    rm -f "$OUTPUT_DIR/$ART_FILE_B"
+    echo "$label archive failed its integrity check" >&2
+    return 1
+  fi
+  ARTIFACT_PATHS+=("$OUTPUT_DIR/$ART_FILE_B")
+  echo "wrote $OUTPUT_DIR/$ART_FILE_B ($(du -h "$OUTPUT_DIR/$ART_FILE_B" | cut -f1))"
+}
+
+NEED_RESOLVE=0
+[ "$WITH_DATA" -eq 1 ] && NEED_RESOLVE=1
+[ "$WITH_KEYS" -eq 1 ] && NEED_RESOLVE=1
+[ "$WITH_SKILLS" -eq 1 ] && NEED_RESOLVE=1
+if [ "$NEED_RESOLVE" -eq 1 ]; then
+  resolve_compose
 fi
 
+DATA_B=""
+DATA_T=""
+DATA_S1=""
+DATA_S2=""
+KEYS_B=""
+KEYS_T=""
+KEYS_S1=""
+KEYS_S2=""
+SKILLS_B=""
+SKILLS_T=""
+SKILLS_S1=""
+SKILLS_S2=""
+
+if [ "$WITH_DATA" -eq 1 ]; then
+  backup_state_dir "data/" /app/data artex-data
+  DATA_B="$ART_FILE_B"; DATA_T="$ART_SRCTYPE"; DATA_S1="$ART_SRC1"; DATA_S2="$ART_SRC2"
+fi
+if [ "$WITH_KEYS" -eq 1 ]; then
+  backup_state_dir "keys/" /app/keys artex-keys
+  KEYS_B="$ART_FILE_B"; KEYS_T="$ART_SRCTYPE"; KEYS_S1="$ART_SRC1"; KEYS_S2="$ART_SRC2"
+fi
+if [ "$WITH_SKILLS" -eq 1 ]; then
+  backup_state_dir "skills/" /app/skills artex-skills
+  SKILLS_B="$ART_FILE_B"; SKILLS_T="$ART_SRCTYPE"; SKILLS_S1="$ART_SRC1"; SKILLS_S2="$ART_SRC2"
+fi
+
+# The resolved config embeds interpolated secrets; it is only needed for mount
+# discovery above.
+rm -f "$RESOLVED"
+
+# Encrypt every produced archive; the .gpg suffix marks them for restore.sh.
+if [ -n "$ENCRYPT_KEY" ]; then
+  echo "encrypting backup archives with gpg (recipient: $ENCRYPT_KEY)"
+  encrypt_one() {
+    gpg --batch --yes --encrypt --recipient "$ENCRYPT_KEY" --output "$1.gpg" "$1" || return 1
+    rm -f "$1"
+  }
+  encrypt_one "$DB_OUT" || { echo "gpg encryption failed for $DB_OUT" >&2; exit 1; }
+  if [ "${#ARTIFACT_PATHS[@]}" -gt 0 ]; then
+    for f in "${ARTIFACT_PATHS[@]}"; do
+      encrypt_one "$f" || { echo "gpg encryption failed for $f" >&2; exit 1; }
+    done
+  fi
+fi
+
+final_name() {
+  local n
+  n="$(basename "$1")"
+  [ -n "$ENCRYPT_KEY" ] && n="$n.gpg"
+  printf '%s' "$n"
+}
+
+artifact_manifest() { # $1=final file name, $2=type, $3=aux1, $4=aux2
+  case "$2" in
+    named-volume)
+      jq -n --arg f "$1" --arg l "$3" --arg n "$4" \
+        '{file: $f, source: {type: "named-volume", logical: $l, name: $n}}'
+      ;;
+    bind-mount)
+      jq -n --arg f "$1" --arg p "$3" \
+        '{file: $f, source: {type: "bind-mount", path: $p}}'
+      ;;
+    *) echo null ;;
+  esac
+}
+
+DATA_MANIFEST="null"
+[ -n "$DATA_B" ] && DATA_MANIFEST="$(artifact_manifest "$(final_name "$OUTPUT_DIR/$DATA_B")" "$DATA_T" "$DATA_S1" "$DATA_S2")"
+KEYS_MANIFEST="null"
+[ -n "$KEYS_B" ] && KEYS_MANIFEST="$(artifact_manifest "$(final_name "$OUTPUT_DIR/$KEYS_B")" "$KEYS_T" "$KEYS_S1" "$KEYS_S2")"
+SKILLS_MANIFEST="null"
+[ -n "$SKILLS_B" ] && SKILLS_MANIFEST="$(artifact_manifest "$(final_name "$OUTPUT_DIR/$SKILLS_B")" "$SKILLS_T" "$SKILLS_S1" "$SKILLS_S2")"
+
+load_compose_files
+FILES_JSON="$(printf '%s\n' "${COMPOSE_FILE_LIST[@]}" | jq -R . | jq -sc .)"
+ENC_JSON=false
+[ -n "$ENCRYPT_KEY" ] && ENC_JSON=true
+
+MANIFEST="$OUTPUT_DIR/artex-backup-$TS.json"
+jq -n \
+  --arg ts "$TS" \
+  --arg ver "$(git describe --tags --always --dirty 2>/dev/null || echo unknown)" \
+  --arg rev "$(git rev-parse HEAD 2>/dev/null || echo unknown)" \
+  --argjson files "$FILES_JSON" \
+  --arg project "$PROJECT_NAME" \
+  --arg dbuser "$PGUSER_NAME" \
+  --arg dbname "$PGDATABASE_NAME" \
+  --arg dbfile "$(final_name "$DB_OUT")" \
+  --argjson data "$DATA_MANIFEST" \
+  --argjson keys "$KEYS_MANIFEST" \
+  --argjson skills "$SKILLS_MANIFEST" \
+  --argjson enc "$ENC_JSON" \
+  '{
+    version: "1",
+    timestamp: $ts,
+    artex: {version: $ver, revision: $rev},
+    compose: {files: $files, project: $project},
+    database: {user: $dbuser, name: $dbname, file: $dbfile},
+    data: $data,
+    keys: $keys,
+    skills: $skills,
+    encrypted: $enc
+  }' > "$MANIFEST"
+
 prune() {
-  ls -1t "$OUTPUT_DIR"/$1 2>/dev/null | tail -n +$((KEEP + 1)) | while IFS= read -r old; do
-    echo "pruning $old"
-    rm -f "$old"
+  local f
+  ls -1t "$OUTPUT_DIR"/$1 2>/dev/null | tail -n "+$((KEEP + 1))" | while read -r f; do
+    rm -f "$f"
   done
 }
-prune 'artex-db-*.sql.gz'
-[ "$WITH_DATA" -eq 1 ] && prune 'artex-data-*.tar.gz'
-echo "backup complete ($KEEP newest kept)"
+prune 'artex-db-*.sql.gz*'
+prune 'artex-data-*.tar.gz*'
+prune 'artex-keys-*.tar.gz*'
+prune 'artex-skills-*.tar.gz*'
+prune 'artex-backup-*.json'
+echo "backup complete ($KEEP newest of each kind kept)"
+echo "manifest: $MANIFEST"
