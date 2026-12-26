@@ -1,7 +1,10 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -101,5 +104,89 @@ func TestOpenActivityStreamDoesNotBlockShutdown(t *testing.T) {
 	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: newMemSessions()}
 	if err := shutdownWithOpenStream(t, s, stop, s.streamActivity, "/api/activity/stream?task="+task.ID); err != nil {
 		t.Errorf("shutdown with the stream open: %v", err)
+	}
+}
+
+// replayWriter counts the activity events written to it. onEvent and onFlush
+// decide the result of each event write and of the flush that follows it.
+type replayWriter struct {
+	*httptest.ResponseRecorder
+	events           int
+	onEvent, onFlush func() error
+}
+
+func (w *replayWriter) Write(b []byte) (int, error) {
+	if bytes.HasPrefix(b, []byte("id: ")) {
+		w.events++
+		if err := w.onEvent(); err != nil {
+			return 0, err
+		}
+	}
+	return w.ResponseRecorder.Write(b)
+}
+
+func (w *replayWriter) FlushError() error {
+	if w.events == 0 {
+		return nil
+	}
+	return w.onFlush()
+}
+
+// A long backlog must not keep the handler busy once nobody can receive it: the
+// replay ends at the first failed write or flush, and when the server stops.
+func TestActivityReplayStopsEarly(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	task, err := m.CreateTask("activity replay", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id, err := strconv.ParseInt(task.ID, 10, 64); err == nil {
+		t.Cleanup(func() { _ = m.pg.DeleteTask(id) })
+	}
+	for i := range 501 { // one more than a replay batch
+		if _, err := task.Store.AppendActivity(db.Activity{Kind: "tool_result", Summary: fmt.Sprint(i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ok := func() error { return nil }
+	fail := func() error { return errors.New("client gone") }
+	for _, tc := range []struct {
+		name             string
+		onEvent, onFlush func() error
+		stopAt, want     int
+	}{
+		{name: "write fails", onEvent: fail, onFlush: ok, want: 1},
+		{name: "flush fails", onEvent: ok, onFlush: fail, want: 1},
+		{name: "server stops", onEvent: ok, onFlush: ok, stopAt: 1, want: 1},
+		{name: "server stops at the end of a batch", onEvent: ok, onFlush: ok, stopAt: 500, want: 500},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			s := &Server{m: m, engine: NewEngine(m), ctx: ctx, jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: newMemSessions()}
+			tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), artexUser(t, s), 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := &replayWriter{ResponseRecorder: httptest.NewRecorder(), onEvent: tc.onEvent}
+			w.onFlush = func() error {
+				if w.events == tc.stopAt {
+					stop()
+				}
+				return tc.onFlush()
+			}
+			reqCtx, cancel := context.WithTimeout(t.Context(), 10*time.Second) // ends a handler that keeps going
+			defer cancel()
+			req := httptest.NewRequestWithContext(reqCtx, "GET", "/api/activity/stream?task="+task.ID, nil)
+			req.Header.Set("Authorization", "Bearer "+tok)
+			s.requireAuth(http.HandlerFunc(s.streamActivity)).ServeHTTP(w, req)
+			if w.events != tc.want {
+				t.Errorf("events written = %d, want %d", w.events, tc.want)
+			}
+		})
 	}
 }

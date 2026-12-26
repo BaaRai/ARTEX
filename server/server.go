@@ -4400,7 +4400,7 @@ func (s *Server) streamLogsFrom(w http.ResponseWriter, r *http.Request, sink *lo
 				return s.sessionOK(tok)
 			}
 			for _, l := range lines {
-				if ctx.Err() != nil || !s.sessionOK(tok) {
+				if ctx.Err() != nil || s.ctx.Err() != nil || !s.sessionOK(tok) {
 					return false
 				}
 				b, _ := json.Marshal(l)
@@ -4497,10 +4497,13 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 
 	// Emit a standard SSE id: line so the browser echoes it as Last-Event-ID on
 	// auto-reconnect (see cursor precedence above).
-	sendSSE := func(a db.Activity) {
+	rc := http.NewResponseController(w) // unlike http.Flusher, its Flush reports errors
+	sendSSE := func(a db.Activity) error {
 		b, _ := json.Marshal(activityDTO(a))
-		fmt.Fprintf(w, "id: %d\ndata: %s\n\n", a.ID, b)
-		flusher.Flush()
+		if _, err := fmt.Fprintf(w, "id: %d\ndata: %s\n\n", a.ID, b); err != nil {
+			return err
+		}
+		return rc.Flush()
 	}
 
 	// Compensate the DB backlog after `since` in batches until caught up. This is the
@@ -4511,17 +4514,23 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 	// DB is the source of truth). The Broadcaster keeps buffering live events meanwhile;
 	// the id<=since skip below drops any that this replay already covered.
 	const replayBatch = 500
+	ctx := r.Context()
 	for {
+		if ctx.Err() != nil || s.ctx.Err() != nil {
+			return
+		}
 		items, cursor, err := t.Store.ActivityList(intentPtr, since, replayBatch)
 		if err != nil {
 			log.Printf("[activity/stream] task=%s replay since=%d: %v", t.ID, since, err)
 			return
 		}
 		for _, a := range items {
-			if !s.sessionOK(tok) {
+			if ctx.Err() != nil || s.ctx.Err() != nil || !s.sessionOK(tok) {
 				return
 			}
-			sendSSE(a)
+			if sendSSE(a) != nil {
+				return // the client resumes from the last id it received
+			}
 		}
 		if cursor > since {
 			since = cursor
@@ -4532,7 +4541,6 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 	}
 	flusher.Flush()
 
-	ctx := r.Context()
 	ping := time.NewTicker(20 * time.Second)
 	defer ping.Stop()
 	for {
@@ -4552,7 +4560,9 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 				continue // scoped session: only this intent's steps
 			}
 			since = a.ID
-			sendSSE(a)
+			if sendSSE(a) != nil {
+				return
+			}
 		case <-ping.C:
 			if !s.sessionOK(tok) {
 				return
