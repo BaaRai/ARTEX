@@ -1,11 +1,13 @@
 package llmpool
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"iter"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -169,6 +171,47 @@ func TestExhaustedChainKeepsRequestTooLarge(t *testing.T) {
 		if !errors.Is(err, ErrExhausted) || !compaction.IsOverflow(err) {
 			t.Errorf("413 then %d: complete err = %v, want an exhausted chain that reports the 413", later, err)
 		}
+	}
+}
+
+// A provider can quote the request in the body of an error that rejects it. The
+// caller gets that text, because the harness reads it, but the logs must not.
+func TestRequestErrorsAreLoggedWithoutTheirBody(t *testing.T) {
+	const marker = "prompt-marker"
+	reject := func(status int) *fakeProv {
+		return &fakeProv{errs: []error{fmt.Errorf("anthropic: status %d: cannot process %q", status, marker)}}
+	}
+	for _, tc := range []struct {
+		name string
+		call func(*Pool) error
+	}{
+		{"stream", func(p *Pool) error {
+			_, err := drain(p.Stream(context.Background(), llm.CompletionRequest{}))
+			return err
+		}},
+		{"complete", func(p *Pool) error {
+			_, _, _, err := p.Complete(context.Background(), llm.CompletionRequest{})
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			prev := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+			t.Cleanup(func() { slog.SetDefault(prev) })
+			p := New([]*Member{
+				member(1, "a", 10, reject(413)),
+				member(2, "b", 5, reject(400)),
+				member(3, "c", 1, reject(413)),
+			}, NewRegistry(nil, nil))
+			if err := tc.call(p); !compaction.IsOverflow(err) || !strings.Contains(err.Error(), marker) {
+				t.Errorf("err = %v, want the full 413", err)
+			}
+			if got := logs.String(); strings.Contains(got, marker) ||
+				!strings.Contains(got, "status 413: request too large") || !strings.Contains(got, "status 400: request rejected") {
+				t.Errorf("logs = %s\nwant the status of each error and not its body", got)
+			}
+		})
 	}
 }
 

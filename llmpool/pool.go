@@ -132,13 +132,13 @@ func (p *Pool) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[
 			if i+1 < len(order) {
 				n := order[i+1]
 				slog.Warn("[llmpool] LLM failover", "from_profile", m.Name, "from_model", m.Model,
-					"to_profile", n.Name, "to_model", n.Model, "reason", trimErr(failed))
+					"to_profile", n.Name, "to_model", n.Model, "reason", logReason(failed))
 			}
 		}
 		if lastErr == nil {
 			lastErr = ErrExhausted
 		}
-		slog.Error("[llmpool] failover chain exhausted, all profiles failed", "profiles", len(order), "last_err", trimErr(lastErr))
+		slog.Error("[llmpool] failover chain exhausted, all profiles failed", "profiles", len(order), "last_err", logReason(lastErr))
 		yield(llm.StreamEvent{}, fmt.Errorf("%w: %w", ErrExhausted, lastErr))
 	}
 }
@@ -195,13 +195,13 @@ func (p *Pool) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Mes
 		if i+1 < len(order) {
 			n := order[i+1]
 			slog.Warn("[llmpool] LLM failover", "from_profile", m.Name, "from_model", m.Model,
-				"to_profile", n.Name, "to_model", n.Model, "reason", trimErr(err))
+				"to_profile", n.Name, "to_model", n.Model, "reason", logReason(err))
 		}
 	}
 	if lastErr == nil {
 		lastErr = ErrExhausted
 	}
-	slog.Error("[llmpool] failover chain exhausted, all profiles failed", "profiles", len(order), "last_err", trimErr(lastErr))
+	slog.Error("[llmpool] failover chain exhausted, all profiles failed", "profiles", len(order), "last_err", logReason(lastErr))
 	return llm.Message{}, "", total, fmt.Errorf("%w: %w", ErrExhausted, lastErr)
 }
 
@@ -365,6 +365,19 @@ func isHardFailure(err error) bool {
 		return true
 	}
 	return false
+}
+
+// logReason is trimErr for the logs of the chain, without the provider's text when
+// the request itself was rejected: that text can quote the request. These errors
+// are the 413 and, once a 413 moved the chain on, the other request errors.
+func logReason(err error) string {
+	if tooLarge(err) {
+		return "status 413: request too large"
+	}
+	if !shouldFailover(context.Background(), err) {
+		return fmt.Sprintf("status %d: request rejected", statusOf(err))
+	}
+	return trimErr(err)
 }
 
 // trimErr shortens an error for logs/UI — provider bodies can be long.
