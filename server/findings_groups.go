@@ -29,6 +29,7 @@ func findingPaginationParam(raw string, fallback, upperBound int) int {
 // query string. The list / grouping / asset tree / export all share one parsing path; new filter options only change here.
 func findingFilterFromQuery(q url.Values) db.FindingFilter {
 	return db.FindingFilter{
+		ArchivedOnly:       q.Get("archived") == "1",
 		Severity:           normFilter(q.Get("severity")),
 		Status:             normFilter(q.Get("status")),
 		ReportState:        normFilter(q.Get("report_state")),

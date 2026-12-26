@@ -194,13 +194,24 @@ func (s *Server) bridgeFindings(ctx context.Context, req chatbridge.Request) str
 		log.Printf("%s findings of task %s: %v", chatBridgeLogTag(req.Kind), t.ID, err)
 		return "Could not read the findings. Try again."
 	}
+	archivedTotal := 0
+	if _, total, err := s.m.PG().ListFindingsPage(db.FindingFilter{TaskID: t.ID, ArchivedOnly: true}, 1, 1); err == nil {
+		archivedTotal = total
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "Findings of task #%s", t.ID)
 	if m, err := s.m.PG().TaskListMetrics(t.ExpID); err == nil {
 		b.WriteString(": " + bridgeSeverityLine(m.Findings, false))
+		if archivedTotal > 0 {
+			fmt.Fprintf(&b, " (%d archived finding(s) excluded)", archivedTotal)
+		}
 	}
 	if len(list) == 0 {
-		b.WriteString("\nNo findings yet.")
+		if archivedTotal > 0 {
+			b.WriteString("\nNo active findings.")
+		} else {
+			b.WriteString("\nNo findings yet.")
+		}
 	}
 	for _, f := range list {
 		title := f.Name

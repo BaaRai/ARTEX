@@ -1265,6 +1265,8 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "PATCH /api/exploration/findings/{id}", perm.Authenticated, s.patchFinding)
 	s.handle(mux, "POST /api/exploration/findings/bulk-status", perm.Authenticated, s.bulkPatchFindingStatus)
 	s.handle(mux, "POST /api/exploration/findings/bulk-report-state", perm.Authenticated, s.bulkPatchFindingReportState)
+	s.handle(mux, "POST /api/exploration/findings/{id}/archive", perm.Authenticated, s.archiveFinding)
+	s.handle(mux, "POST /api/exploration/findings/{id}/restore", perm.Authenticated, s.restoreFinding)
 	s.handle(mux, "DELETE /api/exploration/findings/{id}", perm.Authenticated, s.deleteFinding)
 	s.handle(mux, "GET /api/exploration/intents", perm.Authenticated, s.intents)
 	s.handle(mux, "GET /api/exploration/graph", perm.Authenticated, s.explorationGraph)
@@ -3265,7 +3267,7 @@ func (s *Server) findings(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, []any{})
 		return
 	}
-	f, err := t.Store.ListByKind(db.KindFinding, 200)
+	f, err := t.Store.ListActiveFindings(200)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -3290,7 +3292,7 @@ func (s *Server) findings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, source := range sources {
-		nodes, listErr := source.Store.ListByKind(db.KindFinding, 200)
+		nodes, listErr := source.Store.ListActiveFindings(200)
 		if listErr != nil {
 			writeErr(w, 500, listErr.Error())
 			return
@@ -3442,7 +3444,8 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case "all":
-		// empty filter = no conditions added.
+		// Export every finding, including archived rows; no archive filter.
+		filter.IncludeArchived = true
 	case "filtered", "":
 		if severity, ok := q["severity"]; ok && len(severity) > 0 && severity[0] != "" && strings.TrimSpace(severity[0]) == "" {
 			writeErr(w, 400, "severity filter must not be whitespace only")
@@ -3753,6 +3756,35 @@ func (s *Server) bulkPatchFindingReportState(w http.ResponseWriter, r *http.Requ
 		}
 	}
 	writeJSON(w, 200, map[string]any{"updated": updated, "missing": missing, "results": results})
+}
+
+// archiveFinding soft-deletes a finding; restoreFinding makes it active again.
+// Both keep its evidence, report and exploration node. id is the standalone
+// findings-table id.
+func (s *Server) archiveFinding(w http.ResponseWriter, r *http.Request) {
+	s.setFindingArchived(w, r, true)
+}
+
+func (s *Server) restoreFinding(w http.ResponseWriter, r *http.Request) {
+	s.setFindingArchived(w, r, false)
+}
+
+func (s *Server) setFindingArchived(w http.ResponseWriter, r *http.Request, archived bool) {
+	id := int64(atoiDefault(r.PathValue("id"), 0))
+	if id <= 0 {
+		writeErr(w, 400, "bad finding id")
+		return
+	}
+	found, err := s.m.pg.SetFindingArchived(id, archived)
+	if err != nil {
+		writeArchiveError(w, err)
+		return
+	}
+	if !found {
+		writeErr(w, 404, "finding not found")
+		return
+	}
+	writeJSON(w, 200, map[string]any{"archived": archived, "id": id})
 }
 
 // deleteFinding removes a finding (findings row + originating exploration node).
@@ -5857,9 +5889,16 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	activeFindings := make([]*db.Node, 0, len(findings))
+	for _, n := range findings {
+		if quality[n.ID].Archived {
+			continue
+		}
+		activeFindings = append(activeFindings, n)
+	}
 	md := report.Markdown(report.Input{
 		Title: t.Description, Goal: t.Goal, GeneratedAt: time.Now(),
-		AssetCounts: counts, Findings: findings, Coverage: ledger,
+		AssetCounts: counts, Findings: activeFindings, Coverage: ledger,
 		Quality: quality, Residual: residual,
 	})
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")

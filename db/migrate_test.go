@@ -149,8 +149,12 @@ func assertEmbeddedApplied(t *testing.T, d *DB) []appliedMigration {
 	return applied
 }
 
-// The embedded migrations are numbered 1..N with no gap. Open applies them in
-// version order, so a missing number is a migration left out of the tree.
+// The embedded migrations are numbered 1..N with no gap below the newest
+// tail. Open pull requests reserve numbers ahead of the current tip, so the
+// newest migration may skip several numbers that are not in this tree yet; the
+// overlap check rejects a number another open pull request already uses. The
+// tail skip must be empty or at least two numbers: a single skipped number, or
+// any gap below the tail, is a migration left out of the tree.
 func TestEmbeddedMigrationsContiguous(t *testing.T) {
 	ms, err := loadMigrations(migrationsFS())
 	if err != nil {
@@ -163,10 +167,19 @@ func TestEmbeddedMigrationsContiguous(t *testing.T) {
 	for i, m := range ms {
 		versions[i] = m.version
 	}
-	for i, m := range ms {
+	for i, m := range ms[:len(ms)-1] {
 		if m.version != i+1 {
-			t.Fatalf("embedded migration versions %v are not contiguous: %s is at position %d, want version %d", versions, m.name, i+1, i+1)
+			t.Fatalf("embedded migration versions %v are not contiguous below the newest: %s is at position %d, want version %d", versions, m.name, i+1, i+1)
 		}
+	}
+	if len(ms) == 1 {
+		if ms[0].version != 1 {
+			t.Fatalf("embedded migration versions %v are not contiguous: want [1]", versions)
+		}
+		return
+	}
+	if skipped := ms[len(ms)-1].version - len(ms); skipped < 0 || skipped == 1 {
+		t.Fatalf("embedded migration versions %v: newest %s is version %d, want version %d or more (a single skipped number is an omission)", versions, ms[len(ms)-1].name, ms[len(ms)-1].version, len(ms))
 	}
 }
 
