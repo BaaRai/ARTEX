@@ -264,9 +264,7 @@ func newScopeStatus() ScopeStatus {
 // setEnv reads one variable of a proxy's environment. Only these three may
 // leave the runner: the environment also holds the capture token.
 func (s *ScopeStatus) setEnv(name, value string) {
-	list := func() []string {
-		// The runner's mark for an upstream proxy is no network of the scope.
-		l := slices.DeleteFunc(ParseCSV(value), func(v string) bool { return v == EgressNeedsUpstream })
+	list := func(l []string) []string {
 		if len(l) > maxStatusScope {
 			l, s.Truncated = l[:maxStatusScope], true
 		}
@@ -274,9 +272,10 @@ func (s *ScopeStatus) setEnv(name, value string) {
 	}
 	switch name {
 	case "ARTEX_SCOPE_DOMAINS":
-		s.Known, s.Domains = true, list()
+		s.Known, s.Domains = true, list(ParseCSV(value))
 	case "ARTEX_SCOPE_CIDRS":
-		s.Known, s.CIDRs = true, list()
+		// The runner's mark for an upstream proxy is no network of the scope.
+		s.Known, s.CIDRs = true, list(slices.DeleteFunc(ParseCSV(value), func(v string) bool { return v == EgressNeedsUpstream }))
 	case "ARTEX_DENY_RULES":
 		var rules []json.RawMessage
 		_ = json.Unmarshal([]byte(value), &rules)

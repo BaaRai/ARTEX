@@ -293,6 +293,17 @@ func (f *statusDocker) add(id, task, component, state string) {
 	})
 }
 
+// The mark of an upstream proxy is an entry of the CIDRs only: as a domain the
+// same text is part of the scope.
+func TestScopeStatusUpstreamMark(t *testing.T) {
+	s := newScopeStatus()
+	s.setEnv("ARTEX_SCOPE_DOMAINS", EgressNeedsUpstream)
+	s.setEnv("ARTEX_SCOPE_CIDRS", ","+EgressNeedsUpstream)
+	if want := (ScopeStatus{Known: true, Domains: []string{EgressNeedsUpstream}, CIDRs: []string{}}); !reflect.DeepEqual(s, want) {
+		t.Errorf("scope = %+v, want %+v", s, want)
+	}
+}
+
 func TestDockerTaskStatus(t *testing.T) {
 	f := &statusDocker{t: t, env: map[string][]string{"p7": {
 		"ARTEX_SCOPE_DOMAINS=example.com,example.org", "ARTEX_SCOPE_CIDRS=10.1.0.0/16," + EgressNeedsUpstream, `ARTEX_DENY_RULES=[{"kind":"a"},{"kind":"b"}]`,
