@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/gorilla/websocket"
 )
@@ -20,6 +22,32 @@ type cdpTransport interface {
 	ReadMessage() ([]byte, error)
 	WriteMessage([]byte) error
 	Close() error
+}
+
+// maxCDPFrameBytes bounds one frame in either direction. A screencast frame is
+// JPEG in base64 and a large viewport can pass 1 MiB, so the ceiling is the same
+// 32 MiB the websocket transport already applies: both links agree, and a peer
+// cannot grow a buffer without limit.
+const maxCDPFrameBytes = 32 << 20
+
+// maxEmptyCDPFrames is how many empty frames in a row a peer may send before the
+// link is treated as broken.
+const maxEmptyCDPFrames = 64
+
+// cdpWriteTimeout bounds one write to the browser. A write that never returns
+// holds writeMu, and every Call behind it waits on that mutex, so a wedged link
+// has to end rather than stall the session. It is a variable so tests can shorten
+// it.
+var cdpWriteTimeout = 10 * time.Second
+
+var (
+	errCDPFrameTooLarge = errors.New("devtools frame exceeds the size limit")
+	errCDPWriteTimeout  = errors.New("devtools write timed out")
+)
+
+// cdpDeadlineSetter is implemented by a transport that can bound its own writes.
+type cdpDeadlineSetter interface {
+	SetWriteDeadline(time.Time) error
 }
 
 type wsCDPTransport struct {
@@ -37,6 +65,11 @@ func (t *wsCDPTransport) WriteMessage(b []byte) error {
 
 func (t *wsCDPTransport) Close() error { return t.ws.Close() }
 
+// SetWriteDeadline bounds one write on the websocket. Without it the deadline
+// write() sets has nowhere to go on the transport a browser session actually
+// uses, and a wedged write is only bounded by the timer and the close behind it.
+func (t *wsCDPTransport) SetWriteDeadline(d time.Time) error { return t.ws.SetWriteDeadline(d) }
+
 // pipeCDPTransport speaks Chrome DevTools Protocol over --remote-debugging-pipe:
 // JSON messages delimited by a single 0x00 byte on FD 3 (write) / FD 4 (read).
 type pipeCDPTransport struct {
@@ -50,17 +83,32 @@ func newPipeCDPTransport(w io.WriteCloser, r io.ReadCloser) *pipeCDPTransport {
 }
 
 func (t *pipeCDPTransport) ReadMessage() ([]byte, error) {
-	b, err := t.br.ReadBytes(0)
-	if err != nil {
-		return nil, err
+	var buf []byte
+	for {
+		chunk, err := t.br.ReadSlice(0)
+		buf = append(buf, chunk...)
+		if err == nil {
+			// The delimiter is the last byte, and it is not part of the frame.
+			if len(buf)-1 > maxCDPFrameBytes {
+				return nil, errCDPFrameTooLarge
+			}
+			return buf[:len(buf)-1], nil
+		}
+		if len(buf) > maxCDPFrameBytes {
+			// The delimiter has not arrived, so the link cannot be resynchronized:
+			// the read loop ends and the connection is closed.
+			return nil, errCDPFrameTooLarge
+		}
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			return nil, err
+		}
 	}
-	if len(b) > 0 && b[len(b)-1] == 0 {
-		b = b[:len(b)-1]
-	}
-	return b, nil
 }
 
 func (t *pipeCDPTransport) WriteMessage(b []byte) error {
+	if len(b) > maxCDPFrameBytes {
+		return errCDPFrameTooLarge
+	}
 	buf := make([]byte, len(b)+1)
 	copy(buf, b)
 	buf[len(b)] = 0
@@ -131,6 +179,60 @@ func newCDPConn(tr cdpTransport, onEvent func(method, sessionID string, params j
 	return c
 }
 
+// write sends one frame, bounded by cdpWriteTimeout. A transport that blocks in
+// WriteMessage cannot be cancelled, so the link is closed instead: every caller
+// behind writeMu is waiting on it, and one wedged write would hold them all.
+func (c *cdpConn) write(raw []byte) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	// A timed-out write leaves its goroutine inside the transport, so a writer
+	// that queued behind it must not start a second one: two writers on one
+	// websocket is a panic in the gorilla writer, not an error. The timeout path
+	// closes the link, and that is what a queued writer sees here.
+	c.mu.Lock()
+	closed := c.closed
+	c.mu.Unlock()
+	if closed {
+		return errCDPClosed
+	}
+	ds, _ := c.tr.(cdpDeadlineSetter)
+	if ds != nil {
+		_ = ds.SetWriteDeadline(time.Now().Add(cdpWriteTimeout))
+	}
+	done := make(chan error, 1)
+	go func() { done <- c.tr.WriteMessage(raw) }()
+	timer := time.NewTimer(cdpWriteTimeout)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		// The writer has returned, so clearing the deadline here cannot race
+		// with it: gorilla's frame writer reads Conn.writeDeadline without a
+		// lock, and the timer path below leaves it alone for that reason.
+		if ds != nil {
+			_ = ds.SetWriteDeadline(time.Time{})
+		}
+		if err == nil || errors.Is(err, errCDPFrameTooLarge) {
+			// A frame the transport refuses to write never reached the link.
+			return err
+		}
+		// A transport keeps its write error: gorilla answers every later write
+		// with the one it recorded. The link is over, and Done says so, rather
+		// than Ensure handing the dead connection out again.
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
+			err = errCDPWriteTimeout
+		}
+		c.shutdown()
+		return err
+	case <-timer.C:
+		// The writer is still inside the transport, so its deadline stays as it
+		// is: the close below is what ends it.
+		go func() { <-done }()
+		c.shutdown()
+		return errCDPWriteTimeout
+	}
+}
+
 // dialCDP connects to a browser websocket endpoint (ws://127.0.0.1:<port>/devtools/browser/<id>).
 func dialCDP(ctx context.Context, wsURL string, onEvent func(method, sessionID string, params json.RawMessage)) (*cdpConn, error) {
 	d := websocket.Dialer{ReadBufferSize: 1 << 16, WriteBufferSize: 1 << 16}
@@ -150,14 +252,21 @@ func newPipeCDP(w io.WriteCloser, r io.ReadCloser, onEvent func(method, sessionI
 
 func (c *cdpConn) readLoop() {
 	defer c.shutdown()
+	empty := 0
 	for {
 		raw, err := c.tr.ReadMessage()
 		if err != nil {
 			return
 		}
 		if len(raw) == 0 {
+			// A frame of nothing is not work. A peer that sends delimiters only
+			// would otherwise keep this loop at a full core.
+			if empty++; empty > maxEmptyCDPFrames {
+				return
+			}
 			continue
 		}
+		empty = 0
 		var msg cdpMessage
 		if err := json.Unmarshal(raw, &msg); err != nil {
 			continue
@@ -206,6 +315,12 @@ func (c *cdpConn) broadcastRawEvent(raw []byte) {
 		select {
 		case ch <- cp:
 		default:
+			// A subscriber that cannot keep up used to lose events silently, and a
+			// proxied CDP client waiting for one of them then waits forever. Close
+			// its subscription instead: the proxy sees the closed channel and ends
+			// the client link, which the client can retry.
+			delete(c.evSubs, ch)
+			close(ch)
 		}
 	}
 	c.mu.Unlock()
@@ -215,9 +330,14 @@ func (c *cdpConn) broadcastRawEvent(raw []byte) {
 func (c *cdpConn) SubscribeRawEvents() (<-chan json.RawMessage, func()) {
 	ch := make(chan json.RawMessage, 128)
 	c.mu.Lock()
-	if !c.closed {
-		c.evSubs[ch] = struct{}{}
+	if c.closed {
+		// The link is already gone: a caller that ranges this channel must end
+		// rather than wait for events that can never arrive.
+		c.mu.Unlock()
+		close(ch)
+		return ch, func() {}
 	}
+	c.evSubs[ch] = struct{}{}
 	c.mu.Unlock()
 	return ch, func() {
 		c.mu.Lock()
@@ -237,10 +357,7 @@ func (c *cdpConn) ForwardRaw(ctx context.Context, clientFrame []byte) ([]byte, e
 	origID, hasID := envelope["id"]
 	if !hasID {
 		// Notification without id: forward directly.
-		c.writeMu.Lock()
-		err := c.tr.WriteMessage(clientFrame)
-		c.writeMu.Unlock()
-		return nil, err
+		return nil, c.write(clientFrame)
 	}
 	internalID := c.nextID.Add(1)
 	ch := make(chan json.RawMessage, 1)
@@ -260,9 +377,7 @@ func (c *cdpConn) ForwardRaw(ctx context.Context, clientFrame []byte) ([]byte, e
 		c.mu.Unlock()
 		return nil, err
 	}
-	c.writeMu.Lock()
-	err = c.tr.WriteMessage(out)
-	c.writeMu.Unlock()
+	err = c.write(out)
 	if err != nil {
 		c.mu.Lock()
 		delete(c.rawWaiter, internalID)
@@ -350,9 +465,7 @@ func (c *cdpConn) Call(ctx context.Context, sessionID, method string, params any
 		c.mu.Unlock()
 		return nil, err
 	}
-	c.writeMu.Lock()
-	err = c.tr.WriteMessage(raw)
-	c.writeMu.Unlock()
+	err = c.write(raw)
 	if err != nil {
 		c.mu.Lock()
 		delete(c.pending, id)
@@ -384,7 +497,5 @@ func (c *cdpConn) Send(sessionID, method string, params any) {
 	if err != nil {
 		return
 	}
-	c.writeMu.Lock()
-	_ = c.tr.WriteMessage(raw)
-	c.writeMu.Unlock()
+	_ = c.write(raw)
 }
