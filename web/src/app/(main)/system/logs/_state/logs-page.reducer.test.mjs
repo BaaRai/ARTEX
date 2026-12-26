@@ -127,16 +127,15 @@ test("live replay does not duplicate already loaded persisted history", () => {
 });
 
 test("lines from a restarted server are kept, and the rows it replays are not repeated", () => {
-  const at = (seq, second, text, extra = {}) =>
-    line(seq, { ts: `2026-12-25T10:00:${String(second).padStart(2, "0")}Z`, text, ...extra });
+  const at = (seq, second, text, extra = {}) => line(seq, { ts: `2026-12-25T10:00:${second}Z`, text, ...extra });
   const s = reduce([
-    live(at(101, 1, "old a"), at(102, 2, "old b")),
-    // The database stamps the row a moment later, and the new process renumbers it.
+    live(at(101, "01.000001", "old a"), at(102, "02.5", "old b")),
+    // The new process numbers the rows again. Their time does not change.
     live(
-      at(99, 1, "old a", { db_id: 7 }),
-      at(100, 3, "old b", { db_id: 8 }),
-      at(101, 30, "started"),
-      at(102, 31, "ready"),
+      at(99, "01.000001", "old a", { db_id: 7 }),
+      at(100, "02.5", "old b", { db_id: 8 }),
+      at(101, "30.1", "started"),
+      at(102, "31.2", "ready"),
     ),
   ]);
   assert.deepEqual(
@@ -146,60 +145,47 @@ test("lines from a restarted server are kept, and the rows it replays are not re
   // The rows on screen take the ID of their replay, so older logs can be loaded.
   assert.equal(s.beforeId, 7);
   assert.equal(s.hasMore, true);
+});
 
-  // The same text a second later is another line, also when it arrives saved.
-  const repeated = reduce([live(at(101, 1, "retrying")), live(at(102, 2, "retrying", { db_id: 9 }))]);
-  assert.equal(repeated.lines.length, 2);
+test("the same text at another time is another line, also when it arrives saved", () => {
+  const retrying = (seq, ts, extra) => line(seq, { ts, text: "retrying", ...extra });
+  const s = reduce([
+    live(retrying(101, "2026-12-25T10:00:01Z")),
+    live(retrying(100, "2026-12-25T10:00:04Z", { db_id: 9 })),
+    live(retrying(102, "2026-12-25T10:00:04.000001Z")),
+  ]);
+  assert.deepEqual(
+    s.lines.map((l) => l.db_id),
+    [undefined, 9, undefined],
+  );
 });
 
 test("a line replayed after it was saved gives its ID to the row on screen", () => {
-  const s = reduce([
-    live(line(101, { boot: "a" })),
-    live(line(101, { boot: "a", db_id: 7 }), line(102, { boot: "a" })),
-  ]);
+  const s = reduce([live(line(101)), live(line(101, { db_id: 7 }), line(102))]);
   assert.deepEqual(
-    s.lines.map((l) => l.seq),
-    [101, 102],
+    s.lines.map((l) => [l.seq, l.db_id]),
+    [
+      [101, 7],
+      [102, undefined],
+    ],
   );
-  assert.equal(s.lines[0].db_id, 7);
   assert.equal(s.beforeId, 7);
   assert.equal(s.hasMore, true);
 });
 
-test("the same line from two quick restarts is kept twice", () => {
-  const started = (boot) => line(101, { ts: "2026-12-25T10:00:00Z", text: "started", boot });
-  const s = reduce([live(started("a")), live(started("b")), live(started("b"))]);
-  assert.deepEqual(
-    s.lines.map((l) => l.boot),
-    ["a", "b"],
-  );
-});
-
-test("two saved rows that restarts give the same seq are both kept", () => {
-  const ready = (seq, db_id, tag) => line(seq, { ts: "2026-12-25T10:00:00Z", text: "ready", db_id, tag });
-  const s = reduce([live(ready(100, 1, "planner")), live(ready(99, 1, "planner"), ready(100, 2, "worker"))]);
-  assert.deepEqual(
-    s.lines.map((l) => [l.db_id, l.tag]),
-    [
-      [1, "planner"],
-      [2, "worker"],
-    ],
-  );
-});
-
-test("a line and its replay in one batch are shown once", () => {
-  const at = { ts: "2026-12-25T10:00:00Z", text: "old" };
-  const s = reduce([live(line(101, { ...at, boot: "a" }), line(100, { ...at, db_id: 7 }))]);
+test("a line and its saved copy in one batch are shown once", () => {
+  const s = reduce([live(line(101), line(100, { text: "line 101", db_id: 7 }))]);
   assert.equal(s.lines.length, 1);
   assert.equal(s.beforeId, 7);
 });
 
-test("restored replay does not collapse a line with a different tag or level", () => {
-  const at = { ts: "2026-12-25T10:00:00Z", text: "ready" };
+test("older history does not repeat a shown line that has no ID yet", () => {
   const s = reduce([
-    live(line(101, { ...at, boot: "a", tag: "planner", level: "info" })),
-    live(line(100, { ...at, db_id: 7, tag: "worker", level: "info" })),
-    live(line(99, { ...at, db_id: 8, tag: "planner", level: "warn" })),
+    live(line(1), line(2, { db_id: 9 })),
+    { type: "olderLoaded", items: [line(0, { db_id: 7 }), line(1, { db_id: 8 })], hasMore: false },
   ]);
-  assert.equal(s.lines.length, 3);
+  assert.deepEqual(
+    s.lines.map((l) => l.db_id),
+    [7, 8, 9],
+  );
 });

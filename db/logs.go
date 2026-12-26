@@ -18,15 +18,15 @@ type DBLog struct {
 
 // InsertLog appends one log line and returns its auto-assigned id.
 func (d *DB) InsertLog(level, tag, text string) (int64, error) {
-	return d.InsertLogContext(context.Background(), level, tag, text)
+	return d.InsertLogContext(context.Background(), time.Now(), level, tag, text)
 }
 
-// InsertLogContext is InsertLog with a caller-provided context.
-func (d *DB) InsertLogContext(ctx context.Context, level, tag, text string) (int64, error) {
+// InsertLogContext is InsertLog with a caller-provided context and line time.
+func (d *DB) InsertLogContext(ctx context.Context, at time.Time, level, tag, text string) (int64, error) {
 	var id int64
 	err := d.QueryRowContext(ctx,
-		"INSERT INTO server_logs(level,tag,text) VALUES($1,$2,$3) RETURNING id",
-		level, tag, text,
+		"INSERT INTO server_logs(created_at,level,tag,text) VALUES($1,$2,$3,$4) RETURNING id",
+		at, level, tag, text,
 	).Scan(&id)
 	return id, err
 }

@@ -850,8 +850,7 @@ export interface Conversation {
 export interface LogLine {
   seq: number;
   db_id?: number; // server_logs.id; present for DB-persisted lines
-  boot?: string; // server process that printed the line; absent on lines restored from the DB
-  ts: string;
+  ts: string; // when it was printed, to the microsecond; unchanged when restored from the DB
   level: "info" | "warn" | "error";
   tag: string;
   text: string;
