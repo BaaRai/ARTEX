@@ -1090,6 +1090,7 @@ export const api = {
     method = "",
     q = "",
     opts: {
+      taskId?: string;
       body?: string;
       path?: string;
       status?: string;
@@ -1109,6 +1110,7 @@ export const api = {
         (host ? `&host=${encodeURIComponent(host)}` : "") +
         (method && method !== "all" ? `&method=${encodeURIComponent(method)}` : "") +
         (q ? `&q=${encodeURIComponent(q)}` : "") +
+        (opts.taskId ? `&task_id=${encodeURIComponent(opts.taskId)}` : "") +
         (opts.body ? `&body=${encodeURIComponent(opts.body)}` : "") +
         (opts.path ? `&path=${encodeURIComponent(opts.path)}` : "") +
         (opts.status && opts.status !== "all" ? `&status=${encodeURIComponent(opts.status)}` : "") +
@@ -1162,6 +1164,7 @@ export const api = {
       host?: string;
       method?: string;
       q?: string;
+      taskId?: string;
       body?: string;
       path?: string;
       status?: string;
@@ -1179,6 +1182,7 @@ export const api = {
     if (opts.host) qs.set("host", opts.host);
     if (opts.method && opts.method !== "all") qs.set("method", opts.method);
     if (opts.q) qs.set("q", opts.q);
+    if (opts.taskId) qs.set("task_id", opts.taskId);
     if (opts.body) qs.set("body", opts.body);
     if (opts.path) qs.set("path", opts.path);
     if (opts.status && opts.status !== "all") qs.set("status", opts.status);
