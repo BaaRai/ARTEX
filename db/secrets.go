@@ -101,7 +101,7 @@ var (
 	// Sign-in-with-ChatGPT connections: the live access/refresh tokens.
 	colChatGPTAccess  = secretColumn{"chatgpt_connections", "access_token", false, ""}
 	colChatGPTRefresh = secretColumn{"chatgpt_connections", "refresh_token", false, ""}
-	secretColumns      = append([]secretColumn{colLLMKey, colLLMProxy, colLLMHeaders, colMCPEnv, colCredPass, colNotifConfig, colChatBridgeConfig, colToolExec, colEvReqHead, colEvRespHead, colRewriteMatchers, colRewriteActions, colHookMatchers, colHookSource, colHookVerMatchers, colHookVerSource, colProxyPoolAddress, colChatGPTAccess, colChatGPTRefresh}, secretSettingColumns()...)
+	secretColumns     = append([]secretColumn{colLLMKey, colLLMProxy, colLLMHeaders, colMCPEnv, colCredPass, colNotifConfig, colChatBridgeConfig, colToolExec, colEvReqHead, colEvRespHead, colRewriteMatchers, colRewriteActions, colHookMatchers, colHookSource, colHookVerMatchers, colHookVerSource, colProxyPoolAddress, colChatGPTAccess, colChatGPTRefresh}, secretSettingColumns()...)
 )
 
 // secretSettingKeys are the settings stored encrypted, AAD "settings.<key>".

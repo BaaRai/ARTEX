@@ -373,17 +373,10 @@ ensure_desktop_runner_host_roots(){
     return 0
   fi
   info "provisioning the data volume and resolving its host path for the runner..."
-  # Compose interpolates every service's variables while loading the file, even
-  # though only "artex" is targeted below, so artex-runner's required
-  # ARTEX_HOST_WORKSPACE_ROOT/ARTEX_HOST_AUDIT_ROOT must resolve to something for
-  # every compose call in this function; the placeholder is never used (that
-  # service isn't created here).
-  export ARTEX_HOST_WORKSPACE_ROOT=unresolved ARTEX_HOST_AUDIT_ROOT=unresolved
   "${COMPOSE_CMD[@]}" create artex >/dev/null \
     || die "could not provision the named volumes; run '${COMPOSE_CMD[*]} create artex' manually, then rerun"
   local cid vol mountpoint
   cid="$("${COMPOSE_CMD[@]}" ps -a -q artex)"
-  unset ARTEX_HOST_WORKSPACE_ROOT ARTEX_HOST_AUDIT_ROOT
   vol="$(docker inspect -f '{{ range .Mounts }}{{ if eq .Destination "/app/data" }}{{ .Name }}{{ end }}{{ end }}' "$cid")"
   [ -n "$vol" ] || die "could not find the artex service's /app/data volume; inspect manually with 'docker inspect $cid'"
   mountpoint="$(docker volume inspect -f '{{ .Mountpoint }}' "$vol")"

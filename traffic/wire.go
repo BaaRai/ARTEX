@@ -386,8 +386,8 @@ func wireObserverViews(u *url.URL, method, reqHead string, reqBody []byte, respH
 		respHeader.Add(h.Name, h.Value)
 	}
 	return requestView{
-			method: method, url: u, proto: proto, header: reqHeader, rawHost: rawHost, body: reqBody,
-		}, responseView{
-			status: status, header: respHeader, body: respBody,
-		}, true
+		method: method, url: u, proto: proto, header: reqHeader, rawHost: rawHost, body: reqBody,
+	}, responseView{
+		status: status, header: respHeader, body: respBody,
+	}, true
 }

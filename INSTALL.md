@@ -99,13 +99,10 @@ Docker Desktop serves host bind mounts in a way that defeats the agent isolation
 docker compose build artex artex-runner
 docker compose --profile build-only build artex-worker artex-egress-proxy
 # artex-runner bind-mounts worker containers directly on the Docker host, so it needs
-# the exact host-side path backing the "data" named volume; ARTEX_HOST_WORKSPACE_ROOT
-# below is a placeholder (artex-runner isn't created by this command, but Compose
-# still requires the variable to load the file).
-ARTEX_HOST_WORKSPACE_ROOT=x ARTEX_HOST_AUDIT_ROOT=x \
-  docker compose -f docker-compose.yml -f docker-compose.desktop.yml create artex
+# the exact host-side path backing the "data" named volume, resolved once it exists.
+docker compose -f docker-compose.yml -f docker-compose.desktop.yml create artex
 VOL="$(docker inspect -f '{{ range .Mounts }}{{ if eq .Destination "/app/data" }}{{ .Name }}{{ end }}{{ end }}' \
-  "$(ARTEX_HOST_WORKSPACE_ROOT=x ARTEX_HOST_AUDIT_ROOT=x docker compose -f docker-compose.yml -f docker-compose.desktop.yml ps -a -q artex)")"
+  "$(docker compose -f docker-compose.yml -f docker-compose.desktop.yml ps -a -q artex)")"
 MOUNT="$(docker volume inspect -f '{{ .Mountpoint }}' "$VOL")"
 echo "ARTEX_HOST_WORKSPACE_ROOT=${MOUNT}/tasks" >> .env
 echo "ARTEX_HOST_AUDIT_ROOT=${MOUNT}/egress-audit" >> .env

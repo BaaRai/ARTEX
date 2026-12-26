@@ -544,10 +544,7 @@ encrypted secrets, seed the named `keys` and `data` volumes **before the first `
 an empty `keys` volume:
 
 ```bash
-# ARTEX_HOST_*_ROOT is a placeholder here, not a real path: artex-runner (needed below)
-# isn't created by this command, but Compose still requires the variable to load the file.
-ARTEX_HOST_WORKSPACE_ROOT=x ARTEX_HOST_AUDIT_ROOT=x \
-  docker compose -f docker-compose.yml -f docker-compose.desktop.yml create artex
+docker compose -f docker-compose.yml -f docker-compose.desktop.yml create artex
 docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp ./keys/. artex:/app/keys
 docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp ./data/. artex:/app/data
 ```
@@ -559,7 +556,7 @@ and persist it once:
 
 ```bash
 VOL="$(docker inspect -f '{{ range .Mounts }}{{ if eq .Destination "/app/data" }}{{ .Name }}{{ end }}{{ end }}' \
-  "$(ARTEX_HOST_WORKSPACE_ROOT=x ARTEX_HOST_AUDIT_ROOT=x docker compose -f docker-compose.yml -f docker-compose.desktop.yml ps -a -q artex)")"
+  "$(docker compose -f docker-compose.yml -f docker-compose.desktop.yml ps -a -q artex)")"
 MOUNT="$(docker volume inspect -f '{{ .Mountpoint }}' "$VOL")"
 echo "ARTEX_HOST_WORKSPACE_ROOT=${MOUNT}/tasks" >> .env
 echo "ARTEX_HOST_AUDIT_ROOT=${MOUNT}/egress-audit" >> .env

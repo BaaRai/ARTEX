@@ -63,8 +63,8 @@ type Server struct {
 
 	proxyChecks sync.Map // ids of the proxy pool entries being checked
 
-	skillDir    string               // root directory for skill subdirectories
-	jwtKey      []byte               // HS256 signing key loaded from / generated into keyDir/jwt.key
+	skillDir    string                // root directory for skill subdirectories
+	jwtKey      []byte                // HS256 signing key loaded from / generated into keyDir/jwt.key
 	chatgptAuth *chatgptauth.Registry // local Sign in with ChatGPT connections, one per profile
 
 	scrubSecrets bool // drop ARTEX_PG_DSN and the API keys from the environment once read (binary only)

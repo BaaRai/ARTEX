@@ -1331,12 +1331,10 @@ function ProfileSheet({
                   <SelectItem value="anthropic">Anthropic</SelectItem>
                   <SelectItem value="openai">OpenAI (Chat Completions)</SelectItem>
                   <SelectItem value="openai-responses">OpenAI (Responses API)</SelectItem>
-                  <SelectItem
-                    value={CHATGPT_FORMAT}
-                    disabled={!isNew && profile?.format !== CHATGPT_FORMAT}
-                  >
+                  <SelectItem value={CHATGPT_FORMAT} disabled={!isNew && profile?.format !== CHATGPT_FORMAT}>
                     {t("ChatGPT Subscription (Codex){suffix}", {
-                      suffix: !isNew && profile?.format !== CHATGPT_FORMAT ? t(" — create a separate profile instead") : "",
+                      suffix:
+                        !isNew && profile?.format !== CHATGPT_FORMAT ? t(" — create a separate profile instead") : "",
                     })}
                   </SelectItem>
                   <SelectItem value={OPENAI_COMPATIBLE_PRESET}>Custom OpenAI-compatible</SelectItem>
