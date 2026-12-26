@@ -258,6 +258,8 @@ func TestWorkerExtraBindsUnsetIsNil(t *testing.T) {
 func ensureTaskBindsHandler(mounts []mountPair, workerBinds *[]string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case fixedNameInspect(r):
+			http.NotFound(w, r)
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/containers/") && strings.HasSuffix(r.URL.Path, "/json"):
 			_ = json.NewEncoder(w).Encode(map[string]any{"Mounts": mounts})
 		case r.Method == http.MethodGet && r.URL.Path == "/networks":

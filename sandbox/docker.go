@@ -1035,6 +1035,7 @@ func (b *DockerBackend) reclaimNameHolder(ctx context.Context, name string, spec
 		Config struct {
 			Labels map[string]string `json:"Labels"`
 		} `json:"Config"`
+		HostConfig struct{ Binds []string }
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
 		return "", fmt.Errorf("decode conflicting container %s: %w", name, err)
@@ -1053,7 +1054,14 @@ func (b *DockerBackend) reclaimNameHolder(ctx context.Context, name string, spec
 	for k, v := range specLabels {
 		held, labelled := info.Config.Labels[k]
 		if k == LabelInstallation && !labelled {
-			continue // created before the label existed
+			// Created before the label existed: the first bind mount of every
+			// container of a task is that task's own directory.
+			host, _ := spec["HostConfig"].(map[string]any)
+			binds, _ := host["Binds"].([]string)
+			if len(binds) == 0 || !slices.Contains(info.HostConfig.Binds, binds[0]) {
+				return "", errOtherInstallation
+			}
+			continue
 		}
 		if held != v {
 			return "", fmt.Errorf("%w (labels %v)", errForeignNameHolder, info.Config.Labels)
@@ -1878,7 +1886,8 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 	if tc.proxyID == "" || tc.scopeHash != sh || tc.proxyExtraHosts != extraHostsHash {
 		// The old proxy goes first: it must not outlive a failed replacement.
 		tc.retireProxyAddr()
-		if err := b.removeContainerNamed(ctx, proxyName); errors.Is(err, errOtherInstallation) {
+		auditBind := b.hostAuditDir(ctx, taskID) + ":/audit:rw"
+		if err := b.removeContainerNamed(ctx, proxyName, auditBind); err != nil {
 			return nil, err
 		}
 		tc.proxyID = ""
@@ -1946,7 +1955,7 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 				"Memory":         int64(256 << 20),
 				"NanoCpus":       int64(500_000_000),
 				"NetworkMode":    netName,
-				"Binds":          []string{b.hostAuditDir(ctx, taskID) + ":/audit:rw"},
+				"Binds":          []string{auditBind},
 			},
 		}
 		b.applyTaskExtraHosts(proxySpec["HostConfig"].(map[string]any))
@@ -2001,8 +2010,9 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 
 	// Create worker container strictly matching CONTRACT.md §4.
 	if tc.workerID == "" {
-		if err := b.removeContainerNamed(ctx, workerName); err != nil {
-			log.Printf("[runner] remove stale worker %s before create: %v", workerName, err)
+		workspaceBind := b.hostTaskDir(ctx, taskID) + ":/workspace:rw"
+		if err := b.removeContainerNamed(ctx, workerName, workspaceBind); err != nil {
+			return nil, err
 		}
 		proxyURL := fmt.Sprintf("http://%s:%d", proxyName, DefaultProxyPort)
 		socksURL := fmt.Sprintf("socks5h://%s:%d", proxyName, DefaultSocksPort)
@@ -2059,7 +2069,7 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 					WorkerPycachePrefix + "/home/exec": "rw,noexec,nosuid,size=64m," + owner + ",mode=0700",
 				},
 				"Binds": append(
-					[]string{b.hostTaskDir(ctx, taskID) + ":/workspace:rw"},
+					[]string{workspaceBind},
 					b.workerExtraBinds(ctx)...,
 				),
 				"NetworkMode": netName,

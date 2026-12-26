@@ -34,6 +34,7 @@ type fakeProxyDocker struct {
 func newFakeProxyDocker(t *testing.T) (*DockerBackend, *fakeProxyDocker) {
 	root := t.TempDir()
 	b := NewDockerBackend(DockerConfig{WorkspaceRoot: root, AuditRoot: root})
+	b.installID = testInstallation
 	f := &fakeProxyDocker{nets: dockerNets}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -49,7 +50,15 @@ func newFakeProxyDocker(t *testing.T) (*DockerBackend, *fakeProxyDocker) {
 				"Driver": "bridge", "Options": fakeIsolatedBridgeOptions(), "Labels": map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: "n1"}})
 		case "GET /networks/egress-net":
 			_, _ = w.Write([]byte(`{}`))
-		case "DELETE /containers/artex-egress-n1":
+		case "GET /containers/artex-egress-n1/json":
+			if f.creates == f.removes {
+				http.NotFound(w, r)
+				return
+			}
+			writeHolder(w, "egress-n1")
+		case "GET /containers/artex-worker-n1/json":
+			http.NotFound(w, r)
+		case "DELETE /containers/egress-n1":
 			f.removes++
 		case "POST /containers/create":
 			var spec struct{ Env []string }
@@ -175,7 +184,7 @@ func TestDockerProxyNeverListFailsClosed(t *testing.T) {
 			t.Errorf("networks %q: Exec with a new scope succeeded", nets)
 		}
 		f.mu.Lock()
-		if f.creates != 1 || f.removes != 2 {
+		if f.creates != 1 || f.removes != 1 {
 			t.Errorf("networks %q: %d proxies created, %d removed; want the first removed and no second", nets, f.creates, f.removes)
 		}
 		f.mu.Unlock()

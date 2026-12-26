@@ -20,6 +20,8 @@ type denyDocker struct {
 func (f *denyDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p := r.URL.Path
 	switch {
+	case fixedNameInspect(r):
+		http.NotFound(w, r)
 	case r.Method == http.MethodGet && p == "/networks":
 		_ = json.NewEncoder(w).Encode([]map[string]any{
 			{"Name": DefaultEgressNet, "Driver": "bridge", "IPAM": map[string]any{"Config": []map[string]string{{"Subnet": "172.30.0.0/24", "Gateway": "172.30.0.1"}}}},

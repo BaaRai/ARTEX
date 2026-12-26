@@ -226,11 +226,12 @@ func TestMCPLostCreateResponseRetainsOnlyOwnedContainer(t *testing.T) {
 				case "/containers/create":
 					_, _ = w.Write([]byte(`{"Id":`)) // daemon created it; response was truncated
 				case "/containers/" + mcpContainerName("t1", "fixture") + "/json":
-					_ = json.NewEncoder(w).Encode(map[string]any{"Id": "created-mcp", "Config": map[string]any{"Labels": map[string]string{LabelManagedBy: owner, LabelTask: "t1", LabelComponent: componentMCP, labelMCPName: "fixture"}}})
+					_ = json.NewEncoder(w).Encode(map[string]any{"Id": "created-mcp", "Config": map[string]any{"Labels": map[string]string{LabelManagedBy: owner, LabelInstallation: testInstallation, LabelTask: "t1", LabelComponent: componentMCP, labelMCPName: "fixture"}}})
 				default:
 					f.ServeHTTP(w, r)
 				}
 			}))
+			b.installID = testInstallation
 			tc := seedMCP(t, b)
 			m := tc.mcps["fixture"]
 			m.id = ""

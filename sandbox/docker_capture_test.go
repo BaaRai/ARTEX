@@ -47,6 +47,8 @@ type captureWorker struct {
 func (f *captureDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p := r.URL.Path
 	switch {
+	case fixedNameInspect(r):
+		http.NotFound(w, r)
 	case r.Method == http.MethodGet && p == "/networks":
 		nets := []map[string]any{
 			{"Name": "egress-net", "Driver": "bridge", "IPAM": map[string]any{"Config": []map[string]string{{"Subnet": "172.30.0.0/24", "Gateway": "172.30.0.1"}}}},

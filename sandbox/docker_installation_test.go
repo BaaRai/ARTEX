@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -48,7 +49,9 @@ func (d *sharedDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		http.NotFound(w, r)
 	case d.inspect[name] != nil:
-		_ = json.NewEncoder(w).Encode(map[string]any{"Config": map[string]any{"Labels": d.inspect[name]}})
+		_ = json.NewEncoder(w).Encode(map[string]any{"Id": "id-of-" + name, "Config": map[string]any{"Labels": d.inspect[name]}})
+	case fixedNameInspect(r):
+		http.NotFound(w, r)
 	case d.selfCode != 0:
 		w.WriteHeader(d.selfCode)
 	default:
@@ -63,6 +66,19 @@ func ownedBy(installation, task, component string) map[string]string {
 		l[LabelInstallation] = installation
 	}
 	return l
+}
+
+// fixedNameInspect reports an inspect of the fixed name of a worker or proxy,
+// which a real engine answers with 404 while nothing holds the name.
+func fixedNameInspect(r *http.Request) bool {
+	return r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/json") &&
+		(strings.HasPrefix(r.URL.Path, "/containers/artex-egress-") || strings.HasPrefix(r.URL.Path, "/containers/artex-worker-"))
+}
+
+// writeHolder answers such an inspect with a container of testInstallation.
+func writeHolder(w http.ResponseWriter, id string) {
+	_ = json.NewEncoder(w).Encode(map[string]any{"Id": id, "Config": map[string]any{
+		"Labels": map[string]string{LabelManagedBy: ManagedByRunner, LabelInstallation: testInstallation}}})
 }
 
 func TestInstallationID(t *testing.T) {
@@ -167,10 +183,10 @@ func TestTwoInstallationsShareATaskID(t *testing.T) {
 	}
 
 	d.removed = nil
-	if err := b.removeContainerNamed(t.Context(), "artex-egress-7"); !errors.Is(err, errOtherInstallation) {
+	if err := b.removeContainerNamed(t.Context(), "artex-egress-7", ""); !errors.Is(err, errOtherInstallation) {
 		t.Errorf("remove the other proxy by name: %v", err)
 	}
-	if err := b.removeContainerNamed(t.Context(), "artex-egress-9"); err != nil {
+	if err := b.removeContainerNamed(t.Context(), "artex-egress-9", ""); err != nil {
 		t.Errorf("remove by a name nobody else holds: %v", err)
 	}
 	if _, err := b.ensureTask(t.Context(), "7", nil, nil, nil); !errors.Is(err, errOtherInstallation) {
@@ -179,8 +195,135 @@ func TestTwoInstallationsShareATaskID(t *testing.T) {
 	if name := b.tasks["7"].netName; name != "" {
 		t.Errorf("a delete of task 7 would remove the network %q", name)
 	}
-	if slices.ContainsFunc(d.removed, func(p string) bool { return p != "/containers/artex-egress-9" }) {
+	if len(d.removed) != 0 {
 		t.Errorf("removed %v of the other installation", d.removed)
+	}
+}
+
+// The container that holds a fixed name goes by its ID, and only once an
+// inspect has shown whose it is. Everything but a 404 is an error that removes
+// nothing: the name could be another installation's.
+func TestRemoveContainerNamedNeedsAnInspect(t *testing.T) {
+	const bind = "/srv/a/data/egress-audit/7:/audit:rw"
+	holder := func(labels map[string]string, binds ...string) string {
+		raw, _ := json.Marshal(map[string]any{"Id": "holder", "Config": map[string]any{"Labels": labels}, "HostConfig": map[string]any{"Binds": binds}})
+		return string(raw)
+	}
+	for _, tc := range []struct {
+		name    string
+		code    int // of the inspect; 0 drops the connection
+		body    string
+		removed bool
+		want    string // in the error, "" for none
+	}{
+		{"nothing holds it", 404, `{}`, false, ""},
+		{"own", 200, holder(ownedBy(testInstallation, "7", ComponentProxy)), true, ""},
+		{"from before the label, own directory", 200, holder(ownedBy("", "7", ComponentProxy), "/x:/y", bind), true, ""},
+		{"from before the label, other directory", 200, holder(ownedBy("", "7", ComponentProxy), "/srv/b/data/egress-audit/7:/audit:rw"), false, errOtherInstallation.Error()},
+		{"other installation", 200, holder(ownedBy("installation-b", "7", ComponentProxy), bind), false, errOtherInstallation.Error()},
+		{"not the runner's", 200, holder(nil, bind), false, errForeignNameHolder.Error()},
+		{"unavailable", 503, `{}`, false, "HTTP 503"},
+		{"server error", 500, `{}`, false, "HTTP 500"},
+		{"broken answer", 200, `{"Id":`, false, "inspect container"},
+		{"no ID", 200, `{}`, false, "no container ID"},
+		{"connection lost", 0, "", false, "inspect container"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var removed []string
+			b := newFakeDockerBackend(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodDelete {
+					mu.Lock()
+					removed = append(removed, r.URL.Path)
+					mu.Unlock()
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+				if tc.code == 0 {
+					panic(http.ErrAbortHandler)
+				}
+				w.WriteHeader(tc.code)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			b.installID = testInstallation
+			err := b.removeContainerNamed(t.Context(), "artex-egress-7", bind)
+			if (err == nil) != (tc.want == "") || (err != nil && !strings.Contains(err.Error(), tc.want)) {
+				t.Errorf("error %v, want %q", err, tc.want)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if want := []string{"/containers/holder"}; tc.removed != slices.Equal(removed, want) || (!tc.removed && len(removed) != 0) {
+				t.Errorf("removed %v, want the holder by ID: %v", removed, tc.removed)
+			}
+		})
+	}
+}
+
+// Both callers stop at a failed inspect: the command fails, nothing is removed
+// or created under the name, and the next command works.
+func TestCommandFailsWhileItsContainerNamesCannotBeInspected(t *testing.T) {
+	for _, name := range []string{"artex-egress-7", "artex-worker-7"} {
+		t.Run(name, func(t *testing.T) {
+			f := &captureDocker{}
+			var down atomic.Bool
+			down.Store(true)
+			b, _ := newCaptureBackend(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if down.Load() && r.URL.Path == "/containers/"+name+"/json" {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				f.ServeHTTP(w, r)
+			}), "")
+			b.installID = testInstallation
+			if _, err := b.ensureTask(t.Context(), "7", nil, nil, nil); err == nil || !strings.Contains(err.Error(), "HTTP 503") {
+				t.Fatalf("ensureTask = %v, want the failed inspect", err)
+			}
+			proxies, workers, removed := f.snapshot()
+			if len(removed) != 0 || len(workers) != 0 || (name == "artex-egress-7" && len(proxies) != 0) {
+				t.Errorf("removed %v, created %d proxies and %d workers after the failed inspect", removed, len(proxies), len(workers))
+			}
+			down.Store(false)
+			if _, err := b.ensureTask(t.Context(), "7", nil, nil, nil); err != nil {
+				t.Fatalf("the next command: %v", err)
+			}
+			if proxies, workers, _ := f.snapshot(); len(proxies) != 1 || len(workers) != 1 {
+				t.Errorf("%d proxies and %d workers, want one each", len(proxies), len(workers))
+			}
+		})
+	}
+}
+
+// A create that hits a container from before the label reclaims the name only
+// from this installation's own.
+func TestCreateConflictWithAnUnlabelledHolder(t *testing.T) {
+	const bind = "/srv/a/data/tasks/7:/workspace:rw"
+	for held, reclaimed := range map[string]bool{bind: true, "/srv/b/data/tasks/7:/workspace:rw": false} {
+		creates, removed := 0, []string(nil)
+		var mu sync.Mutex
+		b := newFakeDockerBackend(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			defer mu.Unlock()
+			switch r.Method {
+			case http.MethodPost:
+				if creates++; creates == 1 {
+					w.WriteHeader(http.StatusConflict)
+					return
+				}
+				_, _ = w.Write([]byte(`{"Id":"new"}`))
+			case http.MethodGet:
+				_ = json.NewEncoder(w).Encode(map[string]any{"Id": "old", "Config": map[string]any{"Labels": ownedBy("", "7", componentMCP)}, "HostConfig": map[string]any{"Binds": []string{held}}})
+			case http.MethodDelete:
+				removed = append(removed, r.URL.Path)
+				w.WriteHeader(http.StatusNoContent)
+			}
+		}))
+		_, err := b.createContainer(t.Context(), "artex-mcp-7", map[string]any{
+			"Labels": ownedBy(testInstallation, "7", componentMCP), "HostConfig": map[string]any{"Binds": []string{bind}}})
+		mu.Lock()
+		if (err == nil) != reclaimed || (len(removed) == 1) != reclaimed {
+			t.Errorf("holder with %s: error %v, removed %v, want reclaimed=%v", held, err, removed, reclaimed)
+		}
+		mu.Unlock()
 	}
 }
 

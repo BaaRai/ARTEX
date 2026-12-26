@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"slices"
 )
 
 // LabelInstallation tells the containers and task networks of ARTEX
@@ -75,25 +76,47 @@ func (b *DockerBackend) ofOtherInstallation(ctx context.Context, labels map[stri
 }
 
 // removeContainerNamed removes the container that holds one of a task's fixed
-// names, unless it is another installation's: task IDs repeat between them.
-func (b *DockerBackend) removeContainerNamed(ctx context.Context, name string) error {
+// names, by its ID, if this installation created it. bind is the bind mount of
+// the task's own directory that such a container has. Only a 404 proves that
+// nothing holds the name: any other failed inspect is an error and removes
+// nothing, since task IDs repeat between installations.
+func (b *DockerBackend) removeContainerNamed(ctx context.Context, name, bind string) error {
 	resp, err := b.dockerDo(ctx, http.MethodGet, "/containers/"+url.PathEscape(name)+"/json", nil)
-	if err == nil {
-		defer drainClose(resp)
-		var info struct {
-			Config struct{ Labels map[string]string }
-		}
-		if resp.StatusCode == http.StatusOK && json.NewDecoder(resp.Body).Decode(&info) == nil {
-			other, err := b.ofOtherInstallation(ctx, info.Config.Labels)
-			if err != nil {
-				return err
-			}
-			if other {
-				return fmt.Errorf("container %s: %w", name, errOtherInstallation)
-			}
-		}
+	if err != nil {
+		return fmt.Errorf("inspect container %s before removal: %w", name, err)
 	}
-	return b.removeContainer(ctx, name)
+	defer drainClose(resp)
+	if resp.StatusCode == http.StatusNotFound {
+		return nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("inspect container %s before removal: HTTP %d", name, resp.StatusCode)
+	}
+	var info struct {
+		ID         string `json:"Id"`
+		Config     struct{ Labels map[string]string }
+		HostConfig struct{ Binds []string }
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
+		return fmt.Errorf("inspect container %s before removal: %w", name, err)
+	}
+	if info.ID == "" {
+		return fmt.Errorf("inspect container %s before removal: the answer has no container ID", name)
+	}
+	if info.Config.Labels[LabelManagedBy] != ManagedByRunner {
+		return fmt.Errorf("container %s: %w", name, errForeignNameHolder)
+	}
+	if info.Config.Labels[LabelInstallation] == "" {
+		// From before the label: its bind mount names the installation.
+		if !slices.Contains(info.HostConfig.Binds, bind) {
+			return fmt.Errorf("container %s: %w", name, errOtherInstallation)
+		}
+	} else if other, err := b.ofOtherInstallation(ctx, info.Config.Labels); err != nil {
+		return err
+	} else if other {
+		return fmt.Errorf("container %s: %w", name, errOtherInstallation)
+	}
+	return b.removeContainer(ctx, info.ID)
 }
 
 // attributedTaskIDs lists the tracked tasks that are known to be this

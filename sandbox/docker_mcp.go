@@ -280,8 +280,8 @@ func (b *DockerBackend) ensureMCP(ctx context.Context, tc *taskContainers, name 
 				Config struct{ Labels map[string]string } `json:"Config"`
 			}
 			if resp.StatusCode == 200 && json.NewDecoder(resp.Body).Decode(&info) == nil && info.Config.Labels[LabelManagedBy] == ManagedByRunner && info.Config.Labels[LabelTask] == tc.taskID && info.Config.Labels[LabelComponent] == componentMCP && info.Config.Labels[labelMCPName] == name {
-				if owner := info.Config.Labels[LabelInstallation]; owner != "" && owner != installation {
-					return "", err
+				if info.Config.Labels[LabelInstallation] != installation {
+					return "", err // the failed create gave its container the label
 				}
 				m.id, m.fingerprint = info.ID, info.Config.Labels[labelMCPConfig]
 			}
