@@ -58,6 +58,7 @@ func TestMCPFindingRetestListingPG(t *testing.T) {
 	testUser, err := pg.CreateUser(db.NewUser{
 		Username:     "mcp-retest-" + sfx,
 		PasswordHash: string(hash),
+		Roles:        []string{"viewer"}, // both tools only read
 	})
 	if err != nil || testUser == nil {
 		t.Fatalf("CreateUser: user=%v err=%v", testUser, err)
