@@ -1,0 +1,516 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Artex — simple security checks</title>
+<style>
+:root{
+  --bg:#080e1a; --panel:#0f1930; --panel2:#121f3a; --line:#1e2c4a; --text:#e7eefb;
+  --muted:#93a7c6; --accent:#3b82f6; --accent2:#22d3ee; --ok:#22c55e; --warn:#f59e0b;
+  --bad:#ef4444; --radius:14px;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{
+  font-family:"Segoe UI",system-ui,-apple-system,sans-serif;background:
+  radial-gradient(1100px 520px at 12% -10%,#12294d 0%,transparent 60%),
+  radial-gradient(900px 420px at 105% 0%,#0b2f45 0%,transparent 55%),var(--bg);
+  color:var(--text);min-height:100%;font-size:16px;
+}
+a{color:var(--accent2);text-decoration:none}
+header{
+  display:flex;align-items:center;gap:18px;padding:18px 34px;border-bottom:1px solid var(--line);
+  background:rgba(8,14,26,.72);backdrop-filter:blur(10px);position:sticky;top:0;z-index:20;
+}
+.logo{width:38px;height:38px;border-radius:11px;display:grid;place-items:center;
+  background:linear-gradient(135deg,#2563eb,#0ea5e9);font-weight:800;font-size:19px;
+  box-shadow:0 6px 20px rgba(37,99,235,.35)}
+.brand h1{font-size:18px;margin:0;letter-spacing:.2px}
+.brand p{margin:2px 0 0;font-size:12.5px;color:var(--muted)}
+nav{display:flex;gap:6px;margin-left:auto}
+nav button{
+  background:transparent;border:1px solid transparent;color:var(--muted);padding:10px 15px;
+  border-radius:10px;font-size:14px;cursor:pointer;
+}
+nav button:hover{color:var(--text);background:#12203a}
+nav button.active{color:#fff;background:#16274a;border-color:var(--line)}
+.pill{font-size:11.5px;padding:4px 10px;border-radius:99px;background:#16305a;color:#bfdbfe;white-space:nowrap}
+.pill.ok{background:#0f3d24;color:#86efac}
+main{max-width:1120px;margin:0 auto;padding:30px 24px 80px}
+section.view{display:none} section.view.active{display:block;animation:fade .25s ease}
+@keyframes fade{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+h2.title{font-size:24px;margin:4px 0 6px;letter-spacing:.2px}
+p.sub{color:var(--muted);margin:0 0 22px;font-size:15px;line-height:1.6;max-width:760px}
+.group-title{font-size:13px;text-transform:uppercase;letter-spacing:.8px;color:#7ea6d8;margin:24px 0 10px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:14px}
+.card{
+  background:linear-gradient(180deg,var(--panel2),var(--panel));border:1px solid var(--line);
+  border-radius:var(--radius);padding:18px 18px 16px;cursor:pointer;transition:.18s;position:relative;
+}
+.card:hover{transform:translateY(-2px);border-color:#2f4d7d;box-shadow:0 12px 26px rgba(0,0,0,.35)}
+.card.sel{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent),0 12px 26px rgba(37,99,235,.25)}
+.card h3{margin:0 0 7px;font-size:16px;display:flex;align-items:center;gap:8px;padding-right:76px}
+.card p{margin:0;color:var(--muted);font-size:13.5px;line-height:1.55}
+.card .est{margin-top:12px;font-size:12px;color:#7ea6d8;display:flex;justify-content:space-between;gap:8px}
+.badge-rec{position:absolute;top:14px;right:14px;font-size:10.5px;padding:3px 8px;border-radius:99px;
+  background:#0f3d24;color:#86efac;border:1px solid #1d6b3c}
+.form{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);
+  padding:24px;margin-top:26px}
+.summary{background:#0c1830;border:1px solid #22344f;border-radius:12px;padding:14px 16px;margin-bottom:20px}
+.summary strong{font-size:16px}
+.summary p{margin:5px 0 0;color:var(--muted);font-size:13.5px;line-height:1.55}
+label{display:block;font-size:13px;color:var(--muted);margin:0 0 7px;font-weight:500}
+label.big{font-size:14.5px;color:var(--text)}
+input[type=text],select{
+  width:100%;background:#0a1426;border:1px solid #22344f;color:var(--text);border-radius:10px;
+  padding:14px 14px;font-size:15px;outline:none;
+}
+input[type=text]:focus,select:focus{border-color:var(--accent)}
+.row{display:grid;grid-template-columns:1.6fr 1fr;gap:16px}
+.hint{font-size:12.5px;color:var(--muted);margin:7px 0 0;line-height:1.5}
+.checkline{display:flex;gap:11px;align-items:flex-start;margin:18px 0 6px;font-size:14.5px;
+  color:var(--text);cursor:pointer;line-height:1.5}
+.checkline input{margin-top:3px;width:17px;height:17px;accent-color:var(--accent);cursor:pointer}
+.btn{
+  background:linear-gradient(135deg,#2563eb,#0ea5e9);color:#fff;border:0;border-radius:11px;
+  padding:14px 26px;font-size:15px;font-weight:600;cursor:pointer;display:inline-block;
+}
+.btn:disabled{opacity:.4;cursor:not-allowed}
+.btn.ghost{background:#152442;border:1px solid var(--line);color:var(--text);font-weight:500}
+.btn.smallbtn{padding:8px 14px;font-size:13px;border-radius:9px}
+.btn.danger{background:#7f1d1d;border:1px solid #b91c1c}
+.startrow{display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-top:16px}
+.note{font-size:12.5px;color:var(--muted);margin-top:14px;line-height:1.6}
+details.adv{margin-top:22px;border-top:1px solid var(--line);padding-top:14px}
+details.adv summary{cursor:pointer;font-size:13px;color:var(--muted)}
+details.adv summary:hover{color:var(--text)}
+.warnbox{background:#2a1d07;border:1px solid #6b4a12;color:#fcd34d;border-radius:10px;
+  padding:11px 14px;font-size:13px;margin-top:12px;line-height:1.5}
+.toolbar{display:flex;gap:10px;align-items:center;margin:0 0 14px;flex-wrap:wrap}
+.toolbar input{max-width:340px}
+table{width:100%;border-collapse:collapse;background:var(--panel);border-radius:12px;overflow:hidden}
+th,td{padding:12px 14px;text-align:left;font-size:13px;border-bottom:1px solid #16233c;vertical-align:top}
+th{color:var(--muted);font-weight:500;font-size:11.5px;text-transform:uppercase;letter-spacing:.5px}
+tr:last-child td{border-bottom:0}
+.tag{font-size:11px;padding:3px 9px;border-radius:99px;background:#1c2f52;color:#b9d2f2;white-space:nowrap}
+.tag.ok{background:#0f3d24;color:#86efac}.tag.bad{background:#3d1414;color:#fca5a5}
+.tag.warn{background:#3a2a08;color:#fcd34d}
+.joblist{display:flex;flex-direction:column;gap:11px}
+.job{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px 18px;
+  display:flex;gap:16px;align-items:center;cursor:pointer}
+.job:hover{border-color:#2f4d7d}
+.job .t{font-weight:600;font-size:15px;margin-bottom:3px}
+.job .meta{font-size:12.5px;color:var(--muted);line-height:1.5}
+.job .right{margin-left:auto;display:flex;gap:9px;align-items:center;flex-wrap:wrap;justify-content:flex-end}
+.log{background:#060c17;border:1px solid var(--line);border-radius:12px;padding:14px;
+  font-family:Consolas,"Cascadia Mono",monospace;font-size:12px;line-height:1.5;white-space:pre-wrap;
+  max-height:440px;overflow:auto;color:#c9d7ee}
+.steps2{display:flex;flex-direction:column;gap:10px;margin:16px 0}
+.step2{display:flex;gap:12px;align-items:flex-start;padding:10px 12px;border:1px solid #17253f;
+  border-radius:10px;background:#0c1729}
+.num{width:26px;height:26px;border-radius:50%;display:grid;place-items:center;background:#1b2f52;
+  font-size:12px;color:#bfdbfe;flex:0 0 auto}
+.step2.done .num{background:#14532d;color:#86efac}
+.step2.running .num{background:#1d4ed8;color:#fff}
+.step2.problem .num{background:#7f1d1d;color:#fecaca}
+.stepname{font-size:14px;font-weight:600}
+.stepstate{font-size:12.5px;color:var(--muted);margin-top:3px}
+.progress{height:9px;background:#13223d;border-radius:99px;overflow:hidden;margin:12px 0 6px}
+.progress .bar{height:100%;width:0;background:linear-gradient(90deg,#2563eb,#22d3ee);transition:width .4s}
+.small{font-size:12.5px;color:var(--muted)}
+.spacer{height:16px}
+ul.clean{margin:8px 0 0 18px;padding:0;color:var(--muted);font-size:14px;line-height:1.8}
+.hide{display:none!important}
+details.tech{margin-top:16px}
+details.tech summary{cursor:pointer;color:var(--muted);font-size:13px}
+details.tech summary:hover{color:var(--text)}
+.reportbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:18px}
+</style>
+</head>
+<body>
+<header>
+  <div class="logo">A</div>
+  <div class="brand">
+    <h1>Artex security checks</h1>
+    <p>Simple, local checks for websites, code and apps</p>
+  </div>
+  <nav>
+    <button data-view="scan" class="active">Start a check</button>
+    <button data-view="jobs">My reports</button>
+    <button data-view="about">Help &amp; safety</button>
+    <button data-view="tools">Advanced</button>
+  </nav>
+  <span id="health" class="pill">starting…</span>
+</header>
+
+<main>
+  <section class="view active" id="view-scan">
+    <h2 class="title">What would you like to check?</h2>
+    <p class="sub">Choose the option that matches what you have. All built-in checks are read-only:
+      they look for problems but do not change anything on the target. If you are not sure,
+      start with <strong>Quick website check</strong>.</p>
+    <div id="profiles"></div>
+
+    <div class="form">
+      <div class="summary" id="selSummary"><strong>Pick a check above</strong></div>
+      <label class="big" id="targetLabel">Website address</label>
+      <input id="target" type="text" placeholder="https://example.com" autocomplete="off" spellcheck="false">
+      <p class="hint" id="targetHint">Include https:// if the site uses it.</p>
+
+      <label class="checkline">
+        <input type="checkbox" id="authChk">
+        <span>I own this system, or I have written permission from its owner to test it.</span>
+      </label>
+      <p class="hint">Security testing without permission is illegal in most countries. Every check is
+        recorded in a local log with its target and time.</p>
+
+      <div class="startrow">
+        <button class="btn" id="startBtn" onclick="startScan()">Start check</button>
+        <span class="small" id="startHint">Choose a check, enter the target and tick the permission box.</span>
+      </div>
+
+      <details class="adv">
+        <summary>Advanced options (for IT staff)</summary>
+        <div class="spacer"></div>
+        <div class="row">
+          <div>
+            <label>Custom wordlist (optional)</label>
+            <input id="wordlist" type="text" placeholder="D:\artex\wordlists\seclists\Discovery\Web-Content\common.txt">
+          </div>
+          <div>
+            <label>Extra arguments (optional)</label>
+            <input id="extra" type="text" placeholder="only for expert use">
+          </div>
+        </div>
+        <div class="spacer"></div>
+        <label>Run a single tool instead of a check</label>
+        <select id="expertTool"><option value="">(none — use the selected check)</option></select>
+        <div class="warnbox hide" id="expertWarn">Expert mode runs one tool directly. Some tools are intrusive
+          (sqlmap, commix, XSStrike, Hydra, AD/cloud enumeration). Only use them on systems you are
+          explicitly authorized to attack.</div>
+      </details>
+
+      <p class="note">The console listens on 127.0.0.1 only. You can close this tab while a check runs;
+        results are saved under <code>artex-ui\reports</code>.</p>
+    </div>
+  </section>
+
+  <section class="view" id="view-jobs">
+    <h2 class="title">My reports</h2>
+    <p class="sub">Open the <strong>simple report</strong> first: it explains the result in plain language.
+      The technical report is there for your IT team.</p>
+    <div class="joblist" id="joblist"><p class="small">No checks yet. Start one from “Start a check”.</p></div>
+    <div id="jobDetail" class="hide">
+      <div class="spacer"></div>
+      <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+        <h2 class="title" id="detailTitle" style="margin:0"></h2>
+        <span class="pill" id="detailStatus"></span>
+        <button class="btn ghost smallbtn" id="backBtn" onclick="closeDetail()">Back to reports</button>
+        <button class="btn ghost smallbtn" id="cancelBtn" onclick="cancelJob()">Stop check</button>
+      </div>
+      <div class="progress"><div class="bar" id="detailBar"></div></div>
+      <p class="small" id="detailProgress">Starting…</p>
+      <div class="steps2" id="detailSteps"></div>
+      <div id="reportBar" class="reportbar hide">
+        <a class="btn" id="simpleReportBtn" href="#" target="_blank" rel="noopener">Read the simple report</a>
+        <a class="btn ghost smallbtn" id="reportBtn" href="#" target="_blank" rel="noopener">Technical report (IT)</a>
+      </div>
+      <details class="tech">
+        <summary>Technical log</summary>
+        <div class="spacer"></div>
+        <div class="log" id="detailLog"></div>
+      </details>
+    </div>
+  </section>
+
+  <section class="view" id="view-tools">
+    <h2 class="title">Advanced: installed tools</h2>
+    <p class="sub">Everything was installed under <code>D:\artex</code> without administrator rights.
+      Tools marked “blocked by Windows” are refused by Windows Application Control (Smart App Control)
+      and need signing or a policy change.</p>
+    <div class="toolbar"><input id="toolFilter" type="text" placeholder="Filter tools…" oninput="renderTools()">
+      <span class="small" id="toolCount"></span></div>
+    <table><thead><tr><th>Tool</th><th>Category</th><th>Status</th><th>Version / note</th></tr></thead>
+      <tbody id="toolsBody"></tbody></table>
+  </section>
+
+  <section class="view" id="view-about">
+    <h2 class="title">Help, safety and limits</h2>
+    <p class="sub">This page explains what the console needs and what it deliberately leaves out.</p>
+    <div class="grid" style="grid-template-columns:1fr 1fr">
+      <div class="form"><h3 style="margin-top:0;font-size:16px">Permissions</h3>
+        <ul class="clean" id="permList"></ul></div>
+      <div class="form"><h3 style="margin-top:0;font-size:16px">Guardrails</h3>
+        <ul class="clean" id="safetyList"></ul></div>
+    </div>
+    <div class="form" style="margin-top:14px"><h3 style="margin-top:0;font-size:16px">Scope</h3>
+      <p class="note">This console runs open-source assessment tools. It does not guarantee coverage,
+        and scanner output can contain false positives and false negatives. Treat the result as a first
+        pass, then have a qualified person validate anything important. Only test systems you own or are
+        contracted to test.</p>
+    </div>
+    <div class="form" style="margin-top:14px"><h3 style="margin-top:0;font-size:16px">How a check works</h3>
+      <ul class="clean">
+        <li>Choose the check that matches your target and type its address or folder.</li>
+        <li>The console runs a few open-source tools in order and records everything locally.</li>
+        <li>When it finishes you get two reports: a plain-language summary and a technical one.</li>
+        <li>Start with the plain-language report. It lists what needs attention and what to do next.</li>
+      </ul>
+    </div>
+  </section>
+</main>
+
+<script>
+const $ = s => document.querySelector(s);
+const state = { profiles: [], tools: [], selected: null, job: null, offset: 0, timer: null,
+                plainByName: {} };
+
+const GROUPS = [
+  ['website', 'A live website or web service'],
+  ['code', 'Source code on this computer'],
+  ['app', 'A phone app (Android .apk file)'],
+  ['server', 'A server, IP address or container image'],
+  ['domain', 'A domain name'],
+  ['other', 'Other checks'],
+];
+
+const TARGET_LABELS = {
+  url: ['Website address', 'Include https:// if the site uses it.'],
+  domain: ['Domain name', 'Just the domain, for example example.com.'],
+  host: ['Server address or IP', 'For example 192.168.1.10 or server.example.com.'],
+  path: ['Folder or file on this computer', 'For example C:\\projects\\my-app or C:\\app.apk.'],
+  image: ['Container image name', 'For example nginx:latest.'],
+};
+
+const STATUS_TEXT = {
+  queued: 'Waiting to start', running: 'Running', done: 'Finished', cancelled: 'Stopped',
+  error: 'Failed', timeout: 'Timed out',
+};
+const STEP_TEXT = {
+  pending: 'waiting', running: 'in progress', done: 'done',
+  'finished-with-errors': 'finished with warnings', error: 'problem', timeout: 'timed out',
+  skipped: 'skipped', cancelled: 'stopped',
+};
+const STEP_CLASS = { done: 'done', running: 'running', error: 'problem', timeout: 'problem' };
+
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  if (!r.ok) { let m = await r.text(); throw new Error(m); }
+  return r.headers.get('content-type')?.includes('json') ? r.json() : r.text();
+}
+
+function esc(s){ return String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+function friendlyStatus(s){ return STATUS_TEXT[s] || s; }
+
+async function loadProfiles(){
+  state.profiles = await api('/api/profiles');
+  state.plainByName = {};
+  state.profiles.forEach(p => { state.plainByName[p.name] = p.plain_name || p.name; });
+  let html = '';
+  GROUPS.forEach(([key, label]) => {
+    const list = state.profiles.filter(p => (p.group || 'other') === key);
+    if (!list.length) return;
+    html += `<div class="group-title">${esc(label)}</div><div class="grid">`;
+    html += list.map(p => `
+      <div class="card" data-id="${p.id}" onclick="selectProfile('${p.id}')">
+        ${p.recommended ? '<span class="badge-rec">Recommended</span>' : ''}
+        <h3>${esc(p.plain_name || p.name)}</h3>
+        <p>${esc(p.plain_desc || p.desc)}</p>
+        <div class="est"><span>Takes ${esc(p.est)}</span><span>${esc((TARGET_LABELS[p.target] || ['target'])[0])}</span></div>
+      </div>`).join('');
+    html += '</div>';
+  });
+  $('#profiles').innerHTML = html;
+  const first = state.profiles.find(p => p.recommended) || state.profiles[0];
+  if (first) selectProfile(first.id);
+}
+
+function selectProfile(id){
+  state.selected = state.profiles.find(p => p.id === id);
+  document.querySelectorAll('.card').forEach(c => c.classList.toggle('sel', c.dataset.id === id));
+  const p = state.selected;
+  $('#selSummary').innerHTML = `<strong>${esc(p.plain_name || p.name)}</strong>
+    <p>${esc(p.plain_desc || p.desc)}</p>`;
+  const tl = TARGET_LABELS[p.target] || ['Target', 'Enter the target to check.'];
+  $('#targetLabel').textContent = tl[0];
+  $('#targetHint').textContent = tl[1];
+  $('#target').placeholder = p.example || '';
+  updateStart();
+}
+
+async function loadTools(){
+  state.tools = await api('/api/tools');
+  const sel = $('#expertTool');
+  const groups = {};
+  state.tools.forEach(t => { (groups[t.category_label] ||= []).push(t); });
+  sel.innerHTML = '<option value="">(none — use the selected check)</option>' + Object.entries(groups).map(([g, ts]) =>
+    `<optgroup label="${esc(g)}">${ts.map(t => `<option value="${t.id}" ${t.available?'':'disabled'}>${esc(t.name)}${t.available?'':' — unavailable'}${t.risk==='active'?' ⚠ active':''}</option>`).join('')}</optgroup>`).join('');
+  renderTools();
+}
+
+function renderTools(){
+  const q = ($('#toolFilter').value || '').toLowerCase();
+  const rows = state.tools.filter(t => (t.name + t.category + t.desc).toLowerCase().includes(q));
+  $('#toolsBody').innerHTML = rows.map(t => {
+    const status = t.blocked ? '<span class="tag bad">blocked by Windows</span>'
+      : t.available ? '<span class="tag ok">ready</span>' : '<span class="tag bad">not installed</span>';
+    return `<tr><td><strong>${esc(t.name)}</strong><div class="small">${esc(t.desc)}</div></td>
+      <td><span class="tag">${esc(t.category_label)}</span></td><td>${status}</td>
+      <td class="small">${esc(t.version)}</td></tr>`;
+  }).join('');
+  $('#toolCount').textContent = `${rows.length} of ${state.tools.length} tools`;
+}
+
+function updateStart(){
+  const target = $('#target').value.trim();
+  const ready = $('#authChk').checked && !!target && !!(state.selected || $('#expertTool').value);
+  $('#startBtn').disabled = !ready;
+  if (!state.selected && !$('#expertTool').value) $('#startHint').textContent = 'Choose a check above.';
+  else if (!target) $('#startHint').textContent = 'Enter the target to check.';
+  else if (!$('#authChk').checked) $('#startHint').textContent = 'Tick the permission box to continue.';
+  else $('#startHint').textContent = 'Ready when you are.';
+}
+
+async function startScan(){
+  const expert = $('#expertTool').value;
+  const body = {
+    profile: expert ? '' : state.selected.id,
+    target: $('#target').value.trim(),
+    authorization: $('#authChk').checked,
+    wordlist: $('#wordlist').value.trim(),
+    extra: $('#extra').value.trim(),
+    tool: expert
+  };
+  try {
+    const r = await api('/api/scan', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
+    await refreshJobs();
+    showView('jobs'); openJob(r.job);
+  } catch (e) {
+    alert('Could not start the check: ' + e.message);
+  }
+}
+
+async function refreshJobs(){
+  const jobs = await api('/api/jobs');
+  $('#joblist').innerHTML = jobs.length ? jobs.map(j => {
+    const name = state.plainByName[j.profile] || j.profile;
+    const fin = j.status === 'done' || j.status === 'cancelled';
+    const cls = j.status==='done'?'ok':j.status==='running'||j.status==='queued'?'warn':j.status==='cancelled'?'bad':'';
+    return `<div class="job" onclick="openJob('${j.id}')">
+      <div>
+        <div class="t">${esc(name)}</div>
+        <div class="meta">${esc(j.target)} · ${esc(j.created)}</div>
+      </div>
+      <div class="right">
+        <span class="tag ${cls}">${esc(friendlyStatus(j.status))}</span>
+        ${fin ? `<a class="btn smallbtn" href="/api/jobs/${j.id}/report-simple" target="_blank" rel="noopener"
+                   onclick="event.stopPropagation()">Read report</a>` : ''}
+        <span class="small" style="font-family:Consolas,monospace">${j.id}</span>
+      </div>
+    </div>`;
+  }).join('') : '<p class="small">No checks yet. Start one from “Start a check”.</p>';
+  return jobs;
+}
+
+function showView(v){
+  document.querySelectorAll('nav button').forEach(b => b.classList.toggle('active', b.dataset.view === v));
+  document.querySelectorAll('.view').forEach(s => s.classList.toggle('active', s.id === 'view-' + v));
+  if (v === 'jobs') refreshJobs();
+}
+document.querySelectorAll('nav button').forEach(b => b.onclick = () => showView(b.dataset.view));
+
+async function openJob(id){
+  clearTimeout(state.timer);
+  state.job = id; state.offset = 0;
+  $('#joblist').classList.add('hide');
+  $('#jobDetail').classList.remove('hide');
+  $('#detailLog').textContent = '';
+  const j = await api('/api/jobs/' + id);
+  const name = state.plainByName[j.profile] || j.profile;
+  $('#detailTitle').textContent = name + ' → ' + j.target;
+  tickJob();
+}
+
+function closeDetail(){
+  clearTimeout(state.timer);
+  state.job = null;
+  $('#jobDetail').classList.add('hide');
+  $('#joblist').classList.remove('hide');
+  refreshJobs();
+}
+
+async function tickJob(){
+  if (!state.job) return;
+  try {
+    const j = await api('/api/jobs/' + state.job);
+    const tools = {};
+    state.tools.forEach(t => { tools[t.id] = t.plain || t.name; });
+    $('#detailStatus').textContent = friendlyStatus(j.status);
+    $('#cancelBtn').classList.toggle('hide', !['queued','running'].includes(j.status));
+    const fin = j.status === 'done' || j.status === 'cancelled';
+    $('#reportBar').classList.toggle('hide', !fin);
+    $('#reportBtn').href = '/api/jobs/' + state.job + '/report';
+    $('#simpleReportBtn').href = '/api/jobs/' + state.job + '/report-simple';
+
+    const finished = j.steps.filter(s => !['pending','running'].includes(s.status)).length;
+    const pct = j.steps.length ? Math.round(finished * 100 / j.steps.length) : 0;
+    $('#detailBar').style.width = pct + '%';
+    $('#detailProgress').textContent = fin
+      ? (j.status === 'cancelled' ? 'Check stopped.' : 'Check finished. Open the simple report first.')
+      : `${finished} of ${j.steps.length} steps finished`;
+
+    $('#detailSteps').innerHTML = j.steps.map((s, i) => {
+      const c = s.counts || {};
+      const total = (c.critical||0) + (c.high||0) + (c.medium||0) + (c.cve||0);
+      return `<div class="step2 ${STEP_CLASS[s.status] || ''}">
+        <div class="num">${i + 1}</div>
+        <div>
+          <div class="stepname">${esc(tools[s.tool] || s.tool)}</div>
+          <div class="stepstate">${esc(STEP_TEXT[s.status] || s.status)}${total ? ' · possible issues noted: ' + total : ''}${s.note ? ' · ' + esc(s.note) : ''}</div>
+        </div></div>`;
+    }).join('');
+
+    const log = await api('/api/jobs/' + state.job + '/log?offset=' + state.offset);
+    if (log.text) {
+      const el = $('#detailLog');
+      el.textContent += log.text; el.scrollTop = el.scrollHeight;
+      state.offset = log.size;
+    }
+    if (!fin) state.timer = setTimeout(tickJob, 1500);
+    else refreshJobs();
+  } catch(e) { state.timer = setTimeout(tickJob, 3000); }
+}
+
+async function cancelJob(){
+  if (!state.job) return;
+  await api('/api/jobs/' + state.job + '/cancel', {method:'POST'});
+}
+
+async function loadAbout(){
+  const a = await api('/api/about');
+  $('#permList').innerHTML = a.permissions.map(x => `<li>${esc(x)}</li>`).join('');
+  $('#safetyList').innerHTML = a.safety.map(x => `<li>${esc(x)}</li>`).join('');
+}
+
+async function health(){
+  try { const h = await api('/api/health');
+    $('#health').textContent = `Ready · ${h.available}/${h.tools} tools`;
+    $('#health').className = 'pill ok';
+  } catch(e) { $('#health').textContent = 'Console offline'; $('#health').className = 'pill'; }
+}
+
+$('#target').addEventListener('input', updateStart);
+$('#authChk').addEventListener('change', updateStart);
+$('#expertTool').addEventListener('change', () => {
+  $('#expertWarn').classList.toggle('hide', !$('#expertTool').value);
+  updateStart();
+});
+
+(async function init(){
+  await Promise.all([loadProfiles(), loadTools(), loadAbout(), health()]);
+  setInterval(health, 30000);
+})();
+</script>
+</body>
+</html>
