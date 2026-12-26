@@ -42,10 +42,11 @@ func TestAdvisorHoldsACallThatWouldRun(t *testing.T) {
 	g := New()
 	adv := &testAdvisor{hold: true}
 	ctx := WithAdvisor(context.Background(), adv.advise)
-	if block, msg := pre(g, ctx, "WebFetch", fetchApp); !block || msg != heldByTest {
+	want := "[PLATFORM_BLOCK]" + " " + heldByTest
+	if block, msg := pre(g, ctx, "WebFetch", fetchApp); !block || msg != want {
 		t.Fatalf("block=%v msg=%q, want the hold of the advisor", block, msg)
 	}
-	if audit := g.Audit(); len(audit) != 1 || audit[0].Action != "block" || audit[0].Reason != heldByTest {
+	if audit := g.Audit(); len(audit) != 1 || audit[0].Action != "block" || audit[0].Reason != want {
 		t.Fatalf("audit = %+v, want the hold as a single block row", audit)
 	}
 
@@ -82,7 +83,10 @@ func TestAdvisorNeverSeesABlockedCall(t *testing.T) {
 	}})
 	g := NewWithInterceptor(ic)
 	block, msg := pre(g, WithAdvisor(context.Background(), adv.advise), "Bash", `{"command":"nmap -sV x"}`)
-	if !block || msg != systemBlockMessage("no nmap") {
+	wantMsg := strings.Replace(systemBlockMessage("no nmap"),
+		"[ARTEX platform control, not target defense] ",
+		"[ARTEX platform control, not target defense] "+string(causeRuleBlocked)+" ", 1)
+	if !block || msg != wantMsg {
 		t.Fatalf("deny rule: block=%v msg=%q", block, msg)
 	}
 
@@ -124,7 +128,7 @@ func TestAdvisorComesAfterTheTargetGate(t *testing.T) {
 	g.gate = gate
 	ctx := WithAdvisor(gateOn(context.Background(), "7", time.Minute), advise)
 
-	if block, msg := pre(g, ctx, "WebFetch", fetchApp); !block || msg != heldByTest {
+	if block, msg := pre(g, ctx, "WebFetch", fetchApp); !block || msg != "[PLATFORM_BLOCK]"+" "+heldByTest {
 		t.Fatalf("pinned target: block=%v msg=%q, want the hold", block, msg)
 	}
 	if !slices.Equal(order, []string{"gate", "advisor"}) {
@@ -182,7 +186,7 @@ func TestAdvisorIsNotAskedAboutAnApprovedAsk(t *testing.T) {
 	if adv.asked() != 0 {
 		t.Fatal("the advisor was asked about a call a person approved")
 	}
-	if block, msg := pre(guard, ctx, "Bash", `{"command":"id"}`); !block || msg != heldByTest || adv.asked() != 1 {
+	if block, msg := pre(guard, ctx, "Bash", `{"command":"id"}`); !block || msg != "[PLATFORM_BLOCK]"+" "+heldByTest || adv.asked() != 1 {
 		t.Fatalf("unmatched call: block=%v msg=%q asked=%d, want the hold", block, msg, adv.asked())
 	}
 }

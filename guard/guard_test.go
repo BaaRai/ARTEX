@@ -240,12 +240,12 @@ func TestDenyRuleReasonIsCapped(t *testing.T) {
 	if !block {
 		t.Fatal("the deny rule did not block")
 	}
-	limit := maxBlockReasonRunes + utf8.RuneCountInString(systemBlockMessage("")+" …(truncated)")
+	limit := maxBlockReasonRunes + utf8.RuneCountInString(string(causeRuleBlocked)+" "+systemBlockMessage("")+" …(truncated)")
 	if n := utf8.RuneCountInString(msg); n > limit {
 		t.Fatalf("message has %d runes, want at most %d", n, limit)
 	}
 	if !utf8.ValidString(msg) ||
-		!strings.HasPrefix(msg, "[ARTEX platform control, not target defense] This call was intercepted by the platform. Reason: ") ||
+		!strings.HasPrefix(msg, "[ARTEX platform control, not target defense] "+string(causeRuleBlocked)+" This call was intercepted by the platform. Reason: ") ||
 		!strings.HasSuffix(msg, strings.Repeat("日", maxBlockReasonRunes)+" …(truncated). This operation is forbidden.") {
 		t.Errorf("capped message lost its framing or guidance: %q...%q", msg[:120], msg[len(msg)-120:])
 	}
@@ -270,6 +270,14 @@ func TestTargetBlockReasonIsCapped(t *testing.T) {
 	}
 }
 
+// codedSystemBlock is what the model sees for a platform block whose decision
+// carries a typed cause: the banner first, then the code, then the prose.
+func codedSystemBlock(reason string, cause blockCause) string {
+	return strings.Replace(systemBlockMessage(reason),
+		"[ARTEX platform control, not target defense] ",
+		"[ARTEX platform control, not target defense] "+string(cause)+" ", 1)
+}
+
 // A reason within the cap passes through byte for byte.
 func TestShortBlockReasonUnchanged(t *testing.T) {
 	for _, s := range []string{"", "Destructive command rejected", strings.Repeat("日", maxBlockReasonRunes)} {
@@ -280,6 +288,9 @@ func TestShortBlockReasonUnchanged(t *testing.T) {
 	if got, want := systemBlockMessage("Destructive command rejected"),
 		"[ARTEX platform control, not target defense] This call was intercepted by the platform. Reason: Destructive command rejected. This operation is forbidden."; got != want {
 		t.Errorf("systemBlockMessage = %q, want %q", got, want)
+	}
+	if got := BlockMessage("Destructive command rejected"); !strings.Contains(got, "[PLATFORM_BLOCK]") {
+		t.Errorf("BlockMessage lost the platform code: %q", got)
 	}
 	res := intercept.TargetResult{Code: intercept.TargetDenied, Host: "app.example.com", Port: 443, Reason: "the request was denied"}
 	if got, want := TargetBlockMessage(res),

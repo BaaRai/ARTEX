@@ -981,3 +981,16 @@ func TestValidatePlanningWaitRejectsEveryQuotedPlatformVoiceConstant(t *testing.
 		}
 	}
 }
+
+func TestFramingAcceptsOptionalTypedCode(t *testing.T) {
+	banner := "[ARTEX platform control, not target defense] "
+	for _, claim := range []string{
+		banner + "[LEASE_BLOCKED] This call was intercepted by the platform. Reason: lease held.",
+		banner + "This call was intercepted by the platform. Reason: lease held.",
+	} {
+		frame, _, body := stripPlatformFraming(claim)
+		if frame != "intercept_reason" || !strings.Contains(body, "lease held") {
+			t.Errorf("claim %q framed as %q body %q", claim, frame, body)
+		}
+	}
+}

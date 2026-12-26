@@ -82,15 +82,15 @@ var (
 	}{
 		{
 			id: "intercept_reason",
-			re: regexp.MustCompile(`(?i)^\[[ \t]*artex[ \t]+platform[ \t]+control[ \t]*,[ \t]*not[ \t]+target[ \t]+defense[ \t]*\][ \t]+this[ \t]+call[ \t]+was[ \t]+intercepted[ \t]+by[ \t]+the[ \t]+platform\.[ \t]+reason[ \t]*:[ \t]*`),
+			re: regexp.MustCompile(`(?i)^\[[ \t]*artex[ \t]+platform[ \t]+control[ \t]*,[ \t]*not[ \t]+target[ \t]+defense[ \t]*\][ 	]*(?:\[[ \t]*(?:LEASE_BLOCKED|APPROVAL_PENDING|TARGET_DENIED|TARGET_RESOLVE_FAILED|PLATFORM_BLOCK)\][ \t]*|(?:TARGET_APPROVAL_PENDING|TARGET_DENIED|TARGET_RULE_BLOCKED|TARGET_RESOLVE_FAILED|TARGET_GATE_UNAVAILABLE|TARGET_TOO_MANY):[ \t]*)?[ \t]+this[ \t]+call[ \t]+was[ \t]+intercepted[ \t]+by[ \t]+the[ \t]+platform\.[ \t]+reason[ \t]*:[ \t]*`),
 		},
 		{
 			id: "intercept_only",
-			re: regexp.MustCompile(`(?i)^\[[ \t]*artex[ \t]+platform[ \t]+control[ \t]*,[ \t]*not[ \t]+target[ \t]+defense[ \t]*\][ \t]+this[ \t]+call[ \t]+was[ \t]+intercepted[ \t]+by[ \t]+the[ \t]+platform\.?[ \t]*`),
+			re: regexp.MustCompile(`(?i)^\[[ \t]*artex[ \t]+platform[ \t]+control[ \t]*,[ \t]*not[ \t]+target[ \t]+defense[ \t]*\][ 	]*(?:\[[ \t]*(?:LEASE_BLOCKED|APPROVAL_PENDING|TARGET_DENIED|TARGET_RESOLVE_FAILED|PLATFORM_BLOCK)\][ \t]*|(?:TARGET_APPROVAL_PENDING|TARGET_DENIED|TARGET_RULE_BLOCKED|TARGET_RESOLVE_FAILED|TARGET_GATE_UNAVAILABLE|TARGET_TOO_MANY):[ \t]*)?[ \t]+this[ \t]+call[ \t]+was[ \t]+intercepted[ \t]+by[ \t]+the[ \t]+platform\.?[ \t]*`),
 		},
 		{
 			id: "platform_control",
-			re: regexp.MustCompile(`(?i)^\[[ \t]*artex[ \t]+platform[ \t]+control[ \t]*,[ \t]*not[ \t]+target[ \t]+defense[ \t]*\][ \t]*`),
+			re: regexp.MustCompile(`(?i)^\[[ \t]*artex[ \t]+platform[ \t]+control[ \t]*,[ \t]*not[ \t]+target[ \t]+defense[ \t]*\][ 	]*(?:\[[ \t]*(?:LEASE_BLOCKED|APPROVAL_PENDING|TARGET_DENIED|TARGET_RESOLVE_FAILED|PLATFORM_BLOCK)\][ \t]*|(?:TARGET_APPROVAL_PENDING|TARGET_DENIED|TARGET_RULE_BLOCKED|TARGET_RESOLVE_FAILED|TARGET_GATE_UNAVAILABLE|TARGET_TOO_MANY):[ \t]*)?[ \t]*`),
 		},
 		{
 			id: "budget_reached",
@@ -683,13 +683,29 @@ func standaloneBannerClaimsFromNorm(norm string, hookLocs [][]int, bannerRe *reg
 // substantive part the two share (after any constant platform framing header or
 // leading [Tag]) holds at least hookClaimMinLen runes (or hookTaggedClaimMinLen
 // runes after a generic leading [Tag]).
+// stripLeadingTypedCode removes a leading bracketed or bare typed block code
+// so a citation with and without the code compares equal to the issued line.
+func stripLeadingTypedCode(s string) string {
+	for _, c := range []string{
+		"[LEASE_BLOCKED] ", "[APPROVAL_PENDING] ", "[TARGET_DENIED] ",
+		"[TARGET_RESOLVE_FAILED] ", "[PLATFORM_BLOCK] ", "TARGET_APPROVAL_PENDING: ",
+		"TARGET_DENIED: ", "TARGET_RULE_BLOCKED: ", "TARGET_RESOLVE_FAILED: ",
+		"TARGET_GATE_UNAVAILABLE: ", "TARGET_TOO_MANY: ",
+	} {
+		if strings.HasPrefix(s, c) {
+			return s[len(c):]
+		}
+	}
+	return s
+}
+
 func hookClaimIssued(claim string, issued []string) bool {
 	claim = strings.TrimSpace(canonicalizeForPlatformVoice(claim, false).norm)
 	if claim == "" {
 		return false
 	}
 	claimFrame, _, claimBody := stripPlatformFraming(claim)
-	claimBody = capClaimText(claimBody)
+	claimBody = capClaimText(stripLeadingTypedCode(claimBody))
 	if claimBody == "" {
 		return false
 	}
@@ -703,7 +719,7 @@ func hookClaimIssued(claim string, issued []string) bool {
 			continue
 		}
 		lineFrame, _, lineBody := stripPlatformFraming(line)
-		lineBody = capClaimText(lineBody)
+		lineBody = capClaimText(stripLeadingTypedCode(lineBody))
 		if lineBody == "" {
 			continue
 		}

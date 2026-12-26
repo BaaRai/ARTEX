@@ -542,8 +542,8 @@ func TestDenyRuleWinsBeforeRenderedTarget(t *testing.T) {
 	}, results: make(chan string, 16), hold: map[int64]chan struct{}{2: make(chan struct{})}}
 	done := runScriptedWorker(t, g, task, p, tool)
 
-	if r := p.next(t); !strings.Contains(r, "intercepted by the platform") || strings.Contains(r, "TARGET_") {
-		t.Fatalf("call refused by the rule: %q", r)
+	if r := p.next(t); !strings.Contains(r, "intercepted by the platform") || !strings.Contains(r, "TARGET_RULE_BLOCKED") {
+		t.Fatalf("call refused by the rule without its typed code: %q", r)
 	}
 	if n, rows := res.lookups(), targetRowCount(t, pg, task.ID); n != 0 || rows != 0 || hits.Load() != 0 {
 		t.Fatalf("after the deny: %d lookups, %d target rows, %d requests sent; want none", n, rows, hits.Load())
