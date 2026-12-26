@@ -429,7 +429,7 @@ func envBool(name string, def bool) bool {
 // export succeeded, so a failed run cannot hand the caller a partial list.
 func runExportEgressGuardScope(tasksCSV string, out io.Writer) int {
 	var taskIDs []int64
-	for _, part := range strings.Split(tasksCSV, ",") {
+	for part := range strings.SplitSeq(tasksCSV, ",") {
 		part = strings.TrimSpace(part)
 		if part == "" {
 			continue

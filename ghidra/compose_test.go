@@ -38,7 +38,7 @@ func TestComposeOverlayConfigHasInternalNetworkAndHardening(t *testing.T) {
 			t.Errorf("docker-compose.ghidra.yml missing %q", needle)
 		}
 	}
-	for _, line := range strings.Split(text, "\n") {
+	for line := range strings.SplitSeq(text, "\n") {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "- /home" || strings.HasPrefix(trimmed, "- /home:") {
 			t.Errorf("docker-compose.ghidra.yml must not mount /home tmpfs (masks /home/ghidra): %q", trimmed)

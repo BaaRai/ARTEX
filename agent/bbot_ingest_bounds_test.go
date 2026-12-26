@@ -77,7 +77,7 @@ func TestParseBbotBoundsTheFreeText(t *testing.T) {
 // A file may not contribute an unbounded number of events.
 func TestParseBbotCapsTheEventCount(t *testing.T) {
 	var buf bytes.Buffer
-	for i := 0; i < maxBbotEvents+25; i++ {
+	for i := range maxBbotEvents + 25 {
 		buf.WriteString(bbotLine(t, map[string]any{"type": "DNS_NAME", "scope_distance": 0, "host": "h" + strconv.Itoa(i) + ".example"}))
 	}
 	in, err := parseBbotJSONL(bytes.NewReader(buf.Bytes()))
@@ -111,7 +111,7 @@ func TestParseBbotOrdinaryFile(t *testing.T) {
 // bounds as the parser it wraps.
 func TestReadBbotJSONLBoundsTheFile(t *testing.T) {
 	var buf bytes.Buffer
-	for i := 0; i < maxBbotEvents+7; i++ {
+	for i := range maxBbotEvents + 7 {
 		buf.WriteString(bbotLine(t, map[string]any{"type": "DNS_NAME", "scope_distance": 0, "host": "h" + strconv.Itoa(i) + ".example"}))
 	}
 	buf.WriteString(`{"type":"FINDING","scope_distance":0,"host":"a.example","data":"` + strings.Repeat("A", maxBbotLineBytes+1) + `"}` + "\n")

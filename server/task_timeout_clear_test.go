@@ -18,6 +18,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	pgdb "github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/jackc/pgx/v5"
 )
@@ -206,7 +207,7 @@ func TestClearTaskTimeoutHTTPHandler(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("deadline coordinator did not exit after timeout removal")
 	}
-	if got := m.TaskStatus(task.ID); isTerminalStatus(got) {
+	if got := m.TaskStatus(task.ID); pgdb.IsTerminal(got) {
 		t.Fatalf("task settled as %q after timeout removal", got)
 	}
 
@@ -436,7 +437,7 @@ func TestTaskTimeoutClearDuringSettle(t *testing.T) {
 		if s.engine.isSettling(task.ID) {
 			t.Fatal("task entered settling after DELETE won")
 		}
-		if got := m.TaskStatus(task.ID); isTerminalStatus(got) {
+		if got := m.TaskStatus(task.ID); pgdb.IsTerminal(got) {
 			t.Fatalf("task became terminal (%q) after DELETE won", got)
 		}
 		taskIDNum, _ := strconv.ParseInt(task.ID, 10, 64)
@@ -686,19 +687,15 @@ func TestTaskTimeoutClearConcurrentDoubleDelete(t *testing.T) {
 
 	recs := make([]*httptest.ResponseRecorder, 2)
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		recs[0] = doDeleteTimeout(h, tok, task.ID)
-	}()
+	})
 	waitForPGLockWaiter(t, m.pg, "%SET timeout_seconds = 0%")
 
 	// Second DELETE enters while the first holds the row lock (TimeoutSeconds is still 600).
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		recs[1] = doDeleteTimeout(h, tok, task.ID)
-	}()
+	})
 	time.Sleep(50 * time.Millisecond)
 
 	if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {

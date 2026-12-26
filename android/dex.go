@@ -288,7 +288,7 @@ func (d *dexFile) u32(off uint64) (uint32, bool) {
 // dexULEB128 reads one unsigned LEB128 value of at most five bytes.
 func dexULEB128(data []byte, off uint64) (uint32, uint64, bool) {
 	var v uint32
-	for i := uint(0); i < 5; i++ {
+	for i := range uint(5) {
 		if off >= uint64(len(data)) {
 			return 0, off, false
 		}
@@ -406,10 +406,7 @@ func (st *codeAnchorScan) methodDescriptor(d *dexFile, idx uint32) string {
 		}
 		n = readN
 	}
-	params := n
-	if params > dexMaxParameters {
-		params = dexMaxParameters
-	}
+	params := min(n, dexMaxParameters)
 	st.work -= 1 + int(params)*anchorStringCost
 	var sb strings.Builder
 	sb.WriteByte('(')

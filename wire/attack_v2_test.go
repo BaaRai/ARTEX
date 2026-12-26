@@ -16,7 +16,7 @@ import (
 
 func TestBuildRaceBucketsMinorityFirstAndDispersion(t *testing.T) {
 	var attempts []RawHTTPResult
-	for i := 0; i < 158; i++ {
+	for i := range 158 {
 		attempts = append(attempts, RawHTTPResult{
 			StatusCode: 200, Headers: []Header{{Name: "Content-Type", Value: "text/plain"}, {Name: "X-Test", Value: "yes"}},
 			Body: []byte("ok"), DurationMS: int64(10 + i%3), ExchangeID: fmt.Sprintf("1700000000-%04d", i+1),
@@ -67,7 +67,7 @@ func scriptConnServer(t *testing.T, total int, respond func(n int, data []byte) 
 	got := make([]string, 0, total)
 	go func() {
 		defer close(done)
-		for i := 0; i < total; i++ {
+		for i := range total {
 			conn, err := ln.Accept()
 			if err != nil {
 				return
@@ -418,7 +418,7 @@ func TestDesyncProbeSendCheckPostDialAndAbortsRemainingVariants(t *testing.T) {
 	acceptDone := make(chan struct{})
 	go func() {
 		defer close(acceptDone)
-		for i := 0; i < 4; i++ {
+		for i := range 4 {
 			c, err := ln.Accept()
 			if err != nil {
 				return
@@ -533,7 +533,7 @@ func TestReadDesyncResponsesSlowFollowerAndPartialErrorPropagation(t *testing.T)
 		defer ln.Close()
 		var wg sync.WaitGroup
 		go func() {
-			for i := 0; i < 2; i++ {
+			for i := range 2 {
 				c, err := ln.Accept()
 				if err != nil {
 					return
@@ -622,7 +622,7 @@ func TestReadDesyncResponsesSlowFollowerAndPartialErrorPropagation(t *testing.T)
 		done := make(chan struct{})
 		var wg sync.WaitGroup
 		go func() {
-			for i := 0; i < 2; i++ {
+			for i := range 2 {
 				c, err := ln.Accept()
 				if err != nil {
 					return

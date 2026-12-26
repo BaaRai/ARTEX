@@ -1286,17 +1286,10 @@ func findingPayloadStatus(n *db.Node) string {
 	return strings.ToLower(strings.TrimSpace(st))
 }
 
-// findingTriageBlocksGoal is true when the finding's triage label says it is
-// not a vulnerability to close a goal on. Delegates to db.FindingStatusInvalidatesGoal
-// so prove_goal and DB goal-reopen logic share one list and cannot drift (#269).
-func findingTriageBlocksGoal(status string) bool {
-	return db.FindingStatusInvalidatesGoal(status)
-}
-
 func countActionableFindings(nodes []*db.Node) int {
 	n := 0
 	for _, node := range nodes {
-		if !findingTriageBlocksGoal(findingPayloadStatus(node)) {
+		if !db.FindingStatusInvalidatesGoal(findingPayloadStatus(node)) {
 			n++
 		}
 	}
@@ -1949,7 +1942,7 @@ func (t *ToolSet) validateGoalEvidenceNode(ctx context.Context, goal int64, evid
 	}
 	if evidenceNode.Kind == db.KindFinding {
 		triage := findingPayloadStatus(evidenceNode)
-		if findingTriageBlocksGoal(triage) {
+		if db.FindingStatusInvalidatesGoal(triage) {
 			return fmt.Sprintf("prove_goal refused: finding %d has status %q, and a false_positive, duplicate, or ignored finding never proves a goal. Goal %d stays open: prove it with a confirmed finding or with an observed fact.", ev, triage, goal), nil
 		}
 		// A finding closes a goal only when server-side verification confirms at least
@@ -3549,10 +3542,7 @@ func (t *ToolSet) waitForLease() actool.CoreTool {
 			}
 			maxWait := intercept.DefaultLeaseWait
 			if a.MaxWaitS > 0 {
-				maxWait = time.Duration(a.MaxWaitS) * time.Second
-				if maxWait > intercept.MaxLeaseWait {
-					maxWait = intercept.MaxLeaseWait
-				}
+				maxWait = min(time.Duration(a.MaxWaitS)*time.Second, intercept.MaxLeaseWait)
 			}
 			res := sg.WaitForMutationLease(ctx, taskID, host, intentID, maxWait, 250*time.Millisecond)
 			return jsonResult(res)

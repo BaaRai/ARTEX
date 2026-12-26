@@ -138,7 +138,7 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		return false, "", err
 	}
 	var reason string
-	for attempt := 0; attempt < 2; attempt++ {
+	for attempt := range 2 {
 		var met bool
 		met, reason, err = p.planOnce(ctx, taskID, as, ts, goal, triggers, hooks, emit)
 		if parentCtx.Err() != nil {
@@ -154,8 +154,7 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 			err = ctx.Err()
 			break
 		}
-		var veto *FrontierCompletenessVetoError
-		if errors.As(err, &veto) {
+		if veto, ok := errors.AsType[*FrontierCompletenessVetoError](err); ok {
 			if attempt == 1 {
 				// Defensive bound: never loop past one retry per round, and do
 				// not stall cells whose guidance was never delivered yet.
@@ -209,8 +208,7 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	state := "retrying"
 	next := now.Add(30 * time.Second)
 	var nextPtr *time.Time = &next
-	var empty *PlanningNoProgressError
-	if errors.As(err, &empty) {
+	if empty, ok := errors.AsType[*PlanningNoProgressError](err); ok {
 		state = "stalled"
 		switch {
 		case empty.TimedOut:

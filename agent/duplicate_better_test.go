@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -211,13 +212,7 @@ func TestRetestTrafficAttributionInNonSandboxMode(t *testing.T) {
 	}
 	env := proxyEnvForTaskID(tr.ProxyAddr(), tr.CACertPath(), recordingProxyTaskID(ctx, nil))
 	wantProxy := tr.TaskProxyURL(tr.ProxyAddr(), "retest-42", true)
-	foundProxy := false
-	for _, kv := range env {
-		if kv == "HTTP_PROXY="+wantProxy {
-			foundProxy = true
-			break
-		}
-	}
+	foundProxy := slices.Contains(env, "HTTP_PROXY="+wantProxy)
 	if !foundProxy {
 		t.Fatalf("proxyEnvForTaskID did not carry retest TaskProxyURL %q: %v", wantProxy, env)
 	}

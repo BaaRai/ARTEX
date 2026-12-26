@@ -12,6 +12,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	pgdb "github.com/Autumn-27/artex/db"
 )
 
 // Task-level timeout coordinator (see docs/task-timeout-and-settle-design.md §4/§8.5).
@@ -322,7 +323,7 @@ func (e *Engine) deadlineCoordinatorOwned(ctx context.Context, t *Task, owner an
 		if !e.ownsCoordStarted(t.ID, owner) {
 			return
 		}
-		if isTerminalStatus(e.m.TaskStatus(t.ID)) {
+		if pgdb.IsTerminal(e.m.TaskStatus(t.ID)) {
 			return // already finished (goals met / failed) — nothing to time out
 		}
 		snap := t.lifecycleSnapshot()
@@ -372,7 +373,7 @@ func (e *Engine) tryBeginDeadlineSettle(t *Task) (owner any, start bool, retry b
 	mu.Lock()
 	defer mu.Unlock()
 
-	if e.m != nil && isTerminalStatus(e.m.TaskStatus(t.ID)) {
+	if e.m != nil && pgdb.IsTerminal(e.m.TaskStatus(t.ID)) {
 		return nil, false, false
 	}
 	snap := t.lifecycleSnapshot()
@@ -418,7 +419,7 @@ func (e *Engine) settleTaskMarked(ctx context.Context, t *Task, budget bool, own
 		// Clear the barrier on every return path once the task is terminal, even
 		// if the terminal write reported an error after another writer committed
 		// the terminal state.
-		if e.m != nil && isTerminalStatus(e.m.TaskStatus(t.ID)) {
+		if e.m != nil && pgdb.IsTerminal(e.m.TaskStatus(t.ID)) {
 			e.clearSettling(t.ID, owner)
 		}
 	}()
@@ -535,7 +536,7 @@ func (e *Engine) runFinalPlannerRound(ctx context.Context, t *Task, budget bool,
 		if sleepCtx(ctx, deadlinePollInterval) {
 			return false
 		}
-		if isTerminalStatus(e.m.TaskStatus(t.ID)) {
+		if pgdb.IsTerminal(e.m.TaskStatus(t.ID)) {
 			return false
 		}
 		if e.IsDeleting(t.ID) {

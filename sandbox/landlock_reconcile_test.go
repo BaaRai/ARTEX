@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -41,9 +42,7 @@ func runDockerModeReconcile(t *testing.T, label, mode string, wantReplace, failC
 	b.cfg.Landlock = mode
 	labels := func(component string, extra map[string]string) map[string]string {
 		m := map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: "t1", LabelComponent: component}
-		for k, v := range extra {
-			m[k] = v
-		}
+		maps.Copy(m, extra)
 		return m
 	}
 	workerExtra := map[string]string{}

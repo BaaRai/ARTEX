@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -80,10 +81,8 @@ func isBlockedDialIP(ip net.IP) bool {
 	if addr, ok := netip.AddrFromSlice(ip); ok && managementnet.IsMetadata(addr) {
 		return true
 	}
-	for _, m := range metadataIPs {
-		if ip.Equal(m) {
-			return true
-		}
+	if slices.ContainsFunc(metadataIPs, ip.Equal) {
+		return true
 	}
 	return ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
 		ip.IsInterfaceLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast()

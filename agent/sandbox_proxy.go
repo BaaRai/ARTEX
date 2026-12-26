@@ -96,10 +96,6 @@ func isSandboxProxy(taskID int64, raw string) bool {
 	return key == entry.name || entry.addrs[key]
 }
 
-func isADBEndpoint(v string) bool {
-	return intercept.IsADBEndpoint(v)
-}
-
 // sandboxProxyHosts returns the addresses the runner last reported for a task's
 // sandbox egress proxy. A retired address is dropped once a response reports
 // the new one, since another container on the task network may then hold it;
@@ -119,7 +115,7 @@ func sandboxProxyHosts(taskID int64) []string {
 }
 
 func notSandboxProxy(taskID int64, v string) string {
-	if isSandboxProxy(taskID, v) || isADBEndpoint(v) {
+	if isSandboxProxy(taskID, v) || intercept.IsADBEndpoint(v) {
 		return ""
 	}
 	return v

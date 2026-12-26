@@ -692,8 +692,7 @@ func mapDialErrorToSOCKS5Reply(err error) byte {
 	if _, blocked := intercept.IsTargetBlocked(err); blocked {
 		return socks5RepNotAllowed
 	}
-	var dnsErr *net.DNSError
-	if errors.As(err, &dnsErr) {
+	if _, ok := errors.AsType[*net.DNSError](err); ok {
 		return socks5RepHostUnreachable
 	}
 	if errors.Is(err, syscall.ECONNREFUSED) {

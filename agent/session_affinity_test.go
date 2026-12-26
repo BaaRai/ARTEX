@@ -211,8 +211,7 @@ func TestAffinityConcurrentRotationAndCapacity(t *testing.T) {
 	values := make(chan string, n)
 	var wg sync.WaitGroup
 	for range n {
-		wg.Add(1)
-		go func() { defer wg.Done(); values <- tr.rotate("key", "old") }()
+		wg.Go(func() { ; values <- tr.rotate("key", "old") })
 	}
 	wg.Wait()
 	close(values)
@@ -225,7 +224,7 @@ func TestAffinityConcurrentRotationAndCapacity(t *testing.T) {
 			t.Fatal("concurrent rotation produced different generations")
 		}
 	}
-	for i := 0; i < maxAffinityBindings+10; i++ {
+	for i := range maxAffinityBindings + 10 {
 		tr.rotate(string(rune(i+1)), "old")
 	}
 	if len(tr.routes) > maxAffinityBindings {
@@ -279,9 +278,7 @@ func TestAffinityCacheKeyIsRequestScoped(t *testing.T) {
 				}
 				var wg sync.WaitGroup
 				for _, sid := range []string{"one", "two", "", "one"} {
-					wg.Add(1)
-					go func() {
-						defer wg.Done()
+					wg.Go(func() {
 						ctx := transcript.WithSessionID(context.Background(), sid)
 						if stream {
 							for _, err := range p.Stream(ctx, llm.CompletionRequest{}) {
@@ -292,7 +289,7 @@ func TestAffinityCacheKeyIsRequestScoped(t *testing.T) {
 						} else if _, _, _, err := p.Complete(ctx, llm.CompletionRequest{}); err != nil {
 							t.Error(err)
 						}
-					}()
+					})
 				}
 				wg.Wait()
 			})

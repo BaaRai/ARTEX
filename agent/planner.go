@@ -886,7 +886,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	topologyBlock, topologyShown := p.proxyStacksBlockFrom(taskID, stacksAll, env)
 	situational += topologyBlock
 	// The main run directory <workDir>/tasks/<taskID>/main; create it first.
-	taskDir := ensureRunDir(p.workDir, taskID, 0)
+	taskDir := EnsureRunDir(p.workDir, taskID, 0)
 	ctx = intercept.WithReviewContext(ctx, taskDir, intercept.ReviewBackground{})
 	sysBody := plannerSystemWithMode(goal, p.workDir, taskDir, compactView)
 	sysBody += plannerSearchNotice(sysBody, tools)

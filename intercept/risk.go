@@ -126,7 +126,7 @@ func ScoreRisk(tool string, input json.RawMessage) RiskReport {
 		// gate reads them.
 		f := declaredFields(input)
 		parts := []string{}
-		for _, p := range []string{f.Text, f.Paste, decodeDeclaredHex(f.Hex)} {
+		for _, p := range []string{f.Text, f.Paste, DecodeShellHex(f.Hex)} {
 			if p != "" {
 				parts = append(parts, p)
 			}

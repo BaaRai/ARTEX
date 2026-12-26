@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/textproto"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -90,8 +91,8 @@ func splitSerializedAuthority(authority string) (host, port string, hasPort bool
 	if strings.ContainsAny(authority, "[]/@\\/?#") {
 		return "", "", false, fmt.Errorf("origin authority contains an invalid character")
 	}
-	if colon := strings.IndexByte(authority, ':'); colon >= 0 {
-		return authority[:colon], authority[colon+1:], true, nil
+	if before, after, ok := strings.Cut(authority, ":"); ok {
+		return before, after, true, nil
 	}
 	return authority, "", false, nil
 }
@@ -119,7 +120,7 @@ func validateSerializedHost(host string) error {
 		}
 		return nil
 	}
-	for _, label := range strings.Split(host, ".") {
+	for label := range strings.SplitSeq(host, ".") {
 		if label == "" || !isSerializedDomainLabel(label) {
 			return fmt.Errorf("origin host is not a serialized domain")
 		}
@@ -237,14 +238,9 @@ func ValidateCORSProofHeads(reqHead, respHead string) error {
 // class is the canonical vulnerability type stored on a findings row; task
 // categories are not part of this decision.
 func IsCORSFinding(vulnClass string) bool {
-	for _, token := range strings.FieldsFunc(strings.ToLower(strings.TrimSpace(vulnClass)), func(r rune) bool {
+	return slices.Contains(strings.FieldsFunc(strings.ToLower(strings.TrimSpace(vulnClass)), func(r rune) bool {
 		return r < 'a' || r > 'z'
-	}) {
-		if token == "cors" {
-			return true
-		}
-	}
-	return false
+	}), "cors")
 }
 
 func singleHeaderValue(headers http.Header, name string) (string, error) {

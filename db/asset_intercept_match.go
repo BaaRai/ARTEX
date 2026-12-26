@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -86,10 +87,8 @@ func ValidInterceptDomain(s string) (string, error) {
 		return "", fmt.Errorf("is an IP address (use exact_ip or cidr)")
 	}
 	labels := strings.Split(d, ".")
-	for _, l := range labels {
-		if l == "" {
-			return "", fmt.Errorf("has an empty label (leading, doubled or extra trailing dot)")
-		}
+	if slices.Contains(labels, "") {
+		return "", fmt.Errorf("has an empty label (leading, doubled or extra trailing dot)")
 	}
 	if len(labels) < 2 {
 		return "", fmt.Errorf("is a single label, not a domain (e.g. example.com)")

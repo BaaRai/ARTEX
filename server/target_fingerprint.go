@@ -180,8 +180,8 @@ func canonicalLinkToken(body string) string {
 				open = open[:len(open)-1]
 			}
 			// An end tag without its start tag closes nothing.
-			for i := len(open) - 1; i >= 0; i-- {
-				if open[i] == t.Data {
+			for i, o := range slices.Backward(open) {
+				if o == t.Data {
 					open = open[:i]
 					break
 				}

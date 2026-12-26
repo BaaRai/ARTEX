@@ -367,7 +367,7 @@ func TestTrafficSignalsDeterminismWithManyParams(t *testing.T) {
 	tr, _ := openTraffic(t)
 	var qs []string
 	var bodyParts []string
-	for i := 0; i < 24; i++ {
+	for i := range 24 {
 		k := fmt.Sprintf("p%02d", i)
 		v := fmt.Sprintf("markerVal%02d", i)
 		qs = append(qs, k+"="+v)
@@ -383,7 +383,7 @@ func TestTrafficSignalsDeterminismWithManyParams(t *testing.T) {
 		t.Fatal(err)
 	}
 	var baseline []string
-	for run := 0; run < 20; run++ {
+	for run := range 20 {
 		// Bypass cache each iteration to verify extractor determinism directly.
 		tr.sigCacheMu.Lock()
 		tr.sigCache = nil
@@ -412,7 +412,7 @@ func TestTrafficSignalsPrefilterSpeedAndCache(t *testing.T) {
 	// 250 exchanges x 30 KiB (~7.5 MiB of benign HTML) must scan well under 1s cold
 	// with literal prefilters, and under 100ms when served from cache.
 	benign := "<html><body>" + strings.Repeat("<div>normal page content without secrets or traces</div>", 550) + "</body></html>"
-	for i := 0; i < 250; i++ {
+	for i := range 250 {
 		if err := tr.RecordExternal(ExternalExchange{
 			Method:          "GET",
 			URL:             fmt.Sprintf("https://perf.example.test/item/%d", i),

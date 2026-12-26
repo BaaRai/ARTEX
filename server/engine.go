@@ -16,6 +16,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	pgdb "github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/norma/harness"
@@ -33,8 +34,7 @@ func isFKViolation(err error) bool {
 // dropReason classifies why an activity write was dropped, so the log can be
 // grouped/analysed by cause rather than by raw error text.
 func dropReason(err error) string {
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) {
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok {
 		switch pgErr.Code {
 		case "23503":
 			return "fk_violation(23503, parent exploration does not exist)"
@@ -1511,7 +1511,7 @@ const persistedTaskStateReadTimeout = 2 * time.Second
 // later operator Pause would return "already paused" before any cleanup.
 func (e *Engine) planningBlocked(ctx context.Context, t *Task) bool {
 	lifecycle := t.lifecycleSnapshot()
-	if e.IsPaused(t.ID) || lifecycle.Paused || lifecycle.Queued || isTerminalStatus(lifecycle.Status) {
+	if e.IsPaused(t.ID) || lifecycle.Paused || lifecycle.Queued || pgdb.IsTerminal(lifecycle.Status) {
 		return true
 	}
 	if t.Store == nil {
@@ -1527,7 +1527,7 @@ func (e *Engine) planningBlocked(ctx context.Context, t *Task) bool {
 		// read. Recheck the in-memory barrier anyway: it is the cheapest
 		// guard against a stop installed without a lifecycle commit.
 		lifecycle = t.lifecycleSnapshot()
-		return e.IsPaused(t.ID) || lifecycle.Paused || lifecycle.Queued || isTerminalStatus(lifecycle.Status)
+		return e.IsPaused(t.ID) || lifecycle.Paused || lifecycle.Queued || pgdb.IsTerminal(lifecycle.Status)
 	}
 	persisted := mirrored.persisted
 	log.Printf("[planner] task %s not planning: persisted state status=%s paused=%v queued=%v deleted=%v",
@@ -1578,7 +1578,7 @@ func (e *Engine) mirrorPersistedTaskState(ctx context.Context, t *Task) (mirrore
 	if t.Store == nil {
 		return mirroredPersistedState{}, fmt.Errorf("task %s has no store", t.ID)
 	}
-	for attempt := 0; attempt < 8; attempt++ {
+	for range 8 {
 		generation := t.lifecycleGen.Load()
 		if e.persistedStateCheckpoint != nil {
 			e.persistedStateCheckpoint(t, "before-read")
@@ -1613,7 +1613,7 @@ func (e *Engine) mirrorPersistedTaskState(ctx context.Context, t *Task) (mirrore
 			return mirroredPersistedState{persisted: persisted}, nil
 		}
 		paused := persisted.Paused || persisted.Status == "paused"
-		terminal := isTerminalStatus(persisted.Status)
+		terminal := pgdb.IsTerminal(persisted.Status)
 		// A terminal row carries the same cleanup obligation as a pause or
 		// queue hold: publishing the terminal status alone would free the
 		// slot and make operator Pause refuse the locally terminal task
@@ -1660,7 +1660,7 @@ func (e *Engine) mirrorPersistedTaskState(ctx context.Context, t *Task) (mirrore
 					state.QueuedAt = persisted.QueuedAt
 				}
 			}
-			if isTerminalStatus(persisted.Status) {
+			if pgdb.IsTerminal(persisted.Status) {
 				state.Status = persisted.Status
 			}
 		})
@@ -1710,7 +1710,7 @@ func (e *Engine) cleanupMirroredStop(ctx context.Context, t *Task, pause bool, c
 		return
 	}
 	lifecycle := t.lifecycleSnapshot()
-	if !lifecycle.Paused && !lifecycle.Queued && !isTerminalStatus(lifecycle.Status) {
+	if !lifecycle.Paused && !lifecycle.Queued && !pgdb.IsTerminal(lifecycle.Status) {
 		t.dischargeMirroredStopCleanup(token)
 		return
 	}
@@ -1745,10 +1745,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		if err != nil || state.NextCheck == nil {
 			return
 		}
-		delay := time.Until(*state.NextCheck)
-		if delay < time.Second {
-			delay = time.Second
-		}
+		delay := max(time.Until(*state.NextCheck), time.Second)
 		resetPlannerTimer(recovery, delay)
 		recoveryC = recovery.C
 	}
@@ -2117,7 +2114,7 @@ func (e *Engine) workerLoop(ctx context.Context, t *Task, name string) {
 			}
 			continue // run budget below one worker's estimate: dispatch no new worker (the planner loop settles the task)
 		}
-		if isTerminalStatus(e.m.TaskStatus(t.ID)) {
+		if pgdb.IsTerminal(e.m.TaskStatus(t.ID)) {
 			if sleepCtx(ctx, 1000*time.Millisecond) {
 				return
 			}
@@ -2549,7 +2546,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	}
 	// Task judged complete (done via the regular path) → cancelExec above cancelled this
 	// run. The intent's result is meaningless now; mark it stopped (not blocked) and do not pollute the intent states of a completed task.
-	if ectx.Err() != nil && isTerminalStatus(e.m.TaskStatus(t.ID)) {
+	if ectx.Err() != nil && pgdb.IsTerminal(e.m.TaskStatus(t.ID)) {
 		if err := t.Store.SettleIntentClaim(intent.ID, token, "stopped"); err != nil {
 			log.Printf("[worker %s] task %s intent #%d failed to persist the terminal stop: %v", name, t.ID, intent.ID, err)
 		}

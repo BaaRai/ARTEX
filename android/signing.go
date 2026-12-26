@@ -217,10 +217,7 @@ func readSigningBlock(apkPath string) (block []byte, unread bool) {
 	if size < zipEOCDMinSize {
 		return nil, false
 	}
-	tailLen := int64(zipEOCDMinSize + zipMaxComment)
-	if tailLen > size {
-		tailLen = size
-	}
+	tailLen := min(int64(zipEOCDMinSize+zipMaxComment), size)
 	tail := make([]byte, tailLen)
 	if _, err := f.ReadAt(tail, size-tailLen); err != nil && err != io.EOF {
 		return nil, false

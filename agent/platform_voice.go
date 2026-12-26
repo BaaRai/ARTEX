@@ -377,7 +377,7 @@ func canonicalizeForPlatformVoice(s string, withOffsets bool) canonText {
 			i += sz
 			continue
 		}
-		for k := 0; k < sz; k++ {
+		for k := range sz {
 			emitByte(s[i+k], i, i+sz)
 		}
 		i += sz

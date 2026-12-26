@@ -1419,10 +1419,7 @@ func blobMatches(path string, body []byte) bool {
 	}
 	buf := make([]byte, 64*1024)
 	for off := 0; off < len(body); {
-		n := len(buf)
-		if n > len(body)-off {
-			n = len(body) - off
-		}
+		n := min(len(buf), len(body)-off)
 		if _, err := io.ReadFull(f, buf[:n]); err != nil {
 			return false
 		}

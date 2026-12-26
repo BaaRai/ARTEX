@@ -13,6 +13,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	pgdb "github.com/Autumn-27/artex/db"
 )
 
 type goalSpec struct {
@@ -112,7 +113,7 @@ func (s *Server) occupiesConcurrencySlot(t *Task) bool {
 	// during the drain window could over-admit if deletion later aborts and the
 	// persisted running task is restored.
 	deleting := s.engine.IsDeleting(t.ID)
-	stopped := lifecycle.Queued || lifecycle.Paused || isTerminalStatus(lifecycle.Status)
+	stopped := lifecycle.Queued || lifecycle.Paused || pgdb.IsTerminal(lifecycle.Status)
 	readyOrActive := false
 	if !stopped && !deleting && !barrier {
 		readyOrActive = s.engine.ReadyFor(t) || s.engine.ActiveLLMCalls(t.ID) > 0
@@ -210,7 +211,7 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 		return false, fmt.Errorf("task %s is no longer done; refresh and retry", t.ID)
 	}
 	if requirePaused {
-		if isTerminalStatus(lifecycle.Status) {
+		if pgdb.IsTerminal(lifecycle.Status) {
 			return false, fmt.Errorf("a terminal task cannot be resumed")
 		}
 		// Older sandbox failures (or a failed pause write) can leave only the
@@ -236,7 +237,7 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 		// without disabling ordinary goal updates.
 		return false, fmt.Errorf("task %s is paused; resume it explicitly to lift the pause", t.ID)
 	}
-	wasTerminal := isTerminalStatus(lifecycle.Status)
+	wasTerminal := pgdb.IsTerminal(lifecycle.Status)
 	if s.engine.isSettling(t.ID) {
 		return false, fmt.Errorf("task %s is settling and cannot be admitted", t.ID)
 	}
@@ -395,7 +396,7 @@ func (s *Server) hasReadyQueuedTask(excludeID string) bool {
 		// for FIFO promotion, so it does not hold a ready backlog place
 		// either. The marker load is last, after the lifecycle and
 		// readiness reads, matching the mirror's publication order.
-		if task.ID != excludeID && lifecycle.Queued && !lifecycle.Paused && !task.localPauseIncomplete && !isTerminalStatus(lifecycle.Status) && s.engine.ReadyFor(task) && !task.mirroredStopCleanupOwed() {
+		if task.ID != excludeID && lifecycle.Queued && !lifecycle.Paused && !task.localPauseIncomplete && !pgdb.IsTerminal(lifecycle.Status) && s.engine.ReadyFor(task) && !task.mirroredStopCleanupOwed() {
 			return true
 		}
 	}
@@ -459,7 +460,7 @@ func (s *Server) reconcileConcurrencyLocked() []*Task {
 		for _, task := range s.m.List() {
 			lifecycle := task.lifecycleSnapshot()
 			if lifecycle.Queued || lifecycle.Paused || s.engine.IsPaused(task.ID) || s.engine.IsDeleting(task.ID) ||
-				isTerminalStatus(lifecycle.Status) || s.engine.ReadyFor(task) || s.engine.ActiveLLMCalls(task.ID) > 0 {
+				pgdb.IsTerminal(lifecycle.Status) || s.engine.ReadyFor(task) || s.engine.ActiveLLMCalls(task.ID) > 0 {
 				continue
 			}
 			// A mirrored stop published after the snapshot above is not
@@ -490,7 +491,7 @@ func (s *Server) reconcileConcurrencyLocked() []*Task {
 	queued := []queuedTask{}
 	for _, task := range s.m.List() {
 		lifecycle := task.lifecycleSnapshot()
-		if lifecycle.Queued && !task.localPauseIncomplete && !isTerminalStatus(lifecycle.Status) {
+		if lifecycle.Queued && !task.localPauseIncomplete && !pgdb.IsTerminal(lifecycle.Status) {
 			queued = append(queued, queuedTask{task: task, lifecycle: lifecycle})
 		}
 	}

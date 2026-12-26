@@ -40,7 +40,7 @@ func TestNormalizeSourceFrontierCellsDedupeClampAndCap(t *testing.T) {
 
 	// Exceeding MaxFrontierCellsPerTask caps cleanly.
 	many := make([]SourceFrontierCell, 0, MaxFrontierCellsPerTask+50)
-	for i := 0; i < MaxFrontierCellsPerTask+50; i++ {
+	for i := range MaxFrontierCellsPerTask + 50 {
 		many = append(many, SourceFrontierCell{
 			Surface:  fmt.Sprintf("https://app.example.test/r/%d", i),
 			RiskArea: "injection",
@@ -231,7 +231,7 @@ func TestIngestSourceSurfaceCellsReconcilesExistingLedgerWhenFrontierFull(t *tes
 	}
 	// Pre-populate the frontier to exact capacity (e.g. via SeedCoverageFrontier)
 	// with no ledger observations for most cells, and one verified verdict on cell 1.
-	for i := 0; i < MaxFrontierCellsPerTask; i++ {
+	for i := range MaxFrontierCellsPerTask {
 		surf := fmt.Sprintf("https://app.example.test/r/%d", i)
 		st := FrontierStateUntested
 		if i == 1 {

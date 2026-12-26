@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -331,13 +333,7 @@ func parseDebriefIDs(value string) (ids []string, invalid bool) {
 
 func appendDebriefUnique(dst []string, values ...string) []string {
 	for _, v := range values {
-		seen := false
-		for _, existing := range dst {
-			if existing == v {
-				seen = true
-				break
-			}
-		}
+		seen := slices.Contains(dst, v)
 		if !seen {
 			dst = append(dst, v)
 		}
@@ -350,7 +346,7 @@ func parseDebriefItem(section, raw string) (text, field, evidence, reason string
 		return "", "", "", "", nil, false
 	}
 	var bare string
-	for _, segment := range strings.Split(raw, "|") {
+	for segment := range strings.SplitSeq(raw, "|") {
 		segment = strings.TrimSpace(segment)
 		if segment == "" {
 			continue
@@ -501,7 +497,7 @@ func ParseDebrief(text string) (Debrief, bool) {
 	}
 	section := ""
 	found := false
-	for _, line := range strings.Split(text, "\n") {
+	for line := range strings.SplitSeq(text, "\n") {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" {
 			continue
@@ -588,9 +584,7 @@ func verifyDebriefTrafficForIntent(ctx context.Context, taskID, intentID int64, 
 	}
 	scopeByExchange := map[string]VerifiedScope{}
 	if ts != nil {
-		for id, scope := range sessionScopesFromStore(ts, 600) {
-			scopeByExchange[id] = scope
-		}
+		maps.Copy(scopeByExchange, sessionScopesFromStore(ts, 600))
 	}
 	verified := map[string]bool{}
 	rejectedIDs := map[string]struct{}{}

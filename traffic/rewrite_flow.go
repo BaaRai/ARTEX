@@ -971,10 +971,7 @@ type fingerprintResponseReader struct {
 func (r *fingerprintResponseReader) Read(p []byte) (int, error) {
 	n, err := r.in.Read(p)
 	if n > 0 && len(r.body) < fingerprintRecordBodyLimit {
-		keep := n
-		if keep > fingerprintRecordBodyLimit-len(r.body) {
-			keep = fingerprintRecordBodyLimit - len(r.body)
-		}
+		keep := min(n, fingerprintRecordBodyLimit-len(r.body))
 		r.body = append(r.body, p[:keep]...)
 	}
 	if err != nil && !errors.Is(err, io.EOF) {

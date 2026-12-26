@@ -152,8 +152,7 @@ func inconsistentState(records []deceptionRecord) bool {
 	drifted, lost := map[string]bool{}, map[string]bool{}
 	missing := map[string]string{} // object -> its collection
 	epoch := 0
-	for i := len(records) - 1; i >= 0; i-- { // oldest first
-		rec := records[i]
+	for _, rec := range slices.Backward(records) { // oldest first
 		target, _, _ := strings.Cut(rec.URL, "?")
 		target = strings.TrimSuffix(target, "/")
 		who := honeypotCredentials(rec.Facts.RequestHead)

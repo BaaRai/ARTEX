@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -140,9 +141,7 @@ func TestCoverageCellClosesOnlyOnRecordedProofPG(t *testing.T) {
 	fact := func(over map[string]any) string {
 		p := map[string]any{"summary": "DELETE " + page + " is not served", "evidence": "DELETE /orders -> 405 Method Not Allowed", "confidence": "observed",
 			"source": "tool_output", "provenance": factProvenanceRecorded, "provenance_activity_id": step}
-		for k, v := range over {
-			p[k] = v
-		}
+		maps.Copy(p, over)
 		return fmt.Sprintf("fact %d", addGuardNode(t, s, db.KindFact, p, "confirmed"))
 	}
 

@@ -356,8 +356,7 @@ func (e *dialError) Error() string {
 // refusing a target before dialing (rule block, unpinned target, or unavailable
 // target gate), returning its platform control code.
 func IsTargetBlocked(err error) (string, bool) {
-	var de *dialError
-	if errors.As(err, &de) {
+	if de, ok := errors.AsType[*dialError](err); ok {
 		return de.code, true
 	}
 	return "", false

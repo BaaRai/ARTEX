@@ -33,6 +33,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	pgdb "github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/notify"
 	"github.com/Autumn-27/norma/llm"
@@ -110,8 +111,7 @@ type limitedBody struct {
 
 func (b *limitedBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
-	var tooLarge *http.MaxBytesError
-	if errors.As(err, &tooLarge) {
+	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 		b.tooLarge = true
 	}
 	return n, err
@@ -174,8 +174,7 @@ func decode(w http.ResponseWriter, r *http.Request, v any) error {
 		}
 	}
 	err := json.NewDecoder(r.Body).Decode(v)
-	var tooLarge *http.MaxBytesError
-	if errors.As(err, &tooLarge) {
+	if tooLarge, ok := errors.AsType[*http.MaxBytesError](err); ok {
 		if lb, ok := r.Body.(*limitedBody); ok {
 			lb.tooLarge = true
 		}
@@ -279,8 +278,7 @@ func (s *Server) pgDeleteTask(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := s.m.DeleteTask(id, opts)
 	if err != nil {
-		var committed *taskDeleteCommittedError
-		if errors.As(err, &committed) {
+		if _, ok := errors.AsType[*taskDeleteCommittedError](err); ok {
 			// PostgreSQL is already gone. Complete runtime teardown and return the
 			// auditable counts together with the post-commit cleanup warning.
 			s.engine.StopTask(id)
@@ -2574,7 +2572,7 @@ func (s *Server) restoreTasksAfterProfileDelete(pg *db.DB) {
 				// or clear the explicit chain and restore its Agent/global fallback.
 				// Resume only intents that were blocked by the exhausted chain; a
 				// paused task remains paused and terminal tasks remain immutable.
-				if !isTerminalStatus(task.lifecycleSnapshot().Status) && s.taskRuntimeAvailable(task, "planner", "worker") {
+				if !pgdb.IsTerminal(task.lifecycleSnapshot().Status) && s.taskRuntimeAvailable(task, "planner", "worker") {
 					if _, reopenErr := task.Store.ReopenIntentsByBlockedReason(db.IntentBlockedLLMQuota); reopenErr != nil {
 						slog.Warn("[llm-profile] reopen quota-blocked intents failed after profile delete", "task_id", task.ID, "err", reopenErr)
 					}
@@ -3266,8 +3264,7 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 		httpReq.Header = c.hdr
 		resp, err := client.Do(httpReq)
 		if err != nil {
-			var refusal *modelURLRefusalError
-			if errors.As(err, &refusal) {
+			if refusal, ok := errors.AsType[*modelURLRefusalError](err); ok {
 				writeJSON(w, 200, map[string]any{"ok": false, "error": refusal.Error()})
 				return
 			}

@@ -29,8 +29,7 @@ const (
 func decodeConversationRequest(w http.ResponseWriter, r *http.Request, value any) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, maxConversationRequestBytes)
 	if err := decode(w, r, value); err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			writeErr(w, http.StatusRequestEntityTooLarge, "Request body too large")
 		} else {
 			writeErr(w, http.StatusBadRequest, err.Error())
@@ -499,11 +498,9 @@ func (s *Server) runConversation(c *db.Conversation, msg, busyKey string, userMe
 	if len(userMessage) == 1 {
 		ctx = intercept.WithReviewContext(ctx, "", intercept.ReviewBackground{Source: intercept.BackgroundUserMessage, Text: userMessage[0]})
 	}
-	s.conversationWG.Add(1)
-	go func() {
-		defer s.conversationWG.Done()
+	s.conversationWG.Go(func() {
 		s.runConversationTurn(ctx, cancel, c, msg, busyKey)
-	}()
+	})
 }
 
 // runConversationSync runs ONE agent turn on a conversation and BLOCKS until the

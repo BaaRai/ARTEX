@@ -493,7 +493,7 @@ func (s *Server) loadRestoredTask(taskID int64) {
 	if lifecycle.Paused {
 		s.engine.Pause(id, agent.AbortPausedOnReload)
 	}
-	if !isTerminalStatus(lifecycle.Status) {
+	if !pgdb.IsTerminal(lifecycle.Status) {
 		s.engine.startDeadlineCoordinator(s.ctx, restored)
 	}
 }

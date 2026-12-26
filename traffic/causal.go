@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -700,7 +701,7 @@ func causalSessionHash(h http.Header) string {
 	}
 	var tokens []string
 	for _, raw := range h.Values("Cookie") {
-		for _, part := range strings.Split(raw, ";") {
+		for part := range strings.SplitSeq(raw, ";") {
 			name, value, ok := strings.Cut(strings.TrimSpace(part), "=")
 			if !ok {
 				continue
@@ -793,10 +794,7 @@ func (a *CausalAnalyzer) observeTimingLocked(task *causalTaskState, o Observed, 
 // A tiny local MAD is scheduling/GC jitter, not a signal: the dispersion is
 // floored so low-ms medians do not turn a sub-second pause into an outlier.
 func causalTimingThreshold(median, mad int64) (threshold, effectiveMAD int64) {
-	effectiveMAD = mad
-	if effectiveMAD < causalTimingMinMAD {
-		effectiveMAD = causalTimingMinMAD
-	}
+	effectiveMAD = max(mad, causalTimingMinMAD)
 	threshold = median * 4
 	if alt := median + 6*effectiveMAD; alt > threshold {
 		threshold = alt
@@ -806,7 +804,7 @@ func causalTimingThreshold(median, mad int64) (threshold, effectiveMAD int64) {
 
 func medianOf(values []int64) int64 {
 	cp := append([]int64(nil), values...)
-	sort.Slice(cp, func(i, j int) bool { return cp[i] < cp[j] })
+	slices.Sort(cp)
 	return medianInt64(cp)
 }
 
@@ -1117,10 +1115,8 @@ func addCausalUnique(list *[]string, value string, max int) {
 	if value == "" {
 		return
 	}
-	for _, v := range *list {
-		if v == value {
-			return
-		}
+	if slices.Contains(*list, value) {
+		return
 	}
 	if max > 0 && len(*list) >= max {
 		return
@@ -1182,7 +1178,7 @@ func causalRequestSecrets(h http.Header) []string {
 		out = append(out, v)
 	}
 	for _, raw := range h.Values("Cookie") {
-		for _, part := range strings.Split(raw, ";") {
+		for part := range strings.SplitSeq(raw, ";") {
 			if _, val, ok := strings.Cut(strings.TrimSpace(part), "="); ok {
 				add(val)
 			}
@@ -1421,7 +1417,7 @@ func precomputeCausalTopology(o Observed, host string, sh jepa.Shape) causalPrec
 	if o.RespHeader != nil {
 		for _, name := range []string{"Server", "Via", "X-Powered-By"} {
 			for _, headerVal := range o.RespHeader.Values(name) {
-				for _, part := range strings.Split(headerVal, ",") {
+				for part := range strings.SplitSeq(headerVal, ",") {
 					if v := cleanCausalValue(part, causalMaxBannerLen); v != "" {
 						addCausalUnique(&res.banners, v, causalMaxBannersPerAsset)
 					}

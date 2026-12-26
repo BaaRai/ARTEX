@@ -17,7 +17,7 @@ func sharedFixture(t *testing.T) (base string, as func(dir string) *confinedFixt
 	f := newGrepFixture(t)
 	for _, task := range []int64{7, 8} {
 		for intent := range int64(3) {
-			dir := ensureRunDir(f.base, task, intent)
+			dir := EnsureRunDir(f.base, task, intent)
 			if err := os.WriteFile(filepath.Join(dir, "own.txt"), []byte(confinedSecret), 0o644); err != nil {
 				t.Fatal(err)
 			}

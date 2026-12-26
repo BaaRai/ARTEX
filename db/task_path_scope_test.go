@@ -225,7 +225,7 @@ func TestTaskPathScopeReviewConcurrentClaimAndSettle(t *testing.T) {
 	close(start)
 	var winner string
 	var claimedCount int
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		r := <-results
 		if r.err != nil {
 			t.Fatal(r.err)
@@ -301,7 +301,7 @@ func TestTaskPathScopeGrantLimit(t *testing.T) {
 	}
 	t.Cleanup(func() { cleanupErr(t, "task", d.DeleteTask(task.ID)) })
 
-	for i := 0; i < 15; i++ {
+	for i := range 15 {
 		path := "/srv/limit-" + string(rune('a'+i))
 		if _, err := store.AddOperatorPathScopeContext(ctx, task.ID, path, "read", "seed"); err != nil {
 			t.Fatalf("seed %d: %v", i, err)

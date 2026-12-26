@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -108,7 +109,7 @@ func rawRaceServer(t *testing.T, n int) (string, <-chan []byte, func()) {
 	got := make(chan []byte, n)
 	var wg sync.WaitGroup
 	wg.Add(n)
-	for i := 0; i < n; i++ {
+	for range n {
 		go func() {
 			defer wg.Done()
 			conn, err := ln.Accept()
@@ -163,21 +164,12 @@ func TestRaceHTTPLastByteMixedPOSTAndGET(t *testing.T) {
 	wantPost := string(append(append([]byte(nil), postHead...), postBody...))
 	wantGet := string(append(append([]byte(nil), getHead...), getBody...))
 	var seen []string
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		seen = append(seen, string(<-got))
 	}
-	if !(contains(seen, wantPost) && contains(seen, wantGet)) {
+	if !(slices.Contains(seen, wantPost) && slices.Contains(seen, wantGet)) {
 		t.Fatalf("server received %q, want POST %q and GET %q", seen, wantPost, wantGet)
 	}
-}
-
-func contains(list []string, want string) bool {
-	for _, s := range list {
-		if s == want {
-			return true
-		}
-	}
-	return false
 }
 
 func TestRaceHTTPH2SinglePacket(t *testing.T) {

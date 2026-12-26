@@ -25,7 +25,7 @@ func TestNewManagerStopsNormaRipgrepInstall(t *testing.T) {
 		normaRipgrepChild(t)
 		return
 	}
-	for name, value := range map[string]*string{"unset": nil, "empty": new(string), "blank": normaStrPtr("  ")} {
+	for name, value := range map[string]*string{"unset": nil, "empty": new(string), "blank": new("  ")} {
 		t.Run(name, func(t *testing.T) {
 			bin := t.TempDir()
 			record := filepath.Join(t.TempDir(), "npm-calls")
@@ -64,8 +64,6 @@ func TestNewManagerStopsNormaRipgrepInstall(t *testing.T) {
 		})
 	}
 }
-
-func normaStrPtr(s string) *string { return &s }
 
 // normaRipgrepChild builds a manager, then resolves ripgrep the way Norma's Grep
 // does on its first call.

@@ -131,10 +131,7 @@ func plannerTimeBudgetBlock(tc TaskClock, now time.Time) string {
 	if tc.DeadlineUnix <= 0 {
 		return ""
 	}
-	rem := int64(time.Unix(tc.DeadlineUnix, 0).Sub(now) / time.Second)
-	if rem < 0 {
-		rem = 0
-	}
+	rem := max(int64(time.Unix(tc.DeadlineUnix, 0).Sub(now)/time.Second), 0)
 	if tc.BudgetSeconds > 0 && rem*4 < int64(tc.BudgetSeconds) {
 		return fmt.Sprintf("\n\n[Task time budget]: remaining_seconds=%d (budget_seconds=%d; below 25%% of budget — focus mode: dispatch focused exploitation/verification intents only, NOT broad exploration seeds).", rem, tc.BudgetSeconds)
 	}

@@ -50,14 +50,14 @@ func TestWorkerIntentProjectionFiltersUnrelatedHostsAndShrinksContext(t *testing
 	}
 
 	// 20 noisy facts and 3 findings on an unrelated host (beta).
-	for i := 0; i < 20; i++ {
+	for i := range 20 {
 		if _, err := ts.AddNode(db.KindFact, map[string]any{
 			"summary": fmt.Sprintf("Noise observation #%d on https://unrelated.beta.test/path/%d with extra details", i, i),
 		}, 5, "confirmed", "worker-2", nil); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		if _, err := ts.AddNode(db.KindFinding, map[string]any{
 			"summary":   fmt.Sprintf("Unrelated XSS #%d on https://unrelated.beta.test/page/%d", i, i),
 			"vulnclass": "xss",
@@ -137,7 +137,7 @@ func TestWorkerIntentProjectionFiltersUnrelatedHostsAndShrinksContext(t *testing
 func TestWorkerIntentProjectionFallbackWithoutHost(t *testing.T) {
 	ts := guardTaskStore(t)
 	tools := NewToolSet(ts, "worker")
-	for i := 0; i < 8; i++ {
+	for i := range 8 {
 		_, _ = ts.AddNode(db.KindFact, map[string]any{"summary": fmt.Sprintf("general fact %d", i)}, 5, "confirmed", "worker", nil)
 	}
 	intentID, _ := ts.AddNode(db.KindIntent, map[string]any{"summary": "Analyze local binary artifact"}, 5, "running", "planner", nil)
@@ -412,14 +412,14 @@ func TestWorkerIntentProjectionPrioritizesIntentAssetFrontierCells(t *testing.T)
 	// same host plus 2 cells anchored to targetAssetID (even in running state,
 	// which BuildFrontierSummary sorts after untested).
 	cells := make([]db.FrontierCell, 0, 220)
-	for i := 0; i < 200; i++ {
+	for i := range 200 {
 		cells = append(cells, db.FrontierCell{
 			Surface:  "https://other.beta.test/ep-" + strconv.Itoa(i),
 			RiskArea: "route_discovery",
 			State:    db.FrontierStateUntested,
 		})
 	}
-	for i := 0; i < 15; i++ {
+	for i := range 15 {
 		cells = append(cells, db.FrontierCell{
 			Surface:  "https://api.alpha.test/other-" + strconv.Itoa(i),
 			RiskArea: "route_discovery",
@@ -526,7 +526,7 @@ func TestWorkerIntentProjectionPreservesStateBearingFactsUnderReconFlood(t *test
 	}
 
 	// Add 20 newer low-signal recon facts on the same host (api.alpha.test).
-	for i := 0; i < 20; i++ {
+	for i := range 20 {
 		if _, err := ts.AddNode(db.KindFact, map[string]any{
 			"summary":    fmt.Sprintf("GET https://api.alpha.test/static/page-%d returned 200 OK", i),
 			"confidence": "observed",
@@ -578,7 +578,7 @@ func TestWorkerIntentProjectionReservesHalfSlotsForStateFactsAndBackfills(t *tes
 		tools := NewToolSet(ts, "worker")
 
 		stateIDs := make([]int64, 0, 8)
-		for i := 0; i < 8; i++ {
+		for i := range 8 {
 			id, err := ts.AddNode(db.KindFact, map[string]any{
 				"summary":    fmt.Sprintf("Verified session state #%d on https://api.alpha.test", i),
 				"outcome":    "verified",
@@ -592,7 +592,7 @@ func TestWorkerIntentProjectionReservesHalfSlotsForStateFactsAndBackfills(t *tes
 			stateIDs = append(stateIDs, id)
 		}
 		reconIDs := make([]int64, 0, 10)
-		for i := 0; i < 10; i++ {
+		for i := range 10 {
 			id, err := ts.AddNode(db.KindFact, map[string]any{
 				"summary": fmt.Sprintf("GET https://api.alpha.test/item/%d returned 200", i),
 			}, 5, "confirmed", "worker-2", nil)
@@ -639,7 +639,7 @@ func TestWorkerIntentProjectionReservesHalfSlotsForStateFactsAndBackfills(t *tes
 		ts := guardTaskStore(t)
 		tools := NewToolSet(ts, "worker")
 
-		for i := 0; i < 8; i++ {
+		for i := range 8 {
 			if _, err := ts.AddNode(db.KindFact, map[string]any{
 				"summary":    fmt.Sprintf("Verified prerequisite #%d on https://api.alpha.test", i),
 				"outcome":    "verified",
@@ -649,7 +649,7 @@ func TestWorkerIntentProjectionReservesHalfSlotsForStateFactsAndBackfills(t *tes
 				t.Fatal(err)
 			}
 		}
-		for i := 0; i < 2; i++ {
+		for i := range 2 {
 			if _, err := ts.AddNode(db.KindFact, map[string]any{
 				"summary": fmt.Sprintf("GET https://api.alpha.test/ping/%d returned 200", i),
 			}, 5, "confirmed", "worker-2", nil); err != nil {
@@ -1567,7 +1567,7 @@ func TestWorkerIntentProjectionLoadsStateFactsBeyondNewest200(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for i := 0; i < 210; i++ {
+		for i := range 210 {
 			if _, err := ts.AddNode(db.KindFact, map[string]any{
 				"summary":    fmt.Sprintf("GET https://api.alpha.test/recon/%d returned 200", i),
 				"confidence": "observed",
@@ -1666,7 +1666,7 @@ func TestWorkerIntentProjectionLoadsStateFactsBeyondNewest200(t *testing.T) {
 			}))
 		}
 		// Page 2 (IDs 30..22): 8 rejected held capabilities followed by 1 valid older held capability.
-		for i := 0; i < workerProjectionMaxCapabilities; i++ {
+		for i := range workerProjectionMaxCapabilities {
 			id := int64(30 - i)
 			all = append(all, makeProjectionFactNode(t, id, 5, "confirmed", "worker-1", map[string]any{
 				"subtype":     db.FactSubtypeCapability,

@@ -98,7 +98,7 @@ func TestBashLoopGuardPreemptsAfterRepeatAndAnswers429(t *testing.T) {
 		t.Fatalf("other task was preempted: %+v", got)
 	}
 	// Once primary is set, additional endpoints must not expand call.preempted.
-	for i := 0; i < 85; i++ {
+	for i := range 85 {
 		s := bashSample("42", tok, "other-"+itoa(i), 200, `{"ok":true}`, 50)
 		s.Template = "/api/other"
 		g.ObserveResponse(s)
@@ -129,7 +129,7 @@ func TestBashLoopGuardIsolatesConcurrentCallsAndUnattributedTraffic(t *testing.T
 	}
 
 	// Unattributed samples (empty callToken) must be ignored.
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		g.ObserveResponse(bashSample("42", "", "unattr-"+itoa(i), 200, `{"ok":true}`, 20))
 	}
 	if cancelA.Load() != 0 || cancelB.Load() != 0 {
@@ -137,7 +137,7 @@ func TestBashLoopGuardIsolatesConcurrentCallsAndUnattributedTraffic(t *testing.T
 	}
 
 	// Stagnant responses on call B only preempt call B.
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		g.ObserveResponse(bashSample("42", callB.Token(), "b-"+itoa(i), 200, `{"ok":true}`, 20))
 	}
 	if cancelB.Load() != 1 || cancelA.Load() != 0 {
@@ -281,7 +281,7 @@ func TestBashLoopGuardResetsOnValueSignatureStatusRedirectAndLatency(t *testing.
 		call := g.BeginBashCall("7", func() { cancels.Add(1) })
 		defer call.Finish()
 		tok := call.Token()
-		for i := 0; i < 8; i++ {
+		for i := range 8 {
 			g.ObserveResponse(bashSample("7", tok, "warm-"+itoa(i), 200, `{"ok":true}`, 50))
 		}
 		g.ObserveResponse(bashSample("7", tok, "slow", 200, `{"ok":true}`, 400))
@@ -307,7 +307,7 @@ func TestBashLoopGuardBoundsEndpointsAndBodies(t *testing.T) {
 	defer call.Finish()
 	tok := call.Token()
 	big := strings.Repeat("x", bashPreemptMaxBodyBytes*2)
-	for i := 0; i < bashPreemptMaxEndpoints+20; i++ {
+	for i := range bashPreemptMaxEndpoints + 20 {
 		s := bashSample("9", tok, "id-"+itoa(i), 200, big, 10)
 		s.Template = "/api/loop/" + itoa(i)
 		g.ObserveResponse(s)
@@ -331,7 +331,7 @@ func TestBashLoopGuardTruncatedBodyBreaksStreak(t *testing.T) {
 	call := g.BeginBashCall("7", func() { cancels.Add(1) })
 	defer call.Finish()
 	tok := call.Token()
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		s := bashSample("7", tok, "id-"+itoa(i), 200, `{"ok":true}`, 20)
 		s.BodyTruncated = true
 		g.ObserveResponse(s)
@@ -341,7 +341,7 @@ func TestBashLoopGuardTruncatedBodyBreaksStreak(t *testing.T) {
 	}
 	// Oversized body truncated internally (s.BodyTruncated == false) must also break streak.
 	big := `{"pad":"` + strings.Repeat("z", bashPreemptMaxBodyBytes+128) + `"}`
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		s := bashSample("7", tok, "big-"+itoa(i), 200, big, 20)
 		s.Template = "/api/big"
 		g.ObserveResponse(s)
@@ -382,11 +382,11 @@ func TestBashLoopGuardCaptureEnabledAndRace(t *testing.T) {
 
 	// Concurrent toggle + active calls under -race.
 	var wg sync.WaitGroup
-	for i := 0; i < 4; i++ {
+	for i := range 4 {
 		wg.Add(1)
 		go func(n int) {
 			defer wg.Done()
-			for j := 0; j < 40; j++ {
+			for range 40 {
 				c := g.BeginBashCall("task-"+itoa(n), func() {})
 				if c != nil {
 					g.ObserveResponse(bashSample("task-"+itoa(n), c.Token(), "e", 200, `{"ok":true}`, 10))
@@ -396,14 +396,12 @@ func TestBashLoopGuardCaptureEnabledAndRace(t *testing.T) {
 			}
 		}(i)
 	}
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		for j := 0; j < 60; j++ {
+	wg.Go(func() {
+		for j := range 60 {
 			g.SetCaptureEnabled(j%2 == 0)
 		}
 		g.SetCaptureEnabled(true)
-	}()
+	})
 	wg.Wait()
 }
 
@@ -413,7 +411,7 @@ func TestBashLoopGuardComparesComplete20KiBResponses(t *testing.T) {
 	call := g.BeginBashCall("7", func() { cancels.Add(1) })
 	defer call.Finish()
 	body := `{"pad":"` + strings.Repeat("a", 20<<10) + `"}`
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		g.ObserveResponse(bashSample("7", call.Token(), "id-"+itoa(i), 200, body, 20))
 	}
 	if cancels.Load() != 1 {
@@ -563,7 +561,7 @@ func TestBashLoopGuardProxyShortCircuitIsolatesWorkers(t *testing.T) {
 	clientWebFetch := proxyClient(t, tr, tr.TaskProxyURL(proxyURL, "42", false))
 
 	// Worker B hits the threshold (3 stagnant responses).
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		resp, err := clientB.Get(origin.URL + "/api/loop")
 		if err != nil {
 			t.Fatal(err)

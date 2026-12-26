@@ -672,10 +672,6 @@ type builtinAgent struct {
 
 type promptVar struct{ name, desc, example, source string }
 
-// intp returns a pointer to v, for explicitly setting builtinAgent optional
-// fields (e.g. runSeconds).
-func intp(v int) *int { return &v }
-
 // builtinAgents mirrors docs §5(a). Built-in tools are not stored in the DB;
 // only agents + the variable catalog are seeded here.
 // Note: the interactive-shell default for planner/worker/mainagent/auto is set
@@ -708,7 +704,7 @@ var builtinAgents = []builtinAgent{
 	// Pentest: built-in "solo pentest" agent. Driven from the chat page, it walks the
 	// full pentest chain alone from recon to wrap-up, planning, executing and
 	// verifying by itself. Interactive shell is on by default.
-	{"pentest", "Penetration Testing", "assistant", "Solo pentest agent: single-handedly walks the full chain from recon → attack surface → deep exploitation → verification → wrap-up, with its own planning, execution, and adversarial verification.", nil, true, intp(0)},
+	{"pentest", "Penetration Testing", "assistant", "Solo pentest agent: single-handedly walks the full chain from recon → attack surface → deep exploitation → verification → wrap-up, with its own planning, execution, and adversarial verification.", nil, true, new(0)},
 }
 
 // seedBuiltins inserts the fixed built-in agents and their variable catalog (idempotent).

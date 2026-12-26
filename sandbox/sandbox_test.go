@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -263,8 +264,7 @@ func TestEgressPolicyAndProxyAllowDenyAndDNSPinning(t *testing.T) {
 	}
 
 	ep := NewEgressProxy(polLive)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	httpLn, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -784,13 +784,7 @@ func TestDockerBackendWorkerPythonBytecodeEnv(t *testing.T) {
 		"PYTHONDONTWRITEBYTECODE=1",
 		"PYTHONNOUSERSITE=1",
 	} {
-		found := false
-		for _, kv := range env {
-			if kv == want {
-				found = true
-				break
-			}
-		}
+		found := slices.Contains(env, want)
 		if !found {
 			t.Fatalf("worker env missing %q: %v", want, env)
 		}

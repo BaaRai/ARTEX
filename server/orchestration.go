@@ -13,6 +13,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	pgdb "github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/report"
 	"github.com/Autumn-27/norma/permission"
@@ -589,7 +590,7 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 func (s *Server) deriveTaskStatus(t *Task) string {
 	lifecycle := t.lifecycleSnapshot()
 	switch {
-	case isTerminalStatus(lifecycle.Status):
+	case pgdb.IsTerminal(lifecycle.Status):
 		return lifecycle.Status
 	case lifecycle.Paused || s.engine.IsPaused(t.ID):
 		return "paused"

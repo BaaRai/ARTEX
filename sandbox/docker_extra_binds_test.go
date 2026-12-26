@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -43,15 +44,6 @@ func selfMountsHandlerFunc(mounts []mountPair) http.HandlerFunc {
 		}
 		http.NotFound(w, r)
 	}
-}
-
-func pathInSlice(roots []string, p string) bool {
-	for _, r := range roots {
-		if r == p {
-			return true
-		}
-	}
-	return false
 }
 
 func TestResolveHostKeysRootDerivesFromWorkspace(t *testing.T) {
@@ -137,10 +129,10 @@ func TestBuildExtraBindPolicyIdentityAndRefused(t *testing.T) {
 		t.Fatalf("an un-mounted allowlisted root must be refused, not in allowRootsInRunner")
 	}
 	// ARTEX's own dirs are refused, including the keys dir derived from the workspace.
-	if !pathInSlice(p.refusedHostRoots, "/opt/artex/data/tasks") {
+	if !slices.Contains(p.refusedHostRoots, "/opt/artex/data/tasks") {
 		t.Fatalf("refusedHostRoots missing the host workspace root: %v", p.refusedHostRoots)
 	}
-	if !pathInSlice(p.refusedHostRoots, "/opt/artex/keys") {
+	if !slices.Contains(p.refusedHostRoots, "/opt/artex/keys") {
 		t.Fatalf("refusedHostRoots missing the derived keys dir /opt/artex/keys: %v", p.refusedHostRoots)
 	}
 }
@@ -167,10 +159,10 @@ func TestBuildExtraBindPolicyRefusesSymlinkResolvedArtexDir(t *testing.T) {
 	}))
 
 	p := b.buildExtraBindPolicy(context.Background())
-	if !pathInSlice(p.refusedHostRoots, symWS) {
+	if !slices.Contains(p.refusedHostRoots, symWS) {
 		t.Fatalf("refusedHostRoots missing the lexical workspace root %q: %v", symWS, p.refusedHostRoots)
 	}
-	if !pathInSlice(p.refusedHostRoots, realWS) {
+	if !slices.Contains(p.refusedHostRoots, realWS) {
 		t.Fatalf("refusedHostRoots missing the symlink-resolved workspace root %q: %v", realWS, p.refusedHostRoots)
 	}
 }

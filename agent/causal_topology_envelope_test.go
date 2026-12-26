@@ -89,7 +89,7 @@ func TestPlannerProxyStacksBlockDedupeAndUpdates(t *testing.T) {
 func TestPlannerProxyStacksOmittedStacksEligibleOnNextRound(t *testing.T) {
 	p := &Planner{}
 	stacks := make([]traffic.ProxyStack, 0, plannerMaxPassiveSignals+1)
-	for i := 0; i < plannerMaxPassiveSignals+1; i++ {
+	for i := range plannerMaxPassiveSignals + 1 {
 		stacks = append(stacks, traffic.ProxyStack{
 			Asset:   fmt.Sprintf("a%02d.example.test", i),
 			Banners: []string{"nginx"},

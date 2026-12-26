@@ -64,7 +64,7 @@ func TestCausalCandidateVhostsFilterPublicHTMLAndCDN(t *testing.T) {
 func TestCausalTimingAnomalyJitterFloorAndConfirmation(t *testing.T) {
 	host, tmpl := "app.example.test", "/slow"
 	warm := func(a *CausalAnalyzer, ms int64) {
-		for i := 0; i < causalTimingWarmup; i++ {
+		for i := range causalTimingWarmup {
 			a.Observe(causalSample("3", fmt.Sprintf("warm-%d", i), "GET", host, tmpl, 200, `{"ok":true}`, nil, "sid=x", ms))
 		}
 	}

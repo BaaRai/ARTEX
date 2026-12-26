@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -393,24 +394,18 @@ def order(id):
 	intent := func(state, summary string) *db.Node { return historyIntent(t, 20, state, summary) }
 	finding := func(state string, over map[string]any) *db.Node {
 		p := map[string]any{"vulnclass": "sqli", "name": "SQL injection in the order list", "summary": "SQL injection on https://" + chainHost + route + "?sort=1"}
-		for k, v := range over {
-			p[k] = v
-		}
+		maps.Copy(p, over)
 		return makeTestNode(t, 30, db.KindFinding, state, p)
 	}
 	fact := func(over map[string]any) *db.Node {
 		p := map[string]any{"summary": "sort is checked against a list", "test_dimension": "SQL injection", "outcome": "negative", "confidence": "observed",
 			"source": "tool_output", "provenance": factProvenanceRecorded, "observation_scope": map[string]any{"host": chainHost, "path": route, "method": "GET"}}
-		for k, v := range over {
-			p[k] = v
-		}
+		maps.Copy(p, over)
 		return makeTestNode(t, 40, db.KindFact, "confirmed", p)
 	}
 	scope := func(over map[string]any) map[string]any {
 		s := map[string]any{"host": chainHost, "path": route}
-		for k, v := range over {
-			s[k] = v
-		}
+		maps.Copy(s, over)
 		return map[string]any{"observation_scope": s}
 	}
 	inFile := func(at string) map[string]any {

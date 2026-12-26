@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/netip"
+	"slices"
 )
 
 // sandboxIdentity is the real hostname a connect address stands in for. It is
@@ -90,10 +91,8 @@ func sandboxIdentitiesFor(ctx context.Context, addr string) (host string, ips []
 		return "", nil, false
 	}
 	a = a.Unmap().WithZone("")
-	for _, ip := range v.ips {
-		if ip == a {
-			return v.host, v.ips, true
-		}
+	if slices.Contains(v.ips, a) {
+		return v.host, v.ips, true
 	}
 	return "", nil, false
 }

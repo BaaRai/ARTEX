@@ -343,28 +343,28 @@ func compileAction(phase Phase, a Action) (compiledAction, error) {
 			return ca, errors.New("value must be an HTTP method other than CONNECT, TRACE and TRACK")
 		}
 	case ActionSetPathQuery:
-		if _, ok := parsePathQuery(a.Value); !ok {
+		if _, ok := ParsePathQuery(a.Value); !ok {
 			return ca, errors.New("value must start with / and be a valid request URI")
 		}
 	case ActionReplaceURL, ActionReplaceBody:
 		ca.re, err = requiredPattern(a.Regex)
 	case ActionDeleteHeader:
-		ca.name, err = headerTarget(a.Name)
+		ca.name, err = ValidateHeaderTarget(a.Name)
 	case ActionSetHeader:
-		if ca.name, err = headerTarget(a.Name); err == nil {
-			err = headerValue(a.Value)
+		if ca.name, err = ValidateHeaderTarget(a.Name); err == nil {
+			err = ValidateHeaderValue(a.Value)
 		}
 	case ActionReplaceHeader:
-		if ca.name, err = headerTarget(a.Name); err == nil {
+		if ca.name, err = ValidateHeaderTarget(a.Name); err == nil {
 			if ca.re, err = requiredPattern(a.Regex); err == nil {
-				err = headerValue(a.Value)
+				err = ValidateHeaderValue(a.Value)
 			}
 		}
 	case ActionSetBody:
 	case ActionSetStatus:
 		// 1xx, 204 and 304 carry no body (net/http bodyAllowedForStatus).
 		n, serr := strconv.Atoi(a.Value)
-		if serr != nil || n < 200 || n > 599 || !bodyAllowedForStatus(n) {
+		if serr != nil || n < 200 || n > 599 || !BodyAllowedForStatus(n) {
 			return ca, errors.New("value must be a status from 200 to 599, except 204 and 304")
 		}
 		ca.status = n
@@ -389,9 +389,9 @@ var credentialHeaders = map[string]bool{
 	"x-access-token": true, "x-session-token": true,
 }
 
-// headerTarget refuses the headers a rule must not write: the framing and
+// ValidateHeaderTarget refuses the headers a rule must not write: the framing and
 // destination ones net/http owns, and the hop-by-hop ones.
-func headerTarget(name string) (string, error) {
+func ValidateHeaderTarget(name string) (string, error) {
 	if !httpguts.ValidHeaderFieldName(name) {
 		return "", errors.New("invalid header name")
 	}
@@ -406,16 +406,17 @@ func headerTarget(name string) (string, error) {
 	return c, nil
 }
 
-func headerValue(v string) error {
+// ValidateHeaderValue rejects CRLF and NUL bytes in a header value.
+func ValidateHeaderValue(v string) error {
 	if strings.ContainsAny(v, "\r\n\x00") {
 		return errors.New("value contains a line break or a NUL byte")
 	}
 	return nil
 }
 
-// parsePathQuery parses a path and query. Only those two parts of a URL are
+// ParsePathQuery parses a path and query. Only those two parts of a URL are
 // ever rewritten, so a rule cannot change the scheme, the host or the port.
-func parsePathQuery(s string) (*url.URL, bool) {
+func ParsePathQuery(s string) (*url.URL, bool) {
 	if !strings.HasPrefix(s, "/") {
 		return nil, false
 	}
@@ -423,8 +424,8 @@ func parsePathQuery(s string) (*url.URL, bool) {
 	return u, err == nil
 }
 
-// bodyAllowedForStatus is net/http's unexported rule: 1xx, 204 and 304
+// BodyAllowedForStatus is net/http's unexported rule: 1xx, 204 and 304
 // responses carry no body.
-func bodyAllowedForStatus(status int) bool {
+func BodyAllowedForStatus(status int) bool {
 	return !(status >= 100 && status <= 199) && status != 204 && status != 304
 }

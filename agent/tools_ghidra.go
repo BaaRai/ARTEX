@@ -208,10 +208,7 @@ func (t *ToolSet) ghidraJob() actool.CoreTool {
 			}
 			waitSecs := 60
 			if a.WaitSeconds != nil {
-				waitSecs = clampNonNegative(*a.WaitSeconds)
-				if waitSecs > 300 {
-					waitSecs = 300
-				}
+				waitSecs = min(clampNonNegative(*a.WaitSeconds), 300)
 			}
 			deadline := time.Now().Add(time.Duration(waitSecs) * time.Second)
 			reqCtx, cancel := context.WithTimeout(ctx, max(ghidraPollTimeout, time.Duration(waitSecs)*time.Second+15*time.Second))

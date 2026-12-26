@@ -222,7 +222,7 @@ func TestProxyPoolActiveConstraints(t *testing.T) {
 
 func TestProxyPoolLimit(t *testing.T) {
 	d := openProxyPool(t)
-	for i := 0; i < MaxProxyPoolEntries; i++ {
+	for i := range MaxProxyPoolEntries {
 		if _, err := d.Exec(`INSERT INTO proxy_pool(label, address, address_hash) VALUES ('t-pp-lim', '', $1)`, fmt.Sprint("lim-", i)); err != nil {
 			t.Fatal(err)
 		}

@@ -59,7 +59,7 @@ func TestStagnationTiers25_75_150(t *testing.T) {
 
 func TestStagnationResetsOnNewSignature(t *testing.T) {
 	tr := NewStagnationTracker(25)
-	for i := 0; i < 24; i++ {
+	for i := range 24 {
 		if ev := tr.Observe(stagnationSample(404, "sk1", "", "100-0001")); ev.Warn {
 			t.Fatalf("warning before tier at %d", i)
 		}
@@ -68,7 +68,7 @@ func TestStagnationResetsOnNewSignature(t *testing.T) {
 	if !ev.Novelty || ev.Consecutive != 1 || ev.Warn {
 		t.Fatalf("new signature did not reset: %+v", ev)
 	}
-	for i := 0; i < 23; i++ {
+	for i := range 23 {
 		if ev := tr.Observe(stagnationSample(404, "sk2", "", "100-0003")); ev.Warn {
 			t.Fatalf("warning after reset too early at %d", i)
 		}
@@ -80,7 +80,7 @@ func TestStagnationResetsOnNewSignature(t *testing.T) {
 
 func TestStagnationDoesNotBlockChanging200Scalars(t *testing.T) {
 	tr := NewStagnationTracker(25)
-	for i := 0; i < 40; i++ {
+	for i := range 40 {
 		body := `{"count":` + string(rune('1'+(i%9))) + `,"token":"SECRET` + string(rune('A'+(i%20))) + `"}`
 		ev := tr.Observe(stagnationSample(200, "sk1", body, "100-0001"))
 		if i == 0 {
@@ -192,7 +192,7 @@ func TestCompactOKValuesKeepsRepeatedHTMLInputsDistinct(t *testing.T) {
 func TestStagnationDoesNotTreatTruncatedEqualPrefixAsStagnant(t *testing.T) {
 	tr := NewStagnationTracker(25)
 	body := strings.Repeat("a", 128)
-	for i := 0; i < 40; i++ {
+	for i := range 40 {
 		s := stagnationSample(200, "sk1", body, "100-0001")
 		s.BodyTruncated = true
 		ev := tr.Observe(s)
@@ -215,7 +215,7 @@ func TestStagnationEventCurrentBecomesStaleAfterOracleChange(t *testing.T) {
 		})
 	}
 	var ev StagnationEvent
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		ev = sample(200, `{"count":1}`, "1700000000-0001")
 	}
 	if !ev.Warn || !tr.EventCurrent(ev) {
@@ -227,7 +227,7 @@ func TestStagnationEventCurrentBecomesStaleAfterOracleChange(t *testing.T) {
 	}
 	// Climbing back to the same tier on a new streak must not revive the old event.
 	var evAfterOracle StagnationEvent
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		evAfterOracle = sample(200, `{"count":2}`, "1700000000-0003")
 	}
 	if !evAfterOracle.Warn || !tr.EventCurrent(evAfterOracle) {
@@ -244,14 +244,14 @@ func TestStagnationEventCurrentBecomesStaleAcrossSignatureChange(t *testing.T) {
 		return tr.Observe(stagnationSample(404, skeleton, "", id))
 	}
 	var evA StagnationEvent
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		evA = sample("sk-a", "1700000000-0001")
 	}
 	if !evA.Warn || !tr.EventCurrent(evA) {
 		t.Fatalf("signature A tier event = %+v current=%v", evA, tr.EventCurrent(evA))
 	}
 	var evB StagnationEvent
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		evB = sample("sk-b", "1700000000-0002")
 	}
 	if !evB.Warn || !tr.EventCurrent(evB) {
@@ -265,7 +265,7 @@ func TestStagnationEventCurrentBecomesStaleAcrossSignatureChange(t *testing.T) {
 func TestStagnationDoesNotBlockChanging4xxOr5xxErrorOracles(t *testing.T) {
 	for _, status := range []int{400, 500} {
 		tr := NewStagnationTracker(10)
-		for i := 0; i < 20; i++ {
+		for i := range 20 {
 			body := `{"error":"invalid field value ` + string(rune('a'+(i%20))) + `"}`
 			ev := tr.Observe(stagnationSample(status, "sk-err", body, "100-0001"))
 			if i == 0 {
@@ -281,7 +281,7 @@ func TestStagnationDoesNotBlockChanging4xxOr5xxErrorOracles(t *testing.T) {
 		// Identical error bodies still trigger stagnation at tier 10.
 		trIdentical := NewStagnationTracker(10)
 		warned := false
-		for i := 0; i < 10; i++ {
+		for range 10 {
 			ev := trIdentical.Observe(stagnationSample(status, "sk-err", `{"error":"bad request"}`, "100-0002"))
 			if ev.Warn {
 				warned = true

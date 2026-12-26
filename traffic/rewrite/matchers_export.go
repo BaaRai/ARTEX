@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"net/http"
-	"net/url"
 
 	"golang.org/x/net/http/httpguts"
 )
@@ -49,27 +48,8 @@ func (cm *CompiledMatchers) MatchBody(req Request, resp Response) bool {
 	return cm.r.matchBody(&state{req: req, resp: resp})
 }
 
-// ValidateHeaderTarget validates that name is a legal, non-forbidden header name
-// and returns its canonical form.
-func ValidateHeaderTarget(name string) (string, error) { return headerTarget(name) }
-
-// ValidateHeaderValue rejects CRLF and NUL bytes in a header value.
-func ValidateHeaderValue(v string) error { return headerValue(v) }
-
-// ValidToken reports whether s is an RFC 9110 token.
-func ValidToken(s string) bool { return httpguts.ValidHeaderFieldName(s) }
-
-// ParsePathQuery parses a path and query starting with '/'.
-func ParsePathQuery(s string) (*url.URL, bool) { return parsePathQuery(s) }
-
-// BodyAllowedForStatus reports whether HTTP status allows a body (not 1xx/204/304).
-func BodyAllowedForStatus(status int) bool { return bodyAllowedForStatus(status) }
-
 // BodyDependentHeaders returns headers invalidated when a body is rewritten.
 func BodyDependentHeaders() []string { return bodyDependentHeaders }
-
-// SHA256Hex returns the lowercase hex SHA-256 digest of b.
-func SHA256Hex(b []byte) string { return sha256Hex(b) }
 
 // Fingerprint returns the 128-bit keyed HMAC-SHA256 hex digest of b, or ""
 // when key is empty (matching sensitive rewrite-rule trace fingerprints).

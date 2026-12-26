@@ -2,6 +2,7 @@ package server
 
 import (
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -9,15 +10,6 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 )
-
-func scopeHas(list []string, want string) bool {
-	for _, v := range list {
-		if v == want {
-			return true
-		}
-	}
-	return false
-}
 
 // TestSandboxCompanyEgressFrozenAtApproval is the regression for
 // GHSA-4m9x-c3fg-cwjr: an operator-approved company grant used to expand into
@@ -68,7 +60,7 @@ func TestSandboxCompanyEgressFrozenAtApproval(t *testing.T) {
 	t.Cleanup(func() { _ = pg.DeleteTask(task.ID) })
 
 	domains, cidrs := runInfo(t, task.ID)
-	if !scopeHas(domains, approvedDom) || !scopeHas(cidrs, approvedCIDR) {
+	if !slices.Contains(domains, approvedDom) || !slices.Contains(cidrs, approvedCIDR) {
 		t.Fatalf("approved company grant missing at creation: domains=%v cidrs=%v", domains, cidrs)
 	}
 
@@ -80,10 +72,10 @@ func TestSandboxCompanyEgressFrozenAtApproval(t *testing.T) {
 	}
 
 	domains, cidrs = runInfo(t, task.ID)
-	if scopeHas(domains, injectedDom) {
+	if slices.Contains(domains, injectedDom) {
 		t.Fatalf("post-approval company write widened the sandbox egress: domains=%v", domains)
 	}
-	if !scopeHas(domains, approvedDom) || !scopeHas(cidrs, approvedCIDR) {
+	if !slices.Contains(domains, approvedDom) || !slices.Contains(cidrs, approvedCIDR) {
 		t.Fatalf("approved entries disappeared: domains=%v cidrs=%v", domains, cidrs)
 	}
 
@@ -98,10 +90,10 @@ func TestSandboxCompanyEgressFrozenAtApproval(t *testing.T) {
 		t.Fatalf("AddOperatorScope company: ts=%+v err=%v", ts, err)
 	}
 	domains, _ = runInfo(t, task.ID)
-	if !scopeHas(domains, operatorDom) {
+	if !slices.Contains(domains, operatorDom) {
 		t.Fatalf("re-approval did not refresh the egress snapshot: domains=%v", domains)
 	}
-	if scopeHas(domains, injectedDom) {
+	if slices.Contains(domains, injectedDom) {
 		t.Fatalf("re-approval promoted an agent-written company scope rule: domains=%v", domains)
 	}
 
@@ -115,10 +107,10 @@ func TestSandboxCompanyEgressFrozenAtApproval(t *testing.T) {
 		t.Fatalf("AddOperatorScope on existing task: %v", err)
 	}
 	domains, cidrs = runInfo(t, task2.ID)
-	if !scopeHas(domains, approvedDom) || !scopeHas(domains, operatorDom) || !scopeHas(cidrs, approvedCIDR) {
+	if !slices.Contains(domains, approvedDom) || !slices.Contains(domains, operatorDom) || !slices.Contains(cidrs, approvedCIDR) {
 		t.Fatalf("approval snapshot incomplete: domains=%v cidrs=%v", domains, cidrs)
 	}
-	if scopeHas(domains, injectedDom) {
+	if slices.Contains(domains, injectedDom) {
 		t.Fatalf("approval promoted an agent-written company scope rule: domains=%v", domains)
 	}
 

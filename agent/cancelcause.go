@@ -83,8 +83,7 @@ func AbortReason(ctx context.Context) (code, short, text string, ok bool) {
 	if c == nil {
 		return "", "", "", false
 	}
-	var ac *AbortCause
-	if errors.As(c, &ac) {
+	if ac, ok := errors.AsType[*AbortCause](c); ok {
 		return ac.Code, ac.Short, ac.Text, true
 	}
 	switch {

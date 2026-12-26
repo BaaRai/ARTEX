@@ -131,7 +131,7 @@ func TestGuessedDecoySignalsNameEveryRoute(t *testing.T) {
 			t.Fatalf("signal %+v", s)
 		}
 		list, _, _ := strings.Cut(strings.TrimPrefix(s.Detail, "provenance=guessed_path routes="), " ")
-		for _, r := range strings.Split(list, ",") {
+		for r := range strings.SplitSeq(list, ",") {
 			delete(want, r)
 		}
 	}

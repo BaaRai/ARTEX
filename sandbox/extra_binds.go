@@ -101,7 +101,7 @@ func (b *DockerBackend) workerExtraBinds(ctx context.Context) []string {
 // entries.
 func splitBindEntries(raw string) []string {
 	var out []string
-	for _, e := range strings.Split(raw, ",") {
+	for e := range strings.SplitSeq(raw, ",") {
 		if e = strings.TrimSpace(e); e != "" {
 			out = append(out, e)
 		}
@@ -147,7 +147,7 @@ func filterExtraBinds(entries []string, p extraBindPolicy) []string {
 // dropped with a log line.
 func parseBindRoots(raw string) []string {
 	var roots []string
-	for _, r := range strings.Split(raw, ",") {
+	for r := range strings.SplitSeq(raw, ",") {
 		r = strings.TrimSpace(r)
 		if r == "" {
 			continue

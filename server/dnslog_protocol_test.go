@@ -287,7 +287,7 @@ func TestDNSLogProtocolCancellationTLSAndBoundedAllocations(t *testing.T) {
 	if _, err := service.Create(context.Background(), "task:1", cfg); err == nil {
 		t.Fatal("untrusted TLS accepted")
 	}
-	for i := 0; i < dnslogMaxSessions; i++ {
+	for i := range dnslogMaxSessions {
 		service.sessions[fmt.Sprint(i)] = &dnslogSession{expires: time.Now().Add(time.Hour)}
 	}
 	if _, err := service.Create(context.Background(), "task:1", cfg); err == nil {
@@ -300,15 +300,13 @@ func TestDNSLogProtocolParallelAllocations(t *testing.T) {
 	// Separate providers let each independent dnslogFixture assert its registration.
 	var service dnslogService
 	var wg sync.WaitGroup
-	for i := 0; i < 4; i++ {
+	for range 4 {
 		_, cfg := dnslogTestProvider(t)
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			if _, err := service.Create(context.Background(), "task:1", cfg); err != nil {
 				t.Error(err)
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	if len(service.sessions) != 4 {
@@ -409,7 +407,7 @@ func TestDNSLogDialGuardMatrixAndRebinding(t *testing.T) {
 func TestDNSLogOwnerQuotaAndBoundedOutput(t *testing.T) {
 	_, cfg := dnslogTestProvider(t)
 	var service dnslogService
-	for i := 0; i < dnslogMaxOwnerSessions; i++ {
+	for range dnslogMaxOwnerSessions {
 		if _, err := service.Create(t.Context(), "task:1", cfg); err != nil {
 			t.Fatal(err)
 		}

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
+	pgdb "github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/sandbox"
 )
 
@@ -54,7 +55,7 @@ func (s *Server) sandboxReapTarget(taskID string) (id string, n int64, ok bool) 
 }
 
 func taskPausedForReap(status string, paused, queued bool) bool {
-	return (paused || status == "paused") && !queued && !isTerminalStatus(status)
+	return (paused || status == "paused") && !queued && !pgdb.IsTerminal(status)
 }
 
 // canReapTaskSandbox re-verifies right before calling runner Delete that taskID
@@ -68,7 +69,7 @@ func (s *Server) canReapTaskSandbox(taskID string) bool {
 	}
 	if s.m != nil {
 		if t, ok := s.m.Task(id); ok {
-			return isTerminalStatus(t.lifecycleSnapshot().Status)
+			return pgdb.IsTerminal(t.lifecycleSnapshot().Status)
 		}
 		if s.m.pg != nil {
 			row, err := s.m.pg.GetTask(n)
@@ -79,7 +80,7 @@ func (s *Server) canReapTaskSandbox(taskID string) bool {
 			if row == nil {
 				return true // deleted orphan
 			}
-			return isTerminalStatus(row.Status)
+			return pgdb.IsTerminal(row.Status)
 		}
 	}
 	return false
@@ -221,11 +222,9 @@ func (s *Server) releaseFinishedTaskSandbox(taskID string) {
 	if baseCtx == nil {
 		baseCtx = context.Background()
 	}
-	s.conversationWG.Add(1)
-	go func() {
-		defer s.conversationWG.Done()
+	s.conversationWG.Go(func() {
 		s.releaseTaskSandboxWhenQuiet(baseCtx, taskID)
-	}()
+	})
 }
 
 func (s *Server) releaseTaskSandboxWhenQuiet(ctx context.Context, taskID string) {
@@ -474,9 +473,7 @@ func (s *Server) startStaleSandboxReap() {
 	if baseCtx == nil {
 		baseCtx = context.Background()
 	}
-	s.conversationWG.Add(1)
-	go func() {
-		defer s.conversationWG.Done()
+	s.conversationWG.Go(func() {
 		s.reapStaleSandboxes(baseCtx)
 		if baseCtx.Done() == nil {
 			return // A periodic loop without cancellation would block shutdown.
@@ -495,7 +492,7 @@ func (s *Server) startStaleSandboxReap() {
 				s.reapStaleSandboxes(baseCtx)
 			}
 		}
-	}()
+	})
 }
 
 func (s *Server) reapStaleSandboxes(ctx context.Context) {
@@ -505,11 +502,8 @@ func (s *Server) reapStaleSandboxes(ctx context.Context) {
 	}
 	var health sandbox.HealthResponse
 	var herr error
-	attempts := staleSandboxHealthAttempts
-	if attempts < 1 {
-		attempts = 1
-	}
-	for i := 0; i < attempts; i++ {
+	attempts := max(staleSandboxHealthAttempts, 1)
+	for i := range attempts {
 		if ctx.Err() != nil {
 			return
 		}
@@ -544,7 +538,7 @@ func (s *Server) reapStaleSandboxes(ctx context.Context) {
 	// Older runners only report a worker count.
 	if startup && health.Workers > 0 && len(candidates) == 0 && s.m != nil {
 		for _, t := range s.m.List() {
-			if isTerminalStatus(t.lifecycleSnapshot().Status) {
+			if pgdb.IsTerminal(t.lifecycleSnapshot().Status) {
 				candidates = append(candidates, t.ID)
 			}
 		}

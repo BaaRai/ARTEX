@@ -311,7 +311,7 @@ func matchSelector(o map[string]any, sel string) bool {
 		return true
 	}
 	labels, _ := o["metadata"].(map[string]any)["labels"].(map[string]any)
-	for _, term := range strings.Split(sel, ",") {
+	for term := range strings.SplitSeq(sel, ",") {
 		k, v, _ := strings.Cut(term, "=")
 		if labels[k] != v {
 			return false

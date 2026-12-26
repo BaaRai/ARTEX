@@ -109,7 +109,7 @@ func TestHTTPSProxyDialerCancellationRace(t *testing.T) {
 	roots.AddCert(proxy.Certificate())
 	proxyTLS := &tls.Config{ServerName: u.Hostname(), RootCAs: roots}
 
-	for i := 0; i < 200; i++ {
+	for range 200 {
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan struct{}, 1)
 		connect := func(context.Context, string, string) (net.Conn, error) {

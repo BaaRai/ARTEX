@@ -98,7 +98,7 @@ func TestResolveCacheDoesNotKeepEveryNameItResolved(t *testing.T) {
 	c := newResolveCache(res)
 	ctx := context.Background()
 	names := 4 * keptBound
-	for n := 0; n < names; n++ {
+	for n := range names {
 		host := fmt.Sprintf("h%d.example", n)
 		res.answers[host] = []string{"93.184.216.34"}
 		if _, err := c.lookup(ctx, host, false); err != nil {
@@ -117,7 +117,7 @@ func TestResolveCacheKeepsTheAnswerItJustResolved(t *testing.T) {
 	res := newFakeResolver()
 	c := newResolveCache(res)
 	ctx := context.Background()
-	for n := 0; n < 2*keptBound; n++ {
+	for n := range 2 * keptBound {
 		host := fmt.Sprintf("h%d.example", n)
 		res.answers[host] = []string{"93.184.216.34"}
 		if _, err := c.lookup(ctx, host, false); err != nil {
@@ -140,10 +140,10 @@ func TestResolveCacheKeepsEveryNameUnderTheBound(t *testing.T) {
 	c := newResolveCache(res)
 	ctx := context.Background()
 	names := keptBound / 2
-	for n := 0; n < names; n++ {
+	for n := range names {
 		host := fmt.Sprintf("h%d.example", n)
 		res.answers[host] = []string{"93.184.216.34"}
-		for round := 0; round < 2; round++ {
+		for range 2 {
 			if _, err := c.lookup(ctx, host, false); err != nil {
 				t.Fatalf("lookup %s: %v", host, err)
 			}
@@ -166,7 +166,7 @@ func TestResolveCacheDropsAnAnswerPastItsTTL(t *testing.T) {
 	now := time.Now()
 	c.now = func() time.Time { return now }
 	ctx := context.Background()
-	for round := 0; round < 2; round++ {
+	for range 2 {
 		if _, err := c.lookup(ctx, "h.example", false); err != nil {
 			t.Fatalf("lookup: %v", err)
 		}
@@ -196,7 +196,7 @@ func TestResolveCacheRefreshingAnAnswerKeepsItsRoom(t *testing.T) {
 	res := newFakeResolver()
 	c := newResolveCache(res)
 	ctx := context.Background()
-	for n := 0; n < keptBound; n++ {
+	for n := range keptBound {
 		host := fmt.Sprintf("h%d.example", n)
 		res.answers[host] = []string{"93.184.216.34"}
 		if _, err := c.lookup(ctx, host, false); err != nil {

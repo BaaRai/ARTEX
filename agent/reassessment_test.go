@@ -529,7 +529,7 @@ func TestNormalizeRoutePathRedactsCaseSensitiveSecretsBeforeLowercasing(t *testi
 
 	// End-to-end fixation advisory must not leak lowercased AKIA key in Route.
 	done := make([]*db.Node, 3)
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		raw, err := json.Marshal(map[string]any{
 			"summary": "Test IDOR on https://api.example.test/keys/AKIAIOSFODNN7EXAMPLE/profile",
 		})

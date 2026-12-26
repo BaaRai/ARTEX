@@ -118,9 +118,7 @@ func TestRecordRawTCPAndUDPConcurrentWithGCBlobs(t *testing.T) {
 	const count = 25
 	stopGC := make(chan struct{})
 	var gcWG sync.WaitGroup
-	gcWG.Add(1)
-	go func() {
-		defer gcWG.Done()
+	gcWG.Go(func() {
 		for {
 			select {
 			case <-stopGC:
@@ -131,7 +129,7 @@ func TestRecordRawTCPAndUDPConcurrentWithGCBlobs(t *testing.T) {
 				store.wmu.Unlock()
 			}
 		}
-	}()
+	})
 
 	tcpIDs := make([]string, 0, count)
 	udpIDs := make([]string, 0, count)

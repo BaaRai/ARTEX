@@ -33,7 +33,7 @@ func TestFormatSandboxOutputKeepsThePolicyLineVisible(t *testing.T) {
 				}
 				return
 			}
-			if first := strings.SplitN(got, "\n", 2)[0]; first != tc.wantFirst {
+			if first, _, _ := strings.Cut(got, "\n"); first != tc.wantFirst {
 				t.Fatalf("first line = %q, want %q", first, tc.wantFirst)
 			}
 			if strings.Count(got, tc.wantFirst) != 1 {

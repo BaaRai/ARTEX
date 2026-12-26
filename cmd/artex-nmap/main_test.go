@@ -88,7 +88,7 @@ func (tp *taskProxy) waitDecision(t *testing.T, host string, port int, decision 
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
 	for {
-		for _, line := range strings.Split(tp.audit.String(), "\n") {
+		for line := range strings.SplitSeq(tp.audit.String(), "\n") {
 			var e sandbox.EgressLogEntry
 			if json.Unmarshal([]byte(line), &e) == nil && e.Host == host && e.Port == port && e.Decision == decision && e.Protocol == "socks5" {
 				return

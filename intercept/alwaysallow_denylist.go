@@ -60,8 +60,8 @@ func argvProgramName(tok string) string {
 	// A script or a Windows launcher runs the same program as its bare name:
 	// sqlmap.py, nmap.exe and sqlite3.exe must not slip past the denylist.
 	for _, ext := range []string{".exe", ".cmd", ".bat", ".ps1", ".py", ".pl", ".rb", ".sh", ".bash", ".lua", ".php", ".js"} {
-		if strings.HasSuffix(name, ext) {
-			name = strings.TrimSuffix(name, ext)
+		if before, ok := strings.CutSuffix(name, ext); ok {
+			name = before
 			break
 		}
 	}

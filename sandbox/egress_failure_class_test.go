@@ -139,8 +139,7 @@ func TestProxyHandlersReportAReloadFailureAsAFailure(t *testing.T) {
 		return nil, errors.New("policy store unavailable")
 	}
 	ep := NewEgressProxy(pol)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	httpLn, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -208,8 +207,7 @@ func TestDeniedfKeepsTheWrappedError(t *testing.T) {
 	if strings.Contains(err.Error(), "%!w") {
 		t.Errorf("refusal message holds a formatting diagnostic: %q", err)
 	}
-	var parsed *url.Error
-	if !errors.As(err, &parsed) {
+	if _, ok := errors.AsType[*url.Error](err); !ok {
 		t.Errorf("the wrapped error is not in the chain: %q", err)
 	}
 	if !errors.Is(err, ErrEgressDenied) {

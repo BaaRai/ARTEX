@@ -284,8 +284,8 @@ func TestProveGoalRefusesFalsePositiveFinding(t *testing.T) {
 // risk_accepted means a real finding with accepted risk, not an invalid one:
 // it must remain eligible to prove a goal (#269).
 func TestProveGoalAllowsRiskAcceptedFinding(t *testing.T) {
-	if findingTriageBlocksGoal(db.FindingRiskAccepted) {
-		t.Fatalf("findingTriageBlocksGoal(%q) = true, want false", db.FindingRiskAccepted)
+	if db.FindingStatusInvalidatesGoal(db.FindingRiskAccepted) {
+		t.Fatalf("db.FindingStatusInvalidatesGoal(%q) = true, want false", db.FindingRiskAccepted)
 	}
 	d := testDB(t)
 	t.Cleanup(func() { _ = d.Close() })

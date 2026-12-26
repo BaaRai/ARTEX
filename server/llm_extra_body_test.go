@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -57,9 +58,7 @@ func TestProfileExtraBodySaveRouteSemantics(t *testing.T) {
 				"id": id, "name": name, "format": "openai-responses",
 				"model": "probe-model", "base_url": base,
 			}
-			for key, value := range tc.patch {
-				form[key] = value
-			}
+			maps.Copy(form, tc.patch)
 			rec := saveProfileRequest(s, form)
 			if rec.Code != tc.wantStatus {
 				t.Fatalf("save status=%d body=%s, want %d", rec.Code, rec.Body, tc.wantStatus)
@@ -136,9 +135,7 @@ func TestLLMTestExtraBodyRouteSemantics(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			form := map[string]any{"profile_id": id, "streaming": false}
-			for key, value := range tc.patch {
-				form[key] = value
-			}
+			maps.Copy(form, tc.patch)
 			mu.Lock()
 			before := len(requests)
 			mu.Unlock()

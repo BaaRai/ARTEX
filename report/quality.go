@@ -401,10 +401,7 @@ func setextEdit(src, parsed []byte, h *ast.Heading) headingEdit {
 func emptyATXMarkers(parsed []byte, lo, hi, count int) []headingEdit {
 	var found []headingEdit
 	for pos := lo; pos < hi && len(found) < count; {
-		end := lineEnd(parsed, pos)
-		if end > hi {
-			end = hi
-		}
+		end := min(lineEnd(parsed, pos), hi)
 		// Containers nest in any order (`- > ##`, `> - ##`), so strip quote and
 		// list prefixes until a pass consumes nothing.
 		i := pos

@@ -210,7 +210,7 @@ func TestDeadlineCoordinatorDoesNotSettlePausedTask(t *testing.T) {
 	if n := resolves.Load(); n != 0 {
 		t.Fatalf("paused task ran a final planner round (planner resolved %d times)", n)
 	}
-	if status := taskDBStatus(t, s, id); isTerminalStatus(status) {
+	if status := taskDBStatus(t, s, id); db.IsTerminal(status) {
 		t.Fatalf("paused task settled to %q", status)
 	}
 }
@@ -245,7 +245,7 @@ func TestRestoredPausedTaskPastDeadlineIsNotSettled(t *testing.T) {
 		t.Fatal("restored paused task entered the settle sequence")
 	}
 	stopAll()
-	if status := taskDBStatus(t, s, id); isTerminalStatus(status) {
+	if status := taskDBStatus(t, s, id); db.IsTerminal(status) {
 		t.Fatalf("restored paused task settled to %q", status)
 	}
 }

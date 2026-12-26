@@ -353,7 +353,7 @@ func (b *openAIContentSSEBody) flushDataLines() ([]byte, error) {
 // as a complete one.
 func openAIStreamError(event []byte) error {
 	var payload []byte
-	for _, line := range bytes.Split(event, []byte("\n")) {
+	for line := range bytes.SplitSeq(event, []byte("\n")) {
 		if value, ok := bytes.CutPrefix(line, []byte("data:")); ok {
 			payload = append(append(payload, value...), '\n')
 		}

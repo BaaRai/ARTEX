@@ -2,6 +2,7 @@ package server
 
 import (
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -91,10 +92,10 @@ func TestTaskSandboxRunInfoCarriesBlockRules(t *testing.T) {
 	if runInfoHasDeny(info, "cidr", "192.0.2.27/24") || runInfoHasDeny(info, "exact_domain", "invalid..test") {
 		t.Errorf("noncanonical or disabled rule included: %+v", info.DenyRules)
 	}
-	if !scopeHas(info.ScopeDomains, allowDom) {
+	if !slices.Contains(info.ScopeDomains, allowDom) {
 		t.Errorf("allow domain %q missing from ScopeDomains=%v", allowDom, info.ScopeDomains)
 	}
-	if !scopeHas(info.ScopeCIDRs, allowIPPattern) {
+	if !slices.Contains(info.ScopeCIDRs, allowIPPattern) {
 		t.Errorf("exact_ip allow %q missing from ScopeCIDRs=%v", allowIPPattern, info.ScopeCIDRs)
 	}
 }

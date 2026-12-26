@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -690,9 +691,7 @@ func TestAttackStateNeedsAProof(t *testing.T) {
 	f := newStateFixture(t, root)
 	host := func(name string) string { return name + "." + root }
 	with := func(p map[string]any, more map[string]any) map[string]any {
-		for k, v := range more {
-			p[k] = v
-		}
+		maps.Copy(p, more)
 		return p
 	}
 	f.granted(recordedFact("x"), "execute_command", "", host("recorded"))

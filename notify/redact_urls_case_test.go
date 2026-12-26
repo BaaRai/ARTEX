@@ -36,11 +36,11 @@ func TestRedactURLsInTextMatchesAnySchemeCase(t *testing.T) {
 func TestRedactTransportErrorMatchesAnySchemeCase(t *testing.T) {
 	const secret = "s3cr3tValue9"
 	err := errors.New(`redirect policy rejected "HTTP://user:` + secret + `@hooks.example.test/x"`)
-	if out := redactTransportError(err); strings.Contains(out, secret) {
+	if out := RedactTransportError(err); strings.Contains(out, secret) {
 		t.Errorf("credential survived: %q", out)
 	}
 	// Text with no address is returned unchanged.
-	if in := errors.New("dial tcp: connection refused"); redactTransportError(in) != in.Error() {
-		t.Errorf("plain text changed: %q", redactTransportError(in))
+	if in := errors.New("dial tcp: connection refused"); RedactTransportError(in) != in.Error() {
+		t.Errorf("plain text changed: %q", RedactTransportError(in))
 	}
 }

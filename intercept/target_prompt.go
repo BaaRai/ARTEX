@@ -126,7 +126,7 @@ func commandText(toolName string, input []byte) string {
 	f := declaredFields(input)
 	switch toolName {
 	case "shell_send":
-		parts := []string{f.Text, f.Paste, decodeDeclaredHex(f.Hex)}
+		parts := []string{f.Text, f.Paste, DecodeShellHex(f.Hex)}
 		return strings.TrimSpace(strings.Join(parts, "\n"))
 	default:
 		return f.Command

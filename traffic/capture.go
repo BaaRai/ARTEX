@@ -848,14 +848,12 @@ func (t *Traffic) servePinLeg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		_, _ = io.Copy(up, idle.Reader(buf))
 		if hc, ok := up.(interface{ CloseWrite() error }); ok {
 			_ = hc.CloseWrite()
 		}
-	}()
+	})
 	_, _ = io.Copy(client, idle.Reader(up))
 	_ = client.Close()
 	_ = up.Close()

@@ -102,7 +102,7 @@ func TestChannelErrorsNeverLeakCredentialsInPermanentPath(t *testing.T) {
 		cfg  map[string]any
 	}{
 		// Address carries a credential but is malformed → exercises the
-		// validateHTTPURL / url.Parse branch.
+		// ValidateEndpointURL / url.Parse branch.
 		{"DingTalk address malformed", dingTalkChannel{}, map[string]any{"webhook": "file:///" + leakProbeToken}},
 		{"WeCom address malformed", weComChannel{}, map[string]any{"webhook": "gopher://" + leakProbeToken}},
 		{"Feishu address malformed", feishuChannel{}, map[string]any{"webhook": "ftp://" + leakProbeToken + "/hook"}},
@@ -167,7 +167,7 @@ func TestRedactTransportErrorStripsURL(t *testing.T) {
 		URL: "https://api.telegram.org/bot" + leakProbeToken + "/sendMessage",
 		Err: inner,
 	}
-	got := redactTransportError(uerr)
+	got := RedactTransportError(uerr)
 	assertNoSecret(t, got, leakProbeToken)
 	if !strings.Contains(got, "api.telegram.org") {
 		t.Errorf("the host should be kept for troubleshooting, got %q", got)

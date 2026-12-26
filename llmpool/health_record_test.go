@@ -171,7 +171,7 @@ func TestRecordCallContentPolicyNeutral(t *testing.T) {
 	refusal := fmt.Errorf(`openai: status 400: {"error":{"code":"cyber_policy","message":"flagged"}}`)
 
 	reg := NewRegistry(nil, nil)
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		if tripped, _ := reg.RecordCall(ctx, 9, false, false, refusal); tripped {
 			t.Fatalf("refusal #%d tripped the breaker; refusals must be health-neutral", i+1)
 		}

@@ -166,7 +166,7 @@ func (s *Server) applyTaskControlWithCauseCheck(t *Task, action string, pauseCau
 			}
 		}
 		lifecycle := t.lifecycleSnapshot()
-		if isTerminalStatus(lifecycle.Status) && !t.localPauseIncomplete {
+		if db.IsTerminal(lifecycle.Status) && !t.localPauseIncomplete {
 			return out, fmt.Errorf("cannot pause a task in a terminal state")
 		}
 		if lifecycle.Paused && !t.localPauseIncomplete {
@@ -187,7 +187,7 @@ func (s *Server) applyTaskControlWithCauseCheck(t *Task, action string, pauseCau
 			// killing processes of a later admission.
 			t.supersedeMirroredStopCleanup()
 		}
-		if isTerminalStatus(lifecycle.Status) {
+		if db.IsTerminal(lifecycle.Status) {
 			// Only reachable as a cleanup retry after admission recorded
 			// an incomplete local cleanup on a terminal task. There is
 			// no pause state to persist; clearing the record is what
@@ -237,7 +237,7 @@ func (s *Server) applyTaskControlWithCauseCheck(t *Task, action string, pauseCau
 		// Mirroring the pause (and running its cleanup) makes this Resume
 		// recognize and clear it. A mirror error leaves the admission
 		// checks below to refuse as before.
-		if lifecycle := t.lifecycleSnapshot(); !lifecycle.Paused && t.Store != nil && !isTerminalStatus(lifecycle.Status) {
+		if lifecycle := t.lifecycleSnapshot(); !lifecycle.Paused && t.Store != nil && !db.IsTerminal(lifecycle.Status) {
 			if mirrored, err := s.engine.mirrorPersistedTaskState(context.Background(), t); err == nil && mirrored.applied && mirrored.cleanup {
 				s.cleanupMirroredStop(context.Background(), t, mirrored.pause, mirrored.chatTurn, mirrored.token)
 			}
@@ -269,7 +269,7 @@ func (s *Server) applyTaskControlWithCauseCheck(t *Task, action string, pauseCau
 		}
 		defer unlock()
 		lifecycle := t.lifecycleSnapshot()
-		if isTerminalStatus(lifecycle.Status) {
+		if db.IsTerminal(lifecycle.Status) {
 			return out, fmt.Errorf("a terminal task cannot resume planning")
 		}
 		if t.localPauseIncomplete {
@@ -366,7 +366,7 @@ func (s *Server) cleanupMirroredStopLocked(t *Task, pause bool, chatTurn, token 
 		return
 	}
 	lifecycle := t.lifecycleSnapshot()
-	if !lifecycle.Paused && !lifecycle.Queued && !isTerminalStatus(lifecycle.Status) {
+	if !lifecycle.Paused && !lifecycle.Queued && !db.IsTerminal(lifecycle.Status) {
 		t.dischargeMirroredStopCleanup(token)
 		return
 	}
@@ -394,7 +394,7 @@ func (s *Server) cleanupMirroredStopLocked(t *Task, pause bool, chatTurn, token 
 	// Paused=false, and a turn accepted after that Resume must survive
 	// this delayed cleanup; the turn identity check covers the same race
 	// when a newer pause has since set Paused=true again.
-	if (pause && lifecycle.Paused) || isTerminalStatus(lifecycle.Status) {
+	if (pause && lifecycle.Paused) || db.IsTerminal(lifecycle.Status) {
 		s.cancelTaskChatTurn(t.ID, chatTurn, agent.AbortChatPausedWithTask)
 	}
 	if pause && lifecycle.Paused {

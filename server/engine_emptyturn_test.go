@@ -278,8 +278,7 @@ func TestRunDetachedIntentTextOnlyCompletionIsDone(t *testing.T) {
 		return &agent.Planner{}, worker
 	})
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	if err := g.s.engine.runDetachedIntent(
 		ctx, task, intentID, "test-request",

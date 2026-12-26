@@ -17,7 +17,7 @@ import (
 
 func manyAndroidSources() []string {
 	out := make([]string, 0, 30)
-	for i := 0; i < 30; i++ {
+	for i := range 30 {
 		out = append(out, fmt.Sprintf("res/source_%02d.xml", i))
 	}
 	return out
@@ -659,7 +659,7 @@ func TestIngestAndroidSurfaceEndpointTruncationAndOversizedPersistOmissionPG(t *
 	}
 	urls := make([]string, 0, androidIngestMaxEndpoints+2)
 	urls = append(urls, "https://api."+rootDomain+"/"+strings.Repeat("a", 210))
-	for i := 0; i < androidIngestMaxEndpoints+1; i++ {
+	for i := range androidIngestMaxEndpoints + 1 {
 		urls = append(urls, fmt.Sprintf("https://api.%s/v1/ep%03d", rootDomain, i))
 	}
 	surf := android.Surface{

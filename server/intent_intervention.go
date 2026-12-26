@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
+	pgdb "github.com/Autumn-27/artex/db"
 )
 
 const maxWorkerMessageBytes = 64 << 10
@@ -52,8 +53,7 @@ func (s *Server) sendWorkerMessage(w http.ResponseWriter, r *http.Request) {
 		RequestID string `json:"request_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			writeErr(w, http.StatusRequestEntityTooLarge, "Request body too large")
 			return
 		}
@@ -90,7 +90,7 @@ func (s *Server) sendWorkerMessage(w http.ResponseWriter, r *http.Request) {
 	case lifecycle.Queued:
 		writeErr(w, http.StatusConflict, "A queued task cannot receive Worker messages")
 		return
-	case isTerminalStatus(lifecycle.Status):
+	case pgdb.IsTerminal(lifecycle.Status):
 		writeErr(w, http.StatusConflict, "A terminal task cannot receive Worker messages")
 		return
 	case s.engine.isSettling(t.ID):

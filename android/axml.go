@@ -129,12 +129,9 @@ func parseBinaryXML(data []byte) (*xmlNode, error) {
 			}
 			strs = parsed
 		case resChunkResourceMap:
-			count := (csz - chs) / 4
-			if count < 0 {
-				count = 0
-			}
+			count := max((csz-chs)/4, 0)
 			resIDs = make([]uint32, count)
-			for i := 0; i < count; i++ {
+			for i := range count {
 				p := chs + i*4
 				if p+4 > csz {
 					break
@@ -191,7 +188,7 @@ func parseStringPool(chunk []byte) ([]string, error) {
 		return nil, fmt.Errorf("axml: invalid string pool")
 	}
 	out := make([]string, count)
-	for i := 0; i < count; i++ {
+	for i := range count {
 		rel := int(binary.LittleEndian.Uint32(chunk[headerSize+i*4 : headerSize+i*4+4]))
 		p := stringsStart + rel
 		if p < 0 || p >= len(chunk) {
@@ -275,7 +272,7 @@ func parseStartElement(chunk []byte, headerSize int, strs []string, resIDs []uin
 	}
 	node := &xmlNode{Tag: stringAt(strs, nameIdx), Attrs: map[string]string{}}
 	base := headerSize + attrStart
-	for i := 0; i < attrCount; i++ {
+	for i := range attrCount {
 		p := base + i*attrSize
 		if p+axmlAttrStride > len(chunk) {
 			break

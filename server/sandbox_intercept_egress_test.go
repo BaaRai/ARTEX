@@ -2,6 +2,7 @@ package server
 
 import (
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -47,16 +48,16 @@ func TestSandboxEgressFromTaskAllowRules(t *testing.T) {
 
 	info := taskSandboxRunInfo(pg, t.TempDir(), strconv.FormatInt(task.ID, 10))
 	for _, want := range []string{"10.20.30.40", "198.51.100.0/24"} {
-		if !scopeHas(info.ScopeCIDRs, want) {
+		if !slices.Contains(info.ScopeCIDRs, want) {
 			t.Fatalf("allow rule %s missing from ScopeCIDRs=%v", want, info.ScopeCIDRs)
 		}
 	}
 	for _, unwanted := range []string{"10.20.30.41", "10.20.30.42"} {
-		if scopeHas(info.ScopeCIDRs, unwanted) {
+		if slices.Contains(info.ScopeCIDRs, unwanted) {
 			t.Fatalf("%s reached ScopeCIDRs=%v", unwanted, info.ScopeCIDRs)
 		}
 	}
-	if !scopeHas(info.ScopeDomains, allowedDom) {
+	if !slices.Contains(info.ScopeDomains, allowedDom) {
 		t.Fatalf("allow rule %s missing from ScopeDomains=%v", allowedDom, info.ScopeDomains)
 	}
 

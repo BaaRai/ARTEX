@@ -91,7 +91,7 @@ func TestRetestSandboxSharesWorkspaceAndApprovedScope(t *testing.T) {
 		ranIDs = append(ranIDs, taskID)
 		return sandbox.ExecResponse{Stdout: string(data)}, nil
 	}
-	for attempt := 0; attempt < 2; attempt++ {
+	for attempt := range 2 {
 		var calls atomic.Int32
 		setRetestProvider(s, retestProvider{complete: func(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
 			info, ok := agent.SandboxRunInfoFromContext(ctx)

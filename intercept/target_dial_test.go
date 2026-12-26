@@ -479,8 +479,7 @@ func TestPinnedDialHTTPSVerifiesName(t *testing.T) {
 		t.Fatalf("https by the pinned address: %q, %v", body, err)
 	}
 	_, err := get(g.ctx(), client, "https://other.example:"+port+"/")
-	var verr *tls.CertificateVerificationError
-	if !errors.As(err, &verr) {
+	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); !ok {
 		t.Fatalf("a name the certificate does not hold: %v, want a verification error", err)
 	}
 	if got := rec.calls(); !slices.Equal(got, []string{"203.0.113.7:" + port, "203.0.113.7:" + port}) {

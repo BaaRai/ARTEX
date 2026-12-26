@@ -91,7 +91,7 @@ func TestDebriefFalsifiedClaimsPropagateVerifiedScopesWithoutSecrets(t *testing.
 	}
 	// Candidate ambiguity past 32 unrelated entries must still be detected.
 	many := []VerifiedScope{{Principal: "anon", Mode: VerifiedModeSequential, Method: "GET", Status: 403, Host: "api.example.test", RouteTemplate: "/admin"}}
-	for i := 0; i < 40; i++ {
+	for i := range 40 {
 		many = append(many, VerifiedScope{Principal: "anon", Mode: VerifiedModeSequential, Method: "GET", Status: 200, Host: "api.example.test", RouteTemplate: fmt.Sprintf("/other/%d", i)})
 	}
 	many = append(many, VerifiedScope{Principal: "auth:11223344", Mode: VerifiedModeSequential, Method: "GET", Status: 403, Host: "api.example.test", RouteTemplate: "/admin"})

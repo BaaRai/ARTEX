@@ -226,8 +226,7 @@ func rehashProxyPool(ctx context.Context, tx *sql.Tx, box *secretBox) error {
 // proxyPoolWriteErr maps a constraint violation to the error the caller
 // reports.
 func proxyPoolWriteErr(err error) error {
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) {
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok {
 		switch {
 		case pgErr.Code == "23505" && pgErr.ConstraintName == "proxy_pool_address_hash_key":
 			return ErrProxyPoolDuplicate

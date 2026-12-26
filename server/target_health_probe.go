@@ -253,7 +253,7 @@ func probeTargetLivenessWithDial(ctx context.Context, hostPort, scheme string, d
 		return false
 	}
 	scheme = probeTargetScheme(scheme, port)
-	for attempt := 0; attempt < targetHealthProbeAttempts; attempt++ {
+	for attempt := range targetHealthProbeAttempts {
 		if attempt > 0 && !wait(ctx, targetHealthProbeSpacing) {
 			return false
 		}

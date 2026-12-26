@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"testing"
 
@@ -29,19 +30,19 @@ func TestTargetApprovalAllowEgressMatchesRunner(t *testing.T) {
 	}
 	granted := stringList(t, body["egress_granted"])
 	for _, want := range []string{"app.example.com", "203.0.113.7"} {
-		if !scopeHas(granted, want) {
+		if !slices.Contains(granted, want) {
 			t.Fatalf("response granted %v, want %s", granted, want)
 		}
 	}
-	if scopeHas(granted, "evil.example") || scopeHas(granted, "example.com") {
+	if slices.Contains(granted, "evil.example") || slices.Contains(granted, "example.com") {
 		t.Fatalf("response granted %v includes a host the operator did not approve", granted)
 	}
 
 	info := taskSandboxRunInfo(g.m.pg, t.TempDir(), task.ID)
-	if !scopeHas(info.ScopeDomains, "=app.example.com") {
+	if !slices.Contains(info.ScopeDomains, "=app.example.com") {
 		t.Fatalf("runner domains = %v, want =app.example.com", info.ScopeDomains)
 	}
-	if scopeHas(info.ScopeDomains, "app.example.com") || scopeHas(info.ScopeDomains, "example.com") || scopeHas(info.ScopeDomains, "evil.example") {
+	if slices.Contains(info.ScopeDomains, "app.example.com") || slices.Contains(info.ScopeDomains, "example.com") || slices.Contains(info.ScopeDomains, "evil.example") {
 		t.Fatalf("runner domains = %v widened past the approved host", info.ScopeDomains)
 	}
 	pol, err := sandbox.NewEgressPolicy(info.TaskID, info.ScopeDomains, info.ScopeCIDRs, nil)
@@ -56,7 +57,7 @@ func TestTargetApprovalAllowEgressMatchesRunner(t *testing.T) {
 			t.Fatalf("approving app.example.com allowed %s", host)
 		}
 	}
-	if !scopeHas(info.ScopeCIDRs, "203.0.113.7/32") {
+	if !slices.Contains(info.ScopeCIDRs, "203.0.113.7/32") {
 		t.Fatalf("runner cidrs = %v, want 203.0.113.7/32", info.ScopeCIDRs)
 	}
 }
@@ -151,7 +152,7 @@ func TestBatchAllowEgressKeepsConversationApproval(t *testing.T) {
 	if taskResult["ok"] != true || taskResult["error"] != nil {
 		t.Fatalf("task result = %v", taskResult)
 	}
-	if granted := stringList(t, taskResult["egress_granted"]); !scopeHas(granted, "app.example.com") {
+	if granted := stringList(t, taskResult["egress_granted"]); !slices.Contains(granted, "app.example.com") {
 		t.Fatalf("task grant = %v", granted)
 	}
 	convResult := batchResult(t, body, convReq)

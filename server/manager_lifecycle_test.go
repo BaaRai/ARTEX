@@ -63,7 +63,6 @@ func TestTaskLifecycleSnapshotConcurrentConsistency(t *testing.T) {
 
 	var wg sync.WaitGroup
 	for writer := range 4 {
-		writer := writer
 		wg.Go(func() {
 			for i := 1; i <= 1000; i++ {
 				generation := int64(writer*1000 + i)

@@ -258,7 +258,7 @@ func TestPerceiveUnlockedChainsMatchesWholeWords(t *testing.T) {
 func makeHostDoneIntents(t *testing.T, startID int64, baseURL string, count int) []*db.Node {
 	t.Helper()
 	out := make([]*db.Node, 0, count)
-	for i := 0; i < count; i++ {
+	for i := range count {
 		out = append(out, makeTestNode(t, startID+int64(i), db.KindIntent, "done", map[string]any{
 			"summary": fmt.Sprintf("Probe distinct route %c on %s/r%d", rune('A'+i), baseURL, i),
 		}))
@@ -683,7 +683,7 @@ func TestGraphOverviewOmitsPlannerDirectivesForWorkers(t *testing.T) {
 
 	// Seed 3 repeated finished intents (triggers stagnation_warning) and an AI surface fact
 	// (triggers unlocked_chains).
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		if _, err := ts.AddNode(db.KindIntent, map[string]any{
 			"summary": "Fuzz login SQLi on https://app.example.test/login",
 		}, 1, "done", "planner", nil); err != nil {
@@ -747,7 +747,7 @@ func TestStagnationConsistencyWithAuthoritativePGState(t *testing.T) {
 	const host = "target.example.test"
 	seedDoneStreak := func(t *testing.T, ts *db.ExplorationStore, count int) {
 		t.Helper()
-		for i := 0; i < count; i++ {
+		for i := range count {
 			tag := distinctHostIntentTag(i)
 			if _, err := ts.AddNode(db.KindIntent, map[string]any{
 				"summary": fmt.Sprintf("Inspect route %s on https://%s/ep/%s", tag, host, tag),

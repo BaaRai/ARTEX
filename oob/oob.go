@@ -253,7 +253,7 @@ func (s *Store) Allocate(taskID string, intentID int64, label string) (Probe, er
 		return Probe{}, errors.New("oob probe allocation limit reached")
 	}
 	var token string
-	for attempt := 0; attempt < 8; attempt++ {
+	for range 8 {
 		nonce := make([]byte, 16)
 		if _, err := rand.Read(nonce); err != nil {
 			return Probe{}, fmt.Errorf("oob token: %w", err)

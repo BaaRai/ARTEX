@@ -270,8 +270,7 @@ func runWrappedRaw(t *testing.T, args []string) (string, int) {
 	cmd.Env = append(os.Environ(), testMainEnv+"=1")
 	out, err := cmd.CombinedOutput()
 	code := 0
-	var exit *exec.ExitError
-	if errors.As(err, &exit) {
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
 		code = exit.ExitCode()
 	} else if err != nil {
 		t.Fatalf("wrapper %v: %v\n%s", args, err, out)

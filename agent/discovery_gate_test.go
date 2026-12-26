@@ -21,7 +21,7 @@ func TestDiscoveryQualityGateTableDriven(t *testing.T) {
 		t.Fatalf("expected curated wordlist at %s: %v", wlPath, err)
 	}
 	var routes int
-	for _, line := range strings.Split(string(rawWL), "\n") {
+	for line := range strings.SplitSeq(string(rawWL), "\n") {
 		line = strings.TrimSpace(line)
 		if line != "" && !strings.HasPrefix(line, "#") {
 			routes++

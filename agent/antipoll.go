@@ -315,13 +315,13 @@ func extraToolParticipates(name string) bool {
 	if strings.HasPrefix(strings.ToLower(name), "mcp__") {
 		return true
 	}
-	for _, p := range strings.Split(os.Getenv("ARTEX_ANTIPOLL_EXTRA_TOOLS"), ",") {
+	for p := range strings.SplitSeq(os.Getenv("ARTEX_ANTIPOLL_EXTRA_TOOLS"), ",") {
 		p = strings.TrimSpace(p)
 		if p == "" {
 			continue
 		}
-		if strings.HasSuffix(p, "*") {
-			prefix := strings.TrimSuffix(p, "*")
+		if before, ok := strings.CutSuffix(p, "*"); ok {
+			prefix := before
 			if prefix != "" && strings.HasPrefix(name, prefix) {
 				return true
 			}

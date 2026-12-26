@@ -146,7 +146,7 @@ func TestDeleteEquivalentHeaderPreservesTaint(t *testing.T) {
 				if del.Action != ActionDeleteHeader || del.Outcome != OutcomeApplied {
 					t.Fatalf("delete line = %+v", del)
 				}
-				plain := sha256Hex([]byte(tc.wantVal))
+				plain := SHA256Hex([]byte(tc.wantVal))
 				if del.BeforeHash == plain {
 					t.Fatalf("delete emitted unkeyed SHA-256 BeforeHash: %+v", del)
 				}

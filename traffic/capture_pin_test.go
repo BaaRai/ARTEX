@@ -229,8 +229,7 @@ func TestPinnedFingerprintAuthenticatesTargetCertificate(t *testing.T) {
 	}
 	select {
 	case verificationErr := <-tlsFailures:
-		var unknownAuthority x509.UnknownAuthorityError
-		if !errors.As(verificationErr, &unknownAuthority) {
+		if _, ok := errors.AsType[x509.UnknownAuthorityError](verificationErr); !ok {
 			t.Fatalf("TLS failure = %T %v, want x509.UnknownAuthorityError", verificationErr, verificationErr)
 		}
 	case <-time.After(time.Second):

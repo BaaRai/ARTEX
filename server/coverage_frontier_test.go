@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/Autumn-27/artex/db"
+	pgdb "github.com/Autumn-27/artex/db"
 )
 
 // runPlannerLoop starts the planner loop of task and stops it when the test ends.
@@ -66,9 +67,9 @@ func TestCoverageModeOpenFrontierKeepsTaskOpen(t *testing.T) {
 	f.runPlannerLoop(t, task)
 	task.Notify()
 	waitUntil(t, "a planning round or a settled task", func() bool {
-		return probe.turn.Load() > 0 || isTerminalStatus(f.m.TaskStatus(task.ID))
+		return probe.turn.Load() > 0 || pgdb.IsTerminal(f.m.TaskStatus(task.ID))
 	})
-	if st := f.m.TaskStatus(task.ID); isTerminalStatus(st) {
+	if st := f.m.TaskStatus(task.ID); pgdb.IsTerminal(st) {
 		t.Fatalf("task settled %q with 2 uncovered frontier cells", st)
 	}
 	waitUntil(t, "the planning round to finish", func() bool { return f.e.inflightCount(task.ID) == 0 })
@@ -125,9 +126,9 @@ func TestCoverageModeOmittedCandidatesKeepTaskOpen(t *testing.T) {
 	f.runPlannerLoop(t, task)
 	task.Notify()
 	waitUntil(t, "a planning round for omitted candidates", func() bool {
-		return probe.turn.Load() > 0 || isTerminalStatus(f.m.TaskStatus(task.ID))
+		return probe.turn.Load() > 0 || pgdb.IsTerminal(f.m.TaskStatus(task.ID))
 	})
-	if st := f.m.TaskStatus(task.ID); isTerminalStatus(st) {
+	if st := f.m.TaskStatus(task.ID); pgdb.IsTerminal(st) {
 		t.Fatalf("task settled %q despite omitted frontier candidates", st)
 	}
 	waitUntil(t, "the planning round to finish", func() bool { return f.e.inflightCount(task.ID) == 0 })

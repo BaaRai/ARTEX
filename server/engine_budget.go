@@ -233,7 +233,7 @@ func (e *Engine) profileForPricing(profileName string) (*db.LLMProfile, error) {
 		return nil, nil
 	}
 	const maxAttempts = 2
-	for attempt := 0; attempt < maxAttempts; attempt++ {
+	for attempt := range maxAttempts {
 		e.priceCacheMu.Lock()
 		if e.priceCacheByName != nil && time.Since(e.priceCacheAt) < profilePricingCacheTTL {
 			p := e.priceCacheByName[profileName]

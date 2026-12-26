@@ -578,15 +578,13 @@ func TestKubeStaleKillSparesNewWorker(t *testing.T) {
 	// Concurrent Kill and Exec on one task (run with -race).
 	var wg sync.WaitGroup
 	for i := range 6 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			if i%2 == 0 {
 				_ = b.Kill(ctx, "t1")
 			} else if _, err := b.Exec(ctx, "t1", execReq("true")); err != nil {
 				t.Error(err)
 			}
-		}()
+		})
 	}
 	wg.Wait()
 }
@@ -902,18 +900,9 @@ func TestKubeProbePolicyRefusalIsACommandFailure(t *testing.T) {
 	if execs != 1 {
 		t.Fatalf("probe ran %d times, want exactly one", execs)
 	}
-	if !containsString(first, "--landlock=required") {
+	if !slices.Contains(first, "--landlock=required") {
 		t.Fatalf("probe argv %q does not carry the configured mode", first)
 	}
-}
-
-func containsString(list []string, want string) bool {
-	for _, got := range list {
-		if got == want {
-			return true
-		}
-	}
-	return false
 }
 
 // TestKubeProbeFailsFastOnImageIncompatibility pins the image-level permanent

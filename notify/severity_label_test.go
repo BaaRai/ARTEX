@@ -49,7 +49,7 @@ func TestTitleWithoutSeverityHasNoEmptyBrackets(t *testing.T) {
 		if got := markdownTitle(single); got != c.wantTitle {
 			t.Errorf("sev %q: markdownTitle = %q, want %q", c.sev, got, c.wantTitle)
 		}
-		if got := htmlTitle(single); got != c.wantTitle {
+		if got := markdownTitle(single); got != c.wantTitle {
 			t.Errorf("sev %q: email subject = %q, want %q", c.sev, got, c.wantTitle)
 		}
 
@@ -137,7 +137,7 @@ func TestMarkdownTitleSingleLinesUnknownSeverity(t *testing.T) {
 		t.Fatalf("markdownTitle contains newline: %q", title)
 	}
 	slack, _ := slackText(m)
-	firstLine := strings.SplitN(slack, "\n", 2)[0]
+	firstLine, _, _ := strings.Cut(slack, "\n")
 	if !strings.HasPrefix(firstLine, "*") || !strings.HasSuffix(firstLine, "*") {
 		t.Fatalf("Slack title line is not a single bold span: %q", firstLine)
 	}

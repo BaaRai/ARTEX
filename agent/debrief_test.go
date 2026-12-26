@@ -546,7 +546,7 @@ adjacent_pivots: []`
 		t.Fatalf("overbroad universal negation in evidence must still set ScopeWarning: %+v", d.FalsifiedClaims[2])
 	}
 	rendered := formatDebriefSummary(&d)
-	for _, line := range strings.Split(rendered, "\n") {
+	for line := range strings.SplitSeq(rendered, "\n") {
 		if strings.Contains(line, "not vulnerable to SQL injection |") && !strings.Contains(line, debriefLocalOnlyTag) {
 			t.Fatalf("rendered unscoped claim missing %q: %s", debriefLocalOnlyTag, line)
 		}

@@ -634,13 +634,10 @@ func chunkBodyBounded(body []byte, chunkSize int, extension bool) ([]byte, bool)
 	if len(body) == 0 || chunkSize <= 0 {
 		return nil, false
 	}
-	for attempts := 0; attempts < 8; attempts++ {
+	for range 8 {
 		var b bytes.Buffer
 		for i := 0; i < len(body); i += chunkSize {
-			end := i + chunkSize
-			if end > len(body) {
-				end = len(body)
-			}
+			end := min(i+chunkSize, len(body))
 			fmt.Fprintf(&b, "%x", end-i)
 			if extension {
 				b.WriteString(";x=1")

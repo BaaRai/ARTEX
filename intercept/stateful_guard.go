@@ -211,13 +211,6 @@ func nonNegDuration(d time.Duration) time.Duration {
 	return d
 }
 
-// compactLeaseSummary sanitizes, collapses whitespace, and caps the holder
-// summary so lease diagnostics stay one short line and cannot carry platform
-// voice or invisible runes into model-facing errors.
-func compactLeaseSummary(summary string) string {
-	return SanitizeLeaseSummary(summary)
-}
-
 func actorIntentSummary(ctx context.Context, taskID string, intentID int64) string {
 	if ctx == nil || intentID <= 0 {
 		return ""
@@ -226,7 +219,7 @@ func actorIntentSummary(ctx context.Context, taskID string, intentID int64) stri
 	if !ok || actor.TaskID != taskID || actor.IntentID != intentID {
 		return ""
 	}
-	return compactLeaseSummary(actor.IntentSummary)
+	return SanitizeLeaseSummary(actor.IntentSummary)
 }
 
 func buildLeaseStatus(host string, entry mutationLease, now time.Time, ttl time.Duration) LeaseStatus {
@@ -286,7 +279,7 @@ func (g *StatefulTargetGuard) acquireMutationLeaseStatusCtx(ctx context.Context,
 	if g == nil || taskID == "" || strings.TrimSpace(host) == "" || intentID <= 0 {
 		return true, LeaseStatus{}
 	}
-	summary = compactLeaseSummary(summary)
+	summary = SanitizeLeaseSummary(summary)
 	chost := canonicalHost(host)
 	key := taskID + "\x00" + chost
 	g.mu.Lock()
@@ -352,7 +345,7 @@ func (g *StatefulTargetGuard) acquireMutationLeasesStatus(taskID string, hosts [
 	if g == nil || taskID == "" || intentID <= 0 || len(hosts) == 0 {
 		return true, "", LeaseStatus{}
 	}
-	summary = compactLeaseSummary(summary)
+	summary = SanitizeLeaseSummary(summary)
 	chosts := make([]string, 0, len(hosts))
 	seen := make(map[string]bool, len(hosts))
 	for _, h := range hosts {
@@ -534,10 +527,7 @@ func (g *StatefulTargetGuard) WaitForMutationLease(ctx context.Context, taskID, 
 		if rem <= 0 {
 			return res
 		}
-		step := pollInterval
-		if rem < step {
-			step = rem
-		}
+		step := min(rem, pollInterval)
 		timer := time.NewTimer(step)
 		select {
 		case <-ctx.Done():
@@ -1708,7 +1698,7 @@ func scriptPayloadMatchesMutatingHTTP(prog, payload string, depth int) bool {
 	}
 	// Inspect argv-style literal sequences such as subprocess.run(["curl", "-X", "POST", url])
 	// or concatenated shell strings like "curl " + "-X POST ".
-	for i := 0; i < len(spans); i++ {
+	for i := range spans {
 		first := strings.TrimSpace(spans[i].value)
 		if first == "" {
 			continue
@@ -1787,7 +1777,7 @@ func extractShellCommandText(toolName string, input json.RawMessage, renderedTex
 		if f.Paste != "" {
 			parts = append(parts, f.Paste)
 		}
-		if decoded := decodeDeclaredHex(f.Hex); decoded != "" {
+		if decoded := DecodeShellHex(f.Hex); decoded != "" {
 			parts = append(parts, decoded)
 		}
 		if len(parts) > 0 {
@@ -2454,13 +2444,7 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 	// inside any conditional span other than its own for clause, so
 	// it runs and the last item persists after it.
 	loopOverwrites := func(offset int, items []*syntax.Word) bool {
-		guaranteed := false
-		for _, item := range items {
-			if wordGuaranteesField(item) {
-				guaranteed = true
-				break
-			}
-		}
+		guaranteed := slices.ContainsFunc(items, wordGuaranteesField)
 		if !guaranteed {
 			return false
 		}
@@ -2768,10 +2752,7 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 				// The words after the payload are the $0 name
 				// and the positional arguments supplied to
 				// the nested shell.
-				positionalCount := len(rest) - payloadIdx - 2
-				if positionalCount < 0 {
-					positionalCount = 0
-				}
+				positionalCount := max(len(rest)-payloadIdx-2, 0)
 				var assignSegIdx []int
 				if subSkipped {
 					skippedNonHTTP = true
@@ -2936,10 +2917,8 @@ func (a *statefulAction) addHost(host string) {
 	if h == "" {
 		return
 	}
-	for _, existing := range a.hosts {
-		if existing == h {
-			return
-		}
+	if slices.Contains(a.hosts, h) {
+		return
 	}
 	a.hosts = append(a.hosts, h)
 }
@@ -2950,10 +2929,8 @@ func (a *statefulAction) addMutationHost(host string) {
 		return
 	}
 	a.mutating = true
-	for _, existing := range a.mutationHosts {
-		if existing == h {
-			return
-		}
+	if slices.Contains(a.mutationHosts, h) {
+		return
 	}
 	a.mutationHosts = append(a.mutationHosts, h)
 }
