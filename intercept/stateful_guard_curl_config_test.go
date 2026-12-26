@@ -3,6 +3,7 @@ package intercept
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -246,11 +247,48 @@ func TestWgetConfigTextMutating(t *testing.T) {
 		{`wget --meth=GET https://target.lab.local/`, false},
 		{`grep wget /tmp/notes`, false},
 		{`wget -Oe post_data=x https://target.lab.local/`, false},
+		// A backslash inside a single-quoted option value is literal
+		// text, so the next quote closes the value and the option
+		// after it is still an option. Escaped quotes that open a
+		// nested command string keep their current handling.
+		{`wget --header 'X: a\' --config cfg https://target.lab.local/api`, true},
+		{`wget --header='X: a\' --config cfg https://target.lab.local/api`, true},
+		{`wget --header 'X: a\' https://target.lab.local/`, false},
+		{`wget --header "X: a" --config cfg https://target.lab.local/api`, true},
+		{`os.system(\'wget -qe post_data=x https://target.lab.local/api\')`, true},
+		{`os.system(\'wget -e robots=off https://target.lab.local/\')`, false},
+		// Each wget word in a segment is a candidate, option values
+		// are consumed by arity, and a separator ends the segment.
+		{`wget wget wget --config cfg https://target.lab.local/api`, true},
+		{`wget -O wget --config cfg https://target.lab.local/api`, true},
+		{`wget --header --config https://target.lab.local/`, false},
+		{`wget -O --config https://target.lab.local/; echo done`, false},
+		{`wget -O x; wget https://target.lab.local/`, false},
+		{`wget -O"$OUT" -- --config=cfg https://target.lab.local/api`, true},
 	}
 	for _, c := range cases {
 		if got := wgetConfigTextMutating(c.text); got != c.mutating {
 			t.Errorf("%s: mutating = %v, want %v", c.text, got, c.mutating)
 		}
+	}
+}
+
+// Repeated wget words in one segment share one scan of the segment:
+// copying and rescanning the suffix after every wget word is quadratic
+// in script text such as print("wget wget ...").
+func TestWgetConfigTextMutatingRepeatedWgetWords(t *testing.T) {
+	text := strings.Repeat("wget ", 2000)
+	if wgetConfigTextMutating(text) {
+		t.Fatal("repeated wget words with no options classified mutating")
+	}
+	allocs := testing.AllocsPerRun(1, func() {
+		wgetConfigTextMutating(text)
+	})
+	// One shared segment scan allocates a small constant per word
+	// (the tokenizer's token text and the step continuation); a
+	// suffix copy and rescan per wget word allocates per word pair.
+	if allocs > 3*2000 {
+		t.Fatalf("wgetConfigTextMutating on 2000 wget words allocated %.0f times, want one shared segment scan", allocs)
 	}
 }
 
