@@ -55,6 +55,8 @@ type taskLLMRuntime struct {
 	s        *Server
 	taskID   string
 	agentKey string
+	// noEscalation: the calls ignore the stall escalation found in their context.
+	noEscalation bool
 }
 
 type taskLLMError struct {
@@ -231,7 +233,7 @@ func (r *taskLLMRuntime) currentFor(ctx context.Context) (taskLLMSelection, erro
 	sel := taskLLMSelection{task: t, revision: pt.LLMChainRevision}
 	prov, cfg, id, bound := r.s.agentBindingProvider(r.agentKey)
 	exhausted := !bound && len(pt.LLMProfileIDs) > 0 && pt.ActiveLLMProfileID == nil
-	if !exhausted && stallEscalationFrom(ctx).apply(&sel) {
+	if !exhausted && !r.noEscalation && stallEscalationFrom(ctx).apply(&sel) {
 		return sel, nil
 	}
 	if bound {
@@ -918,9 +920,10 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	pl.SetMaxTokens(plannerRuntime.maxTokens)
 	pl.SetNoaEnabled(s.m.NoaCompactionEnabled) // experimental: noa context compaction (platform-level switch, read every run)
 	pl.SetKillWork(s.engine.KillWork)
-	pl.SetEgressDenials(s.taskEgressDenials)          // hosts the sandbox proxy refused, and which are approved since
-	pl.SetPassiveSignals(s.taskPassiveTrafficSignals) // zero-token passive leads from recorded traffic on declared scope hosts
-	pl.SetProxyStacks(s.taskProxyStacks)              // field-aware passive proxy-stack topology on declared scope assets
+	pl.SetEgressDenials(s.taskEgressDenials) // hosts the sandbox proxy refused, and which are approved since
+	passiveSignals, proxyStacks := s.plannerTraffic()
+	pl.SetPassiveSignals(passiveSignals) // zero-token passive leads from recorded traffic on declared scope hosts
+	pl.SetProxyStacks(proxyStacks)       // field-aware passive proxy-stack topology on declared scope assets
 	pl.SetSteerWork(s.engine.SteerWork)
 	pl.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
 	pl.SetWebSearch(s.webSearchFor("planner"))
@@ -928,7 +931,8 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	// cold-digest §7: background compaction of cold nodes. This per-task planner set
 	// (agentsForTask) is exactly what the engine actually drives through the authoritative
 	// resolver, so the Compactor must hook in here. The planner provider goes through task routing (§4: same model as the agent, resolved with the task's LLM chain); compaction uses Complete to generate the body in one shot.
-	compactor := agent.NewCompactor(plannerRuntime, "task-router")
+	// It outlives the planning round that starts it and does not share its escalation.
+	compactor := agent.NewCompactor(&taskLLMRuntime{s: s, taskID: t.ID, agentKey: "planner", noEscalation: true}, "task-router")
 	compactor.SetMaxTokens(plannerRuntime.maxTokens) // a larger profile cap leaves room for thinking (#1413)
 	compactor.SetWindow(plannerRuntime.CompactionWindow)
 	pl.SetCompactor(compactor)
