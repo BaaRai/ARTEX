@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/cvss"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/knowledge"
@@ -1254,7 +1255,8 @@ func compactNode(n *db.Node) map[string]any {
 }
 
 // compactFinding is compactNode plus the vuln-specific class, canonical CWE
-// when known, normalized severity, and triage status mirrored onto the node.
+// when known, normalized severity, CVSS vector/score/rating when a valid
+// vector is mirrored onto the node, and triage status.
 func compactFinding(n *db.Node) map[string]any {
 	var p map[string]any
 	_ = json.Unmarshal(n.Payload, &p)
@@ -1272,6 +1274,13 @@ func compactFinding(n *db.Node) map[string]any {
 	}
 	if sv, ok := p["severity"].(string); ok {
 		m["severity"] = db.NormalizeSeverity(sv)
+	}
+	if raw, ok := p["cvss_vector"].(string); ok && raw != "" {
+		if v, err := cvss.Parse(raw); err == nil {
+			m["cvss_vector"] = v.String()
+			m["cvss_score"] = v.Score()
+			m["cvss_rating"] = v.Rating()
+		}
 	}
 	if st, ok := p["status"]; ok && st != nil && st != "" {
 		m["status"] = st
@@ -1304,7 +1313,7 @@ func countActionableFindings(nodes []*db.Node) int {
 }
 
 func (t *ToolSet) listFindings() actool.CoreTool {
-	return t.readExpTool("list_findings", "List the [confirmed findings] of this task and directly related tasks (compact: id+task_id+intent_id+vulnclass+cwe when known+severity+summary+state+status). Related-task entries carry source_task_id/inherited=true and are read-only. Only findings here; for ordinary exploration facts use list_facts, for details node_detail(id).",
+	return t.readExpTool("list_findings", "List the [confirmed findings] of this task and directly related tasks (compact: id+task_id+intent_id+vulnclass+cwe when known+severity+cvss_vector/cvss_score/cvss_rating when scored+summary+state+status). Related-task entries carry source_task_id/inherited=true and are read-only. Only findings here; for ordinary exploration facts use list_facts, for details node_detail(id).",
 		obj(map[string]any{}),
 		func(context.Context, json.RawMessage) (actool.Result, error) {
 			f, _ := t.ts.ListByKindWithSources(db.KindFinding, 500)
@@ -2018,6 +2027,49 @@ func (t *ToolSet) goalMet() actool.CoreTool {
 
 // --- worker write tools ---
 
+// decodeCVSSVectorInput decodes the optional cvss_vector argument of
+// report_finding. It is decoded separately from the rest of the input
+// (writeRawTool disables schema validation, so a model can send a number
+// like 9.8 or an object instead of a vector string): absent, null, and
+// blank mean no vector and no error; a valid string is returned in
+// canonical form; anything else — a malformed string or a non-string
+// value — is rejected as cvssErr with no vector, so the caller can drop
+// the optional metadata and still record the finding.
+func decodeCVSSVectorInput(raw json.RawMessage) (vector, cvssErr string) {
+	if len(raw) == 0 {
+		return "", ""
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return "", "invalid CVSS vector: cvss_vector must be a string containing a CVSS v3.1 base vector (e.g. \"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H\"), not a number, object, array, or boolean"
+	}
+	if strings.TrimSpace(s) == "" {
+		return "", ""
+	}
+	canonical, err := cvss.Canonical(s)
+	if err != nil {
+		return "", err.Error()
+	}
+	return canonical, ""
+}
+
+// cvssErrorWithOutcome ties a rejected-vector diagnostic to what actually
+// happened to the report: a newly recorded finding was saved without the
+// vector, while a duplicate suppression registered nothing new and did not
+// change the existing finding's CVSS vector (its CVSS state is neither
+// established nor changed by the rejected submission). The claim is scoped
+// to CVSS metadata only: a duplicate report can still bind new traffic
+// evidence to the existing finding (bindDuplicateTraffic).
+func cvssErrorWithOutcome(cvssErr string, duplicate bool) string {
+	if cvssErr == "" {
+		return ""
+	}
+	if duplicate {
+		return cvssErr + "; the submitted CVSS vector was dropped, no new finding was registered, and the existing finding's CVSS vector was not updated"
+	}
+	return cvssErr + "; the finding was recorded without a CVSS vector"
+}
+
 func (t *ToolSet) addFinding() actool.CoreTool {
 	return writeRawTool("report_finding", "Record a confirmed finding, with evidence providing verifiable proof such as command output and logs. In a task context, pass the current intent_id. The returned finding_id is the standalone finding record ID; finding_node_id is the exploration node ID (the first line keeps that node number). A finding without bound traffic stays recorded and visible, but cannot close a goal via prove_goal until verified traffic matching its asset host is bound (for non-HTTP goals, prove with an observed tool_output fact tied to a recorded tool_result or an operator_input fact backed by a recorded operator message).", obj(map[string]any{
 		"vulnclass": str("vulnerability class"), "name": str("concise vulnerability name/title"), "severity": str("critical|high|medium|low"), "summary": str("finding summary"),
@@ -2026,6 +2078,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		"evidence_hint_id": idp("optional: the hint node ID in this task corresponding to this finding; automatically carries its structured traffic_refs; cannot reference an inherited hint or another finding's hint"),
 		"traffic_refs": map[string]any{"type": "array", "description": "optional; for HTTP/HTTPS findings, first search and verify entry by entry that the requests/responses actually support the finding's conclusion, then fill in real IDs in reproduction order. For TCP and other non-HTTP findings, or when nothing was captured or no exact record is found, omit or pass [] — it does not block reporting; explain why in evidence and provide other verifiable evidence. Don't guess IDs, infer association by domain/time, or re-probe just to pad the packet count. Roles: baseline = normal control / proof = vulnerability proof / verification = supplementary verification / supporting = auxiliary evidence.",
 			"items": obj(map[string]any{"traffic_id": str("a real traffic ID returned by traffic_search"), "role": map[string]any{"type": "string", "enum": []string{"baseline", "proof", "verification", "supporting"}}, "note": str("how this traffic supports the finding's conclusion")}, "traffic_id")},
+		"cvss_vector":          str("optional: CVSS v3.1 base vector, e.g. CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H. The score and rating are computed from the vector; never supply a score. An invalid vector is dropped with an error note and the finding is still recorded; severity stays as given either way."),
 		"counterevidence":      str("optional: what you tested that did not work (variants, paths, or bypasses that were blocked or came back negative). Fill it when your confidence is not high; omitting it never blocks reporting."),
 		"confidence_rationale": str("optional: why the conclusion holds (which observation rules out the benign explanation). Fill it when your confidence is not high; omitting it never blocks reporting."),
 		"grants":               capabilityGrantsSchema(),
@@ -2033,6 +2086,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 	}, "vulnclass", "name", "severity", "summary"), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 		var a struct {
 			VulnClass, Name, Title, Severity, Summary, Evidence string
+			CVSSVector                                          json.RawMessage   `json:"cvss_vector"`
 			Counterevidence                                     string            `json:"counterevidence"`
 			ConfidenceRationale                                 string            `json:"confidence_rationale"`
 			ForceRegister                                       bool              `json:"force_register"`
@@ -2112,7 +2166,12 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			}
 			return t.grantCapabilities(a.Grants, node, iid, true, a.Summary, pidList(a.AssetIDs))
 		}
-		input := db.RecordFindingInput{TaskID: t.taskID, ExplorationID: t.ts.ID(), IntentID: pid(a.IntentID), VulnClass: a.VulnClass, Name: a.Name, Severity: a.Severity, Summary: a.Summary, Evidence: a.Evidence, Worker: t.worker, AssetIDs: pidList(a.AssetIDs), Counterevidence: a.Counterevidence, ConfidenceRationale: a.ConfidenceRationale}
+		// A bad CVSS vector must never lose a confirmed finding: validate
+		// here, drop an invalid or non-string vector, record the finding
+		// without it, and report the rejection in the result. Severity is
+		// untouched.
+		cvssVector, cvssErr := decodeCVSSVectorInput(a.CVSSVector)
+		input := db.RecordFindingInput{TaskID: t.taskID, ExplorationID: t.ts.ID(), IntentID: pid(a.IntentID), VulnClass: a.VulnClass, Name: a.Name, Severity: a.Severity, Summary: a.Summary, Evidence: a.Evidence, Worker: t.worker, AssetIDs: pidList(a.AssetIDs), Counterevidence: a.Counterevidence, ConfidenceRationale: a.ConfidenceRationale, CVSSVector: cvssVector}
 		// Advisory dedup (agent/triage.go): a decision model answers "same defect as
 		// an already registered finding?" in one small request instead of a
 		// main-model turn. A confident duplicate is not registered a second time —
@@ -2137,6 +2196,9 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 					"If the new evidence is in fact a distinct defect (different endpoint, parameter or root cause), call report_finding again with force_register=true.",
 					dup.Fingerprint, dup.FindingID, dup.NodeID, dup.NodeID),
 			}
+			if cvssErr != "" {
+				res["cvss_error"] = cvssErrorWithOutcome(cvssErr, true)
+			}
 			if granted := grantOn(dup.NodeID); len(granted) > 0 {
 				res["capability_grants"] = granted
 			}
@@ -2160,6 +2222,9 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 					"To extend that finding, call update_finding_report with finding_id=%d (it addresses the NODE id, not the findings-table id). "+
 					"If the new evidence is in fact a distinct defect (different endpoint, parameter or root cause), call report_finding again with force_register=true.",
 					ans.DuplicateOf, ans.DuplicateOfNode, ans.DuplicateOfNode),
+			}
+			if cvssErr != "" {
+				res["cvss_error"] = cvssErrorWithOutcome(cvssErr, true)
 			}
 			if granted := grantOn(ans.DuplicateOfNode); len(granted) > 0 {
 				res["capability_grants"] = granted
@@ -2211,7 +2276,8 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			DecoyCheck     string `json:"decoy_check,omitempty"`
 
 			CapabilityGrants []map[string]any `json:"capability_grants,omitempty"`
-		}{RecordedFinding: recorded, EvidenceStatus: "bound", CapabilityGrants: granted}
+			CVSSError        string           `json:"cvss_error,omitempty"`
+		}{RecordedFinding: recorded, EvidenceStatus: "bound", CapabilityGrants: granted, CVSSError: cvssErrorWithOutcome(cvssErr, false)}
 		if len(recorded.Traffic.Bindings) == 0 {
 			result.EvidenceStatus = "not_bound"
 			result.EvidenceNote = "Finding saved without bound traffic (recorded and visible, but cannot close a goal via prove_goal until verified traffic matching its asset is bound). The reporter agent binds matching HTTP traffic asynchronously (check get_finding_traffic), or traffic can be bound on the findings page; do not call bind_finding_traffic (reporter-only) and do not create the finding again. For non-HTTP goals, prove the goal with an observed tool_output fact tied to a recorded tool_result or an operator_input fact backed by a recorded operator message."
