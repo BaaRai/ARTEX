@@ -50,6 +50,15 @@ func (emailChannel) SecretKeys() []string { return []string{"password"} }
 func (emailChannel) DestinationKeys() []string { return []string{"host", "port", "tls"} }
 
 func (emailChannel) Validate(cfg map[string]any) error {
+	if err := validateEmailConfig(cfg); err != nil {
+		return err
+	}
+	_, err := parseRecipients(cfgStrings(cfg, "to"))
+	return err
+}
+
+// validateEmailConfig checks every field except the recipient addresses.
+func validateEmailConfig(cfg map[string]any) error {
 	if cfgString(cfg, "host") == "" {
 		return errors.New("missing SMTP server address")
 	}
@@ -60,14 +69,8 @@ func (emailChannel) Validate(cfg map[string]any) error {
 	if cfgString(cfg, "from") == "" {
 		return errors.New("missing sender address")
 	}
-	to := cfgStrings(cfg, "to")
-	if len(to) == 0 {
+	if len(cfgStrings(cfg, "to")) == 0 {
 		return errors.New("at least one recipient address is required")
-	}
-	for _, raw := range to {
-		if _, err := recipientAddress(raw); err != nil {
-			return err
-		}
 	}
 	if _, err := senderAddress(cfgString(cfg, "from")); err != nil {
 		return err
@@ -76,7 +79,7 @@ func (emailChannel) Validate(cfg map[string]any) error {
 }
 
 func (c emailChannel) Send(ctx context.Context, cfg map[string]any, m Message) (kept int, err error) {
-	if err := c.Validate(cfg); err != nil {
+	if err := validateEmailConfig(cfg); err != nil {
 		return 0, Permanent(err)
 	}
 	host := cfgString(cfg, "host")
@@ -91,15 +94,7 @@ func (c emailChannel) Send(ctx context.Context, cfg map[string]any, m Message) (
 	if err != nil {
 		return 0, Permanent(err)
 	}
-	recipients := make([]*mail.Address, 0, len(to))
-	for _, raw := range to {
-		rcpt, err := recipientAddress(raw)
-		if err != nil {
-			return 0, Permanent(err)
-		}
-		recipients = append(recipients, rcpt)
-	}
-	msg, err := buildEmailMessage(from, to, m)
+	msg, recipients, err := buildEmailMessageWithRecipients(from, sender, to, m)
 	if err != nil {
 		return 0, Permanent(err)
 	}
@@ -487,17 +482,22 @@ func smtpReplyCode(text string) int {
 // over-long lines; second, base64 never produces a line starting with ".",
 // avoiding SMTP dot-stuffing entirely.
 func buildEmailMessage(from string, to []string, m Message) (string, error) {
-	// From and To go into header lines: a CR or LF would start a new header.
 	sender, err := senderAddress(from)
 	if err != nil {
 		return "", err
 	}
-	formatted := make([]string, 0, len(to))
-	for _, raw := range to {
-		rcpt, err := recipientAddress(raw)
-		if err != nil {
-			return "", err
-		}
+	msg, _, err := buildEmailMessageWithRecipients(from, sender, to, m)
+	return msg, err
+}
+
+func buildEmailMessageWithRecipients(from string, sender *mail.Address, to []string, m Message) (string, []*mail.Address, error) {
+	// From and To go into header lines: a CR or LF would start a new header.
+	recipients, err := parseRecipients(to)
+	if err != nil {
+		return "", nil, err
+	}
+	formatted := make([]string, 0, len(recipients))
+	for _, rcpt := range recipients {
 		formatted = append(formatted, formatAddress(rcpt))
 	}
 	var b strings.Builder
@@ -522,7 +522,7 @@ func buildEmailMessage(from string, to []string, m Message) (string, error) {
 		encoded = encoded[76:]
 	}
 	b.WriteString(encoded + "\r\n")
-	return b.String(), nil
+	return b.String(), recipients, nil
 }
 
 // senderAddress parses the configured sender with net/mail, so a display name and
@@ -539,22 +539,21 @@ func senderAddress(from string) (*mail.Address, error) {
 	return addr, nil
 }
 
-// recipientAddress parses one configured recipient with net/mail, so a display
-// name is accepted for the header while the envelope uses the bare address. A
-// line break is refused before parsing: the value lands in header lines.
-func recipientAddress(raw string) (*mail.Address, error) {
-	if hasLineBreak(raw) {
-		return nil, errors.New("recipient address must not contain line breaks")
+func parseRecipients(to []string) ([]*mail.Address, error) {
+	recipients := make([]*mail.Address, 0, len(to))
+	for _, raw := range to {
+		if hasLineBreak(raw) {
+			return nil, errors.New("recipient address must not contain line breaks")
+		}
+		rcpt, err := mail.ParseAddress(raw)
+		if err != nil {
+			return nil, fmt.Errorf("invalid recipient address: %w", err)
+		}
+		recipients = append(recipients, rcpt)
 	}
-	addr, err := mail.ParseAddress(raw)
-	if err != nil {
-		return nil, fmt.Errorf("invalid recipient address: %w", err)
-	}
-	return addr, nil
+	return recipients, nil
 }
 
-// formatAddress renders a parsed address for a header line: a bare address stays
-// bare, while a display name is quoted or RFC 2047 encoded by Address.String.
 func formatAddress(addr *mail.Address) string {
 	if addr.Name == "" {
 		return addr.Address

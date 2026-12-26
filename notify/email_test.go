@@ -989,4 +989,8 @@ func TestEmailValidateRejectsBadRecipient(t *testing.T) {
 	if err := (emailChannel{}).Validate(cfg("运维 <ops@example.com>")); err != nil {
 		t.Errorf("recipient with a display name should be accepted: %v", err)
 	}
+	// Send parses the recipients once while building the message, before dialing.
+	if _, err := (emailChannel{}).Send(context.Background(), cfg("not an address"), singleMsg()); err == nil || !IsPermanent(err) {
+		t.Errorf("Send should reject an unparseable recipient permanently: %v", err)
+	}
 }
