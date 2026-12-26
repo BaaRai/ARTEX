@@ -147,6 +147,7 @@ import { useActiveCompanyID } from "@/stores/company/company-store";
 import { TaskArchiveOverview } from "./_components/task-archive-overview";
 import {
   type ArchiveOperation,
+  archiveDeleteControls,
   archiveOverviewReducer,
   initialArchiveOverviewState,
 } from "./_state/archive-overview.reducer";
@@ -1662,10 +1663,12 @@ function ArchiveDeleteDialog({
   archives,
   onConfirm,
   trigger,
+  disabled = false,
 }: {
   archives: TaskArchive[];
   onConfirm: () => Promise<unknown>;
   trigger: React.ReactNode;
+  disabled?: boolean;
 }) {
   const [open, setOpen] = React.useState(false);
   const [pending, setPending] = React.useState(false);
@@ -1690,13 +1693,16 @@ function ArchiveDeleteDialog({
           <AlertDialogCancel disabled={pending}>{t("Cancel")}</AlertDialogCancel>
           <AlertDialogAction
             variant="destructive"
-            disabled={pending}
+            disabled={pending || disabled}
             onClick={async (event) => {
               event.preventDefault();
+              if (pending || disabled) return;
               setPending(true);
               try {
                 await onConfirm();
                 setOpen(false);
+              } catch {
+                // The caller reports the failure. Leave the confirmation open for retry.
               } finally {
                 setPending(false);
               }
@@ -1787,7 +1793,7 @@ function ArchiveOverviewDialog({
   }
 
   const canRestore = !error && (archive?.state === "ready" || archive?.state === "restore_failed");
-  const canDelete = !error && (archive?.state === "ready" || archive?.state === "delete_failed");
+  const deleteControls = archiveDeleteControls(detail);
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
@@ -1839,12 +1845,13 @@ function ArchiveOverviewDialog({
               {t("Restore task")}
             </Button>
           )}
-          {canDelete && archive && (
+          {deleteControls.visible && archive && (
             <ArchiveDeleteDialog
               archives={[archive]}
+              disabled={deleteControls.disabled}
               onConfirm={() => runOperation("delete", onDelete)}
               trigger={
-                <Button variant="destructive" disabled={pending !== null}>
+                <Button variant="destructive" disabled={deleteControls.disabled}>
                   <Trash2Icon data-icon="inline-start" />
                   {t("Delete permanently")}
                 </Button>

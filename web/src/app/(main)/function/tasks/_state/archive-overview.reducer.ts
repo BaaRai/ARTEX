@@ -25,6 +25,14 @@ export const initialArchiveOverviewState: ArchiveOverviewState = {
   request: 0,
 };
 
+export function archiveDeleteControls(state: ArchiveOverviewState) {
+  const eligible = state.archive?.state === "ready" || state.archive?.state === "delete_failed";
+  return {
+    visible: eligible,
+    disabled: !eligible || state.error !== null || state.pending !== null,
+  };
+}
+
 export function archiveOverviewReducer(
   state: ArchiveOverviewState,
   action: ArchiveOverviewAction,

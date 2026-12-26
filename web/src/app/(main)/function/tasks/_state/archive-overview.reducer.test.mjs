@@ -1,4 +1,8 @@
-import { archiveOverviewReducer, initialArchiveOverviewState } from "./archive-overview.reducer.ts";
+import {
+  archiveDeleteControls,
+  archiveOverviewReducer,
+  initialArchiveOverviewState,
+} from "./archive-overview.reducer.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -64,4 +68,36 @@ test("a missing archive clears the snapshot; a transient error preserves it for 
   assert.equal(missing.archive, null);
   assert.equal(missing.error, null);
   assert.equal(missing.missing, true);
+});
+
+test("delete confirmation remains eligible but disabled after a transient read failure", () => {
+  assert.deepEqual(archiveDeleteControls(loaded), { visible: true, disabled: false });
+  const stale = reduce(
+    [
+      { type: "requestStarted", request: 2 },
+      { type: "requestFailed", request: 2, error: "service unavailable", missing: false },
+    ],
+    loaded,
+  );
+  assert.deepEqual(archiveDeleteControls(stale), { visible: true, disabled: true });
+  const recovered = reduce(
+    [
+      { type: "requestStarted", request: 3 },
+      { type: "requestLoaded", request: 3, archive: ready },
+    ],
+    stale,
+  );
+  assert.deepEqual(archiveDeleteControls(recovered), { visible: true, disabled: false });
+  const pending = reduce([{ type: "operationStarted", request: 4, operation: "delete" }], recovered);
+  assert.deepEqual(archiveDeleteControls(pending), { visible: true, disabled: true });
+  const retryable = reduce([{ type: "operationFinished" }], pending);
+  assert.deepEqual(archiveDeleteControls(retryable), { visible: true, disabled: false });
+  const missing = reduce(
+    [
+      { type: "requestStarted", request: 5 },
+      { type: "requestFailed", request: 5, error: "archive not found", missing: true },
+    ],
+    retryable,
+  );
+  assert.deepEqual(archiveDeleteControls(missing), { visible: false, disabled: true });
 });
