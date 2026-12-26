@@ -101,6 +101,50 @@ func runPoll(t *testing.T, steps []pollStep) {
 	}
 }
 
+func TestPollLoopPyExec(t *testing.T) {
+	setPollDefaults(t)
+	const code = `{"code":"r = s.get(URL)\nprint(r.text)\ntime.sleep(5)"}`
+	three := func(tool string, inputs [3]string, want bool) []pollStep {
+		var steps []pollStep
+		for i, in := range inputs {
+			steps = append(steps, pollStep{id: string(rune('a' + i)), tool: tool, input: in, output: "pending", want: want && i == 2})
+		}
+		return steps
+	}
+	for name, steps := range map[string][]pollStep{
+		"time.sleep in the poll":    three("py_exec", [3]string{code, code, code}, true),
+		"bare sleep in the poll":    three("py_exec", [3]string{`{"code":"poll(); sleep(5)"}`, `{"code":"poll(); sleep(5)"}`, `{"code":"poll();  sleep(5)"}`}, true),
+		"wrapped":                   three("ExecuteExtraTool", [3]string{`{"tool_name":"py_exec","params":` + code + `}`, `{"tool_name":"py_exec","params":` + code + `}`, `{"tool_name":"py_exec","params":` + code + `}`}, true),
+		"the default session named": three("py_exec", [3]string{`{"code":"poll(); sleep(5)"}`, `{"code":"poll(); sleep(5)","session":"default"}`, `{"code":"poll(); sleep(5)"}`}, true),
+		"no sleep":                  three("py_exec", [3]string{`{"code":"poll()"}`, `{"code":"poll()"}`, `{"code":"poll()"}`}, false),
+		"another session":           three("py_exec", [3]string{`{"code":"poll(); sleep(5)","session":"a"}`, `{"code":"poll(); sleep(5)","session":"b"}`, `{"code":"poll(); sleep(5)","session":"a"}`}, false),
+		"a reset":                   three("py_exec", [3]string{`{"code":"poll(); sleep(5)"}`, `{"code":"poll(); sleep(5)","reset":true}`, `{"code":"poll(); sleep(5)"}`}, false),
+		"a write":                   three("py_exec", [3]string{`{"code":"s.request(method=\"POST\", url=u); sleep(5)"}`, `{"code":"s.request(method=\"POST\", url=u); sleep(5)"}`, `{"code":"s.request(method=\"POST\", url=u); sleep(5)"}`}, false),
+		"an answer that changes": {
+			{id: "1", tool: "py_exec", input: code, output: "pending"},
+			{id: "2", tool: "py_exec", input: code, output: "running"},
+			{id: "3", tool: "py_exec", input: code, output: "at 40 percent"},
+			{id: "4", tool: "py_exec", input: code, output: "at 80 percent"},
+		},
+		"a wait of its own between the polls": {
+			{id: "1", tool: "Bash", input: `{"command":"curl -s http://t/status"}`, output: "pending"},
+			{id: "2", tool: "py_exec", input: `{"code":"import time\ntime.sleep(30)"}`, output: ""},
+			{id: "3", tool: "Bash", input: `{"command":"curl -s http://t/status"}`, output: "pending"},
+			{id: "4", tool: "py_exec", input: `{"code":"import time; time.sleep(30)"}`, output: ""},
+			{id: "5", tool: "Bash", input: `{"command":"curl -s http://t/status"}`, output: "pending", want: true},
+		},
+		"other code between the polls": {
+			{id: "1", tool: "Bash", input: `{"command":"curl -s http://t/status"}`, output: "pending"},
+			{id: "2", tool: "py_exec", input: `{"code":"time.sleep(30); scan()"}`, output: "found"},
+			{id: "3", tool: "Bash", input: `{"command":"curl -s http://t/status"}`, output: "pending"},
+			{id: "4", tool: "py_exec", input: `{"code":"time.sleep(30); scan()"}`, output: "found"},
+			{id: "5", tool: "Bash", input: `{"command":"curl -s http://t/status"}`, output: "pending"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) { runPoll(t, steps) })
+	}
+}
+
 func extraCall(tool string, params any) string {
 	b, err := json.Marshal(map[string]any{"tool_name": tool, "params": params})
 	if err != nil {

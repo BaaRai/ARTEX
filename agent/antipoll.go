@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -9,6 +10,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/Autumn-27/artex/intercept"
 )
 
 // ErrPollLoopDetected is returned when a worker repeats identical read-only
@@ -43,6 +46,8 @@ func envIntInRange(key string, def, min, max int) int {
 var (
 	bashSleepRe      = regexp.MustCompile(`(?i)(?:^|[;&|\s])sleep\s+[0-9]+`)
 	bashOnlySleepRe  = regexp.MustCompile(`(?i)^\s*(?:sleep\s+[0-9]+(?:\s*[;&|]+\s*)?)+\s*$`)
+	pySleepRe        = regexp.MustCompile(`\bsleep\s*\(`)
+	pyOnlySleepRe    = regexp.MustCompile(`^\s*(?:(?:import\s+time|from\s+time\s+import\s+sleep)[\s;]+)?(?:(?:time\.)?sleep\s*\([^()]*\)[\s;]*)+$`)
 	bashMutateHintRe = regexp.MustCompile(`(?i)(?:^|\s)(?:-X|--request)\s*=*\s*["']?(?:POST|PUT|PATCH|DELETE)\b|(?:-d|--data|--data-raw|--data-binary|-F|--form)(?:\s|=)`)
 	untrustedFenceRe = regexp.MustCompile(`(?m)^<<<(?:END_)?UNTRUSTED_OUTPUT [^\r\n]+>>>>\r?\n?`)
 
@@ -148,6 +153,8 @@ func classifyPollCall(toolName, inputJSON string) pollCall {
 		return pollCall{sleep: true}
 	case "Bash":
 		return classifyBashPoll(inputJSON)
+	case "py_exec":
+		return classifyPyExecPoll(inputJSON)
 	case "WebFetch":
 		return classifyWebFetchPoll(inputJSON)
 	}
@@ -199,6 +206,28 @@ func classifyBashPoll(inputJSON string) pollCall {
 		return call
 	}
 	call.sig = "Bash:" + strings.Join(strings.Fields(cmd), " ")
+	call.requireHash = true
+	return call
+}
+
+func classifyPyExecPoll(inputJSON string) pollCall {
+	var in struct {
+		Code    string `json:"code"`
+		Session string `json:"session"`
+		Reset   bool   `json:"reset"`
+	}
+	_ = json.Unmarshal([]byte(inputJSON), &in)
+	call := pollCall{sleep: pySleepRe.MatchString(in.Code)}
+	if pyOnlySleepRe.MatchString(in.Code) {
+		return call
+	}
+	_, mutating := intercept.ClassifyHTTPAction("py_exec", []byte(inputJSON), "", "")
+	if strings.TrimSpace(in.Code) == "" || in.Reset || mutating {
+		call.reset = true
+		return call
+	}
+	// The same code in another session can do something else.
+	call.sig = "py_exec:" + cmp.Or(in.Session, "default") + ":" + strings.Join(strings.Fields(in.Code), " ")
 	call.requireHash = true
 	return call
 }
