@@ -8,8 +8,9 @@
 //
 // Detection is per whitespace-separated token. A token is suspicious when:
 //
-//   - it contains more Latin letters than letters from other scripts and at
-//     least one letter from another script (the classic homoglyph pattern);
+//   - it contains strictly more Latin letters than letters from other
+//     scripts, at least one letter from another script with a known Latin
+//     lookalike (the classic homoglyph pattern);
 //   - it contains a fullwidth or mathematical-alphanumeric letter whose
 //     compatibility decomposition is a Latin letter.
 //
@@ -124,18 +125,24 @@ func analyzeToken(token string, letters []letter, res *Result) {
 	}
 
 	if len(counts) > 1 {
-		// Only flag a mixed token when Latin characters outnumber the
-		// other-script letters: that is the "Latin word with hidden
-		// homoglyphs" pattern. A mostly non-Latin token is treated as
-		// foreign text (for example "St.Петербург") to avoid false
-		// positives, at the cost of missing a mostly non-Latin token with
-		// one Latin-looking substitution.
+		// Only flag a mixed token when Latin characters strictly outnumber the
+		// other-script letters, and only when the other-script letter has a
+		// known Latin lookalike. That is the "Latin word with hidden
+		// homoglyphs" pattern. A non-Latin character without a Latin skeleton
+		// (for example 東 in "abc東") is ordinary mixed-script text, and
+		// a 50/50 split is not a majority.
 		other := counts[ScriptCyrillic] + counts[ScriptGreek] + counts[ScriptOther]
-		if counts[ScriptLatin] < other {
+		if counts[ScriptLatin] <= other {
 			return
 		}
 		for _, l := range letters {
 			if l.script == ScriptCommon || l.script == ScriptLatin {
+				continue
+			}
+			skeleton, ok := skeletonOf(l.r)
+			if !ok || skeleton == l.r {
+				// No known Latin lookalike: ordinary mixed-script text
+				// such as "abc東", not a homoglyph.
 				continue
 			}
 			res.Findings = append(res.Findings, newFinding(token, l, "mixed-script", ScriptLatin))
@@ -214,7 +221,7 @@ var confusables = map[rune]rune{
 	'Κ': 'K', 'Μ': 'M', 'Ν': 'N', 'Ο': 'O', 'Ρ': 'P', 'Τ': 'T',
 	'Υ': 'Y', 'Χ': 'X',
 	// Greek lowercase.
-	'α': 'a', 'ε': 'e', 'ι': 'i', 'κ': 'k', 'ν': 'v', 'ο': 'o',
+	'α': 'a', 'β': 'b', 'ε': 'e', 'ι': 'i', 'κ': 'k', 'ν': 'v', 'ο': 'o',
 	'ρ': 'p', 'τ': 't', 'υ': 'u', 'χ': 'x',
 }
 

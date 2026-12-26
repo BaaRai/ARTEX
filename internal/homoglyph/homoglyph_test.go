@@ -23,6 +23,10 @@ func TestDetect(t *testing.T) {
 		{name: "mostly cyrillic with latin initial", input: "\u041c\u043e\u0441\u043a\u0432\u0430St", wantClean: true},
 		{name: "pure greek word", input: "\u03a3\u039f\u03a6\u039f\u03a3", wantClean: true},
 		{name: "mixed cyrillic and latin in one token", input: "\u0430bcdefgh", wantRune: '\u0430', wantCount: 1},
+		{name: "cjk without latin skeleton is benign", input: "abc東", wantClean: true},
+		{name: "cjk among latin is benign", input: "abc東def", wantClean: true},
+		{name: "greek at half is benign", input: "aβ", wantClean: true},
+		{name: "latin homoglyph with strict majority", input: "abβ", wantRune: 'β', wantCount: 1},
 		{name: "two cyrillic lookalikes", input: "p\u0430qr\u0430s", wantRune: '\u0430', wantCount: 2},
 		{name: "fullwidth letters", input: "\uff4c\uff4f\uff47\uff49\uff4e", wantRune: '\uff4c', wantCount: 5},
 		{name: "math bold letters", input: "\U0001D429\U0001D41A\U0001D432", wantRune: '\U0001D429', wantCount: 3},
@@ -82,7 +86,7 @@ func TestDetectMixedScriptDetails(t *testing.T) {
 }
 
 func TestDetectOffsetsAreBytes(t *testing.T) {
-	got := Detect("\u0430p\u0430q")
+	got := Detect("\u0430p\u0430qr")
 	if len(got.Findings) != 2 {
 		t.Fatalf("got %d findings, want 2: %v", len(got.Findings), got.Findings)
 	}
