@@ -9,7 +9,8 @@ actions and literal command/API examples intact when adding translations.
 
 The registered locales are English (`en`), Turkish (`tr`), Spanish (`es`), French
 (`fr`), Indonesian (`id`), Brazilian Portuguese (`pt-BR`), Simplified Chinese
-(`zh-CN`), Traditional Chinese (Taiwan, `zh-TW`) and Vietnamese (`vi`). The Preferences language control renders
+(`zh-CN`), Traditional Chinese (Taiwan, `zh-TW`), Vietnamese (`vi`) and Arabic
+(Egypt, `ar-EG`). The Preferences language control renders
 `LOCALES` directly. A saved
 `artex.locale` browser preference takes priority over browser language detection;
 otherwise an exact language tag, then its base language, is matched. Chinese tags

@@ -913,7 +913,7 @@ function AssetCard({
                 onClick={() => onPage((p) => Math.max(0, p - 1))}
                 aria-label={t("Previous page")}
               >
-                <ChevronLeftIcon />
+                <ChevronLeftIcon className="rtl:-scale-x-100" />
               </Button>
               <span className="tabular-nums">
                 {page + 1} / {pageCount}
@@ -926,7 +926,7 @@ function AssetCard({
                 onClick={() => onPage((p) => Math.min(pageCount - 1, p + 1))}
                 aria-label={t("Next page")}
               >
-                <ChevronRightIcon />
+                <ChevronRightIcon className="rtl:-scale-x-100" />
               </Button>
             </div>
           )}

@@ -10,8 +10,8 @@ HTML-Tags zur Formatierung, Aktionen in Go-Templates sowie wörtliche Befehls-
 und API-Beispiele unverändert.
 
 Derzeit stehen Englisch (`en`), Türkisch (`tr`), Französisch (`fr`),
-brasilianisches Portugiesisch (`pt-BR`), vereinfachtes Chinesisch (`zh-CN`)
-und Vietnamesisch (`vi`) zur Verfügung. Die Sprachauswahl in den Einstellungen
+brasilianisches Portugiesisch (`pt-BR`), vereinfachtes Chinesisch (`zh-CN`),
+Vietnamesisch (`vi`) und Arabisch (Ägypten, `ar-EG`) zur Verfügung. Die Sprachauswahl in den Einstellungen
 übernimmt die Einträge direkt aus `LOCALES`. Eine im Browser unter `artex.locale`
 gespeicherte Auswahl hat Vorrang. Andernfalls prüft die Anwendung für jede
 bevorzugte Browsersprache zuerst das vollständige Sprachkürzel und dann die

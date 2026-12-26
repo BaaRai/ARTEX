@@ -315,6 +315,7 @@ export default function LLMRecordsPage() {
     }
     return (
       <pre
+        dir={text.length > 0 ? "ltr" : undefined}
         className={cn(
           "p-3 font-mono text-xs break-all whitespace-pre-wrap",
           highlightError && "text-red-600 dark:text-red-400",
@@ -433,7 +434,7 @@ export default function LLMRecordsPage() {
             aria-label={t("Previous page")}
             onClick={() => dispatch({ type: "pagination/pageChanged", page: page - 1 })}
           >
-            <ChevronLeftIcon />
+            <ChevronLeftIcon className="rtl:-scale-x-100" />
           </Button>
           <span className="tabular-nums">
             {page + 1} / {totalPages}
@@ -446,7 +447,7 @@ export default function LLMRecordsPage() {
             aria-label={t("Next page")}
             onClick={() => dispatch({ type: "pagination/pageChanged", page: Math.min(totalPages - 1, page + 1) })}
           >
-            <ChevronRightIcon />
+            <ChevronRightIcon className="rtl:-scale-x-100" />
           </Button>
         </div>
       </div>

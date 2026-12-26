@@ -297,3 +297,34 @@ test("a dictionary that fails to load leaves the UI in English", async () => {
   assert.equal(api.t("Language"), "Language");
   assert.equal(api.t("{count} tasks", { count: 3 }), "3 tasks");
 });
+
+test("Arabic browser tags select ar-EG, set the document direction and Intl locale", async () => {
+  for (const tag of ["ar", "ar-EG", "ar-SA", "AR-eg"]) {
+    const { api, document } = await load({ languages: [tag] });
+    assert.equal(api.locale, "ar-EG");
+    assert.equal(api.intlLocale, "ar-EG-u-nu-latn");
+    assert.equal(document.documentElement.lang, "ar-EG");
+    assert.equal(document.documentElement.dir, "rtl");
+    assert.notEqual(api.t("Language"), "Language");
+  }
+  assert.equal((await load({ saved: "ar-EG", languages: ["tr-TR"] })).api.locale, "ar-EG");
+  assert.equal((await load({ saved: "invalid", languages: ["de-DE", "ar"] })).api.locale, "ar-EG");
+  assert.equal((await load({ blocked: true, languages: ["ar"] })).api.locale, "ar-EG");
+  assert.equal((await load({ languages: [], language: "ar" })).api.locale, "en");
+});
+
+test("left-to-right locales keep dir ltr and Arabic keeps placeholders and fallbacks", async () => {
+  assert.equal((await load({ saved: "fr", languages: ["ar"] })).document.documentElement.dir, "ltr");
+  assert.equal((await load({ languages: ["en-US"] })).document.documentElement.dir, "ltr");
+  const { api } = await load({ saved: "ar-EG" });
+  assert.match(api.t("{count} tasks", { count: 3 }), /3/);
+  assert.equal(api.t("constructor"), "constructor");
+  assert.equal(api.t("__proto__"), "__proto__");
+});
+
+test("switching to Arabic persists the locale and reloads once", async () => {
+  const state = await load();
+  state.api.setLocale("ar-EG");
+  assert.deepEqual(state.writes, [["artex.locale", "ar-EG"]]);
+  assert.equal(state.reloads(), 1);
+});
