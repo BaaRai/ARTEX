@@ -568,7 +568,11 @@ This behavior is surfaced explicitly rather than failing silently:
 
 ### Reading the Sandbox Status
 
-`GET /api/sandbox/overview` (any signed-in user) returns what the runner runs now, for the Docker and the Kubernetes backend. It only reads, and it takes no task lock. Two ARTEX installations on one Docker daemon see each other's sandboxes here. When both have a task with the same ID, the other installation's containers are shown with the name and the egress log of this one's task: give each installation its own daemon.
+`GET /api/sandbox/overview` (any signed-in user) returns what the runner runs now, for the Docker and the Kubernetes backend. It only reads, and it takes no task lock.
+
+On Docker the runner labels each worker, proxy, MCP container and task network with its installation (`artex.installation`, a hash of the daemon-side paths of `data/tasks` and `data/egress-audit`), and this route lists only containers with its own. A sandbox created before the runner had this label keeps working, but it is listed only once its worker is created anew.
+
+Two ARTEX installations on one Docker daemon leave each other's labelled containers and networks alone. Container names hold only the task ID, though, so when both have a task with the same ID, the commands of the second one fail with an error that names the other installation: give each installation its own daemon. The same error appears when a data directory was moved while its sandboxes still existed; remove the old containers and networks of the task (`docker ps -a --filter label=artex.installation`).
 
 - `runner`: whether the runner answered (`reachable`), whether it reaches its backend (`backend_ok`), and its `version`.
 - `tasks`: at most 100, those that run something first, then the newest. Each has its `health` (`healthy`, `starting`, `degraded`, `stopped` or `unknown`), the `state`, `ready` and `created_at` of its `worker` and `proxy`, the number of its other containers or pods (`extra`, MCP servers), its `scope` and the last 20 decisions of its egress audit log (`egress`, from at most the last 32 KiB). `tasks_total` and `tasks_truncated` say when some are left out.

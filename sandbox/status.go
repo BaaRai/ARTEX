@@ -419,11 +419,18 @@ func (b *DockerBackend) getStatusJSON(ctx context.Context, path string, limit in
 	return json.NewDecoder(io.LimitReader(resp.Body, limit)).Decode(out)
 }
 
-// taskStatus lists the runner's containers with one call and inspects the
+// taskStatus lists this installation's containers with one call (another one on
+// the daemon can have the same task IDs, and a container without the label
+// cannot be attributed to either) and inspects the
 // proxy of each reported task, the only place that holds its scope.
 func (b *DockerBackend) taskStatus(ctx context.Context) (TasksResponse, error) {
-	tasks := newStatusTasks(b.TaskIDs())
-	filters, _ := json.Marshal(map[string][]string{"label": {LabelManagedBy + "=" + ManagedByRunner}})
+	installation, err := b.installationID(ctx)
+	if err != nil {
+		return TasksResponse{}, err
+	}
+	tracked, unattributed := b.attributedTaskIDs()
+	tasks := newStatusTasks(tracked)
+	filters, _ := json.Marshal(map[string][]string{"label": {LabelManagedBy + "=" + ManagedByRunner, LabelInstallation + "=" + installation}})
 	var list []struct {
 		ID      string            `json:"Id"`
 		Names   []string          `json:"Names"`
@@ -436,7 +443,7 @@ func (b *DockerBackend) taskStatus(ctx context.Context) (TasksResponse, error) {
 	}
 	for _, c := range list {
 		tid := c.Labels[LabelTask]
-		if c.Labels[LabelManagedBy] != ManagedByRunner || kubeTaskID(tid) != nil {
+		if c.Labels[LabelManagedBy] != ManagedByRunner || c.Labels[LabelInstallation] != installation || unattributed[tid] || kubeTaskID(tid) != nil {
 			continue
 		}
 		o := &statusObject{id: c.ID, created: c.Created, scope: newScopeStatus()}

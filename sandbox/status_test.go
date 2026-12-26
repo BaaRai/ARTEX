@@ -267,7 +267,8 @@ func (f *statusDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case f.fail:
 		http.Error(w, `{"message":"daemon detail"}`, http.StatusInternalServerError)
 	case r.URL.Path == "/containers/json":
-		if r.URL.Query().Get("all") != "true" || !strings.Contains(r.URL.Query().Get("filters"), LabelManagedBy+"="+ManagedByRunner) {
+		if r.URL.Query().Get("all") != "true" || !strings.Contains(r.URL.Query().Get("filters"), LabelManagedBy+"="+ManagedByRunner) ||
+			!strings.Contains(r.URL.Query().Get("filters"), LabelInstallation+"="+testInstallation) {
 			f.t.Errorf("container list query = %q", r.URL.RawQuery)
 		}
 		writeJSON(w, f.containers)
@@ -289,7 +290,7 @@ func (f *statusDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (f *statusDocker) add(id, task, component, state string) {
 	f.containers = append(f.containers, map[string]any{
 		"Id": id, "Names": []string{"/" + id}, "State": state, "Created": 1782000000 + len(f.containers),
-		"Labels": map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: task, LabelComponent: component},
+		"Labels": map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: task, LabelComponent: component, LabelInstallation: testInstallation},
 	})
 }
 
@@ -317,6 +318,7 @@ func TestDockerTaskStatus(t *testing.T) {
 	f.add("p8", "8", ComponentProxy, "exited") // removed between the list and its inspect
 	f.add("bad", "../etc", ComponentWorker, "running")
 	b, _ := newCaptureBackend(t, f, "")
+	b.installID = testInstallation
 	// An exec under way holds the task's lifecycle locks: the status does not wait.
 	tc := seedTask(b, "7", "w7", "p7", "artex-task-7")
 	tc.cleanupMu.Lock()
@@ -367,6 +369,7 @@ func TestDockerTaskStatusHangingInspect(t *testing.T) {
 		f.add("p"+id, id, ComponentProxy, "running")
 	}
 	b, _ := newCaptureBackend(t, f, "")
+	b.installID = testInstallation
 	var logs strings.Builder
 	log.SetOutput(&logs)
 	defer log.SetOutput(os.Stderr)
@@ -391,6 +394,7 @@ func TestDockerTaskStatusHangingInspect(t *testing.T) {
 		f.hang["p"+id] = true
 	}
 	b, _ = newCaptureBackend(t, f, "")
+	b.installID = testInstallation
 	logs.Reset()
 	start = time.Now()
 	res, err = b.taskStatus(t.Context())
@@ -427,6 +431,7 @@ func TestDockerTaskStatusBounds(t *testing.T) {
 		f.env["p"+id] = []string{"ARTEX_SCOPE_DOMAINS=" + strings.Join(domains, ","), "ARTEX_SCOPE_CIDRS="}
 	}
 	b, _ := newCaptureBackend(t, f, "")
+	b.installID = testInstallation
 	c, base := statusClient(t, b)
 	res, err := c.Tasks(t.Context())
 	if err != nil {

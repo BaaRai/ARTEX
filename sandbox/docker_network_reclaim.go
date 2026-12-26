@@ -69,6 +69,10 @@ func (b *DockerBackend) reclaimTaskNetworks(ctx context.Context) (int, error) {
 			networkInUse(containers, n.ID, n.Name) {
 			continue
 		}
+		if other, err := b.ofOtherInstallation(ctx, n.Labels); err != nil || other {
+			errs = append(errs, err)
+			continue
+		}
 		ok, err := b.reclaimTaskNetwork(ctx, taskID, generations[taskID], n.ID, n.Name)
 		if err != nil {
 			errs = append(errs, err)
