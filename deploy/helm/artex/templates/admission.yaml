@@ -51,8 +51,16 @@ esac; done; echo artex-probe:blocked` }}
       (list "PATH" "^/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin$") (list "HOME" "^/home/exec$")
       (list "LANG" "^C[.]UTF-8$") (list "TERM" "^xterm$") (list "PYTHONPYCACHEPREFIX" (printf "^%s$" $pycache))
       (list "PYTHONDONTWRITEBYTECODE" "^1$") (list "PYTHONNOUSERSITE" "^1$")
+      (list "GIT_EXEC_PATH" "^/usr/lib/git-core$")
       (list "HTTP_PROXY" $http) (list "HTTPS_PROXY" $http) (list "ALL_PROXY" $socks) (list "NO_PROXY" $noProxy)
-      (list "http_proxy" $http) (list "https_proxy" $http) (list "all_proxy" $socks) (list "no_proxy" $noProxy) }}
+      (list "http_proxy" $http) (list "https_proxy" $http) (list "all_proxy" $socks) (list "no_proxy" $noProxy)
+      (list "GIT_CONFIG_NOSYSTEM" "^1$") (list "GIT_CONFIG_GLOBAL" "^/dev/null$")
+      (list "GIT_CONFIG_COUNT" "^5$")
+      (list "GIT_CONFIG_KEY_0" "^core[.]fsmonitor$") (list "GIT_CONFIG_VALUE_0" "^$")
+      (list "GIT_CONFIG_KEY_1" "^core[.]askPass$") (list "GIT_CONFIG_VALUE_1" "^$")
+      (list "GIT_CONFIG_KEY_2" "^credential[.]helper$") (list "GIT_CONFIG_VALUE_2" "^$")
+      (list "GIT_CONFIG_KEY_3" "^protocol[.]ext[.]allow$") (list "GIT_CONFIG_VALUE_3" "^never$")
+      (list "GIT_CONFIG_KEY_4" "^core[.]hooksPath$") (list "GIT_CONFIG_VALUE_4" "^/usr/local/share/artex-no-hooks$") }}
 {{- $proxyEnv := list "ARTEX_TASK_ID" "ARTEX_SCOPE_DOMAINS" "ARTEX_SCOPE_CIDRS" "ARTEX_PROXY_PORT" "ARTEX_SOCKS_PORT" "ARTEX_EGRESS_LOG_PATH" "ARTEX_NEVER_CIDRS" "ARTEX_DENY_RULES" }}
 {{- $capture := .Values.panel.recordingProxy.enabled }}
 {{- $captureUpstream := printf "%s-panel:8788" $full }}
@@ -95,11 +103,10 @@ spec:
     - name: neverCIDRs
       expression: {{ $ranges.never | toRawJson | quote }}
     # The only annotations a task pod may carry. The worker records the
-    # filesystem policy mode it was created with, so the runner can replace a
-    # worker created under a different one (and artex.capture_ca when capture
-    # chaining is enabled).
+    # Filesystem policy, Git override environment and optional capture CA identify
+    # the worker contract, so the runner can replace an outdated worker.
     - name: workerAnnotations
-      expression: {{ ternary `["artex.task", "artex.landlock", "artex.capture_ca", "kubernetes.io/limit-ranger"]` `["artex.task", "artex.landlock", "kubernetes.io/limit-ranger"]` $capture | quote }}
+      expression: {{ ternary `["artex.task", "artex.landlock", "artex.git_env", "artex.capture_ca", "kubernetes.io/limit-ranger"]` `["artex.task", "artex.landlock", "artex.git_env", "kubernetes.io/limit-ranger"]` $capture | quote }}
     - name: proxyAnnotations
       expression: '["artex.task", "artex.scope_hash", "kubernetes.io/limit-ranger"]'
     # ARTEX_NEVER_CIDRS as the backend writes it (netip.Prefix.String).
@@ -111,8 +118,8 @@ spec:
     - expression: {{ printf "has(object.metadata.labels) && object.metadata.labels == %s" (printf $taskLabels "object.metadata.name" "object.metadata.name") | quote }}
       message: task pod labels are exactly artex.managed_by, artex.task_hash and artex.component of this pod
     # kubernetes.io/limit-ranger is added by the LimitRanger admission plugin.
-    - expression: "has(object.metadata.annotations) && 'artex.task' in object.metadata.annotations && object.metadata.annotations.all(k, k in (variables.isWorker ? variables.workerAnnotations : variables.proxyAnnotations)) && (!('artex.landlock' in object.metadata.annotations) || object.metadata.annotations['artex.landlock'] in ['enforce', 'required', 'off']){{ if $capture }} && (!('artex.capture_ca' in object.metadata.annotations) || object.metadata.annotations['artex.capture_ca'] == '1'){{ end }}"
-      message: task pod annotations are artex.task on both pods, artex.landlock (enforce, required or off){{ if $capture }} and artex.capture_ca (1){{ end }} on the worker, artex.scope_hash on the proxy, plus kubernetes.io/limit-ranger
+    - expression: "has(object.metadata.annotations) && 'artex.task' in object.metadata.annotations && object.metadata.annotations.all(k, k in (variables.isWorker ? variables.workerAnnotations : variables.proxyAnnotations)) && (!('artex.landlock' in object.metadata.annotations) || object.metadata.annotations['artex.landlock'] in ['enforce', 'required', 'off']) && (!('artex.git_env' in object.metadata.annotations) || object.metadata.annotations['artex.git_env'].matches('^[0-9a-f]{16}$')){{ if $capture }} && (!('artex.capture_ca' in object.metadata.annotations) || object.metadata.annotations['artex.capture_ca'] == '1'){{ end }}"
+      message: task pod annotations are artex.task on both pods, artex.landlock (enforce, required or off), artex.git_env (16 hex characters){{ if $capture }} and artex.capture_ca (1){{ end }} on the worker, artex.scope_hash on the proxy, plus kubernetes.io/limit-ranger
     - expression: {{ printf "has(object.spec.serviceAccountName) && object.spec.serviceAccountName == '%s-task' && has(object.spec.automountServiceAccountToken) && !object.spec.automountServiceAccountToken && has(object.spec.enableServiceLinks) && !object.spec.enableServiceLinks" $full | quote }}
       message: task pods run as the task service account without its token and without service links
     - expression: "!(has(object.spec.hostNetwork) && object.spec.hostNetwork) && !(has(object.spec.hostPID) && object.spec.hostPID) && !(has(object.spec.hostIPC) && object.spec.hostIPC) && !(has(object.spec.shareProcessNamespace) && object.spec.shareProcessNamespace) && !(has(object.spec.hostUsers) && object.spec.hostUsers)"
@@ -131,7 +138,7 @@ spec:
       message: no environment from Secrets or other objects, host ports or block devices
     # The worker's environment is exactly workerBaseEnv's, in its order, with
     # these values: nothing can preload code or move the Python caches.
-    - expression: "!variables.isWorker || (has(variables.c.env) && variables.c.env.map(e, e.name) == variables.workerEnv.map(p, p[0]) && variables.c.env.all(e, has(e.value) && variables.workerEnv.exists(p, p[0] == e.name && e.value.matches(p[1]))))"
+    - expression: "!variables.isWorker || (has(variables.c.env) && variables.c.env.map(e, e.name) == variables.workerEnv.map(p, p[0]) && variables.c.env.all(e, variables.workerEnv.exists(p, p[0] == e.name && (has(e.value) ? e.value : '').matches(p[1]))))"
       message: the worker has exactly the environment the runner sets (PATH, HOME, LANG, TERM, the Python settings and the task proxy address)
     # The egress proxy's environment is exactly proxyPodObj's, in its order:
     # nothing can switch off its checks or preload code. The task ID must be

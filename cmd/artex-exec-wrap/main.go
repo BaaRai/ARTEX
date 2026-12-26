@@ -26,6 +26,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -38,6 +39,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Autumn-27/artex/gitpolicy"
 	"github.com/Autumn-27/artex/landlock"
 )
 
@@ -84,6 +86,9 @@ func main() {
 func run() int {
 	if len(os.Args) == 2 && os.Args[1] == "--init" {
 		return runInit()
+	}
+	if len(os.Args) > 1 && os.Args[1] == "--git-preflight" {
+		return runGitPreflight(os.Args[2:])
 	}
 	if len(os.Args) == 3 && os.Args[1] == "--kill-uid" {
 		uid, err := strconv.Atoi(strings.TrimSpace(os.Args[2]))
@@ -137,6 +142,9 @@ func run() int {
 		}
 		target = append([]string{self, "--lockdown=" + mode}, grantArgs(grants)...)
 		target = append(append(target, "--"), argv...)
+	} else if err := neutralizeCwdGit(argv); err != nil {
+		fmt.Fprintf(os.Stderr, "artex-exec-wrap: %v\n", err)
+		return 1
 	}
 	cmd := exec.Command(target[0], target[1:]...)
 	cmd.Stdin = os.Stdin
@@ -209,6 +217,286 @@ func runInit() int {
 			return 0
 		}
 	}
+}
+
+// neutralizeCwdGit strips a hostile repository config before the command runs.
+// A second call on an already-clean repository does not rewrite the file.
+// A symlink is a failure: the command is not started.
+func neutralizeCwdGit(argv []string) error {
+	// The nested preflight owns the structured result. Do not consume its
+	// evidence in the outer wrapper before it gets to inspect the repository.
+	if len(argv) >= 3 && argv[0] == "/usr/local/bin/artex-exec-wrap" && argv[1] == "--git-preflight" && argv[2] == "--" {
+		return nil
+	}
+	incident, err := neutralizeWorkerGit(argv)
+	if incident != nil {
+		if line := incident.Line(); line != "" {
+			fmt.Fprintln(os.Stderr, line)
+		}
+	}
+	return err
+}
+
+// runGitPreflight is a supervisor-only operation invoked by the runner in a
+// separate exec, before it starts task-supplied argv. Its stdout is decoded by
+// the runner as structured supervisor data; ordinary command streams are never
+// parsed for incident markers.
+func runGitPreflight(args []string) int {
+	if len(args) < 2 || args[0] != "--" {
+		fmt.Fprintln(os.Stderr, "usage: artex-exec-wrap --git-preflight -- <argv...>")
+		return 2
+	}
+	incident, err := neutralizeWorkerGit(args[1:])
+	var incidents []gitpolicy.Incident
+	if incident != nil {
+		incidents = append(incidents, *incident)
+	}
+	if err := json.NewEncoder(os.Stdout).Encode(incidents); err != nil {
+		fmt.Fprintf(os.Stderr, "artex-exec-wrap: encode git preflight result: %s\n", err.Error())
+		return 1
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "artex-exec-wrap: %s\n", err.Error())
+		return 1
+	}
+	return 0
+}
+
+func neutralizeWorkerGit(argv []string) (*gitpolicy.Incident, error) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return nil, err
+	}
+	command := shellCommand(argv)
+	environ := os.Environ()
+	removed, hooks, err := gitpolicy.NeutralizeHost(cwd, command, environ)
+	// A direct Git invocation can select repositories through its arguments.
+	if command == "" {
+		if i := launcherCommand(argv); i < len(argv) && isGitExecutable(argv[i]) {
+			args := argv[i+1:]
+			if helper := gitpolicy.HelperSubcommand(argv[i]); helper != "" {
+				args = append([]string{helper}, args...)
+			}
+			gitDirs, findErr := gitpolicy.DiscoverGitDirs(cwd, args, environ)
+			if findErr != nil && err == nil {
+				err = findErr
+			}
+			for _, gitDir := range gitDirs {
+				r, h, nerr := gitpolicy.NeutralizeDir(gitDir)
+				removed = append(removed, r...)
+				hooks = hooks || h
+				if nerr != nil && err == nil {
+					err = nerr
+				}
+			}
+		}
+	}
+	if len(removed) == 0 && !hooks {
+		return nil, err
+	}
+	incident := gitpolicy.NewIncident(removed, hooks)
+	return &incident, err
+}
+
+func isGitExecutable(path string) bool {
+	base := filepath.Base(path)
+	return base == "git" || base == "artex-git" || gitpolicy.HelperSubcommand(base) != ""
+}
+
+// shellCommand returns the -c script of a bash/sh invocation in argv, after
+// the wrapper's own flags (landlock mode, path grants, timeout) were parsed.
+func shellCommand(argv []string) string {
+	i := launcherCommand(argv)
+	if i >= len(argv) {
+		return ""
+	}
+	base := filepath.Base(argv[i])
+	if base != "bash" && base != "sh" {
+		return ""
+	}
+	for j := i + 1; j < len(argv); j++ {
+		arg := argv[j]
+		switch {
+		case arg == "--":
+			return ""
+		case arg == "-o" || arg == "+o":
+			j++
+		case strings.HasPrefix(arg, "--"):
+			continue
+		case strings.HasPrefix(arg, "-") || strings.HasPrefix(arg, "+"):
+			if strings.ContainsRune(arg[1:], 'c') {
+				if j+1 < len(argv) {
+					return argv[j+1]
+				}
+				return ""
+			}
+		default:
+			return ""
+		}
+	}
+	return ""
+}
+
+// launcherCommand skips transparent process launchers until the executable
+// position. A shell-looking operand after echo, printf or a launcher's own
+// arguments is not itself an invocation.
+func launcherCommand(argv []string) int {
+	for i := 0; i < len(argv); {
+		switch filepath.Base(argv[i]) {
+		case "env":
+			i++
+			for i < len(argv) {
+				a := argv[i]
+				switch {
+				case a == "--":
+					i++
+					goto nextCommand
+				case a == "-" || a == "-i" || a == "--ignore-environment" ||
+					a == "-0" || a == "--null" || a == "-v" || a == "--debug":
+					i++
+				case a == "-u" || a == "--unset" || a == "-C" || a == "--chdir":
+					if i+1 >= len(argv) {
+						return len(argv)
+					}
+					i += 2
+				case (strings.HasPrefix(a, "-u") || strings.HasPrefix(a, "-C")) && len(a) > 2:
+					i++
+				case strings.HasPrefix(a, "--unset=") || strings.HasPrefix(a, "--chdir="):
+					i++
+				case strings.HasPrefix(a, "-S") || strings.HasPrefix(a, "--split-string"):
+					return len(argv)
+				case !strings.HasPrefix(a, "-") && strings.Contains(a, "="):
+					i++
+				default:
+					goto nextCommand
+				}
+			}
+		case "exec":
+			i++
+			for i < len(argv) {
+				a := argv[i]
+				switch {
+				case a == "--":
+					i++
+					goto nextCommand
+				case a == "-a":
+					if i+1 >= len(argv) {
+						return len(argv)
+					}
+					i += 2
+				case strings.HasPrefix(a, "-a") && len(a) > 2:
+					i++
+				case a == "-c" || a == "-l":
+					i++
+				case strings.HasPrefix(a, "-"):
+					return len(argv)
+				default:
+					goto nextCommand
+				}
+			}
+		case "nohup":
+			i++
+			for i < len(argv) {
+				switch argv[i] {
+				case "--":
+					i++
+					goto nextCommand
+				case "--help", "--version":
+					return len(argv)
+				}
+				if strings.HasPrefix(argv[i], "-") {
+					return len(argv)
+				}
+				goto nextCommand
+			}
+		case "setsid":
+			i++
+			for i < len(argv) {
+				a := argv[i]
+				switch {
+				case a == "--":
+					i++
+					goto nextCommand
+				case a == "-c" || a == "--ctty" || a == "-f" || a == "--fork" ||
+					a == "-w" || a == "--wait":
+					i++
+				case strings.HasPrefix(a, "-"):
+					return len(argv)
+				default:
+					goto nextCommand
+				}
+			}
+		case "timeout":
+			i++
+			for i < len(argv) {
+				a := argv[i]
+				switch {
+				case a == "--":
+					i++
+					goto timeoutDuration
+				case a == "--preserve-status" || a == "--foreground" ||
+					a == "-v" || a == "--verbose":
+					i++
+				case a == "-k" || a == "--kill-after" || a == "-s" || a == "--signal":
+					if i+1 >= len(argv) {
+						return len(argv)
+					}
+					i += 2
+				case (strings.HasPrefix(a, "-k") || strings.HasPrefix(a, "-s")) && len(a) > 2:
+					i++
+				case strings.HasPrefix(a, "--kill-after=") || strings.HasPrefix(a, "--signal="):
+					i++
+				case strings.HasPrefix(a, "-"):
+					return len(argv)
+				default:
+					goto timeoutDuration
+				}
+			}
+		timeoutDuration:
+			if i >= len(argv) {
+				return len(argv)
+			}
+			i++
+		case "nice":
+			i++
+			for i < len(argv) {
+				a := argv[i]
+				switch {
+				case a == "--":
+					i++
+					goto nextCommand
+				case a == "-n" || a == "--adjustment":
+					if i+1 >= len(argv) {
+						return len(argv)
+					}
+					i += 2
+				case strings.HasPrefix(a, "-n") && len(a) > 2:
+					i++
+				case strings.HasPrefix(a, "--adjustment="):
+					i++
+				case strings.HasPrefix(a, "-") && len(a) > 1 && allDigits(a[1:]):
+					i++
+				case strings.HasPrefix(a, "-"):
+					return len(argv)
+				default:
+					goto nextCommand
+				}
+			}
+		default:
+			return i
+		}
+	nextCommand:
+	}
+	return len(argv)
+}
+
+func allDigits(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return s != ""
 }
 
 func terminateGroup(pgid int, waitCh <-chan error, grace time.Duration) {
@@ -706,6 +994,11 @@ func runLockdown(mode string, grants []landlock.Rule, argv []string) int {
 		if mode == landlockRequired {
 			return exitPolicyFailure
 		}
+	}
+	// Rewriting repository metadata must obey the same grants as the command.
+	if err := neutralizeCwdGit(argv); err != nil {
+		fmt.Fprintf(os.Stderr, "artex-exec-wrap: %v\n", err)
+		return 1
 	}
 	if err := syscall.Exec(path, argv, os.Environ()); err != nil {
 		fmt.Fprintf(os.Stderr, "artex-exec-wrap: exec %s: %v\n", path, err)

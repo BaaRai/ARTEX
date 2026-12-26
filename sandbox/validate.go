@@ -9,6 +9,8 @@ import (
 	"path"
 	"regexp"
 	"strings"
+
+	"github.com/Autumn-27/artex/gitpolicy"
 )
 
 var (
@@ -132,11 +134,10 @@ func isReservedEnvName(name string) bool {
 		"PYTHONPYCACHEPREFIX", "PYTHONDONTWRITEBYTECODE", "PYTHONNOUSERSITE",
 		"BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "PS4", "IFS", "PROMPT_COMMAND",
 		"GCONV_PATH", "GLIBC_TUNABLES", "PYTHONPATH", "PYTHONSTARTUP", "PYTHONHOME",
-		"NODE_OPTIONS", "PERL5OPT", "PERL5LIB", "RUBYOPT", "JAVA_TOOL_OPTIONS",
-		"GIT_SSH_COMMAND", "GIT_CONFIG_PARAMETERS":
+		"NODE_OPTIONS", "PERL5OPT", "PERL5LIB", "RUBYOPT", "JAVA_TOOL_OPTIONS":
 		return true
 	}
-	return strings.HasPrefix(u, "LD_")
+	return strings.HasPrefix(u, "LD_") || gitpolicy.ReservedGitEnv(name)
 }
 
 // ValidateEnv rejects forbidden or reserved variable names, invalid names, NUL bytes, or values > 8192 bytes.

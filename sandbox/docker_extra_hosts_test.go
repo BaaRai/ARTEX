@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+
+	"github.com/Autumn-27/artex/gitpolicy"
 )
 
 func TestApplyTaskExtraHosts(t *testing.T) {
@@ -92,6 +94,7 @@ func TestDockerRecoveryReconcilesWorkerExtraHosts(t *testing.T) {
 							LabelTask:      "recovery-test",
 							LabelComponent: ComponentWorker,
 							LabelLandlock:  LandlockEnforce,
+							LabelGitEnv:    gitpolicy.EnvFingerprint(),
 						},
 					}})
 				case "GET /containers/old-worker/json":
@@ -145,6 +148,7 @@ func TestDockerRecoveryExtraHostsInspectFailureKeepsWorker(t *testing.T) {
 					LabelTask:      "recovery-test",
 					LabelComponent: ComponentWorker,
 					LabelLandlock:  LandlockEnforce,
+					LabelGitEnv:    gitpolicy.EnvFingerprint(),
 				},
 			}})
 		case "GET /containers/old-worker/json":
