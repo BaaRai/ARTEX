@@ -3077,5 +3077,11 @@
   "Reapply": "重新应用",
   "{label} is no longer the active entry, so nothing was changed. Activate it if you want to switch to it.": "{label} 已不再是活动条目，因此未做任何更改。如需切换到它，请激活它。",
   "That is the placeholder for a hidden saved value, not a proxy address.": "这是隐藏的已保存值的占位符，不是代理地址。",
-  "A proxy is saved (hidden). Type a new address to replace it, or Clear for a direct connection.": "已保存一个代理（已隐藏）。输入新地址可替换它，或点击清除改为直连。"
+  "A proxy is saved (hidden). Type a new address to replace it, or Clear for a direct connection.": "已保存一个代理（已隐藏）。输入新地址可替换它，或点击清除改为直连。",
+  "Assign to company": "分配到公司",
+  "Assign {count} selected domains to a company": "将已选 {count} 个域名分配到公司",
+  "Select company": "选择公司",
+  "Assigning…": "分配中…",
+  "Assign": "分配",
+  "Assigned {count} domains to {name}": "已将 {count} 个域名分配到 {name}"
 }
