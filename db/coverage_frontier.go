@@ -18,6 +18,9 @@ import (
 const (
 	TaskModeGoal     = "goal"     // Existential reachability: stop once goals are proven (default).
 	TaskModeCoverage = "coverage" // Active-SLAM coverage: drive uncovered frontier cells to zero.
+	// TaskModeCTF is the goal mode for an isolated lab or benchmark: the pacing rules
+	// for production targets are off. Scope, egress, credentials and sandbox are not.
+	TaskModeCTF = "ctf"
 )
 
 // Frontier cell states.
@@ -40,7 +43,7 @@ const (
 )
 
 var (
-	ErrTaskModeInvalid        = errors.New("invalid task_mode: must be goal or coverage")
+	ErrTaskModeInvalid        = errors.New("invalid task_mode: must be goal, coverage or ctf")
 	ErrCoverageProfileInvalid = errors.New("unknown coverage_profile")
 	ErrWaiverReasonRequired   = errors.New("waiver reason is required")
 	ErrFrontierInvalidInput   = errors.New("invalid coverage frontier input")
@@ -86,7 +89,7 @@ func NormalizeTaskModeAndCoverage(mode, profile string, classes []string) (strin
 	if m == "" {
 		m = TaskModeGoal
 	}
-	if m != TaskModeGoal && m != TaskModeCoverage {
+	if m != TaskModeGoal && m != TaskModeCoverage && m != TaskModeCTF {
 		return "", "", nil, ErrTaskModeInvalid
 	}
 	p := strings.ToLower(strings.TrimSpace(profile))

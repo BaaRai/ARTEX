@@ -100,7 +100,7 @@ WHERE id=$1`, taskID)
 
 // AddArtifactTrapFact atomically records the fact, blocked hash and task pause.
 // A failed write leaves none of them behind; restart needs no callback replay.
-func (s *ExplorationStore) AddArtifactTrapFact(payload map[string]any, origin string, anchors []int64) (int64, bool, error) {
+func (s *ExplorationStore) AddArtifactTrapFact(payload map[string]any, origin string, anchors []int64, links ...NodeLink) (int64, bool, error) {
 	sha, _ := payload["trap_sha256"].(string)
 	sha, err := NormalizeArtifactSHA256(sha)
 	if err != nil {
@@ -115,7 +115,7 @@ func (s *ExplorationStore) AddArtifactTrapFact(payload map[string]any, origin st
 	if err := tx.QueryRow(`SELECT id FROM tasks WHERE exploration_id=$1 AND deleted_at IS NULL FOR UPDATE`, s.expID).Scan(&taskID); err != nil {
 		return 0, false, err
 	}
-	id, err := s.addNodeTx(context.Background(), tx, KindFact, payload, 5, "confirmed", origin, anchors)
+	id, err := s.addNodeTx(context.Background(), tx, KindFact, payload, 5, "confirmed", origin, anchors, links...)
 	if err != nil {
 		return 0, false, err
 	}

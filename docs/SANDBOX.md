@@ -130,6 +130,51 @@ worker have separate package lists in [the panel Dockerfile](../Dockerfile) and
 [the worker Dockerfile](../Dockerfile.worker). The task egress policy also
 applies to any runtime dependency downloads initiated inside the worker.
 
+### Persistent Python for workers (`py_exec`)
+
+`py_exec` runs Python code in an interpreter that stays alive between calls:
+variables, imports and logged-in HTTP sessions of one call are there for the
+next. Only workers of a running task get it. `ARTEX_PY_EXEC=off` removes it for
+the whole deployment; an operator can also switch it like any other tool.
+
+- **Sandbox** (`ARTEX_SANDBOX=required`): the interpreter runs in the worker
+  container of the task and listens on a Unix socket under
+  `/tmp/artex-py-<task>`. Its traffic takes the same path as that of Bash: the
+  egress proxy, the scope, the recording and the audit apply.
+- **Local** (`ARTEX_SANDBOX=off`): it is a child process of the panel, under the
+  identity, environment and proxy variables of the agent's Bash. This needs Linux
+  or macOS with Python 3.9 or later; a panel on Windows does not offer the tool.
+- **Sessions**: the `session` parameter names an interpreter. Sessions belong to
+  the task, so several workers can use one; a task has at most 4. Pause, stop,
+  deletion and the end of the task close them. In the sandbox the interpreters
+  end with the processes of the container. One also ends by itself after a worker
+  emptied `/tmp`. With the Docker backend on a host with cgroup v2, one is stopped
+  when a call leaves fewer than 64 of the 512 threads and processes of the
+  container free and the interpreter holds 64 or more of them.
+- **Limits of a call**: 64 KiB of code, 60 seconds by default and 300 at most.
+  A timeout stops the interpreter, and the next call starts a clean one.
+
+Know these limits when you write rules or read the traffic:
+
+- The approval rules and the target gate read the code of one call. A function
+  defined in one call and called in the next shows no target or mutation there.
+  Bash has the same limit through script files. The egress proxy still enforces
+  the scope.
+- Rules on command arguments read Bash commands only, so they do not see a
+  program that Python code starts with `subprocess`.
+- `http`, `requests` and `urllib.request` use the proxy credentials of the
+  current call. A client that reads the proxy when it is created (httpx) and a kept
+  HTTPS tunnel stay attributed to the call that opened them. aiohttp uses the proxy
+  only with `trust_env=True`.
+- A thread that goes on after its call uses the credentials of the call that runs
+  at that moment, so its traffic is attributed to that one.
+- The output of a call closes when the call returns. A process that goes on in the
+  background needs a file for its output, or its next write fails.
+- A timeout or a reset ends the process group of the interpreter. A process that
+  started a session of its own (`setsid`) survives it, in the sandbox too, where a
+  timeout of Bash ends every process in the container.
+- Path approvals of the task are not available in `py_exec`; use Bash for them.
+
 ### Android emulator (optional KVM)
 
 The worker has no `/dev/kvm`, so an Android emulator inside it runs in TCG (software): it works, but slowly. With `ARTEX_WORKER_KVM=on` the runner passes `/dev/kvm` into the worker and adds `ARTEX_WORKER_KVM_GID` as a supplementary group (the device is `root:kvm 0660` on the host and the worker runs as uid 10001). The host must expose the device and the worker image must carry the emulator. Off by default: `/dev/kvm` lets the agent create virtual machines, which widens the sandbox.
@@ -379,6 +424,16 @@ traffic of a sandboxed worker's commands lands in the traffic store, as a local 
    leg is the same policy without the chain: it checks, pins and dials the target and logs
    `capture-http` / `capture-https-connect` entries (denials included).
 
+A plain-HTTP request may name another host in its `Host` header than in its URL (`curl -H "Host:
+app.example.test" http://172.28.0.2:8080/`, a virtual host without a DNS name). The target gets that
+`Host`. The policy check, the pinned address and the audit entry use the URL only, so the header adds
+no destination; a `Host` that a domain deny rule matches is refused. Between the two legs the header
+travels in the proxy credentials, base64url-encoded: as a fifth field of the marker (after the task id
+and the call token, which may be empty), and as `artex-host:<host>` on the request to the direct leg,
+which is the only leg that reads it. The exchange is recorded under the authority of the URL, with the
+`Host` header that was sent. Replay does not send a `Host` other than the URL's yet and says so. A
+request with a chunked body closes its client connection.
+
 Every connection to a target is therefore still opened by the task's egress proxy under its policy;
 a redirect is a new proxy request and is checked again, and a name that rebinds between the two legs
 is refused by the direct leg. If the recording proxy cannot be reached, an allowed request fails with
@@ -405,8 +460,15 @@ Limits: SOCKS5 (`ALL_PROXY`, the `nmap` wrapper) is not recorded, so a connect s
 port open only when the egress proxy made the connection; a command that bypasses `HTTP(S)_PROXY`,
 or uses the direct leg itself, is enforced but not recorded. Chained traffic does not use the
 global egress proxy (the egress proxy dials targets, as it always did in sandbox mode). Exchanges
-are stored by host like every other capture. This is the Docker backend; the Kubernetes backend
-ignores the capture state.
+are stored by host like every other capture.
+
+On the Kubernetes backend, the same capture chain runs when `ARTEX_CAPTURE_UPSTREAM` and
+`ARTEX_KUBE_CAPTURE_LABELS` (the panel pod labels) are set on the runner. The Helm chart wires both
+when `panel.recordingProxy.enabled=true` (`<release>-panel:8788`), opens the panel and per-task
+proxy NetworkPolicies only for TCP `8788` (proxy to panel) and TCP `3129` (panel to proxy direct
+leg), and mounts the task's capture CA directory (`egress-audit/_capture-ca/<id>`) read-only at
+`/etc/artex-capture` in worker pods. Without `ARTEX_CAPTURE_UPSTREAM`, the Kubernetes backend keeps
+proxies unchained and adds no capture NetworkPolicy rules or CA mount.
 
 ### Operator Scope Writers & Archive Restore Semantics
 
