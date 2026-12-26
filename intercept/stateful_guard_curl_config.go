@@ -53,11 +53,13 @@ func abbreviatedOption(name, full string, min int) bool {
 
 // optionValue returns the value of a long option: the part after "=" when
 // present, otherwise the next word. known is false when the value needs
-// runtime expansion or is missing, so the caller can fail closed. consumed
-// reports whether the next word was taken as the value.
+// runtime expansion or is missing, so the caller can fail closed: an
+// attached value in a non-literal word (--meth=P"$M") is only the literal
+// prefix, and the shell supplies the rest. consumed reports whether the
+// next word was taken as the value.
 func optionValue(rest []callWord, i int, val string, hasVal bool) (value string, known, consumed bool) {
 	if hasVal {
-		return val, val != "", false
+		return val, val != "" && rest[i].Literal, false
 	}
 	if i+1 >= len(rest) {
 		return "", false, false
@@ -69,12 +71,47 @@ func optionValue(rest []callWord, i int, val string, hasVal bool) (value string,
 }
 
 // methodValueMutating decides an explicit method option value. An unknown
-// value fails closed, because the client sends whatever it expands to.
+// value fails closed, because the client sends whatever it expands to. A
+// curl variable expression (--expand-request '{{m}}') is unknown for the
+// same reason: curl substitutes the variable before sending.
 func methodValueMutating(value string, known bool) bool {
-	if !known {
+	if !known || strings.Contains(value, "{{") {
 		return true
 	}
 	return isMutatingHTTPMethod(strings.Trim(value, `"'`))
+}
+
+// longOptionTakesValue reports whether a long option consumes the next word
+// as its value. Exact names come from the option tables in
+// target_command.go; an abbreviation consumes a value only when every
+// option it could abbreviate takes one, since an ambiguous abbreviation is
+// rejected by the client and consumes nothing. Consuming values by arity
+// keeps a value that merely looks like an option (curl -o -K writes a file
+// named -K, curl -o -- -K cfg still reads the config) from being read as
+// one. curl --expand- forms take the same value as the plain option, and
+// --variable and wget --config are value options the tables do not list.
+func longOptionTakesValue(opts commandOptionSet, name string) bool {
+	if opts.longArgs[name] || opts.longData[name] || name == "variable" || name == "config" {
+		return true
+	}
+	if opts.longFlags[name] {
+		return false
+	}
+	if base, ok := strings.CutPrefix(name, "expand-"); ok {
+		return longOptionTakesValue(opts, base) || base == "request"
+	}
+	matched, takesValue := false, true
+	for _, table := range []map[string]bool{opts.longFlags, opts.longArgs, opts.longData} {
+		for full := range table {
+			if strings.HasPrefix(full, name) {
+				matched = true
+				if table[full] && !opts.longArgs[full] && !opts.longData[full] {
+					takesValue = false
+				}
+			}
+		}
+	}
+	return matched && takesValue
 }
 
 // curlNoArgShorts are curl's short options that take no value, the same
@@ -98,6 +135,7 @@ func curlConfigOrAbbreviatedOptionMutating(rest []callWord) bool {
 		}
 		if strings.HasPrefix(tok, "--") {
 			name, val, hasVal := strings.Cut(tok[2:], "=")
+			consumed := false
 			switch {
 			case abbreviatedOption(name, "config", 4),
 				abbreviatedOption(name, "json", 2),
@@ -110,14 +148,15 @@ func curlConfigOrAbbreviatedOptionMutating(rest []callWord) bool {
 					"form", "form-string":
 					return true
 				case "request":
-					value, known, consumed := optionValue(rest, i, val, hasVal)
+					value, known, took := optionValue(rest, i, val, hasVal)
 					if methodValueMutating(value, known) {
 						return true
 					}
-					if consumed {
-						i++
-					}
+					consumed = took
 				}
+			}
+			if consumed || (!hasVal && longOptionTakesValue(curlOptions, name)) {
+				i++
 			}
 			continue
 		}
@@ -128,6 +167,15 @@ func curlConfigOrAbbreviatedOptionMutating(rest []callWord) bool {
 			if tok[j] == 'K' {
 				return true
 			}
+			if curlOptions.shortArgs[tok[j]] || curlOptions.shortData[tok[j]] {
+				// A value-taking option ends the bundle; with no
+				// attached value it consumes the next word, even
+				// when that word looks like an option or is --.
+				if j == len(tok)-1 {
+					i++
+				}
+				break
+			}
 			if strings.IndexByte(curlNoArgShorts, tok[j]) < 0 {
 				break
 			}
@@ -136,10 +184,10 @@ func curlConfigOrAbbreviatedOptionMutating(rest []callWord) bool {
 	return false
 }
 
-// wgetNoArgShorts are the wget short options that take no value and can
-// precede -e in a bundle (-qe 'post_data = x=1'). A value-taking option
-// ends the bundle: in -Oe the e is the output file name.
-const wgetNoArgShorts = "qvcNSF"
+// The wget short options that take no value and can precede -e in a bundle
+// (-qe, -de, -xe) are wgetOptions.shortFlags in target_command.go. A
+// value-taking option ends the bundle: in -Oe the e is the output file
+// name.
 
 func wgetConfigOrAbbreviatedOptionMutating(rest []callWord) bool {
 	for i := 0; i < len(rest); i++ {
@@ -153,6 +201,7 @@ func wgetConfigOrAbbreviatedOptionMutating(rest []callWord) bool {
 		}
 		if strings.HasPrefix(tok, "--") {
 			name, val, hasVal := strings.Cut(tok[2:], "=")
+			consumed := false
 			switch {
 			case abbreviatedOption(name, "config", 4),
 				abbreviatedOption(name, "post-data", 6),
@@ -161,21 +210,20 @@ func wgetConfigOrAbbreviatedOptionMutating(rest []callWord) bool {
 				abbreviatedOption(name, "body-file", 6):
 				return true
 			case abbreviatedOption(name, "method", 2):
-				value, known, consumed := optionValue(rest, i, val, hasVal)
+				value, known, took := optionValue(rest, i, val, hasVal)
 				if methodValueMutating(value, known) {
 					return true
 				}
-				if consumed {
-					i++
-				}
+				consumed = took
 			case abbreviatedOption(name, "execute", 3):
-				value, known, consumed := optionValue(rest, i, val, hasVal)
+				value, known, took := optionValue(rest, i, val, hasVal)
 				if wgetrcCommandMutating(value, known) {
 					return true
 				}
-				if consumed {
-					i++
-				}
+				consumed = took
+			}
+			if consumed || (!hasVal && longOptionTakesValue(wgetOptions, name)) {
+				i++
 			}
 			continue
 		}
@@ -185,7 +233,9 @@ func wgetConfigOrAbbreviatedOptionMutating(rest []callWord) bool {
 		for j := 1; j < len(tok); j++ {
 			if tok[j] == 'e' {
 				if j+1 < len(tok) {
-					if wgetrcCommandMutating(tok[j+1:], true) {
+					// An attached value in a non-literal word
+					// (-e"method = P$M") is only the prefix.
+					if wgetrcCommandMutating(tok[j+1:], w.Literal) {
 						return true
 					}
 				} else {
@@ -199,7 +249,13 @@ func wgetConfigOrAbbreviatedOptionMutating(rest []callWord) bool {
 				}
 				break
 			}
-			if strings.IndexByte(wgetNoArgShorts, tok[j]) < 0 {
+			if wgetOptions.shortArgs[tok[j]] {
+				if j == len(tok)-1 {
+					i++
+				}
+				break
+			}
+			if !wgetOptions.shortFlags[tok[j]] {
 				break
 			}
 		}
@@ -215,10 +271,12 @@ func wgetrcCommandMutating(command string, known bool) bool {
 		return true
 	}
 	key, value, _ := strings.Cut(strings.TrimSpace(command), "=")
-	key = strings.ToLower(strings.TrimSpace(key))
+	// wgetrc parsing removes hyphens and underscores from command names
+	// before lookup, so postdata, post-data and post_data are one command.
+	key = strings.NewReplacer("-", "", "_", "").Replace(strings.ToLower(strings.TrimSpace(key)))
 	value = strings.Trim(strings.TrimSpace(value), `"'`)
 	switch key {
-	case "post_data", "post_file", "body_data", "body_file":
+	case "postdata", "postfile", "bodydata", "bodyfile":
 		return true
 	case "method":
 		return methodValueMutating(value, value != "")
@@ -232,7 +290,7 @@ func wgetrcCommandMutating(command string, known bool) bool {
 // another program's text does not count.
 var (
 	curlConfigTextRe = regexp.MustCompile(`\bcurl(?:ie)?\b[^;&|]*\s(?:-[0-46BGIJLMNORSVZafgijklnpqsv#]*K|--(?:conf|confi|config|js|jso|up|upl|uplo|uploa|upload(?:-[\w-]*)?|expand-(?:data[\w-]*|form[\w-]*|json|upload-file|config))(?:[\s=@'"{\\]|$)|--expand-request\s*=?\s*\\?["']?(?i:POST|PUT|PATCH|DELETE)\b)`)
-	wgetConfigTextRe = regexp.MustCompile(`\bwget2?\b[^;&|]*\s(?:--(?:conf|confi|config|post-[df][\w-]*|body-[df][\w-]*)(?:[\s=@'"{\\]|$)|--(?:me|met|meth|metho|method)\s*=?\s*\\?["']?(?i:POST|PUT|PATCH|DELETE)\b|(?:-e|--exe[\w-]*)\s*=?\s*\\?["']?\s*(?:post_data|post_file|body_data|body_file)\b|(?:-e|--exe[\w-]*)\s*=?\s*\\?["']?\s*method\s*=\s*["']?(?i:POST|PUT|PATCH|DELETE)\b)`)
+	wgetConfigTextRe = regexp.MustCompile(`\bwget2?\b[^;&|]*\s(?:--(?:conf|confi|config|post-[df][\w-]*|body-[df][\w-]*)(?:[\s=@'"{\\]|$)|--(?:me|met|meth|metho|method)\s*=?\s*\\?["']?(?i:POST|PUT|PATCH|DELETE)\b|(?:-e|--exe[\w-]*)\s*=?\s*\\?["']?\s*(?:p[-_]*o[-_]*s[-_]*t[-_]*(?:d[-_]*a[-_]*t[-_]*a|f[-_]*i[-_]*l[-_]*e)|b[-_]*o[-_]*d[-_]*y[-_]*(?:d[-_]*a[-_]*t[-_]*a|f[-_]*i[-_]*l[-_]*e))\b|(?:-e|--exe[\w-]*)\s*=?\s*\\?["']?\s*m[-_]*e[-_]*t[-_]*h[-_]*o[-_]*d\s*=\s*["']?(?i:POST|PUT|PATCH|DELETE)\b)`)
 )
 
 func configFileTextMutating(text string) bool {

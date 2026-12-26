@@ -87,6 +87,37 @@ func TestClassifyHTTPActionCurlConfigAndAbbreviatedOptions(t *testing.T) {
 		{`wget -qO- --execute 'method = GET' https://target.lab.local/`, false},
 		{`curl -s --expand-request GET https://target.lab.local/`, false},
 		{`wget -qO- --me=GET https://target.lab.local/`, false},
+		// CodeRabbit round on #2282: attached values that still need
+		// expansion are unknown, not the literal prefix.
+		{`M=OST; wget -qO- --meth=P"$M" https://target.lab.local/api`, true},
+		{`K=data; wget -qO- --execute="post_$K=x=1" https://target.lab.local/api`, true},
+		{`M=OST; wget -qO- -e"method = P$M" https://target.lab.local/api`, true},
+		{`wget -qO- --execute='robots=off' https://target.lab.local/`, false},
+		// curl variables expand inside --expand-request values.
+		{`curl --variable m=POST --expand-request '{{m}}' https://target.lab.local/api`, true},
+		{`curl --variable m=GET --expand-request '{{m}}' https://target.lab.local/`, true},
+		// Option values are consumed by arity: a value that looks like a
+		// config option is a filename, and a real config option after a
+		// consumed value (including a consumed --) is still detected.
+		{`curl -o -K https://target.lab.local/`, false},
+		{`curl --output -K https://target.lab.local/`, false},
+		{`wget -O --config https://target.lab.local/`, false},
+		{`curl -o -- -K /tmp/cfg https://target.lab.local/api`, true},
+		{`wget -O -- --config=/tmp/wgetrc https://target.lab.local/api`, true},
+		{`curl -o /tmp/out -K /tmp/cfg https://target.lab.local/api`, true},
+		{`wget -O /tmp/out --config=/tmp/wgetrc https://target.lab.local/api`, true},
+		// wget no-value bundle flags d, r and x precede -e.
+		{`wget -de 'post_data=x=1' https://target.lab.local/api`, true},
+		{`wget -xe 'post_data=x=1' https://target.lab.local/api`, true},
+		{`wget -re 'method=POST' https://target.lab.local/api`, true},
+		// wgetrc command names ignore hyphens and underscores.
+		{`wget -qO- -e postdata=x=1 https://target.lab.local/api`, true},
+		{`wget -qO- -e post-data=x=1 https://target.lab.local/api`, true},
+		{`wget -qO- -e postfile=/tmp/payload https://target.lab.local/api`, true},
+		{`wget -qO- -e bodydata=x=1 https://target.lab.local/api`, true},
+		{`wget -qO- -e body-file=/tmp/payload https://target.lab.local/api`, true},
+		{`wget -qO- -e me-thod=POST https://target.lab.local/api`, true},
+		{`wget -qO- -e method=GET https://target.lab.local/`, false},
 	}
 	for _, c := range cases {
 		input, _ := json.Marshal(map[string]string{"command": c.command})
