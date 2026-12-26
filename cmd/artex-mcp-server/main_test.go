@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -94,6 +96,15 @@ func TestMCPStdioServeFullProtocolAndTools(t *testing.T) {
 			_, _ = w.Write([]byte(`{"retests":[{"id":5,"finding_id":"9","conversation_id":12,"status":"running"}]}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/exploration/findings/9/retests":
 			_, _ = w.Write([]byte(`{"retest":{"id":4,"status":"running"}}`))
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/exploration/findings/9":
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("bad patch finding body: %v", err)
+			}
+			if len(body) != 1 || body["status"] != "risk_accepted" {
+				t.Errorf("unexpected patch finding payload: %#v", body)
+			}
+			_, _ = w.Write([]byte(`{"id":"9","finding_id":"9","status":"risk_accepted"}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"error":"not found"}`))
@@ -119,8 +130,9 @@ func TestMCPStdioServeFullProtocolAndTools(t *testing.T) {
 		`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"artex_start_finding_retest","arguments":{"finding_id":"9","notes":"verify fix"}}}`,
 		`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"artex_list_finding_retests","arguments":{"finding_id":"9"}}}`,
 		`{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"artex_list_active_retests","arguments":{}}}`,
-		`{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"artex_get_task","arguments":{"task_id":"../etc/passwd"}}}`,
-		`{"jsonrpc":"2.0","id":12,"method":"unknown/method"}`,
+		`{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"artex_set_finding_status","arguments":{"finding_id":"9","status":"risk_accepted"}}}`,
+		`{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"artex_get_task","arguments":{"task_id":"../etc/passwd"}}}`,
+		`{"jsonrpc":"2.0","id":13,"method":"unknown/method"}`,
 		`{not-valid-json`,
 	}, "\n") + "\n"
 
@@ -130,9 +142,9 @@ func TestMCPStdioServeFullProtocolAndTools(t *testing.T) {
 	}
 
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	// 14 input lines minus 1 notification = 13 responses.
-	if len(lines) != 13 {
-		t.Fatalf("got %d responses, want 13:\n%s", len(lines), out.String())
+	// 15 input lines minus 1 notification = 14 responses.
+	if len(lines) != 14 {
+		t.Fatalf("got %d responses, want 14:\n%s", len(lines), out.String())
 	}
 
 	// Verify initialize.
@@ -143,6 +155,7 @@ func TestMCPStdioServeFullProtocolAndTools(t *testing.T) {
 	if !strings.Contains(lines[2], `"artex_get_task_frontier"`) ||
 		!strings.Contains(lines[2], `"artex_list_finding_retests"`) ||
 		!strings.Contains(lines[2], `"artex_list_active_retests"`) ||
+		!strings.Contains(lines[2], `"artex_set_finding_status"`) ||
 		strings.Contains(lines[2], `"decide_approval"`) {
 		t.Errorf("unexpected tools/list: %s", lines[2])
 	}
@@ -153,16 +166,20 @@ func TestMCPStdioServeFullProtocolAndTools(t *testing.T) {
 	if strings.Contains(lines[9], `"isError":true`) || !strings.Contains(lines[9], `\"conversation_id\":12`) {
 		t.Errorf("unexpected artex_list_active_retests response: %s", lines[9])
 	}
+	// Verify artex_set_finding_status returned updated finding JSON without error.
+	if strings.Contains(lines[10], `"isError":true`) || !strings.Contains(lines[10], `\"risk_accepted\"`) {
+		t.Errorf("unexpected artex_set_finding_status response: %s", lines[10])
+	}
 	// Verify path traversal task_id was rejected with isError:true and never hit HTTP server.
-	if !strings.Contains(lines[10], `"isError":true`) || !strings.Contains(lines[10], "positive integer") {
-		t.Errorf("expected invalid task_id error, got %s", lines[10])
+	if !strings.Contains(lines[11], `"isError":true`) || !strings.Contains(lines[11], "positive integer") {
+		t.Errorf("expected invalid task_id error, got %s", lines[11])
 	}
 	// Verify unknown method (-32601) and parse error (-32700).
-	if !strings.Contains(lines[11], `-32601`) {
-		t.Errorf("expected -32601, got %s", lines[11])
+	if !strings.Contains(lines[12], `-32601`) {
+		t.Errorf("expected -32601, got %s", lines[12])
 	}
-	if !strings.Contains(lines[12], `-32700`) {
-		t.Errorf("expected -32700, got %s", lines[12])
+	if !strings.Contains(lines[13], `-32700`) {
+		t.Errorf("expected -32700, got %s", lines[13])
 	}
 
 	for _, auth := range seenAuth {
@@ -178,6 +195,7 @@ func TestMCPStdioServeFullProtocolAndTools(t *testing.T) {
 		"POST /api/exploration/findings/9/retests",
 		"GET /api/exploration/findings/9/retests",
 		"GET /api/exploration/findings/retests/active",
+		"PATCH /api/exploration/findings/9",
 	}
 	if strings.Join(seenPaths, "|") != strings.Join(wantPaths, "|") {
 		t.Fatalf("seen paths = %#v, want %#v", seenPaths, wantPaths)
@@ -613,4 +631,257 @@ func TestFindingRetestListToolsTruncationReturnsError(t *testing.T) {
 	if isErr || !strings.HasSuffix(text, "\n[response truncated at 512 KiB]") {
 		t.Fatalf("existing route behavior changed: isErr=%v suffix=%q", isErr, text[max(0, len(text)-40):])
 	}
+}
+
+func TestSetFindingStatusToolSchemaAndValidation(t *testing.T) {
+	t.Parallel()
+
+	t.Run("schema matches valid statuses and operator annotations", func(t *testing.T) {
+		t.Parallel()
+		client, err := newAPIClient("http://127.0.0.1:8787", "tok")
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := newMCPServer(client)
+		var tool *mcpTool
+		for i := range srv.tools {
+			if srv.tools[i].Name == "artex_set_finding_status" {
+				tool = &srv.tools[i]
+				break
+			}
+		}
+		if tool == nil {
+			t.Fatal("artex_set_finding_status missing from tools list")
+		}
+		if tool.Annotations.ReadOnlyHint || tool.Annotations.DestructiveHint {
+			t.Fatalf("unexpected annotations: %+v", tool.Annotations)
+		}
+		props, ok := tool.InputSchema["properties"].(map[string]any)
+		if !ok || len(props) != 2 {
+			t.Fatalf("schema properties = %#v, want 2 keys (finding_id, status)", tool.InputSchema["properties"])
+		}
+		findingIDProp, ok := props["finding_id"].(map[string]any)
+		if !ok || findingIDProp["type"] != "string" {
+			t.Fatalf("finding_id property = %#v, want type string", props["finding_id"])
+		}
+		statusProp, ok := props["status"].(map[string]any)
+		if !ok || statusProp["type"] != "string" {
+			t.Fatalf("status property = %#v, want type string", props["status"])
+		}
+		enumVals, ok := statusProp["enum"].([]string)
+		if !ok || !slices.Equal(enumVals, validFindingStatuses) {
+			t.Fatalf("status enum = %#v, want %#v", statusProp["enum"], validFindingStatuses)
+		}
+		req, ok := tool.InputSchema["required"].([]string)
+		if !ok || !slices.Equal(req, []string{"finding_id", "status"}) {
+			t.Fatalf("required = %#v, want [finding_id status]", tool.InputSchema["required"])
+		}
+		if addl, ok := tool.InputSchema["additionalProperties"].(bool); !ok || addl {
+			t.Fatalf("additionalProperties = %#v, want false", tool.InputSchema["additionalProperties"])
+		}
+	})
+
+	t.Run("all valid statuses issue PATCH with exact payload", func(t *testing.T) {
+		t.Parallel()
+		for _, st := range validFindingStatuses {
+			t.Run(st, func(t *testing.T) {
+				t.Parallel()
+				var (
+					mu        sync.Mutex
+					calls     int
+					gotStatus string
+				)
+				ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Method != http.MethodPatch || r.URL.Path != "/api/exploration/findings/42" {
+						t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+					}
+					var body map[string]any
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+						t.Errorf("decode body: %v", err)
+					}
+					if len(body) != 1 {
+						t.Errorf("expected 1 body key, got %#v", body)
+					}
+					statusVal, _ := body["status"].(string)
+					mu.Lock()
+					calls++
+					gotStatus = statusVal
+					mu.Unlock()
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{"finding_id":"42","status":"` + statusVal + `"}`))
+				}))
+				defer ts.Close()
+
+				client, err := newAPIClient(ts.URL, "tok")
+				if err != nil {
+					t.Fatal(err)
+				}
+				srv := newMCPServer(client)
+				rawArgs, err := json.Marshal(map[string]any{"finding_id": "42", "status": st})
+				if err != nil {
+					t.Fatal(err)
+				}
+				out, err := srv.callTool(context.Background(), "artex_set_finding_status", rawArgs)
+				if err != nil {
+					t.Fatalf("callTool(%q) unexpected error: %v", st, err)
+				}
+				mu.Lock()
+				gotCalls, recordedStatus := calls, gotStatus
+				mu.Unlock()
+				if gotCalls != 1 || recordedStatus != st {
+					t.Fatalf("calls=%d gotStatus=%q, want calls=1 status=%q", gotCalls, recordedStatus, st)
+				}
+				if !strings.Contains(out, `"`+st+`"`) {
+					t.Fatalf("response %q missing status %q", out, st)
+				}
+			})
+		}
+	})
+
+	t.Run("invalid arguments rejected client-side without hitting API", func(t *testing.T) {
+		t.Parallel()
+		var calls atomic.Int32
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer ts.Close()
+
+		client, err := newAPIClient(ts.URL, "tok")
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := newMCPServer(client)
+
+		badCases := []struct {
+			name    string
+			args    json.RawMessage
+			wantErr string
+		}{
+			{name: "omitted arguments", args: nil, wantErr: "invalid finding_id"},
+			{name: "empty object", args: json.RawMessage(`{}`), wantErr: "invalid finding_id"},
+			{name: "null arguments", args: json.RawMessage(`null`), wantErr: "expected JSON object"},
+			{name: "array arguments", args: json.RawMessage(`[]`), wantErr: "expected JSON object"},
+			{name: "bool arguments", args: json.RawMessage(`false`), wantErr: "expected JSON object"},
+			{name: "string arguments", args: json.RawMessage(`"fixed"`), wantErr: "expected JSON object"},
+			{name: "number arguments", args: json.RawMessage(`9`), wantErr: "expected JSON object"},
+			{name: "null finding_id", args: json.RawMessage(`{"finding_id":null,"status":"fixed"}`), wantErr: "invalid finding_id"},
+			{name: "blank finding_id", args: json.RawMessage(`{"finding_id":"   ","status":"fixed"}`), wantErr: "positive integer"},
+			{name: "zero finding_id", args: json.RawMessage(`{"finding_id":"0","status":"fixed"}`), wantErr: "positive integer"},
+			{name: "negative finding_id", args: json.RawMessage(`{"finding_id":"-3","status":"fixed"}`), wantErr: "positive integer"},
+			{name: "traversal finding_id", args: json.RawMessage(`{"finding_id":"../9","status":"fixed"}`), wantErr: "positive integer"},
+			{name: "path segment finding_id", args: json.RawMessage(`{"finding_id":"9/retests","status":"fixed"}`), wantErr: "positive integer"},
+			{name: "query injection finding_id", args: json.RawMessage(`{"finding_id":"9?x=1","status":"fixed"}`), wantErr: "positive integer"},
+			{name: "overflow finding_id", args: json.RawMessage(`{"finding_id":"99999999999999999999","status":"fixed"}`), wantErr: "positive integer"},
+			{name: "numeric finding_id", args: json.RawMessage(`{"finding_id":9,"status":"fixed"}`), wantErr: "invalid arguments"},
+			{name: "missing status", args: json.RawMessage(`{"finding_id":"9"}`), wantErr: "invalid status"},
+			{name: "null status", args: json.RawMessage(`{"finding_id":"9","status":null}`), wantErr: "invalid status"},
+			{name: "empty status", args: json.RawMessage(`{"finding_id":"9","status":""}`), wantErr: "invalid status"},
+			{name: "whitespace status", args: json.RawMessage(`{"finding_id":"9","status":"   "}`), wantErr: "invalid status"},
+			{name: "padded status", args: json.RawMessage(`{"finding_id":"9","status":" fixed "}`), wantErr: "invalid status"},
+			{name: "uppercase status", args: json.RawMessage(`{"finding_id":"9","status":"FIXED"}`), wantErr: "invalid status"},
+			{name: "unknown status", args: json.RawMessage(`{"finding_id":"9","status":"wont_fix"}`), wantErr: "invalid status"},
+			{name: "numeric status", args: json.RawMessage(`{"finding_id":"9","status":123}`), wantErr: "invalid arguments"},
+			{name: "case variant finding_id key", args: json.RawMessage(`{"Finding_ID":"9","status":"fixed"}`), wantErr: "unknown field"},
+			{name: "case variant status key", args: json.RawMessage(`{"finding_id":"9","Status":"fixed"}`), wantErr: "unknown field"},
+			{name: "uppercase keys", args: json.RawMessage(`{"FINDING_ID":"9","STATUS":"fixed"}`), wantErr: "unknown field"},
+			{name: "unicode escaped uppercase key", args: json.RawMessage(`{"\u0046inding_id":"9","status":"fixed"}`), wantErr: "unknown field"},
+			{name: "mixedcase finding_id override", args: json.RawMessage(`{"finding_id":"9","FINDING_ID":"42","status":"fixed"}`), wantErr: "unknown field"},
+			{name: "mixedcase status override", args: json.RawMessage(`{"finding_id":"9","status":"fixed","STATUS":"ignored"}`), wantErr: "unknown field"},
+			{name: "duplicate finding_id key", args: json.RawMessage(`{"finding_id":"9","finding_id":"42","status":"fixed"}`), wantErr: "duplicate field"},
+			{name: "duplicate status key", args: json.RawMessage(`{"finding_id":"9","status":"fixed","status":"ignored"}`), wantErr: "duplicate field"},
+			{name: "unicode escaped duplicate key", args: json.RawMessage(`{"finding_id":"9","\u0066inding_id":"42","status":"fixed"}`), wantErr: "duplicate field"},
+			{name: "unknown extra field", args: json.RawMessage(`{"finding_id":"9","status":"fixed","note":"not supported"}`), wantErr: "unknown field"},
+			{name: "trailing json object", args: json.RawMessage(`{"finding_id":"9","status":"fixed"}{"extra":1}`), wantErr: "trailing JSON"},
+			{name: "trailing json null", args: json.RawMessage(`{"finding_id":"9","status":"fixed"} null`), wantErr: "trailing JSON"},
+			{name: "malformed open brace", args: json.RawMessage(`{`), wantErr: "invalid arguments"},
+			{name: "malformed missing value", args: json.RawMessage(`{"finding_id":"9","status":}`), wantErr: "invalid arguments"},
+		}
+		for _, tc := range badCases {
+			_, err := srv.callTool(context.Background(), "artex_set_finding_status", tc.args)
+			if err == nil {
+				t.Errorf("%s: callTool(%s) succeeded, want error containing %q", tc.name, string(tc.args), tc.wantErr)
+				continue
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("%s: err = %q, want substring %q", tc.name, err.Error(), tc.wantErr)
+			}
+		}
+
+		// End-to-end JSON-RPC serve checks for explicit null, case-variant, and duplicate keys.
+		for _, tc := range []struct {
+			name    string
+			reqLine string
+			wantSub string
+		}{
+			{
+				name:    "serve_explicit_null_arguments",
+				reqLine: `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"artex_set_finding_status","arguments":null}}`,
+				wantSub: "expected JSON object",
+			},
+			{
+				name:    "serve_case_variant_keys",
+				reqLine: `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"artex_set_finding_status","arguments":{"Finding_ID":"9","Status":"fixed"}}}`,
+				wantSub: "unknown field",
+			},
+			{
+				name:    "serve_duplicate_status_key",
+				reqLine: `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"artex_set_finding_status","arguments":{"finding_id":"9","status":"fixed","status":"ignored"}}}`,
+				wantSub: "duplicate field",
+			},
+		} {
+			var out bytes.Buffer
+			if err := srv.serve(context.Background(), strings.NewReader(tc.reqLine+"\n"), &out); err != nil {
+				t.Fatalf("%s: serve failed: %v", tc.name, err)
+			}
+			var env struct {
+				Result struct {
+					Content []struct {
+						Text string `json:"text"`
+					} `json:"content"`
+					IsError bool `json:"isError"`
+				} `json:"result"`
+				Error *rpcError `json:"error"`
+			}
+			if err := json.Unmarshal(out.Bytes(), &env); err != nil {
+				t.Fatalf("%s: unmarshal RPC response: %v (raw=%s)", tc.name, err, out.String())
+			}
+			if env.Error != nil || len(env.Result.Content) == 0 || !env.Result.IsError {
+				t.Fatalf("%s: expected tool isError=true, got %s", tc.name, out.String())
+			}
+			if !strings.Contains(env.Result.Content[0].Text, tc.wantSub) {
+				t.Fatalf("%s: text = %q, want substring %q", tc.name, env.Result.Content[0].Text, tc.wantSub)
+			}
+		}
+
+		if got := calls.Load(); got != 0 {
+			t.Fatalf("HTTP server received %d calls for invalid inputs, want 0", got)
+		}
+	})
+
+	t.Run("server 404 propagates error and redacts token", func(t *testing.T) {
+		t.Parallel()
+		const secret = "artex-secret-bearer-token-999"
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"finding not found ` + secret + `"}`))
+		}))
+		defer ts.Close()
+
+		client, err := newAPIClient(ts.URL, secret)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := newMCPServer(client)
+		_, err = srv.callTool(context.Background(), "artex_set_finding_status", json.RawMessage(`{"finding_id":"9999","status":"fixed"}`))
+		if err == nil {
+			t.Fatal("expected HTTP 404 error")
+		}
+		if !strings.Contains(err.Error(), "HTTP 404") {
+			t.Fatalf("err = %q, want HTTP 404", err.Error())
+		}
+		if strings.Contains(err.Error(), secret) || !strings.Contains(err.Error(), "[REDACTED]") {
+			t.Fatalf("Bearer token must be redacted with [REDACTED]: %q", err.Error())
+		}
+	})
 }
