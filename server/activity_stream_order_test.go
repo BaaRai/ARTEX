@@ -87,6 +87,10 @@ func TestStreamActivityConcurrentEmitters(t *testing.T) {
 			}
 		}()
 		time.Sleep(200 * time.Millisecond) // let the (empty) replay finish
+		if since > 0 {
+			// A live broadcast for the cursor step the client already holds must be skipped.
+			s.engine.Broadcaster().Publish(task.ID, db.Activity{ID: since, Worker: "w", Kind: "text", Summary: "cursor"})
+		}
 		// An activity that committed after a higher ID was read from history.
 		s.engine.Broadcaster().Publish(task.ID, db.Activity{ID: since - 1, Worker: "w", Kind: "text", Summary: "late"})
 		// A notice that could not be stored has no ID.
@@ -116,6 +120,9 @@ func TestStreamActivityConcurrentEmitters(t *testing.T) {
 		resp.Body.Close()
 		if wentBack {
 			t.Fatalf("round %d: the resume cursor went back", round)
+		}
+		if since > 0 && got[since] {
+			t.Fatalf("round %d: the cursor activity %d was re-sent", round, since)
 		}
 		if !got[since-1] {
 			t.Fatalf("round %d: the late activity below the replay cursor was dropped", round)

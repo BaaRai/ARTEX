@@ -4474,6 +4474,8 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 	const replayBatch = 500
 	replayed := map[int64]struct{}{}
 	if since > 0 {
+		// The client already has the cursor step; suppress a late live broadcast of it.
+		replayed[since] = struct{}{}
 		// A lower ID can commit after the last one the client received, so repeat
 		// the steps created shortly before it. The client skips those it has.
 		items, err := t.Store.ActivityOverlap(intentPtr, since, activityOverlap, replayBatch)
