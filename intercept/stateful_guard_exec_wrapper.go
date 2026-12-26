@@ -180,12 +180,12 @@ func findExecChild(rest []callWord) []callWord {
 func parallelChildren(rest []callWord) [][]callWord {
 	var children [][]callWord
 	pending := parallelNoOperand
-	for i := 0; i < len(rest); {
-		word, expands, next := shellWordAt(rest, i)
+	for _, w := range parallelWords(rest) {
+		word, expands := w.text, w.expands
 		option := strings.HasPrefix(word, "-") && word != "-"
 		switch {
 		case pending == parallelOptionalNumber && expands && !option:
-			children = append(children, childBeforeInputs(rest, i))
+			children = append(children, rest[w.start:w.inputs])
 			pending = parallelNoOperand
 		case pending == parallelRequiredOperand,
 			pending == parallelOptionalString && !option,
@@ -204,24 +204,38 @@ func parallelChildren(rest []callWord) [][]callWord {
 			// `parallel -k curl -d …` keeps curl as the command.
 			pending = parallelNextOperand(word)
 		default:
-			return append(children, childBeforeInputs(rest, i))
+			return append(children, rest[w.start:w.inputs])
 		}
-		i = next
 	}
 	return children
 }
 
-// childBeforeInputs returns the words from start up to the ':::' separator,
-// which can be quoted too.
-func childBeforeInputs(rest []callWord, start int) []callWord {
-	for i := start; i < len(rest); {
-		word, _, next := shellWordAt(rest, i)
-		if word == ":::" {
-			return rest[start:i]
-		}
+// parallelWord is one shell word of a GNU parallel command line.
+type parallelWord struct {
+	text    string
+	expands bool
+	start   int // index of its first callWord
+	inputs  int // index of the first ':::' at or after it, or the end
+}
+
+// parallelWords splits rest into shell words once and records where the inputs
+// of each begin, so taking a child never scans the words after it again. The
+// ':::' separator can be quoted too.
+func parallelWords(rest []callWord) []parallelWord {
+	words := make([]parallelWord, 0, len(rest))
+	for i := 0; i < len(rest); {
+		text, expands, next := shellWordAt(rest, i)
+		words = append(words, parallelWord{text: text, expands: expands, start: i})
 		i = next
 	}
-	return rest[start:]
+	inputs := len(rest)
+	for i := len(words) - 1; i >= 0; i-- {
+		if words[i].text == ":::" {
+			inputs = words[i].start
+		}
+		words[i].inputs = inputs
+	}
+	return words
 }
 
 // shellWordAt returns the shell word that starts at words[i], without its quotes
