@@ -1,0 +1,693 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Autumn-27/artex/db"
+)
+
+const (
+	oasmTestKey      = "oasm_AAAABBBBCCCC_testsecret"
+	oasmTestProject  = "11111111-1111-4111-8111-111111111111"
+	oasmTestTarget   = "22222222-2222-4222-8222-222222222222"
+	oasmOtherTarget  = "33333333-3333-4333-8333-333333333333"
+	oasmTestRootHost = "oasm-sync-test.example"
+)
+
+type oasmCallFunc func(ctx context.Context, tool string, args any) (string, error)
+
+func (f oasmCallFunc) Call(ctx context.Context, tool string, args any) (string, error) {
+	return f(ctx, tool, args)
+}
+
+// oasmQueryArg returns the single named query of a query_attack_surface call.
+func oasmQueryArg(t *testing.T, args any) map[string]any {
+	t.Helper()
+	raw, err := json.Marshal(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var in struct {
+		Queries map[string]map[string]any `json:"queries"`
+	}
+	if err := json.Unmarshal(raw, &in); err != nil {
+		t.Fatal(err)
+	}
+	if len(in.Queries) != 1 {
+		t.Fatalf("want one query per call, got %d", len(in.Queries))
+	}
+	return in.Queries[oasmQueryName]
+}
+
+func oasmPage(rows string, next string, truncated bool) string {
+	cursor := "null"
+	if next != "" {
+		cursor = fmt.Sprintf("%q", next)
+	}
+	return fmt.Sprintf(`{"data":{%q:{"rows":%s,"nextCursor":%s,"truncated":%t}},"meta":{}}`, oasmQueryName, rows, cursor, truncated)
+}
+
+func noOASMRetryDelay(t *testing.T) {
+	t.Helper()
+	old := oasmRetryDelay
+	oasmRetryDelay = time.Millisecond
+	t.Cleanup(func() { oasmRetryDelay = old })
+}
+
+func TestOASMQueryAllFollowsCursorPastShortPages(t *testing.T) {
+	var cursors []any
+	c := oasmCallFunc(func(_ context.Context, _ string, args any) (string, error) {
+		cur := oasmQueryArg(t, args)["cursor"]
+		cursors = append(cursors, cur)
+		switch cur {
+		case nil:
+			return oasmPage(`[{"id":"1"}]`, "c1", true), nil // cut by the response budget
+		case "c1":
+			return oasmPage(`[{"id":"2"},{"id":"3"}]`, "c2", false), nil
+		default:
+			return oasmPage(`[{"id":"4"}]`, "", false), nil
+		}
+	})
+	rows, truncated, err := oasmQueryAll(context.Background(), c, "", map[string]any{"from": "hosts"}, 100)
+	if err != nil || truncated || len(rows) != 4 {
+		t.Fatalf("rows=%d truncated=%v err=%v", len(rows), truncated, err)
+	}
+	if len(cursors) != 3 {
+		t.Fatalf("calls = %v", cursors)
+	}
+}
+
+func TestOASMQueryAllStopsAtCap(t *testing.T) {
+	n := 0
+	c := oasmCallFunc(func(context.Context, string, any) (string, error) {
+		n++
+		return oasmPage(`[{"id":"a"},{"id":"b"}]`, fmt.Sprintf("c%d", n), false), nil
+	})
+	rows, truncated, err := oasmQueryAll(context.Background(), c, "", map[string]any{"from": "hosts"}, 3)
+	if err != nil || !truncated || len(rows) != 3 || n != 2 {
+		t.Fatalf("rows=%d truncated=%v calls=%d err=%v", len(rows), truncated, n, err)
+	}
+}
+
+func TestOASMQueryAllRefusesBrokenPaging(t *testing.T) {
+	repeat := oasmCallFunc(func(context.Context, string, any) (string, error) {
+		return oasmPage(`[{"id":"a"}]`, "same", false), nil
+	})
+	if _, _, err := oasmQueryAll(context.Background(), repeat, "", map[string]any{"from": "hosts"}, 100); err == nil {
+		t.Fatal("a repeated cursor must be an error, not a silent stop")
+	}
+	oversized := oasmCallFunc(func(context.Context, string, any) (string, error) {
+		return oasmPage(`[]`, "", true), nil
+	})
+	if _, _, err := oasmQueryAll(context.Background(), oversized, "", map[string]any{"from": "hosts"}, 100); err == nil {
+		t.Fatal("an empty truncated page must be an error")
+	}
+	n := 0
+	empty := oasmCallFunc(func(context.Context, string, any) (string, error) {
+		n++
+		if n > 5 {
+			t.Fatal("empty pages are followed without end")
+		}
+		return oasmPage(`[]`, fmt.Sprintf("c%d", n), false), nil
+	})
+	if _, _, err := oasmQueryAll(context.Background(), empty, "", map[string]any{"from": "hosts"}, 100); err == nil {
+		t.Fatal("an empty page with a cursor must be an error")
+	}
+}
+
+func TestOASMQueryAllBoundsItsMemory(t *testing.T) {
+	old := oasmMaxBytes
+	oasmMaxBytes = 100
+	t.Cleanup(func() { oasmMaxBytes = old })
+	n := 0
+	c := oasmCallFunc(func(context.Context, string, any) (string, error) {
+		n++
+		return oasmPage(`[{"value":"`+strings.Repeat("a", 60)+`"}]`, fmt.Sprintf("c%d", n), false), nil
+	})
+	if _, _, err := oasmQueryAll(context.Background(), c, "", map[string]any{"from": "hosts"}, 100); err == nil || n != 2 {
+		t.Fatalf("calls = %d err = %v, want an error on the second page", n, err)
+	}
+}
+
+func TestOASMToolErrorsAreNotEmptyResults(t *testing.T) {
+	noOASMRetryDelay(t)
+	for name, tc := range map[string]struct{ body, want string }{
+		"permission string": {`{"error":"Not executed: the API key lacks the \"asset.read\" workspace permission for this."}`, "asset.read"},
+		"whole batch":       {`{"error":{"code":"INVALID_QUERY","message":"1 issue(s) in the query","issues":[{"path":"q.where","message":"unknown field nope"}]}}`, "unknown field nope"},
+		"single query":      {`{"data":{"` + oasmQueryName + `":{"error":{"code":"QUERY_FAILED","message":"boom"}}},"meta":{}}`, "boom"},
+		"plain text":        {`"Not executed: no project given."`, "no project given"},
+		"missing result":    {`{"data":{},"meta":{}}`, "no result"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := oasmCallFunc(func(context.Context, string, any) (string, error) { return tc.body, nil })
+			_, _, err := oasmQueryAll(context.Background(), c, "", map[string]any{"from": "hosts"}, 10)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want it to mention %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestOASMQueryRetriesOnlyTransientErrors(t *testing.T) {
+	noOASMRetryDelay(t)
+	busy := `{"data":{"` + oasmQueryName + `":{"error":{"code":"BUSY","message":"busy"}}},"meta":{}}`
+	calls := 0
+	c := oasmCallFunc(func(context.Context, string, any) (string, error) {
+		calls++
+		if calls < 3 {
+			return busy, nil
+		}
+		return oasmPage(`[{"id":"1"}]`, "", false), nil
+	})
+	if rows, _, err := oasmQueryAll(context.Background(), c, "", map[string]any{"from": "hosts"}, 10); err != nil || len(rows) != 1 || calls != 3 {
+		t.Fatalf("rows=%d calls=%d err=%v", len(rows), calls, err)
+	}
+
+	calls = 0
+	always := oasmCallFunc(func(context.Context, string, any) (string, error) { calls++; return busy, nil })
+	if _, _, err := oasmQueryAll(context.Background(), always, "", map[string]any{"from": "hosts"}, 10); err == nil || calls != 3 {
+		t.Fatalf("calls=%d err=%v, want 3 calls and an error", calls, err)
+	}
+
+	calls = 0
+	denied := oasmCallFunc(func(context.Context, string, any) (string, error) {
+		calls++
+		return `{"error":{"code":"PERMISSION_DENIED","message":"no"}}`, nil
+	})
+	if _, _, err := oasmQueryAll(context.Background(), denied, "", map[string]any{"from": "hosts"}, 10); err == nil || calls != 1 {
+		t.Fatalf("calls=%d err=%v, want one call", calls, err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, err := oasmQueryAll(ctx, always, "", map[string]any{"from": "hosts"}, 10); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+}
+
+func TestOASMAssetQueriesCarryTheirFilter(t *testing.T) {
+	where := func(q map[string]any) string { b, _ := json.Marshal(q["where"]); return string(b) }
+	byTarget := oasmAssetQueries("target", oasmTestTarget)
+	for kind, field := range map[string]string{
+		"hosts": "target.id", "ips": "host.target.id", "services": "target.id", "technologies": "service.target.id",
+	} {
+		got := where(byTarget[kind])
+		if !strings.Contains(got, `"field":"`+field+`"`) || !strings.Contains(got, oasmTestTarget) {
+			t.Errorf("%s: where = %s", kind, got)
+		}
+	}
+	for kind, prefix := range map[string]string{"hosts": "", "ips": "host.", "services": "host."} {
+		got := where(byTarget[kind])
+		if !strings.Contains(got, prefix+"kind") || !strings.Contains(got, prefix+"isEnabled") {
+			t.Errorf("%s must leave out repositories and disabled hosts: %s", kind, got)
+		}
+	}
+	if got := where(oasmAssetQueries("project", oasmTestProject)["hosts"]); strings.Contains(got, oasmTestProject) {
+		t.Errorf("a project is passed as projectId, not in where: %s", got)
+	}
+}
+
+func TestOASMDatasourceURL(t *testing.T) {
+	for _, bad := range []string{"", "host:6276/api/mcp", "ftp://host/api/mcp", "http://", "http://user:pw@host/api/mcp"} {
+		if _, err := parseOASMURL(bad); err == nil {
+			t.Errorf("parseOASMURL(%q) must fail", bad)
+		}
+	}
+}
+
+func TestOASMRequestValidation(t *testing.T) {
+	ok := oasmSyncReq{Dimension: "project", Targets: []string{oasmTestProject}}
+	if err := ok.normalize(); err != nil {
+		t.Fatal(err)
+	}
+	if len(ok.AssetTypes) != 2 {
+		t.Fatalf("default asset types = %v", ok.AssetTypes)
+	}
+	dup := oasmSyncReq{Dimension: "target", Targets: []string{oasmTestTarget, strings.ToUpper(oasmTestTarget)}}
+	if err := dup.normalize(); err != nil || len(dup.Targets) != 1 {
+		t.Fatalf("targets = %v err = %v, want one deduplicated id", dup.Targets, err)
+	}
+	many := make([]string, oasmMaxTargets+1)
+	for i := range many {
+		many[i] = fmt.Sprintf("11111111-1111-4111-8111-%012d", i)
+	}
+	for name, req := range map[string]oasmSyncReq{
+		"dimension":  {Dimension: "task", Targets: []string{oasmTestProject}},
+		"no targets": {Dimension: "project"},
+		"not a uuid": {Dimension: "project", Targets: []string{"x' OR 1=1"}},
+		"too many":   {Dimension: "target", Targets: many},
+		"asset type": {Dimension: "project", Targets: []string{oasmTestProject}, AssetTypes: []string{"app"}},
+	} {
+		if err := req.normalize(); err == nil {
+			t.Errorf("%s: want an error", name)
+		}
+	}
+}
+
+// ---- end to end against a fake OASM MCP server and a real PostgreSQL ----
+
+type fakeOASM struct {
+	*httptest.Server
+	mu       sync.Mutex
+	deny     bool
+	down     bool // the probes of the web services fail
+	stuck    bool // every page names itself as the next one
+	closed   int
+	sessions int
+	tools    []string
+}
+
+func (f *fakeOASM) setDeny(v bool) { f.mu.Lock(); f.deny = v; f.mu.Unlock() }
+
+func newFakeOASM(t *testing.T) *fakeOASM {
+	t.Helper()
+	t.Setenv("ARTEX_MCP_ALLOW_LOCAL", "1") // the fake listens on loopback
+	f := &fakeOASM{}
+	data := map[string][]string{
+		"targets": {
+			`{"id":"` + oasmTestTarget + `","value":"` + oasmTestRootHost + `","type":"DOMAIN"}`,
+			`{"id":"` + oasmOtherTarget + `","value":"198.51.100.0/24","type":"CIDR"}`,
+		},
+		"hosts": {
+			`{"id":"h1","value":"` + oasmTestRootHost + `","kind":"domain"}`,
+			`{"id":"h2","value":"www.` + oasmTestRootHost + `","kind":"domain"}`,
+			`{"id":"h3","value":"198.51.100.7","kind":"ip"}`,
+		},
+		"ips": {
+			`{"id":"i1","ip":"198.51.100.8","host":{"id":"h2"}}`,
+			`{"id":"i2","ip":"2001:db8::8","host":{"id":"h2"}}`,
+		},
+		"services": {
+			`{"id":"s1","port":443,"host":{"value":"www.` + oasmTestRootHost + `","kind":"domain"},"http":{"url":"https://www.` + oasmTestRootHost + `","title":"Home","statusCode":200,"contentLength":12,"failed":false}}`,
+			`{"id":"s2","port":22,"host":{"value":"198.51.100.7","kind":"ip"},"http":null}`,
+			`{"id":"s3","port":8443,"host":{"value":"www.` + oasmTestRootHost + `","kind":"domain"},"http":{"url":"https://www.` + oasmTestRootHost + `:8443","title":null,"statusCode":null,"contentLength":null,"failed":true}}`,
+			// Answers filed under a port or a host they do not come from.
+			`{"id":"s4","port":80,"host":{"value":"www.` + oasmTestRootHost + `","kind":"domain"},"http":{"url":"https://www.` + oasmTestRootHost + `:443","title":"Home","statusCode":200,"contentLength":12,"failed":false}}`,
+			`{"id":"s5","port":8080,"host":{"value":"www.` + oasmTestRootHost + `","kind":"domain"},"http":{"url":"http://other.` + oasmTestRootHost + `:8080","title":"Other","statusCode":200,"contentLength":12,"failed":false}}`,
+		},
+		"technologies": {
+			`{"id":"t1","name":"nginx","version":"1.27","service":{"id":"s1"}}`,
+			`{"id":"t2","name":"React","version":null,"service":{"id":"s1"}}`,
+		},
+	}
+	tool := func(name string, args map[string]any) string {
+		f.mu.Lock()
+		deny, down, stuck := f.deny, f.down, f.stuck
+		f.tools = append(f.tools, name)
+		f.mu.Unlock()
+		switch name {
+		case "list_projects":
+			return `{"data":[{"id":"` + oasmTestProject + `","name":"OASM Sync Test Co","totalAssets":3}],"total":1,"hasNextPage":false}`
+		case "inspect_project":
+			return `{"id":"` + oasmTestProject + `","name":"OASM Sync Test Co"}`
+		case "query_attack_surface":
+			if deny {
+				return `{"error":"Not executed: the API key lacks the \"asset.read\" workspace permission for this."}`
+			}
+			q := args["queries"].(map[string]any)[oasmQueryName].(map[string]any)
+			rows := data[q["from"].(string)]
+			start := 0
+			if c, _ := q["cursor"].(string); c != "" {
+				_, _ = fmt.Sscanf(c, "at-%d", &start)
+			}
+			end := min(start+2, len(rows)) // pages are always shorter than the limit
+			next := ""
+			if end < len(rows) {
+				next = fmt.Sprintf("at-%d", end)
+			}
+			if stuck {
+				next, _ = q["cursor"].(string)
+			}
+			body := strings.Join(rows[start:end], ",")
+			if down {
+				body = strings.ReplaceAll(body, `"failed":false`, `"failed":true`)
+			}
+			return oasmPage("["+body+"]", next, false)
+		}
+		return `{"error":"unknown tool"}`
+	}
+	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("x-oasm-api-key") != oasmTestKey || r.Header.Get("Authorization") != "" {
+			http.Error(w, `{"message":"Invalid API key"}`, http.StatusUnauthorized)
+			return
+		}
+		if r.Method == http.MethodDelete {
+			f.mu.Lock()
+			f.closed++
+			f.mu.Unlock()
+			return
+		}
+		var req struct {
+			ID     int    `json:"id"`
+			Method string `json:"method"`
+			Params struct {
+				Name      string         `json:"name"`
+				Arguments map[string]any `json:"arguments"`
+			} `json:"params"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		var result any
+		switch req.Method {
+		case "initialize":
+			f.mu.Lock()
+			f.sessions++
+			f.mu.Unlock()
+			w.Header().Set("Mcp-Session-Id", "test-session")
+			result = map[string]any{"protocolVersion": "2025-11-25", "capabilities": map[string]any{}}
+		case "tools/list":
+			result = map[string]any{"tools": []any{map[string]any{"name": "query_attack_surface"}, map[string]any{"name": "list_projects"}}}
+		case "tools/call":
+			result = map[string]any{"content": []any{map[string]any{"type": "text", "text": tool(req.Params.Name, req.Params.Arguments)}}}
+		default:
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+	}))
+	t.Cleanup(f.Close)
+	return f
+}
+
+func newOASMSyncServer(t *testing.T) (*Server, *db.DB) {
+	t.Helper()
+	dsn, _, err := db.DSN()
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	pg, err := db.Open(dsn)
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	if err := pg.InitSecrets(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	clean := func() {
+		_, _ = pg.Exec(`DELETE FROM mcp_servers WHERE lower(name)='oasm'`)
+		_, _ = pg.Exec(`DELETE FROM companies WHERE name='OASM Sync Test Co'`)
+		_, _ = pg.Exec(`DELETE FROM assets WHERE domain LIKE '%' || $1 OR root_domain=$1 OR ip IN ('198.51.100.7','198.51.100.8','2001:db8::8') OR domain LIKE '2001:%db8:%'`, oasmTestRootHost)
+	}
+	clean()
+	t.Cleanup(func() { clean(); pg.Close() })
+	return &Server{ctx: context.Background(), m: &Manager{pg: pg, dir: t.TempDir(), tasks: map[string]*Task{}}}, pg
+}
+
+func oasmRequest(t *testing.T, h http.HandlerFunc, method, target string, body any) (int, map[string]any, string) {
+	t.Helper()
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	h(rec, httptest.NewRequest(method, target, strings.NewReader(string(raw))))
+	text := rec.Body.String()
+	if strings.Contains(text, oasmTestKey) {
+		t.Fatalf("the response leaks the API key: %s", text)
+	}
+	var out map[string]any
+	if err := json.Unmarshal([]byte(text), &out); err != nil {
+		t.Fatalf("bad JSON %q: %v", text, err)
+	}
+	return rec.Code, out, text
+}
+
+func countRows(t *testing.T, pg *db.DB, query string, args ...any) int {
+	t.Helper()
+	var n int
+	if err := pg.QueryRow(query, args...).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func TestOASMDatasourceAndStatus(t *testing.T) {
+	s, pg := newOASMSyncServer(t)
+	fake := newFakeOASM(t)
+
+	if _, out, _ := oasmRequest(t, s.syncOASMStatus, "GET", "/", nil); out["exists"] != false {
+		t.Fatalf("status before setup = %v", out)
+	}
+	if code, _, _ := oasmRequest(t, s.syncOASMDatasource, "POST", "/", map[string]string{"url": fake.URL}); code != 400 {
+		t.Fatalf("a new source without a key: code = %d, want 400", code)
+	}
+	if code, out, _ := oasmRequest(t, s.syncOASMDatasource, "POST", "/", map[string]string{"url": fake.URL, "api_key": oasmTestKey}); code != 200 {
+		t.Fatalf("save: %d %v", code, out)
+	}
+	if _, out, _ := oasmRequest(t, s.syncOASMStatus, "GET", "/", nil); out["reachable"] != true || out["error"] != "" {
+		t.Fatalf("status = %v", out)
+	}
+	if n := countRows(t, pg, `SELECT count(*) FROM agent_visibility v JOIN mcp_servers m ON m.id=v.resource_id WHERE v.resource_kind='mcp' AND m.name='OASM'`); n != 0 {
+		t.Fatalf("the OASM source is visible to %d agents, want none", n)
+	}
+
+	// The same URL keeps the stored key; another one must not receive it.
+	if code, _, _ := oasmRequest(t, s.syncOASMDatasource, "POST", "/", map[string]string{"url": fake.URL}); code != 200 {
+		t.Fatalf("same URL without a key: code = %d", code)
+	}
+	for _, other := range []string{"http://evil.example/api/mcp", fake.URL + "/other-app"} {
+		if code, _, _ := oasmRequest(t, s.syncOASMDatasource, "POST", "/", map[string]string{"url": other}); code != 400 {
+			t.Fatalf("%s without a key: code = %d, want 400", other, code)
+		}
+	}
+
+	// Switched off on the MCP page: no route may use the key.
+	m, err := s.findMCPByName(oasmMCPName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Enabled = false
+	if _, err := pg.SaveMCP(m); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, text := oasmRequest(t, s.syncOASMTargets, "GET", "/", nil); code != 502 || !strings.Contains(text, "disabled") {
+		t.Fatalf("a disabled source: %d %s", code, text)
+	}
+	m.Enabled = true
+	if _, err := pg.SaveMCP(m); err != nil {
+		t.Fatal(err)
+	}
+
+	fake.setDeny(true)
+	_, out, _ := oasmRequest(t, s.syncOASMStatus, "GET", "/", nil)
+	if msg, _ := out["error"].(string); out["reachable"] != false || !strings.Contains(msg, "asset.read") {
+		t.Fatalf("status of a key without permission = %v", out)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if fake.sessions != fake.closed {
+		t.Fatalf("%d MCP sessions opened, %d closed", fake.sessions, fake.closed)
+	}
+}
+
+func TestOASMLists(t *testing.T) {
+	s, _ := newOASMSyncServer(t)
+	fake := newFakeOASM(t)
+	oasmRequest(t, s.syncOASMDatasource, "POST", "/", map[string]string{"url": fake.URL, "api_key": oasmTestKey})
+
+	if code, out, text := oasmRequest(t, s.syncOASMProjects, "GET", "/?page=1&size=50", nil); code != 200 || out["has_next"] != false || !strings.Contains(text, `"asset_count":3`) {
+		t.Fatalf("projects: %d %s", code, text)
+	}
+	if code, out, text := oasmRequest(t, s.syncOASMTargets, "GET", "/?search=example", nil); code != 200 || out["next_cursor"] != "" || !strings.Contains(text, oasmTestTarget) {
+		t.Fatalf("targets: %d %s", code, text)
+	}
+	fake.mu.Lock()
+	fake.stuck = true
+	fake.mu.Unlock()
+	if code, _, text := oasmRequest(t, s.syncOASMTargets, "GET", "/?cursor=at-1", nil); code != 502 || !strings.Contains(text, "does not advance") {
+		t.Fatalf("targets with a repeated cursor: %d %s", code, text)
+	}
+	fake.setDeny(true)
+	if code, _, text := oasmRequest(t, s.syncOASMTargets, "GET", "/", nil); code != 502 || !strings.Contains(text, "asset.read") {
+		t.Fatalf("targets without permission: %d %s", code, text)
+	}
+}
+
+func TestOASMSyncIngestsAssets(t *testing.T) {
+	s, pg := newOASMSyncServer(t)
+	fake := newFakeOASM(t)
+	oasmRequest(t, s.syncOASMDatasource, "POST", "/", map[string]string{"url": fake.URL, "api_key": oasmTestKey})
+
+	if code, _, _ := oasmRequest(t, s.syncOASMRun, "POST", "/", map[string]any{"dimension": "nope", "targets": []string{oasmTestProject}}); code != 400 {
+		t.Fatalf("bad dimension: code = %d, want 400", code)
+	}
+
+	run := func() {
+		t.Helper()
+		code, out, text := oasmRequest(t, s.syncOASMRun, "POST", "/", map[string]any{
+			"dimension": "project", "targets": []string{oasmTestProject}, "create_company": true,
+		})
+		if code != 200 || out["errors"] != nil || out["warnings"] != nil {
+			t.Fatalf("sync: %d %s", code, text)
+		}
+		synced := out["synced"].(map[string]any)
+		if synced["subdomain"] != 2.0 || synced["service"] != 5.0 || synced["ip"] != 3.0 {
+			t.Fatalf("synced = %v", synced)
+		}
+	}
+	const all = `SELECT count(*) FROM assets WHERE root_domain=$1 OR ip IN ('198.51.100.7','198.51.100.8','2001:db8::8')`
+	run()
+	first := countRows(t, pg, all, oasmTestRootHost)
+	run()
+	if second := countRows(t, pg, all, oasmTestRootHost); second != first {
+		t.Fatalf("a second sync grew the store from %d to %d rows", first, second)
+	}
+	fake.mu.Lock()
+	fake.down = true
+	fake.mu.Unlock()
+	run()
+	if third := countRows(t, pg, all, oasmTestRootHost); third != first {
+		t.Fatalf("failed probes grew the store from %d to %d rows", first, third)
+	}
+
+	for name, q := range map[string]string{
+		"http service":           `SELECT count(*) FROM assets WHERE type='service' AND url LIKE 'https://www.' || $1 || '%' AND page_title='Home' AND status_code=200 AND technologies @> ARRAY['nginx:1.27','React']`,
+		"port of another answer": `SELECT count(*) FROM assets WHERE type='service' AND domain='www.' || $1 AND port=80 AND service_name='unknown'`,
+		"port of another host":   `SELECT count(*) FROM assets WHERE type='service' AND domain='www.' || $1 AND port=8080 AND service_name='unknown'`,
+		"failed probe is a port": `SELECT count(*) FROM assets WHERE type='service' AND domain='www.' || $1 AND port=8443 AND service_name='unknown'`,
+	} {
+		if n := countRows(t, pg, q, oasmTestRootHost); n != 1 {
+			t.Errorf("%s: %d rows, want 1", name, n)
+		}
+	}
+	if n := countRows(t, pg, `SELECT count(*) FROM assets WHERE type='service' AND ip='198.51.100.7' AND port=22 AND service_name='unknown'`); n != 1 {
+		t.Errorf("ip service: %d rows, want 1", n)
+	}
+	if n := countRows(t, pg, `SELECT count(*) FROM assets WHERE type='subdomain' AND domain='198.51.100.7'`); n != 0 {
+		t.Error("an IP host was stored as a subdomain")
+	}
+
+	if n := countRows(t, pg, `SELECT count(*) FROM assets WHERE domain='other.' || $1`, oasmTestRootHost); n != 0 {
+		t.Error("an answer from another host was stored as an asset")
+	}
+
+	const scope = `SELECT count(*) FROM company_scope sc JOIN companies c ON c.id=sc.company_id WHERE c.name='OASM Sync Test Co'`
+	if n := countRows(t, pg, scope); n != 2 {
+		t.Errorf("company scope rules = %d, want 2", n)
+	}
+	if n := countRows(t, pg, scope+` AND sc.approved_by_operator`); n != 0 {
+		t.Errorf("%d imported scope rules are operator-approved; a sync must not open egress", n)
+	}
+}
+
+func TestOASMSyncLeavesTheScopeOfAnOperatorAlone(t *testing.T) {
+	s, _ := newOASMSyncServer(t)
+	fake := newFakeOASM(t)
+	oasmRequest(t, s.syncOASMDatasource, "POST", "/", map[string]string{"url": fake.URL, "api_key": oasmTestKey})
+	cs := s.companyStore()
+	id, err := cs.UpsertByName("OASM Sync Test Co") // the name of the project in OASM
+	if err != nil {
+		t.Fatal(err)
+	}
+	if added, _, _, problems := cs.AddScope(id, []string{"operator.example"}, "mine", true); added != 1 {
+		t.Fatalf("added = %d problems = %v", added, problems)
+	}
+	code, out, text := oasmRequest(t, s.syncOASMRun, "POST", "/", map[string]any{
+		"dimension": "project", "targets": []string{oasmTestProject}, "create_company": true,
+	})
+	if code != 200 || out["companies"] != nil || !strings.Contains(text, "scope of its own") {
+		t.Fatalf("sync: %d %s", code, text)
+	}
+	if scope, err := cs.GetScope(id); err != nil || len(scope) != 1 {
+		t.Fatalf("scope = %v err = %v, want only the rule of the operator", scope, err)
+	}
+}
+
+func TestOASMDatasourceResetsInsecureForAnotherURL(t *testing.T) {
+	s, pg := newOASMSyncServer(t)
+	fake := newFakeOASM(t)
+	save := func(url string) bool {
+		t.Helper()
+		if code, out, _ := oasmRequest(t, s.syncOASMDatasource, "POST", "/", map[string]string{"url": url, "api_key": oasmTestKey}); code != 200 {
+			t.Fatalf("save: %d %v", code, out)
+		}
+		m, err := s.findMCPByName(oasmMCPName)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m.Insecure
+	}
+	save(fake.URL)
+	m, err := s.findMCPByName(oasmMCPName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Insecure = true
+	if _, err := pg.SaveMCP(m); err != nil {
+		t.Fatal(err)
+	}
+	if !save(fake.URL) {
+		t.Error("a new key for the same URL must keep the TLS setting")
+	}
+	if save(fake.URL + "/other") {
+		t.Error("another URL must not inherit the disabled TLS verification")
+	}
+}
+
+func TestOASMSyncByTarget(t *testing.T) {
+	s, _ := newOASMSyncServer(t)
+	fake := newFakeOASM(t)
+	oasmRequest(t, s.syncOASMDatasource, "POST", "/", map[string]string{"url": fake.URL, "api_key": oasmTestKey})
+	code, out, text := oasmRequest(t, s.syncOASMRun, "POST", "/", map[string]any{
+		"dimension": "target", "targets": []string{oasmTestTarget}, "asset_types": []string{"service"}, "create_company": true,
+	})
+	synced, _ := out["synced"].(map[string]any)
+	if code != 200 || out["errors"] != nil || synced["service"] != 5.0 || synced["subdomain"] != 0.0 {
+		t.Fatalf("sync: %d %s", code, text)
+	}
+	if out["companies"] != nil {
+		t.Fatalf("a target has no company, got %v", out["companies"])
+	}
+}
+
+func TestOASMHasHTTPServiceMatchesAnySpelling(t *testing.T) {
+	s, _ := newOASMSyncServer(t)
+	as := s.assetStore()
+	if _, err := as.UpsertHTTPService(db.UpsertHTTPServiceReq{URL: "http://[2001:db8::8]:8080", IP: "2001:db8::8"}); err != nil {
+		t.Fatal(err)
+	}
+	// Without an address the store keeps the literal as the URL spells it.
+	if _, err := as.UpsertHTTPService(db.UpsertHTTPServiceReq{URL: "http://[2001:0db8::7]:8080"}); err != nil {
+		t.Fatal(err)
+	}
+	for host, want := range map[string]bool{"2001:db8::7": true, "2001:0db8::7": true, "2001:DB8:0:0:0:0:0:8": true, "2001:db8::8": true, "2001:db8::9": false} {
+		if got, err := as.HasHTTPService(host, 8080); err != nil || got != want {
+			t.Errorf("HasHTTPService(%s) = %v, %v; want %v", host, got, err, want)
+		}
+	}
+}
+
+func TestOASMSyncStopsStoringWhenCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	c := oasmCallFunc(func(context.Context, string, any) (string, error) {
+		cancel() // the client goes away while OASM answers
+		return oasmPage(`[{"id":"1","value":"a.example","kind":"domain"}]`, "", false), nil
+	})
+	run := &oasmSync{c: c, hosts: map[string]bool{}, ips: map[string]bool{}} // no store: a write would panic
+	run.syncHosts(ctx, "x", "", oasmAssetQueries("project", "x"))
+	if run.subdomains != 0 || !strings.Contains(strings.Join(run.errs, " "), "sync stopped") {
+		t.Fatalf("subdomains = %d errs = %v", run.subdomains, run.errs)
+	}
+}
+
+func TestOASMSyncReportsPermissionErrors(t *testing.T) {
+	s, _ := newOASMSyncServer(t)
+	fake := newFakeOASM(t)
+	oasmRequest(t, s.syncOASMDatasource, "POST", "/", map[string]string{"url": fake.URL, "api_key": oasmTestKey})
+	fake.setDeny(true)
+	code, out, text := oasmRequest(t, s.syncOASMRun, "POST", "/", map[string]any{"dimension": "target", "targets": []string{oasmTestTarget}})
+	if code != 200 || out["errors"] == nil || !strings.Contains(text, "asset.read") {
+		t.Fatalf("sync without permission: %d %s", code, text)
+	}
+}

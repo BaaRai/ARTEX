@@ -28,6 +28,8 @@ import type {
   Asset,
   AssetInterceptRule,
   AssetInterceptRuleInput,
+  AssetSyncResult,
+  AssetSyncStatus,
   Audit,
   BatchCategoryItem,
   BatchControlItem,
@@ -88,6 +90,8 @@ import type {
   NotificationDelivery,
   NotificationFilter,
   NotificationMeta,
+  OASMProject,
+  OASMTarget,
   PromptVar,
   PromptVersion,
   ProxyPoolEntry,
@@ -1629,10 +1633,7 @@ export const api = {
   refreshMcpServer: (id: number) => post<{ tools: MCPTool[] }>(`/mcp/${id}/refresh`, {}).then((r) => arr(r.tools)),
 
   // ---- asset sync (ScopeSentry data source) ----
-  ssStatus: () =>
-    get<{ exists: boolean; configured: boolean; enabled: boolean; reachable: boolean; url?: string; tools: string[] }>(
-      "/sync/scopesentry/status",
-    ),
+  ssStatus: () => get<AssetSyncStatus>("/sync/scopesentry/status"),
   ssDatasource: (body: { url?: string; api_key?: string }) =>
     post<{ id: number; enabled: boolean }>("/sync/scopesentry/datasource", body),
   ssProjects: (page = 1, size = 50, search = "") =>
@@ -1649,13 +1650,27 @@ export const api = {
     asset_types: string[];
     create_company?: boolean;
     page_size?: number;
-  }) =>
-    post<{
-      synced: Record<string, number>;
-      companies: string[] | null;
-      warnings: string[] | null;
-      errors: string[] | null;
-    }>("/sync/scopesentry/sync", body),
+  }) => post<AssetSyncResult>("/sync/scopesentry/sync", body),
+
+  // ---- asset sync (OASM data source) ----
+  oasmStatus: () => get<AssetSyncStatus>("/sync/oasm/status"),
+  oasmDatasource: (body: { url: string; api_key?: string }) =>
+    post<{ id: number; enabled: boolean }>("/sync/oasm/datasource", body),
+  oasmProjects: (page = 1, search = "") =>
+    get<{ projects: OASMProject[]; has_next: boolean }>(
+      `/sync/oasm/projects?page=${page}${search ? `&search=${encodeURIComponent(search)}` : ""}`,
+    ),
+  // Pages by cursor: pass the next_cursor of the page before, "" for the first one.
+  oasmTargets: (cursor = "", search = "") =>
+    get<{ targets: OASMTarget[]; next_cursor: string }>(
+      `/sync/oasm/targets?cursor=${encodeURIComponent(cursor)}${search ? `&search=${encodeURIComponent(search)}` : ""}`,
+    ),
+  oasmSync: (body: {
+    dimension: "project" | "target";
+    targets: string[];
+    asset_types: string[];
+    create_company?: boolean;
+  }) => post<AssetSyncResult>("/sync/oasm/sync", body),
 
   // ---- skills (file system) ----
   skills: () => get<{ skills: SkillItem[] }>("/skills").then((r) => arr(r.skills)),

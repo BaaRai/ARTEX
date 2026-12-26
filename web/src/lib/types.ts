@@ -1708,7 +1708,38 @@ export interface InterceptApprovalRow extends InterceptPending {
   rule_name: string; // "" if rule was deleted
 }
 
-// ── Asset sync (ScopeSentry data source) ──────────────────────────────────────────────
+// ── Asset sync ────────────────────────────────────────────────────────────────────────
+export interface AssetSyncStatus {
+  exists: boolean;
+  configured: boolean;
+  enabled: boolean;
+  reachable: boolean;
+  url?: string;
+  tools: string[];
+  error?: string; // why the data source is not reachable (OASM only)
+}
+
+export interface AssetSyncResult {
+  synced: Record<string, number>;
+  companies: string[] | null;
+  warnings: string[] | null;
+  errors: string[] | null;
+}
+
+// OASM data source
+export interface OASMProject {
+  id: string;
+  name: string;
+  asset_count: number;
+}
+
+export interface OASMTarget {
+  id: string;
+  value: string;
+  type: string; // DOMAIN | IP | CIDR
+}
+
+// ScopeSentry data source
 export interface SSProject {
   id: string; // MongoDB ObjectID — used as filter.project
   name: string;

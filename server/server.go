@@ -1400,6 +1400,12 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/sync/scopesentry/projects", perm.Authenticated, s.syncSSProjects)
 	s.handle(mux, "GET /api/sync/scopesentry/tasks", perm.Authenticated, s.syncSSTasks)
 	s.handle(mux, "POST /api/sync/scopesentry/sync", perm.Authenticated, s.syncSSRun)
+	// asset sync — OASM data source
+	s.handle(mux, "GET /api/sync/oasm/status", perm.Authenticated, s.syncOASMStatus)
+	s.handle(mux, "POST /api/sync/oasm/datasource", perm.Authenticated, s.syncOASMDatasource)
+	s.handle(mux, "GET /api/sync/oasm/projects", perm.Authenticated, s.syncOASMProjects)
+	s.handle(mux, "GET /api/sync/oasm/targets", perm.Authenticated, s.syncOASMTargets)
+	s.handle(mux, "POST /api/sync/oasm/sync", perm.Authenticated, s.syncOASMRun)
 	// Skill CRUD (filesystem)
 	s.handle(mux, "GET /api/skills", perm.Authenticated, s.fsListSkills)
 	s.handle(mux, "POST /api/skills", perm.Authenticated, s.fsCreateSkill)
