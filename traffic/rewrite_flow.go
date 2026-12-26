@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Autumn-27/artex/internal/proxyguard"
 	"github.com/Autumn-27/artex/traffic/rewrite"
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
 )
@@ -435,7 +436,7 @@ func takeReplayNonce(h http.Header) (nonce string, present bool) {
 	}
 	count := 0
 	for k, vs := range h {
-		if strings.EqualFold(k, replayNonceHeader) {
+		if proxyguard.PlainName(k) == proxyguard.PlainName(replayNonceHeader) {
 			present = true
 			for _, v := range vs {
 				count++
@@ -469,7 +470,11 @@ func (s *sink) Request(f *mproxy.Flow) {
 		s.bypass.Store(keyOf(f), struct{}{})
 		return
 	}
-	s.applyRequestRewrites(f)
+	if refused := s.applyRequestRewrites(f); refused != nil {
+		s.t.forgetFlowTask(f)
+		f.Response = refused
+		return
+	}
 	if refusal := s.t.holdLogin(f); refusal != nil {
 		s.t.snaps.take(keyOf(f))
 		s.t.forgetFlowTask(f)
@@ -478,11 +483,13 @@ func (s *sink) Request(f *mproxy.Flow) {
 	}
 }
 
-func (s *sink) applyRequestRewrites(f *mproxy.Flow) {
+// applyRequestRewrites returns the answer to a request that must not be sent, a
+// misdirected one a rule adds a credential to, and nil otherwise.
+func (s *sink) applyRequestRewrites(f *mproxy.Flow) *mproxy.Response {
 	set := s.t.rewriteRules.Load()
 	hooks := s.t.tamperHooks.Load()
 	if set.Len(rewrite.PhaseRequest) == 0 && hooks.Len(rewrite.PhaseRequest) == 0 {
-		return
+		return nil
 	}
 	host := f.Request.URL.Hostname()
 	defer func() {
@@ -490,8 +497,19 @@ func (s *sink) applyRequestRewrites(f *mproxy.Flow) {
 			slog.Error("[traffic] rewrite rules panicked on request, sent as-is", "host", host, "class", rewrite.ErrClassPanic)
 		}
 	}()
-	in := rewrite.Input{Request: engineRequest(f.Request), IsBinary: rulesIsBinary}
+	in := rewrite.Input{Request: engineRequest(f.Request), IsBinary: rulesIsBinary, Misdirected: misdirected(f)}
 	res := set.Apply(rewrite.PhaseRequest, in)
+	if override := hostOverride(f.Request.Raw()); res.Withheld == 0 && in.Misdirected && override != "" {
+		// Rules match the host of the URL, here the address. A rule for the
+		// virtual host itself would be passed over without a word.
+		named, u := in, *in.Request.URL
+		u.Host = override
+		named.Request.URL = &u
+		res.Withheld = set.Apply(rewrite.PhaseRequest, named).Withheld
+	}
+	if res.Withheld != 0 {
+		return credentialRefusal(f, res.Withheld)
+	}
 	if hooks.Len(rewrite.PhaseRequest) > 0 {
 		hIn := in
 		hIn.Request = res.Request
@@ -503,15 +521,16 @@ func (s *sink) applyRequestRewrites(f *mproxy.Flow) {
 	}
 	runTestHook("request")
 	if len(res.Lines) == 0 {
-		return
+		return nil
 	}
 	if !s.t.snaps.reserve(keyOf(f), newEntry(f, set, hooks, res)) {
-		return
+		return nil
 	}
 	if res.Changed {
 		r := f.Request
 		r.Method, r.URL, r.Header, r.Body = res.Request.Method, res.Request.URL, res.Request.Header, res.Request.Body
 	}
+	return nil
 }
 
 // Responseheaders makes fingerprint responses available to their bounded
@@ -731,10 +750,18 @@ func (s *sink) HTTPConnectError(f *mproxy.Flow, err error) {
 	s.t.forgetFlowTask(f)
 }
 
-// reportableTransportError excludes client-side cancellation/timeout errors,
-// which are not target failures and must not move the target-health counter.
+// reportableTransportError excludes client-side cancellation/timeout errors and
+// failures of the operator's upstream proxy, which are not target failures and
+// must not move the target-health counter.
 func reportableTransportError(err error) bool {
-	return err == nil || (!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded))
+	return err == nil || (!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) && !upstreamProxyFailed(err))
+}
+
+// upstreamProxyFailed reports whether the direct leg of a sandbox egress proxy
+// answered with upstreamProxyLine. The error quotes that line, and with the quotes
+// a URL that holds the same text does not match.
+func upstreamProxyFailed(err error) bool {
+	return strings.Contains(err.Error(), `"`+upstreamProxyLine+`"`)
 }
 
 // clientRequestBodyFailure reports whether err came from reading the client's

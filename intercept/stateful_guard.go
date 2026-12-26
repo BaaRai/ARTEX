@@ -746,7 +746,7 @@ var (
 		"query", "insert", "update", "delete", "call", "read", "write", "gettype",
 	)
 	adbRemoteHTTPClients = strSet(
-		"curl", "wget", "http", "https", "xh", "httpie",
+		"curl", "wget", "wget2", "http", "https", "xh", "httpie",
 		"python", "python2", "python3", "node", "perl", "ruby", "php",
 		"nc", "ncat", "socat", "openssl", "fetch", "lwp-request",
 	)
@@ -757,7 +757,7 @@ var (
 	// letters for non-HTTP semantics (delete chars, delimiter, decode, fixed
 	// strings, field separator, fast scan, JSON output, directory test).
 	httpClientProgs = strSet(
-		"curl", "wget", "http", "https", "xh", "httpie", "curlie",
+		"curl", "wget", "wget2", "http", "https", "xh", "httpie", "curlie",
 		"grpcurl", "hurl", "fetch", "lwp-request",
 		"ffuf", "wfuzz", "sqlmap",
 	)
@@ -3502,6 +3502,13 @@ func classifyHTTPActionOther(toolName string, input json.RawMessage, renderedTex
 
 	if cmd, isShell := extractShellCommandText(toolName, input, renderedText); isShell {
 		astHosts, astMut, skippedNonHTTP, parsed, _, _ := classifyShellCommand(cmd, 0)
+		// A raw request line or a method override header mutates whatever
+		// program carries it, including one the walk does not read as an HTTP
+		// client (openssl s_client, nc, a here-string), so the command text is
+		// checked directly as well.
+		if mutatingRawRequestLineRe.MatchString(cmd) || mutatingMethodOverrideRe.MatchString(cmd) {
+			astMut = true
+		}
 		if parsed {
 			if skippedNonHTTP {
 				for _, h := range astHosts {
@@ -3526,6 +3533,13 @@ func classifyHTTPActionOther(toolName string, input json.RawMessage, renderedTex
 			addHost(t.Host)
 		}
 	}
+	if inner, innerInput, _ := UnwrapExtraTool(toolName, input); inner == "py_exec" {
+		// The JSON text escapes the quotes that the patterns for scripts need, so
+		// the code is read decoded, as the script of python3 -c is.
+		code := declaredFields(innerInput).Code
+		return hosts, scriptPayloadMatchesMutatingHTTP("python", code, 0) ||
+			mutatingRawRequestLineRe.MatchString(code) || mutatingMethodOverrideRe.MatchString(code)
+	}
 	if renderedText != "" {
 		extractHostsFromText(renderedText, addHost)
 	}
@@ -3535,6 +3549,31 @@ func classifyHTTPActionOther(toolName string, input json.RawMessage, renderedTex
 	}
 	mutating = textMatchesMutatingHTTP(text) || mutatingThroughExecWrapper(text)
 	return hosts, mutating
+}
+
+// LeaseConflictError is the structured coordination error returned when a
+// mutating call conflicts with another intent's active per-host mutation lease.
+// Its model-facing text includes the holder intent summary, so Dreamer marks the
+// resulting activity with coordination_error metadata and excludes it.
+type LeaseConflictError struct {
+	Host                    string
+	HolderIntentID          int64
+	HolderIntentSummary     string
+	AgeSeconds              int64
+	LastHeartbeatAgeSeconds int64
+	TTLSeconds              int64
+}
+
+func (e *LeaseConflictError) Error() string {
+	summaryNote := ""
+	if summary := SanitizeLeaseSummary(e.HolderIntentSummary); summary != "" {
+		summaryNote = fmt.Sprintf(" (%q)", summary)
+	}
+	return fmt.Sprintf(
+		"mutation lease for host %s is held by intent #%d%s (held %ds, last heartbeat %ds ago, ttl %ds); "+
+			"call lease_status or wait_for_lease (never sleep in Bash), do read-only work on this host, or report blocked if it remains stuck",
+		e.Host, e.HolderIntentID, summaryNote, e.AgeSeconds, e.LastHeartbeatAgeSeconds, e.TTLSeconds,
+	)
 }
 
 // CheckStatefulTool enforces the pre-mutation baseline gate and per-(task, host)
@@ -3553,15 +3592,16 @@ func CheckStatefulTool(ctx context.Context, toolName string, input json.RawMessa
 		return nil
 	}
 	if acquired, conflictHost, st := g.acquireMutationLeasesStatus(actor.TaskID, mutationHosts, actor.IntentID, actor.IntentSummary); !acquired {
-		summaryNote := ""
-		if summary := SanitizeLeaseSummary(st.HolderIntentSummary); summary != "" {
-			summaryNote = fmt.Sprintf(" (%q)", summary)
+		err := &LeaseConflictError{
+			Host:                    conflictHost,
+			HolderIntentID:          st.HolderIntentID,
+			HolderIntentSummary:     st.HolderIntentSummary,
+			AgeSeconds:              st.AgeSeconds,
+			LastHeartbeatAgeSeconds: st.LastHeartbeatAgeSeconds,
+			TTLSeconds:              st.TTLSeconds,
 		}
-		return fmt.Errorf(
-			"mutation lease for host %s is held by intent #%d%s (held %ds, last heartbeat %ds ago, ttl %ds); "+
-				"call lease_status or wait_for_lease (never sleep in Bash), do read-only work on this host, or report blocked if it remains stuck",
-			conflictHost, st.HolderIntentID, summaryNote, st.AgeSeconds, st.LastHeartbeatAgeSeconds, st.TTLSeconds,
-		)
+		markCoordinationError(ctx, toolName, err.Error())
+		return err
 	}
 	return nil
 }

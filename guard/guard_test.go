@@ -431,6 +431,7 @@ func TestPreToolUseAuditCommandCoversTypedInput(t *testing.T) {
 	}{
 		{"bash", "Bash", `{"command":"id"}`, "id"},
 		{"shell_open", "shell_open", `{"command":"bash"}`, "bash"},
+		{"py_exec", "py_exec", `{"code":"print(1)","session":"a"}`, "print(1)"},
 		{"monitor", "Monitor", `{"command":"tail -f /var/log/app.log","description":"app log"}`, "tail -f /var/log/app.log"},
 		{"text", "shell_send", `{"session_id":"s","text":"whoami","submit":true}`, "whoami"},
 		{"paste only", "shell_send", `{"session_id":"s","paste":"rm -rf /srv/app"}`, "rm -rf /srv/app"},
@@ -449,5 +450,16 @@ func TestPreToolUseAuditCommandCoversTypedInput(t *testing.T) {
 				t.Fatalf("audit=%+v, want one row with command %q", audit, c.want)
 			}
 		})
+	}
+}
+
+// Bash and py_exec run the requests, so both count in the failure attribution.
+func TestPostToolUseAttributesBashAndPyExec(t *testing.T) {
+	g := New()
+	for _, tool := range []string{"Bash", "py_exec", "Read"} {
+		g.Hooks().PostToolUse(context.Background(), tool, []byte(`{}`), []byte(`"403 Forbidden"`), false)
+	}
+	if got := g.Attributions(); got["blocked"] != 2 || len(got) != 1 {
+		t.Fatalf("attributions = %v, want blocked twice", got)
 	}
 }

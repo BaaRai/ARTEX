@@ -36,6 +36,7 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
+	"github.com/Autumn-27/artex/internal/proxyguard"
 	"github.com/Autumn-27/artex/oob"
 	"github.com/Autumn-27/artex/traffic/rewrite"
 	"github.com/Autumn-27/norma/permission"
@@ -301,6 +302,11 @@ type Traffic struct {
 	routes     sync.Map
 	pinned     sync.Map
 	pinTickets sync.Map
+	// tunnels counts the client connections that hold a CONNECT tunnel, and
+	// tunnelConns maps the ClientConn.Id of each to the release of its slot.
+	// pinTunnels counts the tunnels of the pinned leg.
+	tunnels, pinTunnels proxyguard.Slots
+	tunnelConns         sync.Map
 	// verifyFingerprintTLS is nil in production, where x509.Certificate.Verify
 	// uses system roots. Tests may replace only the verifier, not route behavior.
 	verifyFingerprintTLS func(*x509.Certificate, x509.VerifyOptions) error
@@ -380,8 +386,20 @@ type Traffic struct {
 	// recon and backoff read the answers of the target (recon.go).
 	recon   *reconTracker
 	backoff *egress.Backoff
+	// relaxed names the tasks whose Bash loops and not-found runs stop nothing.
+	relaxed atomic.Pointer[func(taskID string) bool]
 	// hints points an intent to RawHTTP and RaceHTTP (wire_hints.go).
 	hints *hintTracker
+}
+
+// SetRelaxedTasks sets which tasks are exempt from the stop of repeating Bash calls
+// and from the not-found storm. Their traffic is recorded, scoped and rate limited
+// like any other.
+func (t *Traffic) SetRelaxedTasks(fn func(taskID string) bool) { t.relaxed.Store(&fn) }
+
+func (t *Traffic) relaxedTask(taskID string) bool {
+	fn := t.relaxed.Load()
+	return fn != nil && *fn != nil && taskID != "" && (*fn)(taskID)
 }
 
 // Open initializes the traffic tree, blob store and SQLite index under dir.
@@ -492,7 +510,7 @@ func Open(dir, addr string) (*Traffic, error) {
 			return nil, err
 		}
 		if route.leg != nil {
-			return route.leg, nil
+			return route.legFor(req), nil
 		}
 		return t.upstream.Load(), nil
 	})
@@ -509,6 +527,7 @@ func Open(dir, addr string) (*Traffic, error) {
 		return !t.tunneling(hostOnly(req.Host))
 	})
 	p.AddAddon(&sink{t: t})
+	p.AddAddon(&requestGuard{t: t})
 	t.proxy = p
 	t.causal.Store(NewCausalAnalyzer())
 	t.sweeping.Go(t.sweepSnapshots) // stops on t.closed; Close waits for it
@@ -1002,7 +1021,7 @@ func (s *sink) TlsEstablishedServer(c *mproxy.ConnContext) {
 // connection, but only for errors the proxy itself caused — a target that is
 // simply down/filtered would fail without us too, and must stay MITM'd+recorded.
 func (t *Traffic) maybePassthrough(f *mproxy.Flow, err error) {
-	if err == nil || f == nil || f.Request == nil || f.Request.URL == nil || !proxyCausedErr(err) {
+	if err == nil || f == nil || f.Request == nil || f.Request.URL == nil || !proxyCausedErr(err) || upstreamProxyFailed(err) {
 		return
 	}
 	host := f.Request.URL.Hostname()
@@ -1123,7 +1142,7 @@ func (t *Traffic) recordViewsWithCall(rq requestView, rs responseView, lines []r
 	if g := t.bashLoopGuardIfSet(); g != nil && id != "" && taskID != "" && callToken != "" {
 		if rewritten, _ := appliedRules(lines); rewritten {
 			g.ResetEndpoint(taskID, callToken, rq.method, rq.url)
-		} else {
+		} else if !t.relaxedTask(taskID) {
 			g.observeRecorded(id, taskID, callToken, rq, rs, durationMs)
 		}
 	}
@@ -1791,34 +1810,55 @@ func (t *Traffic) spilledResponseContains(id, line string) bool {
 // the spilled body is read, so an exchange with nothing to decode costs one
 // row lookup.
 func (t *Traffic) decodedResponse(id string) (head string, body []byte, ok bool) {
+	head, body, _, ok = t.decodedResponseFull(id)
+	return head, body, ok
+}
+
+// decodedResponseFull also reports whether body is the complete body.
+func (t *Traffic) decodedResponseFull(id string) (head string, body []byte, complete, ok bool) {
 	var respHead string
 	var respBody []byte
 	var respBlob sql.NullString
 	if err := t.db.QueryRow(`SELECT resp_head,resp_body,resp_blob FROM exchange_bodies WHERE id=?`, id).
 		Scan(&respHead, &respBody, &respBlob); err != nil {
-		return "", nil, false
+		return "", nil, false, false
 	}
 	_, _, headers := parseStoredResponseHead(respHead)
 	h := http.Header{}
 	h.Set("Content-Encoding", findHeaderValue(headers, "Content-Encoding"))
 	ct := findHeaderValue(headers, "Content-Type")
 	if h.Get("Content-Encoding") == "" || isBinaryBody(ct, nil) {
-		return "", nil, false
+		return "", nil, false, false
 	}
+	var src io.Reader = bytes.NewReader(respBody)
 	if respBlob.Valid && respBlob.String != "" {
-		p, err := t.blobPath(respBlob.String)
+		f, _, err := t.Blob(respBlob.String)
 		if err != nil {
-			return "", nil, false
+			return "", nil, false, false
 		}
-		if respBody, err = os.ReadFile(p); err != nil {
-			return "", nil, false
-		}
+		defer f.Close()
+		src = f // read only as far as the decoded limit needs
 	}
-	dec, ok := decodeBody(h, respBody, maxIndexBody)
+	dec, complete, ok := decodeBodyFull(h, src, maxIndexBody)
 	if !ok || isBinaryBody(ct, dec) {
-		return "", nil, false
+		return "", nil, false, false
 	}
-	return respHead, dec, true
+	return respHead, dec, complete, true
+}
+
+// DecodedResponse returns the raw text of a response with its compressed body
+// decoded, for display. ok is false when there is nothing to decode and the
+// text from Get is the one to show.
+func (t *Traffic) DecodedResponse(id string) (raw string, ok bool) {
+	head, body, complete, ok := t.decodedResponseFull(id)
+	if !ok {
+		return "", false
+	}
+	raw = assembleRaw(head, body, sql.NullString{}, 0)
+	if !complete {
+		raw += "\n…[truncated]"
+	}
+	return raw, true
 }
 
 // ftsFilter builds the SQL condition restricting rows to those whose indexed
