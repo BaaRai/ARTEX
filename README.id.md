@@ -1047,7 +1047,7 @@ Contoh cron harian (03:20, crontab operator):
 > Upgrade mengganti program dan tidak pernah menyentuh data: volume Postgres `pgdata`, `./data`
 > (indeks lalu lintas, file tugas, transkrip), `./keys` (`jwt.key`, `secret.key`) dan `./skills`
 > dipertahankan. **Tidak perlu langkah database manual**: pada setiap start ARTEX menerapkan baseline
-> `schema.sql` bawaannya, lalu migration bernomor yang tertunda dari `db/migrations/`, berurutan, masing-masing
+> `schema.sql` bawaannya, lalu [migrasi yang tertunda](docs/ARCHITECTURE.md#database-migrations) sesuai urutan dependensi, masing-masing
 > dalam transaksinya sendiri. Restart binary baru adalah upgrade-nya. Backup `./data`, `keys/` dan
 > database sebelum upgrade.
 
@@ -1214,7 +1214,7 @@ flowchart TB
 | **server** | Routing `net/http`, auth JWT, SSE; `Manager` memiliki tugas, engine dan store DB |
 | **engine** | Satu `plannerLoop` + N goroutine worker per tugas; klaim intent, timeout/pause/drain |
 | **agent** | goals / planner / worker / mainagent; `ToolSet` mengekspos dua graf sebagai tool LLM |
-| **db** | Persistensi PostgreSQL (pgx); skema tertanam dan migration bernomor diterapkan saat startup |
+| **db** | Persistensi PostgreSQL (pgx); skema tertanam dan migrasi diterapkan saat startup |
 | **Supporting** | Proxy MITM perekam, gerbang persetujuan, pengayaan async, MCP/skill/memori/laporan |
 
 Untuk peta tingkat kode (alur eksekusi, trust boundary, keputusan) lihat
