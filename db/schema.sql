@@ -1636,9 +1636,14 @@ CREATE TABLE IF NOT EXISTS rsi_lesson_evidence (
     source_kind  TEXT NOT NULL,
     source_id    BIGINT NOT NULL,
     detail       TEXT NOT NULL DEFAULT '',
-    withdrawn_at TIMESTAMPTZ
+    withdrawn_at TIMESTAMPTZ,
+    -- The finding evidence_version this row was grounded on (0 for non-finding
+    -- sources). Lets staleness re-grounding detect when the ground moved; see
+    -- db/lessons.go and migration 0050.
+    grounded_evidence_version BIGINT NOT NULL DEFAULT 0
 );
 ALTER TABLE rsi_lesson_evidence ADD COLUMN IF NOT EXISTS withdrawn_at TIMESTAMPTZ;
+ALTER TABLE rsi_lesson_evidence ADD COLUMN IF NOT EXISTS grounded_evidence_version BIGINT NOT NULL DEFAULT 0;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_rsi_lesson_evidence_live
     ON rsi_lesson_evidence(lesson_id, source_kind, source_id)
     WHERE withdrawn_at IS NULL;

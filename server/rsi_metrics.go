@@ -30,6 +30,12 @@ func (s *Server) rsiMetrics(w http.ResponseWriter, r *http.Request) {
 		corpus[i] = lift.ArmFinding{Arm: row.Arm, Status: row.Status}
 	}
 	l := lift.Measure(corpus)
+	drift, err := s.m.PG().RSIGroundingSnapshot(r.Context())
+	if err != nil {
+		log.Printf("[rsi] grounding snapshot failed: %v", err)
+		writeErr(w, 500, "rsi grounding query failed")
+		return
+	}
 	writeJSON(w, 200, map[string]any{
 		"metrics": m,
 		"lift": map[string]any{
@@ -40,5 +46,6 @@ func (s *Server) rsiMetrics(w http.ResponseWriter, r *http.Request) {
 			"holdout_n":         l.HoldoutN,
 		},
 		"holdout_per_mille_configured": rsiHoldoutPerMille(),
+		"grounding":                    drift,
 	})
 }

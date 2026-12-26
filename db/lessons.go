@@ -196,17 +196,19 @@ func extractLessonsForTaskQ(ctx context.Context, q sqlExecQuerier, taskID int64)
 	// failed or stopped retest can carry a staged verdict that never finished.
 	// Buffer rows before writing so a single-connection *sql.Tx is never busy.
 	type findingRow struct {
-		findingID int64
-		vulnclass string
-		name      string
-		summary   string
-		severity  string
-		status    string
-		retestID  int64
-		verdict   string
+		findingID       int64
+		vulnclass       string
+		name            string
+		summary         string
+		severity        string
+		status          string
+		evidenceVersion int64
+		retestID        int64
+		verdict         string
 	}
 	rows, err := q.QueryContext(ctx, `
 		SELECT f.id, f.vulnclass, f.name, f.summary, `+normalizedSeveritySQL("f.severity")+`, f.status,
+		       f.evidence_version,
 		       COALESCE(r.id,0), COALESCE(r.verdict,'')
 		FROM findings f
 		LEFT JOIN LATERAL (
@@ -222,7 +224,7 @@ func extractLessonsForTaskQ(ctx context.Context, q sqlExecQuerier, taskID int64)
 	var findings []findingRow
 	for rows.Next() {
 		var fr findingRow
-		if err := rows.Scan(&fr.findingID, &fr.vulnclass, &fr.name, &fr.summary, &fr.severity, &fr.status, &fr.retestID, &fr.verdict); err != nil {
+		if err := rows.Scan(&fr.findingID, &fr.vulnclass, &fr.name, &fr.summary, &fr.severity, &fr.status, &fr.evidenceVersion, &fr.retestID, &fr.verdict); err != nil {
 			rows.Close()
 			return 0, err
 		}
@@ -236,8 +238,8 @@ func extractLessonsForTaskQ(ctx context.Context, q sqlExecQuerier, taskID int64)
 
 	touched := map[int64]bool{}
 	for _, fr := range findings {
-		findingID, vulnclass, name, summary, severity, status, retestID, verdict :=
-			fr.findingID, fr.vulnclass, fr.name, fr.summary, fr.severity, fr.status, fr.retestID, fr.verdict
+		findingID, vulnclass, name, summary, severity, status, evidenceVersion, retestID, verdict :=
+			fr.findingID, fr.vulnclass, fr.name, fr.summary, fr.severity, fr.status, fr.evidenceVersion, fr.retestID, fr.verdict
 		cue := lessonText(vulnclass, lessonCueMax)
 		if cue == "" {
 			cue = lessonText(name, lessonCueMax)
@@ -254,7 +256,13 @@ func extractLessonsForTaskQ(ctx context.Context, q sqlExecQuerier, taskID int64)
 		}
 		sourceDetail := fmt.Sprintf("finding #%d status=%s severity=%s", findingID, status, severity)
 
-		add := func(kind, action, sourceKind string, sourceID int64, detail string) error {
+		// groundedVersion is the finding evidence_version this evidence rests on,
+		// recorded so staleness re-grounding can tell when the ground has moved.
+		// It is 0 for non-finding sources (retest, dream), which the selection
+		// freshness check and the re-grounder treat as always current. A repeat
+		// extraction of a still-confirmed finding refreshes it to the new version
+		// on the live row — that is the re-validate half of re-grounding.
+		add := func(kind, action, sourceKind string, sourceID, groundedVersion int64, detail string) error {
 			action = lessonText(action, lessonActionMax)
 			if cue == "" || action == "" || sourceID == 0 {
 				return nil // evidence gate: no write without cue + action + source
@@ -265,11 +273,12 @@ func extractLessonsForTaskQ(ctx context.Context, q sqlExecQuerier, taskID int64)
 				return err
 			}
 			if _, err := q.ExecContext(ctx, `
-				INSERT INTO rsi_lesson_evidence(lesson_id,source_kind,source_id,detail)
-				VALUES($1,$2,$3,$4)
+				INSERT INTO rsi_lesson_evidence(lesson_id,source_kind,source_id,detail,grounded_evidence_version)
+				VALUES($1,$2,$3,$4,$5)
 				ON CONFLICT (lesson_id, source_kind, source_id) WHERE withdrawn_at IS NULL
-				DO UPDATE SET detail=EXCLUDED.detail`,
-				id, sourceKind, sourceID, lessonText(detail, lessonDetailMax)); err != nil {
+				DO UPDATE SET detail=EXCLUDED.detail,
+				              grounded_evidence_version=EXCLUDED.grounded_evidence_version`,
+				id, sourceKind, sourceID, lessonText(detail, lessonDetailMax), groundedVersion); err != nil {
 				return err
 			}
 			touched[id] = true
@@ -279,11 +288,11 @@ func extractLessonsForTaskQ(ctx context.Context, q sqlExecQuerier, taskID int64)
 		switch FindingDisposition(status) {
 		case DispositionConfirmed:
 			if write {
-				if err := add("positive", "Confirmed "+cue+": "+label, "finding", findingID, sourceDetail); err != nil {
+				if err := add("positive", "Confirmed "+cue+": "+label, "finding", findingID, evidenceVersion, sourceDetail); err != nil {
 					return 0, err
 				}
 				if retestID > 0 && verdict == "reproduced" {
-					if err := add("positive", "Reproduced "+cue+" on retest: "+label, "retest", retestID, "verdict=reproduced"); err != nil {
+					if err := add("positive", "Reproduced "+cue+" on retest: "+label, "retest", retestID, 0, "verdict=reproduced"); err != nil {
 						return 0, err
 					}
 				}
@@ -291,7 +300,7 @@ func extractLessonsForTaskQ(ctx context.Context, q sqlExecQuerier, taskID int64)
 				// nothing, and a negative disposition withdraws it below.
 				if retestID > 0 && (verdict == "fixed" || verdict == "inconclusive") {
 					if err := add("caution", "Recheck before reporting "+cue+": a prior retest was "+verdict,
-						"retest", retestID, "verdict="+verdict); err != nil {
+						"retest", retestID, 0, "verdict="+verdict); err != nil {
 						return 0, err
 					}
 				}
@@ -318,7 +327,7 @@ func extractLessonsForTaskQ(ctx context.Context, q sqlExecQuerier, taskID int64)
 				return 0, err
 			}
 			if write {
-				if err := add("negative", action, "finding", findingID, sourceDetail); err != nil {
+				if err := add("negative", action, "finding", findingID, evidenceVersion, sourceDetail); err != nil {
 					return 0, err
 				}
 			}
@@ -412,7 +421,8 @@ func retractLessonEvidenceQ(ctx context.Context, q sqlExecQuerier, sourceKind st
 	if err != nil {
 		return err
 	}
-	return retireLessonsIfEmptyQ(ctx, q, ids)
+	_, err = retireLessonsIfEmptyQ(ctx, q, ids)
+	return err
 }
 
 // retractFindingRetestEvidenceQ withdraws every retest of this finding from
@@ -436,7 +446,8 @@ func retractFindingRetestEvidenceQ(ctx context.Context, q sqlExecQuerier, findin
 	if err != nil {
 		return err
 	}
-	return retireLessonsIfEmptyQ(ctx, q, ids)
+	_, err = retireLessonsIfEmptyQ(ctx, q, ids)
+	return err
 }
 
 func collectLessonIDs(rows *sql.Rows) ([]int64, error) {
@@ -459,11 +470,14 @@ func collectLessonIDs(rows *sql.Rows) ([]int64, error) {
 	return ids, nil
 }
 
-func retireLessonsIfEmptyQ(ctx context.Context, q sqlExecQuerier, ids []int64) error {
+// retireLessonsIfEmptyQ retires every one of ids that now has no live evidence,
+// and returns how many it retired. A lesson already retired, or still holding a
+// live evidence row, is left alone.
+func retireLessonsIfEmptyQ(ctx context.Context, q sqlExecQuerier, ids []int64) (int, error) {
 	if len(ids) == 0 {
-		return nil
+		return 0, nil
 	}
-	_, err := q.ExecContext(ctx, `
+	rows, err := q.QueryContext(ctx, `
 		UPDATE rsi_lessons l
 		SET status='retired', updated_at=now()
 		WHERE l.id=ANY($1::bigint[])
@@ -471,8 +485,16 @@ func retireLessonsIfEmptyQ(ctx context.Context, q sqlExecQuerier, ids []int64) e
 		  AND NOT EXISTS (
 		      SELECT 1 FROM rsi_lesson_evidence e
 		      WHERE e.lesson_id=l.id AND e.withdrawn_at IS NULL
-		  )`, ids)
-	return err
+		  )
+		RETURNING l.id`, ids)
+	if err != nil {
+		return 0, err
+	}
+	retired, err := collectLessonIDs(rows)
+	if err != nil {
+		return 0, err
+	}
+	return len(retired), nil
 }
 
 // TaskLessons selects lessons visible to one task. A lesson with no company is
@@ -505,6 +527,24 @@ func (d *DB) TaskLessons(ctx context.Context, taskID int64, limit int) ([]Lesson
 		       ), '[]'::jsonb)
 		FROM rsi_lessons l
 		WHERE l.status <> 'retired'
+		  -- Staleness re-grounding: inject a lesson only while at least one live
+		  -- evidence row is still fresh. Non-finding evidence (retest, dream) is
+		  -- always fresh; finding evidence is fresh only while the finding still
+		  -- exists and its evidence_version matches what the row was grounded on.
+		  -- A lesson resting entirely on moved ground drops out until a later
+		  -- extraction re-grounds it (or the re-grounder retires it).
+		  AND EXISTS (
+		        SELECT 1 FROM rsi_lesson_evidence e
+		        WHERE e.lesson_id=l.id AND e.withdrawn_at IS NULL
+		          AND (
+		                e.source_kind <> 'finding'
+		             OR EXISTS (
+		                    SELECT 1 FROM findings f
+		                    WHERE f.id=e.source_id
+		                      AND f.evidence_version=e.grounded_evidence_version
+		                )
+		          )
+		      )
 		  AND (
 		        ($3::bool AND l.company_id IS NULL)
 		        OR l.company_id = ANY($1::bigint[])
