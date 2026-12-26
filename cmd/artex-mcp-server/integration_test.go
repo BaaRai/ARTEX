@@ -29,29 +29,25 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// TestValidFindingStatusesMatchDB guards against drift between the standalone
-// MCP binary's validFindingStatuses slice and db.ValidFindingStatus without
-// importing db into production main.go.
+// TestValidFindingStatusesMatchDB guards against drift (additions or removals)
+// between the standalone MCP binary's validFindingStatuses slice and
+// db.FindingStatuses() (the single source of truth used by db.ValidFindingStatus)
+// without importing db into production main.go.
 func TestValidFindingStatusesMatchDB(t *testing.T) {
 	t.Parallel()
-	dbStatuses := []string{
-		db.FindingPending,
-		db.FindingInProgress,
-		db.FindingConfirmed,
-		db.FindingResolved,
-		db.FindingFixed,
-		db.FindingFalsePositive,
-		db.FindingIgnored,
-		db.FindingDuplicate,
-		db.FindingRiskAccepted,
-	}
-	if !slices.Equal(validFindingStatuses, dbStatuses) {
-		t.Fatalf("validFindingStatuses = %v, want %v", validFindingStatuses, dbStatuses)
+	want := db.FindingStatuses()
+	if !slices.Equal(validFindingStatuses, want) {
+		t.Fatalf("validFindingStatuses = %v, want %v", validFindingStatuses, want)
 	}
 	for _, s := range validFindingStatuses {
 		if !db.ValidFindingStatus(s) {
 			t.Errorf("db.ValidFindingStatus(%q) = false, want true", s)
 		}
+	}
+	// Verify FindingStatuses returns a defensive copy that cannot mutate db validation.
+	want[0] = "mutated_status"
+	if !db.ValidFindingStatus(db.FindingPending) || db.ValidFindingStatus("mutated_status") {
+		t.Fatal("mutating db.FindingStatuses() affected db.ValidFindingStatus")
 	}
 }
 

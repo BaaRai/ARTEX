@@ -266,7 +266,7 @@ func newMCPServer(client *apiClient) *mcpServer {
 			},
 			{
 				Name:        "artex_set_finding_status",
-				Description: "Update the triage status of a standalone vulnerability finding (PATCH /api/exploration/findings/{id}). Updates the finding row, mirrors the status onto its originating exploration node, and registers a status-change notification when changed. Setting false_positive, duplicate, or ignored excludes the finding from generated reports and reopens any task goal proved solely by it; fixed and risk_accepted keep it counted as a valid finding.",
+				Description: "Update the triage status of a standalone vulnerability finding (PATCH /api/exploration/findings/{id}). Updates the finding row and mirrors the status onto its originating exploration node in one transaction, with best-effort status-change notification registration. Setting false_positive, duplicate, or ignored excludes the finding from generated reports and reopens any task goal proved solely by it; fixed and risk_accepted keep it counted as a valid finding.",
 				InputSchema: obj(map[string]any{
 					"finding_id": str("numeric standalone finding ID"),
 					"status": map[string]any{
