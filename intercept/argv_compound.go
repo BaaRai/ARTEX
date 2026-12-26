@@ -2522,7 +2522,15 @@ func stripOneWrapperCandidates(prog string, args []callWord) (out [][]callWord, 
 				case strings.IndexByte(spec.shortOptAtt, ch) >= 0:
 					j = len(flags)
 				case strings.IndexByte(spec.shortOptAmb, ch) >= 0:
-					if j+1 < len(flags) {
+					if prog == "screen" && (ch == 'r' || ch == 'x') {
+						// Screen's r and x take an optional
+						// operand from the next word, never
+						// an attached value, and the rest of
+						// the cluster still parses: -rXls
+						// reaches the listing mode instead
+						// of swallowing it.
+						ambiguousNext = true
+					} else if j+1 < len(flags) {
 						// Attached value (e.g. -l5) consumes the rest of this token.
 						j = len(flags)
 					} else {
@@ -2531,7 +2539,15 @@ func stripOneWrapperCandidates(prog string, args []callWord) (out [][]callWord, 
 						ambiguousNext = true
 					}
 				case strings.IndexByte(spec.shortArg, ch) >= 0:
-					if j+1 < len(flags) {
+					// Screen takes -t's title from the next
+					// word even when flag letters follow t in
+					// this token, and those letters still
+					// parse: -tX sets remote mode, and the
+					// letters in -ttitle are flags, so the
+					// word after it is the title. The other
+					// screen shortArg flags keep the attached
+					// form.
+					if j+1 < len(flags) && !(prog == "screen" && ch == 't') {
 						j = len(flags)
 					} else {
 						if i+1 >= len(args) {
@@ -2697,8 +2713,11 @@ func screenExecCandidates(operands []callWord, start int, add func(cand []callWo
 // -ls, -list and -wipe are ignored options rather than listing modes,
 // -S and -Logfile take no value, and an unknown option is skipped with
 // a message. The -t, -T and -h options take a value, attached or in
-// the next word; a word starting -- ends the options; a bare number
-// (optionally number:title) after the options is the window number.
+// the next word; a word starting -- ends the options. The first word
+// after the options goes through IsNumColon, which truncates it at
+// its final colon: digits there (2, or 2:title) make it the window
+// number, and when the check fails the truncation stands, so rm:label
+// runs rm and 2:job:part runs 2:job with the next word as argument.
 // start is the position of operands in the original argument list,
 // used only to key the candidate for deduplication.
 func screenInternalCandidates(operands []callWord, start int, add func(cand []callWord, key int)) {
@@ -2723,19 +2742,41 @@ func screenInternalCandidates(operands []callWord, start int, add func(cand []ca
 		}
 		i++
 	}
-	if i < len(operands) && operands[i].Literal && isScreenWindowNumber(operands[i].Value) {
-		i++
+	if i < len(operands) && operands[i].Literal {
+		processed, isWindow := screenWindowOperand(operands[i].Value)
+		switch {
+		case isWindow:
+			i++
+		case processed != operands[i].Value:
+			// Emit the truncated command word in a fresh
+			// slice: the shared argument slice keeps the
+			// operand as written. The negated key keeps
+			// this rewritten candidate from colliding
+			// with a suffix candidate at the same spot.
+			cand := make([]callWord, 0, len(operands)-i)
+			cand = append(cand, callWord{Value: processed, Literal: true})
+			cand = append(cand, operands[i+1:]...)
+			add(cand, -(start+i)-1)
+			return
+		}
 	}
 	if i < len(operands) {
 		add(operands[i:], start+i)
 	}
 }
 
-// isScreenWindowNumber reports whether s is a window number for the
-// internal screen command: digits, optionally followed by :title.
-func isScreenWindowNumber(s string) bool {
-	num, _, _ := strings.Cut(s, ":")
-	return isAllDigits(num)
+// screenWindowOperand applies screen's IsNumColon to the first operand
+// of the internal screen command: it truncates s at its final colon
+// and reports the truncated word plus whether screen consumes it as a
+// window number (digits, optionally followed by :title in the word as
+// written). The truncation stands either way, so a non-numeric result
+// is the command screen runs.
+func screenWindowOperand(s string) (processed string, isWindow bool) {
+	processed = s
+	if idx := strings.LastIndexByte(s, ':'); idx >= 0 {
+		processed = s[:idx]
+	}
+	return processed, isAllDigits(processed)
 }
 
 func optAmbMayConsume(prog string, next callWord) bool {

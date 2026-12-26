@@ -71,6 +71,17 @@ func TestArgvDenyRuleUnwrapsSimpleLaunchers(t *testing.T) {
 		`screen -S work -X exec '|' rm -rf /tmp/x`,
 		`screen -S work -X exec !rm -rf /tmp/x`,
 		`screen -S work -X exec :::rm -rf /tmp/x`,
+		// Screen takes -t's title from the next word even when flag
+		// letters follow t in the same token: X still sets remote
+		// mode and title is the value, so exec launches rm.
+		`screen -S work -X -tX title exec rm -rf /tmp/x`,
+		// IsNumColon truncates the internal screen operand at its
+		// final colon before the numeric check, and the truncation
+		// stands when the check fails, so rm:label launches rm.
+		`screen -X screen rm:label -rf /tmp/x`,
+		// A number:title operand is still a window number, split
+		// at the final colon, so the command after it launches.
+		`screen -S work -X screen 2:title rm -rf /tmp/x`,
 	} {
 		dec, ok := matchSingleArgvRule("deny", `["rm"]`, "Bash", bashInput(cmd))
 		if !ok || dec.Action != "deny" {
@@ -124,6 +135,15 @@ func TestArgvDenyRuleUnwrapsSimpleLaunchers(t *testing.T) {
 		// only its argument.
 		`screen -S work -X screen -S work rm`,
 		`screen -S work -X screen -Logfile screen.log rm`,
+		// -t takes the next word as its title even with letters
+		// attached, so rm here is the title and nothing launches.
+		`screen -ttitle rm`,
+		// The window operand splits at the final colon: 2:job is
+		// not numeric, so it is the command and rm its argument.
+		`screen -S work -X screen 2:job:part rm`,
+		// r takes an optional next-word operand and the rest of
+		// the cluster still parses, so -rXls lists and runs nothing.
+		`screen -rXls rm`,
 	} {
 		if dec, ok := matchSingleArgvRule("deny", `["rm"]`, "Bash", bashInput(cmd)); ok {
 			t.Errorf("deny rm on %q: got %s, want no match", cmd, dec.Action)
