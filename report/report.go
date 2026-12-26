@@ -167,35 +167,11 @@ func writeFindingSummary(b *strings.Builder, name, summary string, single bool) 
 	if summary == headingName(name) {
 		return
 	}
-	if summary == name {
-		// The heading shows this text with the markers headingName drops and any
-		// part it had to cut, so the full text is kept here. Render its markers
-		// literally: a name like "## Confirmed by operator" must not start a
-		// heading of its own in the exported report.
-		summary = escapeHeadingMarkers(summary)
-	}
+	summary = keepSummaryInSection(summary, summary == name)
 	if single {
 		b.WriteString("## Summary\n\n")
 	}
 	fmt.Fprintf(b, "%s\n\n", nz(summary, "_No summary provided._"))
-}
-
-// escapeHeadingMarkers escapes the heading and quote markers at the start of
-// each line, so text that repeats a finding's name cannot add structure to the
-// report.
-func escapeHeadingMarkers(s string) string {
-	lines := strings.Split(s, "\n")
-	for i, line := range lines {
-		trimmed := strings.TrimLeft(line, " ")
-		if trimmed == "" {
-			continue
-		}
-		if c := trimmed[0]; c == '#' || c == '>' {
-			escaped := strings.ReplaceAll(trimmed, string(c), `\`+string(c))
-			lines[i] = line[:len(line)-len(trimmed)] + escaped
-		}
-	}
-	return strings.Join(lines, "\n")
 }
 
 func reportTime(t time.Time) string {
@@ -208,8 +184,8 @@ func reportTime(t time.Time) string {
 // Markdown renders the report.
 func Markdown(in Input) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# Penetration Test Report — %s\n\n", nz(in.Title, "Unnamed task"))
-	fmt.Fprintf(&b, "- **Task goal**: %s\n", nz(in.Goal, "(unspecified)"))
+	fmt.Fprintf(&b, "# Penetration Test Report — %s\n\n", nz(oneLine(in.Title), "Unnamed task"))
+	fmt.Fprintf(&b, "- **Task goal**: %s\n", nz(oneLine(in.Goal), "(unspecified)"))
 	fmt.Fprintf(&b, "- **Generated at**: %s\n\n", reportTime(in.GeneratedAt))
 
 	// A finding triaged as false positive, duplicate or ignored is not a
@@ -255,7 +231,7 @@ func Markdown(in Input) string {
 		if i > 0 {
 			b.WriteString(", ")
 		}
-		fmt.Fprintf(&b, "%s %d", t, in.AssetCounts[t])
+		fmt.Fprintf(&b, "%s %d", oneLine(t), in.AssetCounts[t])
 	}
 	b.WriteString("\n\n")
 	if len(fs) > 0 {
@@ -277,7 +253,7 @@ func Markdown(in Input) string {
 			name := nz(f.Name, nz(f.VulnClass, "Uncategorized"))
 			fmt.Fprintf(&b, "### %d. %s\n\n", i+1, findingHeading(db.NormalizeSeverity(f.Severity), name))
 			writeFindingSummary(&b, name, f.Summary, false)
-			fmt.Fprintf(&b, "- **Status**: %s\n\n", nz(f.Status, "Not recorded"))
+			fmt.Fprintf(&b, "- **Status**: %s\n\n", nz(oneLine(f.Status), "Not recorded"))
 			writeAssessment(&b, f.Q, f.PoC, "####", true)
 			b.WriteString(staleReportNotice(f.Q.ReportStale()))
 			// Reindent after the cap so the parse is bounded by reportMaxReportBytes.
@@ -289,7 +265,7 @@ func Markdown(in Input) string {
 	if c := in.Coverage; c != nil {
 		fmt.Fprintf(&b, "## Coverage gaps\n\n")
 		if c.Completeness != nil {
-			fmt.Fprintf(&b, "- **Completeness**: %s. %s\n", c.Completeness.State, c.Completeness.Caveat)
+			fmt.Fprintf(&b, "- **Completeness**: %s. %s\n", oneLine(c.Completeness.State), oneLine(c.Completeness.Caveat))
 		}
 		fmt.Fprintf(&b, "- Ledger entries: %d, open gaps: %d\n", len(c.Entries), len(c.Gaps))
 		for i, g := range c.Gaps {
@@ -297,7 +273,7 @@ func Markdown(in Input) string {
 				fmt.Fprintf(&b, "- and %d more (see the coverage API)\n", len(c.Gaps)-reportMaxGaps)
 				break
 			}
-			fmt.Fprintf(&b, "- %s\n", g)
+			fmt.Fprintf(&b, "- %s\n", oneLine(g.String()))
 		}
 		b.WriteString("\n")
 	}
