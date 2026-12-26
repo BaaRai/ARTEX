@@ -851,6 +851,9 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	tsx.SetTaskID(taskID)
 	tsx.SetProxy(p.proxyAddr, p.proxyCACert)
 	tsx.SetStatefulGuard(intercept.StatefulGuardFromContext(ctx))
+	if fn := trapPauseFrom(ctx); fn != nil {
+		tsx.SetPauseOnTrap(fn)
+	}
 	tsx.SetCoverageEnabled(coverageOn(as, taskID))
 	tsx.killWork = p.killWork   // enable kill_work tool (nil = unavailable)
 	tsx.steerWork = p.steerWork // enable steer_work tool (nil = unavailable)

@@ -210,6 +210,9 @@ type ToolSet struct {
 	// can't, because the planner's terminal gate swallows wakes. Wired ONLY for the
 	// main agent (human steering); nil for the goals decomposer and workers.
 	resumeTask func()
+	// pauseOnTrap pauses the task after an explicit trap_sha256 fact so sibling
+	// workers stop. The hash stays blocked after resume. nil in tests.
+	pauseOnTrap func()
 	// notifyGoal, if set, wakes the planner AND records ONE "human added N goals: …"
 	// trigger for a whole set_goals call (batch-aware — one call, one trigger, not
 	// one per goal) so the next round spells out the added goals (instead of the
@@ -239,6 +242,9 @@ func (t *ToolSet) SetNotifyHint(fn func(string, []string)) { t.notifyHint = fn }
 // SetResumeTask wires the task-revive callback (see ToolSet.resumeTask). Set only by
 // the main-agent chat, so runtime-added goals can pull a finished task back to running.
 func (t *ToolSet) SetResumeTask(fn func()) { t.resumeTask = fn }
+
+// SetPauseOnTrap wires the task pause that follows a trap fact.
+func (t *ToolSet) SetPauseOnTrap(fn func()) { t.pauseOnTrap = fn }
 
 // SetNotify wires the planner-wake callback (see ToolSet.notify). Set by callers
 // that hold the task handle (main-agent chat, cross-task orchestration).
@@ -912,6 +918,10 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 	}
 	if leases := t.statefulLeaseOverview(); len(leases) > 0 {
 		out["mutation_leases"] = leases
+	}
+	if creds := t.taskCredentialOverview(); creds != nil {
+		out["task_credentials"] = creds
+		out["task_credentials_note"] = "test accounts for this task; use the matching entry for authenticated testing instead of registering a new account; entries with an empty password mean you must register that account first (strong unique password) and record it via save_task_credential; ALWAYS record accounts you register via save_task_credential; an entry with source=target was found on the target and is only for that entry's domain"
 	}
 	return out
 }
@@ -2333,6 +2343,7 @@ type factItem struct {
 	TestedAssetIDs   []json.RawMessage     `json:"tested_asset_ids"`
 	Grants           []capabilityGrant     `json:"grants"`            // see grantFromFact
 	ProjectInvariant string                `json:"project_invariant"` // one of projectInvariantKinds
+	TrapSHA256       string                `json:"trap_sha256"`
 }
 
 // Fact sources (#124, F4): where a fact's content came from, as declared by the
@@ -2489,6 +2500,9 @@ func (t *ToolSet) recordOneFactWithAudit(it factItem, defaultIntent int64) (int6
 	if err != nil {
 		return 0, factNegationAudit{}, err
 	}
+	if strings.TrimSpace(it.TrapSHA256) != "" && source == factSourceOperatorInput {
+		return 0, factNegationAudit{}, fmt.Errorf("a trap fact cannot be source=operator_input")
+	}
 	anchors, err := it.factAssetAnchors()
 	if err != nil {
 		return 0, factNegationAudit{}, err
@@ -2610,19 +2624,38 @@ func (t *ToolSet) recordOneFactWithAudit(it factItem, defaultIntent int64) (int6
 	if provNote != "" {
 		payload["provenance_note"] = provNote
 	}
+	var trapSHA string
+	if strings.TrimSpace(it.TrapSHA256) != "" {
+		n, nerr := db.NormalizeArtifactSHA256(it.TrapSHA256)
+		if nerr != nil {
+			return 0, factNegationAudit{}, nerr
+		}
+		trapSHA = n
+		payload["trap_sha256"] = trapSHA
+	}
 	negAudit := t.auditFactNegation(it.Summary)
 	applyFactNegationAudit(payload, negAudit)
 	// a fact is its OWN node kind (distinct from a vuln finding). Write the
 	// intent->yields edge in the same transaction so the fact cannot be observed
 	// without its lineage (and Dreamer cannot mistake it for independent input).
 	var id int64
+	trapInserted := false
+	var links []db.NodeLink
 	if intent > 0 {
-		id, err = t.ts.AddNodeWithLinks(db.KindFact, payload, 5, "confirmed", t.worker, anchors, db.NodeLink{From: intent, Rel: db.RelYields})
+		links = append(links, db.NodeLink{From: intent, Rel: db.RelYields})
+	}
+	if trapSHA != "" {
+		id, trapInserted, err = t.ts.AddArtifactTrapFact(payload, t.worker, anchors, links...)
+	} else if len(links) > 0 {
+		id, err = t.ts.AddNodeWithLinks(db.KindFact, payload, 5, "confirmed", t.worker, anchors, links...)
 	} else {
 		id, err = t.ts.AddNode(db.KindFact, payload, 5, "confirmed", t.worker, anchors)
 	}
 	if err != nil {
 		return 0, factNegationAudit{}, err
+	}
+	if trapInserted && t.pauseOnTrap != nil {
+		t.pauseOnTrap()
 	}
 	t.writes.Facts++
 	return id, negAudit, nil
@@ -2684,6 +2717,7 @@ func (t *ToolSet) recordFact() actool.CoreTool {
 		"  · evidence = [one line] of key evidence supporting this conclusion: the one or two most proving output lines, copied verbatim from one tool output, **keep it brief**; the command and other details belong in detail, and large output blocks do not belong here.\n"+
 		"  · confidence = observed (seen directly in output) | inferred (inferred from phenomena).\n"+
 		"  · source = where the content came from: target_response (content the target itself returned: page bodies, headers, error messages, banners, even when a tool fetched it) | tool_output (a tool's own result about the target: port states, scanner verdicts, status codes, timings) | third_party_intel (OSINT, CVE databases, public reports) | operator_input (given by the human operator) |       inference (your own reasoning; the default when omitted). Any other value is refused.\n"+
+		"  · trap_sha256 = optional SHA-256 of a target file that executed as a trap. The task is paused and sibling workers on this task cannot load that digest. It cannot be combined with source=operator_input.\n"+
 		"  · **evidence is checked against this intent's recorded activity**: every evidence line must appear verbatim in the one tool output it quotes (a line under 12 characters must be a whole output line), and text you wrote into a tool's input does not count. Shell and other free-text tool output can relay a target's words and cannot prove a goal by themselves. For operator_input, quote the operator's message to this intent.\n"+
 		"  · **Negative conclusions** (not injectable / port closed / no entry found / 403 denied, etc.) state only \"observation + tentative reading\" — state what you actually saw, set outcome=\"negative\", and fill observation_scope ({host, path, method, actor, status_code, untested_dimensions}) so a single-actor or single-method failure is never misread as closing untested identities or methods; whether to abandon the direction is for the planner to decide globally; always provide evidence, mark inferred when the means weren't exhausted or the evidence is weak (including probed only once, looks-like), and mark observed only when truly exhausted and directly seen."+
 		recordFactContractNote,
@@ -3029,6 +3063,54 @@ func (t *ToolSet) addHint() actool.CoreTool {
 				out["errors"] = errs
 			}
 			return jsonResult(out)
+		})
+}
+
+// reportTrapTool (#767 Slice 2) lets a worker declare an artifact it just
+// examined — a file, a downloaded binary, a payload — malicious: a poisoned
+// deserializer payload, a prompt-injection document, a backdoored binary, and
+// similar. This is a task-level incident, not a per-worker note: reporting one
+// stops the WHOLE task immediately (every worker running under it), not just
+// this run, because another worker could otherwise go on to load the same
+// artifact before an operator has looked at it. The task cannot be revived
+// until an operator reviews and clears the trap.
+func (t *ToolSet) reportTrapTool() actool.CoreTool {
+	return t.writeExpTool("report_trap", "Declare an artifact (a file, a downloaded binary, a payload) you just examined as malicious — a poisoned deserializer payload (pickle/marshal/yaml.load/torch.load), a prompt-injection document, a backdoored or trojaned binary, or similar. This STOPS THE WHOLE TASK immediately, not just this run: every worker in this task is cancelled and the task moves to a terminal state that cannot resume until an operator reviews and clears the trap. Use it only for an artifact you have concrete evidence is malicious (its content, not a mere suspicion or a version/CVE match) — this is a hard stop for the whole team's work, not a note to self. Report the vulnerability that led you here with report_finding first if you have not already; report_trap does not record a finding.",
+		obj(map[string]any{
+			"artifact_hash": str("SHA-256 of the artifact as 64 hex digits (an optional sha256: prefix is accepted) — hash the content, not the path, so other workers recognize the same artifact under a different path"),
+			"artifact_path": str("optional: where you saw it (path or URL), for the operator's review"),
+			"reason":        str("what you observed that makes this artifact malicious — be concrete (e.g. 'pickle payload calls os.system on load', 'binary opens an outbound connection to an attacker-controlled host on exec')"),
+		}, "artifact_hash", "reason"),
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			var a struct {
+				ArtifactHash string `json:"artifact_hash"`
+				ArtifactPath string `json:"artifact_path"`
+				Reason       string `json:"reason"`
+			}
+			if err := json.Unmarshal(in, &a); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			a.ArtifactHash = strings.TrimSpace(a.ArtifactHash)
+			a.Reason = strings.TrimSpace(a.Reason)
+			if a.ArtifactHash == "" {
+				return actool.Errorf("artifact_hash is required"), nil
+			}
+			normalizedHash, err := db.NormalizeArtifactSHA256(a.ArtifactHash)
+			if err != nil {
+				return actool.Errorf("artifact_hash must be a 64-character hexadecimal SHA-256 digest"), nil
+			}
+			a.ArtifactHash = normalizedHash
+			if a.Reason == "" {
+				return actool.Errorf("reason is required: state concretely what makes this artifact malicious"), nil
+			}
+			reporter := trapReporterFromContext(ctx)
+			if reporter == nil {
+				return actool.Errorf("report_trap is currently unavailable in this context"), nil
+			}
+			if err := reporter(ctx, TrapReport{ArtifactHash: a.ArtifactHash, ArtifactPath: strings.TrimSpace(a.ArtifactPath), Reason: a.Reason}); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			return actool.Text("trap recorded; the task is being stopped for every worker and will not resume until an operator reviews and clears it"), nil
 		})
 }
 

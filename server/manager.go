@@ -1929,6 +1929,10 @@ func (m *Manager) taskHasUnresolvedArchive(id int64) (bool, error) {
 // of silently clearing the newer pause. A task with an unresolved archive
 // job is likewise fenced out (see taskHasUnresolvedArchive).
 func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued bool, mode string, preservePosition, requireOpenGoal, expectedPaused bool) error {
+	return m.applyTaskAdmission(id, expectedStatus, status, queued, mode, preservePosition, expectedPaused, admissionChecks{requireOpenGoal: requireOpenGoal})
+}
+
+func (m *Manager) applyTaskAdmission(id, expectedStatus, status string, queued bool, mode string, preservePosition, expectedPaused bool, checks admissionChecks) error {
 	m.taskStateMu.Lock()
 	defer m.taskStateMu.Unlock()
 	n, err := strconv.ParseInt(id, 10, 64)
@@ -1980,7 +1984,17 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 	        ELSE end_reason
 	    END
 	WHERE id=$1 AND deleted_at IS NULL AND status=$6
-	  AND (NOT paused OR $8)
+	  AND ($2 IN ('done','failed','timeout') OR NOT EXISTS (
+	      SELECT 1 FROM task_traps WHERE task_id=$1 AND NOT cleared
+	  ))
+	  -- A reviewed hash can lift its own persisted pause even if the
+	  -- lifecycle mirror is stale. It cannot clear a different fact.
+	  AND (NOT paused OR $8 OR EXISTS (
+	      SELECT 1 FROM task_artifact_traps WHERE task_id=$1 AND fact_origin AND sha256=$10
+	  ))
+	  AND (NOT paused OR $9 OR NOT EXISTS (
+	      SELECT 1 FROM task_artifact_traps WHERE task_id=$1 AND fact_origin AND sha256<>$10
+	  ))
 	  AND (NOT $7 OR EXISTS (SELECT 1 FROM exploration_nodes g
 	                         WHERE g.exploration_id = tasks.exploration_id
 	                           AND g.kind = 'goal' AND g.state = 'open'))
@@ -1993,42 +2007,44 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 
 	var queuedAt, completedAt, firstRunAt, deadlineAt sql.NullTime
 	var committedMode string
-	revive := isTerminalStatus(expectedStatus) && !isTerminalStatus(status)
-	if revive {
-		tx, err := m.pg.Begin()
+	queryRow := m.pg.QueryRow
+	var tx *sql.Tx
+	if isTerminalStatus(expectedStatus) && !isTerminalStatus(status) {
+		tx, err = m.pg.Begin()
 		if err != nil {
 			return err
 		}
 		defer tx.Rollback() //nolint:errcheck
-		err = tx.QueryRow(admitSQL, n, status, queued, mode, preservePosition, expectedStatus, requireOpenGoal, expectedPaused).
-			Scan(&queuedAt, &committedMode, &completedAt, &firstRunAt, &deadlineAt)
-		if errors.Is(err, sql.ErrNoRows) {
-			if fenced, fenceErr := m.taskHasUnresolvedArchive(n); fenceErr == nil && fenced {
-				return fmt.Errorf("task %s has an unresolved archive operation and cannot run until it is recovered", id)
+		queryRow = tx.QueryRow
+	}
+	err = queryRow(admitSQL, n, status, queued, mode, preservePosition, expectedStatus, checks.requireOpenGoal, expectedPaused, checks.requirePaused, checks.clearedTrapHash).
+		Scan(&queuedAt, &committedMode, &completedAt, &firstRunAt, &deadlineAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		// The rejection checks below need a free connection, even with a pool of one.
+		if tx != nil {
+			_ = tx.Rollback()
+		}
+		if fenced, fenceErr := m.taskHasUnresolvedArchive(n); fenceErr == nil && fenced {
+			return fmt.Errorf("task %s has an unresolved archive operation and cannot run until it is recovered", id)
+		}
+		if paused, _ := m.pg.TaskHasFactArtifactTrap(n); paused && !checks.requirePaused {
+			if checks.clearedTrapHash != "" {
+				return fmt.Errorf("task %s has a separate fact-backed artifact pause that was not reviewed by this clearance", id)
 			}
-			return fmt.Errorf("task %s lifecycle changed before admission (expected status %q, expected paused %v)", id, expectedStatus, expectedPaused)
+			return fmt.Errorf("task %s is paused by an artifact trap and requires explicit operator resume", id)
 		}
-		if err != nil {
-			return err
-		}
+		return fmt.Errorf("task %s lifecycle changed before admission (expected status %q, expected paused %v)", id, expectedStatus, expectedPaused)
+	}
+	if err != nil {
+		return err
+	}
+	if tx != nil {
 		// Reviving a terminal task restarts coverage epochs atomically with the
 		// status transition so a failed reset can never resume stale epoch bounds.
 		if err := pgdb.ResetCoverageEpochsTx(tx, n); err != nil {
 			return fmt.Errorf("reset coverage epochs for task %s: %w", id, err)
 		}
 		if err := tx.Commit(); err != nil {
-			return err
-		}
-	} else {
-		err = m.pg.QueryRow(admitSQL, n, status, queued, mode, preservePosition, expectedStatus, requireOpenGoal, expectedPaused).
-			Scan(&queuedAt, &committedMode, &completedAt, &firstRunAt, &deadlineAt)
-		if errors.Is(err, sql.ErrNoRows) {
-			if fenced, fenceErr := m.taskHasUnresolvedArchive(n); fenceErr == nil && fenced {
-				return fmt.Errorf("task %s has an unresolved archive operation and cannot run until it is recovered", id)
-			}
-			return fmt.Errorf("task %s lifecycle changed before admission (expected status %q, expected paused %v)", id, expectedStatus, expectedPaused)
-		}
-		if err != nil {
 			return err
 		}
 	}
@@ -2242,6 +2258,74 @@ func (m *Manager) SetTaskStatusGuarded(id, status, endReason string) (won bool, 
 	return true, nil
 }
 
+// NoteTrapTerminal reflects a trap stop that the database already committed.
+// RecordTaskTrapAndStop writes the row; this only updates memory, lessons, and
+// the terminal hook. It does not write the database again.
+func (m *Manager) NoteTrapTerminal(id string) {
+	if m == nil {
+		return
+	}
+	m.taskStateMu.Lock()
+	defer m.taskStateMu.Unlock()
+	m.mu.Lock()
+	if t := m.tasks[id]; t != nil {
+		t.updateLifecycle(func(state *taskLifecycleState) {
+			state.Status = "timeout"
+			if state.CompletedAt == 0 {
+				state.CompletedAt = time.Now().Unix()
+			}
+		})
+	}
+	m.mu.Unlock()
+	if n, err := strconv.ParseInt(id, 10, 64); err == nil {
+		m.extractLessons(n)
+	}
+	m.notifyTerminal(id)
+}
+
+// RecordTaskTrapAndStop serializes the trap transaction with every lifecycle
+// writer that uses taskStateMu. The database terminal transition and the
+// in-memory mirror therefore cannot be split by a planner SetTaskStatus call.
+func (m *Manager) RecordTaskTrapAndStop(id string, artifactHash, artifactPath, reason, reportedBy string, factNodeID *int64) (bool, error) {
+	m.taskStateMu.Lock()
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		m.taskStateMu.Unlock()
+		return false, err
+	}
+	_, stopped, err := m.pg.RecordTaskTrapAndStop(n, artifactHash, artifactPath, reason, reportedBy, factNodeID)
+	if err != nil {
+		m.taskStateMu.Unlock()
+		return false, err
+	}
+	if stopped {
+		m.mu.Lock()
+		if t := m.tasks[id]; t != nil {
+			t.updateLifecycle(func(state *taskLifecycleState) {
+				state.Status = "timeout"
+				if state.CompletedAt == 0 {
+					state.CompletedAt = time.Now().Unix()
+				}
+			})
+		}
+		m.mu.Unlock()
+	}
+	m.taskStateMu.Unlock()
+	return stopped, nil
+}
+
+// PostprocessTaskTrapTerminal runs terminal side effects after the engine has
+// installed trap containment and cancelled existing runs.
+func (m *Manager) PostprocessTaskTrapTerminal(id string) {
+	if m == nil {
+		return
+	}
+	if taskID, err := strconv.ParseInt(id, 10, 64); err == nil {
+		m.extractLessons(taskID)
+	}
+	m.notifyTerminal(id)
+}
+
 // SetTaskStatus persists a task's lifecycle status (e.g. "done") and reflects it
 // on the in-memory handle so the derived DTO status shows it without a reload.
 func (m *Manager) SetTaskStatus(id, status string) error {
@@ -2250,6 +2334,13 @@ func (m *Manager) SetTaskStatus(id, status string) error {
 	n, err := strconv.ParseInt(id, 10, 64)
 	if err != nil {
 		return err
+	}
+	pending, err := m.pg.TaskTrapPending(n)
+	if err != nil {
+		return err
+	}
+	if pending {
+		return fmt.Errorf("task %s has a pending trap and its terminal status cannot be overwritten", id)
 	}
 	if err := m.pg.SetStatus(n, status); err != nil {
 		return err

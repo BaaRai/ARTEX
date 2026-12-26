@@ -140,14 +140,20 @@ type Engine struct {
 	// quiet-mode (#79): open-goal fingerprint recorded at the end of the last
 	// completed planning round, per task. Edge-triggered rounds are skipped
 	// while it is unchanged and work is still in flight.
-	goalFP       sync.Map // taskID -> string (sorted open-goal ids joined)
-	planSeen     sync.Map // taskID -> int64, newest node when the last completed round started
-	paused       sync.Map // taskID -> bool, user-paused (planner + workers idle but loops alive)
-	deleting     sync.Map // taskID -> bool, delete barrier (no new task-owned writes)
-	killDataDir  string
-	killExecPriv ExecPrivilege
-	localCleanup func(string, ExecPrivilege) error
-	dropCnt      sync.Map // taskID -> *int64, running count of dropped (unpersistable) activity records
+	goalFP             sync.Map // taskID -> string (sorted open-goal ids joined)
+	planSeen           sync.Map // taskID -> int64, newest node when the last completed round started
+	paused             sync.Map // taskID -> bool, user-paused (planner + workers idle but loops alive)
+	trapHold           sync.Map // taskID -> bool, pending report_trap or unreadable trap state
+	trapContainMu      sync.Map // taskID -> *sync.Mutex, report containment and clearance barrier
+	trapContainWaiters sync.Map // taskID -> *atomic.Int64, reports blocked on that barrier
+	trapStopping       sync.Map // taskID -> bool, report_trap stop barrier before settling
+	deleting           sync.Map // taskID -> bool, delete barrier (no new task-owned writes)
+	killDataDir        string
+	killExecPriv       ExecPrivilege
+	localCleanup       func(string, ExecPrivilege) error
+	cancelTaskChat     func(string, error)                          // independent main-agent turn; set by Server
+	artifactTrapPause  func(context.Context, *Task) context.Context // set by Server
+	dropCnt            sync.Map                                     // taskID -> *int64, running count of dropped (unpersistable) activity records
 
 	// deleteMu makes installing the delete barrier atomic with registering a new
 	// task operation. Once BeginDelete returns, every admitted writer is reflected
@@ -251,15 +257,17 @@ func (e *Engine) SetSandbox(client SandboxClient, mode, dataDir string) {
 	e.sandboxDataDir = dataDir
 }
 
-func (e *Engine) killSandboxTask(taskID string) {
+func (e *Engine) killSandboxTask(taskID string) error {
 	if e.sandboxClient == nil || e.sandboxMode != sandbox.ModeRequired {
-		return
+		return nil
 	}
 	kctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if _, err := e.sandboxClient.Kill(kctx, taskID); err != nil && !errors.Is(err, sandbox.ErrNotFound) {
 		log.Printf("[sandbox] kill task %s: %v", taskID, err)
+		return err
 	}
+	return nil
 }
 
 func (e *Engine) withBashLoopHooks(ctx context.Context) context.Context {
@@ -329,8 +337,7 @@ func (e *Engine) pause(taskID string, cause error) error {
 	e.paused.Store(taskID, true)
 	e.cancelExec(taskID, cause)
 	if e.sandboxMode == sandbox.ModeRequired {
-		e.killSandboxTask(taskID)
-		return nil
+		return e.killSandboxTask(taskID)
 	}
 	return e.killLocalTask(taskID)
 }
@@ -510,6 +517,10 @@ func (e *Engine) StopTask(taskID string) {
 	e.clearPendingCost(taskID)
 	e.clearUnpricedWarnings(taskID)
 	e.timeoutMu.Delete(taskID)
+	e.trapHold.Delete(taskID)
+	e.trapStopping.Delete(taskID)
+	e.trapContainMu.Delete(taskID)
+	e.trapContainWaiters.Delete(taskID)
 	e.deleteMu.Lock()
 	e.deleting.Delete(taskID)
 	e.deleteMu.Unlock()
@@ -608,7 +619,7 @@ func (e *Engine) ResumePlanning(t *Task) {
 func (e *Engine) execContextFor(parent context.Context, taskID string) context.Context {
 	e.execMu.Lock()
 	defer e.execMu.Unlock()
-	if e.IsPaused(taskID) {
+	if e.IsPaused(taskID) || e.isTrapStopping(taskID) {
 		// never hand out a live context while paused (guards the claim→Execute race)
 		c, cancel := context.WithCancelCause(parent)
 		cancel(agent.AbortPausedRaceGuard)
@@ -627,6 +638,23 @@ func (e *Engine) execContextFor(parent context.Context, taskID string) context.C
 func (e *Engine) IsPaused(taskID string) bool {
 	v, ok := e.paused.Load(taskID)
 	return ok && v.(bool)
+}
+
+func (e *Engine) beginTrapStop(taskID string) bool {
+	if taskID == "" {
+		return false
+	}
+	_, loaded := e.trapStopping.LoadOrStore(taskID, true)
+	return !loaded
+}
+
+func (e *Engine) endTrapStop(taskID string) {
+	e.trapStopping.Delete(taskID)
+}
+
+func (e *Engine) isTrapStopping(taskID string) bool {
+	value, ok := e.trapStopping.Load(taskID)
+	return ok && value.(bool)
 }
 
 // Started reports whether the engine loops are running for a task.
@@ -1328,6 +1356,10 @@ func (e *Engine) ReadyFor(t *Task) bool {
 // but no-op until an LLM is configured (so a task created while idle picks up
 // automatically once LLM is set from the UI).
 func (e *Engine) Run(ctx context.Context, t *Task) {
+	if t != nil && (e.isTaskTrapHeld(t.ID) || e.trapBlocksRevive(t.ID)) {
+		log.Printf("[trap] refusing to start task %s: an uncleared report_trap is pending", t.ID)
+		return
+	}
 	if e.sandboxMode == sandbox.ModeRequired {
 		if e.sandboxClient == nil {
 			log.Printf("[sandbox] refusing to start task %s: runner client unavailable (ARTEX_SANDBOX=required)", t.ID)
@@ -1905,6 +1937,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		if e.plannerEscalation != nil {
 			pctx = e.plannerEscalation(pctx, t, planner)
 		}
+		pctx = e.withArtifactTrapPause(pctx, t)
 		resets := t.planResets.Load()
 		e.BeginLLMCall(t.ID)
 		met, reason, err := planner.Plan(pctx, taskIDInt, e.m.assets, t.Store, t.Goal, triggers, t.TargetGuard.Hooks(), emit)
@@ -2134,6 +2167,12 @@ func (e *Engine) workerLoop(ctx context.Context, t *Task, name string) {
 		if e.IsDeleting(t.ID) {
 			return
 		}
+		if e.isTrapStopping(t.ID) {
+			if sleepCtx(ctx, 1000*time.Millisecond) {
+				return
+			}
+			continue
+		}
 		if e.isSettling(t.ID) {
 			if sleepCtx(ctx, 1000*time.Millisecond) {
 				return
@@ -2310,12 +2349,16 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	}
 	label := fmt.Sprintf("%s · #%d", name, iid)
 	workCtx = intercept.WithTaskContext(workCtx, t.ID, label, taskEmit)
+	workCtx = e.withArtifactTrapPause(workCtx, t)
 	workCtx = intercept.WithTargetScope(workCtx, t.targetScope(intercept.DefaultTargetWaitBound))
 	workCtx = e.m.withJepaAdvisor(workCtx, t.ID)
 	workCtx = agent.WithTaskLifetime(e.withTaskSandbox(workCtx, t.ID), ectx)
 	if t.ctf() {
 		workCtx = agent.WithCTFMode(workCtx)
 	}
+	workCtx = agent.WithTrapReporter(workCtx, func(_ context.Context, r agent.TrapReport) error {
+		return e.trapTask(t, r, name, true)
+	})
 	if sg := e.statefulGuardForTask(t); sg != nil {
 		workCtx = intercept.WithStatefulGuard(workCtx, sg)
 		workCtx = intercept.WithStatefulActorSummary(workCtx, t.ID, iid, intentSummaryOf(intent))
@@ -2735,6 +2778,7 @@ func taskExecutionPaused(cause error) bool {
 	switch abort.Code {
 	case "paused_by_user", "paused_by_orchestrator", "paused_on_reload", "paused_race_guard",
 		"queued_for_admission", "llm_unavailable_queued", "sandbox_unavailable", "target_unhealthy", "task_deleted",
+		"artifact_trap", "trapped",
 		// A pause or queue hold mirrored from the persisted row stops the
 		// run the same way: the intent returns to open and is re-claimed
 		// only after Resume or dequeue.

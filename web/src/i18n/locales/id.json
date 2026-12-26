@@ -700,6 +700,7 @@
   "Decided by": "Diputuskan oleh",
   "Decision source": "Sumber keputusan",
   "declared": "dinyatakan",
+  "target-supplied": "disediakan oleh target",
   "Deepen": "Perdalam",
   "Deepen exploitation": "Perdalam eksploitasi",
   "Deepen intent #{id} has entered the task queue": "Intent pendalaman #{id} telah masuk antrean task",
@@ -3077,5 +3078,11 @@
   "Reapply": "Terapkan ulang",
   "{label} is no longer the active entry, so nothing was changed. Activate it if you want to switch to it.": "{label} bukan lagi entri yang aktif, jadi tidak ada yang diubah. Jadikan aktif jika Anda ingin beralih ke entri itu.",
   "That is the placeholder for a hidden saved value, not a proxy address.": "Itu adalah penanda untuk nilai tersimpan yang disembunyikan, bukan alamat proxy.",
-  "A proxy is saved (hidden). Type a new address to replace it, or Clear for a direct connection.": "Proxy sudah tersimpan (disembunyikan). Ketik alamat baru untuk menggantinya, atau Bersihkan untuk koneksi langsung."
+  "A proxy is saved (hidden). Type a new address to replace it, or Clear for a direct connection.": "Proxy sudah tersimpan (disembunyikan). Ketik alamat baru untuk menggantinya, atau Bersihkan untuk koneksi langsung.",
+  "Trap cleared; task resumed": "Perangkap dihapus; tugas dilanjutkan",
+  "Trap cleared; {count} trap(s) still pending": "Perangkap dihapus; {count} perangkap masih tertunda",
+  "Trap cleared; task queued": "Perangkap dihapus; tugas dalam antrean",
+  "Trap cleared": "Perangkap dihapus",
+  "Artifact trap pending operator review": "Perangkap artefak menunggu peninjauan operator",
+  "Clear trap and resume task": "Hapus perangkap dan lanjutkan tugas"
 }

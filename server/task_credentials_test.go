@@ -109,7 +109,7 @@ func TestTaskCredentialsFlow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(list) != 2 || list[1].Password != "generated-strong-pass" || list[1].Source != "agent" {
+	if len(list) != 2 || list[1].Password != "generated-strong-pass" || list[1].Source != db.TaskCredentialSourceUser {
 		t.Fatalf("agent record must update in place, got %+v", list[1])
 	}
 

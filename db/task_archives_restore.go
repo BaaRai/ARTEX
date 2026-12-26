@@ -91,13 +91,20 @@ WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID
 	if !bytes.Equal(current, snapshot.Tables["task_dreamer_state"]) {
 		return fmt.Errorf("%w: Dreamer settings changed during archive", ErrTaskArchiveState)
 	}
-	// Notes and decisions can change without changing the number of rows.
-	paths, n, err := queryArchiveRows(tx, archivePathScope+" FOR UPDATE", taskID)
-	if err != nil {
-		return err
-	}
-	if count, ok := snapshot.DataCounts["task_path_scope"]; !ok || count != n || !bytes.Equal(paths, snapshot.Tables["task_path_scope"]) {
-		return fmt.Errorf("%w: path records changed during archive", ErrTaskArchiveState)
+	// Notes and review decisions can change without changing the row count.
+	// Lock reports before digests, in the same order as ClearTaskTrap.
+	for _, item := range []struct{ table, query string }{
+		{"task_path_scope", archivePathScope},
+		{"task_traps", archiveTrapReports},
+		{"task_artifact_traps", archiveArtifactTraps},
+	} {
+		rows, n, err := queryArchiveRows(tx, item.query+" FOR UPDATE", taskID)
+		if err != nil {
+			return err
+		}
+		if count, ok := snapshot.DataCounts[item.table]; !ok || count != n || !bytes.Equal(rows, snapshot.Tables[item.table]) {
+			return fmt.Errorf("%w: %s changed during archive", ErrTaskArchiveState, item.table)
+		}
 	}
 	for _, table := range dreamerArchiveTables {
 		if len(snapshot.Tables[table]) == 0 {
@@ -154,6 +161,8 @@ WHERE relation.source_task_id=$1 LIMIT 1`, taskID).Scan(&dependent)
 		{`DELETE FROM task_llm_profiles WHERE task_id=$1`, []any{taskID}},
 		{`DELETE FROM task_scope WHERE task_id=$1`, []any{taskID}},
 		{`DELETE FROM task_path_scope WHERE task_id=$1`, []any{taskID}},
+		{`DELETE FROM task_traps WHERE task_id=$1`, []any{taskID}},
+		{`DELETE FROM task_artifact_traps WHERE task_id=$1`, []any{taskID}},
 		{`DELETE FROM planner_progress WHERE exploration_id=$1`, []any{expID}},
 		{`DELETE FROM task_constraints WHERE exploration_id=$1`, []any{expID}},
 		{`DELETE FROM activity WHERE exploration_id=$1`, []any{expID}},
@@ -250,32 +259,16 @@ func (d *DB) restoreTaskArchive(
 	var taskID, expID int64
 	var state string
 	var hasDreamer bool
-	var pathCount sql.NullInt64
+	var pathCount, reportCount, digestCount sql.NullInt64
 	if err := tx.QueryRow(`SELECT archive.task_id,task.exploration_id,archive.state,
-archive.data_counts ? 'task_dreamer_state', archive.data_counts->>'task_path_scope'
+archive.data_counts ? 'task_dreamer_state', archive.data_counts->>'task_path_scope',
+archive.data_counts->>'task_traps', archive.data_counts->>'task_artifact_traps'
 FROM task_archives archive JOIN tasks task ON task.id=archive.task_id
-WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID, &state, &hasDreamer, &pathCount); err != nil {
+WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID, &state, &hasDreamer, &pathCount, &reportCount, &digestCount); err != nil {
 		return nil, err
 	}
 	if state != Restoring || taskID != snapshot.TaskID || expID != snapshot.ExplorationID {
 		return nil, fmt.Errorf("%w: restore snapshot identity/state mismatch", ErrTaskArchiveState)
-	}
-	// Older packages did not move path records out of the database.
-	raw, present := snapshot.Tables["task_path_scope"]
-	count, counted := snapshot.DataCounts["task_path_scope"]
-	if pathCount.Valid || present || counted {
-		if !pathCount.Valid || !present || !counted || count != pathCount.Int64 || rawRowCount(raw) != count {
-			return nil, fmt.Errorf("%w: incomplete path records", ErrTaskArchiveFormatMismatch)
-		}
-		res, err := tx.Exec(`INSERT INTO task_path_scope
-SELECT * FROM json_populate_recordset(NULL::task_path_scope,$1::json)
-WHERE task_id=$2 AND review_claim='' AND review_claimed_at IS NULL`, string(raw), taskID)
-		if err != nil {
-			return nil, fmt.Errorf("restore path records: %w", err)
-		}
-		if n, err := res.RowsAffected(); err != nil || n != count {
-			return nil, fmt.Errorf("%w: invalid path records", ErrTaskArchiveFormatMismatch)
-		}
 	}
 	warnings := []string{}
 	assetMap, assetWarnings, err := restoreArchiveAssets(tx, taskID, snapshot.Tables["assets"])
@@ -363,6 +356,37 @@ FROM task_archives a WHERE a.id=$1 AND a.task_id=s.task_id AND a.aggregate_stats
 	for _, table := range []string{"exploration_nodes", "exploration_edges", "exploration_anchors", "task_constraints", "activity"} {
 		if err := insertArchiveRows(tx, table, remappedTables[table]); err != nil {
 			return nil, fmt.Errorf("restore %s: %w", table, err)
+		}
+	}
+	// Older packages may omit these tables. A package cannot silently drop
+	// a review or import a decision belonging to another task.
+	for _, item := range []struct {
+		table    string
+		expected sql.NullInt64
+	}{
+		{"task_path_scope", pathCount},
+		{"task_traps", reportCount},
+		{"task_artifact_traps", digestCount},
+	} {
+		table := item.table
+		raw, present := snapshot.Tables[table]
+		count, counted := snapshot.DataCounts[table]
+		if !item.expected.Valid && !present && !counted {
+			continue
+		}
+		if !item.expected.Valid || !present || !counted || count != item.expected.Int64 || rawRowCount(raw) != count {
+			return nil, fmt.Errorf("%w: incomplete %s", ErrTaskArchiveFormatMismatch, table)
+		}
+		query := "INSERT INTO " + table + " SELECT * FROM json_populate_recordset(NULL::" + table + ",$1::json) WHERE task_id=$2"
+		if table == "task_path_scope" {
+			query += " AND review_claim='' AND review_claimed_at IS NULL"
+		}
+		res, err := tx.Exec(query, string(raw), taskID)
+		if err != nil {
+			return nil, fmt.Errorf("restore %s: %w", table, err)
+		}
+		if n, err := res.RowsAffected(); err != nil || n != count {
+			return nil, fmt.Errorf("%w: invalid %s rows", ErrTaskArchiveFormatMismatch, table)
 		}
 	}
 	// Archives can predate migration 0016. Repair the graph and its digests

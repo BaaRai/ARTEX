@@ -112,6 +112,9 @@ type sandboxCtxKey struct{}
 
 // WithSandboxRunInfo attaches per-task sandbox metadata to ctx.
 func WithSandboxRunInfo(ctx context.Context, info SandboxRunInfo) context.Context {
+	if strings.TrimSpace(info.TaskDir) != "" {
+		ctx = intercept.WithArtifactWorkspace(ctx, info.TaskDir, "/workspace")
+	}
 	if SandboxRequired() && info.TaskID != "" {
 		ctx = intercept.WithRuntimeEgress(ctx)
 		recordSandboxProxyName(info.TaskID, sandbox.ProxyName(info.TaskID))

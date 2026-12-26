@@ -616,6 +616,18 @@ CREATE INDEX IF NOT EXISTS idx_tasks_pinned ON tasks(pinned_at DESC)
 CREATE INDEX IF NOT EXISTS idx_tasks_archived ON tasks(archived_at DESC)
     WHERE archived_at IS NOT NULL;
 
+-- Explicit trap facts, hash keyed and task scoped (#767). A worker that
+-- records trap_sha256 pauses this digest for every sibling on the task.
+CREATE TABLE IF NOT EXISTS task_artifact_traps (
+    task_id    BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    sha256     TEXT NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}$'),
+    fact_id    BIGINT REFERENCES exploration_nodes(id) ON DELETE SET NULL,
+    fact_origin   BOOLEAN NOT NULL DEFAULT FALSE,
+    report_origin BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (task_id, sha256)
+);
+
 -- Cold task archives retain only compact metadata in PostgreSQL. The complete
 -- task payload lives in a versioned .tar.zst package under data/archives/tasks.
 -- task_id stays unique so an operation can be retried safely after a restart.
@@ -1479,7 +1491,10 @@ CREATE TABLE IF NOT EXISTS task_credentials (
     domain     TEXT NOT NULL,
     username   TEXT NOT NULL,
     password   TEXT NOT NULL DEFAULT '',
-    source     TEXT NOT NULL DEFAULT 'user' CHECK (source IN ('user','agent')),
+    target_secret TEXT NOT NULL DEFAULT '',
+    secret_write_token TEXT NOT NULL DEFAULT '',
+    source     TEXT NOT NULL DEFAULT 'user' CHECK (source IN ('user','agent','target')),
+    secret_source TEXT NOT NULL DEFAULT 'user' CHECK (secret_source IN ('user','agent','target')),
     note       TEXT NOT NULL DEFAULT '',
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),

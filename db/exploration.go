@@ -259,12 +259,24 @@ func (s *ExplorationStore) addNodeContext(ctx context.Context, kind string, payl
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	raw, _ := json.Marshal(payload)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
+	id, err := s.addNodeTx(ctx, tx, kind, payload, priority, state, origin, anchors, links...)
+	if err != nil {
+		return 0, err
+	}
+	return id, tx.Commit()
+}
+
+// addNodeTx lets compound graph writes share the same commit and anchor checks.
+func (s *ExplorationStore) addNodeTx(ctx context.Context, tx *sql.Tx, kind string, payload map[string]any, priority int, state, origin string, anchors []int64, links ...NodeLink) (int64, error) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return 0, err
+	}
 	if kind == KindGoal {
 		// Serialize goal insertion with task completion:
 		// CompleteTaskIfGoalsSettled holds the task row FOR UPDATE while it
@@ -314,7 +326,7 @@ VALUES ($1,$2,$3,$4) ON CONFLICT (exploration_id, src_id, rel, dst_id) DO NOTHIN
 			return 0, err
 		}
 	}
-	return id, tx.Commit()
+	return id, nil
 }
 
 func checkAnchorAssets(tx *sql.Tx, ids []int64) error {

@@ -50,6 +50,20 @@ export interface Task {
   turbo?: boolean; // Turbo mode (on by default): the platform accepts this task's approvals automatically; block rules and network controls still apply
 }
 
+export interface TaskTrap {
+  id: number;
+  task_id: number;
+  artifact_hash: string;
+  artifact_path?: string;
+  reason: string;
+  fact_node_id?: number;
+  reported_by?: string;
+  cleared: boolean;
+  cleared_by?: string;
+  cleared_at?: string;
+  created_at: string;
+}
+
 // TaskPlanning is the planner_progress row of GET /tasks/{id}.
 export interface TaskPlanning {
   state: "active" | "waiting" | "stalled" | "retrying" | "needs_attention" | string;
@@ -1616,7 +1630,7 @@ export type TaskCredentialInput = {
 export type TaskCredential = TaskCredentialInput & {
   id: number;
   task_id: number;
-  source: "user" | "agent";
+  source: "user" | "agent" | "target";
   note: string;
   created_at: string;
   updated_at: string;
