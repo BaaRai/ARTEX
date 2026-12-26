@@ -44,13 +44,13 @@ func TestStreamActivityConcurrentEmitters(t *testing.T) {
 
 	for round := 0; round < 2; round++ {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		last, _, err := task.Store.ActivityList(nil, 0, 100000)
+		since, err := task.Store.ActivityCursor()
 		if err != nil {
 			t.Fatal(err)
 		}
-		var since int64
-		if n := len(last); n > 0 {
-			since = last[n-1].ID
+		before, err := task.Store.ActivityMaxID()
+		if err != nil {
+			t.Fatal(err)
 		}
 		req, _ := http.NewRequestWithContext(ctx, "GET", srv.URL+"/api/activity/stream?task="+task.ID+"&since="+strconv.FormatInt(since, 10), nil)
 		resp, err := http.DefaultClient.Do(req)
@@ -62,7 +62,7 @@ func TestStreamActivityConcurrentEmitters(t *testing.T) {
 		if !sc.Scan() { // ": ok"
 			t.Fatal("stream did not open")
 		}
-		got := map[int64]bool{}
+		got := map[int64]int{}
 		resume := since
 		wentBack := false
 		var mu sync.Mutex
@@ -81,18 +81,12 @@ func TestStreamActivityConcurrentEmitters(t *testing.T) {
 					var a ActivityDTO
 					_ = json.Unmarshal([]byte(v), &a)
 					mu.Lock()
-					got[a.Seq] = true
+					got[a.Seq]++
 					mu.Unlock()
 				}
 			}
 		}()
 		time.Sleep(200 * time.Millisecond) // let the (empty) replay finish
-		if since > 0 {
-			// A live broadcast for the cursor step the client already holds must be skipped.
-			s.engine.Broadcaster().Publish(task.ID, db.Activity{ID: since, Worker: "w", Kind: "text", Summary: "cursor"})
-		}
-		// An activity that committed after a higher ID was read from history.
-		s.engine.Broadcaster().Publish(task.ID, db.Activity{ID: since - 1, Worker: "w", Kind: "text", Summary: "late"})
 		// A notice that could not be stored has no ID.
 		s.engine.Broadcaster().Publish(task.ID, db.Activity{Worker: "w", Kind: "text", Summary: "notice", IsError: true})
 		var wg sync.WaitGroup
@@ -108,7 +102,7 @@ func TestStreamActivityConcurrentEmitters(t *testing.T) {
 		}
 		wg.Wait()
 		time.Sleep(2 * time.Second)
-		items, _, err := task.Store.ActivityList(nil, since, 1000)
+		items, _, err := task.Store.ActivityList(nil, before, 1000)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -121,17 +115,20 @@ func TestStreamActivityConcurrentEmitters(t *testing.T) {
 		if wentBack {
 			t.Fatalf("round %d: the resume cursor went back", round)
 		}
-		if since > 0 && got[since] {
-			t.Fatalf("round %d: the cursor activity %d was re-sent", round, since)
-		}
-		if !got[since-1] {
-			t.Fatalf("round %d: the late activity below the replay cursor was dropped", round)
+		if got[0] != 1 {
+			t.Fatalf("round %d: the notice was sent %d times", round, got[0])
 		}
 		missing := 0
 		for _, id := range stored {
-			if !got[id] {
+			if got[id] == 0 {
 				missing++
 			}
+			if got[id] > 1 {
+				t.Errorf("round %d: activity %d was sent %d times", round, id, got[id])
+			}
+		}
+		if extra := len(got) - 1 - (len(stored) - missing); extra != 0 {
+			t.Errorf("round %d: %d activities from before the cursor were sent", round, extra)
 		}
 		if missing > 0 {
 			t.Fatalf("round %d: stream delivered %d of %d stored activities (%d lost)", round, len(stored)-missing, len(stored), missing)

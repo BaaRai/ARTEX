@@ -15,8 +15,9 @@ import (
 	"github.com/Autumn-27/artex/db"
 )
 
-// A transaction can take a lower activity ID and commit after a higher one. A
-// client that already received the higher one must get it when it connects.
+// A transaction can take a lower activity ID and commit after higher ones. A
+// client that already received those must get it when it reconnects, however
+// long the commit took and however many steps came in between.
 func TestStreamActivityReconnectSendsLateLowerID(t *testing.T) {
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {
@@ -30,32 +31,6 @@ func TestStreamActivityReconnectSendsLateLowerID(t *testing.T) {
 	if id, err := strconv.ParseInt(task.ID, 10, 64); err == nil {
 		t.Cleanup(func() { _ = m.pg.DeleteTask(id) })
 	}
-	const insert = `INSERT INTO activity(exploration_id, worker, kind, summary, created_at) VALUES($1,'w','text',$2,now()-make_interval(secs=>$3)) RETURNING id`
-	var old, late, last, next int64
-	if err := m.pg.QueryRow(insert, task.ExpID, "old", 3600).Scan(&old); err != nil {
-		t.Fatal(err)
-	}
-	tx, err := m.pg.Begin()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	if err := tx.QueryRow(insert, task.ExpID, "late", 0).Scan(&late); err != nil {
-		t.Fatal(err)
-	}
-	if err := m.pg.QueryRow(insert, task.ExpID, "last", 0).Scan(&last); err != nil {
-		t.Fatal(err)
-	}
-	if late >= last {
-		t.Fatalf("late ID %d is not below %d", late, last)
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	if err := m.pg.QueryRow(insert, task.ExpID, "next", 0).Scan(&next); err != nil {
-		t.Fatal(err)
-	}
-
 	s := &Server{m: m, engine: NewEngine(m), ctx: context.Background(), jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: newMemSessions()}
 	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), artexUser(t, s), 0)
 	if err != nil {
@@ -69,8 +44,8 @@ func TestStreamActivityReconnectSendsLateLowerID(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	// read returns the steps and cursors sent up to "next".
-	read := func(query, lastEventID string) (seqs, cursors []int64) {
+	// read returns the steps sent up to the one with ID last, and its cursor.
+	read := func(query, lastEventID string, last int64) (seqs []int64, cursor string) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -84,8 +59,7 @@ func TestStreamActivityReconnectSendsLateLowerID(t *testing.T) {
 		sc := bufio.NewScanner(resp.Body)
 		for sc.Scan() {
 			if v, ok := strings.CutPrefix(sc.Text(), "id: "); ok {
-				id, _ := strconv.ParseInt(v, 10, 64)
-				cursors = append(cursors, id)
+				cursor = v
 			}
 			if v, ok := strings.CutPrefix(sc.Text(), "data: "); ok {
 				var a ActivityDTO
@@ -93,34 +67,63 @@ func TestStreamActivityReconnectSendsLateLowerID(t *testing.T) {
 					t.Fatal(err)
 				}
 				seqs = append(seqs, a.Seq)
-				if a.Seq == next {
-					return seqs, cursors
+				if a.Seq == last {
+					return seqs, cursor
 				}
 			}
 		}
-		t.Fatalf("stream ended before step %d: %v", next, sc.Err())
-		return nil, nil
+		t.Fatalf("stream ended before step %d: %v", last, sc.Err())
+		return nil, ""
 	}
 
-	id := strconv.FormatInt(last, 10)
-	check := func(label, query, lastEventID string) {
-		t.Helper()
-		seqs, cursors := read(query, lastEventID)
-		if !slices.Contains(seqs, late) {
-			t.Errorf("%s sent %v, without the late step %d", label, seqs, late)
-		}
-		if slices.Contains(seqs, old) {
-			t.Errorf("%s sent %v, with step %d from an hour ago", label, seqs, old)
-		}
-		if !slices.IsSorted(cursors) || cursors[0] < last {
-			t.Errorf("%s: cursors %v go below %d", label, cursors, last)
-		}
+	const insert = `INSERT INTO activity(exploration_id, worker, kind, summary, created_at)
+SELECT $1,'w','text',$2,now()-make_interval(secs=>$3) FROM generate_series(1,$4) RETURNING id`
+	var late, last, next int64
+	tx, err := m.pg.Begin()
+	if err != nil {
+		t.Fatal(err)
 	}
-	check("reconnect", "", id)
-	check("first connection", "&since="+id, "")
+	defer tx.Rollback()
+	// Created an hour before the steps that overtake it.
+	if err := tx.QueryRow(insert, task.ExpID, "late", 3600, 1).Scan(&late); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.pg.Exec(insert, task.ExpID, "newer", 0, 1200); err != nil {
+		t.Fatal(err)
+	}
+	if last, err = task.Store.ActivityMaxID(); err != nil {
+		t.Fatal(err)
+	}
+	if late >= last {
+		t.Fatalf("late ID %d is not below %d", late, last)
+	}
+	snapshot, err := task.Store.ActivityCursor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seqs, cursor := read("", "", last)
+	if slices.Contains(seqs, late) {
+		t.Fatal("sent a step that was not committed")
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.pg.QueryRow(insert, task.ExpID, "next", 0, 1).Scan(&next); err != nil {
+		t.Fatal(err)
+	}
+
+	want := []int64{late, next}
+	if seqs, _ := read("", cursor, next); !slices.Equal(seqs, want) {
+		t.Errorf("reconnect sent %v, want %v", seqs, want)
+	}
+	if seqs, _ := read("&since="+strconv.FormatInt(snapshot, 10), "", next); !slices.Equal(seqs, want) {
+		t.Errorf("first connection sent %v, want %v", seqs, want)
+	}
 	// Deleting an intent removes its steps, and the cursor can be one of them.
 	if _, err := m.pg.Exec(`DELETE FROM activity WHERE id=$1`, last); err != nil {
 		t.Fatal(err)
 	}
-	check("reconnect after a delete", "", id)
+	if seqs, _ := read("", cursor, next); !slices.Equal(seqs, want) {
+		t.Errorf("reconnect after a delete sent %v, want %v", seqs, want)
+	}
 }
