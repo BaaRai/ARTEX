@@ -1714,7 +1714,9 @@ const (
 // skillNameFromFrontmatter extracts the `name:` value from a SKILL.md's YAML
 // frontmatter (the block between the first two `---` lines). "" if absent.
 // It fails when a field has a type the skill loader refuses: the loader would
-// silently drop the whole frontmatter, mcps included.
+// silently drop the whole frontmatter, mcps included. It also fails when the
+// frontmatter is too long to read as YAML: any other reading could give another
+// name than the loader does.
 func skillNameFromFrontmatter(md []byte) (string, error) {
 	lines := strings.Split(string(md), "\n")
 	inFM := false
@@ -1738,19 +1740,23 @@ func skillNameFromFrontmatter(md []byte) (string, error) {
 		WhenToUse     string `yaml:"whenToUse"`
 		WhenToUseUS   string `yaml:"when_to_use"`
 	}
-	if raw := strings.Join(block, "\n"); len(raw) <= maxSkillYAMLBytes {
+	// The loader reads frontmatter only at the very start of the file.
+	loaded := bytes.HasPrefix(md, []byte("---"))
+	raw := strings.Join(block, "\n")
+	if len(raw) <= maxSkillYAMLBytes {
 		err := yaml.Unmarshal([]byte(raw), &fm)
 		if err == nil {
 			return fm.Name, nil // as the loader reads it: validSkillName rejects outer spaces
 		}
 		var typeErr *yaml.TypeError
-		// The loader reads frontmatter only at the very start of the file.
-		if errors.As(err, &typeErr) && bytes.HasPrefix(md, []byte("---")) {
+		if loaded && errors.As(err, &typeErr) {
 			return "", err
 		}
+	} else if loaded {
+		return "", fmt.Errorf("longer than %d KiB", maxSkillYAMLBytes>>10)
 	}
-	// Too long, or invalid YAML (an unquoted ": " in the description, say): take
-	// the name line.
+	// Invalid YAML (an unquoted ": " in the description, say), or not frontmatter
+	// for the loader: take the name line.
 	for _, ln := range block {
 		if v, ok := strings.CutPrefix(strings.TrimSpace(ln), "name:"); ok {
 			return strings.Trim(strings.TrimSpace(v), `"'`), nil
