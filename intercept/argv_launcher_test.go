@@ -26,6 +26,26 @@ func TestArgvDenyRuleUnwrapsSimpleLaunchers(t *testing.T) {
 		`screen rm -rf /tmp/x`,
 		`screen -dmS work rm -rf /tmp/x`,
 		`screen -S work -dm rm -rf /tmp/x`,
+		// rlwrap -q/-s take a value; the command after it still matches.
+		`rlwrap -q '()' rm -rf /tmp/x`,
+		`rlwrap -s 100 rm -rf /tmp/x`,
+		// screen -L takes no value, -Logfile takes the next word, and
+		// -l is the login flag, distinct from the -ls listing mode.
+		`screen -dm -L rm -rf /tmp/x`,
+		`screen -dm -Logfile screen.log rm -rf /tmp/x`,
+		`screen -l rm -rf /tmp/x`,
+		// A listing or control word in an option value position is not
+		// a mode: the command after it still matches.
+		`screen -t -ls rm -rf /tmp/x`,
+		`screen -S -X rm -rf /tmp/x`,
+		// screen -X exec/screen really launch their operands.
+		`screen -S work -X exec rm -rf /tmp/x`,
+		`screen -S work -X screen rm -rf /tmp/x`,
+		`screen -S work -X screen -t work rm -rf /tmp/x`,
+		`screen -dmL rm -rf /tmp/x`,
+		`screen -dmLogfile screen.log rm -rf /tmp/x`,
+		`screen -S work -Xexec rm -rf /tmp/x`,
+		`screen -S work -X exec !.!.! rm -rf /tmp/x`,
 	} {
 		dec, ok := matchSingleArgvRule("deny", `["rm"]`, "Bash", bashInput(cmd))
 		if !ok || dec.Action != "deny" {
@@ -43,6 +63,24 @@ func TestArgvDenyRuleUnwrapsSimpleLaunchers(t *testing.T) {
 		`ssh-agent ls /tmp`,
 		`screen -ls`,
 		`toybox --list`,
+		// rlwrap -q/-s values and the -v version mode run nothing.
+		`rlwrap -q rm printf ok`,
+		`rlwrap -s rm printf ok`,
+		`rlwrap -v rm`,
+		// screen listing, wipe, query and remote-control operands are
+		// filters or internal commands, not wrapped executables.
+		`screen -ls rm`,
+		`screen -list rm`,
+		`screen -wipe rm`,
+		`screen -S work -X echo rm`,
+		`screen -Q echo rm`,
+		`screen -S work -X exec printf rm`,
+		// screen -L takes no value and -Logfile takes the next word,
+		// so printf is the wrapped command in both of these.
+		`screen -dm -L printf rm`,
+		`screen -dm -Logfile rm printf ok`,
+		`screen -Qecho rm`,
+		`screen -S work -Xecho rm`,
 	} {
 		if dec, ok := matchSingleArgvRule("deny", `["rm"]`, "Bash", bashInput(cmd)); ok {
 			t.Errorf("deny rm on %q: got %s, want no match", cmd, dec.Action)
