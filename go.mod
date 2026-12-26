@@ -15,7 +15,7 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
 	github.com/jackc/pgx/v5 v5.13.0
-	github.com/klauspost/compress v1.20.5
+	github.com/klauspost/compress v1.21.0
 	github.com/lqqyt2423/go-mitmproxy v1.9.6
 	github.com/miekg/dns v1.1.74
 	github.com/projectdiscovery/dnsx v1.3.1
