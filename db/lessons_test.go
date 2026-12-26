@@ -1704,3 +1704,124 @@ func TestLessonExtractionFailureRollsBackStatusAndRetest(t *testing.T) {
 		t.Fatalf("positive lesson after FP commit: status=%s support=%d, want retired / 0", status, support)
 	}
 }
+
+// seedOutcomeLesson inserts one generic lesson and returns its id, cleaning it
+// (and its cascade of usage rows) up at test end.
+func seedOutcomeLesson(t *testing.T, d *DB, key, action string) int64 {
+	t.Helper()
+	var id int64
+	if err := d.QueryRow(`
+		INSERT INTO rsi_lessons(dedupe_key,kind,cue,action,company_id)
+		VALUES ($1,'positive','xss',$2,NULL) RETURNING id`, key, action).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cleanupExec(t, d, `DELETE FROM rsi_lessons WHERE id=$1`, id) })
+	return id
+}
+
+// TestLessonOutcomeScoresRankAndRetire closes the adoption loop: it writes
+// rsi_lesson_usage (via LogLessonUsage, the production writer) for two lessons,
+// one used on a task that confirmed a finding and one used on a task whose
+// finding was dismissed, then asserts the scorer reads that ledger and the
+// ordering demotes/retires the bad lesson. Positive twin: two lessons with no
+// usage keep their original order and are never retired.
+func TestLessonOutcomeScoresRankAndRetire(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { d.Close() })
+	ctx := t.Context()
+	stamp := time.Now().UnixNano()
+
+	goodTask, err := d.CreateTask(fmt.Sprintf("outcome-good %d", stamp), "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cleanupErr(t, "good task", d.DeleteTask(goodTask.ID)) })
+	badTask, err := d.CreateTask(fmt.Sprintf("outcome-bad %d", stamp), "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cleanupErr(t, "bad task", d.DeleteTask(badTask.ID)) })
+
+	// Real task outcomes: the good task confirms a finding; the bad task has one
+	// that was dismissed as a false positive.
+	insertLessonFinding(t, d, goodTask.ID, "confirmed")
+	insertLessonFinding(t, d, badTask.ID, "false_positive")
+
+	goodLesson := seedOutcomeLesson(t, d, fmt.Sprintf("outcome-good-%d", stamp), "led to a confirmed finding")
+	badLesson := seedOutcomeLesson(t, d, fmt.Sprintf("outcome-bad-%d", stamp), "led to a dismissal")
+	neutralA := seedOutcomeLesson(t, d, fmt.Sprintf("outcome-neutralA-%d", stamp), "never used A")
+	neutralB := seedOutcomeLesson(t, d, fmt.Sprintf("outcome-neutralB-%d", stamp), "never used B")
+
+	// Write the usage ledger through the production writer, in both modes for the
+	// good lesson to prove distinct-task collapse (one good task, not two).
+	if err := d.LogLessonUsage(ctx, goodTask.ID, []int64{goodLesson}, "shadow"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.LogLessonUsage(ctx, goodTask.ID, []int64{goodLesson}, "inject"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.LogLessonUsage(ctx, badTask.ID, []int64{badLesson}, "inject"); err != nil {
+		t.Fatal(err)
+	}
+
+	ids := []int64{goodLesson, badLesson, neutralA, neutralB}
+	scores, err := d.LessonOutcomeScores(ctx, ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Exact expected scores. Good: 1 good / 0 bad -> 1.0 (one task despite two
+	// usage modes). Bad: 0 good / 1 bad -> 0.0. Neutrals: never used -> absent.
+	if got, want := scores[goodLesson], (LessonOutcome{Good: 1, Bad: 0, Classified: 1, Score: 1.0}); got != want {
+		t.Fatalf("good lesson score=%+v, want %+v", got, want)
+	}
+	if got, want := scores[badLesson], (LessonOutcome{Good: 0, Bad: 1, Classified: 1, Score: 0.0}); got != want {
+		t.Fatalf("bad lesson score=%+v, want %+v", got, want)
+	}
+	if o, ok := scores[neutralA]; ok {
+		t.Fatalf("unused lesson neutralA must be absent from scores, got %+v", o)
+	}
+	if o, ok := scores[neutralB]; ok {
+		t.Fatalf("unused lesson neutralB must be absent from scores, got %+v", o)
+	}
+
+	idsOf := func(ls []Lesson) []int64 {
+		out := make([]int64, len(ls))
+		for i, l := range ls {
+			out[i] = l.ID
+		}
+		return out
+	}
+	eq := func(a, b []int64) bool {
+		if len(a) != len(b) {
+			return false
+		}
+		for i := range a {
+			if a[i] != b[i] {
+				return false
+			}
+		}
+		return true
+	}
+
+	// NEGATIVE case: incoming order puts the bad lesson first; the scorer must
+	// rank the good lesson first. retireBelow=0 keeps both so ranking is visible.
+	in := []Lesson{{ID: badLesson}, {ID: goodLesson}}
+	if got := idsOf(OrderLessonsByOutcome(in, scores, 0)); !eq(got, []int64{goodLesson, badLesson}) {
+		t.Fatalf("rank order=%v, want good first then bad [%d %d]", got, goodLesson, badLesson)
+	}
+	// With the retire threshold, the measured below-threshold bad lesson is
+	// dropped entirely and only the good lesson survives.
+	if got := idsOf(OrderLessonsByOutcome(in, scores, LessonOutcomeRetireBelow)); !eq(got, []int64{goodLesson}) {
+		t.Fatalf("retire order=%v, want only good [%d]", got, goodLesson)
+	}
+
+	// POSITIVE TWIN: two lessons with no outcomes keep their original order and
+	// are never retired, even at the retire threshold.
+	twin := []Lesson{{ID: neutralA}, {ID: neutralB}}
+	if got := idsOf(OrderLessonsByOutcome(twin, scores, LessonOutcomeRetireBelow)); !eq(got, []int64{neutralA, neutralB}) {
+		t.Fatalf("no-outcome twin order=%v, want original [%d %d] kept", got, neutralA, neutralB)
+	}
+}

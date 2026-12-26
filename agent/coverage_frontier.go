@@ -2,6 +2,9 @@ package agent
 
 import (
 	"fmt"
+	"net/url"
+	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
@@ -250,4 +253,139 @@ func (t *ToolSet) coverageFrontierCandidatesOmitted() (bool, error) {
 		return false, err
 	}
 	return rep.CandidatesOmitted, nil
+}
+
+// rankOpenIntentsByFrontier reorders the planner's open-intent list using the
+// coverage frontier as an ADVISORY signal in goal mode. Previously the frontier
+// was read only in coverage mode (coverageFrontierBlock, the worker projection,
+// and the completion gate all bail when TaskMode != coverage), so a goal-mode
+// task's open intents were ordered purely by stored priority and the frontier's
+// systematic blind-spot telemetry never influenced which intent the planner
+// dispatched next. This method closes that loop: in goal mode it lets a target
+// the frontier marks high-value float ahead of a lower-value one, WITHOUT
+// turning goal mode into coverage mode (no gate, no block, order only).
+//
+// It is a deliberate no-op when coverage is disabled, when no frontier report
+// loads, in coverage mode (the frontier already drives dispatch there), and
+// when the frontier is empty/flat (rankIntentsByFrontierCells then preserves
+// the input order exactly).
+func (t *ToolSet) rankOpenIntentsByFrontier(intents []map[string]any) []map[string]any {
+	if t.coverageDisabled || len(intents) < 2 {
+		return intents
+	}
+	rep, err := t.loadCoverageFrontier(db.MaxFrontierCellsPerTask)
+	if err != nil || rep == nil || rep.TaskMode == db.TaskModeCoverage {
+		return intents
+	}
+	return rankIntentsByFrontierCells(intents, rep.TopUncovered)
+}
+
+// frontierSurfaceHost extracts a lowercase hostname from a frontier cell's
+// surface, which may be a full URL, a bare host, or a host/path. Returns "" for
+// path-only surfaces (e.g. "/admin") that carry no host to match against.
+func frontierSurfaceHost(surface string) string {
+	s := strings.ToLower(strings.TrimSpace(surface))
+	if s == "" {
+		return ""
+	}
+	if strings.Contains(s, "://") {
+		if u, err := url.Parse(s); err == nil && u.Hostname() != "" {
+			return strings.TrimSuffix(u.Hostname(), ".")
+		}
+		return ""
+	}
+	if strings.HasPrefix(s, "/") {
+		return ""
+	}
+	s = strings.TrimPrefix(s, "//")
+	if i := strings.IndexAny(s, "/?#"); i >= 0 {
+		s = s[:i]
+	}
+	if i := strings.Index(s, ":"); i >= 0 {
+		s = s[:i]
+	}
+	return strings.TrimSuffix(s, ".")
+}
+
+// intentMapAssetIDs reads the positive asset ids carried by a compacted intent's
+// asset_ids field (JSON numbers decode to float64; legacy string ids are also
+// accepted), for exact asset-level matching against frontier cells.
+func intentMapAssetIDs(v any) map[int64]struct{} {
+	out := map[int64]struct{}{}
+	arr, ok := v.([]any)
+	if !ok {
+		return out
+	}
+	for _, e := range arr {
+		switch x := e.(type) {
+		case float64:
+			if x > 0 {
+				out[int64(x)] = struct{}{}
+			}
+		case string:
+			if n, err := strconv.ParseInt(strings.TrimSpace(x), 10, 64); err == nil && n > 0 {
+				out[n] = struct{}{}
+			}
+		}
+	}
+	return out
+}
+
+// rankIntentsByFrontierCells is the pure core of the goal-mode advisory re-rank.
+// It returns a new slice in which intents matching higher-value open frontier
+// cells are ordered ahead of those matching lower-value cells. A cell's value is
+// its position within the frontier's own TopUncovered ordering (first = highest,
+// since BuildFrontierSummary already sorts by workflow stage): worth =
+// len(cells)-index. An intent's value is the worth of the best open cell whose
+// host appears in the intent's summary or whose asset_id the intent anchors on,
+// or 0 when the frontier says nothing about it. The sort is STABLE and keyed on
+// these values alone, so an empty or non-matching ("flat") frontier leaves the
+// input order exactly unchanged.
+func rankIntentsByFrontierCells(intents []map[string]any, cells []db.FrontierCell) []map[string]any {
+	if len(intents) < 2 || len(cells) == 0 {
+		return intents
+	}
+	type cellWorth struct {
+		host    string
+		assetID int64
+		worth   int
+	}
+	n := len(cells)
+	worths := make([]cellWorth, 0, n)
+	for i, c := range cells {
+		worths = append(worths, cellWorth{
+			host:    frontierSurfaceHost(c.Surface),
+			assetID: c.AssetID,
+			worth:   n - i,
+		})
+	}
+	values := make([]int, len(intents))
+	for idx, m := range intents {
+		summary, _ := m["summary"].(string)
+		summary = strings.ToLower(summary)
+		assets := intentMapAssetIDs(m["asset_ids"])
+		best := 0
+		for _, w := range worths {
+			match := w.host != "" && summary != "" && strings.Contains(summary, w.host)
+			if !match && w.assetID > 0 {
+				_, match = assets[w.assetID]
+			}
+			if match && w.worth > best {
+				best = w.worth
+			}
+		}
+		values[idx] = best
+	}
+	order := make([]int, len(intents))
+	for i := range order {
+		order[i] = i
+	}
+	sort.SliceStable(order, func(a, b int) bool {
+		return values[order[a]] > values[order[b]]
+	})
+	ranked := make([]map[string]any, len(intents))
+	for i, oi := range order {
+		ranked[i] = intents[oi]
+	}
+	return ranked
 }

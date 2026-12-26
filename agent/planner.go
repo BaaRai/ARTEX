@@ -54,6 +54,13 @@ type Planner struct {
 	// with a per-run data envelope (field=lessons) and appends it after the
 	// rendered system prompt. The server renders the text from outcome records.
 	lessonsBlock string
+	// lessonSignal is the STRUCTURED read of the same selected lessons. Unlike
+	// lessonsBlock (prose, model-only), it is consulted in code: planOnce hands
+	// it to the ToolSet so add_intent deprioritizes a candidate intent a prior
+	// lesson warns against (and boosts a recommended one). Zero value = inert.
+	// The server sets it only in inject mode (server/lessons.go wireTaskLessons),
+	// behind the same ARTEX_RSI_LESSONS_ENABLED/=inject gate as the prose block.
+	lessonSignal LessonSignal
 
 	// egressDenials reports the hosts the sandbox egress proxy refused (nil = off).
 	egressDenials func(taskID int64) []EgressDeniedHost
@@ -166,6 +173,11 @@ func (p *Planner) SetConstraintInject(fn func() bool) { p.injectConstraints = fn
 // frames it as data. The server renders it from outcome records; it is never
 // editable through the prompt UI.
 func (p *Planner) SetLessonsBlock(block string) { p.lessonsBlock = block }
+
+// SetLessonSignal sets the structured lesson signal consulted by the planner's
+// add_intent path (priority adjustment). Empty/zero disables it. The server sets
+// it alongside SetLessonsBlock in inject mode only.
+func (p *Planner) SetLessonSignal(sig LessonSignal) { p.lessonSignal = sig }
 
 // wantConstraints reports whether constraint injection is enabled (default yes).
 func (p *Planner) wantConstraints() bool { return p.injectConstraints == nil || p.injectConstraints() }
@@ -837,6 +849,10 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	}
 	tsx.SetFindingRecorder(p.findingRecorder)
 	tsx.SetTriageClient(p.triage)
+	// Structured lesson path: consulted by add_intent to rank candidate intents.
+	// Inert unless the server set it (inject mode); the prose block path above is
+	// unaffected either way.
+	tsx.SetLessonSignal(p.lessonSignal)
 	// The host's finding recorder owns the live capture; prove_goal checks bound
 	// traffic_refs against it. No checker means finding proofs are refused.
 	if c, ok := p.findingRecorder.(TrafficCaptureChecker); ok {

@@ -129,7 +129,46 @@ func (s *ExplorationStore) SavePlanningProgress(ctx context.Context, snapshot Pl
 	// At most MaxPlanningFailures failed recovery cycles for unchanged input.
 	// Only actual new graph input or an explicit Resume resets this circuit;
 	// never mark done.
-	_, err := s.db.ExecContext(ctx, `UPDATE planner_progress SET state='needs_attention',next_check_at=NULL WHERE exploration_id=$1 AND state='stalled' AND failures>=$2`, s.expID, MaxPlanningFailures)
+	if _, err := s.db.ExecContext(ctx, `UPDATE planner_progress SET state='needs_attention',next_check_at=NULL WHERE exploration_id=$1 AND state='stalled' AND failures>=$2`, s.expID, MaxPlanningFailures); err != nil {
+		return err
+	}
+	// Close the loop: a recorded stall is telemetry the lesson library can learn
+	// from. Turn it into an unvalidated lesson candidate so the outcome-weighting
+	// path can later adopt or retire it. Other states carry no stall signal.
+	if state == "stalled" {
+		return s.emitStallLessonCandidate(ctx, reason)
+	}
+	return nil
+}
+
+// emitStallLessonCandidate records an unvalidated ('candidate') lesson when the
+// planner breaker trips on unchanged input, scoped to this exploration's task
+// like task-outcome extraction. Idempotent per exploration: the evidence row is
+// keyed by (lesson, 'stall', exploration_id), so repeated stalls re-support one
+// lesson rather than multiplying rows. Gated behind the same opt-in as
+// extraction; a multi-company task cannot name one company, so it emits nothing.
+func (s *ExplorationStore) emitStallLessonCandidate(ctx context.Context, reason string) error {
+	if !AutomaticLessonsEnabled() {
+		return nil
+	}
+	var taskID sql.NullInt64
+	err := s.db.QueryRowContext(ctx, `SELECT id FROM tasks WHERE exploration_id=$1 AND deleted_at IS NULL`, s.expID).Scan(&taskID)
+	if err == sql.ErrNoRows || !taskID.Valid {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	categoryID, companyIDs, err := taskLessonScopeQ(ctx, s.db.DB, taskID.Int64)
+	if err != nil {
+		return err
+	}
+	if len(companyIDs) > 1 {
+		return nil
+	}
+	_, err = emitLessonCandidateQ(ctx, s.db.DB, LessonKindCaution,
+		stallLessonCue, "Planning stalled on unchanged input: "+reason,
+		LessonSourceStall, s.expID, categoryID, lessonExtractCompanyID(companyIDs), "state=stalled")
 	return err
 }
 
