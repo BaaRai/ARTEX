@@ -32,6 +32,7 @@ var defaultDeniedPrefixes = mustParsePrefixes([]string{
 	"168.63.129.16/32", // Azure wireserver / metadata
 	"169.254.0.0/16",   // AWS/GCP/Azure link-local & 169.254.169.254 metadata
 	"172.16.0.0/12",
+	"192.0.0.192/32", // Oracle Cloud metadata
 	"192.168.0.0/16",
 	"224.0.0.0/4",
 	"240.0.0.0/4",
@@ -173,6 +174,10 @@ type EgressPolicy struct {
 	denyDomains []DenyRule
 	denyIPs     []netip.Addr
 	denyCIDRs   []netip.Prefix
+
+	// upstream, when set, opens every connection to a target instead of Dialer
+	// (UseUpstreamProxy).
+	upstream *upstreamProxy
 }
 
 // IsNeverAllowedIP checks the common runner hard denies without resolving a name.
@@ -638,6 +643,9 @@ func (p *EgressPolicy) current(ctx context.Context) (*EgressPolicy, error) {
 	if p.Dialer != nil {
 		current.Dialer = p.Dialer
 	}
+	if p.upstream != nil {
+		current.upstream = p.upstream
+	}
 	if p.Logger != nil {
 		current.Logger = p.Logger
 	}
@@ -646,8 +654,9 @@ func (p *EgressPolicy) current(ctx context.Context) (*EgressPolicy, error) {
 
 func (p *EgressPolicy) inNever(addr netip.Addr) bool {
 	// Apply to panel tools too, without a runner-supplied Never list. Scope and
-	// service-specific endpoint allowances cannot open management networks.
-	if managementnet.Contains(addr) {
+	// service-specific endpoint allowances cannot open management networks or
+	// cloud metadata.
+	if managementnet.Contains(addr) || managementnet.IsMetadata(addr) {
 		return true
 	}
 	addr = addr.Unmap()
@@ -671,7 +680,7 @@ func (p *EgressPolicy) ipInScopeCIDR(addr netip.Addr) bool {
 	}
 	if nat64WKP.Contains(addr) {
 		b := addr.As16()
-		if v4 := netip.AddrFrom4([4]byte(b[12:])); p.inNever(v4) || isDefaultDeniedAddr(v4) {
+		if v4 := netip.AddrFrom4([4]byte(b[12:])); p.inNever(v4) || needsScopeCIDR(v4) {
 			return false
 		}
 	}
@@ -717,10 +726,22 @@ func isDefaultDeniedAddr(addr netip.Addr) bool {
 	case 172:
 		return b[1] >= 16 && b[1] <= 31 // 172.16.0.0/12
 	case 192:
-		return b[1] == 168 // 192.168.0.0/16
+		return b[1] == 168 || b == [4]byte{192, 0, 0, 192} // 192.168.0.0/16, 192.0.0.192/32
 	default:
 		return b[0] >= 224 // 224.0.0.0/4, 240.0.0.0/4
 	}
+}
+
+// isLocalInterface is replaced in tests, which cannot choose their host's
+// addresses.
+var isLocalInterface = managementnet.IsLocalInterface
+
+// needsScopeCIDR reports an address that a name in scope does not open: only a
+// scope CIDR covering it does. Besides the default-denied ranges these are the
+// addresses of this host, public ones included. A target's name can point at
+// them, and a service bound to 0.0.0.0 answers there.
+func needsScopeCIDR(addr netip.Addr) bool {
+	return isDefaultDeniedAddr(addr) || isLocalInterface(addr)
 }
 
 type resolverCtxKey struct{}
@@ -785,6 +806,16 @@ const (
 	// hop (dial or CONNECT handshake), not of the target behind it. The failure
 	// stays visible in the audit log; target health ignores it.
 	EgressDecisionCaptureError = "capture_error"
+	// EgressDecisionUpstreamProxy records an allowed connection just before it is
+	// asked of the operator's upstream proxy. The entry with its outcome follows.
+	EgressDecisionUpstreamProxy = "upstream_proxy"
+	// EgressDecisionUpstreamProxyError records a connection that the operator's
+	// upstream proxy did not open, without saying that the target refused it.
+	// Target health ignores it, for recorded traffic as well (failRecorder).
+	EgressDecisionUpstreamProxyError = "upstream_proxy_error"
+	// EgressDecisionBusy records a tunnel refused because the proxy already
+	// relays its maximum. It is neither a scope refusal nor a target failure.
+	EgressDecisionBusy = "proxy_busy"
 )
 
 // resolve looks up the spelling DNS knows: Go's resolver does not map Unicode
@@ -883,7 +914,7 @@ func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.
 			managementBlocked = true
 			continue
 		}
-		allowed := (rawAddr.Zone() == "" && p.ipInScopeCIDR(addr)) || (!isDefaultDeniedAddr(rawAddr) && !p.inNever(addr))
+		allowed := (rawAddr.Zone() == "" && p.ipInScopeCIDR(addr)) || (!needsScopeCIDR(rawAddr) && !p.inNever(addr))
 		if !allowed {
 			continue
 		}
@@ -899,6 +930,9 @@ func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.
 	}
 	if managementBlocked {
 		return netip.Addr{}, errManagementNetwork
+	}
+	if first := addrs[0].Unmap(); !isDefaultDeniedAddr(first) && isLocalInterface(first) {
+		return first, deniedf("%q resolves to %s, an address of the host ARTEX runs on; only a scope CIDR covering it opens it", h, first)
 	}
 	return addrs[0].Unmap(), deniedf("%q resolved only to disallowed/private/non-public address %s", h, addrs[0].Unmap())
 }
@@ -984,11 +1018,20 @@ func (p *EgressPolicy) dialPinnedAddr(ctx context.Context, host string, port int
 		d := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
 		dialFn = d.DialContext
 	}
+	// An ADB endpoint is the operator's device server, not a target: the
+	// upstream proxy could not reach its local address.
+	if p.upstream != nil && !(strings.HasSuffix(protocol, "socks5") && p.IsADBEndpoint(addr, port)) {
+		dialFn = p.upstream.dial
+		p.logDecision(host, port, addr.String(), protocol, EgressDecisionUpstreamProxy, 0)
+	}
 	conn, err := dialFn(ctx, "tcp", target)
 	if err != nil {
 		decision := EgressDecisionError
-		if errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled) {
+		switch {
+		case errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled):
 			decision = EgressDecisionCancelled
+		case errors.Is(err, errUpstreamProxy):
+			decision = EgressDecisionUpstreamProxyError
 		}
 		p.logDecision(host, port, addr.String(), protocol, decision, 0)
 		return nil, fmt.Errorf("egress: %w to %s: %w", ErrEgressUpstream, target, err)
@@ -1088,7 +1131,7 @@ func (p *EgressPolicy) CheckURL(ctx context.Context, rawURL string) error {
 			return deniedf("%q resolves to %s, %s", host, addr, denyReason(r))
 		}
 		allowedByScope := rawAddr.Zone() == "" && p.ipInScopeCIDR(addr)
-		if !allowedByScope && (isDefaultDeniedAddr(rawAddr) || p.inNever(addr)) {
+		if !allowedByScope && (needsScopeCIDR(rawAddr) || p.inNever(addr)) {
 			return deniedf("%q resolved to disallowed/private/non-public address %s", host, addr)
 		}
 	}

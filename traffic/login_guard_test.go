@@ -674,9 +674,10 @@ func TestLoginGuardRunsAfterCredentialRewrites(t *testing.T) {
 	guardLogins(tr)
 	badAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte("alice:wrong"))
 	tr.SetRewriteRules(rules(t, nil, nil, rewrite.Rule{
-		ID:      1,
-		Phase:   rewrite.PhaseRequest,
-		Actions: []rewrite.Action{{Type: rewrite.ActionSetHeader, Name: "Authorization", Value: badAuth}},
+		ID:       1,
+		Phase:    rewrite.PhaseRequest,
+		Matchers: rewrite.Matchers{Host: "http://127.0.0.1"},
+		Actions:  []rewrite.Action{{Type: rewrite.ActionSetHeader, Name: "Authorization", Value: badAuth}},
 	}))
 	client := proxyClient(t, tr, tr.TaskProxyURL(proxyURL, "42", false))
 
@@ -712,9 +713,10 @@ func TestLoginGuardRunsAfterCredentialRewrites(t *testing.T) {
 	s2 := guardLogins(tr2)
 	goodAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte("alice:Right-1"))
 	tr2.SetRewriteRules(rules(t, nil, nil, rewrite.Rule{
-		ID:      2,
-		Phase:   rewrite.PhaseRequest,
-		Actions: []rewrite.Action{{Type: rewrite.ActionSetHeader, Name: "Authorization", Value: goodAuth}},
+		ID:       2,
+		Phase:    rewrite.PhaseRequest,
+		Matchers: rewrite.Matchers{Host: "http://127.0.0.1"},
+		Actions:  []rewrite.Action{{Type: rewrite.ActionSetHeader, Name: "Authorization", Value: goodAuth}},
 	}))
 	client2 := proxyClient(t, tr2, tr2.TaskProxyURL(proxyURL2, "42", false))
 	req, err := http.NewRequest(http.MethodGet, origin.URL+"/protected", nil)

@@ -22,11 +22,13 @@ import { cn } from "@/lib/utils";
 import { commandsPageReducer, initialCommandsPageState } from "./_state/commands-page.reducer";
 
 // toolInput renders a tool's raw input for display. Bash's {"command":"..."} is
-// unwrapped to the bare command; other tools show their pretty-printed JSON args.
-function toolInput(raw: string): string {
+// unwrapped to the bare command and py_exec's {"code":"..."} to the code; other
+// tools show their pretty-printed JSON args.
+function toolInput(tool: string, raw: string): string {
   try {
     const obj = JSON.parse(raw);
     if (obj && typeof obj.command === "string") return obj.command;
+    if (tool === "py_exec" && obj && typeof obj.code === "string") return obj.code;
     return JSON.stringify(obj, null, 2);
   } catch {
     /* not JSON */
@@ -129,6 +131,7 @@ export default function CommandsPage() {
           <SearchIcon className="absolute top-1/2 start-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input
             placeholder={t("Search tools / arguments...")}
+            aria-label={t("Search tools / arguments...")}
             value={filters.query}
             onChange={(e) => dispatch({ type: "queryChanged", query: e.target.value })}
             className="h-8 ps-8"
@@ -136,6 +139,7 @@ export default function CommandsPage() {
         </div>
         <Input
           placeholder={t("Task ID")}
+          aria-label={t("Task ID")}
           className="h-8 w-28"
           value={filters.task}
           onChange={(e) => dispatch({ type: "taskFilterChanged", task: e.target.value })}
@@ -144,7 +148,7 @@ export default function CommandsPage() {
           value={String(size)}
           onValueChange={(v) => dispatch({ type: "pagination/sizeChanged", size: Number(v) })}
         >
-          <SelectTrigger size="sm" className="w-28">
+          <SelectTrigger size="sm" className="w-28" aria-label={t("Rows per page")}>
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -175,6 +179,7 @@ export default function CommandsPage() {
             size="icon"
             className="size-8"
             disabled={page <= 0}
+            aria-label={t("Previous page")}
             onClick={() => dispatch({ type: "pagination/pageChanged", page: page - 1 })}
           >
             <ChevronLeftIcon />
@@ -187,6 +192,7 @@ export default function CommandsPage() {
             size="icon"
             className="size-8"
             disabled={page + 1 >= totalPages}
+            aria-label={t("Next page")}
             onClick={() => dispatch({ type: "pagination/pageChanged", page: Math.min(totalPages - 1, page + 1) })}
           >
             <ChevronRightIcon />
@@ -245,7 +251,7 @@ export default function CommandsPage() {
                       </TableCell>
                       <TableCell className="max-w-0">
                         <code className="block truncate font-mono text-xs">
-                          {truncate(toolInput(cmd.command), CMD_MAX_LEN)}
+                          {truncate(toolInput(cmd.tool, cmd.command), CMD_MAX_LEN)}
                         </code>
                       </TableCell>
                       <TableCell>
@@ -366,7 +372,7 @@ export default function CommandsPage() {
                   <div className="border-b px-5 py-2 text-xs font-medium text-muted-foreground">{t("Input")}</div>
                   <div className="min-h-0 flex-1 overflow-auto">
                     <pre className="p-5 font-mono text-xs break-all whitespace-pre-wrap">
-                      {toolInput(selected.command)}
+                      {toolInput(selected.tool, selected.command)}
                     </pre>
                   </div>
                 </div>
