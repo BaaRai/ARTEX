@@ -390,6 +390,8 @@ type Traffic struct {
 	relaxed atomic.Pointer[func(taskID string) bool]
 	// hints points an intent to RawHTTP and RaceHTTP (wire_hints.go).
 	hints *hintTracker
+	// leads keeps the parsed exchanges that the planner reads (observer_state.go).
+	leads *leadStore
 }
 
 // SetRelaxedTasks sets which tasks are exempt from the stop of repeating Bash calls
@@ -446,6 +448,7 @@ func Open(dir, addr string) (*Traffic, error) {
 	}
 	t.recon, t.backoff = newReconTracker(NotFoundStorm()), egress.NewBackoff()
 	t.hints = newHintTracker()
+	t.leads = newLeadStore(t)
 	if t.fts {
 		t.ftsq = newFTSQueue(t)
 		t.ftsq.resume()
@@ -904,6 +907,7 @@ func (t *Traffic) Close() error {
 	if tsrv != nil {
 		_ = tsrv.Close()
 	}
+	t.leads.close()
 	t.reaping.Wait()
 	t.sweeping.Wait()
 	if t.ftsq != nil {
