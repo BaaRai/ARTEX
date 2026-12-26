@@ -190,6 +190,12 @@ RETURNING s.revision,s.cursor_id`, taskID, c.Token, DreamerDailyPassLimit).Scan(
 type DreamerWriteback struct {
 	Kind    string // KindFact or KindIntent
 	Payload map[string]any
+	// Relates holds the two facts of a relation. Publication links them to the
+	// new fact with derived_from, as a capability is linked to its proofs.
+	Relates []int64
+	// NodeID is set by publication when it inserted the node. It is valid only
+	// after a confirmed commit.
+	NodeID int64
 }
 
 func validateDreamerWritebacks(payload json.RawMessage, writebacks []DreamerWriteback) error {
@@ -267,6 +273,19 @@ VALUES($1,$2,$3,$4,$5,'dreamer') RETURNING id`, expID, wb.Kind, string(raw), 5, 
 			return err
 		}
 		recordIDs[i] = node
+		writebacks[i].NodeID = node
+		if len(wb.Relates) > 0 {
+			// Foreign keys do not check the exploration, so the facts are read
+			// here. One deleted since the snapshot gives no edge. SKIP LOCKED
+			// treats one that is being deleted the same way: waiting for it could
+			// deadlock with the deletion or fail the whole pass.
+			if _, err := tx.ExecContext(ctx, `INSERT INTO exploration_edges(exploration_id,src_id,rel,dst_id)
+SELECT exploration_id,id,$2,$3 FROM exploration_nodes
+WHERE exploration_id=$1 AND kind='fact' AND id=ANY($4)
+FOR KEY SHARE SKIP LOCKED`, expID, RelDerivedFrom, node, wb.Relates); err != nil {
+				return err
+			}
+		}
 		if wb.Kind != KindIntent {
 			continue
 		}

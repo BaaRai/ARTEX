@@ -8,20 +8,23 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/norma/llm"
 )
 
-// Stall escalation: when the last finished intents of a task gave no verified fact or
-// capability and no finding, the next worker runs on a second LLM profile. This is not
-// the advance of the task's profile chain after failed calls (llmFailStreakThreshold):
-// the chain does not move, and nothing is stored, so the first intent that brings a
-// result also brings the normal profile back.
+// Stall escalation: when the last finished intents on a host gave no verified fact or
+// capability and no finding, the next worker on it runs on a second LLM profile, and so
+// does the planning round after rounds that led nowhere. This is not the advance of the
+// task's profile chain after failed calls (llmFailStreakThreshold): the chain does not
+// move, and nothing is stored, so the first intent that brings a result also brings the
+// normal profile back.
 const (
 	EscalationLLMProfileEnv  = "ARTEX_ESCALATION_LLM_PROFILE"  // profile id, else exact name; empty or 0 = off
 	EscalationAfterStallsEnv = "ARTEX_ESCALATION_AFTER_STALLS" // 1 to 20
@@ -42,12 +45,12 @@ func escalationAfterStalls() int {
 	return n
 }
 
-// stallEscalation is the escalation of one worker run. It travels in the run's context,
-// so only the calls of that run see it.
+// stallEscalation is the escalation of one worker run or planning round. It travels in
+// the run's context, so only the calls of that run see it.
 type stallEscalation struct {
 	s         *Server
 	task      *Task
-	intentID  int64
+	intentID  int64 // 0 = a planning round
 	profileID int64
 	normalID  int64 // what the run falls back to, 0 = environment configuration
 	// Output caps of a turn: the one the session sends and the profile's own.
@@ -67,22 +70,33 @@ func stallEscalationFrom(ctx context.Context) *stallEscalation {
 	return esc
 }
 
-// withStallEscalation puts the worker run of intent on the escalation profile when the
-// task has one and its last intents led nowhere. In every other case it returns ctx.
-func (s *Server) withStallEscalation(ctx context.Context, t *Task, intent *db.Node) context.Context {
+// escalationSetting returns the escalation profile set for the task, empty = off. byName:
+// the setting may be the name of a profile.
+func escalationSetting(ctx context.Context, t *Task) (setting string, byName bool) {
 	opts, err := t.Store.LaunchOptions(ctx)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) { // a task of an old release has no origin node
 		log.Printf("[stall-escalation] task %s: cannot read the launch options: %v", t.ID, err)
-		return ctx
+		return "", false
 	}
-	setting := strings.TrimSpace(os.Getenv(EscalationLLMProfileEnv))
+	setting = strings.TrimSpace(os.Getenv(EscalationLLMProfileEnv))
 	if opts.EscalationLLMProfileID != nil {
 		setting = strconv.FormatInt(*opts.EscalationLLMProfileID, 10)
 	}
-	if setting == "" || setting == "0" {
+	if setting == "0" {
+		setting = ""
+	}
+	return setting, opts.EscalationLLMProfileID == nil
+}
+
+// withStallEscalation puts the worker run of intent on the escalation profile when the
+// task has one and the last intents on a host of intent led nowhere. In every other case
+// it returns ctx.
+func (s *Server) withStallEscalation(ctx context.Context, t *Task, intent *db.Node) context.Context {
+	setting, byName := escalationSetting(ctx, t)
+	if setting == "" {
 		return ctx
 	}
-	stalls, err := t.Store.StalledIntents(ctx, intent.ID)
+	stalls, host, err := s.engine.hostStalls(ctx, t, intent)
 	if err != nil {
 		log.Printf("[stall-escalation] task %s: cannot count the intents without result: %v", t.ID, err)
 		return ctx
@@ -91,13 +105,103 @@ func (s *Server) withStallEscalation(ctx context.Context, t *Task, intent *db.No
 	if stalls < threshold {
 		return ctx
 	}
-	runtime := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: "worker"}
+	if host != "" {
+		host = " on " + oneLineBounded(host, 120)
+	}
+	return s.escalate(ctx, t, setting, byName, "worker", intent.ID,
+		fmt.Sprintf("%d finished intents%s in a row without a verified fact, capability or finding (threshold %d)", stalls, host, threshold))
+}
+
+// hostStalls counts the finished intents without a result since the last one with a
+// result, for each host that intent names, and returns the largest count and its host.
+// An intent on other hosts only is skipped: it says nothing about this one. An intent
+// that names no host counts for every host. When intent itself names none, the count is
+// the one of the whole task.
+func (e *Engine) hostStalls(ctx context.Context, t *Task, intent *db.Node) (int, string, error) {
+	known := e.taskHosts(t)
+	hostsOf := func(in *db.Node) (hosts []string) {
+		for _, tg := range e.intentTargets(in, func(name string) bool { return known.names(name) || known.inScope(name) }) {
+			if tg.Kind != intercept.TargetCIDR {
+				hosts = append(hosts, tg.Host)
+			}
+		}
+		return hosts
+	}
+	hosts := hostsOf(intent)
+	if len(hosts) == 0 {
+		n, err := t.Store.StalledIntents(ctx, intent.ID)
+		return n, "", err
+	}
+	last, err := t.Store.EndedIntents(ctx, intent.ID)
+	if err != nil {
+		return 0, "", err
+	}
+	stalls, gained := make([]int, len(hosts)), make([]bool, len(hosts))
+	for _, in := range last {
+		if !slices.Contains(gained, false) {
+			break
+		}
+		named := hostsOf(&db.Node{Payload: in.Payload})
+		for i, host := range hosts {
+			if gained[i] || len(named) > 0 && !slices.Contains(named, host) {
+				continue
+			}
+			if in.Gained {
+				gained[i] = true
+			} else {
+				stalls[i]++
+			}
+		}
+	}
+	most := slices.Index(stalls, slices.Max(stalls))
+	return stalls[most], hosts[most], nil
+}
+
+// withPlannerEscalation puts a planning round on the escalation profile when the task has
+// one and the rounds before it led nowhere: they queued no work on the same input, or
+// their overview kept asking to reassess the hypothesis. It only reads the state that the
+// rounds left.
+func (s *Server) withPlannerEscalation(ctx context.Context, t *Task, planner *agent.Planner) context.Context {
+	setting, byName := escalationSetting(ctx, t)
+	if setting == "" {
+		return ctx
+	}
+	threshold := escalationAfterStalls()
+	if n := planner.ReassessmentRounds(); n >= threshold {
+		return s.escalate(ctx, t, setting, byName, "planner", 0,
+			fmt.Sprintf("%d planning rounds in a row with a hypothesis to reassess (threshold %d)", n, threshold))
+	}
+	// The MaxPlanningFailures-th failed round is the last one until new input arrives.
+	threshold = min(threshold, db.MaxPlanningFailures-1)
+	progress, err := t.Store.PlanningProgress(ctx)
+	if err == nil && (progress.State != "stalled" || progress.Failures < threshold) {
+		return ctx
+	}
+	var now db.PlanningSnapshot
+	if err == nil {
+		now, err = t.Store.PlanningSnapshot(ctx)
+	}
+	if err != nil {
+		log.Printf("[stall-escalation] task %s: cannot read the planning state: %v", t.ID, err)
+		return ctx
+	}
+	if now.Fingerprint != progress.Fingerprint {
+		return ctx
+	}
+	return s.escalate(ctx, t, setting, byName, "planner", 0,
+		fmt.Sprintf("%d failed planning rounds in a row on the same input (threshold %d)", progress.Failures, threshold))
+}
+
+// escalate returns the context of a run of agentKey on the escalation profile, or ctx
+// when the run has to stay on its normal one.
+func (s *Server) escalate(ctx context.Context, t *Task, setting string, byName bool, agentKey string, intentID int64, reason string) context.Context {
+	runtime := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: agentKey}
 	normal, err := runtime.currentFor(ctx)
 	if err != nil {
 		return ctx // the run fails on it as it does without escalation
 	}
-	esc := &stallEscalation{s: s, task: t, intentID: intent.ID, normalID: normal.sourceID}
-	if esc.profileID, err = s.escalationProfileID(setting, opts.EscalationLLMProfileID == nil); err != nil {
+	esc := &stallEscalation{s: s, task: t, intentID: intentID, normalID: normal.sourceID}
+	if esc.profileID, err = s.escalationProfileID(setting, byName); err != nil {
 		esc.stayNormal(err)
 		return ctx
 	}
@@ -115,9 +219,8 @@ func (s *Server) withStallEscalation(ctx context.Context, t *Task, intent *db.No
 	}
 	esc.sessionCap, esc.ownCap = turnMaxTokens(runtime.maxTokens()), turnMaxTokens(cfg.MaxTokens)
 	next, previous := s.llmAuditProfile(esc.profileID), s.llmAuditProfile(esc.normalID)
-	reason := fmt.Sprintf("%d finished intents in a row without a verified fact, capability or finding (threshold %d)", stalls, threshold)
-	esc.trace(fmt.Sprintf("stall escalation: intent #%d runs on %s instead of %s after %s",
-		intent.ID, llmAuditProfileLabel(next), llmAuditProfileLabel(previous), reason), reason, previous, next)
+	esc.trace(fmt.Sprintf("stall escalation: %s runs on %s instead of %s after %s",
+		esc.run(), llmAuditProfileLabel(next), llmAuditProfileLabel(previous), reason), reason, previous, next)
 	ctx = context.WithValue(ctx, stallEscalationKey{}, esc)
 	return agent.WithSecondModel(ctx, func() (agent.SecondModel, bool) {
 		return agent.SecondModel{Window: cfg.CompactionWindow(), NonStreaming: !cfg.Stream}, !esc.off.Load()
@@ -208,14 +311,26 @@ func (e *stallEscalation) stayNormal(cause error) {
 		return
 	}
 	previous, next := e.s.llmAuditProfile(e.profileID), e.s.llmAuditProfile(e.normalID)
-	e.trace(fmt.Sprintf("stall escalation: intent #%d uses its normal profile %s: %v",
-		e.intentID, llmAuditProfileLabel(next), cause), cause.Error(), previous, next)
+	e.trace(fmt.Sprintf("stall escalation: %s uses its normal profile %s: %v",
+		e.run(), llmAuditProfileLabel(next), cause), cause.Error(), previous, next)
+}
+
+// run names the run for the operator.
+func (e *stallEscalation) run() string {
+	if e.intentID == 0 {
+		return "this planning round"
+	}
+	return fmt.Sprintf("intent #%d", e.intentID)
 }
 
 func (e *stallEscalation) trace(summary, reason string, previous, next *llmAuditProfile) {
 	metadata, _ := json.Marshal(llmActivityMetadata{LLMTransition: llmTransitionAudit{
 		Mode: "stall_escalation", Reason: reason, Previous: previous, Next: next,
 	}})
-	e.s.engine.emitActivity(e.task, db.Activity{NodeID: &e.intentID, Worker: "system", Kind: "llm_switch", Summary: summary, Detail: reason, Metadata: metadata})
+	var node *int64
+	if e.intentID != 0 {
+		node = &e.intentID
+	}
+	e.s.engine.emitActivity(e.task, db.Activity{NodeID: node, Worker: "system", Kind: "llm_switch", Summary: summary, Detail: reason, Metadata: metadata})
 	log.Printf("[stall-escalation] task %s: %s", e.task.ID, summary)
 }

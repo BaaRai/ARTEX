@@ -15,7 +15,7 @@ type SecondModel struct {
 
 type secondModelKey struct{}
 
-// WithSecondModel makes the worker sessions of ctx fit both models. fn is read when a
+// WithSecondModel makes the agent sessions of ctx fit both models. fn is read when a
 // session is built, and returns false once the second model is out of use.
 func WithSecondModel(ctx context.Context, fn func() (SecondModel, bool)) context.Context {
 	return context.WithValue(ctx, secondModelKey{}, fn)

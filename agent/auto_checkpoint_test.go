@@ -382,6 +382,20 @@ func TestPlannerContinuationsLeaveOutClosedCheckpoints(t *testing.T) {
 		t.Error("a blocker that waits for its condition was closed by another intent")
 	}
 
+	// Dreamer links a relation to its two facts: that continues neither of them.
+	related := f.fact(0, incomplete)
+	for _, closed := range []bool{false, true} {
+		if closed {
+			f.intent("done", related)
+		}
+		if err := f.s.Link(related, db.RelDerivedFrom, f.fact(0, map[string]any{"summary": "a relation"})); err != nil {
+			t.Fatal(err)
+		}
+		if f.candidates()[related] == closed {
+			t.Errorf("closed=%v: a fact derived from the checkpoint changed that", closed)
+		}
+	}
+
 	// The intent of a checkpoint ended done: that closes an automatic one, written
 	// for an earlier run, and says nothing of one the worker recorded in that run.
 	own := f.intent("done")

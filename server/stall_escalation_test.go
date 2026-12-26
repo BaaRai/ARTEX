@@ -217,7 +217,8 @@ func (l *stallLab) traces(t *testing.T) []stallTrace {
 		if tr.Mode != "stall_escalation" {
 			continue
 		}
-		if a.Kind != "llm_switch" || a.Worker != "system" || a.NodeID == nil || tr.Previous == nil || a.Summary == "" {
+		round := strings.Contains(a.Summary, "this planning round")
+		if a.Kind != "llm_switch" || a.Worker != "system" || (a.NodeID == nil) != round || tr.Previous == nil || a.Summary == "" {
 			t.Fatalf("trace = %+v", a)
 		}
 		got := stallTrace{previous: tr.Previous.ID, reason: tr.Reason}
@@ -263,6 +264,142 @@ func TestStallEscalationAfterDeadEnds(t *testing.T) {
 	l.want(t, "after a verified fact", 1, 0)
 	l.want(t, "one dead end after the fact", 1, 0)
 	l.want(t, "two dead ends after the fact", 0, 1)
+}
+
+// on adds an intent with this summary, finished in state unless state is empty.
+func (l *stallLab) on(t *testing.T, summary, state string, assets ...int64) *db.Node {
+	t.Helper()
+	id, err := l.task.Store.AddIntent(map[string]any{"summary": summary, "asset_ids": assets}, 1, nil, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state != "" {
+		if err := l.task.Store.SetIntentState(id, state); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n, err := l.task.Store.GetNode(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// The dead ends are counted per host: a result on one host says nothing about another.
+func TestStallEscalationPerHost(t *testing.T) {
+	t.Setenv(EscalationAfterStallsEnv, "")
+	const a, b = "Probe http://a.test/login", "Probe http://b.test/login"
+	type next struct {
+		summary string
+		reason  string // start of the reason of the escalation, empty = none
+	}
+	// A row that starts with "+" gave a verified fact.
+	for _, tc := range []struct {
+		name string
+		rows []string
+		next []next
+	}{
+		{"a fact on another host", []string{b, b, b, b, "+" + a, b}, []next{
+			{b, "5 finished intents on b.test in a row"},
+			{a, ""},
+			{"Probe http://a.test/ and http://b.test/", "5 finished intents on b.test in a row"},
+			{"Probe http://b.test/ and http://a.test/", "5 finished intents on b.test in a row"},
+			{"Review the notes", ""}, // names no host: one dead end since the fact
+			{"Probe http://c.test/", ""},
+		}},
+		{"the largest count decides", []string{a, b, a, b, b}, []next{
+			{"Probe http://a.test/ and http://b.test/", "3 finished intents on b.test in a row"},
+			{"Review the notes", "5 finished intents in a row"},
+		}},
+		{"older dead ends of one of two hosts", []string{a, a, a, "+" + a, b}, []next{{"Probe http://a.test/ and http://b.test/", ""}}},
+		{"the fact of the host itself", []string{b, b, "+" + b, b}, []next{{b, ""}}},
+		{"a fact without a host counts for every host", []string{b, b, "+Review the notes", b, a}, []next{{b, ""}, {a, ""}}},
+		{"a dead end without a host counts for every host", []string{"Review the notes", b}, []next{{b, "2 finished intents on b.test in a row"}, {a, ""}}},
+		{"an intent on two hosts", []string{"Compare http://a.test/ with http://b.test/", b}, []next{{b, "2 "}, {a, ""}}},
+		{"port, scheme and case", []string{"Probe http://B.test:8080/x", "Probe https://b.test/"}, []next{{"Probe http://b.test:81/", "2 finished intents on b.test"}}},
+		{"a host of the goal without a scheme", []string{"Log in at example.test", "+" + a, "Read example.test again"}, []next{
+			{"Try example.test once more", "2 finished intents on example.test in a row"},
+			{"Look at object.method", ""}, // not a host of the task
+		}},
+		{"a dotted word is no host", []string{"Try example.test", "Look at object.method"}, []next{{"Read example.test", "2 finished intents on example.test"}}},
+		{"a host of the scope without a scheme", []string{"Try www.scope.test", "+" + a, "Read www.scope.test"}, []next{{"Read www.scope.test", "2 finished intents on www.scope.test"}}},
+		{"a network is no host", []string{a, b}, []next{{"Scan 192.0.2.0/24", "2 finished intents in a row"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newStallLab(t, nil)
+			if _, err := l.s.m.pg.Exec(`INSERT INTO task_scope(task_id, kind, domain, source) VALUES ($1, 'root_domain', 'scope.test', 'manual')`, l.task.ID); err != nil {
+				t.Fatal(err)
+			}
+			for _, row := range tc.rows {
+				summary, gain := strings.CutPrefix(row, "+")
+				if id := l.on(t, summary, "exhausted").ID; gain {
+					l.verifiedFact(t, id)
+				}
+			}
+			traces := 0
+			for _, n := range tc.next {
+				ctx := l.s.withStallEscalation(context.Background(), l.task, l.on(t, n.summary, ""))
+				if got := stallEscalationFrom(ctx) != nil; got != (n.reason != "") {
+					t.Errorf("%q: escalated = %v, want %q", n.summary, got, n.reason)
+					continue
+				}
+				if n.reason == "" {
+					continue
+				}
+				got := l.traces(t)
+				if len(got) != traces+1 || !strings.HasPrefix(got[traces].reason, n.reason) {
+					t.Errorf("%q: traces %+v, want one more with %q", n.summary, got, n.reason)
+				}
+				traces = len(got)
+			}
+		})
+	}
+}
+
+// The host of an intent with assets is the host of its assets, whatever its summary says.
+func TestStallEscalationHostOfAssets(t *testing.T) {
+	t.Setenv(EscalationAfterStallsEnv, "")
+	l := newStallLab(t, nil)
+	num, _ := parseTaskID(l.task.ID)
+	add := func(host, state string) *db.Node {
+		t.Helper()
+		asset, err := l.s.m.assets.UpsertHTTPService(db.UpsertHTTPServiceReq{URL: "https://" + host + "/", TaskID: num})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l.on(t, "Test the login", state, asset)
+	}
+	add("b.example.test", "exhausted")
+	add("b.example.test", "exhausted")
+	l.verifiedFact(t, add("a.example.test", "done").ID)
+	if ctx := l.s.withStallEscalation(context.Background(), l.task, add("b.example.test", "")); stallEscalationFrom(ctx) == nil {
+		t.Error("the fact on the other host ended the escalation")
+	}
+	if ctx := l.s.withStallEscalation(context.Background(), l.task, add("a.example.test", "")); stallEscalationFrom(ctx) != nil {
+		t.Error("the host with the fact escalates")
+	}
+	if ctx := l.s.withStallEscalation(context.Background(), l.task, l.on(t, "Probe https://b.example.test/login", "")); stallEscalationFrom(ctx) == nil {
+		t.Error("the same host named by its URL does not escalate")
+	}
+}
+
+// A reopened intent counts its own earlier end on its host.
+func TestStallEscalationReopenedOnHost(t *testing.T) {
+	t.Setenv(EscalationAfterStallsEnv, "")
+	l := newStallLab(t, nil)
+	l.on(t, "Probe http://b.test/", "exhausted")
+	in := l.on(t, "Probe http://b.test/login", "")
+	id, err := l.task.Store.AddNode(db.KindFact, map[string]any{"subtype": db.FactSubtypeAutoCheckpoint, "outcome": "incomplete",
+		"checkpoint": "Stopped: the turn limit of the run was reached."}, 0, "confirmed", "worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.task.Store.Link(in.ID, db.RelYields, id); err != nil {
+		t.Fatal(err)
+	}
+	if ctx := l.s.withStallEscalation(context.Background(), l.task, in); stallEscalationFrom(ctx) == nil {
+		t.Error("the earlier end of the intent does not count")
+	}
 }
 
 func TestStallEscalationThreshold(t *testing.T) {
@@ -843,13 +980,14 @@ func TestStallEscalationBeatsBindingAndPin(t *testing.T) {
 	}
 }
 
-// Only the worker run escalates: the planner of the same task keeps its profile.
+// The dead ends of workers do not escalate the planner of the same task.
 func TestStallEscalationLeavesPlanner(t *testing.T) {
 	l := newStallLab(t, nil)
 	l.ended(t, "exhausted", 2)
 	l.want(t, "two dead ends", 0, 1)
 	planner := &taskLLMRuntime{s: l.s, taskID: l.task.ID, agentKey: "planner"}
-	if _, _, _, err := planner.Complete(l.s.engine.execContextFor(context.Background(), l.task.ID), stallRequest()); err != nil {
+	ctx := l.s.withPlannerEscalation(l.s.engine.execContextFor(context.Background(), l.task.ID), l.task, l.planner())
+	if _, _, _, err := planner.Complete(ctx, stallRequest()); err != nil {
 		t.Fatal(err)
 	}
 	if normal, esc := len(l.normal.take()), len(l.esc.take()); normal != 1 || esc != 0 {
@@ -998,5 +1136,250 @@ func TestCreateTaskEscalationProfile(t *testing.T) {
 		if err != nil || !reflect.DeepEqual(opts.EscalationLLMProfileID, tc.want) {
 			t.Fatalf("%q: stored %+v, %v", tc.field, opts, err)
 		}
+	}
+}
+
+func (l *stallLab) planner() *agent.Planner { return l.s.agentsForTask(l.task).pl }
+
+// stalledRounds records n planning rounds that queued no work on the present input.
+func (l *stallLab) stalledRounds(t *testing.T, n int) {
+	t.Helper()
+	snap, err := l.task.Store.PlanningSnapshot(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	due := time.Now().Add(-time.Second)
+	for range n {
+		if err := l.task.Store.SavePlanningProgress(t.Context(), snap, "stalled", "no work queued", &due); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// The round after two rounds without progress runs on the escalation profile in the real
+// planner loop. The session fits both models, so a failed call is replayed as it is.
+func TestPlannerEscalationInLoop(t *testing.T) {
+	t.Setenv(EscalationAfterStallsEnv, "")
+	fits := stallCall{MaxTokens: 4096} // without streaming, as the escalation profile wants it
+	for _, tc := range []struct {
+		name        string
+		rounds      int
+		fail        func(http.ResponseWriter, *http.Request) bool
+		normal, esc []stallCall // a round without progress has two attempts
+		traces      func(l *stallLab) [][2]int64
+	}{
+		{"one round", 1, nil, []stallCall{{Stream: true, MaxTokens: 4096}, {Stream: true, MaxTokens: 4096}}, nil,
+			func(*stallLab) [][2]int64 { return nil }},
+		{"two rounds", 2, nil, nil, []stallCall{{MaxTokens: 64000}, {MaxTokens: 64000}},
+			func(l *stallLab) [][2]int64 { return [][2]int64{{l.normal.id, l.esc.id}} }},
+		{"failed call", 2, stallQuotaError, []stallCall{fits, {Stream: true, MaxTokens: 4096}}, []stallCall{{MaxTokens: 64000}},
+			func(l *stallLab) [][2]int64 { return [][2]int64{{l.normal.id, l.esc.id}, {l.esc.id, l.normal.id}} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newStallLab(t, nil)
+			l.esc.failWith(tc.fail)
+			if _, err := l.task.Store.AddGoal(map[string]any{"text": l.task.Goal}, "human"); err != nil {
+				t.Fatal(err)
+			}
+			if err := l.s.m.SetTaskStatus(l.task.ID, "running"); err != nil {
+				t.Fatal(err)
+			}
+			l.stalledRounds(t, tc.rounds)
+			l.s.engine.Run(t.Context(), l.task)
+			waitPlanning(t, 60*time.Second, func() bool {
+				p, err := l.task.Store.PlanningProgress(t.Context())
+				return err == nil && p.Failures == tc.rounds+1
+			})
+			l.s.engine.StopTask(l.task.ID)
+			if normal, esc := l.normal.take(), l.esc.take(); !reflect.DeepEqual(normal, tc.normal) || !reflect.DeepEqual(esc, tc.esc) {
+				t.Errorf("calls: normal %+v, escalation %+v; want %+v and %+v", normal, esc, tc.normal, tc.esc)
+			}
+			l.wantTraces(t, tc.traces(l)...)
+		})
+	}
+}
+
+func TestPlannerEscalationState(t *testing.T) {
+	retry := func(n int) func(*testing.T, *stallLab) {
+		return func(t *testing.T, l *stallLab) {
+			for range n {
+				snap, err := l.task.Store.PlanningSnapshot(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := l.task.Store.RecordPlanningRetry(t.Context(), snap, "HTTP 503", time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	stalled := func(n int) func(*testing.T, *stallLab) {
+		return func(t *testing.T, l *stallLab) { l.stalledRounds(t, n) }
+	}
+	for _, tc := range []struct {
+		name, after string
+		setup       []func(*testing.T, *stallLab)
+		want        string // start of the reason, empty = no escalation
+	}{
+		{"no round yet", "", nil, ""},
+		{"one stalled round", "", []func(*testing.T, *stallLab){stalled(1)}, ""},
+		{"two stalled rounds", "", []func(*testing.T, *stallLab){stalled(2)}, "2 failed planning rounds in a row on the same input (threshold 2)"},
+		{"threshold 1", "1", []func(*testing.T, *stallLab){stalled(1)}, "1 failed planning rounds"},
+		{"a threshold above the last automatic round", "5", []func(*testing.T, *stallLab){stalled(2)}, "2 failed planning rounds in a row on the same input (threshold 2)"},
+		{"three stalled rounds need attention", "", []func(*testing.T, *stallLab){stalled(3)}, ""},
+		{"new input", "", []func(*testing.T, *stallLab){stalled(2), func(t *testing.T, l *stallLab) {
+			if _, err := l.task.Store.AddGoal(map[string]any{"text": "new"}, "human"); err != nil {
+				t.Fatal(err)
+			}
+		}}, ""},
+		{"resumed by the operator", "", []func(*testing.T, *stallLab){stalled(2), func(_ *testing.T, l *stallLab) { l.s.engine.ResumePlanning(l.task) }}, ""},
+		{"provider errors", "", []func(*testing.T, *stallLab){retry(2)}, ""},
+		{"a provider error after a stalled round", "", []func(*testing.T, *stallLab){stalled(1), retry(1)}, ""},
+		// Both count as failures, and the next stalled round would be the last one.
+		{"a stalled round after a provider error", "", []func(*testing.T, *stallLab){retry(1), stalled(1)}, "2 failed planning rounds in a row"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(EscalationAfterStallsEnv, tc.after)
+			l := newStallLab(t, nil)
+			for _, fn := range tc.setup {
+				fn(t, l)
+			}
+			before, err := l.task.Store.PlanningProgress(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			resets := l.task.planResets.Load()
+			ctx := l.s.withPlannerEscalation(t.Context(), l.task, l.planner())
+			traces := l.traces(t)
+			if tc.want == "" {
+				if ctx != t.Context() || len(traces) != 0 {
+					t.Fatalf("escalated: %+v", traces)
+				}
+			} else if stallEscalationFrom(ctx) == nil || len(traces) != 1 || !strings.HasPrefix(traces[0].reason, tc.want) {
+				t.Fatalf("escalation %v, traces %+v; want %q", stallEscalationFrom(ctx), traces, tc.want)
+			}
+			if after, err := l.task.Store.PlanningProgress(t.Context()); err != nil || !reflect.DeepEqual(before, after) || l.task.planResets.Load() != resets {
+				t.Fatalf("the planning state changed: %+v, then %+v (%v)", before, after, err)
+			}
+		})
+	}
+}
+
+// The planner's normal profile is the one of its own agent, not of the worker.
+func TestPlannerEscalationBinding(t *testing.T) {
+	t.Setenv(EscalationAfterStallsEnv, "")
+	l := newStallLab(t, nil)
+	if err := l.s.m.pg.SetAgentLLMProfile("worker", &l.esc.id); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.s.m.pg.SetAgentLLMProfile("worker", nil) })
+	l.s.invalidateProfileAgents()
+	l.stalledRounds(t, 2)
+	if ctx := l.s.withPlannerEscalation(t.Context(), l.task, l.planner()); stallEscalationFrom(ctx) == nil {
+		t.Error("the planning round is not escalated")
+	}
+	l.ended(t, "exhausted", 2)
+	if ctx := l.s.withStallEscalation(t.Context(), l.task, l.intent(t)); stallEscalationFrom(ctx) != nil {
+		t.Error("a worker escalates to the profile it uses anyway")
+	}
+}
+
+// Without an escalation profile neither hook looks any further: both get nil here.
+func TestStallEscalationOffReadsNothing(t *testing.T) {
+	zero := int64(0)
+	l := newStallLab(t, func(_ *stallLab, opts *db.TaskCreateOptions) { opts.Launch.EscalationLLMProfileID = &zero })
+	l.stalledRounds(t, 2)
+	ctx := t.Context()
+	if l.s.withStallEscalation(ctx, l.task, nil) != ctx || l.s.withPlannerEscalation(ctx, l.task, nil) != ctx {
+		t.Fatal("escalated without a profile")
+	}
+}
+
+// The overview asks to reassess the hypothesis until new results come in. That gives the
+// planner one round on the escalation profile per threshold, not every round.
+func TestPlannerEscalationReassessment(t *testing.T) {
+	for after, want := range map[string]string{"1": "nenene", "": "nnenne"} {
+		t.Setenv(EscalationAfterStallsEnv, after)
+		l := newStallLab(t, nil)
+		num, _ := parseTaskID(l.task.ID)
+		round := func() string {
+			t.Helper()
+			ctx := l.s.withPlannerEscalation(t.Context(), l.task, l.planner())
+			if _, _, err := l.planner().Plan(ctx, num, l.s.m.assets, l.task.Store, l.task.Goal, nil, nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			normal, esc := len(l.normal.take()), len(l.esc.take())
+			if normal+esc != 1 {
+				t.Fatalf("a round called the normal model %d times and the escalation model %d", normal, esc)
+			}
+			return []string{"n", "e"}[esc]
+		}
+		var last int64
+		for range 3 {
+			last = l.on(t, "Test SQL injection on http://b.test/login", "done").ID
+		}
+		var got string
+		for range len(want) {
+			got += round()
+		}
+		if got != want {
+			t.Errorf("threshold %q: rounds %s, want %s", after, got, want)
+		}
+		if tr := l.traces(t); !strings.Contains(tr[0].reason, "with a hypothesis to reassess") {
+			t.Errorf("trace = %+v", tr[0])
+		}
+
+		round() // the count is above zero again
+		finding, err := l.task.Store.AddNode(db.KindFinding, map[string]any{"summary": "x on http://b.test/login", "status": "pending"}, 0, "confirmed", "worker", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := l.task.Store.Link(last, db.RelYields, finding); err != nil {
+			t.Fatal(err)
+		}
+		round()
+		if n := l.planner().ReassessmentRounds(); n != 0 {
+			t.Errorf("threshold %q: %d rounds counted after a result", after, n)
+		}
+	}
+}
+
+// A graph compaction that starts in an escalated round outlives it and stays on the
+// normal profile.
+func TestPlannerEscalationLeavesCompaction(t *testing.T) {
+	l := newStallLab(t, nil)
+	num, _ := parseTaskID(l.task.ID)
+	for range 20 {
+		id := l.on(t, "Look at the page", "done").ID
+		fact, err := l.task.Store.AddNode(db.KindFact, map[string]any{"summary": "nothing"}, 0, "confirmed", "worker", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := l.task.Store.Link(id, db.RelYields, fact); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan := func(ctx context.Context) {
+		t.Helper()
+		if _, _, err := l.planner().Plan(ctx, num, l.s.m.assets, l.task.Store, l.task.Goal, nil, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan(t.Context()) // from here on the nodes are cold
+	for range 6 {
+		if _, err := l.task.Store.BumpRound(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l.normal.take()
+	l.stalledRounds(t, 2)
+	ctx := l.s.withPlannerEscalation(t.Context(), l.task, l.planner())
+	if stallEscalationFrom(ctx) == nil {
+		t.Fatal("the round is not escalated")
+	}
+	plan(ctx)
+	waitPlanning(t, 60*time.Second, func() bool { return len(l.normal.take()) > 0 })
+	if esc := l.esc.take(); len(esc) != 1 {
+		t.Fatalf("the escalation model answered %d calls, want the one of the round", len(esc))
 	}
 }

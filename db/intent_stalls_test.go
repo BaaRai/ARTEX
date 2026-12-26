@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 )
 
@@ -127,6 +128,17 @@ func TestStalledIntents(t *testing.T) {
 			if got, err := s.StalledIntents(context.Background(), current); err != nil || got != tc.want {
 				t.Fatalf("stalled = %d, %v; want %d", got, err, tc.want)
 			}
+			ended, err := s.EndedIntents(context.Background(), current)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := 0
+			for got < len(ended) && !ended[got].Gained {
+				got++
+			}
+			if got != tc.want {
+				t.Fatalf("ended = %+v, want %d before the first gain", ended, tc.want)
+			}
 		})
 	}
 }
@@ -171,4 +183,63 @@ func TestStalledIntentsOrder(t *testing.T) {
 			t.Errorf("finished in the order %v: stalled = %d, %v; want %d", tc.order, got, err, tc.want)
 		}
 	}
+}
+
+// The last 100 are returned, newest first, each with its own payload and gain.
+func TestEndedIntents(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { d.Close() })
+	expID, err := d.CreateExploration("ended intents", "ended intents")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cleanupExec(t, d, `DELETE FROM explorations WHERE id=$1`, expID) })
+	s := d.Exploration(expID)
+	const all = 103
+	var ids [all]int64
+	for i := range ids {
+		if ids[i], err = s.AddIntent(map[string]any{"summary": "i", "n": i}, 1, nil, "planner"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	proof, err := s.AddNode(KindFact, map[string]any{"summary": "f", "outcome": "verified"}, 0, "confirmed", "worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Link(ids[1], RelYields, proof); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range ids[1:] {
+		if err := s.SetIntentState(id, "exhausted"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.SetIntentState(ids[0], "done"); err != nil { // the oldest one ends last
+		t.Fatal(err)
+	}
+	check := func(want []int) {
+		t.Helper()
+		got, err := s.EndedIntents(context.Background(), 0)
+		if err != nil || len(got) != len(want) {
+			t.Fatalf("%d intents, %v; want %d", len(got), err, len(want))
+		}
+		for i, in := range got {
+			var p struct{ N int }
+			if err := json.Unmarshal(in.Payload, &p); err != nil || p.N != want[i] || in.Gained != (p.N == 1) {
+				t.Fatalf("intent %d = %s gained=%v, %v; want n=%d", i, in.Payload, in.Gained, err, want[i])
+			}
+		}
+	}
+	want := []int{0}
+	for n := all - 1; n > 3; n-- {
+		want = append(want, n)
+	}
+	check(want)
+	if _, err := d.Exec(`DELETE FROM exploration_nodes WHERE exploration_id=$1 AND kind='intent' AND id>=$2`, expID, ids[3]); err != nil {
+		t.Fatal(err)
+	}
+	check([]int{0, 2, 1})
 }

@@ -1349,3 +1349,394 @@ FROM exploration_nodes WHERE exploration_id=$1 AND kind='fact' AND origin='dream
 		t.Fatalf("intent lineage: %d %d %v", src, origin, err)
 	}
 }
+
+// dreamerModelText runs the snapshot through the real reflection and returns the
+// message a model would read. It fails when the reflection refuses the window.
+func dreamerModelText(t *testing.T, snapshot agent.DreamerSnapshot) string {
+	t.Helper()
+	text := ""
+	provider := dreamerFixtureProvider{complete: func(_ context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+		text = req.Messages[0].Text()
+		return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock(`{"proposals":[]}`)}}, "end_turn", llm.Usage{}, nil
+	}}
+	review, _, err := (agent.Dreamer{Enabled: true, Provider: provider}).Reflect(context.Background(), snapshot)
+	if err != nil || review == nil {
+		t.Fatalf("window of %d sources refused: %v", len(snapshot.Sources), err)
+	}
+	return text
+}
+
+func dreamerSourceText(t *testing.T, snapshot agent.DreamerSnapshot, kind string, id int64) string {
+	t.Helper()
+	for _, source := range snapshot.Sources {
+		if source.Kind == kind && source.ID == id {
+			return source.Text
+		}
+	}
+	t.Fatalf("%s %d is missing from the window", kind, id)
+	return ""
+}
+
+func mustDreamerSnapshot(t *testing.T, s *Server, task *Task) (agent.DreamerSnapshot, []int64) {
+	t.Helper()
+	snapshot, processed, err := s.dreamerSnapshot(context.Background(), task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return snapshot, processed
+}
+
+func mustDreamerActivity(t *testing.T, task *Task, a db.Activity) int64 {
+	t.Helper()
+	id, err := task.Store.AppendActivity(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func mustDreamerFact(t *testing.T, task *Task, payload map[string]any) int64 {
+	t.Helper()
+	id, err := task.Store.AddNode(db.KindFact, payload, 0, "confirmed", "worker#1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func TestDreamerLongTextsStayWithinLimits(t *testing.T) {
+	s, _, profile := dreamerFixture(t)
+	newTask := func(t *testing.T) *Task {
+		t.Helper()
+		task, err := s.m.CreateTask("memory fixture", "review records", &profile.ID, 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.m.pg.DeleteTask(mustTaskID(t, task.ID)) })
+		return task
+	}
+
+	t.Run("whole up to 1500 characters", func(t *testing.T) {
+		task := newTask(t)
+		long := strings.Repeat("0123456789", 150)
+		record := mustDreamerActivity(t, task, db.Activity{Kind: "tool_result", Worker: "worker#1", Detail: long})
+		over := mustDreamerActivity(t, task, db.Activity{Kind: "tool_result", Worker: "worker#1", Detail: long + "x"})
+		fact := mustDreamerFact(t, task, map[string]any{"summary": "f" + long[1:], "confidence": "observed", "provenance_note": strings.Repeat("n", 193)})
+		snapshot, _ := mustDreamerSnapshot(t, s, task)
+		if got := dreamerSourceText(t, snapshot, "activity", record); got != long {
+			t.Fatalf("a text of 1500 characters was changed: %d bytes", len(got))
+		}
+		if got := dreamerSourceText(t, snapshot, "activity", over); got != long[:1499]+"\u2026" {
+			t.Fatalf("a longer text is not cut to 1500 characters: %d bytes", len(got))
+		}
+		want := "f" + long[1:] + "\nconfidence=observed\nprovenance_note=" + strings.Repeat("n", 191) + "\u2026"
+		if got := dreamerSourceText(t, snapshot, "fact", fact); got != want {
+			t.Fatalf("fact text: %d bytes, want %d", len(got), len(want))
+		}
+		if !strings.Contains(dreamerModelText(t, snapshot), "f"+long[1:]) {
+			t.Fatal("the long fact did not reach the model whole")
+		}
+	})
+
+	// Every record alone must be accepted: a refused window is never consumed and
+	// would come back at every pass.
+	for name, text := range map[string]string{
+		"three-byte characters": strings.Repeat("\u6f22", 1450), // within 1500 characters, over 4096 bytes
+		"four-byte characters":  strings.Repeat("\U0001F512", 3000),
+		"data marker":           strings.Repeat("ARTEX_DATA ", 400),
+		"escaped by JSON":       strings.Repeat("<", 4000),
+		"control characters":    strings.Repeat("\x01", 4000),
+	} {
+		t.Run(name, func(t *testing.T) {
+			task := newTask(t)
+			worker := strings.Repeat("<", 128)
+			if name == "data marker" {
+				worker = strings.Repeat("ARTEX_DATA", 12) // over 128 bytes once neutralised
+			}
+			first := mustDreamerActivity(t, task, db.Activity{Kind: "tool_result", Worker: worker, Detail: text})
+			fact := mustDreamerFact(t, task, map[string]any{"summary": text, "confidence": "observed", "source": text, "provenance": text, "provenance_note": text + "end"})
+			snapshot, processed := mustDreamerSnapshot(t, s, task)
+			if !slices.Equal(processed, []int64{first}) {
+				t.Fatalf("the first record was not read: %v", processed)
+			}
+			got := dreamerSourceText(t, snapshot, "activity", first)
+			// Cut by whichever limit comes first, and close to it.
+			if n := len([]rune(got)); n > 1500 || len(got) > 4096 || (n < 1490 && len(got) < 4090) || !strings.HasSuffix(got, "\u2026") {
+				t.Fatalf("activity text: %d characters, %d bytes", n, len(got))
+			}
+			dreamerModelText(t, snapshot)
+			parts := strings.Split(dreamerSourceText(t, snapshot, "fact", fact), "\n")
+			if len(parts) != 5 || parts[1] != "confidence=observed" || !strings.HasSuffix(parts[0], "\u2026") {
+				t.Fatalf("fact lost its qualifiers: %d lines", len(parts))
+			}
+			for i, prefix := range []string{"source=", "provenance=", "provenance_note="} {
+				value, ok := strings.CutPrefix(parts[i+2], prefix)
+				if !ok || len([]rune(value)) < 180 || len([]rune(value)) > 192 {
+					t.Fatalf("qualifier %s has %d characters", prefix, len([]rune(value)))
+				}
+			}
+		})
+	}
+}
+
+func TestDreamerWindowKeepsRoomForFacts(t *testing.T) {
+	s, task, _ := dreamerFixture(t)
+	id := mustTaskID(t, task.ID)
+	var records, facts []int64
+	for i := range 20 {
+		records = append(records, mustDreamerActivity(t, task, db.Activity{Kind: "tool_result", Worker: "worker#1", Detail: fmt.Sprintf("record %02d ", i) + strings.Repeat("a", 3000)}))
+	}
+	for i := range 21 {
+		facts = append(facts, mustDreamerFact(t, task, map[string]any{"summary": fmt.Sprintf("fact %02d ", i) + strings.Repeat("b", 200), "confidence": "observed"}))
+	}
+	snapshot, processed := mustDreamerSnapshot(t, s, task)
+	var activities []agent.DreamerSource
+	var gotFacts []int64
+	for _, source := range snapshot.Sources {
+		if source.Kind == "activity" {
+			activities = append(activities, source)
+		} else {
+			gotFacts = append(gotFacts, source.ID)
+		}
+	}
+	slices.Reverse(gotFacts)
+	if !slices.Equal(gotFacts, facts[1:]) {
+		t.Fatalf("window holds facts %v, want the 20 newest %v", gotFacts, facts[1:])
+	}
+	raw, _ := json.Marshal(activities)
+	if len(raw) > 14*1024 || len(raw) < 12*1024 {
+		t.Fatalf("activities take %d bytes", len(raw))
+	}
+	if raw, _ = json.Marshal(snapshot.Sources); len(raw) > 24*1024 {
+		t.Fatalf("window takes %d bytes", len(raw))
+	}
+	if len(processed) != len(activities) || !slices.Equal(processed, records[:len(processed)]) {
+		t.Fatalf("processed %v of %v with %d activities in the window", processed, records, len(activities))
+	}
+	dreamerModelText(t, snapshot)
+
+	// What did not fit is still unread after the pass was published.
+	ctx := context.Background()
+	if err := s.m.pg.SetDreamerEnabled(ctx, id, true); err != nil {
+		t.Fatal(err)
+	}
+	claim, err := s.m.pg.ClaimDreamerPass(ctx, id)
+	if err != nil || claim == nil {
+		t.Fatal(claim, err)
+	}
+	s.runDreamerPass(ctx, task, *claim, dreamerFixtureProvider{complete: func(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+		return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock(`{"proposals":[]}`)}}, "end_turn", llm.Usage{}, nil
+	}})
+	for range 19 {
+		mustDreamerFact(t, task, map[string]any{"summary": strings.Repeat("c", 1400)})
+	}
+	next, _ := mustDreamerSnapshot(t, s, task)
+	if len(next.Sources) == 0 || next.Sources[0].ID != records[len(processed)] {
+		t.Fatalf("the next pass does not start at record %d", records[len(processed)])
+	}
+	if raw, _ = json.Marshal(next.Sources); len(raw) > 24*1024 || len(raw) < 22*1024 {
+		t.Fatalf("a window with more facts than fit takes %d bytes", len(raw))
+	}
+	dreamerSourceText(t, next, "fact", facts[20]) // small enough for what the newer, longer ones left
+	dreamerModelText(t, next)
+}
+
+func TestDreamerCutLeavesNoPartOfASecret(t *testing.T) {
+	const secret = "fixture-private-value"
+	// at places the secret so that a cut after n characters falls inside it.
+	at := func(before string, n int) string {
+		return before + strings.Repeat("a", n-len([]rune(before))-10) + " " + secret + " after"
+	}
+	s, task, _ := dreamerFixture(t)
+	if _, err := s.m.pg.UpsertTaskCredential(mustTaskID(t, task.ID), db.TaskCredentialInput{Domain: "fixture.example", Username: "fixture", Password: secret, Source: "user"}); err != nil {
+		t.Fatal(err)
+	}
+	fenced := "intro line\n```\n" + strings.Repeat("c", 4030) + "\n```\n"
+	for name, activity := range map[string]db.Activity{
+		"visible cut":        {Detail: at("intro line\n", 1500)},
+		"summary read":       {Summary: at("intro line\n", 1024)},
+		"after dropped code": {Detail: at(fenced, 4096)},
+		"end of the read":    {Detail: at("intro line\n```\n"+strings.Repeat("c", 15848)+"\n```\n", 16384)},
+		"one long line":      {Detail: at("intro line ", 16384)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			activity.Kind, activity.Worker = "tool_result", "worker#1"
+			record := mustDreamerActivity(t, task, activity)
+			t.Cleanup(func() { s.m.pg.Exec(`DELETE FROM activity WHERE id=$1`, record) })
+			snapshot, _ := mustDreamerSnapshot(t, s, task)
+			got := dreamerSourceText(t, snapshot, "activity", record)
+			if strings.Contains(got, "fixture-") {
+				t.Fatal("a part of the stored password is readable")
+			}
+			if !strings.HasPrefix(got, "intro line") {
+				t.Fatal("the text before the secret was dropped")
+			}
+			if name == "one long line" && len([]rune(got)) != 1500 {
+				t.Fatalf("a long line shows %d characters", len([]rune(got)))
+			}
+			dreamerModelText(t, snapshot)
+		})
+	}
+	// The end that is dropped from one long line can start inside a character, which
+	// would make the text invalid and the window refused at every pass.
+	for shift := range 3 {
+		line := "intro line " + strings.Repeat("a", shift) + strings.Repeat("\u6f22", 3000) + " ```" + strings.Repeat("c", 12848) + "``` "
+		record := mustDreamerActivity(t, task, db.Activity{Kind: "tool_result", Worker: "worker#1", Detail: at(line, 16384)})
+		snapshot, _ := mustDreamerSnapshot(t, s, task)
+		if got := dreamerSourceText(t, snapshot, "activity", record); !strings.HasSuffix(got, "\u6f22") || strings.Contains(got, "fixture-") {
+			t.Fatalf("shift %d: text of %d bytes does not end in the characters before the code", shift, len(got))
+		}
+		dreamerModelText(t, snapshot)
+		if _, err := s.m.pg.Exec(`DELETE FROM activity WHERE id=$1`, record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// One line that is nearly all code has nothing left to show, and is consumed.
+	bare := mustDreamerActivity(t, task, db.Activity{Kind: "tool_result", Worker: "worker#1", Detail: at("intro line ```"+strings.Repeat("c", 15848)+"``` ", 16384)})
+	if snapshot, processed := mustDreamerSnapshot(t, s, task); len(snapshot.Sources) != 0 || !slices.Equal(processed, []int64{bare}) {
+		t.Fatalf("a line of code: %d sources, processed %v", len(snapshot.Sources), processed)
+	}
+
+	fact := mustDreamerFact(t, task, map[string]any{"summary": at("", 1500), "provenance_note": at("", 192)})
+	mustDreamerActivity(t, task, db.Activity{Kind: "tool_result", Worker: "worker#1", Detail: "record"})
+	snapshot, _ := mustDreamerSnapshot(t, s, task)
+	if strings.Contains(dreamerSourceText(t, snapshot, "fact", fact), "fixture-") {
+		t.Fatal("a part of the stored password is readable in a fact")
+	}
+}
+
+// dreamerNotified drains the wake-up channel of a task and reports whether it
+// held a token.
+func dreamerNotified(task *Task) bool {
+	select {
+	case <-task.notify:
+		return true
+	default:
+		return false
+	}
+}
+
+func TestDreamerRelationsAreLinkedToTheirFactsWithoutWakeup(t *testing.T) {
+	s, task, _ := dreamerFixture(t)
+	id := mustTaskID(t, task.ID)
+	ctx := context.Background()
+	if err := s.m.pg.SetDreamerEnabled(ctx, id, true); err != nil {
+		t.Fatal(err)
+	}
+	var facts []int64
+	for i := range 5 {
+		facts = append(facts, mustDreamerFact(t, task, map[string]any{"summary": fmt.Sprintf("recorded fact %d", i)}))
+	}
+	mustDreamerActivity(t, task, db.Activity{Kind: "tool_result", Worker: "worker#1", Summary: "3 records omitted"})
+	claim, err := s.m.pg.ClaimDreamerPass(ctx, id)
+	if err != nil || claim == nil {
+		t.Fatal(claim, err)
+	}
+	var proposals, want []string
+	for i, relation := range []string{"supports", "contradicts", "duplicates", "supersedes"} {
+		from, to := i, i+1
+		if i%2 == 1 {
+			from, to = to, from // from the newer to the older fact as well as the reverse
+		}
+		proposals = append(proposals, fmt.Sprintf(`{"kind":"relation","text":"link %d","relation":%q,"from_fact_id":%d,"to_fact_id":%d,"evidence":[{"kind":"fact","id":%d,"quote":"recorded fact %d"},{"kind":"fact","id":%d,"quote":"recorded fact %d"}]}`,
+			i, relation, facts[from], facts[to], facts[from], from, facts[to], to))
+		for _, end := range []int64{facts[from], facts[to]} {
+			want = append(want, fmt.Sprintf("%d derived_from (%d %s %d)", end, facts[from], relation, facts[to]))
+		}
+	}
+	dreamerNotified(task)
+	s.runDreamerPass(ctx, task, *claim, dreamerFixtureProvider{complete: func(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+		return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock(`{"proposals":[` + strings.Join(proposals, ",") + `]}`)}}, "end_turn", llm.Usage{}, nil
+	}})
+	edges, err := task.Store.Edges(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, edge := range edges {
+		if !slices.Contains(facts, edge.From) {
+			continue
+		}
+		node, err := task.Store.GetNode(edge.To)
+		if err != nil || node == nil || node.Kind != db.KindFact {
+			t.Fatalf("edge %+v leads to %+v (%v)", edge, node, err)
+		}
+		var p struct {
+			Relation   string `json:"relation"`
+			FromFactID int64  `json:"from_fact_id"`
+			ToFactID   int64  `json:"to_fact_id"`
+		}
+		if err := json.Unmarshal(node.Payload, &p); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, fmt.Sprintf("%d %s (%d %s %d)", edge.From, edge.Rel, p.FromFactID, p.Relation, p.ToFactID))
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("edges %q, want %q", got, want)
+	}
+	if dreamerNotified(task) {
+		t.Fatal("relations alone woke the task")
+	}
+}
+
+func TestDreamerWakesTaskOnlyForAnInsertedIntent(t *testing.T) {
+	s, task, _ := dreamerFixture(t)
+	id := mustTaskID(t, task.ID)
+	ctx := context.Background()
+	if err := s.m.pg.SetDreamerEnabled(ctx, id, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := task.Store.AddNode(db.KindIntent, map[string]any{"summary": "known direction"}, 5, "done", "planner", nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		name, advice string
+		during       func() // runs while the model answers
+		lastError    string
+		wake         bool
+	}{
+		{name: "duplicate", advice: "known  direction"},
+		{name: "canceled", advice: "canceled direction", lastError: "canceled", during: func() {
+			if _, err := s.m.pg.Exec(`UPDATE task_dreamer_state SET lease_until=now()-interval '1 second' WHERE task_id=$1`, id); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		// The transaction fails after the intent row was written.
+		{name: "rolled back", advice: "lost direction", lastError: "storage_error", during: func() {
+			if _, err := s.m.pg.Exec(fmt.Sprintf(`CREATE FUNCTION dreamer_fixture_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture'; END $$;
+CREATE TRIGGER dreamer_fixture_fail BEFORE INSERT ON task_dreamer_activity FOR EACH ROW WHEN (NEW.task_id=%d) EXECUTE FUNCTION dreamer_fixture_fail()`, id)); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "inserted", advice: "new direction", wake: true},
+	} {
+		record := mustDreamerActivity(t, task, db.Activity{Kind: "tool_result", Worker: "worker#1", Summary: "note of " + step.name})
+		if _, err := s.m.pg.Exec(`UPDATE task_dreamer_state SET next_at=now()-interval '1 minute' WHERE task_id=$1`, id); err != nil {
+			t.Fatal(err)
+		}
+		claim, err := s.m.pg.ClaimDreamerPass(ctx, id)
+		if err != nil || claim == nil {
+			t.Fatal(step.name, claim, err)
+		}
+		dreamerNotified(task)
+		s.runDreamerPass(ctx, task, *claim, dreamerFixtureProvider{complete: func(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+			if step.during != nil {
+				step.during()
+			}
+			body := fmt.Sprintf(`{"proposals":[{"kind":"advice","text":%q,"evidence":[{"kind":"activity","id":%d,"quote":"note of %s"}]}]}`, step.advice, record, step.name)
+			return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock(body)}}, "end_turn", llm.Usage{}, nil
+		}})
+		if _, err := s.m.pg.Exec(`DROP FUNCTION IF EXISTS dreamer_fixture_fail() CASCADE`); err != nil {
+			t.Fatal(err)
+		}
+		state, err := s.m.pg.DreamerSettings(ctx, id)
+		if err != nil || state.LastError != step.lastError {
+			t.Fatalf("%s: last error %q, want %q (%v)", step.name, state.LastError, step.lastError, err)
+		}
+		if got := dreamerNotified(task); got != step.wake {
+			t.Fatalf("%s: woke the task = %v, want %v", step.name, got, step.wake)
+		}
+	}
+}
