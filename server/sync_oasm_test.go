@@ -259,7 +259,8 @@ type fakeOASM struct {
 	*httptest.Server
 	mu       sync.Mutex
 	deny     bool
-	down     bool // the probe of the web service s1 fails
+	down     bool // the probes of the web services fail
+	stuck    bool // every page names itself as the next one
 	closed   int
 	sessions int
 	tools    []string
@@ -300,7 +301,7 @@ func newFakeOASM(t *testing.T) *fakeOASM {
 	}
 	tool := func(name string, args map[string]any) string {
 		f.mu.Lock()
-		deny, down := f.deny, f.down
+		deny, down, stuck := f.deny, f.down, f.stuck
 		f.tools = append(f.tools, name)
 		f.mu.Unlock()
 		switch name {
@@ -322,6 +323,9 @@ func newFakeOASM(t *testing.T) *fakeOASM {
 			next := ""
 			if end < len(rows) {
 				next = fmt.Sprintf("at-%d", end)
+			}
+			if stuck {
+				next, _ = q["cursor"].(string)
 			}
 			body := strings.Join(rows[start:end], ",")
 			if down {
@@ -393,7 +397,7 @@ func newOASMSyncServer(t *testing.T) (*Server, *db.DB) {
 	clean := func() {
 		_, _ = pg.Exec(`DELETE FROM mcp_servers WHERE lower(name)='oasm'`)
 		_, _ = pg.Exec(`DELETE FROM companies WHERE name='OASM Sync Test Co'`)
-		_, _ = pg.Exec(`DELETE FROM assets WHERE domain LIKE '%' || $1 OR root_domain=$1 OR ip IN ('198.51.100.7','198.51.100.8','2001:db8::8')`, oasmTestRootHost)
+		_, _ = pg.Exec(`DELETE FROM assets WHERE domain LIKE '%' || $1 OR root_domain=$1 OR ip IN ('198.51.100.7','198.51.100.8','2001:db8::8') OR domain LIKE '2001:%db8:%'`, oasmTestRootHost)
 	}
 	clean()
 	t.Cleanup(func() { clean(); pg.Close() })
@@ -497,6 +501,12 @@ func TestOASMLists(t *testing.T) {
 	}
 	if code, out, text := oasmRequest(t, s.syncOASMTargets, "GET", "/?search=example", nil); code != 200 || out["next_cursor"] != "" || !strings.Contains(text, oasmTestTarget) {
 		t.Fatalf("targets: %d %s", code, text)
+	}
+	fake.mu.Lock()
+	fake.stuck = true
+	fake.mu.Unlock()
+	if code, _, text := oasmRequest(t, s.syncOASMTargets, "GET", "/?cursor=at-1", nil); code != 502 || !strings.Contains(text, "does not advance") {
+		t.Fatalf("targets with a repeated cursor: %d %s", code, text)
 	}
 	fake.setDeny(true)
 	if code, _, text := oasmRequest(t, s.syncOASMTargets, "GET", "/", nil); code != 502 || !strings.Contains(text, "asset.read") {
@@ -647,7 +657,11 @@ func TestOASMHasHTTPServiceMatchesAnySpelling(t *testing.T) {
 	if _, err := as.UpsertHTTPService(db.UpsertHTTPServiceReq{URL: "http://[2001:db8::8]:8080", IP: "2001:db8::8"}); err != nil {
 		t.Fatal(err)
 	}
-	for host, want := range map[string]bool{"2001:DB8:0:0:0:0:0:8": true, "2001:db8::8": true, "2001:db8::9": false} {
+	// Without an address the store keeps the literal as the URL spells it.
+	if _, err := as.UpsertHTTPService(db.UpsertHTTPServiceReq{URL: "http://[2001:0db8::7]:8080"}); err != nil {
+		t.Fatal(err)
+	}
+	for host, want := range map[string]bool{"2001:db8::7": true, "2001:0db8::7": true, "2001:DB8:0:0:0:0:0:8": true, "2001:db8::8": true, "2001:db8::9": false} {
 		if got, err := as.HasHTTPService(host, 8080); err != nil || got != want {
 			t.Errorf("HasHTTPService(%s) = %v, %v; want %v", host, got, err, want)
 		}

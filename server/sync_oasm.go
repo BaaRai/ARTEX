@@ -489,12 +489,17 @@ func (s *Server) syncOASMTargets(w http.ResponseWriter, r *http.Request) {
 		"from": "targets", "select": []string{"id", "value", "type"}, "limit": oasmListLimit,
 		"where": map[string]any{"logic": "and", "items": items},
 	}
-	if cursor := r.URL.Query().Get("cursor"); cursor != "" {
+	cursor := r.URL.Query().Get("cursor")
+	if cursor != "" {
 		query["cursor"] = cursor
 	}
 	res, err := oasmQuery(ctx, cl, "", query)
 	if err != nil {
 		writeErr(w, 502, err.Error())
+		return
+	}
+	if cursor != "" && res.NextCursor == cursor {
+		writeErr(w, 502, "OASM: paging does not advance (repeated cursor)")
 		return
 	}
 	targets := make([]oasmTarget, 0, len(res.Rows))
@@ -691,29 +696,22 @@ func (o *oasmSync) company(ctx context.Context, cs *db.CompanyStore, projectID s
 		o.warnings = append(o.warnings, fmt.Sprintf("failed to create company %s: %v", name, err))
 		return
 	}
-	// The name comes from OASM and can match a company of the operator. Saving a company
-	// approves all of its rules, so rules slipped in among theirs could be approved unseen.
-	reason := "oasm:" + name
-	existing, err := cs.GetScope(companyID)
-	if err != nil {
-		o.warnings = append(o.warnings, fmt.Sprintf("failed to read the scope of company %s: %v", name, err))
-		return
-	}
-	if slices.ContainsFunc(existing, func(rule db.ScopeRule) bool { return rule.Reason != reason }) {
-		o.warnings = append(o.warnings, fmt.Sprintf("company %s has a scope of its own; it was not changed", name))
-		return
-	}
-	o.companies = append(o.companies, name)
 	lines := make([]string, 0, len(targets))
 	for _, t := range targets {
 		lines = append(lines, t.Value)
 	}
-	if len(lines) == 0 {
-		return
-	}
 	// Imported from OASM, not entered by the operator: until an operator approves the rules
 	// they neither attribute assets to the company nor grant sandbox egress.
-	_, _, _, problems := cs.AddScope(companyID, lines, reason, false)
+	problems, err := cs.AddImportedScope(companyID, lines, "oasm:"+name)
+	if errors.Is(err, db.ErrCompanyScopeForeign) {
+		o.warnings = append(o.warnings, fmt.Sprintf("company %s has a scope of its own; it was not changed", name))
+		return
+	}
+	if err != nil {
+		o.warnings = append(o.warnings, fmt.Sprintf("failed to write the scope of company %s: %v", name, err))
+		return
+	}
+	o.companies = append(o.companies, name)
 	for _, p := range problems {
 		o.warnings = append(o.warnings, fmt.Sprintf("company %s scope: %s", name, p))
 	}
