@@ -10,6 +10,7 @@ import (
 	"iter"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Autumn-27/artex/db"
@@ -117,6 +118,14 @@ type Recorder struct {
 	reasoningEffort string
 	enabled         func() bool // reports whether recording is currently on; nil = always record
 	format          llm.Format  // provider wire format, for gen_ai.provider.name; see WithFormat
+	// contextWindowK is the profile's configured context window in K tokens
+	// (0 = unset) for the first-turn prompt-budget warning; see
+	// WithContextWindowK and prompt_budget.go.
+	contextWindowK int
+	// budget is the prompt-budget warn-once record; see PromptBudgetDedup.
+	// budgetOnce lazily gives a Recorder built without one its own record.
+	budget     *PromptBudgetDedup
+	budgetOnce sync.Once
 }
 
 // Wrap returns a Provider that records calls to pg when enabled() reports true.
@@ -305,6 +314,9 @@ func (r *Recorder) beginCall(ctx context.Context, req llm.CompletionRequest) (co
 
 	if c.collectContext {
 		c.ctxMetrics = MeasureContext(req)
+		// Warning only, before the request goes out; reuses the telemetry
+		// measurement above instead of sizing the request again (#2078).
+		r.maybeWarnPromptBudget(c)
 	}
 
 	// Serialize the request only when storing bodies (this is the expensive part).
