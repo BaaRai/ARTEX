@@ -29,6 +29,7 @@ import (
 
 	"github.com/Autumn-27/artex/config"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/server/perm"
 )
 
 const (
@@ -277,11 +278,62 @@ func verifiedClaims(tokenStr string, key []byte, version int64) (*sessionClaims,
 
 // sessionOK reports whether token is a live session (principalForToken). A
 // failed password version read or a failed session lookup rejects the token.
-// Streams call it on every event and keep-alive, so a revoked session ends
-// them.
 func (s *Server) sessionOK(token string) bool {
 	_, err := s.principalForToken(token)
 	return err == nil
+}
+
+// streamAllowed reports whether token is still a live session whose user
+// still has need (principalRoles). Streams call it on every event and
+// keep-alive with the permission of their route, so a revoked session or a
+// removed role ends them. Any failed read ends them too.
+func (s *Server) streamAllowed(token string, need perm.Perm) bool {
+	p, err := s.principalForToken(token)
+	if err != nil {
+		return false
+	}
+	roles, err := s.principalRoles(p)
+	return err == nil && roles.Allows(need)
+}
+
+// principalRoles returns the roles of p's user: its own global bindings and
+// those of its groups, read in one query (UserRoles) by the user id the
+// session check took from the session row. A token from before session rows
+// acts for ARTEX (legacyUser); a server that never read the password state
+// (loadPasswordVersion) has no id for it yet, so ARTEX is looked up by name.
+// Roles read are trusted for sessionRecheck, as a session row is, so a role
+// removed by another process takes effect within that time. A store error is
+// returned as it is; requirePerm answers 503.
+func (s *Server) principalRoles(p Principal) (perm.Roles, error) {
+	store := s.sessionStore()
+	if store == nil {
+		return 0, errNoSessionStore
+	}
+	id := p.UserID
+	if id == 0 && p.Method == AuthLegacyToken {
+		u, err := store.GetUserByUsername(artexUsername)
+		if err != nil {
+			logSessionStoreError("role lookup", err)
+			return 0, err
+		}
+		if u == nil {
+			return 0, nil
+		}
+		id = u.ID
+	}
+	now := time.Now()
+	if roles, ok := s.sessCache.freshRoles(id, now); ok {
+		return roles, nil
+	}
+	gen := s.sessCache.generation()
+	names, err := store.UserRoles(id)
+	if err != nil {
+		logSessionStoreError("role lookup", err)
+		return 0, err
+	}
+	roles := perm.ParseRoles(names)
+	s.sessCache.rememberRoles(id, roles, gen, now)
+	return roles, nil
 }
 
 // principalForToken returns the principal of token when it is a live session:
@@ -376,6 +428,7 @@ type sessionStore interface {
 	TouchSession(id string) (bool, error)
 	RevokeSession(id string) (bool, error)
 	DeleteExpiredSessions() (int64, error)
+	UserRoles(userID int64) ([]string, error)
 }
 
 var errNoSessionStore = errors.New("session store unavailable")
@@ -453,7 +506,9 @@ const (
 	// password change) takes effect at once; one written by another process
 	// (rotate-secrets, reset-password.sh) within this time. The same holds
 	// for a disabled user (the row read joins users): code in this process
-	// that calls db.DisableUser must call sessCache.revokedAll after it.
+	// that calls db.DisableUser must call sessCache.revokedAll after it. A
+	// user's roles are trusted as long, so a role binding or group
+	// membership changed by another process takes effect within this time.
 	sessionRecheck       = 2 * time.Second
 	sessionTouchInterval = time.Minute
 	sessionCacheMax      = 4096
@@ -464,6 +519,8 @@ const (
 // active and when last_seen_at was last written. It holds at most
 // sessionCacheMax entries; when full it keeps only entries still in use, at
 // most half of the limit, so at worst a session is read or touched early.
+// It also remembers, per user id, the roles read and until when they are
+// trusted (principalRoles).
 //
 // A revocation in this process bumps gen. A check that read the row before
 // the bump does not remember it (remember compares gen), so a concurrent
@@ -472,6 +529,7 @@ type sessionCache struct {
 	mu      sync.Mutex
 	gen     uint64
 	entries map[string]sessionCacheEntry
+	roles   map[int64]rolesCacheEntry
 	// legacyRefused: tokens without a session row are refused, because
 	// ARTEX, the only user they were issued for, was disabled or missing, or
 	// auth.legacy_tokens_refused was set, at the last password state read
@@ -508,6 +566,36 @@ type sessionCacheEntry struct {
 	touched     time.Time
 	user        string // the token subject the row was found active for
 	userID      int64  // the row's user id
+}
+
+type rolesCacheEntry struct {
+	roles perm.Roles
+	until time.Time
+}
+
+// freshRoles returns the roles read for userID less than sessionRecheck ago.
+func (c *sessionCache) freshRoles(userID int64, now time.Time) (perm.Roles, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.roles[userID]
+	if !ok || !now.Before(e.until) {
+		return 0, false
+	}
+	return e.roles, true
+}
+
+// rememberRoles trusts roles for userID until now+sessionRecheck, unless a
+// revocation happened since gen was read. When full, the map starts over.
+func (c *sessionCache) rememberRoles(userID int64, roles perm.Roles, gen uint64, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if gen != c.gen {
+		return
+	}
+	if c.roles == nil || len(c.roles) >= sessionCacheMax {
+		c.roles = make(map[int64]rolesCacheEntry)
+	}
+	c.roles[userID] = rolesCacheEntry{roles: roles, until: now.Add(sessionRecheck)}
 }
 
 func (c *sessionCache) generation() uint64 {
@@ -597,12 +685,14 @@ func (c *sessionCache) revoked(id string) {
 	}
 }
 
-// revokedAll drops every entry and bumps gen, after a password change.
+// revokedAll drops every entry, roles included, and bumps gen, after a
+// password change.
 func (c *sessionCache) revokedAll() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.gen++
 	c.entries = nil
+	c.roles = nil
 }
 
 // newSessionID returns a random 128-bit session id (the token's jti).

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -49,20 +50,52 @@ func signLegacyJWT(key []byte, version int64, iat, exp *jwt.NumericDate) (string
 // memSessions is an in-memory sessionStore. err, when set, fails every call.
 // onGet, when set, runs inside GetSession after the row is read; onUser runs
 // inside GetUserByUsername. It starts with the user ARTEX (id 1, no password).
+// ARTEX is break-glass, so admin; a user added has no role until setRoles
+// binds one, as with CreateUser.
 type memSessions struct {
-	mu      sync.Mutex
-	rows    map[string]*db.UserSession
-	users   map[string]*db.User // by lower-case name
-	gets    int
-	touches int
-	err     error
-	onGet   func(id string)
-	onUser  func(name string)
+	mu        sync.Mutex
+	rows      map[string]*db.UserSession
+	users     map[string]*db.User // by lower-case name
+	roles     map[int64][]string  // by user id
+	gets      int
+	touches   int
+	roleReads int
+	err       error
+	onGet     func(id string)
+	onUser    func(name string)
 }
 
 func newMemSessions() *memSessions {
 	return &memSessions{rows: map[string]*db.UserSession{},
-		users: map[string]*db.User{"artex": {ID: 1, Username: artexUsername, Source: db.UserSourceLocal, IsBreakGlass: true}}}
+		users: map[string]*db.User{"artex": {ID: 1, Username: artexUsername, Source: db.UserSourceLocal, IsBreakGlass: true}},
+		roles: map[int64][]string{}}
+}
+
+// setRoles replaces the roles of the user name.
+func (m *memSessions) setRoles(name string, roles ...string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.roles[m.users[strings.ToLower(name)].ID] = roles
+}
+
+// UserRoles returns the roles of the enabled user userID, admin for a
+// break-glass user, as db.UserRoles does.
+func (m *memSessions) UserRoles(userID int64) ([]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.roleReads++
+	if m.err != nil {
+		return nil, m.err
+	}
+	u := m.userByID(userID)
+	if u == nil || u.DisabledAt != nil {
+		return nil, nil
+	}
+	roles := slices.Clone(m.roles[u.ID])
+	if u.IsBreakGlass && !slices.Contains(roles, "admin") {
+		roles = append(roles, "admin")
+	}
+	return roles, nil
 }
 
 // addUser adds a local user with a bcrypt.MinCost hash of password, or no
