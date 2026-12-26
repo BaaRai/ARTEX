@@ -265,8 +265,12 @@ func tooLarge(err error) bool { return err != nil && statusOf(err) == 413 }
 // tryNext reports whether the chain moves on after err. Once a profile has
 // answered 413 (last), a later failure of any kind only ends that attempt: the
 // caller must still get the 413, because the harness compacts the context on it
-// and the smaller request may then fit the profile that sent it.
+// and the smaller request may then fit the profile that sent it. A compatibility
+// rejection that was already retried ends the chain with or without a 413 before it.
 func tryNext(ctx context.Context, last, err error) bool {
+	if llmpolicy.IsThinkingCompatibilityRetried(err) {
+		return false
+	}
 	return shouldFailover(ctx, err) || tooLarge(last) && !isContextErr(ctx, err)
 }
 
