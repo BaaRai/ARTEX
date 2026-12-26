@@ -1,6 +1,8 @@
 "use client";
 
-import { type ComponentRef, type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { type ComponentRef, type ReactNode, useId, useRef } from "react";
+
+import { useQuery } from "@tanstack/react-query";
 
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -23,7 +25,16 @@ import { PREFERENCE_DEFAULTS } from "@/lib/preferences/preferences-config";
 import { persistPreference } from "@/lib/preferences/preferences-storage";
 import { THEME_PRESET_OPTIONS, type ThemeMode, type ThemePreset } from "@/lib/preferences/theme";
 import { applyThemePreset } from "@/lib/preferences/theme-utils";
+import { queryKeys } from "@/lib/query/keys";
 import { usePreferencesStore } from "@/stores/preferences/preferences-provider";
+
+function versionOf(h: Awaited<ReturnType<typeof api.health>> | undefined) {
+  const v = (h?.version ?? "").replace(/^v(?=\d)/, "");
+  // A local "dev" build still identifies its source revision when the Go
+  // VCS stamp (or -X main.revision) is present.
+  const commit = h?.build?.commit ?? "";
+  return v === "dev" && commit ? `${v} (${commit.slice(0, 7)})` : v;
+}
 
 // The preferences panel. It has no button of its own: the sidebar profile menu
 // opens it and the profile button is its anchor (children).
@@ -42,20 +53,8 @@ export function LayoutControls({
   // The profile button is an anchor, so Radix has no popover trigger to refocus on Escape.
   const restoreFocus = useRef(false);
   const profileButton = useRef<ComponentRef<typeof PopoverAnchor>>(null);
-  const [version, setVersion] = useState("");
-  useEffect(() => {
-    if (!open || version) return;
-    api
-      .health()
-      .then((h) => {
-        const v = (h.version ?? "").replace(/^v(?=\d)/, "");
-        // A local "dev" build still identifies its source revision when the Go
-        // VCS stamp (or -X main.revision) is present.
-        const commit = h.build?.commit ?? "";
-        setVersion(v === "dev" && commit ? `${v} (${commit.slice(0, 7)})` : v);
-      })
-      .catch(() => setVersion(""));
-  }, [open, version]);
+  const health = useQuery({ queryKey: queryKeys.health(), queryFn: api.health, enabled: open, select: versionOf });
+  const version = health.isSuccess && !health.isFetching ? health.data : "";
   const themeMode = usePreferencesStore((s) => s.themeMode);
   const resolvedThemeMode = usePreferencesStore((s) => s.resolvedThemeMode);
   const setThemeMode = usePreferencesStore((s) => s.setThemeMode);

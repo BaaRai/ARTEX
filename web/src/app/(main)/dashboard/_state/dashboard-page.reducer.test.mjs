@@ -2,31 +2,20 @@ import { dashboardPageReducer, initialDashboardPageState } from "./dashboard-pag
 import assert from "node:assert/strict";
 import test from "node:test";
 
-const live = { ...initialDashboardPageState.live, findings: [{ id: 1, severity: "high" }], pending: [{ id: 9 }] };
-const system = { ...initialDashboardPageState.system, assetCounts: { domain: 3 } };
-
-test("unchanged live and system polls keep the same state", () => {
-  const s = [
-    { type: "liveLoaded", live },
-    { type: "systemLoaded", system },
-  ].reduce(dashboardPageReducer, initialDashboardPageState);
-  const again = [
-    { type: "liveLoaded", live: structuredClone(live) },
-    { type: "systemLoaded", system: structuredClone(system) },
-  ].reduce(dashboardPageReducer, s);
-  assert.equal(again, s);
+test("tokenViewChanged updates only the given token view fields", () => {
+  const s = dashboardPageReducer(initialDashboardPageState, { type: "tokenViewChanged", patch: { days: 90 } });
+  assert.deepEqual(s.tokenView, { version: "old", tab: "all", days: 90 });
+  const tab = dashboardPageReducer(s, { type: "tokenViewChanged", patch: { tab: null, version: "new" } });
+  assert.deepEqual(tab.tokenView, { version: "new", tab: null, days: 90 });
 });
 
-test("a poll that changes one nested field updates it", () => {
-  const s = dashboardPageReducer(initialDashboardPageState, { type: "liveLoaded", live });
-  const next = structuredClone(live);
-  next.findings[0].severity = "low";
-  assert.equal(dashboardPageReducer(s, { type: "liveLoaded", live: next }).live.findings[0].severity, "low");
+test("an unchanged token view keeps the same state", () => {
+  const s = dashboardPageReducer(initialDashboardPageState, { type: "tokenViewChanged", patch: { days: 30 } });
+  assert.equal(s, initialDashboardPageState);
 });
 
 test("a profile refresh keeps the selected ID across renames and falls back to All when it disappears", () => {
-  const refresh = (state, llmProfiles) =>
-    dashboardPageReducer(state, { type: "systemLoaded", system: { ...system, llmProfiles } });
+  const refresh = (state, profiles) => dashboardPageReducer(state, { type: "profilesLoaded", profiles });
   const profile = { id: "2", name: "Beta" };
   const selected = dashboardPageReducer(refresh(initialDashboardPageState, [profile]), {
     type: "tokenViewChanged",
@@ -40,7 +29,6 @@ test("a profile refresh keeps the selected ID across renames and falls back to A
   for (const profiles of [[], [{ id: "3", name: "Renamed" }]]) {
     const next = refresh(renamed, profiles);
     assert.deepEqual(next.tokenView, { tab: "all", version: "new", days: 7 });
-    assert.deepEqual(next.system.llmProfiles, profiles);
     assert.equal(refresh(next, [profile]).tokenView.tab, "all");
   }
 });

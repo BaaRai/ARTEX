@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowUpIcon,
   Bot,
@@ -24,6 +25,7 @@ import { toast } from "sonner";
 
 import { ApprovalExecutionFocus, useApprovalFocus, useApprovalHistory } from "@/components/approval-execution-focus";
 import { MentionTextarea } from "@/components/mention-textarea";
+import { ReadErrorNotice } from "@/components/read-error-notice";
 import { ScrollToBottomButton, useStickyBottomScroll } from "@/components/scroll-to-bottom-button";
 import { SideQuestionButton, SideQuestionWorkspace } from "@/components/side-question-workspace";
 import { TodoPopover } from "@/components/todo-popover";
@@ -63,6 +65,9 @@ import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
 import { formatBytes, formatTokens } from "@/lib/format";
 import { getLocalStorageValue, removeLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { updateQuery } from "@/lib/navigation";
+import { POLL, refreshQueries, writeQueryData } from "@/lib/query/client";
+import { queryKeys } from "@/lib/query/keys";
+import { useReadState } from "@/lib/query/use-fresh-read";
 import { isBtwCommand } from "@/lib/side-questions";
 import type { Activity, Agent, ChatAttachment, Conversation, LLMProfile } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -72,6 +77,7 @@ import {
   chatPageReducer,
   conversationIsPinned,
   initChatPageState,
+  withStartedConversation,
 } from "./_state/chat-page.reducer";
 import { chatViewReducer, initChatViewState } from "./_state/chat-view.reducer";
 import { draftChatReducer, initialDraftChatState } from "./_state/draft-chat.reducer";
@@ -89,6 +95,8 @@ const COLLAPSED_AGENTS_KEY = "artex.chat.collapsed-agents";
 // sidebar links to a bare /chat, so without this, coming back from another page
 // always lands on the empty draft view. A ?c= in the URL takes precedence.
 const LAST_CONVERSATION_KEY = "artex.chat.last-conversation";
+
+const NO_CONVERSATIONS: Conversation[] = [];
 
 // AgentGroup is one collapsible section of the left rail: all unpinned
 // conversations of a single agent, newest activity first.
@@ -379,6 +387,8 @@ function LLMProfileRow({
 // header, centered empty state, composer) with NO conversation created yet. The
 // conversation is created lazily on the first send (ChatGPT-style), then the
 // parent switches to the real ChatView.
+type StartedConversation = { c?: Conversation };
+
 function DraftChat({
   agents,
   profiles,
@@ -395,8 +405,45 @@ function DraftChat({
     form: { ...initialDraftChatState.form, agentKey: resolveDraftAgentKey("", agents, defaultAgentKey, true) },
   }));
   const { agentKey, llmProfileId, input } = state.form;
-  const sending = state.requests.send.pending;
-  const uploading = state.requests.upload.pending;
+  const sendFirst = useMutation({
+    gcTime: 0,
+    mutationFn: async ({ agentKey, msg, created }: { agentKey: string; msg: string; created: StartedConversation }) => {
+      created.c = await api.createConversation(agentKey, "", llmProfileId);
+      await api.sendConversationMessage(created.c.id, msg);
+      return created.c;
+    },
+    onSuccess: (c) => onStarted(c),
+    onError: (e, { msg, created }) => {
+      toast.error(t("Send failed: {error}", { error: e.message }));
+      // The conversation already exists: keep the text in it, and open it unless the user has moved on.
+      if (created.c) onStarted(created.c, { input: msg }, mounted.current);
+    },
+  });
+  const uploadFirst = useMutation({
+    gcTime: 0,
+    mutationFn: async ({
+      agentKey,
+      files,
+      created,
+    }: {
+      agentKey: string;
+      files: File[];
+      input: string;
+      created: StartedConversation;
+    }) => {
+      created.c = await api.createConversation(agentKey, "", llmProfileId);
+      const r = await api.chatUpload("session", `conv-${created.c.id}`, files);
+      return { c: created.c, attachments: r.attachments };
+    },
+    onSuccess: ({ c, attachments }, { input }) => onStarted(c, { input, attachments }),
+    onError: (e, { input, created }) => {
+      toast.error(t("Upload failed: {error}", { error: e.message }));
+      uploadFirst.reset();
+      if (created.c) onStarted(created.c, { input }, mounted.current);
+    },
+  });
+  const sending = sendFirst.isPending || sendFirst.isSuccess;
+  const uploading = uploadFirst.isPending || uploadFirst.isSuccess;
   const prevDefaultAgentKey = React.useRef<string | null>(defaultAgentKey);
   // False once the user has left this draft while a request was still pending.
   const mounted = React.useRef(true);
@@ -417,21 +464,10 @@ function DraftChat({
 
   const agent = agents.find((a) => a.key === agentKey);
 
-  async function send() {
+  function send() {
     const msg = input.trim();
     if (!msg || !agentKey || sending) return;
-    dispatch({ type: "request/started", key: "send" });
-    let created: Conversation | undefined;
-    try {
-      created = await api.createConversation(agentKey, "", llmProfileId);
-      await api.sendConversationMessage(created.id, msg);
-      onStarted(created);
-    } catch (e) {
-      toast.error(t("Send failed: {error}", { error: (e as Error).message }));
-      dispatch({ type: "request/finished", key: "send" });
-      // The conversation already exists: keep the text in it, and open it unless the user has moved on.
-      if (created) onStarted(created, { input: msg }, mounted.current);
-    }
+    sendFirst.mutate({ agentKey, msg, created: {} });
   }
 
   // Attachments need a conversation to own the uploads dir (sessions/conv-<id>/),
@@ -439,19 +475,9 @@ function DraftChat({
   // into it, then hands off to ChatView carrying the typed text + attachments (the
   // user sends from there). Mirrors the task main-agent console's upload, adapted to
   // the ChatGPT-style lazy-create flow.
-  async function pickFiles(files: File[]) {
+  function pickFiles(files: File[]) {
     if (files.length === 0 || !agentKey || uploading || sending) return;
-    dispatch({ type: "request/started", key: "upload" });
-    let created: Conversation | undefined;
-    try {
-      created = await api.createConversation(agentKey, "", llmProfileId);
-      const r = await api.chatUpload("session", `conv-${created.id}`, files);
-      onStarted(created, { input, attachments: r.attachments });
-    } catch (e) {
-      toast.error(t("Upload failed: {error}", { error: (e as Error).message }));
-      dispatch({ type: "request/finished", key: "upload" });
-      if (created) onStarted(created, { input }, mounted.current);
-    }
+    uploadFirst.mutate({ agentKey, files, input, created: {} });
   }
 
   const agentPicker = (
@@ -546,9 +572,6 @@ function ChatView({
   React.useEffect(() => {
     onDraftChanged(conv.id, { input, attachments });
   }, [conv.id, input, attachments, onDraftChanged]);
-  const sending = state.requests.send.pending;
-  const stopping = state.requests.stop.pending;
-  const uploading = state.requests.upload.pending;
   const cursorRef = React.useRef(0); // newest loaded id — incremental-tail anchor
   const earliestRef = React.useRef(0); // earliest loaded id — reverse-pagination anchor
   const hasMoreRef = React.useRef(false); // older history remains above the loaded window
@@ -760,56 +783,61 @@ function ChatView({
 
   // pickFiles uploads into this conversation's session dir (sessions/conv-<id>/
   // uploads/) and queues the returned metadata to send with the next message.
-  async function pickFiles(files: File[]) {
-    if (files.length === 0) return;
-    dispatch({ type: "request/started", key: "upload" });
-    try {
-      const r = await api.chatUpload("session", `conv-${conv.id}`, files);
+  const upload = useMutation({
+    mutationFn: (files: File[]) => api.chatUpload("session", `conv-${conv.id}`, files),
+    gcTime: 0,
+    onSuccess: (r) => {
       dispatch({ type: "attachmentsUploaded", attachments: r.attachments });
       // also in the page's draft, in case this conversation was left meanwhile
       onAttachmentsUploaded(conv.id, r.attachments);
-    } catch (e) {
-      toast.error(t("Upload failed: {error}", { error: (e as Error).message }));
-    } finally {
-      dispatch({ type: "request/finished", key: "upload" });
-    }
+    },
+    onError: (e) => toast.error(t("Upload failed: {error}", { error: e.message })),
+    onSettled: () => {
+      upload.reset();
+    },
+  });
+  const uploading = upload.isPending;
+  function pickFiles(files: File[]) {
+    if (files.length === 0) return;
+    upload.mutate(files);
   }
 
-  async function send() {
+  const sendMessage = useMutation({
+    gcTime: 0,
+    mutationFn: ({ msg, atts }: { msg: string; atts: ChatAttachment[] }) =>
+      api.sendConversationMessage(conv.id, msg, atts.length ? atts : undefined),
+    // The live loop pulls the persisted human turn immediately. Sharing that
+    // fetch avoids racing a separate post-send request against the poller.
+    onSuccess: () => dispatch({ type: "transcriptChanged", patch: { running: true } }),
+    onError: (e, { msg, atts }) => {
+      toast.error(t("Send failed: {error}", { error: e.message }));
+      // restore so the user doesn't lose their text and attachments, here and in
+      // the page's draft in case this conversation was left meanwhile
+      dispatch({ type: "messageSendFailed", input: msg, attachments: atts });
+      onSendFailed(conv.id, { input: msg, attachments: atts });
+    },
+  });
+  const sending = sendMessage.isPending;
+  function send() {
     const msg = input.trim();
     const atts = attachments;
     if (side.handleCommand(msg, () => dispatch({ type: "composerChanged", patch: { input: "" } }))) return;
     if ((!msg && atts.length === 0) || sending || running) return;
     dispatch({ type: "messageSendStarted" });
-    try {
-      await api.sendConversationMessage(conv.id, msg, atts.length ? atts : undefined);
-      // The live loop pulls the persisted human turn immediately. Sharing that
-      // fetch avoids racing a separate post-send request against the poller.
-      dispatch({ type: "transcriptChanged", patch: { running: true } });
-    } catch (e) {
-      toast.error(t("Send failed: {error}", { error: (e as Error).message }));
-      // restore so the user doesn't lose their text and attachments, here and in
-      // the page's draft in case this conversation was left meanwhile
-      dispatch({ type: "messageSendFailed", input: msg, attachments: atts });
-      onSendFailed(conv.id, { input: msg, attachments: atts });
-    } finally {
-      dispatch({ type: "request/finished", key: "send" });
-    }
+    sendMessage.mutate({ msg, atts });
   }
 
   // stop aborts the in-flight run for this conversation. running flips to false on
   // the next 1s poll once the backend unwinds the agent; the trigger queue is not
   // affected — the agent's next queued fire still starts.
-  async function stop() {
+  const stopRun = useMutation({
+    mutationFn: () => api.stopConversation(conv.id),
+    onError: (e) => toast.error(t("Stop failed: {error}", { error: e.message })),
+  });
+  const stopping = stopRun.isPending;
+  function stop() {
     if (stopping) return;
-    dispatch({ type: "request/started", key: "stop" });
-    try {
-      await api.stopConversation(conv.id);
-    } catch (e) {
-      toast.error(t("Stop failed: {error}", { error: (e as Error).message }));
-    } finally {
-      dispatch({ type: "request/finished", key: "stop" });
-    }
+    stopRun.mutate();
   }
 
   return (
@@ -1145,8 +1173,21 @@ function AgentGroupHeader({
 
 export default function ChatPage() {
   const [state, dispatch] = React.useReducer(chatPageReducer, undefined, initChatPageState);
-  const { agents, profiles } = state.catalog;
-  const { items: convs, loaded: convsLoaded } = state.list;
+  const queryClient = useQueryClient();
+  const agents = useQuery({ queryKey: queryKeys.agents(), queryFn: api.agents }).data ?? [];
+  const profiles = useQuery({ queryKey: queryKeys.llmProfiles(), queryFn: api.llmProfiles }).data ?? [];
+  useReadState(queryKeys.agents());
+  useReadState(queryKeys.llmProfiles());
+  // One list poll supplies runtime state for all sidebar rows, including the
+  // unselected ones.
+  const conversationsQuery = useQuery({
+    queryKey: queryKeys.conversations(),
+    queryFn: api.conversations,
+    refetchInterval: 2000,
+    ...POLL,
+  });
+  const convs = conversationsQuery.data ?? NO_CONVERSATIONS;
+  const convsLoaded = useReadState(queryKeys.conversations(), { silent: true }).fresh;
   const [conversationID] = useQueryState("c", "");
   const selectedId = /^[1-9]\d*$/.test(conversationID) ? Number(conversationID) : null;
   const setSelectedId = React.useCallback((next: React.SetStateAction<number | null>) => {
@@ -1163,7 +1204,6 @@ export default function ChatPage() {
   // checkboxes); the header "Select" button turns it on, "Done" turns it off and
   // clears the selection.
   const { selectionMode, selection: selectedConversationIds, bulkDeleteOpen, draftByConv } = state;
-  const bulkDeleting = state.requests.bulkDelete.pending;
   const selectConversation = React.useCallback(
     (id: number | null) => {
       setSelectedId(id);
@@ -1171,62 +1211,33 @@ export default function ChatPage() {
     [setSelectedId],
   );
 
+  const conversationListed = React.useCallback(
+    (id: number) =>
+      (queryClient.getQueryData<Conversation[]>(queryKeys.conversations()) ?? []).some((c) => c.id === id),
+    [queryClient],
+  );
+
   const saveDraft = React.useCallback((id: number, draft: ComposerDraft) => {
     dispatch({ type: "draftChanged", id, draft });
   }, []);
 
-  const keepRejectedDraft = React.useCallback((id: number, draft: ComposerDraft) => {
-    dispatch({ type: "sendFailed", id, draft });
-  }, []);
+  const keepRejectedDraft = React.useCallback(
+    (id: number, draft: ComposerDraft) => {
+      dispatch({ type: "sendFailed", id, draft, listed: conversationListed(id) });
+    },
+    [conversationListed],
+  );
 
-  const keepUploadedAttachments = React.useCallback((id: number, attachments: ChatAttachment[]) => {
-    dispatch({ type: "attachmentsUploaded", id, attachments });
-  }, []);
+  const keepUploadedAttachments = React.useCallback(
+    (id: number, attachments: ChatAttachment[]) => {
+      dispatch({ type: "attachmentsUploaded", id, attachments, listed: conversationListed(id) });
+    },
+    [conversationListed],
+  );
 
-  const conversationListSeq = React.useRef(0);
-  const reloadConvs = React.useCallback(async () => {
-    const seq = ++conversationListSeq.current;
-    try {
-      const items = await api.conversations();
-      if (seq === conversationListSeq.current) {
-        dispatch({ type: "list/loaded", items });
-        dispatch({ type: "list/loadFinished" });
-      }
-    } catch {
-      // Preserve the selected transcript and list on a transient poll failure.
-    }
-  }, []);
-  React.useEffect(() => {
-    api
-      .agents()
-      .then((items) => dispatch({ type: "catalogChanged", patch: { agents: items } }))
-      .catch(() => {
-        /* Agent metadata is optional for rendering an existing conversation. */
-      });
-    api
-      .llmProfiles()
-      .then((items) => dispatch({ type: "catalogChanged", patch: { profiles: items } }))
-      .catch(() => {
-        /* The conversation remains usable without profile labels. */
-      });
-  }, []);
-
-  // One list poll supplies runtime state for all sidebar rows, including the
-  // unselected ones. Await completion so slow requests do not overlap.
-  React.useEffect(() => {
-    let disposed = false;
-    let timer: ReturnType<typeof setTimeout>;
-    async function poll() {
-      await reloadConvs();
-      if (!disposed) timer = setTimeout(() => void poll(), 2000);
-    }
-    void poll();
-    return () => {
-      disposed = true;
-      conversationListSeq.current++;
-      clearTimeout(timer);
-    };
-  }, [reloadConvs]);
+  const reloadConvs = React.useCallback(() => {
+    void refreshQueries(queryClient, { queryKey: queryKeys.conversations() });
+  }, [queryClient]);
 
   React.useEffect(() => {
     dispatch({ type: "selection/pruned", keep: convs.map((conversation) => conversation.id) });
@@ -1271,7 +1282,11 @@ export default function ChatPage() {
     else removeLocalStorageValue(LAST_CONVERSATION_KEY);
   }, [selectedId]);
 
-  const selected = React.useMemo(() => convs.find((c) => c.id === selectedId) ?? null, [convs, selectedId]);
+  const [started, setStarted] = React.useState<Conversation[]>([]);
+  const selected = React.useMemo(() => {
+    const items = conversationsQuery.data ?? started;
+    return items.find((c) => c.id === selectedId) ?? null;
+  }, [conversationsQuery.data, started, selectedId]);
   const agentByKey = React.useMemo(() => new Map(agents.map((agent) => [agent.key, agent])), [agents]);
   const filteredConversations = React.useMemo(
     () => (agentFilter === null ? convs : convs.filter((conversation) => conversation.agent_key === agentFilter)),
@@ -1318,7 +1333,7 @@ export default function ChatPage() {
 
   function changeAgentFilter(key: string | null) {
     dispatch({ type: "agentFilterChanged", agentFilter: key });
-    if (selectedId !== null && nextSelectedIdForAgentFilter(selectedId, convs, key) === null) {
+    if (selectedId !== null && nextSelectedIdForAgentFilter(selectedId, selected ? [selected] : [], key) === null) {
       selectConversation(null);
     }
   }
@@ -1346,7 +1361,7 @@ export default function ChatPage() {
         await api.deleteConversation(id);
         setSelectedId((current) => (current === id ? null : current));
         dispatch({ type: "conversationDeleted", id });
-        void reloadConvs();
+        reloadConvs();
       } catch (e) {
         toast.error(t("Delete failed: {error}", { error: (e as Error).message }));
       }
@@ -1354,13 +1369,9 @@ export default function ChatPage() {
     [reloadConvs, setSelectedId],
   );
 
-  async function deleteSelectedConversations() {
-    const ids = [...selectedConversationIds];
-    if (ids.length === 0 || bulkDeleting) return;
-    dispatch({ type: "request/started", key: "bulkDelete" });
-    const deleted = new Set<number>();
-    const failed: { id: number; error: string }[] = [];
-    try {
+  const bulkDelete = useMutation({
+    mutationFn: async ({ ids, deleted }: { ids: number[]; deleted: Set<number> }) => {
+      const failed: { id: number; error: string }[] = [];
       for (let offset = 0; offset < ids.length; offset += 100) {
         const result = await api.deleteConversations(ids.slice(offset, offset + 100));
         for (const item of result.items) {
@@ -1368,6 +1379,9 @@ export default function ChatPage() {
           else failed.push({ id: item.id, error: item.error ?? t("conversation not found") });
         }
       }
+      return { deleted, failed };
+    },
+    onSuccess: ({ deleted, failed }) => {
       if (deleted.has(selectedId ?? -1)) selectConversation(null);
       if (deleted.size > 0) toast.success(t("Deleted {count} conversations", { count: deleted.size }));
       if (failed.length > 0) {
@@ -1385,15 +1399,20 @@ export default function ChatPage() {
       // Fully successful → return to the clean list; keep selection mode on if
       // some failed so the user can retry the remaining ones.
       dispatch({ type: "bulkDeleteSettled", deleted: [...deleted], allSucceeded: failed.length === 0 });
-      void reloadConvs();
-    } catch (error) {
-      toast.error(t("Bulk delete failed: {error}", { error: (error as Error).message }));
+    },
+    onError: (error, { deleted }) => {
+      toast.error(t("Bulk delete failed: {error}", { error: error.message }));
       // Earlier batches may have succeeded: uncheck those and drop their drafts.
       for (const id of deleted) dispatch({ type: "conversationDeleted", id });
-      void reloadConvs();
-    } finally {
-      dispatch({ type: "request/finished", key: "bulkDelete" });
-    }
+    },
+    onSettled: reloadConvs,
+  });
+  const bulkDeleting = bulkDelete.isPending;
+
+  function deleteSelectedConversations() {
+    const ids = [...selectedConversationIds];
+    if (ids.length === 0 || bulkDeleting) return;
+    bulkDelete.mutate({ ids, deleted: new Set() });
   }
 
   const togglePinned = React.useCallback(
@@ -1401,7 +1420,7 @@ export default function ChatPage() {
       const pinned = conversationIsPinned(conversation);
       try {
         await api.pinConversation(conversation.id, !pinned);
-        void reloadConvs();
+        reloadConvs();
       } catch (e) {
         const error = (e as Error).message;
         toast.error(pinned ? t("Failed to unpin: {error}", { error }) : t("Failed to pin: {error}", { error }));
@@ -1421,7 +1440,7 @@ export default function ChatPage() {
       if (!title) return;
       try {
         await api.renameConversation(id, title);
-        void reloadConvs();
+        reloadConvs();
       } catch (e) {
         toast.error(t("Rename failed: {error}", { error: (e as Error).message }));
       }
@@ -1515,10 +1534,18 @@ export default function ChatPage() {
             className="min-h-0 min-w-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:block!"
           >
             <div className="flex min-w-0 flex-col gap-0.5 p-2">
-              {filteredConversations.length === 0 && (
-                <p className="text-muted-foreground px-2 py-6 text-center text-xs">
-                  {agentFilter === null ? t("No conversations yet") : t("No conversations for this agent")}
-                </p>
+              {conversationsQuery.data === undefined ? (
+                conversationsQuery.isError ? (
+                  <ReadErrorNotice error={conversationsQuery.error} onRetry={() => void conversationsQuery.refetch()} />
+                ) : (
+                  <p className="text-muted-foreground px-2 py-6 text-center text-xs">{t("Loading…")}</p>
+                )
+              ) : (
+                filteredConversations.length === 0 && (
+                  <p className="text-muted-foreground px-2 py-6 text-center text-xs">
+                    {agentFilter === null ? t("No conversations yet") : t("No conversations for this agent")}
+                  </p>
+                )
               )}
               {pinnedConversations.map((c) => (
                 <ConversationItem
@@ -1607,7 +1634,13 @@ export default function ChatPage() {
             />
           ) : sourceRequested ? (
             <div role="status" className="p-6 text-sm text-muted-foreground">
-              {convsLoaded ? t("The conversation has been deleted") : t("Loading the conversation…")}
+              {conversationsQuery.isError ? (
+                <ReadErrorNotice error={conversationsQuery.error} onRetry={() => void conversationsQuery.refetch()} />
+              ) : convsLoaded ? (
+                t("The conversation has been deleted")
+              ) : (
+                t("Loading the conversation…")
+              )}
             </div>
           ) : (
             <DraftChat
@@ -1618,9 +1651,13 @@ export default function ChatPage() {
                 // Insert the new conversation immediately so `selected` resolves to
                 // it on this render (switching to ChatView right away, before the
                 // async reloadConvs lands); reloadConvs then reconciles titles etc.
+                void writeQueryData<Conversation[]>(queryClient, queryKeys.conversations(), (items) =>
+                  items ? withStartedConversation(items, c) : undefined,
+                );
                 dispatch({ type: "conversationStarted", conversation: c, pending });
+                setStarted((items) => [...items, c]);
                 if (select) setSelectedId(c.id);
-                void reloadConvs();
+                reloadConvs();
               }}
             />
           )}
@@ -1645,7 +1682,7 @@ export default function ChatPage() {
               disabled={bulkDeleting || selectedConversationCount === 0}
               onClick={(event) => {
                 event.preventDefault();
-                void deleteSelectedConversations();
+                deleteSelectedConversations();
               }}
             >
               {bulkDeleting && <Loader2Icon data-icon="inline-start" className="animate-spin" />}

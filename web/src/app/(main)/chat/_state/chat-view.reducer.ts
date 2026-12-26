@@ -1,15 +1,6 @@
 import { mergeActivities } from "@/lib/activity-merge";
-import {
-  createRequests,
-  isRequestAction,
-  type RequestAction,
-  type Requests,
-  requestReducer,
-} from "@/lib/reducers/request";
 import { mergePatch, setSlice } from "@/lib/reducers/slice";
 import type { Activity, ChatAttachment } from "@/lib/types";
-
-export type ChatViewRequest = "send" | "stop" | "upload";
 
 export type ChatTranscript = {
   messages: Activity[];
@@ -27,13 +18,11 @@ export type ChatComposer = {
 export type ChatViewState = {
   transcript: ChatTranscript;
   composer: ChatComposer;
-  requests: Requests<ChatViewRequest>;
 };
 
 export type ChatViewInitial = { input?: string; attachments?: ChatAttachment[] } | undefined;
 
 export type ChatViewAction =
-  | RequestAction<ChatViewRequest>
   // transcript
   | { type: "conversationReset" }
   | { type: "latestHistoryLoaded"; items: Activity[]; hasMore: boolean; running: boolean }
@@ -52,7 +41,6 @@ export function initChatViewState(initial: ChatViewInitial): ChatViewState {
   return {
     transcript: { messages: [], running: false, historyLoaded: false, hasMore: false },
     composer: { input: initial?.input ?? "", attachments: initial?.attachments ?? [] },
-    requests: createRequests<ChatViewRequest>(["send", "stop", "upload"]),
   };
 }
 
@@ -61,9 +49,6 @@ function patchTranscript(state: ChatViewState, patch: Partial<ChatTranscript>): 
 }
 
 export function chatViewReducer(state: ChatViewState, action: ChatViewAction): ChatViewState {
-  if (isRequestAction<ChatViewRequest>(action)) {
-    return setSlice(state, "requests", requestReducer(state.requests, action));
-  }
   switch (action.type) {
     case "conversationReset": {
       const { messages, running, historyLoaded, hasMore } = state.transcript;
@@ -118,11 +103,7 @@ export function chatViewReducer(state: ChatViewState, action: ChatViewAction): C
       };
     case "messageSendStarted":
       // The composer is cleared eagerly; a failed send restores it.
-      return {
-        ...state,
-        composer: { input: "", attachments: [] },
-        requests: requestReducer<ChatViewRequest>(state.requests, { type: "request/started", key: "send" }),
-      };
+      return { ...state, composer: { input: "", attachments: [] } };
     case "messageSendFailed":
       return { ...state, composer: { input: action.input, attachments: action.attachments } };
   }

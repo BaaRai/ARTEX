@@ -41,14 +41,6 @@ test("send clears the composer, a failure restores it", () => {
   ]);
   const sending = chatViewReducer(typed, { type: "messageSendStarted" });
   assert.deepEqual(sending.composer, { input: "", attachments: [] });
-  assert.equal(sending.requests.send.pending, true);
-  const failed = reduce(
-    [
-      { type: "messageSendFailed", input: "hello", attachments: [att] },
-      { type: "request/finished", key: "send" },
-    ],
-    sending,
-  );
+  const failed = reduce([{ type: "messageSendFailed", input: "hello", attachments: [att] }], sending);
   assert.deepEqual(failed.composer, { input: "hello", attachments: [att] });
-  assert.equal(failed.requests.send.pending, false);
 });
