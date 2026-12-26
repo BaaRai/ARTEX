@@ -23,6 +23,7 @@
 package homoglyph
 
 import (
+	"strings"
 	"unicode"
 	"unicode/utf8"
 
@@ -172,7 +173,9 @@ type letter struct {
 // single script.
 func newFinding(token string, l letter, reason string, dominant Script) Finding {
 	f := Finding{
-		Token:    token,
+		// Clone so a retained finding does not keep the whole input
+		// allocation reachable (CodeRabbit review).
+		Token:    strings.Clone(token),
 		Offset:   l.offset,
 		Rune:     l.r,
 		Script:   l.script,
