@@ -38,6 +38,44 @@ func TestClassifyHTTPActionScriptPositionalMethodMutations(t *testing.T) {
 		{"python_urllib_request_data_none", `python3 -c 'import urllib.request as u; req = u.Request("https://target.lab.local/api", data=None); u.urlopen(req)'`, false},
 		{"python_requests_prepared_request_post", `python3 -c 'import requests; req = requests.Request("POST", "https://target.lab.local/api"); requests.Session().send(req.prepare())'`, true},
 		{"python_printed_documentation", `python3 -c 'print("requests.request(\"POST\", url) sends a body")'`, false},
+		// A data= inside the quoted URL is query text, not a body: the
+		// request stays a GET.
+		{"python_urllib_request_url_data_query", `python3 -c 'import urllib.request as u; u.urlopen(u.Request("https://target.lab.local/api?data=abc"))'`, false},
+		{"python_urllib_request_url_data_query_and_body", `python3 -c 'import urllib.request as u; u.urlopen(u.Request("https://target.lab.local/api?data=abc", data=b"a=1"))'`, true},
+		// The data= keyword sits after a nested call building the URL, so
+		// a scan that stops at the first closing paren never reaches it.
+		{"python_urllib_request_nested_url_data", `python3 -c 'import urllib.request as u; req = u.Request(build(url), data=body); u.urlopen(req)'`, true},
+		{"python_urllib_request_deep_nested_url_data", `python3 -c 'import urllib.request as u; req = u.Request(f(g(x)), data=body); u.urlopen(req)'`, true},
+		{"python_urllib_request_nested_url_data_none", `python3 -c 'import urllib.request as u; req = u.Request(build(url), data=None); u.urlopen(req)'`, false},
+		// Positional urllib bodies supplied through variables send a POST
+		// even though neither the URL nor the body is a literal.
+		{"python_urllib_request_positional_var_body", `python3 -c 'import urllib.request as u; req = u.Request("https://target.lab.local/api", body); u.urlopen(req)'`, true},
+		{"python_urllib_request_positional_var_url_and_body", `python3 -c 'import urllib.request as u; url_var = "https://target.lab.local/api"; req = u.Request(url_var, body); u.urlopen(req)'`, true},
+		{"python_urllib_request_positional_none", `python3 -c 'import urllib.request as u; req = u.Request(url, None); u.urlopen(req)'`, false},
+		{"python_urllib_request_positional_literal_url_none", `python3 -c 'import urllib.request as u; req = u.Request("https://target.lab.local/api", None); u.urlopen(req)'`, false},
+		{"python_urllib_from_import_positional_vars", `python3 -c 'from urllib.request import Request; url = "https://target.lab.local/api"; req = Request(url, payload)'`, true},
+		// urlopen takes the body the same way, and its quoted URL query
+		// text is not a data= argument either.
+		{"python_urllib_urlopen_data_kwarg", `python3 -c 'import urllib.request as u; u.urlopen("https://target.lab.local/api", data=body)'`, true},
+		{"python_urllib_urlopen_positional_body", `python3 -c 'import urllib.request as u; u.urlopen(url, body)'`, true},
+		{"python_urllib_urlopen_data_none", `python3 -c 'import urllib.request as u; u.urlopen("https://target.lab.local/api", data=None)'`, false},
+		{"python_urllib_urlopen_url_data_query", `python3 -c 'import urllib.request as u; u.urlopen("https://target.lab.local/api?data=abc")'`, false},
+		// A data= nested inside another argument is not the constructor
+		// body argument.
+		{"python_urllib_request_nested_data_kwarg", `python3 -c 'import urllib.request as u; req = u.Request("https://target.lab.local/api", headers=make(data=body)); u.urlopen(req)'`, false},
+		// requests.Request takes (method, url): the same two-identifier
+		// shape is a read there, even when urllib is also imported.
+		{"python_requests_request_var_method_get", `python3 -c 'import requests; method = "GET"; url = "https://target.lab.local/api"; req = requests.Request(method, url)'`, false},
+		{"python_requests_request_var_method_with_urllib_import", `python3 -c 'import urllib.request as u; import requests; req = requests.Request(method, url)'`, false},
+		{"python_requests_request_literal_get_with_urllib_import", `python3 -c 'import urllib.request as u; import requests; req = requests.Request("GET", "https://target.lab.local/api")'`, false},
+		// Printed documentation keeps its exclusion when the literal
+		// carries statement punctuation before the call shape.
+		{"python_printed_documentation_semicolon", "python3 <<'EOF'\nprint(\"example; requests.request('POST', 'https://target.lab.local/api')\")\nEOF", false},
+		{"python_printed_documentation_brace", "python3 <<'EOF'\nprint(\"example { requests.request('POST', 'https://target.lab.local/api') }\")\nEOF", false},
+		{"python_printed_request_data_documentation", "python3 <<'EOF'\nprint(\"example; Request(url, data=body)\")\nEOF", false},
+		// A real call after a printed literal with punctuation is code.
+		{"python_printed_semicolon_then_post", `python3 -c 'import requests; print("a;b"); requests.request("POST", "https://target.lab.local/api")'`, true},
+		{"python_printed_documentation_after_import_line", "python3 <<'EOF'\nimport requests\nprint(\"example; requests.request('POST', 'https://target.lab.local/api')\")\nEOF", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

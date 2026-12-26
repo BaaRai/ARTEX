@@ -723,8 +723,11 @@ var (
 	// Only curl parses these as values: wget's -T is a timeout and its -d is
 	// debug output, and HTTPie and xh use -d for download and -F for
 	// follow-redirects, so this stays scoped to a curl invocation.
-	curlShortBodyRe      = regexp.MustCompile(`\bcurl(?:ie)?\b[^;&|]*\s-[0-46BGIJLMNORSVZafgijklnpqsv#]*[dFT]`)
-	mutatingScriptCallRe = regexp.MustCompile(`(?i)(?:\.(?:post|put|patch|delete)\s*\(|http\.Post|method\s*[=:]\s*["'](?:POST|PUT|PATCH|DELETE)["']|urlopen\s*\([^)]*data\s*=)`)
+	curlShortBodyRe = regexp.MustCompile(`\bcurl(?:ie)?\b[^;&|]*\s-[0-46BGIJLMNORSVZafgijklnpqsv#]*[dFT]`)
+	// A urlopen body is not matched here: data= inside the quoted URL is
+	// query text, not an argument, and only the argument scan in
+	// scriptPositionalMethodMutating tells the two apart.
+	mutatingScriptCallRe = regexp.MustCompile(`(?i)(?:\.(?:post|put|patch|delete)\s*\(|http\.Post|method\s*[=:]\s*["'](?:POST|PUT|PATCH|DELETE)["'])`)
 	// The option sequence must consume the values of value-taking options
 	// (--timeout 5, -a user:pass), or the value is read as the first
 	// positional and an explicit method after it is missed. Parsed commands

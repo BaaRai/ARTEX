@@ -19,10 +19,16 @@ import (
 //     and $ua->delete(...), where the dotted pattern needs a dot;
 //   - a urllib.request.Request built with a body: Request(url, data=b"..."),
 //     and the positional Request(url, b"..."), send a POST even though no
-//     method is named and the data= sits outside any urlopen( call.
-//     data=None is the explicit no-body form and stays a read;
+//     method is named and the data= sits outside any urlopen( call. The
+//     body may be a variable (Request(url_var, body)), and the URL may be
+//     built by a nested call (Request(build(url), data=body)).
+//     data=None is the explicit no-body form and stays a read, and a
+//     data= inside the quoted URL is query text, not a body;
 //   - a requests.Request built with a positional method:
-//     Request("PATCH", url) prepares a mutating request before send.
+//     Request("PATCH", url) prepares a mutating request before send. Its
+//     two-identifier form Request(method, url) is the read-only shape the
+//     positional urllib body must not be confused with, so the qualifier
+//     and the imports decide which constructor a call is.
 //
 // A call shape that only appears inside a printed literal is documentation,
 // not a call, and stays a read, the same rule the one-liner patterns use.
@@ -30,8 +36,11 @@ var (
 	positionalRequestMethodRe  = regexp.MustCompile(`(?i)\.request\s*\(\s*["'](?:POST|PUT|PATCH|DELETE)["']`)
 	perlArrowMutatingRe        = regexp.MustCompile(`(?i)->(?:post|put|patch|delete)\s*\(`)
 	requestConstructorMethodRe = regexp.MustCompile(`(?i)\bRequest\s*\(\s*["'](?:POST|PUT|PATCH|DELETE)["']\s*,`)
-	requestConstructorDataRe   = regexp.MustCompile(`\bRequest\s*\([^)]*?\bdata\s*=\s*([A-Za-z_][\w.]*|b?["']|\{|\[)`)
-	requestPositionalDataRe    = regexp.MustCompile(`\bRequest\s*\(\s*["']https?://[^"']*["']\s*,\s*(?:b["']|\{|\[)`)
+	requestConstructorCallRe   = regexp.MustCompile(`\bRequest\s*\(`)
+	urlopenCallRe              = regexp.MustCompile(`\burlopen\s*\(`)
+	requestKeywordArgRe        = regexp.MustCompile(`^([A-Za-z_][\w]*)\s*=(?:[^=]|$)`)
+	urllibAliasRe              = regexp.MustCompile(`\bimport\s+urllib(?:\.request)?\s+as\s+([A-Za-z_]\w*)|\bfrom\s+urllib\s+import\s+request\s+as\s+([A-Za-z_]\w*)|\b([A-Za-z_]\w*)\s*=\s*urllib\.request\b`)
+	requestsAliasRe            = regexp.MustCompile(`\bimport\s+(?:requests|httpx)\s+as\s+([A-Za-z_]\w*)|\b([A-Za-z_]\w*)\s*=\s*(?:requests|httpx)\b`)
 )
 
 func scriptPositionalMethodMutating(text string) bool {
@@ -39,7 +48,6 @@ func scriptPositionalMethodMutating(text string) bool {
 		positionalRequestMethodRe,
 		perlArrowMutatingRe,
 		requestConstructorMethodRe,
-		requestPositionalDataRe,
 	} {
 		for _, loc := range re.FindAllStringIndex(text, -1) {
 			if !oneLinerMatchIsPrinted(text, loc) {
@@ -47,14 +55,307 @@ func scriptPositionalMethodMutating(text string) bool {
 			}
 		}
 	}
-	for _, m := range requestConstructorDataRe.FindAllStringSubmatchIndex(text, -1) {
-		value := text[m[2]:m[3]]
-		if strings.EqualFold(value, "None") || strings.EqualFold(value, "null") || strings.EqualFold(value, "False") {
+	return requestConstructorBodyMutating(text) || urlopenBodyMutating(text)
+}
+
+// urlopenBodyMutating reports whether any urlopen(...) call carries a
+// body. urllib's urlopen(url, data=None, ...) sends a POST when data is
+// given, as a keyword or as the second positional argument. The argument
+// scan keeps a data= inside the quoted URL query string from counting,
+// which the flat regex this replaced could not tell apart.
+func urlopenBodyMutating(text string) bool {
+	for _, loc := range urlopenCallRe.FindAllStringIndex(text, -1) {
+		if oneLinerMatchIsPrinted(text, loc) {
 			continue
 		}
-		if !oneLinerMatchIsPrinted(text, m[:2]) {
+		var positional []string
+		for _, arg := range splitCallArgs(text, loc[1]-1) {
+			trimmed := strings.TrimSpace(arg)
+			if trimmed == "" {
+				continue
+			}
+			if m := requestKeywordArgRe.FindStringSubmatchIndex(trimmed); m != nil {
+				if trimmed[m[2]:m[3]] == "data" && !isNoBodyValue(strings.TrimSpace(trimmed[m[1]-1:])) {
+					return true
+				}
+				continue
+			}
+			positional = append(positional, trimmed)
+		}
+		if len(positional) >= 2 && !isNoBodyValue(positional[1]) {
 			return true
 		}
 	}
 	return false
+}
+
+// requestConstructorBodyMutating reports whether any Request(...) call in
+// text carries a body, as a top-level data= keyword or as the second
+// positional argument of a urllib-style constructor. The argument list is
+// scanned with nesting and quoted strings tracked, so a data= inside the
+// URL query string is not a body and a data= after a nested URL-building
+// call is not missed.
+func requestConstructorBodyMutating(text string) bool {
+	for _, loc := range requestConstructorCallRe.FindAllStringIndex(text, -1) {
+		if oneLinerMatchIsPrinted(text, loc) {
+			continue
+		}
+		args := splitCallArgs(text, loc[1]-1)
+		var positional []string
+		for _, arg := range args {
+			trimmed := strings.TrimSpace(arg)
+			if trimmed == "" {
+				continue
+			}
+			if m := requestKeywordArgRe.FindStringSubmatchIndex(trimmed); m != nil {
+				if trimmed[m[2]:m[3]] == "data" && !isNoBodyValue(strings.TrimSpace(trimmed[m[1]-1:])) {
+					return true
+				}
+				continue
+			}
+			positional = append(positional, trimmed)
+		}
+		if len(positional) >= 2 && positionalBodyMutating(text, loc[0], positional[0], positional[1]) {
+			return true
+		}
+	}
+	return false
+}
+
+// splitCallArgs splits the argument list whose opening parenthesis is at
+// text[open] into its top-level arguments. Nested calls, brackets, dicts
+// and quoted strings (including triple-quoted) never split an argument,
+// so Request(f(g(x)), data=body) yields the URL expression and the data=
+// keyword as separate arguments. An unbalanced list is scanned to the end
+// of the text, so a truncated call still exposes the arguments it has.
+func splitCallArgs(text string, open int) []string {
+	var args []string
+	depth := 0
+	start := open + 1
+	var quote byte
+	triple := false
+	for i := open; i < len(text); i++ {
+		b := text[i]
+		if quote != 0 {
+			switch {
+			case b == '\\':
+				i++
+			case triple && b == quote && i+2 < len(text) && text[i+1] == quote && text[i+2] == quote:
+				quote = 0
+				triple = false
+				i += 2
+			case !triple && b == quote:
+				quote = 0
+			}
+			continue
+		}
+		switch b {
+		case '"', '\'', '`':
+			quote = b
+			if i+2 < len(text) && text[i+1] == b && text[i+2] == b {
+				triple = true
+				i += 2
+			}
+		case '#':
+			// A comment runs to the end of the line; its quotes and
+			// commas are not argument syntax.
+			for i < len(text) && text[i] != '\n' {
+				i++
+			}
+			i--
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			depth--
+			if depth == 0 {
+				return append(args, text[start:i])
+			}
+		case ',':
+			if depth == 1 {
+				args = append(args, text[start:i])
+				start = i + 1
+			}
+		}
+	}
+	return append(args, text[start:])
+}
+
+// positionalBodyMutating reports whether a two-positional-argument
+// Request(first, second) is a urllib constructor carrying second as its
+// body, rather than a requests constructor carrying (method, url). The
+// qualifier and the imports are the evidence; a literal URL first can
+// only be urllib, and a literal bytes, dict or list second can only be a
+// body. With no evidence either way, only names that spell the urllib
+// shape (a URL-like first argument and a body-like second) count, so an
+// unqualified Request(method, url) stays a read.
+func positionalBodyMutating(text string, callStart int, first, second string) bool {
+	if isNoBodyValue(second) {
+		return false
+	}
+	qualifier := callQualifier(text, callStart)
+	switch constructorKind(text, qualifier) {
+	case "urllib":
+		return true
+	case "requests":
+		return false
+	}
+	if isQuotedURL(first) {
+		return true
+	}
+	if isQuotedLiteral(first) {
+		// A quoted non-URL first argument is a method string.
+		return false
+	}
+	if isLiteralBody(second) {
+		return true
+	}
+	return isURLLikeArg(first) && isBodyLikeArg(second)
+}
+
+// callQualifier returns the dotted name a Request call hangs off, without
+// the trailing dot: "u" for u.Request, "urllib.request" for the full
+// spelling, "" for a bare Request.
+func callQualifier(text string, callStart int) string {
+	i := callStart
+	for i > 0 && (text[i-1] == ' ' || text[i-1] == '\t') {
+		i--
+	}
+	if i == 0 || text[i-1] != '.' {
+		return ""
+	}
+	end := i - 1
+	start := end
+	for start > 0 && (isIdentifierByte(text[start-1]) || text[start-1] == '.') {
+		start--
+	}
+	return text[start:end]
+}
+
+// constructorKind decides which library a Request call belongs to from
+// its qualifier and the script's imports. It returns "urllib", "requests"
+// (requests and httpx share the (method, url) shape), or "" when the text
+// does not say.
+func constructorKind(text, qualifier string) string {
+	root := qualifier
+	if i := strings.IndexByte(root, '.'); i >= 0 {
+		root = root[:i]
+	}
+	switch root {
+	case "urllib":
+		return "urllib"
+	case "requests", "httpx":
+		return "requests"
+	}
+	if qualifier != "" {
+		if aliasImported(text, urllibAliasRe, root) {
+			return "urllib"
+		}
+		if aliasImported(text, requestsAliasRe, root) {
+			return "requests"
+		}
+		if qualifier == "request" && strings.Contains(text, "from urllib import request") {
+			return "urllib"
+		}
+		return ""
+	}
+	// A bare Request is whichever library imported the name. If both did,
+	// the later import wins in Python and the text does not settle it
+	// here, so neither is credited.
+	urllib := strings.Contains(text, "from urllib.request import Request") ||
+		strings.Contains(text, "from urllib import Request")
+	requests := strings.Contains(text, "from requests import Request") ||
+		strings.Contains(text, "from httpx import Request")
+	switch {
+	case urllib && !requests:
+		return "urllib"
+	case requests && !urllib:
+		return "requests"
+	}
+	return ""
+}
+
+func aliasImported(text string, re *regexp.Regexp, name string) bool {
+	for _, m := range re.FindAllStringSubmatch(text, -1) {
+		for _, group := range m[1:] {
+			if group == name {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isNoBodyValue reports whether an argument value is the explicit
+// no-body form. urllib sends a GET when data is None, and the other
+// spellings are the same intent in neighbouring languages.
+func isNoBodyValue(value string) bool {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "none", "null", "false", "nil":
+		return true
+	}
+	return false
+}
+
+// isQuotedLiteral reports whether the argument is a quoted string, with
+// an optional Python prefix such as b or r.
+func isQuotedLiteral(arg string) bool {
+	i := 0
+	for i < len(arg) && i < 2 && strings.IndexByte("bBrRfFuU", arg[i]) >= 0 {
+		i++
+	}
+	return i < len(arg) && (arg[i] == '"' || arg[i] == '\'')
+}
+
+func isQuotedURL(arg string) bool {
+	if !isQuotedLiteral(arg) {
+		return false
+	}
+	i := strings.IndexAny(arg, "\"'")
+	rest := strings.ToLower(strings.TrimLeft(arg[i:], "\"'"))
+	return strings.HasPrefix(rest, "http://") || strings.HasPrefix(rest, "https://")
+}
+
+// isLiteralBody reports whether the argument is a literal that can only
+// be a request body in second position: bytes, a dict or a list is never
+// the URL of a requests constructor.
+func isLiteralBody(arg string) bool {
+	if strings.HasPrefix(arg, "{") || strings.HasPrefix(arg, "[") {
+		return true
+	}
+	return len(arg) > 1 && (arg[0] == 'b' || arg[0] == 'B') && (arg[1] == '"' || arg[1] == '\'')
+}
+
+// argName reduces an argument to the identifier it is named by: the last
+// component of a dotted name, or the callee of a call expression.
+func argName(arg string) string {
+	name := arg
+	if i := strings.IndexByte(name, '('); i >= 0 {
+		name = name[:i]
+	}
+	if i := strings.LastIndexByte(name, '.'); i >= 0 {
+		name = name[i+1:]
+	}
+	return strings.ToLower(strings.TrimSpace(name))
+}
+
+func isURLLikeArg(arg string) bool {
+	name := argName(arg)
+	switch name {
+	case "url", "uri", "endpoint", "href", "target", "link":
+		return true
+	}
+	return strings.Contains(name, "_url") || strings.Contains(name, "url_") ||
+		strings.Contains(name, "_uri") || strings.Contains(name, "uri_") ||
+		strings.Contains(name, "_endpoint") || strings.Contains(name, "endpoint_")
+}
+
+func isBodyLikeArg(arg string) bool {
+	name := argName(arg)
+	switch name {
+	case "body", "data", "payload", "form", "json", "xml", "encode", "dumps":
+		return true
+	}
+	return strings.Contains(name, "body") || strings.Contains(name, "payload") ||
+		strings.Contains(name, "_data") || strings.Contains(name, "data_") ||
+		strings.Contains(name, "encode") || strings.Contains(name, "serialize")
 }

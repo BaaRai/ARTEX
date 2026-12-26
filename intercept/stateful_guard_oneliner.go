@@ -53,10 +53,7 @@ func oneLinerNamesMutatingCall(text string) bool {
 // the exception: a name inside #{...} is code, so an open interpolation makes
 // the match a call again.
 func oneLinerMatchIsPrinted(text string, loc []int) bool {
-	stmt := text[:loc[0]]
-	if i := strings.LastIndexAny(stmt, ";{}"); i >= 0 {
-		stmt = stmt[i+1:]
-	}
+	stmt := text[statementStartBefore(text, loc[0]):loc[0]]
 	trimmed := strings.TrimLeft(stmt, " \t\r\n")
 	lower := strings.ToLower(trimmed)
 	if strings.HasPrefix(lower, "<?php") {
@@ -89,6 +86,47 @@ func oneLinerMatchIsPrinted(text string, loc []int) bool {
 		return false
 	}
 	return strings.Count(rest, "#{") <= strings.Count(rest, "}")
+}
+
+// statementStartBefore returns the offset where the statement containing
+// text[:end] begins. A ';' or brace ends a statement only outside a string
+// literal: print("example; requests.request('POST', url)") is one printed
+// statement, and splitting at the semicolon inside the literal loses the
+// leading print and reads the documentation as a call. A newline ends a
+// statement only outside any open parenthesis or bracket, so a print call
+// split across lines keeps its keyword while a print on its own line after
+// an import is still found. Braces do not hold a statement open across
+// lines: a Ruby block puts its body on the next line.
+func statementStartBefore(text string, end int) int {
+	start := 0
+	depth := 0
+	var open byte
+	for i := 0; i < end; i++ {
+		b := text[i]
+		switch {
+		case open != 0 && b == '\\':
+			i++
+		case open != 0 && b == open:
+			open = 0
+		case open != 0:
+			// Literal text: punctuation here ends nothing.
+		case b == '"' || b == '\'' || b == '`':
+			open = b
+		case b == '\\':
+			i++
+		case b == '(' || b == '[':
+			depth++
+		case b == ')' || b == ']':
+			if depth > 0 {
+				depth--
+			}
+		case b == ';' || b == '{' || b == '}':
+			start = i + 1
+		case b == '\n' && depth == 0:
+			start = i + 1
+		}
+	}
+	return start
 }
 
 // endsInsideLiteral reports whether a string literal is still open at the end of
@@ -126,10 +164,7 @@ func oneLinerMatchIsCode(text string, loc []int) bool {
 	switch {
 	case strings.HasPrefix(match, "curlopt_"):
 		// A curl option is code when the statement hands it to curl_setopt.
-		stmt := text[:loc[0]]
-		if i := strings.LastIndexAny(stmt, ";{}"); i >= 0 {
-			stmt = stmt[i+1:]
-		}
+		stmt := text[statementStartBefore(text, loc[0]):loc[0]]
 		return strings.Contains(strings.ToLower(stmt), "curl_setopt")
 	case strings.HasPrefix(match, "net::http::"):
 		// Net::HTTP::Post is a request class when a method is called on it;
