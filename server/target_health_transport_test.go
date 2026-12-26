@@ -273,7 +273,7 @@ func TestUpstreamProxyAuditEntriesAreNoTargetFailures(t *testing.T) {
 	l.scanEgressAudit()
 	base := time.Now().UTC().Add(-20 * time.Second)
 	var raw []byte
-	for i := 0; i < 20; i++ {
+	for i := range 20 {
 		line, _ := json.Marshal(sandbox.EgressLogEntry{
 			TaskID: "9", TS: base.Add(time.Duration(i) * time.Second).Format(time.RFC3339Nano),
 			Host: "10.0.0.7", Port: 43300, ResolvedIP: "10.0.0.7", Protocol: "capture-https-connect",

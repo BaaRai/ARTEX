@@ -1,6 +1,7 @@
 package intercept
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -37,10 +38,8 @@ func mutatingThroughExecWrapper(cmd string) bool {
 		prog, rest := unwrapSimpleCommand(words)
 		switch strings.ToLower(wrapperProgramBase(prog)) {
 		case "find":
-			for _, child := range findExecChildren(rest) {
-				if childMutatesHTTP(child) {
-					return true
-				}
+			if slices.ContainsFunc(findExecChildren(rest), childMutatesHTTP) {
+				return true
 			}
 		case "parallel":
 			if child := parallelChild(rest); child != nil && childMutatesHTTP(child) {

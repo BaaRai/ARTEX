@@ -483,7 +483,7 @@ func TestKubeChartGuards(t *testing.T) {
 				// Init containers run as root on volumes others write: chown changes
 				// links, not what they point to, and cp replaces them.
 				for _, c := range doc.Spec.Template.Spec.InitContainers {
-					for _, line := range strings.Split(strings.Join(c.Command, "\n"), "\n") {
+					for line := range strings.SplitSeq(strings.Join(c.Command, "\n"), "\n") {
 						f := strings.Fields(line)
 						for i, w := range f {
 							if w != "chown" && w != "cp" {

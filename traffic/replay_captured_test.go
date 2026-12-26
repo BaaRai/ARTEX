@@ -73,7 +73,7 @@ func TestReplayCapturedPaginatesPastScanLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < maxReplayRows+5; i++ {
+	for i := range maxReplayRows + 5 {
 		if _, err := stmt.Exec(fmt.Sprintf("noise-%05d", i), start.Unix(), fmt.Sprintf("https://t.local/noise/%d", i)); err != nil {
 			t.Fatal(err)
 		}
