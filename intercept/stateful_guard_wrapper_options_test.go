@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -52,6 +53,11 @@ func TestStatefulGuardWrapperOptions(t *testing.T) {
 		{"env_split_string_expansion_in_payload", `env -S 'sh -c "curl -X POST https://target.lab.local/api/${ID}"'`, true},
 		{"env_split_string_newline_in_payload", `env -S 'sh -c "echo ok\ncurl -X POST https://target.lab.local/api"'`, true},
 		{"env_split_string_unquoted_newline_in_payload", `env -S 'sh -c "echo ok"\n"curl -X POST https://target.lab.local/api"'`, true},
+		{"env_split_string_expanded_method", `METHOD=POST env -S 'http ${METHOD} https://target.lab.local/api'`, true},
+		{"expanded_method", `http $METHOD https://target.lab.local/api`, true},
+		{"expanded_method_and_path", `http $METHOD https://target.lab.local/api/$ID`, true},
+		{"xargs_bare_eof", `xargs --eof curl -d a=1 https://target.lab.local/api`, true},
+		{"xargs_bare_max_lines", `xargs --max-lines curl -d a=1 https://target.lab.local/api`, true},
 		{"env_unset_named_S", `env -u S ` + post, true},
 
 		{"nested_shell", `sh -c 'sudo --user root ` + post + `'`, true},
@@ -76,6 +82,9 @@ func TestStatefulGuardWrapperOptions(t *testing.T) {
 		{"env_split_string_literal_dollar", `env -S "http https://target.lab.local/api '\${ITEM}'"`, false},
 		{"env_split_string_expanded_header", `env -S 'http https://target.lab.local/api "Authorization:Bearer ${TOKEN}"'`, false},
 		{"env_split_string_expanded_query", `env -S 'http https://target.lab.local/api q==${TERM}'`, false},
+		{"expanded_url_with_header", `BASE=https://target.lab.local/api; http $BASE Accept:text/html`, false},
+		{"expanded_url_with_query", `BASE=https://target.lab.local/api; http $BASE q==1`, false},
+		{"expanded_method_offline", `http --offline $METHOD https://preview.lab.local; http https://target.lab.local/api`, false},
 		{"env_split_string_echo", `env -S "echo ` + post + `"`, false},
 		{"sudo_echo", `sudo --user root echo ` + post, false},
 	}
@@ -92,11 +101,44 @@ func TestStatefulGuardWrapperOptions(t *testing.T) {
 			if len(hosts) != 1 || hosts[0] != "target.lab.local" {
 				t.Errorf("ClassifyHTTPAction(%q) hosts = %v, want [target.lab.local]", tc.command, hosts)
 			}
-			ctx := WithStatefulActor(WithStatefulGuard(context.Background(), NewStatefulTargetGuard()), "task-1", 1)
+			g := NewStatefulTargetGuard()
+			ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 1)
 			if err := CheckStatefulTool(ctx, "Bash", input, tc.command, ""); (err != nil) != tc.wantMut {
 				t.Errorf("CheckStatefulTool(%q) = %v, want a missing-baseline error: %v", tc.command, err, tc.wantMut)
 			}
+			// With a baseline the first intent takes the lease and a second
+			// one is refused, unless the command only reads.
+			g.RecordBaseline("task-1", "target.lab.local")
+			if err := CheckStatefulTool(ctx, "Bash", input, tc.command, ""); err != nil {
+				t.Errorf("CheckStatefulTool(%q) with a baseline = %v, want nil", tc.command, err)
+			}
+			other := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 2)
+			err = CheckStatefulTool(other, "Bash", input, tc.command, "")
+			if held := err != nil && strings.Contains(err.Error(), "mutation lease for host target.lab.local"); held != tc.wantMut {
+				t.Errorf("CheckStatefulTool(%q) from a second intent = %v, want a lease conflict: %v", tc.command, err, tc.wantMut)
+			}
 		})
+	}
+}
+
+// TestStatefulGuardSplitStringAssignments covers a split string that assigns both
+// the host of a skipped preview and the host of a mutation: only the second one
+// is charged, whichever wrapper the assignments are in.
+func TestStatefulGuardSplitStringAssignments(t *testing.T) {
+	const payload = `sh -c "http --offline \$PREVIEW; curl -X POST \$TARGET"`
+	for _, cmd := range []string{
+		`env -S 'PREVIEW=https://preview.lab.local TARGET=https://target.lab.local/api ` + payload + `'`,
+		`env PREVIEW=https://preview.lab.local env -S 'TARGET=https://target.lab.local/api ` + payload + `'`,
+		`env TARGET=https://target.lab.local/api env -S 'PREVIEW=https://preview.lab.local ` + payload + `'`,
+	} {
+		input, err := json.Marshal(map[string]string{"command": cmd})
+		if err != nil {
+			t.Fatal(err)
+		}
+		hosts, mutating := ClassifyHTTPAction("Bash", input, cmd, "")
+		if !mutating || !slices.Equal(hosts, []string{"target.lab.local"}) {
+			t.Errorf("ClassifyHTTPAction(%q) = %v, %v, want only target.lab.local and mutating", cmd, hosts, mutating)
+		}
 	}
 }
 
