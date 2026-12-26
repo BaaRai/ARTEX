@@ -1731,6 +1731,8 @@ export const api = {
 
   // ---- intercept pending (ask) ----
   interceptPending: () => get<{ pending: InterceptPending[] }>("/intercept/pending").then((r) => arr(r.pending)),
+  // How many approvals wait, without their (large) contents.
+  interceptPendingCount: () => get<{ count: number }>("/intercept/pending/count").then((r) => r.count),
   interceptGetOne: (id: number) => get<InterceptPending>(`/intercept/pending/${id}`),
   interceptDecide: (id: number, decision: "allowed" | "denied", allowEgress = false) =>
     post<{ ok: boolean; egress_granted?: string[]; egress_error?: string }>(`/intercept/pending/${id}/decide`, {
