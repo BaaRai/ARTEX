@@ -427,7 +427,8 @@ func TestEmailSendAuthInterruptAndTimeoutRetryable(t *testing.T) {
 			cfg := emailCfg(t, f, map[string]any{"username": "artex", "password": "pw"})
 			// Leave time for the handshake, then hold the AUTH reply until
 			// Send returns. An earlier timeout must not satisfy this test.
-			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			const timeout = 2 * time.Second
+			ctx, cancel := context.WithTimeout(t.Context(), timeout)
 			defer cancel()
 			f.beforeReply = func(reply string) {
 				if strings.HasPrefix(reply, "235 ") {
@@ -439,7 +440,12 @@ func TestEmailSendAuthInterruptAndTimeoutRetryable(t *testing.T) {
 			}
 			go f.serve()
 
+			start := time.Now()
 			kept, sendErr := (emailChannel{}).Send(ctx, cfg, singleMsg())
+			// The socket's much longer fallback timeout can produce the same error.
+			if elapsed := time.Since(start); elapsed > timeout+time.Second {
+				t.Fatalf("AUTH %s took %v to return with a %v deadline", tc.mechanism, elapsed, timeout)
+			}
 			select {
 			case <-reached:
 			default:
