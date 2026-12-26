@@ -545,6 +545,16 @@ func (d *DB) TaskLessons(ctx context.Context, taskID int64, limit int) ([]Lesson
 		                )
 		          )
 		      )
+		  -- Dream-provenance gating: inject a lesson only once a real pentest
+		  -- outcome corroborates it. stall/dream candidates (planner stalls and
+		  -- Dreamer proposals) are recorded but held out of injection until a
+		  -- finding or retest also grounds the same lesson. Observed = finding or
+		  -- retest; speculative = stall or dream.
+		  AND EXISTS (
+		        SELECT 1 FROM rsi_lesson_evidence e
+		        WHERE e.lesson_id=l.id AND e.withdrawn_at IS NULL
+		          AND e.source_kind IN ('finding','retest')
+		      )
 		  AND (
 		        ($3::bool AND l.company_id IS NULL)
 		        OR l.company_id = ANY($1::bigint[])
@@ -704,6 +714,29 @@ func OrderLessonsByOutcome(lessons []Lesson, scores map[int64]LessonOutcome, ret
 		return key(kept[i]) > key(kept[j])
 	})
 	return kept
+}
+
+// DiversifyLessons keeps at most perCue lessons per normalized cue, preserving
+// the input order (callers have already ranked by scope and outcome). It is the
+// cue-space dedup: it stops one cue family from spending the whole injection
+// budget, so the rendered block spans more distinct cues. perCue <= 0 disables
+// it and returns the input unchanged. Normalization matches lessonDedupeKey:
+// control chars folded to spaces, whitespace collapsed, lowercased.
+func DiversifyLessons(lessons []Lesson, perCue int) []Lesson {
+	if perCue <= 0 || len(lessons) <= 1 {
+		return lessons
+	}
+	seen := make(map[string]int, len(lessons))
+	out := make([]Lesson, 0, len(lessons))
+	for _, l := range lessons {
+		key := strings.ToLower(lessonText(l.Cue, 0))
+		if seen[key] >= perCue {
+			continue
+		}
+		seen[key]++
+		out = append(out, l)
+	}
+	return out
 }
 
 // syncLessonsForFindingTx re-runs extraction for the finding's task inside the

@@ -51,6 +51,23 @@ func rsiHoldoutPerMille() int {
 	return v
 }
 
+// rsiLessonsPerCue reads the cue-space diversity cap from
+// ARTEX_RSI_LESSONS_PER_CUE: the most lessons per normalized cue allowed into an
+// injection selection, so one cue family cannot spend the whole budget. Unset or
+// empty means 1 (dedup to one lesson per cue). A value <= 0 disables the dedup
+// (every lesson kept); other values are the per-cue cap.
+func rsiLessonsPerCue() int {
+	raw := strings.TrimSpace(os.Getenv("ARTEX_RSI_LESSONS_PER_CUE"))
+	if raw == "" {
+		return 1
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil {
+		return 1
+	}
+	return v
+}
+
 // wireTaskLessons selects the lessons visible to a task and, in inject mode,
 // attaches the rendered block to the planner and worker. The block is
 // code-owned: it is appended after the rendered prompt and cannot be removed
@@ -83,6 +100,11 @@ func (s *Server) wireTaskLessons(t *Task, wk *agent.Worker, pl *agent.Planner) {
 	} else {
 		lessons = db.OrderLessonsByOutcome(lessons, scores, db.LessonOutcomeRetireBelow)
 	}
+	// Cue-space diversity: cap lessons per cue so the injected block (and the
+	// structured signal built from it) spans distinct cue families rather than
+	// repeating one. Applied after outcome ranking so the best lesson per cue is
+	// the one kept.
+	lessons = db.DiversifyLessons(lessons, rsiLessonsPerCue())
 	block, ids := db.RenderLessons(lessons, 1800)
 	if block == "" {
 		return
