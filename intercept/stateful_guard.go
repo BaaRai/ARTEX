@@ -251,9 +251,65 @@ func (g *StatefulTargetGuard) RecordBaseline(taskID, host string) {
 	if g == nil || taskID == "" || strings.TrimSpace(host) == "" {
 		return
 	}
+	key := canonicalGuardKey(taskID, host)
 	g.mu.Lock()
-	g.baselines[canonicalGuardKey(taskID, host)] = true
+	if _, ok := g.baselines[key]; !ok {
+		g.makeRoomLocked()
+	}
+	g.baselines[key] = true
 	g.mu.Unlock()
+}
+
+// maxBaselines is the most baselines the guard keeps. One guard serves every
+// task of the process (Engine.statefulGuardForTask), so without a bound every
+// host every task ever read stays in the map for the life of the process. A task
+// drops its own baselines when it ends (ForgetTask), so the bound is reached by
+// the hosts of tasks that are still running.
+const maxBaselines = 1 << 16
+
+// ForgetTask drops every baseline and lease recorded for taskID. A finished task
+// needs neither: its baselines exist so its own mutations pass the pre-mutation
+// gate, and nothing in the guard reads them after the task ends. Removing them
+// when the task finishes is what keeps the bound from being spent on tasks that
+// are over, where eviction would otherwise drop a running task's baseline by
+// chance and make requireStatefulBaselines refuse a mutation it should allow.
+func (g *StatefulTargetGuard) ForgetTask(taskID string) {
+	if g == nil || taskID == "" {
+		return
+	}
+	prefix := taskID + "\x00"
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for key := range g.baselines {
+		if strings.HasPrefix(key, prefix) {
+			delete(g.baselines, key)
+		}
+	}
+	for key := range g.leases {
+		if strings.HasPrefix(key, prefix) {
+			delete(g.leases, key)
+		}
+	}
+}
+
+// makeRoomLocked keeps the baseline map under maxBaselines by dropping the
+// entries the map hands back, a slice at a time so that filling the map does
+// not walk it on every record. Dropping a baseline is safe in the direction
+// that matters: the pre-mutation gate then refuses a mutation on that host
+// until a read-only call records a baseline again, so a call can be refused
+// that would have passed, never the other way round. g.mu is held.
+func (g *StatefulTargetGuard) makeRoomLocked() {
+	if len(g.baselines) < maxBaselines {
+		return
+	}
+	drop := len(g.baselines) - maxBaselines + maxBaselines/8
+	for key := range g.baselines {
+		if drop <= 0 {
+			return
+		}
+		delete(g.baselines, key)
+		drop--
+	}
 }
 
 // HasBaseline reports whether a read-only baseline has been recorded for host

@@ -214,7 +214,22 @@ func (s *Server) releaseFinishedTask(taskID string) {
 // Workspace files on disk are preserved; a later chat or revive recreates the
 // worker on demand.
 func (s *Server) releaseFinishedTaskSandbox(taskID string) {
-	if s == nil || s.sandboxMode != sandbox.ModeRequired || s.sandboxClient == nil {
+	if s == nil {
+		return
+	}
+	// A task that has ended keeps no baselines: they exist so that its own
+	// mutations pass the pre-mutation gate, and the guard's bound is shared with
+	// the tasks still running, so holding them after the task ends is what makes
+	// eviction drop a running task's baseline by chance
+	// (intercept.StatefulTargetGuard.ForgetTask). This is the terminal callback
+	// every ended task reaches, so it runs before the sandbox branch below,
+	// which returns at once outside required sandbox mode.
+	if e := s.engine; e != nil {
+		if sg := e.statefulGuardForTask(); sg != nil {
+			sg.ForgetTask(taskID)
+		}
+	}
+	if s.sandboxMode != sandbox.ModeRequired || s.sandboxClient == nil {
 		return
 	}
 	baseCtx := s.ctx

@@ -1699,14 +1699,26 @@ func (e *Engine) cleanupMirroredStop(ctx context.Context, t *Task, pause bool, c
 	e.mirroredStopHookMu.RLock()
 	hook := e.mirroredStopHook
 	e.mirroredStopHookMu.RUnlock()
-	if hook != nil {
-		hook(ctx, t, pause, chatTurn, token)
-		return
-	}
 	// Same ownership scoping as the server cleanup: a superseded token
 	// means another path already discharged this cleanup and a successor
 	// run owns the processes now.
 	if token != 0 && t.mirroredStopCleanupPending.Load() != token {
+		return
+	}
+	// A task that has ended keeps no baselines. They exist so that its own
+	// mutations pass the pre-mutation gate, and the guard's bound is shared with
+	// the tasks still running, so holding them after the task ends is what makes
+	// eviction drop a running task's baseline by chance
+	// (intercept.StatefulTargetGuard.ForgetTask). This runs before the hook
+	// below: the server installs one, and the pause it performs is not this
+	// cleanup, so a terminal task mirrored on a server would keep its baselines.
+	if isTerminalStatus(t.lifecycleSnapshot().Status) {
+		if sg := e.statefulGuardForTask(); sg != nil {
+			sg.ForgetTask(t.ID)
+		}
+	}
+	if hook != nil {
+		hook(ctx, t, pause, chatTurn, token)
 		return
 	}
 	lifecycle := t.lifecycleSnapshot()
