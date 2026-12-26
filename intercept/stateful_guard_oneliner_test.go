@@ -2,7 +2,9 @@ package intercept
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
+	"time"
 )
 
 // TestClassifyHTTPActionLanguageOneLinerMutations pins the mutation lease for
@@ -290,6 +292,32 @@ func TestClassifyHTTPActionLanguageOneLinerMutations(t *testing.T) {
 			wantHosts: []string{"target.lab.local"},
 		},
 		{
+			// A hash inside a Ruby regex literal is regex text, not a
+			// comment: it must not hide the statement break and the
+			// mutating call that follow the regex.
+			name:      "ruby_regex_hash_then_post",
+			command:   "ruby <<'EOF'\nu=URI(\"http://target.lab.local/api\");h=Net::HTTP.new(u.host,u.port);puts(/ #;\"/.source);h.request(Net::HTTP::Post.new(u.request_uri))\nEOF",
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// The same regex in the printed statement itself: its hash
+			// and quote are regex text, so the POST class after it is a
+			// call argument, not printed documentation.
+			name:      "ruby_regex_hash_in_puts_then_post",
+			command:   "ruby <<'EOF'\nu=URI(\"http://target.lab.local/api\");puts(/ #\"/.source, Net::HTTP::Post.new(u.request_uri))\nEOF",
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// A division slash after a value is not a regex opener, so
+			// the printed literal after it stays documentation.
+			name:      "ruby_puts_division_documentation",
+			command:   `ruby -e 'a=4;b=2;puts a / b, "Net::HTTP::Post.new(1)"'`,
+			wantMut:   false,
+			wantHosts: nil,
+		},
+		{
 			// No HTTP client in the one-liner: nothing to lease, and a bare host
 			// name is not a declared target.
 			name:      "php_no_http",
@@ -314,5 +342,21 @@ func TestClassifyHTTPActionLanguageOneLinerMutations(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestOneLinerScanBlankLinePrefixLinear pins the statement scan against
+// a long blank-line prefix: looking ahead for a parenthesis at every
+// newline rescans the remaining whitespace each time, which is
+// quadratic in the prefix. The PHP newline-before-parenthesis form
+// after the prefix must still classify as the call it belongs to.
+func TestOneLinerScanBlankLinePrefixLinear(t *testing.T) {
+	text := strings.Repeat("\n", 131072) + "curl_setopt\n($c, CURLOPT_POST, true);"
+	start := time.Now()
+	if !oneLinerNamesMutatingCall(text) {
+		t.Fatalf("oneLinerNamesMutatingCall(blank-line prefix) = false, want true")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("oneLinerNamesMutatingCall(blank-line prefix) took %v, want linear scan", elapsed)
 	}
 }

@@ -74,7 +74,7 @@ func oneLinerMatchIsPrinted(text string, loc []int) bool {
 	if rest := lower[len(keyword):]; rest != "" && isIdentifierByte(rest[0]) {
 		return false
 	}
-	rest := trimmed[len(keyword):]
+	rest := blankRegexLiterals(trimmed[len(keyword):])
 	quoted := false
 	for _, q := range []string{"\"", "'", "`"} {
 		if strings.Count(rest, q)%2 == 1 {
@@ -102,7 +102,10 @@ func oneLinerMatchIsPrinted(text string, loc []int) bool {
 // Ruby block puts its body on the next line. A hash comment outside a
 // literal runs to the end of the line, so an apostrophe in it, as in a
 // trailing "# don't", opens no literal and cannot swallow the statement
-// that follows.
+// that follows. A regex literal is skipped whole for the same reason:
+// a hash, quote or semicolon inside /.../ is regex text, so
+// puts(/ #;"/.source) ends at its own semicolon and the mutating call
+// after it is its own statement, not printed text.
 func statementStartBefore(text string, end int) int {
 	start := 0
 	depth := 0
@@ -118,6 +121,10 @@ func statementStartBefore(text string, end int) int {
 			// Literal text: punctuation here ends nothing.
 		case b == '"' || b == '\'' || b == '`':
 			open = b
+		case b == '/':
+			if regexEnd, ok := regexLiteralEnd(text, i, end); ok {
+				i = regexEnd
+			}
 		case b == '#' && hashStartsComment(text, i):
 			for i < end && text[i] != '\n' {
 				i++
@@ -133,11 +140,137 @@ func statementStartBefore(text string, end int) int {
 			}
 		case b == ';' || b == '{' || b == '}':
 			start = i + 1
-		case b == '\n' && depth == 0 && !nextNonSpaceIsParen(text, i+1, end):
-			start = i + 1
+		case b == '\n' && depth == 0:
+			// Skip the whole whitespace run once: looking ahead
+			// from every newline rescans the remaining blank
+			// lines each time, which is quadratic in the run.
+			// The statement still continues when the next token
+			// is the parenthesis of the call named above.
+			j := i + 1
+			lastNewline := i
+			for j < end {
+				switch text[j] {
+				case '\n':
+					lastNewline = j
+				case ' ', '\t', '\r':
+				default:
+					goto runDone
+				}
+				j++
+			}
+		runDone:
+			if j >= end || text[j] != '(' {
+				start = lastNewline + 1
+			}
+			i = j - 1
 		}
 	}
 	return start
+}
+
+// regexLiteralEnd reports whether the slash at text[i] opens a regex
+// literal and, if so, returns the offset of its closing slash. A slash
+// after a value (an identifier, number, closing bracket or quote) is
+// division, as in puts a / b; a slash where a value is expected, after
+// an operator, an opening bracket or a keyword such as puts, opens a
+// regex. The scan honours backslash escapes and character classes, so
+// a class holding quotes or a slash is one literal, and it stops at a
+// newline: an unclosed slash on the line is division or a path, not a
+// regex that swallows the statements after it. The byte after the
+// closing slash and any modifiers must be one a regex can be followed
+// by, which keeps a path such as /etc/passwd from reading as a regex.
+func regexLiteralEnd(text string, i, end int) (int, bool) {
+	if i+1 >= end || text[i+1] == '/' || text[i+1] == '=' {
+		return 0, false
+	}
+	if !regexCanStartAt(text, i) {
+		return 0, false
+	}
+	inClass := false
+	for j := i + 1; j < end; j++ {
+		switch b := text[j]; {
+		case b == '\n':
+			return 0, false
+		case b == '\\':
+			j++
+		case inClass && b == ']' && j > i+1 && text[j-1] != '[' && !(text[j-1] == '^' && j > i+2 && text[j-2] == '['):
+			inClass = false
+		case !inClass && b == '[':
+			inClass = true
+		case !inClass && b == '/':
+			k := j + 1
+			for k < end && strings.IndexByte("imxounse", text[k]) >= 0 {
+				k++
+			}
+			if k < end && isIdentifierByte(text[k]) {
+				return 0, false
+			}
+			return j, true
+		}
+	}
+	return 0, false
+}
+
+// regexCanStartAt reports whether a value is expected at text[i], so a
+// slash there opens a regex rather than dividing the value before it.
+func regexCanStartAt(text string, i int) bool {
+	j := i - 1
+	for j >= 0 && (text[j] == ' ' || text[j] == '\t' || text[j] == '\r') {
+		j--
+	}
+	if j < 0 {
+		return true
+	}
+	if isIdentifierByte(text[j]) {
+		start := j
+		for start > 0 && isIdentifierByte(text[start-1]) {
+			start--
+		}
+		switch text[start : j+1] {
+		case "puts", "print", "printf", "warn", "say", "return", "if", "unless",
+			"while", "until", "when", "case", "and", "or", "not", "match",
+			"sub", "gsub", "scan":
+			return true
+		}
+		return false
+	}
+	switch text[j] {
+	case ')', ']', '}', '"', '\'', '`', '$', '.':
+		return false
+	}
+	return true
+}
+
+// blankRegexLiterals replaces each regex literal in s with spaces, so
+// the hash and quotes inside one are not read as a comment or a string
+// by the printed-literal check. Quoted strings are copied whole: a
+// slash inside one is text, not a regex opener.
+func blankRegexLiterals(s string) string {
+	if !strings.Contains(s, "/") {
+		return s
+	}
+	out := []byte(s)
+	var open byte
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		switch {
+		case open != 0 && b == '\\':
+			i++
+		case open != 0 && b == open:
+			open = 0
+		case open != 0:
+		case b == '"' || b == '\'' || b == '`':
+			open = b
+		case b == '/':
+			if regexEnd, ok := regexLiteralEnd(s, i, len(s)); ok {
+				for k := i; k <= regexEnd; k++ {
+					out[k] = ' '
+				}
+				i = regexEnd
+			}
+		}
+	}
+	return string(out)
 }
 
 // hashStartsComment reports whether the hash at text[i] starts a comment
@@ -163,21 +296,6 @@ func hashStartsComment(text string, i int) bool {
 	switch text[i-1] {
 	case ' ', '\t', '\r', '\n', ';', '(', ')', '[', ']', '{', '}', ',', ':', '=':
 		return true
-	}
-	return false
-}
-
-// nextNonSpaceIsParen reports whether the next non-whitespace byte in
-// text[from:end] is an opening parenthesis, which makes the newline
-// before it a continuation of the call named on the previous line.
-func nextNonSpaceIsParen(text string, from, end int) bool {
-	for from < end {
-		switch text[from] {
-		case ' ', '\t', '\r', '\n':
-			from++
-		default:
-			return text[from] == '('
-		}
 	}
 	return false
 }

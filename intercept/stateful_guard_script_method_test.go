@@ -93,6 +93,21 @@ func TestClassifyHTTPActionScriptPositionalMethodMutations(t *testing.T) {
 		{"python_urllib_urlopen_data_null", `python3 -c 'import urllib.request as u; null = b"a=1"; u.urlopen("https://target.lab.local/api", data=null)'`, true},
 		{"python_urllib_request_data_none_upper", `python3 -c 'import urllib.request as u; NONE = b"a=1"; req = u.Request("https://target.lab.local/api", data=NONE)'`, true},
 		{"python_urllib_request_positional_nil", `python3 -c 'import urllib.request as u; nil = b"a=1"; req = u.Request("https://target.lab.local/api", nil)'`, true},
+		// An alias that only changes the case of urlopen is the same
+		// call, and its data=None form is still the no-body read.
+		{"python_urllib_urlopen_case_alias_data", "python3 <<'EOF'\nfrom urllib.request import urlopen as URLopen\nURLopen(\"https://target.lab.local/api\", data=b\"a=1\")\nEOF", true},
+		{"python_urllib_urlopen_case_alias_data_none", "python3 <<'EOF'\nfrom urllib.request import urlopen as URLopen\nURLopen(\"https://target.lab.local/api\", data=None)\nEOF", false},
+		// A backslash-newline continuation between arguments is not
+		// part of the next argument, so the data= after it counts
+		// for urlopen and Request alike, and data=None after one is
+		// still the no-body form.
+		{"python_urllib_urlopen_continuation_before_data", "python3 <<'EOF'\nimport urllib.request as u\nu.urlopen(url=\"https://target.lab.local/api\", \\\n          data=b\"a=1\")\nEOF", true},
+		{"python_urllib_request_continuation_before_data", "python3 <<'EOF'\nimport urllib.request as u\nreq = u.Request(url=\"https://target.lab.local/api\", \\\n                data=b\"a=1\")\nEOF", true},
+		{"python_urllib_urlopen_continuation_before_data_none", "python3 <<'EOF'\nimport urllib.request as u\nu.urlopen(\"https://target.lab.local/api\", \\\n          data=None)\nEOF", false},
+		{"python_urllib_request_continuation_before_data_none", "python3 <<'EOF'\nimport urllib.request as u\nreq = u.Request(\"https://target.lab.local/api\", \\\n                data=None)\nEOF", false},
+		// The continuation joins the lines, so it can also split the
+		// keyword itself.
+		{"python_urllib_urlopen_continuation_in_data_keyword", "python3 <<'EOF'\nimport urllib.request as u\nu.urlopen(\"https://target.lab.local/api\", da\\\nta=b\"a=1\")\nEOF", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

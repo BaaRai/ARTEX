@@ -37,7 +37,7 @@ var (
 	perlArrowMutatingRe        = regexp.MustCompile(`(?i)->(?:post|put|patch|delete)\s*\(`)
 	requestConstructorMethodRe = regexp.MustCompile(`(?i)\bRequest\s*\(\s*["'](?:POST|PUT|PATCH|DELETE)["']\s*,`)
 	requestConstructorCallRe   = regexp.MustCompile(`\bRequest\s*\(`)
-	urlopenCallRe              = regexp.MustCompile(`\burlopen\s*\(`)
+	urlopenCallRe              = regexp.MustCompile(`(?i)\burlopen\s*\(`)
 	requestKeywordArgRe        = regexp.MustCompile(`^([A-Za-z_][\w]*)\s*=(?:[^=]|$)`)
 	urllibAliasRe              = regexp.MustCompile(`\bimport\s+urllib(?:\.request)?\s+as\s+([A-Za-z_]\w*)|\bfrom\s+urllib\s+import\s+request\s+as\s+([A-Za-z_]\w*)|\b([A-Za-z_]\w*)\s*=\s*urllib\.request\b`)
 	requestsAliasRe            = regexp.MustCompile(`\bimport\s+(?:requests|httpx)\s+as\s+([A-Za-z_]\w*)|\b([A-Za-z_]\w*)\s*=\s*(?:requests|httpx)\b`)
@@ -105,10 +105,12 @@ func shellUnescapedQuotes(text string) string {
 }
 
 // urlopenBodyMutating reports whether any urlopen(...) call carries a
-// body. urllib's urlopen(url, data=None, ...) sends a POST when data is
-// given, as a keyword or as the second positional argument. The argument
-// scan keeps a data= inside the quoted URL query string from counting,
-// which the flat regex this replaced could not tell apart.
+// body. The call name matches case-insensitively, so an alias such as
+// URLopen is the same call. urllib's urlopen(url, data=None, ...) sends
+// a POST when data is given, as a keyword or as the second positional
+// argument. The argument scan keeps a data= inside the quoted URL query
+// string from counting, which the flat regex this replaced could not
+// tell apart.
 func urlopenBodyMutating(text string) bool {
 	for _, loc := range urlopenCallRe.FindAllStringIndex(text, -1) {
 		if oneLinerMatchIsPrinted(text, loc) {
@@ -231,12 +233,18 @@ func splitCallArgs(text string, open int) []string {
 }
 
 // stripArgComments removes hash comments from one argument, keeping the
-// newline that ends each comment. Quoted strings, including triple-quoted
-// ones, are copied whole, so a hash in a URL fragment stays fragment
-// text. The argument scan has already skipped comments for splitting;
-// this keeps their text out of the argument the keyword matcher reads.
+// newline that ends each comment, and removes backslash-newline line
+// continuations outside quotes: a continuation between arguments is not
+// part of the next argument, and leaving its backslash at the head of
+// that argument hides a data= keyword from the anchored matcher, while
+// data=None after one stops reading as the no-body form. Quoted strings,
+// including triple-quoted ones, are copied whole, so a hash in a URL
+// fragment stays fragment text and a continuation inside a quoted
+// string stays quoted content. The argument scan has already skipped
+// comments for splitting; this keeps their text out of the argument the
+// keyword matcher reads.
 func stripArgComments(arg string) string {
-	if !strings.Contains(arg, "#") {
+	if !strings.Contains(arg, "#") && !strings.Contains(arg, "\\\n") && !strings.Contains(arg, "\\\r\n") {
 		return arg
 	}
 	var out strings.Builder
@@ -269,6 +277,19 @@ func stripArgComments(arg string) string {
 				out.WriteString(arg[i+1 : i+3])
 				i += 2
 			}
+		case '\\':
+			// A line continuation joins the two lines, so it
+			// leaves nothing behind, not even a space: it can
+			// split the data keyword itself.
+			if i+1 < len(arg) && arg[i+1] == '\n' {
+				i++
+				continue
+			}
+			if i+2 < len(arg) && arg[i+1] == '\r' && arg[i+2] == '\n' {
+				i += 2
+				continue
+			}
+			out.WriteByte(b)
 		case '#':
 			for i < len(arg) && arg[i] != '\n' {
 				i++
