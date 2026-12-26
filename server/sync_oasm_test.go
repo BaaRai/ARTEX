@@ -433,6 +433,23 @@ func TestOASMDatasourceAndStatus(t *testing.T) {
 		}
 	}
 
+	// Switched off on the MCP page: no route may use the key.
+	m, err := s.findMCPByName(oasmMCPName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Enabled = false
+	if _, err := pg.SaveMCP(m); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, text := oasmRequest(t, s.syncOASMTargets, "GET", "/", nil); code != 502 || !strings.Contains(text, "disabled") {
+		t.Fatalf("a disabled source: %d %s", code, text)
+	}
+	m.Enabled = true
+	if _, err := pg.SaveMCP(m); err != nil {
+		t.Fatal(err)
+	}
+
 	fake.setDeny(true)
 	_, out, _ := oasmRequest(t, s.syncOASMStatus, "GET", "/", nil)
 	if msg, _ := out["error"].(string); out["reachable"] != false || !strings.Contains(msg, "asset.read") {
@@ -542,6 +559,19 @@ func TestOASMSyncByTarget(t *testing.T) {
 	}
 	if out["companies"] != nil {
 		t.Fatalf("a target has no company, got %v", out["companies"])
+	}
+}
+
+func TestOASMHasHTTPServiceMatchesAnySpelling(t *testing.T) {
+	s, _ := newOASMSyncServer(t)
+	as := s.assetStore()
+	if _, err := as.UpsertHTTPService(db.UpsertHTTPServiceReq{URL: "http://[2001:db8::8]:8080", IP: "2001:db8::8"}); err != nil {
+		t.Fatal(err)
+	}
+	for host, want := range map[string]bool{"2001:DB8:0:0:0:0:0:8": true, "2001:db8::8": true, "2001:db8::9": false} {
+		if got, err := as.HasHTTPService(host, 8080); err != nil || got != want {
+			t.Errorf("HasHTTPService(%s) = %v, %v; want %v", host, got, err, want)
+		}
 	}
 }
 

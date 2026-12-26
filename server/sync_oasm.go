@@ -275,6 +275,9 @@ func (s *Server) oasmClient(ctx context.Context) (*mcphttp.Client, error) {
 	if m == nil || m.URL == "" || !envHasValue(m.Env) {
 		return nil, errors.New("the OASM data source is not configured; enter its MCP URL and API key first")
 	}
+	if !m.Enabled {
+		return nil, errors.New("the OASM data source is disabled; enable it first")
+	}
 	return dialOASM(ctx, m)
 }
 
@@ -621,7 +624,7 @@ func (o *oasmSync) stopped(ctx context.Context) bool {
 	return o.halted
 }
 
-// fetch reads all rows of one query and decodes them. ok is false when nothing can be stored.
+// fetchOASM reads all rows of one query and decodes them. ok is false when nothing can be stored.
 func fetchOASM[T any](ctx context.Context, o *oasmSync, what, id, projectID string, query map[string]any, maxRows int) (out []T, ok bool) {
 	rows, truncated, err := oasmQueryAll(ctx, o.c, projectID, query, maxRows)
 	if err != nil {

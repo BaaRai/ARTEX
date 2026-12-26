@@ -814,7 +814,7 @@ func (s *AssetStore) HasHTTPService(host string, port int) (bool, error) {
 SELECT EXISTS (
     SELECT 1 FROM assets
     WHERE type = 'service' AND service_type = 'http' AND port = $2 AND (domain = $1 OR ip = $1)
-)`, strings.ToLower(host), port).Scan(&ok)
+)`, canonicalAssetIP(strings.ToLower(host)), port).Scan(&ok)
 	return ok, err
 }
 
