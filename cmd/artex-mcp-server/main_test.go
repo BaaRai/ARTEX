@@ -653,7 +653,7 @@ func TestSetFindingStatusToolSchemaAndValidation(t *testing.T) {
 		if tool == nil {
 			t.Fatal("artex_set_finding_status missing from tools list")
 		}
-		if tool.Annotations.ReadOnlyHint || tool.Annotations.DestructiveHint {
+		if tool.Annotations.ReadOnlyHint || !tool.Annotations.DestructiveHint {
 			t.Fatalf("unexpected annotations: %+v", tool.Annotations)
 		}
 		props, ok := tool.InputSchema["properties"].(map[string]any)

@@ -307,7 +307,7 @@ func newMCPServer(client *apiClient) *mcpServer {
 						"description": "new triage status for the finding",
 					},
 				}, "finding_id", "status"),
-				Annotations: wr,
+				Annotations: toolAnnotations{ReadOnlyHint: false, DestructiveHint: true},
 			},
 		},
 	}
