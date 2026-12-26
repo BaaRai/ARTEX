@@ -233,3 +233,185 @@ func TestRequestReassessmentReopensCoverageCellsPG(t *testing.T) {
 		t.Fatalf("excluded cells changed: waived=%q device=%q", state(waivedID), state(deviceID))
 	}
 }
+
+func TestReassessmentScopeAndCasePG(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	task, err := d.CreateTaskWithOptions("reassessment scope guard", "only current scope and case-sensitive routes", TaskCreateOptions{
+		TaskMode:        TaskModeCoverage,
+		CoverageProfile: "web_api",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := "reassess-scope-" + strings.ToLower(strings.ReplaceAll(t.Name(), "/", "-")) + ".test"
+	otherRoot := "reassess-out-" + strings.ToLower(strings.ReplaceAll(t.Name(), "/", "-")) + ".test"
+	t.Cleanup(func() {
+		_, _ = d.Exec(`DELETE FROM assets WHERE root_domain IN ($1,$2) OR domain IN ($1,$2) OR domain LIKE $3 OR domain LIKE $4 OR url LIKE $3 OR url LIKE $4`,
+			root, otherRoot, "%."+root+"%", "%."+otherRoot+"%")
+		_ = d.DeleteTask(task.ID)
+	})
+	as := d.Assets()
+	scopeRow, err := as.AddOperatorScope(task.ID, "root_domain", root, "test scope")
+	if err != nil {
+		t.Fatal(err)
+	}
+	outScope, err := as.AddOperatorScope(task.ID, "root_domain", otherRoot, "removable scope")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inSurface := "https://api." + root + "/admin/Reports"
+	if _, err := as.UpsertEndpoint(UpsertEndpointReq{URL: inSurface, Method: "GET", TaskID: task.ID}); err != nil {
+		t.Fatal(err)
+	}
+	outSurface := "https://api." + otherRoot + "/admin/Secret"
+	if _, err := as.UpsertEndpoint(UpsertEndpointReq{URL: outSurface, Method: "GET", TaskID: task.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := as.RefreshFrontierFromTaskAssets(task.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Remove the out-of-scope grant after its completed cells were materialized.
+	if outScope.ID == 0 {
+		rows, err := as.ListTaskScope(task.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range rows {
+			if row.Kind == "root_domain" && row.Domain == otherRoot {
+				outScope = row
+				break
+			}
+		}
+	}
+	if outScope.ID == 0 {
+		t.Fatalf("out-of-scope row not found in task scope")
+	}
+	if ok, err := as.DeleteTaskScope(task.ID, outScope.ID); err != nil || !ok {
+		t.Fatalf("delete out scope: %v %v", ok, err)
+	}
+	if _, err := d.Exec(`UPDATE assets SET created_at=now() - interval '1 day' WHERE root_domain IN ($1,$2) OR domain IN ($1,$2) OR domain LIKE $3 OR domain LIKE $4`,
+		root, otherRoot, "%."+root+"%", "%."+otherRoot+"%"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`UPDATE task_asset_links SET created_at=now() - interval '1 day' WHERE task_id=$1`, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`UPDATE coverage_frontier SET state='verified_clean' WHERE task_id=$1 AND surface=$2`, task.ID, inSurface); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`UPDATE coverage_frontier SET state='verified_clean' WHERE task_id=$1 AND surface=$2`, task.ID, outSurface); err != nil {
+		t.Fatal(err)
+	}
+	// Asset-less completed cell must remain eligible (legacy/synthetic surface).
+	assetlessSurface := "https://legacy." + root + "/admin/Console"
+	if _, err := d.Exec(`INSERT INTO coverage_frontier(task_id, surface, risk_area, actor, vector, state)
+VALUES ($1,$2,'authn_authz','','','verified_clean')`, task.ID, assetlessSurface); err != nil {
+		t.Fatal(err)
+	}
+	// A distinct case-variant endpoint is a separate asset and must not be suppressed by the completed cell.
+	caseSurface := "https://api." + root + "/admin/reports"
+	caseID, err := as.UpsertEndpoint(UpsertEndpointReq{URL: caseSurface, Method: "GET", TaskID: task.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`UPDATE assets SET created_at=now() WHERE id=$1`, caseID); err != nil {
+		t.Fatal(err)
+	}
+	_ = scopeRow
+
+	plan, err := as.RequestReassessment(task.ID, "scope check", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundIn, foundOut, foundAssetless, foundCase := false, false, false, false
+	for _, item := range plan.Items {
+		switch item.Surface {
+		case inSurface:
+			foundIn = true
+		case outSurface:
+			foundOut = true
+		case assetlessSurface:
+			foundAssetless = true
+		case caseSurface:
+			foundCase = true
+		}
+	}
+	if !foundIn || !foundAssetless || !foundCase {
+		t.Fatalf("eligible targets missing: in=%v assetless=%v case=%v plan=%+v", foundIn, foundAssetless, foundCase, plan.Items)
+	}
+	if foundOut {
+		t.Fatalf("out-of-scope completed cell was selected: %+v", plan.Items)
+	}
+	var outState string
+	if err := d.QueryRow(`SELECT state FROM coverage_frontier WHERE task_id=$1 AND surface=$2`, task.ID, outSurface).Scan(&outState); err != nil {
+		t.Fatal(err)
+	}
+	if outState != FrontierStateVerifiedClean {
+		t.Fatalf("out-of-scope cell state changed to %q", outState)
+	}
+}
+
+func TestDeliverReassessmentHintIdempotentAndGoalPG(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	task, err := d.CreateTaskWithOptions("reassessment handoff", "handoff retry and goal creation", TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := "reassess-handoff-" + strings.ToLower(strings.ReplaceAll(t.Name(), "/", "-")) + ".test"
+	t.Cleanup(func() {
+		_, _ = d.Exec(`DELETE FROM assets WHERE root_domain=$1 OR domain=$1 OR domain LIKE $2 OR url LIKE $2`, root, "%."+root+"%")
+		_ = d.DeleteTask(task.ID)
+	})
+	as := d.Assets()
+	if _, err := as.AddOperatorScope(task.ID, "root_domain", root, "test scope"); err != nil {
+		t.Fatal(err)
+	}
+	endpoint := "https://api." + root + "/auth/login"
+	assetID, err := as.UpsertEndpoint(UpsertEndpointReq{URL: endpoint, Method: "POST", TaskID: task.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := as.RequestReassessment(task.ID, "operator", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.HintID != 0 || plan.GoalID != 0 {
+		t.Fatalf("new plan already has handoff ids: %+v", plan)
+	}
+	delivered, err := as.DeliverReassessmentHint(task.ID, "REASSESSMENT REQUESTED test", []int64{assetID}, "Reassess selected targets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if delivered.HintID <= 0 || delivered.GoalID <= 0 {
+		t.Fatalf("delivered plan missing ids: %+v", delivered)
+	}
+	again, err := as.DeliverReassessmentHint(task.ID, "REASSESSMENT REQUESTED test", []int64{assetID}, "Reassess selected targets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.HintID != delivered.HintID || again.GoalID != delivered.GoalID {
+		t.Fatalf("repeat delivery changed ids: %+v -> %+v", delivered, again)
+	}
+	var hints, goals, anchors int
+	if err := d.QueryRow(`SELECT
+ (SELECT COUNT(*) FROM exploration_nodes WHERE exploration_id=$1 AND kind='hint' AND payload->>'text'=$2),
+ (SELECT COUNT(*) FROM exploration_nodes WHERE exploration_id=$1 AND kind='goal' AND state='open'),
+ (SELECT COUNT(*) FROM exploration_anchors WHERE node_id=$3)`, task.ExplorationID, "REASSESSMENT REQUESTED test", delivered.HintID).Scan(&hints, &goals, &anchors); err != nil {
+		t.Fatal(err)
+	}
+	if hints != 1 || goals != 1 || anchors != 1 {
+		t.Fatalf("handoff rows hints=%d goals=%d anchors=%d, want 1/1/1", hints, goals, anchors)
+	}
+	latest, err := as.LatestReassessmentPlan(task.ID)
+	if err != nil || latest.HintID != delivered.HintID || latest.GoalID != delivered.GoalID {
+		t.Fatalf("latest plan lost handoff ids: %+v err=%v", latest, err)
+	}
+}

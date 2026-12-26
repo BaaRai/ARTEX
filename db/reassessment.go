@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -58,7 +59,7 @@ type ReassessmentItem struct {
 // ReassessmentPlan is the bounded snapshot produced by RequestReassessment.
 type ReassessmentPlan struct {
 	TaskID             int64              `json:"task_id"`
-	RequestedAt        time.Time          `json:"requested_at"`
+	RequestedAt        time.Time          `json:"requested_at,omitzero"`
 	BaselineAt         time.Time          `json:"baseline_at,omitempty"`
 	Mode               string             `json:"mode,omitempty"`
 	Reason             string             `json:"reason,omitempty"`
@@ -68,6 +69,7 @@ type ReassessmentPlan struct {
 	Candidates         int                `json:"candidates"`
 	Omitted            int                `json:"omitted"`
 	HintID             int64              `json:"hint_id,omitempty"`
+	GoalID             int64              `json:"goal_id,omitempty"`
 	Items              []ReassessmentItem `json:"items"`
 }
 
@@ -95,6 +97,133 @@ func (s *AssetStore) LatestReassessmentPlan(taskID int64) (*ReassessmentPlan, er
 	}
 	if plan.Items == nil {
 		plan.Items = []ReassessmentItem{}
+	}
+	if plan.RequestedAt.IsZero() {
+		plan.RequestedAt = time.Time{}
+	}
+	return &plan, nil
+}
+
+// DeliverReassessmentHint atomically creates the planner hint for the latest
+// saved plan, anchors it to the selected assets, creates an open goal when
+// requested for a goal-mode task, and records the handoff ids on the plan.
+// Repeating the call after a successful delivery is a no-op, while a failed
+// delivery leaves the plan pending so a retry can complete the handoff without
+// rebuilding the candidate selection.
+func (s *AssetStore) DeliverReassessmentHint(taskID int64, text string, anchors []int64, goalText string) (*ReassessmentPlan, error) {
+	if s == nil || s.db == nil || taskID <= 0 {
+		return nil, ErrReassessmentInvalid
+	}
+	text = strings.TrimSpace(text)
+	goalText = strings.TrimSpace(goalText)
+	if utf8.RuneCountInString(text) > 20000 || utf8.RuneCountInString(goalText) > 500 {
+		return nil, fmt.Errorf("%w: reassessment handoff text is too long", ErrReassessmentInvalid)
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	var expID int64
+	if err := tx.QueryRow(`SELECT COALESCE(exploration_id,0) FROM tasks WHERE id=$1 FOR UPDATE`, taskID).Scan(&expID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("%w: task not found", ErrReassessmentInvalid)
+		}
+		return nil, err
+	}
+	if expID <= 0 {
+		return nil, fmt.Errorf("%w: task has no exploration", ErrReassessmentInvalid)
+	}
+	var raw string
+	err = tx.QueryRow(`SELECT value FROM settings WHERE key=$1 FOR UPDATE`, reassessmentPlanKey(taskID)).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("%w: no saved reassessment plan", ErrReassessmentInvalid)
+	}
+	if err != nil {
+		return nil, err
+	}
+	var plan ReassessmentPlan
+	if err := json.Unmarshal([]byte(raw), &plan); err != nil {
+		return nil, fmt.Errorf("%w: invalid saved reassessment plan", ErrReassessmentInvalid)
+	}
+	if plan.RequestedAt.IsZero() {
+		return nil, fmt.Errorf("%w: no saved reassessment plan", ErrReassessmentInvalid)
+	}
+	if plan.Items == nil {
+		plan.Items = []ReassessmentItem{}
+	}
+	if len(plan.Items) == 0 {
+		return &plan, tx.Commit()
+	}
+	if plan.HintID == 0 {
+		clean := make([]int64, 0, len(anchors))
+		seen := map[int64]bool{}
+		for _, a := range anchors {
+			if a > 0 && !seen[a] {
+				seen[a] = true
+				clean = append(clean, a)
+			}
+		}
+		if len(clean) > 0 {
+			if err := checkAnchorAssetsContext(context.Background(), tx, clean); err != nil {
+				return nil, err
+			}
+		}
+		payload, err := json.Marshal(map[string]any{"text": text})
+		if err != nil {
+			return nil, err
+		}
+		var hintID int64
+		if err := tx.QueryRow(`INSERT INTO exploration_nodes(exploration_id, kind, payload, priority, state, origin)
+VALUES ($1, $2, $3, 0, 'active', 'human') RETURNING id`, expID, KindHint, string(payload)).Scan(&hintID); err != nil {
+			return nil, err
+		}
+		for _, assetID := range clean {
+			if _, err := tx.Exec(`INSERT INTO exploration_anchors(node_id, asset_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`, hintID, assetID); err != nil {
+				return nil, err
+			}
+		}
+		plan.HintID = hintID
+	}
+	if plan.GoalID == 0 && goalText != "" {
+		var openGoals int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM exploration_nodes
+WHERE exploration_id=$1 AND kind=$2 AND state='open'`, expID, KindGoal).Scan(&openGoals); err != nil {
+			return nil, err
+		}
+		if openGoals == 0 {
+			goalPayload, err := json.Marshal(map[string]any{"text": goalText})
+			if err != nil {
+				return nil, err
+			}
+			var goalID int64
+			if err := tx.QueryRow(`INSERT INTO exploration_nodes(exploration_id, kind, payload, priority, state, origin)
+VALUES ($1, $2, $3, 0, 'open', 'human') RETURNING id`, expID, KindGoal, string(goalPayload)).Scan(&goalID); err != nil {
+				return nil, err
+			}
+			var originID int64
+			if err := tx.QueryRow(`SELECT id FROM exploration_nodes WHERE exploration_id=$1 AND kind=$2 AND state='origin' ORDER BY id LIMIT 1`,
+				expID, KindFact).Scan(&originID); err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return nil, err
+			}
+			if originID > 0 {
+				if _, err := tx.Exec(`INSERT INTO exploration_edges(exploration_id, src_id, rel, dst_id)
+VALUES ($1,$2,$3,$4) ON CONFLICT (exploration_id, src_id, rel, dst_id) DO NOTHING`, expID, originID, RelSpawns, goalID); err != nil {
+					return nil, err
+				}
+			}
+			plan.GoalID = goalID
+		}
+	}
+	updated, err := json.Marshal(plan)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(insertSettings+"($1,$2)"+updateSettings, reassessmentPlanKey(taskID), string(updated)); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
 	}
 	return &plan, nil
 }
@@ -308,7 +437,7 @@ FROM tasks WHERE id=$1 FOR UPDATE`, taskID).Scan(&mode, &expID, &created); err !
 	}
 
 	followUp := map[string]bool{}
-	frows, err := tx.Query(`SELECT DISTINCT surface FROM coverage_ledger WHERE task_id=$1 AND outcome=$2`, taskID, OutcomeNeedsFollowUp)
+	frows, err := tx.Query(`SELECT DISTINCT lower(surface) FROM coverage_ledger WHERE task_id=$1 AND outcome=$2`, taskID, OutcomeNeedsFollowUp)
 	if err != nil {
 		return nil, err
 	}
@@ -355,17 +484,19 @@ LIMIT $4`, taskID, expID, baseline, maxReassessmentScan)
 	}
 	arows.Close()
 
-	crows, err := tx.Query(`SELECT f.id, f.surface, f.risk_area, COALESCE(f.actor,''), COALESCE(f.vector,''), f.state,
+	crows, err := tx.Query(`WITH `+covTargetCTE+`
+SELECT f.id, f.surface, f.risk_area, COALESCE(f.actor,''), COALESCE(f.vector,''), f.state,
        COALESCE(f.asset_id,0), COALESCE(a.type,''), COALESCE(a.url,''), COALESCE(a.domain,''),
-       (a.id IS NOT NULL AND (COALESCE(a.created_at, to_timestamp(0)) > $2 OR EXISTS (
+       (a.id IS NOT NULL AND (COALESCE(a.created_at, to_timestamp(0)) > $3 OR EXISTS (
           SELECT 1 FROM task_asset_links l
-          WHERE l.task_id=$1 AND l.asset_id=a.id AND l.created_at > $2
+          WHERE l.task_id=$1 AND l.asset_id=a.id AND l.created_at > $3
        ))) AS is_new
 FROM coverage_frontier f
 LEFT JOIN assets a ON a.id=f.asset_id
 WHERE f.task_id=$1 AND f.state IN ('verified_clean','vulnerable') AND NOT f.requires_device
+  AND (f.asset_id IS NULL OR f.asset_id IN (SELECT id FROM target))
 ORDER BY f.updated_at ASC, f.id
-LIMIT $3`, taskID, baseline, maxReassessmentScan)
+LIMIT $4`, taskID, expID, baseline, maxReassessmentScan)
 	if err != nil {
 		return nil, err
 	}
@@ -400,7 +531,7 @@ LIMIT $3`, taskID, baseline, maxReassessmentScan)
 			continue
 		}
 		assetType := assetTypeForSurface(surface, c.AssetType)
-		score, reasons := reassessmentAssetScore(assetType, surface, c.IsNew, followUp[strings.ToLower(surface)])
+		score, reasons := reassessmentAssetScore(assetType, surface, c.IsNew, followUp[strings.ToLower(strings.TrimSpace(surface))])
 		if c.State == FrontierStateVulnerable {
 			score += 15
 			reasons = append(reasons, "previous_vulnerable")
@@ -411,7 +542,7 @@ LIMIT $3`, taskID, baseline, maxReassessmentScan)
 		if !c.IsNew && score < 25 {
 			continue
 		}
-		cellSurfaces[strings.ToLower(surface)] = true
+		cellSurfaces[surface] = true
 		cellCandidates = append(cellCandidates, reassessmentCandidate{
 			item: ReassessmentItem{
 				AssetID:       c.AssetID,
@@ -446,10 +577,10 @@ LIMIT $3`, taskID, baseline, maxReassessmentScan)
 		if surface == "" {
 			continue
 		}
-		if cellSurfaces[strings.ToLower(surface)] {
+		if cellSurfaces[surface] {
 			continue // the completed frontier cell is the reassessment item
 		}
-		score, reasons := reassessmentAssetScore(a.Type, surface, a.IsNew, followUp[strings.ToLower(surface)])
+		score, reasons := reassessmentAssetScore(a.Type, surface, a.IsNew, followUp[strings.ToLower(strings.TrimSpace(surface))])
 		important := score >= 25
 		if important && !a.IsNew {
 			importantEndpoints++

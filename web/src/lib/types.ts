@@ -401,7 +401,7 @@ export interface ReassessmentItem {
 
 export interface ReassessmentPlan {
   task_id: number;
-  requested_at: string;
+  requested_at?: string;
   baseline_at?: string;
   mode?: string;
   reason?: string;
@@ -411,6 +411,7 @@ export interface ReassessmentPlan {
   candidates: number;
   omitted: number;
   hint_id?: number;
+  goal_id?: number;
   items: ReassessmentItem[];
 }
 

@@ -55,13 +55,16 @@ export function TaskReassessmentCard({ taskId }: { taskId: string }) {
   const [busy, setBusy] = React.useState(false);
   const [err, setErr] = React.useState("");
   const taskIdRef = React.useRef(taskId);
+  const requestGen = React.useRef(0);
+  const mutationGen = React.useRef(0);
   taskIdRef.current = taskId;
 
   const load = React.useCallback(() => {
-    api
+    const gen = requestGen.current;
+    return api
       .taskReassessment(taskId)
       .then((next) => {
-        if (taskIdRef.current === taskId) setPlan(next);
+        if (taskIdRef.current === taskId && requestGen.current === gen) setPlan(next);
       })
       .catch(() => {
         // Degrade gracefully: an unavailable asset store or transient failure
@@ -70,26 +73,31 @@ export function TaskReassessmentCard({ taskId }: { taskId: string }) {
   }, [taskId]);
 
   React.useEffect(() => {
+    requestGen.current += 1;
+    mutationGen.current += 1;
     setPlan(null);
+    setBusy(false);
     setErr("");
-    load();
+    void load();
     return setVisibleInterval(load, 15000);
   }, [load]);
 
   const request = async () => {
+    const mutation = ++mutationGen.current;
+    requestGen.current += 1;
     setBusy(true);
     setErr("");
     try {
       const next = await api.requestTaskReassessment(taskId, {});
-      if (taskIdRef.current === taskId) setPlan(next);
+      if (taskIdRef.current === taskId && mutationGen.current === mutation) setPlan(next);
     } catch (e) {
-      if (taskIdRef.current === taskId) setErr((e as Error).message);
+      if (taskIdRef.current === taskId && mutationGen.current === mutation) setErr((e as Error).message);
     } finally {
-      setBusy(false);
+      if (taskIdRef.current === taskId && mutationGen.current === mutation) setBusy(false);
     }
   };
 
-  const hasPlan = plan != null && Boolean(plan.requested_at);
+  const hasPlan = plan != null && Boolean(plan.requested_at) && !plan.requested_at?.startsWith("0001-01-01");
 
   return (
     <Card>

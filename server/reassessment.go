@@ -78,17 +78,23 @@ func (s *Server) requestTaskReassessment(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
-	plan, err := as.RequestReassessment(taskID, req.Reason, req.Limit)
-	if err != nil {
-		if errors.Is(err, db.ErrReassessmentInvalid) {
-			writeErr(w, 400, err.Error())
+	prev, _ := as.LatestReassessmentPlan(taskID)
+	plan := prev
+	pending := prev != nil && !prev.RequestedAt.IsZero() && len(prev.Items) > 0 && prev.HintID == 0
+	if !pending {
+		var err error
+		plan, err = as.RequestReassessment(taskID, req.Reason, req.Limit)
+		if err != nil {
+			if errors.Is(err, db.ErrReassessmentInvalid) {
+				writeErr(w, 400, err.Error())
+				return
+			}
+			log.Printf("[reassessment] request failed for task %d: %v", taskID, err)
+			writeErr(w, 500, "reassessment request failed")
 			return
 		}
-		log.Printf("[reassessment] request failed for task %d: %v", taskID, err)
-		writeErr(w, 500, "reassessment request failed")
-		return
 	}
-	if len(plan.Items) > 0 {
+	if plan != nil && len(plan.Items) > 0 {
 		hint := reassessmentHint(plan)
 		anchors := make([]int64, 0, len(plan.Items))
 		seen := map[int64]bool{}
@@ -98,17 +104,43 @@ func (s *Server) requestTaskReassessment(w http.ResponseWriter, r *http.Request)
 				anchors = append(anchors, item.AssetID)
 			}
 		}
-		hintID, err := t.Store.AddNode(db.KindHint, map[string]any{"text": hint}, 0, "active", "human", anchors)
+		goalText := ""
+		if plan.Mode == db.TaskModeGoal {
+			goalText = reassessmentGoalText(plan)
+		}
+		delivered, err := as.DeliverReassessmentHint(taskID, hint, anchors, goalText)
 		if err != nil {
-			log.Printf("[reassessment] hint write failed for task %d: %v", taskID, err)
-			writeErr(w, 500, "reassessment plan was saved, but the planner hint could not be written")
+			log.Printf("[reassessment] planner handoff failed for task %d: %v", taskID, err)
+			writeErr(w, 500, "reassessment plan was saved, but the planner handoff could not be completed; retry the request")
 			return
 		}
-		plan.HintID = hintID
-		t.NotifyHint("human", []string{hint})
-		s.reviveTask(t)
+		hadHint := prev != nil && prev.HintID > 0
+		hadGoal := prev != nil && prev.GoalID > 0
+		hintCreated := delivered.HintID > 0 && !hadHint
+		goalCreated := delivered.GoalID > 0 && !hadGoal
+		if hintCreated {
+			t.NotifyHint("human", []string{hint})
+		}
+		if goalCreated && goalText != "" {
+			t.NotifyGoal([]string{goalText})
+		}
+		plan = delivered
+		if hintCreated || goalCreated || delivered.Reopened > 0 {
+			s.resetTaskFrontierGate(t.ID)
+		}
+		if pending || hintCreated || goalCreated {
+			s.reviveTask(t)
+		}
 	}
 	writeJSON(w, 200, plan)
+}
+
+func reassessmentGoalText(plan *db.ReassessmentPlan) string {
+	if plan == nil || len(plan.Items) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("Reassess the target's newly recognized assets and priority endpoints from the reassessment request at %s; re-check the %d selected target(s) with fresh evidence.",
+		plan.RequestedAt.UTC().Format("2006-01-02T15:04:05Z"), len(plan.Items))
 }
 
 // reassessmentHint renders the bounded planner-facing request. All target text

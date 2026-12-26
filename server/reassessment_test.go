@@ -61,8 +61,11 @@ func TestTaskReassessmentAPIPG(t *testing.T) {
 		t.Fatalf("GET empty plan status = %d: %s", resp.Code, resp.Body.String())
 	}
 	var empty db.ReassessmentPlan
-	if err := json.Unmarshal(resp.Body.Bytes(), &empty); err != nil || empty.RequestedAt.IsZero() == false || len(empty.Items) != 0 {
+	if err := json.Unmarshal(resp.Body.Bytes(), &empty); err != nil || !empty.RequestedAt.IsZero() || len(empty.Items) != 0 {
 		t.Fatalf("empty plan response = %s (%v)", resp.Body.String(), err)
+	}
+	if strings.Contains(resp.Body.String(), "requested_at") {
+		t.Fatalf("empty plan should omit requested_at: %s", resp.Body.String())
 	}
 	if resp := request("POST", "/api/tasks/"+created.ID+"/reassessment", `{"limit":51}`); resp.Code != http.StatusBadRequest {
 		t.Fatalf("invalid limit status = %d, want 400: %s", resp.Code, resp.Body.String())
@@ -79,8 +82,12 @@ func TestTaskReassessmentAPIPG(t *testing.T) {
 	if err := json.Unmarshal(resp.Body.Bytes(), &plan); err != nil {
 		t.Fatal(err)
 	}
-	if plan.RequestedAt.IsZero() || plan.Reason != "operator review" || len(plan.Items) == 0 || plan.HintID <= 0 {
+	if plan.RequestedAt.IsZero() || plan.Reason != "operator review" || len(plan.Items) == 0 || plan.HintID <= 0 || plan.GoalID <= 0 {
 		t.Fatalf("plan response = %+v", plan)
+	}
+	goalNode, err := created.Store.GetNode(plan.GoalID)
+	if err != nil || goalNode == nil || goalNode.Kind != db.KindGoal || goalNode.State != "open" {
+		t.Fatalf("reassessment goal node = %+v err=%v", goalNode, err)
 	}
 	found := false
 	for _, item := range plan.Items {
@@ -105,5 +112,52 @@ func TestTaskReassessmentAPIPG(t *testing.T) {
 	var saved db.ReassessmentPlan
 	if err := json.Unmarshal(resp.Body.Bytes(), &saved); err != nil || saved.RequestedAt.IsZero() || len(saved.Items) != len(plan.Items) {
 		t.Fatalf("saved plan = %s (%v)", resp.Body.String(), err)
+	}
+}
+
+func TestTaskReassessmentRetryCompletesHandoffPG(t *testing.T) {
+	s, _, request := trafficEvidenceServer(t)
+	created, err := s.m.CreateTaskWithOptions("reassessment retry", "re-check target endpoints", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	taskID := mustTaskID(t, created.ID)
+	root := fmt.Sprintf("reassess-retry-%d-%d.test", taskID, time.Now().UnixNano())
+	t.Cleanup(func() {
+		_, _ = s.m.PG().Exec(`DELETE FROM assets WHERE root_domain=$1 OR domain=$1 OR domain LIKE $2 OR url LIKE $2`, root, "%."+root+"%")
+		_, _ = s.m.DeleteTask(created.ID, DeleteTaskOptions{})
+	})
+	as := s.m.Assets()
+	if _, err := as.AddOperatorScope(taskID, "root_domain", root, "test scope"); err != nil {
+		t.Fatal(err)
+	}
+	endpoint := "https://api." + root + "/auth/login"
+	if _, err := as.UpsertEndpoint(db.UpsertEndpointReq{URL: endpoint, Method: "POST", TaskID: taskID}); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := as.RequestReassessment(taskID, "pending handoff", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Items) == 0 || plan.HintID != 0 {
+		t.Fatalf("initial plan = %+v", plan)
+	}
+	resp := request("POST", "/api/tasks/"+created.ID+"/reassessment", `{"reason":"new reason that must not replace pending plan","limit":1}`)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("retry status = %d: %s", resp.Code, resp.Body.String())
+	}
+	var delivered db.ReassessmentPlan
+	if err := json.Unmarshal(resp.Body.Bytes(), &delivered); err != nil {
+		t.Fatal(err)
+	}
+	if delivered.HintID <= 0 || delivered.GoalID <= 0 || !delivered.RequestedAt.Equal(plan.RequestedAt) || len(delivered.Items) != len(plan.Items) {
+		t.Fatalf("retry rebuilt the plan instead of delivering handoff: before=%+v after=%+v", plan, delivered)
+	}
+	if delivered.Reason != "pending handoff" {
+		t.Fatalf("retry reason = %q, want pending handoff", delivered.Reason)
+	}
+	node, err := created.Store.GetNode(delivered.HintID)
+	if err != nil || node == nil || node.Kind != db.KindHint {
+		t.Fatalf("retry hint node = %+v err=%v", node, err)
 	}
 }
