@@ -144,6 +144,31 @@
         },
         "clusterCIDRs": { "type": "array", "minItems": 1, "maxItems": 8, "items": { "$ref": "#/definitions/cidr" } },
         "proxyDeniedCIDRs": { "type": "array", "maxItems": 8, "items": { "$ref": "#/definitions/ipv4Cidr" } },
+        "mcpProfiles": {
+          "type": "object",
+          "maxProperties": 16,
+          "propertyNames": { "pattern": "^[a-zA-Z0-9_-]{1,64}$" },
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["image", "command", "memory_mib"],
+            "properties": {
+              "image": { "type": "string", "maxLength": 512, "pattern": "^[a-z0-9][a-z0-9._/:-]*(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[a-f0-9]{64})?$" },
+              "command": { "type": "string", "maxLength": 1024, "pattern": "^/[A-Za-z0-9._/+-]+$" },
+              "args": { "type": "array", "maxItems": 64, "items": { "type": "string", "maxLength": 2048, "pattern": "^[^\\p{Cc}\\p{Cf}]*$" } },
+              "env": {
+                "type": "object",
+                "maxProperties": 64,
+                "propertyNames": {
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$",
+                  "not": { "pattern": "(?i)^(ARTEX_|PG|AWS_|GCP_|AZURE_|LD_)|_(KEY|TOKEN|PASSWORD|SECRET)$|^(PATH|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|NO_PROXY|SSL_CERT_FILE|CURL_CA_BUNDLE|REQUESTS_CA_BUNDLE|GIT_SSL_CAINFO|NODE_EXTRA_CA_CERTS|PYTHONPYCACHEPREFIX|PYTHONDONTWRITEBYTECODE|PYTHONNOUSERSITE|BASH_ENV|ENV|SHELLOPTS|BASHOPTS|PS4|IFS|PROMPT_COMMAND|GCONV_PATH|GLIBC_TUNABLES|PYTHONPATH|PYTHONSTARTUP|PYTHONHOME|NODE_OPTIONS|PERL5OPT|PERL5LIB|RUBYOPT|JAVA_TOOL_OPTIONS|GIT_SSH_COMMAND|GIT_CONFIG_PARAMETERS)$" }
+                },
+                "additionalProperties": { "type": "string", "maxLength": 2048, "pattern": "^[^\\x00]*$" }
+              },
+              "memory_mib": { "type": "integer", "minimum": 128, "maximum": 32768 }
+            }
+          }
+        },
         "dns": {
           "type": "object",
           "additionalProperties": false,

@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -278,20 +279,45 @@ func (c *cappedBuffer) Write(p []byte) {
 // hostile peer and fails the exec before its payload is read into memory.
 const kubeExecReadLimit = 4 << 20
 
+// kubeExecStdinChunk is how much stdin one message carries. The API server reads
+// only the first frame of a message, so the client's write buffer must hold a
+// whole one: gorilla/websocket splits what does not fit, 4 KiB by default, and
+// the rest would be lost without an error.
+const kubeExecStdinChunk = 32 << 10
+
+// writeExecStdin sends data as the command's stdin and, on v5, closes it. A
+// failed write needs no report: the stream then ends without a status.
+func writeExecStdin(conn *websocket.Conn, data []byte) {
+	for chunk := range slices.Chunk(data, kubeExecStdinChunk) {
+		if conn.WriteMessage(websocket.BinaryMessage, append([]byte{0}, chunk...)) != nil {
+			return
+		}
+	}
+	if conn.Subprotocol() == "v5.channel.k8s.io" {
+		_ = conn.WriteMessage(websocket.BinaryMessage, []byte{255, 0})
+	}
+}
+
 // podExec runs argv in the pod's worker container over the Kubernetes exec
 // WebSocket (channel.k8s.io v5/v4) and returns stdout, stderr and the exit code.
 func (c *kubeClient) podExec(ctx context.Context, pod string, argv []string, maxBytes int) (stdout, stderr string, truncated bool, exitCode int, err error) {
-	return c.containerExec(ctx, pod, kubeWorkerName, argv, maxBytes)
+	return c.containerExec(ctx, pod, kubeWorkerName, argv, nil, maxBytes)
 }
 
 // containerExec runs argv over pods/exec. The API only takes the command as
 // command= query parameters, so the URL carries argv (and the env(1) arguments):
 // it is never put in an error or a log line, and API error bodies are dropped.
-func (c *kubeClient) containerExec(ctx context.Context, pod, container string, argv []string, maxBytes int) (stdout, stderr string, truncated bool, exitCode int, err error) {
+// API server audit logs can record it, so what must not be there goes to the
+// command's stdin. The command must find the end of stdin in the data itself:
+// v4 cannot close it.
+func (c *kubeClient) containerExec(ctx context.Context, pod, container string, argv []string, stdin []byte, maxBytes int) (stdout, stderr string, truncated bool, exitCode int, err error) {
 	q := url.Values{}
 	q.Set("container", container)
 	q.Set("stdout", "true")
 	q.Set("stderr", "true")
+	if len(stdin) > 0 {
+		q.Set("stdin", "true")
+	}
 	for _, a := range argv {
 		q.Add("command", a)
 	}
@@ -308,6 +334,7 @@ func (c *kubeClient) containerExec(ctx context.Context, pod, container string, a
 		Proxy:            nil,
 		TLSClientConfig:  c.tls,
 		HandshakeTimeout: 30 * time.Second,
+		WriteBufferSize:  kubeExecStdinChunk + 1, // with the channel byte
 		Subprotocols:     []string{"v5.channel.k8s.io", "v4.channel.k8s.io"},
 	}
 	hdr := http.Header{}
@@ -335,6 +362,17 @@ func (c *kubeClient) containerExec(ctx context.Context, pod, container string, a
 	conn.SetReadLimit(kubeExecReadLimit)
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
+	if len(stdin) > 0 {
+		sent := make(chan struct{})
+		go func() {
+			defer close(sent)
+			writeExecStdin(conn, stdin)
+		}()
+		defer func() {
+			_ = conn.Close() // ends a write the server does not take
+			<-sent
+		}()
+	}
 
 	out := &cappedBuffer{max: maxBytes}
 	errb := &cappedBuffer{max: maxBytes}

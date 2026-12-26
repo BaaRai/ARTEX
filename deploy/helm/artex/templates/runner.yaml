@@ -25,7 +25,8 @@ metadata:
     {{- include "artex.labels" (list . "runner") | nindent 4 }}
 rules:
   # get: waitPodReady, podAlive, deletePodAndWait. list: Ping, Recover,
-  # setupTask, cleanupTask. create: setupTask. delete: deletePodAndWait.
+  # setupTask, cleanupTask, ensureMCP, removeMCPs. create: setupTask,
+  # ensureMCP. delete: deletePodAndWait.
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list", "create", "delete"]
@@ -33,7 +34,8 @@ rules:
   # (AuthorizePodWebsocketUpgradeCreatePermission). RBAC cannot narrow it to
   # worker pods (resourceNames takes exact names; task pod names are new per
   # generation): the task-objects admission policy allows exec only into the
-  # worker container, and into a proxy only the runner's two network probes.
+  # worker container, into a proxy only the runner's two network probes, and
+  # into an MCP pod only its bridge and probes.
   # No attach, port-forward, proxy or ephemeral containers.
   - apiGroups: [""]
     resources: ["pods/exec"]
@@ -61,6 +63,19 @@ subjects:
   - kind: ServiceAccount
     name: {{ $full }}-runner
     namespace: {{ .Release.Namespace }}
+{{- with .Values.sandbox.mcpProfiles }}
+---
+# The administrator's stdio MCP profiles (docs/MCP-CONTAINERS.md). The runner
+# reads them at start; the admission policies admit MCP pods of exactly these.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $full }}-mcp-profiles
+  labels:
+    {{- include "artex.labels" (list $ "runner") | nindent 4 }}
+data:
+  mcp-profiles.json: {{ toJson . | quote }}
+{{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -80,6 +95,11 @@ spec:
     metadata:
       labels:
         {{- include "artex.labels" (list . "runner") | nindent 8 }}
+      {{- with .Values.sandbox.mcpProfiles }}
+      # The runner reads the profiles only at start.
+      annotations:
+        checksum/mcp-profiles: {{ toJson . | sha256sum }}
+      {{- end }}
     spec:
       {{- with include "artex.pullSecrets" . }}{{ . | nindent 6 }}{{ end }}
       serviceAccountName: {{ $full }}-runner
@@ -200,6 +220,10 @@ spec:
                 fieldRef:
                   fieldPath: spec.nodeName
             {{- end }}
+            {{- if .Values.sandbox.mcpProfiles }}
+            - name: ARTEX_MCP_PROFILES_FILE
+              value: /etc/artex/mcp-profiles.json
+            {{- end }}
           ports:
             - name: runner
               containerPort: 8789
@@ -232,10 +256,20 @@ spec:
             - name: sandbox
               mountPath: /app/data/egress-audit
               subPath: egress-audit
+            {{- if .Values.sandbox.mcpProfiles }}
+            - name: mcp-profiles
+              mountPath: /etc/artex
+              readOnly: true
+            {{- end }}
       volumes:
         - name: sandbox
           persistentVolumeClaim:
             claimName: {{ include "artex.sandboxClaim" . }}
+        {{- if .Values.sandbox.mcpProfiles }}
+        - name: mcp-profiles
+          configMap:
+            name: {{ $full }}-mcp-profiles
+        {{- end }}
 ---
 apiVersion: v1
 kind: Service
