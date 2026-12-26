@@ -107,11 +107,15 @@ function appendLive(state: LogsPageState, incoming: LogLine[]): LogsPageState {
   // A restarted server replays its last saved rows with seq values below any
   // live line. Give the row already on screen its ID instead of repeating it.
   const matchRestored = (line: LogLine): boolean => {
-    const rows = line.db_id ? unsaved.get(line.text) : undefined;
+    const rows = !line.boot && line.db_id ? unsaved.get(line.text) : undefined;
     const at = rows?.findIndex((i) => {
       const shown = rowAt(i);
       return (
-        !shown.db_id && line.seq < shown.seq && Math.abs(Date.parse(line.ts) - Date.parse(shown.ts)) <= PERSIST_DELAY_MS
+        !shown.db_id &&
+        shown.level === line.level &&
+        shown.tag === line.tag &&
+        line.seq < shown.seq &&
+        Math.abs(Date.parse(line.ts) - Date.parse(shown.ts)) <= PERSIST_DELAY_MS
       );
     });
     if (!rows || at === undefined || at < 0) return false;
@@ -127,7 +131,7 @@ function appendLive(state: LogsPageState, incoming: LogLine[]): LogsPageState {
     const shown = seenKeys.get(key);
     if (shown !== undefined) {
       // The same line again, now saved: keep the row and take its ID.
-      if (line.db_id) {
+      if (line.db_id && !rowAt(shown).db_id) {
         seenIds.add(line.db_id);
         setId(shown, line.db_id);
       }

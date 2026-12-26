@@ -193,3 +193,13 @@ test("a line and its replay in one batch are shown once", () => {
   assert.equal(s.lines.length, 1);
   assert.equal(s.beforeId, 7);
 });
+
+test("restored replay does not collapse a line with a different tag or level", () => {
+  const at = { ts: "2026-12-25T10:00:00Z", text: "ready" };
+  const s = reduce([
+    live(line(101, { ...at, boot: "a", tag: "planner", level: "info" })),
+    live(line(100, { ...at, db_id: 7, tag: "worker", level: "info" })),
+    live(line(99, { ...at, db_id: 8, tag: "planner", level: "warn" })),
+  ]);
+  assert.equal(s.lines.length, 3);
+});
