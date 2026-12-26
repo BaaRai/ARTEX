@@ -53,16 +53,26 @@ export function OASMPanel() {
   // Stays true when a later check fails, so that the workbench keeps its sync result.
   const [connected, setConnected] = React.useState(false);
 
+  // Only the newest check counts: one of a dead URL can end after that of its replacement.
+  const latest = React.useRef(0);
   const loadStatus = React.useCallback(() => {
+    latest.current += 1;
+    const request = latest.current;
     setLoading(true);
     api
       .oasmStatus()
       .then((s) => {
+        if (request !== latest.current) return;
         setStatus(s);
         if (s.reachable) setConnected(true);
       })
-      .catch((e) => toast.error(t("Failed to read data source status: {error}", { error: e.message })))
-      .finally(() => setLoading(false));
+      .catch((e) => {
+        if (request !== latest.current) return;
+        toast.error(t("Failed to read data source status: {error}", { error: e.message }));
+      })
+      .finally(() => {
+        if (request === latest.current) setLoading(false);
+      });
   }, []);
 
   React.useEffect(() => {
