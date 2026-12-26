@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -202,6 +203,9 @@ func (d *DB) TokenDailyAll(days int) ([]DailyTokenBucket, error) {
 type ExplorationStore struct {
 	db    *DB
 	expID int64
+
+	wakeMu sync.Mutex
+	wake   chan struct{} // see IntentWake
 }
 
 // CreateExploration creates a new exploration root and returns its id.
@@ -689,18 +693,20 @@ func (s *ExplorationStore) CancelIntent(id int64) (IntentCleanup, error) {
 	// downward reachability + the parent sets). The graph is small for real tasks.
 	kind := map[int64]string{}
 	protected := map[int64]bool{}
-	nrows, err := tx.Query(`SELECT id, kind, state FROM exploration_nodes WHERE exploration_id=$1`, s.expID)
+	relation := map[int64]bool{}
+	nrows, err := tx.Query(`SELECT id, kind, state, COALESCE(origin,'') FROM exploration_nodes WHERE exploration_id=$1`, s.expID)
 	if err != nil {
 		return out, err
 	}
 	for nrows.Next() {
 		var nid int64
-		var k, st string
-		if err := nrows.Scan(&nid, &k, &st); err != nil {
+		var k, st, origin string
+		if err := nrows.Scan(&nid, &k, &st, &origin); err != nil {
 			nrows.Close()
 			return out, err
 		}
 		kind[nid] = k
+		relation[nid] = k == KindFact && origin == "dreamer"
 		if k == KindGoal || (k == KindFact && st == StateOrigin) {
 			protected[nid] = true // goals and task root facts are never deleted with an intent
 		}
@@ -743,6 +749,11 @@ func (s *ExplorationStore) CancelIntent(id int64) (IntentCleanup, error) {
 		for src := range del {
 			for _, dst := range downOf[src] {
 				if del[dst] || protected[dst] {
+					continue
+				}
+				// A relation is a guess of Dreamer, so work opened from it is not
+				// supported only by the facts that it links.
+				if relation[dst] && len(downOf[dst]) > 0 {
 					continue
 				}
 				exclusive := true

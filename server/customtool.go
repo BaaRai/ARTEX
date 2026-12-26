@@ -472,9 +472,10 @@ func timeoutOr(ms, def int) time.Duration {
 // and sandbox rules before applying the OperatorTool retention marker.
 type customTool struct {
 	actool.CoreTool
-	enabled bool
-	agents  []string
-	kind    string
+	enabled  bool
+	agents   []string
+	kind     string
+	deferred bool
 }
 
 // AcceptsRawInput forwards the wrapped tool's opt-out of the harness schema check.
@@ -549,6 +550,7 @@ func (s *Server) buildCustomTool(t *db.Tool) actool.CoreTool {
 		enabled:  t.Enabled,
 		agents:   slices.Clone(t.Agents),
 		kind:     t.Kind,
+		deferred: t.Deferred,
 	}
 }
 

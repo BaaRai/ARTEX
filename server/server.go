@@ -335,6 +335,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	})
 	s.engine.SetFrontierGateResetter(s.resetTaskFrontierGate)
 	s.engine.stallEscalation = s.withStallEscalation
+	s.engine.plannerEscalation = s.withPlannerEscalation
 	// Global readiness (Ready()/llm_configured): a global active LLM provider is
 	// installed. Task-level runnability is separate (ReadyFor → the resolver above).
 	s.engine.SetReadiness(func() bool {
@@ -2364,8 +2365,8 @@ type createTaskReq struct {
 	// SkipGoalDecomposition makes the goal, as typed, the single goal of the task, without
 	// the model call that decomposes it. Omitted = false (true in ctf mode).
 	SkipGoalDecomposition *bool `json:"skip_goal_decomposition,omitempty"`
-	// EscalationLLMProfileID: the LLM profile that takes over the task's workers after
-	// repeated dead ends (stall escalation). Omitted = ARTEX_ESCALATION_LLM_PROFILE, 0 = off.
+	// EscalationLLMProfileID: the LLM profile that takes over the task's workers, and single
+	// planning rounds, after repeated dead ends (stall escalation). Omitted = ARTEX_ESCALATION_LLM_PROFILE, 0 = off.
 	EscalationLLMProfileID *int64 `json:"escalation_llm_profile_id,omitempty"`
 	// BootstrapGraceSeconds: how long the seed intent works alone before its own writes
 	// wake the planner, 0 (default) to 600. It has no effect without seed_first_intent.
