@@ -382,6 +382,7 @@ type FindingDTO struct {
 	VerificationNote      string                     `json:"verification_note"`
 	Counterevidence       string                     `json:"counterevidence,omitempty"`      // what was tested and did not work; optional
 	ConfidenceRationale   string                     `json:"confidence_rationale,omitempty"` // why the conclusion holds; optional
+	AffectedURLs          []string                   `json:"affected_urls,omitempty"`        // structured affected URLs; optional
 
 	ID          string `json:"id"`
 	FindingID   string `json:"finding_id,omitempty"` // standalone findings-table id — the handle for status updates
@@ -446,12 +447,13 @@ func assetLabel(a *db.Asset) string {
 // findingPayload mirrors the JSON written by the worker's report_finding tool
 // (agent/tools.go addFinding): {vulnclass, severity, summary, evidence:{by,poc}}.
 type findingPayload struct {
-	VulnClass string          `json:"vulnclass"`
-	Name      string          `json:"name"`
-	Title     string          `json:"title"`
-	Severity  string          `json:"severity"`
-	Summary   string          `json:"summary"`
-	Evidence  json.RawMessage `json:"evidence"`
+	VulnClass    string          `json:"vulnclass"`
+	Name         string          `json:"name"`
+	Title        string          `json:"title"`
+	Severity     string          `json:"severity"`
+	Summary      string          `json:"summary"`
+	Evidence     json.RawMessage `json:"evidence"`
+	AffectedURLs []string        `json:"affected_urls"`
 }
 
 func findingDTO(n *db.Node) FindingDTO {
@@ -463,15 +465,16 @@ func findingDTO(n *db.Node) FindingDTO {
 	}
 	name = db.ResolveFindingName(name, p.Summary, p.VulnClass)
 	d := FindingDTO{
-		ID:        i64s(n.ID),
-		VulnClass: p.VulnClass,
-		CWE:       knowledge.CanonicalCWE(p.VulnClass),
-		Name:      name,
-		Severity:  db.NormalizeSeverity(p.Severity),
-		Status:    db.FindingPending,
-		Summary:   p.Summary,
-		Evidence:  rawString(p.Evidence),
-		TS:        rfc3339(n.CreatedAt),
+		ID:           i64s(n.ID),
+		VulnClass:    p.VulnClass,
+		CWE:          knowledge.CanonicalCWE(p.VulnClass),
+		Name:         name,
+		Severity:     db.NormalizeSeverity(p.Severity),
+		Status:       db.FindingPending,
+		Summary:      p.Summary,
+		Evidence:     rawString(p.Evidence),
+		AffectedURLs: p.AffectedURLs,
+		TS:           rfc3339(n.CreatedAt),
 	}
 	if n.SourceTaskID > 0 {
 		d.SourceTaskID = i64s(n.SourceTaskID)
@@ -501,6 +504,7 @@ func findingDTOsForOwner(taskID, description string, in []*db.Node, meta map[int
 			d.Status = m.Status
 			d.TrafficCount = m.TrafficCount
 			d.Assets = findingAssetDTOs(m.AssetIDs, assets)
+			d.AffectedURLs = m.AffectedURLs
 		}
 		out = append(out, d)
 	}
@@ -537,16 +541,17 @@ func findingFromDB(f *db.DBFinding, assets map[int64]*db.Asset) FindingDTO {
 		ReportStale: f.Report != "" && f.EvidenceVersion != f.ReportEvidenceVersion, TrafficBindings: f.TrafficBindings,
 		PoELevel: f.PoELevel, VerificationStatus: f.VerificationStatus, VerificationNote: f.VerificationNote,
 		Counterevidence: f.Counterevidence, ConfidenceRationale: f.ConfidenceRationale,
-		VulnClass:   f.VulnClass,
-		CWE:         knowledge.CanonicalCWE(f.VulnClass),
-		Name:        db.ResolveFindingName(f.Name, f.Summary, f.VulnClass),
-		Severity:    db.NormalizeSeverity(f.Severity),
-		Status:      status,
-		ReportState: reportState,
-		Summary:     f.Summary,
-		Evidence:    f.Evidence,
-		Report:      f.Report,
-		TS:          rfc3339(f.CreatedAt),
+		AffectedURLs: f.AffectedURLs,
+		VulnClass:    f.VulnClass,
+		CWE:          knowledge.CanonicalCWE(f.VulnClass),
+		Name:         db.ResolveFindingName(f.Name, f.Summary, f.VulnClass),
+		Severity:     db.NormalizeSeverity(f.Severity),
+		Status:       status,
+		ReportState:  reportState,
+		Summary:      f.Summary,
+		Evidence:     f.Evidence,
+		Report:       f.Report,
+		TS:           rfc3339(f.CreatedAt),
 	}
 	d.Assets = findingAssetDTOs(f.AssetIDs, assets)
 	if f.TaskID != nil {

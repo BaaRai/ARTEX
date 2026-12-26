@@ -98,6 +98,7 @@ func writeExportDetails(b *strings.Builder, f *db.DBFinding, generatedAt *time.T
 	if desc := strings.TrimSpace(f.TaskDescription); desc != "" {
 		fmt.Fprintf(b, "- **Task**: %s\n", desc)
 	}
+	writeAffectedURLs(b, f.AffectedURLs)
 	fmt.Fprintf(b, "- **Found at**: %s\n", reportTime(f.CreatedAt))
 	if single {
 		fmt.Fprintf(b, "- **Generated at**: %s\n", reportTime(*generatedAt))
@@ -200,7 +201,7 @@ func FindingsCSV(fs []*db.DBFinding) []byte {
 	var buf bytes.Buffer
 	buf.WriteString("\xEF\xBB\xBF") // UTF-8 BOM
 	w := csv.NewWriter(&buf)
-	_ = w.Write([]string{"ID", "Name", "Class", "Severity", "Status", "Report Stage", "Task", "Found At", "Summary", "Traffic Evidence Count", "Traffic Evidence IDs", "CWE"})
+	_ = w.Write([]string{"ID", "Name", "Class", "Severity", "Status", "Report Stage", "Task", "Found At", "Summary", "Traffic Evidence Count", "Traffic Evidence IDs", "CWE", "Affected URLs"})
 	for _, f := range items {
 		_ = w.Write([]string{
 			fmt.Sprintf("%d", f.ID),
@@ -215,6 +216,7 @@ func FindingsCSV(fs []*db.DBFinding) []byte {
 			fmt.Sprint(len(f.TrafficBindings)),
 			csvCell(findingTrafficIDs(f)),
 			csvCell(knowledge.CanonicalCWE(f.VulnClass)),
+			csvCell(strings.Join(f.AffectedURLs, "\n")),
 		})
 	}
 	w.Flush()

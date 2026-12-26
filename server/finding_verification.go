@@ -532,3 +532,42 @@ WHERE key=$1 AND system AND NOT(COALESCE(schema->'properties','{}'::jsonb) ? $2)
 		return
 	}
 }
+
+// seedFindingAffectedURLsSchema adds the optional affected_urls property to the
+// report_finding and update_finding_report schemas of existing databases
+// (SeedTool is first-insert only, so without this the model would never see
+// it). Idempotent: the property is added only when the stored schema lacks it,
+// and user edits are preserved.
+func (s *Server) seedFindingAffectedURLsSchema() {
+	add := func(key string, schema map[string]any) {
+		raw, err := json.Marshal(schema)
+		if err != nil {
+			log.Printf("[findings] %s schema: %v", key, err)
+			return
+		}
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &obj); err != nil {
+			return
+		}
+		var properties map[string]json.RawMessage
+		if err := json.Unmarshal(obj["properties"], &properties); err != nil {
+			return
+		}
+		prop := properties["affected_urls"]
+		if len(prop) == 0 {
+			return
+		}
+		_, err = s.m.pg.Exec(`UPDATE tools SET schema=jsonb_set(schema,ARRAY['properties',$2::text],$3::jsonb,true),updated_at=now()
+WHERE key=$1 AND system AND NOT(COALESCE(schema->'properties','{}'::jsonb) ? $2)`, key, "affected_urls", string(prop))
+		if err != nil {
+			log.Printf("[findings] upgrade %s.affected_urls: %v", key, err)
+		}
+	}
+	add("update_finding_report", s.toolUpdateFindingReport().InputSchema())
+	for _, seed := range agent.BuiltinToolSeeds() {
+		if seed.Key == "report_finding" {
+			add("report_finding", seed.Schema)
+			return
+		}
+	}
+}

@@ -1253,6 +1253,10 @@ func compactNode(n *db.Node) map[string]any {
 	return m
 }
 
+// maxCompactFindingAffectedURLs bounds the affected_urls carried by compact
+// finding lists; the full list stays in node_detail.
+const maxCompactFindingAffectedURLs = 5
+
 // compactFinding is compactNode plus the vuln-specific class, canonical CWE
 // when known, normalized severity, and triage status mirrored onto the node.
 func compactFinding(n *db.Node) map[string]any {
@@ -1275,6 +1279,15 @@ func compactFinding(n *db.Node) map[string]any {
 	}
 	if st, ok := p["status"]; ok && st != nil && st != "" {
 		m["status"] = st
+	}
+	if urls, ok := p["affected_urls"].([]any); ok && len(urls) > 0 {
+		m["affected_urls_total"] = len(urls)
+		if len(urls) > maxCompactFindingAffectedURLs {
+			m["affected_urls"] = urls[:maxCompactFindingAffectedURLs]
+			m["affected_urls_truncated"] = true
+		} else {
+			m["affected_urls"] = urls
+		}
 	}
 	return m
 }
@@ -1304,7 +1317,7 @@ func countActionableFindings(nodes []*db.Node) int {
 }
 
 func (t *ToolSet) listFindings() actool.CoreTool {
-	return t.readExpTool("list_findings", "List the [confirmed findings] of this task and directly related tasks (compact: id+task_id+intent_id+vulnclass+cwe when known+severity+summary+state+status). Related-task entries carry source_task_id/inherited=true and are read-only. Only findings here; for ordinary exploration facts use list_facts, for details node_detail(id).",
+	return t.readExpTool("list_findings", "List the [confirmed findings] of this task and directly related tasks (compact: id+task_id+intent_id+vulnclass+cwe when known+severity+summary+affected_urls+state+status; affected_urls is capped at 5 entries with affected_urls_total, fetch node_detail(id) for the full list). Related-task entries carry source_task_id/inherited=true and are read-only. Only findings here; for ordinary exploration facts use list_facts, for details node_detail(id).",
 		obj(map[string]any{}),
 		func(context.Context, json.RawMessage) (actool.Result, error) {
 			f, _ := t.ts.ListByKindWithSources(db.KindFinding, 500)
@@ -2026,6 +2039,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		"evidence_hint_id": idp("optional: the hint node ID in this task corresponding to this finding; automatically carries its structured traffic_refs; cannot reference an inherited hint or another finding's hint"),
 		"traffic_refs": map[string]any{"type": "array", "description": "optional; for HTTP/HTTPS findings, first search and verify entry by entry that the requests/responses actually support the finding's conclusion, then fill in real IDs in reproduction order. For TCP and other non-HTTP findings, or when nothing was captured or no exact record is found, omit or pass [] — it does not block reporting; explain why in evidence and provide other verifiable evidence. Don't guess IDs, infer association by domain/time, or re-probe just to pad the packet count. Roles: baseline = normal control / proof = vulnerability proof / verification = supplementary verification / supporting = auxiliary evidence.",
 			"items": obj(map[string]any{"traffic_id": str("a real traffic ID returned by traffic_search"), "role": map[string]any{"type": "string", "enum": []string{"baseline", "proof", "verification", "supporting"}}, "note": str("how this traffic supports the finding's conclusion")}, "traffic_id")},
+		"affected_urls":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "optional: exact URLs affected by this finding (full URL with scheme and host, one per entry). Use this instead of only listing URLs in the free-text report."},
 		"counterevidence":      str("optional: what you tested that did not work (variants, paths, or bypasses that were blocked or came back negative). Fill it when your confidence is not high; omitting it never blocks reporting."),
 		"confidence_rationale": str("optional: why the conclusion holds (which observation rules out the benign explanation). Fill it when your confidence is not high; omitting it never blocks reporting."),
 		"grants":               capabilityGrantsSchema(),
@@ -2035,6 +2049,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			VulnClass, Name, Title, Severity, Summary, Evidence string
 			Counterevidence                                     string            `json:"counterevidence"`
 			ConfidenceRationale                                 string            `json:"confidence_rationale"`
+			AffectedURLs                                        []string          `json:"affected_urls"`
 			ForceRegister                                       bool              `json:"force_register"`
 			Grants                                              []capabilityGrant `json:"grants"`
 			IntentID                                            json.RawMessage   `json:"intent_id"`
@@ -2112,7 +2127,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			}
 			return t.grantCapabilities(a.Grants, node, iid, true, a.Summary, pidList(a.AssetIDs))
 		}
-		input := db.RecordFindingInput{TaskID: t.taskID, ExplorationID: t.ts.ID(), IntentID: pid(a.IntentID), VulnClass: a.VulnClass, Name: a.Name, Severity: a.Severity, Summary: a.Summary, Evidence: a.Evidence, Worker: t.worker, AssetIDs: pidList(a.AssetIDs), Counterevidence: a.Counterevidence, ConfidenceRationale: a.ConfidenceRationale}
+		input := db.RecordFindingInput{TaskID: t.taskID, ExplorationID: t.ts.ID(), IntentID: pid(a.IntentID), VulnClass: a.VulnClass, Name: a.Name, Severity: a.Severity, Summary: a.Summary, Evidence: a.Evidence, Worker: t.worker, AssetIDs: pidList(a.AssetIDs), Counterevidence: a.Counterevidence, ConfidenceRationale: a.ConfidenceRationale, AffectedURLs: a.AffectedURLs}
 		// Advisory dedup (agent/triage.go): a decision model answers "same defect as
 		// an already registered finding?" in one small request instead of a
 		// main-model turn. A confident duplicate is not registered a second time —

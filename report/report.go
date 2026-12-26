@@ -277,7 +277,9 @@ func Markdown(in Input) string {
 			name := nz(f.Name, nz(f.VulnClass, "Uncategorized"))
 			fmt.Fprintf(&b, "### %d. %s\n\n", i+1, findingHeading(db.NormalizeSeverity(f.Severity), name))
 			writeFindingSummary(&b, name, f.Summary, false)
-			fmt.Fprintf(&b, "- **Status**: %s\n\n", nz(f.Status, "Not recorded"))
+			fmt.Fprintf(&b, "- **Status**: %s\n", nz(f.Status, "Not recorded"))
+			writeAffectedURLs(&b, f.Q.AffectedURLs)
+			b.WriteString("\n")
 			writeAssessment(&b, f.Q, f.PoC, "####", true)
 			b.WriteString(staleReportNotice(f.Q.ReportStale()))
 			// Reindent after the cap so the parse is bounded by reportMaxReportBytes.

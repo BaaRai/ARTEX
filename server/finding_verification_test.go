@@ -58,8 +58,15 @@ func verificationFixture(t *testing.T, role string) (*Server, *db.RecordedFindin
 // The call carries the finding's owning task, which is what scopes the write.
 func updateReport(t *testing.T, s *Server, nodeID int64, extra string) (string, bool) {
 	t.Helper()
+	return updateReportText(t, s, nodeID, "# report", extra)
+}
+
+// updateReportText is updateReport with an explicit report body, for tests
+// that must prove a failed update did not replace the original report.
+func updateReportText(t *testing.T, s *Server, nodeID int64, report, extra string) (string, bool) {
+	t.Helper()
 	ctx := findingTaskContext(t, s, nodeID)
-	in := fmt.Sprintf(`{"finding_id":%d,"report":"# report","evidence_version":null%s}`, nodeID, extra)
+	in := fmt.Sprintf(`{"finding_id":%d,"report":%q,"evidence_version":null%s}`, nodeID, report, extra)
 	res, err := s.toolUpdateFindingReport().Call(ctx, json.RawMessage(in), &actool.ToolContext{})
 	if err != nil {
 		t.Fatal(err)
@@ -81,6 +88,19 @@ func findingTaskContext(t *testing.T, s *Server, nodeID int64) context.Context {
 		t.Fatalf("load finding %d: %v %+v", id, err, f)
 	}
 	return agent.WithRunInfo(ctx, agent.RunInfo{TaskID: *f.TaskID})
+}
+
+// Pure: a malformed affected_urls value must reject the update instead of
+// silently clearing the existing URL list.
+func TestUpdateFindingReportRejectsInvalidAffectedURLsJSON(t *testing.T) {
+	s := &Server{}
+	res, err := s.toolUpdateFindingReport().Call(context.Background(), json.RawMessage(`{"finding_id":1,"report":"# report","AFFECTED_URLS":[42]}`), &actool.ToolContext{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.IsError || !strings.Contains(res.Flatten(), "invalid arguments") {
+		t.Fatalf("expected invalid arguments error, got isError=%v %q", res.IsError, res.Flatten())
+	}
 }
 
 func storedVerification(t *testing.T, s *Server, findingID int64) (status string, poe int, note, report string) {

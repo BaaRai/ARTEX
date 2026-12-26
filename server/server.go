@@ -3415,7 +3415,7 @@ func (s *Server) getFinding(w http.ResponseWriter, r *http.Request) {
 //	format  = md-single (one combined .md) | md-zip (one .md per vulnerability, zipped)
 //	          | csv | json
 //	ids     = comma-separated finding ids (required when scope=selected)
-//	Filter params severity/status/report_state/vulnclass/task_id/q/sort match the list endpoint (used when scope=filtered).
+//	Filter params severity/status/report_state/vulnclass/affected_url/task_id/q/sort match the list endpoint (used when scope=filtered).
 func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	scope := q.Get("scope")
@@ -3456,6 +3456,10 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 
 	fs, err := s.m.pg.ListFindingsForExport(filter, ids)
 	if err != nil {
+		if errors.Is(err, db.ErrFindingExportTooLarge) {
+			writeErr(w, http.StatusRequestEntityTooLarge, err.Error())
+			return
+		}
 		writeErr(w, 500, err.Error())
 		return
 	}
@@ -3573,10 +3577,11 @@ func (s *Server) findingLineage(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"nodes": taskNodeDTOs(nodes), "edges": edgeDTOs(edges)})
 }
 
-// patchFinding partially updates a finding: any subset of {status, severity}.
-// The id is the standalone findings-table id (DTO finding_id). Severity edits are
-// mirrored onto the originating exploration node so the per-task view stays in
-// sync. Returns the updated finding DTO.
+// patchFinding partially updates a finding: any subset of {status, report_state,
+// severity, name, vulnclass, affected_urls}. The id is the standalone
+// findings-table id (DTO finding_id). Edits are mirrored onto the originating
+// exploration node so the per-task view stays in sync. Returns the updated
+// finding DTO.
 func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 	id := int64(atoiDefault(r.PathValue("id"), 0))
 	if id <= 0 {
@@ -3584,19 +3589,28 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Status      *string `json:"status"`
-		ReportState *string `json:"report_state"`
-		Severity    *string `json:"severity"`
-		Name        *string `json:"name"`
-		VulnClass   *string `json:"vulnclass"`
+		Status       *string   `json:"status"`
+		ReportState  *string   `json:"report_state"`
+		Severity     *string   `json:"severity"`
+		Name         *string   `json:"name"`
+		VulnClass    *string   `json:"vulnclass"`
+		AffectedURLs *[]string `json:"affected_urls"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, 400, "bad json: "+err.Error())
 		return
 	}
-	if body.Status == nil && body.ReportState == nil && body.Severity == nil && body.Name == nil && body.VulnClass == nil {
-		writeErr(w, 400, "nothing to update: provide status/severity/name/vulnclass/report_state")
+	if body.Status == nil && body.ReportState == nil && body.Severity == nil && body.Name == nil && body.VulnClass == nil && body.AffectedURLs == nil {
+		writeErr(w, 400, "nothing to update: provide status/severity/name/vulnclass/report_state/affected_urls")
 		return
+	}
+	if body.AffectedURLs != nil {
+		var err error
+		_, err = db.NormalizeAffectedURLs(*body.AffectedURLs)
+		if err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
 	}
 	if body.Status != nil && !db.ValidFindingStatus(*body.Status) {
 		writeErr(w, 400, "bad status: "+*body.Status)
@@ -3627,11 +3641,12 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 	// Every field, the node mirror and the "status-change push event" land in one transaction, so an error leaves
 	// nothing half-applied. Event-registration failure does not affect the update, so it is only logged.
 	from, found, notified, err := s.m.pg.PatchFinding(r.Context(), id, db.FindingPatch{
-		Status:      body.Status,
-		ReportState: body.ReportState,
-		Severity:    body.Severity,
-		Name:        body.Name,
-		VulnClass:   body.VulnClass,
+		Status:       body.Status,
+		ReportState:  body.ReportState,
+		Severity:     body.Severity,
+		Name:         body.Name,
+		VulnClass:    body.VulnClass,
+		AffectedURLs: body.AffectedURLs,
 	})
 	if err != nil {
 		writeErr(w, 500, err.Error())

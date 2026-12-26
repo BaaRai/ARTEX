@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // MaxDerivedFindingNameRunes bounds a finding name auto-derived from summary or
@@ -64,6 +66,103 @@ func cleanFindingTitle(s string, maxRunes int) string {
 	return prefix + ellipsis
 }
 
+// Limits on a finding's structured affected URLs.
+const (
+	MaxFindingAffectedURLs      = 100
+	MaxFindingAffectedURLLength = 2048
+)
+
+// NormalizeAffectedURLs cleans and validates the structured affected URL list of
+// a finding: entries are trimmed, empty entries are dropped, duplicates are
+// removed while order is kept, and every remaining entry must be an absolute URL
+// (scheme and host) without whitespace, control characters or credentials.
+// URLs with userinfo or credential-like query/fragment parameters are rejected
+// so the structured list cannot copy secrets into finding metadata, agent
+// results and exports. URLs are not rewritten otherwise, so the stored value is
+// the URL the finding names and the affected_url filter can match it exactly.
+func NormalizeAffectedURLs(raw []string) ([]string, error) {
+	out := make([]string, 0, len(raw))
+	seen := make(map[string]struct{}, len(raw))
+	for _, entry := range raw {
+		u := strings.TrimSpace(entry)
+		if u == "" {
+			continue
+		}
+		if len(u) > MaxFindingAffectedURLLength {
+			return nil, fmt.Errorf("affected_urls: entry exceeds %d characters", MaxFindingAffectedURLLength)
+		}
+		for _, r := range u {
+			if unicode.IsControl(r) || unicode.IsSpace(r) {
+				return nil, fmt.Errorf("affected_urls: %q contains whitespace or control characters", u)
+			}
+		}
+		parsed, err := url.Parse(u)
+		if err != nil || parsed.Scheme == "" || parsed.Host == "" || parsed.Hostname() == "" {
+			return nil, fmt.Errorf("affected_urls: %q is not an absolute URL", u)
+		}
+		switch strings.ToLower(parsed.Scheme) {
+		case "http", "https":
+		default:
+			return nil, fmt.Errorf("affected_urls: %q uses unsupported scheme %q (only http and https are allowed)", u, parsed.Scheme)
+		}
+		if parsed.User != nil || containsAffectedURLCredential(parsed.RawQuery) || containsAffectedURLCredential(parsed.Fragment) {
+			return nil, fmt.Errorf("affected_urls: %q must not contain credentials", u)
+		}
+		if _, dup := seen[u]; dup {
+			continue
+		}
+		seen[u] = struct{}{}
+		out = append(out, u)
+		if len(out) > MaxFindingAffectedURLs {
+			return nil, fmt.Errorf("affected_urls: at most %d URLs are allowed", MaxFindingAffectedURLs)
+		}
+	}
+	return out, nil
+}
+
+// containsAffectedURLCredential reports whether a query or fragment string has a
+// credential-like parameter name, using the same secret names as config.Redact.
+func containsAffectedURLCredential(raw string) bool {
+	for _, part := range strings.FieldsFunc(raw, func(r rune) bool { return r == '&' || r == ';' }) {
+		key, _, hasValue := strings.Cut(part, "=")
+		if !hasValue {
+			continue
+		}
+		if decoded, err := url.QueryUnescape(key); err == nil {
+			key = decoded
+		}
+		if isAffectedURLCredentialParam(key) {
+			return true
+		}
+	}
+	return false
+}
+
+func isAffectedURLCredentialParam(key string) bool {
+	switch len(key) {
+	case 4:
+		return strings.EqualFold(key, "auth")
+	case 5:
+		return strings.EqualFold(key, "token")
+	case 6:
+		return strings.EqualFold(key, "apikey") || strings.EqualFold(key, "secret") || strings.EqualFold(key, "passwd")
+	case 7:
+		return strings.EqualFold(key, "api_key") || strings.EqualFold(key, "api-key")
+	case 8:
+		return strings.EqualFold(key, "password") || strings.EqualFold(key, "id_token")
+	case 10:
+		return strings.EqualFold(key, "auth_token") || strings.EqualFold(key, "auth-token") || strings.EqualFold(key, "pgpassword")
+	case 11:
+		return strings.EqualFold(key, "sslpassword")
+	case 12:
+		return strings.EqualFold(key, "access_token") || strings.EqualFold(key, "access-token")
+	case 13:
+		return strings.EqualFold(key, "refresh_token") || strings.EqualFold(key, "client_secret") || strings.EqualFold(key, "client-secret")
+	default:
+		return false
+	}
+}
+
 // DBFinding is a row in the standalone findings table. It persists across task
 // deletion unless the caller explicitly requests related finding cleanup.
 type DBFinding struct {
@@ -91,8 +190,9 @@ type DBFinding struct {
 	CreatedAt          time.Time
 	TaskDescription    string // populated via LEFT JOIN on tasks
 
-	Counterevidence     string // what was tested and did not work; optional, "" = not given
-	ConfidenceRationale string // why the conclusion holds; optional, "" = not given
+	Counterevidence     string   // what was tested and did not work; optional, "" = not given
+	ConfidenceRationale string   // why the conclusion holds; optional, "" = not given
+	AffectedURLs        []string // structured affected URLs; optional, empty = not given
 }
 
 // Finding triage states (findings.status).
@@ -218,7 +318,7 @@ const findingSelectCols = `f.id, f.task_id, f.node_id, f.vulnclass, COALESCE(f.n
 	       f.evidence, f.worker, f.asset_ids, COALESCE(f.status, 'pending'), COALESCE(f.report_state, 'none'), f.created_at,
 	       COALESCE(t.description, '') AS task_description, f.evidence_version, f.report_evidence_version,
 	       f.poe_level, COALESCE(f.verification_status, 'unverified'), COALESCE(f.verification_note, ''),
-	       f.counterevidence, f.confidence_rationale,
+	       f.counterevidence, f.confidence_rationale, array_to_json(f.affected_urls)::text,
  (SELECT count(*) FROM finding_traffic_bindings b WHERE b.finding_id=f.id)`
 
 // scanFindings materializes rows selected via findingSelectCols.
@@ -230,12 +330,13 @@ func scanFindings(rows interface {
 	var out []*DBFinding
 	for rows.Next() {
 		f := &DBFinding{}
-		var aidsJSON string
+		var aidsJSON, affectedJSON string
 		if err := rows.Scan(&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
-			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.ReportState, &f.CreatedAt, &f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale, &f.TrafficCount); err != nil {
+			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.ReportState, &f.CreatedAt, &f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale, &affectedJSON, &f.TrafficCount); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
+		_ = json.Unmarshal([]byte(affectedJSON), &f.AffectedURLs)
 		f.Name = ResolveFindingName(f.Name, f.Summary, f.VulnClass)
 		out = append(out, f)
 	}
@@ -270,6 +371,7 @@ type FindingFilter struct {
 	ReportState        string // none | submitted | accepted | rejected | duplicate
 	VerificationStatus string // verified | unverified | blocked | not_assessed | false_positive
 	VulnClass          string
+	AffectedURL        string // exact URL that must be one of the finding's affected_urls
 	TaskID             string // task id (in string form; empty/invalid = do not filter by task)
 	Query              string // fuzzy search keyword over name/class/summary/evidence/report body
 	Sort               string // "severity" | "time"
@@ -328,6 +430,12 @@ func (f FindingFilter) where() (string, []any) {
 	add("report_state", f.ReportState)
 	add("verification_status", f.VerificationStatus)
 	add("vulnclass", f.VulnClass)
+	// Affected URL filter: exact element match against the GIN-indexed
+	// affected_urls array.
+	if u := strings.TrimSpace(f.AffectedURL); u != "" {
+		args = append(args, u)
+		conds = append(conds, fmt.Sprintf("f.affected_urls @> ARRAY[$%d]::text[]", len(args)))
+	}
 	// task_id is a bigint column, compared as an integer (it cannot go through
 	// the text add above); empty/invalid values are ignored.
 	if f.TaskID == FindingUnassignedTask {
@@ -663,17 +771,43 @@ RETURNING id, created_at`, s.expID, audit.NodeID, utf8Clean(audit.Worker), utf8C
 	return intentID, audit, nil
 }
 
+// Export limits keep the findings page export from materializing an unbounded
+// number of findings or structured affected URL bytes in server memory.
+const (
+	MaxFindingsExportRows             = 5000
+	MaxFindingsExportAffectedURLBytes = 8 << 20
+)
+
+// ErrFindingExportTooLarge is returned when a findings export exceeds the row
+// or aggregate affected URL byte budget.
+var ErrFindingExportTooLarge = errors.New("finding export too large")
+
 // ListFindingsForExport returns findings for the findings page's export
 // function, carrying the full report field and unpaginated. When ids is
 // non-empty it exports exactly that set of finding ids (selected export),
 // ignoring filter; when ids is empty it exports by filter (the current
 // filter/everything). The result is ordered by severity descending, then time
 // descending, matching the grouping order of the "export summary report".
+// Exports larger than MaxFindingsExportRows or
+// MaxFindingsExportAffectedURLBytes fail with an error wrapping
+// ErrFindingExportTooLarge before rows are materialized.
 func (d *DB) ListFindingsForExport(f FindingFilter, ids []int64) ([]*DBFinding, error) {
+	return d.listFindingsForExport(f, ids, MaxFindingsExportRows, MaxFindingsExportAffectedURLBytes)
+}
+
+func (d *DB) listFindingsForExport(f FindingFilter, ids []int64, maxRows int, maxAffectedURLBytes int64) ([]*DBFinding, error) {
+	if maxRows <= 0 {
+		maxRows = MaxFindingsExportRows
+	}
+	if maxAffectedURLBytes <= 0 {
+		maxAffectedURLBytes = MaxFindingsExportAffectedURLBytes
+	}
 	order := `ORDER BY ` + severityRankSQL("f.severity") + ` DESC, f.created_at DESC`
 	cols := findingSelectCols + `, COALESCE(f.report, '')`
 
-	var q string
+	fromWhere := `
+			FROM findings f
+			LEFT JOIN tasks t ON f.task_id = t.id`
 	var args []any
 	if len(ids) > 0 {
 		ph := make([]string, len(ids))
@@ -681,24 +815,33 @@ func (d *DB) ListFindingsForExport(f FindingFilter, ids []int64) ([]*DBFinding, 
 			ph[i] = fmt.Sprintf("$%d", i+1)
 			args = append(args, id)
 		}
-		q = `SELECT ` + cols + `
-			FROM findings f
-			LEFT JOIN tasks t ON f.task_id = t.id
-			WHERE f.id IN (` + strings.Join(ph, ",") + `)
-			` + order
+		fromWhere += `
+			WHERE f.id IN (` + strings.Join(ph, ",") + `)`
 	} else {
 		scoped, err := d.applyAssetScope(f)
 		if err != nil {
 			return nil, err
 		}
 		where, wargs := scoped.where()
-		q = `SELECT ` + cols + `
-			FROM findings f
-			LEFT JOIN tasks t ON f.task_id = t.id` + where + `
-			` + order
+		fromWhere += where
 		args = wargs
 	}
 
+	var total int
+	var affectedBytes int64
+	if err := d.QueryRow(`SELECT COUNT(*), COALESCE(SUM(octet_length(array_to_json(f.affected_urls)::text)), 0)`+fromWhere, args...).Scan(&total, &affectedBytes); err != nil {
+		return nil, err
+	}
+	if total > maxRows {
+		return nil, fmt.Errorf("%w: %d findings exceed the %d-row limit; narrow the filter or select fewer findings", ErrFindingExportTooLarge, total, maxRows)
+	}
+	if affectedBytes > maxAffectedURLBytes {
+		return nil, fmt.Errorf("%w: affected URLs total %d bytes, above the %d-byte limit; narrow the filter or select fewer findings", ErrFindingExportTooLarge, affectedBytes, maxAffectedURLBytes)
+	}
+
+	q := `SELECT ` + cols + fromWhere + `
+			` + order + fmt.Sprintf(`
+			LIMIT %d`, maxRows+1)
 	rows, err := d.Query(q, args...)
 	if err != nil {
 		return nil, err
@@ -706,15 +849,24 @@ func (d *DB) ListFindingsForExport(f FindingFilter, ids []int64) ([]*DBFinding, 
 	defer rows.Close()
 
 	var out []*DBFinding
+	var scannedAffectedBytes int64
 	for rows.Next() {
+		if len(out) >= maxRows {
+			return nil, fmt.Errorf("%w: more than %d findings match; narrow the filter or select fewer findings", ErrFindingExportTooLarge, maxRows)
+		}
 		f := &DBFinding{}
-		var aidsJSON string
+		var aidsJSON, affectedJSON string
 		if err := rows.Scan(&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
 			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.ReportState, &f.CreatedAt,
-			&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale, &f.TrafficCount, &f.Report); err != nil {
+			&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale, &affectedJSON, &f.TrafficCount, &f.Report); err != nil {
 			return nil, err
 		}
+		scannedAffectedBytes += int64(len(affectedJSON))
+		if scannedAffectedBytes > maxAffectedURLBytes {
+			return nil, fmt.Errorf("%w: affected URLs exceed the %d-byte limit; narrow the filter or select fewer findings", ErrFindingExportTooLarge, maxAffectedURLBytes)
+		}
 		_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
+		_ = json.Unmarshal([]byte(affectedJSON), &f.AffectedURLs)
 		f.Name = ResolveFindingName(f.Name, f.Summary, f.VulnClass)
 		out = append(out, f)
 	}
@@ -917,14 +1069,14 @@ func mergeArchivedFindingTaskOptions(live, archived []FindingTaskOption) []Findi
 // it also selects `report` — that column is only needed on the detail page.
 func (d *DB) GetFinding(id int64) (*DBFinding, error) {
 	f := &DBFinding{}
-	var aidsJSON string
+	var aidsJSON, affectedJSON string
 	err := d.QueryRow(`SELECT `+findingSelectCols+`, COALESCE(f.report, '')
 		FROM findings f
 		LEFT JOIN tasks t ON f.task_id = t.id
 		WHERE f.id = $1`, id).Scan(
 		&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
 		&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.ReportState, &f.CreatedAt,
-		&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale, &f.TrafficCount, &f.Report)
+		&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale, &affectedJSON, &f.TrafficCount, &f.Report)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -932,6 +1084,7 @@ func (d *DB) GetFinding(id int64) (*DBFinding, error) {
 		return nil, err
 	}
 	_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
+	_ = json.Unmarshal([]byte(affectedJSON), &f.AffectedURLs)
 	f.Name = ResolveFindingName(f.Name, f.Summary, f.VulnClass)
 	return f, nil
 }
@@ -1096,11 +1249,12 @@ func (d *DB) SetFindingReportByNodeID(nodeID int64, report string) (int64, error
 
 // FindingPatch is a partial update of one finding; nil fields are left alone.
 type FindingPatch struct {
-	Status      *string
-	ReportState *string
-	Severity    *string
-	Name        *string // empty is allowed: the frontend falls back to the vuln class
-	VulnClass   *string
+	Status       *string
+	ReportState  *string
+	Severity     *string
+	Name         *string // empty is allowed: the frontend falls back to the vuln class
+	VulnClass    *string
+	AffectedURLs *[]string // nil keeps the list; an empty list clears it
 }
 
 // PatchFinding applies every set field in one transaction, together with the
@@ -1111,17 +1265,37 @@ type FindingPatch struct {
 // exists. notified is false when the status did not change or its event could
 // not be registered; the latter does not affect the update.
 func (d *DB) PatchFinding(ctx context.Context, id int64, p FindingPatch) (from string, found bool, notified bool, err error) {
+	var affectedLiteral string
+	if p.AffectedURLs != nil {
+		normalized, nerr := NormalizeAffectedURLs(*p.AffectedURLs)
+		if nerr != nil {
+			return "", false, false, nerr
+		}
+		affectedLiteral = marshalStringArray(normalized)
+	}
 	if p.Severity != nil {
 		normalized := NormalizeSeverity(*p.Severity)
 		p.Severity = &normalized
 	}
 	inTx := d.withTx
-	if p.Status != nil {
-		// Only the status side effects need the evidence lock. A slow archive
-		// holds it, and must not block an edit of the other fields.
+	if p.Status != nil || p.AffectedURLs != nil {
+		// Only the status side effects and the structured URL write need the
+		// evidence lock. A slow archive holds it, and must not block an edit of
+		// the other fields.
 		inTx = d.WithEvidenceTx
 	}
 	err = inTx(ctx, func(tx *sql.Tx) error {
+		if p.AffectedURLs != nil {
+			// Lock the task and finding like the archive lock protocol before
+			// updating the row, so an acknowledged URL edit cannot be lost to a
+			// compaction snapshot taken earlier.
+			if err := LockFindingEvidenceTx(tx, id, nil); err != nil {
+				if errors.Is(err, ErrFindingNotFound) {
+					return nil
+				}
+				return err
+			}
+		}
 		var nodeID sql.NullInt64
 		err := tx.QueryRowContext(ctx, `SELECT status, node_id FROM findings WHERE id=$1 FOR UPDATE`, id).Scan(&from, &nodeID)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -1140,6 +1314,18 @@ func (d *DB) PatchFinding(ctx context.Context, id int64, p FindingPatch) (from s
 			}
 			if err := setFindingColTx(ctx, tx, id, nodeID, f.col, *f.val); err != nil {
 				return err
+			}
+		}
+		if p.AffectedURLs != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE findings SET affected_urls=$1::text[] WHERE id=$2`, affectedLiteral, id); err != nil {
+				return err
+			}
+			if nodeID.Valid {
+				if _, err := tx.ExecContext(ctx, `UPDATE exploration_nodes
+					SET payload = jsonb_set(payload, '{affected_urls}', to_jsonb($1::text[]))
+					WHERE id = $2`, affectedLiteral, nodeID.Int64); err != nil {
+					return err
+				}
 			}
 		}
 		if p.Status == nil {
@@ -1202,6 +1388,45 @@ func (d *DB) SetFindingSeverity(id int64, severity string) (int64, error) {
 	return 1, nil
 }
 
+// SetFindingAffectedURLs replaces one finding's structured affected URLs and
+// mirrors the normalized list onto the originating exploration node's payload
+// under "affected_urls" (same path as setFindingCol). Passing an empty list
+// clears the field. Returns rows affected (0 when no finding has that id); an
+// invalid URL list returns an error and changes nothing.
+func (d *DB) SetFindingAffectedURLs(id int64, urls []string) (n int64, err error) {
+	normalized, err := NormalizeAffectedURLs(urls)
+	if err != nil {
+		return 0, err
+	}
+	literal := marshalStringArray(normalized)
+	err = d.WithEvidenceTx(context.Background(), func(tx *sql.Tx) error {
+		if err := LockFindingEvidenceTx(tx, id, nil); err != nil {
+			if errors.Is(err, ErrFindingNotFound) {
+				return nil
+			}
+			return err
+		}
+		var nodeID sql.NullInt64
+		err := tx.QueryRow(`UPDATE findings SET affected_urls=$1::text[] WHERE id=$2 RETURNING node_id`, literal, id).Scan(&nodeID)
+		if err == sql.ErrNoRows {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if nodeID.Valid {
+			if _, err := tx.Exec(`UPDATE exploration_nodes
+				SET payload = jsonb_set(payload, '{affected_urls}', to_jsonb($1::text[]))
+				WHERE id = $2`, literal, nodeID.Int64); err != nil {
+				return err
+			}
+		}
+		n = 1
+		return nil
+	})
+	return n, err
+}
+
 // FindingMeta is the standalone-row data (id, triage state, anchored assets) the
 // per-task view grafts onto its exploration-node findings.
 //
@@ -1212,9 +1437,10 @@ func (d *DB) SetFindingSeverity(id int64, severity string) (int64, error) {
 type FindingMeta struct {
 	TrafficCount int
 
-	ID       int64
-	Status   string
-	AssetIDs []int64
+	ID           int64
+	Status       string
+	AssetIDs     []int64
+	AffectedURLs []string
 }
 
 // FindingQuality is the report-only view of one standalone row: the triage meta
@@ -1260,7 +1486,7 @@ func (d *DB) FindingMetaByNodeID(taskID int64) (map[int64]FindingMeta, error) {
 	if taskID <= 0 {
 		return out, nil
 	}
-	rows, err := d.Query(`SELECT node_id, id, COALESCE(status,'pending'), asset_ids, `+findingTrafficCountCol+`
+	rows, err := d.Query(`SELECT node_id, id, COALESCE(status,'pending'), asset_ids, `+findingTrafficCountCol+`, array_to_json(affected_urls)::text
 		FROM findings
 		WHERE task_id=$1 AND node_id IS NOT NULL`, taskID)
 	if err != nil {
@@ -1270,11 +1496,12 @@ func (d *DB) FindingMetaByNodeID(taskID int64) (map[int64]FindingMeta, error) {
 	for rows.Next() {
 		var nid int64
 		var m FindingMeta
-		var aidsJSON string
-		if err := rows.Scan(&nid, &m.ID, &m.Status, &aidsJSON, &m.TrafficCount); err != nil {
+		var aidsJSON, affectedJSON string
+		if err := rows.Scan(&nid, &m.ID, &m.Status, &aidsJSON, &m.TrafficCount, &affectedJSON); err != nil {
 			return out, err
 		}
 		_ = json.Unmarshal([]byte(aidsJSON), &m.AssetIDs)
+		_ = json.Unmarshal([]byte(affectedJSON), &m.AffectedURLs)
 		out[nid] = m
 	}
 	return out, rows.Err()
@@ -1298,7 +1525,7 @@ func (d *DB) FindingQualityByNodeID(taskID int64) (map[int64]FindingQuality, err
 	if taskID <= 0 {
 		return out, nil
 	}
-	rows, err := d.Query(`SELECT node_id, id, COALESCE(status,'pending'), asset_ids, `+findingTrafficCountCol+`,
+	rows, err := d.Query(`SELECT node_id, id, COALESCE(status,'pending'), asset_ids, `+findingTrafficCountCol+`, array_to_json(affected_urls)::text,
 			COALESCE(poe_level,0), COALESCE(verification_status,'unverified'), COALESCE(verification_note,''), COALESCE(counterevidence,''), COALESCE(confidence_rationale,''),
 			evidence_version, report_evidence_version, COALESCE(report,'')
 		FROM findings
@@ -1310,13 +1537,14 @@ func (d *DB) FindingQualityByNodeID(taskID int64) (map[int64]FindingQuality, err
 	for rows.Next() {
 		var nid int64
 		var q FindingQuality
-		var aidsJSON string
-		if err := rows.Scan(&nid, &q.ID, &q.Status, &aidsJSON, &q.TrafficCount,
+		var aidsJSON, affectedJSON string
+		if err := rows.Scan(&nid, &q.ID, &q.Status, &aidsJSON, &q.TrafficCount, &affectedJSON,
 			&q.PoeLevel, &q.VerificationStatus, &q.VerificationNote, &q.Counterevidence, &q.ConfidenceRationale,
 			&q.EvidenceVersion, &q.ReportEvidenceVersion, &q.Report); err != nil {
 			return out, err
 		}
 		_ = json.Unmarshal([]byte(aidsJSON), &q.AssetIDs)
+		_ = json.Unmarshal([]byte(affectedJSON), &q.AffectedURLs)
 		out[nid] = q
 	}
 	return out, rows.Err()

@@ -25,6 +25,8 @@ func TestPatchFindingValidatesEveryFieldBeforeWriting(t *testing.T) {
 		{"valid status, bad report_state", `{"status":"confirmed","report_state":"bogus"}`},
 		{"valid report_state, bad severity", `{"report_state":"submitted","severity":"bogus"}`},
 		{"valid status, NUL in name", `{"status":"confirmed","name":"a\u0000b"}`},
+		{"valid status, bad affected_urls", `{"status":"confirmed","affected_urls":["not-a-url"]}`},
+		{"valid status, credential affected_urls", `{"status":"confirmed","affected_urls":["https://user:pass@app.example.test/a"]}`},
 		{"valid severity, NUL in vulnclass", `{"severity":"high","vulnclass":"xss\u0000"}`},
 	}
 	for _, tc := range cases {

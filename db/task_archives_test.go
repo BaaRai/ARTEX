@@ -667,6 +667,23 @@ func TestFillArchiveDefaults(t *testing.T) {
 		}
 	}
 
+	// Archives written before affected_urls existed restore with an empty list;
+	// a populated list is preserved.
+	raw = json.RawMessage(`[{"id":1},{"id":2,"affected_urls":null},{"id":3,"affected_urls":["https://app.example.test/a"]}]`)
+	out, err = fillArchiveDefaults("findings", raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(out, &rows); err != nil {
+		t.Fatal(err)
+	}
+	urlsWant := []string{`[]`, `[]`, `["https://app.example.test/a"]`}
+	for i, row := range rows {
+		if string(row["affected_urls"]) != urlsWant[i] {
+			t.Fatalf("row %d affected_urls=%s, want %s", i, row["affected_urls"], urlsWant[i])
+		}
+	}
+
 	// Side memory keeps its own default, and other tables pass through.
 	out, err = fillArchiveDefaults("side_question_sessions", json.RawMessage(`[{"id":1}]`))
 	if err != nil || !strings.Contains(string(out), `"memory":{}`) {

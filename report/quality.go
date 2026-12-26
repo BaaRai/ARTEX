@@ -29,6 +29,7 @@ type Quality struct {
 	VerificationNote      string
 	ConfidenceRationale   string
 	Counterevidence       string
+	AffectedURLs          []string
 	TrafficCount          int
 	RecordID              int64  // standalone findings-table id; 0 = no row
 	Report                string // reporter-written detailed report body (Markdown)
@@ -77,11 +78,26 @@ func qualityFromRows(nodeID int64, rows map[int64]db.FindingQuality) Quality {
 		VerificationNote:      q.VerificationNote,
 		ConfidenceRationale:   q.ConfidenceRationale,
 		Counterevidence:       q.Counterevidence,
+		AffectedURLs:          q.AffectedURLs,
 		TrafficCount:          q.TrafficCount,
 		RecordID:              q.ID,
 		Report:                q.Report,
 		EvidenceVersion:       q.EvidenceVersion,
 		ReportEvidenceVersion: q.ReportEvidenceVersion,
+	}
+}
+
+// writeAffectedURLs renders the structured affected URL list as one metadata
+// bullet with a nested item per URL. It is shared by the findings exports and
+// the task report so both list the same URLs. Backticks are neutralized inside
+// the code span so a URL cannot close it early.
+func writeAffectedURLs(b *strings.Builder, urls []string) {
+	if len(urls) == 0 {
+		return
+	}
+	b.WriteString("- **Affected URLs**:\n")
+	for _, u := range urls {
+		fmt.Fprintf(b, "  - `%s`\n", strings.ReplaceAll(u, "`", "%60"))
 	}
 }
 
@@ -93,6 +109,7 @@ func qualityFromDBFinding(f *db.DBFinding) Quality {
 		VerificationNote:      f.VerificationNote,
 		ConfidenceRationale:   f.ConfidenceRationale,
 		Counterevidence:       f.Counterevidence,
+		AffectedURLs:          f.AffectedURLs,
 		TrafficCount:          f.TrafficCount,
 		RecordID:              f.ID,
 		Report:                f.Report,
