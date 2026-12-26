@@ -121,6 +121,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
+- **An allow-listed model endpoint on the OrbStack host is accepted.** OrbStack resolves `host.docker.internal` to `0.250.250.254`, inside `0.0.0.0/8`, so the model URL guard refused it even when its `host:port` was in `ARTEX_LLM_PRIVATE_ENDPOINTS`. That one address is now allowed for listed endpoints; the rest of the range stays refused.
+
 - **A command that is stopped as it starts no longer goes on without its launcher.** `artex-exec-wrap` listened for SIGTERM only after it had started the command, so a stop in the first milliseconds ended the launcher alone and left the command of `Bash`, or the interpreter of `py_exec`, running in the container. It now listens before the start and stops the command as soon as it runs. The change needs a rebuilt worker image.
 
 - **A finished worker no longer leaves a slot idle until the next heartbeat.** In quiet mode the planner skipped the round after a finished worker as long as another one was running, so a free worker could wait up to 10 minutes. The round now runs when a worker is free and no intent is ready for it, or when the finished intent recorded a new fact or finding.
