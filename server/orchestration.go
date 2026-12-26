@@ -636,6 +636,7 @@ func (s *Server) seedOrchestrationTools() {
 	s.seedWorkerReadbackRebind()   // repairs an old migration's wrong removal: re-binds search_all_worker_traces/get_worker_trace/node_detail back onto worker (one-time)
 	s.seedTaskCredentialBindings() // save/list_task_credential onto worker + pentest (one-time, #3)
 	s.healListTaskCredentialsSchema()
+	s.healToolSchemaRequired()
 	s.seedAutoReportFindingBinding()
 	s.unbindGoalMetDefault()
 	s.reseedGoalsPrompt()             // goals prompt gains the "extract operation constraints" step → old DBs append a new default version (one-time)
@@ -1190,6 +1191,14 @@ func (s *Server) seedTaskCredentialBindings() {
 func (s *Server) healListTaskCredentialsSchema() {
 	if _, err := s.m.pg.Exec(`UPDATE tools SET schema = schema - 'required', updated_at=now() WHERE key='list_task_credentials' AND schema->'required' = '[""]'::jsonb`); err != nil {
 		log.Printf("[tools] heal list_task_credentials schema failed: %v", err)
+	}
+}
+
+// One malformed tool can invalidate a whole model request. Repair old rows
+// with the same required-name rule used for new writes.
+func (s *Server) healToolSchemaRequired() {
+	if err := s.m.pg.HealToolSchemaRequired(); err != nil {
+		log.Printf("[tools] heal tool schema required failed: %v", err)
 	}
 }
 
