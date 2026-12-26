@@ -225,6 +225,9 @@ type ToolSet struct {
 	// Wired for the main agent + cross-task orchestration; nil elsewhere → falls back
 	// to the bare notify.
 	notifyHint func(origin string, texts []string)
+	// resetFrontierGate, if set, clears the planner's in-memory completeness-gate
+	// state after a credential write (mirrors the credential HTTP handlers).
+	resetFrontierGate func()
 }
 
 // SetNotifyGoal wires the goal-add trigger callback (see ToolSet.notifyGoal). Set only
@@ -239,6 +242,10 @@ func (t *ToolSet) SetNotifyHint(fn func(string, []string)) { t.notifyHint = fn }
 // SetResumeTask wires the task-revive callback (see ToolSet.resumeTask). Set only by
 // the main-agent chat, so runtime-added goals can pull a finished task back to running.
 func (t *ToolSet) SetResumeTask(fn func()) { t.resumeTask = fn }
+
+// SetResetFrontierGate wires the task-scoped completeness-gate reset used after
+// credential changes, matching the credential HTTP handlers.
+func (t *ToolSet) SetResetFrontierGate(fn func()) { t.resetFrontierGate = fn }
 
 // SetNotify wires the planner-wake callback (see ToolSet.notify). Set by callers
 // that hold the task handle (main-agent chat, cross-task orchestration).

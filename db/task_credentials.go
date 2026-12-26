@@ -36,6 +36,11 @@ type TaskCredentialInput struct {
 	Password string
 	Source   string
 	Note     string
+	// PreserveSource keeps the stored row's source when an update targets an
+	// existing account (main-agent operator updates), while a new row still takes
+	// Source. Worker writes leave it false so a guessed password can never promote
+	// an agent-recorded account into a predefined operator account.
+	PreserveSource bool
 }
 
 var ErrTaskCredentialInvalid = errors.New("credential domain and username are required")
@@ -105,11 +110,11 @@ func upsertTaskCredential(ctx context.Context, q sqlExecQuerier, taskID int64, i
 		VALUES ($1, $2, $3, $4, $5, $6)
 		ON CONFLICT (task_id, domain, username) DO UPDATE
 		SET password = EXCLUDED.password,
-		    source   = EXCLUDED.source,
+		    source   = CASE WHEN $7 THEN task_credentials.source ELSE EXCLUDED.source END,
 		    note     = CASE WHEN EXCLUDED.note = '' THEN task_credentials.note ELSE EXCLUDED.note END,
 		    updated_at = now()
 		RETURNING id, task_id, domain, username, password, source, note, created_at, updated_at`,
-		taskID, in.Domain, in.Username, pass, in.Source, in.Note).
+		taskID, in.Domain, in.Username, pass, in.Source, in.Note, in.PreserveSource).
 		Scan(&c.ID, &c.TaskID, &c.Domain, &c.Username, &c.Password, &c.Source, &c.Note, &c.CreatedAt, &c.UpdatedAt)
 	c.Password = in.Password
 	return c, err

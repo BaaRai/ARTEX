@@ -850,6 +850,10 @@ func (t *ToolSet) MainAgentTools() []actool.CoreTool {
 		// asset management (handlers guard nil store internally)
 		t.insertAssets(), t.addCompanyScope(), t.listAssets(),
 		t.addFinding(), t.recordFact(),
+		// Task credentials: the human-facing agent can inspect and update a saved
+		// account's secret/note directly (for example when an operator reports a
+		// refreshed or expired token), without dispatching a worker intent.
+		t.saveTaskCredential(), t.listTaskCredentials(),
 		t.addTaskScope(),
 		// list_untested_assets: query untested assets in this task's scope on demand
 		// (by type + paginated), and decide on supplementary testing yourself.

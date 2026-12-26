@@ -632,9 +632,10 @@ func (s *Server) seedOrchestrationTools() {
 	s.seedPlannerDefaultBindings()
 	s.seedPlannerListAssetsBinding()
 	s.seedCompanyScopeRebind()
-	s.seedWorkerReadToolsUnbind()  // list_facts/list_companies/list_worker_traces unbound from worker's defaults (one-time)
-	s.seedWorkerReadbackRebind()   // repairs an old migration's wrong removal: re-binds search_all_worker_traces/get_worker_trace/node_detail back onto worker (one-time)
-	s.seedTaskCredentialBindings() // save/list_task_credential onto worker + pentest (one-time, #3)
+	s.seedWorkerReadToolsUnbind()           // list_facts/list_companies/list_worker_traces unbound from worker's defaults (one-time)
+	s.seedWorkerReadbackRebind()            // repairs an old migration's wrong removal: re-binds search_all_worker_traces/get_worker_trace/node_detail back onto worker (one-time)
+	s.seedTaskCredentialBindings()          // save/list_task_credential onto worker + pentest (one-time, #3)
+	s.seedMainAgentTaskCredentialBindings() // let the human-facing agent update saved credentials directly
 	s.healListTaskCredentialsSchema()
 	s.seedAutoReportFindingBinding()
 	s.unbindGoalMetDefault()
@@ -1178,6 +1179,27 @@ func (s *Server) seedTaskCredentialBindings() {
 		}
 	}
 	_ = s.m.pg.SetSetting(flag, "true")
+}
+
+// seedMainAgentTaskCredentialBindings binds the task-credential tools onto the
+// human-facing mainagent ONCE. Fresh databases get mainagent from
+// BuiltinToolSeeds (MainAgentTools); existing databases seeded before that
+// still need this backfill, guarded by its own flag so a later operator unbind
+// is not overwritten.
+func (s *Server) seedMainAgentTaskCredentialBindings() {
+	const flag = "task_credential_mainagent_binding_v1"
+	v, _, err := s.m.pg.GetSetting(flag)
+	if err != nil {
+		log.Printf("[mainagent] task-credential binding flag read failed: %v", err)
+		return // uncertain prior state: do not restore a binding the operator may have removed
+	}
+	if v == "true" {
+		return
+	}
+	if err := s.m.pg.AddAgentToToolBindingWithSetting("mainagent", []string{"save_task_credential", "list_task_credentials"}, flag, "true"); err != nil {
+		log.Printf("[mainagent] task-credential default binding failed: %v", err)
+		return // flag not set; retried on next startup
+	}
 }
 
 // healListTaskCredentialsSchema repairs the list_task_credentials row seeded by
