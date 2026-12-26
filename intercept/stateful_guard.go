@@ -863,7 +863,7 @@ func httpieArgsMutating(prog string, rest []callWord) (mutating bool, localOnlyM
 	endOfOptions := false
 	for i := 0; i < len(rest); i++ {
 		w := rest[i]
-		if endOfOptions || !w.Literal {
+		if endOfOptions || !w.Literal || w.envExpands {
 			// A word built at run time still occupies a positional slot, so
 			// a literal item after it is not read as the method or URL.
 			positionals = append(positionals, w)
@@ -915,7 +915,7 @@ func httpieArgsMutating(prog string, rest []callWord) (mutating bool, localOnlyM
 	}
 
 	items := positionals
-	if len(positionals) >= 2 && positionals[0].Literal {
+	if len(positionals) >= 2 && positionals[0].Literal && !positionals[0].envExpands {
 		if isMutatingHTTPMethod(positionals[0].Value) {
 			return true, localOnly()
 		}
@@ -941,7 +941,7 @@ func httpieArgsMutating(prog string, rest []callWord) (mutating bool, localOnlyM
 		return true, false
 	}
 	for _, item := range items {
-		if item.Literal {
+		if item.Literal && !item.envExpands {
 			if httpieDataItem(item.Value) {
 				return true, false
 			}
@@ -970,10 +970,13 @@ func httpieArgsMutating(prog string, rest []callWord) (mutating bool, localOnlyM
 // JSON body item count:=3, while Authorization:"Bearer $TOKEN" keeps
 // its fixed header prefix.
 func httpieExpandedItemClearlyNonBody(item callWord) bool {
-	if item.word == nil {
-		return false
+	tok := item.Value
+	if !item.envExpands {
+		if item.word == nil {
+			return false
+		}
+		tok = renderWordUnquotedShallow(item.word)
 	}
-	tok := renderWordUnquotedShallow(item.word)
 	for i := 0; i < len(tok); i++ {
 		switch tok[i] {
 		case '\\':
@@ -1916,8 +1919,9 @@ func envSplitStringWords(args []callWord) (words []callWord, ok bool) {
 }
 
 // splitStringWords splits text by the rules of GNU env -S. They differ from the
-// shell's: operators are plain text, \_ is a blank, \c drops the rest and a #
-// that starts a word begins a comment. A word env expands ${NAME} in is not
+// shell's: operators are plain text, \_ is a blank, \n and the like are
+// characters of the word, \c drops the rest and a # that starts a word begins a
+// comment. A word env expands ${NAME} in is not
 // literal, except one with blanks: that is a payload such as sh -c's, which has
 // to stay readable.
 func splitStringWords(text string) []callWord {
@@ -1928,7 +1932,7 @@ func splitStringWords(text string) []callWord {
 		if inWord {
 			v := sb.String()
 			literal := !expands || strings.ContainsAny(v, " \t\n")
-			words = append(words, callWord{Value: v, Literal: literal, AssignLike: hasAssignPrefix(v)})
+			words = append(words, callWord{Value: v, Literal: literal, AssignLike: hasAssignPrefix(v), envExpands: expands})
 		}
 		sb.Reset()
 		inWord, expands = false, false
@@ -1944,13 +1948,13 @@ func splitStringWords(text string) []callWord {
 			case quote == '\'' && e != '\\' && e != '\'':
 				sb.WriteByte('\\')
 				sb.WriteByte(e)
-			case quote == 0 && strings.IndexByte("_fnrtv", e) >= 0:
+			case quote == 0 && e == '_':
 				flush()
 				continue
 			case quote == 0 && e == 'c':
 				flush()
 				return words
-			case quote == '"' && strings.IndexByte("_fnrtv", e) >= 0:
+			case strings.IndexByte("_fnrtv", e) >= 0:
 				sb.WriteByte(" \f\n\r\t\v"[strings.IndexByte("_fnrtv", e)])
 			default:
 				sb.WriteByte(e)

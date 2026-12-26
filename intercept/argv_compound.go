@@ -34,6 +34,7 @@ type callWord struct {
 	Value      string
 	Literal    bool
 	AssignLike bool
+	envExpands bool         // env -S expands a ${NAME} in the word; Value keeps the reference
 	word       *syntax.Word // the parsed word; nil for a word the matcher made up
 }
 
