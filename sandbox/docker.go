@@ -1521,8 +1521,13 @@ func writeCaptureFileIn(dir, name, tmpPattern string, data []byte) error {
 		return err
 	}
 	path := filepath.Join(dir, name)
+	// Reuse the file only when it is a regular file (not a symlink) with the
+	// right mode; a matching file whose mode the worker cannot read is replaced
+	// through the temp-file path below, which also repairs the mode.
 	if cur, err := os.ReadFile(path); err == nil && string(cur) == string(data) {
-		return nil
+		if info, lerr := os.Lstat(path); lerr == nil && info.Mode().IsRegular() && info.Mode().Perm() == 0o644 {
+			return nil
+		}
 	}
 	tmp, err := os.CreateTemp(dir, tmpPattern)
 	if err != nil {

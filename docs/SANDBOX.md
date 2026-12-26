@@ -460,8 +460,10 @@ profile; only task env and the panel's ambient env drop it. An upgraded runner a
 existing capture directory on the next command even when `ca.pem` is unchanged; if it cannot
 write the file, chained commands for that task are refused instead of running without the
 config. The worker image ships `wget` from this release on: task workers created before the
-upgrade keep the old image until they are replaced (a task stop/restart or worker recreation), so
-`wget` is only available there after that. Turning capture on or off recreates the task's egress proxy (not the worker),
+upgrade keep the old image until the worker container is recreated (a command timeout or error
+removes it so the next command starts a new one, and deleting the task removes it; a task stop or
+restart alone keeps the worker when its processes were stopped successfully), so `wget` is only
+available there after that. Turning capture on or off recreates the task's egress proxy (not the worker),
 and so does a new capture token (a panel restart): until the task's next command recreates it, a
 chained proxy that still holds the old token is refused by the recording proxy (`407`, a `502` for
 the worker).

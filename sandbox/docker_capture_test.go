@@ -443,6 +443,41 @@ func TestWriteCaptureFileReportsErrorAndCleansUp(t *testing.T) {
 		t.Fatalf("temp file left behind after failed write: %s", entryNames(entries))
 	}
 }
+
+// A capture file whose content already matches but whose mode the worker cannot
+// read is rewritten (and so repaired to 0644) instead of left broken.
+func TestWriteCaptureFileRepairsMode(t *testing.T) {
+	f := &captureDocker{}
+	b, au := newCaptureBackend(t, f, "artex:8788")
+	ca, _ := testCert(t, true)
+	if err := b.writeCaptureCA("t8", ca); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(au, "_capture-ca", "t8")
+	for _, name := range []string{"ca.pem", "wgetrc"} {
+		path := filepath.Join(dir, name)
+		if err := os.Chmod(path, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := b.writeCaptureCA("t8", ca); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"ca.pem", "wgetrc"} {
+		fi, err := os.Stat(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi.Mode().Perm() != 0o644 {
+			t.Fatalf("%s mode = %v after rewrite, want 0644", name, fi.Mode().Perm())
+		}
+	}
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 2 {
+		t.Fatalf("capture dir holds %v, want only ca.pem and wgetrc", entryNames(entries))
+	}
+}
+
 func hasEntry(entries []os.DirEntry, name string) bool {
 	for _, e := range entries {
 		if e.Name() == name {
