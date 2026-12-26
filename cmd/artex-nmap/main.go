@@ -26,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/netip"
 	"net/url"
@@ -198,7 +199,7 @@ func parseArgs(args []string, top []int) (*options, error) {
 				return nil, err
 			}
 			r, err := strconv.ParseFloat(v, 64)
-			if err != nil || r <= 0 || r > 1e6 {
+			if err != nil || math.IsNaN(r) || math.IsInf(r, 0) || r <= 0 || r > 1e6 {
 				return nil, fmt.Errorf("invalid --max-rate %q", v)
 			}
 			o.maxRate = r
