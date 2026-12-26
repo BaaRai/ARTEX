@@ -547,7 +547,7 @@ func workerSearchNotice(body string, tools []actool.CoreTool) string {
 	return missingSearchHints(body,
 		searchHint{"confined Grep tool", prefer},
 		searchHint{scope, scope + "."},
-		searchHint{text: `Use relative paths or "." here. The shared directory of the task is ../shared: pass it as path. The task root, other intent directories and spill files stored outside this directory are out of scope.`},
+		searchHint{text: `Use relative paths or "." here. The shared directory of the task is ../shared: pass it as path. ` + spillReadHint + ` The task root, other intent directories and spill files of other tasks are out of scope.`},
 		searchHint{"head_limit/offset", "Page with head_limit/offset."},
 		searchHint{"only to a reported offset", "Advance only to a reported offset."},
 		searchHint{text: limits},
@@ -692,6 +692,7 @@ func renderWorkerGraphOverview(data map[string]any, env dataEnvelope) string {
 	delete(data, "host_cooldowns")
 	delete(data, "host_budget")
 	delete(data, "source_exposure")
+	delete(data, "attack_state") // hostStateBlock gives the part about its hosts
 	if digests, ok := data["cold_digests"].([]map[string]any); ok {
 		for _, digest := range digests {
 			if body, ok := digest["body"].(string); ok && len([]rune(body)) > 300 {
@@ -850,6 +851,13 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		}
 	}
 	overview += deadEndsBlock(ts, workerEnv)
+	if state := tsx.hostStateBlock(ctx, intent, workerEnv); state != "" {
+		if strings.TrimSpace(overview) == "" {
+			overview = workerEnv.intro() + state
+		} else {
+			overview += state
+		}
+	}
 	staticPart, dynamicTail := workerSystemParts(w.proxyAddr, w.proxyCACert, w.workDir, runDir)
 	staticPart += workerSearchNotice(staticPart, tools)
 	dynamicTail += toolAvailabilityBlock(ctx)

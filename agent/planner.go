@@ -626,7 +626,7 @@ func plannerSituationalWithMode(evs []TriggerEvent, look triggerLookup, data map
 // plannerDefaultTools is defaultTools with the confined Grep description
 // exposed to the planner, without the tools its role never allows. The planner's
 // file tools are rooted in the task's main directory, not the task root or worker
-// intent directories.
+// intent directories. Read, LS and Grep also open the task's spill directory.
 func plannerDefaultTools(base string) []actool.CoreTool {
 	tools := slices.DeleteFunc(defaultTools(base), func(tool actool.CoreTool) bool { return plannerNeverUses(tool.Name()) })
 	for _, tool := range tools {
@@ -660,7 +660,7 @@ func plannerSearchNotice(body string, tools []actool.CoreTool) string {
 	}
 	return missingSearchHints(body,
 		searchHint{scope, scope + "."},
-		searchHint{text: `Use relative paths or "." here. The task root, worker intent directories and spill files stored outside this directory are out of scope.`},
+		searchHint{text: `Use relative paths or "." here. ` + spillReadHint + ` The task root, worker intent directories and spill files of other tasks are out of scope.`},
 		searchHint{text: shell}, searchHint{text: history})
 }
 
@@ -742,7 +742,7 @@ func plannerSystem(goal, dataDir, workDir string) string {
 
 func plannerSystemWithMode(goal, dataDir, workDir string, compact bool) string {
 	body := renderSystem("planner", plannerDefaultTmpl, PlannerVars{Goal: goal, DataDir: dataDir, Now: nowStr()})
-	return body + plannerCompactSystemNote(compact) + untrustedDataRules + plannerPlatformVoiceRule + plannerUnlockedChainsRule + plannerHistoryReadsRule + artifactSpec(workDir) + noiseProfileBlock()
+	return body + plannerCompactSystemNote(compact) + untrustedDataRules + plannerPlatformVoiceRule + plannerUnlockedChainsRule + plannerAttackStateRule + plannerHistoryReadsRule + artifactSpec(workDir) + noiseProfileBlock()
 }
 
 // Plan runs one planning round. emit, if non-nil, receives the planner's execution
