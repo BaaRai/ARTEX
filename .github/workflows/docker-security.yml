@@ -1,0 +1,54 @@
+name: docker-security
+
+# Runtime container-hardening gate (PR-DK-08 slice 2, DK08-S2). Builds the
+# real images, brings the stack up, creates a live per-task worker through
+# the runner API, and asserts the security controls are enforced by Docker at
+# runtime — not just declared in Compose/Go specs — including a controlled
+# UDP-egress denial test against a canary on a dedicated test network.
+#
+# Complements docker-platforms.yml (DK-07): that workflow proves deployment
+# compatibility; this one proves the security boundary. Both run the real
+# image builds, so they overlap in setup cost by design — a security
+# regression must fail even if deployment still "works".
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'tests/docker/**'
+      - 'sandbox/**'
+      - 'docker-compose*.y*ml'
+      - 'Dockerfile*'
+      - 'egress-guard/**'
+      - '.github/workflows/docker-security.yml'
+  pull_request:
+    paths:
+      - 'tests/docker/**'
+      - 'sandbox/**'
+      - 'docker-compose*.y*ml'
+      - 'Dockerfile*'
+      - 'egress-guard/**'
+      - '.github/workflows/docker-security.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  linux-amd64:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: runtime hardening assertions
+        run: bash tests/docker/runtime-hardening.sh
+
+  linux-arm64:
+    # Native ARM64 runner: worker/proxy images must build AND enforce the
+    # same runtime controls on arm64, not merely cross-compile.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: runtime hardening assertions (arm64)
+        run: bash tests/docker/runtime-hardening.sh
