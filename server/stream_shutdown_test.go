@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -38,7 +39,7 @@ func shutdownWithOpenStream(t *testing.T, s *Server, stop context.CancelFunc, h 
 		t.Fatalf("GET %s: status %d body=%s", target, resp.StatusCode, body)
 	}
 	stop()
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	return srv.Config.Shutdown(ctx)
 }
@@ -63,6 +64,22 @@ func TestOpenStreamsDoNotBlockShutdown(t *testing.T) {
 				t.Errorf("shutdown with the stream open: %v", err)
 			}
 		})
+	}
+}
+
+// A client that stops reading blocks the handler inside a write, where it cannot see
+// that the server stops.
+func TestStalledStreamDoesNotBlockShutdown(t *testing.T) {
+	sink := &logSinkT{cap: 64}
+	for range sink.cap {
+		sink.add(LogLine{Text: strings.Repeat("x", 1<<20)}) // more than the socket buffers hold
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	s := &Server{ctx: ctx, jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: newMemSessions()}
+	h := func(w http.ResponseWriter, r *http.Request) { s.streamLogsFrom(w, r, sink) }
+	if err := shutdownWithOpenStream(t, s, stop, h, "/api/logs/stream"); err != nil {
+		t.Errorf("shutdown with a client that does not read: %v", err)
 	}
 }
 

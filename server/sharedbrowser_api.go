@@ -163,6 +163,7 @@ func (s *Server) browserStream(w http.ResponseWriter, r *http.Request) {
 	}
 	// A long-lived stream must not be cut by the server's write timeout.
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
+	defer s.endWritesOnStop(w)()
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")

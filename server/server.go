@@ -4353,6 +4353,15 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 	s.streamLogsFrom(w, r, logSink)
 }
 
+// endWritesOnStop makes the writes of a stream fail shortly after the server stops.
+// A client that no longer reads blocks them, and http.Server.Shutdown waits for the
+// handler. The second lets the other clients get the end of the stream.
+func (s *Server) endWritesOnStop(w http.ResponseWriter) (release func() bool) {
+	return context.AfterFunc(s.ctx, func() {
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(time.Second))
+	})
+}
+
 func (s *Server) streamLogsFrom(w http.ResponseWriter, r *http.Request, sink *logSinkT) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -4374,6 +4383,7 @@ func (s *Server) streamLogsFrom(w http.ResponseWriter, r *http.Request, sink *lo
 	// always leaves a wake-up. The cursor filters any overlap with the replay.
 	ch, unsub := sink.subscribe()
 	defer unsub()
+	defer s.endWritesOnStop(w)()
 	ctx := r.Context()
 	sendRecent := func(tail, batch int) bool {
 		for {
@@ -4470,6 +4480,7 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 	// id was already replayed.
 	ch, unsub := s.engine.Broadcaster().Subscribe(t.ID)
 	defer unsub()
+	defer s.endWritesOnStop(w)()
 
 	// Open the stream before the history replay below, which runs DB queries:
 	// until the first bytes arrive the client keeps showing "Reconnecting".
