@@ -2020,6 +2020,38 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     });
     return { updated, missing, results };
   }
+  if (path === "/exploration/findings/bulk-delete" && m === "POST") {
+    const ids: { numeric: number; requestId: string }[] = [];
+    const seen = new Set<number>();
+    if (Array.isArray(b.ids)) {
+      for (const raw of b.ids) {
+        const requestId = String(raw).trim();
+        const fixtureMatch = /^f-(\d+)$/.exec(requestId);
+        const numeric = Number(fixtureMatch?.[1] ?? requestId);
+        if (!Number.isSafeInteger(numeric) || numeric <= 0 || seen.has(numeric)) continue;
+        seen.add(numeric);
+        ids.push({ numeric, requestId });
+      }
+    }
+    if (ids.length === 0) throw new ApiError("no finding ids", 400);
+    if (ids.length > 500) throw new ApiError("too many finding ids: max 500", 400);
+    let deleted = 0;
+    let missing = 0;
+    const results = ids.map(({ numeric, requestId }) => {
+      const index = mockFindings.findIndex((item) => {
+        const fixtureMatch = /^f-(\d+)$/.exec(String(item.id));
+        return Number(fixtureMatch?.[1] ?? item.id) === numeric;
+      });
+      if (index < 0) {
+        missing++;
+        return { id: requestId, found: false };
+      }
+      const [finding] = mockFindings.splice(index, 1);
+      deleted++;
+      return { id: finding.id, found: true };
+    });
+    return { deleted, missing, results };
+  }
   if (path === "/exploration/findings/asset-tree") {
     const list = mockApplyAssetScope(mockFilterFindings(q), null);
     return { nodes: mockBuildAssetTree(list), finding_total: list.length, truncated: false };

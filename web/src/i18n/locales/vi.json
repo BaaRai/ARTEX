@@ -3007,6 +3007,8 @@
   "Fact IDs": "ID dữ kiện",
   "View the full value in Raw.": "Xem giá trị đầy đủ ở chế độ thô.",
   "PoE L{level}": "PoE cấp {level}",
+  "Delete {count} selected findings?": "Xóa {count} phát hiện đã chọn?",
+  "The selected findings will be permanently deleted and removed from the findings list, task findings tabs, and exploration graphs. This action cannot be undone.": "Các phát hiện đã chọn sẽ bị xóa vĩnh viễn và bị loại khỏi danh sách phát hiện, các tab phát hiện của tác vụ và biểu đồ khám phá. Không thể hoàn tác hành động này.",
   "Request timeout (seconds)": "Thời gian chờ yêu cầu (giây)",
   "0 inherits the server settings for response headers and idle reads. A positive value sets each timeout separately to that many seconds (600 = 10 minutes). Use -1 to disable both. Connection tests also have a 30-second cap.": "Nhập 0 để dùng thời gian chờ tiêu đề phản hồi và dữ liệu của máy chủ. Số dương đặt riêng mỗi giới hạn theo số giây đó (600 = 10 phút). Nhập -1 để tắt cả hai. Kiểm tra kết nối còn có giới hạn 30 giây.",
   "Draft connection succeeded · {latency}ms · {model}": "Kết nối thành công với cấu hình nháp · {latency} ms · {model}",

@@ -3007,6 +3007,8 @@
   "Fact IDs": "事實 ID",
   "View the full value in Raw.": "切換至原始檢視以查看完整內容。",
   "PoE L{level}": "PoE 等級 {level}",
+  "Delete {count} selected findings?": "刪除所選的 {count} 項發現？",
+  "The selected findings will be permanently deleted and removed from the findings list, task findings tabs, and exploration graphs. This action cannot be undone.": "所選發現將永久刪除，並從發現清單、任務的發現標籤頁和探索圖表中移除。此操作無法復原。",
   "Request timeout (seconds)": "請求逾時（秒）",
   "0 inherits the server settings for response headers and idle reads. A positive value sets each timeout separately to that many seconds (600 = 10 minutes). Use -1 to disable both. Connection tests also have a 30-second cap.": "填 0 沿用伺服器的回應標頭和閒置讀取逾時設定。填正數可分別限制這兩段等候時間，例如填 600 表示各 10 分鐘。填 -1 停用兩項逾時限制。測試連線另有 30 秒上限。",
   "Draft connection succeeded · {latency}ms · {model}": "草稿設定連線成功 · {latency} 毫秒 · {model}",

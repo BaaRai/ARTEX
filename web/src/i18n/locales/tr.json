@@ -3007,6 +3007,8 @@
   "Fact IDs": "Olgu kimlikleri",
   "View the full value in Raw.": "Değerin tamamını ham görünümde inceleyin.",
   "PoE L{level}": "PoE düzeyi {level}",
+  "Delete {count} selected findings?": "Seçili {count} bulgu silinsin mi?",
+  "The selected findings will be permanently deleted and removed from the findings list, task findings tabs, and exploration graphs. This action cannot be undone.": "Seçili bulgular kalıcı olarak silinecek ve bulgular listesinden, görev bulguları sekmelerinden ve keşif grafiklerinden kaldırılacaktır. Bu işlem geri alınamaz.",
   "Request timeout (seconds)": "İstek zaman aşımı (saniye)",
   "0 inherits the server settings for response headers and idle reads. A positive value sets each timeout separately to that many seconds (600 = 10 minutes). Use -1 to disable both. Connection tests also have a 30-second cap.": "Yanıt başlıkları ve boşta okuma için sunucu ayarlarını kullanmak üzere 0 girin. Pozitif değer her iki süreyi de saniye olarak belirler (600 = 10 dakika). İki zaman aşımını da kapatmak için -1 girin. Bağlantı testi ayrıca 30 saniye ile sınırlıdır.",
   "Draft connection succeeded · {latency}ms · {model}": "Taslak bağlantısı başarılı · {latency} ms · {model}",

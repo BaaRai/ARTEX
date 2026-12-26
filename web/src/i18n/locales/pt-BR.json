@@ -3007,6 +3007,8 @@
   "Fact IDs": "IDs de fatos",
   "View the full value in Raw.": "Confira o valor completo na visualização bruta.",
   "PoE L{level}": "PoE N{level}",
+  "Delete {count} selected findings?": "Excluir {count} achados selecionados?",
+  "The selected findings will be permanently deleted and removed from the findings list, task findings tabs, and exploration graphs. This action cannot be undone.": "Os achados selecionados serão excluídos permanentemente e removidos da lista de achados, das abas de achados das tarefas e dos gráficos de exploração. Esta ação não pode ser desfeita.",
   "Request timeout (seconds)": "Tempo limite da requisição (segundos)",
   "0 inherits the server settings for response headers and idle reads. A positive value sets each timeout separately to that many seconds (600 = 10 minutes). Use -1 to disable both. Connection tests also have a 30-second cap.": "Use 0 para herdar os limites do servidor para cabeçalhos e leituras. Um valor positivo define cada limite em segundos (600 = 10 minutos). Use -1 para desativar os dois limites. O teste de conexão também tem limite de 30 segundos.",
   "Draft connection succeeded · {latency}ms · {model}": "Conexão com o rascunho bem-sucedida · {latency} ms · {model}",

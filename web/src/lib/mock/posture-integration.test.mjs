@@ -14,7 +14,7 @@ globalThis.Event = class {
   }
 };
 
-const { http, TARGET_GATE_POSTURE_REFRESH_EVENT } = await import("../api.ts");
+const { api, http, TARGET_GATE_POSTURE_REFRESH_EVENT } = await import("../api.ts");
 const { getMockTargetGatePosture } = await import("./handler.ts");
 
 test("mock task mutations refresh truthful posture", async () => {
@@ -133,4 +133,60 @@ test("mock posture counts unfinished Turbo tasks independently of the gate", () 
   assert.equal(posture.turbo_unfinished_tasks, 2);
   assert.equal(posture.ungated_unfinished_tasks, 1);
   assert.equal(posture.explicit_opt_out_tasks, 1);
+});
+
+test("mock bulk finding delete rejects an empty list without mutating", async () => {
+  const before = structuredClone(await api.findings());
+
+  await assert.rejects(api.bulkDeleteFindings([]), (error) => {
+    assert.equal(error.status, 400);
+    assert.equal(error.message, "no finding ids");
+    return true;
+  });
+
+  assert.deepEqual(await api.findings(), before);
+});
+
+test("mock bulk finding delete rejects all non-positive ids without mutating", async () => {
+  const before = structuredClone(await api.findings());
+
+  await assert.rejects(api.bulkDeleteFindings(["0", "-1", "0"]), (error) => {
+    assert.equal(error.status, 400);
+    assert.equal(error.message, "no finding ids");
+    return true;
+  });
+
+  assert.deepEqual(await api.findings(), before);
+});
+
+test("mock bulk finding delete filters and deduplicates numerically while preserving fixture ids", async () => {
+  const response = await api.bulkDeleteFindings([" f-1 ", "1", "f-1", "0", "-1", "f-999", "999"]);
+
+  assert.equal(response.deleted, 1);
+  assert.equal(response.missing, 1);
+  assert.deepEqual(response.results, [
+    { id: "f-1", found: true },
+    { id: "f-999", found: false },
+  ]);
+  const findings = await api.findings();
+  assert.equal(
+    findings.some((finding) => finding.id === "f-1"),
+    false,
+  );
+});
+
+test("mock bulk finding delete rejects 501 distinct ids without mutating", async () => {
+  const ids = Array.from({ length: 501 }, (_, index) => String(index + 1));
+
+  await assert.rejects(api.bulkDeleteFindings(ids), (error) => {
+    assert.equal(error.status, 400);
+    assert.equal(error.message, "too many finding ids: max 500");
+    return true;
+  });
+
+  const findings = await api.findings();
+  assert.equal(
+    findings.some((finding) => finding.id === "f-2"),
+    true,
+  );
 });

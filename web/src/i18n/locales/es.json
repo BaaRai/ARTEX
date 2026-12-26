@@ -3007,6 +3007,8 @@
   "Fact IDs": "ID de hechos",
   "View the full value in Raw.": "Consulta el valor completo en la vista sin formato.",
   "PoE L{level}": "PoE N{level}",
+  "Delete {count} selected findings?": "¿Eliminar los {count} hallazgos seleccionados?",
+  "The selected findings will be permanently deleted and removed from the findings list, task findings tabs, and exploration graphs. This action cannot be undone.": "Los hallazgos seleccionados se eliminarán de forma permanente y se quitarán de la lista de hallazgos, de las pestañas de hallazgos de las tareas y de los grafos de exploración. Esta acción no se puede deshacer.",
   "Request timeout (seconds)": "Tiempo de espera de la solicitud (segundos)",
   "0 inherits the server settings for response headers and idle reads. A positive value sets each timeout separately to that many seconds (600 = 10 minutes). Use -1 to disable both. Connection tests also have a 30-second cap.": "Con 0 se heredan los tiempos de espera del servidor para las cabeceras de respuesta y la inactividad entre lecturas. Un valor positivo fija ese número de segundos para cada espera por separado (600 = 10 minutos). Usa -1 para desactivar ambos límites. Las pruebas de conexión tienen además un límite de 30 segundos.",
   "Draft connection succeeded · {latency}ms · {model}": "Conexión correcta con el borrador · {latency} ms · {model}",

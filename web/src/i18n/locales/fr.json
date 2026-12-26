@@ -3007,6 +3007,8 @@
   "Fact IDs": "Identifiants des faits",
   "View the full value in Raw.": "Passez en vue brute pour lire la valeur complète.",
   "PoE L{level}": "PoE niv. {level}",
+  "Delete {count} selected findings?": "Supprimer les {count} constats sélectionnés ?",
+  "The selected findings will be permanently deleted and removed from the findings list, task findings tabs, and exploration graphs. This action cannot be undone.": "Les constats sélectionnés seront définitivement supprimés et retirés de la liste des constats, des onglets de constats des tâches et des graphes d’exploration. Cette action est irréversible.",
   "Request timeout (seconds)": "Délai d'attente de la requête (secondes)",
   "0 inherits the server settings for response headers and idle reads. A positive value sets each timeout separately to that many seconds (600 = 10 minutes). Use -1 to disable both. Connection tests also have a 30-second cap.": "Saisissez 0 pour reprendre les délais du serveur pour les en-têtes et les lectures. Un nombre positif fixe chaque délai à cette durée en secondes (600 = 10 minutes). Saisissez -1 pour désactiver les deux délais. Le test de connexion est aussi limité à 30 secondes.",
   "Draft connection succeeded · {latency}ms · {model}": "Connexion réussie avec le brouillon · {latency} ms · {model}",
