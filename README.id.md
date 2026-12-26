@@ -374,7 +374,9 @@ worker tetap terbatas pada intent yang diklaimnya.
     `vulnerability.read`, `project.read`). Satu key hanya melihat satu workspace;
   - Di halaman **Asset Sync**, buka tab **OASM** lalu masukkan URL MCP
     (`http://<host>:6276/api/mcp`) dan key. Jika OASM berjalan di mesin yang sama dengan container
-    ARTEX, host-nya adalah `host.docker.internal`, bukan `localhost`;
+    ARTEX, host-nya adalah `host.docker.internal`, bukan `localhost`. Di Linux,
+    `docker-compose.ghcr.yml` tidak mendefinisikan nama itu: tambahkan
+    `extra_hosts: ["host.docker.internal:host-gateway"]` ke service `artex` di file override;
   - Pilih project atau target lalu sinkronkan. Repository dan host yang dinonaktifkan di OASM
     dilewati. Service tanpa respons HTTP disimpan sebagai `unknown`, karena OASM tidak menyimpan nama
     protokol;

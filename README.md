@@ -374,7 +374,9 @@ worker remains confined to the intent it claimed.
     `vulnerability.read`, `project.read`). A key sees one workspace;
   - On the **Asset Sync** page, open the **OASM** tab and enter the MCP URL
     (`http://<host>:6276/api/mcp`) and the key. When OASM runs on the same machine as the ARTEX
-    container, the host is `host.docker.internal`, not `localhost`;
+    container, the host is `host.docker.internal`, not `localhost`. On Linux,
+    `docker-compose.ghcr.yml` does not define that name: add
+    `extra_hosts: ["host.docker.internal:host-gateway"]` to the `artex` service in an override file;
   - Choose projects or targets and sync. Repositories and hosts disabled in OASM are left out.
     Services without an HTTP response are stored as `unknown`, because OASM keeps no protocol name;
   - A sync adds and updates assets. It deletes none, and it grants the sandbox no egress.
