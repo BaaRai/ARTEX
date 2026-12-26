@@ -102,7 +102,7 @@ func FrameTriggerData(content string) string {
 
 // overviewDerivedFields are the graph_overview keys whose content is derived
 // from agent or target text; renderOverviewSections frames each of them.
-var overviewDerivedFields = []string{"recent_facts", "finding_list", "cold_digests", "related_tasks", "planning_continuations", "capabilities_held", "capabilities_required", "capabilities_closed", "reassessment"}
+var overviewDerivedFields = []string{"recent_facts", "finding_list", "cold_digests", "related_tasks", "planning_continuations", "capabilities_held", "capabilities_required", "capabilities_closed"}
 
 // intentSummaryKeys are the graph_overview intent lists whose summary is written
 // by a planner: the structured fields stay in the plain JSON, every summary goes
@@ -201,7 +201,7 @@ func renderOverviewSections(data map[string]any, env dataEnvelope) string {
 				}
 			}
 			operator[k] = own
-		case "stagnation_warning", "unlocked_chains", "hypothesis_reassessment", "prior_falsified_claims", "prior_observed_deltas", "endpoint_state_digests", "host_cooldowns", "host_budget", "source_exposure", "attack_state":
+		case "stagnation_warning", "unlocked_chains", "hypothesis_reassessment", "prior_falsified_claims", "prior_observed_deltas", "endpoint_state_digests", "host_cooldowns", "host_budget", "source_exposure", "attack_state", "reassessment":
 			derived[k] = v
 		case "task_credentials":
 			cs, _ := v.([]map[string]any)
@@ -323,6 +323,9 @@ func renderOverviewSections(data map[string]any, env dataEnvelope) string {
 	}
 	if _, ok := derived["attack_state"]; ok {
 		fields = append(fields, "attack_state")
+	}
+	if _, ok := derived["reassessment"]; ok {
+		fields = append(fields, "reassessment")
 	}
 	if _, ok := derived["mutation_leases"]; ok {
 		fields = append(fields, "mutation_leases")

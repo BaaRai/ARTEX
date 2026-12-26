@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"sort"
 	"strconv"
@@ -70,6 +71,7 @@ type ReassessmentPlan struct {
 	Omitted            int                `json:"omitted"`
 	HintID             int64              `json:"hint_id,omitempty"`
 	GoalID             int64              `json:"goal_id,omitempty"`
+	OmittedNewAssetIDs []int64            `json:"omitted_new_asset_ids,omitempty"`
 	Items              []ReassessmentItem `json:"items"`
 }
 
@@ -107,54 +109,60 @@ func (s *AssetStore) LatestReassessmentPlan(taskID int64) (*ReassessmentPlan, er
 // DeliverReassessmentHint atomically creates the planner hint for the latest
 // saved plan, anchors it to the selected assets, creates an open goal when
 // requested for a goal-mode task, and records the handoff ids on the plan.
-// Repeating the call after a successful delivery is a no-op, while a failed
-// delivery leaves the plan pending so a retry can complete the handoff without
+// The returned booleans report inserts performed by this call, so callers
+// notify and revive only when this transaction actually created work. Repeating
+// the call after a successful delivery is a no-op, while a failed delivery
+// leaves the plan pending so a retry can complete the handoff without
 // rebuilding the candidate selection.
-func (s *AssetStore) DeliverReassessmentHint(taskID int64, text string, anchors []int64, goalText string) (*ReassessmentPlan, error) {
+func (s *AssetStore) DeliverReassessmentHint(taskID int64, text string, anchors []int64, goalText string, expectedRequestedAt time.Time) (*ReassessmentPlan, bool, bool, error) {
 	if s == nil || s.db == nil || taskID <= 0 {
-		return nil, ErrReassessmentInvalid
+		return nil, false, false, ErrReassessmentInvalid
 	}
 	text = strings.TrimSpace(text)
 	goalText = strings.TrimSpace(goalText)
 	if utf8.RuneCountInString(text) > 20000 || utf8.RuneCountInString(goalText) > 500 {
-		return nil, fmt.Errorf("%w: reassessment handoff text is too long", ErrReassessmentInvalid)
+		return nil, false, false, fmt.Errorf("%w: reassessment handoff text is too long", ErrReassessmentInvalid)
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
-		return nil, err
+		return nil, false, false, err
 	}
 	defer tx.Rollback() //nolint:errcheck
 	var expID int64
 	if err := tx.QueryRow(`SELECT COALESCE(exploration_id,0) FROM tasks WHERE id=$1 FOR UPDATE`, taskID).Scan(&expID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, fmt.Errorf("%w: task not found", ErrReassessmentInvalid)
+			return nil, false, false, fmt.Errorf("%w: task not found", ErrReassessmentInvalid)
 		}
-		return nil, err
+		return nil, false, false, err
 	}
 	if expID <= 0 {
-		return nil, fmt.Errorf("%w: task has no exploration", ErrReassessmentInvalid)
+		return nil, false, false, fmt.Errorf("%w: task has no exploration", ErrReassessmentInvalid)
 	}
 	var raw string
 	err = tx.QueryRow(`SELECT value FROM settings WHERE key=$1 FOR UPDATE`, reassessmentPlanKey(taskID)).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, fmt.Errorf("%w: no saved reassessment plan", ErrReassessmentInvalid)
+		return nil, false, false, fmt.Errorf("%w: no saved reassessment plan", ErrReassessmentInvalid)
 	}
 	if err != nil {
-		return nil, err
+		return nil, false, false, err
 	}
 	var plan ReassessmentPlan
 	if err := json.Unmarshal([]byte(raw), &plan); err != nil {
-		return nil, fmt.Errorf("%w: invalid saved reassessment plan", ErrReassessmentInvalid)
+		return nil, false, false, fmt.Errorf("%w: invalid saved reassessment plan", ErrReassessmentInvalid)
 	}
 	if plan.RequestedAt.IsZero() {
-		return nil, fmt.Errorf("%w: no saved reassessment plan", ErrReassessmentInvalid)
+		return nil, false, false, fmt.Errorf("%w: no saved reassessment plan", ErrReassessmentInvalid)
+	}
+	if !expectedRequestedAt.IsZero() && !plan.RequestedAt.Equal(expectedRequestedAt) {
+		return nil, false, false, fmt.Errorf("%w: reassessment plan changed before handoff", ErrReassessmentInvalid)
 	}
 	if plan.Items == nil {
 		plan.Items = []ReassessmentItem{}
 	}
 	if len(plan.Items) == 0 {
-		return &plan, tx.Commit()
+		return &plan, false, false, tx.Commit()
 	}
+	hintCreated, goalCreated := false, false
 	if plan.HintID == 0 {
 		clean := make([]int64, 0, len(anchors))
 		seen := map[int64]bool{}
@@ -166,66 +174,68 @@ func (s *AssetStore) DeliverReassessmentHint(taskID int64, text string, anchors 
 		}
 		if len(clean) > 0 {
 			if err := checkAnchorAssetsContext(context.Background(), tx, clean); err != nil {
-				return nil, err
+				return nil, false, false, err
 			}
 		}
 		payload, err := json.Marshal(map[string]any{"text": text})
 		if err != nil {
-			return nil, err
+			return nil, false, false, err
 		}
 		var hintID int64
 		if err := tx.QueryRow(`INSERT INTO exploration_nodes(exploration_id, kind, payload, priority, state, origin)
 VALUES ($1, $2, $3, 0, 'active', 'human') RETURNING id`, expID, KindHint, string(payload)).Scan(&hintID); err != nil {
-			return nil, err
+			return nil, false, false, err
 		}
 		for _, assetID := range clean {
 			if _, err := tx.Exec(`INSERT INTO exploration_anchors(node_id, asset_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`, hintID, assetID); err != nil {
-				return nil, err
+				return nil, false, false, err
 			}
 		}
 		plan.HintID = hintID
+		hintCreated = true
 	}
 	if plan.GoalID == 0 && goalText != "" {
 		var openGoals int
 		if err := tx.QueryRow(`SELECT COUNT(*) FROM exploration_nodes
 WHERE exploration_id=$1 AND kind=$2 AND state='open'`, expID, KindGoal).Scan(&openGoals); err != nil {
-			return nil, err
+			return nil, false, false, err
 		}
 		if openGoals == 0 {
 			goalPayload, err := json.Marshal(map[string]any{"text": goalText})
 			if err != nil {
-				return nil, err
+				return nil, false, false, err
 			}
 			var goalID int64
 			if err := tx.QueryRow(`INSERT INTO exploration_nodes(exploration_id, kind, payload, priority, state, origin)
 VALUES ($1, $2, $3, 0, 'open', 'human') RETURNING id`, expID, KindGoal, string(goalPayload)).Scan(&goalID); err != nil {
-				return nil, err
+				return nil, false, false, err
 			}
 			var originID int64
 			if err := tx.QueryRow(`SELECT id FROM exploration_nodes WHERE exploration_id=$1 AND kind=$2 AND state='origin' ORDER BY id LIMIT 1`,
 				expID, KindFact).Scan(&originID); err != nil && !errors.Is(err, sql.ErrNoRows) {
-				return nil, err
+				return nil, false, false, err
 			}
 			if originID > 0 {
 				if _, err := tx.Exec(`INSERT INTO exploration_edges(exploration_id, src_id, rel, dst_id)
 VALUES ($1,$2,$3,$4) ON CONFLICT (exploration_id, src_id, rel, dst_id) DO NOTHING`, expID, originID, RelSpawns, goalID); err != nil {
-					return nil, err
+					return nil, false, false, err
 				}
 			}
 			plan.GoalID = goalID
+			goalCreated = true
 		}
 	}
 	updated, err := json.Marshal(plan)
 	if err != nil {
-		return nil, err
+		return nil, false, false, err
 	}
 	if _, err := tx.Exec(insertSettings+"($1,$2)"+updateSettings, reassessmentPlanKey(taskID), string(updated)); err != nil {
-		return nil, err
+		return nil, false, false, err
 	}
 	if err := tx.Commit(); err != nil {
-		return nil, err
+		return nil, false, false, err
 	}
-	return &plan, nil
+	return &plan, hintCreated, goalCreated, nil
 }
 
 type reassessmentCandidate struct {
@@ -384,6 +394,159 @@ func assetTypeForSurface(surface, assetType string) string {
 	return "subdomain"
 }
 
+type reassessmentScopeMatcher struct {
+	domains        []string
+	exactHosts     []string
+	nets           []*net.IPNet
+	keywords       []string
+	companyDomains []string
+}
+
+func (m *reassessmentScopeMatcher) empty() bool {
+	return m == nil || (len(m.domains) == 0 && len(m.exactHosts) == 0 && len(m.nets) == 0 && len(m.keywords) == 0 && len(m.companyDomains) == 0)
+}
+
+func hostFromReassessmentSurface(surface string) string {
+	s := strings.TrimSpace(surface)
+	if s == "" {
+		return ""
+	}
+	if strings.Contains(s, "://") {
+		if u, err := url.Parse(s); err == nil {
+			return strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+		}
+	}
+	host := s
+	if i := strings.IndexAny(host, "/?#"); i >= 0 {
+		host = host[:i]
+	}
+	host = strings.TrimSpace(host)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.Trim(host, "[]")
+	return strings.TrimSuffix(strings.ToLower(host), ".")
+}
+
+func domainMatchesScope(host, scope string) bool {
+	scope = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(scope)), ".")
+	return scope != "" && (host == scope || strings.HasSuffix(host, "."+scope))
+}
+
+func (m *reassessmentScopeMatcher) allowsSurface(surface string) bool {
+	if m.empty() {
+		return true
+	}
+	host := hostFromReassessmentSurface(surface)
+	if host == "" {
+		return false
+	}
+	for _, d := range m.exactHosts {
+		if host == strings.TrimSuffix(strings.ToLower(strings.TrimSpace(d)), ".") {
+			return true
+		}
+	}
+	for _, d := range m.domains {
+		if domainMatchesScope(host, d) {
+			return true
+		}
+	}
+	for _, d := range m.companyDomains {
+		if domainMatchesScope(host, d) {
+			return true
+		}
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		for _, n := range m.nets {
+			if n.Contains(ip) {
+				return true
+			}
+		}
+	}
+	low := strings.ToLower(surface)
+	for _, k := range m.keywords {
+		if k != "" && strings.Contains(low, k) {
+			return true
+		}
+	}
+	return false
+}
+
+func loadReassessmentScopeMatcher(tx *sql.Tx, taskID, expID int64) (*reassessmentScopeMatcher, error) {
+	m := &reassessmentScopeMatcher{}
+	rows, err := tx.Query(`WITH `+covTargetCTE+`
+SELECT ts.kind, COALESCE(ts.domain,''), COALESCE(ts.net::text,''), COALESCE(ts.company_id,0), COALESCE(ts.value,'')
+FROM scope_rows ts`, taskID, expID)
+	if err != nil {
+		return nil, err
+	}
+	var companyIDs []int64
+	for rows.Next() {
+		var kind, domain, netText, value string
+		var companyID int64
+		if err := rows.Scan(&kind, &domain, &netText, &companyID, &value); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		switch kind {
+		case "root_domain", "subdomain":
+			if d := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(domain)), "."); d != "" {
+				m.domains = append(m.domains, d)
+			}
+		case "exact_host":
+			if d := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(domain)), "."); d != "" {
+				m.exactHosts = append(m.exactHosts, d)
+			}
+		case "ip", "cidr":
+			if _, n, err := net.ParseCIDR(strings.TrimSpace(netText)); err == nil {
+				m.nets = append(m.nets, n)
+			} else if ip := net.ParseIP(strings.TrimSpace(netText)); ip != nil {
+				bits := 128
+				if ip.To4() != nil {
+					bits = 32
+				}
+				m.nets = append(m.nets, &net.IPNet{IP: ip, Mask: net.CIDRMask(bits, bits)})
+			}
+		case "icp", "keyword":
+			if v := strings.ToLower(strings.TrimSpace(value)); v != "" {
+				m.keywords = append(m.keywords, v)
+			}
+		case "company":
+			if companyID > 0 {
+				companyIDs = append(companyIDs, companyID)
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	if len(companyIDs) > 0 {
+		crows, err := tx.Query(`SELECT domain FROM company_scope
+WHERE company_id = ANY($1::bigint[]) AND kind = 'domain' AND domain IS NOT NULL`, companyIDs)
+		if err != nil {
+			return nil, err
+		}
+		for crows.Next() {
+			var domain string
+			if err := crows.Scan(&domain); err != nil {
+				crows.Close()
+				return nil, err
+			}
+			if d := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(domain)), "."); d != "" {
+				m.companyDomains = append(m.companyDomains, d)
+			}
+		}
+		if err := crows.Err(); err != nil {
+			crows.Close()
+			return nil, err
+		}
+		crows.Close()
+	}
+	return m, nil
+}
+
 // RequestReassessment builds and persists a bounded reassessment plan. In
 // coverage mode it also reopens matching completed frontier cells so the
 // planner's normal frontier flow picks them up; goal-mode targets are returned
@@ -423,18 +586,43 @@ FROM tasks WHERE id=$1 FOR UPDATE`, taskID).Scan(&mode, &expID, &created); err !
 		}
 		return nil, err
 	}
+	scopeMatcher, err := loadReassessmentScopeMatcher(tx, taskID, expID)
+	if err != nil {
+		return nil, err
+	}
 	baseline := created
 	var rawPrev string
 	prevErr := tx.QueryRow(`SELECT value FROM settings WHERE key=$1`, reassessmentPlanKey(taskID)).Scan(&rawPrev)
 	if prevErr != nil && !errors.Is(prevErr, sql.ErrNoRows) {
 		return nil, prevErr
 	}
+	var prevPlan *ReassessmentPlan
 	if prevErr == nil {
 		var prev ReassessmentPlan
 		if json.Unmarshal([]byte(rawPrev), &prev) == nil && !prev.RequestedAt.IsZero() {
+			prevPlan = &prev
+			if len(prev.Items) > 0 && prev.HintID == 0 {
+				if prev.Items == nil {
+					prev.Items = []ReassessmentItem{}
+				}
+				return &prev, nil // pending handoff: reuse it instead of replacing selected work
+			}
 			baseline = prev.RequestedAt
 		}
 	}
+	omittedNewIDs := map[int64]bool{}
+	if prevPlan != nil {
+		for _, id := range prevPlan.OmittedNewAssetIDs {
+			if id > 0 {
+				omittedNewIDs[id] = true
+			}
+		}
+	}
+	omittedNewList := make([]int64, 0, len(omittedNewIDs))
+	for id := range omittedNewIDs {
+		omittedNewList = append(omittedNewList, id)
+	}
+	sort.Slice(omittedNewList, func(i, j int) bool { return omittedNewList[i] < omittedNewList[j] })
 
 	followUp := map[string]bool{}
 	frows, err := tx.Query(`SELECT DISTINCT lower(surface) FROM coverage_ledger WHERE task_id=$1 AND outcome=$2`, taskID, OutcomeNeedsFollowUp)
@@ -458,14 +646,14 @@ FROM tasks WHERE id=$1 FOR UPDATE`, taskID).Scan(&mode, &expID, &created); err !
 	arows, err := tx.Query(`WITH `+covTargetCTE+`
 SELECT t.id, t.type, COALESCE(t.label,''),
        COALESCE(a.url,''), COALESCE(a.domain,''), COALESCE(a.created_at, to_timestamp(0)),
-       (COALESCE(a.created_at, to_timestamp(0)) > $3 OR EXISTS (
+       (t.id = ANY($5::bigint[]) OR COALESCE(a.created_at, to_timestamp(0)) > $3 OR EXISTS (
           SELECT 1 FROM task_asset_links l
           WHERE l.task_id=$1 AND l.asset_id=a.id AND l.created_at > $3
        )) AS is_new
 FROM target t JOIN assets a ON a.id=t.id
 WHERE t.type IN ('subdomain','service','endpoint','app') AND COALESCE(t.label,'') <> ''
 ORDER BY is_new DESC, a.created_at DESC, t.id
-LIMIT $4`, taskID, expID, baseline, maxReassessmentScan)
+LIMIT $4`, taskID, expID, baseline, maxReassessmentScan, omittedNewList)
 	if err != nil {
 		return nil, err
 	}
@@ -529,6 +717,9 @@ LIMIT $4`, taskID, expID, baseline, maxReassessmentScan)
 		surface := NormalizeCoverageField(c.Surface)
 		if surface == "" {
 			continue
+		}
+		if c.AssetID == 0 && !scopeMatcher.allowsSurface(surface) {
+			continue // asset-less legacy cell whose surface is no longer in current scope
 		}
 		assetType := assetTypeForSurface(surface, c.AssetType)
 		score, reasons := reassessmentAssetScore(assetType, surface, c.IsNew, followUp[strings.ToLower(strings.TrimSpace(surface))])
@@ -628,6 +819,18 @@ LIMIT $4`, taskID, expID, baseline, maxReassessmentScan)
 	if len(selected) > limit {
 		selected = selected[:limit]
 	}
+	selectedIDs := map[int64]bool{}
+	for _, cand := range selected {
+		if cand.item.AssetID > 0 {
+			selectedIDs[cand.item.AssetID] = true
+		}
+	}
+	nextOmittedNew := make([]int64, 0)
+	for _, a := range assets {
+		if a.IsNew && !selectedIDs[a.ID] {
+			nextOmittedNew = append(nextOmittedNew, a.ID)
+		}
+	}
 	plan := &ReassessmentPlan{
 		TaskID:             taskID,
 		RequestedAt:        time.Now().UTC(),
@@ -638,6 +841,7 @@ LIMIT $4`, taskID, expID, baseline, maxReassessmentScan)
 		ImportantEndpoints: importantEndpoints,
 		Candidates:         len(all),
 		Omitted:            len(all) - len(selected),
+		OmittedNewAssetIDs: nextOmittedNew,
 		Items:              make([]ReassessmentItem, 0, len(selected)),
 	}
 	for _, cand := range selected {

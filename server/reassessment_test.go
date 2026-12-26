@@ -35,6 +35,24 @@ func TestReassessmentHintBoundedAndSpecific(t *testing.T) {
 	}
 }
 
+func TestReassessmentHintBoundedAtMaxPlan(t *testing.T) {
+	plan := &db.ReassessmentPlan{TaskID: 1, Mode: db.TaskModeCoverage, Reason: strings.Repeat("r", 500), RequestedAt: time.Now().UTC()}
+	for i := 0; i < db.MaxReassessmentLimit; i++ {
+		plan.Items = append(plan.Items, db.ReassessmentItem{
+			AssetID: int64(i + 1), Type: "endpoint", Surface: "https://api.example.test/" + strings.Repeat("s", 300),
+			RiskArea: strings.Repeat("k", 120), Actor: strings.Repeat("a", 300), Vector: strings.Repeat("v", 120),
+			Action: db.ReassessmentReopenCell, Reason: strings.Repeat("w", 300), PreviousState: db.FrontierStateVulnerable,
+		})
+	}
+	hint := reassessmentHint(plan)
+	if n := len([]rune(hint)); n > maxReassessmentHintRunes+200 {
+		t.Fatalf("hint length = %d, want bounded near %d", n, maxReassessmentHintRunes)
+	}
+	if !strings.Contains(hint, "omitted to fit the planner hint budget") {
+		t.Fatalf("bounded hint did not report omitted items")
+	}
+}
+
 func TestTaskReassessmentAPIPG(t *testing.T) {
 	s, _, request := trafficEvidenceServer(t)
 	created, err := s.m.CreateTaskWithOptions("reassessment API", "re-check target endpoints", db.TaskCreateOptions{})

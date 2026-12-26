@@ -1,8 +1,10 @@
 package db
 
 import (
+	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestReassessmentSurfaceCategory(t *testing.T) {
@@ -129,8 +131,24 @@ WHERE task_id=$1 AND asset_id IN (SELECT id FROM assets WHERE root_domain=$3 OR 
 		t.Fatalf("latest plan mismatch: %+v err=%v", latest, err)
 	}
 
-	// A second request with a small limit still bounds the result and records
-	// the omitted candidates; the new asset baseline has advanced.
+	// A second request reuses the pending handoff instead of replacing it.
+	pending, err := as.RequestReassessment(task.ID, "operator", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !pending.RequestedAt.Equal(plan.RequestedAt) || len(pending.Items) != len(plan.Items) {
+		t.Fatalf("pending plan was replaced: first=%+v pending=%+v", plan, pending)
+	}
+	// Deliver the handoff, then a bounded request advances the baseline.
+	anchors := make([]int64, 0, len(plan.Items))
+	for _, item := range plan.Items {
+		if item.AssetID > 0 {
+			anchors = append(anchors, item.AssetID)
+		}
+	}
+	if _, _, _, err := as.DeliverReassessmentHint(task.ID, "REASSESSMENT REQUESTED bounded test", anchors, "Reassess selected targets", plan.RequestedAt); err != nil {
+		t.Fatal(err)
+	}
 	second, err := as.RequestReassessment(task.ID, "operator", 1)
 	if err != nil {
 		t.Fatal(err)
@@ -312,6 +330,12 @@ func TestReassessmentScopeAndCasePG(t *testing.T) {
 VALUES ($1,$2,'authn_authz','','','verified_clean')`, task.ID, assetlessSurface); err != nil {
 		t.Fatal(err)
 	}
+	// An asset-less completed cell for a removed grant must not be reopened.
+	removedAssetless := "https://legacy." + otherRoot + "/admin/Console"
+	if _, err := d.Exec(`INSERT INTO coverage_frontier(task_id, surface, risk_area, actor, vector, state)
+VALUES ($1,$2,'authn_authz','','','verified_clean')`, task.ID, removedAssetless); err != nil {
+		t.Fatal(err)
+	}
 	// A distinct case-variant endpoint is a separate asset and must not be suppressed by the completed cell.
 	caseSurface := "https://api." + root + "/admin/reports"
 	caseID, err := as.UpsertEndpoint(UpsertEndpointReq{URL: caseSurface, Method: "GET", TaskID: task.ID})
@@ -327,7 +351,7 @@ VALUES ($1,$2,'authn_authz','','','verified_clean')`, task.ID, assetlessSurface)
 	if err != nil {
 		t.Fatal(err)
 	}
-	foundIn, foundOut, foundAssetless, foundCase := false, false, false, false
+	foundIn, foundOut, foundAssetless, foundCase, foundRemovedAssetless := false, false, false, false, false
 	for _, item := range plan.Items {
 		switch item.Surface {
 		case inSurface:
@@ -338,20 +362,25 @@ VALUES ($1,$2,'authn_authz','','','verified_clean')`, task.ID, assetlessSurface)
 			foundAssetless = true
 		case caseSurface:
 			foundCase = true
+		case removedAssetless:
+			foundRemovedAssetless = true
 		}
 	}
 	if !foundIn || !foundAssetless || !foundCase {
 		t.Fatalf("eligible targets missing: in=%v assetless=%v case=%v plan=%+v", foundIn, foundAssetless, foundCase, plan.Items)
 	}
-	if foundOut {
-		t.Fatalf("out-of-scope completed cell was selected: %+v", plan.Items)
+	if foundOut || foundRemovedAssetless {
+		t.Fatalf("out-of-scope completed cell was selected: out=%v assetless=%v items=%+v", foundOut, foundRemovedAssetless, plan.Items)
 	}
-	var outState string
+	var outState, removedState string
 	if err := d.QueryRow(`SELECT state FROM coverage_frontier WHERE task_id=$1 AND surface=$2`, task.ID, outSurface).Scan(&outState); err != nil {
 		t.Fatal(err)
 	}
-	if outState != FrontierStateVerifiedClean {
-		t.Fatalf("out-of-scope cell state changed to %q", outState)
+	if err := d.QueryRow(`SELECT state FROM coverage_frontier WHERE task_id=$1 AND surface=$2`, task.ID, removedAssetless).Scan(&removedState); err != nil {
+		t.Fatal(err)
+	}
+	if outState != FrontierStateVerifiedClean || removedState != FrontierStateVerifiedClean {
+		t.Fatalf("out-of-scope cell states changed: %q / %q", outState, removedState)
 	}
 }
 
@@ -386,16 +415,22 @@ func TestDeliverReassessmentHintIdempotentAndGoalPG(t *testing.T) {
 	if plan.HintID != 0 || plan.GoalID != 0 {
 		t.Fatalf("new plan already has handoff ids: %+v", plan)
 	}
-	delivered, err := as.DeliverReassessmentHint(task.ID, "REASSESSMENT REQUESTED test", []int64{assetID}, "Reassess selected targets")
+	delivered, hintCreated, goalCreated, err := as.DeliverReassessmentHint(task.ID, "REASSESSMENT REQUESTED test", []int64{assetID}, "Reassess selected targets", plan.RequestedAt)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !hintCreated || !goalCreated {
+		t.Fatalf("first delivery flags hint=%v goal=%v, want true/true", hintCreated, goalCreated)
 	}
 	if delivered.HintID <= 0 || delivered.GoalID <= 0 {
 		t.Fatalf("delivered plan missing ids: %+v", delivered)
 	}
-	again, err := as.DeliverReassessmentHint(task.ID, "REASSESSMENT REQUESTED test", []int64{assetID}, "Reassess selected targets")
+	again, hintCreated2, goalCreated2, err := as.DeliverReassessmentHint(task.ID, "REASSESSMENT REQUESTED test", []int64{assetID}, "Reassess selected targets", plan.RequestedAt)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if hintCreated2 || goalCreated2 {
+		t.Fatalf("repeat delivery flags hint=%v goal=%v, want false/false", hintCreated2, goalCreated2)
 	}
 	if again.HintID != delivered.HintID || again.GoalID != delivered.GoalID {
 		t.Fatalf("repeat delivery changed ids: %+v -> %+v", delivered, again)
@@ -413,5 +448,128 @@ func TestDeliverReassessmentHintIdempotentAndGoalPG(t *testing.T) {
 	latest, err := as.LatestReassessmentPlan(task.ID)
 	if err != nil || latest.HintID != delivered.HintID || latest.GoalID != delivered.GoalID {
 		t.Fatalf("latest plan lost handoff ids: %+v err=%v", latest, err)
+	}
+	// Delivery is bound to the plan revision that selected the work.
+	if _, _, _, err := as.DeliverReassessmentHint(task.ID, "REASSESSMENT REQUESTED test", []int64{assetID}, "Reassess selected targets", plan.RequestedAt.Add(-time.Second)); !errors.Is(err, ErrReassessmentInvalid) {
+		t.Fatalf("delivery with wrong requested_at error = %v, want ErrReassessmentInvalid", err)
+	}
+}
+
+func TestRequestReassessmentConcurrentPendingPG(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	task, err := d.CreateTaskWithOptions("reassessment concurrent pending", "two concurrent requests reuse one plan", TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := "reassess-concurrent-" + strings.ToLower(strings.ReplaceAll(t.Name(), "/", "-")) + ".test"
+	t.Cleanup(func() {
+		_, _ = d.Exec(`DELETE FROM assets WHERE root_domain=$1 OR domain=$1 OR domain LIKE $2 OR url LIKE $2`, root, "%."+root+"%")
+		_ = d.DeleteTask(task.ID)
+	})
+	as := d.Assets()
+	if _, err := as.AddOperatorScope(task.ID, "root_domain", root, "test scope"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := as.UpsertEndpoint(UpsertEndpointReq{URL: "https://api." + root + "/auth/login", Method: "POST", TaskID: task.ID}); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		plan *ReassessmentPlan
+		err  error
+	}
+	start := make(chan struct{})
+	results := make(chan result, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			<-start
+			p, err := as.RequestReassessment(task.ID, "concurrent", 5)
+			results <- result{p, err}
+		}()
+	}
+	close(start)
+	var plans []*ReassessmentPlan
+	for i := 0; i < 2; i++ {
+		r := <-results
+		if r.err != nil {
+			t.Fatal(r.err)
+		}
+		plans = append(plans, r.plan)
+	}
+	if !plans[0].RequestedAt.Equal(plans[1].RequestedAt) || len(plans[0].Items) != len(plans[1].Items) || len(plans[0].Items) == 0 {
+		t.Fatalf("concurrent requests did not reuse one pending plan: %+v / %+v", plans[0], plans[1])
+	}
+}
+
+func TestRequestReassessmentKeepsOmittedNewAssetSelectablePG(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	task, err := d.CreateTaskWithOptions("reassessment omitted new asset", "omitted new assets remain selectable", TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := "reassess-omit-" + strings.ToLower(strings.ReplaceAll(t.Name(), "/", "-")) + ".test"
+	t.Cleanup(func() {
+		_, _ = d.Exec(`DELETE FROM assets WHERE root_domain=$1 OR domain=$1 OR domain LIKE $2 OR url LIKE $2`, root, "%."+root+"%")
+		_ = d.DeleteTask(task.ID)
+	})
+	as := d.Assets()
+	if _, err := as.AddOperatorScope(task.ID, "root_domain", root, "test scope"); err != nil {
+		t.Fatal(err)
+	}
+	ids := make([]int64, 0, 3)
+	for _, path := range []string{"/auth/login", "/health", "/about"} {
+		id, err := as.UpsertEndpoint(UpsertEndpointReq{URL: "https://api." + root + path, Method: "GET", TaskID: task.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	if _, err := d.Exec(`UPDATE assets SET created_at=now() WHERE id = ANY($1::bigint[])`, ids); err != nil {
+		t.Fatal(err)
+	}
+	first, err := as.RequestReassessment(task.ID, "operator", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first.Items) != 1 || len(first.OmittedNewAssetIDs) == 0 {
+		t.Fatalf("first plan items=%d omittedNew=%v, want one selected and omitted new assets recorded", len(first.Items), first.OmittedNewAssetIDs)
+	}
+	// The pending plan is reused atomically rather than rebuilt after baseline advance.
+	second, err := as.RequestReassessment(task.ID, "operator", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !second.RequestedAt.Equal(first.RequestedAt) || len(second.Items) != len(first.Items) {
+		t.Fatalf("pending plan was replaced: first=%+v second=%+v", first, second)
+	}
+	// Deliver the first plan, then a new request selects the previously omitted new assets.
+	anchors := make([]int64, 0, len(second.Items))
+	for _, item := range second.Items {
+		anchors = append(anchors, item.AssetID)
+	}
+	if _, _, _, err := as.DeliverReassessmentHint(task.ID, "REASSESSMENT REQUESTED omit test", anchors, "Reassess selected targets", second.RequestedAt); err != nil {
+		t.Fatal(err)
+	}
+	third, err := as.RequestReassessment(task.ID, "operator", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundOmitted := false
+	for _, id := range first.OmittedNewAssetIDs {
+		for _, item := range third.Items {
+			if item.AssetID == id && item.New {
+				foundOmitted = true
+			}
+		}
+	}
+	if !foundOmitted {
+		t.Fatalf("previously omitted new assets were not selectable after baseline advanced: first=%+v third=%+v", first, third)
 	}
 }

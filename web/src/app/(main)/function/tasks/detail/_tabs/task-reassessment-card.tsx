@@ -89,7 +89,11 @@ export function TaskReassessmentCard({ taskId }: { taskId: string }) {
     setErr("");
     try {
       const next = await api.requestTaskReassessment(taskId, {});
-      if (taskIdRef.current === taskId && mutationGen.current === mutation) setPlan(next);
+      if (taskIdRef.current === taskId && mutationGen.current === mutation) {
+        // Invalidate any GET that started before the POST response was applied.
+        requestGen.current += 1;
+        setPlan(next);
+      }
     } catch (e) {
       if (taskIdRef.current === taskId && mutationGen.current === mutation) setErr((e as Error).message);
     } finally {

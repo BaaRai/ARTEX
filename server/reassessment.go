@@ -78,21 +78,15 @@ func (s *Server) requestTaskReassessment(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
-	prev, _ := as.LatestReassessmentPlan(taskID)
-	plan := prev
-	pending := prev != nil && !prev.RequestedAt.IsZero() && len(prev.Items) > 0 && prev.HintID == 0
-	if !pending {
-		var err error
-		plan, err = as.RequestReassessment(taskID, req.Reason, req.Limit)
-		if err != nil {
-			if errors.Is(err, db.ErrReassessmentInvalid) {
-				writeErr(w, 400, err.Error())
-				return
-			}
-			log.Printf("[reassessment] request failed for task %d: %v", taskID, err)
-			writeErr(w, 500, "reassessment request failed")
+	plan, err := as.RequestReassessment(taskID, req.Reason, req.Limit)
+	if err != nil {
+		if errors.Is(err, db.ErrReassessmentInvalid) {
+			writeErr(w, 400, err.Error())
 			return
 		}
+		log.Printf("[reassessment] request failed for task %d: %v", taskID, err)
+		writeErr(w, 500, "reassessment request failed")
+		return
 	}
 	if plan != nil && len(plan.Items) > 0 {
 		hint := reassessmentHint(plan)
@@ -108,16 +102,12 @@ func (s *Server) requestTaskReassessment(w http.ResponseWriter, r *http.Request)
 		if plan.Mode == db.TaskModeGoal {
 			goalText = reassessmentGoalText(plan)
 		}
-		delivered, err := as.DeliverReassessmentHint(taskID, hint, anchors, goalText)
+		delivered, hintCreated, goalCreated, err := as.DeliverReassessmentHint(taskID, hint, anchors, goalText, plan.RequestedAt)
 		if err != nil {
 			log.Printf("[reassessment] planner handoff failed for task %d: %v", taskID, err)
 			writeErr(w, 500, "reassessment plan was saved, but the planner handoff could not be completed; retry the request")
 			return
 		}
-		hadHint := prev != nil && prev.HintID > 0
-		hadGoal := prev != nil && prev.GoalID > 0
-		hintCreated := delivered.HintID > 0 && !hadHint
-		goalCreated := delivered.GoalID > 0 && !hadGoal
 		if hintCreated {
 			t.NotifyHint("human", []string{hint})
 		}
@@ -128,7 +118,7 @@ func (s *Server) requestTaskReassessment(w http.ResponseWriter, r *http.Request)
 		if hintCreated || goalCreated || delivered.Reopened > 0 {
 			s.resetTaskFrontierGate(t.ID)
 		}
-		if pending || hintCreated || goalCreated {
+		if hintCreated || goalCreated || delivered.Reopened > 0 {
 			s.reviveTask(t)
 		}
 	}
@@ -143,35 +133,33 @@ func reassessmentGoalText(plan *db.ReassessmentPlan) string {
 		plan.RequestedAt.UTC().Format("2006-01-02T15:04:05Z"), len(plan.Items))
 }
 
-// reassessmentHint renders the bounded planner-facing request. All target text
-// is normalized by the DB planner; this function only formats and caps lengths.
+const maxReassessmentHintRunes = 19000
+
+// reassessmentHint renders the bounded planner-facing request. Every field is
+// capped and the whole output stays below the delivery limit, so even a saved
+// plan at the maximum item count remains deliverable on retry.
 func reassessmentHint(plan *db.ReassessmentPlan) string {
 	if plan == nil || len(plan.Items) == 0 {
 		return ""
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "REASSESSMENT REQUESTED (reason=%s, mode=%s, at=%s): re-check the target, newly recognized assets, and priority endpoints below with fresh evidence. Earlier clean results for these targets are stale until rechecked. Dispatch bounded intents using the listed asset ids, stay within task scope and all guards, and record fresh outcomes through record_coverage / facts / findings. Do not repeat items already re-tested after the request time.",
-		plan.Reason, plan.Mode, plan.RequestedAt.UTC().Format("2006-01-02T15:04:05Z"))
+		truncateHintText(plan.Reason, 160), truncateHintText(plan.Mode, 32), plan.RequestedAt.UTC().Format("2006-01-02T15:04:05Z"))
+	omitted := 0
 	for i, item := range plan.Items {
 		label := truncateHintText(item.Surface, 220)
-		b.WriteString("\n")
-		fmt.Fprintf(&b, "%d. ", i+1)
-		if item.AssetID > 0 {
-			fmt.Fprintf(&b, "[asset #%d] ", item.AssetID)
-		}
-		b.WriteString(label)
 		var details []string
 		if item.Type != "" {
-			details = append(details, "type="+item.Type)
+			details = append(details, "type="+truncateHintText(item.Type, 32))
 		}
 		if item.RiskArea != "" {
-			details = append(details, "risk_area="+item.RiskArea)
+			details = append(details, "risk_area="+truncateHintText(item.RiskArea, 64))
 		}
 		if item.Actor != "" {
-			details = append(details, "actor="+item.Actor)
+			details = append(details, "actor="+truncateHintText(item.Actor, 128))
 		}
 		if item.Vector != "" {
-			details = append(details, "vector="+item.Vector)
+			details = append(details, "vector="+truncateHintText(item.Vector, 64))
 		}
 		if item.Action == db.ReassessmentReopenCell {
 			details = append(details, "reopened coverage cell")
@@ -179,16 +167,31 @@ func reassessmentHint(plan *db.ReassessmentPlan) string {
 			details = append(details, "target endpoint")
 		}
 		if item.Reason != "" {
-			details = append(details, "reason="+item.Reason)
+			details = append(details, "reason="+truncateHintText(item.Reason, 160))
 		}
 		if item.PreviousState != "" {
-			details = append(details, "previous_state="+item.PreviousState)
+			details = append(details, "previous_state="+truncateHintText(item.PreviousState, 32))
 		}
+		var line strings.Builder
+		line.WriteString("\n")
+		fmt.Fprintf(&line, "%d. ", i+1)
+		if item.AssetID > 0 {
+			fmt.Fprintf(&line, "[asset #%d] ", item.AssetID)
+		}
+		line.WriteString(label)
 		if len(details) > 0 {
-			b.WriteString(" (")
-			b.WriteString(strings.Join(details, "; "))
-			b.WriteString(")")
+			line.WriteString(" (")
+			line.WriteString(strings.Join(details, "; "))
+			line.WriteString(")")
 		}
+		if utf8.RuneCountInString(b.String())+utf8.RuneCountInString(line.String()) > maxReassessmentHintRunes {
+			omitted = len(plan.Items) - i
+			break
+		}
+		b.WriteString(line.String())
+	}
+	if omitted > 0 {
+		fmt.Fprintf(&b, "\n[%d remaining reassessment item(s) omitted to fit the planner hint budget]", omitted)
 	}
 	return b.String()
 }
