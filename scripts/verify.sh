@@ -216,7 +216,7 @@ if [ "$GO_ONLY" -eq 0 ] && [ "$WEB_ONLY" -eq 0 ]; then
       scripts/test-extract-changelog-section.sh .github/scripts/bot.sh \
       scripts/test-bot-context.sh scripts/test-bot-mention.sh \
       scripts/test-docker-sock.sh scripts/test-verify.sh \
-      scripts/test-build-packaging.sh scripts/test-runner-token.sh
+      scripts/test-build-packaging.sh scripts/test-runner-token.sh scripts/test-backup-publication.sh
   else
     printf 'note: shellcheck is not installed; skipping the shellcheck step\n'
   fi
@@ -224,6 +224,7 @@ if [ "$GO_ONLY" -eq 0 ] && [ "$WEB_ONLY" -eq 0 ]; then
   run_step "benchmark tests" python3 -m unittest discover -s scripts/benchmark -p 'test_*.py' -v
   run_step "submission review tests" python3 -m unittest discover -s scripts/submission_review -p 'test_*.py' -v
   run_step "changelog section tests" bash scripts/test-extract-changelog-section.sh
+  run_step "backup publication tests" bash scripts/test-backup-publication.sh
   run_step "bot context tests" bash scripts/test-bot-context.sh
   run_step "bot mention tests" bash scripts/test-bot-mention.sh
   run_step "docker socket tests" bash scripts/test-docker-sock.sh
