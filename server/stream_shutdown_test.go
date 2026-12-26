@@ -122,7 +122,7 @@ func TestBlockedReplayQueryDoesNotBlockShutdown(t *testing.T) {
 		t.Cleanup(func() { _ = m.pg.DeleteTask(id) })
 	}
 	// The lock outlasts the shutdown limit, but not forever: a failing run must end too.
-	lockCtx, unlock := context.WithTimeout(t.Context(), 8*time.Second)
+	lockCtx, unlock := context.WithTimeout(t.Context(), 12*time.Second)
 	defer unlock()
 	tx, err := m.pg.BeginTx(lockCtx, nil)
 	if err != nil {
@@ -135,7 +135,11 @@ func TestBlockedReplayQueryDoesNotBlockShutdown(t *testing.T) {
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
 	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: newMemSessions()}
-	if err := shutdownWithOpenStream(t, s, stop, s.streamActivity, "/api/activity/stream?task="+task.ID); err != nil {
+	stopInQuery := func() {
+		waitForPGLockWaiter(t, m.pg, "%FROM activity WHERE exploration_id=%ORDER BY id LIMIT%")
+		stop()
+	}
+	if err := shutdownWithOpenStream(t, s, stopInQuery, s.streamActivity, "/api/activity/stream?task="+task.ID); err != nil {
 		t.Errorf("shutdown during the replay query: %v", err)
 	}
 }
