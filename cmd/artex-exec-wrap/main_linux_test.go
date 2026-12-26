@@ -371,6 +371,45 @@ func TestExecModeGrantOpensAPath(t *testing.T) {
 	}
 }
 
+func TestGitConfigRespectsPathGrants(t *testing.T) {
+	requireLandlock(t)
+	dir, err := os.MkdirTemp("/var/tmp", "artex-git-grant-")
+	if err != nil {
+		skipOrFail(t, "cannot create private grant fixture: %v", err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	if err := os.Mkdir(filepath.Join(dir, ".git"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(dir, ".git", "config")
+	const original = "[core]\n\tfsmonitor = /tmp/unused-helper\n"
+	if err := os.WriteFile(config, []byte(original), 0600); err != nil {
+		t.Fatal(err)
+	}
+	self := copyWrapper(t)
+	run := func(grant string) ([]byte, error) {
+		cmd := exec.Command(self, "--landlock=required", grant+dir, "5000", "--", "true")
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), testMainEnv+"=1")
+		return cmd.CombinedOutput()
+	}
+	if out, err := run("--allow-read="); err == nil {
+		t.Fatalf("ran a command despite an unsafe read-only configuration: %s", out)
+	}
+	if got, err := os.ReadFile(config); err != nil || string(got) != original {
+		t.Fatalf("preflight wrote outside its grant: %q, %v", got, err)
+	}
+	if out, err := run("--allow-write="); err != nil {
+		t.Fatalf("writable preflight failed: %v: %s", err, out)
+	}
+	if got, err := os.ReadFile(config); err != nil || strings.Contains(string(got), "fsmonitor") {
+		t.Fatalf("unsafe config after writable preflight: %q, %v", got, err)
+	}
+	if out, err := run("--allow-read="); err != nil {
+		t.Fatalf("clean read-only preflight failed: %v: %s", err, out)
+	}
+}
+
 func TestKillExecStopsOnlyTargetCommandAndLeavesSiblingAlive(t *testing.T) {
 	self := copyWrapper(t)
 	const idA = "11111111111111112222222222222222"

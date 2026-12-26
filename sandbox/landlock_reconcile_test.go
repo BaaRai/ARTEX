@@ -10,6 +10,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/Autumn-27/artex/gitpolicy"
 )
 
 // TestDockerReplacesWorkerCreatedWithAnotherPolicyMode covers the mode change an
@@ -18,23 +20,26 @@ import (
 // command replaces it instead of reusing it. A worker from a runner that predates
 // the label is replaced too; a matching label is reused.
 func TestDockerReplacesWorkerCreatedWithAnotherPolicyMode(t *testing.T) {
+	currentGitEnv := gitpolicy.EnvFingerprint()
 	for _, tc := range []struct {
-		name, label, mode       string
-		wantReplace, failCreate bool
+		name, label, mode, gitEnv string
+		wantReplace, failCreate   bool
 	}{
-		{"worker created with off", LandlockOff, LandlockRequired, true, false},
-		{"worker created before the label existed", "", LandlockRequired, true, false},
-		{"worker created with the configured mode", LandlockRequired, LandlockRequired, false, false},
-		{"empty mode enforces policy", LandlockEnforce, "", false, false},
-		{"replacement creation fails", LandlockOff, LandlockRequired, true, true},
+		{"worker created with off", LandlockOff, LandlockRequired, currentGitEnv, true, false},
+		{"worker created before the label existed", "", LandlockRequired, currentGitEnv, true, false},
+		{"worker created with the configured mode", LandlockRequired, LandlockRequired, currentGitEnv, false, false},
+		{"empty mode enforces policy", LandlockEnforce, "", currentGitEnv, false, false},
+		{"replacement creation fails", LandlockOff, LandlockRequired, currentGitEnv, true, true},
+		{"worker created with another git environment", LandlockRequired, LandlockRequired, "stale-git-env", true, false},
+		{"worker created before the git environment marker existed", LandlockRequired, LandlockRequired, "", true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			runDockerModeReconcile(t, tc.label, tc.mode, tc.wantReplace, tc.failCreate)
+			runDockerModeReconcile(t, tc.label, tc.mode, tc.gitEnv, tc.wantReplace, tc.failCreate)
 		})
 	}
 }
 
-func runDockerModeReconcile(t *testing.T, label, mode string, wantReplace, failCreate bool) {
+func runDockerModeReconcile(t *testing.T, label, mode, gitEnv string, wantReplace, failCreate bool) {
 	ctx := context.Background()
 	root := t.TempDir()
 	b := NewDockerBackend(DockerConfig{WorkspaceRoot: root, AuditRoot: root})
@@ -49,6 +54,9 @@ func runDockerModeReconcile(t *testing.T, label, mode string, wantReplace, failC
 	workerExtra := map[string]string{}
 	if label != "" {
 		workerExtra[LabelLandlock] = label
+	}
+	if gitEnv != "" {
+		workerExtra[LabelGitEnv] = gitEnv
 	}
 	var mu sync.Mutex
 	var createdLabels map[string]string
@@ -165,6 +173,9 @@ func runDockerModeReconcile(t *testing.T, label, mode string, wantReplace, failC
 	if got != LandlockRequired {
 		t.Fatalf("new worker label %s = %q, want %q", LabelLandlock, got, LandlockRequired)
 	}
+	if got := createdLabels[LabelGitEnv]; got != gitpolicy.EnvFingerprint() {
+		t.Fatalf("new worker label %s = %q, want %q", LabelGitEnv, got, gitpolicy.EnvFingerprint())
+	}
 }
 
 // TestKubeReplacesWorkerPodCreatedWithAnotherPolicyMode is the Kubernetes half:
@@ -172,23 +183,27 @@ func runDockerModeReconcile(t *testing.T, label, mode string, wantReplace, failC
 // so a session started unconfined cannot serve the new mode. A pod from a runner
 // that predates the annotation is replaced too; a matching pod is reused.
 func TestKubeReplacesWorkerPodCreatedWithAnotherPolicyMode(t *testing.T) {
+	currentGitEnv := gitpolicy.EnvFingerprint()
 	for _, tc := range []struct {
-		name        string
-		creator     string
-		strip       bool
-		wantReplace bool
+		name                     string
+		creator                  string
+		strip                    bool
+		staleGitEnv, stripGitEnv bool
+		wantReplace              bool
 	}{
-		{"pod created with off", LandlockOff, false, true},
-		{"pod created before the annotation existed", LandlockOff, true, true},
-		{"pod created with the configured mode", LandlockRequired, false, false},
+		{"pod created with off", LandlockOff, false, false, false, true},
+		{"pod created before the annotation existed", LandlockOff, true, false, false, true},
+		{"pod created with the configured mode", LandlockRequired, false, false, false, false},
+		{"pod created with another git environment", LandlockRequired, false, true, false, true},
+		{"pod created before the git environment marker existed", LandlockRequired, false, false, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			runKubeModeReconcile(t, tc.creator, tc.strip, tc.wantReplace)
+			runKubeModeReconcile(t, tc.creator, tc.strip, tc.staleGitEnv, tc.stripGitEnv, currentGitEnv, tc.wantReplace)
 		})
 	}
 }
 
-func runKubeModeReconcile(t *testing.T, creator string, strip bool, wantReplace bool) {
+func runKubeModeReconcile(t *testing.T, creator string, strip, staleGitEnv, stripGitEnv bool, currentGitEnv string, wantReplace bool) {
 	ctx := context.Background()
 	f, srv := newFakeKubeAPI(t)
 	first := newTestKubeBackend(t, f, srv, func(c *KubeConfig) { c.Landlock = creator })
@@ -207,6 +222,15 @@ func runKubeModeReconcile(t *testing.T, creator string, strip bool, wantReplace 
 			delete(ann, AnnotationLandlock)
 		} else if ann[AnnotationLandlock] != creator {
 			t.Fatalf("worker pod annotation %s = %v, want %q", AnnotationLandlock, ann[AnnotationLandlock], creator)
+		}
+		if ann[AnnotationGitEnv] != currentGitEnv {
+			t.Fatalf("worker pod annotation %s = %v, want %q", AnnotationGitEnv, ann[AnnotationGitEnv], currentGitEnv)
+		}
+		if staleGitEnv {
+			ann[AnnotationGitEnv] = "stale-git-env"
+		}
+		if stripGitEnv {
+			delete(ann, AnnotationGitEnv)
 		}
 	}
 	if oldWorker == "" {
@@ -227,6 +251,8 @@ func runKubeModeReconcile(t *testing.T, creator string, strip bool, wantReplace 
 		}
 		if ann, _ := f.objs["pods"][oldWorker]["metadata"].(map[string]any)["annotations"].(map[string]any); ann[AnnotationLandlock] != LandlockRequired {
 			t.Fatalf("reused pod annotation = %v, want %q", ann[AnnotationLandlock], LandlockRequired)
+		} else if ann[AnnotationGitEnv] != currentGitEnv {
+			t.Fatalf("reused pod annotation %s = %v, want %q", AnnotationGitEnv, ann[AnnotationGitEnv], currentGitEnv)
 		}
 		return
 	}
@@ -242,6 +268,9 @@ func runKubeModeReconcile(t *testing.T, creator string, strip bool, wantReplace 
 		ann, _ := o["metadata"].(map[string]any)["annotations"].(map[string]any)
 		if ann[AnnotationLandlock] != LandlockRequired {
 			t.Fatalf("replacement worker pod %s annotation = %v, want %q", name, ann[AnnotationLandlock], LandlockRequired)
+		}
+		if ann[AnnotationGitEnv] != currentGitEnv {
+			t.Fatalf("replacement worker pod %s annotation %s = %v, want %q", name, AnnotationGitEnv, ann[AnnotationGitEnv], currentGitEnv)
 		}
 	}
 	if len(workers) != 1 {

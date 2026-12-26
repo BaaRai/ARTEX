@@ -24,6 +24,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Autumn-27/artex/gitpolicy"
 	"github.com/Autumn-27/artex/landlock"
 )
 
@@ -38,6 +39,10 @@ const (
 	// so a runner started with a different mode replaces the pod (and the
 	// interactive sessions it holds) instead of reusing a weaker one.
 	AnnotationLandlock = "artex.landlock"
+	// AnnotationGitEnv records the Git override environment a worker pod was
+	// created with, so a runner whose gitpolicy.Env() changed replaces the pod
+	// instead of reusing one without the current protections.
+	AnnotationGitEnv = "artex.git_env"
 	// AnnotationCaptureCA marks a worker pod created with the read-only
 	// capture CA mount at WorkerCaptureDir, so an adopted worker created
 	// without it is replaced when traffic capture turns on.
@@ -134,6 +139,9 @@ type kubeTask struct {
 	// workerLandlock is the policy mode the worker pod was created with, from
 	// its annotation (empty for a pod created before the annotation existed).
 	workerLandlock string
+	// workerGitEnv is the gitpolicy.Env fingerprint the worker pod was created
+	// with, from its annotation (empty for a pod created before it existed).
+	workerGitEnv string
 	// workerCapture reports whether the worker pod mounts the capture CA
 	// directory read-only at WorkerCaptureDir.
 	workerCapture bool
@@ -598,6 +606,7 @@ func (b *KubernetesBackend) Recover(ctx context.Context) (int, error) {
 		case ComponentWorker:
 			kt.workerPod, kt.workerUID = p.Metadata.Name, p.Metadata.UID
 			kt.workerLandlock = p.Metadata.Annotations[AnnotationLandlock]
+			kt.workerGitEnv = p.Metadata.Annotations[AnnotationGitEnv]
 			kt.workerCapture = p.Metadata.Annotations[AnnotationCaptureCA] == "1"
 		case ComponentProxy:
 			kt.proxyPod, kt.proxyUID = p.Metadata.Name, p.Metadata.UID
@@ -837,13 +846,19 @@ func workerBaseEnvWithCallToken(proxyIP, callToken string) [][2]string {
 		proxyURL = fmt.Sprintf("http://%s:%s@%s", CallTokenUser, callToken, proxyHostPort)
 	}
 	socksURL := "socks5h://" + net.JoinHostPort(proxyIP, strconv.Itoa(DefaultSocksPort))
-	return [][2]string{
+	base := [][2]string{
 		{"PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"},
 		{"HOME", "/home/exec"}, {"LANG", "C.UTF-8"}, {"TERM", "xterm"},
 		{"PYTHONPYCACHEPREFIX", WorkerPycachePrefix}, {"PYTHONDONTWRITEBYTECODE", "1"}, {"PYTHONNOUSERSITE", "1"},
+		{"GIT_EXEC_PATH", gitpolicy.ExecPath},
 		{"HTTP_PROXY", proxyURL}, {"HTTPS_PROXY", proxyURL}, {"ALL_PROXY", socksURL}, {"NO_PROXY", "localhost,127.0.0.1"},
 		{"http_proxy", proxyURL}, {"https_proxy", proxyURL}, {"all_proxy", socksURL}, {"no_proxy", "localhost,127.0.0.1"},
 	}
+	for _, kv := range gitpolicy.Env() {
+		k, v, _ := strings.Cut(kv, "=")
+		base = append(base, [2]string{k, v})
+	}
+	return base
 }
 
 func (b *KubernetesBackend) workerPodObj(name string, kt *kubeTask) map[string]any {
@@ -868,7 +883,7 @@ func (b *KubernetesBackend) workerPodObj(name string, kt *kubeTask) map[string]a
 		map[string]any{"name": "pycache-tmp", "mountPath": WorkerPycachePrefix + "/tmp"},
 		map[string]any{"name": "pycache-home", "mountPath": WorkerPycachePrefix + "/home/exec"},
 	}
-	ann := map[string]string{AnnotationLandlock: b.LandlockMode()}
+	ann := map[string]string{AnnotationLandlock: b.LandlockMode(), AnnotationGitEnv: gitpolicy.EnvFingerprint()}
 	if b.cfg.CaptureUpstream != "" {
 		mounts = append(mounts, map[string]any{
 			"name":      "data",
@@ -1306,8 +1321,9 @@ func (b *KubernetesBackend) ensureTaskCapture(ctx context.Context, taskID string
 	if err != nil {
 		return nil, err // the pods may be fine: fail this exec only
 	}
+	gitEnv := gitpolicy.EnvFingerprint()
 	captureMountOK := !captureOn || kt.workerCapture
-	if kt.verified && kt.scopeHash == sh && kt.proxyIP != "" && proxyOK && workerOK && kt.workerLandlock == b.LandlockMode() && captureMountOK {
+	if kt.verified && kt.scopeHash == sh && kt.proxyIP != "" && proxyOK && workerOK && kt.workerLandlock == b.LandlockMode() && captureMountOK && kt.workerGitEnv == gitEnv {
 		return kt, nil
 	}
 	kt.verified = false
@@ -1317,12 +1333,12 @@ func (b *KubernetesBackend) ensureTaskCapture(ctx context.Context, taskID string
 	// worker no command has touched (a hostile process in a used worker could
 	// fake them).
 	keep := kt.scopeHash == sh
-	keepWorker := keep && workerOK && kt.workerLandlock == b.LandlockMode() && captureMountOK
+	keepWorker := keep && workerOK && kt.workerLandlock == b.LandlockMode() && captureMountOK && kt.workerGitEnv == gitEnv
 	if keep && !keepWorker && workerOK {
-		// The policy mode and capture CA mount are part of the worker pod's
-		// contract: a pod created under another mode or without the capture CA
+		// The policy mode, Git overrides and capture CA mount are part of the worker pod's
+		// contract: a pod created under another mode or without the current Git overrides or capture CA
 		// mount must be replaced; /workspace is the volume and survives.
-		log.Printf("[runner] task %s: replacing worker pod %s (landlock=%q/%q capture_ca=%t/%t)", taskID, kt.workerPod, kt.workerLandlock, b.LandlockMode(), kt.workerCapture, captureOn)
+		log.Printf("[runner] task %s: replacing worker pod %s (landlock=%q/%q capture_ca=%t/%t git_env=%q/%q)", taskID, kt.workerPod, kt.workerLandlock, b.LandlockMode(), kt.workerCapture, captureOn, kt.workerGitEnv, gitEnv)
 	}
 	if err := b.setupTask(ctx, kt, sh, keep && proxyOK, keepWorker, scopeDomains, scopeCIDRs, denyRules); err != nil {
 		// Leave nothing half-built behind, even when ctx was cancelled.
@@ -1341,6 +1357,7 @@ func (b *KubernetesBackend) ensureTaskCapture(ctx context.Context, taskID string
 	}
 	kt.verified = true
 	kt.workerLandlock = b.LandlockMode()
+	kt.workerGitEnv = gitEnv
 	if !keepWorker {
 		kt.workerCapture = b.cfg.CaptureUpstream != ""
 	}
