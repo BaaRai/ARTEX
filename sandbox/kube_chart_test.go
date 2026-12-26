@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -583,6 +584,7 @@ func recordChartRequests(t *testing.T, envFile string) []chartRequest {
 	var in struct {
 		Env         map[string]string `json:"env"`
 		ServiceHost string            `json:"serviceHost"`
+		MCPProfiles string            `json:"mcpProfiles"` // the file the runner reads, if the chart mounts one
 	}
 	raw, err := os.ReadFile(envFile)
 	if err == nil {
@@ -599,6 +601,9 @@ func recordChartRequests(t *testing.T, envFile string) []chartRequest {
 	}
 	for k, v := range in.Env {
 		t.Setenv(k, v)
+	}
+	if in.MCPProfiles != "" {
+		t.Setenv("ARTEX_MCP_PROFILES_FILE", writeMCPProfiles(t, in.MCPProfiles))
 	}
 	t.Setenv("KUBERNETES_SERVICE_HOST", in.ServiceHost)
 	t.Setenv("KUBERNETES_SERVICE_PORT", "443")
@@ -708,10 +713,31 @@ func recordChartRequests(t *testing.T, envFile string) []chartRequest {
 			t.Fatalf("task-%s: %v", s.name, err)
 		}
 	}
-	// A scope change, with block rules, replaces both pods and updates the
-	// policies; when capture is configured, also exercise a capture-chained
-	// exec (and toggling back off); Kill execs into the worker; Delete removes
-	// every task object.
+	// Each MCP profile in task-v4: its policy and pod, the probes, the start
+	// and calls, the largest that fits an exec. A failed call deletes the
+	// pod; the next starts another, updating the policy.
+	names := slices.Sorted(maps.Keys(cfg.MCPProfiles))
+	for i, name := range names {
+		mcp := func(r MCPRequest) {
+			r.Server, r.TimeoutMS, r.ScopeDomains, r.ScopeCIDRs = name, 30000, chartScopes[1].domains, chartScopes[1].cidrs
+			if out, err := b.MCP(ctx, "task-v4", r); err != nil || (out.Error != "") != (i == 0 && r.Method == "call" && r.Name == "fail") {
+				t.Fatalf("MCP %s %s: %+v, %v", name, r.Method, out, err)
+			}
+		}
+		f.setExec(mcpBridgeExec(`{"tools":[]}`, 0))
+		mcp(MCPRequest{Method: "list"})
+		mcp(MCPRequest{Method: "call", Name: "mcp__" + name + "__x", Input: json.RawMessage(`"` + strings.Repeat("x", kubeMCPMaxCall-200) + `"`)})
+		if i == 0 {
+			f.setExec(mcpBridgeExec(`{"tools":[]}`, 1))
+			mcp(MCPRequest{Method: "call", Name: "fail"})
+			f.setExec(mcpBridgeExec(`{"tools":[]}`, 0))
+			mcp(MCPRequest{Method: "list"})
+		}
+	}
+	// A scope change, with block rules, replaces both pods (not the MCP pods)
+	// and updates the policies; when capture is configured, also exercise a
+	// capture-chained exec and MCP call; Kill deletes the MCP pods and execs
+	// into the worker; Delete removes every task object.
 	req := ExecRequest{Argv: []string{"true"}, ScopeCIDRs: []string{"203.0.113.0/24"}, DenyRules: []DenyRule{
 		{Kind: "domain_suffix", Pattern: "blocked.example.com"}, {Kind: "cidr", Pattern: "203.0.113.128/25"},
 	}}
@@ -733,6 +759,12 @@ func recordChartRequests(t *testing.T, envFile string) []chartRequest {
 		}
 		if _, err := b.Exec(ctx, "task-v4", capReq); err != nil {
 			t.Fatal(err)
+		}
+		for _, name := range names { // replaced by pods with the capture CA
+			mcp := MCPRequest{Server: name, Method: "list", TimeoutMS: 30000, ScopeCIDRs: capReq.ScopeCIDRs, Capture: capReq.Capture}
+			if out, err := b.MCP(ctx, "task-v4", mcp); err != nil || out.Error != "" {
+				t.Fatalf("MCP %s with capture: %+v, %v", name, out, err)
+			}
 		}
 	}
 	if err := b.Kill(ctx, "task-v4"); err != nil {
@@ -774,5 +806,119 @@ func TestKubeChartLandlockMode(t *testing.T) {
 		if parsed, err := ParseLandlockMode(pol.runnerEnv[EnvLandlockMode]); err != nil || parsed != mode {
 			t.Errorf("sandbox.landlock=%s: ParseLandlockMode = %q, %v", mode, parsed, err)
 		}
+	}
+}
+
+// TestKubeChartMCPProfiles renders the chart with MCP profiles and compares
+// what the task-pods policy admits for each (image, container command,
+// fingerprint and memory limit) with the MCP pod the backend builds from the
+// profiles the runner reads from the chart's ConfigMap: with characters JSON
+// escapes, and a profile longer than one 48 KiB piece of the command.
+func TestKubeChartMCPProfiles(t *testing.T) {
+	helm := chartHelm(t)
+	var long []string
+	for i := range 20 {
+		long = append(long, fmt.Sprintf("--part-%d=%s", i, strings.Repeat("ab", 1000)))
+	}
+	profiles := map[string]MCPProfile{
+		"rea": {Image: "registry.example.com:5000/artex-mcp-rea:V1.2", Command: "/usr/local/bin/rea-task",
+			Args: []string{"mcp", `<a> & 'b' "c" \ ü` + "\u2028"}, Env: map[string]string{"REA_NOTE": "x<y>&z", "A_B": "1"}, MemoryMiB: 4096},
+		"long_one": {Image: "artex-mcp-runtime:test", Command: "/usr/bin/python3", Args: long, MemoryMiB: 128},
+		"plain-1":  {Image: "x@sha256:" + strings.Repeat("0a", 32), Command: "/bin/x", MemoryMiB: 32768},
+	}
+	raw, err := json.Marshal(profiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := helmTemplate(helm, append(slices.Clone(chartK3s), "sandbox.mcpProfiles="+string(raw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var images, configs, memory map[string]string
+	var commands map[string][]string
+	var file string
+	dec := yaml.NewDecoder(bytes.NewReader(out))
+	for {
+		var doc struct {
+			Kind     string
+			Metadata struct{ Name string }
+			Data     map[string]string
+			Spec     struct {
+				Variables []struct{ Name, Expression string }
+			}
+		}
+		if err := dec.Decode(&doc); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		for _, v := range doc.Spec.Variables {
+			if dst := map[string]any{"mcpImages": &images, "mcpCommands": &commands, "mcpConfigs": &configs, "mcpMemory": &memory}[v.Name]; dst != nil {
+				if err := json.Unmarshal([]byte(v.Expression), dst); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if doc.Kind == "ConfigMap" && doc.Metadata.Name == "rel-artex-mcp-profiles" {
+			file = writeMCPProfiles(t, doc.Data["mcp-profiles.json"])
+		}
+	}
+	loaded, err := LoadMCPProfiles(file)
+	if err != nil || !reflect.DeepEqual(loaded, profiles) || len(images) != len(profiles) || len(commands) != len(profiles) || len(configs) != len(profiles) || len(memory) != len(profiles) {
+		t.Fatalf("the runner reads %+v (%v), the policy admits %d profiles", loaded, err, len(images))
+	}
+	b := &KubernetesBackend{cfg: KubeConfig{DataClaim: "c", TasksSubPath: "tasks"}}
+	for name, p := range loaded {
+		config, _ := json.Marshal(p)
+		pod := b.mcpPodObj("artex-m-x", &kubeTask{taskID: "t", hash: "h", proxyIP: "10.43.0.5"}, name, sha256Hex(string(config)), p, config)
+		c := dig(pod, "spec", "containers", 0).(map[string]any)
+		cmd := c["command"].([]string)
+		if images[name] != c["image"] || !slices.Equal(commands[name], cmd) || configs[name] != dig(pod, "metadata", "annotations").(map[string]string)[labelMCPConfig] ||
+			memory[name] != c["resources"].(map[string]any)["limits"].(map[string]string)["memory"] {
+			t.Errorf("%s: the policy admits %s %.200q %s %s, the backend runs %s %.200q", name, images[name], commands[name], configs[name], memory[name], c["image"], cmd)
+		}
+		if name == "long_one" && len(cmd) < 8 {
+			t.Errorf("%s: the profile fits one piece of the command (%d arguments)", name, len(cmd))
+		}
+	}
+}
+
+// TestKubeChartMCPProfileChecks renders the chart with profiles that
+// LoadMCPProfiles accepts and with profiles it refuses: the chart must refuse
+// those too, or the runner would not start, and accept the others but env
+// values and args over 2048 characters.
+func TestKubeChartMCPProfileChecks(t *testing.T) {
+	helm := chartHelm(t)
+	var cases []MCPProfile
+	for _, k := range []string{"REA_HEAP", "MONKEY", "KEYS", "_X", "a1", strings.Repeat("A", 128), strings.Repeat("A", 129), "1AB", "A-B",
+		"NODE_OPTIONS", "node_options", "Ld_Preload", "LD_LIBRARY_PATH", "AWS_REGION", "aws_x", "PGHOST", "pgx", "ARTEX_X", "GCP_X", "Azure_X",
+		"FOO_KEY", "foo_Token", "MY_PASSWORD", "X_SECRET", "PATH", "Path", "http_proxy", "BASH_ENV", "PYTHONPATH", "GIT_SSH_COMMAND", "JAVA_TOOL_OPTIONS"} {
+		cases = append(cases, MCPProfile{Env: map[string]string{k: "v"}})
+	}
+	for _, v := range []string{"x\x00y", "über", strings.Repeat("v", 2048)} {
+		cases = append(cases, MCPProfile{Env: map[string]string{"REA_NOTE": v}})
+	}
+	// The one intended difference: only the chart refuses an env value or an
+	// arg over 2048 characters (which always fit the runner's 8192 bytes).
+	longer := len(cases)
+	cases = append(cases, MCPProfile{Env: map[string]string{"REA_NOTE": strings.Repeat("v", 2049)}}, MCPProfile{Args: []string{strings.Repeat("a", 2049)}})
+	for _, a := range []string{"über", "\u2028", "a\x01", "tab\t", "a\x7f", "a\u0085", "a\u202e", "a\u200b"} {
+		cases = append(cases, MCPProfile{Args: []string{a}})
+	}
+	for i, c := range cases {
+		c.Image, c.Command, c.MemoryMiB = "artex-mcp-rea:local", "/usr/local/bin/rea-task", 4096
+		stricter := i >= longer && i < longer+2
+		raw, err := json.Marshal(map[string]MCPProfile{"rea": c})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Run(fmt.Sprintf("%.60q", fmt.Sprint(c.Env, c.Args)), func(t *testing.T) {
+			t.Parallel()
+			_, runner := LoadMCPProfiles(writeMCPProfiles(t, string(raw)))
+			_, chart := helmTemplate(helm, append(slices.Clone(chartK3s), "sandbox.mcpProfiles="+string(raw)))
+			if stricter && (runner != nil || chart == nil) || !stricter && (runner != nil) != (chart != nil) {
+				t.Errorf("the runner says %v, the chart %v (only the chart refuses: %v)", runner, chart, stricter)
+			}
+		})
 	}
 }

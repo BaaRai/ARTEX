@@ -1,11 +1,11 @@
-# Task-scoped stdio MCP (Docker)
+# Task-scoped stdio MCP (Docker and Kubernetes)
 
 With `ARTEX_SANDBOX=required`, stdio MCP runs in a dedicated container per task
-and MCP name. The runner's administrator configuration selects the image,
-command, arguments, environment and memory limit. The task/LLM cannot submit
-images, commands, mounts or Docker options through the MCP API. HTTP/SSE MCP
-continues to use the existing remote transport. Kubernetes is not supported by
-this optional runtime; it returns an explicit error without a panel fallback.
+and MCP name (a pod on the [Kubernetes backend](#kubernetes)). The runner's
+administrator configuration selects the image, command, arguments, environment
+and memory limit. The task/LLM cannot submit images, commands, mounts or Docker
+options through the MCP API. HTTP/SSE MCP continues to use the existing remote
+transport.
 
 ## Optional REA example
 
@@ -102,13 +102,61 @@ must budget the sum of active tasks/profiles and leave JVM native-memory headroo
 MCP containers use their per-profile `memory_mib` independently of the
 [Docker worker memory limit](SANDBOX.md#worker-memory-limits).
 
+## Kubernetes
+
+The Kubernetes backend reads the same profiles file. With the Helm chart, set
+them as `sandbox.mcpProfiles` (same fields); the chart gives them to the runner
+in a ConfigMap and its admission policies admit MCP pods of exactly these
+profiles, so a profile change needs `helm upgrade`, which restarts the runner.
+The chart refuses every profile the runner would refuse at start, and also an
+arg or env value over 2048 characters.
+Each MCP server a task uses runs in a pod of its own:
+
+- the worker's pod and container security (uid 10001, no capabilities, read-only
+  root filesystem, RuntimeDefault seccomp, no service account token), the
+  task's `/workspace`, `/tmp` and `/home/exec` as 128 MiB memory volumes, 2 CPUs
+  and `memory_mib`, and the RuntimeClass and node pinning of the task pods;
+- a NetworkPolicy that lets it reach only the task's egress proxy, on 3128 and
+  1080, and nothing reach it; the proxy's policy admits it. As the worker, it
+  resolves no names and reaches the proxy by its Service address. Before the
+  bridge starts the MCP server, the runner proves from the pod that the proxy
+  is reachable and that neither the API server nor a public address is.
+
+While a task's traffic is captured (`panel.recordingProxy.enabled` in the
+chart), its MCP pods get the capture CA read-only at `/etc/artex-capture` with
+the variables that name it, and a Playwright MCP server the CA pin of its
+browser, as on Docker. Turning capture on or off, or a new CA, starts a new pod
+and session on the server's next call.
+
+The image also needs `bash` and coreutils for those probes (the `runtime`
+target of `Dockerfile.mcp-rea` has them), and the nodes must pull it without a
+pull secret. Pre-pull it: the first call waits while the pod starts. The
+runner runs only the bridge and its probes in that pod; `bash` stays its first
+process, reaps orphaned children and passes SIGTERM on to the bridge. Pause
+and delete cancel a setup, start or call under way. The pod is never restarted
+in place: if it ended between two calls, the next `call` is not sent and
+reports the reset, and the session after it is new. A call carries at most
+512 KiB, the most a Kubernetes exec takes in its URL. The chart refuses profiles whose commands
+would not fit in its admission policy (about 67 KB of profile JSON in all).
+
+Unlike Docker, there is no per-pod limit of 256 processes (only the kubelet's
+`podPidsLimit` of the node), `/tmp` and `/home/exec` are not `noexec`, and the
+kubelet sets `KUBERNETES_SERVICE_HOST` and `KUBERNETES_SERVICE_PORT` in the
+server's environment (the API server stays unreachable). The profile, its
+environment included, is in the pod spec and in the cluster-scoped admission
+policy, readable by whoever may read pods in the namespace or admission
+policies; call inputs travel in the exec URL, which API server audit logs can
+record. There is no ADB endpoint on this backend.
+
 ## Sessions, failures and verification
 
 Calls to one task/name are serialized and reuse one stdio session. The runner
 recovers container ownership after restart; changed profiles replace that
-session on its next use. Pause/delete removes all MCP containers for the task,
+session on its next use. On Kubernetes, the first call after a runner restart
+replaces the pod: a new session. Pause/delete removes all MCP containers for the task,
 including detached children. Failed transport/deadline/oversized responses
-reset only that MCP container, preserving Bash and task files; open analysis
+reset only that MCP container, preserving Bash and task files (a deadline that
+passes while the task itself is being set up removes what was set up); open analysis
 state must then be established again. Calls are never automatically replayed.
 
 Resource isolation does not repair unbounded file searches or recursive data

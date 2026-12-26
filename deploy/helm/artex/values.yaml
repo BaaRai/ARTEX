@@ -187,6 +187,20 @@ sandbox:
     namespace: kube-system
     podLabels:
       k8s-app: kube-dns
+  # Stdio MCP servers (docs/MCP-CONTAINERS.md), at most 16: name -> image,
+  # command (absolute), args, env (no credentials; args and env values up to
+  # 2048 characters) and memory_mib (128 to 32768). A task runs each one it
+  # uses in an MCP pod of its own, and the admission policies admit MCP pods of
+  # exactly these. The image needs artex-mcp-bridge, artex-exec-wrap, bash and
+  # coreutils (the runtime target of Dockerfile.mcp-rea). The nodes pull it
+  # without a pull secret, and the first call waits for it: pre-pull it.
+  #   rea:
+  #     image: registry.example.com/artex-mcp-rea@sha256:...
+  #     command: /usr/local/bin/rea-task
+  #     args: ["mcp"]
+  #     env: {REA_JADX_HEAP_MIB: "2048"}
+  #     memory_mib: 4096
+  mcpProfiles: {}
 
 # Claims are kept on uninstall. Access mode and storage class are fixed once
 # a claim exists.

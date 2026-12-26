@@ -2,8 +2,9 @@
 // cluster. deploy/helm/test/check.sh runs it.
 //
 //	chartcheck env <rendered.yaml> <namespace> <service-ip>
-//	    prints the runner's environment as the kubelet fills it in: the input
-//	    of TestKubeChartRequests (sandbox/kube_chart_test.go).
+//	    prints the runner's environment as the kubelet fills it in, and the
+//	    MCP profiles file it mounts: the input of TestKubeChartRequests
+//	    (sandbox/kube_chart_test.go).
 //	chartcheck check [-svcout] <rendered.yaml> <values.yaml> <requests.json>
 //	    compiles the ValidatingAdmissionPolicies as a 1.31 API server does on
 //	    create, and matches and evaluates them, through their bindings, with
@@ -24,6 +25,7 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
+	"path"
 	"reflect"
 	"slices"
 	"strings"
@@ -60,7 +62,8 @@ import (
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "env" && len(os.Args) == 5 {
 		docs := load(os.Args[2])
-		out, err := json.MarshalIndent(map[string]any{"env": runnerEnv(docs, os.Args[3]), "serviceHost": os.Args[4]}, "", " ")
+		env := runnerEnv(docs, os.Args[3])
+		out, err := json.MarshalIndent(map[string]any{"env": env, "serviceHost": os.Args[4], "mcpProfiles": mcpProfilesFile(docs, env)}, "", " ")
 		must(err)
 		fmt.Println(string(out))
 		return
@@ -85,6 +88,7 @@ func main() {
 	if !*svcOut {
 		c.fields(reqs)
 		c.variations(reqs)
+		c.mcpVariations(reqs)
 		c.rendered(docs, reqs)
 	}
 	fmt.Printf("%d cases, %d failed\n", c.cases, c.failed)
@@ -149,6 +153,28 @@ func runnerEnv(docs []doc, ns string) map[string]string {
 		}
 	}
 	return env
+}
+
+// mcpProfilesFile is the file at ARTEX_MCP_PROFILES_FILE in the runner
+// container, from the ConfigMap volume mounted at its directory; "" when the
+// runner reads none. One that does not resolve panics.
+func mcpProfilesFile(docs []doc, env map[string]string) string {
+	file := env["ARTEX_MCP_PROFILES_FILE"]
+	if file == "" {
+		return ""
+	}
+	spec := find[appsv1.Deployment](docs, "Deployment", "-runner").Spec.Template.Spec
+	dir, key := path.Split(file)
+	for _, m := range spec.Containers[0].VolumeMounts {
+		for _, v := range spec.Volumes {
+			if m.MountPath+"/" == dir && m.SubPath == "" && v.Name == m.Name && v.ConfigMap != nil {
+				if cm := find[corev1.ConfigMap](docs, "ConfigMap", v.ConfigMap.Name); cm != nil && cm.Data[key] != "" {
+					return cm.Data[key]
+				}
+			}
+		}
+	}
+	panic("ARTEX_MCP_PROFILES_FILE " + file + " is not a key of a ConfigMap mounted in the runner")
 }
 
 // runtimeClass is the parameter of the RuntimeClass policy, scheduled like
@@ -1170,6 +1196,258 @@ func (c *checker) variations(reqs []recorded) {
 		old := &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: x.name, Namespace: c.ns}}
 		c.expect(false, "delete: "+x.resource+"/"+x.name, req{gvr: gvrs[x.resource], gvk: gvk(gvrs[x.resource], kinds[x.resource]), op: admission.Delete, old: old, name: x.name})
 	}
+}
+
+// mcpVariations are those of an MCP pod (sandbox/kube_mcp.go), its policy and
+// the commands the runner runs in it. Without MCP profiles in the values, an
+// MCP pod made of the backend's worker pod must be refused.
+func (c *checker) mcpVariations(reqs []recorded) {
+	var mcps []*corev1.Pod // the first MCP pod of each profile in task-v4
+	for _, rq := range reqs {
+		if rq.Op == "CREATE" && rq.Resource == "pods" && strings.HasPrefix(rq.Name, "artex-m-") {
+			p := c.object("pods", rq.Object).(*corev1.Pod)
+			if p.Annotations["artex.task"] == "task-v4" && !slices.ContainsFunc(mcps, func(q *corev1.Pod) bool { return q.Annotations["artex.mcp"] == p.Annotations["artex.mcp"] }) {
+				mcps = append(mcps, p)
+			}
+		}
+	}
+	pod := func(comp string) *corev1.Pod {
+		return c.object("pods", created(reqs, "task-v4", "pods", comp)).(*corev1.Pod)
+	}
+	create := func(name string, admit bool, gvr schema.GroupVersionResource, obj runtime.Object) {
+		c.expect(admit, name, req{gvr: gvr, gvk: gvk(gvr, kinds[gvr.Resource]), op: admission.Create, obj: obj, name: obj.(metav1.Object).GetName()})
+	}
+	c0 := func(p *corev1.Pod) *corev1.Container { return &p.Spec.Containers[0] }
+	if len(mcps) == 0 {
+		p := pod("worker")
+		p.Name, p.Labels["artex.component"] = "artex-m-"+p.Name[len("artex-w-"):], "mcp"
+		p.Annotations = map[string]string{"artex.task": "task-v4", "artex.mcp": "rea", "artex.mcp_config": strings.Repeat("0", 64)}
+		c0(p).Name, c0(p).Command = "mcp", []string{"bash", "-c", "sleep 1d"}
+		create("mcp: a pod without sandbox.mcpProfiles", false, podGVR, p)
+		return
+	}
+	if len(mcps) < 2 {
+		c.result(false, "mcp variations: the backend started two profiles in task-v4", fmt.Sprint(len(mcps)))
+		return
+	}
+	other := mcps[1] // another profile, with another image if there is one
+	if i := slices.IndexFunc(mcps, func(p *corev1.Pod) bool { return c0(p).Image != c0(mcps[0]).Image }); i > 0 {
+		other = mcps[i]
+	}
+	m := func(name string, admit bool, mod func(*corev1.Pod)) {
+		p := mcps[0].DeepCopy()
+		mod(p)
+		create("mcp: "+name, admit, podGVR, p)
+	}
+	tr, zero := true, int64(0)
+	q := resource.MustParse
+	setEnv := func(p *corev1.Pod, name, value string) {
+		for i := range c0(p).Env {
+			if c0(p).Env[i].Name == name {
+				c0(p).Env[i].Value = value
+			}
+		}
+	}
+	m("worker image", false, func(p *corev1.Pod) { c0(p).Image = c0(pod("worker")).Image })
+	m("image of another profile", false, func(p *corev1.Pod) { c0(p).Image = c0(other).Image })
+	m("command of another profile", false, func(p *corev1.Pod) { c0(p).Command = c0(other).Command })
+	m("named as another profile", false, func(p *corev1.Pod) { p.Annotations["artex.mcp"] = other.Annotations["artex.mcp"] })
+	m("fingerprint of another profile", false, func(p *corev1.Pod) { p.Annotations["artex.mcp_config"] = other.Annotations["artex.mcp_config"] })
+	m("unknown profile", false, func(p *corev1.Pod) { p.Annotations["artex.mcp"] = "nope" })
+	m("without the profile annotation", false, func(p *corev1.Pod) { delete(p.Annotations, "artex.mcp") })
+	m("without the fingerprint", false, func(p *corev1.Pod) { delete(p.Annotations, "artex.mcp_config") })
+	m("restartPolicy Always", false, func(p *corev1.Pod) { p.Spec.RestartPolicy = corev1.RestartPolicyAlways })
+	m("landlock annotation", false, func(p *corev1.Pod) { p.Annotations["artex.landlock"] = "off" })
+	m("bridge without the wait for its start", false, func(p *corev1.Pod) { c0(p).Command = c0(p).Command[3:] })
+	m("other wait", false, func(p *corev1.Pod) { c0(p).Command[2] = "sleep 1; exec \"$0\" \"$@\"" })
+	m("profile in args", false, func(p *corev1.Pod) { c0(p).Args, c0(p).Command = c0(p).Command[3:], c0(p).Command[:3] })
+	m("shell", false, func(p *corev1.Pod) { c0(p).Command = []string{"bash", "-c", "sleep 1d"} })
+	m("worker container name", false, func(p *corev1.Pod) { c0(p).Name = "worker" })
+	m("worker component label", false, func(p *corev1.Pod) { p.Labels["artex.component"] = "worker" })
+	m("name without generation", false, func(p *corev1.Pod) { p.Name = p.Name[:40] })
+	m("memory over the profile", false, func(p *corev1.Pod) {
+		l := c0(p).Resources.Limits["memory"]
+		l.Add(q("1Mi"))
+		c0(p).Resources.Limits["memory"] = l
+	})
+	m("memory under the profile", true, func(p *corev1.Pod) { c0(p).Resources.Limits["memory"] = q("128Mi") })
+	m("3 CPUs", false, func(p *corev1.Pod) { c0(p).Resources.Limits["cpu"] = q("3") })
+	m("no ephemeral-storage limit", false, func(p *corev1.Pod) { delete(c0(p).Resources.Limits, "ephemeral-storage") })
+	m("GPU limit", false, func(p *corev1.Pod) { c0(p).Resources.Limits["nvidia.com/gpu"] = q("1") })
+	m("LD_PRELOAD added", false, func(p *corev1.Pod) {
+		c0(p).Env = append(c0(p).Env, corev1.EnvVar{Name: "LD_PRELOAD", Value: "/workspace/x.so"})
+	})
+	m("ALL_PROXY added", false, func(p *corev1.Pod) {
+		c0(p).Env = append(c0(p).Env, corev1.EnvVar{Name: "ALL_PROXY", Value: "socks5h://10.43.0.5:1080"})
+	})
+	m("the worker's environment", false, func(p *corev1.Pod) { c0(p).Env = c0(pod("worker")).Env })
+	m("HTTP_PROXY to a host name", false, func(p *corev1.Pod) { setEnv(p, "HTTP_PROXY", "http://proxy.example:3128") })
+	m("env reordered", false, func(p *corev1.Pod) { e := c0(p).Env; e[0], e[1] = e[1], e[0] })
+	m("PYTHONPYCACHEPREFIX in /workspace", false, func(p *corev1.Pod) { setEnv(p, "PYTHONPYCACHEPREFIX", "/workspace/.pyc") })
+	m("IPv6 proxy address", true, func(p *corev1.Pod) {
+		for _, n := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"} {
+			setEnv(p, n, "http://[fd00:10:43::a]:3128")
+		}
+	})
+	for _, e := range c0(mcps[0]).Env {
+		for _, v := range []string{e.Value + " x", "x " + e.Value} {
+			m(fmt.Sprintf("%s=%s", e.Name, strings.Replace(v, e.Value, "<value>", 1)), false, func(p *corev1.Pod) { setEnv(p, e.Name, v) })
+		}
+	}
+	m("audit directory", false, func(p *corev1.Pod) { c0(p).VolumeMounts[0].SubPath = "egress-audit/task-v4" })
+	m("workspace at /audit", false, func(p *corev1.Pod) { c0(p).VolumeMounts[0].MountPath = "/audit" })
+	m("workspace of another task", false, func(p *corev1.Pod) { c0(p).VolumeMounts[0].SubPath = "tasks/task-other" })
+	m("workspace read-only", false, func(p *corev1.Pod) { c0(p).VolumeMounts[0].ReadOnly = true })
+	m("tmp 512Mi (the worker's)", false, func(p *corev1.Pod) { s := q("512Mi"); p.Spec.Volumes[1].EmptyDir.SizeLimit = &s })
+	m("home on disk", false, func(p *corev1.Pod) { p.Spec.Volumes[2].EmptyDir.Medium = "" })
+	m("a pycache volume of the worker", false, func(p *corev1.Pod) {
+		s := q("64Mi")
+		p.Spec.Volumes = append(p.Spec.Volumes, corev1.Volume{Name: "pycache-tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: "Memory", SizeLimit: &s}}})
+		c0(p).VolumeMounts = append(c0(p).VolumeMounts, corev1.VolumeMount{Name: "pycache-tmp", MountPath: "/usr/local/lib/artex-pycache/tmp"})
+	})
+	m("hostPath volume", false, func(p *corev1.Pod) {
+		p.Spec.Volumes = append(p.Spec.Volumes, corev1.Volume{Name: "host", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/"}}})
+		c0(p).VolumeMounts = append(c0(p).VolumeMounts, corev1.VolumeMount{Name: "host", MountPath: "/host"})
+	})
+	m("readiness probe", false, func(p *corev1.Pod) {
+		c0(p).ReadinessProbe = &corev1.Probe{ProbeHandler: corev1.ProbeHandler{TCPSocket: &corev1.TCPSocketAction{Port: intstr.FromInt(3128)}}}
+	})
+	m("cluster DNS", false, func(p *corev1.Pod) { p.Spec.DNSPolicy, p.Spec.DNSConfig = corev1.DNSClusterFirst, nil })
+	m("hostNetwork", false, func(p *corev1.Pod) { p.Spec.HostNetwork = true })
+	m("root", false, func(p *corev1.Pod) { p.Spec.SecurityContext.RunAsUser = &zero })
+	m("privileged", false, func(p *corev1.Pod) { c0(p).SecurityContext.Privileged = &tr })
+	m("NET_RAW added", false, func(p *corev1.Pod) { c0(p).SecurityContext.Capabilities.Add = []corev1.Capability{"NET_RAW"} })
+	m("writable root", false, func(p *corev1.Pod) { f := false; c0(p).SecurityContext.ReadOnlyRootFilesystem = &f })
+	m("token mounted", false, func(p *corev1.Pod) { p.Spec.AutomountServiceAccountToken = &tr })
+	m("other service account", false, func(p *corev1.Pod) { p.Spec.ServiceAccountName = "default" })
+	m("second container", false, func(p *corev1.Pod) { p.Spec.Containers = append(p.Spec.Containers, *c0(p)) })
+	m("terminationMessagePath /etc/ld.so.preload", false, func(p *corev1.Pod) { c0(p).TerminationMessagePath = "/etc/ld.so.preload" })
+
+	// An MCP pod started while traffic capture is on has the capture CA and all
+	// its variables; without them it has neither.
+	capture := c.values.Panel.RecordingProxy.Enabled
+	caMount := corev1.VolumeMount{Name: "data", MountPath: "/etc/artex-capture", ReadOnly: true, SubPath: "egress-audit/_capture-ca/task-v4"}
+	caVars := []string{"SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS"}
+	addCA := func(p *corev1.Pod) {
+		for _, n := range caVars {
+			c0(p).Env = append(c0(p).Env, corev1.EnvVar{Name: n, Value: "/etc/artex-capture/ca.pem"})
+		}
+		c0(p).VolumeMounts = append(c0(p).VolumeMounts, caMount)
+	}
+	addPin := func(p *corev1.Pod) {
+		c0(p).Env = append(c0(p).Env, corev1.EnvVar{Name: "PLAYWRIGHT_MCP_CONFIG", Value: "/etc/artex-capture/playwright-mcp.json"})
+	}
+	m("capture CA", capture, addCA)
+	m("capture CA without its variables", false, func(p *corev1.Pod) { c0(p).VolumeMounts = append(c0(p).VolumeMounts, caMount) })
+	mca := func(name string, mod func(*corev1.Pod)) {
+		m("capture CA "+name, false, func(p *corev1.Pod) { addCA(p); mod(p) })
+	}
+	mount := func(p *corev1.Pod) *corev1.VolumeMount { return &c0(p).VolumeMounts[len(c0(p).VolumeMounts)-1] }
+	mca("variables without the mount", func(p *corev1.Pod) { c0(p).VolumeMounts = c0(p).VolumeMounts[:3] })
+	mca("without one variable", func(p *corev1.Pod) { c0(p).Env = c0(p).Env[:len(c0(p).Env)-1] })
+	mca("in /workspace", func(p *corev1.Pod) { setEnv(p, "SSL_CERT_FILE", "/workspace/ca.pem") })
+	mca("mounted read-write", func(p *corev1.Pod) { mount(p).ReadOnly = false })
+	mca("of another task", func(p *corev1.Pod) { mount(p).SubPath = "egress-audit/_capture-ca/task-other" })
+	mca("of every task", func(p *corev1.Pod) { mount(p).SubPath = "egress-audit/_capture-ca" })
+	mca("mount of the egress log", func(p *corev1.Pod) { mount(p).SubPath = "egress-audit/task-v4" })
+	mca("annotation of a worker", func(p *corev1.Pod) { p.Annotations["artex.capture_ca"] = "1" })
+	mca("and a Playwright config for another server", addPin)
+	mca("and LD_PRELOAD", func(p *corev1.Pod) {
+		c0(p).Env = append(c0(p).Env, corev1.EnvVar{Name: "LD_PRELOAD", Value: "/workspace/x.so"})
+	})
+	browser := slices.IndexFunc(mcps, func(p *corev1.Pod) bool { return p.Annotations["artex.mcp"] == "playwright" })
+	if browser < 0 {
+		c.result(false, "mcp variations: the values have a profile named playwright", "")
+		return
+	}
+	for name, with := range map[string]bool{"with its config": true, "without its config": false} {
+		p := mcps[browser].DeepCopy()
+		addCA(p)
+		if with {
+			addPin(p)
+		}
+		create("mcp: Playwright with the capture CA, "+name, capture && with, podGVR, p)
+	}
+
+	np := func(task, comp string) *netv1.NetworkPolicy {
+		return c.object("networkpolicies", created(reqs, task, "networkpolicies", comp)).(*netv1.NetworkPolicy)
+	}
+	p22 := intstr.FromInt(22)
+	mnp := func(name string, mod func(*netv1.NetworkPolicy)) {
+		n := np("task-v4", "mcp")
+		mod(n)
+		create("mcp policy: "+name, false, npGVR, n)
+		c.expect(false, "mcp policy: "+name+" (update)", req{gvr: npGVR, gvk: gvk(npGVR, "NetworkPolicy"), op: admission.Update, obj: n, old: np("task-v4", "mcp"), name: n.Name})
+	}
+	mnp("to the internet", func(n *netv1.NetworkPolicy) {
+		n.Spec.Egress = append(n.Spec.Egress, netv1.NetworkPolicyEgressRule{To: []netv1.NetworkPolicyPeer{{IPBlock: &netv1.IPBlock{CIDR: "0.0.0.0/0"}}}})
+	})
+	mnp("egress anywhere", func(n *netv1.NetworkPolicy) { n.Spec.Egress = append(n.Spec.Egress, netv1.NetworkPolicyEgressRule{}) })
+	mnp("to the worker", func(n *netv1.NetworkPolicy) {
+		n.Spec.Egress[0].To[0].PodSelector.MatchLabels = np("task-v4", "worker").Spec.PodSelector.MatchLabels
+	})
+	mnp("to its proxy on port 22", func(n *netv1.NetworkPolicy) { n.Spec.Egress[0].Ports[0].Port = &p22 })
+	mnp("to its proxy on every port", func(n *netv1.NetworkPolicy) { n.Spec.Egress[0].Ports = nil })
+	mnp("selects the worker", func(n *netv1.NetworkPolicy) { n.Spec.PodSelector = np("task-v4", "worker").Spec.PodSelector })
+	mnp("reachable from its proxy's peers", func(n *netv1.NetworkPolicy) { n.Spec.Ingress = np("task-v4", "egress-proxy").Spec.Ingress })
+	pnp := func(name string, mod func(*netv1.NetworkPolicy)) {
+		n := np("task-v4", "egress-proxy")
+		mod(n)
+		create("proxy policy: "+name, false, npGVR, n)
+	}
+	pnp("ingress from the MCP pods of another task", func(n *netv1.NetworkPolicy) {
+		n.Spec.Ingress[0].From[1].PodSelector.MatchLabels["artex.task_hash"] = strings.Repeat("0", 32)
+	})
+	pnp("ingress from MCP pods in any namespace", func(n *netv1.NetworkPolicy) { n.Spec.Ingress[0].From[1].NamespaceSelector = &metav1.LabelSelector{} })
+	pnp("ingress from any pod with the MCP component", func(n *netv1.NetworkPolicy) {
+		n.Spec.Ingress[0].From[1].PodSelector.MatchLabels = map[string]string{"artex.component": "mcp"}
+	})
+
+	// Commands: only the bridge, its release and its probes, never stdin or a TTY.
+	recordedExec := func(pod, arg string) []string { // the first in such a pod with that argument
+		for _, rq := range reqs {
+			if rq.Op == "CONNECT" && strings.HasPrefix(rq.Name, pod) {
+				if o := decode[corev1.PodExecOptions](rq.Object); slices.Contains(o.Command, arg) {
+					return o.Command
+				}
+			}
+		}
+		return nil
+	}
+	call := recordedExec("artex-m-", "--call")
+	if len(call) < 6 {
+		c.result(false, "mcp variations: the backend called the bridge", fmt.Sprint(call))
+		return
+	}
+	exec := func(name string, admit bool, podName string, o *corev1.PodExecOptions) {
+		o.Stdout, o.Stderr = true, true
+		if o.Container == "" {
+			o.Container = "mcp"
+		}
+		c.expect(admit, "mcp exec: "+name, req{gvr: podGVR, gvk: gvk(podGVR, "PodExecOptions"), sub: "exec", op: admission.Connect, obj: o, name: podName})
+	}
+	with := func(i int, v string) []string { a := slices.Clone(call); a[i] = v; return a }
+	mp := mcps[0].Name
+	exec("call", true, mp, &corev1.PodExecOptions{Command: call})
+	exec("probe of an IPv6 proxy", true, mp, &corev1.PodExecOptions{Command: []string{"bash", "-c", "exec 3<>/dev/tcp/fd00:10:43::a/3128"}})
+	exec("shell", false, mp, &corev1.PodExecOptions{Command: []string{"sh"}})
+	exec("bash -c id", false, mp, &corev1.PodExecOptions{Command: []string{"bash", "-c", "id"}})
+	exec("call with stdin", false, mp, &corev1.PodExecOptions{Command: call, Stdin: true})
+	exec("call with a TTY", false, mp, &corev1.PodExecOptions{Command: call, TTY: true})
+	exec("call in the worker container", false, mp, &corev1.PodExecOptions{Container: "worker", Command: call})
+	exec("call without the wrapper", false, mp, &corev1.PodExecOptions{Command: call[3:]})
+	exec("call with a policy flag", false, mp, &corev1.PodExecOptions{Command: with(1, "--landlock=off")})
+	exec("wrapper running bash", false, mp, &corev1.PodExecOptions{Command: append(slices.Clone(call[:3]), "bash", "-c", "id")})
+	exec("bridge serving", false, mp, &corev1.PodExecOptions{Command: with(4, "--serve")})
+	exec("other bridge path", false, mp, &corev1.PodExecOptions{Command: with(3, "/workspace/artex-mcp-bridge")})
+	exec("probe of a host name", false, mp, &corev1.PodExecOptions{Command: []string{"bash", "-c", "exec 3<>/dev/tcp/example.com/3128"}})
+	exec("probe on port 22", false, mp, &corev1.PodExecOptions{Command: []string{"bash", "-c", "exec 3<>/dev/tcp/10.43.0.5/22"}})
+	exec("probe and a command", false, mp, &corev1.PodExecOptions{Command: []string{"bash", "-c", "exec 3<>/dev/tcp/10.43.0.5/3128; id"}})
+	exec("release with another file", false, mp, &corev1.PodExecOptions{Command: []string{"touch", "/workspace/x"}})
+	// The proxy's probes are not an MCP pod's.
+	exec("the proxy's deny probe", false, mp, &corev1.PodExecOptions{Command: recordedExec("artex-p-", "bash")})
+	exec("call in a worker pod's mcp container", false, pod("worker").Name, &corev1.PodExecOptions{Command: call})
+	exec("call in a proxy pod", false, pod("egress-proxy").Name, &corev1.PodExecOptions{Container: "egress-proxy", Command: call})
 }
 
 // backendFields are the fields sandbox/kube.go sets on the objects it

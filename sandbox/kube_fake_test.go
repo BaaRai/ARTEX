@@ -244,7 +244,7 @@ func (f *fakeKubeAPI) serveExec(w http.ResponseWriter, r *http.Request, pod stri
 		return
 	}
 	q := r.URL.Query()
-	if c := q.Get("container"); c != kubeWorkerName && c != kubeProxyName {
+	if c := q.Get("container"); c != kubeWorkerName && c != kubeProxyName && c != kubeMCPName {
 		http.Error(w, "unexpected container "+c, http.StatusBadRequest)
 		return
 	}

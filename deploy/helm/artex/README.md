@@ -273,8 +273,9 @@ kept. Delete them by hand to remove the data.
 
 The chart's `tasks-default-deny` policy (`artex-tasks-default-deny` for the release `artex`)
 blocks all traffic of every pod labelled `artex.managed_by=artex-runner`. For each task the runner
-adds two policies before it creates the pods: the worker reaches only its proxy on 3128 and 1080;
-the proxy is reached only by its worker, and reaches cluster DNS, the IPv4 internet except the
+adds two policies before it creates the pods, and a third before its first MCP pod: the worker and
+the MCP pods reach only their proxy on 3128 and 1080; the proxy is reached only by them (and, while
+traffic is recorded, by the panel on 3129), and reaches cluster DNS, the IPv4 internet except the
 denied ranges, and the task's scope CIDRs except the never-reachable ranges. The runner itself
 reaches only `apiServerCIDRs`. With `networkPolicy.enabled: true` (the default) the panel,
 PostgreSQL and the world model sidecar are restricted as well.
@@ -288,7 +289,7 @@ could use a new pod during the window. No admission policy can close it.
 ## What the admission policies cover
 
 The policies apply to requests made with the runner's service account and admit only the objects
-`sandbox/kube.go` builds:
+`sandbox/kube.go` and `sandbox/kube_mcp.go` build:
 
 - **Task pods** (`task-pods`): the worker and proxy shapes, names, labels and annotations (the
   worker's `artex.landlock` is `enforce`, `required` or `off`); the task service account without
@@ -305,15 +306,19 @@ The policies apply to requests made with the runner's service account and admit 
   selection only from the RuntimeClass (`task-pods-runtimeclass`) or a node-name affinity; volumes
   only the task's sub-directory of the sandbox claim (workspace or egress log) and, on the worker,
   exactly the backend's memory emptyDirs (`/tmp`, the home directory and the three Python bytecode
-  cache directories) with their size limits.
+  cache directories) with their size limits. An MCP pod (`docs/MCP-CONTAINERS.md`) only for a
+  profile of `sandbox.mcpProfiles`: its image, command, fingerprint and memory, and the
+  environment, workspace, `/tmp` and home directory the runner gives it.
 - **Every call** (`task-objects`): create, update, delete and exec reach only the runner's own task
   pods, proxy Services and task policies, by name and labels. The only subresource is `pods/exec`:
-  into the worker container, or in a proxy pod only the two network probes of `waitNetworkReady`,
-  never with stdin or a TTY. Attach, port-forward, proxy, ephemeral containers and eviction are
+  into the worker container, in a proxy pod only the two network probes of `waitNetworkReady`, or
+  in an MCP pod only its probes, its start and the calls of the MCP bridge, never with stdin or a
+  TTY. Attach, port-forward, proxy, ephemeral containers and eviction are
   refused.
 - **Proxy Services** (`task-services`): ClusterIP on 3128 and 1080, selecting exactly the task's
   proxy pod.
-- **Task policies** (`task-networkpolicies`): the two policy shapes, with no empty peer or port
+- **Task policies** (`task-networkpolicies`): the two policy shapes (the worker's, which MCP pods
+  share, and the proxy's), with no empty peer or port
   list (an empty list allows everything). Every address block of the proxy keeps each
   never-reachable range excepted: the cluster and API server CIDRs; the unspecified, loopback and
   link-local addresses; the cloud metadata addresses; the CGNAT range `100.64.0.0/10` with its

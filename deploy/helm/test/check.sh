@@ -33,6 +33,27 @@ caps() { # caps <name> <cluster CIDRs> <API server CIDRs>: 8 public denied CIDRs
 }
 caps caps-ipv4 "$(printf '"34.%d.0.0/20",' 0 1 2 3 4 5 6 7 | sed 's/,$//')" "$(printf '"35.1.0.%d/32",' 1 2 3 4 5 6 7 8 | sed 's/,$//')"
 caps caps-ipv6 "$(printf '"fd00:%d::/48",' 0 1 2 3 4 5 6 | sed 's/,$//'),\"34.0.0.0/20\"" "$(printf '"fd01::%d/128",' 1 2 3 4 5 6 7 8 | sed 's/,$//')"
+# The full set with MCP profiles: one with characters JSON escapes, and one
+# large enough for two 48 KiB pieces and commands close to what the admission
+# policy takes.
+args=
+for i in $(seq 31); do args+="\"$(printf '%2000s' "$i" | tr ' ' x)\","; done
+cat >"$VALUES/mcp-profiles.part" <<EOF
+  mcpProfiles:
+    rea:
+      image: registry.example.com:5000/artex-mcp-rea@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      command: /usr/local/bin/rea-task
+      args: [mcp, "--note=<a> & 'b' \"c\" \u00fc"]
+      env: {REA_JADX_HEAP_MIB: "2048", REA_NOTE: "x<y>&z"}
+      memory_mib: 4096
+    fixture: {image: "artex-mcp-runtime:test", command: /usr/bin/python3, args: [/workspace/fixture.py], memory_mib: 256}
+    playwright: {image: "artex-mcp-runtime:test", command: /usr/local/bin/playwright-mcp, args: [--headless], memory_mib: 256}
+    large: {image: "artex-mcp-runtime:test", command: /usr/bin/python3, args: [${args%,}], memory_mib: 128}
+EOF
+sed "/^  proxyDeniedCIDRs:/r $VALUES/mcp-profiles.part" "$VALUES/full.yaml" >"$VALUES/mcp.yaml"
+rm "$VALUES/mcp-profiles.part"
+# The same without the recording proxy: no capture CA in an MCP pod.
+sed '/^  recordingProxy:/{n;s/true/false/;}' "$VALUES/mcp.yaml" >"$VALUES/mcp-no-capture.yaml"
 HELM=${HELM:-helm}
 KUBECONFORM=${KUBECONFORM:-kubeconform}
 mkdir -p "$OUT/req" "$OUT/kc-cache"
@@ -42,8 +63,8 @@ VERSIONS=(1.31.0 1.32.0 1.33.0 1.34.0 1.35.0 1.36.0 1.37.0)
 # yannh/kubernetes-json-schema, pinned to a commit.
 SCHEMAS=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/e62c03bd5a52fd34ff6ac28d083e2a300e0ae7c1
 # The value sets and their kubernetes Service IP (inside the set's CIDRs).
-SETS=(minimal full no-netpol public-ranges caps-ipv4 caps-ipv6 jepa jepa-weights)
-declare -A SERVICE_IP=([minimal]=10.43.0.1 [full]=10.43.0.1 [no-netpol]=10.96.0.1 [public-ranges]=34.118.224.1 [caps-ipv4]=35.1.0.1 [caps-ipv6]=34.0.0.1 [jepa]=10.43.0.1 [jepa-weights]=10.43.0.1)
+SETS=(minimal full mcp mcp-no-capture no-netpol public-ranges caps-ipv4 caps-ipv6 jepa jepa-weights)
+declare -A SERVICE_IP=([minimal]=10.43.0.1 [full]=10.43.0.1 [mcp]=10.43.0.1 [mcp-no-capture]=10.43.0.1 [no-netpol]=10.96.0.1 [public-ranges]=34.118.224.1 [caps-ipv4]=35.1.0.1 [caps-ipv6]=34.0.0.1 [jepa]=10.43.0.1 [jepa-weights]=10.43.0.1)
 failed=0
 fail() { echo "FAIL: $*"; failed=$((failed + 1)); }
 render() { "$HELM" template rel "$CHART" -n artex "$@"; }
@@ -119,6 +140,26 @@ refuse quote-in-cpu-limit 'sandbox/worker/cpuLimit' "${M[@]}" --set "sandbox.wor
 refuse unknown-key "additional properties 'foo' not allowed" "${M[@]}" --set foo=bar
 refuse panel-replicas "additional properties 'replicas' not allowed" "${M[@]}" --set panel.replicas=2
 refuse ready-timeout-0 'sandbox/podReadyTimeout' "${M[@]}" --set sandbox.podReadyTimeout=0s
+# MCP profiles: a sample of what LoadMCPProfiles (sandbox/mcp.go) refuses at
+# start (TestKubeChartMCPProfileChecks compares more), and commands too long
+# for the admission policy.
+mcp() { printf 'sandbox.mcpProfiles={"%s":{"image":"%s","command":"%s"%s}}' "$@"; }
+refuse mcp-relative-command 'sandbox/mcpProfiles/rea/command' "${M[@]}" --set-json "$(mcp rea artex-mcp-rea:local rea-task ',"memory_mib":4096')"
+refuse mcp-no-memory "missing property 'memory_mib'" "${M[@]}" --set-json "$(mcp rea artex-mcp-rea:local /usr/local/bin/rea-task '')"
+refuse mcp-memory-64 'sandbox/mcpProfiles/rea/memory_mib' "${M[@]}" --set-json "$(mcp rea artex-mcp-rea:local /usr/local/bin/rea-task ',"memory_mib":64')"
+refuse mcp-privileged "additional properties 'privileged' not allowed" "${M[@]}" --set-json "$(mcp rea artex-mcp-rea:local /usr/local/bin/rea-task ',"memory_mib":4096,"privileged":true')"
+refuse mcp-name "invalid propertyName 'r e a'" "${M[@]}" --set-json "$(mcp 'r e a' artex-mcp-rea:local /usr/local/bin/rea-task ',"memory_mib":4096')"
+refuse mcp-secret-env "invalid propertyName 'API_TOKEN'" "${M[@]}" --set-json "$(mcp rea artex-mcp-rea:local /usr/local/bin/rea-task ',"memory_mib":4096,"env":{"API_TOKEN":"x"}')"
+refuse mcp-quote-in-image 'sandbox/mcpProfiles/rea/image' "${M[@]}" --set-json "$(mcp rea "evil'image" /usr/local/bin/rea-task ',"memory_mib":4096')"
+refuse mcp-reserved-env "invalid propertyName 'NODE_OPTIONS'" "${M[@]}" --set-json "$(mcp rea artex-mcp-rea:local /usr/local/bin/rea-task ',"memory_mib":4096,"env":{"NODE_OPTIONS":"x"}')"
+refuse mcp-loader-env "invalid propertyName 'ld_preload'" "${M[@]}" --set-json "$(mcp rea artex-mcp-rea:local /usr/local/bin/rea-task ',"memory_mib":4096,"env":{"ld_preload":"x"}')"
+refuse mcp-cloud-env "invalid propertyName 'AWS_REGION'" "${M[@]}" --set-json "$(mcp rea artex-mcp-rea:local /usr/local/bin/rea-task ',"memory_mib":4096,"env":{"AWS_REGION":"x"}')"
+long=$(printf '%129s' '' | tr ' ' A)
+refuse mcp-env-name-129 "invalid propertyName '$long'" "${M[@]}" --set-json "$(mcp rea artex-mcp-rea:local /usr/local/bin/rea-task ",\"memory_mib\":4096,\"env\":{\"$long\":\"x\"}")"
+refuse mcp-control-in-arg 'sandbox/mcpProfiles/rea/args/0' "${M[@]}" --set-json "$(mcp rea artex-mcp-rea:local /usr/local/bin/rea-task ',"memory_mib":4096,"args":["a\u0001"]')"
+args=
+for i in $(seq 45); do args+="\"$(printf '%2000s' "$i" | tr ' ' x)\","; done
+refuse mcp-too-large 'more than 90000' "${M[@]}" --set-json "$(mcp rea artex-mcp-rea:local /usr/local/bin/rea-task ",\"memory_mib\":4096,\"args\":[${args%,}]")"
 nine=$(printf '"10.%d.0.0/16",' 1 2 3 4 5 6 7 8 9)
 refuse cluster-cidrs-9 'maxItems' "${M[@]}" --set-json "sandbox.clusterCIDRs=[${nine%,}]"
 refuse api-cidrs-9 'maxItems' "${M[@]}" --set-json "networkPolicy.apiServerCIDRs=[${nine%,}]"

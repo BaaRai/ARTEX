@@ -105,6 +105,10 @@ type KubeConfig struct {
 	// cannot enforce it, or LandlockOff.
 	Landlock string
 
+	// MCPProfiles are the administrator's stdio MCP servers (LoadMCPProfiles),
+	// run in per-task MCP pods (kube_mcp.go). Never taken from a request.
+	MCPProfiles map[string]MCPProfile
+
 	// CaptureUpstream is the recording proxy's host:port in the cluster (for
 	// example "<release>-panel:8788"). Set, a task's egress proxy is chained to
 	// it while an exec request says capture is on, and every new worker mounts
@@ -172,6 +176,8 @@ type KubernetesBackend struct {
 	// never: prefixes no task scope may open (neverCIDRs, ClusterCIDRs, API
 	// server, NAT64 forms of ProxyDeniedCIDRs).
 	never []netip.Prefix
+	// mcps holds each task's MCP sessions (kube_mcp.go), guarded by mu.
+	mcps map[string]*kubeMCPTask
 	// capturePort is the parsed TCP port of cfg.CaptureUpstream (0 when unset).
 	capturePort int
 }
@@ -347,6 +353,7 @@ func NewKubernetesBackend(cfg KubeConfig) (*KubernetesBackend, error) {
 		locks:       map[string]*kubeTaskLock{},
 		never:       never,
 		capturePort: capturePort,
+		mcps:        map[string]*kubeMCPTask{},
 	}, nil
 }
 
@@ -383,6 +390,7 @@ func (b *KubernetesBackend) Namespace() string { return b.cfg.Namespace }
 //	                                with a warning on a node that cannot enforce it),
 //	                                "required" (fails such an exec closed) or "off";
 //	                                see docs/SANDBOX.md (gVisor support is version dependent)
+//	ARTEX_MCP_PROFILES_FILE         administrator stdio MCP profiles (docs/MCP-CONTAINERS.md)
 //	ARTEX_CAPTURE_UPSTREAM          recording proxy host:port (empty disables capture chain)
 //	ARTEX_KUBE_CAPTURE_LABELS       comma list of k=v selecting the recording proxy pods
 //	                                (required when ARTEX_CAPTURE_UPSTREAM is set)
@@ -409,6 +417,9 @@ func KubeConfigFromEnv() (KubeConfig, error) {
 		return KubeConfig{}, err
 	}
 	cfg.Landlock = landlockMode
+	if cfg.MCPProfiles, err = LoadMCPProfiles(get("ARTEX_MCP_PROFILES_FILE")); err != nil {
+		return KubeConfig{}, fmt.Errorf("load MCP profiles: %w", err)
+	}
 	if v := get("ARTEX_KUBE_PROXY_DENIED_CIDRS"); v != "" {
 		for _, c := range ParseCSV(v) {
 			p, err := netip.ParsePrefix(c)
@@ -616,7 +627,8 @@ func (b *KubernetesBackend) Recover(ctx context.Context) (int, error) {
 		}
 		component := m.Labels[LabelComponent]
 		if (component == ComponentProxy && m.Name == "artex-p-"+hash) ||
-			(policy && component == ComponentWorker && m.Name == "artex-w-"+hash) {
+			(policy && component == ComponentWorker && m.Name == "artex-w-"+hash) ||
+			(policy && component == componentMCP && m.Name == "artex-m-"+hash) {
 			b.tasks[id] = &kubeTask{taskID: id, hash: hash, generation: workerGeneration("kube", "")}
 		}
 	}
@@ -659,23 +671,29 @@ func (b *KubernetesBackend) localCaptureDir(taskID string) string {
 	return filepath.Join(b.cfg.AuditRoot, "_capture-ca", taskID)
 }
 
-// writeCaptureCA atomically replaces the task's capture CA file when its
-// contents change. The PEM was validated (certificates only) by ValidateExecRequest.
+// writeCaptureCA stores the task's capture CA. The PEM was validated
+// (certificates only) by ValidateExecRequest.
 func (b *KubernetesBackend) writeCaptureCA(taskID, pem string) error {
+	return b.writeCaptureFile(taskID, captureCAFile, pem)
+}
+
+// writeCaptureFile atomically replaces a file of the task's capture directory
+// when its contents change.
+func (b *KubernetesBackend) writeCaptureFile(taskID, name, data string) error {
 	dir := b.localCaptureDir(taskID)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	target := filepath.Join(dir, captureCAFile)
-	if cur, err := os.ReadFile(target); err == nil && string(cur) == pem {
+	target := filepath.Join(dir, name)
+	if cur, err := os.ReadFile(target); err == nil && string(cur) == data {
 		return nil
 	}
-	tmp, err := os.CreateTemp(dir, ".ca-*.pem")
+	tmp, err := os.CreateTemp(dir, "."+name+"-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	if _, err := tmp.WriteString(pem); err != nil {
+	if _, err := tmp.WriteString(data); err != nil {
 		tmp.Close()
 		return err
 	}
@@ -941,12 +959,18 @@ func proxyPorts() []any {
 //
 // workerPolicyObj lets the task's worker reach only its own proxy.
 func (b *KubernetesBackend) workerPolicyObj(name string, kt *kubeTask) map[string]any {
+	return b.proxyClientPolicyObj(name, kt, ComponentWorker)
+}
+
+// proxyClientPolicyObj lets the task's pods of a component (its worker, or its
+// MCP servers) reach only the task's proxy. Nothing reaches them.
+func (b *KubernetesBackend) proxyClientPolicyObj(name string, kt *kubeTask, component string) map[string]any {
 	return map[string]any{
 		"apiVersion": "networking.k8s.io/v1",
 		"kind":       "NetworkPolicy",
-		"metadata":   b.meta(name, kt, ComponentWorker, nil),
+		"metadata":   b.meta(name, kt, component, nil),
 		"spec": map[string]any{
-			"podSelector": map[string]any{"matchLabels": b.taskLabels(kt, ComponentWorker)},
+			"podSelector": map[string]any{"matchLabels": b.taskLabels(kt, component)},
 			"policyTypes": []string{"Ingress", "Egress"},
 			"ingress":     []any{},
 			"egress": []any{map[string]any{
@@ -957,8 +981,8 @@ func (b *KubernetesBackend) workerPolicyObj(name string, kt *kubeTask) map[strin
 	}
 }
 
-// proxyPolicyObj admits only the task's worker and lets the proxy reach cluster DNS,
-// public addresses, and the task's scope CIDRs.
+// proxyPolicyObj admits only the task's worker and MCP pods, and lets the proxy
+// reach cluster DNS, public addresses, and the task's scope CIDRs.
 func (b *KubernetesBackend) proxyPolicyObj(name string, kt *kubeTask, scopeCIDRs []string) map[string]any {
 	egress := []any{
 		map[string]any{
@@ -1001,7 +1025,10 @@ scope:
 		egress = append(egress, map[string]any{"to": scopeBlocks})
 	}
 	ingress := []any{map[string]any{
-		"from":  []any{map[string]any{"podSelector": map[string]any{"matchLabels": b.taskLabels(kt, ComponentWorker)}}},
+		"from": []any{
+			map[string]any{"podSelector": map[string]any{"matchLabels": b.taskLabels(kt, ComponentWorker)}},
+			map[string]any{"podSelector": map[string]any{"matchLabels": b.taskLabels(kt, componentMCP)}},
+		},
 		"ports": proxyPorts(),
 	}}
 	if kt.capture {
@@ -1191,6 +1218,19 @@ func (b *KubernetesBackend) deletePodAndWait(ctx context.Context, name, uid stri
 	}
 }
 
+// deletePods deletes the pods at the same time, so that one that is stuck does
+// not keep another running, and waits until they are gone. found reports
+// whether any existed.
+func (b *KubernetesBackend) deletePods(ctx context.Context, pods []kubePod) (found bool, err error) {
+	oks, errs := make([]bool, len(pods)), make([]error, len(pods))
+	var wg sync.WaitGroup
+	for i, p := range pods {
+		wg.Go(func() { oks[i], errs[i] = b.deletePodAndWait(ctx, p.Metadata.Name, p.Metadata.UID) })
+	}
+	wg.Wait()
+	return slices.Contains(oks, true), errors.Join(errs...)
+}
+
 // lockTask takes the per-task lock and returns its unlock function, and whether
 // a Delete completed while this caller waited.
 func (b *KubernetesBackend) lockTask(taskID string) (func(), bool) {
@@ -1241,22 +1281,19 @@ func (b *KubernetesBackend) setTask(taskID string, kt *kubeTask) {
 func (b *KubernetesBackend) cleanupTask(ctx context.Context, hash string) (found bool, err error) {
 	for _, kind := range []string{"pods", "services", "networkpolicies"} {
 		var list struct {
-			Items []struct {
-				Metadata kubeObjectMeta `json:"metadata"`
-			} `json:"items"`
+			Items []kubePod `json:"items"` // of the other kinds, only the metadata
 		}
 		if err := b.do(ctx, http.MethodGet, b.nsPath(kind)+taskSelector(hash), nil, &list); err != nil {
 			return found, err
 		}
 		var errs []error
+		if kind == "pods" {
+			ok, err := b.deletePods(ctx, list.Items)
+			found, errs = ok, append(errs, err)
+			list.Items = nil
+		}
 		for _, it := range list.Items {
-			var ok bool
-			var err error
-			if kind == "pods" {
-				ok, err = b.deletePodAndWait(ctx, it.Metadata.Name, it.Metadata.UID)
-			} else {
-				ok, err = b.deleteObj(ctx, kind, it.Metadata.Name, it.Metadata.UID)
-			}
+			ok, err := b.deleteObj(ctx, kind, it.Metadata.Name, it.Metadata.UID)
 			found = found || ok
 			errs = append(errs, err)
 		}
@@ -1267,15 +1304,18 @@ func (b *KubernetesBackend) cleanupTask(ctx context.Context, hash string) (found
 	return found, nil
 }
 
-func (b *KubernetesBackend) ensureTask(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, denyRules []DenyRule) (*kubeTask, error) {
-	return b.ensureTaskCapture(ctx, taskID, scopeDomains, scopeCIDRs, denyRules, nil)
-}
-
-func (b *KubernetesBackend) ensureTaskCapture(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, capture *captureRequest) (*kubeTask, error) {
+// ensureTaskCapture sets up the task's pods and policies unless they are current. A
+// non-nil current is checked under the task lock: an MCP call that started
+// before a Kill or Delete sets up nothing after it (kube_mcp.go). A nil capture
+// keeps the task's capture state.
+func (b *KubernetesBackend) ensureTaskCapture(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, capture *captureRequest, current func() bool) (*kubeTask, error) {
 	unlock, deleted := b.lockTask(taskID)
 	defer unlock()
 	if deleted {
 		return nil, fmt.Errorf("%w: task %s was deleted", ErrNotFound, taskID)
+	}
+	if current != nil && !current() {
+		return nil, fmt.Errorf("%w: task %s was stopped or deleted", ErrNotFound, taskID)
 	}
 
 	kt := &kubeTask{taskID: taskID, hash: kubeTaskHash(taskID)}
@@ -1385,8 +1425,10 @@ func (b *KubernetesBackend) setupTask(ctx context.Context, kt *kubeTask, sh stri
 		kt.proxyCreated = svc.Metadata.createdNano()
 	}
 
-	// Every task pod except the kept ones goes first (found by label, deleted
-	// by UID), so the Service and the policies only ever match current pods.
+	// Every worker and proxy pod except the kept ones goes first (found by
+	// label, deleted by UID), so the Service and the policies only ever match
+	// current pods. MCP pods reach the proxy through the Service and keep their
+	// sessions, as Docker's MCP containers do (kube_mcp.go replaces them).
 	var pods struct {
 		Items []kubePod `json:"items"`
 	}
@@ -1395,7 +1437,7 @@ func (b *KubernetesBackend) setupTask(ctx context.Context, kt *kubeTask, sh stri
 	}
 	for _, p := range pods.Items {
 		m := p.Metadata
-		if !(keepProxy && m.Name == kt.proxyPod) && !(keepWorker && m.Name == kt.workerPod) {
+		if m.Labels[LabelComponent] != componentMCP && !(keepProxy && m.Name == kt.proxyPod) && !(keepWorker && m.Name == kt.workerPod) {
 			if _, err := b.deletePodAndWait(ctx, m.Name, m.UID); err != nil {
 				return err
 			}
@@ -1442,27 +1484,40 @@ func (b *KubernetesBackend) setupTask(ctx context.Context, kt *kubeTask, sh stri
 // trustworthy in a fresh worker (new task, dead worker, scope change); in an
 // adopted one they only re-check. The proxy probe is out of the worker's reach.
 func (b *KubernetesBackend) waitNetworkReady(ctx context.Context, kt *kubeTask) error {
-	ctx, cancel := context.WithTimeout(ctx, b.cfg.PodReadyTimeout)
-	defer cancel()
 	wrap := []string{"/usr/local/bin/artex-exec-wrap", landlockExecFlag(b.LandlockMode()), "8000", "--", "bash", "-c"}
 	workerProbe := append(slices.Clone(wrap), fmt.Sprintf("exec 3<>/dev/tcp/%s/%d", kt.proxyIP, DefaultProxyPort))
 	proxyProbe := []string{"getent", "hosts", "kubernetes.default.svc"}
-	deny := func(targets string) string {
-		return `[ -n "$KUBERNETES_SERVICE_HOST" ] || { echo artex-probe:noenv; exit; }
+	return b.runProbes(ctx, kt.taskID, []kubeProbe{
+		{kt.workerPod, kubeWorkerName, workerProbe, "worker to proxy"},
+		{kt.proxyPod, kubeProxyName, proxyProbe, "proxy to cluster DNS"},
+		{kt.workerPod, kubeWorkerName, append(slices.Clone(wrap), kubeDenyProbe(kubeProbePublicAddr)), "worker egress deny"},
+		{kt.proxyPod, kubeProxyName, []string{"bash", "-c", kubeDenyProbe("")}, "proxy deny of the API server"},
+	})
+}
+
+// kubeDenyProbe is the script of a deny probe: it connects to the API server
+// and to each of targets, and prints kubeProbeBlocked only when every
+// connection timed out or was refused or unroutable.
+func kubeDenyProbe(targets string) string {
+	return `[ -n "$KUBERNETES_SERVICE_HOST" ] || { echo artex-probe:noenv; exit; }
 for t in "$KUBERNETES_SERVICE_HOST/$KUBERNETES_SERVICE_PORT" ` + targets + `; do e=$(timeout 2 bash -c "exec 3<>/dev/tcp/$t" 2>&1); case $?:$e in
 124:*|1:*"Connection refused"*|1:*"No route to host"*|1:*"Network is unreachable"*) ;; 0:*) echo artex-probe:open; exit;; *) echo artex-probe:error; exit;;
 esac; done; echo ` + kubeProbeBlocked
-	}
-	for _, p := range []struct {
-		pod, container string
-		argv           []string
-		what           string
-	}{
-		{kt.workerPod, kubeWorkerName, workerProbe, "worker to proxy"},
-		{kt.proxyPod, kubeProxyName, proxyProbe, "proxy to cluster DNS"},
-		{kt.workerPod, kubeWorkerName, append(slices.Clone(wrap), deny(kubeProbePublicAddr)), "worker egress deny"},
-		{kt.proxyPod, kubeProxyName, []string{"bash", "-c", deny("")}, "proxy deny of the API server"},
-	} {
+}
+
+// kubeProbe is a command runProbes runs in a container of a task pod. A probe
+// whose what names a deny passes only when it prints kubeProbeBlocked.
+type kubeProbe struct {
+	pod, container string
+	argv           []string
+	what           string
+}
+
+// runProbes runs each probe in turn until it passes, within PodReadyTimeout.
+func (b *KubernetesBackend) runProbes(ctx context.Context, taskID string, probes []kubeProbe) error {
+	ctx, cancel := context.WithTimeout(ctx, b.cfg.PodReadyTimeout)
+	defer cancel()
+	for _, p := range probes {
 		isDeny := strings.Contains(p.what, "deny")
 		isWorkerProbe := len(p.argv) > 0 && p.argv[0] == "/usr/local/bin/artex-exec-wrap"
 		for {
@@ -1478,11 +1533,16 @@ esac; done; echo ` + kubeProbeBlocked
 			// after the full readiness timeout.
 			if isWorkerProbe && code != 0 {
 				if ferr := wrapperStartFailure(code, serr); ferr != nil {
-					log.Printf("[runner] task %s probe %s: exit %d: %v", kt.taskID, p.what, code, ferr)
+					log.Printf("[runner] task %s probe %s: exit %d: %v", taskID, p.what, code, ferr)
 					return ferr
 				}
 			}
-			last := fmt.Sprintf("task %s probe %s: exit %d err %v out %.64q stderr %.256q", kt.taskID, p.what, code, err, out, serr)
+			// An administrator's MCP image without bash or timeout never passes.
+			if p.container == kubeMCPName && code == 127 && missingTaskShell(serr) {
+				log.Printf("[runner] task %s probe %s: exit 127 stderr %.256q", taskID, p.what, serr)
+				return errors.New("the MCP image cannot run the network probe: it needs bash and timeout")
+			}
+			last := fmt.Sprintf("task %s probe %s: exit %d err %v out %.64q stderr %.256q", taskID, p.what, code, err, out, serr)
 			if isDeny && err == nil && out != "artex-probe:open" {
 				log.Printf("[runner] %s", last)
 				return fmt.Errorf("network probe %s failed (see runner log)", p.what) // details stay out of the panel
@@ -1606,7 +1666,7 @@ func (b *KubernetesBackend) Exec(ctx context.Context, taskID string, req ExecReq
 		state.token = req.Capture.Token
 	}
 	start := time.Now()
-	kt, err := b.ensureTaskCapture(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, state)
+	kt, err := b.ensureTaskCapture(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, state, nil)
 	if err != nil {
 		if errors.Is(err, ErrWorkerPolicy) {
 			// The wrapper refused to start the command because the node cannot
@@ -1679,12 +1739,24 @@ func (b *KubernetesBackend) CancelExec(ctx context.Context, taskID, execID strin
 
 // Kill terminates every worker-uid process in the task's worker pod (PID 1 excluded)
 // with artex-exec-wrap --kill-uid. If that fails, the worker pod is deleted so no
-// process survives; /workspace stays on the volume for the next exec.
+// process survives; /workspace stays on the volume for the next exec. The task's
+// MCP pods go at the same time: the panel waits only 5 seconds for a Kill.
 func (b *KubernetesBackend) Kill(ctx context.Context, taskID string) error {
 	if err := kubeTaskID(taskID); err != nil {
 		return err
 	}
-	return b.killWorker(ctx, taskID, "")
+	b.stopMCPs(taskID) // so that Kill does not wait for them
+	unlock, _ := b.lockTask(taskID)
+	defer unlock()
+	b.stopMCPs(taskID)
+	mcp := make(chan error, 1)
+	go func() { mcp <- b.removeMCPs(ctx, taskID) }()
+	err := b.killWorkerLocked(ctx, taskID, "")
+	mcpErr := <-mcp
+	if mcpErr != nil && errors.Is(err, ErrNotFound) {
+		return mcpErr // the panel takes ErrNotFound as nothing left to kill
+	}
+	return errors.Join(mcpErr, err)
 }
 
 // killWorker kills the task's current worker under the task lock. A non-empty
@@ -1693,6 +1765,10 @@ func (b *KubernetesBackend) Kill(ctx context.Context, taskID string) error {
 func (b *KubernetesBackend) killWorker(ctx context.Context, taskID, uid string) error {
 	unlock, _ := b.lockTask(taskID)
 	defer unlock()
+	return b.killWorkerLocked(ctx, taskID, uid)
+}
+
+func (b *KubernetesBackend) killWorkerLocked(ctx context.Context, taskID, uid string) error {
 	kt := b.getTask(taskID)
 	if kt == nil || kt.workerPod == "" {
 		if uid != "" {
@@ -1733,6 +1809,9 @@ func (b *KubernetesBackend) deleteTask(ctx context.Context, taskID, generation s
 	if err := kubeTaskID(taskID); err != nil {
 		return err
 	}
+	if generation == "" {
+		b.stopMCPs(taskID) // so that Delete does not wait for them
+	}
 	unlock, _ := b.lockTask(taskID)
 	defer unlock()
 	tracked := b.getTask(taskID)
@@ -1740,6 +1819,7 @@ func (b *KubernetesBackend) deleteTask(ctx context.Context, taskID, generation s
 	if generation != "" && (tracked == nil || tracked.generation != generation) {
 		return ErrNotFound
 	}
+	b.stopMCPs(taskID) // an idle delete only now: a stale one ends no call
 	found, err := b.cleanupTask(ctx, kubeTaskHash(taskID))
 	if err != nil {
 		return err
@@ -1749,6 +1829,7 @@ func (b *KubernetesBackend) deleteTask(ctx context.Context, taskID, generation s
 	b.setTask(taskID, nil)
 	b.mu.Lock()
 	b.locks[taskID].deletes++ // this call holds a reference: the entry exists
+	delete(b.mcps, taskID)    // of calls that wait for the lock and then fail
 	b.mu.Unlock()
 	if !found && tracked == nil {
 		return fmt.Errorf("%w: task %s", ErrNotFound, taskID)
