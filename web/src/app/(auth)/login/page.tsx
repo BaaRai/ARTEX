@@ -8,7 +8,15 @@ import { AlertTriangle, ShieldCheck } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Dialog, DialogClose, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
@@ -111,7 +119,7 @@ export default function LoginPage() {
       <div className="flex w-full items-center justify-center bg-background p-8 lg:w-2/3">
         <div className="w-full max-w-md space-y-10 py-24 lg:py-32">
           <div className="space-y-4 text-center">
-            <h2 className="text-2xl font-medium tracking-tight">{t("Sign in")}</h2>
+            <h1 className="text-2xl font-medium tracking-tight">{t("Sign in")}</h1>
             <p className="mx-auto max-w-xl text-muted-foreground">
               {t("Welcome back — enter your password to continue using ARTEX")}
             </p>
@@ -119,7 +127,14 @@ export default function LoginPage() {
           <form onSubmit={handleSubmit} className="flex flex-col gap-4">
             <div className="space-y-1.5">
               <Label htmlFor="username">{t("Username")}</Label>
-              <Input id="username" value="ARTEX" readOnly className="bg-muted text-muted-foreground" />
+              <Input
+                id="username"
+                name="username"
+                autoComplete="username"
+                value="ARTEX"
+                readOnly
+                className="bg-muted text-muted-foreground"
+              />
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="password">{t("Password")}</Label>
@@ -128,6 +143,7 @@ export default function LoginPage() {
                 type="password"
                 value={password}
                 onChange={(e) => dispatch({ type: "formChanged", patch: { password: e.target.value } })}
+                name="password"
                 placeholder={t("Enter your password")}
                 autoFocus
                 autoComplete="current-password"
@@ -152,7 +168,11 @@ export default function LoginPage() {
                 {agreeAfter}
               </Label>
             </div>
-            {error && <p className="text-sm text-destructive">{error}</p>}
+            {error && (
+              <p role="alert" className="text-sm text-destructive">
+                {error}
+              </p>
+            )}
             <Button type="submit" className="w-full" disabled={loading || !password || !agreed}>
               {loading ? t("Signing in...") : t("Sign in")}
             </Button>
@@ -168,18 +188,22 @@ export default function LoginPage() {
             </div>
             <div className="space-y-0.5">
               <DialogTitle className="text-base">{t("ARTEX Terms of Use and Disclaimer")}</DialogTitle>
-              <p className="text-xs text-muted-foreground">
+              <DialogDescription className="text-xs">
                 {t(
                   "Version v1.1 · Effective 2026-10-11 · Please read all the following terms in full before signing in",
                 )}
-              </p>
+              </DialogDescription>
             </div>
           </DialogHeader>
 
           <div
             ref={termsBodyRef}
             onScroll={handleTermsScroll}
-            className="max-h-[60vh] space-y-5 overflow-y-auto px-6 py-5 text-sm leading-relaxed text-muted-foreground"
+            // biome-ignore lint/a11y/noNoninteractiveTabindex: the terms must be scrollable by keyboard to unlock Agree.
+            tabIndex={0}
+            role="region"
+            aria-label={t("ARTEX Terms of Use and Disclaimer")}
+            className="max-h-[60vh] space-y-5 overflow-y-auto px-6 py-5 text-sm leading-relaxed text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <p className="rounded-lg border bg-muted/40 p-3 text-foreground/80">
               {t(
@@ -194,12 +218,12 @@ export default function LoginPage() {
             </p>
 
             <section className="space-y-1.5">
-              <h4 className="flex items-center gap-2 font-medium text-foreground">
+              <h3 className="flex items-center gap-2 font-medium text-foreground">
                 <span className="flex size-5 items-center justify-center rounded-md bg-muted text-xs font-semibold text-muted-foreground">
                   1
                 </span>
                 {t("Article 1 · Definitions and Open-Source License")}
-              </h4>
+              </h3>
               <p className="ps-7">
                 {t(
                   "This software (ARTEX) is an open-source program released under the GNU Affero General Public License v3.0 (AGPL-3.0). You may freely use, copy, modify, and distribute it under that license; however, any derivative work (including online services provided to third parties over a network) must likewise be open-sourced under the AGPL-3.0 license with the complete corresponding source code made public to its users. The full AGPL-3.0 terms are governed by the accompanying LICENSE file.",
@@ -208,12 +232,12 @@ export default function LoginPage() {
             </section>
 
             <section className="space-y-1.5">
-              <h4 className="flex items-center gap-2 font-medium text-foreground">
+              <h3 className="flex items-center gap-2 font-medium text-foreground">
                 <span className="flex size-5 items-center justify-center rounded-md bg-muted text-xs font-semibold text-muted-foreground">
                   2
                 </span>
                 {t("Article 2 · Permitted Scope of Use")}
-              </h4>
+              </h3>
               <p className="ps-7">
                 {t(
                   "This software is a security-testing platform. You may use it for: personal study, code research, and technical verification in environments you set up yourself; security testing of systems you own; security testing of third-party systems when you hold the owner's explicit authorization; and testing within the written scope of a bug bounty or vulnerability disclosure program, in compliance with that program's rules of engagement. You are responsible for obtaining and keeping proof of authorization, for staying inside the authorized scope, and for the safety and proportionality of every action the software takes on your behalf.",
@@ -222,13 +246,13 @@ export default function LoginPage() {
             </section>
 
             <section className="space-y-2">
-              <h4 className="flex items-center gap-2 font-medium text-destructive">
+              <h3 className="flex items-center gap-2 font-medium text-destructive">
                 <span className="flex size-5 items-center justify-center rounded-md bg-destructive/10 text-xs font-semibold text-destructive">
                   3
                 </span>
                 <AlertTriangle className="size-4" />
                 {t("Article 3 · Prohibited Conduct")}
-              </h4>
+              </h3>
               <ul className="ms-7 list-decimal space-y-1.5 rounded-lg border border-destructive/20 bg-destructive/5 p-3 ps-8 text-foreground/80 marker:text-destructive/70">
                 <li>
                   {t(
@@ -254,12 +278,12 @@ export default function LoginPage() {
             </section>
 
             <section className="space-y-1.5">
-              <h4 className="flex items-center gap-2 font-medium text-foreground">
+              <h3 className="flex items-center gap-2 font-medium text-foreground">
                 <span className="flex size-5 items-center justify-center rounded-md bg-muted text-xs font-semibold text-muted-foreground">
                   4
                 </span>
                 {t("Article 4 · Intellectual Property")}
-              </h4>
+              </h3>
               <p className="ps-7">
                 {t(
                   "The copyright and related intellectual property of this software belong to the project authors and contributors, who grant you the corresponding rights within the scope of the AGPL-3.0 license. Beyond the rights expressly granted by that license, this Statement grants you no other rights, expressly or by implication.",
@@ -268,12 +292,12 @@ export default function LoginPage() {
             </section>
 
             <section className="space-y-1.5">
-              <h4 className="flex items-center gap-2 font-medium text-foreground">
+              <h3 className="flex items-center gap-2 font-medium text-foreground">
                 <span className="flex size-5 items-center justify-center rounded-md bg-muted text-xs font-semibold text-muted-foreground">
                   5
                 </span>
                 {t("Article 5 · Data and Privacy")}
-              </h4>
+              </h3>
               <p className="ps-7">
                 {t(
                   "This software is a self-deployable open-source program; the authors run no centralized service and neither collect nor upload your usage data. All data you generate, process, or touch while using it stays under your control, and you are responsible for its legality and security; any consequence of improper data handling is yours to bear.",
@@ -282,12 +306,12 @@ export default function LoginPage() {
             </section>
 
             <section className="space-y-1.5">
-              <h4 className="flex items-center gap-2 font-medium text-foreground">
+              <h3 className="flex items-center gap-2 font-medium text-foreground">
                 <span className="flex size-5 items-center justify-center rounded-md bg-muted text-xs font-semibold text-muted-foreground">
                   6
                 </span>
                 {t("Article 6 · Compliance and Legal Liability")}
-              </h4>
+              </h3>
               <p className="ps-7">
                 {t(
                   "You must comply on your own with all laws and regulations of your country or region on cybersecurity, data security and personal-information protection, computer crime, and the like (for example, laws on unauthorized access to computer systems, on personal-data protection, and on the responsibilities of security researchers and penetration testers in your jurisdiction).",
@@ -302,12 +326,12 @@ export default function LoginPage() {
             </section>
 
             <section className="space-y-1.5">
-              <h4 className="flex items-center gap-2 font-medium text-foreground">
+              <h3 className="flex items-center gap-2 font-medium text-foreground">
                 <span className="flex size-5 items-center justify-center rounded-md bg-muted text-xs font-semibold text-muted-foreground">
                   7
                 </span>
                 {t("Article 7 · Disclaimer and Limitation of Liability")}
-              </h4>
+              </h3>
               <p className="ps-7">
                 {t(
                   'This software is provided on an "AS IS" and "AS AVAILABLE" basis, without any express or implied warranty, including but not limited to warranties of merchantability, fitness for a particular purpose, accuracy, and non-infringement. To the maximum extent permitted by applicable law, this software\'s authors and contributors are not liable for any direct, indirect, incidental, special, or consequential loss arising from using or being unable to use this software (regardless of whether it is used properly), including but not limited to data loss, system damage, business interruption, loss of profit, or legal disputes.',
@@ -316,12 +340,12 @@ export default function LoginPage() {
             </section>
 
             <section className="space-y-1.5">
-              <h4 className="flex items-center gap-2 font-medium text-foreground">
+              <h3 className="flex items-center gap-2 font-medium text-foreground">
                 <span className="flex size-5 items-center justify-center rounded-md bg-muted text-xs font-semibold text-muted-foreground">
                   8
                 </span>
                 {t("Article 8 · Changes to the Terms and Final Interpretation")}
-              </h4>
+              </h3>
               <p className="ps-7">
                 {t(
                   "The authors may update this Statement from time to time as laws, regulations, or project development require; the updated version ships with the project and takes effect on its publication date, and your continued use of this software means you accept the revised terms. To the extent permitted by law, the authors hold the final right of interpretation of this Statement. If any provision of this Statement is held invalid, the remaining provisions stay in effect.",
