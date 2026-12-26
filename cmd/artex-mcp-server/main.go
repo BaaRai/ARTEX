@@ -240,6 +240,20 @@ func newMCPServer(client *apiClient) *mcpServer {
 				Annotations: ro,
 			},
 			{
+				Name:        "artex_list_finding_retests",
+				Description: "List retest runs for a standalone vulnerability finding (GET /api/exploration/findings/{id}/retests), newest first, including status, verdict, notes, summary, evidence, error, and timestamps (created_at, started_at, finished_at; finding_id is a JSON integer and internal agent snapshots are omitted).",
+				InputSchema: obj(map[string]any{
+					"finding_id": str("numeric standalone finding ID"),
+				}, "finding_id"),
+				Annotations: ro,
+			},
+			{
+				Name:        "artex_list_active_retests",
+				Description: "List currently pending or running finding retests with an associated conversation across all findings (including detached/taskless findings) (GET /api/exploration/findings/retests/active), ordered by retest ID, with compact status fields (id, finding_id as a JSON string, conversation_id, status).",
+				InputSchema: obj(map[string]any{}),
+				Annotations: ro,
+			},
+			{
 				Name:        "artex_start_finding_retest",
 				Description: "Start an independent vulnerability retest session for a finding.",
 				InputSchema: obj(map[string]any{
@@ -259,6 +273,19 @@ func validateNumericID(raw, label string) (string, error) {
 		return "", fmt.Errorf("invalid %s: must be a positive integer", label)
 	}
 	return strconv.FormatInt(n, 10), nil
+}
+
+func decodeStrictArgs(raw json.RawMessage, dst any) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return fmt.Errorf("invalid arguments: %w", err)
+	}
+	var extra json.RawMessage
+	if err := dec.Decode(&extra); err != io.EOF {
+		return errors.New("invalid arguments: unexpected trailing JSON")
+	}
+	return nil
 }
 
 func (s *mcpServer) callTool(ctx context.Context, name string, rawArgs json.RawMessage) (string, error) {
@@ -380,6 +407,27 @@ func (s *mcpServer) callTool(ctx context.Context, name string, rawArgs json.RawM
 			return "", err
 		}
 		return s.client.do(ctx, http.MethodGet, "/api/report?task="+url.QueryEscape(id), nil)
+	case "artex_list_finding_retests":
+		var a struct {
+			FindingID *string `json:"finding_id"`
+		}
+		if err := decodeStrictArgs(rawArgs, &a); err != nil {
+			return "", err
+		}
+		if a.FindingID == nil {
+			return "", errors.New("invalid finding_id: must be a positive integer")
+		}
+		id, err := validateNumericID(*a.FindingID, "finding_id")
+		if err != nil {
+			return "", err
+		}
+		return s.client.do(ctx, http.MethodGet, "/api/exploration/findings/"+id+"/retests", nil)
+	case "artex_list_active_retests":
+		var a struct{}
+		if err := decodeStrictArgs(rawArgs, &a); err != nil {
+			return "", err
+		}
+		return s.client.do(ctx, http.MethodGet, "/api/exploration/findings/retests/active", nil)
 	case "artex_start_finding_retest":
 		var a struct {
 			FindingID string `json:"finding_id"`

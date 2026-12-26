@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -87,6 +88,10 @@ func TestMCPStdioServeFullProtocolAndTools(t *testing.T) {
 			_, _ = w.Write([]byte(`{"task_mode":"coverage","open_count":2,"total_count":5}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/exploration/findings":
 			_, _ = w.Write([]byte(`{"findings":[{"id":9,"severity":"high"}]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/exploration/findings/9/retests":
+			_, _ = w.Write([]byte(`{"retests":[{"id":4,"finding_id":9,"status":"completed","verdict":"fixed"}]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/exploration/findings/retests/active":
+			_, _ = w.Write([]byte(`{"retests":[{"id":5,"finding_id":"9","conversation_id":12,"status":"running"}]}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/exploration/findings/9/retests":
 			_, _ = w.Write([]byte(`{"retest":{"id":4,"status":"running"}}`))
 		default:
@@ -112,8 +117,10 @@ func TestMCPStdioServeFullProtocolAndTools(t *testing.T) {
 		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"artex_get_task_frontier","arguments":{"task_id":"12","limit":25}}}`,
 		`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"artex_list_findings","arguments":{"task_id":"12"}}}`,
 		`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"artex_start_finding_retest","arguments":{"finding_id":"9","notes":"verify fix"}}}`,
-		`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"artex_get_task","arguments":{"task_id":"../etc/passwd"}}}`,
-		`{"jsonrpc":"2.0","id":10,"method":"unknown/method"}`,
+		`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"artex_list_finding_retests","arguments":{"finding_id":"9"}}}`,
+		`{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"artex_list_active_retests","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"artex_get_task","arguments":{"task_id":"../etc/passwd"}}}`,
+		`{"jsonrpc":"2.0","id":12,"method":"unknown/method"}`,
 		`{not-valid-json`,
 	}, "\n") + "\n"
 
@@ -123,9 +130,9 @@ func TestMCPStdioServeFullProtocolAndTools(t *testing.T) {
 	}
 
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	// 12 input lines minus 1 notification = 11 responses.
-	if len(lines) != 11 {
-		t.Fatalf("got %d responses, want 11:\n%s", len(lines), out.String())
+	// 14 input lines minus 1 notification = 13 responses.
+	if len(lines) != 13 {
+		t.Fatalf("got %d responses, want 13:\n%s", len(lines), out.String())
 	}
 
 	// Verify initialize.
@@ -133,19 +140,29 @@ func TestMCPStdioServeFullProtocolAndTools(t *testing.T) {
 		t.Errorf("bad initialize response: %s", lines[0])
 	}
 	// Verify tools/list exposes read/operator tools and never exposes approval bypass.
-	if !strings.Contains(lines[2], `"artex_get_task_frontier"`) || strings.Contains(lines[2], `"decide_approval"`) {
+	if !strings.Contains(lines[2], `"artex_get_task_frontier"`) ||
+		!strings.Contains(lines[2], `"artex_list_finding_retests"`) ||
+		!strings.Contains(lines[2], `"artex_list_active_retests"`) ||
+		strings.Contains(lines[2], `"decide_approval"`) {
 		t.Errorf("unexpected tools/list: %s", lines[2])
 	}
+	// Verify retest list responses return expected JSON without error.
+	if strings.Contains(lines[8], `"isError":true`) || !strings.Contains(lines[8], `\"verdict\":\"fixed\"`) {
+		t.Errorf("unexpected artex_list_finding_retests response: %s", lines[8])
+	}
+	if strings.Contains(lines[9], `"isError":true`) || !strings.Contains(lines[9], `\"conversation_id\":12`) {
+		t.Errorf("unexpected artex_list_active_retests response: %s", lines[9])
+	}
 	// Verify path traversal task_id was rejected with isError:true and never hit HTTP server.
-	if !strings.Contains(lines[8], `"isError":true`) || !strings.Contains(lines[8], "positive integer") {
-		t.Errorf("expected invalid task_id error, got %s", lines[8])
+	if !strings.Contains(lines[10], `"isError":true`) || !strings.Contains(lines[10], "positive integer") {
+		t.Errorf("expected invalid task_id error, got %s", lines[10])
 	}
 	// Verify unknown method (-32601) and parse error (-32700).
-	if !strings.Contains(lines[9], `-32601`) {
-		t.Errorf("expected -32601, got %s", lines[9])
+	if !strings.Contains(lines[11], `-32601`) {
+		t.Errorf("expected -32601, got %s", lines[11])
 	}
-	if !strings.Contains(lines[10], `-32700`) {
-		t.Errorf("expected -32700, got %s", lines[10])
+	if !strings.Contains(lines[12], `-32700`) {
+		t.Errorf("expected -32700, got %s", lines[12])
 	}
 
 	for _, auth := range seenAuth {
@@ -159,8 +176,258 @@ func TestMCPStdioServeFullProtocolAndTools(t *testing.T) {
 		"GET /api/tasks/12/coverage/frontier?limit=25",
 		"GET /api/exploration/findings?task=12",
 		"POST /api/exploration/findings/9/retests",
+		"GET /api/exploration/findings/9/retests",
+		"GET /api/exploration/findings/retests/active",
 	}
 	if strings.Join(seenPaths, "|") != strings.Join(wantPaths, "|") {
 		t.Fatalf("seen paths = %#v, want %#v", seenPaths, wantPaths)
+	}
+}
+
+func TestFindingRetestListToolsSchemaAndValidation(t *testing.T) {
+	t.Parallel()
+	const token = "retest-list-secret-token"
+	var (
+		mu         sync.Mutex
+		httpCalls  int
+		lastMethod string
+		lastPath   string
+	)
+	resetRecorded := func() {
+		mu.Lock()
+		httpCalls = 0
+		lastMethod = ""
+		lastPath = ""
+		mu.Unlock()
+	}
+	snapshotRecorded := func() (int, string, string) {
+		mu.Lock()
+		defer mu.Unlock()
+		return httpCalls, lastMethod, lastPath
+	}
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		httpCalls++
+		lastMethod = r.Method
+		lastPath = r.URL.RequestURI()
+		mu.Unlock()
+		if got := r.Header.Get("Authorization"); got != "Bearer "+token {
+			t.Errorf("Authorization = %q, want Bearer token", got)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/exploration/findings/9/retests":
+			_, _ = w.Write([]byte(`{"retests":[{"id":4,"finding_id":9,"status":"completed","verdict":"fixed"}]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/exploration/findings/42/retests":
+			_, _ = w.Write([]byte(`{"retests":[]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/exploration/findings/404/retests":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"finding not found ` + token + `"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/exploration/findings/retests/active":
+			_, _ = w.Write([]byte(`{"retests":[{"id":7,"finding_id":"9","conversation_id":21,"status":"pending"}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"unexpected path"}`))
+		}
+	}))
+	defer ts.Close()
+
+	client, err := newAPIClient(ts.URL, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := newMCPServer(client)
+
+	// Verify tool definitions, read-only annotations, and strict schemas.
+	listResp := srv.handleRequest(context.Background(), rpcRequest{
+		JSONRPC: "2.0",
+		ID:      json.RawMessage("1"),
+		Method:  "tools/list",
+	})
+	if listResp == nil || listResp.Error != nil {
+		t.Fatalf("tools/list failed: %+v", listResp)
+	}
+	rawList, err := json.Marshal(listResp.Result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listed struct {
+		Tools []mcpTool `json:"tools"`
+	}
+	if err := json.Unmarshal(rawList, &listed); err != nil {
+		t.Fatal(err)
+	}
+	byName := make(map[string]mcpTool, len(listed.Tools))
+	for _, tool := range listed.Tools {
+		byName[tool.Name] = tool
+	}
+
+	listTool, ok := byName["artex_list_finding_retests"]
+	if !ok {
+		t.Fatal("artex_list_finding_retests missing from tools/list")
+	}
+	if !listTool.Annotations.ReadOnlyHint || listTool.Annotations.DestructiveHint {
+		t.Errorf("artex_list_finding_retests annotations = %+v, want readOnly=true destructive=false", listTool.Annotations)
+	}
+	if listTool.InputSchema["additionalProperties"] != false {
+		t.Errorf("artex_list_finding_retests additionalProperties = %v, want false", listTool.InputSchema["additionalProperties"])
+	}
+	reqAny, _ := listTool.InputSchema["required"].([]any)
+	if len(reqAny) != 1 || reqAny[0] != "finding_id" {
+		t.Errorf("artex_list_finding_retests required = %#v, want [finding_id]", reqAny)
+	}
+	props, _ := listTool.InputSchema["properties"].(map[string]any)
+	fidProp, _ := props["finding_id"].(map[string]any)
+	if fidProp["type"] != "string" {
+		t.Errorf("artex_list_finding_retests finding_id.type = %v, want string", fidProp["type"])
+	}
+
+	activeTool, ok := byName["artex_list_active_retests"]
+	if !ok {
+		t.Fatal("artex_list_active_retests missing from tools/list")
+	}
+	if !activeTool.Annotations.ReadOnlyHint || activeTool.Annotations.DestructiveHint {
+		t.Errorf("artex_list_active_retests annotations = %+v, want readOnly=true destructive=false", activeTool.Annotations)
+	}
+	if activeTool.InputSchema["additionalProperties"] != false {
+		t.Errorf("artex_list_active_retests additionalProperties = %v, want false", activeTool.InputSchema["additionalProperties"])
+	}
+	if _, hasReq := activeTool.InputSchema["required"]; hasReq {
+		t.Errorf("artex_list_active_retests should have no required fields, got %#v", activeTool.InputSchema["required"])
+	}
+	activeProps, _ := activeTool.InputSchema["properties"].(map[string]any)
+	if len(activeProps) != 0 {
+		t.Errorf("artex_list_active_retests properties = %#v, want empty", activeProps)
+	}
+
+	// Positive cases for artex_list_finding_retests.
+	for _, tc := range []struct {
+		name     string
+		args     string
+		wantPath string
+		wantBody string
+	}{
+		{"plain_id", `{"finding_id":"9"}`, "/api/exploration/findings/9/retests", `"verdict":"fixed"`},
+		{"trimmed_leading_zero", `{"finding_id":" 042 "}`, "/api/exploration/findings/42/retests", `{"retests":[]}`},
+	} {
+		t.Run("list_"+tc.name, func(t *testing.T) {
+			resetRecorded()
+			out, err := srv.callTool(context.Background(), "artex_list_finding_retests", json.RawMessage(tc.args))
+			if err != nil {
+				t.Fatalf("callTool(%s) unexpected error: %v", tc.args, err)
+			}
+			calls, method, path := snapshotRecorded()
+			if calls != 1 || method != http.MethodGet || path != tc.wantPath {
+				t.Fatalf("got calls=%d %s %s, want 1 GET %s", calls, method, path, tc.wantPath)
+			}
+			if !strings.Contains(out, tc.wantBody) {
+				t.Errorf("output = %q, want substring %q", out, tc.wantBody)
+			}
+		})
+	}
+
+	// Positive cases for artex_list_active_retests.
+	for _, tc := range []struct {
+		name string
+		args json.RawMessage
+	}{
+		{"empty_object", json.RawMessage(`{}`)},
+		{"omitted_args", nil},
+		{"null_args", json.RawMessage(`null`)},
+	} {
+		t.Run("active_"+tc.name, func(t *testing.T) {
+			resetRecorded()
+			out, err := srv.callTool(context.Background(), "artex_list_active_retests", tc.args)
+			if err != nil {
+				t.Fatalf("callTool(%q) unexpected error: %v", string(tc.args), err)
+			}
+			calls, method, path := snapshotRecorded()
+			if calls != 1 || method != http.MethodGet || path != "/api/exploration/findings/retests/active" {
+				t.Fatalf("got calls=%d %s %s, want 1 GET /api/exploration/findings/retests/active", calls, method, path)
+			}
+			if !strings.Contains(out, `"conversation_id":21`) {
+				t.Errorf("unexpected output: %s", out)
+			}
+		})
+	}
+
+	// Client-side invalid arguments must be rejected with zero HTTP requests.
+	invalidCases := []struct {
+		name    string
+		tool    string
+		args    json.RawMessage
+		wantErr string
+	}{
+		{"list_omitted_args", "artex_list_finding_retests", nil, "positive integer"},
+		{"list_empty_object", "artex_list_finding_retests", json.RawMessage(`{}`), "positive integer"},
+		{"list_null_args", "artex_list_finding_retests", json.RawMessage(`null`), "positive integer"},
+		{"list_null_id", "artex_list_finding_retests", json.RawMessage(`{"finding_id":null}`), "positive integer"},
+		{"list_empty_id", "artex_list_finding_retests", json.RawMessage(`{"finding_id":""}`), "positive integer"},
+		{"list_whitespace_id", "artex_list_finding_retests", json.RawMessage(`{"finding_id":"   "}`), "positive integer"},
+		{"list_zero_id", "artex_list_finding_retests", json.RawMessage(`{"finding_id":"0"}`), "positive integer"},
+		{"list_negative_id", "artex_list_finding_retests", json.RawMessage(`{"finding_id":"-5"}`), "positive integer"},
+		{"list_non_numeric_id", "artex_list_finding_retests", json.RawMessage(`{"finding_id":"abc"}`), "positive integer"},
+		{"list_path_traversal", "artex_list_finding_retests", json.RawMessage(`{"finding_id":"../active"}`), "positive integer"},
+		{"list_path_segment", "artex_list_finding_retests", json.RawMessage(`{"finding_id":"9/retests"}`), "positive integer"},
+		{"list_query_injection", "artex_list_finding_retests", json.RawMessage(`{"finding_id":"9?x=1"}`), "positive integer"},
+		{"list_int64_overflow", "artex_list_finding_retests", json.RawMessage(`{"finding_id":"99999999999999999999"}`), "positive integer"},
+		{"list_numeric_type", "artex_list_finding_retests", json.RawMessage(`{"finding_id":9}`), "invalid arguments"},
+		{"list_unknown_field", "artex_list_finding_retests", json.RawMessage(`{"finding_id":"9","task_id":"1"}`), "unknown field"},
+		{"list_trailing_json", "artex_list_finding_retests", json.RawMessage(`{"finding_id":"9"}{"finding_id":"9"}`), "trailing JSON"},
+		{"list_array_args", "artex_list_finding_retests", json.RawMessage(`[]`), "invalid arguments"},
+		{"active_unknown_task_id", "artex_list_active_retests", json.RawMessage(`{"task_id":"1"}`), "unknown field"},
+		{"active_unknown_finding_id", "artex_list_active_retests", json.RawMessage(`{"finding_id":"9"}`), "unknown field"},
+		{"active_array_args", "artex_list_active_retests", json.RawMessage(`[]`), "invalid arguments"},
+		{"active_string_args", "artex_list_active_retests", json.RawMessage(`"active"`), "invalid arguments"},
+		{"active_number_args", "artex_list_active_retests", json.RawMessage(`123`), "invalid arguments"},
+		{"active_trailing_json", "artex_list_active_retests", json.RawMessage(`{}{}`), "trailing JSON"},
+	}
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			resetRecorded()
+			_, err := srv.callTool(context.Background(), tc.tool, tc.args)
+			if err == nil {
+				t.Fatalf("%s(%s) succeeded, want error containing %q", tc.tool, string(tc.args), tc.wantErr)
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("%s(%s) error = %q, want substring %q", tc.tool, string(tc.args), err.Error(), tc.wantErr)
+			}
+			if calls, _, _ := snapshotRecorded(); calls != 0 {
+				t.Errorf("%s(%s) made %d HTTP calls, want 0", tc.tool, string(tc.args), calls)
+			}
+		})
+	}
+
+	// HTTP 404 propagates and redacts Bearer token.
+	resetRecorded()
+	_, err = srv.callTool(context.Background(), "artex_list_finding_retests", json.RawMessage(`{"finding_id":"404"}`))
+	if err == nil || !strings.Contains(err.Error(), "HTTP 404") {
+		t.Fatalf("404 error = %v, want HTTP 404", err)
+	}
+	if strings.Contains(err.Error(), token) || !strings.Contains(err.Error(), "[REDACTED]") {
+		t.Fatalf("404 error must redact token with [REDACTED]: %v", err)
+	}
+	if calls, _, _ := snapshotRecorded(); calls != 1 {
+		t.Fatalf("404 httpCalls = %d, want 1", calls)
+	}
+
+	// HTTP 500 on active retests propagates and redacts Bearer token.
+	errTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":"boom ` + token + `"}`))
+	}))
+	defer errTS.Close()
+	errClient, err := newAPIClient(errTS.URL, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	errSrv := newMCPServer(errClient)
+	_, err = errSrv.callTool(context.Background(), "artex_list_active_retests", json.RawMessage(`{}`))
+	if err == nil || !strings.Contains(err.Error(), "HTTP 500") {
+		t.Fatalf("500 error = %v, want HTTP 500", err)
+	}
+	if strings.Contains(err.Error(), token) || !strings.Contains(err.Error(), "[REDACTED]") {
+		t.Fatalf("500 error must redact token with [REDACTED]: %v", err)
 	}
 }

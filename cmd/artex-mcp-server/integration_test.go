@@ -1,0 +1,501 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/bcrypt"
+
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/server"
+)
+
+func TestMain(m *testing.M) {
+	db.SuffixTestDatabase("mcpserver")
+	// Fixed test key via env so server.NewManager's InitSecrets never writes a
+	// keys/secret.key file into the package working directory.
+	if strings.TrimSpace(os.Getenv("ARTEX_SECRET_KEY")) == "" {
+		_ = os.Setenv("ARTEX_SECRET_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
+	}
+	os.Exit(m.Run())
+}
+
+// End-to-end API + PostgreSQL test exercising artex_list_finding_retests and
+// artex_list_active_retests against the real ARTEX HTTP handlers and database.
+// Skipped when ARTEX_PG_DSN is unset.
+func TestMCPFindingRetestListingPG(t *testing.T) {
+	if strings.TrimSpace(os.Getenv("ARTEX_PG_DSN")) == "" {
+		t.Skip("ARTEX_PG_DSN not set")
+	}
+	t.Setenv("ARTEX_SANDBOX", "")
+
+	mgr, err := server.NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Fatalf("NewManager with ARTEX_PG_DSN set: %v", err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+
+	pg := mgr.PG()
+	if pg == nil {
+		t.Fatal("PG store is nil with ARTEX_PG_DSN set")
+	}
+
+	sfx := strconv.FormatInt(time.Now().UnixNano(), 36)
+	const testPassword = "mcp-finding-retest-list-password-1234"
+	hash, err := bcrypt.GenerateFromPassword([]byte(testPassword), bcrypt.MinCost)
+	if err != nil {
+		t.Fatalf("hash password: %v", err)
+	}
+	testUser, err := pg.CreateUser(db.NewUser{
+		Username:     "mcp-retest-" + sfx,
+		PasswordHash: string(hash),
+	})
+	if err != nil || testUser == nil {
+		t.Fatalf("CreateUser: user=%v err=%v", testUser, err)
+	}
+	t.Cleanup(func() { _, _ = pg.Exec(`DELETE FROM users WHERE id=$1`, testUser.ID) })
+
+	// Pre-cancel ctx so background loops exit immediately without running task engines.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	apiSrv := server.New(ctx, mgr, t.TempDir(), t.TempDir(), t.TempDir())
+	// Drain server goroutines before mgr.Close() closes the DB pool (LIFO cleanup).
+	t.Cleanup(func() {
+		drainCtx, drainCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer drainCancel()
+		_ = apiSrv.Wait(drainCtx)
+		apiSrv.FlushLLMHealth()
+	})
+	ts := httptest.NewServer(apiSrv.Handler())
+	t.Cleanup(ts.Close)
+
+	token := loginForTestToken(t, ts.URL, testUser.Username, testPassword)
+	client, err := newAPIClient(ts.URL, token)
+	if err != nil {
+		t.Fatalf("newAPIClient: %v", err)
+	}
+	mcpSrv := newMCPServer(client)
+
+	bgCtx := context.Background()
+	tk1, err := pg.CreateTaskWithOptions("mcp-retests-a-"+sfx, "verify retest listing task 1", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatalf("CreateTaskWithOptions tk1: %v", err)
+	}
+	t.Cleanup(func() { _ = pg.DeleteTask(tk1.ID) })
+
+	tk2, err := pg.CreateTaskWithOptions("mcp-retests-b-"+sfx, "verify retest listing task 2", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatalf("CreateTaskWithOptions tk2: %v", err)
+	}
+	t.Cleanup(func() { _ = pg.DeleteTask(tk2.ID) })
+
+	cleanupFinding := func(findingID int64) {
+		t.Cleanup(func() {
+			_, _ = pg.Exec(`DELETE FROM conversations WHERE id IN (SELECT conversation_id FROM finding_retests WHERE finding_id=$1)`, findingID)
+			_, _ = pg.Exec(`DELETE FROM notification_events WHERE finding_id=$1`, findingID)
+			_, _ = pg.Exec(`DELETE FROM rsi_lessons WHERE id IN (
+				SELECT lesson_id FROM rsi_lesson_evidence
+				WHERE (source_kind='finding' AND source_id=$1)
+				   OR (source_kind='retest' AND source_id IN (SELECT id FROM finding_retests WHERE finding_id=$1))
+			)`, findingID)
+			_, _ = pg.DeleteFinding(findingID)
+		})
+	}
+
+	targetRec, err := pg.Exploration(tk1.ExplorationID).RecordFinding(bgCtx, db.RecordFindingInput{
+		TaskID:        tk1.ID,
+		ExplorationID: tk1.ExplorationID,
+		VulnClass:     "misconfiguration",
+		Name:          "target finding " + sfx,
+		Severity:      "low",
+		Summary:       "target summary " + sfx,
+		Worker:        "worker-1",
+	})
+	if err != nil {
+		t.Fatalf("RecordFinding target: %v", err)
+	}
+	cleanupFinding(targetRec.FindingID)
+
+	otherRec, err := pg.Exploration(tk2.ExplorationID).RecordFinding(bgCtx, db.RecordFindingInput{
+		TaskID:        tk2.ID,
+		ExplorationID: tk2.ExplorationID,
+		VulnClass:     "misconfiguration",
+		Name:          "other finding " + sfx,
+		Severity:      "low",
+		Summary:       "other summary " + sfx,
+		Worker:        "worker-1",
+	})
+	if err != nil {
+		t.Fatalf("RecordFinding other: %v", err)
+	}
+	cleanupFinding(otherRec.FindingID)
+
+	targetIDStr := strconv.FormatInt(targetRec.FindingID, 10)
+	otherIDStr := strconv.FormatInt(otherRec.FindingID, 10)
+
+	// 1. Before any retest exists: history is empty [] and neither finding appears in active retests.
+	raw := callMCPToolOK(t, mcpSrv, "artex_list_finding_retests", map[string]any{"finding_id": targetIDStr})
+	assertFindingRetestsShape(t, raw)
+	if got := decodeFindingRetests(t, raw); len(got) != 0 {
+		t.Fatalf("initial retests = %+v, want empty", got)
+	}
+	rawActive := callMCPToolOK(t, mcpSrv, "artex_list_active_retests", map[string]any{})
+	assertActiveRetestsCompactShape(t, rawActive)
+	if got := filterActiveRetests(decodeActiveRetests(t, rawActive), targetRec.FindingID, otherRec.FindingID); len(got) != 0 {
+		t.Fatalf("initial active retests = %+v, want empty", got)
+	}
+
+	// 2. Create retest #1 (pending): appears in both active and per-finding history without snapshot.
+	r1, c1, created, err := pg.CreateFindingRetest(bgCtx, targetRec.FindingID, "check server header")
+	if err != nil || !created || r1 == nil || c1 == nil {
+		t.Fatalf("CreateFindingRetest r1: r=%v c=%v created=%v err=%v", r1, c1, created, err)
+	}
+	rawActive = callMCPToolOK(t, mcpSrv, "artex_list_active_retests", map[string]any{})
+	assertActiveRetestsCompactShape(t, rawActive)
+	active := filterActiveRetests(decodeActiveRetests(t, rawActive), targetRec.FindingID, otherRec.FindingID)
+	if len(active) != 1 || active[0].ID != r1.ID || active[0].FindingID != targetRec.FindingID || active[0].ConversationID != c1.ID || active[0].Status != "pending" {
+		t.Fatalf("pending active retests = %+v, want [{ID:%d FindingID:%d Conv:%d Status:pending}]", active, r1.ID, targetRec.FindingID, c1.ID)
+	}
+	raw = callMCPToolOK(t, mcpSrv, "artex_list_finding_retests", map[string]any{"finding_id": targetIDStr})
+	assertFindingRetestsShape(t, raw)
+	retests := decodeFindingRetests(t, raw)
+	if len(retests) != 1 || retests[0].ID != r1.ID || retests[0].Status != "pending" || retests[0].Notes != "check server header" || retests[0].ConversationID == nil || *retests[0].ConversationID != c1.ID {
+		t.Fatalf("pending finding retests = %+v, want single pending retest %d", retests, r1.ID)
+	}
+
+	// 3. Start retest #1 and stage verdict: still listed as running in active retests until finished.
+	if started, err := pg.StartFindingRetest(bgCtx, r1.ID); err != nil || !started {
+		t.Fatalf("StartFindingRetest r1: started=%v err=%v", started, err)
+	}
+	if err := pg.RecordFindingRetestResult(bgCtx, c1.ID, "fixed", "header removed", "curl -I showed no version", "baseline route returned 200"); err != nil {
+		t.Fatalf("RecordFindingRetestResult r1: %v", err)
+	}
+	rawActive = callMCPToolOK(t, mcpSrv, "artex_list_active_retests", map[string]any{})
+	assertActiveRetestsCompactShape(t, rawActive)
+	active = filterActiveRetests(decodeActiveRetests(t, rawActive), targetRec.FindingID, otherRec.FindingID)
+	if len(active) != 1 || active[0].ID != r1.ID || active[0].Status != "running" {
+		t.Fatalf("running active retests = %+v, want r1 running", active)
+	}
+
+	// 4. Finish retest #1 (completed/fixed): leaves active list and shows full verdict/evidence in history.
+	if err := pg.FinishFindingRetest(r1.ID, "completed", ""); err != nil {
+		t.Fatalf("FinishFindingRetest r1: %v", err)
+	}
+	rawActive = callMCPToolOK(t, mcpSrv, "artex_list_active_retests", map[string]any{})
+	assertActiveRetestsCompactShape(t, rawActive)
+	if got := filterActiveRetests(decodeActiveRetests(t, rawActive), targetRec.FindingID, otherRec.FindingID); len(got) != 0 {
+		t.Fatalf("active retests after completion = %+v, want empty", got)
+	}
+	raw = callMCPToolOK(t, mcpSrv, "artex_list_finding_retests", map[string]any{"finding_id": targetIDStr})
+	assertFindingRetestsShape(t, raw)
+	retests = decodeFindingRetests(t, raw)
+	if len(retests) != 1 || retests[0].ID != r1.ID || retests[0].Status != "completed" || retests[0].Verdict != "fixed" || retests[0].Summary != "header removed" {
+		t.Fatalf("completed retests = %+v, want r1 completed/fixed", retests)
+	}
+	if !strings.Contains(retests[0].Evidence, "curl -I showed no version") || !strings.Contains(retests[0].Evidence, "baseline route returned 200") {
+		t.Fatalf("completed retest evidence = %q, want proof and negative control", retests[0].Evidence)
+	}
+	if retests[0].StartedAt == nil || retests[0].FinishedAt == nil {
+		t.Fatalf("completed retest timestamps missing: started=%v finished=%v", retests[0].StartedAt, retests[0].FinishedAt)
+	}
+
+	// 5. Create failed retest #2 on target (task 1) + two active retests across task 2 and task 1:
+	//    - per-finding history returns target's retests newest-first (id DESC) and isolates otherRec;
+	//    - active retests spans multiple tasks and returns pending/running rows ascending (id ASC).
+	r2, _, created, err := pg.CreateFindingRetest(bgCtx, targetRec.FindingID, "second pass")
+	if err != nil || !created || r2 == nil {
+		t.Fatalf("CreateFindingRetest r2: r=%v created=%v err=%v", r2, created, err)
+	}
+	if err := pg.FinishFindingRetest(r2.ID, "failed", "target unreachable"); err != nil {
+		t.Fatalf("FinishFindingRetest r2: %v", err)
+	}
+	rOther, cOther, created, err := pg.CreateFindingRetest(bgCtx, otherRec.FindingID, "other task finding note")
+	if err != nil || !created || rOther == nil || cOther == nil {
+		t.Fatalf("CreateFindingRetest rOther: r=%v c=%v created=%v err=%v", rOther, cOther, created, err)
+	}
+	r3, c3, created, err := pg.CreateFindingRetest(bgCtx, targetRec.FindingID, "third active pass")
+	if err != nil || !created || r3 == nil || c3 == nil {
+		t.Fatalf("CreateFindingRetest r3: r=%v c=%v created=%v err=%v", r3, c3, created, err)
+	}
+
+	raw = callMCPToolOK(t, mcpSrv, "artex_list_finding_retests", map[string]any{"finding_id": targetIDStr})
+	assertFindingRetestsShape(t, raw)
+	retests = decodeFindingRetests(t, raw)
+	if len(retests) != 3 || retests[0].ID != r3.ID || retests[1].ID != r2.ID || retests[2].ID != r1.ID {
+		t.Fatalf("target retests order = %+v, want newest-first [%d, %d, %d]", retests, r3.ID, r2.ID, r1.ID)
+	}
+	if retests[0].Status != "pending" || retests[1].Status != "failed" || retests[1].Error != "target unreachable" || retests[2].Status != "completed" {
+		t.Fatalf("target retests statuses/errors unexpected: %+v", retests)
+	}
+	for _, rt := range retests {
+		if rt.FindingID != targetRec.FindingID {
+			t.Fatalf("target retests leaked finding_id=%d (want %d)", rt.FindingID, targetRec.FindingID)
+		}
+	}
+
+	rawActive = callMCPToolOK(t, mcpSrv, "artex_list_active_retests", map[string]any{})
+	assertActiveRetestsCompactShape(t, rawActive)
+	active = filterActiveRetests(decodeActiveRetests(t, rawActive), targetRec.FindingID, otherRec.FindingID)
+	if len(active) != 2 || active[0].ID != rOther.ID || active[1].ID != r3.ID {
+		t.Fatalf("active retests = %+v, want ascending [%d (other), %d (target)]", active, rOther.ID, r3.ID)
+	}
+	if active[0].FindingID != otherRec.FindingID || active[0].ConversationID != cOther.ID || active[1].FindingID != targetRec.FindingID || active[1].ConversationID != c3.ID {
+		t.Fatalf("active retests metadata mismatch: %+v", active)
+	}
+
+	// Verify otherRec's own per-finding history only contains rOther.
+	rawOther := callMCPToolOK(t, mcpSrv, "artex_list_finding_retests", map[string]any{"finding_id": otherIDStr})
+	assertFindingRetestsShape(t, rawOther)
+	otherRetests := decodeFindingRetests(t, rawOther)
+	if len(otherRetests) != 1 || otherRetests[0].ID != rOther.ID {
+		t.Fatalf("other finding retests = %+v, want [%d]", otherRetests, rOther.ID)
+	}
+
+	// 6. Deleting r3's conversation stops the active retest (trg_conversation_retest_delete sets
+	//    status='stopped'; FK ON DELETE SET NULL clears conversation_id): r3 leaves
+	//    artex_list_active_retests while staying in history.
+	if _, err := pg.Exec(`DELETE FROM conversations WHERE id=$1`, c3.ID); err != nil {
+		t.Fatalf("delete r3 conversation: %v", err)
+	}
+	rawActive = callMCPToolOK(t, mcpSrv, "artex_list_active_retests", map[string]any{})
+	assertActiveRetestsCompactShape(t, rawActive)
+	active = filterActiveRetests(decodeActiveRetests(t, rawActive), targetRec.FindingID, otherRec.FindingID)
+	if len(active) != 1 || active[0].ID != rOther.ID {
+		t.Fatalf("active retests after deleting r3 conversation = %+v, want only [%d]", active, rOther.ID)
+	}
+	raw = callMCPToolOK(t, mcpSrv, "artex_list_finding_retests", map[string]any{"finding_id": targetIDStr})
+	assertFindingRetestsShape(t, raw)
+	retests = decodeFindingRetests(t, raw)
+	if len(retests) != 3 || retests[0].ID != r3.ID || retests[0].Status != "stopped" || retests[0].ConversationID != nil || retests[0].Error != "retest session deleted" {
+		t.Fatalf("stopped r3 in history = %+v, want status=stopped conversation_id=nil", retests)
+	}
+
+	// 7. Missing finding ID returns HTTP 404.
+	errText := callMCPToolErr(t, mcpSrv, "artex_list_finding_retests", map[string]any{"finding_id": "999999999"})
+	if !strings.Contains(errText, "HTTP 404") {
+		t.Fatalf("missing finding error = %q, want HTTP 404", errText)
+	}
+
+	// 8. Unknown arguments are rejected client-side.
+	errText = callMCPToolErr(t, mcpSrv, "artex_list_finding_retests", map[string]any{
+		"finding_id": targetIDStr,
+		"extra":      "nope",
+	})
+	if !strings.Contains(errText, "unknown field") {
+		t.Fatalf("extra field error on list_finding_retests = %q, want unknown field", errText)
+	}
+	errText = callMCPToolErr(t, mcpSrv, "artex_list_active_retests", map[string]any{"task_id": "1"})
+	if !strings.Contains(errText, "unknown field") {
+		t.Fatalf("extra field error on list_active_retests = %q, want unknown field", errText)
+	}
+
+	// 9. Unauthenticated client receives HTTP 401 on both endpoints.
+	unauthClient, err := newAPIClient(ts.URL, "")
+	if err != nil {
+		t.Fatalf("newAPIClient unauth: %v", err)
+	}
+	unauthSrv := newMCPServer(unauthClient)
+	errText = callMCPToolErr(t, unauthSrv, "artex_list_finding_retests", map[string]any{"finding_id": targetIDStr})
+	if !strings.Contains(errText, "HTTP 401") {
+		t.Fatalf("unauthenticated list_finding_retests error = %q, want HTTP 401", errText)
+	}
+	errText = callMCPToolErr(t, unauthSrv, "artex_list_active_retests", map[string]any{})
+	if !strings.Contains(errText, "HTTP 401") {
+		t.Fatalf("unauthenticated list_active_retests error = %q, want HTTP 401", errText)
+	}
+}
+
+func decodeFindingRetests(t *testing.T, raw string) []db.FindingRetest {
+	t.Helper()
+	var body struct {
+		Retests []db.FindingRetest `json:"retests"`
+	}
+	if err := json.Unmarshal([]byte(raw), &body); err != nil {
+		t.Fatalf("decode finding retests: %v (raw=%s)", err, raw)
+	}
+	if body.Retests == nil {
+		t.Fatalf("retests field was nil/missing in response: %s", raw)
+	}
+	return body.Retests
+}
+
+func decodeActiveRetests(t *testing.T, raw string) []db.ActiveFindingRetest {
+	t.Helper()
+	var body struct {
+		Retests []db.ActiveFindingRetest `json:"retests"`
+	}
+	if err := json.Unmarshal([]byte(raw), &body); err != nil {
+		t.Fatalf("decode active retests: %v (raw=%s)", err, raw)
+	}
+	if body.Retests == nil {
+		t.Fatalf("active retests field was nil/missing in response: %s", raw)
+	}
+	return body.Retests
+}
+
+func assertFindingRetestsShape(t *testing.T, raw string) {
+	t.Helper()
+	var body struct {
+		Retests []map[string]any `json:"retests"`
+	}
+	if err := json.Unmarshal([]byte(raw), &body); err != nil {
+		t.Fatalf("decode raw finding retests: %v (raw=%s)", err, raw)
+	}
+	if body.Retests == nil {
+		t.Fatalf("retests field was nil/missing in response: %s", raw)
+	}
+	for i, item := range body.Retests {
+		if _, leaked := item["snapshot"]; leaked {
+			t.Fatalf("retests[%d] leaked internal snapshot key: %v", i, item)
+		}
+		if _, ok := item["finding_id"].(float64); !ok {
+			t.Fatalf("retests[%d].finding_id = %T (%v), want JSON number", i, item["finding_id"], item["finding_id"])
+		}
+	}
+}
+
+func assertActiveRetestsCompactShape(t *testing.T, raw string) {
+	t.Helper()
+	var body struct {
+		Retests []map[string]any `json:"retests"`
+	}
+	if err := json.Unmarshal([]byte(raw), &body); err != nil {
+		t.Fatalf("decode raw active retests: %v (raw=%s)", err, raw)
+	}
+	if body.Retests == nil {
+		t.Fatalf("active retests field was nil/missing in response: %s", raw)
+	}
+	wantKeys := []string{"conversation_id", "finding_id", "id", "status"}
+	for i, item := range body.Retests {
+		keys := make([]string, 0, len(item))
+		for k := range item {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		if !slices.Equal(keys, wantKeys) {
+			t.Fatalf("active retests[%d] keys = %v, want exact compact set %v (item=%v)", i, keys, wantKeys, item)
+		}
+		if _, ok := item["finding_id"].(string); !ok {
+			t.Fatalf("active retests[%d].finding_id = %T (%v), want JSON string", i, item["finding_id"], item["finding_id"])
+		}
+		if _, ok := item["id"].(float64); !ok {
+			t.Fatalf("active retests[%d].id = %T (%v), want JSON number", i, item["id"], item["id"])
+		}
+		if _, ok := item["conversation_id"].(float64); !ok {
+			t.Fatalf("active retests[%d].conversation_id = %T (%v), want JSON number", i, item["conversation_id"], item["conversation_id"])
+		}
+	}
+}
+
+func filterActiveRetests(items []db.ActiveFindingRetest, findingIDs ...int64) []db.ActiveFindingRetest {
+	allowed := make(map[int64]bool, len(findingIDs))
+	for _, id := range findingIDs {
+		allowed[id] = true
+	}
+	var out []db.ActiveFindingRetest
+	for _, item := range items {
+		if allowed[item.FindingID] {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+func callMCPTool(t *testing.T, srv *mcpServer, name string, args map[string]any) (text string, isErr bool) {
+	t.Helper()
+	reqLine, err := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      name,
+			"arguments": args,
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal RPC request: %v", err)
+	}
+	var out bytes.Buffer
+	if err := srv.serve(context.Background(), bytes.NewReader(append(reqLine, '\n')), &out); err != nil {
+		t.Fatalf("serve %s: %v", name, err)
+	}
+	var env struct {
+		Result struct {
+			Content []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"content"`
+			IsError bool `json:"isError"`
+		} `json:"result"`
+		Error *rpcError `json:"error"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &env); err != nil {
+		t.Fatalf("decode RPC response for %s: %v (raw=%s)", name, err, out.String())
+	}
+	if env.Error != nil {
+		t.Fatalf("RPC error for %s: %+v", name, env.Error)
+	}
+	if len(env.Result.Content) == 0 {
+		t.Fatalf("tool %s returned empty content: %s", name, out.String())
+	}
+	return env.Result.Content[0].Text, env.Result.IsError
+}
+
+func callMCPToolOK(t *testing.T, srv *mcpServer, name string, args map[string]any) string {
+	t.Helper()
+	text, isErr := callMCPTool(t, srv, name, args)
+	if isErr {
+		t.Fatalf("tool %s returned unexpected error: %s", name, text)
+	}
+	return text
+}
+
+func callMCPToolErr(t *testing.T, srv *mcpServer, name string, args map[string]any) string {
+	t.Helper()
+	text, isErr := callMCPTool(t, srv, name, args)
+	if !isErr {
+		t.Fatalf("tool %s succeeded unexpectedly: %s", name, text)
+	}
+	return text
+}
+
+func loginForTestToken(t *testing.T, baseURL, username, password string) string {
+	t.Helper()
+	body, err := json.Marshal(map[string]string{
+		"username": username,
+		"password": password,
+	})
+	if err != nil {
+		t.Fatalf("marshal login body: %v", err)
+	}
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, baseURL+"/api/auth/login", bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("new login request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	httpClient := &http.Client{Timeout: 10 * time.Second}
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		t.Fatalf("POST /api/auth/login: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/auth/login status = %d, want 200", resp.StatusCode)
+	}
+	var out struct {
+		Token string `json:"token"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil || strings.TrimSpace(out.Token) == "" {
+		t.Fatalf("decode login token: token=%q err=%v", out.Token, err)
+	}
+	return out.Token
+}
