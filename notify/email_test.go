@@ -402,71 +402,57 @@ func TestEmailSendPartialDataReplyNotAccepted(t *testing.T) {
 }
 
 func TestEmailSendAuthInterruptAndTimeoutRetryable(t *testing.T) {
-	t.Run("deadline expires during AUTH PLAIN", func(t *testing.T) {
-		ln, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer ln.Close()
-		release := make(chan struct{})
-		defer close(release)
-		f := &fakeSMTP{
-			ln:            ln,
-			advertiseAuth: true,
-			mailReply:     "250 OK",
-			rcptReply:     "250 OK",
-			beforeReply: func(reply string) {
+	for _, tc := range []struct {
+		mechanism, wantCommand string
+	}{
+		{"PLAIN", "AUTH PLAIN"},
+		{"LOGIN", "Password:"},
+	} {
+		t.Run("deadline expires during AUTH "+tc.mechanism, func(t *testing.T) {
+			t.Parallel()
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			reached, release := make(chan struct{}), make(chan struct{})
+			defer close(release)
+			f := &fakeSMTP{
+				ln:            ln,
+				advertiseAuth: tc.mechanism == "PLAIN",
+				loginOnly:     tc.mechanism == "LOGIN",
+				mailReply:     "250 OK",
+				rcptReply:     "250 OK",
+			}
+			cfg := emailCfg(t, f, map[string]any{"username": "artex", "password": "pw"})
+			// Leave time for the handshake, then hold the AUTH reply until
+			// Send returns. An earlier timeout must not satisfy this test.
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			f.beforeReply = func(reply string) {
 				if strings.HasPrefix(reply, "235 ") {
+					if ctx.Err() == nil {
+						close(reached)
+					}
 					<-release
 				}
-			},
-		}
-		go f.serve()
+			}
+			go f.serve()
 
-		ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
-		defer cancel()
-		cfg := emailCfg(t, f, map[string]any{"username": "artex", "password": "pw"})
-		kept, sendErr := (emailChannel{}).Send(ctx, cfg, singleMsg())
-		if !f.sawCommand("AUTH PLAIN") {
-			t.Fatal("fixture never received AUTH PLAIN before the deadline")
-		}
-		if kept != 0 || !errors.Is(sendErr, context.DeadlineExceeded) || IsPermanent(sendErr) {
-			t.Fatalf("timed-out AUTH PLAIN must be retryable deadline exceeded, got kept=%d err=%v (permanent=%v)", kept, sendErr, IsPermanent(sendErr))
-		}
-	})
-
-	t.Run("deadline expires during AUTH LOGIN", func(t *testing.T) {
-		ln, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer ln.Close()
-		release := make(chan struct{})
-		defer close(release)
-		f := &fakeSMTP{
-			ln:        ln,
-			loginOnly: true,
-			mailReply: "250 OK",
-			rcptReply: "250 OK",
-			beforeReply: func(reply string) {
-				if strings.HasPrefix(reply, "235 ") {
-					<-release
-				}
-			},
-		}
-		go f.serve()
-
-		ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
-		defer cancel()
-		cfg := emailCfg(t, f, map[string]any{"username": "artex", "password": "pw"})
-		kept, sendErr := (emailChannel{}).Send(ctx, cfg, singleMsg())
-		if !f.sawCommand("Password:") {
-			t.Fatal("fixture never received the AUTH LOGIN password response before the deadline")
-		}
-		if kept != 0 || !errors.Is(sendErr, context.DeadlineExceeded) || IsPermanent(sendErr) {
-			t.Fatalf("timed-out AUTH LOGIN must be retryable deadline exceeded, got kept=%d err=%v (permanent=%v)", kept, sendErr, IsPermanent(sendErr))
-		}
-	})
+			kept, sendErr := (emailChannel{}).Send(ctx, cfg, singleMsg())
+			select {
+			case <-reached:
+			default:
+				t.Fatal("fixture did not reach the AUTH reply before the deadline")
+			}
+			if !f.sawCommand(tc.wantCommand) {
+				t.Fatalf("fixture did not record %q", tc.wantCommand)
+			}
+			if kept != 0 || !errors.Is(sendErr, context.DeadlineExceeded) || IsPermanent(sendErr) {
+				t.Fatalf("timed-out AUTH %s must be retryable deadline exceeded, got kept=%d err=%v (permanent=%v)", tc.mechanism, kept, sendErr, IsPermanent(sendErr))
+			}
+		})
+	}
 
 	t.Run("peer interrupts connection mid-AUTH", func(t *testing.T) {
 		f := newFakeSMTP(t)
