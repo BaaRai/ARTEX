@@ -219,6 +219,8 @@ type Engine struct {
 	// stallEscalation returns the context of a worker run, on the escalation LLM profile
 	// when the last intents of the task led nowhere (wired by the server, nil = never).
 	stallEscalation func(ctx context.Context, t *Task, intent *db.Node) context.Context
+	// plannerEscalation does the same for a planning round of planner.
+	plannerEscalation func(ctx context.Context, t *Task, planner *agent.Planner) context.Context
 }
 
 type taskRuntime struct {
@@ -1900,6 +1902,9 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		taskIDInt, _ := strconv.ParseInt(t.ID, 10, 64)
 		pctx := e.withTaskSandbox(e.budgetRoundCtx(e.plannerGateContext(ectx, t, intercept.DefaultTargetWaitBound), t.ID, ledger, false), t.ID)
 		pctx = e.withHostSignals(pctx, t)
+		if e.plannerEscalation != nil {
+			pctx = e.plannerEscalation(pctx, t, planner)
+		}
 		resets := t.planResets.Load()
 		e.BeginLLMCall(t.ID)
 		met, reason, err := planner.Plan(pctx, taskIDInt, e.m.assets, t.Store, t.Goal, triggers, t.TargetGuard.Hooks(), emit)
