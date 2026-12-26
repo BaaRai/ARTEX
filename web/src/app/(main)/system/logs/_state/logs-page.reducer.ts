@@ -62,32 +62,97 @@ function withLines(state: LogsPageState, lines: LogLine[], historyHasMore?: bool
   return { ...state, lines, beforeId, hasMore };
 }
 
+/**
+ * The server numbers lines from the start again after a restart, so its boot ID is part of the key.
+ * A row restored from the database has no boot ID and gets a new seq each time: its own ID is the key.
+ */
+export function logLineKey(line: LogLine): string {
+  if (!line.boot && line.db_id) return `db${line.db_id}`;
+  return `${line.boot ?? ""}|${line.seq}|${line.ts}|${line.text}`;
+}
+
+/** Largest gap between printing a line and the time its database row carries. */
+const PERSIST_DELAY_MS = 5000;
+
 function appendLive(state: LogsPageState, incoming: LogLine[]): LogsPageState {
   if (state.paused || !incoming.length) return state;
-  const seenSeq = new Set<number>();
+  const seenKeys = new Map<string, number>();
   const seenIds = new Set<number>();
-  for (const line of state.lines) {
-    seenSeq.add(line.seq);
-    if (line.db_id) seenIds.add(line.db_id);
-  }
+  // Rows received before they had a database ID, by text.
+  const unsaved = new Map<string, number[]>();
+  const track = (line: LogLine, i: number) => {
+    seenKeys.set(logLineKey(line), i);
+    if (line.db_id) {
+      seenIds.add(line.db_id);
+      return;
+    }
+    const rows = unsaved.get(line.text);
+    if (rows) rows.push(i);
+    else unsaved.set(line.text, [i]);
+  };
+  state.lines.forEach(track);
+  let lines = state.lines;
   const fresh: LogLine[] = [];
+  // i counts the shown lines first, then the fresh ones.
+  const rowAt = (i: number) => (i < lines.length ? lines[i] : fresh[i - lines.length]);
+  const setId = (i: number, id: number) => {
+    if (i >= lines.length) {
+      const j = i - lines.length;
+      fresh[j] = { ...fresh[j], db_id: id };
+      return;
+    }
+    if (lines === state.lines) lines = [...lines];
+    lines[i] = { ...lines[i], db_id: id };
+  };
+  // A restarted server replays its last saved rows with seq values below any
+  // live line. Give the row already on screen its ID instead of repeating it.
+  const matchRestored = (line: LogLine): boolean => {
+    const rows = !line.boot && line.db_id ? unsaved.get(line.text) : undefined;
+    const at = rows?.findIndex((i) => {
+      const shown = rowAt(i);
+      return (
+        !shown.db_id &&
+        shown.level === line.level &&
+        shown.tag === line.tag &&
+        line.seq < shown.seq &&
+        Math.abs(Date.parse(line.ts) - Date.parse(shown.ts)) <= PERSIST_DELAY_MS
+      );
+    });
+    if (!rows || at === undefined || at < 0) return false;
+    const [i] = rows.splice(at, 1);
+    if (line.db_id) setId(i, line.db_id);
+    return true;
+  };
   for (const line of incoming) {
     // Persisted history uses synthetic seq values. A replay can carry the same
     // row with its original seq, so compare persisted IDs as well.
-    if (seenSeq.has(line.seq) || (line.db_id && seenIds.has(line.db_id))) continue;
-    seenSeq.add(line.seq);
-    if (line.db_id) seenIds.add(line.db_id);
+    const key = logLineKey(line);
+    if (line.db_id && seenIds.has(line.db_id)) continue;
+    const shown = seenKeys.get(key);
+    if (shown !== undefined) {
+      // The same line again, now saved: keep the row and take its ID.
+      if (line.db_id && !rowAt(shown).db_id) {
+        seenIds.add(line.db_id);
+        setId(shown, line.db_id);
+      }
+      continue;
+    }
+    if (matchRestored(line)) {
+      if (line.db_id) seenIds.add(line.db_id);
+      continue;
+    }
+    track(line, lines.length + fresh.length);
     fresh.push(line);
   }
-  if (!fresh.length) return state;
+  if (!fresh.length && lines === state.lines) return state;
 
   // A user can load older rows before the live tail reaches its limit.
   const limit = state.historyLoaded ? HISTORY_LINES_MAX : LIVE_LINES_MAX;
-  const merged = state.lines.concat(fresh);
+  const merged = lines.concat(fresh);
   return withLines(state, merged.length > limit ? merged.slice(-limit) : merged);
 }
 
-/** Prepends older history lines, giving them synthetic seq numbers below the current minimum so seq dedup keeps working. */
+/** Prepends older history lines, giving them synthetic seq numbers below the current minimum so keys stay unique. */
 function prependOlder(lines: LogLine[], items: LogLine[]): LogLine[] {
   const minSeq = lines.reduce((m, l) => Math.min(m, l.seq ?? 0), 0);
   const older = items.map((l, i) => ({ ...l, seq: minSeq - items.length + i }));

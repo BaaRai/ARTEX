@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +20,7 @@ import (
 type LogLine struct {
 	Seq   int64  `json:"seq"`
 	DBID  int64  `json:"db_id,omitempty"` // server_logs.id; 0 for pre-persistence entries
+	Boot  string `json:"boot,omitempty"`  // the server process that printed it; "" when restored from the DB
 	TS    string `json:"ts"`
 	Level string `json:"level"` // info | warn | error
 	Tag   string `json:"tag"`   // the leading [tag] (pg / planner / activity / …), if any
@@ -53,12 +55,13 @@ type logSinkT struct {
 	seq   int64
 	subs  map[chan struct{}]struct{}
 	out   io.Writer // passthrough (stderr)
+	boot  string    // identifies this process: seq starts again after a restart
 
 	dbOnce sync.Once
 	dbCh   chan LogLine // buffered async channel; nil until SetDB is called
 }
 
-var logSink = &logSinkT{cap: 3000, out: os.Stderr}
+var logSink = &logSinkT{cap: 3000, out: os.Stderr, boot: strconv.FormatInt(time.Now().UnixNano(), 36)}
 
 // StartLogCapture redirects the standard log package through the in-memory sink
 // (still writing to stderr). Call once at startup, as early as possible.
@@ -195,6 +198,7 @@ func (s *logSinkT) add(l LogLine) {
 	defer s.mu.Unlock()
 	s.seq = max(s.seq, logRestoreLimit) + 1
 	l.Seq = s.seq
+	l.Boot = s.boot
 	if len(s.ring) < s.cap {
 		if s.ring == nil {
 			s.ring = make([]LogLine, 0, s.cap)
