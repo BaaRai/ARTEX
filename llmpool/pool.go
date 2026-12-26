@@ -369,10 +369,14 @@ func isHardFailure(err error) bool {
 
 // logReason is trimErr for the logs of the chain, without the provider's text when
 // the request itself was rejected: that text can quote the request. These errors
-// are the 413 and, once a 413 moved the chain on, the other request errors.
+// are the 413, a content refusal and, once a 413 moved the chain on, the other
+// request errors.
 func logReason(err error) string {
 	if tooLarge(err) {
 		return "status 413: request too large"
+	}
+	if isContentPolicyRefusal(err) {
+		return "content refused by the provider"
 	}
 	if !shouldFailover(context.Background(), err) {
 		return fmt.Sprintf("status %d: request rejected", statusOf(err))

@@ -202,13 +202,15 @@ func TestRequestErrorsAreLoggedWithoutTheirBody(t *testing.T) {
 			p := New([]*Member{
 				member(1, "a", 10, reject(413)),
 				member(2, "b", 5, reject(400)),
-				member(3, "c", 1, reject(413)),
+				member(3, "c", 3, &fakeProv{errs: []error{fmt.Errorf("openai: status 400: content_policy_violation: %q", marker)}}),
+				member(4, "d", 1, reject(413)),
 			}, NewRegistry(nil, nil))
 			if err := tc.call(p); !compaction.IsOverflow(err) || !strings.Contains(err.Error(), marker) {
 				t.Errorf("err = %v, want the full 413", err)
 			}
 			if got := logs.String(); strings.Contains(got, marker) ||
-				!strings.Contains(got, "status 413: request too large") || !strings.Contains(got, "status 400: request rejected") {
+				!strings.Contains(got, "status 413: request too large") || !strings.Contains(got, "status 400: request rejected") ||
+				!strings.Contains(got, "content refused by the provider") {
 				t.Errorf("logs = %s\nwant the status of each error and not its body", got)
 			}
 		})
