@@ -141,6 +141,10 @@ services:
       ARTEX_CONTEXT_TELEMETRY: ${ARTEX_CONTEXT_TELEMETRY:-}
       ARTEX_PAUSED_SANDBOX_IDLE_WAIT: ${ARTEX_PAUSED_SANDBOX_IDLE_WAIT:-}
       ARTEX_RSI_LESSONS: ${ARTEX_RSI_LESSONS:-}
+      # Tool projection: send workers and planners only the tools closest to their intent (empty = off), and how
+      # many besides the essential ones (empty = 12). See docs/OPS.md.
+      ARTEX_TOOL_RAG: ${ARTEX_TOOL_RAG:-}
+      ARTEX_TOOL_RAG_TOPK: ${ARTEX_TOOL_RAG_TOPK:-}
       # Shortest planner heartbeat a task may ask for, in seconds (default 600, at least 60).
       ARTEX_MIN_PLAN_HEARTBEAT_S: ${ARTEX_MIN_PLAN_HEARTBEAT_S:-}
       # Opt-in shared browser with live view and operator take-over (Function -> Browser),
@@ -264,6 +268,7 @@ services:
       ARTEX_EGRESS_NET: ${ARTEX_EGRESS_NET:-egress-net}
       ARTEX_TASK_DNS: ${ARTEX_TASK_DNS:-}
       ARTEX_TASK_EXTRA_HOSTS: ${ARTEX_TASK_EXTRA_HOSTS:-}
+      ARTEX_EGRESS_UPSTREAM_PROXY: ${ARTEX_EGRESS_UPSTREAM_PROXY:-}
       ARTEX_WORKER_KVM: ${ARTEX_WORKER_KVM:-}
       ARTEX_WORKER_KVM_GID: ${ARTEX_WORKER_KVM_GID:-}
       ARTEX_WORKER_MEMORY_MIB: ${ARTEX_WORKER_MEMORY_MIB:-}

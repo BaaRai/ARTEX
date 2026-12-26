@@ -1021,7 +1021,7 @@ func (s *sink) TlsEstablishedServer(c *mproxy.ConnContext) {
 // connection, but only for errors the proxy itself caused — a target that is
 // simply down/filtered would fail without us too, and must stay MITM'd+recorded.
 func (t *Traffic) maybePassthrough(f *mproxy.Flow, err error) {
-	if err == nil || f == nil || f.Request == nil || f.Request.URL == nil || !proxyCausedErr(err) {
+	if err == nil || f == nil || f.Request == nil || f.Request.URL == nil || !proxyCausedErr(err) || upstreamProxyFailed(err) {
 		return
 	}
 	host := f.Request.URL.Hostname()

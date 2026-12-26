@@ -17,6 +17,7 @@ type checkpointFixture struct {
 	t    *testing.T
 	s    *db.ExplorationStore
 	w    *Worker
+	as   *db.AssetStore // nil unless the test sets it
 	task int64
 	step int
 }
