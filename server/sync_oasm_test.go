@@ -111,6 +111,31 @@ func TestOASMQueryAllRefusesBrokenPaging(t *testing.T) {
 	if _, _, err := oasmQueryAll(context.Background(), oversized, "", map[string]any{"from": "hosts"}, 100); err == nil {
 		t.Fatal("an empty truncated page must be an error")
 	}
+	n := 0
+	empty := oasmCallFunc(func(context.Context, string, any) (string, error) {
+		n++
+		if n > 5 {
+			t.Fatal("empty pages are followed without end")
+		}
+		return oasmPage(`[]`, fmt.Sprintf("c%d", n), false), nil
+	})
+	if _, _, err := oasmQueryAll(context.Background(), empty, "", map[string]any{"from": "hosts"}, 100); err == nil {
+		t.Fatal("an empty page with a cursor must be an error")
+	}
+}
+
+func TestOASMQueryAllBoundsItsMemory(t *testing.T) {
+	old := oasmMaxBytes
+	oasmMaxBytes = 100
+	t.Cleanup(func() { oasmMaxBytes = old })
+	n := 0
+	c := oasmCallFunc(func(context.Context, string, any) (string, error) {
+		n++
+		return oasmPage(`[{"value":"`+strings.Repeat("a", 60)+`"}]`, fmt.Sprintf("c%d", n), false), nil
+	})
+	if _, _, err := oasmQueryAll(context.Background(), c, "", map[string]any{"from": "hosts"}, 100); err == nil || n != 2 {
+		t.Fatalf("calls = %d err = %v, want an error on the second page", n, err)
+	}
 }
 
 func TestOASMToolErrorsAreNotEmptyResults(t *testing.T) {
@@ -543,6 +568,60 @@ func TestOASMSyncIngestsAssets(t *testing.T) {
 	}
 	if n := countRows(t, pg, scope+` AND sc.approved_by_operator`); n != 0 {
 		t.Errorf("%d imported scope rules are operator-approved; a sync must not open egress", n)
+	}
+}
+
+func TestOASMSyncLeavesTheScopeOfAnOperatorAlone(t *testing.T) {
+	s, _ := newOASMSyncServer(t)
+	fake := newFakeOASM(t)
+	oasmRequest(t, s.syncOASMDatasource, "POST", "/", map[string]string{"url": fake.URL, "api_key": oasmTestKey})
+	cs := s.companyStore()
+	id, err := cs.UpsertByName("OASM Sync Test Co") // the name of the project in OASM
+	if err != nil {
+		t.Fatal(err)
+	}
+	if added, _, _, problems := cs.AddScope(id, []string{"operator.example"}, "mine", true); added != 1 {
+		t.Fatalf("added = %d problems = %v", added, problems)
+	}
+	code, out, text := oasmRequest(t, s.syncOASMRun, "POST", "/", map[string]any{
+		"dimension": "project", "targets": []string{oasmTestProject}, "create_company": true,
+	})
+	if code != 200 || out["companies"] != nil || !strings.Contains(text, "scope of its own") {
+		t.Fatalf("sync: %d %s", code, text)
+	}
+	if scope, err := cs.GetScope(id); err != nil || len(scope) != 1 {
+		t.Fatalf("scope = %v err = %v, want only the rule of the operator", scope, err)
+	}
+}
+
+func TestOASMDatasourceResetsInsecureForAnotherURL(t *testing.T) {
+	s, pg := newOASMSyncServer(t)
+	fake := newFakeOASM(t)
+	save := func(url string) bool {
+		t.Helper()
+		if code, out, _ := oasmRequest(t, s.syncOASMDatasource, "POST", "/", map[string]string{"url": url, "api_key": oasmTestKey}); code != 200 {
+			t.Fatalf("save: %d %v", code, out)
+		}
+		m, err := s.findMCPByName(oasmMCPName)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m.Insecure
+	}
+	save(fake.URL)
+	m, err := s.findMCPByName(oasmMCPName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Insecure = true
+	if _, err := pg.SaveMCP(m); err != nil {
+		t.Fatal(err)
+	}
+	if !save(fake.URL) {
+		t.Error("a new key for the same URL must keep the TLS setting")
+	}
+	if save(fake.URL + "/other") {
+		t.Error("another URL must not inherit the disabled TLS verification")
 	}
 }
 

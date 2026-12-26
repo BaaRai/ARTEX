@@ -56,8 +56,14 @@ const (
 	oasmCutMark = "…"
 )
 
-// oasmRetryDelay is the first wait before a transient error is retried. A variable for tests.
-var oasmRetryDelay = time.Second
+// Variables for tests.
+var (
+	// oasmRetryDelay is the first wait before a transient error is retried.
+	oasmRetryDelay = time.Second
+	// oasmMaxBytes bounds the rows one listing holds in memory. OASM serves pages of
+	// 64 KiB, so only a server that breaks its own limits gets near it.
+	oasmMaxBytes = 64 << 20
+)
 
 // oasmCaller is the part of mcphttp.Client the sync needs.
 type oasmCaller interface {
@@ -190,6 +196,7 @@ func oasmQueryOnce(ctx context.Context, c oasmCaller, args any) (*oasmQueryResul
 func oasmQueryAll(ctx context.Context, c oasmCaller, projectID string, query map[string]any, maxRows int) (rows []json.RawMessage, truncated bool, err error) {
 	seen := map[string]bool{}
 	cursor := ""
+	size := 0
 	for {
 		page := make(map[string]any, len(query)+2)
 		for k, v := range query {
@@ -205,6 +212,15 @@ func oasmQueryAll(ctx context.Context, c oasmCaller, projectID string, query map
 		}
 		if len(res.Rows) == 0 && res.Truncated {
 			return nil, false, errors.New("OASM: a row is larger than the response limit")
+		}
+		if len(res.Rows) == 0 && res.NextCursor != "" {
+			return nil, false, errors.New("OASM: paging does not advance (empty page)")
+		}
+		for _, row := range res.Rows {
+			size += len(row)
+		}
+		if size > oasmMaxBytes {
+			return nil, false, fmt.Errorf("OASM: the listing is larger than %d MiB", oasmMaxBytes>>20)
 		}
 		rows = append(rows, res.Rows...)
 		if len(rows) > maxRows || (len(rows) == maxRows && res.NextCursor != "") {
@@ -388,6 +404,9 @@ func (s *Server) syncOASMDatasource(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		m.Env = env
+	}
+	if m.URL != body.URL {
+		m.Insecure = false // accepted for the previous server only
 	}
 	m.URL, m.Enabled = body.URL, true
 
@@ -672,6 +691,18 @@ func (o *oasmSync) company(ctx context.Context, cs *db.CompanyStore, projectID s
 		o.warnings = append(o.warnings, fmt.Sprintf("failed to create company %s: %v", name, err))
 		return
 	}
+	// The name comes from OASM and can match a company of the operator. Saving a company
+	// approves all of its rules, so rules slipped in among theirs could be approved unseen.
+	reason := "oasm:" + name
+	existing, err := cs.GetScope(companyID)
+	if err != nil {
+		o.warnings = append(o.warnings, fmt.Sprintf("failed to read the scope of company %s: %v", name, err))
+		return
+	}
+	if slices.ContainsFunc(existing, func(rule db.ScopeRule) bool { return rule.Reason != reason }) {
+		o.warnings = append(o.warnings, fmt.Sprintf("company %s has a scope of its own; it was not changed", name))
+		return
+	}
 	o.companies = append(o.companies, name)
 	lines := make([]string, 0, len(targets))
 	for _, t := range targets {
@@ -682,7 +713,7 @@ func (o *oasmSync) company(ctx context.Context, cs *db.CompanyStore, projectID s
 	}
 	// Imported from OASM, not entered by the operator: until an operator approves the rules
 	// they neither attribute assets to the company nor grant sandbox egress.
-	_, _, _, problems := cs.AddScope(companyID, lines, "oasm:"+name, false)
+	_, _, _, problems := cs.AddScope(companyID, lines, reason, false)
 	for _, p := range problems {
 		o.warnings = append(o.warnings, fmt.Sprintf("company %s scope: %s", name, p))
 	}
