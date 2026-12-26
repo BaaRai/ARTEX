@@ -1190,6 +1190,8 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/tasks/{id}/coverage", perm.Authenticated, s.taskCoverage)
 	s.handle(mux, "GET /api/tasks/{id}/coverage/frontier", perm.Authenticated, s.taskCoverageFrontier)
 	s.handle(mux, "POST /api/tasks/{id}/coverage/waive", perm.Authenticated, s.waiveTaskCoverageFrontier)
+	s.handle(mux, "GET /api/tasks/{id}/reassessment", perm.Authenticated, s.taskReassessment)
+	s.handle(mux, "POST /api/tasks/{id}/reassessment", perm.Authenticated, s.requestTaskReassessment)
 	s.handle(mux, "GET /api/tasks/{id}/coverage-graph", perm.Authenticated, s.taskCoverageGraph)
 	s.handle(mux, "GET /api/tasks/{id}/asset-refs", perm.Authenticated, s.taskAssetRefs)
 	s.handle(mux, "POST /api/tasks/{id}/assets", perm.Authenticated, s.attachTaskAssets)

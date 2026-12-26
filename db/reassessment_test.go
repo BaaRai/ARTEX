@@ -1,0 +1,235 @@
+package db
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestReassessmentSurfaceCategory(t *testing.T) {
+	cases := []struct {
+		surface string
+		reason  string
+		score   int
+	}{
+		{"https://app.example.test/oauth2/token", "important_auth", 45},
+		{"https://app.example.test/admin/users", "important_admin", 40},
+		{"https://api.example.test/v1/orders", "important_payment", 40},
+		{"https://app.example.test/files/upload", "important_upload", 35},
+		{"https://app.example.test/graphql", "important_api", 30},
+		{"https://app.example.test/swagger/index.html", "important_api", 30},
+		{"https://app.example.test/health", "", 0},
+		{"https://app.example.test/orders?page=2", "important_payment", 45},
+	}
+	for _, tc := range cases {
+		gotReason, gotScore := reassessmentSurfaceCategory(tc.surface)
+		if gotReason != tc.reason || gotScore != tc.score {
+			t.Errorf("reassessmentSurfaceCategory(%q) = %q/%d, want %q/%d", tc.surface, gotReason, gotScore, tc.reason, tc.score)
+		}
+	}
+}
+
+func TestReassessmentAssetScoreAndReasons(t *testing.T) {
+	score, reasons := reassessmentAssetScore("endpoint", "https://app.test/auth/login", true, true)
+	if score != 15+30+45+25 {
+		t.Fatalf("score = %d, want %d", score, 115)
+	}
+	got := joinReassessmentReasons(reasons)
+	for _, want := range []string{"new_endpoint", "important_auth", "needs_follow_up"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("reasons %q missing %q", got, want)
+		}
+	}
+	if generic, _ := reassessmentAssetScore("endpoint", "https://app.test/health", false, false); generic != 15 {
+		t.Errorf("generic endpoint score = %d, want 15", generic)
+	}
+}
+
+func TestRequestReassessmentGoalModePG(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	task, err := d.CreateTaskWithOptions("reassessment goal plan", "reassess important and new assets", TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := "reassess-goal-" + strings.ReplaceAll(t.Name(), "/", "-") + ".test"
+	root = strings.ToLower(root)
+	t.Cleanup(func() {
+		_, _ = d.Exec(`DELETE FROM assets WHERE root_domain=$1 OR domain=$1 OR domain LIKE $2 OR url LIKE $2`, root, "%."+root+"%")
+		_ = d.DeleteTask(task.ID)
+	})
+	as := d.Assets()
+	if _, err := as.AddOperatorScope(task.ID, "root_domain", root, "test scope"); err != nil {
+		t.Fatal(err)
+	}
+	host := "api." + root
+	oldImportant, err := as.UpsertEndpoint(UpsertEndpointReq{URL: "https://" + host + "/admin/users", Method: "GET", TaskID: task.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldGeneric, err := as.UpsertEndpoint(UpsertEndpointReq{URL: "https://" + host + "/health", Method: "GET", TaskID: task.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`UPDATE assets SET created_at=$2::timestamptz - interval '1 day' WHERE root_domain=$1 OR domain=$1 OR domain LIKE $3`, root, task.CreatedAt, "%."+root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`UPDATE task_asset_links SET created_at=$2::timestamptz - interval '1 day'
+WHERE task_id=$1 AND asset_id IN (SELECT id FROM assets WHERE root_domain=$3 OR domain=$3 OR domain LIKE $4)`,
+		task.ID, task.CreatedAt, root, "%."+root); err != nil {
+		t.Fatal(err)
+	}
+	newEndpoint, err := as.UpsertEndpoint(UpsertEndpointReq{URL: "https://" + host + "/auth/login", Method: "POST", TaskID: task.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	newSubdomain, err := as.UpsertSubdomain(UpsertSubdomainReq{Domain: "new." + root, TaskID: task.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`UPDATE assets SET created_at=now() WHERE id IN ($1,$2)`, newEndpoint, newSubdomain); err != nil {
+		t.Fatal(err)
+	}
+	_ = oldImportant
+	_ = oldGeneric
+
+	plan, err := as.RequestReassessment(task.ID, "operator", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Mode != TaskModeGoal || plan.RequestedAt.IsZero() || plan.Reopened != 0 {
+		t.Fatalf("unexpected plan metadata: %+v", plan)
+	}
+	if plan.NewAssets < 2 {
+		t.Fatalf("new assets = %d, plan=%+v", plan.NewAssets, plan)
+	}
+	foundNew, foundImportant, foundGeneric := false, false, false
+	for _, item := range plan.Items {
+		if item.Action != ReassessmentTargetAsset {
+			t.Errorf("goal-mode item action = %q, want target_asset: %+v", item.Action, item)
+		}
+		low := strings.ToLower(item.Surface)
+		if strings.Contains(low, "/auth/login") && item.New && strings.Contains(item.Reason, "new_endpoint") {
+			foundNew = true
+		}
+		if strings.Contains(low, "/admin/users") && !item.New && strings.Contains(item.Reason, "important_admin") {
+			foundImportant = true
+		}
+		if strings.Contains(low, "/health") {
+			foundGeneric = true
+		}
+	}
+	if !foundNew || !foundImportant || foundGeneric {
+		t.Fatalf("plan items new=%v important=%v generic=%v: %+v", foundNew, foundImportant, foundGeneric, plan.Items)
+	}
+	latest, err := as.LatestReassessmentPlan(task.ID)
+	if err != nil || latest.RequestedAt.IsZero() || len(latest.Items) != len(plan.Items) {
+		t.Fatalf("latest plan mismatch: %+v err=%v", latest, err)
+	}
+
+	// A second request with a small limit still bounds the result and records
+	// the omitted candidates; the new asset baseline has advanced.
+	second, err := as.RequestReassessment(task.ID, "operator", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(second.Items) != 1 || second.Candidates < 1 || second.Omitted != second.Candidates-len(second.Items) || second.NewAssets != 0 {
+		t.Fatalf("bounded second plan: %+v", second)
+	}
+	if !second.BaselineAt.Equal(plan.RequestedAt) {
+		t.Fatalf("second baseline = %v, want first requested_at %v", second.BaselineAt, plan.RequestedAt)
+	}
+}
+
+func TestRequestReassessmentReopensCoverageCellsPG(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	task, err := d.CreateTaskWithOptions("reassessment coverage plan", "reopen completed important cells", TaskCreateOptions{
+		TaskMode:        TaskModeCoverage,
+		CoverageProfile: "web_api",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := "reassess-cov-" + strings.ReplaceAll(t.Name(), "/", "-") + ".test"
+	root = strings.ToLower(root)
+	t.Cleanup(func() {
+		_, _ = d.Exec(`DELETE FROM assets WHERE root_domain=$1 OR domain=$1 OR domain LIKE $2 OR url LIKE $2`, root, "%."+root+"%")
+		_ = d.DeleteTask(task.ID)
+	})
+	as := d.Assets()
+	if _, err := as.AddOperatorScope(task.ID, "root_domain", root, "test scope"); err != nil {
+		t.Fatal(err)
+	}
+	host := "api." + root
+	surface := "https://" + host + "/admin/users"
+	if _, err := as.UpsertEndpoint(UpsertEndpointReq{URL: surface, Method: "GET", TaskID: task.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`UPDATE assets SET created_at=$2::timestamptz - interval '1 day' WHERE root_domain=$1 OR domain=$1 OR domain LIKE $3`, root, task.CreatedAt, "%."+root); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := as.RefreshFrontierFromTaskAssets(task.ID); err != nil {
+		t.Fatal(err)
+	}
+	var cleanID, vulnerableID, waivedID, deviceID int64
+	row := func(query string, args ...any) int64 {
+		t.Helper()
+		var id int64
+		if err := d.QueryRow(query, args...).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	cleanID = row(`SELECT id FROM coverage_frontier WHERE task_id=$1 AND surface=$2 AND risk_area='authn_authz' AND actor=''`, task.ID, surface)
+	vulnerableID = row(`SELECT id FROM coverage_frontier WHERE task_id=$1 AND surface=$2 AND risk_area='injection' AND actor=''`, task.ID, surface)
+	waivedID = row(`SELECT id FROM coverage_frontier WHERE task_id=$1 AND surface=$2 AND risk_area='idor_bola' AND actor=''`, task.ID, surface)
+	deviceID = row(`SELECT id FROM coverage_frontier WHERE task_id=$1 AND surface=$2 AND risk_area='ssrf' AND actor=''`, task.ID, surface)
+	if _, err := d.Exec(`UPDATE coverage_frontier SET state='verified_clean' WHERE id=$1`, cleanID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`UPDATE coverage_frontier SET state='vulnerable' WHERE id=$1`, vulnerableID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`UPDATE coverage_frontier SET state='waived', waiver_reason='accepted', waived_by='operator' WHERE id=$1`, waivedID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`UPDATE coverage_frontier SET state='verified_clean', requires_device=true WHERE id=$1`, deviceID); err != nil {
+		t.Fatal(err)
+	}
+
+	plan, err := as.RequestReassessment(task.ID, "operator", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Reopened != 2 {
+		t.Fatalf("reopened = %d, want 2 (clean + vulnerable important cells): %+v", plan.Reopened, plan)
+	}
+	reopenedRisks := map[string]bool{}
+	for _, item := range plan.Items {
+		if item.Action == ReassessmentReopenCell && strings.EqualFold(item.Surface, surface) {
+			reopenedRisks[item.RiskArea] = true
+		}
+	}
+	if !reopenedRisks["authn_authz"] || !reopenedRisks["injection"] {
+		t.Fatalf("reopened risks = %v, plan=%+v", reopenedRisks, plan)
+	}
+	state := func(id int64) string {
+		var st string
+		if err := d.QueryRow(`SELECT state FROM coverage_frontier WHERE id=$1`, id).Scan(&st); err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	if state(cleanID) != FrontierStateUntested || state(vulnerableID) != FrontierStateUntested {
+		t.Fatalf("reopened states = %q/%q, want untested/untested", state(cleanID), state(vulnerableID))
+	}
+	if state(waivedID) != FrontierStateWaived || state(deviceID) != FrontierStateVerifiedClean {
+		t.Fatalf("excluded cells changed: waived=%q device=%q", state(waivedID), state(deviceID))
+	}
+}
