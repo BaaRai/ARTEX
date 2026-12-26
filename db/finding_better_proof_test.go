@@ -29,6 +29,10 @@ func TestBetterProofComesFromBoundExchanges(t *testing.T) {
 	// An open stream bound twice: its messages are its body, and it has grown.
 	grown := repeated
 	grown.SnapshotID, grown.Snapshot.ID, grown.Snapshot.ReqHash = "r2", "r2", "h2"
+	proofNoID, baseNoID, repeatedNoID := proof, base, repeated
+	proofNoID.Snapshot.SourceTrafficID = ""
+	baseNoID.Snapshot.SourceTrafficID = ""
+	repeatedNoID.Snapshot.SourceTrafficID = ""
 	both := []string{BetterProofTraffic, BetterControlTraffic}
 	for name, tc := range map[string]struct {
 		before, added []FindingTrafficBinding
@@ -39,6 +43,8 @@ func TestBetterProofComesFromBoundExchanges(t *testing.T) {
 		"first proof":                            {nil, []FindingTrafficBinding{proof}, false, both[:1], 1},
 		"first verification":                     {[]FindingTrafficBinding{oldSupport}, []FindingTrafficBinding{verification}, false, both[:1], 1},
 		"proof and control":                      {nil, []FindingTrafficBinding{base, proof}, false, both, 2},
+		"proof and control without source IDs":   {nil, []FindingTrafficBinding{baseNoID, proofNoID}, false, both, 2},
+		"same request without source IDs":        {nil, []FindingTrafficBinding{proofNoID, repeatedNoID}, false, both[:1], 1},
 		"proof beside an earlier control":        {[]FindingTrafficBinding{oldBase}, []FindingTrafficBinding{proof}, false, both[:1], 1},
 		"missing control":                        {[]FindingTrafficBinding{oldProof}, []FindingTrafficBinding{base}, false, both[1:], 1},
 		"one more proof":                         {[]FindingTrafficBinding{oldProof, oldBase}, []FindingTrafficBinding{proof}, false, nil, 0},
