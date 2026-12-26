@@ -1,8 +1,11 @@
 package intercept
 
 import (
+	"path"
 	"regexp"
 	"strings"
+
+	"mvdan.cc/sh/v3/syntax"
 )
 
 // configFileOrAbbreviatedOptionMutating reports whether a curl or wget
@@ -126,19 +129,101 @@ func longOptionTakesValue(opts commandOptionSet, name string) bool {
 // is that option's value (-oK writes the response to a file named K).
 const curlNoArgShorts = "012346BGIJLMNORSVZafgijklnpqsv#"
 
+// wordPrefix is the literal text at the start of a word. A parsed word
+// rebuilds it from its parts; a word the text fallback made up carries
+// the prefix in Value already, with Literal false when an expansion
+// follows it.
+func wordPrefix(w callWord) string {
+	if w.Literal {
+		return w.Value
+	}
+	if prefix := literalWordPrefix(w); prefix != "" {
+		return prefix
+	}
+	return w.Value
+}
+
+// attachedExpansionMayBeEmpty reports whether the expansion attached to
+// an option word can expand to nothing, so the option word is really
+// the bare option and the next word is its value: with OUT empty,
+// curl -o"$OUT" -- -K cfg consumes -- as the output filename and -K is
+// an option again, while a nonempty OUT makes -- end the options. A
+// literal suffix after the expansion (-o"$OUT"x) keeps the attached
+// value nonempty either way. A text-fallback word carries only its
+// prefix, so its expansion is assumed to be able to be empty.
+func attachedExpansionMayBeEmpty(w callWord) bool {
+	if w.Literal {
+		return false
+	}
+	if w.word == nil {
+		return true
+	}
+	seenExpansion := false
+	suffix := false
+	var walk func(parts []syntax.WordPart)
+	walk = func(parts []syntax.WordPart) {
+		for _, part := range parts {
+			switch p := part.(type) {
+			case *syntax.Lit:
+				if seenExpansion && p.Value != "" {
+					suffix = true
+				}
+			case *syntax.SglQuoted:
+				if seenExpansion && p.Value != "" {
+					suffix = true
+				}
+			case *syntax.DblQuoted:
+				walk(p.Parts)
+			default:
+				seenExpansion = true
+			}
+		}
+	}
+	walk(w.word.Parts)
+	return !suffix
+}
+
+// valueOptionNext returns the word positions a value-taking option at
+// position i can continue from. A literal option with no attached
+// value consumes the next word, even when that word looks like an
+// option or is --. An option with an attached expansion continues
+// both ways when the expansion can be empty, because the shell then
+// supplies no attached value and the next word is consumed instead;
+// each ambiguous option branches on its own, so mixed arities (only
+// the second of two expansions empty) are covered too. The scanners
+// below walk these positions as a worklist, visiting each position
+// once, so the branching stays linear in the number of words.
+func valueOptionNext(rest []callWord, i int) []int {
+	w := rest[i]
+	switch {
+	case w.Literal:
+		return []int{i + 2}
+	case attachedExpansionMayBeEmpty(w):
+		return []int{i + 1, i + 2}
+	default:
+		return []int{i + 1}
+	}
+}
+
 func curlConfigOrAbbreviatedOptionMutating(rest []callWord) bool {
-	for i := 0; i < len(rest); i++ {
+	visited := make(map[int]bool)
+	stack := []int{0}
+	for len(stack) > 0 {
+		i := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if i >= len(rest) || visited[i] {
+			continue
+		}
+		visited[i] = true
 		w := rest[i]
-		tok := w.Value
-		if !w.Literal {
-			// The literal prefix still shows the option that was given:
-			// -K"$CFG", --config="$CFG" and --jso "$JSON" all reach here
-			// with the option in the prefix or as a literal word.
-			tok = literalWordPrefix(w)
-		}
+		// The literal prefix still shows the option that was given:
+		// -K"$CFG", --config="$CFG" and --jso "$JSON" all reach here
+		// with the option in the prefix or as a literal word.
+		tok := wordPrefix(w)
 		if w.Literal && tok == "--" {
-			break
+			continue
 		}
+		next := []int{i + 1}
 		if strings.HasPrefix(tok, "--") {
 			name, val, hasVal := strings.Cut(tok[2:], "=")
 			consumed := false
@@ -161,36 +246,35 @@ func curlConfigOrAbbreviatedOptionMutating(rest []callWord) bool {
 					consumed = took
 				}
 			}
-			// A non-literal word (--output"$OUT") carries its value
-			// in the expansion, so it never consumes the next word.
-			if consumed || (!hasVal && w.Literal && longOptionTakesValue(curlOptions, name)) {
-				i++
+			switch {
+			case consumed:
+				next = []int{i + 2}
+			case !hasVal && longOptionTakesValue(curlOptions, name):
+				next = valueOptionNext(rest, i)
 			}
-			continue
-		}
-		if !strings.HasPrefix(tok, "-") || len(tok) < 2 {
-			continue
-		}
-		for j := 1; j < len(tok); j++ {
-			if tok[j] == 'K' {
-				return true
-			}
-			if curlOptions.shortArgs[tok[j]] || curlOptions.shortData[tok[j]] {
-				// A value-taking option ends the bundle; with no
-				// attached value it consumes the next word, even
-				// when that word looks like an option or is --.
-				// In a non-literal word (-o"$OUT") the expansion
-				// is the attached value, so the next word stays
-				// an option of its own.
-				if j == len(tok)-1 && w.Literal {
-					i++
+		} else if strings.HasPrefix(tok, "-") && len(tok) >= 2 {
+			for j := 1; j < len(tok); j++ {
+				if tok[j] == 'K' {
+					return true
 				}
-				break
-			}
-			if strings.IndexByte(curlNoArgShorts, tok[j]) < 0 {
-				break
+				if curlOptions.shortArgs[tok[j]] || curlOptions.shortData[tok[j]] {
+					// A value-taking option ends the bundle.
+					// With no attached value it consumes the
+					// next word; an attached expansion
+					// (-o"$OUT") is the value when it is
+					// nonempty and consumes the next word
+					// when it is empty, so both continue.
+					if j == len(tok)-1 {
+						next = valueOptionNext(rest, i)
+					}
+					break
+				}
+				if strings.IndexByte(curlNoArgShorts, tok[j]) < 0 {
+					break
+				}
 			}
 		}
+		stack = append(stack, next...)
 	}
 	return false
 }
@@ -201,15 +285,21 @@ func curlConfigOrAbbreviatedOptionMutating(rest []callWord) bool {
 // name.
 
 func wgetConfigOrAbbreviatedOptionMutating(rest []callWord) bool {
-	for i := 0; i < len(rest); i++ {
+	visited := make(map[int]bool)
+	stack := []int{0}
+	for len(stack) > 0 {
+		i := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if i >= len(rest) || visited[i] {
+			continue
+		}
+		visited[i] = true
 		w := rest[i]
-		tok := w.Value
-		if !w.Literal {
-			tok = literalWordPrefix(w)
-		}
+		tok := wordPrefix(w)
 		if w.Literal && tok == "--" {
-			break
+			continue
 		}
+		next := []int{i + 1}
 		if strings.HasPrefix(tok, "--") {
 			name, val, hasVal := strings.Cut(tok[2:], "=")
 			consumed := false
@@ -233,55 +323,56 @@ func wgetConfigOrAbbreviatedOptionMutating(rest []callWord) bool {
 				}
 				consumed = took
 			}
-			// A non-literal word (--output-document"$OUT") carries
-			// its value in the expansion, so it never consumes the
-			// next word.
-			if consumed || (!hasVal && w.Literal && longOptionTakesValue(wgetOptions, name)) {
-				i++
+			switch {
+			case consumed:
+				next = []int{i + 2}
+			case !hasVal && longOptionTakesValue(wgetOptions, name):
+				next = valueOptionNext(rest, i)
 			}
-			continue
-		}
-		if !strings.HasPrefix(tok, "-") || len(tok) < 2 {
-			continue
-		}
-		for j := 1; j < len(tok); j++ {
-			if tok[j] == 'e' {
-				if j+1 < len(tok) {
-					// An attached value in a non-literal word
-					// (-e"method = P$M") is only the prefix.
-					if wgetrcCommandMutating(tok[j+1:], w.Literal) {
-						return true
+		} else if strings.HasPrefix(tok, "-") && len(tok) >= 2 {
+			for j := 1; j < len(tok); j++ {
+				if tok[j] == 'e' {
+					if j+1 < len(tok) {
+						// An attached value in a non-literal
+						// word (-e"method = P$M") is only
+						// the prefix.
+						if wgetrcCommandMutating(tok[j+1:], w.Literal) {
+							return true
+						}
+					} else {
+						// -e"$COMMAND" attaches an
+						// expansion, so the command is
+						// unknown either way: nonempty
+						// it is the command itself, empty
+						// the next word is.
+						if !w.Literal {
+							return true
+						}
+						value, known, consumed := optionValue(rest, i, "", false)
+						if wgetrcCommandMutating(value, known) {
+							return true
+						}
+						if consumed {
+							next = []int{i + 2}
+						}
 					}
-				} else {
-					// -e"$COMMAND" attaches an expansion, so the
-					// command is unknown and the next word is
-					// not its value.
-					if !w.Literal {
-						return true
-					}
-					value, known, consumed := optionValue(rest, i, "", false)
-					if wgetrcCommandMutating(value, known) {
-						return true
-					}
-					if consumed {
-						i++
-					}
+					break
 				}
-				break
-			}
-			if wgetOptions.shortArgs[tok[j]] {
-				// As with curl, an attached expansion
-				// (-O"$OUT") is the value, so the next word
-				// is not consumed.
-				if j == len(tok)-1 && w.Literal {
-					i++
+				if wgetOptions.shortArgs[tok[j]] {
+					// As with curl, an attached expansion
+					// (-O"$OUT") is the value when nonempty
+					// and consumes the next word when empty.
+					if j == len(tok)-1 {
+						next = valueOptionNext(rest, i)
+					}
+					break
 				}
-				break
-			}
-			if !wgetOptions.shortFlags[tok[j]] {
-				break
+				if !wgetOptions.shortFlags[tok[j]] {
+					break
+				}
 			}
 		}
+		stack = append(stack, next...)
 	}
 	return false
 }
@@ -308,19 +399,262 @@ func wgetrcCommandMutating(command string, known bool) bool {
 }
 
 // The text forms are for the unparseable-command and script-payload
-// fallbacks, where no parsed argv exists and the guard fails closed on the
-// command text. They stay anchored to a curl or wget word so --config in
-// another program's text does not count. The wget form accepts a bundled
-// -e behind the no-value short flags (wgetOptions.shortFlags, so -qe
-// counts and -Oe, where e is the output filename, does not), and its
-// wgetrc keys ignore case and leading, internal and trailing hyphens or
-// underscores, matching wgetrcCommandMutating; case-insensitivity is
-// scoped to the keys, not the option spellings.
-var (
-	curlConfigTextRe = regexp.MustCompile(`\bcurl(?:ie)?\b[^;&|]*\s(?:-[0-46BGIJLMNORSVZafgijklnpqsv#]*K|--(?:conf|confi|config|js|jso|up|upl|uplo|uploa|upload(?:-[\w-]*)?|expand-(?:data[\w-]*|form[\w-]*|json|upload-file|config))(?:[\s=@'"{\\]|$)|--expand-request\s*=?\s*\\?["']?(?i:POST|PUT|PATCH|DELETE)\b)`)
-	wgetConfigTextRe = regexp.MustCompile(`\bwget2?\b[^;&|]*\s(?:--(?:conf|confi|config|post-[df][\w-]*|body-[df][\w-]*)(?:[\s=@'"{\\]|$)|--(?:me|met|meth|metho|method)\s*=?\s*\\?["']?(?i:POST|PUT|PATCH|DELETE)\b|(?:-[46bcdFhHkKmnNpqrSvVx]*e|--exe[\w-]*)\s*=?\s*\\?["']?\s*(?:(?i:[-_]*p[-_]*o[-_]*s[-_]*t[-_]*(?:d[-_]*a[-_]*t[-_]*a|f[-_]*i[-_]*l[-_]*e)[-_]*)|(?i:[-_]*b[-_]*o[-_]*d[-_]*y[-_]*(?:d[-_]*a[-_]*t[-_]*a|f[-_]*i[-_]*l[-_]*e)[-_]*))\b|(?:-[46bcdFhHkKmnNpqrSvVx]*e|--exe[\w-]*)\s*=?\s*\\?["']?\s*(?i:[-_]*m[-_]*e[-_]*t[-_]*h[-_]*o[-_]*d[-_]*)\s*=\s*["']?(?i:POST|PUT|PATCH|DELETE)\b)`)
-)
+// fallbacks, where no parsed argv exists and the guard fails closed on
+// the command text. They stay anchored to a curl or wget word so
+// --config in another program's text does not count.
+var curlConfigTextRe = regexp.MustCompile(`\bcurl(?:ie)?\b[^;&|]*\s(?:-[0-46BGIJLMNORSVZafgijklnpqsv#]*K|--(?:conf|confi|config|js|jso|up|upl|uplo|uploa|upload(?:-[\w-]*)?|expand-(?:data[\w-]*|form[\w-]*|json|upload-file|config))(?:[\s=@'"{\\]|$)|--expand-request\s*=?\s*\\?["']?(?i:POST|PUT|PATCH|DELETE)\b)`)
 
 func configFileTextMutating(text string) bool {
-	return curlConfigTextRe.MatchString(text) || wgetConfigTextRe.MatchString(text)
+	return curlConfigTextRe.MatchString(text) || wgetConfigTextMutating(text)
+}
+
+// The wget text form tokenizes the text and runs the argv scanner over
+// the words after each wget word, instead of matching option spellings
+// in raw text. A regex cannot tell an option from option-like data:
+// wget --header="X-Note: -qe Post_Data=x" is read-only, a consumed
+// filename (wget -O -qe post_data=x) and an operand after -- are not
+// options, and an expanded execute value (wget -e"$COMMAND",
+// wget -e "$COMMAND", wget --execute="$COMMAND") is unknown and fails
+// closed, exactly as in the argv path. Tokenizing gives all of that,
+// plus the bundled -e behind no-value flags (-qe counts, -Oe is an
+// output filename) and the wgetrc key normalization, from the one
+// scanner.
+func wgetConfigTextMutating(text string) bool {
+	tokens := tokenizeCommandText(text)
+	for i, tok := range tokens {
+		if tok.sep {
+			continue
+		}
+		// A command held in an assignment (CMD='wget -e ...') is
+		// one quoted value token; read its right-hand side as
+		// command text of its own.
+		if rhs, ok := assignmentTextValue(tok.full); ok && strings.Contains(rhs, "wget") && wgetConfigTextMutating(rhs) {
+			return true
+		}
+		prog := strings.TrimSuffix(path.Base(strings.TrimRight(tok.word.Value, ",:")), ".exe")
+		if prog != "wget" && prog != "wget2" {
+			continue
+		}
+		var rest []callWord
+		for _, next := range tokens[i+1:] {
+			if next.sep {
+				break
+			}
+			rest = append(rest, next.word)
+		}
+		if wgetConfigOrAbbreviatedOptionMutating(rest) {
+			return true
+		}
+	}
+	return false
+}
+
+func assignmentTextValue(token string) (string, bool) {
+	name, rhs, ok := strings.Cut(token, "=")
+	if !ok || name == "" || rhs == "" {
+		return "", false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if c != '_' && (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (i == 0 || c < '0' || c > '9') {
+			return "", false
+		}
+	}
+	return rhs, true
+}
+
+type commandTextToken struct {
+	word callWord // Value is the literal prefix, Literal false past an expansion
+	full string   // the whole token text, expansions included
+	sep  bool     // a command separator: ; & | or a newline
+}
+
+type commandTextFrame struct {
+	kind  string // ', ", \', \" or `
+	value bool   // a quoted option value: spaces stay inside the token
+}
+
+// isValueOptionWord reports whether a word is an option that takes a
+// value, so a quote right after it (attached, or as the next word)
+// opens that value rather than a nested command string. The script
+// container spellings (-c, --eval and friends) are not value options
+// here: sh -c 'wget ...' holds a command, not data.
+func isValueOptionWord(word string, attached bool) bool {
+	if strings.HasPrefix(word, "--") {
+		name, _, hasVal := strings.Cut(word[2:], "=")
+		if hasVal {
+			return false
+		}
+		switch name {
+		case "eval", "command", "script", "code":
+			return false
+		}
+		return longOptionTakesValue(curlOptions, name) || longOptionTakesValue(wgetOptions, name)
+	}
+	if len(word) < 2 || word[0] != '-' {
+		return false
+	}
+	last := word[len(word)-1]
+	if wgetOptions.shortArgs[last] || last == 'H' {
+		return true
+	}
+	return attached && last != 'c' && (curlOptions.shortArgs[last] || curlOptions.shortData[last])
+}
+
+// tokenizeCommandText splits command text into words the way the
+// fallback needs them. A quote that opens an option value
+// (--header="X-Note: -qe Post_Data=x", -e 'method = POST') keeps its
+// spaces inside one token, so option-like data is never read as an
+// option. A quote that opens a nested command string
+// (os.system("wget -qe post_data=x ..."), with \" for the next level
+// down) still splits on spaces, so the command inside is read. An
+// unescaped expansion marks its token non-literal and cuts its Value
+// at the expansion, which is how the argv scanner reads -e"$COMMAND"
+// and --execute="$COMMAND" as unknown commands; a $ inside a
+// single-quoted value is literal text.
+func tokenizeCommandText(text string) []commandTextToken {
+	var tokens []commandTextToken
+	var frames []commandTextFrame
+	var buf strings.Builder
+	has, literal, justClosed := false, true, false
+	prefixLen := -1
+	prev := ""
+
+	topValue := func() bool {
+		return len(frames) > 0 && frames[len(frames)-1].value
+	}
+	topSingleValue := func() bool {
+		if !topValue() {
+			return false
+		}
+		kind := frames[len(frames)-1].kind
+		return kind == "'" || kind == `\'`
+	}
+	emit := func() {
+		if !has {
+			return
+		}
+		full := buf.String()
+		value := full
+		if !literal && prefixLen >= 0 {
+			value = full[:prefixLen]
+		}
+		tokens = append(tokens, commandTextToken{
+			word: callWord{Value: value, Literal: literal},
+			full: full,
+		})
+		prev = full
+		buf.Reset()
+		has, literal, justClosed, prefixLen = false, true, false, -1
+	}
+	emitSep := func() {
+		emit()
+		tokens = append(tokens, commandTextToken{sep: true})
+		prev = ""
+	}
+	quote := func(kind string) {
+		has = true
+		if len(frames) > 0 && frames[len(frames)-1].kind == kind {
+			frames = frames[:len(frames)-1]
+			justClosed = true
+			return
+		}
+		if topValue() {
+			// A quote inside a quoted value is data.
+			buf.WriteString(kind[len(kind)-1:])
+			justClosed = false
+			return
+		}
+		value := false
+		if buf.Len() > 0 {
+			b := buf.String()
+			value = strings.HasSuffix(b, "=") || isValueOptionWord(b, true)
+		} else {
+			value = isValueOptionWord(prev, false)
+		}
+		frames = append(frames, commandTextFrame{kind: kind, value: value})
+		justClosed = false
+	}
+
+	for i := 0; i < len(text); i++ {
+		c := text[i]
+		switch {
+		case c == '\\' && i+1 < len(text) && (text[i+1] == '\'' || text[i+1] == '"'):
+			quote(`\` + string(text[i+1]))
+			i++
+		case c == '\'' || c == '"':
+			quote(string(c))
+		case c == '`':
+			has = true
+			switch {
+			case topSingleValue():
+				buf.WriteByte(c)
+				justClosed = false
+			case len(frames) > 0 && frames[len(frames)-1].kind == "`":
+				frames = frames[:len(frames)-1]
+				justClosed = true
+			default:
+				if buf.Len() > 0 && literal {
+					literal, prefixLen = false, buf.Len()
+				}
+				frames = append(frames, commandTextFrame{kind: "`"})
+				justClosed = false
+			}
+		case c == '\\' && i+1 < len(text):
+			i++
+			if text[i] != '\n' {
+				has, justClosed = true, false
+				buf.WriteByte(text[i])
+			}
+		case c == ' ' || c == '\t' || c == '\r':
+			if topValue() {
+				has = true
+				buf.WriteByte(' ')
+			} else {
+				emit()
+			}
+		case c == '\n' || c == ';' || c == '&' || c == '|':
+			if topValue() {
+				has, justClosed = true, false
+				buf.WriteByte(c)
+			} else {
+				emitSep()
+			}
+		case c == '(' || c == ')' || c == '[' || c == ']' || c == '{' || c == '}':
+			if topValue() {
+				has, justClosed = true, false
+				buf.WriteByte(c)
+			} else {
+				emit()
+			}
+		case c == ':':
+			// The colon after a quoted JSON key ("command":"wget
+			// ...") separates the key from the command; a colon
+			// inside a word (a URL, a header name) does not.
+			if topValue() || !justClosed {
+				has, justClosed = true, false
+				buf.WriteByte(c)
+			} else {
+				emit()
+			}
+		case c == ',':
+			if topValue() || (!justClosed && buf.Len() > 0) {
+				has, justClosed = true, false
+				buf.WriteByte(c)
+			} else {
+				emit()
+			}
+		case c == '$' && i+1 < len(text) && strings.IndexByte("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_{(@*#?$!0123456789-", text[i+1]) >= 0:
+			has, justClosed = true, false
+			if !topSingleValue() && literal {
+				literal, prefixLen = false, buf.Len()
+			}
+			buf.WriteByte(c)
+		default:
+			has, justClosed = true, false
+			buf.WriteByte(c)
+		}
+	}
+	emit()
+	return tokens
 }

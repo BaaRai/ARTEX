@@ -133,6 +133,24 @@ func TestClassifyHTTPActionCurlConfigAndAbbreviatedOptions(t *testing.T) {
 		{`curl --output"$OUT" -K /tmp/cfg https://target.lab.local/api`, true},
 		{`wget --output-document"$OUT" --config /tmp/cfg https://target.lab.local/api`, true},
 		{`wget --execute"$COMMAND" https://target.lab.local/api`, true},
+		// An attached expansion can also be empty, and then the option
+		// consumes the next word instead: with OUT empty, -o takes --
+		// as its filename and -K is an option again. Both arities
+		// have to be scanned, including mixed ones where only the
+		// second of two expansions is empty.
+		{`curl -o"$OUT" -- -K /tmp/cfg https://target.lab.local/api`, true},
+		{`curl --output"$OUT" -- -K /tmp/cfg https://target.lab.local/api`, true},
+		{`wget -O"$OUT" -- --config=/tmp/wgetrc https://target.lab.local/api`, true},
+		{`wget --output-document"$OUT" -- --config=/tmp/wgetrc https://target.lab.local/api`, true},
+		{`curl -H"$HDR" -- -K /tmp/cfg https://target.lab.local/api`, true},
+		{`curl -o"$A" -H"$B" -- -K /tmp/cfg https://target.lab.local/api`, true},
+		{`curl -o"$OUT" -- https://target.lab.local/`, false},
+		{`wget -O"$OUT" -- https://target.lab.local/`, false},
+		{`curl -o"$OUT" -- -s https://target.lab.local/`, false},
+		{`wget -O"$OUT" -- -e robots=off https://target.lab.local/`, false},
+		// A literal suffix after the expansion keeps the attached
+		// value nonempty, so -- still ends the options.
+		{`curl -o"$OUT"x -- -K /tmp/cfg https://target.lab.local/`, false},
 	}
 	for _, c := range cases {
 		input, _ := json.Marshal(map[string]string{"command": c.command})
@@ -177,12 +195,61 @@ func TestClassifyHTTPActionCurlConfigThroughWrappers(t *testing.T) {
 		{`wget -e _method_=POST https://target.lab.local/api '`, true},
 		{`wget -e Method=GET https://target.lab.local/ '`, false},
 		{`wget -e robots=off https://target.lab.local/ '`, false},
+		// Option-like text inside a quoted option value is data, not
+		// an option, and neither is a consumed filename or an
+		// operand after --. A real bundled -e after the header, and
+		// one nested in a script string, still count.
+		{`python3 -c 'import os; os.system("wget --header=\"X-Note: -qe Post_Data=x\" https://target.lab.local/api")'`, false},
+		{`wget --header="X-Note: -qe Post_Data=x" https://target.lab.local/ '`, false},
+		{`wget --header "X-Note: -qe Post_Data=x" https://target.lab.local/ '`, false},
+		{`wget -O -qe post_data=x https://target.lab.local/ '`, false},
+		{`wget -- -qe post_data=x https://target.lab.local/ '`, false},
+		{`python3 -c 'import os; os.system("wget -qe post_data=x https://target.lab.local/api")'`, true},
+		{`python3 -c 'import os; os.system("wget --header=\"X-Note: hi\" -qe post_data=x https://target.lab.local/api")'`, true},
+		// An expanded execute value is unknown in the text fallback
+		// too, in every spelling, while literal read-only commands
+		// stay read-only.
+		{`wget -e"$COMMAND" https://target.lab.local/api '`, true},
+		{`wget -e "$COMMAND" https://target.lab.local/api '`, true},
+		{`wget --execute="$COMMAND" https://target.lab.local/api '`, true},
+		{`wget --execute "$COMMAND" https://target.lab.local/api '`, true},
+		{`wget -qe"$COMMAND" https://target.lab.local/api '`, true},
+		{`wget --execute="method=GET" https://target.lab.local/ '`, false},
+		{`wget --execute="robots=off" https://target.lab.local/ '`, false},
 	}
 	for _, c := range cases {
 		input, _ := json.Marshal(map[string]string{"command": c.command})
 		_, mutating := ClassifyHTTPAction("Bash", input, "", "")
 		if mutating != c.mutating {
 			t.Errorf("%s: mutating = %v, want %v", c.command, mutating, c.mutating)
+		}
+	}
+}
+
+// The wget text fallback reads words, not raw spellings: a command in
+// an assignment, in backticks or in JSON text counts, and a quoted
+// execute value keeps its spaces.
+func TestWgetConfigTextMutating(t *testing.T) {
+	cases := []struct {
+		text     string
+		mutating bool
+	}{
+		{`CMD='wget -qe post_data=x https://target.lab.local/api'`, true},
+		{"`wget -qe post_data=x https://target.lab.local/api`", true},
+		{"`wget -e robots=off https://target.lab.local/`", false},
+		{`{"command":"wget -qe post_data=x https://target.lab.local/api"}`, true},
+		{`wget -e "method = POST" https://target.lab.local/api`, true},
+		{`wget -e "method = GET" https://target.lab.local/`, false},
+		{`wget --config=/tmp/wgetrc https://target.lab.local/api`, true},
+		{`wget --post-d x https://target.lab.local/api`, true},
+		{`wget --meth=POST https://target.lab.local/api`, true},
+		{`wget --meth=GET https://target.lab.local/`, false},
+		{`grep wget /tmp/notes`, false},
+		{`wget -Oe post_data=x https://target.lab.local/`, false},
+	}
+	for _, c := range cases {
+		if got := wgetConfigTextMutating(c.text); got != c.mutating {
+			t.Errorf("%s: mutating = %v, want %v", c.text, got, c.mutating)
 		}
 	}
 }
