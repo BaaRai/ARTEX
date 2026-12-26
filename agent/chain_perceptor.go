@@ -79,7 +79,8 @@ var genericVulnClasses = map[string]bool{
 
 var nonHostFileExtensions = map[string]bool{
 	"py": true, "go": true, "js": true, "ts": true, "tsx": true, "jsx": true,
-	"rb": true, "php": true, "jsp": true, "asp": true, "aspx": true,
+	"mjs": true, "cjs": true, "mts": true, "cts": true, "map": true,
+	"rb": true, "php": true, "jsp": true, "asp": true, "aspx": true, "java": true,
 	"html": true, "htm": true, "css": true, "scss": true,
 	"json": true, "yaml": true, "yml": true, "xml": true, "toml": true,
 	"ini": true, "cfg": true, "conf": true, "env": true,
@@ -110,6 +111,8 @@ type UnlockedChain struct {
 	Path            []string `json:"path,omitempty"` // capability kinds from the held one to the required one
 	NextAction      string   `json:"next_action"`
 	EvidenceNodeIDs []int64  `json:"evidence_node_ids,omitempty"`
+	// Confirm is set on a lead that comes from the source (sourceLeads).
+	Confirm *confirmationLead `json:"confirm,omitempty"`
 
 	pair    bool // opened by two findings together (pairLeads)
 	assumed bool // rests on what a finding class usually gives (findingPowers)
@@ -133,10 +136,7 @@ func isNonObservationFact(f *db.Node, p map[string]any) bool {
 	if _, ok := isGateConstantNode(f); ok {
 		return true
 	}
-	if subtype, _ := p["subtype"].(string); strings.TrimSpace(subtype) != "" {
-		return true
-	}
-	return false
+	return ownFactSubtype(p)
 }
 
 func isNonPositiveFactOutcome(outcome string) bool {
@@ -548,8 +548,11 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 		summ, _ := p["summary"].(string)
 		vc, _ := p["vulnclass"].(string)
 		host := extractFindingHost(p, summ)
-		addVuln(classifyFindingVulnClass(vc, summ), host, fd.ID)
-		if power := findingPowerOf(vc, summ); power != nil {
+		power := findingPowerOf(vc, summ)
+		if cls := classifyFindingVulnClass(vc, summ); !(cls == "xss" && power != nil && power.class == headlessRenderClass) {
+			addVuln(cls, host, fd.ID)
+		}
+		if power != nil {
 			classed = append(classed, classedNode{id: fd.ID, host: host, power: power})
 		}
 	}
@@ -647,6 +650,12 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 			if !slices.ContainsFunc(openIntents, func(in *db.Node) bool { return intentSeeksCapability(in, r, c.Host) }) {
 				chains = append(chains, c)
 			}
+		} else if start, path := scopedCapabilityPath(r, heldCaps, closed); len(path) > 0 {
+			c := capabilityPathChain(r, start, path)
+			c.Priority = 94 // after what is held on the host itself
+			if !slices.ContainsFunc(openIntents, func(in *db.Node) bool { return intentSeeksCapability(in, r, c.Host) }) {
+				chains = append(chains, c)
+			}
 		}
 		held := bridgeCandidates(r.cap, heldCaps)
 		if len(held) == 0 {
@@ -687,7 +696,7 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 			Priority:        90,
 			Host:            host,
 			Preconditions:   []string{fmt.Sprintf("vuln_confirmed(file_read, %s)", chainHostLabel(host))},
-			NextAction:      "chain file read to inspect app config, signing secrets (.env, framework SECRET_KEY, /proc/self/environ) and test session forgery or RCE",
+			NextAction:      "chain file read to inspect app config, signing secrets (.env, framework SECRET_KEY, /proc/self/environ) and test session forgery or RCE; save the source files it gives in a directory of their own and ingest that (ingest_source_surface)",
 			EvidenceNodeIDs: ids,
 		})
 	}

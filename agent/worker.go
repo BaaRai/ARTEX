@@ -294,13 +294,22 @@ func proxyEnv(proxyAddr, caCert string) []string {
 // (keeping the pace marker user so local Bash traffic is both paced and tagged
 // with task_id in non-sandbox mode).
 func proxyEnvForTask(proxyAddr, caCert string, taskID int64) []string {
+	if taskID <= 0 {
+		return proxyEnvForTaskID(proxyAddr, caCert, "")
+	}
+	return proxyEnvForTaskID(proxyAddr, caCert, strconv.FormatInt(taskID, 10))
+}
+
+// proxyEnvForTaskID is proxyEnvForTask for any valid capture task identifier
+// (numeric task IDs and retest session owners such as "retest-<convID>").
+func proxyEnvForTaskID(proxyAddr, caCert, taskID string) []string {
 	if proxyAddr == "" {
 		return nil
 	}
 	if caCert != "" {
 		marked := ""
-		if taskID > 0 {
-			marked = RecordingProxyTaskURLFor(proxyAddr, strconv.FormatInt(taskID, 10), true)
+		if id := strings.TrimSpace(taskID); id != "" && id != "0" {
+			marked = RecordingProxyTaskURLFor(proxyAddr, id, true)
 		}
 		if marked != "" && marked != proxyAddr {
 			proxyAddr = marked
@@ -433,7 +442,7 @@ func workerArtifactSpec(runDir string) string {
 	if SandboxRequired() {
 		containerNote = "; the absolute path above is the container path for shell commands only"
 	}
-	return "\n\n**Intermediate artifact output rules**: all intermediate artifacts — scripts, payloads, captured response bodies, temporary data — **must be written to this intent's dedicated work directory " + dir + "** (already created automatically and set as your current working directory; just write with relative paths — no manual mkdir needed" + containerNote + ") — **do NOT write to /tmp, do NOT use other absolute paths, and do NOT invent paths under /app**."
+	return "\n\n**Intermediate artifact output rules**: all intermediate artifacts — scripts, payloads, captured response bodies, temporary data — **must be written to this intent's dedicated work directory " + dir + "** (already created automatically and set as your current working directory; just write with relative paths — no manual mkdir needed" + containerNote + ") — **do NOT write to /tmp, do NOT use other absolute paths, and do NOT invent paths under /app**." + workerSharedDirRule
 }
 
 // mainRunDirName is the run directory of a task's main agent and planner.
@@ -484,10 +493,10 @@ func EnsureSessionDir(base, sessionID string) string {
 	return dir
 }
 
-// IsRunDirName reports whether name is a run directory inside a task directory:
-// main or i<intentID>.
+// IsRunDirName reports whether name is a directory inside a task directory that the
+// agents of the task work in: main, shared or i<intentID>.
 func IsRunDirName(name string) bool {
-	if name == mainRunDirName {
+	if name == mainRunDirName || name == sharedDirName {
 		return true
 	}
 	digits, ok := strings.CutPrefix(name, "i")
@@ -532,7 +541,7 @@ func workerSearchNotice(body string, tools []actool.CoreTool) string {
 	return missingSearchHints(body,
 		searchHint{"confined Grep tool", prefer},
 		searchHint{scope, scope + "."},
-		searchHint{text: `Use relative paths or "." here. The task root, other intent directories and spill files stored outside this directory are out of scope.`},
+		searchHint{text: `Use relative paths or "." here. The shared directory of the task is ../shared: pass it as path. ` + spillReadHint + ` The task root, other intent directories and spill files of other tasks are out of scope.`},
 		searchHint{"head_limit/offset", "Page with head_limit/offset."},
 		searchHint{"only to a reported offset", "Advance only to a reported offset."},
 		searchHint{text: limits},
@@ -676,6 +685,8 @@ func renderWorkerGraphOverview(data map[string]any, env dataEnvelope) string {
 	delete(data, "hypothesis_reassessment")
 	delete(data, "host_cooldowns")
 	delete(data, "host_budget")
+	delete(data, "source_exposure")
+	delete(data, "attack_state") // hostStateBlock gives the part about its hosts
 	if digests, ok := data["cold_digests"].([]map[string]any); ok {
 		for _, digest := range digests {
 			if body, ok := digest["body"].(string); ok && len([]rune(body)) > 300 {
@@ -747,6 +758,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		ctx = WithWireUpstreamProxy(ctx, w.wireProxy)
 	}
 	tsx := NewToolSet(ts, name)
+	tsx.setCTFMode(ctfModeFrom(ctx))
 	if turboFromContext(ctx) && !gateConstantEnvExplicit() {
 		tsx.SetGateConstantStrict(false)
 	}
@@ -781,19 +793,20 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	base = withWireTools(ctx, tsx, base)
 	// Keep Glob and MultiEdit excluded. Grep uses the same root as Read.
 	base = append(base, workerDefaultTools(w.workDir)...)
+	base = dropUnavailablePyExec(ctx, base)
 	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts), IntentID: intent.ID})
 	// Worker-only loop guards: the failure-loop guard pauses the intent for
 	// operator input after three identical deterministic tool failures (#894);
 	// the engine's settle path handles ErrFailLoopDetected for this run.
 	ctx = WithFailLoopGuard(ctx)
 	gateTraffic := w.gateTraffic
-	ctx = WithGateConstantHooks(ctx, GateConstantHooks{
+	ctx = WithGateConstantHooks(ctx, ctfGateHooks(ctx, GateConstantHooks{
 		Traffic:           gateTraffic,
 		DisableSweepAbort: turboFromContext(ctx) && !tsx.isGateConstantStrict(),
 		RecordGateConstant: func(gRec GateConstantRecord) (int64, error) {
 			return RecordGateConstantFact(ts, intent.ID, gRec)
 		},
-	})
+	}))
 	tools, def, cleanup := AugmentTools(WithToolQuery(ctx, nodeSummary(intent)), "worker", base)
 	defer cleanup()
 
@@ -812,6 +825,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// This intent's dedicated work dir <workDir>/tasks/<taskID>/i<intentID> is created
 	// by the engine first.
 	runDir := EnsureRunDir(w.workDir, taskID, intent.ID)
+	ensureSharedDir(w.workDir, taskID)
 	// The run-wide intent is not the current tool action. Do not forward it or
 	// inherit a parent run's background into the action reviewer.
 	ctx = intercept.WithReviewContext(ctx, runDir, intercept.ReviewBackground{})
@@ -828,6 +842,14 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 			overview = workerEnv.intro() + brief
 		} else {
 			overview += brief
+		}
+	}
+	overview += deadEndsBlock(ts, workerEnv)
+	if state := tsx.hostStateBlock(ctx, intent, workerEnv); state != "" {
+		if strings.TrimSpace(overview) == "" {
+			overview = workerEnv.intro() + state
+		} else {
+			overview += state
 		}
 	}
 	staticPart, dynamicTail := workerSystemParts(w.proxyAddr, w.proxyCACert, w.workDir, runDir)
@@ -882,9 +904,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		effBudget = seedCap
 	}
 	maxDur, clamped := clampMaxDuration(tc.DeadlineUnix, effBudget)
-	settle := wrapupSettlement("worker", []string{"Bash", "shell_open", "shell_send"})
+	settle := wrapupSettlement("worker", []string{"Bash", "shell_open", "shell_send", pyExecToolName})
 	if tc.DeadlineUnix > 0 {
-		settle = wrapupSettlementForTask("worker", []string{"Bash", "shell_open", "shell_send"}, clamped)
+		settle = wrapupSettlementForTask("worker", []string{"Bash", "shell_open", "shell_send", pyExecToolName}, clamped)
 	}
 	opts := agentcore.Options{
 		Provider:        w.prov,
@@ -926,6 +948,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		// On by default; ARTEX_UNTRUSTED_BOUNDARY=0 opts out: nonce-frame tool output as untrusted data.
 		UntrustedOutputBoundary: untrustedBoundaryEnabled(),
 	}
+	applySecondModel(ctx, &opts)
 	w.webSearch.applyTo(&opts)
 	if hooks != nil { // typed-nil guard: only set when concrete (avoids harness panic)
 		opts.Hooks = hooks

@@ -463,8 +463,8 @@ func (t *Traffic) observeRecon(taskID, callToken string, rq requestView, rs resp
 		g.addNote(taskID, callToken, "limit "+host,
 			fmt.Sprintf("[ARTEX target backoff] %s now refuses pages that worked before (HTTP %d, %d times in a row): a WAF or a ban, or a lost session. Check one of them with your session before anything else.", shown, rs.status, blockedRunMin)+backoffAdvice)
 	}
-	if intentID == 0 {
-		return // no single intent to tell, and none to stop
+	if intentID == 0 || t.relaxedTask(taskID) {
+		return // no single intent to tell, and none to stop, or a task without this rule
 	}
 	const advice = " Read the HTML, the scripts, the manifests and the API description of the application for its routes, and check recon_covered in task_brief. Do not start another wordlist on a prefix it lists; a new prefix or a new identity is a fresh start."
 	switch {

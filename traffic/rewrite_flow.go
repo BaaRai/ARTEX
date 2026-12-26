@@ -499,6 +499,14 @@ func (s *sink) applyRequestRewrites(f *mproxy.Flow) *mproxy.Response {
 	}()
 	in := rewrite.Input{Request: engineRequest(f.Request), IsBinary: rulesIsBinary, Misdirected: misdirected(f)}
 	res := set.Apply(rewrite.PhaseRequest, in)
+	if override := hostOverride(f.Request.Raw()); res.Withheld == 0 && in.Misdirected && override != "" {
+		// Rules match the host of the URL, here the address. A rule for the
+		// virtual host itself would be passed over without a word.
+		named, u := in, *in.Request.URL
+		u.Host = override
+		named.Request.URL = &u
+		res.Withheld = set.Apply(rewrite.PhaseRequest, named).Withheld
+	}
 	if res.Withheld != 0 {
 		return credentialRefusal(f, res.Withheld)
 	}
@@ -742,10 +750,18 @@ func (s *sink) HTTPConnectError(f *mproxy.Flow, err error) {
 	s.t.forgetFlowTask(f)
 }
 
-// reportableTransportError excludes client-side cancellation/timeout errors,
-// which are not target failures and must not move the target-health counter.
+// reportableTransportError excludes client-side cancellation/timeout errors and
+// failures of the operator's upstream proxy, which are not target failures and
+// must not move the target-health counter.
 func reportableTransportError(err error) bool {
-	return err == nil || (!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded))
+	return err == nil || (!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) && !upstreamProxyFailed(err))
+}
+
+// upstreamProxyFailed reports whether the direct leg of a sandbox egress proxy
+// answered with upstreamProxyLine. The error quotes that line, and with the quotes
+// a URL that holds the same text does not match.
+func upstreamProxyFailed(err error) bool {
+	return strings.Contains(err.Error(), `"`+upstreamProxyLine+`"`)
 }
 
 // clientRequestBodyFailure reports whether err came from reading the client's

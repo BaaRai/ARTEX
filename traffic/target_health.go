@@ -65,6 +65,7 @@ type TargetHealthSample struct {
 	Body      []byte        // response body
 	Truncated bool          // Body is not the whole body
 	Duration  time.Duration // from the request to At, 0 when unknown
+	NoBan     bool          // the task does not pause for bans: read nothing for one
 }
 
 // TargetHealthEvent reports an outage warning. The historical gateway path
@@ -248,7 +249,11 @@ func (t *TargetHealthTracker) Observe(s TargetHealthSample) (TargetHealthEvent, 
 	st.lastStatus = s.StatusCode
 	st.lastExchangeID = s.ExchangeID
 
-	ban, banChanged := t.observeBanLocked(key, st, s, now)
+	var ban TargetHealthEvent
+	banChanged := false
+	if !s.NoBan {
+		ban, banChanged = t.observeBanLocked(key, st, s, now)
+	}
 	if !targetGatewayFailure(s.StatusCode) || st.ban != nil {
 		// Any non-gateway response breaks the consecutive gateway run. Only a
 		// real status below 500 marks the host healthy, resets any transport

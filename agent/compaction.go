@@ -47,6 +47,7 @@ type Compactor struct {
 	maxDur   time.Duration // hard cap on one background compaction
 
 	maxTokensFn func() int // resolver: the profile's per-reply output cap (nil/0 = none)
+	windowFn    func() int // resolver: the model's context window (nil/0 = unknown)
 
 	mu      sync.Mutex
 	running map[int64]bool
@@ -75,13 +76,26 @@ func NewCompactor(prov llm.Provider, model string) *Compactor {
 	}
 }
 
-// compactionMaxTokens is the output cap of one compaction summary when the
-// profile sets none, or a smaller one.
-const compactionMaxTokens = 1500
+const (
+	// compactionMaxTokens is the output cap of one compaction summary when the
+	// profile sets none. Models that think by default spend their thinking from the
+	// same budget, so it is far more than the summary needs.
+	compactionMaxTokens = 8192
+	// compactionMinTokens is the least a summary gets, whatever the profile says.
+	compactionMinTokens = 1500
+)
 
-// SetMaxTokens wires a resolver for the profile's per-reply output cap. A cap
-// above compactionMaxTokens raises the summary's cap to it, so models whose
-// thinking counts against max_tokens can still finish the summary (#1413).
+// SetWindow wires a resolver for the context window of the model. The default cap
+// takes at most a quarter of it, which leaves room for the input on small models.
+func (c *Compactor) SetWindow(fn func() int) {
+	if c == nil {
+		return
+	}
+	c.windowFn = fn
+}
+
+// SetMaxTokens wires a resolver for the profile's per-reply output cap. A cap the
+// profile sets is the summary's cap, down to compactionMinTokens (#1413).
 func (c *Compactor) SetMaxTokens(fn func() int) {
 	if c == nil {
 		return
@@ -91,8 +105,13 @@ func (c *Compactor) SetMaxTokens(fn func() int) {
 
 func (c *Compactor) maxTokens() int {
 	if c.maxTokensFn != nil {
-		if n := c.maxTokensFn(); n > compactionMaxTokens {
-			return n
+		if n := c.maxTokensFn(); n > 0 {
+			return max(n, compactionMinTokens)
+		}
+	}
+	if c.windowFn != nil {
+		if w := c.windowFn(); w > 0 {
+			return max(min(compactionMaxTokens, w/4), compactionMinTokens)
 		}
 	}
 	return compactionMaxTokens
