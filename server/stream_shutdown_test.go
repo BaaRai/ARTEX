@@ -145,14 +145,9 @@ func TestBlockedReplayQueryDoesNotBlockShutdown(t *testing.T) {
 	}
 }
 
-// A side question stream reads its row before it opens and then on every poll.
-// Either query can wait behind a lock.
-func TestBlockedSideQueryDoesNotBlockShutdown(t *testing.T) {
-	m, err := NewManager(t.TempDir(), "")
-	if err != nil {
-		db.SkipPGUnavailable(t, err)
-	}
-	t.Cleanup(func() { _ = m.Close() })
+// runningSideQuestion stores a side question that has no answer yet and returns its id.
+func runningSideQuestion(t *testing.T, m *Manager) string {
+	t.Helper()
 	conv, err := m.pg.CreateConversation("mainagent", "blocked side question", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -166,6 +161,18 @@ func TestBlockedSideQueryDoesNotBlockShutdown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return e.ID
+}
+
+// A side question stream reads its row before it opens and then on every poll.
+// Either query can wait behind a lock.
+func TestBlockedSideQueryDoesNotBlockShutdown(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	id := runningSideQuestion(t, m)
 	for _, c := range []struct {
 		name      string
 		lockFirst bool
@@ -188,7 +195,7 @@ func TestBlockedSideQueryDoesNotBlockShutdown(t *testing.T) {
 			defer stop()
 			s := &Server{m: m, ctx: ctx, jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: newMemSessions()}
 			h := func(w http.ResponseWriter, r *http.Request) {
-				r.SetPathValue("requestID", e.ID)
+				r.SetPathValue("requestID", id)
 				if c.lockFirst {
 					w.(http.Flusher).Flush() // the client must have its headers while the first query waits
 				}
@@ -204,10 +211,77 @@ func TestBlockedSideQueryDoesNotBlockShutdown(t *testing.T) {
 				waitForPGLockWaiter(t, m.pg, "%FROM side_question_requests WHERE id=%")
 				stop()
 			}
-			if err := shutdownWithOpenStream(t, s, stopInQuery, h, "/api/side-questions/"+e.ID+"/events"); err != nil {
+			if err := shutdownWithOpenStream(t, s, stopInQuery, h, "/api/side-questions/"+id+"/events"); err != nil {
 				t.Errorf("shutdown during the query: %v", err)
 			}
 		})
+	}
+}
+
+// Every session check of a stream can wait behind a lock as well: the one that opens it
+// (requireAuth) and the ones that repeat while it runs. The read waits for a table lock,
+// the last_seen_at update for a row lock.
+func TestBlockedSessionCheckEndsWithServer(t *testing.T) {
+	s, login := sessionTestServer(t)
+	s.engine = NewEngine(s.m)
+	task, err := s.m.CreateTask("blocked session check", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id, err := strconv.ParseInt(task.ID, 10, 64); err == nil {
+		t.Cleanup(func() { _ = s.m.pg.DeleteTask(id) })
+	}
+	if _, err := task.Store.AppendActivity(db.Activity{Kind: "tool_result", Summary: "step"}); err != nil {
+		t.Fatal(err)
+	}
+	id := runningSideQuestion(t, s.m)
+	tok := login()
+	for _, lock := range []struct{ name, query, waiter string }{
+		{"read", `LOCK TABLE user_sessions IN ACCESS EXCLUSIVE MODE`, "%FROM user_sessions s JOIN users u%"},
+		{"update", `SELECT 1 FROM user_sessions FOR UPDATE`, "%UPDATE user_sessions s SET last_seen_at%"},
+	} {
+		for _, c := range []struct {
+			name string
+			h    http.Handler
+		}{
+			{"opening", s.requireAuth(http.HandlerFunc(s.sideEvents))},
+			{"side question", http.HandlerFunc(s.sideEvents)},
+			{"activity", http.HandlerFunc(s.streamActivity)},
+			{"logs", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { s.streamLogsFrom(w, r, &logSinkT{}) })},
+		} {
+			t.Run(lock.name+"/"+c.name, func(t *testing.T) {
+				ctx, stop := context.WithCancel(t.Context())
+				defer stop()
+				s.ctx = ctx
+				s.sessCache.revokedAll() // the next check reads and updates the row
+				tx, err := s.m.pg.BeginTx(t.Context(), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := tx.Exec(lock.query); err != nil {
+					t.Fatal(err)
+				}
+				req := withPrincipal(requestWithToken("GET", "/api/stream?task="+task.ID, tok), Principal{})
+				req.SetPathValue("requestID", id)
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					c.h.ServeHTTP(httptest.NewRecorder(), req)
+				}()
+				defer func() { // a failing run must end too
+					stop()
+					_ = tx.Rollback()
+					<-done
+				}()
+				waitForPGLockWaiter(t, s.m.pg, lock.waiter)
+				stop()
+				select {
+				case <-done:
+				case <-time.After(2 * time.Second):
+					t.Error("the handler still waits for the lock after the server stopped")
+				}
+			})
+		}
 	}
 }
 

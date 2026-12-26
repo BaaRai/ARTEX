@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
@@ -372,8 +373,8 @@ const artexUsername = "ARTEX"
 type sessionStore interface {
 	GetUserByUsername(username string) (*db.User, error)
 	CreateSession(id string, userID int64, expiresAt time.Time, userAgent, clientIP string) (*db.UserSession, error)
-	GetSession(id string) (*db.UserSession, error)
-	TouchSession(id string) (bool, error)
+	GetSession(ctx context.Context, id string) (*db.UserSession, error)
+	TouchSession(ctx context.Context, id string) (bool, error)
 	RevokeSession(id string) (bool, error)
 	DeleteExpiredSessions() (int64, error)
 }
@@ -408,8 +409,14 @@ func (s *Server) sessionActive(id, sub string) (userID int64, active bool, err e
 	if userID, ok := s.sessCache.fresh(id, sub, now); ok {
 		return userID, true, nil
 	}
+	// Every stream repeats this check, and requireAuth makes it before the stream opens.
+	// http.Server.Shutdown waits for both, so a blocked query must end with the server.
+	ctx := s.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	gen := s.sessCache.generation()
-	sess, err := store.GetSession(id)
+	sess, err := store.GetSession(ctx, id)
 	if err != nil {
 		logSessionStoreError("session lookup", err)
 		return 0, false, err
@@ -418,7 +425,7 @@ func (s *Server) sessionActive(id, sub string) (userID int64, active bool, err e
 		return 0, false, nil
 	}
 	if s.sessCache.touchDue(id, now) {
-		ok, err := store.TouchSession(id)
+		ok, err := store.TouchSession(ctx, id)
 		if err != nil {
 			s.sessCache.forget(id)
 			logSessionStoreError("session touch", err)

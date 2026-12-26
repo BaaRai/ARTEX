@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -131,7 +132,7 @@ func (m *memSessions) CreateSession(id string, userID int64, exp time.Time, ua, 
 	return s, nil
 }
 
-func (m *memSessions) GetSession(id string) (*db.UserSession, error) {
+func (m *memSessions) GetSession(_ context.Context, id string) (*db.UserSession, error) {
 	m.mu.Lock()
 	m.gets++
 	if m.err != nil {
@@ -160,7 +161,7 @@ func (m *memSessions) counts() (gets, touches int) {
 	return m.gets, m.touches
 }
 
-func (m *memSessions) TouchSession(id string) (bool, error) {
+func (m *memSessions) TouchSession(_ context.Context, id string) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.touches++
@@ -286,7 +287,7 @@ func TestLoginCreatesSessionRow(t *testing.T) {
 	tok := login()
 	jti := tokenJTI(t, s, tok)
 	claims, _ := parseSessionJWT(tok, s.jwtKey)
-	row, err := s.m.pg.GetSession(jti)
+	row, err := s.m.pg.GetSession(t.Context(), jti)
 	if err != nil || row == nil {
 		t.Fatalf("session row: %v, %v", row, err)
 	}
@@ -339,7 +340,7 @@ func TestLogoutRevokesSession(t *testing.T) {
 	if got := logoutStatus(s, tok); got != 204 {
 		t.Fatalf("logout: status %d, want 204", got)
 	}
-	if row, _ := s.m.pg.GetSession(tokenJTI(t, s, tok)); row == nil || row.RevokedAt == nil {
+	if row, _ := s.m.pg.GetSession(t.Context(), tokenJTI(t, s, tok)); row == nil || row.RevokedAt == nil {
 		t.Fatalf("row after logout = %+v, want revoked", row)
 	}
 	if got := protectedStatus(s, tok); got != 401 {
@@ -398,7 +399,7 @@ func TestPasswordChangeRevokesSessions(t *testing.T) {
 		t.Fatalf("change status=%d body=%s", w.Code, w.Body.String())
 	}
 	for _, x := range []string{tok, other} {
-		if row, _ := s.m.pg.GetSession(tokenJTI(t, s, x)); row == nil || row.RevokedAt == nil {
+		if row, _ := s.m.pg.GetSession(t.Context(), tokenJTI(t, s, x)); row == nil || row.RevokedAt == nil {
 			t.Errorf("row after password change = %+v, want revoked", row)
 		}
 		if got := protectedStatus(s, x); got != 401 {
@@ -744,13 +745,13 @@ func TestInitCreatesSessionAndRevokesOldOnes(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
 		t.Fatal(err)
 	}
-	if row, err := m.pg.GetSession(tokenJTI(t, s, out.Token)); err != nil || row == nil || !row.Active(time.Now()) {
+	if row, err := m.pg.GetSession(t.Context(), tokenJTI(t, s, out.Token)); err != nil || row == nil || !row.Active(time.Now()) {
 		t.Errorf("init session row = %+v, %v; want an active row", row, err)
 	}
 	if got := protectedStatus(s, out.Token); got != 200 {
 		t.Errorf("init token: status %d, want 200", got)
 	}
-	if row, _ := m.pg.GetSession(old); row == nil || row.RevokedAt == nil {
+	if row, _ := m.pg.GetSession(t.Context(), old); row == nil || row.RevokedAt == nil {
 		t.Errorf("session from before init = %+v, want revoked", row)
 	}
 }
@@ -1042,7 +1043,7 @@ func TestLoginChecksUsersRow(t *testing.T) {
 		if claims.Subject != "Alice" || !s.sessionOK(tok) {
 			t.Errorf("login as %q: sub=%q accepted=%v, want the stored name Alice", name, claims.Subject, s.sessionOK(tok))
 		}
-		if row, _ := store.GetSession(claims.ID); row == nil || row.UserID != alice.ID {
+		if row, _ := store.GetSession(t.Context(), claims.ID); row == nil || row.UserID != alice.ID {
 			t.Errorf("login as %q: session row %+v, want user %d", name, row, alice.ID)
 		}
 	}
