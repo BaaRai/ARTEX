@@ -2582,6 +2582,13 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (path === "/sync/scopesentry/tasks") return { tasks: [] };
   if (path === "/sync/scopesentry/sync") return { synced: {}, companies: null, warnings: null, errors: null };
 
+  // ── oasm (demo: not configured) ──
+  if (path === "/sync/oasm/status")
+    return { exists: false, configured: false, enabled: false, reachable: false, tools: [], error: "" };
+  if (path === "/sync/oasm/projects") return { projects: [], has_next: false };
+  if (path === "/sync/oasm/targets") return { targets: [], next_cursor: "" };
+  if (path === "/sync/oasm/sync") return { synced: {}, companies: null, warnings: null, errors: null };
+
   // ── skills ──
   if (path === "/skills" && m === "GET") return { skills: D.skills };
   if (path === "/skills/missing") return { missing: D.missingSkills };
