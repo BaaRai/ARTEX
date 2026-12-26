@@ -285,6 +285,34 @@ func TestBlockedSessionCheckEndsWithServer(t *testing.T) {
 	}
 }
 
+// A request can still be served when its session check starts after the stop. The check
+// must work then, and a lock must not make it wait until the shutdown limit.
+func TestSessionCheckAfterServerStop(t *testing.T) {
+	s, login := sessionTestServer(t)
+	tok := login()
+	ctx, stop := context.WithCancel(t.Context())
+	stop()
+	s.ctx = ctx
+	if got := protectedStatus(s, tok); got != 200 {
+		t.Errorf("request after the stop: status %d, want 200", got)
+	}
+	s.sessCache.revokedAll() // the next check reads the row again
+	// A check without a limit gets the row, and answers 200, once this lock expires.
+	lockCtx, unlock := context.WithTimeout(t.Context(), 5*time.Second)
+	defer unlock()
+	tx, err := s.m.pg.BeginTx(lockCtx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(`LOCK TABLE user_sessions IN ACCESS EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	if got := protectedStatus(s, tok); got != 503 {
+		t.Errorf("request after the stop, behind a lock: status %d, want 503", got)
+	}
+}
+
 // replayWriter counts the activity events written to it. onEvent and onFlush
 // decide the result of each event write and of the flush that follows it.
 type replayWriter struct {

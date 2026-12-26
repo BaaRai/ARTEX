@@ -415,6 +415,13 @@ func (s *Server) sessionActive(id, sub string) (userID int64, active bool, err e
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if ctx.Err() != nil {
+		// The server already stopped (tests also build one on a cancelled context), but
+		// this request is still served. The limit keeps a blocked query from holding Shutdown.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer cancel()
+	}
 	gen := s.sessCache.generation()
 	sess, err := store.GetSession(ctx, id)
 	if err != nil {
