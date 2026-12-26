@@ -50,6 +50,36 @@ func TestDreamerRepairsARefusedAnswerWithTheExactError(t *testing.T) {
 	}
 }
 
+func TestDreamerRepairKeepsConfiguredMaxTokens(t *testing.T) {
+	broken := strings.Replace(dreamerValidResponse, "Later report contains all records", "Later report has every record", 1)
+	var requests []llm.CompletionRequest
+	d := Dreamer{Enabled: true, MaxTokens: 8192, Provider: dreamerProvider{complete: func(_ context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+		requests = append(requests, req)
+		if len(requests) == 1 {
+			return dreamerMessage(broken), "end_turn", llm.Usage{InputTokens: 10, OutputTokens: 5}, nil
+		}
+		return dreamerMessage(dreamerValidResponse), "end_turn", llm.Usage{InputTokens: 10, OutputTokens: 5}, nil
+	}}}
+	if got, _, err := d.Reflect(context.Background(), dreamerSnapshot()); err != nil || got == nil {
+		t.Fatalf("result=%+v error=%v", got, err)
+	}
+	if len(requests) != 2 || requests[0].MaxTokens != 8192 || requests[1].MaxTokens != 8192 {
+		t.Fatalf("repair changed configured MaxTokens: %+v", requests)
+	}
+}
+
+func TestDreamerDoesNotRepairOversizedAnswer(t *testing.T) {
+	var requests []llm.CompletionRequest
+	oversized := strings.Repeat("x", 32*1024+1)
+	got, usage, err := scriptedDreamer(t, &requests, oversized).Reflect(context.Background(), dreamerSnapshot())
+	if got != nil || err == nil || !strings.Contains(err.Error(), "oversized") {
+		t.Fatalf("result=%+v error=%v", got, err)
+	}
+	if len(requests) != 1 || usage.OutputTokens != 5 {
+		t.Fatalf("oversized answer was repaired: requests=%d usage=%+v", len(requests), usage)
+	}
+}
+
 func TestDreamerRepairIsBoundedAndReturnsTheLastError(t *testing.T) {
 	quote := strings.Replace(dreamerValidResponse, "3 records were omitted", "no records were omitted", 1)
 	id := strings.Replace(dreamerValidResponse, `"id":11`, `"id":999`, 1)
@@ -148,7 +178,7 @@ func TestDreamerErrorsNameTheItem(t *testing.T) {
 		"long unknown kind": {`{"kind":"advice","text":"x","evidence":[{"kind":"` + strings.Repeat("k", 90) + `","id":1,"quote":"alpha"}]}`, `no supplied source has kind "` + strings.Repeat("k", 40) + `" and id 1`},
 		"unknown field":     {`{"kind":"advice","text":"x","run":1,` + cite + `}`, `invalid response schema: json: unknown field "run"`},
 	} {
-		_, err := parseDreamerReview(`{"proposals":[{"kind":"advice","text":"ok",`+cite+`},`+tc.item+`]}`, index)
+		_, err := parseDreamerReview(`{"proposals":[{"kind":"candidate_fact","text":"ok","evidence":[{"kind":"activity","id":3,"quote":"delta"}]},`+tc.item+`]}`, index)
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: %v, want %q", name, err, tc.want)
 		}

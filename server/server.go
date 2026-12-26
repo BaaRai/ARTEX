@@ -300,6 +300,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		log.Fatalf("[browser] %v", errSharedBrowserHeadedNoDisplay)
 	}
 	s.engine.SetKillSwitchConfig(dataDir, s.execPriv)
+	agent.SetPyExecCommand(s.pyExecCommand)
 	s.engine.SetSandbox(s.sandboxClient, s.sandboxMode, dataDir)
 	if s.sandboxMode != "" {
 		agent.SetSandboxExecutor(&agent.SandboxExecutor{
@@ -328,6 +329,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		return b.pl, b.wk
 	})
 	s.engine.SetFrontierGateResetter(s.resetTaskFrontierGate)
+	s.engine.stallEscalation = s.withStallEscalation
 	// Global readiness (Ready()/llm_configured): a global active LLM provider is
 	// installed. Task-level runnability is separate (ReadyFor → the resolver above).
 	s.engine.SetReadiness(func() bool {
@@ -451,7 +453,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	// Fill the tool cache for any enabled MCP that has none yet (notably the
 	// seeded browser MCP on first run). Async so it never blocks startup.
 	go s.discoverEmptyMCPsOnStartup()
-	m.SetTerminalHook(s.releaseFinishedTaskSandbox)
+	m.SetTerminalHook(s.releaseFinishedTask)
 	s.restoreTaskRuntimes()
 	s.startStaleSandboxReap()
 	go s.reconcileConcurrency()
@@ -2287,15 +2289,24 @@ type createTaskReq struct {
 	CompanyIDs           []int64  `json:"company_ids,omitempty"`     // links the company scope and snapshots its current assets; does not copy assets or force intent generation
 	TimeoutSeconds       int      `json:"timeout_seconds"`
 	LLMRotate            *bool    `json:"llm_rotate"`                  // distribute worker intents across the ordered profiles
-	PlanHeartbeatSeconds int      `json:"plan_heartbeat_seconds"`      // planner heartbeat interval (seconds); 0/omitted = default 600 (10min); floor = default = 600, lower values are raised to 600
-	PlanQuietMode        *bool    `json:"plan_quiet_mode,omitempty"`   // planner quiet-mode switch (#86); omitted = default on; false = edge rounds always plan
+	PlanHeartbeatSeconds int      `json:"plan_heartbeat_seconds"`      // planner heartbeat interval (seconds); 0/omitted = default 600 (10min); lower values are raised to the floor, ARTEX_MIN_PLAN_HEARTBEAT_S (default 600, at least 60)
+	PlanQuietMode        *bool    `json:"plan_quiet_mode,omitempty"`   // planner quiet-mode switch (#86); omitted = default on (off in ctf mode); false = edge rounds always plan
 	TargetGate           *bool    `json:"target_gate,omitempty"`       // approval gate for asset targets; omitted/null defaults ON for scoped tasks (company_ids or intercept_rules) and OFF otherwise; pass false to explicitly opt out
 	Turbo                *bool    `json:"turbo,omitempty"`             // Turbo mode: approval requests of the task are accepted automatically and recorded as decided by turbo; omitted/null/true = on, false = off. It does not change target_gate, block rules or sandbox egress.
 	SeedFirstIntent      *bool    `json:"seed_first_intent,omitempty"` // issue one seed intent at creation (content = description + goal) so a worker can start right away without waiting for the first planner round; omitted/null = default off, the standard plan-then-execute flow. Pass true explicitly to enable (for CTF tasks often solved in one work, this skips the pre-start planner round).
 	CoverageEnabled      *bool    `json:"coverage_enabled,omitempty"`  // asset coverage feature; omitted/null = default on (true). false = disables coverage calculation/display/auto-accumulated scope + hides add_task_scope/list_untested_assets. company links are unaffected.
-	TaskMode             string   `json:"task_mode,omitempty"`         // "goal" (default) or "coverage" (Active-SLAM frontier mode)
-	CoverageProfile      string   `json:"coverage_profile,omitempty"`  // built-in profile: web_api, auth_access, recon_surface
-	CoverageRiskClasses  []string `json:"coverage_risk_classes,omitempty"`
+	TaskMode             string   `json:"task_mode,omitempty"`         // "goal" (default), "coverage" (Active-SLAM frontier mode) or "ctf" (isolated lab or benchmark: no pacing rules for production targets, see docs/ctf-mode.md)
+	// SkipGoalDecomposition makes the goal, as typed, the single goal of the task, without
+	// the model call that decomposes it. Omitted = false (true in ctf mode).
+	SkipGoalDecomposition *bool `json:"skip_goal_decomposition,omitempty"`
+	// EscalationLLMProfileID: the LLM profile that takes over the task's workers after
+	// repeated dead ends (stall escalation). Omitted = ARTEX_ESCALATION_LLM_PROFILE, 0 = off.
+	EscalationLLMProfileID *int64 `json:"escalation_llm_profile_id,omitempty"`
+	// BootstrapGraceSeconds: how long the seed intent works alone before its own writes
+	// wake the planner, 0 (default) to 600. It has no effect without seed_first_intent.
+	BootstrapGraceSeconds int      `json:"bootstrap_grace_seconds,omitempty"`
+	CoverageProfile       string   `json:"coverage_profile,omitempty"` // built-in profile: web_api, auth_access, recon_surface
+	CoverageRiskClasses   []string `json:"coverage_risk_classes,omitempty"`
 	// InterceptRules: task-level asset interception/allow rules (entered at creation, stored in task_intercept_rules, never the global table).
 	InterceptRules []taskInterceptRuleReq `json:"intercept_rules,omitempty"`
 	// Credentials: test accounts declared at creation (#3). An empty password means
@@ -2324,6 +2335,16 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := s.validateTaskProfileIDs(req.LLMProfileIDs); err != nil {
 		writeErr(w, 400, err.Error())
+		return
+	}
+	if id := req.EscalationLLMProfileID; id != nil && *id != 0 {
+		if err := s.validateTaskProfileIDs([]int64{*id}); err != nil {
+			writeErr(w, 400, "escalation_llm_profile_id: "+err.Error())
+			return
+		}
+	}
+	if req.BootstrapGraceSeconds < 0 || req.BootstrapGraceSeconds > db.MaxBootstrapGraceSeconds {
+		writeErr(w, 400, fmt.Sprintf("bootstrap_grace_seconds must be between 0 and %d", db.MaxBootstrapGraceSeconds))
 		return
 	}
 	if err := goalGateCheck(req.Goal); err != nil {
@@ -2407,6 +2428,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		TargetGate:          req.TargetGate,
 		Turbo:               req.Turbo == nil || *req.Turbo,
 		TurboChangedBy:      s.approver(r), TurboClientIP: clientIP(r, s.trustedProxies),
+		Launch: db.TaskLaunchOptions{EscalationLLMProfileID: req.EscalationLLMProfileID, BootstrapGraceSeconds: req.BootstrapGraceSeconds},
 	}, finalizeTask)
 	if err != nil {
 		if errors.Is(err, db.ErrTaskCategoryInvalid) || errors.Is(err, db.ErrTaskCategoryNotFound) {
@@ -2431,9 +2453,13 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	// Seed exact-host operator scope from the operator-typed Goal before launchTask
 	// starts workers, when no company or manual scope was supplied.
 	s.seedInitialOperatorScope(t, req.Goal, len(req.CompanyIDs) > 0)
+	skipGoals := t.ctf()
+	if req.SkipGoalDecomposition != nil {
+		skipGoals = *req.SkipGoalDecomposition
+	}
 	// Shared post-create flow (seed + seed intent + background goal decomposition + engine.Run), reusing the same launchTask as spawn_task.
 	// launchTask is async internally and never blocks the UI — goal decomposition visibly proceeds in the background.
-	s.launchTask(t, req.Description+" "+req.Goal, req.SeedFirstIntent != nil && *req.SeedFirstIntent)
+	s.launchTask(t, req.Description+" "+req.Goal, req.SeedFirstIntent != nil && *req.SeedFirstIntent, skipGoals)
 	writeJSON(w, 201, taskDTO(t, s.resolvedTaskStatus(t)))
 }
 
@@ -4711,6 +4737,10 @@ func (s *Server) getTrafficExchange(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeErr(w, 404, err.Error())
 		return
+	}
+	// The store keeps the bytes as sent; show the text of a compressed body.
+	if decoded, ok := tr.DecodedResponse(id); ok {
+		resp = decoded
 	}
 	// A WebSocket or SSE exchange carries its messages separately
 	// (GET /api/traffic/stream); stream_kind is "" for an ordinary exchange.

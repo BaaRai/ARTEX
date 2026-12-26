@@ -389,27 +389,7 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool, trafficEnabled .
 		rows, err := pg.ListTools()
 		if err != nil {
 			log.Printf("[tools] failed to read tools table, passing through with code defaults: %v", err)
-			// Auto's base list is nil, and Norma reads nil as "use its own
-			// unconfined default tools". Keep it an empty list.
-			if tools == nil {
-				return []actool.CoreTool{}
-			}
-			// Keep worker Grep unavailable until its catalog binding can be verified.
-			if agentKey == "worker" {
-				tools = slices.DeleteFunc(slices.Clone(tools), func(t actool.CoreTool) bool { return t.Name() == "Grep" })
-			}
-			if !agent.SandboxContextMissing(ctx) {
-				return withoutCatalogControlledExternalTools(tools)
-			}
-			out := make([]actool.CoreTool, 0, len(tools))
-			for _, t := range tools {
-				switch t.Name() {
-				case "Bash", "WebFetch", "shell_open", "shell_write", "shell_close", "cve_lookup":
-					continue
-				}
-				out = append(out, t)
-			}
-			return out
+			return resolveCatalogFallback(ctx, agentKey, tools)
 		}
 		byKey := make(map[string]*db.Tool, len(rows))
 		for _, t := range rows {
@@ -423,7 +403,11 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool, trafficEnabled .
 			if len(row.Schema) > 0 {
 				_ = json.Unmarshal(row.Schema, &schema)
 			}
-			return meterTool(agent.DecorateTool(t, row.Description, schema), pg, row.Key, agentKey, runInfo)
+			t = meterTool(agent.DecorateTool(t, row.Description, schema), pg, row.Key, agentKey, runInfo)
+			if !row.System {
+				t = agent.OperatorTool(t) // outermost, so that tool RAG sees it
+			}
+			return t
 		}
 		out := tools[:0:0]
 		for _, t := range tools {
@@ -520,17 +504,40 @@ func contains(ss []string, v string) bool {
 	return slices.Contains(ss, v)
 }
 
-// withoutCatalogControlledExternalTools fails closed for built-ins that cause
-// an outbound request when the tool catalog cannot be read. Most code defaults
-// remain available during a catalog outage; an unverified cve_lookup binding
-// must not make the selected identifier leave ARTEX.
-func withoutCatalogControlledExternalTools(tools []actool.CoreTool) []actool.CoreTool {
+// resolveCatalogFallback runs when the tools table cannot be read. Most code
+// defaults remain available during a catalog outage, while tools whose binding
+// or sandbox context cannot be verified fail closed: Auto's nil base list stays
+// empty (Norma treats nil as unconfined default tools), worker Grep and
+// cve_lookup stay unavailable, sandbox-gated tools are withheld without a task
+// sandbox, and custom tools carry their loaded DB eligibility so disabled or
+// unbound rows are excluded while eligible ones receive the OperatorTool
+// retention marker for Tool RAG.
+func resolveCatalogFallback(ctx context.Context, agentKey string, tools []actool.CoreTool) []actool.CoreTool {
+	if tools == nil {
+		return []actool.CoreTool{}
+	}
+	noSandbox := agent.SandboxContextMissing(ctx)
 	out := make([]actool.CoreTool, 0, len(tools))
-	for _, tool := range tools {
-		if tool.Name() == "cve_lookup" {
+	for _, t := range tools {
+		if agentKey == "worker" && t.Name() == "Grep" {
 			continue
 		}
-		out = append(out, tool)
+		if t.Name() == "cve_lookup" {
+			continue
+		}
+		if noSandbox {
+			switch t.Name() {
+			case "Bash", "WebFetch", "shell_open", "shell_write", "shell_close", "py_exec":
+				continue
+			}
+		}
+		if ct, ok := t.(*customTool); ok {
+			if !ct.eligible(agentKey, noSandbox) {
+				continue
+			}
+			t = agent.OperatorTool(t)
+		}
+		out = append(out, t)
 	}
 	return out
 }
@@ -560,7 +567,9 @@ func domainRegistryFromTools(tools []actool.CoreTool) map[string]actool.CoreTool
 		// cve_lookup requires the per-run task proxy and egress policy wired by
 		// Planner and Worker. A task-less server registry cannot safely provide
 		// those settings to custom agents, so keep it out of this injection path.
-		if t.Name() == "cve_lookup" {
+		// py_exec runs in the environment and for the lifetime of one task; the
+		// registry copy would also bring it back to a worker that dropped it.
+		if t.Name() == "cve_lookup" || t.Name() == "py_exec" {
 			continue
 		}
 		reg[t.Name()] = t

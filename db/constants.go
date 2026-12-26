@@ -51,6 +51,18 @@ const FactSubtypeCapability = "capability"
 // responses across distinct probe inputs (zero schema migration).
 const FactSubtypeGateConstant = "gate_constant"
 
+// FactSubtypeAutoCheckpoint tags the checkpoint the platform writes for an intent
+// that ended unfinished without one.
+const FactSubtypeAutoCheckpoint = "auto_checkpoint"
+
+// Reasons of an automatic checkpoint ("Stopped: <reason>...") for a run that was cut
+// off from outside. Queries tell such a run from an approach that did not work.
+const (
+	StopTaskEnding = "the task was ending"
+	StopByPlanner  = "the planner stopped this intent"
+	StopNoModel    = "no model of the task could answer"
+)
+
 // FactSubtypeTargetFingerprint tags kind=fact nodes capturing the initial
 // read-only baseline fingerprint of a task's goal URL at task creation.
 const FactSubtypeTargetFingerprint = "target_fingerprint"
