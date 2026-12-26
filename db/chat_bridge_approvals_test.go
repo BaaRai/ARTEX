@@ -58,12 +58,12 @@ func TestChatBridgeApprovalLifecycle(t *testing.T) {
 		t.Fatalf("to push = %+v %v", got, err)
 	}
 
-	id, created, err := d.CreateChatBridgeApproval(ctx, kind, "100", pending, "hash-1", "Approval needed", time.Now().Add(time.Hour))
+	id, attempts, created, err := d.CreateChatBridgeApproval(ctx, kind, "100", pending, "hash-1", "Approval needed", time.Now().Add(time.Hour), br.ConfigVersion)
 	if err != nil || !created {
 		t.Fatalf("create = %v %v", created, err)
 	}
 	// The same request is pushed to the same chat once.
-	if _, created, err := d.CreateChatBridgeApproval(ctx, kind, "100", pending, "hash-2", "again", time.Now().Add(time.Hour)); err != nil || created {
+	if _, _, created, err := d.CreateChatBridgeApproval(ctx, kind, "100", pending, "hash-2", "again", time.Now().Add(time.Hour), br.ConfigVersion); err != nil || created {
 		t.Fatalf("second create = %v %v", created, err)
 	}
 	if got, _ := d.ChatBridgeApprovalsToPush(ctx, kind, []string{"100"}, false, 10); len(got) != 0 {
@@ -73,7 +73,7 @@ func TestChatBridgeApprovalLifecycle(t *testing.T) {
 	if a, err := d.UseChatBridgeApproval(ctx, kind, "100", "", "hash-1", "u", br.ConfigVersion); err != nil || a != nil {
 		t.Fatalf("press before send = %+v %v", a, err)
 	}
-	if err := d.SetChatBridgeApprovalMessage(ctx, id, "555"); err != nil {
+	if err := d.SetChatBridgeApprovalMessage(ctx, id, attempts, "555"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -93,7 +93,7 @@ func TestChatBridgeApprovalLifecycle(t *testing.T) {
 		t.Fatalf("second press = %+v %v", a, err)
 	}
 	// A used push is not closed again.
-	if ok, err := d.CloseChatBridgeApproval(ctx, id, "expired"); err != nil || ok {
+	if ok, err := d.CloseChatBridgeApproval(ctx, id, attempts, "expired", 0, "", false); err != nil || ok {
 		t.Fatalf("close after use = %v %v", ok, err)
 	}
 }
@@ -123,11 +123,11 @@ func TestChatBridgeApprovalsToClose(t *testing.T) {
 	open, decided, expired := newPending(), newPending(), newPending()
 	push := func(pending int64, hash string, expires time.Time) int64 {
 		t.Helper()
-		id, _, err := d.CreateChatBridgeApproval(ctx, kind, "100", pending, hash, "text", expires)
+		id, attempts, _, err := d.CreateChatBridgeApproval(ctx, kind, "100", pending, hash, "text", expires, br.ConfigVersion)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := d.SetChatBridgeApprovalMessage(ctx, id, "m"+hash); err != nil {
+		if err := d.SetChatBridgeApprovalMessage(ctx, id, attempts, "m"+hash); err != nil {
 			t.Fatal(err)
 		}
 		return id
@@ -148,7 +148,7 @@ func TestChatBridgeApprovalsToClose(t *testing.T) {
 		t.Fatalf("expired press = %+v %v", a, err)
 	}
 	for _, a := range got {
-		if ok, err := d.CloseChatBridgeApproval(ctx, a.ID, "decided"); err != nil || !ok {
+		if ok, err := d.CloseChatBridgeApproval(ctx, a.ID, a.SendAttempts, "decided", 0, "", false); err != nil || !ok {
 			t.Fatalf("close %d = %v %v", a.ID, ok, err)
 		}
 	}
@@ -179,11 +179,11 @@ func TestChatBridgeApprovalStaleConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM intercept_pending WHERE id=$1`, pending) })
-	id, created, err := d.CreateChatBridgeApproval(ctx, kind, "-100", pending, "hash-stale", "text", time.Now().Add(time.Hour))
+	id, attempts, created, err := d.CreateChatBridgeApproval(ctx, kind, "-100", pending, "hash-stale", "text", time.Now().Add(time.Hour), br.ConfigVersion)
 	if err != nil || !created {
 		t.Fatalf("create = %v %v", created, err)
 	}
-	if err := d.SetChatBridgeApprovalMessage(ctx, id, "m-stale"); err != nil {
+	if err := d.SetChatBridgeApprovalMessage(ctx, id, attempts, "m-stale"); err != nil {
 		t.Fatal(err)
 	}
 	next, err := d.SaveChatBridge(ctx, &ChatBridge{Kind: kind, Enabled: true, AllowedChats: []string{"-100"}, AllowedUsers: []string{}}, false)

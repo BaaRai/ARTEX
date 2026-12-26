@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -72,8 +73,102 @@ func (s *Server) chatBridgeApprovalTick(ctx context.Context, kind string) {
 	s.pushChatBridgeApprovals(ctx, kind, tr, cfg, b)
 }
 
+// approvalCooldownKey identifies the bridge configuration a rate limit
+// belongs to: the kind plus the configuration identity, a hash of the
+// credential and destination fields, which carries the bot token. Replacing a
+// rate-limited bot with a working one changes the key, so the old bot's
+// deadline does not hold back the new bot, which the service may limit
+// independently. The hash keeps the token itself out of the map. The
+// identity is the same one the database scopes the recorded deadline to.
+func approvalCooldownKey(kind string, cfg map[string]any) string {
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		return kind
+	}
+	identity, err := db.ChatBridgeConfigIdentity(kind, raw)
+	if err != nil {
+		return kind
+	}
+	return kind + ":" + identity
+}
+
+// approvalSendCoolingDown reports whether a bridge-wide rate limit is
+// still in force for key. The deadline lives on the Server, not in one
+// tick, so a wait the service asked for is honoured by later ticks too:
+// send_retry_at alone protects only the row that was refused, and the next
+// tick would otherwise claim another row's attempt during the same limit.
+// The recorded deadline is also read back from the database each tick
+// (ChatBridgeApprovalCooldown), so a replacement server recovers a wait
+// this process never saw.
+func (s *Server) approvalSendCoolingDown(key string) bool {
+	s.approvalCooldownMu.Lock()
+	defer s.approvalCooldownMu.Unlock()
+	until, ok := s.approvalCooldown[key]
+	if !ok {
+		return false
+	}
+	if !time.Now().Before(until) {
+		delete(s.approvalCooldown, key)
+		return false
+	}
+	return true
+}
+
+// noteApprovalRateLimit records a bridge-wide not-before deadline from a
+// rate-limited send, keeping the later deadline when one is already set.
+func (s *Server) noteApprovalRateLimit(key string, wait time.Duration) {
+	if wait <= 0 {
+		return
+	}
+	until := time.Now().Add(wait)
+	s.approvalCooldownMu.Lock()
+	defer s.approvalCooldownMu.Unlock()
+	if s.approvalCooldown == nil {
+		s.approvalCooldown = map[string]time.Time{}
+	}
+	if until.After(s.approvalCooldown[key]) {
+		s.approvalCooldown[key] = until
+	}
+}
+
+// closeSendFailedApproval records a failed send, retrying the close once on
+// error. The close carries the wait the service asked for (retry_after);
+// if it is dropped, the row stays open and the stale-send sweep later
+// closes it with no wait, shortening a long rate limit. A close that
+// reports false without an error (a press, another closer, or a stored
+// message was first) is final and is not retried.
+func closeSendFailedApproval(closeFn func() (bool, error)) (bool, error) {
+	closed, err := closeFn()
+	if err == nil {
+		return closed, nil
+	}
+	return closeFn()
+}
+
 func (s *Server) pushChatBridgeApprovals(ctx context.Context, kind string, tr chatbridge.Transport, cfg map[string]any, b *db.ChatBridge) {
 	tag := chatBridgeLogTag(kind)
+	// A bridge-wide rate limit outlives the tick that hit it: claim no new
+	// attempt until the wait the service asked for has passed. The
+	// in-memory deadline covers this process; the recorded deadline covers
+	// a wait hit before a restart or by another server, so read it back
+	// too. A replaced bot token clears the recorded waits on save and
+	// changes the in-memory key, so neither gate holds the new bot back.
+	identity, err := db.ChatBridgeConfigIdentity(kind, b.Config)
+	if err != nil {
+		log.Printf("%s approval cooldown identity: %v", tag, err)
+		return
+	}
+	cooldownKey := kind + ":" + identity
+	if s.approvalSendCoolingDown(cooldownKey) {
+		return
+	}
+	if until, err := s.m.PG().ChatBridgeApprovalCooldown(ctx, kind, identity); err != nil {
+		log.Printf("%s read approval rate-limit deadline: %v", tag, err)
+		return
+	} else if time.Now().Before(until) {
+		s.noteApprovalRateLimit(cooldownKey, time.Until(until))
+		return
+	}
 	// Push only where someone can press: an allowed chat, and for a group
 	// (or a chat of unknown type) only when at least one user is allowed.
 	pushes, err := s.m.PG().ChatBridgeApprovalsToPush(ctx, kind, b.AllowedChats, len(b.AllowedUsers) > 0, chatBridgeApprovalBatch)
@@ -88,13 +183,32 @@ func (s *Server) pushChatBridgeApprovals(ctx context.Context, kind string, tr ch
 			return
 		}
 		text := s.approvalMessage(p, b.ShareText)
-		id, created, err := s.m.PG().CreateChatBridgeApproval(ctx, kind, p.ChatID, p.PendingID, approvalNonceHash(nonce), text, time.Now().Add(chatBridgeApprovalTTL))
+		id, attempts, created, err := s.m.PG().CreateChatBridgeApproval(ctx, kind, p.ChatID, p.PendingID, approvalNonceHash(nonce), text, time.Now().Add(chatBridgeApprovalTTL), b.ConfigVersion)
 		if err != nil {
 			log.Printf("%s record approval push of request %d: %v", tag, p.PendingID, err)
 			continue
 		}
 		if !created {
 			continue // pushed by someone else in the meantime
+		}
+		// The claim is linearizable against a save, but a save can still
+		// commit between the claim and the send: a chat removed, the
+		// bridge disabled, or share_text turned off in that window must
+		// not receive a push built under the old configuration. Recheck
+		// the version right before sending and abandon the attempt as
+		// send-failed when it moved, so the pair is retried under the
+		// current configuration instead of disclosed under the old one.
+		// Nothing was sent, so the abandoned claim is refunded: even a
+		// harmless save that only bumped the version must not spend the
+		// pair's final attempt.
+		if fresh, err := s.m.PG().ChatBridgeByKind(ctx, kind); err != nil || !fresh.Enabled || fresh.ConfigVersion != b.ConfigVersion {
+			log.Printf("%s approval request %d not sent: bridge configuration changed after the claim", tag, p.PendingID)
+			if _, err := closeSendFailedApproval(func() (bool, error) {
+				return s.m.PG().CloseChatBridgeApproval(ctx, id, attempts, "send-failed", 0, identity, true)
+			}); err != nil {
+				log.Printf("%s record abandoned approval push of request %d: %v", tag, p.PendingID, err)
+			}
+			continue
 		}
 		sendCtx, cancel := context.WithTimeout(ctx, chatBridgeSendWait)
 		msgID, err := tr.SendButtons(sendCtx, cfg, p.ChatID, text, [][]chatbridge.Button{{
@@ -104,11 +218,66 @@ func (s *Server) pushChatBridgeApprovals(ctx context.Context, kind string, tr ch
 		cancel()
 		if err != nil {
 			log.Printf("%s approval request %d to chat %s not sent: %v", tag, p.PendingID, p.ChatID, err)
-			_, _ = s.m.PG().CloseChatBridgeApproval(ctx, id, "send-failed")
+			// A rate limit carries the wait the service asked for. Record
+			// it with the failure so the retry is not released early and
+			// the attempt budget is not burned while sends are refused;
+			// waiting past the buttons' lifetime is pointless, so cap it
+			// there. The limit is not specific to this chat, so stop the
+			// batch instead of spending the other pushes' attempts too.
+			var ra *chatbridge.RetryAfterError
+			var retryAfter time.Duration
+			if errors.As(err, &ra) {
+				retryAfter = min(max(ra.After, 0), chatBridgeApprovalTTL)
+				// The limit is bridge-wide, so remember it past this
+				// tick: later ticks claim nothing until it passes.
+				s.noteApprovalRateLimit(cooldownKey, retryAfter)
+				// Record the wait before closing the row, so it
+				// survives an interrupted close and a replacement
+				// server can recover the bridge-wide deadline. Retry
+				// once, like the close: a dropped write would leave
+				// only this process's in-memory deadline. Once the
+				// record lands, the row wait is already correct, the
+				// stored wait or the NULL a replacement save wrote
+				// after it, so the close carries no wait of its own:
+				// passing the positive delay again would restore the
+				// old bot's wait for its replacement. When the record
+				// itself failed, the close still carries the wait,
+				// fenced by the identity inside the close, so a
+				// replacement in between drops it there instead.
+				_, err := closeSendFailedApproval(func() (bool, error) {
+					return s.m.PG().RecordChatBridgeApprovalRetryAfter(ctx, kind, identity, id, attempts, retryAfter)
+				})
+				if err != nil {
+					log.Printf("%s record rate-limit wait of request %d: %v", tag, p.PendingID, err)
+				} else {
+					retryAfter = 0
+				}
+			}
+			// The close records retryAfter on the row when the record
+			// above could not, and refunds a refused claim so the wait
+			// does not spend an attempt; retry it once rather than
+			// dropping either to the stale-send sweep, and log if it
+			// still fails.
+			if _, err := closeSendFailedApproval(func() (bool, error) {
+				return s.m.PG().CloseChatBridgeApproval(ctx, id, attempts, "send-failed", retryAfter, identity, ra != nil)
+			}); err != nil {
+				log.Printf("%s record failed approval push of request %d: %v", tag, p.PendingID, err)
+			}
+			if ra != nil {
+				return
+			}
 			continue
 		}
-		if err := s.m.PG().SetChatBridgeApprovalMessage(ctx, id, msgID); err != nil {
-			log.Printf("%s store message of approval request %d: %v", tag, p.PendingID, err)
+		if err := s.m.PG().SetChatBridgeApprovalMessage(ctx, id, attempts, msgID); err != nil {
+			if errors.Is(err, db.ErrChatBridgeApprovalNotStored) {
+				// The row was closed or re-armed while the send was in
+				// flight. The message id stays unstored on purpose, so
+				// the send-failed retry re-pushes with a rotated nonce
+				// instead of leaving dead buttons on this message.
+				log.Printf("%s approval request %d message not stored, row closed or re-armed during send", tag, p.PendingID)
+			} else {
+				log.Printf("%s store message of approval request %d: %v", tag, p.PendingID, err)
+			}
 			continue
 		}
 		log.Printf("%s approval request %d of task %s sent to chat %s", tag, p.PendingID, p.TaskID, p.ChatID)
@@ -130,7 +299,7 @@ func (s *Server) closeChatBridgeApprovals(ctx context.Context, kind string, tr c
 		case a.PendingStatus != "pending":
 			reason, outcome = "decided", "Decided in ARTEX: "+approvalStatusWord(a.PendingStatus)+"."
 		}
-		closed, err := s.m.PG().CloseChatBridgeApproval(ctx, a.ID, reason)
+		closed, err := s.m.PG().CloseChatBridgeApproval(ctx, a.ID, a.SendAttempts, reason, 0, "", false)
 		if err != nil || !closed || outcome == "" {
 			continue // a press was first, or there is no message to edit
 		}
