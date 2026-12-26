@@ -34,7 +34,9 @@ const (
 	// Nothing is parsed ahead for a task that no planner has read for this long.
 	leadIdle = 30 * time.Minute
 
-	leadRowBytes = 1200 // of a row without its lists and texts, with its place in a window
+	leadRowBytes    = 1200 // of a row without its lists and texts
+	leadWindowBytes = 128  // one host-port window and its map entry, without its key strings or refs
+	leadRefBytes    = 32   // one leadRef entry in a window slice
 )
 
 // SignalTarget is one host that a task declares, with its subdomains when it is a
@@ -87,7 +89,7 @@ type leadState struct {
 	reindex bool   // the windows have to be built from the whole task
 	cursor  int64  // rowid up to which they are
 	covered uint64 // the last of asked whose exchanges are all in the windows
-	hosts   map[string]*leadWindow
+	hosts   map[leadWindowKey]*leadWindow
 	version uint64
 	size    int
 	shared  map[any]int // texts of the rows and how many rows hold them
@@ -96,12 +98,23 @@ type leadState struct {
 	results map[leadTarget]*leadResult
 }
 
+type leadWindowKey struct {
+	host, port string
+}
+
+func windowMetaSize(key leadWindowKey) int {
+	return leadWindowBytes + len(key.host) + len(key.port)
+}
+
 type leadTarget struct {
 	host, port string
 	subdomains bool
 }
 
-func (lt leadTarget) matches(host string) bool {
+func (lt leadTarget) matches(host, port string) bool {
+	if lt.port != "" && port != lt.port {
+		return false
+	}
 	return host == lt.host || lt.subdomains && strings.HasSuffix(host, "."+lt.host)
 }
 
@@ -277,7 +290,7 @@ func (s *leadStore) state(taskID int64) (*leadState, error) {
 	st := s.states[taskID]
 	if st == nil {
 		st = &leadState{store: s, taskID: strconv.FormatInt(taskID, 10), kick: make(chan struct{}, 1), done: make(chan struct{}),
-			hosts: map[string]*leadWindow{}, shared: map[any]int{}, results: map[leadTarget]*leadResult{}, reindex: true}
+			hosts: map[leadWindowKey]*leadWindow{}, shared: map[any]int{}, results: map[leadTarget]*leadResult{}, reindex: true}
 		s.states[taskID] = st
 	}
 	st.readAt = time.Now()
@@ -553,15 +566,20 @@ func (st *leadState) index(ctx context.Context, ticket uint64) error {
 	t := st.store.t
 	gen := t.signalCacheGeneration()
 	st.mu.Lock()
+	cleared := false
 	if st.gen != gen {
 		st.gen, st.reindex, st.cursor, st.floor = gen, true, 0, leadRef{}
 		clear(st.hosts)
 		clear(st.shared)
 		clear(st.results)
 		st.size = 0
+		cleared = true
 	}
 	all, cursor, targets, floor := st.reindex, st.cursor, st.targets, st.floor
 	st.mu.Unlock()
+	if cleared {
+		st.bound()
+	}
 
 	var last int64
 	if err := t.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(rowid), 0) FROM exchanges`).Scan(&last); err != nil {
@@ -582,98 +600,143 @@ func (st *leadState) index(ctx context.Context, ticket uint64) error {
 		return err
 	}
 	defer rows.Close()
-	found := map[string][]leadRef{}
+	found := map[leadWindowKey][]leadRef{}
 	replaced := map[uint64]bool{} // ids of exchanges that are new, whosever they are
 	for rows.Next() {
 		var ref leadRef
-		var host, id, task string
-		if err := rows.Scan(&ref.rowID, &ref.ts, &host, &id, &task); err != nil {
+		var host, rawURL, id, task string
+		if err := rows.Scan(&ref.rowID, &ref.ts, &host, &rawURL, &id, &task); err != nil {
 			return err
 		}
 		ref.id = rowHash(id)
 		if !all {
 			replaced[ref.id] = true
 		}
-		if task != "" && task != st.taskID || ref.newer(floor) >= 0 || !slices.ContainsFunc(targets, func(lt leadTarget) bool { return lt.matches(host) }) {
+		port := signalURLPort(rawURL)
+		if task != "" && task != st.taskID || ref.newer(floor) >= 0 || !slices.ContainsFunc(targets, func(lt leadTarget) bool { return lt.matches(host, port) }) {
 			continue
 		}
-		refs := append(found[host], ref)
+		key := leadWindowKey{host: host, port: port}
+		refs := append(found[key], ref)
 		if len(refs) >= 2*signalScanLimit {
 			refs = newestRefs(refs)
 		}
-		found[host] = refs
+		found[key] = refs
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
 
+	updated := false
 	st.mu.Lock()
-	defer st.mu.Unlock()
-	if !slices.Equal(st.targets, targets) {
-		return nil // they changed meanwhile: reindex is set, and catchUp starts again
-	}
-	if all {
-		old := st.hosts
-		st.hosts = map[string]*leadWindow{}
-		parsed := map[int64]*signalRow{}
-		for _, w := range old {
-			for _, r := range w.refs {
-				if r.row != nil {
-					parsed[r.rowID] = r.row
+	if slices.Equal(st.targets, targets) {
+		if all {
+			old := st.hosts
+			st.hosts = map[leadWindowKey]*leadWindow{}
+			parsed := map[int64]*signalRow{}
+			for key, w := range old {
+				st.size -= windowMetaSize(key) + len(w.refs)*leadRefBytes
+				if len(found[key]) == 0 {
+					for tgt := range st.results {
+						if tgt.matches(key.host, key.port) {
+							delete(st.results, tgt)
+						}
+					}
+				}
+				for _, r := range w.refs {
+					if r.row != nil {
+						parsed[r.rowID] = r.row
+					}
 				}
 			}
-		}
-		for host, refs := range found {
-			refs = newestRefs(refs)
-			for i := range refs {
-				refs[i].row = parsed[refs[i].rowID]
-				delete(parsed, refs[i].rowID)
+			for key, refs := range found {
+				refs = newestRefs(refs)
+				for i := range refs {
+					refs[i].row = parsed[refs[i].rowID]
+					delete(parsed, refs[i].rowID)
+				}
+				st.setWindow(key, refs)
 			}
-			st.hosts[host] = &leadWindow{refs: refs, version: st.nextVersion()}
-		}
-		for _, row := range parsed {
-			st.release(row)
-		}
-		st.reindex, st.cursor, st.covered = false, last, ticket
-		return nil
-	}
-	// An exchange recorded under an id that a window holds has taken the place of the
-	// old one, and with it a window can have room for an older one.
-	for _, w := range st.hosts {
-		if slices.ContainsFunc(w.refs, func(r leadRef) bool { return replaced[r.id] }) {
-			st.reindex = true
-			return nil
-		}
-	}
-	for host, refs := range found {
-		w := st.hosts[host]
-		if w == nil {
-			w = &leadWindow{}
-			st.hosts[host] = w
-		}
-		all := append(w.refs, refs...)
-		slices.SortFunc(all, leadRef.newer)
-		for _, r := range all[min(len(all), signalScanLimit):] {
-			if r.row != nil {
-				st.release(r.row)
+			for _, row := range parsed {
+				st.release(row)
+			}
+			st.reindex, st.cursor, st.covered = false, last, ticket
+			updated = true
+		} else {
+			// An exchange recorded under an id that a window holds has taken the place of the
+			// old one, and with it a window can have room for an older one.
+			reindexed := false
+			for _, w := range st.hosts {
+				if slices.ContainsFunc(w.refs, func(r leadRef) bool { return replaced[r.id] }) {
+					st.reindex = true
+					reindexed = true
+					break
+				}
+			}
+			if !reindexed {
+				for key, refs := range found {
+					var merged []leadRef
+					if w := st.hosts[key]; w != nil {
+						merged = append(merged, w.refs...)
+					}
+					merged = append(merged, refs...)
+					slices.SortFunc(merged, leadRef.newer)
+					cut := min(len(merged), signalScanLimit)
+					for _, r := range merged[cut:] {
+						if r.row != nil {
+							st.release(r.row)
+						}
+					}
+					st.setWindow(key, slices.Clone(merged[:cut]))
+				}
+				st.cursor, st.covered = last, ticket
+				updated = true
 			}
 		}
-		w.refs, w.version = slices.Clone(all[:min(len(all), signalScanLimit)]), st.nextVersion()
 	}
-	st.cursor, st.covered = last, ticket
+	st.mu.Unlock()
+	if updated {
+		st.bound()
+	}
 	return nil
 }
 
 // The first pass goes by the task index; + keeps the bound on rowid from replacing
 // it. The later ones start at the end of the table.
 const (
-	leadIndexAll = `SELECT rowid, COALESCE(ts, 0), COALESCE(lower(host), ''), id, task_id FROM exchanges WHERE task_id IN (?, '') AND +rowid <= ?`
-	leadIndexNew = `SELECT rowid, COALESCE(ts, 0), COALESCE(lower(host), ''), id, task_id FROM exchanges WHERE rowid > ? AND rowid <= ?`
+	leadIndexAll = `SELECT rowid, COALESCE(ts, 0), COALESCE(lower(host), ''), COALESCE(url, ''), id, task_id FROM exchanges WHERE task_id IN (?, '') AND +rowid <= ?`
+	leadIndexNew = `SELECT rowid, COALESCE(ts, 0), COALESCE(lower(host), ''), COALESCE(url, ''), id, task_id FROM exchanges WHERE rowid > ? AND rowid <= ?`
 )
 
 func newestRefs(refs []leadRef) []leadRef {
 	slices.SortFunc(refs, leadRef.newer)
-	return refs[:min(len(refs), signalScanLimit)]
+	return slices.Clone(refs[:min(len(refs), signalScanLimit)])
+}
+
+// setWindow replaces the refs of key while keeping st.size in sync with
+// retained window and reference metadata. An empty refs slice removes the
+// window and invalidates any cached target fold that matched it.
+func (st *leadState) setWindow(key leadWindowKey, refs []leadRef) {
+	w := st.hosts[key]
+	if len(refs) == 0 {
+		if w != nil {
+			st.size -= windowMetaSize(key) + len(w.refs)*leadRefBytes
+			delete(st.hosts, key)
+			for tgt := range st.results {
+				if tgt.matches(key.host, key.port) {
+					delete(st.results, tgt)
+				}
+			}
+		}
+		return
+	}
+	if w == nil {
+		w = &leadWindow{}
+		st.hosts[key] = w
+		st.size += windowMetaSize(key)
+	}
+	st.size += (len(refs) - len(w.refs)) * leadRefBytes
+	w.refs, w.version = refs, st.nextVersion()
 }
 
 func (st *leadState) nextVersion() uint64 {
@@ -744,7 +807,7 @@ func (st *leadState) keep(rows []*signalRow, gone bool, gen uint64) {
 	if st.gen == gen {
 		st.reindex = st.reindex || gone
 		for _, row := range rows {
-			w, i, found := st.hosts[row.host], 0, false
+			w, i, found := st.hosts[leadWindowKey{host: row.host, port: row.port}], 0, false
 			if w != nil {
 				i, found = slices.BinarySearchFunc(w.refs, leadRef{ts: row.ts, rowID: row.rowID}, leadRef.newer)
 			}
@@ -791,7 +854,7 @@ func (st *leadState) dropOldest() bool {
 	}
 	slices.SortFunc(refs, leadRef.newer)
 	st.floor = refs[min(len(refs)*9/10, len(refs)-1)]
-	for _, w := range st.hosts {
+	for key, w := range st.hosts {
 		n, _ := slices.BinarySearchFunc(w.refs, st.floor, leadRef.newer)
 		if n == len(w.refs) {
 			continue
@@ -801,7 +864,7 @@ func (st *leadState) dropOldest() bool {
 				st.release(r.row)
 			}
 		}
-		w.refs, w.version = slices.Clone(w.refs[:n]), st.nextVersion()
+		st.setWindow(key, slices.Clone(w.refs[:n]))
 	}
 	if !st.warned {
 		st.warned = true
@@ -873,8 +936,8 @@ func (st *leadState) result(tgt leadTarget, display string, ticket uint64, oobGe
 	res := leadResult{oob: oobGen}
 	ready, heard := !st.reindex && st.covered >= ticket && slices.Contains(st.targets, tgt), true
 	var refs []leadRef
-	for host, w := range st.hosts {
-		if !tgt.matches(host) {
+	for key, w := range st.hosts {
+		if !tgt.matches(key.host, key.port) {
 			continue
 		}
 		res.version = max(res.version, w.version)
@@ -887,9 +950,12 @@ func (st *leadState) result(tgt leadTarget, display string, ticket uint64, oobGe
 		return *last, ready && heard
 	}
 	slices.SortFunc(refs, leadRef.newer)
+	if !tgt.subdomains && len(refs) > signalScanLimit {
+		refs = refs[:signalScanLimit]
+	}
 	rows := make([]*signalRow, 0, len(refs))
 	for _, r := range refs {
-		if r.row != nil && (tgt.port == "" || r.row.port == tgt.port) {
+		if r.row != nil {
 			rows = append(rows, r.row)
 		}
 	}

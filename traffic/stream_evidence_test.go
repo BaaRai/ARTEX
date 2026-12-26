@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/hex"
+	"fmt"
 	"net/http"
 	"net/url"
 	"os"
@@ -69,10 +70,11 @@ func TestStreamTranscriptKeepsTheSidesApart(t *testing.T) {
 	s.WebSocketMessage(f)
 	s.WebSocketEnd(f)
 	c2s, s2c, ok := transcript(t, tr, onlyExchange(t, tr))
-	if want := "#1\nask \xc3\xa9\n#3\n{\"a\":1}\n"; !ok || c2s != want {
+	if want := "#1 bytes=6\nask \xc3\xa9\n#3 bytes=7\n{\"a\":1}\n"; !ok || c2s != want {
 		t.Errorf("sent side = %q (%v), want %q", c2s, ok, want)
 	}
-	want := "#2\nline one\nline two\n#4\n" + long + "\n#5\nhex:6e756c00\n#6\nhex:626164ff\n#7\nhex:" + strings.Repeat("ab", 5000) + "\n"
+	want := fmt.Sprintf("#2 bytes=17\nline one\nline two\n#4 bytes=%d\n%s\n#5 bytes=12\nhex:6e756c00\n#6 bytes=12\nhex:626164ff\n#7 bytes=%d\nhex:%s\n",
+		len(long), long, len("hex:")+10000, strings.Repeat("ab", 5000))
 	if s2c != want {
 		t.Errorf("received side = %d bytes %.80q, want %d", len(s2c), s2c, len(want))
 	}
@@ -98,9 +100,10 @@ func TestStreamTranscriptOfEvents(t *testing.T) {
 	tr, id := sseStream(t, "events.test",
 		&mproxy.SSEEvent{Event: "message", Data: "plain"},
 		&mproxy.SSEEvent{Event: "account", Data: "named"},
-		&mproxy.SSEEvent{Event: "a\x00b", Data: "odd name"})
+		&mproxy.SSEEvent{Event: "a\x00b", Data: "odd name"},
+		&mproxy.SSEEvent{Event: "a\nb", Data: "line event"})
 	c2s, s2c, ok := transcript(t, tr, id)
-	if want := "#1\nplain\n#2 account\nnamed\n#3 hex:610062\nodd name\n"; !ok || c2s != "" || s2c != want {
+	if want := "#1 bytes=5\nplain\n#2 bytes=5 account\nnamed\n#3 bytes=8 hex:610062\nodd name\n#4 bytes=10 hex:610a62\nline event\n"; !ok || c2s != "" || s2c != want {
 		t.Fatalf("transcript = %q / %q (%v), want %q", c2s, s2c, ok, want)
 	}
 }
@@ -130,23 +133,25 @@ func TestStreamTranscriptKeepsTheNewestMessages(t *testing.T) {
 		t.Fatal(err)
 	}
 	c2s, s2c, _ := transcript(t, tr, id)
-	want := "#5\n" + chunk + "\n#6\n" + chunk + "\n#7\n" + chunk + "\n#8\nlast\n"
+	want := fmt.Sprintf("#5 bytes=%d\n%s\n#6 bytes=%d\n%s\n#7 bytes=%d\n%s\n#8 bytes=4\nlast\n",
+		len(chunk), chunk, len(chunk), chunk, len(chunk), chunk)
 	if s2c != want {
 		t.Errorf("received side = %d bytes starting %.10q, want %d from message 5 on", len(s2c), s2c, len(want))
 	}
-	if c2s != "#1\nthe only question\n" {
+	if c2s != "#1 bytes=17\nthe only question\n" {
 		t.Errorf("sent side = %q", c2s)
 	}
 }
 
 func TestStreamTranscriptUsesTheWholeLimit(t *testing.T) {
 	tr, s, f := unitStream(t, "edge.test")
-	// Four frames of exactly a quarter of the limit each: "#n\n", payload, "\n".
+	// Four frames of exactly a quarter of the limit each: "#n bytes=<len>\n", payload, "\n".
+	const payloadLen = maxStreamTranscript/4 - len("#1 bytes=1048558\n\n")
 	for range 4 {
-		addWS(f, false, websocket.TextMessage, bytes.Repeat([]byte("y"), maxStreamTranscript/4-4))
+		addWS(f, false, websocket.TextMessage, bytes.Repeat([]byte("y"), payloadLen))
 	}
 	s.WebSocketMessage(f)
-	if _, s2c, _ := transcript(t, tr, onlyExchange(t, tr)); len(s2c) != maxStreamTranscript || !strings.HasPrefix(s2c, "#1\n") {
+	if _, s2c, _ := transcript(t, tr, onlyExchange(t, tr)); len(s2c) != maxStreamTranscript || !strings.HasPrefix(s2c, fmt.Sprintf("#1 bytes=%d\n", payloadLen)) {
 		t.Fatalf("received side = %d bytes, want all four messages in %d", len(s2c), maxStreamTranscript)
 	}
 }
@@ -159,7 +164,8 @@ func TestStreamTranscriptOfACutMessageStaysText(t *testing.T) {
 		addWS(f, false, kind, []byte("a"+strings.Repeat("\xc3\xa9", maxStreamPayload/2)))
 		s.WebSocketMessage(f)
 		_, s2c, _ := transcript(t, tr, onlyExchange(t, tr))
-		if want := "#1\na" + strings.Repeat("\xc3\xa9", maxStreamPayload/2-1) + "\n"; s2c != want {
+		body := "a" + strings.Repeat("\xc3\xa9", maxStreamPayload/2-1)
+		if want := fmt.Sprintf("#1 bytes=%d\n%s\n", len(body), body); s2c != want {
 			t.Fatalf("cut message of kind %d = %d bytes %.20q, want %d bytes of text", kind, len(s2c), s2c, len(want))
 		}
 	}
@@ -204,7 +210,7 @@ func TestStreamTranscriptInsideReadEvidence(t *testing.T) {
 	}()
 	select {
 	case err := <-done:
-		if err != nil || got != "#2\na0\n#4\na1\n" {
+		if err != nil || got != "#2 bytes=2\na0\n#4 bytes=2\na1\n" {
 			t.Fatalf("transcript = %q, %v", got, err)
 		}
 	case <-time.After(30 * time.Second):
@@ -215,7 +221,8 @@ func TestStreamTranscriptInsideReadEvidence(t *testing.T) {
 func TestStreamTranscriptBinaryFits(t *testing.T) {
 	// The largest message as hex, with its number, must fit, or a stream that
 	// ends in one would have an empty side.
-	if n := len("#10000\nhex:\n") + hex.EncodedLen(maxStreamPayload); n > maxStreamTranscript {
+	hexLen := len("hex:") + hex.EncodedLen(maxStreamPayload)
+	if n := len(fmt.Sprintf("#10000 bytes=%d\n\n", hexLen)) + hexLen; n > maxStreamTranscript {
 		t.Fatalf("one message can take %d bytes of %d", n, maxStreamTranscript)
 	}
 }

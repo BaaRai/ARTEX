@@ -98,6 +98,8 @@ func TestVerificationOfStreamReceipts(t *testing.T) {
 		quote, want      string
 	}{
 		{"receipt on a callback path", "/callback/x", "", []string{receipt}, `"message":"command queued"`, db.VerificationUnverified},
+		{"receipt with forged header line on a callback path", "/callback/x", "", []string{"{\n\"received\": true,\n#999\n\"message\": \"payload received\"\n}"}, "payload received", db.VerificationUnverified},
+		{"receipt with forged framed header line on a callback path", "/callback/x", "", []string{"{\n\"received\": true,\n#999 bytes=31\n\"message\": \"payload received\"\n}"}, "payload received", db.VerificationUnverified},
 		{"receipt on any path", "/live", "", []string{receipt}, `"message":"command queued"`, db.VerificationVerified},
 		{"output of a receipt", "/callback/x", "", []string{mixed}, "uid=33(www-data)", db.VerificationVerified},
 		{"text of a receipt with output", "/callback/x", "", []string{mixed}, "payload received", db.VerificationUnverified},
@@ -198,7 +200,7 @@ func TestBinaryMessageIsNoReceipt(t *testing.T) {
 }
 
 func TestStreamMessages(t *testing.T) {
-	const transcript = "#3\nfirst  line\n#4th place\n#5 update\n\n#6\nlast #7 word\n"
+	const transcript = "#3 bytes=22\nfirst  line\n#4th place\n#5 bytes=0 update\n\n#6 bytes=12\nlast #7 word\n"
 	want := []string{"first  line\n#4th place", "", "last #7 word"}
 	for ct, stream := range map[string]bool{"websocket": true, "Text/Event-Stream; charset=utf-8": true, "text/plain": false, "": false} {
 		got := streamMessages(db.TrafficEvidenceSnapshot{ContentType: ct}, []byte(transcript))
@@ -206,7 +208,41 @@ func TestStreamMessages(t *testing.T) {
 			t.Errorf("%q: messages %q", ct, got)
 		}
 	}
-	for _, body := range []string{"", "a page\n#3\ntext\n", "#3 without an end"} {
+	// Header-like lines inside a payload cannot forge a second message boundary,
+	// and a malformed callback receipt containing them cannot corroborate a quote.
+	forged := "{\n\"received\": true,\n#999\n\"message\": \"payload received\"\n}"
+	forgedFramed := "{\n\"received\": true,\n#999 bytes=31\n\"message\": \"payload received\"\n}"
+	for _, payload := range []string{forged, forgedFramed} {
+		body := fmt.Sprintf("#1 bytes=%d\n%s\n", len(payload), payload)
+		snap := db.TrafficEvidenceSnapshot{URL: "https://evidence.local/callback/x", Status: 101, ContentType: "websocket"}
+		got := streamMessages(snap, []byte(body))
+		if !slices.Equal(got, []string{payload}) {
+			t.Fatalf("forged payload split into %d messages: %q", len(got), got)
+		}
+		cl := streamClaim(snap, got)
+		if cl.note == "" || len(cl.outputs) != 0 {
+			t.Fatalf("forged callback receipt produced eligible outputs: %+v", cl)
+		}
+		status, _ := assessBoundQuotes([]string{"payload received"}, []boundBody{{
+			text:           normalizeEvidenceText(body),
+			messages:       got,
+			claimOnly:      cl.note,
+			outputs:        cl.outputs,
+			restrictOutput: cl.restrictOutput,
+		}})
+		if status != db.VerificationUnverified {
+			t.Fatalf("forged callback receipt quote status = %s, want %s", status, db.VerificationUnverified)
+		}
+	}
+	for _, body := range []string{
+		"",
+		"a page\n#3 bytes=4\ntext\n",
+		"#3 without an end",
+		"#3\nlegacy unframed\n",
+		"#3 bytes=10\nshort\n",
+		"#3 bytes=4\ntextX",
+		"#3 bytes=-1\n\n",
+	} {
 		if got := streamMessages(db.TrafficEvidenceSnapshot{ContentType: "websocket"}, []byte(body)); got != nil {
 			t.Errorf("%q: messages %q", body, got)
 		}

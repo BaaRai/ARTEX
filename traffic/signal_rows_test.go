@@ -12,7 +12,7 @@ func TestPartialFoldLeavesOutWhatIsReadFromAbsence(t *testing.T) {
 	recordGuessedApp(t, tr, "7")
 	recordDeceptionExchange(t, tr, "7", "GET", "/.env", 200, nil, decoyMockHeaders(), "TOKEN=x")
 	readLeads(t, tr, 7, domains("app.example.test"))
-	refs := tr.leads.states[7].hosts["app.example.test"].refs
+	refs := tr.leads.states[7].hosts[leadWindowKey{host: "app.example.test", port: "80"}].refs
 	rows := make([]*signalRow, len(refs))
 	for i, r := range refs {
 		rows[i] = r.row

@@ -2,6 +2,7 @@ package traffic
 
 import (
 	"bytes"
+	"compress/gzip"
 	"compress/zlib"
 	"context"
 	"fmt"
@@ -30,6 +31,17 @@ func encodeBody(t *testing.T, encoding, body string) string {
 	switch encoding {
 	case "gzip":
 		return gzipBytes(t, body)
+	case "gzip-stored":
+		w, err := gzip.NewWriterLevel(&buf, gzip.NoCompression)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
 	case "deflate":
 		w := zlib.NewWriter(&buf)
 		_, _ = w.Write([]byte(body))
@@ -52,7 +64,11 @@ func sourceMapDetail(t *testing.T, status int, path, contentType, encoding, body
 	e := ExternalExchange{Method: "GET", URL: "https://bundle.example.test" + path, Status: status,
 		ResponseHeaders: map[string]string{"Content-Type": contentType}, ResponseBody: encodeBody(t, encoding, body)}
 	if encoding != "" {
-		e.ResponseHeaders["Content-Encoding"] = encoding
+		headerEnc := encoding
+		if headerEnc == "gzip-stored" {
+			headerEnc = "gzip"
+		}
+		e.ResponseHeaders["Content-Encoding"] = headerEnc
 	}
 	if err := tr.RecordExternal(e); err != nil {
 		t.Fatal(err)
@@ -86,6 +102,7 @@ func TestSourceMapDirectiveAtTheEndOfALongScript(t *testing.T) {
 		{"plain, inline", "", script(200<<10, false, end), "app.3f9c.js.map"},
 		{"gzip, inline", "gzip", script(size, false, end), "app.3f9c.js.map"},
 		{"gzip, inline and longer than the scan reads", "gzip", script(230<<10, true, end), "app.3f9c.js.map"},
+		{"gzip stored blocks, inline and longer than the scan reads", "gzip-stored", script(230<<10, true, end), "app.3f9c.js.map"},
 		{"gzip, in the blob store", "gzip", script(500<<10, true, end), "app.3f9c.js.map"},
 		{"deflate", "deflate", script(size, false, end), "app.3f9c.js.map"},
 		{"br", "br", script(size, false, end), "app.3f9c.js.map"},

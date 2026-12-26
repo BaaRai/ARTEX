@@ -18,11 +18,13 @@ const maxStreamTranscript = 4 << 20
 
 // StreamTranscript returns the recorded messages of a WebSocket or SSE exchange
 // as text, one side each, for the evidence of a finding. ok is false when the
-// exchange has none. A message is a line "#<seq>", with the event name when it
-// is not "message", and then its payload: as recorded, or as "hex:" when it is no
-// text. Many servers send their JSON in binary messages, so the kind of a message
-// does not decide that. Nothing else is added. A side that does not fit keeps its
-// newest messages; the first number shows that others came before.
+// exchange has none. A message is framed as "#<seq> bytes=<len>", with the event
+// name when it is not "message", a line feed, the exact <len> bytes of its
+// payload (as recorded, or as "hex:" when it is no text), and a trailing line
+// feed. The explicit byte length keeps payload text from forging a message
+// boundary. Many servers send their JSON in binary messages, so the kind of a
+// message does not decide that. Nothing else is added. A side that does not fit
+// keeps its newest messages; the first number shows that others came before.
 //
 // It takes no lock: the evidence store calls it from the ReadEvidence callback,
 // which holds wmu.
@@ -61,12 +63,13 @@ FROM stream_messages WHERE exchange_id=? AND direction IN ('c2s','s2c') ORDER BY
 			// The size limit may have cut a character in two.
 			payload = []byte(truncateUTF8(payload, len(payload)-1))
 		}
-		frame := fmt.Appendf(nil, "#%d", seq)
+		body := transcriptText(payload)
+		frame := fmt.Appendf(nil, "#%d bytes=%d", seq, len(body))
 		if event != "" && event != "message" {
-			frame = append(append(frame, ' '), transcriptText([]byte(event))...)
+			frame = append(append(frame, ' '), transcriptHeaderText([]byte(event))...)
 		}
 		frame = append(frame, '\n')
-		frame = append(append(frame, transcriptText(payload)...), '\n')
+		frame = append(append(frame, body...), '\n')
 		if s.size+len(frame) > maxStreamTranscript {
 			s.full = true
 			continue
@@ -104,6 +107,14 @@ func (t *Traffic) messageBlob(hash string) ([]byte, error) {
 // would make the whole body unusable for a quote.
 func transcriptText(b []byte) []byte {
 	if bytes.IndexByte(b, 0) >= 0 || !utf8.Valid(b) {
+		return hex.AppendEncode([]byte("hex:"), b)
+	}
+	return b
+}
+
+// transcriptHeaderText keeps an event name on a single header line.
+func transcriptHeaderText(b []byte) []byte {
+	if bytes.IndexAny(b, "\x00\r\n") >= 0 || !utf8.Valid(b) {
 		return hex.AppendEncode([]byte("hex:"), b)
 	}
 	return b

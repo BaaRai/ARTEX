@@ -1,32 +1,71 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
-	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
 )
 
-// streamMessageLine is the line before each message of a stream transcript
-// (traffic.StreamTranscript): its number and the name of its event.
-var streamMessageLine = regexp.MustCompile(`(?m)^#[0-9]+(?: .*)?\n`)
+// parseStreamHeader parses one traffic.StreamTranscript frame header line of
+// the form "#<seq> bytes=<len>[ <event>]" (without its trailing '\n') and
+// returns <len>. Only ASCII digits are accepted for <seq> and <len>.
+func parseStreamHeader(line []byte) (int, bool) {
+	if len(line) == 0 || line[0] != '#' {
+		return 0, false
+	}
+	i := 1
+	for i < len(line) && line[i] >= '0' && line[i] <= '9' {
+		i++
+	}
+	if i == 1 || !bytes.HasPrefix(line[i:], []byte(" bytes=")) {
+		return 0, false
+	}
+	rest := line[i+len(" bytes="):]
+	j := 0
+	for j < len(rest) && rest[j] >= '0' && rest[j] <= '9' {
+		j++
+	}
+	if j == 0 || (j < len(rest) && rest[j] != ' ') {
+		return 0, false
+	}
+	n, err := strconv.Atoi(string(rest[:j]))
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return n, true
+}
 
 // streamMessages returns the messages of a bound WebSocket or SSE exchange, and nil
-// for any other body.
+// for any other body. Each frame is length-delimited by its header, so payload
+// content cannot forge additional message boundaries.
 func streamMessages(snap db.TrafficEvidenceSnapshot, body []byte) []string {
 	ct := strings.ToLower(snap.ContentType)
-	lines := streamMessageLine.FindAllIndex(body, -1)
-	if ct != "websocket" && !strings.Contains(ct, "text/event-stream") || len(lines) == 0 || lines[0][0] != 0 {
+	if ct != "websocket" && !strings.Contains(ct, "text/event-stream") || len(body) == 0 {
 		return nil
 	}
-	out := make([]string, len(lines))
-	for i, line := range lines {
-		end := len(body)
-		if i+1 < len(lines) {
-			end = lines[i+1][0]
+	var out []string
+	pos := 0
+	for pos < len(body) {
+		nl := bytes.IndexByte(body[pos:], '\n')
+		if nl < 0 {
+			return nil
 		}
-		out[i] = strings.TrimSpace(string(body[line[1]:end]))
+		n, ok := parseStreamHeader(body[pos : pos+nl])
+		if !ok {
+			return nil
+		}
+		payloadStart := pos + nl + 1
+		if n > len(body)-payloadStart-1 || body[payloadStart+n] != '\n' {
+			return nil
+		}
+		out = append(out, strings.TrimSpace(string(body[payloadStart:payloadStart+n])))
+		pos = payloadStart + n + 1
+	}
+	if len(out) == 0 {
+		return nil
 	}
 	return out
 }

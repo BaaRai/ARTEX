@@ -335,9 +335,42 @@ func TestTaskLeadsWindow(t *testing.T) {
 	if rows, _ := parses.take(); rows != 3 {
 		t.Fatalf("%d rows parsed, want the three in the window", rows)
 	}
-	if n := len(tr.leads.states[7].hosts["app.test"].refs); n != signalScanLimit {
+	if n := len(tr.leads.states[7].hosts[leadWindowKey{host: "app.test", port: "443"}].refs); n != signalScanLimit {
 		t.Fatalf("the window holds %d exchanges", n)
 	}
+}
+
+// Exchanges on another port must not crowd out a port-qualified target's window,
+// either on the initial index pass or on incremental updates.
+func TestTaskLeadsPortFilterBeforeWindowLimit(t *testing.T) {
+	tr, _ := openTraffic(t)
+	var rows []leadRow
+	rows = append(rows, leadRow{id: "p443-old", task: "7", host: "app.test", port: ":443", path: "/secret443", ts: 100, respBody: `{"k":"AKIAIOSFODNN7EXAMPLE"}`})
+	for i := range signalScanLimit + 5 {
+		rows = append(rows, leadRow{id: "p8443-" + strconv.Itoa(i), task: "7", host: "app.test", port: ":8443", path: "/noise", ts: 1000 + int64(i), respBody: "{}"})
+	}
+	insertRow(t, tr, rows...)
+
+	targets := []SignalTarget{{Host: "app.test:443"}}
+	got := readLeads(t, tr, 7, targets)
+	if !slices.ContainsFunc(got, func(s PassiveSignal) bool { return s.Kind == "secret_leak" && s.Template == "/secret443" }) {
+		t.Fatalf("port 443 lead lost after initial index: %+v", got)
+	}
+	sameAsFullScan(t, tr, 7, targets, "port 443 alone")
+
+	// Also when both ports are targeted together, and after incremental traffic on 8443.
+	both := []SignalTarget{{Host: "app.test:443"}, {Host: "app.test:8443"}}
+	sameAsFullScan(t, tr, 7, both, "both ports initial")
+	var more []leadRow
+	for i := range 50 {
+		more = append(more, leadRow{id: "p8443-more-" + strconv.Itoa(i), task: "7", host: "app.test", port: ":8443", path: "/noise", ts: 5000 + int64(i), respBody: "{}"})
+	}
+	insertRow(t, tr, more...)
+	got = readLeads(t, tr, 7, both)
+	if !slices.ContainsFunc(got, func(s PassiveSignal) bool { return s.Kind == "secret_leak" && s.Template == "/secret443" }) {
+		t.Fatalf("port 443 lead lost after incremental 8443 traffic: %+v", got)
+	}
+	sameAsFullScan(t, tr, 7, both, "both ports incremental")
 }
 
 func TestTaskLeadsIndexPlans(t *testing.T) {
@@ -753,7 +786,7 @@ func TestTaskLeadsBounds(t *testing.T) {
 	parses := watchParses(tr)
 	got := readLeads(t, tr, 7, targets)
 	st := tr.leads.states[7]
-	refs := st.hosts["app.test"].refs
+	refs := st.hosts[leadWindowKey{host: "app.test", port: "443"}].refs
 	if st.size > full/2 || len(refs) < 100 || len(refs) > 160 || refs[0].ts != 1299 || !st.warned {
 		t.Fatalf("size %d of %d, %d rows from %d", st.size, full, len(refs), refs[0].ts)
 	}
@@ -785,7 +818,7 @@ func TestTaskLeadsForgetWhatWasDropped(t *testing.T) {
 	tr.leads.taskBytes = st.size
 	insertRow(t, tr, secretRow(200, "7", "new.test", "/new"))
 	got := readLeads(t, tr, 7, targets)
-	kept := len(st.hosts["old.test"].refs)
+	kept := len(st.hosts[leadWindowKey{host: "old.test", port: "443"}].refs)
 	if kept < 30 || kept >= 50 || len(got) != kept+51 {
 		t.Fatalf("%d leads, %d exchanges of the old host", len(got), kept)
 	}
@@ -799,14 +832,23 @@ func TestTaskLeadsForgetWhatWasDropped(t *testing.T) {
 	}
 }
 
-// checkSize compares the size of a state with that of its rows, each of which and each
-// shared text counts once.
+// checkSize compares the size of a state with that of its windows, references,
+// and parsed rows, each of which and each shared text counts once.
 func checkSize(t *testing.T, st *leadState) {
 	t.Helper()
+	st.mu.Lock()
 	want := 0
 	texts := map[any]bool{}
-	for _, w := range st.hosts {
+	for key, w := range st.hosts {
+		if len(w.refs) == 0 {
+			st.mu.Unlock()
+			t.Fatalf("empty window left in st.hosts for %+v", key)
+		}
+		want += windowMetaSize(key) + len(w.refs)*leadRefBytes
 		for _, r := range w.refs {
+			if r.row == nil {
+				continue
+			}
 			want += r.row.ownSize()
 			r.row.texts(func(text any, size int) {
 				if !texts[text] {
@@ -816,8 +858,104 @@ func checkSize(t *testing.T, st *leadState) {
 			})
 		}
 	}
-	if st.size != want || st.bytes != want || len(st.shared) != len(texts) {
-		t.Fatalf("size %d (%d for the store) with %d texts, counted %d with %d", st.size, st.bytes, len(st.shared), want, len(texts))
+	size, sharedLen := st.size, len(st.shared)
+	st.mu.Unlock()
+
+	st.store.mu.Lock()
+	storeBytes := st.bytes
+	st.store.mu.Unlock()
+	if size != want || storeBytes != want || sharedLen != len(texts) {
+		t.Fatalf("size %d (%d for the store) with %d texts, counted %d with %d", size, storeBytes, sharedLen, want, len(texts))
+	}
+}
+
+// Unparsed references and window metadata count toward task and store budgets
+// before parsing begins, and empty windows are removed when dropOldest evicts
+// all of their references.
+func TestTaskLeadsIndexMetadataBudgetAndEmptyWindowCleanup(t *testing.T) {
+	tr, _ := openTraffic(t)
+	// Seed an older task so store-wide eviction can be observed during cold indexing.
+	insertRow(t, tr, secretRow(1, "6", "other.test", "/old-task"))
+	readLeads(t, tr, 6, domains("other.test"))
+
+	// Seed 40 subdomains (ts 100..499) for task 7.
+	var rows []leadRow
+	for sub := range 40 {
+		host := fmt.Sprintf("s%02d.app.test", sub)
+		for j := range 10 {
+			rows = append(rows, secretRow(sub*10+j, "7", host, "/p"+strconv.Itoa(j)))
+		}
+	}
+	insertRow(t, tr, rows...)
+
+	// Enforce a tight task budget before any row of task 7 is parsed.
+	parses := watchParses(tr)
+	held, release := holdParses(parses)
+	// Budget allows roughly half the 40 windows + 400 unparsed refs.
+	fullMeta := 40 * (windowMetaSize(leadWindowKey{host: "s00.app.test", port: "443"}) + 10*leadRefBytes)
+	tr.leads.taskBytes = fullMeta / 2
+	tr.leads.allBytes = tr.leads.taskBytes + 1
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _, _ = tr.TaskLeads(ctx, 7, []SignalTarget{{Host: "app.test", IncludeSubdomains: true}}, 100)
+	}()
+	<-held
+
+	// Before the first parse completes, cold-index accounting must already have
+	// bounded task 7, pruned empty older windows, and evicted task 6 under allBytes.
+	tr.leads.mu.Lock()
+	st7 := tr.leads.states[7]
+	evicted6 := tr.leads.states[6] == nil
+	tr.leads.mu.Unlock()
+	if !evicted6 {
+		t.Fatal("older task state was not evicted during cold-index budget enforcement")
+	}
+	st7.mu.Lock()
+	coldSize, coldHosts := st7.size, len(st7.hosts)
+	st7.mu.Unlock()
+	if coldSize == 0 || coldSize > tr.leads.taskBytes {
+		t.Fatalf("cold-index size = %d, want in (0, %d]", coldSize, tr.leads.taskBytes)
+	}
+	if coldHosts >= 40 {
+		t.Fatalf("cold-index left %d windows, want older empty windows pruned", coldHosts)
+	}
+	checkSize(t, st7)
+
+	cancel()
+	close(release)
+	<-done
+
+	// Now verify post-parse empty window cleanup and cache invalidation when
+	// dropOldest evicts an entire older subdomain window while a newer one stays.
+	tr2, _ := openTraffic(t)
+	var rows2 []leadRow
+	for i := range 10 {
+		rows2 = append(rows2, secretRow(i, "7", "a.app.test", "/a"+strconv.Itoa(i)))
+	}
+	for i := range 90 {
+		rows2 = append(rows2, secretRow(100+i, "7", "b.app.test", "/b"+strconv.Itoa(i)))
+	}
+	insertRow(t, tr2, rows2...)
+	target := []SignalTarget{{Host: "app.test", IncludeSubdomains: true}}
+	first := readLeads(t, tr2, 7, target)
+	if !slices.ContainsFunc(first, func(s PassiveSignal) bool { return s.Host == "a.app.test" }) {
+		t.Fatalf("expected leads from a.app.test before eviction: %+v", first)
+	}
+	st := tr2.leads.states[7]
+	tr2.leads.taskBytes = st.size / 2
+	after := readLeads(t, tr2, 7, target)
+	st.mu.Lock()
+	_, exists := st.hosts[leadWindowKey{host: "a.app.test", port: "443"}]
+	st.mu.Unlock()
+	if exists {
+		t.Fatal("empty window for a.app.test was not removed from st.hosts")
+	}
+	checkSize(t, st)
+	if slices.ContainsFunc(after, func(s PassiveSignal) bool { return s.Host == "a.app.test" }) {
+		t.Fatalf("stale cached leads returned for evicted window a.app.test: %+v", after)
 	}
 }
 

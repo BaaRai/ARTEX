@@ -510,7 +510,15 @@ func (w *tailWriter) Write(p []byte) (int, error) {
 // when the end cannot be read. inline is the stored body as the scan read it.
 // budget is what the scan may still decode.
 func (t *Traffic) signalJSTail(ctx context.Context, id, mime, tmpl string, status int, respText, blob, encoding string, inline []byte, budget *int) string {
-	if len(respText) < signalMaxBodyParse || status >= 400 || !isSignalScript(mime, tmpl) {
+	enc := strings.ToLower(strings.TrimSpace(encoding))
+	compressed := enc != "" && enc != "identity"
+	// An inline compressed body that hit signalMaxBodyParse was truncated by the
+	// scan query before decompression. Stored or low-ratio blocks (for example,
+	// Go 1.27's compress/flate on high-entropy text) can decode to fewer than
+	// signalMaxBodyParse bytes from that prefix even when the full script is much
+	// longer, so still fetch the full inline body in that case.
+	inlineCut := compressed && blob == "" && len(inline) == signalMaxBodyParse
+	if status >= 400 || !isSignalScript(mime, tmpl) || respText == "" || (len(respText) < signalMaxBodyParse && !inlineCut) {
 		return ""
 	}
 	var src io.ReadSeeker
@@ -529,8 +537,7 @@ func (t *Traffic) signalJSTail(ctx context.Context, id, mime, tmpl string, statu
 		}
 		src = bytes.NewReader(inline)
 	}
-	enc := strings.ToLower(strings.TrimSpace(encoding))
-	if enc == "" || enc == "identity" {
+	if !compressed {
 		if _, err := src.Seek(-signalJSTailBytes, io.SeekEnd); err != nil {
 			return ""
 		}

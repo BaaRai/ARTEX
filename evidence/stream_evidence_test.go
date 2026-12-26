@@ -171,8 +171,8 @@ func TestFinishedStreamsBindWithTheirMessages(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, want := range []struct{ req, resp string }{
-		{`{"ask":1}`, "#1\nready\n#2 account\n{\"iban\":\"local-1\"}\n"},
-		{"#1\n{\"id\":7}\n", "#2\n{\"owner\":\"bob\"}\n"},
+		{`{"ask":1}`, "#1 bytes=5\nready\n#2 bytes=18 account\n{\"iban\":\"local-1\"}\n"},
+		{"#1 bytes=8\n{\"id\":7}\n", "#2 bytes=15\n{\"owner\":\"bob\"}\n"},
 	} {
 		snap := rec.Traffic.Bindings[i].Snapshot
 		if got := bodyOf(t, s, snap, "response"); got != want.resp || snap.RespLen != int64(len(want.resp)) {
@@ -205,7 +205,7 @@ func TestOpenStreamBindsWhatItHoldsSoFar(t *testing.T) {
 	if err != nil || len(grown.Bindings) != 2 {
 		t.Fatalf("bound again after a message: %+v, %v, want two bindings", grown, err)
 	}
-	for i, want := range []string{"#1\nfirst\n", "#1\nfirst\n#2\nsecond\n"} {
+	for i, want := range []string{"#1 bytes=5\nfirst\n", "#1 bytes=5\nfirst\n#2 bytes=6\nsecond\n"} {
 		if got := bodyOf(t, s, grown.Bindings[i].Snapshot, "response"); got != want {
 			t.Errorf("binding %d = %q, want %q", i, got, want)
 		}
@@ -222,7 +222,7 @@ func TestStreamSnapshotKeepsTheRecordedHead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := bodyOf(t, s, snap, "response"); got != "#1\nplain text\n" || snap.RespHead != head {
+	if got := bodyOf(t, s, snap, "response"); got != "#1 bytes=10\nplain text\n" || snap.RespHead != head {
 		t.Fatalf("response %q with head %q", got, snap.RespHead)
 	}
 }
@@ -249,7 +249,7 @@ func TestStreamWithALostMessageBlobIsNotBound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := bodyOf(t, s, snap, "response"); got != "#1\nwhole message\n" {
+	if got := bodyOf(t, s, snap, "response"); got != "#1 bytes=13\nwhole message\n" {
 		t.Fatalf("response = %q, want the whole message", got)
 	}
 }
