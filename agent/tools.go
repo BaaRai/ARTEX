@@ -913,6 +913,21 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 	if leases := t.statefulLeaseOverview(); len(leases) > 0 {
 		out["mutation_leases"] = leases
 	}
+	// Main chat also requests the full overview, but has no planning round.
+	if planning && t.worker == "planner" && t.ts != nil {
+		waitCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		if active, err := t.ts.HasRunnableOrRunningIntentContext(waitCtx); err != nil {
+			out["wait_candidates_error"] = "Wait prerequisites could not be read; do not infer that none exist."
+		} else if !active {
+			if candidates, more, err := t.ts.PlanningWaitCandidates(waitCtx, time.Now(), 5); err != nil {
+				out["wait_candidates_error"] = "Wait prerequisites could not be read; do not infer that none exist."
+			} else {
+				out["wait_candidates"] = candidates
+				out["wait_candidates_has_more"] = more
+			}
+		}
+	}
 	return out
 }
 
