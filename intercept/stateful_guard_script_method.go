@@ -58,6 +58,52 @@ func scriptPositionalMethodMutating(text string) bool {
 	return requestConstructorBodyMutating(text) || urlopenBodyMutating(text)
 }
 
+// scriptPositionalMethodMutatingShallow is scriptPositionalMethodMutating
+// for shallow and unparseable text, where the script may still carry its
+// shell escapes. A double-quoted shell argument escapes every quote in
+// the script, as in python3 -c "r.urlopen(\"http://h/x\", data=b\"a=1\")",
+// and Bash runs that line even when a later line stops the shell parse
+// and sends the whole command to the text fallback. Scanning the raw
+// escapes as script syntax leaves the argument scanner inside a literal
+// at the escaped closing quote, hiding the comma and the data= after
+// it. Decoding the escapes restores the quotes the interpreter
+// receives, so that form is scanned here: a data= inside the quoted
+// URL stays query text, exactly as in the parsed payload. Text without
+// escaped quotes is scanned as it stands. The other patterns in
+// textMatchesMutatingHTTP still read the raw text.
+func scriptPositionalMethodMutatingShallow(text string) bool {
+	if !strings.Contains(text, `\"`) {
+		return scriptPositionalMethodMutating(text)
+	}
+	return scriptPositionalMethodMutating(shellUnescapedQuotes(text))
+}
+
+// shellUnescapedQuotes decodes the quote escapes a double-quoted shell
+// argument or a JSON string puts in script text: \" becomes the quote
+// the interpreter receives. A doubled backslash is copied as a pair, so
+// the quote after it stays the literal delimiter it is in the script
+// and an escaped backslash before a closing quote cannot reopen it.
+func shellUnescapedQuotes(text string) string {
+	var out strings.Builder
+	out.Grow(len(text))
+	for i := 0; i < len(text); i++ {
+		if text[i] == '\\' && i+1 < len(text) {
+			switch text[i+1] {
+			case '"':
+				out.WriteByte('"')
+				i++
+				continue
+			case '\\':
+				out.WriteString(`\\`)
+				i++
+				continue
+			}
+		}
+		out.WriteByte(text[i])
+	}
+	return out.String()
+}
+
 // urlopenBodyMutating reports whether any urlopen(...) call carries a
 // body. urllib's urlopen(url, data=None, ...) sends a POST when data is
 // given, as a keyword or as the second positional argument. The argument
@@ -126,8 +172,12 @@ func requestConstructorBodyMutating(text string) bool {
 // text[open] into its top-level arguments. Nested calls, brackets, dicts
 // and quoted strings (including triple-quoted) never split an argument,
 // so Request(f(g(x)), data=body) yields the URL expression and the data=
-// keyword as separate arguments. An unbalanced list is scanned to the end
-// of the text, so a truncated call still exposes the arguments it has.
+// keyword as separate arguments. Comments are removed from the returned
+// arguments: a comment between arguments belongs to neither, and leaving
+// its text at the head of the next argument hides a data= keyword from
+// the anchored matcher. A hash inside a quoted string is fragment text
+// and stays. An unbalanced list is scanned to the end of the text, so a
+// truncated call still exposes the arguments it has.
 func splitCallArgs(text string, open int) []string {
 	var args []string
 	depth := 0
@@ -168,16 +218,69 @@ func splitCallArgs(text string, open int) []string {
 		case ')', ']', '}':
 			depth--
 			if depth == 0 {
-				return append(args, text[start:i])
+				return append(args, stripArgComments(text[start:i]))
 			}
 		case ',':
 			if depth == 1 {
-				args = append(args, text[start:i])
+				args = append(args, stripArgComments(text[start:i]))
 				start = i + 1
 			}
 		}
 	}
-	return append(args, text[start:])
+	return append(args, stripArgComments(text[start:]))
+}
+
+// stripArgComments removes hash comments from one argument, keeping the
+// newline that ends each comment. Quoted strings, including triple-quoted
+// ones, are copied whole, so a hash in a URL fragment stays fragment
+// text. The argument scan has already skipped comments for splitting;
+// this keeps their text out of the argument the keyword matcher reads.
+func stripArgComments(arg string) string {
+	if !strings.Contains(arg, "#") {
+		return arg
+	}
+	var out strings.Builder
+	var quote byte
+	triple := false
+	for i := 0; i < len(arg); i++ {
+		b := arg[i]
+		if quote != 0 {
+			out.WriteByte(b)
+			switch {
+			case b == '\\' && i+1 < len(arg):
+				i++
+				out.WriteByte(arg[i])
+			case triple && b == quote && i+2 < len(arg) && arg[i+1] == quote && arg[i+2] == quote:
+				out.WriteString(arg[i+1 : i+3])
+				i += 2
+				quote = 0
+				triple = false
+			case !triple && b == quote:
+				quote = 0
+			}
+			continue
+		}
+		switch b {
+		case '"', '\'', '`':
+			quote = b
+			out.WriteByte(b)
+			if i+2 < len(arg) && arg[i+1] == b && arg[i+2] == b {
+				triple = true
+				out.WriteString(arg[i+1 : i+3])
+				i += 2
+			}
+		case '#':
+			for i < len(arg) && arg[i] != '\n' {
+				i++
+			}
+			if i < len(arg) {
+				out.WriteByte('\n')
+			}
+		default:
+			out.WriteByte(b)
+		}
+	}
+	return out.String()
 }
 
 // positionalBodyMutating reports whether a two-positional-argument
@@ -286,14 +389,12 @@ func aliasImported(text string, re *regexp.Regexp, name string) bool {
 }
 
 // isNoBodyValue reports whether an argument value is the explicit
-// no-body form. urllib sends a GET when data is None, and the other
-// spellings are the same intent in neighbouring languages.
+// no-body form. urllib sends a GET only when data is the Python
+// constant None. Every other spelling, nil, null, NONE, false and the
+// rest, is an ordinary identifier in Python and can hold the bytes of
+// a POST body, so it counts as a body.
 func isNoBodyValue(value string) bool {
-	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "none", "null", "false", "nil":
-		return true
-	}
-	return false
+	return strings.TrimSpace(value) == "None"
 }
 
 // isQuotedLiteral reports whether the argument is a quoted string, with

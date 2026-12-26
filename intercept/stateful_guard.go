@@ -1754,7 +1754,7 @@ func textMatchesMutatingHTTP(text string) bool {
 		curlShortBodyRe.MatchString(text) ||
 		mutatingScriptCallRe.MatchString(text) ||
 		oneLinerNamesMutatingCall(text) ||
-		scriptPositionalMethodMutating(text) ||
+		scriptPositionalMethodMutatingShallow(text) ||
 		httpieMutatingRe.MatchString(text)
 }
 

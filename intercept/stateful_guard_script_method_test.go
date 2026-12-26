@@ -76,11 +76,55 @@ func TestClassifyHTTPActionScriptPositionalMethodMutations(t *testing.T) {
 		// A real call after a printed literal with punctuation is code.
 		{"python_printed_semicolon_then_post", `python3 -c 'import requests; print("a;b"); requests.request("POST", "https://target.lab.local/api")'`, true},
 		{"python_printed_documentation_after_import_line", "python3 <<'EOF'\nimport requests\nprint(\"example; requests.request('POST', 'https://target.lab.local/api')\")\nEOF", false},
+		// An apostrophe in a trailing comment is comment text, not the
+		// start of a literal that swallows the next statement.
+		{"python_comment_apostrophe_then_patch", "python3 <<'EOF'\nimport requests\nprint(\"ok\")  # don't\nrequests.request(\"PATCH\", \"https://target.lab.local/api\")\nEOF", true},
+		// A comment between arguments is not part of the next argument,
+		// so the data= after it still counts as the body.
+		{"python_urllib_urlopen_comment_before_data", "python3 <<'EOF'\nimport urllib.request as u\nu.urlopen(url=\"https://target.lab.local/api\", # body follows\n          data=b\"a=1\")\nEOF", true},
+		{"python_urllib_request_comment_before_data", "python3 <<'EOF'\nimport urllib.request as u\nreq = u.Request(url=\"https://target.lab.local/api\", # body follows\n                data=b\"a=1\")\nEOF", true},
+		// A hash inside a quoted URL is fragment text, not a comment, and
+		// data=None after a comment is still the no-body form.
+		{"python_urllib_urlopen_hash_url_data_none", `python3 -c 'import urllib.request as u; u.urlopen("https://target.lab.local/api#frag", data=None)'`, false},
+		{"python_urllib_urlopen_comment_before_data_none", "python3 <<'EOF'\nimport urllib.request as u\nu.urlopen(\"https://target.lab.local/api\", # no body\n          data=None)\nEOF", false},
+		// Only the Python constant None is an absent body. Names that
+		// spell the same idea in other languages can hold bytes here.
+		{"python_urllib_urlopen_data_nil", `python3 -c 'import urllib.request as u; nil = b"a=1"; u.urlopen("https://target.lab.local/api", data=nil)'`, true},
+		{"python_urllib_urlopen_data_null", `python3 -c 'import urllib.request as u; null = b"a=1"; u.urlopen("https://target.lab.local/api", data=null)'`, true},
+		{"python_urllib_request_data_none_upper", `python3 -c 'import urllib.request as u; NONE = b"a=1"; req = u.Request("https://target.lab.local/api", data=NONE)'`, true},
+		{"python_urllib_request_positional_nil", `python3 -c 'import urllib.request as u; nil = b"a=1"; req = u.Request("https://target.lab.local/api", nil)'`, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			input, _ := json.Marshal(map[string]string{"command": tc.command})
 			hosts, mutating := ClassifyHTTPAction("Bash", input, "", "")
+			if mutating != tc.wantMut {
+				t.Errorf("ClassifyHTTPAction(%q) mutating = %v, want %v (hosts %v)", tc.command, mutating, tc.wantMut, hosts)
+			}
+		})
+	}
+}
+
+// TestClassifyHTTPActionShellEscapedFallback pins the unparseable-text
+// fallback for a shell-escaped script. The trailing syntax error stops
+// the shell parse, but Bash runs the complete first line before it
+// rejects the second, so the escaped quotes in the raw text must not
+// hide the body argument from the scan. A data= inside the quoted URL
+// and a printed example stay reads under the same decoding.
+func TestClassifyHTTPActionShellEscapedFallback(t *testing.T) {
+	cases := []struct {
+		name    string
+		command string
+		wantMut bool
+	}{
+		{"urlopen_data", "python3 -c \"import urllib.request as r; r.urlopen(\\\"http://h/x\\\", data=b\\\"a=1\\\")\"\n(", true},
+		{"urlopen_url_data_query", "python3 -c \"import urllib.request as r; r.urlopen(\\\"http://h/x?data=abc\\\")\"\n(", false},
+		{"printed_request_data", "python3 -c \"print(\\\"example; Request(url, data=body)\\\")\"", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			input, _ := json.Marshal(map[string]string{"command": tc.command})
+			hosts, mutating := ClassifyHTTPAction("Bash", input, tc.command, "")
 			if mutating != tc.wantMut {
 				t.Errorf("ClassifyHTTPAction(%q) mutating = %v, want %v (hosts %v)", tc.command, mutating, tc.wantMut, hosts)
 			}

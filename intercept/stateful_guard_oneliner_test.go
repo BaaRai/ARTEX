@@ -172,6 +172,15 @@ func TestClassifyHTTPActionLanguageOneLinerMutations(t *testing.T) {
 			wantHosts: []string{"target.lab.local"},
 		},
 		{
+			// PHP allows a newline between the function name and its
+			// argument list, so curl_setopt on the previous line is
+			// still the call the option belongs to.
+			name:      "php_curl_setopt_newline_before_paren_post",
+			command:   "php <<'EOF'\n<?php $c = curl_init(\"https://target.lab.local/api\");\ncurl_setopt\n($c, CURLOPT_POST, true);\ncurl_exec($c);\nEOF",
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
 			// Net::HTTP::Post::new and a newline before the call are both valid.
 			name:      "ruby_double_colon_new_post",
 			command:   `ruby -e 'Net::HTTP::Post::new(URI("https://target.lab.local/api"))'`,

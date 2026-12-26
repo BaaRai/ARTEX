@@ -95,8 +95,14 @@ func oneLinerMatchIsPrinted(text string, loc []int) bool {
 // leading print and reads the documentation as a call. A newline ends a
 // statement only outside any open parenthesis or bracket, so a print call
 // split across lines keeps its keyword while a print on its own line after
-// an import is still found. Braces do not hold a statement open across
-// lines: a Ruby block puts its body on the next line.
+// an import is still found. A newline before an opening parenthesis ends
+// nothing either: PHP allows curl_setopt on one line and its argument
+// list on the next, and splitting there loses the function name the
+// option belongs to. Braces do not hold a statement open across lines: a
+// Ruby block puts its body on the next line. A hash comment outside a
+// literal runs to the end of the line, so an apostrophe in it, as in a
+// trailing "# don't", opens no literal and cannot swallow the statement
+// that follows.
 func statementStartBefore(text string, end int) int {
 	start := 0
 	depth := 0
@@ -112,6 +118,11 @@ func statementStartBefore(text string, end int) int {
 			// Literal text: punctuation here ends nothing.
 		case b == '"' || b == '\'' || b == '`':
 			open = b
+		case b == '#' && hashStartsComment(text, i):
+			for i < end && text[i] != '\n' {
+				i++
+			}
+			i--
 		case b == '\\':
 			i++
 		case b == '(' || b == '[':
@@ -122,11 +133,53 @@ func statementStartBefore(text string, end int) int {
 			}
 		case b == ';' || b == '{' || b == '}':
 			start = i + 1
-		case b == '\n' && depth == 0:
+		case b == '\n' && depth == 0 && !nextNonSpaceIsParen(text, i+1, end):
 			start = i + 1
 		}
 	}
 	return start
+}
+
+// hashStartsComment reports whether the hash at text[i] starts a comment
+// rather than sitting inside a word. Python, Ruby, Perl and PHP all run
+// a hash comment to the end of the line, but a hash inside a word is
+// text: a URL fragment (https://host/api#frag), a shell word (foo#bar)
+// and the shell and Perl expansions $# and ${#name} are not comments. A
+// hash after whitespace or statement punctuation, or one followed by
+// whitespace, is a comment in every one of those languages.
+func hashStartsComment(text string, i int) bool {
+	if i > 0 && text[i-1] == '$' {
+		return false
+	}
+	if i > 1 && text[i-1] == '{' && text[i-2] == '$' {
+		return false
+	}
+	if i+1 >= len(text) || text[i+1] == ' ' || text[i+1] == '\t' || text[i+1] == '\n' || text[i+1] == '\r' {
+		return true
+	}
+	if i == 0 {
+		return true
+	}
+	switch text[i-1] {
+	case ' ', '\t', '\r', '\n', ';', '(', ')', '[', ']', '{', '}', ',', ':', '=':
+		return true
+	}
+	return false
+}
+
+// nextNonSpaceIsParen reports whether the next non-whitespace byte in
+// text[from:end] is an opening parenthesis, which makes the newline
+// before it a continuation of the call named on the previous line.
+func nextNonSpaceIsParen(text string, from, end int) bool {
+	for from < end {
+		switch text[from] {
+		case ' ', '\t', '\r', '\n':
+			from++
+		default:
+			return text[from] == '('
+		}
+	}
+	return false
 }
 
 // endsInsideLiteral reports whether a string literal is still open at the end of
