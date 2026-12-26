@@ -238,7 +238,7 @@ out=$(run e2e-1 "$(jq -nc --arg src "$probe" '{argv:["bash","-c","printf %s \"$1
 body=$(mktemp)
 mcp() { # mcp <jq filter of the request>: prints the MCP response
 	pfalive
-	jq -nc --rawfile pad <(head -c 480000 /dev/zero | tr '\0' x) \
+	jq -nc --rawfile pad <(head -c 880000 /dev/zero | tr '\0' x) \
 		"{server:\"probe\",timeout_ms:120000,scope_domains:[\"example.com\"]} | $1" >"$body"
 	curl -fsS --noproxy '*' -H @- -H 'Content-Type: application/json' --data-binary "@$body" "http://127.0.0.1:$port/v1/tasks/e2e-1/mcp" \
 		<<<"Authorization: Bearer $TOKEN" || die "MCP request failed"
@@ -248,12 +248,11 @@ out=$(mcp '.method = "list"')
 out=$(mcp '.method = "call" | .name = "mcp__probe__direct" | .input = {}')
 jq -e '.error == null and (.result | tostring | test("blocked: "))' <<<"$out" >/dev/null || die "the MCP server's connection to 1.1.1.1:443 was not blocked: $out"
 echo "the MCP server has no direct egress ($(jq -r '.result | tostring' <<<"$out" | grep -o 'blocked: [^"]*' | head -1))"
-# The largest calls ride in the exec URL (about 640 KB here): the API server
-# and the kubelet take them.
+# The request goes to the bridge on the exec's stdin, up to 900 KiB.
 # shellcheck disable=SC2016 # $pad is a jq variable
 out=$(mcp '.method = "call" | .name = "mcp__probe__direct" | .input = {pad: $pad}')
-jq -e '.error == null' <<<"$out" >/dev/null || die "a 480 KB MCP call failed: $(head -c 300 <<<"$out")"
-echo "a 480 KB MCP call went through"
+jq -e '.error == null' <<<"$out" >/dev/null || die "an 880 KB MCP call failed: $(head -c 300 <<<"$out")"
+echo "an 880 KB MCP call went through"
 rm -f "$body"
 mcppod=$(kubectl -n "$NS" get pods -l "artex.task_hash=$hash,artex.component=mcp" -o jsonpath='{.items[*].metadata.name}')
 [[ $mcppod == artex-m-$hash-* && $mcppod != *" "* ]] || die "MCP pods of the task: $mcppod"

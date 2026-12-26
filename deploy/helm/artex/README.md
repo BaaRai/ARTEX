@@ -312,8 +312,8 @@ The policies apply to requests made with the runner's service account and admit 
 - **Every call** (`task-objects`): create, update, delete and exec reach only the runner's own task
   pods, proxy Services and task policies, by name and labels. The only subresource is `pods/exec`:
   into the worker container, in a proxy pod only the two network probes of `waitNetworkReady`, or
-  in an MCP pod only its probes, its start and the calls of the MCP bridge, never with stdin or a
-  TTY. Attach, port-forward, proxy, ephemeral containers and eviction are
+  in an MCP pod only its probes, its start and the calls of the MCP bridge, with stdin for those
+  calls only and never a TTY. Attach, port-forward, proxy, ephemeral containers and eviction are
   refused.
 - **Proxy Services** (`task-services`): ClusterIP on 3128 and 1080, selecting exactly the task's
   proxy pod.

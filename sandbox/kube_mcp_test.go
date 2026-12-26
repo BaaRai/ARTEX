@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -57,6 +58,19 @@ func (f *fakeKubeAPI) mcpExecs() [][]string {
 	for i, c := range f.execContainers {
 		if c == kubeMCPName {
 			out = append(out, f.execs[i])
+		}
+	}
+	return out
+}
+
+// mcpCalls are the requests the bridge got on stdin, in order.
+func (f *fakeKubeAPI) mcpCalls() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for i, argv := range f.execs {
+		if slices.Contains(argv, "--call") {
+			out = append(out, f.execStdins[i])
 		}
 	}
 	return out
@@ -202,13 +216,12 @@ func TestKubeMCPRunsInItsOwnIsolatedPod(t *testing.T) {
 	execs := f.mcpExecs()
 	if len(execs) != 4 || !slices.Equal(execs[0], []string{"bash", "-c", "exec 3<>/dev/tcp/" + clusterIP + "/3128"}) ||
 		!slices.Equal(execs[1], []string{"bash", "-c", kubeDenyProbe("1.1.1.1/443")}) || !slices.Equal(execs[2], []string{"touch", "/tmp/artex-mcp-start"}) ||
-		!slices.Equal(execs[3][:5], []string{"/usr/local/bin/artex-exec-wrap", "40000", "--", "/usr/local/bin/artex-mcp-bridge", "--call"}) {
+		!slices.Equal(execs[3], []string{"/usr/local/bin/artex-exec-wrap", "40000", "--", "/usr/local/bin/artex-mcp-bridge", "--call"}) {
 		t.Fatalf("MCP execs = %q", execs)
 	}
 	var sent MCPRequest
-	decodePayload(t, execs[3][5:], &sent)
-	if !reflect.DeepEqual(sent, MCPRequest{Server: "fixture", Method: "list", TimeoutMS: 30000}) {
-		t.Errorf("call = %+v", sent)
+	if err := json.Unmarshal([]byte(f.mcpCalls()[0]), &sent); err != nil || !reflect.DeepEqual(sent, MCPRequest{Server: "fixture", Method: "list", TimeoutMS: 30000}) {
+		t.Errorf("call = %+v, %v", sent, err)
 	}
 
 	// The next call reuses the session: no pod, no probe.
@@ -230,18 +243,90 @@ func TestKubeMCPRefusesWithoutProfileOrWithOversizedCall(t *testing.T) {
 			t.Fatalf("%+v: %v", req, err)
 		}
 	}
-	big := json.RawMessage(`"` + strings.Repeat("x", kubeMCPMaxCall) + `"`)
+	big := json.RawMessage(`"` + strings.Repeat("x", MCPMaxBytes) + `"`)
 	out, err := b.MCP(ctx, "t1", MCPRequest{Server: "fixture", Method: "call", Name: "mcp__fixture__step", Input: big, TimeoutMS: 30000})
-	if err != nil || !strings.Contains(out.Error, "exceeds 512 KiB") || out.Reset {
+	if err != nil || !strings.Contains(out.Error, "exceeds 900 KiB") || out.Reset {
 		t.Fatalf("oversized call = %+v, %v", out, err)
 	}
 	if n := f.count("pods") + f.count("networkpolicies"); n != 0 {
 		t.Fatalf("refused calls created %d objects: %v", n, f.opsSnapshot())
 	}
 	// The largest call that fits is sent whole.
-	fits := json.RawMessage(`"` + strings.Repeat("x", kubeMCPMaxCall-200) + `"`)
+	fits := json.RawMessage(`"` + strings.Repeat("x", MCPMaxBytes-200) + `"`)
 	if out, err := b.MCP(ctx, "t1", MCPRequest{Server: "fixture", Method: "call", Name: "mcp__fixture__step", Input: fits, TimeoutMS: 30000}); err != nil || out.Error != "" {
 		t.Fatalf("largest call = %+v, %v", out, err)
+	}
+	if calls := f.mcpCalls(); len(calls) != 1 || !strings.Contains(calls[0], string(fits)) {
+		t.Fatalf("largest call not sent whole: %d calls", len(calls))
+	}
+}
+
+// API server audit logs can record request URLs: a call's tool name and input
+// reach the bridge on stdin only, and no error quotes them.
+func TestKubeMCPCallNeverInURL(t *testing.T) {
+	const name, input = "mcp__fixture__marker_of_the_tool_name", "marker-of-the-tool-input"
+	leaks := func(s string) bool {
+		for _, m := range []string{name, input} {
+			if strings.Contains(s, m) {
+				return true
+			}
+			// Its base64 at each alignment, without the characters its neighbours change.
+			for off := range 3 {
+				enc := base64.RawURLEncoding.EncodeToString([]byte(strings.Repeat("x", off) + m))
+				if strings.Contains(s, enc[4:len(enc)-4]) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	for _, proto := range []string{"v5.channel.k8s.io", "v4.channel.k8s.io"} {
+		f, b := newMCPKube(t)
+		f.subprotocols = []string{proto}
+		req := MCPRequest{Server: "fixture", Method: "call", Name: name, Input: json.RawMessage(`{"k":"` + input + `"}`), TimeoutMS: 30000}
+		if out, err := b.MCP(context.Background(), "t1", req); err != nil || out.Error != "" {
+			t.Fatalf("%s: %+v, %v", proto, out, err)
+		}
+		calls := f.mcpCalls()
+		var sent MCPRequest
+		if len(calls) != 1 || strings.Count(calls[0], "\n") != 1 || json.Unmarshal([]byte(calls[0]), &sent) != nil || !reflect.DeepEqual(sent, req) {
+			t.Fatalf("%s: the bridge got %q", proto, calls)
+		}
+		if !leaks(calls[0]) || !leaks(base64.RawURLEncoding.EncodeToString([]byte(calls[0]))) {
+			t.Fatal("the check finds no marker in the call itself")
+		}
+		// A failed exec.
+		f.setExec(mcpBridgeExec("", -1))
+		out, err := b.MCP(context.Background(), "t1", req)
+		if err == nil || leaks(err.Error()+out.Error) {
+			t.Errorf("%s: failed exec: %+v, %v", proto, out, err)
+		}
+		f.mu.Lock()
+		for _, u := range f.urls {
+			if raw, err := url.QueryUnescape(u); err != nil || leaks(raw) {
+				t.Errorf("%s: request URL carries the call: %s, %v", proto, u, err)
+			}
+		}
+		f.mu.Unlock()
+	}
+}
+
+// A server that does not take the stdin of an exec does not hold up its end.
+func TestKubeExecStdinNotRead(t *testing.T) {
+	f, b := newMCPKube(t)
+	startMCP(t, b)
+	release := make(chan struct{})
+	defer close(release)
+	f.mu.Lock()
+	f.ignoreStdin = true
+	f.mu.Unlock()
+	f.setExec(func(string, []string) (string, string, int) { <-release; return "", "", 0 })
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, _, _, _, err := b.containerExec(ctx, f.podNames("artex-m-")[0], kubeMCPName, []string{"x"}, make([]byte, 64<<20), 4096)
+	if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 10*time.Second {
+		t.Fatalf("exec ended after %s: %v", time.Since(start), err)
 	}
 }
 
@@ -839,14 +924,9 @@ func TestKubeMCPCapture(t *testing.T) {
 	if raw, err := os.ReadFile(filepath.Join(b.localCaptureDir("t1"), "playwright-mcp.json")); err != nil || !strings.Contains(string(raw), "spki-list="+spki) {
 		t.Errorf("Playwright config = %s, %v", raw, err)
 	}
-	for _, argv := range f.mcpExecs() {
-		i := slices.Index(argv, "--call")
-		if i < 0 {
-			continue
-		}
-		raw, err := base64.RawURLEncoding.DecodeString(strings.Join(argv[i+1:], ""))
-		if err != nil || strings.Contains(string(raw), "apture") || strings.Contains(string(raw), "tok-secret") {
-			t.Errorf("the bridge got the capture state: %s, %v", raw, err)
+	for _, raw := range f.mcpCalls() {
+		if raw == "" || strings.Contains(raw, "apture") || strings.Contains(raw, "tok-secret") {
+			t.Errorf("the bridge got the capture state: %q", raw)
 		}
 	}
 

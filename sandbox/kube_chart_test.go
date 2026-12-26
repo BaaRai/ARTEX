@@ -714,7 +714,7 @@ func recordChartRequests(t *testing.T, envFile string) []chartRequest {
 		}
 	}
 	// Each MCP profile in task-v4: its policy and pod, the probes, the start
-	// and calls, the largest that fits an exec. A failed call deletes the
+	// and calls, up to the largest. A failed call deletes the
 	// pod; the next starts another, updating the policy.
 	names := slices.Sorted(maps.Keys(cfg.MCPProfiles))
 	for i, name := range names {
@@ -726,7 +726,7 @@ func recordChartRequests(t *testing.T, envFile string) []chartRequest {
 		}
 		f.setExec(mcpBridgeExec(`{"tools":[]}`, 0))
 		mcp(MCPRequest{Method: "list"})
-		mcp(MCPRequest{Method: "call", Name: "mcp__" + name + "__x", Input: json.RawMessage(`"` + strings.Repeat("x", kubeMCPMaxCall-200) + `"`)})
+		mcp(MCPRequest{Method: "call", Name: "mcp__" + name + "__x", Input: json.RawMessage(`"` + strings.Repeat("x", MCPMaxBytes-200) + `"`)})
 		if i == 0 {
 			f.setExec(mcpBridgeExec(`{"tools":[]}`, 1))
 			mcp(MCPRequest{Method: "call", Name: "fail"})

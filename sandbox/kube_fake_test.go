@@ -29,6 +29,8 @@ type fakeKubeAPI struct {
 	execs [][]string                           // argv of every exec
 	// container of every exec, parallel to execs
 	execContainers []string
+	execStdins     []string // stdin of every exec, "" without, parallel to execs
+	urls           []string // of every request
 	nextIP         int
 	svcCreated     string            // creationTimestamp of new Services; default: second nextIP
 	podMode        map[string]string // pod name -> "ready" (default) | "pull-error" | "pending"
@@ -45,6 +47,7 @@ type fakeKubeAPI struct {
 	failDelete   map[string]bool
 	subprotocols []string // exec subprotocols the server offers
 	preFrames    [][]byte // raw exec frames sent before stdout
+	ignoreStdin  bool     // never read an exec's stdin
 }
 
 func newFakeKubeAPI(t *testing.T) (*fakeKubeAPI, *httptest.Server) {
@@ -68,6 +71,9 @@ func newFakeKubeAPI(t *testing.T) (*fakeKubeAPI, *httptest.Server) {
 var fakeKubePathRE = regexp.MustCompile(`^/(?:api/v1|apis/networking\.k8s\.io/v1)/namespaces/([^/]+)/(pods|services|networkpolicies)(?:/([^/]+))?(?:/(exec))?$`)
 
 func (f *fakeKubeAPI) serve(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	f.urls = append(f.urls, r.URL.String())
+	f.mu.Unlock()
 	if r.Header.Get("Authorization") != "Bearer "+f.token {
 		http.Error(w, `{"reason":"Unauthorized"}`, http.StatusUnauthorized)
 		return
@@ -248,7 +254,7 @@ func (f *fakeKubeAPI) serveExec(w http.ResponseWriter, r *http.Request, pod stri
 		http.Error(w, "unexpected container "+c, http.StatusBadRequest)
 		return
 	}
-	if q.Get("stdout") != "true" || q.Get("stderr") != "true" || q.Has("stdin") || q.Has("tty") {
+	if q.Get("stdout") != "true" || q.Get("stderr") != "true" || q.Has("stdin") && q.Get("stdin") != "true" || q.Has("tty") {
 		http.Error(w, "unexpected exec query "+r.URL.RawQuery, http.StatusBadRequest)
 		return
 	}
@@ -256,7 +262,10 @@ func (f *fakeKubeAPI) serveExec(w http.ResponseWriter, r *http.Request, pod stri
 	f.mu.Lock()
 	f.execs = append(f.execs, argv)
 	f.execContainers = append(f.execContainers, q.Get("container"))
+	f.execStdins = append(f.execStdins, "")
+	call := len(f.execs) - 1
 	fn, pre := f.execFn, f.preFrames
+	readStdin := q.Has("stdin") && !f.ignoreStdin
 	if strings.Contains(strings.Join(argv, " "), kubeProbeBlocked) {
 		fn = f.denyFn
 		if fn == nil {
@@ -273,6 +282,28 @@ func (f *fakeKubeAPI) serveExec(w http.ResponseWriter, r *http.Request, pod stri
 	for _, fr := range pre {
 		if conn.WriteMessage(websocket.BinaryMessage, fr) != nil {
 			return
+		}
+	}
+	// Stdin ends with the v5 CLOSE; v4 has none, so there with its line.
+	for in := ""; readStdin; {
+		_, msg, err := conn.ReadMessage()
+		if err != nil {
+			return
+		}
+		switch v5 := conn.Subprotocol() == "v5.channel.k8s.io"; {
+		case len(msg) > 0 && msg[0] == 0:
+			in += string(msg[1:])
+			readStdin = v5 || !strings.HasSuffix(in, "\n")
+		case v5 && len(msg) == 2 && msg[0] == 255 && msg[1] == 0:
+			readStdin = false
+		default:
+			f.t.Errorf("unexpected exec frame of %d bytes", len(msg))
+			return
+		}
+		if !readStdin {
+			f.mu.Lock()
+			f.execStdins[call] = in
+			f.mu.Unlock()
 		}
 	}
 	stdout, stderr, exit := strings.Join(argv, " "), "", 0

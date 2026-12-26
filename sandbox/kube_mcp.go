@@ -19,7 +19,8 @@ import (
 // Stdio MCP on the Kubernetes backend: a pod per task and profile, as Docker has
 // a container, with the worker's pod security, the task's /workspace, and a
 // NetworkPolicy that lets it reach only the task's egress proxy. Calls are
-// pods/exec of artex-mcp-bridge --call, as Docker's are docker exec.
+// pods/exec of artex-mcp-bridge --call, as Docker's are docker exec, with the
+// request on stdin: the exec URL, which audit logs can record, never has it.
 
 const (
 	// kubeMCPName is the container of an MCP pod.
@@ -30,10 +31,6 @@ const (
 	// bash stays the first process: it reaps orphans, as Docker's init does,
 	// and passes SIGTERM on, so a deleted pod stops within its grace period.
 	kubeMCPStartFile = "/tmp/artex-mcp-start"
-	// kubeMCPMaxCall caps an encoded call. pods/exec carries the command in
-	// its URL, which the API server and the kubelet read with the request
-	// headers into at most 1 MiB.
-	kubeMCPMaxCall = 512 << 10
 )
 
 var (
@@ -100,12 +97,12 @@ func (b *KubernetesBackend) MCP(ctx context.Context, taskID string, req MCPReque
 		return out, err
 	}
 	// The scope, block rules and capture state (with its token) are the proxy's,
-	// not the bridge's, and the call travels in the exec URL.
+	// not the bridge's.
 	call := req
 	call.ScopeDomains, call.ScopeCIDRs, call.DenyRules, call.Capture = nil, nil, nil, nil
 	raw, _ := json.Marshal(call)
-	if len(raw) > kubeMCPMaxCall {
-		return MCPResponse{Error: fmt.Sprintf("MCP request exceeds %d KiB, the most a Kubernetes exec carries", kubeMCPMaxCall>>10)}, nil
+	if len(raw) > MCPMaxBytes {
+		return MCPResponse{Error: fmt.Sprintf("MCP request exceeds %d KiB, the most the bridge reads", MCPMaxBytes>>10)}, nil
 	}
 	// Bound setup and queueing as well as execution.
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(req.TimeoutMS)*time.Millisecond)
@@ -172,8 +169,9 @@ func (b *KubernetesBackend) MCP(ctx context.Context, taskID string, req MCPReque
 		return MCPResponse{Error: "MCP server ended after the last call; session was reset and this call was not sent", Reset: true}, nil
 	}
 	// As Docker: no policy flag, and a timeout past the bridge's own.
-	argv := wrappedExecArgv(ExecRequest{Argv: append([]string{MCPBridge, "--call"}, mcpPayloadArgs(raw)...), TimeoutMS: req.TimeoutMS + 10000}, "")
-	stdout, _, truncated, code, err := b.containerExec(sctx, pod, kubeMCPName, argv, MCPMaxBytes)
+	argv := wrappedExecArgv(ExecRequest{Argv: []string{MCPBridge, "--call"}, TimeoutMS: req.TimeoutMS + 10000}, "")
+	// One line: JSON as Marshal writes it has no newline of its own.
+	stdout, _, truncated, code, err := b.containerExec(sctx, pod, kubeMCPName, argv, append(raw, '\n'), MCPMaxBytes)
 	if err != nil {
 		// The request may still run (cancelled, stream broken).
 		out.Reset = true
@@ -221,7 +219,7 @@ func (b *KubernetesBackend) releaseMCP(ctx context.Context, taskID string, curre
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	_, _, _, code, err := b.containerExec(ctx, pod, kubeMCPName, kubeMCPStart, 4096)
+	_, _, _, code, err := b.containerExec(ctx, pod, kubeMCPName, kubeMCPStart, nil, 4096)
 	if err == nil && code != 0 {
 		err = fmt.Errorf("start MCP server in pod %s: exit %d", pod, code)
 	}

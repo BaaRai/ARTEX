@@ -136,7 +136,8 @@ process, reaps orphaned children and passes SIGTERM on to the bridge. Pause
 and delete cancel a setup, start or call under way. The pod is never restarted
 in place: if it ended between two calls, the next `call` is not sent and
 reports the reset, and the session after it is new. A call carries at most
-512 KiB, the most a Kubernetes exec takes in its URL. The chart refuses profiles whose commands
+900 KiB, on the bridge's stdin: the image needs the `artex-mcp-bridge` of this
+version, since an older one takes calls only as arguments. The chart refuses profiles whose commands
 would not fit in its admission policy (about 67 KB of profile JSON in all).
 
 Unlike Docker, there is no per-pod limit of 256 processes (only the kubelet's
@@ -145,8 +146,8 @@ kubelet sets `KUBERNETES_SERVICE_HOST` and `KUBERNETES_SERVICE_PORT` in the
 server's environment (the API server stays unreachable). The profile, its
 environment included, is in the pod spec and in the cluster-scoped admission
 policy, readable by whoever may read pods in the namespace or admission
-policies; call inputs travel in the exec URL, which API server audit logs can
-record. There is no ADB endpoint on this backend.
+policies. Tool names and call inputs are not in the exec URL, which API server
+audit logs can record. There is no ADB endpoint on this backend.
 
 ## Sessions, failures and verification
 

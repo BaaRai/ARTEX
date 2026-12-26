@@ -321,22 +321,25 @@ spec:
     # What ensureMCP and MCP (sandbox/kube_mcp.go) run in an MCP pod: the
     # release of the bridge, the deny probe, the probe of the task's proxy
     # (only its address varies) and a call of the bridge through the wrapper
-    # (only the timeout and the base64url request vary).
+    # (only the timeout varies; the request is on stdin, never in the command,
+    # which audit logs can record).
     - name: mcpExecs
       expression: {{ list (list "touch" "/tmp/artex-mcp-start") (list "bash" "-c" $mcpDeny) | toRawJson | quote }}
     - name: mcpProbe
       expression: "size(variables.exec.command) == 3 && variables.exec.command[0] == 'bash' && variables.exec.command[1] == '-c' && variables.exec.command[2].matches('^exec 3<>/dev/tcp/(([0-9]{1,3}[.]){3}[0-9]{1,3}|[0-9a-f:]+)/3128$')"
     - name: mcpCall
-      expression: "size(variables.exec.command) > 5 && variables.exec.command[0] == '/usr/local/bin/artex-exec-wrap' && variables.exec.command[1].matches('^[1-9][0-9]{0,6}$') && variables.exec.command[2] == '--' && variables.exec.command[3] == '/usr/local/bin/artex-mcp-bridge' && variables.exec.command[4] == '--call'"
+      expression: "size(variables.exec.command) == 5 && variables.exec.command[0] == '/usr/local/bin/artex-exec-wrap' && variables.exec.command[1].matches('^[1-9][0-9]{0,6}$') && variables.exec.command[2] == '--' && variables.exec.command[3] == '/usr/local/bin/artex-mcp-bridge' && variables.exec.command[4] == '--call'"
+    - name: stdin
+      expression: "has(variables.exec.stdin) && variables.exec.stdin"
   validations:
     - expression: "!has(request.subResource) || (request.resource.resource == 'pods' && request.subResource == 'exec')"
       message: the only subresource the runner uses is pods/exec (no attach, port-forward, proxy or ephemeral containers)
     # Commands run in the worker; in a proxy pod only the two probes of
     # waitNetworkReady (sandbox/kube.go), so the runner never gets a shell in
     # the proxy's network position; in an MCP pod only the bridge and its
-    # probes. Never stdin or a TTY.
-    - expression: "!has(request.subResource) || request.subResource != 'exec' || (!(has(variables.exec.stdin) && variables.exec.stdin) && !(has(variables.exec.tty) && variables.exec.tty) && has(variables.exec.container) && (request.name.startsWith('artex-w-') ? variables.exec.container == 'worker' : request.name.startsWith('artex-m-') ? (variables.exec.container == 'mcp' && has(variables.exec.command) && (variables.exec.command in variables.mcpExecs || variables.mcpProbe || variables.mcpCall)) : (variables.exec.container == 'egress-proxy' && has(variables.exec.command) && variables.exec.command in variables.proxyProbes)))"
-      message: exec runs in the worker container of a worker pod, the bridge and its network probes in an MCP pod, or one of the runner's two network probes in a proxy pod, without stdin or a TTY
+    # probes. Stdin only for a call of the bridge, never a TTY.
+    - expression: "!has(request.subResource) || request.subResource != 'exec' || (!(has(variables.exec.tty) && variables.exec.tty) && has(variables.exec.container) && (request.name.startsWith('artex-w-') ? (variables.exec.container == 'worker' && !variables.stdin) : request.name.startsWith('artex-m-') ? (variables.exec.container == 'mcp' && has(variables.exec.command) && (variables.mcpCall ? variables.stdin : (!variables.stdin && (variables.exec.command in variables.mcpExecs || variables.mcpProbe)))) : (variables.exec.container == 'egress-proxy' && !variables.stdin && has(variables.exec.command) && variables.exec.command in variables.proxyProbes)))"
+      message: exec runs in the worker container of a worker pod, the bridge and its network probes in an MCP pod, or one of the runner's two network probes in a proxy pod, with stdin for a call of the bridge only and never a TTY
     - expression: {{ printf "request.resource.resource == 'pods' ? request.name.matches('%s') : request.name.matches(request.resource.resource == 'services' ? '^artex-p-[0-9a-f]{32}$' : '^artex-[wpm]-[0-9a-f]{32}$')" $podName | quote }}
       message: the runner may only touch its own task pods, proxy services and task policies
     # DELETE and UPDATE: the object carries the runner's labels for the task in

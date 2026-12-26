@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -29,8 +30,11 @@ func main() {
 	switch {
 	case len(args) >= 3 && args[0] == "--serve":
 		err = serve(args[1], strings.Join(args[2:], ""))
-	case len(args) >= 2 && args[0] == "--call":
-		err = call(strings.Join(args[1:], ""))
+	case len(args) >= 1 && args[0] == "--call":
+		var req sandbox.MCPRequest
+		if req, err = readCall(args[1:], os.Stdin); err == nil {
+			err = call(req)
+		}
 	default:
 		err = errors.New("invalid invocation")
 	}
@@ -50,11 +54,22 @@ func decode(encoded string, out any) error {
 	return json.Unmarshal(b, out)
 }
 
-func call(encoded string) error {
-	var req sandbox.MCPRequest
-	if err := decode(encoded, &req); err != nil {
-		return err
+// readCall returns the request in the arguments (Docker) or, without any, on
+// the first line of stdin (Kubernetes, where arguments are in the exec URL).
+func readCall(args []string, stdin io.Reader) (req sandbox.MCPRequest, err error) {
+	if len(args) > 0 {
+		err = decode(strings.Join(args, ""), &req)
+		return req, err
 	}
+	line, err := bufio.NewReader(io.LimitReader(stdin, sandbox.MCPMaxBytes+1)).ReadBytes('\n')
+	if err != nil {
+		return req, err // too long, or no whole line
+	}
+	err = json.Unmarshal(line, &req)
+	return req, err
+}
+
+func call(req sandbox.MCPRequest) error {
 	if req.TimeoutMS < 1 || req.TimeoutMS > sandbox.MaxTimeoutMS {
 		return errors.New("invalid timeout")
 	}

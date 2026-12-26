@@ -1522,7 +1522,7 @@ func (b *KubernetesBackend) runProbes(ctx context.Context, taskID string, probes
 		isWorkerProbe := len(p.argv) > 0 && p.argv[0] == "/usr/local/bin/artex-exec-wrap"
 		for {
 			pctx, pcancel := context.WithTimeout(ctx, 10*time.Second)
-			out, serr, _, code, err := b.containerExec(pctx, p.pod, p.container, p.argv, 4096)
+			out, serr, _, code, err := b.containerExec(pctx, p.pod, p.container, p.argv, nil, 4096)
 			pcancel()
 			out = strings.TrimSpace(out)
 			if err == nil && code == 0 && (!isDeny || out == kubeProbeBlocked) {

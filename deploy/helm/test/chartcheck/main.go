@@ -1403,7 +1403,7 @@ func (c *checker) mcpVariations(reqs []recorded) {
 		n.Spec.Ingress[0].From[1].PodSelector.MatchLabels = map[string]string{"artex.component": "mcp"}
 	})
 
-	// Commands: only the bridge, its release and its probes, never stdin or a TTY.
+	// Commands: only the bridge, its release and its probes; stdin for a call only, never a TTY.
 	recordedExec := func(pod, arg string) []string { // the first in such a pod with that argument
 		for _, rq := range reqs {
 			if rq.Op == "CONNECT" && strings.HasPrefix(rq.Name, pod) {
@@ -1415,7 +1415,7 @@ func (c *checker) mcpVariations(reqs []recorded) {
 		return nil
 	}
 	call := recordedExec("artex-m-", "--call")
-	if len(call) < 6 {
+	if len(call) != 5 {
 		c.result(false, "mcp variations: the backend called the bridge", fmt.Sprint(call))
 		return
 	}
@@ -1428,26 +1428,29 @@ func (c *checker) mcpVariations(reqs []recorded) {
 	}
 	with := func(i int, v string) []string { a := slices.Clone(call); a[i] = v; return a }
 	mp := mcps[0].Name
-	exec("call", true, mp, &corev1.PodExecOptions{Command: call})
+	exec("call", true, mp, &corev1.PodExecOptions{Command: call, Stdin: true})
 	exec("probe of an IPv6 proxy", true, mp, &corev1.PodExecOptions{Command: []string{"bash", "-c", "exec 3<>/dev/tcp/fd00:10:43::a/3128"}})
 	exec("shell", false, mp, &corev1.PodExecOptions{Command: []string{"sh"}})
 	exec("bash -c id", false, mp, &corev1.PodExecOptions{Command: []string{"bash", "-c", "id"}})
-	exec("call with stdin", false, mp, &corev1.PodExecOptions{Command: call, Stdin: true})
-	exec("call with a TTY", false, mp, &corev1.PodExecOptions{Command: call, TTY: true})
-	exec("call in the worker container", false, mp, &corev1.PodExecOptions{Container: "worker", Command: call})
-	exec("call without the wrapper", false, mp, &corev1.PodExecOptions{Command: call[3:]})
-	exec("call with a policy flag", false, mp, &corev1.PodExecOptions{Command: with(1, "--landlock=off")})
-	exec("wrapper running bash", false, mp, &corev1.PodExecOptions{Command: append(slices.Clone(call[:3]), "bash", "-c", "id")})
-	exec("bridge serving", false, mp, &corev1.PodExecOptions{Command: with(4, "--serve")})
-	exec("other bridge path", false, mp, &corev1.PodExecOptions{Command: with(3, "/workspace/artex-mcp-bridge")})
+	exec("call without stdin", false, mp, &corev1.PodExecOptions{Command: call})
+	exec("call with the request as an argument", false, mp, &corev1.PodExecOptions{Command: append(slices.Clone(call), "e30"), Stdin: true})
+	exec("probe with stdin", false, mp, &corev1.PodExecOptions{Command: []string{"bash", "-c", "exec 3<>/dev/tcp/10.43.0.5/3128"}, Stdin: true})
+	exec("release with stdin", false, mp, &corev1.PodExecOptions{Command: []string{"touch", "/tmp/artex-mcp-start"}, Stdin: true})
+	exec("call with a TTY", false, mp, &corev1.PodExecOptions{Command: call, Stdin: true, TTY: true})
+	exec("call in the worker container", false, mp, &corev1.PodExecOptions{Container: "worker", Command: call, Stdin: true})
+	exec("call without the wrapper", false, mp, &corev1.PodExecOptions{Command: call[3:], Stdin: true})
+	exec("call with a policy flag", false, mp, &corev1.PodExecOptions{Command: with(1, "--landlock=off"), Stdin: true})
+	exec("wrapper running bash", false, mp, &corev1.PodExecOptions{Command: append(slices.Clone(call[:3]), "bash", "-c", "id"), Stdin: true})
+	exec("bridge serving", false, mp, &corev1.PodExecOptions{Command: with(4, "--serve"), Stdin: true})
+	exec("other bridge path", false, mp, &corev1.PodExecOptions{Command: with(3, "/workspace/artex-mcp-bridge"), Stdin: true})
 	exec("probe of a host name", false, mp, &corev1.PodExecOptions{Command: []string{"bash", "-c", "exec 3<>/dev/tcp/example.com/3128"}})
 	exec("probe on port 22", false, mp, &corev1.PodExecOptions{Command: []string{"bash", "-c", "exec 3<>/dev/tcp/10.43.0.5/22"}})
 	exec("probe and a command", false, mp, &corev1.PodExecOptions{Command: []string{"bash", "-c", "exec 3<>/dev/tcp/10.43.0.5/3128; id"}})
 	exec("release with another file", false, mp, &corev1.PodExecOptions{Command: []string{"touch", "/workspace/x"}})
 	// The proxy's probes are not an MCP pod's.
 	exec("the proxy's deny probe", false, mp, &corev1.PodExecOptions{Command: recordedExec("artex-p-", "bash")})
-	exec("call in a worker pod's mcp container", false, pod("worker").Name, &corev1.PodExecOptions{Command: call})
-	exec("call in a proxy pod", false, pod("egress-proxy").Name, &corev1.PodExecOptions{Container: "egress-proxy", Command: call})
+	exec("call in a worker pod's mcp container", false, pod("worker").Name, &corev1.PodExecOptions{Command: call, Stdin: true})
+	exec("call in a proxy pod", false, pod("egress-proxy").Name, &corev1.PodExecOptions{Container: "egress-proxy", Command: call, Stdin: true})
 }
 
 // backendFields are the fields sandbox/kube.go sets on the objects it

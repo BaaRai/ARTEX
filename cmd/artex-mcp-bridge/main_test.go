@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -78,5 +79,32 @@ func TestBridgeRequestsAndSessionReset(t *testing.T) {
 	h.ServeHTTP(w, httptest.NewRequest("POST", "/rpc", strings.NewReader(`{"server":"server","method":"list","timeout_ms":20}`)))
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "fixture") {
 		t.Fatal("tool listing failed")
+	}
+}
+
+func TestReadCall(t *testing.T) {
+	const raw = `{"server":"server","method":"call","name":"fixture","input":{},"timeout_ms":20}`
+	enc := base64.RawURLEncoding.EncodeToString([]byte(raw))
+	longest := raw + strings.Repeat(" ", sandbox.MCPMaxBytes-len(raw))
+	for _, tc := range []struct {
+		name  string
+		args  []string
+		stdin string
+		ok    bool
+	}{
+		{"arguments", []string{enc[:8], enc[8:]}, "", true},
+		{"invalid argument", []string{"%"}, raw + "\n", false},
+		{"line", nil, raw + "\n", true},
+		{"only the first line", nil, raw + "\nrest", true},
+		{"longest line", nil, longest + "\n", true},
+		{"oversized line", nil, longest + " \n", false},
+		{"end without a newline", nil, raw, false},
+		{"empty", nil, "", false},
+		{"not JSON", nil, "x\n", false},
+	} {
+		req, err := readCall(tc.args, strings.NewReader(tc.stdin))
+		if (err == nil) != tc.ok || tc.ok && (req.Server != "server" || req.Name != "fixture" || req.TimeoutMS != 20) {
+			t.Errorf("%s: %+v, %v", tc.name, req, err)
+		}
 	}
 }
