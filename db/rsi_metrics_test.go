@@ -178,10 +178,10 @@ func TestRSIMetricsSnapshotDeltas(t *testing.T) {
 	// Exact corpus delta: inject arm gained 3 confirmed + 1 fp; holdout 1 + 3.
 	corpusAfter := corpusMultiset(t, d)
 	wantDelta := map[string]int{
-		"inject|confirmed":        3,
-		"inject|false_positive":   1,
-		"holdout|confirmed":       1,
-		"holdout|false_positive":  3,
+		"inject|confirmed":       3,
+		"inject|false_positive":  1,
+		"holdout|confirmed":      1,
+		"holdout|false_positive": 3,
 	}
 	for k, want := range wantDelta {
 		if got := corpusAfter[k] - corpusBefore[k]; got != want {
