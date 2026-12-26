@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"strconv"
@@ -161,7 +162,7 @@ func (s *sink) run() {
 			if statOK && actual == safe {
 				truncated = true
 			} else {
-				truncated = f.Truncate(safe) == nil
+				truncated = truncateArchive(s.root, shardName(day, shard), f, safe) == nil
 			}
 		}
 		if !truncated {
@@ -175,12 +176,6 @@ func (s *sink) run() {
 		flushed = sz
 		bw = bufio.NewWriterSize(file, sinkBufferSize)
 		pending, pendingSize = nil, 0
-	}
-	shardName := func(d string, idx int) string {
-		if idx == 0 {
-			return "transitions-" + d + ".jsonl"
-		}
-		return fmt.Sprintf("transitions-%s-%d.jsonl", d, idx)
 	}
 	highestExistingShard := func(d string) (int, bool) {
 		dir, err := s.root.Open(".")
@@ -329,7 +324,7 @@ func (s *sink) run() {
 			n, err := f.Write(line)
 			if err != nil || n != len(line) {
 				s.dropped.Add(1)
-				if f.Truncate(flushed) != nil {
+				if truncateArchive(s.root, shardName(day, shard), f, flushed) != nil {
 					badDay = day
 				}
 				reset()
@@ -371,6 +366,14 @@ func (s *sink) run() {
 			flush()
 		}
 	}
+}
+
+// shardName is the archive file name for day d and shard index idx.
+func shardName(d string, idx int) string {
+	if idx == 0 {
+		return "transitions-" + d + ".jsonl"
+	}
+	return fmt.Sprintf("transitions-%s-%d.jsonl", d, idx)
 }
 
 // openArchive opens name in root for appending, readable by its owner only,
@@ -442,7 +445,7 @@ func trimIncompleteArchiveTail(root *os.Root, name string, f *os.File, opened os
 		return 0, fmt.Errorf("jepa: %s changed while its tail was checked", name)
 	}
 	var last [1]byte
-	if _, err := rf.ReadAt(last[:], size-1); err != nil {
+	if err := readAtFull(rf, last[:], size-1); err != nil {
 		return 0, err
 	}
 	if last[0] == '\n' {
@@ -456,7 +459,7 @@ func trimIncompleteArchiveTail(root *os.Root, name string, f *os.File, opened os
 			start = 0
 		}
 		buf := make([]byte, end-start)
-		if _, err := rf.ReadAt(buf, start); err != nil {
+		if err := readAtFull(rf, buf, start); err != nil {
 			return 0, err
 		}
 		for i := len(buf) - 1; i >= 0; i-- {
@@ -470,8 +473,21 @@ func trimIncompleteArchiveTail(root *os.Root, name string, f *os.File, opened os
 		}
 		end = start
 	}
-	if err := f.Truncate(safe); err != nil {
+	if err := truncateArchive(root, name, f, safe); err != nil {
 		return 0, err
 	}
 	return safe, nil
+}
+
+// readAtFull reads len(p) bytes at off, accepting io.EOF when the full slice
+// was populated at the exact end of the file per the io.ReaderAt contract.
+func readAtFull(r io.ReaderAt, p []byte, off int64) error {
+	n, err := r.ReadAt(p, off)
+	if err != nil && !(errors.Is(err, io.EOF) && n == len(p)) {
+		return err
+	}
+	if n != len(p) {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
 }
