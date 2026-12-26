@@ -113,6 +113,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
+- **A command that is stopped as it starts no longer goes on without its launcher.** `artex-exec-wrap` listened for SIGTERM only after it had started the command, so a stop in the first milliseconds ended the launcher alone and left the command of `Bash`, or the interpreter of `py_exec`, running in the container. It now listens before the start and stops the command as soon as it runs. The change needs a rebuilt worker image.
+
 - **A finished worker no longer leaves a slot idle until the next heartbeat.** In quiet mode the planner skipped the round after a finished worker as long as another one was running, so a free worker could wait up to 10 minutes. The round now runs when a worker is free and no intent is ready for it, or when the finished intent recorded a new fact or finding.
 
 - **Compaction summaries are no longer cut off by the reasoning of the model.** Without a maximum of output tokens in the profile, compaction asked for 1,500, which a model that thinks by default spent before it wrote the summary. The default is now 8,192, at most a quarter of the context window when that is known. A maximum set in the profile is used as before.
