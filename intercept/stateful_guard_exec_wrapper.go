@@ -335,6 +335,23 @@ func ansiCEscape(s string) (string, int) {
 		n, end := number(0, 3, 8)
 		return string([]byte{byte(n)}), end
 	case 'x':
+		if strings.HasPrefix(s, "x{") {
+			// bash takes every hex digit after \x{ and keeps the low byte; with
+			// no digit it is a NUL.
+			var b byte
+			end := 2
+			for ; end < len(s); end++ {
+				d, err := strconv.ParseUint(s[end:end+1], 16, 8)
+				if err != nil {
+					break
+				}
+				b = b<<4 | byte(d)
+			}
+			if end < len(s) && s[end] == '}' {
+				end++
+			}
+			return string([]byte{b}), end
+		}
 		if n, end := number(1, 2, 16); end > 1 {
 			return string([]byte{byte(n)}), end
 		}
