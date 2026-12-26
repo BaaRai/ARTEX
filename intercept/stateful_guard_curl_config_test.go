@@ -1,0 +1,139 @@
+package intercept
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+)
+
+// curl reads options from a config file, and the file can carry the method
+// and the body (request = "POST" plus data = "x=1"), so a command line that
+// only names the file sends a mutation the flag patterns never see. curl
+// also accepts unambiguous abbreviations of its long options (--conf, --jso,
+// --upload) and, since 8.3, --expand- forms of the body and method options
+// (--expand-data, --expand-json, --expand-request). None of those spellings
+// matched the literal --config, --json, --upload-file or --data patterns, so
+// they classified as read-only: no baseline gate, no mutation lease, and the
+// mutation itself was recorded as the baseline. wget has the same two
+// channels: --config names a wgetrc that can set post_data, -e/--execute
+// sets one wgetrc command inline, and its long options abbreviate too
+// (--post-d, --meth=POST).
+func TestClassifyHTTPActionCurlConfigAndAbbreviatedOptions(t *testing.T) {
+	cases := []struct {
+		command  string
+		mutating bool
+	}{
+		// Config file, every spelling curl accepts.
+		{`curl -K /tmp/cfg https://target.lab.local/api`, true},
+		{`curl --config /tmp/cfg https://target.lab.local/api`, true},
+		{`curl --config=/tmp/cfg https://target.lab.local/api`, true},
+		{`curl --conf /tmp/cfg https://target.lab.local/api`, true},
+		{`curl --confi /tmp/cfg https://target.lab.local/api`, true},
+		{`curl -K/tmp/cfg https://target.lab.local/api`, true},
+		{`curl -sK /tmp/cfg https://target.lab.local/api`, true},
+		{`curl -sK/tmp/cfg https://target.lab.local/api`, true},
+		{`curl -aK /tmp/cfg https://target.lab.local/api`, true},
+		{`curlie -K /tmp/cfg https://target.lab.local/api`, true},
+		{`curl -K "$CFG" https://target.lab.local/api`, true},
+		{`curl --config "$CFG" https://target.lab.local/api`, true},
+		{`curl --expand-config /tmp/cfg https://target.lab.local/api`, true},
+		// Abbreviated body options.
+		{`curl --js '{"x":1}' https://target.lab.local/api`, true},
+		{`curl --jso '{"x":1}' https://target.lab.local/api`, true},
+		{`curl --up /tmp/payload https://target.lab.local/upload`, true},
+		{`curl --upload /tmp/payload https://target.lab.local/upload`, true},
+		{`curl --upload-f /tmp/payload https://target.lab.local/upload`, true},
+		// Expand forms of the body and method options.
+		{`curl --expand-data 'x=1' https://target.lab.local/api`, true},
+		{`curl --expand-data-binary 'x=1' https://target.lab.local/api`, true},
+		{`curl --expand-data-urlencode 'x=1' https://target.lab.local/api`, true},
+		{`curl --expand-json '{"x":1}' https://target.lab.local/api`, true},
+		{`curl --expand-form 'f=v' https://target.lab.local/api`, true},
+		{`curl --expand-form-string 'f=v' https://target.lab.local/api`, true},
+		{`curl --expand-upload-file /tmp/payload https://target.lab.local/upload`, true},
+		{`curl --expand-request POST https://target.lab.local/api`, true},
+		{`curl -K- https://target.lab.local/api`, true},
+		{`curl --config="$CFG" https://target.lab.local/api`, true},
+		// wget: config file, inline wgetrc command, abbreviated options.
+		{`wget -qO- --config=/tmp/wgetrc https://target.lab.local/api`, true},
+		{`wget -qO- --config /tmp/wgetrc https://target.lab.local/api`, true},
+		{`wget -qO- --conf=/tmp/wgetrc https://target.lab.local/api`, true},
+		{`wget -qO- -e 'post_data = x=1' https://target.lab.local/api`, true},
+		{`wget -qO- --execute 'method = POST' https://target.lab.local/api`, true},
+		{`wget -qO- --exec 'post_file = /tmp/payload' https://target.lab.local/api`, true},
+		{`wget -qO- --post-d 'x=1' https://target.lab.local/api`, true},
+		{`wget -qO- --post-f=/tmp/payload https://target.lab.local/api`, true},
+		{`wget -qO- --method=POST --body-d 'x=1' https://target.lab.local/api`, true},
+		{`wget -qO- --me=POST https://target.lab.local/api`, true},
+		{`wget -qO- --meth=POST https://target.lab.local/api`, true},
+		{`wget -qO- -epost_data=x=1 https://target.lab.local/api`, true},
+		{`wget -qe 'post_data = x=1' -O- https://target.lab.local/api`, true},
+		// Read-only forms stay read-only.
+		{`curl -s https://target.lab.local/`, false},
+		{`curl -s --trace-config time https://target.lab.local/`, false},
+		{`curl -s -H 'X-Note: --config' https://target.lab.local/`, false},
+		{`curl -s https://target.lab.local/--config`, false},
+		{`curl -s -- --config /tmp/cfg https://target.lab.local/`, false},
+		{`curl -oK https://target.lab.local/`, false},
+		{`curl -s --expand-url https://target.lab.local/`, false},
+		{`curl -s --expand-header 'X-A: b' https://target.lab.local/`, false},
+		// Ambiguous abbreviations are rejected by curl and send nothing:
+		// --con could be --connect-timeout, --j could be
+		// --junk-session-cookies.
+		{`curl --con /tmp/cfg https://target.lab.local/`, false},
+		{`curl --j '{"x":1}' https://target.lab.local/`, false},
+		{`wget -qO- https://target.lab.local/`, false},
+		{`wget -qO- -e robots=off https://target.lab.local/`, false},
+		{`wget -qO- --execute 'method = GET' https://target.lab.local/`, false},
+		{`curl -s --expand-request GET https://target.lab.local/`, false},
+		{`wget -qO- --me=GET https://target.lab.local/`, false},
+	}
+	for _, c := range cases {
+		input, _ := json.Marshal(map[string]string{"command": c.command})
+		hosts, mutating := ClassifyHTTPAction("Bash", input, "", "")
+		if len(hosts) != 1 || hosts[0] != "target.lab.local" {
+			t.Errorf("%s: hosts = %v, want [target.lab.local]", c.command, hosts)
+		}
+		if mutating != c.mutating {
+			t.Errorf("%s: mutating = %v, want %v", c.command, mutating, c.mutating)
+		}
+	}
+}
+
+// The same spellings reached through a script argv list, a find -exec child
+// and an unparseable command still fail closed, while --config on a program
+// that is not an HTTP client sends nothing.
+func TestClassifyHTTPActionCurlConfigThroughWrappers(t *testing.T) {
+	cases := []struct {
+		command  string
+		mutating bool
+	}{
+		{`python3 -c 'import subprocess; subprocess.run(["curl", "-K", "/tmp/cfg", "https://target.lab.local/api"])'`, true},
+		{`find /tmp -exec curl -K /tmp/cfg https://target.lab.local/api \;`, true},
+		{`grep --config https://target.lab.local/ /tmp/notes`, false},
+		// Unparseable shell falls back to the command text and fails closed.
+		{`curl -K /tmp/cfg https://target.lab.local/api '`, true},
+	}
+	for _, c := range cases {
+		input, _ := json.Marshal(map[string]string{"command": c.command})
+		_, mutating := ClassifyHTTPAction("Bash", input, "", "")
+		if mutating != c.mutating {
+			t.Errorf("%s: mutating = %v, want %v", c.command, mutating, c.mutating)
+		}
+	}
+}
+
+// A config-file POST is refused for a missing baseline instead of being
+// recorded as the read-only baseline for the host.
+func TestStatefulGuardRefusesCurlConfigWithoutBaseline(t *testing.T) {
+	g := NewStatefulTargetGuard()
+	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 1)
+	input := json.RawMessage(`{"command":"curl -K /tmp/cfg https://target.lab.local/api"}`)
+	if err := CheckStatefulTool(ctx, "Bash", input, "", ""); err == nil {
+		t.Fatal("a curl config-file request was allowed with no baseline")
+	}
+	RecordStatefulReadOnly(ctx, "Bash", input, "", "")
+	if g.HasBaseline("task-1", "target.lab.local") {
+		t.Fatal("a curl config-file request was recorded as the read-only baseline")
+	}
+}

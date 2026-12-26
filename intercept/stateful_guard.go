@@ -1439,6 +1439,12 @@ func commandMatchesMutatingHTTP(prog string, rest []callWord, shallow string, st
 		if (p == "curl" || p == "curlie") && curlShortBodyRe.MatchString(shallow) {
 			return true
 		}
+		// A config file, an abbreviated long option and a curl --expand-
+		// form send the same mutating request under spellings the literal
+		// patterns above do not match.
+		if configFileOrAbbreviatedOptionMutating(p, rest) {
+			return true
+		}
 		return false
 	}
 	if isScriptInterpreter(p) {
@@ -1670,7 +1676,7 @@ func isCommandWrapperName(prog string) bool {
 }
 
 func scriptPayloadMatchesMutatingHTTP(prog, payload string, depth int) bool {
-	if mutatingScriptCallRe.MatchString(payload) || oneLinerNamesMutatingCall(payload) || curlShortBodyRe.MatchString(payload) {
+	if mutatingScriptCallRe.MatchString(payload) || oneLinerNamesMutatingCall(payload) || curlShortBodyRe.MatchString(payload) || configFileTextMutating(payload) {
 		return true
 	}
 	if depth >= 3 {
@@ -1749,6 +1755,7 @@ func textMatchesMutatingHTTP(text string) bool {
 		mutatingRawRequestLineRe.MatchString(text) ||
 		mutatingBodyFlagRe.MatchString(text) ||
 		curlShortBodyRe.MatchString(text) ||
+		configFileTextMutating(text) ||
 		mutatingScriptCallRe.MatchString(text) ||
 		oneLinerNamesMutatingCall(text) ||
 		httpieMutatingRe.MatchString(text)
