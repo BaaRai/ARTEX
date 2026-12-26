@@ -1,0 +1,41 @@
+package server
+
+import (
+	"net/http"
+	"strings"
+)
+
+// goalExcerptRunes is how much of a goal GET /api/tasks?goal=excerpt carries per
+// task: more than a table cell shows, and small next to goals of thousands of
+// characters.
+const goalExcerptRunes = 300
+
+// excerptGoal cuts the DTO's goal to goalExcerptRunes. A cut goal ends in "…"
+// and sets goal_truncated, so no reader can take it for the whole text;
+// GET /api/tasks/{id} has the full goal.
+func excerptGoal(dto *TaskDTO) {
+	n := 0
+	for i := range dto.Goal {
+		if n == goalExcerptRunes {
+			dto.Goal = dto.Goal[:i] + "…"
+			dto.GoalTruncated = true
+			return
+		}
+		n++
+	}
+}
+
+// searchTaskGoals handles GET /api/tasks/search?q=: the ids of the tasks whose
+// full goal contains q, ignoring case. It serves clients that list tasks with
+// goal excerpts; they match the other fields themselves.
+func (s *Server) searchTaskGoals(w http.ResponseWriter, r *http.Request) {
+	ids := []string{}
+	if q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q"))); q != "" {
+		for _, t := range s.m.List() {
+			if strings.Contains(strings.ToLower(t.Goal), q) {
+				ids = append(ids, t.ID)
+			}
+		}
+	}
+	writeJSON(w, 200, map[string]any{"ids": ids})
+}

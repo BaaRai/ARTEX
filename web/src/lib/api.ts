@@ -431,11 +431,17 @@ export const api = {
     post<{ ok: boolean }>("/auth/change-password", { old_password: oldPassword, new_password: newPassword }),
 
   // ---- tasks ----
+  // A long goal is an excerpt here (goal_truncated); task() has the full text.
   tasks: (companyId: number | null = null) =>
-    get<{ tasks: Task[]; active: string }>(`/tasks${companyId ? `?company=${companyId}` : ""}`).then((r) => ({
-      tasks: arr(r.tasks),
-      active: r.active ?? "",
-    })),
+    get<{ tasks: Task[]; active: string }>(`/tasks?goal=excerpt${companyId ? `&company=${companyId}` : ""}`).then(
+      (r) => ({
+        tasks: arr(r.tasks),
+        active: r.active ?? "",
+      }),
+    ),
+  // IDs of the tasks whose full goal contains the query, ignoring case.
+  searchTaskGoals: (query: string, signal?: AbortSignal) =>
+    http<{ ids: string[] | null }>(`/tasks/search?q=${encodeURIComponent(query)}`, { signal }).then((r) => arr(r.ids)),
   task: (id: string) => get<Task>(`/tasks/${encodeURIComponent(id)}`),
   createTask: (input: {
     name?: string;

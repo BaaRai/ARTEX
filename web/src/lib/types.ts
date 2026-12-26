@@ -15,6 +15,7 @@ export interface Task {
   pinned_at?: string | null;
   description: string;
   goal: string;
+  goal_truncated?: boolean; // task list only: goal is an excerpt ending in "…"; api.task has the full text
   status: TaskStatus;
   created_at: string;
   created_unix?: number; // created_at as unix seconds (run-duration calc)

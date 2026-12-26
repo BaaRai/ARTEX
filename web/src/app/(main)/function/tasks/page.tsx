@@ -128,6 +128,7 @@ import { formatBytes, formatTokens } from "@/lib/format";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { setVisibleInterval } from "@/lib/polling";
 import { type SortDirection, useStoredSortPreference } from "@/lib/sort-preference";
+import { GOAL_HOVER_DELAY_MS, loadFullGoal, matchesTaskSearch, NO_TASK_SEARCH, startTaskSearch } from "@/lib/task-list";
 import type {
   Company,
   CoverageProfile,
@@ -344,8 +345,22 @@ export default function TasksPage() {
     );
   }, [categoryFilter, filtersHydrated, statusFilter]);
 
+  // The list has only excerpts of long goals, so the server searches the goals.
+  // Until its answer is here, the rows of the previous search stay.
+  const [search, setSearch] = React.useState(NO_TASK_SEARCH);
+  React.useEffect(
+    () =>
+      startTaskSearch(query, tasks, api.searchTaskGoals, setSearch, (error, partial) => {
+        // A failed repeat after a list refresh keeps the good result.
+        setSearch((current) => (current.query === partial.query ? current : partial));
+        toast.error(t("Search failed: {error}. Please retype and try again.", { error: error.message }), {
+          id: "task-goal-search",
+        });
+      }),
+    [query, tasks],
+  );
+
   const filtered = React.useMemo(() => {
-    const q = query.trim().toLowerCase();
     return tasks.filter((t) => {
       if (statusFilter !== "all" && t.status !== statusFilter) return false;
       if (categoryFilter === UNCATEGORIZED_VALUE && t.category_id != null) return false;
@@ -355,16 +370,9 @@ export default function TasksPage() {
         String(t.category_id) !== categoryFilter
       )
         return false;
-      if (!q) return true;
-      return (
-        (t.name ?? "").toLowerCase().includes(q) ||
-        (t.category_name ?? "").toLowerCase().includes(q) ||
-        t.description.toLowerCase().includes(q) ||
-        t.goal.toLowerCase().includes(q) ||
-        t.id.toLowerCase().includes(q)
-      );
+      return matchesTaskSearch(t, search);
     });
-  }, [tasks, query, statusFilter, categoryFilter]);
+  }, [tasks, search, statusFilter, categoryFilter]);
 
   const sortNowSec = sortField === "duration" ? nowSec : 0;
   const ordered = React.useMemo(() => {
@@ -1180,6 +1188,38 @@ function ConcurrencySettingsDialog() {
   );
 }
 
+// GoalCell shows the start of the goal and has all of it as tooltip and for copying.
+// The full text of a long goal is loaded when the pointer rests on the cell; until
+// then, and if that fails, the text ends in "…".
+function GoalCell({ task }: { task: Task }) {
+  const [loaded, setLoaded] = React.useState({ excerpt: "", goal: "" });
+  const timer = React.useRef<ReturnType<typeof setTimeout>>(undefined);
+  const stop = () => clearTimeout(timer.current);
+  React.useEffect(() => () => clearTimeout(timer.current), []);
+  const loadSoon = () => {
+    if (!task.goal_truncated) return;
+    stop();
+    timer.current = setTimeout(() => {
+      loadFullGoal(task, api.task)
+        .then((goal) => setLoaded({ excerpt: task.goal, goal }))
+        .catch(() => {
+          // The excerpt stays; the next hover tries again.
+        });
+    }, GOAL_HOVER_DELAY_MS);
+  };
+  const goal = loaded.excerpt === task.goal ? loaded.goal : task.goal;
+  return (
+    <TableCell
+      className="max-w-40 truncate text-muted-foreground"
+      title={goal}
+      onMouseEnter={loadSoon}
+      onMouseLeave={stop}
+    >
+      {goal}
+    </TableCell>
+  );
+}
+
 // TaskRow renders one row of the task table. Memoized so the per-second duration tick and
 // the POLL_MS list refresh only re-render the rows whose data actually moved — a table page
 // is 20 rows × (StatusBadge + Link + a Radix AlertDialog tree), far too heavy to rebuild
@@ -1233,9 +1273,7 @@ const TaskRow = React.memo(function TaskRow({
           {task.description}
         </Link>
       </TableCell>
-      <TableCell className="max-w-40 truncate text-muted-foreground" title={task.goal}>
-        {task.goal}
-      </TableCell>
+      <GoalCell task={task} />
       <TableCell>
         <StatusBadge domain="task" value={task.status} dot />
       </TableCell>
