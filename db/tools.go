@@ -54,6 +54,31 @@ func (d *DB) AddAgentToToolBinding(agentKey string, keys []string) error {
 	return nil
 }
 
+// AddAgentToToolBindingWithSetting adds an agent key to the given tools' `agents`
+// arrays and records the migration completion flag in one transaction. If either
+// part fails, both roll back so a retry cannot leave bindings applied without the
+// flag (which would make a later startup overwrite an operator unbind).
+func (d *DB) AddAgentToToolBindingWithSetting(agentKey string, keys []string, settingKey, settingValue string) error {
+	tx, err := d.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	for _, k := range keys {
+		if _, err := tx.Exec(`UPDATE tools SET agents = agents || to_jsonb($1::text) WHERE key=$2 AND NOT (agents ? $1)`, agentKey, k); err != nil {
+			return err
+		}
+	}
+	value, err := sealSetting(settingKey, settingValue)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(insertSettings+"($1, $2)"+updateSettings, settingKey, value); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // RemoveAgentFromToolBindings strips an agent key from every tool's `agents`
 // JSONB array — called when a custom agent is deleted so no tool keeps a dangling
 // binding. Uses jsonb `-` (remove array element) guarded by `?` (membership).

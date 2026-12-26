@@ -1197,12 +1197,9 @@ func (s *Server) seedMainAgentTaskCredentialBindings() {
 	if v == "true" {
 		return
 	}
-	if err := s.m.pg.AddAgentToToolBinding("mainagent", []string{"save_task_credential", "list_task_credentials"}); err != nil {
+	if err := s.m.pg.AddAgentToToolBindingWithSetting("mainagent", []string{"save_task_credential", "list_task_credentials"}, flag, "true"); err != nil {
 		log.Printf("[mainagent] task-credential default binding failed: %v", err)
 		return // flag not set; retried on next startup
-	}
-	if err := s.m.pg.SetSetting(flag, "true"); err != nil {
-		log.Printf("[mainagent] task-credential binding flag save failed: %v", err)
 	}
 }
 
