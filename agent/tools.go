@@ -1658,6 +1658,9 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 			if createdAny && t.resumeTask != nil {
 				t.resumeTask()
 			}
+			if createdAny {
+				t.ts.WakeWorkers()
+			}
 
 			if !batch { // single: keep the original return
 				if e, bad := errs["0"]; bad {

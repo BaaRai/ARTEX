@@ -21,6 +21,7 @@ type DeferredInfo struct {
 	DNSLogGuidance           string            // code-owned global callback policy, independent of skills
 	SSRFVerificationGuidance string            // operator-configured verification destination, independent of skills
 	FindingGuidance          string            // derived from the final permitted tools, including DB overrides
+	BuiltinNote              string            // how to use deferred built-in tools ("" when none is deferred)
 	SkillIndex               string            // names-only skill index for the system prompt ("" when no skills)
 	Deferred                 []string          // all MCP tool names (schema withheld)
 	GlobalNames              []string          // MCP names to list in the system-prompt block
@@ -88,8 +89,10 @@ func AugmentTools(ctx context.Context, agentKey string, base []actool.CoreTool) 
 		out = resolve(ctx, agentKey, out)
 	}
 	out = filterRunTools(ctx, out)
-	// Tool RAG (off by default): lexical projection of the bound list; only removes.
-	out = applyToolRAG(ctx, agentKey, out, def.Deferred, bm25Score)
+	if !deferBuiltinTools(agentKey, out, &def) {
+		// Tool RAG (off by default): lexical projection of the bound list; only removes.
+		out = applyToolRAG(ctx, agentKey, out, def.Deferred, bm25Score)
+	}
 	out, def.FindingGuidance = findingWorkflowTools(agentKey, out)
 	def.DNSLogGuidance = dnslogGuidance
 	for i, t := range out {
