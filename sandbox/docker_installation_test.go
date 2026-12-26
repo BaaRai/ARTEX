@@ -198,6 +198,10 @@ func TestUnlabelledWorkerIsKeptAndNotListed(t *testing.T) {
 			})
 			return
 		}
+		if r.Method+" "+r.URL.Path == "GET /containers/old-worker/json" {
+			_, _ = w.Write([]byte("{}"))
+			return
+		}
 		f.ServeHTTP(w, r)
 	}), "")
 	b.installID = testInstallation
