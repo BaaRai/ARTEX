@@ -34,6 +34,7 @@ jobs:
       shell: ${{ steps.filter.outputs.shell }}
       helm: ${{ steps.filter.outputs.helm }}
       jepa: ${{ steps.filter.outputs.jepa }}
+      docker: ${{ steps.filter.outputs.docker }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event_name == 'push'
@@ -85,6 +86,16 @@ jobs:
               - 'CHANGELOG.md'
               - '.github/**'
               - added: '**'
+            # Compose files, images and the deployment test scripts. The live
+            # platform runs live in docker-platforms.yml; this job is the fast
+            # config-matrix gate.
+            docker:
+              - 'docker-compose*.y*ml'
+              - 'Dockerfile*'
+              - 'egress-guard/**'
+              - 'docs/PLATFORMS.md'
+              - 'scripts/test-compose-config.sh'
+              - 'scripts/test-docker-live.sh'
 
   # Two open pull requests can each add the next migration number and pass
   # their own contiguous-version test. The duplicate is only visible once both
@@ -333,7 +344,7 @@ jobs:
       # shellcheck is preinstalled on the ubuntu runners. -S warning: the scripts
       # currently have only info-level notes (intentional A && B || C chains in
       # update.sh, an unquoted glob in backup.sh's prune), so fail on warnings.
-      - run: shellcheck -S warning install.sh update.sh start.sh build.sh scripts/backup.sh scripts/test-backup-env.sh scripts/check-migration-overlap.sh scripts/rotate-secrets.sh scripts/test-rotate-secrets.sh scripts/verify.sh reset-password.sh scripts/extract-changelog-section.sh scripts/test-extract-changelog-section.sh .github/scripts/bot.sh scripts/test-bot-context.sh scripts/test-bot-mention.sh scripts/test-start-sh.sh scripts/test-docker-sock.sh scripts/test-runner-token.sh scripts/test-verify.sh scripts/test-build-packaging.sh deploy/helm/test/check.sh deploy/helm/test/e2e-k3d.sh scripts/test-reset-password.sh
+      - run: shellcheck -S warning install.sh update.sh start.sh build.sh scripts/backup.sh scripts/test-backup-env.sh scripts/check-migration-overlap.sh scripts/rotate-secrets.sh scripts/test-rotate-secrets.sh scripts/verify.sh reset-password.sh scripts/extract-changelog-section.sh scripts/test-extract-changelog-section.sh .github/scripts/bot.sh scripts/test-bot-context.sh scripts/test-bot-mention.sh scripts/test-start-sh.sh scripts/test-docker-sock.sh scripts/test-runner-token.sh scripts/test-verify.sh scripts/test-build-packaging.sh scripts/test-compose-config.sh scripts/test-docker-live.sh deploy/helm/test/check.sh deploy/helm/test/e2e-k3d.sh scripts/test-reset-password.sh
       - run: bash scripts/test-verify.sh
       - run: bash scripts/test-backup-env.sh
       - run: bash scripts/test-rotate-secrets.sh
@@ -352,6 +363,19 @@ jobs:
       # footer names the mention, so a quote reply or a reply by email used to
       # get an answer to a question nobody asked.
       - run: bash scripts/test-bot-mention.sh
+
+  # Every documented Compose file combination must resolve to the intended
+  # topology: mount types per overlay, the docker.sock boundary, internal
+  # networks, healthchecks and the runner/panel storage consistency check.
+  # Needs no daemon — `compose config` does the work. Live deployment runs are
+  # in docker-platforms.yml.
+  docker-compose:
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.docker == 'true') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: bash scripts/test-compose-config.sh
 
   # The Helm chart without a cluster (deploy/helm/test/check.sh): lint, render
   # and schema checks for each supported Kubernetes minor, the inputs the chart

@@ -22,6 +22,10 @@
 # This overlay swaps those three host bind mounts for Docker-managed named
 # volumes, which live inside the Docker VM's own filesystem where the server's
 # chown/chmod take effect, so isolation stays ENABLED (no -dev-insecure-no-isolation).
+#
+# The runner's task/audit mounts use volume subpaths, which require Docker
+# Engine 26+ and Compose 2.26+ (current Docker Desktop and OrbStack qualify).
+# See docs/PLATFORMS.md for the support matrix.
 # The default docker-compose.yml is left untouched, so native-Linux installs,
 # where host bind mounts work, keep their ./data, ./keys and ./skills directories.
 #
@@ -31,6 +35,23 @@
 #   docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp artex:/app/data ./data
 #   docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp ./skills/. artex:/app/skills
 services:
+  # Docker requires volume subpaths to exist before the runner can mount them.
+  # Reuse the base file's pinned postgres image for this one-shot, networkless setup.
+  artex-data-init:
+    image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["mkdir -p /data/tasks /data/egress-audit"]
+    user: "0:0"
+    read_only: true
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - ALL
+    network_mode: none
+    volumes:
+      - data:/data
+    restart: "no"
+
   artex:
     # The base file already passes ARTEX_FRAME_ANCESTORS into the artex
     # service, but the overlay is also used on its own in the desktop flow;
@@ -46,9 +67,34 @@ services:
       - skills:/app/skills
 
   artex-runner:
+    depends_on:
+      artex-data-init:
+        condition: service_completed_successfully
     # The runner shares the panel's skills volume read-only into every worker.
     volumes:
       - skills:/app/skills:ro
+      # The panel's task and audit dirs live in the `data` named volume, not in
+      # host ./data. Mount the same volume's subdirectories so the runner's
+      # /app/data/tasks and /app/data/egress-audit are the SAME storage the
+      # panel writes to — a plain ./data bind here would give sandboxed workers
+      # an empty workspace. Requires Docker Engine 26+ / Compose 2.26+.
+      - type: volume
+        source: data
+        target: /app/data/tasks
+        volume:
+          subpath: tasks
+      - type: volume
+        source: data
+        target: /app/data/egress-audit
+        volume:
+          subpath: egress-audit
+    environment:
+      # Daemon-side paths of the named volumes (valid inside the Docker VM on
+      # Docker Desktop and OrbStack), used to bind task workspaces into workers
+      # and to refuse extra binds that resolve into the key volume.
+      ARTEX_HOST_WORKSPACE_ROOT: ${ARTEX_HOST_WORKSPACE_ROOT:-/var/lib/docker/volumes/${COMPOSE_PROJECT_NAME}_data/_data/tasks}
+      ARTEX_HOST_AUDIT_ROOT: ${ARTEX_HOST_AUDIT_ROOT:-/var/lib/docker/volumes/${COMPOSE_PROJECT_NAME}_data/_data/egress-audit}
+      ARTEX_HOST_KEYS_ROOT: ${ARTEX_HOST_KEYS_ROOT:-/var/lib/docker/volumes/${COMPOSE_PROJECT_NAME}_keys/_data}
 
 volumes:
   data:

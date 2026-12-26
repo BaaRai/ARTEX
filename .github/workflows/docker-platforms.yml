@@ -1,0 +1,52 @@
+name: docker-platforms
+
+# Live deployment regression runs (PR-DK-07). The fast config-matrix gate for
+# pull requests is the `docker-compose` job in ci.yml; this workflow builds the
+# real images and brings the stack up on each architecture CI can host.
+#
+# Platforms that need dedicated hardware or a desktop OS — macOS Docker
+# Desktop, Windows/WSL2, SELinux enforcing hosts, OrbStack — are verified by
+# running scripts/test-docker-live.sh by hand; see docs/PLATFORMS.md. A green
+# run here means "deployment works", not "tasks work": first-task execution
+# needs LLM credentials and is not automated.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'docker-compose*.y*ml'
+      - 'Dockerfile*'
+      - 'egress-guard/**'
+      - 'scripts/test-docker-live.sh'
+      - '.github/workflows/docker-platforms.yml'
+  pull_request:
+    paths:
+      - 'docker-compose*.y*ml'
+      - 'Dockerfile*'
+      - 'egress-guard/**'
+      - 'scripts/test-docker-live.sh'
+      - '.github/workflows/docker-platforms.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  linux-amd64:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: live deployment smoke (bind mounts)
+        run: bash scripts/test-docker-live.sh
+
+  linux-arm64:
+    # Native ARM64 runner: the images must build AND execute, not merely
+    # cross-compile. If the repository cannot use arm64 hosted runners this
+    # job fails visibly rather than silently skipping the architecture.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: live deployment smoke (bind mounts, arm64)
+        run: bash scripts/test-docker-live.sh
