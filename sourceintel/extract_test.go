@@ -759,3 +759,36 @@ func f() { http.HandleFunc("/wrong-sibling", h) }
 		}
 	}
 }
+
+func TestExtractGoRoutesMiddlewareWrappedHandlers(t *testing.T) {
+	root := t.TempDir()
+	writeFixture(t, root, "routes.go", `package main
+import (
+	"os/exec"
+	"github.com/gin-gonic/gin"
+)
+func register(r *gin.Engine, s *Server) {
+	r.POST("/exec", auth(s.execCmd, "admin"))
+	r.POST("/run", auth(func(c *gin.Context) { exec.Command("sh", "-c", c.Query("cmd")) }))
+	r.POST("/wrap", mw(func(c *gin.Context) { exec.Command(a, b) }))
+}
+`)
+	surf, err := ExtractDir(root, ExtractOptions{})
+	if err != nil {
+		t.Fatalf("ExtractDir: %v", err)
+	}
+	got := map[string]string{}
+	for _, rt := range surf.Routes {
+		got[rt.Path] = rt.Handler
+	}
+	want := map[string]string{
+		"/exec": `auth(s.execCmd, "admin")`,
+		"/run":  "inline",
+		"/wrap": "inline",
+	}
+	for path, wantH := range want {
+		if got[path] != wantH {
+			t.Errorf("route %s: got handler %q, want %q", path, got[path], wantH)
+		}
+	}
+}

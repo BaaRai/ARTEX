@@ -441,6 +441,7 @@ var (
 	rePHPActionRef = regexp.MustCompile(`["'](?:\w*\\)*(\w+)@(\w+)["']`)
 
 	reInlineHandler = regexp.MustCompile(`=>|\bfunction\b[^(]*\(`)
+	reGoInlineFunc  = regexp.MustCompile(`\bfunc\s*\(`)
 	// The object in front of the call that declares a route.
 	reRouteObject = regexp.MustCompile(`([\w$]+)\s*\.\s*\w+\s*\(\s*["'` + "`" + `]`)
 
@@ -732,16 +733,19 @@ func extractGoRoutes(relPath string, lines []string) []SourceRoute {
 		}
 		if m := reGoRouterVerb.FindStringSubmatch(line); m != nil {
 			rpath := normalizeRoutePath(m[2])
-			handler := lastArgument(line[strings.Index(line, m[0])+len(m[0]):])
-			if strings.HasPrefix(handler, "func(") {
+			rest := line[strings.Index(line, m[0])+len(m[0]):]
+			handler := lastArgument(rest)
+			if reGoInlineFunc.MatchString(handler) {
 				handler = "inline"
+			} else {
+				handler = inlineHandler(handler, rest)
 			}
 			routes = append(routes, SourceRoute{
 				Method:   normalizeHTTPMethod(m[1]),
 				Path:     rpath,
 				File:     relPath,
 				Line:     i + 1,
-				Handler:  extractLastHandlerArg(handler),
+				Handler:  handler,
 				AuthHint: classifyAuthHint(rpath, line),
 			})
 		}
