@@ -3077,5 +3077,20 @@
   "Reapply": "Volver a aplicar",
   "{label} is no longer the active entry, so nothing was changed. Activate it if you want to switch to it.": "{label} ya no es la entrada activa, así que no se cambió nada. Actívala si quieres cambiar a ella.",
   "That is the placeholder for a hidden saved value, not a proxy address.": "Ese es el marcador de un valor guardado oculto, no una dirección de proxy.",
-  "A proxy is saved (hidden). Type a new address to replace it, or Clear for a direct connection.": "Hay un proxy guardado (oculto). Escribe una dirección nueva para reemplazarlo, o Borrar para una conexión directa."
+  "A proxy is saved (hidden). Type a new address to replace it, or Clear for a direct connection.": "Hay un proxy guardado (oculto). Escribe una dirección nueva para reemplazarlo, o Borrar para una conexión directa.",
+  "Target reassessment": "Reevaluación del objetivo",
+  "Reassess now": "Reevaluar ahora",
+  "Requesting…": "Solicitando…",
+  "No reassessment requested yet.": "Aún no se ha solicitado una reevaluación.",
+  "Last requested {time}": "Última solicitud: {time}",
+  "New assets {count}": "Activos nuevos: {count}",
+  "Important endpoints {count}": "Endpoints importantes: {count}",
+  "Reopened cells {count}": "Celdas reabiertas: {count}",
+  "Selected {count}": "Seleccionados: {count}",
+  "No targets selected.": "No hay objetivos seleccionados.",
+  "{count} more candidate(s) were left out of this bounded pass.": "{count} candidato(s) más quedaron fuera de esta pasada acotada.",
+  "Reopened cell": "Celda reabierta",
+  "Target asset": "Activo objetivo",
+  "Previous state: {state}": "Estado anterior: {state}",
+  "Why: {reason}": "Motivo: {reason}"
 }

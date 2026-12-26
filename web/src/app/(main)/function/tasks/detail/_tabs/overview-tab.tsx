@@ -64,6 +64,7 @@ import {
   initialTaskInterceptRulesCardState,
   taskInterceptRulesCardReducer,
 } from "../_state/task-intercept-rules-card.reducer";
+import { TaskReassessmentCard } from "./task-reassessment-card";
 
 // Cache hit rate = cache read / input (InputTokens already includes the cache_read subset, so the ratio is 0–100%).
 function cacheHitRate(cacheRead: number, input: number): string {
@@ -806,6 +807,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
         </CardContent>
       </Card>
       <TaskInterceptRulesCard taskId={taskId} />
+      <TaskReassessmentCard taskId={taskId} />
       {task?.task_mode === "coverage" && frontier && (
         <Card>
           <CardHeader>

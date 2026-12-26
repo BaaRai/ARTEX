@@ -382,6 +382,39 @@ export interface CoverageFrontierReport {
   top_uncovered: FrontierCell[];
 }
 
+// ---- Target reassessment (/tasks/{id}/reassessment) ----
+export interface ReassessmentItem {
+  asset_id?: number;
+  type?: string;
+  surface: string;
+  url?: string;
+  domain?: string;
+  risk_area?: string;
+  actor?: string;
+  vector?: string;
+  action: "target_asset" | "reopen_cell" | string;
+  new?: boolean;
+  previous_state?: string;
+  reason: string;
+  priority: number;
+}
+
+export interface ReassessmentPlan {
+  task_id: number;
+  requested_at?: string;
+  baseline_at?: string;
+  mode?: string;
+  reason?: string;
+  new_assets: number;
+  important_endpoints: number;
+  reopened: number;
+  candidates: number;
+  omitted: number;
+  hint_id?: number;
+  goal_id?: number;
+  items: ReassessmentItem[];
+}
+
 // ---- Scoped fact observation metadata (fact payload observation_scope) ----
 export interface FactObservationScope {
   host?: string;
