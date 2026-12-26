@@ -376,20 +376,23 @@ def client(opt, code):
         sources, end = [read, conn], "timeout"
         while output.status is None:
             left = deadline - time.monotonic()
-            if left <= 0:
-                break
-            readable = select.select(sources, [], [], left if conn in sources else 0)[0]
+            if left <= 0 and conn in sources:
+                # Deadline expired while waiting on the interpreter: stop watching
+                # conn, but finish draining any output already buffered in read.
+                sources = [read]
+            timeout = left if conn in sources else 0
+            readable = select.select(sources, [], [], max(timeout, 0))[0]
             if conn in readable:
                 # The interpreter ended the request or is dead: all it wrote is in the pipe.
                 sources, end = [read], "died"
-            elif readable:
+            if read in readable:
                 chunk = os.read(read, 65536)
                 if not chunk:
                     end = "died"
                     break
                 output.feed(chunk)
-            elif conn not in sources:
-                break  # the pipe is empty
+            elif not readable:
+                break  # timed out or the pipe is empty
         if output.status is None:
             status[end] = True
             kill(conn)
