@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -32,8 +33,12 @@ func (s *Server) launchTask(t *Task, seedText string, seedFirstIntent, skipGoals
 	if !s.engine.beginTaskOperation(t.ID) {
 		return
 	}
-	s.seed(t, seedText)
-	s.fingerprintTaskAsync(t, seedText)
+	if target, ok := s.permittedSeedTarget(t, seedText); ok {
+		// Only a URL the text itself names is fetched, not one from an allow rule.
+		if s.seedRoot(t, target) && target.url != "" && strings.Contains(seedText, target.url) {
+			s.fingerprintTaskAsync(t, target.url)
+		}
+	}
 	if seedFirstIntent {
 		s.seedFirstIntent(t)
 	}
@@ -44,6 +49,77 @@ func (s *Server) launchTask(t *Task, seedText string, seedFirstIntent, skipGoals
 	if _, err := s.admitTask(t, "bootstrap"); err != nil {
 		log.Printf("[concurrency] task %s failed to start: %v", t.ID, err)
 	}
+}
+
+// permittedSeedTarget picks the root target of a new task: the best target in
+// text that the global and task intercept rules permit, else one that an exact
+// task allow rule names. A target the rules refuse is never picked.
+func (s *Server) permittedSeedTarget(t *Task, text string) (seedTarget, bool) {
+	candidates := s.seedCandidates(t, text)
+	var block, allow []db.AssetInterceptRule
+	if as := s.m.Assets(); as != nil {
+		taskID, _ := strconv.ParseInt(t.ID, 10, 64)
+		global, err := as.ListAssetInterceptRules()
+		if err == nil {
+			block, allow, err = as.TaskInterceptRulesSplit(taskID)
+		}
+		if err != nil {
+			log.Printf("[seed] task %s: could not read the intercept rules; no site created: %v", t.ID, err)
+			return seedTarget{}, false
+		}
+		block = append(block, global...)
+	}
+	target, ok := firstPermittedTarget(candidates, block, allow)
+	if !ok {
+		log.Printf("[seed] task %s: no permitted target host/IP in %q or the task allow rules; no site created (configure scope manually)", t.ID, text)
+	}
+	return target, ok
+}
+
+func firstPermittedTarget(candidates []seedTarget, block, allow []db.AssetInterceptRule) (seedTarget, bool) {
+	for _, c := range append(candidates, exactAllowTargets(allow)...) {
+		var domains, ips []string
+		if _, isIP := db.CanonicalInterceptIP(c.host); isIP {
+			ips = []string{c.host}
+		} else {
+			domains = []string{c.host}
+		}
+		// Block rules also see the root URL that would be stored; an allow rule
+		// has to match the URL as named.
+		named := cmp.Or(c.url, c.rootURL())
+		if _, _, denied := db.MatchAssetInterceptRules(block, domains, ips, []string{named, c.rootURL()}); denied {
+			continue
+		}
+		if db.EvaluateAssetGate(nil, allow, domains, ips, []string{named}).Allowed {
+			return c, true
+		}
+	}
+	return seedTarget{}, false
+}
+
+// exactAllowTargets returns the targets that enabled allow rules name exactly.
+func exactAllowTargets(allow []db.AssetInterceptRule) []seedTarget {
+	var out []seedTarget
+	for _, r := range allow {
+		if !r.Enabled {
+			continue
+		}
+		switch r.Kind {
+		case "exact_url":
+			if c := targetCandidates(r.Pattern, nil, false); len(c) > 0 && c[0].url != "" {
+				out = append(out, c[0])
+			}
+		case "exact_domain":
+			if d := db.CanonicalInterceptDomain(r.Pattern); d != "" {
+				out = append(out, seedTarget{"https", d, 443, ""})
+			}
+		case "exact_ip":
+			if ip, ok := db.CanonicalInterceptIP(r.Pattern); ok {
+				out = append(out, seedTarget{"http", ip, 80, ""})
+			}
+		}
+	}
+	return out
 }
 
 func (s *Server) startTaskEngine(t *Task) {

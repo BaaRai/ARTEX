@@ -763,13 +763,9 @@ func logFingerprintError(taskID, goalURL string, err error) {
 	log.Print(urlUserinfoRe.ReplaceAllString(fmt.Sprintf("[fingerprint] task %s (%q): %v", taskID, goalURL, err), "$1"))
 }
 
-func (s *Server) fingerprintTaskAsync(t *Task, seedText string) {
+func (s *Server) fingerprintTaskAsync(t *Task, urlStr string) {
 	if s == nil || t == nil || s.ctx.Err() != nil {
 		return
-	}
-	urlStr := firstGoalURL(seedText)
-	if urlStr == "" {
-		urlStr = firstGoalURL(t.Goal + " " + t.Description)
 	}
 	if urlStr == "" {
 		return
