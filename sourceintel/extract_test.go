@@ -771,6 +771,8 @@ func register(r *gin.Engine, s *Server) {
 	r.POST("/exec", auth(s.execCmd, "super-secret-token"))
 	r.POST("/raw", auth(s.handleV2, `+"`raw-api-key`"+`))
 	r.POST("/limit", rateLimit(s.execCmd, 8443, 3.14))
+	r.POST("/comment", auth(s.execCmd /* private-block-note */, "commented-secret")) // private-line-note
+	r.POST("/url", auth(s.execCmd, "https://internal.local/*not-a-comment*/"))
 	r.POST("/run", auth(func(c *gin.Context) { exec.Command("sh", "-c", c.Query("cmd")) }))
 	r.POST("/wrap", mw(func(c *gin.Context) { exec.Command(a, b) }))
 }
@@ -784,11 +786,13 @@ func register(r *gin.Engine, s *Server) {
 		got[rt.Path] = rt.Handler
 	}
 	want := map[string]string{
-		"/exec":  `auth(s.execCmd, "<redacted>")`,
-		"/raw":   "auth(s.handleV2, `<redacted>`)",
-		"/limit": `rateLimit(s.execCmd, <num>, <num>)`,
-		"/run":   "inline",
-		"/wrap":  "inline",
+		"/exec":    `auth(s.execCmd, "<redacted>")`,
+		"/raw":     "auth(s.handleV2, `<redacted>`)",
+		"/limit":   `rateLimit(s.execCmd, <num>, <num>)`,
+		"/comment": `auth(s.execCmd , "<redacted>")`,
+		"/url":     `auth(s.execCmd, "<redacted>")`,
+		"/run":     "inline",
+		"/wrap":    "inline",
 	}
 	for path, wantH := range want {
 		if got[path] != wantH {
@@ -799,10 +803,37 @@ func register(r *gin.Engine, s *Server) {
 	if err != nil {
 		t.Fatalf("json.Marshal(routes): %v", err)
 	}
-	for _, leaked := range []string{"super-secret-token", "raw-api-key", "8443", "3.14"} {
+	for _, leaked := range []string{
+		"super-secret-token",
+		"raw-api-key",
+		"8443",
+		"3.14",
+		"private-block-note",
+		"private-line-note",
+		"commented-secret",
+		"internal.local",
+		"not-a-comment",
+	} {
 		if strings.Contains(string(rawJSON), leaked) {
-			t.Errorf("exported route JSON leaked literal %q: %s", leaked, rawJSON)
+			t.Errorf("exported route JSON leaked %q: %s", leaked, rawJSON)
 		}
+	}
+
+	// Verify line comments, unclosed block comments, and token separation directly.
+	if gotLine := redactGoHandlerLiterals("auth(s.execCmd, // private-inline-note\ns.fallback)"); gotLine != "auth(s.execCmd, s.fallback)" {
+		t.Errorf("line comment stripping got %q, want %q", gotLine, "auth(s.execCmd, s.fallback)")
+	}
+	if gotUnclosed := redactGoHandlerLiterals("auth(s.execCmd /* unclosed-private-note"); gotUnclosed != "auth(s.execCmd" {
+		t.Errorf("unclosed block comment stripping got %q, want %q", gotUnclosed, "auth(s.execCmd")
+	}
+	if gotSep := redactGoHandlerLiterals("a/*note*/b"); gotSep != "a b" {
+		t.Errorf("block comment separator got %q, want %q", gotSep, "a b")
+	}
+	if gotPort := redactGoHandlerLiterals("limit(s.execCmd, /*port*/8443)"); gotPort != "limit(s.execCmd, <num>)" {
+		t.Errorf("comment before numeric literal got %q, want %q", gotPort, "limit(s.execCmd, <num>)")
+	}
+	if gotFuncInComment := redactGoHandlerLiterals("auth(s.execCmd /* func(x) */)"); strings.Contains(gotFuncInComment, "func(") {
+		t.Errorf("comment containing func( was not stripped: %q", gotFuncInComment)
 	}
 }
 

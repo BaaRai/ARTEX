@@ -735,10 +735,11 @@ func extractGoRoutes(relPath string, lines []string) []SourceRoute {
 			rpath := normalizeRoutePath(m[2])
 			rest := line[strings.Index(line, m[0])+len(m[0]):]
 			handler := lastArgument(rest)
-			if reGoInlineFunc.MatchString(handler) {
+			cleaned := redactGoHandlerLiterals(handler)
+			if reGoInlineFunc.MatchString(cleaned) {
 				handler = "inline"
 			} else {
-				handler = inlineHandler(redactGoHandlerLiterals(handler), rest)
+				handler = inlineHandler(cleaned, rest)
 			}
 			routes = append(routes, SourceRoute{
 				Method:   normalizeHTTPMethod(m[1]),
@@ -780,12 +781,27 @@ func lastArgument(rest string) string {
 	return strings.TrimSpace(rest[start:])
 }
 
-// redactGoHandlerLiterals masks string, rune, raw string, and standalone numeric
-// literals inside a Go handler expression so secrets or config values passed to
-// middleware wrappers are not exported verbatim in route JSON.
+// redactGoHandlerLiterals strips Go comments and masks string, rune, raw string,
+// and standalone numeric literals inside a Go handler expression so secrets,
+// config values, or private notes passed to middleware wrappers are not exported
+// verbatim in route JSON.
 func redactGoHandlerLiterals(handler string) string {
 	var b strings.Builder
 	b.Grow(len(handler))
+	writeSep := func(next int) {
+		if b.Len() == 0 || next >= len(handler) {
+			return
+		}
+		prev := b.String()[b.Len()-1]
+		if prev == ' ' || prev == '\t' || prev == '\n' {
+			return
+		}
+		n := handler[next]
+		if n == ' ' || n == '\t' || n == '\n' || n == ',' || n == ')' || n == ']' || n == '}' {
+			return
+		}
+		b.WriteByte(' ')
+	}
 	for i := 0; i < len(handler); i++ {
 		c := handler[i]
 		if c == '"' || c == '\'' || c == '`' {
@@ -805,6 +821,27 @@ func redactGoHandlerLiterals(handler string) string {
 			b.WriteByte(quote)
 			b.WriteString("<redacted>")
 			b.WriteByte(quote)
+			continue
+		}
+		if c == '/' && i+1 < len(handler) && handler[i+1] == '/' {
+			i += 2
+			for i < len(handler) && handler[i] != '\n' {
+				i++
+			}
+			writeSep(i + 1)
+			continue
+		}
+		if c == '/' && i+1 < len(handler) && handler[i+1] == '*' {
+			i += 2
+			for i+1 < len(handler) && !(handler[i] == '*' && handler[i+1] == '/') {
+				i++
+			}
+			if i+1 < len(handler) {
+				i++ // consume closing '/'
+			} else {
+				i = len(handler) - 1 // unclosed block comment runs to end
+			}
+			writeSep(i + 1)
 			continue
 		}
 		if c >= '0' && c <= '9' {
@@ -831,7 +868,7 @@ func redactGoHandlerLiterals(handler string) string {
 		}
 		b.WriteByte(c)
 	}
-	return b.String()
+	return strings.TrimSpace(b.String())
 }
 
 func isIdentChar(c byte) bool {
