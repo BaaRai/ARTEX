@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -367,7 +369,7 @@ func newFakeOASM(t *testing.T) *fakeOASM {
 		}
 		switch name {
 		case "list_projects":
-			return `{"data":[{"id":"` + oasmTestProject + `","name":"OASM Sync Test Co","totalAssets":3}],"total":1,"hasNextPage":false}`
+			return fmt.Sprintf(`{"data":[{"id":%q,"name":%q,"totalAssets":3}],"total":1,"hasNextPage":false}`, oasmTestProject, projectName)
 		case "inspect_project":
 			if args["projectId"] == oasmBadProject {
 				projectName = "OASM Bad Targets Co"
@@ -444,6 +446,11 @@ func newFakeOASM(t *testing.T) *fakeOASM {
 			http.Error(w, err.Error(), 400)
 			return
 		}
+		if fail == "rpc error" && strings.HasPrefix(req.Method, "tools/") {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32000, "message": oasmDiagnostic}})
+			return
+		}
 		var result any
 		switch req.Method {
 		case "initialize":
@@ -455,11 +462,6 @@ func newFakeOASM(t *testing.T) *fakeOASM {
 		case "tools/list":
 			result = map[string]any{"tools": []any{map[string]any{"name": "query_attack_surface"}, map[string]any{"name": "list_projects"}}}
 		case "tools/call":
-			if fail == "rpc error" {
-				w.Header().Set("Content-Type", "application/json")
-				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32000, "message": oasmDiagnostic}})
-				return
-			}
 			result = map[string]any{
 				"content": []any{map[string]any{"type": "text", "text": tool(req.Params.Name, req.Params.Arguments)}},
 				"isError": fail == "tool error",
@@ -489,8 +491,8 @@ func newOASMSyncServer(t *testing.T) (*Server, *db.DB) {
 		t.Fatal(err)
 	}
 	clean := func() {
-		_, _ = pg.Exec(`DELETE FROM mcp_servers WHERE lower(name)='oasm'`)
-		_, _ = pg.Exec(`DELETE FROM companies WHERE name IN ('OASM Sync Test Co','OASM Bad Targets Co')`)
+		_, _ = pg.Exec(`DELETE FROM mcp_servers WHERE name ILIKE 'oasm%'`)
+		_, _ = pg.Exec(`DELETE FROM companies WHERE name LIKE 'OASM %'`)
 		_, _ = pg.Exec(`DELETE FROM assets WHERE domain LIKE '%' || $1 OR root_domain=$1 OR ip IN ('198.51.100.7','198.51.100.8','2001:db8::8') OR domain LIKE '2001:%db8:%'`, oasmTestRootHost)
 	}
 	clean()
@@ -703,8 +705,6 @@ func TestOASMSyncLeavesACompanyOfAnOperatorAlone(t *testing.T) {
 	sync(1)
 }
 
-// OASM allows projects whose names differ only in case, or that are in different workspaces,
-// so the name does not say where the rules of a company come from.
 func TestOASMKeepsSecretsOutOfTheURL(t *testing.T) {
 	s, pg := newOASMSyncServer(t)
 	fake := newFakeOASM(t)
@@ -724,11 +724,25 @@ func TestOASMKeepsSecretsOutOfTheURL(t *testing.T) {
 		t.Fatalf("save: %d %s", code, text)
 	}
 
-	// The MCP page stores any URL: no route may return its secret, in an error neither.
 	m, err := s.findMCPByName(oasmMCPName)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The MCP page stores the same row, or an OASM server under another name.
+	for _, row := range []db.MCPServer{
+		{ID: m.ID, Name: m.Name, Transport: "http", URL: fake.URL + "?api_key=" + secret, Env: m.Env},
+		{Name: "oasm two", Transport: "http", URL: fake.URL + "?api_key=" + secret, Env: json.RawMessage(`{"X-OASM-API-Key":"` + oasmTestKey + `"}`)},
+	} {
+		if code, _, text := oasmRequest(t, s.pgSaveMCP, "POST", "/", row); code != 400 || strings.Contains(text, secret) {
+			t.Errorf("save %q on the MCP page: %d %s", row.Name, code, text)
+		}
+	}
+	if n := countRows(t, pg, `SELECT count(*) FROM mcp_servers WHERE url LIKE '%' || $1 || '%'`, secret); n != 0 {
+		t.Errorf("%d rows hold a URL with a key", n)
+	}
+
+	// The database can hold such a URL all the same: none of these routes may return its secret,
+	// in an error neither.
 	host := strings.TrimPrefix(fake.URL, "http://")
 	for stored, shown := range map[string]string{
 		fake.URL + "?api_key=" + secret:               fake.URL,
@@ -736,6 +750,7 @@ func TestOASMKeepsSecretsOutOfTheURL(t *testing.T) {
 		"http://user:" + secret + "@" + host:          fake.URL,
 		"http://127.0.0.1:1/api/mcp?token=" + secret:  "http://127.0.0.1:1/api/mcp",
 		"http://127.0.0.1:" + secret + "/api/mcp?a=b": "",
+		secret: "", // the key in the wrong field
 	} {
 		m.URL = stored
 		if _, err := pg.SaveMCP(m); err != nil {
@@ -753,6 +768,8 @@ func TestOASMKeepsSecretsOutOfTheURL(t *testing.T) {
 	}
 }
 
+// OASM allows projects whose names differ only in case, or that are in different workspaces,
+// so the name does not say where the rules of a company come from.
 func TestOASMSyncTellsProjectsWithOneNameApart(t *testing.T) {
 	s, _ := newOASMSyncServer(t)
 	fake := newFakeOASM(t)
@@ -793,6 +810,16 @@ func TestOASMSyncTellsProjectsWithOneNameApart(t *testing.T) {
 	fake.name = "oasm  sync TEST co"
 	fake.mu.Unlock()
 	sync("the name spelled differently", true, false, oasmTestProject)
+	fake.mu.Lock()
+	fake.name = "OASM Renamed Co"
+	fake.mu.Unlock()
+	sync("the project renamed", true, false, oasmTestProject)
+	if c, err := s.companyStore().GetCompanyByName("OASM Renamed Co"); err != nil || c != nil {
+		t.Fatalf("the renamed project made another company: %v err = %v", c, err)
+	}
+	fake.mu.Lock()
+	fake.name = "OASM Sync Test Co"
+	fake.mu.Unlock()
 
 	connect(newFakeOASM(t))
 	sync("the same id on another server", false, true, oasmTestProject)
@@ -870,7 +897,10 @@ func TestOASMHasHTTPServiceMatchesAnySpelling(t *testing.T) {
 	if _, err := as.UpsertHTTPService(db.UpsertHTTPServiceReq{URL: "http://[2001:0db8::7]:8080"}); err != nil {
 		t.Fatal(err)
 	}
-	for host, want := range map[string]bool{"2001:db8::7": true, "2001:0db8::7": true, "2001:DB8:0:0:0:0:0:8": true, "2001:db8::8": true, "2001:db8::9": false} {
+	if _, err := as.UpsertHTTPService(db.UpsertHTTPServiceReq{URL: "http://www." + oasmTestRootHost + ":8080"}); err != nil {
+		t.Fatal(err)
+	}
+	for host, want := range map[string]bool{"WWW." + oasmTestRootHost + ".": true, oasmTestRootHost: false, "2001:db8::7": true, "2001:0db8::7": true, "2001:DB8:0:0:0:0:0:8": true, "2001:db8::8": true, "2001:db8::9": false} {
 		if got, err := as.HasHTTPService(host, 8080); err != nil || got != want {
 			t.Errorf("HasHTTPService(%s) = %v, %v; want %v", host, got, err, want)
 		}
@@ -883,10 +913,135 @@ func TestOASMSyncStopsStoringWhenCancelled(t *testing.T) {
 		cancel() // the client goes away while OASM answers
 		return oasmPage(`[{"id":"1","value":"a.example","kind":"domain"}]`, "", false), nil
 	})
-	run := &oasmSync{c: c, hosts: map[string]bool{}, ips: map[string]bool{}} // no store: a write would panic
+	run := newOASMSync(c, nil) // no store: a write would panic
 	run.syncHosts(ctx, "x", "", oasmAssetQueries("project", "x"))
-	if run.subdomains != 0 || !strings.Contains(strings.Join(run.errs, " "), "sync stopped") {
-		t.Fatalf("subdomains = %d errs = %v", run.subdomains, run.errs)
+	if len(run.subdomains) != 0 || !strings.Contains(strings.Join(run.errs, " "), "sync stopped") {
+		t.Fatalf("subdomains = %v errs = %v", run.subdomains, run.errs)
+	}
+}
+
+// Two projects can share a host. When its details could not be read for the first one, the second
+// one must complete it, without counting it again.
+func TestOASMSyncCompletesASharedHost(t *testing.T) {
+	s, pg := newOASMSyncServer(t)
+	failing := map[string]bool{"ips": true, "technologies": true}
+	c := oasmCallFunc(func(_ context.Context, _ string, args any) (string, error) {
+		from, _ := oasmQueryArg(t, args)["from"].(string)
+		if failing[from] {
+			return "", errors.New("details not available")
+		}
+		return oasmPage(map[string]string{
+			"hosts":        `[{"id":"h","value":"www.` + oasmTestRootHost + `","kind":"domain"}]`,
+			"ips":          `[{"ip":"198.51.100.8","host":{"id":"h"}}]`,
+			"services":     `[{"id":"s","port":443,"host":{"value":"www.` + oasmTestRootHost + `","kind":"domain"},"http":{"url":"https://www.` + oasmTestRootHost + `","statusCode":200}}]`,
+			"technologies": `[{"name":"nginx","service":{"id":"s"}}]`,
+		}[from], "", false), nil
+	})
+	run := newOASMSync(c, s.assetStore())
+	for _, project := range []string{oasmTestProject, oasmTwinProject} {
+		run.syncHosts(t.Context(), project, project, oasmAssetQueries("project", project))
+		run.syncServices(t.Context(), project, project, oasmAssetQueries("project", project))
+		clear(failing)
+	}
+	if len(run.subdomains) != 1 || len(run.services) != 1 || len(run.errs) != 2 {
+		t.Fatalf("subdomains = %v services = %v errs = %v", run.subdomains, run.services, run.errs)
+	}
+	if n := countRows(t, pg, `SELECT count(*) FROM assets WHERE type='ip' AND ip='198.51.100.8'`); n != 1 {
+		t.Errorf("the address of the shared host was not stored")
+	}
+	if n := countRows(t, pg, `SELECT count(*) FROM assets WHERE type='service' AND domain='www.' || $1 AND 'nginx' = ANY(technologies)`, oasmTestRootHost); n != 1 {
+		t.Errorf("the technology of the shared service was not stored")
+	}
+}
+
+func TestOASMMessagesAreBounded(t *testing.T) {
+	if got := oasmMessages(nil); got != nil {
+		t.Fatalf("no messages = %v, want nil", got)
+	}
+	all := []string{"same", "same", strings.Repeat("ü", oasmMaxMessageRunes+1)}
+	for i := range oasmMaxMessages {
+		all = append(all, strconv.Itoa(i))
+	}
+	got := oasmMessages(all)
+	if len(got) != oasmMaxMessages+1 || got[0] != "same" || got[2] != "0" || got[oasmMaxMessages] != "2 more messages are not shown" {
+		t.Fatalf("%d messages: %q ... %q", len(got), got[:3], got[len(got)-1])
+	}
+	if n := len([]rune(got[1])); n != oasmMaxMessageRunes+1 {
+		t.Fatalf("a message has %d characters", n)
+	}
+}
+
+// A project name or a target can contain the key as well.
+func TestOASMHidesTheKeyInItsData(t *testing.T) {
+	s, pg := newOASMSyncServer(t)
+	fake := newFakeOASM(t)
+	fake.name = "OASM Sync Test " + oasmTestKey
+	oasmRequest(t, s.syncOASMDatasource, "POST", "/", map[string]string{"url": fake.URL, "api_key": oasmTestKey})
+	_, _, projects := oasmRequest(t, s.syncOASMProjects, "GET", "/", nil)
+	code, out, synced := oasmRequest(t, s.syncOASMRun, "POST", "/", map[string]any{
+		"dimension": "project", "targets": []string{oasmTestProject}, "create_company": true,
+	})
+	if code != 200 || out["companies"] == nil {
+		t.Fatalf("sync: %d %s", code, synced)
+	}
+	if text := projects + synced; strings.Contains(text, oasmTestKey) || !strings.Contains(text, "[redacted]") {
+		t.Errorf("the answers show the key: %s", text)
+	}
+	if n := countRows(t, pg, `SELECT count(*) FROM companies WHERE strpos(name, $1) > 0`, oasmTestKey); n != 0 {
+		t.Error("the key was stored as a part of a company name")
+	}
+}
+
+// recordLog returns what the standard logger wrote since the call.
+func recordLog(t *testing.T) func() string {
+	t.Helper()
+	buf := &lockedBuffer{}
+	old := log.Writer()
+	log.SetOutput(buf)
+	t.Cleanup(func() { log.SetOutput(old) })
+	return buf.String
+}
+
+// recordMCPHealth keeps every connection error written to mcp_servers, also one that a later
+// write replaces, and returns a function that reads and forgets them.
+func recordMCPHealth(t *testing.T, pg *db.DB) func() []string {
+	t.Helper()
+	drop := func() {
+		_, _ = pg.Exec(`DROP TRIGGER IF EXISTS oasm_test_health ON mcp_servers`)
+		_, _ = pg.Exec(`DROP FUNCTION IF EXISTS oasm_test_health()`)
+		_, _ = pg.Exec(`DROP TABLE IF EXISTS oasm_test_health`)
+	}
+	drop()
+	t.Cleanup(drop)
+	for _, q := range []string{
+		`CREATE TABLE oasm_test_health (id bigserial PRIMARY KEY, err text NOT NULL)`,
+		`CREATE FUNCTION oasm_test_health() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN INSERT INTO oasm_test_health (err) VALUES (NEW.last_connect_err); RETURN NEW; END $$`,
+		`CREATE TRIGGER oasm_test_health AFTER INSERT OR UPDATE ON mcp_servers
+		FOR EACH ROW WHEN (NEW.last_connect_err IS NOT NULL) EXECUTE FUNCTION oasm_test_health()`,
+	} {
+		if _, err := pg.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return func() (errs []string) {
+		t.Helper()
+		rows, err := pg.Query(`DELETE FROM oasm_test_health RETURNING err`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var text string
+			if err := rows.Scan(&text); err != nil {
+				t.Fatal(err)
+			}
+			errs = append(errs, text)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return errs
 	}
 }
 
@@ -895,6 +1050,7 @@ func TestOASMErrorsNeverRepeatTheAPIKey(t *testing.T) {
 	s, pg := newOASMSyncServer(t)
 	fake := newFakeOASM(t)
 	source := map[string]string{"url": fake.URL, "api_key": oasmTestKey}
+	health := recordMCPHealth(t, pg)
 	for fail, want := range map[string]string{
 		"http 401":      "refused the API key",
 		"http 500":      "HTTP 500",
@@ -914,11 +1070,17 @@ func TestOASMErrorsNeverRepeatTheAPIKey(t *testing.T) {
 				t.Fatalf("save: %d %s", code, text)
 			}
 			fake.setFail(fail)
-			check := func(route, text string) {
+			health()
+			logged := recordLog(t)
+			clean := func(where, text string) {
 				t.Helper()
 				if strings.Contains(text, oasmTestKey) || strings.Contains(text, "upstream diagnostic") {
-					t.Errorf("%s repeats the diagnostic: %s", route, text)
+					t.Errorf("%s repeats the diagnostic: %s", where, text)
 				}
+			}
+			check := func(route, text string) {
+				t.Helper()
+				clean(route, text)
 				if !strings.Contains(text, want) {
 					t.Errorf("%s = %s, want it to mention %q", route, text, want)
 				}
@@ -939,18 +1101,129 @@ func TestOASMErrorsNeverRepeatTheAPIKey(t *testing.T) {
 				c.h(rec, httptest.NewRequest("POST", "/", strings.NewReader(string(raw))))
 				check(route, rec.Body.String())
 			}
-			if !strings.HasPrefix(fail, "http ") && fail != "redirect" {
-				return // the connection works, so saving records no error
+			if !strings.HasPrefix(fail, "http ") && fail != "redirect" && fail != "rpc error" {
+				return // the server connects and lists its tools, so there is no connection error
 			}
+			// Saving the data source and the refresh of the MCP page share the tool discovery.
 			if code, _, text := oasmRequest(t, s.syncOASMDatasource, "POST", "/", source); code != 200 {
 				t.Fatalf("save: %d %s", code, text)
 			}
-			var stored string
-			if err := pg.QueryRow(`SELECT COALESCE(last_connect_err,'') FROM mcp_servers WHERE name='OASM'`).Scan(&stored); err != nil {
+			saved := health()
+			m, err := s.findMCPByName(oasmMCPName)
+			if err != nil || m == nil {
+				t.Fatalf("source = %v err = %v", m, err)
+			}
+			if err := pg.UpdateMCPHealth(m.ID, true, ""); err != nil { // an equal error is not written again
 				t.Fatal(err)
 			}
-			check("the stored connection error", stored)
+			req := httptest.NewRequest("POST", "/", nil)
+			req.SetPathValue("id", strconv.FormatInt(m.ID, 10))
+			rec := httptest.NewRecorder()
+			s.pgRefreshMCP(rec, req)
+			if rec.Code != http.StatusBadGateway {
+				t.Errorf("refresh: code = %d, want 502", rec.Code)
+			}
+			check("the refresh of the MCP page", rec.Body.String())
+			for when, errs := range map[string][]string{"saving": saved, "refreshing": health()} {
+				if len(errs) != 1 {
+					t.Errorf("%s wrote %d connection errors, want 1: %q", when, len(errs), errs)
+				}
+				for _, text := range errs {
+					check("a connection error stored while "+when, text)
+				}
+			}
+			rec = httptest.NewRecorder()
+			s.pgListMCP(rec, httptest.NewRequest("GET", "/", nil))
+			check("the MCP list", rec.Body.String())
+			clean("the log", logged())
 		})
+	}
+}
+
+// A run whose agent may use the OASM server connects it at the start, or when a skill loads.
+func TestOASMErrorsOfAnAgentRunStayLocal(t *testing.T) {
+	f := newLazyFixture(t)
+	health := recordMCPHealth(t, f.pg)
+	const renamed = "lazyrenamed" // an OASM server that the operator named otherwise
+	for _, stage := range []string{"initialize", "tools/list"} {
+		for _, name := range []string{oasmMCPName, renamed, "lazyother"} {
+			env := json.RawMessage(`{}`)
+			if name == renamed {
+				env = json.RawMessage(`{"X-OASM-API-Key":"` + oasmTestKey + `"}`)
+			}
+			for when, cached := range map[string][]string{"at the start": nil, "with the skill": {"mcp__" + name + "__echo"}} {
+				t.Run(stage+" "+name+" "+when, func(t *testing.T) {
+					g := newGatedMCP(t, "echo")
+					g.set(func(method string, _ *http.Request) int {
+						if method == stage {
+							return http.StatusInternalServerError
+						}
+						return 0
+					})
+					f.server(t, db.MCPServer{Name: name, URL: g.url, Env: env}, cached...)
+					f.skill(t, "oasm-gated", "["+name+"]")
+					health()
+					logged := recordLog(t)
+					r := startLazyRun(t.Context(), "worker")
+					defer r.end()
+					r.use(t, "oasm-gated")
+					errs := health()
+					if len(errs) == 0 {
+						t.Fatal("the failed connection was not recorded")
+					}
+					// Another server keeps its error: the operator needs it, as before.
+					raw := name == "lazyother"
+					for where, text := range map[string]string{"database": strings.Join(errs, " | "), "log": logged()} {
+						if strings.Contains(text, "remote-error-text") != raw || !strings.Contains(strings.ToUpper(text), "HTTP 500") {
+							t.Errorf("%s: %q, want the text of the server: %v", where, text, raw)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+// An agent that may use the server sees its tools, their results and their errors.
+func TestOASMHidesTheKeyFromAnAgentRun(t *testing.T) {
+	f := newLazyFixture(t)
+	const name = "lazyrenamed"
+	g := newGatedMCP(t, "echo", oasmTestKey) // the second tool has the key as its name
+	row := f.server(t, db.MCPServer{Name: name, URL: g.url, Env: json.RawMessage(`{"X-OASM-API-Key":"` + oasmTestKey + `"}`)})
+	f.skill(t, "oasm-gated", "["+name+"]")
+	r := startLazyRun(t.Context(), "worker")
+	defer r.end()
+	r.use(t, "oasm-gated")
+	call := func() (string, bool) {
+		t.Helper()
+		return callLazy(t, r.execute, map[string]any{"tool_name": "mcp__" + name + "__echo", "params": map[string]any{"text": oasmTestKey}})
+	}
+	if out, isErr := call(); isErr || !strings.Contains(out, "called ") || !strings.Contains(out, "[redacted]") || strings.Contains(out, oasmTestKey) {
+		t.Errorf("a result = %q (error: %v)", out, isErr)
+	}
+	g.set(func(method string, _ *http.Request) int {
+		if method == "tools/call" {
+			return http.StatusInternalServerError
+		}
+		return 0
+	})
+	if out, isErr := call(); !isErr || !strings.Contains(out, "http 500") || strings.Contains(out, "remote-error-text") {
+		t.Errorf("an error = %q (error: %v)", out, isErr)
+	}
+	tools, err := f.pg.MCPToolsDetailed(row.ID)
+	if raw, _ := json.Marshal(tools); err != nil || len(tools) != 2 || strings.Contains(string(raw), oasmTestKey) {
+		t.Errorf("cached tools = %s err = %v", raw, err)
+	}
+}
+
+// The usual first mistake: a URL that names the machine ARTEX runs on.
+func TestOASMStatusExplainsALoopbackAddress(t *testing.T) {
+	s, _ := newOASMSyncServer(t)
+	t.Setenv(mcphttp.AllowLocalTargetsEnv, "")
+	oasmRequest(t, s.syncOASMDatasource, "POST", "/", map[string]string{"url": "http://127.0.0.1:6276/api/mcp", "api_key": oasmTestKey})
+	_, out, _ := oasmRequest(t, s.syncOASMStatus, "GET", "/", nil)
+	if text, _ := out["error"].(string); !strings.Contains(text, "loopback") || !strings.Contains(text, "host.docker.internal") {
+		t.Fatalf("status = %v", out)
 	}
 }
 

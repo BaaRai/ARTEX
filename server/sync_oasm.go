@@ -49,6 +49,10 @@ const (
 	oasmMaxDetailRows = 4 * syncMaxPerType
 	oasmMaxTargets    = 200
 	oasmMaxAttempts   = 3
+	// oasmMaxMessages and oasmMaxMessageRunes bound the warnings and the errors of one sync:
+	// OASM chooses how many values are invalid, and how long they are.
+	oasmMaxMessages     = 100
+	oasmMaxMessageRunes = 500
 
 	// oasmUnknownService names the services OASM has no protocol for: it stores a port
 	// number only, and a name guessed from the port would be recorded as a fact.
@@ -135,6 +139,8 @@ func oasmErrorText(err error) string {
 		return fmt.Sprintf("the OASM server answered with HTTP %d", status.StatusCode)
 	case errors.As(err, &cert):
 		return "the TLS certificate of the OASM server is not trusted"
+	case errors.As(err, &request) && strings.Contains(text, mcphttp.AllowLocalTargetsEnv):
+		return "ARTEX does not connect to a loopback or link-local address; when it runs in a container, use host.docker.internal, else set " + mcphttp.AllowLocalTargetsEnv + "=1"
 	case errors.As(err, &request):
 		return "could not connect to OASM; check the MCP URL and that the server is running"
 	case strings.Contains(text, "API key is no longer valid"):
@@ -347,11 +353,12 @@ func parseOASMURL(raw string) (*url.URL, error) {
 	return u, nil
 }
 
-// shownOASMURL returns a stored URL without the parts that can hold a secret. The MCP page can
-// store a URL that parseOASMURL refuses.
+// shownOASMURL returns a stored URL without the parts that can hold a secret, or "" for text that
+// is no URL, which can be a key entered in the wrong field. Such a value can be in the database
+// although parseOASMURL refuses it: a server gets the name OASM after it was stored.
 func shownOASMURL(raw string) string {
 	u, err := url.Parse(raw)
-	if err != nil {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return ""
 	}
 	return (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path, RawPath: u.RawPath}).String()
@@ -364,6 +371,44 @@ func oasmOrigin(u *url.URL, projectID string) string {
 	host, port := httpEndpoint(u.String())
 	return "oasm:" + u.Scheme + "://" + net.JoinHostPort(strings.ToLower(host), port) +
 		strings.TrimRight(u.EscapedPath(), "/") + "#" + projectID
+}
+
+// isOASM reports whether m is an OASM server: the data source, or one that an operator added on the
+// MCP page under another name.
+func isOASM(m *db.MCPServer) bool {
+	if strings.EqualFold(strings.TrimSpace(m.Name), oasmMCPName) {
+		return true
+	}
+	for header := range jsonStrMap(m.Env) {
+		if strings.EqualFold(strings.TrimSpace(header), oasmKeyHeader) {
+			return true
+		}
+	}
+	return false
+}
+
+// oasmSecrets returns the credentials that requests to the OASM server m carry; none for any
+// other server.
+func oasmSecrets(m *db.MCPServer) (secrets []string) {
+	if !isOASM(m) {
+		return nil
+	}
+	for header, value := range jsonStrMap(m.Env) {
+		value = strings.TrimSpace(value)
+		switch strings.ToLower(strings.TrimSpace(header)) {
+		case "authorization":
+			if _, token, ok := strings.Cut(value, " "); ok {
+				value = strings.TrimSpace(token)
+			}
+		case oasmKeyHeader:
+		default:
+			continue
+		}
+		if len(value) >= 4 { // a shorter one would be cut out of ordinary words
+			secrets = append(secrets, value)
+		}
+	}
+	return secrets
 }
 
 // oasmClient dials the configured OASM MCP server and returns its URL. Callers must Close the
@@ -391,7 +436,12 @@ func dialOASM(ctx context.Context, m *db.MCPServer) (*mcphttp.Client, error) {
 	if m.Transport != "http" {
 		return nil, oasmLocalError(fmt.Sprintf("the MCP server %s uses the %s transport; the asset sync needs http", m.Name, m.Transport))
 	}
-	return mcphttp.New(ctx, m.Name, m.URL, jsonStrMap(m.Env), m.Insecure, m.TimeoutSeconds)
+	cl, err := mcphttp.New(ctx, m.Name, m.URL, jsonStrMap(m.Env), m.Insecure, m.TimeoutSeconds)
+	if err != nil {
+		return nil, err
+	}
+	cl.HideSecrets(oasmSecrets(m)...)
+	return cl, nil
 }
 
 // probeOASM connects and reads one project and one target, so that a key without the needed
@@ -514,10 +564,7 @@ func (s *Server) syncOASMDatasource(w http.ResponseWriter, r *http.Request) {
 	// Best effort: fills the tool cache. The status route reports a failing connection.
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	if err := s.discoverAndCacheMCP(ctx, m); err != nil {
-		// Replaces the raw error it stored, which the MCP page shows.
-		_ = pg.UpdateMCPHealth(id, false, oasmErrorText(err))
-	}
+	_ = s.discoverAndCacheMCP(ctx, m)
 	writeJSON(w, 200, map[string]any{"id": id, "enabled": m.Enabled})
 }
 
@@ -688,10 +735,7 @@ func (s *Server) syncOASMRun(w http.ResponseWriter, r *http.Request) {
 	}
 	defer cl.Close()
 
-	run := &oasmSync{
-		c: cl, assets: as,
-		hosts: map[string]bool{}, services: map[string]bool{}, ips: map[string]bool{},
-	}
+	run := newOASMSync(cl, as)
 	for _, id := range req.Targets {
 		if run.stopped(ctx) {
 			break
@@ -717,24 +761,49 @@ func (s *Server) syncOASMRun(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, 200, map[string]any{
-		"synced":    map[string]int{"subdomain": run.subdomains, "ip": len(run.ips), "service": len(run.services)},
+		"synced":    map[string]int{"subdomain": len(run.subdomains), "ip": len(run.ips), "service": len(run.services)},
 		"companies": run.companies,
-		"warnings":  run.warnings,
-		"errors":    run.errs,
+		"warnings":  oasmMessages(run.warnings),
+		"errors":    oasmMessages(run.errs),
 	})
 }
 
-// oasmSync is the state of one sync request. The maps hold what was stored already: selected
-// projects can share hosts.
+// oasmMessages drops repeated messages and bounds the others; nil stays nil.
+func oasmMessages(all []string) (shown []string) {
+	seen := make(map[string]bool, len(all))
+	for _, text := range all {
+		if r := []rune(text); len(r) > oasmMaxMessageRunes {
+			text = string(r[:oasmMaxMessageRunes]) + "…"
+		}
+		if !seen[text] {
+			seen[text] = true
+			shown = append(shown, text)
+		}
+	}
+	if more := len(shown) - oasmMaxMessages; more > 0 {
+		shown = append(shown[:oasmMaxMessages], fmt.Sprintf("%d more messages are not shown", more))
+	}
+	return shown
+}
+
+// oasmSync is the state of one sync request. The maps are keyed by what was stored already:
+// selected projects can share hosts. A host or service is true once it was stored with all of its
+// details; until then the next project that has it tries again.
 type oasmSync struct {
 	c      oasmCaller
 	assets *db.AssetStore
 
-	hosts, services, ips map[string]bool
-	subdomains           int
+	hosts, subdomains, services, ips map[string]bool
 
 	companies, warnings, errs []string
 	halted                    bool
+}
+
+func newOASMSync(c oasmCaller, assets *db.AssetStore) *oasmSync {
+	return &oasmSync{
+		c: c, assets: assets,
+		hosts: map[string]bool{}, subdomains: map[string]bool{}, services: map[string]bool{}, ips: map[string]bool{},
+	}
 }
 
 // stopped reports whether the request was cancelled or timed out, and records it once.
@@ -795,15 +864,15 @@ func (o *oasmSync) company(ctx context.Context, cs *db.CompanyStore, projectID, 
 	}
 	// Imported from OASM, not entered by the operator: until an operator approves the rules
 	// they neither attribute assets to the company nor grant sandbox egress.
-	problems, err := cs.ImportCompany(name, lines, origin)
+	company, problems, err := cs.ImportCompany(name, lines, origin)
 	for _, p := range problems {
-		o.warnings = append(o.warnings, fmt.Sprintf("company %s scope: %s", name, p))
+		o.warnings = append(o.warnings, fmt.Sprintf("company %s scope: %s", company, p))
 	}
 	switch {
 	case err == nil:
-		o.companies = append(o.companies, name)
+		o.companies = append(o.companies, company)
 	case errors.Is(err, db.ErrCompanyNotImported):
-		o.warnings = append(o.warnings, fmt.Sprintf("company %s already exists, and its scope was saved by an operator or does not come from project %s; it was not changed", name, projectID))
+		o.warnings = append(o.warnings, fmt.Sprintf("company %s already exists, and its scope was saved by an operator or does not come from project %s; it was not changed", company, projectID))
 	case errors.Is(err, db.ErrImportWithoutScope):
 		o.warnings = append(o.warnings, fmt.Sprintf("project %s has no valid target; no company was created or changed", name))
 	default:
@@ -822,7 +891,7 @@ func (o *oasmSync) syncHosts(ctx context.Context, id, projectID string, queries 
 		return
 	}
 	// Without the addresses the hosts are still worth storing; the error is reported.
-	addresses, _ := fetchOASM[address](ctx, o, "ip", id, projectID, queries["ips"], oasmMaxDetailRows)
+	addresses, complete := fetchOASM[address](ctx, o, "ip", id, projectID, queries["ips"], oasmMaxDetailRows)
 	byHost := map[string][]string{}
 	for _, a := range addresses {
 		if ip := net.ParseIP(strings.TrimSpace(a.IP)); ip != nil && a.Host != nil {
@@ -836,19 +905,20 @@ func (o *oasmSync) syncHosts(ctx context.Context, id, projectID string, queries 
 		if h.Value == "" || o.hosts[h.ID] {
 			continue
 		}
-		o.hosts[h.ID] = true
 		if h.Kind == "ip" {
-			o.storeIP(h.Value, "")
+			o.hosts[h.ID] = o.storeIP(h.Value, "")
 			continue
 		}
 		if err := o.storeSubdomain(h.Value, byHost[h.ID]); err != nil {
 			o.errs = append(o.errs, "subdomain "+h.Value+": "+err.Error())
 			continue
 		}
-		o.subdomains++
+		o.subdomains[h.ID] = true
+		stored := complete
 		for _, ip := range byHost[h.ID] {
-			o.storeIP(ip, h.Value)
+			stored = o.storeIP(ip, h.Value) && stored
 		}
+		o.hosts[h.ID] = stored
 	}
 }
 
@@ -873,16 +943,17 @@ func (o *oasmSync) storeSubdomain(domain string, ips []string) error {
 	return nil
 }
 
-func (o *oasmSync) storeIP(ip, domain string) {
+func (o *oasmSync) storeIP(ip, domain string) bool {
 	req := db.UpsertIPReq{IP: ip}
 	if domain != "" {
 		req.BoundDomains = []string{domain}
 	}
 	if _, err := o.assets.UpsertIP(req); err != nil {
 		o.errs = append(o.errs, "ip "+ip+": "+err.Error())
-		return
+		return false
 	}
 	o.ips[ip] = true
+	return true
 }
 
 type oasmService struct {
@@ -908,7 +979,7 @@ func (o *oasmSync) syncServices(ctx context.Context, id, projectID string, queri
 		Service       *struct{ ID string }
 	}
 	// Without the technologies the services are still worth storing; the error is reported.
-	technologies, _ := fetchOASM[technology](ctx, o, "technology", id, projectID, queries["technologies"], oasmMaxDetailRows)
+	technologies, complete := fetchOASM[technology](ctx, o, "technology", id, projectID, queries["technologies"], oasmMaxDetailRows)
 	byService := map[string][]string{}
 	for _, t := range technologies {
 		if t.Name == "" || t.Service == nil {
@@ -931,7 +1002,7 @@ func (o *oasmSync) syncServices(ctx context.Context, id, projectID string, queri
 			o.errs = append(o.errs, fmt.Sprintf("service %s:%d: %v", sv.Host.Value, sv.Port, err))
 			continue
 		}
-		o.services[sv.ID] = true
+		o.services[sv.ID] = complete
 	}
 }
 

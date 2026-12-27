@@ -126,6 +126,7 @@ func (l *lazyMCP) dial() bool {
 	cl, err := l.connect(ctx, row)
 	if err != nil {
 		if l.ctx.Err() == nil { // the end of the run says nothing about the server
+			err = shownMCPError(row, err)
 			logMCPFailure(row.Name, "connect", err)
 			_ = l.pg.UpdateMCPHealth(row.ID, false, "connect: "+err.Error())
 		}

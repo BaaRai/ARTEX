@@ -229,7 +229,7 @@ function Workbench() {
         create_company: byProject && createCompany,
       });
       dispatch({ type: "syncSucceeded", result });
-      const count = Object.values(result.synced ?? {}).reduce((a, b) => a + b, 0);
+      const count = Object.values(result.synced).reduce((a, b) => a + b, 0);
       if (result.errors?.length) {
         toast.warning(t("Sync finished with errors; {count} assets ingested in total", { count }));
       } else {

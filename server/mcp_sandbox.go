@@ -81,6 +81,7 @@ func handleMCPToolsListError(
 		}
 		return
 	}
+	err = shownMCPError(m, err)
 	if logFail != nil {
 		logFail(m.Name, "tools/list", err)
 	}

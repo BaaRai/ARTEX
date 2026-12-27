@@ -2,6 +2,7 @@ package db
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -29,14 +30,14 @@ func TestImportCompanyLeavesOperatorCompaniesAlone(t *testing.T) {
 	}
 	refused := func(when, name string, want int) {
 		t.Helper()
-		_, err := cs.ImportCompany(name, []string{"c.example"}, "import:x")
+		_, _, err := cs.ImportCompany(name, []string{"c.example"}, "import:x")
 		if _, n := rules(name); !errors.Is(err, ErrCompanyNotImported) || n != want {
 			t.Fatalf("%s: err = %v rules = %d, want a refusal and %d rules", when, err, n, want)
 		}
 	}
 
 	const name = "imported scope test"
-	if _, err := cs.ImportCompany(name, []string{"a.example"}, "import:x"); err != nil {
+	if _, _, err := cs.ImportCompany(name, []string{"a.example"}, "import:x"); err != nil {
 		t.Fatal(err)
 	}
 	c, n := rules(name)
@@ -44,9 +45,15 @@ func TestImportCompanyLeavesOperatorCompaniesAlone(t *testing.T) {
 	if n != 1 {
 		t.Fatalf("first import: rules = %d, want 1", n)
 	}
-	problems, err := cs.ImportCompany(name, []string{"a.example", "b.example", "1.2.3.4/99"}, "import:x")
-	if _, n := rules(name); err != nil || len(problems) != 1 || n != 2 {
-		t.Fatalf("second import: problems = %v err = %v rules = %d", problems, err, n)
+	// The record was renamed, and has lines that are no address of anything.
+	company, problems, err := cs.ImportCompany("renamed "+name, []string{
+		"a.example", "b.example", "1.2.3.4/99", "intranet", "icp-gateway", strings.Repeat("x", MaxCompanyScopeRawRunes) + ".example",
+	}, "import:x")
+	if _, n := rules(name); err != nil || company != name || len(problems) != 4 || n != 2 {
+		t.Fatalf("second import: company = %q problems = %d err = %v rules = %d", company, len(problems), err, n)
+	}
+	if c, err := cs.GetCompanyByName("renamed " + name); err != nil || c != nil {
+		t.Fatalf("a renamed record made another company: %v err = %v", c, err)
 	}
 	var approved int
 	if err := d.QueryRow(`SELECT count(*) FROM company_scope WHERE company_id=$1 AND approved_by_operator`, c.ID).Scan(&approved); err != nil || approved != 0 {
@@ -54,7 +61,7 @@ func TestImportCompanyLeavesOperatorCompaniesAlone(t *testing.T) {
 	}
 
 	// The same name from another origin is another company.
-	if _, err := cs.ImportCompany(name, []string{"c.example"}, "import:y"); !errors.Is(err, ErrCompanyNotImported) {
+	if _, _, err := cs.ImportCompany(name, []string{"c.example"}, "import:y"); !errors.Is(err, ErrCompanyNotImported) {
 		t.Fatalf("import from another origin: err = %v, want a refusal", err)
 	}
 	if _, n := rules(name); n != 2 {
@@ -92,8 +99,8 @@ func TestImportCompanyNeedsAValidRule(t *testing.T) {
 	cs := d.Companies()
 
 	const name = "import without rules test"
-	for _, lines := range [][]string{nil, {"1.2.3.4/99"}} {
-		problems, err := cs.ImportCompany(name, lines, "import:x")
+	for _, lines := range [][]string{nil, {"1.2.3.4/99"}, {"a keyword"}} {
+		_, problems, err := cs.ImportCompany(name, lines, "import:x")
 		if !errors.Is(err, ErrImportWithoutScope) || len(problems) != len(lines) {
 			t.Fatalf("import of %v: problems = %v err = %v", lines, problems, err)
 		}
@@ -101,7 +108,7 @@ func TestImportCompanyNeedsAValidRule(t *testing.T) {
 			t.Fatalf("import of %v: company = %v err = %v, want none", lines, c, err)
 		}
 	}
-	if _, err := cs.ImportCompany(name, []string{"a.example"}, "import:x"); err != nil {
+	if _, _, err := cs.ImportCompany(name, []string{"a.example"}, "import:x"); err != nil {
 		t.Fatalf("import after the targets were corrected: %v", err)
 	}
 	c, err := cs.GetCompanyByName(name)
