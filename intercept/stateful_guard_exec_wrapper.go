@@ -427,13 +427,15 @@ func childMutatesHTTP(words []callWord) bool {
 	}
 	readings, incomplete = unwrapReadings(words)
 	return incomplete || slices.ContainsFunc(readings, func(r wrappedCommand) bool {
-		return childProgramMutatesHTTP(r.prog, words)
+		return childProgramMutatesHTTP(r.prog, r.rest, words)
 	})
 }
 
 // childProgramMutatesHTTP is childMutatesHTTP for one reading of words, in which
-// prog is the program.
-func childProgramMutatesHTTP(prog string, words []callWord) bool {
+// prog is the program and rest is what follows it in that reading. The two
+// differ when a runner supplied the command as text: the reading is the
+// sh -c line it runs, which the original words never spell out.
+func childProgramMutatesHTTP(prog string, rest, words []callWord) bool {
 	p := strings.ToLower(wrapperProgramBase(prog))
 	if isScriptInterpreter(p) {
 		// An interpreter child is read like one on the direct path: only its
@@ -448,7 +450,11 @@ func childProgramMutatesHTTP(prog string, words []callWord) bool {
 	}
 	if isShellWrapper(p) || p == "sh" || p == "bash" || p == "dash" || p == "zsh" || p == "ksh" {
 		// A shell child runs its -c payload: classify that, not the shell text.
-		for _, payload := range interpreterPayloads(p, words) {
+		payloads := interpreterPayloads(p, words)
+		if payload, ok := extractShellDashCPayload(p, rest); ok {
+			payloads = append(payloads, payload)
+		}
+		for _, payload := range payloads {
 			if _, mut, _, ok, _, _ := classifyShellCommand(payload, 1); ok && mut {
 				return true
 			}

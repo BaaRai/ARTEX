@@ -1764,9 +1764,10 @@ func extractScriptLiterals(s string) []scriptLiteralSpan {
 }
 
 // isCommandWrapperName reports whether prog runs the rest of its own argv as a
-// command, so unwrapReadings can step past it. The runners in wrapperSpecs
-// that take the command as text (su, runuser and script, with -c) or after
-// their own template syntax (parallel, see parallelChild) are not among them.
+// command, so unwrapReadings can step past it. The runners that take the
+// command as text (su, runuser, script and sg, and watch without -x) are
+// stepped past by runnerCommandReadings instead, and parallel keeps its
+// child after its own template syntax (see parallelChild).
 func isCommandWrapperName(prog string) bool {
 	switch prog {
 	case "time", "busybox":
@@ -1951,6 +1952,16 @@ func unwrapWrapperWords(words []callWord) (cmd wrappedCommand, others [][]callWo
 		}
 		prog := path.Base(words[0].Value)
 		rest := words[1:]
+		if next, more, ok := runnerCommandReadings(prog, rest); ok {
+			// The runner takes its command as text, or watch joins its
+			// arguments into one, so the reading is the shell command
+			// line it runs, in the shape the sh -c handling expects.
+			truncated = truncated || more
+			all = slices.Concat(all[:len(all)-len(words)], next[0])
+			words = next[0]
+			others = append(others, next[1:]...)
+			continue
+		}
 		if !isCommandWrapperName(prog) {
 			return wrappedCommand{prog: prog, rest: rest}, others, truncated
 		}
@@ -1988,6 +1999,147 @@ func unwrapWrapperWords(words []callWord) (cmd wrappedCommand, others [][]callWo
 		others = append(others, candidates[1:]...)
 	}
 	return wrappedCommand{}, others, truncated
+}
+
+// runnerCommandReadings returns the command lines a runner that takes its
+// command as text may run: su, runuser and script with -c or --command, sg
+// with its command after the group name, and watch without -x, which joins
+// its remaining arguments with spaces and runs them through sh -c, so a
+// quoted or compound command is one shell command line rather than an argv.
+// runuser -u USER without -c runs its command directly, as a wrapper. The
+// argv deny and ask rules already unwrap all of these (runnerMatchesArgv,
+// sgMatchesArgv and the watch case in callMatchesArgv); without the same
+// step here a mutating request behind one was classified read-only. ok is
+// false when the runner runs no fixed command: an interactive su, a script
+// typescript with no -c, or a command built at run time.
+func runnerCommandReadings(prog string, rest []callWord) (next [][]callWord, truncated, ok bool) {
+	switch prog {
+	case "su", "runuser", "script":
+		if payload, found, hasUser := runnerCommandPayload(prog, rest); found {
+			return [][]callWord{shellCommandWords(payload)}, false, true
+		} else if prog == "runuser" && hasUser {
+			candidates, more := stripOneWrapperCandidates(prog, rest)
+			candidates = slices.DeleteFunc(candidates, func(c []callWord) bool { return len(c) == 0 })
+			if len(candidates) > 0 {
+				return candidates, more, true
+			}
+		}
+	case "sg":
+		if payload, found := sgCommandPayload(rest); found {
+			return [][]callWord{shellCommandWords(payload)}, false, true
+		}
+	case "watch":
+		candidates, more := wrappedCandidates(prog, rest)
+		for _, candidate := range candidates {
+			if len(candidate) == 0 {
+				continue
+			}
+			if watchUsesExec(rest[:len(rest)-len(candidate)]) {
+				next = append(next, candidate)
+				continue
+			}
+			payload, _ := evalPayload(candidate)
+			next = append(next, shellCommandWords(payload))
+		}
+		if len(next) > 0 {
+			return next, more, true
+		}
+	}
+	return nil, false, false
+}
+
+// shellCommandWords is the word slice for sh -c payload, the shape
+// extractShellDashCParts reads.
+func shellCommandWords(payload string) []callWord {
+	return []callWord{
+		{Value: "sh", Literal: true},
+		{Value: "-c", Literal: true},
+		{Value: payload, Literal: true},
+	}
+}
+
+// runnerCommandPayload finds the -c or --command command line of a su,
+// runuser or script invocation. The option may follow the user name, and su
+// passes the words after it to the shell, so every word is scanned and the
+// first command line wins. A value-taking option consumes its value, so a
+// shell or timing file named like the flag is not read as one. hasUser
+// reports a runuser user option, which is what lets runuser run a command
+// directly instead.
+func runnerCommandPayload(prog string, args []callWord) (payload string, found, hasUser bool) {
+	spec := wrapperSpecs[prog]
+	for i := 0; i < len(args); i++ {
+		if !args[i].Literal {
+			continue
+		}
+		tok := args[i].Value
+		switch {
+		case tok == "--command" || tok == "--session-command":
+			if i+1 < len(args) && args[i+1].Literal {
+				return args[i+1].Value, true, hasUser
+			}
+			return "", false, hasUser
+		case strings.HasPrefix(tok, "--command=") || strings.HasPrefix(tok, "--session-command="):
+			_, val, _ := strings.Cut(tok, "=")
+			return val, true, hasUser
+		case strings.HasPrefix(tok, "--"):
+			name, _, hasVal := strings.Cut(tok[2:], "=")
+			hasUser = hasUser || name == "user"
+			if !hasVal && spec.longArg[name] {
+				i++
+			}
+		case strings.HasPrefix(tok, "-") && tok != "-":
+			for j := 1; j < len(tok); j++ {
+				ch := tok[j]
+				if ch == 'c' {
+					if j+1 < len(tok) {
+						return tok[j+1:], true, hasUser
+					}
+					if i+1 < len(args) && args[i+1].Literal {
+						return args[i+1].Value, true, hasUser
+					}
+					return "", false, hasUser
+				}
+				if strings.IndexByte(spec.shortArg, ch) >= 0 {
+					hasUser = hasUser || ch == 'u'
+					if j+1 == len(tok) {
+						i++
+					}
+					break
+				}
+			}
+		}
+	}
+	return "", false, hasUser
+}
+
+// sgCommandPayload finds the command line of an sg invocation: sg [-] group
+// [-c] command, which sg runs through sh -c with or without the flag. Words
+// after the first command word are joined the way the shell receives them.
+func sgCommandPayload(args []callWord) (string, bool) {
+	i := 0
+	if i < len(args) && args[i].Literal && args[i].Value == "-" {
+		i++
+	}
+	if i >= len(args) {
+		return "", false
+	}
+	i++ // group name, fixed or built at run time
+	if i >= len(args) || !args[i].Literal {
+		return "", false
+	}
+	if tok := args[i].Value; tok == "-c" {
+		if i+1 < len(args) && args[i+1].Literal {
+			return args[i+1].Value, true
+		}
+		return "", false
+	} else if strings.HasPrefix(tok, "-c") {
+		return tok[2:], true
+	}
+	payload, opaque := evalPayload(args[i:])
+	if opaque && len(args[i:]) == 1 {
+		return "", false
+	}
+	return payload, true
 }
 
 // wrappedCandidates is stripOneWrapperCandidates for a wrapper that also reads
