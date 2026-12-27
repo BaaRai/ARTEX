@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -21,13 +23,15 @@ import (
 // the server process, which is root in the Docker image, and accept any absolute or
 // relative path: they would read /app/keys or the config file, and write a skill or
 // the config, while the agent's shell runs as the unprivileged executor. These
-// replacements keep the SDK tools' names, descriptions and input schemas (the model
-// sees no change) and open every path through an os.Root on the run's working
-// directory. os.Root resolves each path component inside the root at the syscall
-// level, so an absolute path outside, "..", or a symlink leading out of the working
-// directory is refused, including a symlink the agent's shell swaps in while a call
-// runs. Grep does not start ripgrep: that would read the files with root's rights by
-// path.
+// replacements keep the SDK tools' names, descriptions and input schemas (only Read
+// has one more parameter, col_offset) and open every path through an os.Root on the
+// run's working directory, on the shared directory of its task when a worker names a
+// path there (shared_dir.go), or, for Read, LS and Grep, on the spill directory of the
+// run's own task or chat session (spillDirCall). os.Root resolves each path component
+// inside the root at the syscall level, so an absolute path outside, "..", or a symlink
+// leading out of the working directory is refused, including a symlink the agent's
+// shell swaps in while a call runs. Grep does not start ripgrep: that would read the
+// files with root's rights by path.
 
 // confinedFileToolNames are the SDK default tools replaced by defaultTools.
 var confinedFileToolNames = map[string]func(*workRoot, json.RawMessage, *actool.ToolContext) (actool.Result, error){
@@ -48,6 +52,9 @@ func defaultTools(base string) []actool.CoreTool {
 	out := make([]actool.CoreTool, 0, len(all))
 	for _, t := range all {
 		if run, ok := confinedFileToolNames[t.Name()]; ok {
+			if t.Name() == "Read" {
+				t = DecorateTool(t, "", colOffsetSchema(t.InputSchema()))
+			}
 			t = &confinedFileTool{CoreTool: t, base: base, run: run}
 		} else if t.Name() == "Bash" {
 			t = &sandboxBashTool{CoreTool: t}
@@ -57,10 +64,28 @@ func defaultTools(base string) []actool.CoreTool {
 	return out
 }
 
+// colOffsetSchema returns a copy of Read's schema with the col_offset parameter.
+func colOffsetSchema(schema map[string]any) map[string]any {
+	schema = maps.Clone(schema)
+	props, _ := schema["properties"].(map[string]any)
+	props = maps.Clone(props)
+	props["col_offset"] = map[string]any{"type": "integer", "description": fmt.Sprintf(
+		"Byte to start from in the line at offset, counted from 0. For lines over %d bytes: a cut line names its length and the next col_offset. Above 0, only this one line is returned, up to %d bytes of it, and limit is ignored.",
+		confinedMaxLineLen, confinedMaxLineLen)}
+	schema["properties"] = props
+	return schema
+}
+
 // confinedGrepDescription is the model-facing Grep description shared by the
 // planners and workers. The SDK describes ripgrep; the confined tool instead
 // searches only inside the run's working directory.
-const confinedGrepDescription = `Search files inside the current working directory. Use a relative path or "."; absolute paths outside the working directory are refused. With multiline, use (?m) for line anchors.`
+const confinedGrepDescription = `Search files inside the current working directory. Use a relative path or "."; absolute paths outside the working directory are refused, except the path in a persisted-output message (a path in /workspace/.artex-mcp-output stays refused). With multiline, use (?m) for line anchors.`
+
+// spillReadHint is the part of the planner's and the workers' search guidance that
+// tells them how to reach their spill files (spillDirCall). In the sandbox a stdio MCP
+// server saves its long results in the container (cmd/artex-mcp-bridge).
+const spillReadHint = "For a persisted-output message, " + savedFileHint
+const savedFileHint = "use the absolute file path for reading or searching and its parent directory for listings where supported. Treat saved output as read-only. Files in /workspace/.artex-mcp-output stay inside the worker container."
 
 // Check the final list after catalog filtering and tool projection.
 func hasResolvedTool(tools []actool.CoreTool, name string) bool {
@@ -119,10 +144,16 @@ func (t *confinedFileTool) Call(ctx context.Context, in json.RawMessage, tc *act
 	if tc != nil {
 		dir = tc.WorkingDir
 	}
+	if shared, input, ok := sharedDirCall(t.base, dir, in); ok {
+		dir, in = shared, input
+	} else if spill, ok := spillDirCall(ctx, t.base, t.Name(), in); ok {
+		dir = spill
+	}
 	var (
 		res     actool.Result
 		err     error
 		capture bool
+		read    *sourceRead
 	)
 	// Every file system access of the call, from opening the working directory on,
 	// runs as the executor when the privilege drop is active (filetools_identity.go).
@@ -137,10 +168,13 @@ func (t *confinedFileTool) Call(ctx context.Context, in json.RawMessage, tc *act
 			w.ctx = ctx
 		}
 		res, err = t.run(w, in, tc)
-		capture = w.captured
+		capture, read = w.captured, w.read
 	})
 	if idErr != nil {
 		return actool.Errorf(fmt.Sprintf("Error: %s cannot run: %v", t.Name(), idErr)), nil
+	}
+	if err == nil {
+		sourceExposures.noteRead(ctx, t.base, dir, read)
 	}
 	if capture && err == nil {
 		// Bounded here, with the server's identity: an output over the cap is spilled
@@ -159,6 +193,8 @@ type workRoot struct {
 	// captured is set by capture: the result text still has to go through
 	// actool.Capture once the call has left the file tool identity.
 	captured bool
+	// read is what a Read call returned (source_exposure.go).
+	read *sourceRead
 }
 
 // capture returns s unbounded and marks the call for actool.Capture in Call.
@@ -245,9 +281,10 @@ func (w *workRoot) rel(p string) (string, error) {
 	return p, nil
 }
 
-// refuse answers a path outside the working directory.
-func (w *workRoot) refuse(p string) actool.Result {
-	return actool.Errorf(fmt.Sprintf("Error: %s is outside the working directory %s. Use a relative path or \".\" for the working directory. File tools also refuse symlinks that lead outside it.", p, w.dir))
+// Neither the rejected path nor the working directory is trusted. PostToolUse inspects
+// result text to decide whether to share newly saved files.
+func refuseOutsidePath() actool.Result {
+	return actool.Errorf(`Error: path is outside the working directory. Use a relative path or "." for the working directory. Other tasks' files, other intent directories and symlinks leading outside are off limits. Workers can use ../shared where supported. For saved tool output, ` + savedFileHint)
 }
 
 // readFile reads a regular file inside the root. A file with more than one hard
@@ -374,21 +411,51 @@ func checkOpened(f *os.File) error {
 
 const confinedMaxLineLen = 2000
 
-// confinedReadOutputBonus mirrors the SDK Read tool's extra output budget.
-const confinedReadOutputBonus = 1000
+// lineWindow returns up to confinedMaxLineLen bytes of line from byte col on, and
+// where the next window starts, 0 at the end of the line. Both edges are moved off
+// the middle of a character, so windows read in order join to the line.
+func lineWindow(line string, col int) (string, int) {
+	_, from := runeEdges(line, col)
+	if len(line)-from <= confinedMaxLineLen {
+		return line[from:], 0
+	}
+	to, _ := runeEdges(line, from+confinedMaxLineLen)
+	return line[from:to], to
+}
+
+// runeEdges returns the start and the end of the character that position i of s
+// splits, or i twice when it splits none. Invalid UTF-8 is never skipped.
+func runeEdges(s string, i int) (int, int) {
+	if i >= len(s) {
+		return len(s), len(s)
+	}
+	for back := 1; back < utf8.UTFMax && back <= i; back++ {
+		if utf8.RuneStart(s[i-back]) {
+			if _, n := utf8.DecodeRuneInString(s[i-back:]); n > back {
+				return i - back, i - back + n
+			}
+			break
+		}
+	}
+	return i, i
+}
 
 func runConfinedRead(w *workRoot, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
 	var in struct {
-		FilePath string `json:"file_path"`
-		Offset   int    `json:"offset"`
-		Limit    int    `json:"limit"`
+		FilePath  string `json:"file_path"`
+		Offset    int    `json:"offset"`
+		Limit     int    `json:"limit"`
+		ColOffset int    `json:"col_offset"`
 	}
 	if err := json.Unmarshal(input, &in); err != nil {
 		return actool.Result{}, err
 	}
+	if in.ColOffset < 0 {
+		return actool.Errorf("Error: col_offset must be 0 or greater"), nil
+	}
 	rel, err := w.rel(in.FilePath)
 	if err != nil {
-		return w.refuse(in.FilePath), nil
+		return refuseOutsidePath(), nil
 	}
 	info, err := w.Stat(rel)
 	if err != nil {
@@ -416,12 +483,18 @@ func runConfinedRead(w *workRoot, input json.RawMessage, tc *actool.ToolContext)
 	if limit <= 0 {
 		limit = 2000
 	}
+	if in.ColOffset > 0 {
+		limit = 1
+	}
 	end := min(start+limit, len(lines))
 	var b strings.Builder
 	for i := start; i < end; i++ {
-		line := lines[i]
-		if len(line) > confinedMaxLineLen {
-			line = line[:confinedMaxLineLen] + "… [line truncated]"
+		line, next := lineWindow(lines[i], in.ColOffset)
+		if in.ColOffset > 0 && line == "" {
+			return actool.Text(fmt.Sprintf("(col_offset=%d is past the end of line %d, which has %d bytes)", in.ColOffset, i+1, len(lines[i]))), nil
+		}
+		if next > 0 {
+			line += fmt.Sprintf("... [line truncated: %d bytes in total. Read on with offset=%d col_offset=%d]", len(lines[i]), i+1, next)
 		}
 		fmt.Fprintf(&b, "%6d\t%s\n", i+1, line)
 	}
@@ -431,23 +504,31 @@ func runConfinedRead(w *workRoot, input json.RawMessage, tc *actool.ToolContext)
 		}
 		return actool.Text("(no lines in the requested range)"), nil
 	}
-	return actool.Text(confinedReadCapture(tc, b.String(), start)), nil
+	out, last := confinedReadCapture(tc, b.String(), start)
+	w.read = &sourceRead{rel: rel, data: data}
+	if in.ColOffset == 0 { // a window that starts later is not the whole line
+		w.read.ranges = returnedLines(lines, start, last-start)
+	}
+	return actool.Text(out), nil
 }
 
-// confinedReadCapture bounds Read's output like the SDK tool: it cuts at a line
-// boundary and tells the model the offset to continue from.
-func confinedReadCapture(tc *actool.ToolContext, s string, start int) string {
-	limit := actool.MaxOutput(tc) + confinedReadOutputBonus
+const confinedReadNotice = "\n... [Read truncated to fit the output limit. Continue reading the file with Read offset=%d (and an optional limit), or narrow with Grep/`sed -n`.] ..."
+
+// confinedReadCapture bounds Read's output: it cuts at a line boundary and tells the
+// model the offset to continue from. The notice fits the output limit too: Norma
+// captures a longer result again, which cuts the notice off. It also returns the
+// number of the last line it kept.
+func confinedReadCapture(tc *actool.ToolContext, s string, start int) (string, int) {
+	limit := actool.MaxOutput(tc)
 	if len(s) <= limit {
-		return s
+		return s, start + strings.Count(s, "\n")
 	}
-	head := s[:limit]
+	head := s[:max(0, limit-len(confinedReadNotice)-20)] // 20: the digits of the offset
 	if cut := strings.LastIndexByte(head, '\n'); cut >= 0 {
 		head = s[:cut+1]
 	}
-	next := start + strings.Count(head, "\n") + 1
-	return head + fmt.Sprintf(
-		"\n... [Read truncated to fit the output limit. Continue reading the file with Read offset=%d (and an optional limit), or narrow with Grep/`sed -n`.] ...", next)
+	last := start + strings.Count(head, "\n")
+	return head + fmt.Sprintf(confinedReadNotice, last+1), last
 }
 
 // isBinaryData reports a NUL byte in the first chunk, the SDK's heuristic.
@@ -467,7 +548,7 @@ func runConfinedWrite(w *workRoot, input json.RawMessage, _ *actool.ToolContext)
 	}
 	rel, err := w.rel(in.FilePath)
 	if err != nil {
-		return w.refuse(in.FilePath), nil
+		return refuseOutsidePath(), nil
 	}
 	existed := false
 	if info, err := w.Stat(rel); err == nil {
@@ -507,7 +588,7 @@ func runConfinedEdit(w *workRoot, input json.RawMessage, _ *actool.ToolContext) 
 	}
 	rel, err := w.rel(in.FilePath)
 	if err != nil {
-		return w.refuse(in.FilePath), nil
+		return refuseOutsidePath(), nil
 	}
 	data, err := w.readFile(rel)
 	if err != nil {
@@ -550,7 +631,7 @@ func runConfinedMultiEdit(w *workRoot, input json.RawMessage, _ *actool.ToolCont
 	}
 	rel, err := w.rel(in.FilePath)
 	if err != nil {
-		return w.refuse(in.FilePath), nil
+		return refuseOutsidePath(), nil
 	}
 	data, err := w.readFile(rel)
 	if err != nil {
@@ -593,7 +674,7 @@ func runConfinedLS(w *workRoot, input json.RawMessage, tc *actool.ToolContext) (
 	}
 	rel, err := w.rel(in.Path)
 	if err != nil {
-		return w.refuse(in.Path), nil
+		return refuseOutsidePath(), nil
 	}
 	// Stat first: opening a FIFO to list it would block.
 	if info, err := w.Stat(rel); err == nil && !info.IsDir() {
@@ -652,7 +733,7 @@ func runConfinedGlob(w *workRoot, input json.RawMessage, tc *actool.ToolContext)
 	}
 	rel, err := w.rel(in.Path)
 	if err != nil {
-		return w.refuse(in.Path), nil
+		return refuseOutsidePath(), nil
 	}
 	base := filepath.ToSlash(rel)
 	type match struct {

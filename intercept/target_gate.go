@@ -2,6 +2,7 @@ package intercept
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -155,6 +156,40 @@ func (i *Interceptor) CheckTargets(ctx context.Context, scope TargetScope, toolN
 	return c.run(declared.targets)
 }
 
+// CheckPinnedURL evaluates a URL whose destination host:port has already been
+// resolved and pinned to addr, using addr as the preresolved IP list so a DNS
+// change cannot bypass pins, grants, or IP block rules for an open connection.
+func (i *Interceptor) CheckPinnedURL(ctx context.Context, scope TargetScope, toolName, rawURL, host string, port int, addr netip.Addr) ([]TargetRequest, TargetResult) {
+	if scope.Enabled == nil || !scope.Enabled() {
+		return nil, TargetResult{}
+	}
+	if !addr.IsValid() || addr.Zone() != "" {
+		return nil, TargetResult{Code: TargetGateUnavailable, Reason: "the connection has no valid pinned address"}
+	}
+	input, err := json.Marshal(map[string]string{"url": rawURL})
+	if err != nil {
+		return nil, TargetResult{Code: TargetGateUnavailable, Reason: err.Error()}
+	}
+	declared := extractDeclared(toolName, input)
+	if len(declared.targets) == 0 {
+		return nil, TargetResult{Code: TargetGateUnavailable, Reason: "the URL of the pinned connection declared no target"}
+	}
+	pinnedIP := addr.Unmap().WithZone("").String()
+	var preresolved *preresolvedTarget
+	if kind, canon, ok := normalizeHost(host, true); ok {
+		if kind == TargetDomain {
+			preresolved = &preresolvedTarget{host: canon, port: port, ips: []string{pinnedIP}}
+		} else if kind == TargetIP && canon != pinnedIP {
+			return nil, TargetResult{Code: TargetRuleBlocked, Host: canon, Port: port, Reason: "pinned address does not match URL host"}
+		}
+	}
+	c := &targetCheck{
+		i: i, ctx: ctx, scope: scope, tool: toolName, input: input,
+		urls: declared.urls, fresh: true, direct: true, preresolved: preresolved,
+	}
+	return c.run(declared.targets)
+}
+
 // targetCheck is one run of the gate decision.
 type targetCheck struct {
 	i     *Interceptor
@@ -174,9 +209,9 @@ type targetCheck struct {
 	// connection goes only to the addresses the run compared.
 	direct bool
 	// workerCommand marks a check of a command the sandbox worker runs when the
-	// task is sandboxed (Bash, shell_open, shell_send, and rendered command and
-	// script handlers): only those may name the task's own egress proxy without
-	// an approval.
+	// task is sandboxed (Bash, py_exec, shell_open, shell_send, and rendered
+	// command and script handlers): only those may name the task's own egress
+	// proxy without an approval.
 	workerCommand bool
 	// checked is what the run decided about each target, read by dialTarget.
 	checked []*checkedTarget

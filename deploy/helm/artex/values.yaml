@@ -84,8 +84,10 @@ panel:
     type: ClusterIP
     port: 8787
   # The traffic recording proxy listens on 127.0.0.1:8788 in the panel pod.
-  # enabled: it listens on the pod address too and the Service gets port 8788,
-  # reachable only from networkPolicy.recordingProxyFrom.
+  # enabled: it listens on the pod address too, exposes port 8788 on the panel
+  # Service, and wires the Kubernetes runner and NetworkPolicies so sandboxed
+  # task egress proxies chain HTTP(S) traffic through it while traffic capture
+  # is on (and also admits networkPolicy.recordingProxyFrom on 8788).
   recordingProxy:
     enabled: false
   nodeSelector: {}
@@ -154,6 +156,16 @@ sandbox:
   # Name of the cluster's globalDefault PriorityClass, if it has one: the
   # Priority admission plugin adds it to task pods.
   globalDefaultPriorityClass: ""
+  # Shared SELinux MCS level (pod securityContext.seLinuxOptions.level) for the
+  # panel, the runner and the task pods. Set it on SELinux-enforcing nodes with
+  # CSI storage (Longhorn, ...): each pod otherwise gets its own random
+  # categories, the kubelet relabels only the volume's mount root, and subPath
+  # mounts of pre-existing directories fail with EACCES even as root
+  # (mkdir /app/data/tasks/<id>: permission denied). Example: "s0:c900,c901".
+  # Use High number (0-1023) for category. They must be different to avoid collisions
+  # After a change, the next command of a running task replaces its pods:
+  # /workspace is kept, running processes, /tmp and /home/exec are lost.
+  selinuxLevel: ""
   # How long the runner waits for a task's pods and network policies.
   podReadyTimeout: 2m
   # At least the worker's requests (100m, 128Mi); the chart checks the CPU

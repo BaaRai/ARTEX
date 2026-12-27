@@ -557,7 +557,7 @@ func (d *DB) setFindingStatusesWithNotify(ctx context.Context, ids []int64, stat
 					return fmt.Errorf("finding %d belongs to another task", id)
 				}
 			}
-			from, found, changed, notified, err := SetFindingStatusTx(ctx, tx, id, status)
+			from, found, changed, notified, err := setFindingStatusTx(ctx, tx, id, status, d.decoyTrafficChecker())
 			if err != nil {
 				return err
 			}
@@ -638,7 +638,7 @@ func FindingStatusInvalidatesGoal(status string) bool {
 // node itself is rechecked the same way, so a finding that still has a
 // second host-matching proof keeps its goal met. All proves edges are
 // preserved for history; only the goal state changes.
-func reopenGoalsProvedByNodeTx(ctx context.Context, tx *sql.Tx, nodeID int64) error {
+func reopenGoalsProvedByNodeTx(ctx context.Context, tx *sql.Tx, nodeID int64, decoyChecker DecoyTrafficChecker) error {
 	// Lock the candidate goals in ascending id order first, the same order
 	// CompleteTaskIfGoalsSettled locks goal rows, so a finding proving two
 	// goals cannot deadlock completion against this reopen.
@@ -683,6 +683,10 @@ func reopenGoalsProvedByNodeTx(ctx context.Context, tx *sql.Tx, nodeID int64) er
 	if len(candidateIDs) == 0 {
 		return nil
 	}
+	decoyOnlyNodeIDs, err := findDecoyOnlyFindingNodesTx(ctx, tx, candidateIDs, decoyChecker)
+	if err != nil {
+		return err
+	}
 	_, err = tx.ExecContext(ctx, `
 		WITH candidates AS (
 			SELECT id, exploration_id
@@ -716,7 +720,9 @@ func reopenGoalsProvedByNodeTx(ctx context.Context, tx *sql.Tx, nodeID int64) er
 		eligible_base AS (
 			SELECT u.goal_id, u.id
 			FROM universe u
-			WHERE (u.kind = $4 AND EXISTS (
+			WHERE (u.kind = $4
+				AND NOT (u.id = ANY(COALESCE($8::bigint[], '{}'::bigint[])))
+				AND EXISTS (
 					SELECT 1
 					FROM findings f
 					JOIN finding_traffic_bindings b ON b.finding_id = f.id
@@ -730,7 +736,13 @@ func reopenGoalsProvedByNodeTx(ctx context.Context, tx *sql.Tx, nodeID int64) er
 						ELSE SPLIT_PART(hp.hostport, ':', 1) END, '.') AS snap_host) sh
 					WHERE f.node_id = u.id
 					  AND NOT (LOWER(BTRIM(COALESCE(f.status, ''))) = ANY($6::text[]))
-					  AND LOWER(BTRIM(b.role)) IN ('proof', 'verification', 'supporting')
+					  AND (LOWER(BTRIM(b.role)) IN ('proof', 'verification')
+					       OR (LOWER(BTRIM(b.role)) = 'supporting'
+					           AND NOT EXISTS (
+					               SELECT 1 FROM finding_traffic_bindings b2
+					               WHERE b2.finding_id = f.id
+					                 AND LOWER(BTRIM(b2.role)) IN ('proof', 'verification')
+					           )))
 					  AND BTRIM(COALESCE(s.source_traffic_id, '')) <> ''
 					  AND sh.snap_host <> ''
 					  AND EXISTS (
@@ -841,8 +853,155 @@ func reopenGoalsProvedByNodeTx(ctx context.Context, tx *sql.Tx, nodeID int64) er
 			JOIN eligible e ON e.goal_id = ps.goal_id AND e.id = ps.id
 			WHERE ps.goal_id = g.id
 		  )`,
-		candidateIDs, RelProves, KindGoal, KindFinding, KindFact, GoalInvalidatingFindingStatuses, FactSubtypeCapability)
+		candidateIDs, RelProves, KindGoal, KindFinding, KindFact, GoalInvalidatingFindingStatuses, FactSubtypeCapability, decoyOnlyNodeIDs)
 	return err
+}
+
+// findDecoyOnlyFindingNodesTx inspects every candidate finding that would
+// otherwise keep one of candidateIDs met under effective proof selection and
+// returns those whose selected proof exchanges are all suspected decoys.
+// Retention-pruned snapshots (ErrTrafficExchangeNotFound) stay authoritative
+// per reopenGoalsProvedByNodeTx's contract; other checker errors fail closed.
+func findDecoyOnlyFindingNodesTx(ctx context.Context, tx *sql.Tx, candidateIDs []int64, decoyChecker DecoyTrafficChecker) ([]int64, error) {
+	excluded := []int64{}
+	if decoyChecker == nil || len(candidateIDs) == 0 {
+		return excluded, nil
+	}
+	rows, err := tx.QueryContext(ctx, `
+		WITH candidates AS (
+			SELECT id, exploration_id
+			FROM exploration_nodes
+			WHERE id = ANY($1::bigint[])
+			  AND kind = $3
+			  AND state = 'met'
+		),
+		proof_srcs AS (
+			SELECT pe.dst_id AS goal_id, c.exploration_id, src.id, src.kind, src.payload
+			FROM exploration_edges pe
+			JOIN candidates c ON c.id = pe.dst_id
+			JOIN exploration_nodes src ON src.id = pe.src_id
+				AND src.exploration_id = c.exploration_id
+			WHERE pe.rel = $2
+		),
+		universe AS (
+			SELECT goal_id, exploration_id, id, kind, payload FROM proof_srcs
+			UNION
+			SELECT cap.goal_id, cap.exploration_id, pn.id, pn.kind, pn.payload
+			FROM proof_srcs cap
+			JOIN exploration_nodes pn ON pn.id IN (
+				SELECT elem::bigint
+				FROM jsonb_array_elements_text(cap.payload->'proving_ids') elem
+				WHERE elem ~ '^[0-9]+$')
+				AND pn.exploration_id = cap.exploration_id
+			WHERE cap.kind = $5
+			  AND cap.payload->>'subtype' = $7
+			  AND jsonb_typeof(cap.payload->'proving_ids') = 'array'
+		)
+		SELECT DISTINCT u.id, COALESCE(f.task_id, 0), BTRIM(s.source_traffic_id)
+		FROM universe u
+		JOIN findings f ON f.node_id = u.id
+		JOIN finding_traffic_bindings b ON b.finding_id = f.id
+		JOIN traffic_evidence_snapshots s ON s.id = b.snapshot_id
+		CROSS JOIN LATERAL (SELECT LOWER(BTRIM(REGEXP_REPLACE(
+			SPLIT_PART(SPLIT_PART(SPLIT_PART(REGEXP_REPLACE(COALESCE(s.url, ''),
+				'^[A-Za-z][A-Za-z0-9+.-]*://', ''), '/', 1), '?', 1), '#', 1),
+			'^.*@', ''))) AS hostport) hp
+		CROSS JOIN LATERAL (SELECT RTRIM(CASE WHEN LEFT(hp.hostport, 1) = '['
+			THEN SPLIT_PART(SUBSTRING(hp.hostport FROM 2), ']', 1)
+			ELSE SPLIT_PART(hp.hostport, ':', 1) END, '.') AS snap_host) sh
+		WHERE u.kind = $4
+		  AND NOT (LOWER(BTRIM(COALESCE(f.status, ''))) = ANY($6::text[]))
+		  AND (LOWER(BTRIM(b.role)) IN ('proof', 'verification')
+		       OR (LOWER(BTRIM(b.role)) = 'supporting'
+		           AND NOT EXISTS (
+		               SELECT 1 FROM finding_traffic_bindings b2
+		               WHERE b2.finding_id = f.id
+		                 AND LOWER(BTRIM(b2.role)) IN ('proof', 'verification')
+		           )))
+		  AND BTRIM(COALESCE(s.source_traffic_id, '')) <> ''
+		  AND sh.snap_host <> ''
+		  AND EXISTS (
+			SELECT 1
+			FROM assets a
+			CROSS JOIN LATERAL (SELECT LOWER(BTRIM(REGEXP_REPLACE(
+				SPLIT_PART(SPLIT_PART(SPLIT_PART(REGEXP_REPLACE(COALESCE(a.url, ''),
+					'^[A-Za-z][A-Za-z0-9+.-]*://', ''), '/', 1), '?', 1), '#', 1),
+				'^.*@', ''))) AS hostport) ahp
+			CROSS JOIN LATERAL (SELECT RTRIM(CASE WHEN LEFT(ahp.hostport, 1) = '['
+				THEN SPLIT_PART(SUBSTRING(ahp.hostport FROM 2), ']', 1)
+				ELSE SPLIT_PART(ahp.hostport, ':', 1) END, '.') AS asset_host) ah
+			WHERE a.id IN (
+				SELECT elem::bigint
+				FROM jsonb_array_elements_text(
+					CASE WHEN jsonb_typeof(f.asset_ids) = 'array'
+					     THEN f.asset_ids ELSE '[]'::jsonb END) elem
+				WHERE elem ~ '^[0-9]+$')
+			  AND (sh.snap_host = LOWER(RTRIM(BTRIM(COALESCE(a.domain, '')), '.'))
+			    OR sh.snap_host = LOWER(RTRIM(BTRIM(COALESCE(a.ip, '')), '.'))
+			    OR sh.snap_host = ANY (SELECT LOWER(RTRIM(BTRIM(bd), '.'))
+			                            FROM unnest(COALESCE(a.bound_domains, '{}'::text[])) bd)
+			    OR sh.snap_host = ah.asset_host
+			    OR (a.type = 'root_domain'
+			        AND LOWER(RTRIM(BTRIM(COALESCE(a.domain, '')), '.')) <> ''
+			        AND RIGHT(sh.snap_host,
+			              LENGTH(LOWER(RTRIM(BTRIM(COALESCE(a.domain, '')), '.'))) + 1)
+			            = '.' || LOWER(RTRIM(BTRIM(COALESCE(a.domain, '')), '.'))))
+		  )`,
+		candidateIDs, RelProves, KindGoal, KindFinding, KindFact, GoalInvalidatingFindingStatuses, FactSubtypeCapability)
+	if err != nil {
+		return nil, err
+	}
+	type findingProofs struct {
+		taskID     int64
+		trafficIDs []string
+	}
+	byNode := map[int64]*findingProofs{}
+	var nodeOrder []int64
+	for rows.Next() {
+		var nodeID, taskID int64
+		var tid string
+		if err := rows.Scan(&nodeID, &taskID, &tid); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		fp := byNode[nodeID]
+		if fp == nil {
+			fp = &findingProofs{taskID: taskID}
+			byNode[nodeID] = fp
+			nodeOrder = append(nodeOrder, nodeID)
+		}
+		fp.trafficIDs = append(fp.trafficIDs, tid)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+
+	for _, fNodeID := range nodeOrder {
+		fp := byNode[fNodeID]
+		if fp.taskID <= 0 || len(fp.trafficIDs) == 0 {
+			continue
+		}
+		suspected, err := decoyChecker(ctx, fp.taskID, fp.trafficIDs)
+		if err != nil {
+			if errors.Is(err, ErrTrafficExchangeNotFound) {
+				continue
+			}
+			return nil, err
+		}
+		allSuspected := true
+		for _, tid := range fp.trafficIDs {
+			if suspected[tid] == "" {
+				allSuspected = false
+				break
+			}
+		}
+		if allSuspected {
+			excluded = append(excluded, fNodeID)
+		}
+	}
+	return excluded, nil
 }
 
 // SetFindingStatusTx updates a finding's status and registers a status-change delivery
@@ -859,6 +1018,10 @@ func reopenGoalsProvedByNodeTx(ctx context.Context, tx *sql.Tx, nodeID int64) er
 // changed=whether the status really changed, notified=whether the event was registered
 // (a registration failure does not affect the status update; see RecordNotificationEventTx).
 func SetFindingStatusTx(ctx context.Context, tx *sql.Tx, id int64, status string) (from string, found bool, changed bool, notified bool, err error) {
+	return setFindingStatusTx(ctx, tx, id, status, nil)
+}
+
+func setFindingStatusTx(ctx context.Context, tx *sql.Tx, id int64, status string, decoyChecker DecoyTrafficChecker) (from string, found bool, changed bool, notified bool, err error) {
 	var (
 		vulnclass, name, severity, summary string
 		taskID, nodeID                     sql.NullInt64
@@ -890,7 +1053,7 @@ FROM findings WHERE id=$1 FOR UPDATE`, id).
 			return from, true, false, false, err
 		}
 		if FindingStatusInvalidatesGoal(status) {
-			if err := reopenGoalsProvedByNodeTx(ctx, tx, nodeID.Int64); err != nil {
+			if err := reopenGoalsProvedByNodeTx(ctx, tx, nodeID.Int64, decoyChecker); err != nil {
 				return from, true, false, false, err
 			}
 		}

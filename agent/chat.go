@@ -104,7 +104,7 @@ func chatSystem(agentKey, dataDir, workDir string) string {
 	body := renderSystem(agentKey, DefaultAssistantPrompt, chatVars{DataDir: dataDir, Now: nowStr()})
 	body += untrustedContentTail(body)
 	if isOrchestrationChatAgent(agentKey) {
-		return body
+		return body + delegatedModeRule
 	}
 	return body + chatWorkDirSpec(workDir) + noiseProfileBlock()
 }
@@ -222,7 +222,7 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 
 	var bashEnv []string
 	if !isOrchestrationChatAgent(agentKey) {
-		bashEnv = proxyEnv(c.proxyAddr, c.proxyCACert) // Bash subcommands go through the proxy + trust the CA by default
+		bashEnv = proxyEnvForTaskID(c.proxyAddr, c.proxyCACert, recordingProxyTaskID(ctx, nil)) // Bash subcommands go through the proxy + trust the CA by default
 	}
 
 	systemPrompt := chatSystem(agentKey, c.workDir, sessionWorkDir)

@@ -74,7 +74,7 @@ type Task struct {
 	PlanHeartbeatSeconds int      `json:"plan_heartbeat_seconds"` // planner heartbeat trigger interval (seconds)
 	PlanQuietMode        bool     `json:"plan_quiet_mode"`        // planner quiet-mode switch (#86), editable mid-run
 	CoverageEnabled      bool     `json:"coverage_enabled"`       // asset coverage feature switch (fixed at creation, on by default)
-	TaskMode             string   `json:"task_mode"`              // "goal" (default) or "coverage" (Active-SLAM frontier)
+	TaskMode             string   `json:"task_mode"`              // "goal" (default), "coverage" (Active-SLAM frontier) or "ctf" (isolated lab)
 	CoverageProfile      string   `json:"coverage_profile,omitempty"`
 	CoverageRiskClasses  []string `json:"coverage_risk_classes,omitempty"`
 	// StagnationStop is the per-task brake beside TimeoutSeconds (issue #2055):
@@ -91,6 +91,8 @@ type Task struct {
 	Guard                    *guard.Guard           `json:"-"`
 	TargetGuard              *guard.Guard           `json:"-"` // planner and main-agent hooks: target gate only
 	notify                   chan struct{}
+	seedGrace                atomic.Pointer[seedGrace] // window of the last seed run, open or closed
+	branches                 atomic.Pointer[int]       // hypothesis_branches of the launch options once read, -1 = not set
 	lifecycleMu              sync.RWMutex
 	// lifecycleGen counts lifecycle commits (updateLifecycle calls). The
 	// planner gate reads the persisted task row outside taskStateMu, then
@@ -717,6 +719,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 		}
 		if tr != nil {
 			m.traffic = tr
+			pg.SetDecoyTrafficChecker(tr.SuspectedDecoys)
 			m.reloadRewriteRules() // in place before the proxy accepts a connection
 			m.reloadTamperHooks()  // opt-in behind ARTEX_TAMPER_HOOKS_ENABLED=1
 			if err := m.traffic.SetUpstreamProxy(m.globalProxy); err != nil {
@@ -764,6 +767,8 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	if m.traffic != nil {
 		m.traffic.BashLoopGuard().SetCaptureEnabled(m.trafficOn)
 		m.traffic.SetTaskLogins(taskLogins(pg))
+		m.traffic.SetRelaxedTasks(m.ctfTask)
+		m.traffic.SetPolicyStart(m.constraintPolicyStart)
 	}
 	m.initOOB()
 	// LLM recording switch (off by default). The recorder reads this flag on every call.
@@ -812,6 +817,13 @@ func (m *Manager) TrafficEnabled() bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.trafficOn
+}
+
+func (m *Manager) constraintPolicyStart(taskID string) pgdb.ConstraintPolicySnapshot {
+	if task, ok := m.Task(taskID); ok && task.Store != nil {
+		return task.Store.ConstraintStartSnapshot()
+	}
+	return pgdb.ConstraintPolicySnapshot{}
 }
 
 // SetTrafficEnabled persists and applies the traffic-capture toggle. Callers must
@@ -2031,9 +2043,7 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 		mode = ""
 	}
 
-	var queuedAt, completedAt, firstRunAt, deadlineAt sql.NullTime
-	var committedMode string
-	err = m.pg.QueryRow(`UPDATE tasks
+	const admitSQL = `UPDATE tasks
 	SET status=$2,
 	    completed_at=CASE
 	        WHEN $2 IN ('done','failed','timeout') THEN COALESCE(completed_at, now())
@@ -2079,16 +2089,48 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 	  -- it without its files, so the fence keeps the row untouched until the
 	  -- archive is recovered or restored.
 	  AND NOT EXISTS (SELECT 1 FROM task_archives a WHERE a.task_id=tasks.id AND a.state='archiving')
-	RETURNING queued_at, queue_mode, completed_at, first_run_at, deadline_at`, n, status, queued, mode, preservePosition, expectedStatus, requireOpenGoal, expectedPaused).
-		Scan(&queuedAt, &committedMode, &completedAt, &firstRunAt, &deadlineAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		if fenced, fenceErr := m.taskHasUnresolvedArchive(n); fenceErr == nil && fenced {
-			return fmt.Errorf("task %s has an unresolved archive operation and cannot run until it is recovered", id)
+	RETURNING queued_at, queue_mode, completed_at, first_run_at, deadline_at`
+
+	var queuedAt, completedAt, firstRunAt, deadlineAt sql.NullTime
+	var committedMode string
+	revive := isTerminalStatus(expectedStatus) && !isTerminalStatus(status)
+	if revive {
+		tx, err := m.pg.Begin()
+		if err != nil {
+			return err
 		}
-		return fmt.Errorf("task %s lifecycle changed before admission (expected status %q, expected paused %v)", id, expectedStatus, expectedPaused)
-	}
-	if err != nil {
-		return err
+		defer tx.Rollback() //nolint:errcheck
+		err = tx.QueryRow(admitSQL, n, status, queued, mode, preservePosition, expectedStatus, requireOpenGoal, expectedPaused).
+			Scan(&queuedAt, &committedMode, &completedAt, &firstRunAt, &deadlineAt)
+		if errors.Is(err, sql.ErrNoRows) {
+			if fenced, fenceErr := m.taskHasUnresolvedArchive(n); fenceErr == nil && fenced {
+				return fmt.Errorf("task %s has an unresolved archive operation and cannot run until it is recovered", id)
+			}
+			return fmt.Errorf("task %s lifecycle changed before admission (expected status %q, expected paused %v)", id, expectedStatus, expectedPaused)
+		}
+		if err != nil {
+			return err
+		}
+		// Reviving a terminal task restarts coverage epochs atomically with the
+		// status transition so a failed reset can never resume stale epoch bounds.
+		if err := pgdb.ResetCoverageEpochsTx(tx, n); err != nil {
+			return fmt.Errorf("reset coverage epochs for task %s: %w", id, err)
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	} else {
+		err = m.pg.QueryRow(admitSQL, n, status, queued, mode, preservePosition, expectedStatus, requireOpenGoal, expectedPaused).
+			Scan(&queuedAt, &committedMode, &completedAt, &firstRunAt, &deadlineAt)
+		if errors.Is(err, sql.ErrNoRows) {
+			if fenced, fenceErr := m.taskHasUnresolvedArchive(n); fenceErr == nil && fenced {
+				return fmt.Errorf("task %s has an unresolved archive operation and cannot run until it is recovered", id)
+			}
+			return fmt.Errorf("task %s lifecycle changed before admission (expected status %q, expected paused %v)", id, expectedStatus, expectedPaused)
+		}
+		if err != nil {
+			return err
+		}
 	}
 
 	m.mu.Lock()
@@ -2514,6 +2556,7 @@ func rollbackTaskDelete(cause error, trafficStage *traffic.HostDeleteStage, file
 }
 
 func (m *Manager) forgetTask(id string, numericID int64) {
+	agent.DropRaceBatches(numericID)
 	m.mu.Lock()
 	delete(m.tasks, id)
 	for _, task := range m.tasks {
@@ -2852,8 +2895,10 @@ func (m *Manager) List() []*Task {
 }
 
 // Notify signals that the asset/exploration graph changed (debounced consumer
-// wakes the planner). Non-blocking.
+// wakes the planner). Non-blocking. The change may be an intent that is open again, so
+// it also wakes the idle workers.
 func (t *Task) Notify() {
+	t.Store.WakeWorkers()
 	select {
 	case t.notify <- struct{}{}:
 	default:
@@ -2883,10 +2928,16 @@ func (t *Task) NotifyDoneWithResult(intentID, resultActivityID int64) {
 // NotifyFinding records that a worker reported a finding on intentID (summary),
 // then wakes the planner — so the round spells out which intent found what.
 func (t *Task) NotifyFinding(intentID int64, summary string) {
+	t.queueFinding(intentID, summary)
+	t.Notify()
+}
+
+// queueFinding is NotifyFinding without the wake: the next round, whatever wakes it,
+// is told about the finding.
+func (t *Task) queueFinding(intentID int64, summary string) {
 	t.trigMu.Lock()
 	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "finding", IntentID: intentID, Detail: summary})
 	t.trigMu.Unlock()
-	t.Notify()
 }
 
 // NotifyOOB records that an asynchronous out-of-band DNSLog callback arrived
@@ -2899,6 +2950,7 @@ func (t *Task) NotifyOOB(intentID int64, detail string) {
 	t.trigMu.Lock()
 	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "oob_callback", IntentID: intentID, Detail: detail})
 	t.trigMu.Unlock()
+	t.endSeedGrace()
 	t.Notify()
 }
 
@@ -2915,13 +2967,33 @@ func (t *Task) hasPendingOOB() bool {
 	return false
 }
 
+// pendingDone returns the intents of the queued worker-finished triggers.
+func (t *Task) pendingDone() []int64 {
+	t.trigMu.Lock()
+	defer t.trigMu.Unlock()
+	var ids []int64
+	for _, ev := range t.pendingTriggers {
+		if ev.Kind == "done" {
+			ids = append(ids, ev.IntentID)
+		}
+	}
+	return ids
+}
+
 // drainTriggersIfNoOOB atomically clears pending triggers and returns true
 // unless an asynchronous oob_callback, approval or target-health trigger is
-// queued, in which case all pending triggers are preserved and it returns false.
-func (t *Task) drainTriggersIfNoOOB() bool {
+// queued, or more workers finished than the done ones the caller looked at, in
+// which case all pending triggers are preserved and it returns false.
+func (t *Task) drainTriggersIfNoOOB(done int) bool {
 	t.trigMu.Lock()
 	defer t.trigMu.Unlock()
 	for _, ev := range t.pendingTriggers {
+		if ev.Kind == "done" {
+			done--
+		}
+		if done < 0 {
+			return false
+		}
 		if ev.Kind == "oob_callback" || ev.Kind == "approval" || (ev.Kind == "hint" && ev.HintOrigin == "target_health") {
 			return false
 		}
@@ -2953,6 +3025,9 @@ func (t *Task) NotifyGoal(texts []string) {
 // new hint folded into the graph overview.
 // One call → one trigger event (a batched add_hint counts as one, not one per hint).
 func (t *Task) NotifyHint(origin string, texts []string) {
+	if origin == "human" && len(texts) > 0 {
+		t.endSeedGrace()
+	}
 	t.notifyHint(origin, texts, false)
 }
 

@@ -21,6 +21,21 @@ updates:
       - dependency-name: "golang"
         update-types: ["version-update:semver-minor", "version-update:semver-major"]
 
+  # egress-guard/Dockerfile sits outside the root directory above, and
+  # Dependabot does not walk subdirectories, so its digest-pinned alpine
+  # base needs its own entry or it is never refreshed. Minor alpine
+  # bumps arrive as reviewable pull requests; only a major jump is held
+  # back, matching the node entry above.
+  - package-ecosystem: "docker"
+    directory: "/egress-guard"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "deps(docker)"
+    ignore:
+      - dependency-name: "alpine"
+        update-types: ["version-update:semver-major"]
+
   # Keep the SHA-pinned action references current. Dependabot understands the
   # " # vN.N.N" comment next to a pinned commit and bumps both when a tag moves.
   - package-ecosystem: "github-actions"
@@ -29,3 +44,26 @@ updates:
       interval: "weekly"
     commit-message:
       prefix: "deps(actions)"
+
+  # Go modules: govulncheck in CI reports reachable vulnerabilities, but
+  # nothing proposes the version bumps that fix them.
+  - package-ecosystem: "gomod"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "deps(go)"
+
+  # The web console and the REA sandbox helper both ship a package-lock.json;
+  # CI installs the web one with npm ci, the sandbox one is installed by
+  # Dockerfile.mcp-rea. Keep both proposed weekly.
+  - package-ecosystem: "npm"
+    directories:
+      - "/web"
+      - "/sandbox/rea"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "deps(npm)"
