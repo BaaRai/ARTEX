@@ -164,6 +164,9 @@ type FrontierCell struct {
 
 	// Late: found after the current coverage epoch was frozen (coverage_epochs.go).
 	Late bool `json:"late,omitempty"`
+
+	// Rank: place among the cells of the same kind, from 1, 0 when it has none (rankFrontier).
+	Rank int `json:"-"`
 }
 
 // String formats a compact one-line representation of the cell.
@@ -337,6 +340,9 @@ func BuildFrontierSummary(mode, profile string, riskClasses []string, cells []Fr
 		}
 		if open[i].State != open[j].State {
 			return open[i].State == FrontierStateUntested
+		}
+		if ri, rj := open[i].Rank, open[j].Rank; ri != rj {
+			return rj == 0 || ri != 0 && ri < rj
 		}
 		pi, pj := frontierRiskPriority(open[i].RiskArea), frontierRiskPriority(open[j].RiskArea)
 		if pi != pj {
@@ -1106,6 +1112,7 @@ FROM coverage_frontier WHERE task_id=$1 ORDER BY risk_area, surface, actor, vect
 	if err := s.db.QueryRow(`SELECT COALESCE((SELECT coverage_candidates_omitted FROM tasks WHERE id=$1), FALSE)`, taskID).Scan(&omitted); err != nil {
 		return nil, err
 	}
+	s.rankFrontier(taskID, cells, topN)
 	rep := BuildFrontierSummary(mode, profile, classes, cells, topN)
 	rep.CandidatesOmitted = omitted
 	if rep.Epoch = len(epochs.Bounds); rep.Epoch > 0 {
