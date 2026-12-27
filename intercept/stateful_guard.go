@@ -1897,22 +1897,34 @@ func methodOverrideMutating(text string) bool {
 	for _, loc := range methodOverrideHeaderRe.FindAllStringSubmatchIndex(text, -1) {
 		rest := text[loc[1]:]
 		if loc[4] >= 0 && loc[5] > loc[4] {
-			// A quoted header name before the colon is a dict or
-			// object entry ("X-HTTP-Method-Override": "GET"), not
-			// a shell word: the value is the one string after the
-			// colon, and a neighboring entry after a comma is not
-			// part of it, however close it is written.
-			value, unknown, literal := dictOverrideValueToken(rest)
-			if unknown {
-				return true
-			}
-			if value == "" {
+			// A quoted header name before the colon is not by
+			// itself a dict or object entry: in shell text
+			// "X-HTTP-Method-Override":"$METHOD" is one header
+			// word built by concatenation, and the value expands
+			// before curl sends it. Dictionary parsing, where
+			// the value is the one string after the colon and a
+			// neighboring entry after a comma is not part of it,
+			// runs only when the surrounding syntax establishes
+			// an entry (see dictOverrideEntry). A shell header
+			// keeps the shell-value reading, with no enclosing
+			// quote: the name's quote pair closed before the
+			// colon, so the value starts outside it.
+			if value, unknown, literal, consumed := dictOverrideValueToken(rest); dictOverrideEntry(text, loc, rest, consumed) {
+				if unknown {
+					return true
+				}
+				if value == "" {
+					continue
+				}
+				if !literal && (strings.ContainsAny(value, "$`") || strings.Contains(value, "{{")) {
+					return true
+				}
+				if isMutatingHTTPMethod(strings.Trim(value, "\"'\\,;}])")) {
+					return true
+				}
 				continue
 			}
-			if !literal && (strings.ContainsAny(value, "$`") || strings.Contains(value, "{{")) {
-				return true
-			}
-			if isMutatingHTTPMethod(strings.Trim(value, "\"'\\,;}])")) {
+			if overrideReadingMutating(rest, 0) {
 				return true
 			}
 			continue
@@ -1936,6 +1948,83 @@ func methodOverrideMutating(text string) bool {
 		}
 	}
 	return false
+}
+
+// dictOverrideEntry reports whether the quoted header name at loc is
+// a dict or object entry rather than shell concatenation. The syntax
+// around it must establish the entry on both sides: the opening
+// quote follows the brace that opens the mapping or the comma after
+// a previous entry inside such a brace, and the value ends where an
+// entry ends, at a comma or the closing brace. A brace attached to a
+// shell word (curl -H{"a":"b","X-HTTP-Method-Override":"$METHOD"})
+// is brace expansion building header words, not a mapping, so it
+// does not establish an entry and the shell reading decides. The
+// backward search for the opening brace is bounded like the value
+// scan, so repeated header text cannot make it quadratic; an entry
+// whose brace sits past the bound keeps the shell reading and fails
+// closed.
+func dictOverrideEntry(text string, loc []int, rest string, consumed int) bool {
+	if loc[2] == 0 || consumed <= 0 {
+		return false
+	}
+	open := text[loc[2]-1]
+	if open != text[loc[4]] {
+		return false
+	}
+	j := consumed
+	for j < len(rest) && (rest[j] == ' ' || rest[j] == '\t' || rest[j] == '\r' || rest[j] == '\n') {
+		j++
+	}
+	if j >= len(rest) || (rest[j] != ',' && rest[j] != '}') {
+		return false
+	}
+	start := loc[2] - 1
+	if start > 0 && text[start-1] == '\\' {
+		start--
+	}
+	i := start - 1
+	for i >= 0 && (text[i] == ' ' || text[i] == '\t' || text[i] == '\r' || text[i] == '\n') {
+		i--
+	}
+	if i < 0 {
+		return false
+	}
+	switch text[i] {
+	case '{':
+		return dictBraceOpensEntry(text, i)
+	case ',':
+		depth := 0
+		for k := i - 1; k >= 0 && i-k <= maxOverrideValueScan; k-- {
+			switch text[k] {
+			case '}':
+				depth++
+			case '{':
+				if depth == 0 {
+					return dictBraceOpensEntry(text, k)
+				}
+				depth--
+			case ';':
+				if depth == 0 {
+					return false
+				}
+			}
+		}
+	}
+	return false
+}
+
+// dictBraceOpensEntry reports whether the brace at i can open a dict
+// or object literal. A brace attached to a word character is shell
+// brace expansion or part of a shell word, while a mapping brace
+// follows an operator, a delimiter, a quote or whitespace
+// (headers={...}, fetch(url, {...}), '{"X-HTTP-Method-Override":...}').
+func dictBraceOpensEntry(text string, i int) bool {
+	if i == 0 {
+		return true
+	}
+	c := text[i-1]
+	return !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
+		c == '-' || c == '_' || c == '.' || c == '/' || c == '$')
 }
 
 // overrideReadingMutating classifies one override value reading,
@@ -2044,8 +2133,13 @@ func overrideValueToken(rest string, enclosing byte) (value string, unknown bool
 		case isOverrideSeparator(c) && depth == 0 && !inBackticks:
 			return buf.String(), unknown
 		default:
-			if c == '*' || c == '?' || (c == '[' && bracketGlobLen(scan[i:]) > 0) {
+			if c == '*' || c == '?' {
 				unknown = true
+			}
+			if c == '[' {
+				if n, overflow := bracketGlobLen(scan[i:]); n > 0 || overflow {
+					unknown = true
+				}
 			}
 			buf.WriteByte(c)
 		}
@@ -2076,10 +2170,15 @@ const maxBracketGlobScan = 256
 // pattern holding whitespace, a quote, an expansion or a shell
 // separator is not one word's glob: in script text that spelling is
 // a list or array literal (["curl", "-X", "POST"]), whose brackets
-// delimit the elements instead.
-func bracketGlobLen(s string) int {
+// delimit the elements instead. overflow reports a class that is
+// still glob-shaped when the scan bound runs out: the closing
+// bracket may sit past the bound and the shell can still expand the
+// class (P[<256 letters including O>]ST expands to POST), so the
+// caller must fail closed instead of reading the value as a literal.
+// The bound itself is preserved; the scan never searches past it.
+func bracketGlobLen(s string) (n int, overflow bool) {
 	if len(s) < 3 || s[0] != '[' {
-		return 0
+		return 0, false
 	}
 	i := 1
 	if s[i] == '!' || s[i] == '^' {
@@ -2093,15 +2192,18 @@ func bracketGlobLen(s string) int {
 		c := s[i]
 		if c == ']' {
 			if i == start {
-				return 0
+				return 0, false
 			}
-			return i + 1
+			return i + 1, false
 		}
 		if strings.IndexByte(" \t\r\n'\"`$\\;&|(){}<>", c) >= 0 {
-			return 0
+			return 0, false
 		}
 	}
-	return 0
+	if i < len(s) {
+		return 0, true
+	}
+	return 0, false
 }
 
 // dictOverrideValueToken reads the value of a dict or object entry
@@ -2112,65 +2214,102 @@ func bracketGlobLen(s string) int {
 // entry after a comma is outside the value even when no space
 // follows the comma, so headers={"X-HTTP-Method-Override":"GET",
 // "X-Note":"$M"} stays read-only. literal reports a quoted value,
-// whose $ is literal text rather than an expansion. An f-string or
-// template interpolation, a concatenation with a non-string, an
-// unquoted glob and an unterminated string are unknown and fail
-// closed. Shell concatenation stays with overrideValueToken: this
-// reader only runs where the header name itself was quoted before
-// the colon.
-func dictOverrideValueToken(rest string) (value string, unknown, literal bool) {
+// whose $ is literal text rather than an expansion, and consumed is
+// where the value ends in rest, so the caller can check that an
+// entry terminator follows it. An f-string or template
+// interpolation, a concatenation with a non-string, an unquoted
+// glob, a non-string value that is not a literal method name (a
+// variable holding the method) and an unterminated string are
+// unknown and fail closed. Every scan here stays inside
+// maxOverrideValueScan: a value that does not terminate within the
+// bound is unknown, instead of every repeated header name rescanning
+// the remaining suffix. Shell concatenation stays with
+// overrideValueToken: this reader's result only counts where
+// dictOverrideEntry establishes the entry.
+func dictOverrideValueToken(rest string) (value string, unknown, literal bool, consumed int) {
+	limit := len(rest)
+	if limit > maxOverrideValueScan {
+		limit = maxOverrideValueScan
+	}
 	var buf strings.Builder
 	i := 0
 	segments := 0
 	for {
-		for i < len(rest) && (rest[i] == ' ' || rest[i] == '\t' || rest[i] == '\r' || rest[i] == '\n') {
+		for i < limit && (rest[i] == ' ' || rest[i] == '\t' || rest[i] == '\r' || rest[i] == '\n') {
 			i++
 		}
-		segment, n, segUnknown, ok := dictStringSegment(rest[i:])
+		if i >= limit {
+			return buf.String(), true, false, i
+		}
+		segment, n, segUnknown, ok := dictStringSegment(rest[i:limit])
 		if !ok {
 			if segments > 0 {
 				// Concatenated with something that is not a
 				// string literal, so the complete value is
 				// only known at run time.
-				return buf.String(), true, false
+				return buf.String(), true, false, i
 			}
 			j := i
-			for j < len(rest) && strings.IndexByte(" \t\r\n,})]", rest[j]) < 0 {
+			for j < limit && strings.IndexByte(" \t\r\n,})]", rest[j]) < 0 {
 				j++
+			}
+			if j >= limit && j < len(rest) && strings.IndexByte(" \t\r\n,})]", rest[j]) < 0 {
+				// The token does not terminate within the
+				// bound, so its complete value is unknown.
+				return rest[i:j], true, false, j
 			}
 			token := rest[i:j]
 			if strings.ContainsAny(token, "*?") || (strings.Contains(token, "[") && bracketGlobIn(token)) {
-				return token, true, false
+				return token, true, false, j
 			}
-			return token, false, false
+			if !isMutatingHTTPMethod(token) && !isReadOnlyHTTPMethod(token) {
+				return token, true, false, j
+			}
+			return token, false, false, j
 		}
 		buf.WriteString(segment)
 		segments++
 		i += n
 		if segUnknown {
-			return buf.String(), true, false
+			return buf.String(), true, false, i
 		}
 		j := i
-		for j < len(rest) && (rest[j] == ' ' || rest[j] == '\t') {
+		for j < limit && (rest[j] == ' ' || rest[j] == '\t') {
 			j++
 		}
-		if j < len(rest) && rest[j] == '+' {
+		if j < limit && rest[j] == '+' {
 			i = j + 1
 			continue
 		}
-		if _, _, _, ok := dictStringSegment(rest[j:]); ok {
-			i = j
-			continue
+		if j < limit {
+			if _, _, _, ok := dictStringSegment(rest[j:limit]); ok {
+				i = j
+				continue
+			}
 		}
-		return buf.String(), false, true
+		return buf.String(), false, true, i
 	}
 }
 
-// bracketGlobIn reports whether s holds a bracket glob pattern.
+// isReadOnlyHTTPMethod reports whether method is a literal read-only
+// method name.
+func isReadOnlyHTTPMethod(method string) bool {
+	switch strings.ToUpper(strings.TrimSpace(method)) {
+	case "GET", "HEAD", "OPTIONS":
+		return true
+	default:
+		return false
+	}
+}
+
+// bracketGlobIn reports whether s holds a bracket glob pattern, or a
+// bracket class that runs past the scan bound and may still expand.
 func bracketGlobIn(s string) bool {
 	for i := 0; i < len(s); i++ {
-		if s[i] == '[' && bracketGlobLen(s[i:]) > 0 {
-			return true
+		if s[i] == '[' {
+			if n, overflow := bracketGlobLen(s[i:]); n > 0 || overflow {
+				return true
+			}
 		}
 	}
 	return false

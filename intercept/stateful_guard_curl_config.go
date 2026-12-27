@@ -524,6 +524,15 @@ func configFileTextMutating(text string) bool {
 	return configTextMutatingDepth(text, 0)
 }
 
+// isURLShapedOperand reports whether a word is a URL rather than a
+// program path: it carries a scheme (https://target.lab.local/curl)
+// or a protocol-relative host (//target.lab.local/curl), so its last
+// path element names the resource, not a client. Executable paths
+// such as /usr/bin/curl, ./curl and bin/curl carry neither.
+func isURLShapedOperand(name string) bool {
+	return strings.Contains(name, "://") || strings.HasPrefix(name, "//")
+}
+
 func configTextMutatingDepth(text string, depth int) bool {
 	if depth > maxAssignmentNesting {
 		return true
@@ -558,6 +567,15 @@ func configTextMutatingDepth(text string, depth int) bool {
 			name := tok.word.Value
 			if name == "" {
 				name = tok.full
+			}
+			if isURLShapedOperand(name) {
+				// A URL operand that ends in /curl or /wget
+				// (wget https://target.lab.local/curl -X $DIR)
+				// is a download target, not a client command:
+				// scanning it as one reads the real client's
+				// options as its method. An executable path
+				// (/usr/bin/curl) has no scheme and still counts.
+				continue
 			}
 			switch strings.TrimSuffix(path.Base(strings.TrimRight(name, ",:")), ".exe") {
 			case "curl", "curlie":
@@ -771,6 +789,42 @@ func isValueOptionWord(word string, attached bool) bool {
 	return attached && last != 'c' && (curlOptions.shortArgs[last] || curlOptions.shortData[last])
 }
 
+// bracketGlobWordContext reports whether the bracket at text[i] sits
+// in a shell word, where it is a glob, rather than delimiting a list
+// or array literal in script text. A bracket attached to a word
+// (P[O,]ST, -XP[O]ST) or followed directly by word text ([P,]OST,
+// --request=[P,]OST) is part of that word, comma in the class or
+// not: the shell expands P[O,]ST to POST. A bracket after an array
+// opener or assignment (run(["curl", ...]), x=[1,2]) delimits the
+// elements, and a comma bracket standing alone as an operand
+// ([1,2]) is a list literal, not a one-word class. n is the bracket
+// length, or 0 when the class ran past the scan bound and its end is
+// unknown; an overlong class attached to a word or standing as a
+// word still expands, so it counts outside array context.
+func bracketGlobWordContext(text string, i, n int) bool {
+	if n > 0 && i+n < len(text) {
+		if c := text[i+n]; c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' ||
+			c >= '0' && c <= '9' || c == '_' || c == '-' {
+			return true
+		}
+	}
+	if i == 0 {
+		return true
+	}
+	switch c := text[i-1]; {
+	case c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
+		c == '_' || c == '-' || c == '.' || c == '/':
+		return true
+	case c == '(' || c == '[' || c == '{' || c == '=' || c == ':' || c == ',':
+		return false
+	}
+	// Standing as its own word after whitespace or a quote: a class
+	// without a comma is a glob (curl -X [PO]), a comma bracket is a
+	// list literal ([1,2]), and an overlong class is unknown either
+	// way, so it fails closed as a glob.
+	return n == 0 || !strings.Contains(text[i:i+n], ",")
+}
+
 // tokenizeCommandText splits command text into words the way the
 // fallback needs them. A quote that opens an option value
 // (--header="X-Note: -qe Post_Data=x", -e 'method = POST') keeps its
@@ -782,7 +836,7 @@ func isValueOptionWord(word string, attached bool) bool {
 // at the expansion, which is how the argv scanner reads -e"$COMMAND"
 // and --execute="$COMMAND" as unknown commands; a $ inside a
 // single-quoted value is literal text. An unquoted glob (*, ? or a
-// bracket pattern such as P[O]ST) marks its token non-literal the
+// bracket pattern such as P[O]ST or P[O,]ST) marks its token non-literal the
 // same way, as the parsed path reads it, so -X P* is an unknown
 // method here too, while a quoted glob (-X 'P*', --request=G"*")
 // stays literal. Brackets that hold a list or array literal
@@ -938,14 +992,30 @@ func tokenizeCommandText(text string) []commandTextToken {
 				has, justClosed = true, false
 				buf.WriteByte(c)
 			default:
-				if n := bracketGlobLen(text[i:]); n > 0 && !strings.Contains(text[i:i+n], ",") {
+				n, overflow := bracketGlobLen(text[i:])
+				switch {
+				case overflow && bracketGlobWordContext(text, i, 0):
+					// A class that runs past the scan
+					// bound may still expand, so the
+					// token is non-literal from the
+					// bracket on instead of a literal
+					// method. Only the bracket is
+					// consumed here; the class text
+					// stays in the token as it is read.
+					has, justClosed = true, false
+					if literal {
+						literal, prefixLen = false, buf.Len()
+					}
+					buf.WriteByte(c)
+				case n > 0 && bracketGlobWordContext(text, i, n):
 					// An unquoted bracket glob expands
 					// like * does, so the token is
 					// non-literal from the bracket on:
-					// curl -X P[O]ST has an unknown
-					// method, not the method P. A
-					// bracket holding commas is a list
-					// literal ([1, 2]), not a glob, and
+					// curl -X P[O]ST and curl -X P[O,]ST
+					// have an unknown method, not the
+					// method P. A bracket that delimits
+					// a list or array literal
+					// (["curl", "-X", "POST"], [1, 2])
 					// keeps delimiting its elements.
 					has, justClosed = true, false
 					if literal {
@@ -953,7 +1023,7 @@ func tokenizeCommandText(text string) []commandTextToken {
 					}
 					buf.WriteString(text[i : i+n])
 					i += n - 1
-				} else {
+				default:
 					emit()
 				}
 			}

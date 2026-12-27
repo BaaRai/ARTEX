@@ -157,6 +157,40 @@ func TestClassifyHTTPActionExpandedMethodOption(t *testing.T) {
 		{`wget --output-document curl -X "$DIR" https://target.lab.local/ '`, false},
 		{`curl -o wget --method "$M" https://target.lab.local/ '`, false},
 		{`wget -O"$OUT" curl -X $M https://target.lab.local/api '`, true},
+		// A quoted header name alone is shell concatenation, not a
+		// dict entry: "X-HTTP-Method-Override":"$METHOD" passes the
+		// expanded value, so it is unknown. The literal GET and
+		// POST spellings classify by their value, and a real dict
+		// entry after a neighboring entry keeps its boundary.
+		{`curl -H "X-HTTP-Method-Override":"$METHOD" https://target.lab.local/api`, true},
+		{`curl -H 'X-HTTP-Method-Override':"$METHOD" https://target.lab.local/api`, true},
+		{`curl -H "X-HTTP-Method-Override":"GET" https://target.lab.local/`, false},
+		{`curl -H "X-HTTP-Method-Override":"POST" https://target.lab.local/api`, true},
+		{`python3 -c 'import requests; requests.get("https://target.lab.local/",headers={"X-Note":"$M","X-HTTP-Method-Override":"GET"})'`, false},
+		{`python3 -c 'import requests; requests.get("https://target.lab.local/",headers={"X-Note":"$M","X-HTTP-Method-Override":"POST"})'`, true},
+		{`python3 -c 'import requests; requests.get("https://target.lab.local/api",headers={"X-HTTP-Method-Override":METHOD})'`, true},
+		// A URL operand ending in /curl or /wget is a download
+		// target, not a client command, so the other client's
+		// options after it are not read as its method. An
+		// executable path still counts as the client.
+		{`python3 -c 'import os; os.system("wget https://target.lab.local/curl -X $DIR")'`, false},
+		{`python3 -c 'import os; os.system("curl https://target.lab.local/wget --method $M")'`, false},
+		{`/usr/bin/curl -X $METHOD https://target.lab.local/api`, true},
+		{`/usr/bin/wget --method $M https://target.lab.local/api`, true},
+		// A bracket glob with a comma expands in the shell like
+		// any other class, in the text fallback and in a script
+		// payload. A JSON argv array and a comma list literal
+		// still delimit their elements.
+		{`curl -X P[O,]ST https://target.lab.local/api '`, true},
+		{`python3 -c 'import os; os.system("curl -X P[O,]ST https://target.lab.local/api")'`, true},
+		{`python3 -c 'import subprocess; x=[1,2]; subprocess.run(["curl","-X","GET","https://target.lab.local/"])'`, false},
+		// A bracket class longer than the scan bound is unknown,
+		// not a literal: the shell can still expand it to POST,
+		// in the override value and in a method word. A quoted
+		// long class stays literal.
+		{`curl -H X-HTTP-Method-Override:P[` + strings.Repeat("A", 300) + `O]ST https://target.lab.local/api`, true},
+		{`curl -X P[` + strings.Repeat("A", 300) + `O]ST https://target.lab.local/api '`, true},
+		{`curl -X 'P[` + strings.Repeat("A", 300) + `O]ST' https://target.lab.local/ '`, false},
 	}
 	for _, c := range cases {
 		input, _ := json.Marshal(map[string]string{"command": c.command})
@@ -210,5 +244,16 @@ func TestMethodOverrideMutatingRepeatedUnmatchedParen(t *testing.T) {
 	}
 	if methodOverrideMutating(strings.Repeat("X-HTTP-Method-Override: GET ", 10000)) {
 		t.Errorf("repeated literal GET override: mutating = true, want false")
+	}
+}
+
+// The dict fallback value scan is bounded the same way: repeated
+// quoted header names with a value that never terminates must not
+// rescan the remaining suffix for every match, and the unterminated
+// value is unknown, so it fails closed.
+func TestMethodOverrideMutatingRepeatedDictFallback(t *testing.T) {
+	text := strings.Repeat(`"X-HTTP-Method-Override":X`, 10000)
+	if !methodOverrideMutating(text) {
+		t.Errorf("repeated unterminated dict override value: mutating = false, want true (unknown value fails closed)")
 	}
 }
