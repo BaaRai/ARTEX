@@ -286,6 +286,22 @@ func TestWgetConfigTextMutating(t *testing.T) {
 		{`curl --request=GET https://target.lab.local/`, false},
 		{`CMD='curl -K /tmp/cfg https://target.lab.local/api'`, true},
 		{`CMD='curl -s https://target.lab.local/'`, false},
+		// Adjacent comma bracket globs are one shell word that
+		// can expand to POST, not four list literals. A JSON
+		// argv array still delimits its elements.
+		{`curl -X [P,][O,][S,][T,] https://target.lab.local/api`, true},
+		{`subprocess.run(["curl", "-X", "GET", "https://target.lab.local/"])`, false},
+		// Comment text is not a command candidate, and a
+		// length expansion does not hide the options after it.
+		{"curl https://target.lab.local/\n# curl -X $METHOD https://target.lab.local/api", false},
+		{`curl ${#A} -X POST https://target.lab.local/api`, true},
+		// A double-slash executable path is still the client;
+		// a protocol-relative download target is not.
+		{`//usr/bin/curl -X "$M" https://target.lab.local/api`, true},
+		{`wget //target.lab.local/curl -X $DIR https://target.lab.local/`, false},
+		{"# curl -X $METHOD\ncurl -X POST https://target.lab.local/api", true},
+		{`curl ${#A} https://target.lab.local/ # curl -X $METHOD`, false},
+		{`x=[[1,2],[3,4]]; curl -X GET https://target.lab.local/`, false},
 	}
 	for _, c := range cases {
 		if got := configFileTextMutating(c.text); got != c.mutating {

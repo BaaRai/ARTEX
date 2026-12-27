@@ -191,6 +191,34 @@ func TestClassifyHTTPActionExpandedMethodOption(t *testing.T) {
 		{`curl -H X-HTTP-Method-Override:P[` + strings.Repeat("A", 300) + `O]ST https://target.lab.local/api`, true},
 		{`curl -X P[` + strings.Repeat("A", 300) + `O]ST https://target.lab.local/api '`, true},
 		{`curl -X 'P[` + strings.Repeat("A", 300) + `O]ST' https://target.lab.local/ '`, false},
+		// CodeRabbit round on #2378: a brace group after -H is
+		// shell brace expansion building header words, not a
+		// dict, so the expanded override value is unknown in
+		// both spellings. The literal GET expansion stays
+		// read-only, and the neighboring alternative is not
+		// part of the override value.
+		{`curl -H {"X-HTTP-Method-Override":"$METHOD",unused} https://target.lab.local/api`, true},
+		{`curl -H {"X-HTTP-Method-Override":"$METHOD","X-Note":"x"} https://target.lab.local/api`, true},
+		{`curl -H {"X-HTTP-Method-Override":"GET","X-Note":"$M"} https://target.lab.local/`, false},
+		{`curl -H {unused,"X-HTTP-Method-Override":"$METHOD"} https://target.lab.local/api`, true},
+		// Standalone shell concatenation stays on the shell
+		// path: the header value is the literal prefix word.
+		{`curl -H "X-HTTP-Method-Override":"P" + https://target.lab.local/`, false},
+		// A double-slash executable path is still the client in
+		// the text fallback, while a protocol-relative or
+		// scheme URL ending in /curl is a download target.
+		{`//usr/bin/curl -X "$M" https://target.lab.local/api '`, true},
+		{`wget //target.lab.local/curl -X $DIR https://target.lab.local/ '`, false},
+		{`wget //usr/bin/curl -X $DIR https://target.lab.local/ '`, false},
+		// A length expansion is not a comment: the method option
+		// after it still counts in the text fallback.
+		{`curl ${#A} -X POST https://target.lab.local/api '`, true},
+		// Adjacent bracket globs are one shell word that can
+		// expand to POST, in the text fallback and parsed. A
+		// JSON argv array still delimits its elements.
+		{`curl -X [P,][O,][S,][T,] https://target.lab.local/api '`, true},
+		{`curl -X [P,][O,][S,][T,] https://target.lab.local/api`, true},
+		{`curl -X '[P,][O,][S,][T,]' https://target.lab.local/ '`, false},
 	}
 	for _, c := range cases {
 		input, _ := json.Marshal(map[string]string{"command": c.command})
@@ -220,6 +248,25 @@ func TestClassifyHTTPActionPyExecOverrideDict(t *testing.T) {
 		{"import requests\nrequests.get(\"https://target.lab.local/\",headers={\"X-HTTP-Method-Override\":\"PO\"\"ST\"})", true},
 		{"import requests\nrequests.get(\"https://target.lab.local/\",headers={'X-HTTP-Method-Override':f\"{M}\",\"X-Note\":\"x\"})", true},
 		{"import requests\nrequests.get(\"https://target.lab.local/\",headers={'X-HTTP-Method-Override':'GET','X-Note':'$M'})", false},
+		// CodeRabbit round on #2378: punctuation inside a
+		// neighboring string is not mapping syntax, so a
+		// semicolon or brace there does not change the
+		// override classification.
+		{"import requests\nrequests.get(\"https://target.lab.local/api\",headers={\"X-Note\":\";\",\"X-HTTP-Method-Override\":\"PO\" \"ST\"})", true},
+		{"import requests\nrequests.get(\"https://target.lab.local/api\",headers={\"X-Note\":\"}\",\"X-HTTP-Method-Override\":\"PO\" \"ST\"})", true},
+		{"import requests\nrequests.get(\"https://target.lab.local/\",headers={\"X-Note\":\"{\",\"X-HTTP-Method-Override\":\"GET\"})", false},
+		// A dict value expression that is not a plain string
+		// is unknown and fails closed, even though it does
+		// not end at an entry terminator.
+		{"import requests\nsuffix = \"OST\"\nrequests.get(\"https://target.lab.local/api\",headers={\"X-HTTP-Method-Override\":\"P\" + suffix})", true},
+		// Comment text is not a command: a commented-out
+		// expanded method after a GET stays read-only.
+		{"import requests\nrequests.get(\"https://target.lab.local/\")\n# curl -X $METHOD https://target.lab.local/api", false},
+		{"import requests\nrequests.get(\"https://target.lab.local/\") # curl -X $METHOD", false},
+		// A comment between a dict value and its terminator
+		// does not turn the literal value into an expression.
+		{"import requests\nrequests.get(\"https://target.lab.local/\",headers={\"X-HTTP-Method-Override\":\"GET\" # note\n,\"X-Note\":\"$M\"})", false},
+		{"import requests\nrequests.get(\"https://target.lab.local/\",headers = {\"X-HTTP-Method-Override\": \"GET\", \"X-Note\": \"$M\"})", false},
 	}
 	for _, c := range cases {
 		input, _ := json.Marshal(map[string]string{"code": c.code})

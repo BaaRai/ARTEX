@@ -527,10 +527,27 @@ func configFileTextMutating(text string) bool {
 // isURLShapedOperand reports whether a word is a URL rather than a
 // program path: it carries a scheme (https://target.lab.local/curl)
 // or a protocol-relative host (//target.lab.local/curl), so its last
-// path element names the resource, not a client. Executable paths
-// such as /usr/bin/curl, ./curl and bin/curl carry neither.
-func isURLShapedOperand(name string) bool {
-	return strings.Contains(name, "://") || strings.HasPrefix(name, "//")
+// path element names the resource, not a client. A double slash
+// alone does not make a URL: //usr/bin/curl is an executable path
+// whose first element is a directory, not a host, so it stays a
+// candidate unless a client earlier in the segment already takes
+// it as a download target (wget //usr/bin/curl -X $DIR). Executable
+// paths such as /usr/bin/curl, ./curl and bin/curl carry neither.
+func isURLShapedOperand(name string, seenClient bool) bool {
+	if strings.Contains(name, "://") {
+		return true
+	}
+	if !strings.HasPrefix(name, "//") {
+		return false
+	}
+	if seenClient {
+		return true
+	}
+	host := name[2:]
+	if i := strings.IndexByte(host, '/'); i >= 0 {
+		host = host[:i]
+	}
+	return strings.Contains(host, ".")
 }
 
 func configTextMutatingDepth(text string, depth int) bool {
@@ -551,6 +568,7 @@ func configTextMutatingDepth(text string, depth int) bool {
 		start = end
 		words := make([]callWord, len(segment))
 		var curlCandidates, wgetCandidates []int
+		seenClient := false
 		for i, tok := range segment {
 			words[i] = tok.word
 			// A command held in an assignment (CMD='wget -e ...')
@@ -568,20 +586,23 @@ func configTextMutatingDepth(text string, depth int) bool {
 			if name == "" {
 				name = tok.full
 			}
-			if isURLShapedOperand(name) {
+			if isURLShapedOperand(name, seenClient) {
 				// A URL operand that ends in /curl or /wget
 				// (wget https://target.lab.local/curl -X $DIR)
 				// is a download target, not a client command:
 				// scanning it as one reads the real client's
 				// options as its method. An executable path
-				// (/usr/bin/curl) has no scheme and still counts.
+				// (/usr/bin/curl, //usr/bin/curl) has no scheme
+				// or host and still counts.
 				continue
 			}
 			switch strings.TrimSuffix(path.Base(strings.TrimRight(name, ",:")), ".exe") {
 			case "curl", "curlie":
 				curlCandidates = append(curlCandidates, i)
+				seenClient = true
 			case "wget", "wget2":
 				wgetCandidates = append(wgetCandidates, i)
+				seenClient = true
 			}
 		}
 		var curlScan, wgetScan segmentOptionScan
@@ -794,7 +815,11 @@ func isValueOptionWord(word string, attached bool) bool {
 // or array literal in script text. A bracket attached to a word
 // (P[O,]ST, -XP[O]ST) or followed directly by word text ([P,]OST,
 // --request=[P,]OST) is part of that word, comma in the class or
-// not: the shell expands P[O,]ST to POST. A bracket after an array
+// not: the shell expands P[O,]ST to POST. Adjacent bracket globs
+// are one word the same way: [P,][O,][S,][T,] expands to POST even
+// though each comma class standing alone would read as a list
+// literal, so a class directly followed by another class, or
+// directly following one, is a glob. A bracket after an array
 // opener or assignment (run(["curl", ...]), x=[1,2]) delimits the
 // elements, and a comma bracket standing alone as an operand
 // ([1,2]) is a list literal, not a one-word class. n is the bracket
@@ -817,6 +842,26 @@ func bracketGlobWordContext(text string, i, n int) bool {
 		return true
 	case c == '(' || c == '[' || c == '{' || c == '=' || c == ':' || c == ',':
 		return false
+	}
+	if n > 0 && i+n < len(text) && text[i+n] == '[' {
+		if m, overflow := bracketGlobLen(text[i+n:]); m > 0 || overflow {
+			return true
+		}
+	}
+	if i > 0 && text[i-1] == ']' {
+		// The class right before this bracket ends where this
+		// one starts, so the two are adjacent globs in one
+		// word. The nearest opening bracket is that class's
+		// start, or a bracket inside it whose own class ends
+		// at the same place; either way the word is a glob.
+		for k := i - 2; k >= 0 && i-k <= maxBracketGlobScan+2; k-- {
+			if text[k] == '[' {
+				if m, _ := bracketGlobLen(text[k:]); k+m == i {
+					return true
+				}
+				break
+			}
+		}
 	}
 	// Standing as its own word after whitespace or a quote: a class
 	// without a comma is a glob (curl -X [PO]), a comma bracket is a
@@ -841,10 +886,17 @@ func bracketGlobWordContext(text string, i, n int) bool {
 // method here too, while a quoted glob (-X 'P*', --request=G"*")
 // stays literal. Brackets that hold a list or array literal
 // (["curl", "-X", "POST"]) keep delimiting its elements, so the
-// argv array still reads as the command it names.
+// argv array still reads as the command it names. Comment text is
+// not a command: a # that begins a word outside quotes and
+// substitution frames skips to the newline, which stays a
+// separator, so a commented-out curl after a GET is not a
+// candidate. An embedded or quoted # is data, and ${#M} is a
+// length expansion whose # hides nothing after it.
 func tokenizeCommandText(text string) []commandTextToken {
 	var tokens []commandTextToken
 	var frames []commandTextFrame
+	var subst []byte
+	pendingSubst := false
 	var buf strings.Builder
 	has, literal, justClosed := false, true, false
 	prefixLen := -1
@@ -986,6 +1038,17 @@ func tokenizeCommandText(text string) []commandTextToken {
 			} else {
 				emitSep()
 			}
+		case c == '#' && len(frames) == 0 && len(subst) == 0 && buf.Len() == 0 && !justClosed &&
+			(i == 0 || strings.IndexByte(" \t\r\n;&|()", text[i-1]) >= 0):
+			// A comment runs to the newline, which the next
+			// iteration still reads as a separator. The
+			// empty-buffer test alone is not enough: in
+			// ${#M} the buffer is empty after the brace, so
+			// the substitution frame and the preceding
+			// character both have to allow the comment.
+			for i+1 < len(text) && text[i+1] != '\n' {
+				i++
+			}
 		case c == '[':
 			switch {
 			case topValue() || topGlobLiteral():
@@ -1028,6 +1091,17 @@ func tokenizeCommandText(text string) []commandTextToken {
 				}
 			}
 		case c == '(' || c == ')' || c == ']' || c == '{' || c == '}':
+			switch {
+			case pendingSubst && (c == '{' || c == '('):
+				// The opening bracket of the ${ or $( the
+				// previous character started.
+				pendingSubst = false
+			case (c == '{' || c == '(') && len(subst) > 0:
+				subst = append(subst, c)
+			case c == '}' && len(subst) > 0 && subst[len(subst)-1] == '{',
+				c == ')' && len(subst) > 0 && subst[len(subst)-1] == '(':
+				subst = subst[:len(subst)-1]
+			}
 			if topValue() {
 				has, justClosed = true, false
 				buf.WriteByte(c)
@@ -1055,6 +1129,10 @@ func tokenizeCommandText(text string) []commandTextToken {
 			has, justClosed = true, false
 			if !topSingleValue() && literal {
 				literal, prefixLen = false, buf.Len()
+			}
+			if !topSingleValue() && (text[i+1] == '{' || text[i+1] == '(') {
+				subst = append(subst, text[i+1])
+				pendingSubst = true
 			}
 			buf.WriteByte(c)
 		case c == '*' || c == '?':

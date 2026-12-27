@@ -1905,12 +1905,29 @@ func methodOverrideMutating(text string) bool {
 			// the value is the one string after the colon and a
 			// neighboring entry after a comma is not part of it,
 			// runs only when the surrounding syntax establishes
-			// an entry (see dictOverrideEntry). A shell header
-			// keeps the shell-value reading, with no enclosing
-			// quote: the name's quote pair closed before the
-			// colon, so the value starts outside it.
-			if value, unknown, literal, consumed := dictOverrideValueToken(rest); dictOverrideEntry(text, loc, rest, consumed) {
-				if unknown {
+			// a mapping entry (see overrideEntryContext). A
+			// brace group in shell argument position is brace
+			// expansion building header words, so its value
+			// keeps the entry boundary but expands like shell
+			// text. A plain shell header keeps the shell-value
+			// reading, with no enclosing quote: the name's
+			// quote pair closed before the colon, so the value
+			// starts outside it.
+			value, unknown, literal, consumed := dictOverrideValueToken(rest)
+			switch overrideEntryContext(text, loc) {
+			case overrideMappingEntry:
+				// The mapping context alone decides, not
+				// whether the value happens to end at an
+				// entry terminator: "P" + suffix is an
+				// expression whose complete value is only
+				// known at run time, and discarding that
+				// unknown result for want of a comma or
+				// brace after it read the override as the
+				// literal prefix. A literal value followed
+				// by anything but a terminator is the same
+				// shape ("GET" if cond else "POST"), so it
+				// fails closed too.
+				if unknown || !overrideEntryTerminator(rest, consumed) {
 					return true
 				}
 				if value == "" {
@@ -1923,6 +1940,15 @@ func methodOverrideMutating(text string) bool {
 					return true
 				}
 				continue
+			case overrideBraceExpansionEntry:
+				if overrideEntryTerminator(rest, consumed) {
+					if unknown || strings.ContainsAny(value, "$`") ||
+						strings.Contains(value, "{{") ||
+						isMutatingHTTPMethod(strings.Trim(value, "\"'\\,;}])")) {
+						return true
+					}
+					continue
+				}
 			}
 			if overrideReadingMutating(rest, 0) {
 				return true
@@ -1950,36 +1976,47 @@ func methodOverrideMutating(text string) bool {
 	return false
 }
 
-// dictOverrideEntry reports whether the quoted header name at loc is
-// a dict or object entry rather than shell concatenation. The syntax
-// around it must establish the entry on both sides: the opening
-// quote follows the brace that opens the mapping or the comma after
-// a previous entry inside such a brace, and the value ends where an
-// entry ends, at a comma or the closing brace. A brace attached to a
-// shell word (curl -H{"a":"b","X-HTTP-Method-Override":"$METHOD"})
-// is brace expansion building header words, not a mapping, so it
-// does not establish an entry and the shell reading decides. The
-// backward search for the opening brace is bounded like the value
-// scan, so repeated header text cannot make it quadratic; an entry
-// whose brace sits past the bound keeps the shell reading and fails
-// closed.
-func dictOverrideEntry(text string, loc []int, rest string, consumed int) bool {
-	if loc[2] == 0 || consumed <= 0 {
-		return false
+// overrideEntryKind is the group a quoted override header name sits
+// in, as established by the syntax before it.
+type overrideEntryKind int
+
+const (
+	overrideNoEntry overrideEntryKind = iota
+	overrideMappingEntry
+	overrideBraceExpansionEntry
+)
+
+// overrideEntryContext classifies the quoted header name at loc by
+// the syntax before it, independently of how its value ends. The
+// opening quote must follow the brace that opens the group or the
+// comma after a previous entry inside such a brace; the brace then
+// decides whether the group is a dict or object literal
+// (headers={...}) or shell brace expansion building header words
+// (curl -H {"X-HTTP-Method-Override":"$METHOD",unused}). Anything
+// else is plain shell concatenation. The backward search for the
+// opening brace is bounded like the value scan, so repeated header
+// text cannot make it quadratic; an entry whose brace sits past
+// the bound keeps the shell reading and fails closed. The search
+// is string-aware: punctuation inside a neighboring entry's
+// strings ({"X-Note":";","X-HTTP-Method-Override":"PO" "ST"}, or a
+// brace inside a neighboring value) is data, not syntax, so it
+// neither ends the search nor counts toward brace depth. When the
+// header name itself is written with escaped quotes, as in a dict
+// inside a double-quoted script string, the neighboring delimiters
+// are escaped the same way and still delimit their strings;
+// otherwise an escaped quote inside a neighboring string does not
+// end it.
+func overrideEntryContext(text string, loc []int) overrideEntryKind {
+	if loc[2] == 0 {
+		return overrideNoEntry
 	}
 	open := text[loc[2]-1]
 	if open != text[loc[4]] {
-		return false
-	}
-	j := consumed
-	for j < len(rest) && (rest[j] == ' ' || rest[j] == '\t' || rest[j] == '\r' || rest[j] == '\n') {
-		j++
-	}
-	if j >= len(rest) || (rest[j] != ',' && rest[j] != '}') {
-		return false
+		return overrideNoEntry
 	}
 	start := loc[2] - 1
-	if start > 0 && text[start-1] == '\\' {
+	escaped := start > 0 && text[start-1] == '\\'
+	if escaped {
 		start--
 	}
 	i := start - 1
@@ -1987,44 +2024,168 @@ func dictOverrideEntry(text string, loc []int, rest string, consumed int) bool {
 		i--
 	}
 	if i < 0 {
-		return false
+		return overrideNoEntry
 	}
 	switch text[i] {
 	case '{':
-		return dictBraceOpensEntry(text, i)
+		return overrideBraceContext(text, i)
 	case ',':
-		depth := 0
+		var braceDepth, parenDepth, bracketDepth int
+		var quote byte
 		for k := i - 1; k >= 0 && i-k <= maxOverrideValueScan; k-- {
-			switch text[k] {
-			case '}':
-				depth++
-			case '{':
-				if depth == 0 {
-					return dictBraceOpensEntry(text, k)
+			c := text[k]
+			if quote != 0 {
+				if c == quote && (escaped || !overrideQuoteEscaped(text, k)) {
+					quote = 0
 				}
-				depth--
+				continue
+			}
+			switch c {
+			case '\'', '"', '`':
+				quote = c
+			case '}':
+				braceDepth++
+			case '{':
+				if braceDepth == 0 {
+					return overrideBraceContext(text, k)
+				}
+				braceDepth--
+			case ')':
+				parenDepth++
+			case '(':
+				if parenDepth == 0 {
+					return overrideNoEntry
+				}
+				parenDepth--
+			case ']':
+				bracketDepth++
+			case '[':
+				if bracketDepth == 0 {
+					return overrideNoEntry
+				}
+				bracketDepth--
 			case ';':
-				if depth == 0 {
-					return false
+				if braceDepth == 0 && parenDepth == 0 && bracketDepth == 0 {
+					return overrideNoEntry
 				}
 			}
+		}
+	}
+	return overrideNoEntry
+}
+
+// overrideQuoteEscaped reports whether the quote at i is escaped by
+// an odd run of backslashes.
+func overrideQuoteEscaped(text string, i int) bool {
+	n := 0
+	for i-1-n >= 0 && text[i-1-n] == '\\' {
+		n++
+	}
+	return n%2 == 1
+}
+
+// overrideEntryTerminator reports whether the value ending at
+// consumed in rest ends where an entry ends, at a comma or the
+// closing brace, allowing whitespace and a comment between the
+// value and the terminator. The skip stays inside the value scan
+// bound, so a long comment cannot make repeated headers rescan it.
+func overrideEntryTerminator(rest string, consumed int) bool {
+	j := consumed
+	for j < len(rest) && j-consumed <= maxOverrideValueScan {
+		for j < len(rest) && (rest[j] == ' ' || rest[j] == '\t' || rest[j] == '\r' || rest[j] == '\n') {
+			j++
+		}
+		switch {
+		case j < len(rest) && rest[j] == '#',
+			j+1 < len(rest) && rest[j] == '/' && rest[j+1] == '/':
+			for j < len(rest) && rest[j] != '\n' && j-consumed <= maxOverrideValueScan {
+				j++
+			}
+		case j+1 < len(rest) && rest[j] == '/' && rest[j+1] == '*':
+			limit := consumed + maxOverrideValueScan
+			if limit > len(rest) {
+				limit = len(rest)
+			}
+			if j+2 > limit {
+				return false
+			}
+			end := strings.Index(rest[j+2:limit], "*/")
+			if end < 0 {
+				return false
+			}
+			j += 2 + end + 2
+		default:
+			return j < len(rest) && (rest[j] == ',' || rest[j] == '}')
 		}
 	}
 	return false
 }
 
-// dictBraceOpensEntry reports whether the brace at i can open a dict
-// or object literal. A brace attached to a word character is shell
-// brace expansion or part of a shell word, while a mapping brace
-// follows an operator, a delimiter, a quote or whitespace
-// (headers={...}, fetch(url, {...}), '{"X-HTTP-Method-Override":...}').
-func dictBraceOpensEntry(text string, i int) bool {
+// overrideBraceContext classifies the brace at i. A mapping brace
+// sits in expression position: after an assignment, a delimiter, a
+// quote or an operator (headers={...}, fetch(url, {...}),
+// headers: {...}, '{"X-HTTP-Method-Override":...}'), or after a
+// keyword that takes an expression (return {...}). A brace in
+// shell argument position is brace expansion building words,
+// whether attached to a word (curl -H{"a":"b",...}), following a
+// command or option word (curl -H {"X-HTTP-Method-Override":
+// "$METHOD",unused}, where the quoted key after the comma does not
+// make it a dict either), attached to a long option
+// (--header={...}), or opening a command after a separator. The
+// shell reading fails closed on an expanded value while keeping a
+// literal read-only alternative read-only.
+func overrideBraceContext(text string, i int) overrideEntryKind {
 	if i == 0 {
-		return true
+		return overrideMappingEntry
 	}
-	c := text[i-1]
-	return !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
-		c == '-' || c == '_' || c == '.' || c == '/' || c == '$')
+	if c := text[i-1]; c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' ||
+		c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.' || c == '/' || c == '$' {
+		return overrideBraceExpansionEntry
+	}
+	j := i - 1
+	for j >= 0 && (text[j] == ' ' || text[j] == '\t' || text[j] == '\r' || text[j] == '\n') {
+		j--
+	}
+	if j < 0 {
+		return overrideMappingEntry
+	}
+	switch c := text[j]; {
+	case c == '=':
+		// headers={...} assigns a dict; --header={...} is a
+		// shell word whose brace group expands.
+		k := j - 1
+		for k >= 0 && (text[k] == ' ' || text[k] == '\t') {
+			k--
+		}
+		end := k
+		for k >= 0 && (text[k] >= 'a' && text[k] <= 'z' || text[k] >= 'A' && text[k] <= 'Z' ||
+			text[k] >= '0' && text[k] <= '9' || text[k] == '-' || text[k] == '_') {
+			k--
+		}
+		if end > k && text[k+1] == '-' {
+			return overrideBraceExpansionEntry
+		}
+		return overrideMappingEntry
+	case strings.IndexByte("(:,[", c) >= 0:
+		return overrideMappingEntry
+	case c == '\'' || c == '"' || c == '`':
+		return overrideMappingEntry
+	case strings.IndexByte("?!~+*%<>", c) >= 0:
+		return overrideMappingEntry
+	case c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_':
+		k := j
+		for k >= 0 && (text[k] >= 'a' && text[k] <= 'z' || text[k] >= 'A' && text[k] <= 'Z' ||
+			text[k] >= '0' && text[k] <= '9' || text[k] == '_') {
+			k--
+		}
+		switch text[k+1 : j+1] {
+		case "return", "yield", "await", "throw", "case":
+			return overrideMappingEntry
+		}
+		return overrideBraceExpansionEntry
+	default:
+		return overrideBraceExpansionEntry
+	}
 }
 
 // overrideReadingMutating classifies one override value reading,
@@ -2225,7 +2386,8 @@ func bracketGlobLen(s string) (n int, overflow bool) {
 // bound is unknown, instead of every repeated header name rescanning
 // the remaining suffix. Shell concatenation stays with
 // overrideValueToken: this reader's result only counts where
-// dictOverrideEntry establishes the entry.
+// overrideEntryContext establishes a mapping or brace-expansion
+// entry.
 func dictOverrideValueToken(rest string) (value string, unknown, literal bool, consumed int) {
 	limit := len(rest)
 	if limit > maxOverrideValueScan {
