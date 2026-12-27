@@ -148,11 +148,31 @@ func (i *Interceptor) CheckTargets(ctx context.Context, scope TargetScope, toolN
 		}
 	}
 	declared := extractDeclared(toolName, input)
-	if len(declared.targets) == 0 {
+	if len(declared.targets) == 0 && declared.incompleteReason == "" {
 		return nil, TargetResult{}
 	}
 	c := &targetCheck{i: i, ctx: ctx, scope: scope, tool: toolName, input: input, urls: declared.urls,
 		workerCommand: workerCommandTool(toolName, input)}
+	if declared.incompleteReason != "" {
+		hasTargets := i != nil && i.targets != nil
+		if hasTargets {
+			if ds, ok := i.targets.(dbTargetStore); ok && ds.d == nil {
+				hasTargets = false
+			}
+		}
+		if len(declared.targets) > 0 && hasTargets {
+			if _, res := c.run(declared.targets); res.Code != "" {
+				return nil, res
+			}
+		}
+		if hasTargets {
+			if ref, err := scope.ref(); err == nil {
+				c.ref = ref
+				return c.block(TargetGateUnavailable, "gate_unavailable", &checkedTarget{}, declared.incompleteReason)
+			}
+		}
+		return nil, TargetResult{Code: TargetGateUnavailable, Reason: declared.incompleteReason}
+	}
 	return c.run(declared.targets)
 }
 
