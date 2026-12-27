@@ -82,7 +82,7 @@ func (s *Server) wireTaskLessons(t *Task, wk *agent.Worker, pl *agent.Planner) {
 	if err != nil {
 		return
 	}
-	lessons, err := s.m.PG().TaskLessons(context.Background(), taskID, 8)
+	lessons, err := s.m.PG().TaskLessonsForInjection(context.Background(), taskID, 8)
 	if err != nil {
 		log.Printf("[rsi] lesson selection failed for task %s: %v", t.ID, err)
 		return

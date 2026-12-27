@@ -502,7 +502,23 @@ func retireLessonsIfEmptyQ(ctx context.Context, q sqlExecQuerier, ids []int64) (
 // companies sees only lessons of those companies. Category NULL still matches
 // any category inside that company filter. Scope matches rank first, then
 // positive before negative before caution, then support.
+// TaskLessons returns the lessons in scope for a task, scope-ranked, for
+// operator-facing reads. It does NOT apply injection gating: a candidate,
+// stale, or dream-only lesson is still shown to a human. Automatic injection
+// uses TaskLessonsForInjection, which additionally requires fresh,
+// finding/retest-corroborated evidence.
 func (d *DB) TaskLessons(ctx context.Context, taskID int64, limit int) ([]Lesson, error) {
+	return d.taskLessons(ctx, taskID, limit, false)
+}
+
+// TaskLessonsForInjection is TaskLessons plus the two injection gates:
+// staleness freshness and dream-provenance. Only the planner/worker injection
+// path (wireTaskLessons) uses it; operator reads must not be gated this way.
+func (d *DB) TaskLessonsForInjection(ctx context.Context, taskID int64, limit int) ([]Lesson, error) {
+	return d.taskLessons(ctx, taskID, limit, true)
+}
+
+func (d *DB) taskLessons(ctx context.Context, taskID int64, limit int, injectable bool) ([]Lesson, error) {
 	categoryID, companyIDs, err := taskLessonScope(ctx, d, taskID)
 	if err != nil {
 		return nil, err
@@ -533,7 +549,7 @@ func (d *DB) TaskLessons(ctx context.Context, taskID int64, limit int) ([]Lesson
 		  -- exists and its evidence_version matches what the row was grounded on.
 		  -- A lesson resting entirely on moved ground drops out until a later
 		  -- extraction re-grounds it (or the re-grounder retires it).
-		  AND EXISTS (
+		  AND (NOT $5::bool OR EXISTS (
 		        SELECT 1 FROM rsi_lesson_evidence e
 		        WHERE e.lesson_id=l.id AND e.withdrawn_at IS NULL
 		          AND (
@@ -544,17 +560,17 @@ func (d *DB) TaskLessons(ctx context.Context, taskID int64, limit int) ([]Lesson
 		                      AND f.evidence_version=e.grounded_evidence_version
 		                )
 		          )
-		      )
+		      ))
 		  -- Dream-provenance gating: inject a lesson only once a real pentest
 		  -- outcome corroborates it. stall/dream candidates (planner stalls and
 		  -- Dreamer proposals) are recorded but held out of injection until a
 		  -- finding or retest also grounds the same lesson. Observed = finding or
 		  -- retest; speculative = stall or dream.
-		  AND EXISTS (
+		  AND (NOT $5::bool OR EXISTS (
 		        SELECT 1 FROM rsi_lesson_evidence e
 		        WHERE e.lesson_id=l.id AND e.withdrawn_at IS NULL
 		          AND e.source_kind IN ('finding','retest')
-		      )
+		      ))
 		  AND (
 		        ($3::bool AND l.company_id IS NULL)
 		        OR l.company_id = ANY($1::bigint[])
@@ -564,7 +580,7 @@ func (d *DB) TaskLessons(ctx context.Context, taskID int64, limit int) ([]Lesson
 		         (l.category_id IS NOT NULL AND l.category_id=$2) DESC,
 		         CASE l.kind WHEN 'positive' THEN 0 WHEN 'negative' THEN 1 ELSE 2 END,
 		         support DESC, l.id DESC
-		LIMIT $4`, companyIDs, categoryID, unscoped, limit)
+		LIMIT $4`, companyIDs, categoryID, unscoped, limit, injectable)
 	if err != nil {
 		return nil, err
 	}

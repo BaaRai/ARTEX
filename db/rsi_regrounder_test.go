@@ -55,11 +55,15 @@ func lessonStatus(t *testing.T, d *DB, cue string) string {
 	return s
 }
 
+// taskSeesLesson reports whether a lesson with the given cue is selected for
+// INJECTION (gated path), which is what the freshness and provenance tests
+// assert. Operator-read visibility is covered separately by the scope tests
+// that call TaskLessons directly.
 func taskSeesLesson(t *testing.T, d *DB, taskID int64, cue string) bool {
 	t.Helper()
-	ls, err := d.TaskLessons(t.Context(), taskID, 50)
+	ls, err := d.TaskLessonsForInjection(t.Context(), taskID, 50)
 	if err != nil {
-		t.Fatalf("TaskLessons: %v", err)
+		t.Fatalf("TaskLessonsForInjection: %v", err)
 	}
 	for _, l := range ls {
 		if l.Cue == cue {
