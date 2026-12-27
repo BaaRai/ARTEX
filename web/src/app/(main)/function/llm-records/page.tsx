@@ -38,7 +38,7 @@ import { useRecordHistory } from "@/hooks/use-record-history";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatShortDateTime, formatTokens } from "@/lib/format";
-import { refreshQueries } from "@/lib/query/client";
+import { OPENED_RECORD, refreshQueries } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import { useReadState } from "@/lib/query/use-fresh-read";
 import { useQueryErrorToast } from "@/lib/query/use-query-error-toast";
@@ -162,6 +162,7 @@ export default function LLMRecordsPage() {
     queryFn: () => api.llmRecordDetail(selected?.id ?? 0),
     enabled: selected !== null,
     gcTime: 0,
+    ...OPENED_RECORD,
   });
   // Normalized view / raw HTTP view. The raw exchange is the only authoritative source when debugging
   // provider-side issues: the normalized view lacks tool schemas and the response has no tool_use blocks.
