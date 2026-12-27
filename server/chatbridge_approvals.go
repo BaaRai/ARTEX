@@ -94,7 +94,7 @@ func (s *Server) pushChatBridgeApprovals(ctx context.Context, kind string, tr ch
 			log.Printf("%s approval nonce: %v", tag, err)
 			return
 		}
-		text, allowOK := s.approvalMessage(p, b.ShareText)
+		text, allowOK := s.approvalMessageForTransport(tr, p, b.ShareText)
 		nonceHash := approvalNonceHash(nonce)
 		rows := [][]chatbridge.Button{{
 			{Text: "Allow", Data: approvalData(nonce, true)},
@@ -216,29 +216,49 @@ func (s *Server) bridgeApprovalPress(ctx context.Context, req chatbridge.Request
 // addresses and address-change warnings are fixed-format metadata (not
 // evidence) and are always shown for target requests. Whenever the operator
 // cannot see the full decision basis (excerpts off for a command or merged
-// request, missing target pin details, or any redaction/omission/truncation in
-// the excerpt), Allow is withheld and only Block is offered.
+// request, missing target pin details, any redaction/omission/truncation in
+// the excerpt, or the assembled message exceeding the transport text limit),
+// Allow is withheld and only Block is offered.
 func (s *Server) approvalMessage(p db.ChatBridgePush, share bool) (string, bool) {
+	return s.approvalMessageForLimit(p, share, chatbridge.DefaultTextLimit)
+}
+
+func (s *Server) approvalMessageForTransport(tr chatbridge.Transport, p db.ChatBridgePush, share bool) (string, bool) {
+	return s.approvalMessageForLimit(p, share, chatbridge.TextLimit(tr))
+}
+
+func (s *Server) approvalMessageForLimit(p db.ChatBridgePush, share bool, limit int) (string, bool) {
 	var secrets []string
 	if share && s != nil && s.m != nil && s.m.PG() != nil {
 		secrets = s.bridgeTaskSecrets(p.TaskID)
 	}
-	return s.approvalMessageWithSecrets(p, share, secrets)
+	return s.approvalMessageWithSecretsLimit(p, share, secrets, limit)
 }
 
 func (s *Server) approvalMessageWithSecrets(p db.ChatBridgePush, share bool, secrets []string) (string, bool) {
-	var b strings.Builder
-	fmt.Fprintf(&b, "Approval needed · task #%s\nTool: %s", p.TaskID, oneLine(p.ToolName))
+	return s.approvalMessageWithSecretsLimit(p, share, secrets, chatbridge.DefaultTextLimit)
+}
+
+func (s *Server) approvalMessageWithSecretsLimit(p db.ChatBridgePush, share bool, secrets []string, limit int) (string, bool) {
+	return formatApprovalMessage(p, share, secrets, s.bridgeApprovalsLink(), limit)
+}
+
+func formatApprovalMessage(p db.ChatBridgePush, share bool, secrets []string, link string, limit int) (string, bool) {
+	if limit <= 0 {
+		limit = chatbridge.DefaultTextLimit
+	}
+	var body strings.Builder
+	fmt.Fprintf(&body, "Approval needed · task #%s\nTool: %s", p.TaskID, oneLine(p.ToolName))
 	if p.AgentName != "" {
-		fmt.Fprintf(&b, " · %s", oneLine(p.AgentName))
+		fmt.Fprintf(&body, " · %s", oneLine(p.AgentName))
 	}
 	hasPinDetails := false
 	if p.TargetKey != "" {
-		fmt.Fprintf(&b, "\nTarget: %s", oneLine(p.TargetKey))
-		hasPinDetails = appendApprovalTargets(&b, p.Audit)
+		fmt.Fprintf(&body, "\nTarget: %s", oneLine(p.TargetKey))
+		hasPinDetails = appendApprovalTargets(&body, p.Audit)
 	}
 	risk := intercept.ScoreRisk(p.ToolName, p.ToolInput)
-	fmt.Fprintf(&b, "\nRisk: %s (%d)", risk.Level, risk.Score)
+	fmt.Fprintf(&body, "\nRisk: %s (%d)", risk.Level, risk.Score)
 
 	allowOK := true
 	blockOnlyNote := ""
@@ -258,11 +278,11 @@ func (s *Server) approvalMessageWithSecrets(p db.ChatBridgePush, share bool, sec
 	if share {
 		input, inputChanged := approvalInputExcerpt(p.ToolInput, secrets)
 		if input != "" {
-			fmt.Fprintf(&b, "\nRequest: %s", input)
+			fmt.Fprintf(&body, "\nRequest: %s", input)
 		}
 		reason, reasonChanged := approvalReasonExcerptCheck(p, secrets)
 		if reason != "" {
-			fmt.Fprintf(&b, "\nReason: %s", reason)
+			fmt.Fprintf(&body, "\nReason: %s", reason)
 		}
 		if inputChanged || reasonChanged {
 			allowOK = false
@@ -274,18 +294,90 @@ func (s *Server) approvalMessageWithSecrets(p db.ChatBridgePush, share bool, sec
 			}
 		}
 	}
+
+	buildFooter := func(allow bool, note string) string {
+		var f strings.Builder
+		if note != "" {
+			fmt.Fprintf(&f, "\n%s", note)
+		}
+		if link != "" {
+			fmt.Fprintf(&f, "\nDetails: %s", link)
+		}
+		if allow {
+			fmt.Fprintf(&f, "\nThe buttons work once and expire in %d minutes.", int(chatBridgeApprovalTTL/time.Minute))
+		} else {
+			fmt.Fprintf(&f, "\nOnly Block is available here; the button works once and expires in %d minutes.", int(chatBridgeApprovalTTL/time.Minute))
+		}
+		return f.String()
+	}
+
+	bodyText := body.String()
+	full := bodyText + buildFooter(allowOK, blockOnlyNote)
+	if chatbridge.UTF16Len(full) <= limit {
+		return full, allowOK
+	}
+
+	// The complete message exceeds the transport text budget: withhold Allow
+	// and truncate the decision body so pinning warnings, the review notice,
+	// the details link, and the Block-only footer stay visible.
+	allowOK = false
+	var warnings []string
+	if p.TargetKey != "" {
+		if approvalAuditHasExemptVoid(p.Audit) {
+			warnings = append(warnings, "Warning: stored exemption ignored because host resolved to a non-public address.")
+		}
+		if approvalAuditHasRebind(p.Audit) {
+			warnings = append(warnings, "Warning: pinned host now resolves to different address(es).")
+		}
+	}
+	truncNote := "Message exceeded the chat length limit and was truncated. Review and decide in ARTEX."
+	notes := make([]string, 0, len(warnings)+2)
+	notes = append(notes, warnings...)
 	if blockOnlyNote != "" {
-		fmt.Fprintf(&b, "\n%s", blockOnlyNote)
+		notes = append(notes, blockOnlyNote)
 	}
-	if link := s.bridgeApprovalsLink(); link != "" {
-		fmt.Fprintf(&b, "\nDetails: %s", link)
+	notes = append(notes, truncNote)
+
+	footer := buildFooter(false, strings.Join(notes, "\n"))
+	footerUnits := chatbridge.UTF16Len(footer)
+	if footerUnits >= limit && blockOnlyNote != "" {
+		essential := append(append([]string(nil), warnings...), truncNote)
+		footer = buildFooter(false, strings.Join(essential, "\n"))
+		footerUnits = chatbridge.UTF16Len(footer)
 	}
-	if allowOK {
-		fmt.Fprintf(&b, "\nThe buttons work once and expire in %d minutes.", int(chatBridgeApprovalTTL/time.Minute))
-	} else {
-		fmt.Fprintf(&b, "\nOnly Block is available here; the button works once and expires in %d minutes.", int(chatBridgeApprovalTTL/time.Minute))
+	if footerUnits >= limit {
+		footer = buildFooter(false, truncNote)
+		footerUnits = chatbridge.UTF16Len(footer)
 	}
-	return b.String(), allowOK
+	if footerUnits >= limit {
+		return chatbridge.TruncateUTF16(strings.TrimPrefix(footer, "\n"), limit), false
+	}
+	bodyBudget := limit - footerUnits
+	return chatbridge.TruncateUTF16(bodyText, bodyBudget) + footer, false
+}
+
+func approvalAuditHasRebind(audit *db.InterceptAudit) bool {
+	if audit == nil {
+		return false
+	}
+	for _, t := range audit.Targets {
+		if t.Reason == "new_ip" || len(t.PinnedIPs) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func approvalAuditHasExemptVoid(audit *db.InterceptAudit) bool {
+	if audit == nil {
+		return false
+	}
+	for _, t := range audit.Targets {
+		if t.ExemptVoid {
+			return true
+		}
+	}
+	return false
 }
 
 // appendApprovalTargets writes fixed-format target pinning metadata (addresses
@@ -373,7 +465,10 @@ func approvalInputExcerpt(raw json.RawMessage, secrets []string) (string, bool) 
 		changed = true
 		rendered = masked
 	}
-	rendered = strings.TrimSpace(rendered)
+	if trimmedRendered := strings.TrimSpace(rendered); trimmedRendered != rendered {
+		changed = true
+		rendered = trimmedRendered
+	}
 	if utf8.RuneCountInString(rendered) > chatBridgeApprovalExcerpt {
 		changed = true
 		r := []rune(rendered)
@@ -398,7 +493,7 @@ func formatApprovalValue(val any, secrets []string, forceMask, topLevel bool) (s
 		return v.String(), false
 	case string:
 		if forceMask {
-			if strings.TrimSpace(v) == "" {
+			if v == "" {
 				return `""`, false
 			}
 			return chatbridge.Redacted, true

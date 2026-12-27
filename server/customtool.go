@@ -634,12 +634,31 @@ func decodeStrictHTTPExec(raw json.RawMessage) (httpExec, error) {
 // maskToolExec is what the API shows of a custom tool's exec: every header value,
 // the proxy and the body become the placeholder, each with a *_set flag. Keys
 // are matched case-insensitively so any legacy row stored with mixed-case keys
-// cannot return stored secrets in clear.
+// cannot return stored secrets in clear, and unambiguous legacy known keys are
+// canonicalized to lowercase so echoing the response passes strict validation.
+// Conflicting case-folded keys are preserved (still masked) rather than silently
+// overwritten.
 func maskToolExec(raw json.RawMessage) json.RawMessage {
 	var e map[string]any
 	if json.Unmarshal(raw, &e) != nil || e == nil {
 		return raw
 	}
+	lowerCount := make(map[string]int, len(e))
+	origKeys := make([]string, 0, len(e))
+	for k := range e {
+		lowerCount[strings.ToLower(k)]++
+		origKeys = append(origKeys, k)
+	}
+	for _, k := range origKeys {
+		lk := strings.ToLower(k)
+		if k != lk && canonicalKnownExecKeys[lk] && lowerCount[lk] == 1 {
+			e[lk] = e[k]
+			delete(e, k)
+		}
+	}
+	hasHeaders, headersSet := false, false
+	hasProxy, proxySet := false, false
+	hasBody, bodySet := false, false
 	keys := make([]string, 0, len(e))
 	for k := range e {
 		keys = append(keys, k)
@@ -648,22 +667,27 @@ func maskToolExec(raw json.RawMessage) json.RawMessage {
 		switch strings.ToLower(k) {
 		case "headers":
 			if h, ok := e[k].(map[string]any); ok {
-				set := false
+				hasHeaders = true
 				for hk, hv := range h {
 					if hv != "" && hv != nil {
-						h[hk], set = notify.MaskedPrefix, true
+						h[hk], headersSet = notify.MaskedPrefix, true
 					}
 				}
-				if set || e["headers_set"] == nil {
-					e["headers_set"] = set
+			}
+		case "proxy":
+			if s, ok := e[k].(string); ok {
+				hasProxy = true
+				e[k] = maskedSecret(s)
+				if s != "" {
+					proxySet = true
 				}
 			}
-		case "proxy", "body":
-			lk := strings.ToLower(k)
+		case "body":
 			if s, ok := e[k].(string); ok {
+				hasBody = true
 				e[k] = maskedSecret(s)
-				if s != "" || e[lk+"_set"] == nil {
-					e[lk+"_set"] = s != ""
+				if s != "" {
+					bodySet = true
 				}
 			}
 		case "url":
@@ -671,6 +695,15 @@ func maskToolExec(raw json.RawMessage) json.RawMessage {
 				e[k] = maskURLQuerySecrets(maskURLUserinfoPassword(u))
 			}
 		}
+	}
+	if hasHeaders {
+		e["headers_set"] = headersSet
+	}
+	if hasProxy {
+		e["proxy_set"] = proxySet
+	}
+	if hasBody {
+		e["body_set"] = bodySet
 	}
 	out, _ := json.Marshal(e)
 	return out

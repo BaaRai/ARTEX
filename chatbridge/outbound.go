@@ -309,15 +309,17 @@ func SafeText(text string, secrets []string, maxRunes int) string {
 }
 
 // SafeTextCheck runs SafeText and also reports whether any filtering step
-// redacted a value, omitted a code block, or truncated the output.
+// redacted a value, omitted a code block, normalized line endings, trimmed
+// boundary whitespace, or truncated the output.
 func SafeTextCheck(text string, secrets []string, maxRunes int) (out string, changed bool) {
-	out = strings.ReplaceAll(text, "\r\n", "\n")
+	out = text
 	apply := func(next string) {
 		if next != out {
 			changed = true
 			out = next
 		}
 	}
+	apply(strings.ReplaceAll(out, "\r\n", "\n"))
 	apply(dropFencedCode(out))
 	apply(indentedCodeRe.ReplaceAllString(out, CodeOmitted+"\n"))
 	apply(privateKeyRe.ReplaceAllString(out, Redacted))
@@ -334,7 +336,7 @@ func SafeTextCheck(text string, secrets []string, maxRunes int) (out string, cha
 	apply(apiKeyRe.ReplaceAllString(out, Redacted))
 	apply(sessionIDRe.ReplaceAllString(out, "${1}${2}"+Redacted))
 	apply(secretKVRe.ReplaceAllString(out, "${1}${2}"+Redacted))
-	out = strings.TrimSpace(out)
+	apply(strings.TrimSpace(out))
 	if maxRunes > 0 && utf8.RuneCountInString(out) > maxRunes {
 		changed = true
 		r := []rune(out)

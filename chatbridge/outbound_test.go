@@ -175,6 +175,10 @@ func TestSafeTextCheckDetectsAllTransformations(t *testing.T) {
 		{"indented code omission", "    rm -rf /data", nil, 300},
 		{"truncation over maxRunes", strings.Repeat("a", 305) + "; rm -rf /data", nil, 300},
 		{"explicit stored secret", "run with MyStoredSecret99", []string{"MyStoredSecret99"}, 300},
+		{"leading and trailing whitespace", " padded ", nil, 300},
+		{"whitespace only", "   ", nil, 300},
+		{"trailing newline", "hello\n", nil, 300},
+		{"crlf line ending", "line1\r\nline2", nil, 300},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

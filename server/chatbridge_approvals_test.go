@@ -666,3 +666,139 @@ func TestChatBridgeApprovalShareTextOffSafety(t *testing.T) {
 		t.Fatalf("forged allow changed merged request status: %+v", p)
 	}
 }
+
+func TestApprovalMessageOversizedWithholdsAllow(t *testing.T) {
+	s := &Server{}
+
+	// Build a resolved IP list large enough to exceed Telegram's 4,000 UTF-16
+	// code-unit limit on its own.
+	manyIPs := make([]string, 0, 160)
+	for i := 0; i < 160; i++ {
+		manyIPs = append(manyIPs, "2001:db8:abcd:ef01:2345:6789:0123:"+strconv.FormatInt(int64(0x1000+i), 16))
+	}
+
+	t.Run("large address list with rebind warning fits budget and withholds Allow", func(t *testing.T) {
+		push := db.ChatBridgePush{
+			TaskID:    "7",
+			ToolName:  "WebFetch",
+			AgentName: "worker-1",
+			TargetKey: "many.example.com:443",
+			ToolInput: json.RawMessage(`{"url":"https://many.example.com/"}`),
+			Audit: &db.InterceptAudit{
+				Targets: []db.InterceptTarget{{
+					Host:        "many.example.com",
+					Port:        443,
+					ResolvedIPs: manyIPs,
+					PinnedIPs:   []string{"203.0.113.10"},
+					Reason:      "new_ip",
+					ExemptVoid:  true,
+					Outcome:     "requested",
+				}},
+			},
+		}
+		msg, allowOK := formatApprovalMessage(push, false, nil, "https://artex.example/system/intercept/approvals", chatbridge.DefaultTextLimit)
+		if allowOK {
+			t.Fatalf("oversized approval message must withhold Allow (len=%d UTF-16)", chatbridge.UTF16Len(msg))
+		}
+		if n := chatbridge.UTF16Len(msg); n > chatbridge.DefaultTextLimit {
+			t.Fatalf("oversized approval message was not bounded: %d > %d UTF-16 units", n, chatbridge.DefaultTextLimit)
+		}
+		for _, want := range []string{
+			"Warning: stored exemption ignored because host resolved to a non-public address.",
+			"Warning: pinned host now resolves to different address(es).",
+			"Message exceeded the chat length limit and was truncated. Review and decide in ARTEX.",
+			"Details: https://artex.example/system/intercept/approvals",
+			"Only Block is available here;",
+		} {
+			if !strings.Contains(msg, want) {
+				t.Fatalf("truncated approval message missing %q:\n%s", want, msg)
+			}
+		}
+	})
+
+	t.Run("emoji UTF-16 budget overflow withholds Allow without splitting runes", func(t *testing.T) {
+		push := db.ChatBridgePush{
+			TaskID:    "8",
+			ToolName:  "WebFetch",
+			AgentName: strings.Repeat("🔥", 120),
+			TargetKey: "emoji.example.com:443",
+			ToolInput: json.RawMessage(`{"url":"https://emoji.example.com/"}`),
+			Audit: &db.InterceptAudit{
+				Targets: []db.InterceptTarget{{
+					Host:        "emoji.example.com",
+					Port:        443,
+					ResolvedIPs: []string{"203.0.113.20"},
+					Reason:      "no_pin",
+					Outcome:     "requested",
+				}},
+			},
+		}
+		// 120 emoji = 240 UTF-16 units; a 350 UTF-16 budget is exceeded once header+footer are included.
+		msg, allowOK := s.approvalMessageWithSecretsLimit(push, false, nil, 350)
+		if allowOK {
+			t.Fatalf("approval exceeding transport UTF-16 limit offered Allow:\n%s", msg)
+		}
+		if n := chatbridge.UTF16Len(msg); n > 350 {
+			t.Fatalf("message exceeded custom UTF-16 limit: %d > 350", n)
+		}
+		if !strings.Contains(msg, "Review and decide in ARTEX.") || !strings.Contains(msg, "Only Block is available here;") {
+			t.Fatalf("truncated message lost review notice or block-only footer:\n%s", msg)
+		}
+	})
+
+	t.Run("transport text limit lookup uses telegram limit", func(t *testing.T) {
+		tr, ok := chatbridge.Get(chatbridge.KindTelegram)
+		if !ok {
+			t.Fatal("telegram transport not registered")
+		}
+		if got := chatbridge.TextLimit(tr); got != chatbridge.DefaultTextLimit {
+			t.Fatalf("TextLimit(telegram) = %d, want %d", got, chatbridge.DefaultTextLimit)
+		}
+	})
+}
+
+func TestApprovalMessageBoundaryWhitespaceWithholdsAllow(t *testing.T) {
+	s := &Server{}
+	cases := []struct {
+		name  string
+		input string
+	}{
+		{"padded string value", `{"path":"/tmp/out.txt","content":" padded "}`},
+		{"whitespace only value", `{"path":"/tmp/out.txt","content":"   "}`},
+		{"trailing newline", `{"path":"/tmp/out.txt","content":"hello\n"}`},
+		{"leading newline", `{"path":"/tmp/out.txt","content":"\nhello"}`},
+		{"crlf value", `{"path":"/tmp/out.txt","content":"a\r\nb"}`},
+		{"padded key", `{" content ":"hello"}`},
+		{"whitespace only secret field", `{"command":"id","password":"   "}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			push := db.ChatBridgePush{
+				TaskID:    "11",
+				ToolName:  "Write",
+				AgentName: "worker-1",
+				ToolInput: json.RawMessage(tc.input),
+				Reason:    "rule ask",
+			}
+			msg, allowOK := s.approvalMessageWithSecrets(push, true, nil)
+			if allowOK {
+				t.Fatalf("case %s offered Allow despite modified/trimmed value:\n%s", tc.name, msg)
+			}
+			if !strings.Contains(msg, "Review and decide in ARTEX") {
+				t.Fatalf("case %s missing review notice:\n%s", tc.name, msg)
+			}
+		})
+	}
+
+	// Clean Write input with no boundary whitespace still allows.
+	cleanMsg, allowOK := s.approvalMessageWithSecrets(db.ChatBridgePush{
+		TaskID:    "11",
+		ToolName:  "Write",
+		AgentName: "worker-1",
+		ToolInput: json.RawMessage(`{"path":"/tmp/out.txt","content":"hello"}`),
+		Reason:    "rule ask",
+	}, true, nil)
+	if !allowOK {
+		t.Fatalf("clean Write request unexpectedly withheld Allow:\n%s", cleanMsg)
+	}
+}
