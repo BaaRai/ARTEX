@@ -35,4 +35,9 @@ COPY jepa_service/src/jepa_service /app/jepa_service
 ENV ARTEX_JEPA_ADDR=0.0.0.0:8790
 USER 10002:10002
 EXPOSE 8790
+# /v1/health requires the bearer token like every route, so the check
+# presents the runtime token instead of probing the port blindly. The port
+# follows ARTEX_JEPA_ADDR; the start period covers model loading.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+    CMD ["python", "-c", "import os, urllib.request; port = os.environ.get('ARTEX_JEPA_ADDR', '127.0.0.1:8790').rsplit(':', 1)[-1]; req = urllib.request.Request('http://127.0.0.1:' + port + '/v1/health', headers={'Authorization': 'Bearer ' + os.environ.get('ARTEX_JEPA_TOKEN', '')}); urllib.request.urlopen(req, timeout=3)"]
 CMD ["python", "-m", "jepa_service.serve"]
