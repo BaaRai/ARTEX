@@ -317,6 +317,7 @@ func insertDreamerWritebacks(ctx context.Context, tx *sql.Tx, expID int64, write
 		if err != nil {
 			return err
 		}
+		raw = jsonbClean(raw)
 		state := "open"
 		if wb.Kind == KindFact {
 			state = "confirmed"

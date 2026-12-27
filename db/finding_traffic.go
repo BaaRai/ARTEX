@@ -580,6 +580,14 @@ func RecordFindingTx(ctx context.Context, tx *sql.Tx, in RecordFindingInput, pre
 	// The severity comes from the model as free text. Store recognized values in
 	// canonical form (for example, "Moderate" -> "medium"); the counters and
 	// min_severity notification filter compare stored values exactly.
+	in.VulnClass = utf8Clean(in.VulnClass)
+	in.Severity = utf8Clean(in.Severity)
+	in.Name = utf8Clean(in.Name)
+	in.Summary = utf8Clean(in.Summary)
+	in.Evidence = utf8Clean(in.Evidence)
+	in.Worker = utf8Clean(in.Worker)
+	in.Counterevidence = utf8Clean(in.Counterevidence)
+	in.ConfidenceRationale = utf8Clean(in.ConfidenceRationale)
 	in.Severity = NormalizeSeverity(in.Severity)
 	in.Name = ResolveFindingName(in.Name, in.Summary, in.VulnClass)
 	var cvssParsed *cvss.Vector
@@ -598,6 +606,7 @@ func RecordFindingTx(ctx context.Context, tx *sql.Tx, in RecordFindingInput, pre
 		payloadMap["cvss_vector"] = in.CVSSVector
 	}
 	payload, _ := json.Marshal(payloadMap)
+	payload = jsonbClean(payload)
 	out := &RecordedFinding{}
 	if err := tx.QueryRow(`INSERT INTO exploration_nodes(exploration_id,kind,payload,priority,state,origin)
 VALUES($1,'finding',$2,9,'confirmed',$3) RETURNING id`, in.ExplorationID, string(payload), in.Worker).Scan(&out.NodeID); err != nil {
