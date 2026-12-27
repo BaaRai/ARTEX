@@ -294,7 +294,11 @@ function publicMockTask(task: Task): Task {
 function listedMockTask(task: Task): Task {
   const item = publicMockTask(task);
   const goal = [...item.goal];
-  return goal.length > 300 ? { ...item, goal: `${goal.slice(0, 300).join("")}…`, goal_truncated: true } : item;
+  if (goal.length <= 300) return item;
+  // Any value that follows the full goal will do here; the server sends a hash too.
+  let hash = 0;
+  for (const char of item.goal) hash = (hash * 31 + (char.codePointAt(0) ?? 0)) % 0x1_0000_0000;
+  return { ...item, goal: `${goal.slice(0, 300).join("")}…`, goal_truncated: true, goal_hash: hash.toString(16) };
 }
 
 function mockArchiveTask(taskID: string): MockTaskArchive {

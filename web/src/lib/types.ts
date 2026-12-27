@@ -16,6 +16,7 @@ export interface Task {
   description: string;
   goal: string;
   goal_truncated?: boolean; // task list only: goal is an excerpt ending in "…"; api.task has the full text
+  goal_hash?: string; // with goal_truncated: identifies the full goal
   status: TaskStatus;
   created_at: string;
   created_unix?: number; // created_at as unix seconds (run-duration calc)

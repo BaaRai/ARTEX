@@ -1,7 +1,9 @@
 package server
 
 import (
+	"hash/maphash"
 	"net/http"
+	"strconv"
 	"strings"
 )
 
@@ -10,13 +12,20 @@ import (
 // characters.
 const goalExcerptRunes = 300
 
+// goalHashSeed makes goal_hash comparable within one run of the server. After a
+// restart clients see a change and load again. A digest that lasts longer, such as
+// SHA-256, took more time for the list than the excerpts save.
+var goalHashSeed = maphash.MakeSeed()
+
 // excerptGoal cuts the DTO's goal to goalExcerptRunes. A cut goal ends in "…"
-// and sets goal_truncated, so no reader can take it for the whole text;
+// and sets goal_truncated, so no reader can take it for the whole text, and
+// goal_hash, which also changes when only the missing text does;
 // GET /api/tasks/{id} has the full goal.
 func excerptGoal(dto *TaskDTO) {
 	n := 0
 	for i := range dto.Goal {
 		if n == goalExcerptRunes {
+			dto.GoalHash = strconv.FormatUint(maphash.String(goalHashSeed, dto.Goal), 16)
 			dto.Goal = dto.Goal[:i] + "…"
 			dto.GoalTruncated = true
 			return
@@ -38,7 +47,7 @@ func (s *Server) searchTaskGoals(w http.ResponseWriter, r *http.Request) {
 	ids := []string{}
 	if q := foldGoal(strings.TrimSpace(r.URL.Query().Get("q"))); q != "" {
 		for _, t := range s.m.List() {
-			if strings.Contains(foldGoal(t.Goal), q) {
+			if strings.Contains(foldGoal(t.goalSnapshot()), q) {
 				ids = append(ids, t.ID)
 			}
 		}

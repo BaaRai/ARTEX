@@ -45,6 +45,7 @@ type TaskDTO struct {
 	Description         string             `json:"description"`
 	Goal                string             `json:"goal"`
 	GoalTruncated       bool               `json:"goal_truncated,omitempty"` // only with GET /api/tasks?goal=excerpt: goal is cut
+	GoalHash            string             `json:"goal_hash,omitempty"`      // with goal_truncated: identifies the full goal
 	Status              string             `json:"status"`                   // created | running | paused | done | failed
 	CreatedAt           string             `json:"created_at"`
 	CreatedUnix         int64              `json:"created_unix"`       // created_at as unix seconds (for run-duration calc)
@@ -162,7 +163,7 @@ func taskDTO(t *Task, status string) TaskDTO {
 		Pinned:              lifecycle.PinnedAt > 0,
 		PinnedAt:            completedRFC(lifecycle.PinnedAt),
 		Description:         t.Description,
-		Goal:                t.Goal,
+		Goal:                t.goalSnapshot(),
 		Status:              status,
 		CreatedAt:           rfc3339(time.Unix(t.CreatedAt, 0)),
 		CreatedUnix:         t.CreatedAt,

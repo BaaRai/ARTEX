@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"unicode/utf8"
 
@@ -115,4 +116,105 @@ func TestTaskListGoalExcerptAndSearch(t *testing.T) {
 			t.Errorf("search %q: found=%v, want %v", q, got, want)
 		}
 	}
+}
+
+// A retarget can change only text the excerpt lacks. The list then has to say
+// so, and reading the goals during a retarget must be safe (run with -race).
+func TestTaskListGoalHashAndConcurrentRetarget(t *testing.T) {
+	skipWithoutDSN(t)
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	ctx, cancel := context.WithCancel(context.Background())
+	s := New(ctx, m, "", m.dir, m.dir)
+	t.Cleanup(func() { stopTestServer(t, s, cancel) })
+	const oldHost, newHost = "old.example.test", "new.example.test"
+	goal := strings.Repeat("Check the shop. ", 100) + "Then https://" + oldHost + "/admin"
+	task, err := m.CreateTaskWithOptions("tail retarget", goal, db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) })
+
+	get := func(h http.HandlerFunc, path string, v any) {
+		r := httptest.NewRequest(http.MethodGet, path, nil)
+		r.SetPathValue("id", task.ID)
+		rec := httptest.NewRecorder()
+		h(rec, r)
+		if err := json.Unmarshal(rec.Body.Bytes(), v); rec.Code != 200 || err != nil {
+			t.Errorf("%s: %d, %v", path, rec.Code, err)
+		}
+	}
+	type row struct {
+		ID   string `json:"id"`
+		Goal string `json:"goal"`
+		Hash string `json:"goal_hash"`
+	}
+	list := func(query string) row {
+		var resp struct {
+			Tasks []row `json:"tasks"`
+		}
+		get(s.listTasks, "/api/tasks"+query, &resp)
+		i := slices.IndexFunc(resp.Tasks, func(r row) bool { return r.ID == task.ID })
+		if i < 0 {
+			t.Errorf("task missing from the list%s", query)
+			return row{}
+		}
+		return resp.Tasks[i]
+	}
+	found := func(q string) bool {
+		var resp struct {
+			IDs []string `json:"ids"`
+		}
+		get(s.searchTaskGoals, "/api/tasks/search?q="+q, &resp)
+		return slices.Contains(resp.IDs, task.ID)
+	}
+	retarget := func(from, to string) {
+		if _, _, err := s.RetargetTask(ctx, task.ID, from, "https://"+to); err != nil {
+			t.Errorf("retarget: %v", err)
+		}
+	}
+
+	before := list("?goal=excerpt")
+	if before.Hash == "" || list("?goal=excerpt").Hash != before.Hash {
+		t.Fatalf("goal_hash %q is missing or not stable", before.Hash)
+	}
+	if full := list(""); full.Hash != "" {
+		t.Fatal("the default list has a new field")
+	}
+	retarget(oldHost, newHost)
+	after := list("?goal=excerpt")
+	if after.Goal != before.Goal || after.Hash == before.Hash {
+		t.Fatalf("after a change of the tail: same excerpt=%v, same hash=%v", after.Goal == before.Goal, after.Hash == before.Hash)
+	}
+	if found(oldHost) || !found(newHost) {
+		t.Fatal("the search does not follow the retarget")
+	}
+
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+	for _, read := range []func(){
+		func() { list("?goal=excerpt") },
+		func() { found(newHost) },
+		func() { get(s.getTask, "/api/tasks/"+task.ID, &row{}) },
+	} {
+		wg.Go(func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					read()
+				}
+			}
+		})
+	}
+	for range 5 {
+		retarget(newHost, oldHost)
+		retarget(oldHost, newHost)
+	}
+	close(stop)
+	wg.Wait()
 }

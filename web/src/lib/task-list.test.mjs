@@ -1,4 +1,11 @@
-import { excerptKey, loadFullGoal, matchesTaskSearch, NO_TASK_SEARCH, startTaskSearch } from "./task-list.ts";
+import {
+  excerptKey,
+  loadFullGoal,
+  matchesTaskSearch,
+  NO_TASK_SEARCH,
+  shownGoal,
+  startTaskSearch,
+} from "./task-list.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
@@ -16,7 +23,9 @@ const full = Object.entries(goals).map(([id, goal]) => ({
   goal,
 }));
 const listed = full.map((task) =>
-  task.goal.length > EXCERPT ? { ...task, goal: `${task.goal.slice(0, EXCERPT)}…`, goal_truncated: true } : task,
+  task.goal.length > EXCERPT
+    ? { ...task, goal: `${task.goal.slice(0, EXCERPT)}…`, goal_truncated: true, goal_hash: `hash ${task.id}` }
+    : task,
 );
 // What GET /api/tasks/search does.
 const server = async (q) =>
@@ -135,10 +144,22 @@ test("the full goal is loaded only for an excerpt", async () => {
   );
 });
 
-test("only a changed excerpt repeats the search, not new activity or another order", () => {
+test("only a changed goal repeats the search, not new activity or another order", () => {
   const key = excerptKey(listed);
   assert.equal(excerptKey(listed.map((task) => ({ ...task, last_activity_unix: 1 })).reverse()), key);
-  assert.notEqual(excerptKey(listed.map((task) => ({ ...task, goal: `New ${task.goal}` }))), key);
+  // Also when only text after the excerpt changed.
+  assert.notEqual(
+    excerptKey(listed.map((task) => (task.goal_truncated ? { ...task, goal_hash: "other" } : task))),
+    key,
+  );
   assert.notEqual(excerptKey(listed.slice(1)), key);
   assert.equal(excerptKey([listed[1]]), "");
+});
+
+test("a loaded goal is shown until the goal changes, also behind the excerpt", () => {
+  const loaded = { hash: listed[0].goal_hash, goal: goals[1] };
+  assert.equal(shownGoal(listed[0], undefined), listed[0].goal);
+  assert.equal(shownGoal(listed[0], loaded), goals[1]);
+  assert.equal(shownGoal({ ...listed[0], goal_hash: "other" }, loaded), listed[0].goal);
+  assert.equal(shownGoal(listed[1], loaded), goals[2]);
 });

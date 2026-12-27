@@ -131,9 +131,11 @@ import { type SortDirection, useStoredSortPreference } from "@/lib/sort-preferen
 import {
   excerptKey,
   GOAL_HOVER_DELAY_MS,
+  type LoadedGoal,
   loadFullGoal,
   matchesTaskSearch,
   NO_TASK_SEARCH,
+  shownGoal,
   startTaskSearch,
 } from "@/lib/task-list";
 import type {
@@ -363,8 +365,8 @@ export default function TasksPage() {
   // The list has only excerpts of long goals, so the server searches the goals.
   // Until its answer is here, the rows of the previous search stay.
   const [search, setSearch] = React.useState(NO_TASK_SEARCH);
-  // Changes with the listed excerpts only, so that a poll with new activity does not
-  // cancel a search that takes longer than POLL_MS.
+  // Changes only with the full goals behind the excerpts, so that a poll with new
+  // activity does not cancel a search that takes longer than POLL_MS.
   const excerpts = React.useMemo(() => excerptKey(tasks), [tasks]);
   React.useEffect(
     () =>
@@ -1210,7 +1212,7 @@ function ConcurrencySettingsDialog() {
 // The full text of a long goal is loaded when the pointer rests on the cell; until
 // then, and if that fails, the text ends in "…".
 function GoalCell({ task }: { task: Task }) {
-  const [loaded, setLoaded] = React.useState({ excerpt: "", goal: "" });
+  const [loaded, setLoaded] = React.useState<LoadedGoal>();
   const timer = React.useRef<ReturnType<typeof setTimeout>>(undefined);
   const stop = () => clearTimeout(timer.current);
   React.useEffect(() => () => clearTimeout(timer.current), []);
@@ -1219,13 +1221,13 @@ function GoalCell({ task }: { task: Task }) {
     stop();
     timer.current = setTimeout(() => {
       loadFullGoal(task, api.task)
-        .then((goal) => setLoaded({ excerpt: task.goal, goal }))
+        .then((goal) => setLoaded({ hash: task.goal_hash, goal }))
         .catch(() => {
           // The excerpt stays; the next hover tries again.
         });
     }, GOAL_HOVER_DELAY_MS);
   };
-  const goal = loaded.excerpt === task.goal ? loaded.goal : task.goal;
+  const goal = shownGoal(task, loaded);
   return (
     <TableCell
       className="max-w-40 truncate text-muted-foreground"

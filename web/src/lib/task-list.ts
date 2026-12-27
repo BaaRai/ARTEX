@@ -30,10 +30,10 @@ export function matchesTaskSearch(task: Task, { query, goalIDs }: TaskSearch): b
   );
 }
 
-// excerptKey identifies the excerpts in the list; it is empty when every goal is
-// complete. A search has to be repeated only when it changes.
+// excerptKey identifies the full goals behind the excerpts in the list; it is
+// empty when every goal is complete. A search has to be repeated only when it changes.
 export function excerptKey(tasks: Task[]): string {
-  const cut = tasks.filter((task) => task.goal_truncated).map((task) => [task.id, task.goal]);
+  const cut = tasks.filter((task) => task.goal_truncated).map((task) => [task.id, task.goal_hash ?? ""]);
   return cut.length > 0 ? JSON.stringify(cut.sort(([a], [b]) => (a < b ? -1 : 1))) : "";
 }
 
@@ -73,4 +73,12 @@ export function startTaskSearch(
 // when the list has an excerpt.
 export async function loadFullGoal(task: Task, fetchTask: (id: string) => Promise<Task>): Promise<string> {
   return task.goal_truncated ? (await fetchTask(task.id)).goal : task.goal;
+}
+
+export type LoadedGoal = { hash?: string; goal: string };
+
+// shownGoal is the full goal while it was loaded for the current goal_hash, else
+// the text in the list.
+export function shownGoal(task: Task, loaded: LoadedGoal | undefined): string {
+  return task.goal_truncated && loaded && loaded.hash === task.goal_hash ? loaded.goal : task.goal;
 }
