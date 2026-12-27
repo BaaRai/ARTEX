@@ -251,9 +251,10 @@ worker tetap terbatas pada intent yang diklaimnya.
   - Di popup, atur URL dan token ARTEX, lalu tekan **Start capture** pada tab yang sedang kamu
     jelajahi;
   - Gunakan situs seperti biasa; request/response teks dikirim berbatch ke `POST /api/traffic/ingest`
-    (terautentikasi). Body binary (gambar, font) dilewati, body dipotong pada 256 KiB,
-    batch dibatasi 50 entri;
-  - Tekan **Stop** setelah selesai. Semua tetap di traffic store lokalmu.
+    (terautentikasi) di server ARTEX yang dikonfigurasi. Body binary (gambar, font) dilewati,
+    body dipotong pada 256 KiB, batch dibatasi 50 entri;
+  - Request yang direkam dapat memuat data sesi. Rekam hanya tab yang dimaksud dan tekan
+    **Stop** setelah selesai, meskipun Traffic capture dinonaktifkan di pengaturan Sistem.
 
   </details>
 - **Browser bersama opt-in dengan live view dan take-over** (Function → Browser): nonaktif secara default
@@ -487,7 +488,7 @@ bawaan image yang digunakan.
 #### Stack Compose dari image siap pakai
 
 `docker-compose.ghcr.yml` menjalankan stack ARTEX + PostgreSQL yang sama dari image rilis, tanpa
-build dari checkout. Ia mem-pin `0.7.1` kecuali ditimpa `ARTEX_IMAGE_TAG`. Unduh file dan
+build dari checkout. Ia mem-pin `0.7.2` kecuali ditimpa `ARTEX_IMAGE_TAG`. Unduh file dan
 `.env.example` untuk instalasi awal:
 
 ```bash
@@ -516,8 +517,8 @@ docker compose -f docker-compose.ghcr.yml --profile build-only pull
 docker compose -f docker-compose.ghcr.yml up -d
 ```
 
-`ARTEX_IMAGE_TAG` default-nya `0.7.1` di `docker-compose.ghcr.yml`; set ke tag yang lebih baru
-(misalnya `ARTEX_IMAGE_TAG=v0.7.2`) untuk pin eksplisit, atau `latest` untuk mengikuti yang terbaru.
+`ARTEX_IMAGE_TAG` default-nya `0.7.2` di `docker-compose.ghcr.yml`; set ke tag yang sudah terbit
+(misalnya `ARTEX_IMAGE_TAG=0.7.2`) untuk pin eksplisit, atau `latest` untuk mengikuti yang terbaru.
 Untuk skill kustom, salin ke direktori host dan tambahkan `- ./skills:/app/skills` ke volume
 `artex`, yang menimpa `/app/skills` bawaan.
 
