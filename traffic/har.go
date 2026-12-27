@@ -1062,6 +1062,9 @@ FROM exchange_bodies WHERE id=?`, id).Scan(&reqHead, &reqInlineLen, &reqBlob, &r
 			return "", nil, "", nil, true, nil
 		}
 	} else if respInlineLen > 0 {
+		if maxBytes >= 0 && respInlineLen > respBudget {
+			return "", nil, "", nil, true, nil
+		}
 		if err = tx.QueryRow(`SELECT resp_body FROM exchange_bodies WHERE id=?`, id).Scan(&respBody); err != nil {
 			return "", nil, "", nil, false, err
 		}

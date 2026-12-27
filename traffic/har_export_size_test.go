@@ -133,7 +133,7 @@ func TestExportHARInlineOnlyOversizedAndBoundedFileRead(t *testing.T) {
 		t.Fatalf("ExportHAR allocated %d bytes for inline-only 16 MiB body", delta)
 	}
 
-	// readFileBounded stops at maxBytes+1 even if the file grows beyond the prior stat.
+	// readFileBounded stops at maxBytes+1 without reading the full file.
 	grown := filepath.Join(t.TempDir(), "grown.bin")
 	if err := os.WriteFile(grown, bytes.Repeat([]byte("D"), 6<<20), 0o644); err != nil {
 		t.Fatal(err)
@@ -149,5 +149,39 @@ func TestExportHARInlineOnlyOversizedAndBoundedFileRead(t *testing.T) {
 	}
 	if got, over, err := readFileBounded(grown, math.MaxInt64); err != nil || over || len(got) != 6<<20 {
 		t.Fatalf("readFileBounded(math.MaxInt64) got len=%d over=%v err=%v", len(got), over, err)
+	}
+}
+
+func TestExportHARLegacyOverBudgetBoundedRead(t *testing.T) {
+	tr, _ := openTraffic(t)
+	legDir := filepath.Join(tr.dir, "leg-big")
+	if err := os.MkdirAll(legDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bigReq := append([]byte("POST / HTTP/1.1\r\nHost: leg-big.example.test\r\n\r\n"), bytes.Repeat([]byte("E"), 6<<20)...)
+	if err := os.WriteFile(filepath.Join(legDir, "request.http"), bigReq, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legDir, "response.http"), []byte("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\nok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tr.db.Exec(`INSERT INTO exchanges(id,ts,host,method,url,status,content_type,path) VALUES('leg-big-1',1,'leg-big.example.test','POST','http://leg-big.example.test/',200,'text/plain','leg-big')`); err != nil {
+		t.Fatal(err)
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	doc, meta, err := tr.ExportHAR(PageQuery{Host: "leg-big.example.test", RespMin: -1, RespMax: -1}, HARExportOptions{
+		MaxEntries:    10,
+		MaxTotalBytes: 1024,
+	})
+	runtime.ReadMemStats(&after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Log.Entries) != 0 || !meta.Truncated || meta.TruncatedReason != "max_bytes" {
+		t.Fatalf("legacy over-budget got entries=%d meta=%+v, want 0 entries truncated max_bytes", len(doc.Log.Entries), meta)
+	}
+	if delta := after.TotalAlloc - before.TotalAlloc; delta > 2<<20 {
+		t.Fatalf("ExportHAR allocated %d bytes for a 6 MiB legacy request.http beyond MaxTotalBytes=1024", delta)
 	}
 }
