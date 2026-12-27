@@ -51,7 +51,7 @@ import { useRecordHistory } from "@/hooks/use-record-history";
 import { t } from "@/i18n";
 import { ApiError, api } from "@/lib/api";
 import { formatBytes, formatShortDateTime } from "@/lib/format";
-import { POLL, refreshQueries } from "@/lib/query/client";
+import { OPENED_RECORD, POLL, refreshQueries } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import { useLastData } from "@/lib/query/use-last-data";
 import { useStoredSortPreference } from "@/lib/sort-preference";
@@ -170,6 +170,7 @@ export default function TrafficPage() {
     queryFn: () => api.trafficExchange(selected?.id ?? ""),
     enabled: selected !== null,
     gcTime: 0,
+    ...OPENED_RECORD,
   });
   const detail: TrafficDetail | null = detailQuery.data ?? null;
   const detailLoading = selected !== null && detailQuery.isPending;
