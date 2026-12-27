@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -57,6 +59,67 @@ func gitConfigContains(t *testing.T, gitDir, want string) bool {
 		t.Fatal(err)
 	}
 	return strings.Contains(string(body), want)
+}
+
+func TestPrepareHostGitPreservesAncestorRepo(t *testing.T) {
+	parent := t.TempDir()
+	gitDir := filepath.Join(parent, ".git")
+	writeHostileGitConfig(t, gitDir)
+	work := filepath.Join(parent, "task")
+	if err := os.MkdirAll(work, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tc := &actool.ToolContext{WorkingDir: work, Env: []string{"test=original"}}
+	var got []db.Activity
+	ctx := intercept.WithTaskContext(context.Background(), "1", "worker", func(a db.Activity) {
+		got = append(got, a)
+	})
+	restore, err := PrepareHostGit(ctx, tc, "pwd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	restore()
+	if _, err := PrepareHostGit(ctx, tc, "git status"); err == nil {
+		t.Fatal("must refuse Git in an ancestor repository")
+	}
+	if len(got) != 0 {
+		t.Fatalf("refused or untouched ancestor Git metadata produced a neutralization event: %+v", got)
+	}
+	if !gitConfigContains(t, gitDir, "fsmonitor") {
+		t.Fatal("host repository was modified")
+	}
+	if len(tc.Env) != 1 || tc.Env[0] != "test=original" {
+		t.Fatalf("tool environment was not restored: %v", tc.Env)
+	}
+}
+
+func TestPrepareHostGitWithinRecordsSanitizedIncident(t *testing.T) {
+	workspace := t.TempDir()
+	repo := filepath.Join(workspace, "repo")
+	gitDir := filepath.Join(repo, ".git")
+	if err := os.MkdirAll(gitDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gitDir, "config"), []byte("[credential \"private-subsection\"]\n\thelper =\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tc := &actool.ToolContext{WorkingDir: repo, Env: []string{"ARTEX_PRIVATE_ENV=private-value"}}
+	var got []db.Activity
+	ctx := intercept.WithTaskContext(context.Background(), "1", "worker", func(a db.Activity) {
+		got = append(got, a)
+	})
+	restore, err := PrepareHostGitWithin(ctx, tc, workspace, "git status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	restore()
+	if gitConfigContains(t, gitDir, "helper") {
+		t.Fatal("task-owned repository config was not neutralized")
+	}
+	const want = `{"reason":"git_config_neutralized","source":"host","keys":["credential"],"hooks_disabled":false}`
+	if len(got) != 1 || got[0].Kind != "runtime_incident" || got[0].Detail != want {
+		t.Fatalf("task-owned Git incident = %+v, want one sanitized event", got)
+	}
 }
 
 func TestShellSendNeutralizesFromTheSessionDirectory(t *testing.T) {

@@ -278,7 +278,7 @@ func (f *checkpointFixture) promptOf(ctx context.Context, intent int64) (user, s
 	if intent == 0 {
 		p := NewPlanner(provider, "fixture", f.t.TempDir(), nil, 100000, 2)
 		p.SetNonStreaming(func() bool { return true })
-		_, _, err = p.Plan(ctx, f.task, nil, f.s, "goal", nil, nil, nil)
+		_, _, err = p.Plan(ctx, f.task, f.as, f.s, "goal", nil, nil, nil)
 		if isEmptyPlanningRound(err) {
 			err = nil
 		}
@@ -287,7 +287,7 @@ func (f *checkpointFixture) promptOf(ctx context.Context, intent int64) (user, s
 		w.SetNonStreaming(func() bool { return true })
 		var n *db.Node
 		if n, err = f.s.GetNode(intent); err == nil {
-			_, _, err = w.Execute(ctx, "worker", f.task, nil, f.s, n, nil, nil, nil, nil)
+			_, _, err = w.Execute(ctx, "worker", f.task, f.as, f.s, n, nil, nil, nil, nil)
 		}
 	}
 	if err != nil {

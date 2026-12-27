@@ -174,6 +174,10 @@ type EgressPolicy struct {
 	denyDomains []DenyRule
 	denyIPs     []netip.Addr
 	denyCIDRs   []netip.Prefix
+
+	// upstream, when set, opens every connection to a target instead of Dialer
+	// (UseUpstreamProxy).
+	upstream *upstreamProxy
 }
 
 // IsNeverAllowedIP checks the common runner hard denies without resolving a name.
@@ -639,6 +643,9 @@ func (p *EgressPolicy) current(ctx context.Context) (*EgressPolicy, error) {
 	if p.Dialer != nil {
 		current.Dialer = p.Dialer
 	}
+	if p.upstream != nil {
+		current.upstream = p.upstream
+	}
 	if p.Logger != nil {
 		current.Logger = p.Logger
 	}
@@ -799,6 +806,13 @@ const (
 	// hop (dial or CONNECT handshake), not of the target behind it. The failure
 	// stays visible in the audit log; target health ignores it.
 	EgressDecisionCaptureError = "capture_error"
+	// EgressDecisionUpstreamProxy records an allowed connection just before it is
+	// asked of the operator's upstream proxy. The entry with its outcome follows.
+	EgressDecisionUpstreamProxy = "upstream_proxy"
+	// EgressDecisionUpstreamProxyError records a connection that the operator's
+	// upstream proxy did not open, without saying that the target refused it.
+	// Target health ignores it, for recorded traffic as well (failRecorder).
+	EgressDecisionUpstreamProxyError = "upstream_proxy_error"
 	// EgressDecisionBusy records a tunnel refused because the proxy already
 	// relays its maximum. It is neither a scope refusal nor a target failure.
 	EgressDecisionBusy = "proxy_busy"
@@ -1004,11 +1018,20 @@ func (p *EgressPolicy) dialPinnedAddr(ctx context.Context, host string, port int
 		d := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
 		dialFn = d.DialContext
 	}
+	// An ADB endpoint is the operator's device server, not a target: the
+	// upstream proxy could not reach its local address.
+	if p.upstream != nil && !(strings.HasSuffix(protocol, "socks5") && p.IsADBEndpoint(addr, port)) {
+		dialFn = p.upstream.dial
+		p.logDecision(host, port, addr.String(), protocol, EgressDecisionUpstreamProxy, 0)
+	}
 	conn, err := dialFn(ctx, "tcp", target)
 	if err != nil {
 		decision := EgressDecisionError
-		if errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled) {
+		switch {
+		case errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled):
 			decision = EgressDecisionCancelled
+		case errors.Is(err, errUpstreamProxy):
+			decision = EgressDecisionUpstreamProxyError
 		}
 		p.logDecision(host, port, addr.String(), protocol, decision, 0)
 		return nil, fmt.Errorf("egress: %w to %s: %w", ErrEgressUpstream, target, err)
@@ -1111,6 +1134,68 @@ func (p *EgressPolicy) CheckURL(ctx context.Context, rawURL string) error {
 		if !allowedByScope && (needsScopeCIDR(rawAddr) || p.inNever(addr)) {
 			return deniedf("%q resolved to disallowed/private/non-public address %s", host, addr)
 		}
+	}
+	return nil
+}
+
+// CheckURLPinned validates rawURL together with the concrete IP address
+// already selected/dialed for that destination against the current policy,
+// without relying on a fresh DNS lookup that could return a different address.
+func (p *EgressPolicy) CheckURLPinned(ctx context.Context, rawURL string, pinned netip.Addr) error {
+	if p.Reload != nil {
+		current, err := p.current(ctx)
+		if err != nil {
+			return err
+		}
+		return current.CheckURLPinned(ctx, rawURL, pinned)
+	}
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return deniedf("empty URL")
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return fmt.Errorf("%w: %w", deniedf("invalid URL %q", rawURL), err)
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	switch scheme {
+	case "http", "https", "ws", "wss":
+	default:
+		return deniedf("scheme %q is not allowed in sandbox mode", scheme)
+	}
+	host := strings.TrimSpace(u.Hostname())
+	if host == "" {
+		return deniedf("URL %q has no host", rawURL)
+	}
+	if !pinned.IsValid() || pinned.Zone() != "" {
+		return deniedf("invalid pinned IP %q", pinned)
+	}
+	addr := pinned.Unmap()
+	if managementnet.Contains(addr) {
+		return errManagementNetwork
+	}
+	if r, hit := p.deniedAddr(addr); hit {
+		return deniedf("IP %s is %s", addr, denyReason(r))
+	}
+	if hostAddr, err := netip.ParseAddr(host); err == nil {
+		hostAddr = hostAddr.Unmap()
+		if addr != hostAddr {
+			return deniedf("pinned IP %s does not match URL host %s", addr, hostAddr)
+		}
+		if !p.ipInScopeCIDR(addr) {
+			return deniedf("IP %s is not in task scope CIDRs%s", addr, egressScopeHint)
+		}
+		return nil
+	}
+	if r, hit := p.deniedDomain(host); hit {
+		return deniedf("domain %q is %s", host, denyReason(r))
+	}
+	if !p.domainAllowed(host) {
+		return deniedf("domain %q is not in task scope%s", host, egressScopeHint)
+	}
+	allowedByScope := p.ipInScopeCIDR(addr)
+	if !allowedByScope && (needsScopeCIDR(addr) || p.inNever(addr)) {
+		return deniedf("%q pinned to disallowed/private/non-public address %s", host, addr)
 	}
 	return nil
 }

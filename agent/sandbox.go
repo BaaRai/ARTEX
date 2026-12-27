@@ -174,7 +174,7 @@ func containerWorkdir(taskDir, workingDir string) string {
 		return "/workspace"
 	}
 	rel, err := filepath.Rel(filepath.Clean(taskDir), filepath.Clean(workingDir))
-	if err != nil || rel == "." || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
+	if err != nil || rel == "." || !filepath.IsLocal(rel) {
 		return "/workspace"
 	}
 	return path.Clean("/workspace/" + filepath.ToSlash(rel))
@@ -474,11 +474,13 @@ func (t *sandboxBashTool) callBash(ctx context.Context, input json.RawMessage, t
 // appends EnvHost. restore puts tc.Env back; call it after the command returns.
 // The host has no artex-git, so the panel records the incident itself.
 func PrepareHostGit(ctx context.Context, tc *actool.ToolContext, command string) (restore func(), err error) {
-	workdir := ""
-	if tc != nil {
-		workdir = tc.WorkingDir
-	}
-	return prepareHostGitAt(ctx, tc, workdir, command)
+	return PrepareHostGitWithin(ctx, tc, hostWorkDir(tc), command)
+}
+
+// PrepareHostGitWithin accepts an explicitly owned workspace. An empty one
+// allows custom tool previews without rewriting any host repository metadata.
+func PrepareHostGitWithin(ctx context.Context, tc *actool.ToolContext, workspace, command string) (restore func(), err error) {
+	return prepareHostGitWithinDirs(ctx, tc, workspace, []string{hostWorkDir(tc)}, command)
 }
 
 func prepareHostGitAt(ctx context.Context, tc *actool.ToolContext, workdir, command string) (restore func(), err error) {
@@ -488,6 +490,10 @@ func prepareHostGitAt(ctx context.Context, tc *actool.ToolContext, workdir, comm
 // prepareHostGitDirs neutralizes every directory the shell may be in plus the
 // directories named by command, then appends EnvHost to tc.Env.
 func prepareHostGitDirs(ctx context.Context, tc *actool.ToolContext, dirs []string, command string) (restore func(), err error) {
+	return prepareHostGitWithinDirs(ctx, tc, hostWorkDir(tc), dirs, command)
+}
+
+func prepareHostGitWithinDirs(ctx context.Context, tc *actool.ToolContext, workspace string, dirs []string, command string) (restore func(), err error) {
 	environ := []string(nil)
 	restore = func() {}
 	if tc != nil {
@@ -499,7 +505,7 @@ func prepareHostGitDirs(ctx context.Context, tc *actool.ToolContext, dirs []stri
 	if len(dirs) == 0 {
 		dirs = []string{""}
 	}
-	removed, hooks, err := gitpolicy.NeutralizeHostDirs(dirs, command, environ)
+	removed, hooks, err := gitpolicy.NeutralizeHostDirs(workspace, dirs, command, environ)
 	RecordGitIncident(ctx, removed, hooks)
 	if err != nil {
 		restore()

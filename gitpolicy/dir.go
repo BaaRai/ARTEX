@@ -1,6 +1,7 @@
 package gitpolicy
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -475,11 +476,16 @@ func readFileBounded(path string, limit int64) ([]byte, error) {
 // NeutralizeDir rewrites gitDir/config and disables non-sample hooks, then the
 // same for commondir, config.worktree, .git/modules and .git/worktrees.
 func NeutralizeDir(gitDir string) (removed []string, hooks bool, err error) {
-	return neutralizeDirSeen(gitDir, map[string]bool{})
+	return neutralizeDirSeen(gitDir, map[string]bool{}, "", false)
 }
 
-func neutralizeDirSeen(gitDir string, seen map[string]bool) (removed []string, hooks bool, err error) {
+// A nonempty workspace scopes host writes. Preflight walks the same common
+// and nested metadata without modifying config or hooks.
+func neutralizeDirSeen(gitDir string, seen map[string]bool, workspace string, preflight bool) (removed []string, hooks bool, err error) {
 	gitDir = filepath.Clean(gitDir)
+	if workspace != "" && !workspaceContains(workspace, gitDir) {
+		return nil, false, errOutsideWorkspace
+	}
 	if seen[gitDir] {
 		return nil, false, nil
 	}
@@ -498,39 +504,58 @@ func neutralizeDirSeen(gitDir string, seen map[string]bool) (removed []string, h
 		return nil, false, fmt.Errorf("gitpolicy: %s is not a directory", gitDir)
 	}
 
-	cfg, err := readNoFollow(gitDir, "config")
-	if err != nil && !os.IsNotExist(err) {
-		return nil, false, err
-	}
-	if len(cfg) > 0 {
-		out, drop := NeutralizeConfig(string(cfg))
-		if len(drop) > 0 {
-			if err := writeNoFollow(gitDir, "config", []byte(out)); err != nil {
+	if workspace != "" {
+		// Linked worktrees may also share config with a checkout outside the
+		// workspace. Check the backpointer before modifying their metadata.
+		linked, err := readNoFollow(gitDir, "gitdir")
+		if err != nil && !os.IsNotExist(err) {
+			return nil, false, err
+		}
+		if target := strings.TrimSpace(string(linked)); target != "" {
+			path, err := joinNoFollowFile(gitDir, target)
+			if err != nil {
 				return nil, false, err
 			}
-			removed = append(removed, drop...)
+			if !workspaceContains(workspace, path) {
+				return nil, false, errOutsideWorkspace
+			}
 		}
 	}
-	h, err := disableHooks(gitDir)
-	if err != nil {
-		return removed, h, err
-	}
-	hooks = h
+	if !preflight {
+		cfg, err := readNoFollow(gitDir, "config")
+		if err != nil && !os.IsNotExist(err) {
+			return nil, false, err
+		}
+		if len(cfg) > 0 {
+			out, drop := NeutralizeConfig(string(cfg))
+			if len(drop) > 0 {
+				if err := writeNoFollow(gitDir, "config", []byte(out)); err != nil {
+					return nil, false, err
+				}
+				removed = append(removed, drop...)
+			}
+		}
+		h, err := disableHooks(gitDir)
+		if err != nil {
+			return removed, h, err
+		}
+		hooks = h
 
-	// extensions.worktreeConfig often lives in the common config, not in this
-	// directory. Strip config.worktree whenever the file is there.
-	r, err := neutralizeNamedConfig(gitDir, "config.worktree")
-	if err != nil {
-		return removed, hooks, err
+		// extensions.worktreeConfig often lives in the common config, not in this
+		// directory. Strip config.worktree whenever the file is there.
+		r, err := neutralizeNamedConfig(gitDir, "config.worktree")
+		if err != nil {
+			return removed, hooks, err
+		}
+		removed = append(removed, r...)
 	}
-	removed = append(removed, r...)
 
 	common, err := readCommondir(gitDir)
 	if err != nil {
 		return removed, hooks, err
 	}
 	if common != "" {
-		r, h, err := neutralizeDirSeen(common, seen)
+		r, h, err := neutralizeDirSeen(common, seen, workspace, preflight)
 		removed = append(removed, r...)
 		hooks = hooks || h
 		if err != nil {
@@ -538,14 +563,14 @@ func neutralizeDirSeen(gitDir string, seen map[string]bool) (removed []string, h
 		}
 	}
 
-	r, h, err = neutralizeNested(gitDir, "modules", seen)
+	r, h, err := neutralizeNested(gitDir, "modules", seen, workspace, preflight)
 	removed = append(removed, r...)
 	hooks = hooks || h
 	if err != nil {
 		return removed, hooks, err
 	}
 
-	r, h, err = neutralizeNested(gitDir, "worktrees", seen)
+	r, h, err = neutralizeNested(gitDir, "worktrees", seen, workspace, preflight)
 	removed = append(removed, r...)
 	hooks = hooks || h
 	if err != nil {
@@ -591,7 +616,7 @@ func readCommondir(gitDir string) (string, error) {
 	return joined, nil
 }
 
-func neutralizeNested(gitDir, name string, seen map[string]bool) (removed []string, hooks bool, err error) {
+func neutralizeNested(gitDir, name string, seen map[string]bool, workspace string, preflight bool) (removed []string, hooks bool, err error) {
 	root := filepath.Join(gitDir, name)
 	fi, err := os.Lstat(root)
 	if err != nil {
@@ -610,7 +635,7 @@ func neutralizeNested(gitDir, name string, seen map[string]bool) (removed []stri
 		if !hasGitMeta(dir) {
 			return nil
 		}
-		r, h, nerr := neutralizeDirSeen(dir, seen)
+		r, h, nerr := neutralizeDirSeen(dir, seen, workspace, preflight)
 		removed = append(removed, r...)
 		hooks = hooks || h
 		return nerr
@@ -627,53 +652,117 @@ func hasGitMeta(dir string) bool {
 	return false
 }
 
-// NeutralizeHost strips repositories the host command can see: the working
-// directory, a `cd` target, and each `git` / `git -C` invocation in command.
-func NeutralizeHost(workdir, command string, environ []string) (removed []string, hooks bool, err error) {
-	return NeutralizeHostDirs([]string{workdir}, command, environ)
+// NeutralizeHost uses the original workdir as the writable workspace.
+func NeutralizeHost(workdir, command string, environ []string) ([]string, bool, error) {
+	return NeutralizeHostDirs(workdir, []string{workdir}, command, environ)
 }
 
 // NeutralizeHostDirs shares the directory limit and repository checks across
-// all possible starting points of one interactive command.
-func NeutralizeHostDirs(starts []string, command string, environ []string) (removed []string, hooks bool, err error) {
-	seen := map[string]bool{}
+// all possible starting points, keeping the original workspace fixed. An empty
+// workspace prevents repository mutation, as for a custom tool preview.
+func NeutralizeHostDirs(workspace string, starts []string, command string, environ []string) ([]string, bool, error) {
+	return neutralizeHostRepos(workspace, environ, func(add func(string, []string, []string)) error {
+		for _, dir := range starts {
+			add(dir, nil, nil)
+		}
+		_, err := walkBashGit(starts, command, add)
+		return err
+	})
+}
+
+var errOutsideWorkspace = errors.New("gitpolicy: repository metadata is outside the task workspace")
+
+func workspaceContains(workspace, path string) bool {
+	if workspace == "" {
+		return false
+	}
+	rel, err := filepath.Rel(workspace, path)
+	return err == nil && filepath.IsLocal(rel)
+}
+
+// neutralizeHostRepos discovers and validates all metadata before the first
+// config/hook mutation. Incidental discovery of an external repository must
+// not alter host files; an explicit Git operation on that repo is refused.
+func neutralizeHostRepos(workspace string, environ []string, discover func(func(string, []string, []string)) error) (removed []string, hooks bool, err error) {
+	if workspace != "" {
+		workspace, err = resolveNoFollow(workspace)
+		if err != nil {
+			return nil, false, err
+		}
+		workspace, err = filepath.Abs(workspace)
+		if err != nil {
+			return nil, false, err
+		}
+	}
 	var repos []string
+	required := map[string]bool{}
 	add := func(dir string, args []string, extraEnv []string) {
+		if err != nil {
+			return
+		}
+		explicit := args != nil
+		if len(args) == 1 && (args[0] == "--version" || args[0] == "-v" || args[0] == "version") {
+			return // Git version output does not read repository config.
+		}
+		if workspace == "" {
+			if explicit {
+				err = errOutsideWorkspace
+			}
+			return
+		}
+		dir, err = filepath.Abs(dir)
+		if err != nil {
+			return
+		}
 		env := environ
 		if len(extraEnv) > 0 {
 			env = append(append([]string{}, environ...), extraEnv...)
 		}
-		dirs, ferr := DiscoverGitDirs(dir, args, env)
-		if ferr != nil {
-			if err == nil {
-				err = ferr
-			}
+		if explicit && environValue(env, "GIT_COMMON_DIR") != "" {
+			err = errOutsideWorkspace
+			return
+		}
+		var dirs []string
+		dirs, err = DiscoverGitDirs(dir, args, env)
+		if err != nil {
 			return
 		}
 		for _, g := range dirs {
-			if g == "" || seen[g] {
+			if !workspaceContains(workspace, g) {
+				if explicit {
+					err = errOutsideWorkspace
+				}
 				continue
 			}
-			seen[g] = true
-			repos = append(repos, g)
+			if _, known := required[g]; !known {
+				repos = append(repos, g)
+			}
+			required[g] = required[g] || explicit
 		}
 	}
-	for _, dir := range starts {
-		if dir != "" {
-			add(dir, nil, nil)
-		}
-	}
-	if command != "" {
-		if _, walkErr := walkBashGit(starts, command, add); walkErr != nil {
-			return nil, false, walkErr
-		}
+	if discoverErr := discover(add); discoverErr != nil {
+		return nil, false, discoverErr
 	}
 	if err != nil {
 		return nil, false, err
 	}
-	// Discover the complete set before modifying any repository.
-	for _, g := range repos {
-		r, h, err := NeutralizeDir(g)
+
+	// Preflight each full graph independently, so a non-Git command can leave
+	// a linked repository alone rather than modify part of its metadata.
+	var writable []string
+	for _, repo := range repos {
+		_, _, err := neutralizeDirSeen(repo, map[string]bool{}, workspace, true)
+		if errors.Is(err, errOutsideWorkspace) && !required[repo] {
+			continue
+		}
+		if err != nil {
+			return nil, false, err
+		}
+		writable = append(writable, repo)
+	}
+	seen := map[string]bool{}
+	for _, repo := range writable {
+		r, h, err := neutralizeDirSeen(repo, seen, workspace, false)
 		removed = append(removed, r...)
 		hooks = hooks || h
 		if err != nil {
@@ -714,6 +803,7 @@ type pyDirOp struct {
 	path  string
 	chdir bool
 	shell string
+	args  []string
 }
 
 type pyTokenKind uint8
@@ -1163,55 +1253,45 @@ func pyAppendArgvOps(ops *[]pyDirOp, argv []string, at int) {
 	if prog != "git" && prog != "git.exe" {
 		return
 	}
-	*ops = append(*ops, pyDirOp{at: at, path: pythonGitTarget(".", argv[1:])})
+	*ops = append(*ops, pyDirOp{at: at, args: argv[1:]})
 }
 
-func pythonGitTarget(dir string, args []string) string {
-	command := commandIndex(args)
-	for i := 0; i < command; i++ {
-		switch {
-		case args[i] == "-C" && i+1 < command:
-			dir = joinAbs(dir, args[i+1])
-			i++
-		case strings.HasPrefix(args[i], "-C") && len(args[i]) > 2:
-			dir = joinAbs(dir, args[i][2:])
-		}
-	}
-	return dir
-}
-
-// NeutralizePython strips the working directory and any repository a Python
-// script names with os.chdir or git -C. The script itself is not executed.
-//
-// Keep both outcomes of a conditional chdir. Shell commands inherit all
-// current candidates, but their own directory changes stay in the child.
+// NeutralizePython uses workdir as the original workspace.
 func NeutralizePython(workdir, code string, environ []string) ([]string, bool, error) {
-	cwds := []string{workdir}
-	targets := []string{workdir}
-	for _, op := range pythonDirOps(code) {
-		if op.shell != "" {
-			_, err := walkBashGit(cwds, op.shell, func(dir string, args, _ []string) {
-				if args != nil {
-					targets = append(targets, pythonGitTarget(dir, args))
+	return NeutralizePythonWithin(workdir, workdir, code, environ)
+}
+
+// NeutralizePythonWithin applies the same ownership guard as shell commands.
+// Literal chdir candidates accumulate across Python operations; a child shell's
+// cwd stays in that child. The script itself is not executed.
+func NeutralizePythonWithin(workspace, workdir, code string, environ []string) ([]string, bool, error) {
+	return neutralizeHostRepos(workspace, environ, func(add func(string, []string, []string)) error {
+		cwds := []string{workdir}
+		add(workdir, nil, nil)
+		for _, op := range pythonDirOps(code) {
+			if op.shell != "" {
+				if _, err := walkBashGit(cwds, op.shell, add); err != nil {
+					return err
 				}
-			})
-			if err != nil {
-				return nil, false, err
+				continue
 			}
-			continue
-		}
-		for _, cwd := range cwds {
-			next := joinAbs(cwd, op.path)
-			if op.chdir && !containsDir(cwds, next) {
-				if len(cwds) >= maxCwdCandidates {
-					return nil, false, errCwdLimit
+			for _, cwd := range cwds {
+				if !op.chdir {
+					add(cwd, op.args, nil)
+					continue
 				}
-				cwds = append(cwds, next)
+				next := joinAbs(cwd, op.path)
+				if !containsDir(cwds, next) {
+					if len(cwds) >= maxCwdCandidates {
+						return errCwdLimit
+					}
+					cwds = append(cwds, next)
+				}
+				add(next, nil, nil)
 			}
-			targets = append(targets, next)
 		}
-	}
-	return NeutralizeHostDirs(targets, "", environ)
+		return nil
+	})
 }
 
 // cwdSet is the set of directories a shell could be in at one point of a
@@ -1586,22 +1666,21 @@ func cdOperand(args []*syntax.Word) (*syntax.Word, bool) {
 	return nil, false
 }
 
-// callEnv returns literal command-local GIT_DIR assignments so
-// `GIT_DIR=repo/.git git status` is neutralized as well.
+// callEnv returns literal command-local Git directory assignments.
 func callEnv(call *syntax.CallExpr) []string {
 	var out []string
 	for _, a := range call.Assigns {
 		if a == nil || a.Name == nil || a.Value == nil || a.Append || a.Naked || a.Index != nil || a.Array != nil {
 			continue
 		}
-		if a.Name.Value != "GIT_DIR" {
+		if a.Name.Value != "GIT_DIR" && a.Name.Value != "GIT_COMMON_DIR" {
 			continue
 		}
 		val, ok := wordLiteral(a.Value)
 		if !ok {
 			continue
 		}
-		out = append(out, "GIT_DIR="+val)
+		out = append(out, a.Name.Value+"="+val)
 	}
 	return out
 }
