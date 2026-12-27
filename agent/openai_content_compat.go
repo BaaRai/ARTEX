@@ -395,7 +395,12 @@ func (b *openAIContentSSEBody) Read(p []byte) (int, error) {
 		if err != nil {
 			if err == io.EOF {
 				// Norma's SSE scanner drops a final line without a newline, so
-				// it is not passed on. It can still be the error frame.
+				// it is not passed on. It can still be the error frame, either
+				// on its own (after another data line with no blank separator)
+				// or as the tail of a split data frame.
+				if err := openAIStreamError(line); err != nil {
+					return 0, err
+				}
 				last := append(bytes.Join(b.dataLines, nil), line...)
 				if err := openAIStreamError(last); err != nil {
 					return 0, err
