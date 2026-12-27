@@ -373,6 +373,17 @@ func TestCreateTaskSeedsInitialGoalOperatorScopeWithGuardrails(t *testing.T) {
 		t.Fatalf("a host excluded in the description must not seed manual scope, got %+v", got)
 	}
 
+	// 6c. A narrower exclusion keeps the scope of the wide target.
+	code, body = g.do(t, "POST", "/api/tasks", `{"description":"Do not test admin.example.com","goal":"Target example.com, out of scope: https://example.com/admin. Record verified reproduction evidence.","target_gate":true,"turbo":true}`)
+	wideID, _ := body["id"].(string)
+	if code != 201 || wideID == "" {
+		t.Fatalf("create task with a narrow exclusion: %d %v", code, body)
+	}
+	g.cleanupTask(t, wideID)
+	if got := listManual(wideID); len(got) != 1 || got[0].Domain != "example.com" {
+		t.Fatalf("expected only manual subdomain example.com, got %+v", got)
+	}
+
 	// 7. LLM-triggered spawn_task must NEVER seed operator scope from Goal.
 	on := true
 	parent := g.newTask(t, db.TaskCreateOptions{TargetGate: &on, Turbo: true})

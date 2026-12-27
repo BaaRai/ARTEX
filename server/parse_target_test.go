@@ -539,3 +539,25 @@ func TestTaskTextKeepsDescriptionAndGoalApart(t *testing.T) {
 		}
 	}
 }
+
+// A narrower exclusion takes neither the root nor the operator scope from a
+// wide target.
+func TestNarrowExclusionKeepsWideTarget(t *testing.T) {
+	for _, c := range []struct{ goal, root, scope string }{
+		// A wildcard goal never got an operator scope: it names no exact host.
+		{"Target *.example.com, do not test admin.example.com", "https://example.com", ""},
+		{"Target example.com, do not test admin.example.com", "https://example.com", "example.com"},
+		{"Target example.com, out of scope: https://example.com/admin", "https://example.com", "example.com"},
+		{"Target https://example.com, out of scope: https://example.com/admin", "https://example.com", "example.com"},
+		{"Target example.com, do not test example.com:8443", "https://example.com", "example.com"},
+		{"Target 10.0.0.5, do not test 10.0.0.6", "http://10.0.0.5", "10.0.0.5"},
+	} {
+		got := ""
+		if t := targetCandidates(c.goal, nil, false); len(t) > 0 {
+			got = t[0].rootURL()
+		}
+		if _, scope, _, _ := parseInitialGoalTarget(c.goal, nil, false); got != c.root || scope != c.scope {
+			t.Errorf("%q: root %q, scope %q; want %q, %q", c.goal, got, scope, c.root, c.scope)
+		}
+	}
+}
