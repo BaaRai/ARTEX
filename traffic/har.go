@@ -895,9 +895,14 @@ func exceedsLimit(limit, a, b int64) bool {
 // sizes before loading bodies when maxBytes >= 0, returning tooLarge=true
 // without allocating oversized bodies.
 func (t *Traffic) loadFullExchangeWithin(id, legacyPath string, maxBytes int64) (reqHead string, reqBody []byte, respHead string, respBody []byte, tooLarge bool, err error) {
+	tx, err := t.db.Begin()
+	if err != nil {
+		return "", nil, "", nil, false, err
+	}
+	defer func() { _ = tx.Rollback() }()
 	var reqBlob, respBlob sql.NullString
 	var reqInlineLen, respInlineLen int64
-	err = t.db.QueryRow(`SELECT req_head,COALESCE(LENGTH(req_body),0),req_blob,resp_head,COALESCE(LENGTH(resp_body),0),resp_blob
+	err = tx.QueryRow(`SELECT req_head,COALESCE(LENGTH(req_body),0),req_blob,resp_head,COALESCE(LENGTH(resp_body),0),resp_blob
 FROM exchange_bodies WHERE id=?`, id).Scan(&reqHead, &reqInlineLen, &reqBlob, &respHead, &respInlineLen, &respBlob)
 	if errors.Is(err, sql.ErrNoRows) && strings.TrimSpace(legacyPath) != "" {
 		reqPath := filepath.Join(t.dir, legacyPath, "request.http")
@@ -961,7 +966,7 @@ FROM exchange_bodies WHERE id=?`, id).Scan(&reqHead, &reqInlineLen, &reqBlob, &r
 	}
 	if maxBytes >= 0 {
 		bodyBudget := maxBytes - int64(len(reqHead)) - int64(len(respHead))
-		if exceedsLimit(bodyBudget, reqSize, respSize) || exceedsLimit(bodyBudget, reqInlineLen, respInlineLen) {
+		if exceedsLimit(bodyBudget, reqSize, respSize) {
 			return "", nil, "", nil, true, nil
 		}
 	}
@@ -971,7 +976,7 @@ FROM exchange_bodies WHERE id=?`, id).Scan(&reqHead, &reqInlineLen, &reqBlob, &r
 			return "", nil, "", nil, false, err
 		}
 	} else if reqInlineLen > 0 {
-		if err = t.db.QueryRow(`SELECT req_body FROM exchange_bodies WHERE id=?`, id).Scan(&reqBody); err != nil {
+		if err = tx.QueryRow(`SELECT req_body FROM exchange_bodies WHERE id=?`, id).Scan(&reqBody); err != nil {
 			return "", nil, "", nil, false, err
 		}
 	}
@@ -981,7 +986,7 @@ FROM exchange_bodies WHERE id=?`, id).Scan(&reqHead, &reqInlineLen, &reqBlob, &r
 			return "", nil, "", nil, false, err
 		}
 	} else if respInlineLen > 0 {
-		if err = t.db.QueryRow(`SELECT resp_body FROM exchange_bodies WHERE id=?`, id).Scan(&respBody); err != nil {
+		if err = tx.QueryRow(`SELECT resp_body FROM exchange_bodies WHERE id=?`, id).Scan(&respBody); err != nil {
 			return "", nil, "", nil, false, err
 		}
 	}

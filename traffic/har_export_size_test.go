@@ -43,7 +43,9 @@ func TestExportHAROversizedInlinePreviewAndMaxInt64Limit(t *testing.T) {
 	tr, _ := openTraffic(t)
 	// Simulate an archive row holding a small blob alongside a 16 MiB inline body.
 	tr.record(newFlow("inline.example.test", "GET", "/p", nil, []byte("small"), withRespType("text/plain")))
-	tr.ftsq.wait()
+	if tr.ftsq != nil {
+		tr.ftsq.wait()
+	}
 	var exID string
 	if err := tr.db.QueryRow(`SELECT id FROM exchanges WHERE host='inline.example.test'`).Scan(&exID); err != nil {
 		t.Fatal(err)
@@ -70,8 +72,8 @@ func TestExportHAROversizedInlinePreviewAndMaxInt64Limit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(doc.Log.Entries) != 0 || !meta.Truncated || meta.TruncatedReason != "max_bytes" {
-		t.Fatalf("inline+blob got entries=%d meta=%+v, want 0 truncated max_bytes", len(doc.Log.Entries), meta)
+	if len(doc.Log.Entries) != 1 || meta.Truncated {
+		t.Fatalf("inline+blob got entries=%d meta=%+v, want 1 untruncated entry using blob size", len(doc.Log.Entries), meta)
 	}
 	if delta := after.TotalAlloc - before.TotalAlloc; delta > 4<<20 {
 		t.Fatalf("ExportHAR allocated %d bytes scanning oversized inline body beside blob", delta)
