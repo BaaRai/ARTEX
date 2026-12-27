@@ -2232,7 +2232,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 				res["decoy_check"] = decoyDoubt
 			}
 			bound := t.improveDuplicate(ctx, res, dup.FindingID, a.Evidence, refs, impact.doubt+decoyDoubt)
-			t.bindDuplicateTrafficWithBound(ctx, res, dup.FindingID, input.IntentID, a.Summary, refs, impact.doubt, decoyDoubt, bound)
+			t.bindDuplicateTrafficForFinding(ctx, res, dup.FindingID, input, refs, impact.doubt, decoyDoubt, bound)
 			raw, _ := json.Marshal(res)
 			return actool.Text(fmt.Sprintf("finding matched existing finding_id %d (node %d, fingerprint %s) — not registered again\n%s", dup.FindingID, dup.NodeID, dup.Fingerprint, raw)), nil
 		} else if ans, ok := t.triageDuplicate(ctx, input); ok && triageDuplicateHit(ans) {
@@ -2262,7 +2262,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 				res["decoy_check"] = decoyDoubt
 			}
 			bound := t.improveDuplicate(ctx, res, ans.DuplicateOf, a.Evidence, refs, impact.doubt+decoyDoubt)
-			t.bindDuplicateTrafficWithBound(ctx, res, ans.DuplicateOf, input.IntentID, a.Summary, refs, impact.doubt, decoyDoubt, bound)
+			t.bindDuplicateTrafficForFinding(ctx, res, ans.DuplicateOf, input, refs, impact.doubt, decoyDoubt, bound)
 			raw, _ := json.Marshal(res)
 			return actool.Text(fmt.Sprintf("finding matched to existing finding_id %d (node %d, triage confidence %.2f) — not registered again\n%s", ans.DuplicateOf, ans.DuplicateOfNode, ans.Confidence, raw)), nil
 		}
@@ -2341,6 +2341,10 @@ func (t *ToolSet) bindDuplicateTraffic(ctx context.Context, res map[string]any, 
 }
 
 func (t *ToolSet) bindDuplicateTrafficWithBound(ctx context.Context, res map[string]any, findingID, intentID int64, summary string, refs []db.TrafficRef, impactDoubt, decoyDoubt string, bound *db.FindingTraffic) {
+	t.bindDuplicateTrafficForFinding(ctx, res, findingID, db.RecordFindingInput{IntentID: intentID, Summary: summary}, refs, impactDoubt, decoyDoubt, bound)
+}
+
+func (t *ToolSet) bindDuplicateTrafficForFinding(ctx context.Context, res map[string]any, findingID int64, in db.RecordFindingInput, refs []db.TrafficRef, impactDoubt, decoyDoubt string, bound *db.FindingTraffic) {
 	if len(refs) == 0 {
 		return
 	}
@@ -2370,19 +2374,49 @@ func (t *ToolSet) bindDuplicateTrafficWithBound(ctx context.Context, res map[str
 	}
 	var unchanged []map[string]string
 	var unchangedNotes []string
+	committedRefs := make([]db.TrafficRef, 0, len(refs))
+	hasCommittedProof := false
 	for _, ref := range refs {
-		if existing, ok := existingRoleByTraffic[ref.TrafficID]; ok && existing != ref.Role {
+		tid := strings.TrimSpace(ref.TrafficID)
+		committedRole, ok := existingRoleByTraffic[tid]
+		if !ok {
+			continue
+		}
+		if committedRole != ref.Role {
 			unchanged = append(unchanged, map[string]string{
 				"traffic_id":     ref.TrafficID,
-				"existing_role":  existing,
+				"existing_role":  committedRole,
 				"requested_role": ref.Role,
 			})
-			unchangedNotes = append(unchangedNotes, fmt.Sprintf("%s is already bound with role %q (role was not changed to %q)", ref.TrafficID, existing, ref.Role))
+			unchangedNotes = append(unchangedNotes, fmt.Sprintf("%s is already bound with role %q (role was not changed to %q)", ref.TrafficID, committedRole, ref.Role))
+		}
+		committedRef := ref
+		committedRef.Role = committedRole
+		committedRefs = append(committedRefs, committedRef)
+		if (ref.Role == "proof" || ref.Role == "verification") && (committedRole == "proof" || committedRole == "verification") {
+			hasCommittedProof = true
 		}
 	}
 	if len(unchanged) > 0 {
 		res["unchanged_binding_roles"] = unchanged
 		res["traffic_refs_note"] = "Existing binding roles were not changed: " + strings.Join(unchangedNotes, "; ") + ". An operator must edit the existing binding role via PATCH /api/exploration/findings/{id}/traffic/{binding_id}."
+		if hasCommittedProof {
+			if impactDoubt == "" {
+				if v := t.checkFindingImpact(ctx, in, committedRefs); v.doubt != "" {
+					impactDoubt = v.doubt
+					res["impact_check"] = impactDoubt
+				} else if v.refuse != "" {
+					impactDoubt = v.refuse
+					res["impact_check"] = impactDoubt
+				}
+			}
+			if decoyDoubt == "" {
+				if d := t.checkFindingDecoys(ctx, in.Name, committedRefs); d != "" {
+					decoyDoubt = d
+					res["decoy_check"] = decoyDoubt
+				}
+			}
+		}
 	}
 	if impactDoubt != "" && t.ts != nil {
 		if err := t.ts.AppendFindingCounterevidenceForTask(ctx, t.taskID, findingID, impactPrefix+impactDoubt); err != nil {
@@ -2395,10 +2429,11 @@ func (t *ToolSet) bindDuplicateTrafficWithBound(ctx context.Context, res map[str
 		}
 	}
 	if t.notifyFinding != nil {
+		intentID := in.IntentID
 		if intentID <= 0 {
 			intentID = t.ownerNode
 		}
-		if t.ts != nil && slices.ContainsFunc(refs, func(r db.TrafficRef) bool { return r.Role == "proof" || r.Role == "verification" }) {
+		if t.ts != nil && hasCommittedProof {
 			var answered []string
 			if impactDoubt == "" && decoyDoubt == "" {
 				answered = FindingDoubts()
@@ -2411,7 +2446,7 @@ func (t *ToolSet) bindDuplicateTrafficWithBound(ctx context.Context, res map[str
 				t.countWrite(&t.writes.Findings)
 			}
 		}
-		t.notifyFinding(intentID, summary)
+		t.notifyFinding(intentID, in.Summary)
 	}
 	if t.notify != nil {
 		t.notify()

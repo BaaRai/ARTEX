@@ -12,10 +12,11 @@ import (
 // its own. Its branches are ordinary open intents of the task, tied together by keys of
 // their payload:
 //
-//	branch_group_id   id of the objective: a stalled intent or a capability
-//	branch            "A", "B" or "C"
-//	branch_winner_id  on every member once the group is decided
-//	branch_halt       on a loser that still ran at the decision, until its run ended
+//	branch_group_id           id of the objective: a stalled intent or a capability
+//	branch                    "A", "B" or "C"
+//	branch_winner_id          on every member once the group is decided
+//	branch_halt               on a loser that still ran at the decision, until its run ended
+//	branch_reported_findings  finding node ids for which BranchReported added a proof-attribution edge
 //
 // The objective gets the key tournament, which stays when the branches are deleted.
 const (
@@ -161,27 +162,74 @@ UNION SELECT $1, $2::bigint, 'derived_from', $3::bigint WHERE NOT $4`, s.expID, 
 // behind. A finding that carries one was not proven yet. The remarks can still be read in
 // the counterevidence, but no longer count.
 func (s *ExplorationStore) BranchReported(ctx context.Context, intentID, findingID int64, answered ...string) (bool, error) {
-	res, err := s.db.ExecContext(ctx, `INSERT INTO exploration_edges(exploration_id, src_id, rel, dst_id)
-SELECT $1, i.id, 'yields', f.node_id FROM exploration_nodes i
+	var remarks []string
+	for _, r := range answered {
+		if r != "" {
+			remarks = append(remarks, r)
+		}
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	var nodeID int64
+	err = tx.QueryRowContext(ctx, `SELECT f.node_id FROM exploration_nodes i
 JOIN findings f ON f.id=$3 JOIN exploration_nodes n ON n.id=f.node_id AND n.exploration_id=$1
-WHERE i.id=$2 AND i.exploration_id=$1 AND i.origin='`+OriginTournament+`' AND (
+WHERE i.id=$2 AND i.exploration_id=$1 AND i.kind='intent' AND i.origin='`+OriginTournament+`' AND (
     EXISTS (SELECT 1 FROM unnest($4::text[]) r WHERE strpos(f.counterevidence, r)>0)
     OR NOT EXISTS (SELECT 1 FROM finding_traffic_bindings b
       WHERE b.finding_id=f.id AND b.role IN ('proof','verification') AND b.created_at<i.created_at))
   AND NOT EXISTS (SELECT 1 FROM exploration_edges w
     WHERE w.src_id=(i.payload->>'branch_winner_id')::bigint AND w.src_id<>i.id AND w.dst_id=f.node_id AND w.rel='yields')
-ON CONFLICT (exploration_id, src_id, rel, dst_id) DO UPDATE SET created_at=now()`, s.expID, intentID, findingID, answered)
+FOR NO KEY UPDATE OF i`, s.expID, intentID, findingID, remarks).Scan(&nodeID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
 	if err != nil {
 		return false, err
 	}
-	if n, err := res.RowsAffected(); err != nil || n == 0 {
+	res, err := tx.ExecContext(ctx, `INSERT INTO exploration_edges(exploration_id, src_id, rel, dst_id)
+VALUES ($1, $2, 'yields', $3)
+ON CONFLICT (exploration_id, src_id, rel, dst_id) DO NOTHING`, s.expID, intentID, nodeID)
+	if err != nil {
 		return false, err
 	}
-	for _, r := range answered {
-		if _, err := s.db.ExecContext(ctx, `UPDATE findings SET counterevidence=replace(counterevidence,$2,$3)
-WHERE id=$1 AND strpos(counterevidence,$2)>0`, findingID, r, "Before the last proof, "+strings.ToLower(r[:1])+r[1:]); err != nil {
-			return true, err
+	inserted, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if inserted > 0 {
+		// Distinguish proof-attribution edges added by BranchReported from creation
+		// edges so CancelIntent preserves pre-existing findings regardless of ID order.
+		if _, err := tx.ExecContext(ctx, `UPDATE exploration_nodes SET payload = jsonb_set(
+  payload,
+  '{branch_reported_findings}',
+  CASE
+    WHEN jsonb_typeof(payload->'branch_reported_findings')='array' THEN
+      CASE WHEN payload->'branch_reported_findings' @> jsonb_build_array($3::bigint)
+        THEN payload->'branch_reported_findings'
+        ELSE payload->'branch_reported_findings' || jsonb_build_array($3::bigint)
+      END
+    ELSE jsonb_build_array($3::bigint)
+  END
+) WHERE id=$2 AND exploration_id=$1`, s.expID, intentID, nodeID); err != nil {
+			return false, err
 		}
+	} else {
+		if _, err := tx.ExecContext(ctx, `UPDATE exploration_edges SET created_at=now()
+WHERE exploration_id=$1 AND src_id=$2 AND rel='yields' AND dst_id=$3`, s.expID, intentID, nodeID); err != nil {
+			return false, err
+		}
+	}
+	for _, r := range remarks {
+		if _, err := tx.ExecContext(ctx, `UPDATE findings SET counterevidence=replace(counterevidence,$2,$3)
+WHERE id=$1 AND strpos(counterevidence,$2)>0`, findingID, r, "Before the last proof, "+strings.ToLower(r[:1])+r[1:]); err != nil {
+			return false, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
 	}
 	return true, nil
 }

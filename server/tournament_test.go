@@ -457,8 +457,18 @@ func (r citingRecorder) Record(ctx context.Context, in db.RecordFindingInput, re
 	return r.l.task.Store.RecordFinding(ctx, in)
 }
 
-func (r citingRecorder) BindForTask(_ context.Context, _, finding int64, _ []db.TrafficRef) (*db.FindingTraffic, error) {
-	return &db.FindingTraffic{}, r.l.bindProof(finding)
+func (r citingRecorder) BindForTask(_ context.Context, _, finding int64, refs []db.TrafficRef) (*db.FindingTraffic, error) {
+	if err := r.l.bindProof(finding); err != nil {
+		return nil, err
+	}
+	out := &db.FindingTraffic{FindingID: finding}
+	for _, ref := range refs {
+		out.Bindings = append(out.Bindings, db.FindingTrafficBinding{
+			Role:     ref.Role,
+			Snapshot: db.TrafficEvidenceSnapshot{SourceTrafficID: ref.TrafficID},
+		})
+	}
+	return out, nil
 }
 
 // start runs the open intent id on p in its own goroutine, and returns once p was asked.

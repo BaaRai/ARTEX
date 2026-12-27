@@ -683,14 +683,18 @@ func (s *ExplorationStore) CancelIntent(id int64) (IntentCleanup, error) {
 	kind := map[int64]string{}
 	protected := map[int64]bool{}
 	relation := map[int64]bool{}
-	nrows, err := tx.Query(`SELECT id, kind, state, COALESCE(origin,'') FROM exploration_nodes WHERE exploration_id=$1`, s.expID)
+	reReported := map[[2]int64]bool{}
+	nrows, err := tx.Query(`SELECT id, kind, state, COALESCE(origin,''),
+		COALESCE(CASE WHEN kind='intent' AND origin='`+OriginTournament+`' AND jsonb_typeof(payload->'branch_reported_findings')='array'
+			THEN payload->>'branch_reported_findings' END, '')
+		FROM exploration_nodes WHERE exploration_id=$1`, s.expID)
 	if err != nil {
 		return out, err
 	}
 	for nrows.Next() {
 		var nid int64
-		var k, st, origin string
-		if err := nrows.Scan(&nid, &k, &st, &origin); err != nil {
+		var k, st, origin, reportedJSON string
+		if err := nrows.Scan(&nid, &k, &st, &origin, &reportedJSON); err != nil {
 			nrows.Close()
 			return out, err
 		}
@@ -698,6 +702,14 @@ func (s *ExplorationStore) CancelIntent(id int64) (IntentCleanup, error) {
 		relation[nid] = k == KindFact && origin == "dreamer"
 		if k == KindGoal || (k == KindFact && st == StateOrigin) {
 			protected[nid] = true // goals and task root facts are never deleted with an intent
+		}
+		if reportedJSON != "" {
+			var fids []int64
+			if err := json.Unmarshal([]byte(reportedJSON), &fids); err == nil {
+				for _, fid := range fids {
+					reReported[[2]int64{nid, fid}] = true
+				}
+			}
 		}
 	}
 	nrows.Close()
@@ -732,34 +744,7 @@ func (s *ExplorationStore) CancelIntent(id int64) (IntentCleanup, error) {
 	// deletion set if and only if it is unprotected and every parent of it is
 	// already in the set (i.e. it has no incoming path except through deleted
 	// nodes). Iterate to a fixed point.
-	del := map[int64]bool{id: true}
-	for changed := true; changed; {
-		changed = false
-		for src := range del {
-			for _, dst := range downOf[src] {
-				// A finding older than src was only reported again by it (BranchReported).
-				if del[dst] || protected[dst] || kind[dst] == KindFinding && dst < src {
-					continue
-				}
-				// A relation is a guess of Dreamer, so work opened from it is not
-				// supported only by the facts that it links.
-				if relation[dst] && len(downOf[dst]) > 0 {
-					continue
-				}
-				exclusive := true
-				for _, p := range parentsOf[dst] {
-					if !del[p] {
-						exclusive = false
-						break
-					}
-				}
-				if exclusive {
-					del[dst] = true
-					changed = true
-				}
-			}
-		}
-	}
+	del := cancelIntentDeletionSet(id, kind, protected, relation, reReported, parentsOf, downOf)
 
 	// Bucket by kind.
 	var ids, intentIDs, findingIDs []int64
@@ -837,6 +822,50 @@ func (s *ExplorationStore) CancelIntent(id int64) (IntentCleanup, error) {
 		return out, fmt.Errorf("intent cleanup changed concurrently")
 	}
 	return out, tx.Commit()
+}
+
+// cancelIntentDeletionSet expands downward from id along yields/derived_from and
+// returns the nodes exclusively supported by id (excluding goals, origin facts,
+// Dreamer relations with downstream work, and findings only re-reported via
+// BranchReported).
+func cancelIntentDeletionSet(
+	id int64,
+	kind map[int64]string,
+	protected, relation map[int64]bool,
+	reReported map[[2]int64]bool,
+	parentsOf, downOf map[int64][]int64,
+) map[int64]bool {
+	del := map[int64]bool{id: true}
+	for changed := true; changed; {
+		changed = false
+		for src := range del {
+			for _, dst := range downOf[src] {
+				// A finding that src only re-reported (BranchReported) — either explicitly
+				// tracked as a proof-attribution edge or, for legacy edges written before
+				// tracking existed, older than src — is preserved regardless of ID order.
+				if del[dst] || protected[dst] || kind[dst] == KindFinding && (reReported[[2]int64{src, dst}] || dst < src) {
+					continue
+				}
+				// A relation is a guess of Dreamer, so work opened from it is not
+				// supported only by the facts that it links.
+				if relation[dst] && len(downOf[dst]) > 0 {
+					continue
+				}
+				exclusive := true
+				for _, p := range parentsOf[dst] {
+					if !del[p] {
+						exclusive = false
+						break
+					}
+				}
+				if exclusive {
+					del[dst] = true
+					changed = true
+				}
+			}
+		}
+	}
+	return del
 }
 
 type tokenUsageBucket struct {

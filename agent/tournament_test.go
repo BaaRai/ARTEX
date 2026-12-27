@@ -2,11 +2,16 @@ package agent
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -642,6 +647,335 @@ func TestWhoWinsWithAKnownFinding(t *testing.T) {
 		if got := l.winner(t); got != tc.want {
 			t.Errorf("%s: winner %q, want %q", name, got, tc.want)
 		}
+	}
+}
+
+// Re-reporting an exchange whose committed role stays supporting or baseline must not
+// clear an existing finding doubt or crown the branch, even when the incoming check
+// passes on the requested proof role (or when paired with another doubted proof).
+func TestUnchangedBindingRoleDoesNotClearFindingDoubt(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		setupRole string
+		submit    []string
+		wantWin   string
+	}{
+		{"supporting stays supporting", "supporting", []string{"page", "proof"}, ""},
+		{"baseline stays baseline", "baseline", []string{"page", "proof"}, ""},
+		{"supporting plus doubted redirect", "supporting", []string{"page", "proof", "empty", "proof"}, ""},
+		{"supporting plus decoy proof", "supporting", []string{"page", "proof", "trap", "proof"}, ""},
+		{"supporting plus new clean proof clears doubt", "supporting", []string{"page", "proof", "other", "proof"}, "B"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newBranchLab(t)
+			l.trap = "trap"
+			planner := addIntentIn(t, l.ts, "p", "running")
+			// Finding starts with a doubted redirect as explicit proof and a rendered
+			// page already bound under setupRole (supporting or baseline).
+			if text := l.report(t, t.Context(), planner, "stored xss", "Stored XSS", "empty", "proof", "page", tc.setupRole); !strings.Contains(text, "finding recorded:") {
+				t.Fatalf("initial report failed: %s", text)
+			}
+			var findingID int64
+			var beforeCounter string
+			if err := l.d.QueryRow(`SELECT id, counterevidence FROM findings WHERE task_id=$1`, l.task).Scan(&findingID, &beforeCounter); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(beforeCounter, impactPrefix) {
+				t.Fatalf("expected initial impact doubt in counterevidence, got %q", beforeCounter)
+			}
+			out := l.report(t, t.Context(), l.branches[1], "stored xss", "Stored XSS", tc.submit...)
+			if !strings.Contains(out, `"unchanged_binding_roles"`) {
+				t.Fatalf("expected unchanged_binding_roles warning, got: %s", out)
+			}
+			var afterCounter string
+			if err := l.d.QueryRow(`SELECT counterevidence FROM findings WHERE id=$1`, findingID).Scan(&afterCounter); err != nil {
+				t.Fatal(err)
+			}
+			hasOpenDoubt := strings.Contains(afterCounter, impactPrefix) || strings.Contains(afterCounter, decoyPrefix)
+			if wantOpen := tc.wantWin == ""; hasOpenDoubt != wantOpen {
+				t.Fatalf("counterevidence = %q, want open doubt = %v", afterCounter, wantOpen)
+			}
+			if got := l.winner(t); got != tc.wantWin {
+				t.Fatalf("winner = %q, want %q (counterevidence=%q)", got, tc.wantWin, afterCounter)
+			}
+		})
+	}
+}
+
+type committedProofSQLState struct {
+	mu           sync.Mutex
+	queries      []string
+	args         [][]any
+	branchResult bool
+}
+
+type committedProofSQLDriver struct {
+	mu     sync.Mutex
+	states map[string]*committedProofSQLState
+}
+
+var (
+	committedProofSQLOnce sync.Once
+	committedProofSQLReg  = &committedProofSQLDriver{states: map[string]*committedProofSQLState{}}
+)
+
+func openCommittedProofStore(t *testing.T, branchResult bool) (*db.ExplorationStore, *committedProofSQLState) {
+	t.Helper()
+	committedProofSQLOnce.Do(func() {
+		sql.Register("artex_test_committed_proof_sql", committedProofSQLReg)
+	})
+	dsn := fmt.Sprintf("%s-%d", t.Name(), time.Now().UnixNano())
+	st := &committedProofSQLState{branchResult: branchResult}
+	committedProofSQLReg.mu.Lock()
+	committedProofSQLReg.states[dsn] = st
+	committedProofSQLReg.mu.Unlock()
+	t.Cleanup(func() {
+		committedProofSQLReg.mu.Lock()
+		delete(committedProofSQLReg.states, dsn)
+		committedProofSQLReg.mu.Unlock()
+	})
+	raw, err := sql.Open("artex_test_committed_proof_sql", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = raw.Close() })
+	return (&db.DB{DB: raw}).Exploration(1), st
+}
+
+func (d *committedProofSQLDriver) Open(name string) (driver.Conn, error) {
+	d.mu.Lock()
+	st := d.states[name]
+	d.mu.Unlock()
+	if st == nil {
+		return nil, fmt.Errorf("unknown test dsn %q", name)
+	}
+	return &committedProofSQLConn{st: st}, nil
+}
+
+type committedProofSQLConn struct{ st *committedProofSQLState }
+type committedProofSQLTx struct{}
+type committedProofSQLRows struct {
+	cols []string
+	rows [][]driver.Value
+	idx  int
+}
+
+func (*committedProofSQLTx) Commit() error   { return nil }
+func (*committedProofSQLTx) Rollback() error { return nil }
+func (c *committedProofSQLConn) Prepare(string) (driver.Stmt, error) {
+	return nil, errors.New("unused")
+}
+func (c *committedProofSQLConn) Close() error              { return nil }
+func (c *committedProofSQLConn) Begin() (driver.Tx, error) { return &committedProofSQLTx{}, nil }
+func (c *committedProofSQLConn) BeginTx(context.Context, driver.TxOptions) (driver.Tx, error) {
+	return &committedProofSQLTx{}, nil
+}
+func (*committedProofSQLConn) CheckNamedValue(*driver.NamedValue) error { return nil }
+
+func (c *committedProofSQLConn) record(query string, args []driver.NamedValue) {
+	c.st.mu.Lock()
+	defer c.st.mu.Unlock()
+	vals := make([]any, len(args))
+	for i, a := range args {
+		vals[i] = a.Value
+	}
+	c.st.queries = append(c.st.queries, query)
+	c.st.args = append(c.st.args, vals)
+}
+
+func (c *committedProofSQLConn) QueryContext(_ context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	c.record(query, args)
+	switch {
+	case strings.Contains(query, "FOR NO KEY UPDATE OF i"):
+		if !c.st.branchResult {
+			return &committedProofSQLRows{cols: []string{"node_id"}}, nil
+		}
+		return &committedProofSQLRows{cols: []string{"node_id"}, rows: [][]driver.Value{{int64(99)}}}, nil
+	case strings.Contains(query, "SELECT task_id FROM findings"):
+		return &committedProofSQLRows{cols: []string{"task_id"}, rows: [][]driver.Value{{int64(7)}}}, nil
+	case strings.Contains(query, "SELECT deleted_at FROM tasks"):
+		return &committedProofSQLRows{cols: []string{"deleted_at"}, rows: [][]driver.Value{{nil}}}, nil
+	case strings.Contains(query, "SELECT state FROM task_archives"):
+		return &committedProofSQLRows{cols: []string{"state"}}, nil
+	case strings.Contains(query, "SELECT evidence_version FROM findings"):
+		return &committedProofSQLRows{cols: []string{"evidence_version"}, rows: [][]driver.Value{{int64(1)}}}, nil
+	case strings.Contains(query, "SELECT task_id, COALESCE(counterevidence"):
+		return &committedProofSQLRows{cols: []string{"task_id", "counterevidence"}, rows: [][]driver.Value{{int64(7), impactPrefix + "redirect"}}}, nil
+	default:
+		return &committedProofSQLRows{cols: []string{"x"}}, nil
+	}
+}
+
+func (c *committedProofSQLConn) ExecContext(_ context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	c.record(query, args)
+	return driver.RowsAffected(1), nil
+}
+
+func (r *committedProofSQLRows) Columns() []string { return r.cols }
+func (r *committedProofSQLRows) Close() error      { return nil }
+func (r *committedProofSQLRows) Next(dest []driver.Value) error {
+	if r.idx >= len(r.rows) {
+		return io.EOF
+	}
+	copy(dest, r.rows[r.idx])
+	r.idx++
+	return nil
+}
+
+type committedProofRecorder struct {
+	bindings  []db.FindingTrafficBinding
+	exchanges map[string]traffic.AccessExchange
+	decoys    map[string]string
+}
+
+func (*committedProofRecorder) Record(context.Context, db.RecordFindingInput, []db.TrafficRef) (*db.RecordedFinding, error) {
+	return nil, errors.New("unused")
+}
+
+func (r *committedProofRecorder) BindForTask(_ context.Context, _, findingID int64, _ []db.TrafficRef) (*db.FindingTraffic, error) {
+	return &db.FindingTraffic{FindingID: findingID, Bindings: r.bindings}, nil
+}
+
+func (r *committedProofRecorder) FindingExchange(_ context.Context, _ int64, id string) (traffic.AccessExchange, error) {
+	x, ok := r.exchanges[id]
+	if !ok {
+		return traffic.AccessExchange{}, errors.New("missing exchange")
+	}
+	return x, nil
+}
+
+func (r *committedProofRecorder) SuspectedDecoys(_ context.Context, _ int64, ids []string) (map[string]string, error) {
+	out := map[string]string{}
+	for _, id := range ids {
+		if reason := r.decoys[id]; reason != "" {
+			out[id] = reason
+		}
+	}
+	return out, nil
+}
+
+func TestBindDuplicateTrafficUsesCommittedProofRoles(t *testing.T) {
+	redirectEx := traffic.AccessExchange{
+		ID:     "tx-redir",
+		URL:    "https://app.test/a",
+		Answer: traffic.AccessAnswer{Whole: true, Status: 302, Headers: []traffic.HARHeader{{Name: "Location", Value: "/b"}}, Body: []byte("moved")},
+	}
+	pageEx := traffic.AccessExchange{
+		ID:     "tx-page",
+		URL:    "https://app.test/a",
+		Answer: traffic.AccessAnswer{Whole: true, Status: 200, Headers: []traffic.HARHeader{{Name: "Content-Type", Value: "text/html"}}, Body: []byte("<script>alert(1)</script>")},
+	}
+	trapEx := traffic.AccessExchange{
+		ID:     "tx-trap",
+		URL:    "https://app.test/trap",
+		Answer: traffic.AccessAnswer{Whole: true, Status: 200, Headers: []traffic.HARHeader{{Name: "Content-Type", Value: "text/html"}}, Body: []byte("<script>alert(1)</script>")},
+	}
+	binding := func(id, role string) db.FindingTrafficBinding {
+		return db.FindingTrafficBinding{Role: role, Snapshot: db.TrafficEvidenceSnapshot{SourceTrafficID: id}}
+	}
+
+	for _, tc := range []struct {
+		name               string
+		bindings           []db.FindingTrafficBinding
+		refs               []db.TrafficRef
+		wantBranchReported bool
+		wantDoubtsCleared  bool
+		wantWrites         int
+	}{
+		{
+			name:               "requested proof stays supporting",
+			bindings:           []db.FindingTrafficBinding{binding("tx-redir", "proof"), binding("tx-page", "supporting")},
+			refs:               []db.TrafficRef{{TrafficID: "tx-page", Role: "proof"}},
+			wantBranchReported: false,
+			wantDoubtsCleared:  false,
+			wantWrites:         0,
+		},
+		{
+			name:               "requested proof stays baseline",
+			bindings:           []db.FindingTrafficBinding{binding("tx-redir", "proof"), binding("tx-page", "baseline")},
+			refs:               []db.TrafficRef{{TrafficID: "tx-page", Role: "proof"}},
+			wantBranchReported: false,
+			wantDoubtsCleared:  false,
+			wantWrites:         0,
+		},
+		{
+			name:               "requested supporting already committed as proof does not claim branch proof",
+			bindings:           []db.FindingTrafficBinding{binding("tx-page", "proof")},
+			refs:               []db.TrafficRef{{TrafficID: "tx-page", Role: "supporting"}},
+			wantBranchReported: false,
+			wantDoubtsCleared:  false,
+			wantWrites:         0,
+		},
+		{
+			name:               "unchanged supporting plus committed redirect proof keeps doubts",
+			bindings:           []db.FindingTrafficBinding{binding("tx-page", "supporting"), binding("tx-redir", "proof")},
+			refs:               []db.TrafficRef{{TrafficID: "tx-page", Role: "proof"}, {TrafficID: "tx-redir", Role: "proof"}},
+			wantBranchReported: true,
+			wantDoubtsCleared:  false,
+			wantWrites:         1,
+		},
+		{
+			name:               "unchanged supporting plus committed decoy proof keeps doubts",
+			bindings:           []db.FindingTrafficBinding{binding("tx-page", "supporting"), binding("tx-trap", "proof")},
+			refs:               []db.TrafficRef{{TrafficID: "tx-page", Role: "proof"}, {TrafficID: "tx-trap", Role: "proof"}},
+			wantBranchReported: true,
+			wantDoubtsCleared:  false,
+			wantWrites:         1,
+		},
+		{
+			name:               "committed proof with no doubt clears doubts",
+			bindings:           []db.FindingTrafficBinding{binding("tx-redir", "proof"), binding("tx-page", "proof")},
+			refs:               []db.TrafficRef{{TrafficID: "tx-page", Role: "proof"}},
+			wantBranchReported: true,
+			wantDoubtsCleared:  true,
+			wantWrites:         1,
+		},
+		{
+			name:               "committed verification with no doubt clears doubts",
+			bindings:           []db.FindingTrafficBinding{binding("tx-redir", "proof"), binding("tx-page", "verification")},
+			refs:               []db.TrafficRef{{TrafficID: "tx-page", Role: "proof"}},
+			wantBranchReported: true,
+			wantDoubtsCleared:  true,
+			wantWrites:         1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, st := openCommittedProofStore(t, true)
+			rec := &committedProofRecorder{
+				bindings:  tc.bindings,
+				exchanges: map[string]traffic.AccessExchange{"tx-redir": redirectEx, "tx-page": pageEx, "tx-trap": trapEx},
+				decoys:    map[string]string{"tx-trap": "honeypot"},
+			}
+			ts := NewToolSet(store, "work#1")
+			ts.SetTaskID(7)
+			ts.SetOwnerNode(10)
+			ts.SetFindingRecorder(rec)
+			ts.SetNotifyFinding(func(int64, string) {})
+
+			res := map[string]any{}
+			in := db.RecordFindingInput{IntentID: 10, VulnClass: "stored xss", Name: "Stored XSS", Summary: "Stored XSS on https://app.test/a"}
+			ts.bindDuplicateTrafficForFinding(t.Context(), res, 42, in, tc.refs, "", "", nil)
+
+			branchCalled := false
+			doubtsCleared := false
+			for _, q := range st.queries {
+				if strings.Contains(q, "FOR NO KEY UPDATE OF i") {
+					branchCalled = true
+				}
+				if strings.Contains(q, "UPDATE findings SET counterevidence=replace") {
+					doubtsCleared = true
+				}
+			}
+			if branchCalled != tc.wantBranchReported {
+				t.Errorf("BranchReported called = %v, want %v (queries=%v)", branchCalled, tc.wantBranchReported, st.queries)
+			}
+			if doubtsCleared != tc.wantDoubtsCleared {
+				t.Errorf("doubts cleared = %v, want %v (res=%v, queries=%v)", doubtsCleared, tc.wantDoubtsCleared, res, st.queries)
+			}
+			if got := ts.Writes().Findings; got != tc.wantWrites {
+				t.Errorf("writes.Findings = %d, want %d", got, tc.wantWrites)
+			}
+		})
 	}
 }
 

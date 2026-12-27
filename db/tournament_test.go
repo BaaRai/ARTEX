@@ -2,8 +2,12 @@ package db
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"reflect"
 	"slices"
 	"strings"
@@ -740,24 +744,33 @@ func TestBranchReportedLeavesTheFindingOfTheWinner(t *testing.T) {
 	}
 }
 
-// A branch can report a finding that was there before it. It stays when the branch is
-// deleted, unlike the one that the branch found and an older fact that only it yields.
+// A branch can report a finding that already existed — whether saved before the branch
+// or saved without an intent after the branch (higher node ID). It stays when the branch
+// is deleted, unlike findings the branch actually created (even if re-reported later by
+// the same branch) and an older fact that only it yields.
 func TestDeletedBranchKeepsAKnownFinding(t *testing.T) {
 	l := newTournamentLab(t)
 	known, fact := l.finding(t, 0, "", ""), l.node(t, KindFact, "confirmed", map[string]any{"summary": "f"}, 0, "")
 	_, ids := l.open(t, 2)
+	after := l.finding(t, 0, "", "") // saved without an intent after the branch: after.NodeID > ids[1]
 	own := l.finding(t, ids[1], "", "")
+	ownReReported := l.finding(t, ids[1], "proof", "Impact check: redirect only")
 	if err := l.s.Link(ids[1], RelYields, fact); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := l.s.BranchReported(t.Context(), ids[1], known.FindingID); err != nil || !ok {
+	for _, fid := range []int64{known.FindingID, after.FindingID} {
+		if ok, err := l.s.BranchReported(t.Context(), ids[1], fid); err != nil || !ok {
+			t.Fatal(fid, ok, err)
+		}
+	}
+	if ok, err := l.s.BranchReported(t.Context(), ids[1], ownReReported.FindingID, "Impact check: "); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
 	if _, err := l.s.CancelIntent(ids[1]); err != nil {
 		t.Fatal(err)
 	}
 	var left []int64
-	rows, err := l.d.Query(`SELECT id FROM findings WHERE id IN ($1,$2)`, known.FindingID, own.FindingID)
+	rows, err := l.d.Query(`SELECT id FROM findings WHERE id IN ($1,$2,$3,$4) ORDER BY id`, known.FindingID, after.FindingID, own.FindingID, ownReReported.FindingID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -769,12 +782,319 @@ func TestDeletedBranchKeepsAKnownFinding(t *testing.T) {
 		}
 		left = append(left, id)
 	}
-	if !slices.Equal(left, []int64{known.FindingID}) {
-		t.Fatalf("findings left = %v, want %d", left, known.FindingID)
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
 	}
-	if n, err := l.s.GetNode(fact); err != nil || n != nil {
-		t.Fatalf("the fact = %+v, %v", n, err)
+	want := []int64{known.FindingID, after.FindingID}
+	slices.Sort(want)
+	if !slices.Equal(left, want) {
+		t.Fatalf("findings left = %v, want %v", left, want)
 	}
+	for _, keptNode := range []int64{known.NodeID, after.NodeID} {
+		if n, err := l.s.GetNode(keptNode); err != nil || n == nil {
+			t.Fatalf("kept finding node %d = %+v, %v", keptNode, n, err)
+		}
+	}
+	for _, deletedNode := range []int64{own.NodeID, ownReReported.NodeID, fact} {
+		if n, err := l.s.GetNode(deletedNode); err != nil || n != nil {
+			t.Fatalf("deleted node %d = %+v, %v", deletedNode, n, err)
+		}
+	}
+}
+
+func TestCancelIntentDeletionSetPreservesReReportedFindings(t *testing.T) {
+	t.Run("preserves re-reported finding with higher ID while deleting own findings and facts", func(t *testing.T) {
+		// branch 10 re-reported finding 20 (created without an intent after branch 10)
+		// and legacy finding 5 (older than branch 10), created finding 21, and yields older fact 4.
+		kind := map[int64]string{
+			4:  KindFact,
+			5:  KindFinding,
+			10: KindIntent,
+			20: KindFinding,
+			21: KindFinding,
+		}
+		reReported := map[[2]int64]bool{{10, 20}: true}
+		parentsOf := map[int64][]int64{
+			4:  {10},
+			5:  {10},
+			20: {10},
+			21: {10},
+		}
+		downOf := map[int64][]int64{
+			10: {4, 5, 20, 21},
+		}
+		del := cancelIntentDeletionSet(10, kind, nil, nil, reReported, parentsOf, downOf)
+		for _, wantDel := range []int64{10, 4, 21} {
+			if !del[wantDel] {
+				t.Errorf("node %d was not deleted: %v", wantDel, del)
+			}
+		}
+		for _, wantKeep := range []int64{5, 20} {
+			if del[wantKeep] {
+				t.Errorf("re-reported finding %d was wrongly deleted: %v", wantKeep, del)
+			}
+		}
+	})
+
+	t.Run("cascade deletion deletes finding if its creator is also deleted, preserves if all parents only re-reported", func(t *testing.T) {
+		// root 1 -> fact 2 -> branchA 10, branchB 11
+		// branchA created finding 30; branchB re-reported finding 30.
+		// Both branchA and branchB only re-reported intent-less finding 31.
+		kind := map[int64]string{
+			1:  KindIntent,
+			2:  KindFact,
+			10: KindIntent,
+			11: KindIntent,
+			30: KindFinding,
+			31: KindFinding,
+		}
+		reReported := map[[2]int64]bool{
+			{11, 30}: true,
+			{10, 31}: true,
+			{11, 31}: true,
+		}
+		parentsOf := map[int64][]int64{
+			2:  {1},
+			10: {2},
+			11: {2},
+			30: {10, 11},
+			31: {10, 11},
+		}
+		downOf := map[int64][]int64{
+			1:  {2},
+			2:  {10, 11},
+			10: {30, 31},
+			11: {30, 31},
+		}
+		// Deleting branchA alone keeps finding 30 because branchB still points to it.
+		if delA := cancelIntentDeletionSet(10, kind, nil, nil, reReported, parentsOf, downOf); delA[30] || delA[31] {
+			t.Errorf("deleting branchA alone deleted shared/re-reported finding: %v", delA)
+		}
+		// Deleting branchB alone keeps both 30 and 31 (both are re-reported by branchB).
+		if delB := cancelIntentDeletionSet(11, kind, nil, nil, reReported, parentsOf, downOf); delB[30] || delB[31] {
+			t.Errorf("deleting branchB alone deleted re-reported finding: %v", delB)
+		}
+		// Cascading root 1 deletes both branches: 30 goes (creator 10 is deleted), 31 stays (only re-reported).
+		delRoot := cancelIntentDeletionSet(1, kind, nil, nil, reReported, parentsOf, downOf)
+		if !delRoot[30] {
+			t.Errorf("finding 30 whose creator was deleted should be deleted: %v", delRoot)
+		}
+		if delRoot[31] {
+			t.Errorf("intent-less finding 31 only re-reported by deleted branches was wrongly deleted: %v", delRoot)
+		}
+	})
+}
+
+type branchSQLStep struct {
+	match    string
+	cols     []string
+	rows     [][]driver.Value
+	affected int64
+}
+
+type branchSQLState struct {
+	mu      sync.Mutex
+	steps   []branchSQLStep
+	pos     int
+	queries []string
+	args    [][]any
+}
+
+type branchSQLDriver struct {
+	mu     sync.Mutex
+	states map[string]*branchSQLState
+}
+
+var (
+	branchSQLDriverOnce sync.Once
+	branchSQLReg        = &branchSQLDriver{states: map[string]*branchSQLState{}}
+)
+
+func openBranchSQLDB(t *testing.T, steps []branchSQLStep) (*DB, *branchSQLState) {
+	t.Helper()
+	branchSQLDriverOnce.Do(func() {
+		sql.Register("artex_test_branch_sql", branchSQLReg)
+	})
+	dsn := fmt.Sprintf("%s-%d", t.Name(), time.Now().UnixNano())
+	st := &branchSQLState{steps: steps}
+	branchSQLReg.mu.Lock()
+	branchSQLReg.states[dsn] = st
+	branchSQLReg.mu.Unlock()
+	t.Cleanup(func() {
+		branchSQLReg.mu.Lock()
+		delete(branchSQLReg.states, dsn)
+		branchSQLReg.mu.Unlock()
+	})
+	raw, err := sql.Open("artex_test_branch_sql", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = raw.Close() })
+	return &DB{DB: raw}, st
+}
+
+func (d *branchSQLDriver) Open(name string) (driver.Conn, error) {
+	d.mu.Lock()
+	st := d.states[name]
+	d.mu.Unlock()
+	if st == nil {
+		return nil, fmt.Errorf("unknown test dsn %q", name)
+	}
+	return &branchSQLConn{st: st}, nil
+}
+
+type branchSQLConn struct{ st *branchSQLState }
+type branchSQLTx struct{}
+type branchSQLRows struct {
+	cols []string
+	rows [][]driver.Value
+	idx  int
+}
+
+func (*branchSQLTx) Commit() error                           { return nil }
+func (*branchSQLTx) Rollback() error                         { return nil }
+func (c *branchSQLConn) Prepare(string) (driver.Stmt, error) { return nil, errors.New("unused") }
+func (c *branchSQLConn) Close() error                        { return nil }
+func (c *branchSQLConn) Begin() (driver.Tx, error)           { return &branchSQLTx{}, nil }
+func (c *branchSQLConn) BeginTx(context.Context, driver.TxOptions) (driver.Tx, error) {
+	return &branchSQLTx{}, nil
+}
+func (*branchSQLConn) CheckNamedValue(*driver.NamedValue) error { return nil }
+
+func (c *branchSQLConn) nextStep(query string, args []driver.NamedValue) (branchSQLStep, error) {
+	c.st.mu.Lock()
+	defer c.st.mu.Unlock()
+	vals := make([]any, len(args))
+	for i, a := range args {
+		vals[i] = a.Value
+	}
+	c.st.queries = append(c.st.queries, query)
+	c.st.args = append(c.st.args, vals)
+	if c.st.pos >= len(c.st.steps) {
+		return branchSQLStep{}, fmt.Errorf("unexpected SQL step %d: %s", c.st.pos, query)
+	}
+	step := c.st.steps[c.st.pos]
+	c.st.pos++
+	if step.match != "" && !strings.Contains(query, step.match) {
+		return branchSQLStep{}, fmt.Errorf("step %d query %q did not match %q", c.st.pos-1, query, step.match)
+	}
+	return step, nil
+}
+
+func (c *branchSQLConn) QueryContext(_ context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	step, err := c.nextStep(query, args)
+	if err != nil {
+		return nil, err
+	}
+	return &branchSQLRows{cols: step.cols, rows: step.rows}, nil
+}
+
+func (c *branchSQLConn) ExecContext(_ context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	step, err := c.nextStep(query, args)
+	if err != nil {
+		return nil, err
+	}
+	return driver.RowsAffected(step.affected), nil
+}
+
+func (r *branchSQLRows) Columns() []string { return r.cols }
+func (r *branchSQLRows) Close() error      { return nil }
+func (r *branchSQLRows) Next(dest []driver.Value) error {
+	if r.idx >= len(r.rows) {
+		return io.EOF
+	}
+	copy(dest, r.rows[r.idx])
+	r.idx++
+	return nil
+}
+
+func TestBranchReportedTracksProofAttributionEdges(t *testing.T) {
+	t.Run("newly inserted edge records branch_reported_findings", func(t *testing.T) {
+		d, st := openBranchSQLDB(t, []branchSQLStep{
+			{match: "FOR NO KEY UPDATE OF i", cols: []string{"node_id"}, rows: [][]driver.Value{{int64(200)}}},
+			{match: "INSERT INTO exploration_edges", affected: 1},
+			{match: "branch_reported_findings", affected: 1},
+			{match: "UPDATE findings SET counterevidence", affected: 1},
+		})
+		ok, err := d.Exploration(1).BranchReported(t.Context(), 100, 55, "Impact check: ")
+		if err != nil || !ok {
+			t.Fatalf("BranchReported = %v, %v; want true, nil", ok, err)
+		}
+		if st.pos != len(st.steps) {
+			t.Fatalf("executed %d steps, want %d", st.pos, len(st.steps))
+		}
+		if got := st.args[2]; !reflect.DeepEqual(got, []any{int64(1), int64(100), int64(200)}) {
+			t.Fatalf("payload update args = %v, want [1 100 200]", got)
+		}
+	})
+
+	t.Run("existing creation edge refreshes timestamp without marking branch_reported_findings", func(t *testing.T) {
+		d, st := openBranchSQLDB(t, []branchSQLStep{
+			{match: "FOR NO KEY UPDATE OF i", cols: []string{"node_id"}, rows: [][]driver.Value{{int64(201)}}},
+			{match: "INSERT INTO exploration_edges", affected: 0},
+			{match: "UPDATE exploration_edges SET created_at=now()", affected: 1},
+			{match: "UPDATE findings SET counterevidence", affected: 1},
+		})
+		ok, err := d.Exploration(1).BranchReported(t.Context(), 100, 56, "Impact check: ")
+		if err != nil || !ok {
+			t.Fatalf("BranchReported = %v, %v; want true, nil", ok, err)
+		}
+		if st.pos != len(st.steps) {
+			t.Fatalf("executed %d steps, want %d", st.pos, len(st.steps))
+		}
+		for _, q := range st.queries {
+			if strings.Contains(q, "branch_reported_findings") {
+				t.Fatalf("existing edge should not update branch_reported_findings: %s", q)
+			}
+		}
+	})
+
+	t.Run("CancelIntent reads branch_reported_findings and preserves higher-ID re-reported finding", func(t *testing.T) {
+		d, st := openBranchSQLDB(t, []branchSQLStep{
+			{match: "FOR UPDATE", cols: []string{"one"}, rows: [][]driver.Value{{int64(1)}}},
+			{
+				match: "branch_reported_findings",
+				cols:  []string{"id", "kind", "state", "origin", "reported"},
+				rows: [][]driver.Value{
+					{int64(100), KindIntent, "done", OriginTournament, "[200]"},
+					{int64(200), KindFinding, "confirmed", "worker", ""},
+					{int64(201), KindFinding, "confirmed", "worker", ""},
+				},
+			},
+			{
+				match: "SELECT src_id, rel, dst_id FROM exploration_edges",
+				cols:  []string{"src_id", "rel", "dst_id"},
+				rows: [][]driver.Value{
+					{int64(100), RelYields, int64(200)},
+					{int64(100), RelYields, int64(201)},
+				},
+			},
+			// Token rollup query for cancelled intent 100.
+			{match: "FROM activity", cols: []string{"kind", "in", "out", "cr", "cw", "created_at"}},
+			{match: "DELETE FROM activity", affected: 0},
+			{match: "DELETE FROM side_question_sessions", affected: 0},
+			// Only finding 201 (created by 100) must be deleted from findings; 200 must be kept.
+			{match: "DELETE FROM findings WHERE node_id=$1", affected: 1},
+			// Two exploration_nodes deleted: intent 100 and finding 201 (in map iteration order).
+			{match: "DELETE FROM exploration_nodes WHERE id=$1", affected: 1},
+			{match: "DELETE FROM exploration_nodes WHERE id=$1", affected: 1},
+		})
+		cleanup, err := d.Exploration(1).CancelIntent(100)
+		if err != nil {
+			t.Fatalf("CancelIntent failed: %v", err)
+		}
+		if cleanup.Intents != 1 || cleanup.Findings != 1 {
+			t.Fatalf("cleanup = %+v, want 1 intent and 1 finding", cleanup)
+		}
+		if got := st.args[6]; !reflect.DeepEqual(got, []any{int64(201)}) {
+			t.Fatalf("deleted finding node_id = %v, want [201]", got)
+		}
+		deletedNodes := []int64{st.args[7][0].(int64), st.args[8][0].(int64)}
+		slices.Sort(deletedNodes)
+		if !slices.Equal(deletedNodes, []int64{100, 201}) {
+			t.Fatalf("deleted exploration_nodes = %v, want [100 201]", deletedNodes)
+		}
+	})
 }
 
 // Until autovacuum looked at the tables again their statistics do not know a new task. The
