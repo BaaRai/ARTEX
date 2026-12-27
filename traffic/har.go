@@ -765,12 +765,18 @@ func (t *Traffic) ExportHAR(f PageQuery, opts HARExportOptions) (HAR, HARExportM
 
 	entries := make([]HAREntry, 0, len(matched))
 	for _, r := range matched {
-		reqHead, reqBytes, respHead, respBytes, err := t.loadFullExchange(r.id, r.legacyPath)
+		remaining := opts.MaxTotalBytes - meta.TotalBytes
+		reqHead, reqBytes, respHead, respBytes, tooLarge, err := t.loadFullExchangeWithin(r.id, r.legacyPath, remaining)
 		if err != nil {
 			return HAR{}, HARExportMeta{}, err
 		}
+		if tooLarge {
+			meta.Truncated = true
+			meta.TruncatedReason = "max_bytes"
+			break
+		}
 		entryRawBytes := int64(len(reqHead) + len(reqBytes) + len(respHead) + len(respBytes))
-		if meta.TotalBytes+entryRawBytes > opts.MaxTotalBytes {
+		if entryRawBytes > remaining {
 			meta.Truncated = true
 			meta.TruncatedReason = "max_bytes"
 			break
@@ -865,46 +871,102 @@ func (t *Traffic) ExportHAR(f PageQuery, opts HARExportOptions) (HAR, HARExportM
 }
 
 func (t *Traffic) loadFullExchange(id, legacyPath string) (reqHead string, reqBody []byte, respHead string, respBody []byte, err error) {
+	reqHead, reqBody, respHead, respBody, _, err = t.loadFullExchangeWithin(id, legacyPath, -1)
+	return reqHead, reqBody, respHead, respBody, err
+}
+
+func fileSizeIfPresent(path string) (int64, error) {
+	fi, err := os.Stat(path)
+	if os.IsNotExist(err) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return fi.Size(), nil
+}
+
+// loadFullExchangeWithin checks blob and legacy file sizes before reading them
+// when maxBytes >= 0, returning tooLarge=true without loading oversized bodies.
+func (t *Traffic) loadFullExchangeWithin(id, legacyPath string, maxBytes int64) (reqHead string, reqBody []byte, respHead string, respBody []byte, tooLarge bool, err error) {
 	var reqBlob, respBlob sql.NullString
 	err = t.db.QueryRow(`SELECT req_head,req_body,req_blob,resp_head,resp_body,resp_blob
 FROM exchange_bodies WHERE id=?`, id).Scan(&reqHead, &reqBody, &reqBlob, &respHead, &respBody, &respBlob)
 	if errors.Is(err, sql.ErrNoRows) && strings.TrimSpace(legacyPath) != "" {
-		rb, readErr := os.ReadFile(filepath.Join(t.dir, legacyPath, "request.http"))
-		if readErr != nil && !os.IsNotExist(readErr) {
-			return "", nil, "", nil, readErr
+		reqPath := filepath.Join(t.dir, legacyPath, "request.http")
+		respPath := filepath.Join(t.dir, legacyPath, "response.http")
+		if maxBytes >= 0 {
+			reqSize, statErr := fileSizeIfPresent(reqPath)
+			if statErr != nil {
+				return "", nil, "", nil, false, statErr
+			}
+			respSize, statErr := fileSizeIfPresent(respPath)
+			if statErr != nil {
+				return "", nil, "", nil, false, statErr
+			}
+			if reqSize+respSize > maxBytes+8 {
+				return "", nil, "", nil, true, nil
+			}
 		}
-		pb, readErr := os.ReadFile(filepath.Join(t.dir, legacyPath, "response.http"))
+		rb, readErr := os.ReadFile(reqPath)
 		if readErr != nil && !os.IsNotExist(readErr) {
-			return "", nil, "", nil, readErr
+			return "", nil, "", nil, false, readErr
+		}
+		pb, readErr := os.ReadFile(respPath)
+		if readErr != nil && !os.IsNotExist(readErr) {
+			return "", nil, "", nil, false, readErr
 		}
 		reqHead, reqBody = splitLegacyHTTP(rb)
 		respHead, respBody = splitLegacyHTTP(pb)
-		return reqHead, reqBody, respHead, respBody, nil
+		return reqHead, reqBody, respHead, respBody, false, nil
 	}
 	if err != nil {
-		return "", nil, "", nil, err
+		return "", nil, "", nil, false, err
 	}
+	var reqPath, respPath string
+	var reqSize, respSize int64 = int64(len(reqBody)), int64(len(respBody))
 	if reqBlob.Valid && reqBlob.String != "" {
-		p, err := t.blobPath(reqBlob.String)
+		reqPath, err = t.blobPath(reqBlob.String)
 		if err != nil {
-			return "", nil, "", nil, err
+			return "", nil, "", nil, false, err
 		}
-		reqBody, err = os.ReadFile(p)
-		if err != nil {
-			return "", nil, "", nil, err
+		if maxBytes >= 0 {
+			fi, statErr := os.Stat(reqPath)
+			if statErr != nil {
+				return "", nil, "", nil, false, statErr
+			}
+			reqSize = fi.Size()
 		}
 	}
 	if respBlob.Valid && respBlob.String != "" {
-		p, err := t.blobPath(respBlob.String)
+		respPath, err = t.blobPath(respBlob.String)
 		if err != nil {
-			return "", nil, "", nil, err
+			return "", nil, "", nil, false, err
 		}
-		respBody, err = os.ReadFile(p)
-		if err != nil {
-			return "", nil, "", nil, err
+		if maxBytes >= 0 {
+			fi, statErr := os.Stat(respPath)
+			if statErr != nil {
+				return "", nil, "", nil, false, statErr
+			}
+			respSize = fi.Size()
 		}
 	}
-	return reqHead, reqBody, respHead, respBody, nil
+	if maxBytes >= 0 && int64(len(reqHead))+int64(len(respHead))+reqSize+respSize > maxBytes {
+		return "", nil, "", nil, true, nil
+	}
+	if reqPath != "" {
+		reqBody, err = os.ReadFile(reqPath)
+		if err != nil {
+			return "", nil, "", nil, false, err
+		}
+	}
+	if respPath != "" {
+		respBody, err = os.ReadFile(respPath)
+		if err != nil {
+			return "", nil, "", nil, false, err
+		}
+	}
+	return reqHead, reqBody, respHead, respBody, false, nil
 }
 
 func splitLegacyHTTP(raw []byte) (string, []byte) {
