@@ -624,11 +624,9 @@ WHERE key=$1 AND system AND NOT(COALESCE(schema->'properties','{}'::jsonb) ? $2)
 	}
 }
 
-// seedFindingEvidenceSchema adds the optional counterevidence /
-// confidence_rationale / grants / cvss_vector properties to the report_finding schema of existing
-// databases (SeedTool is first-insert only, so without this the model would never
-// see them). Idempotent: a property is added only when the stored schema lacks it,
-// and user edits are preserved.
+// seedFindingEvidenceSchema adds the optional fields from schema changes
+// (SeedTool is first-insert only, so without this the model would never see them).
+// Idempotent: a property is added only when the stored schema lacks it.
 func (s *Server) seedFindingEvidenceSchema() {
 	for _, seed := range agent.BuiltinToolSeeds() {
 		if seed.Key != "report_finding" {
@@ -647,7 +645,7 @@ func (s *Server) seedFindingEvidenceSchema() {
 		if err := json.Unmarshal(obj["properties"], &properties); err != nil {
 			return
 		}
-		for _, name := range []string{"counterevidence", "confidence_rationale", "grants", "cvss_vector"} {
+		for _, name := range []string{"counterevidence", "confidence_rationale", "grants", "cvss_vector", "parent_finding_id"} {
 			if len(properties[name]) == 0 {
 				continue
 			}
