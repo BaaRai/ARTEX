@@ -18,6 +18,20 @@ func IsRefusalStop(stopReason string) bool {
 	return stopReason == "refusal" || stopReason == "content_filter"
 }
 
+// displayStopReason returns the stop reason for logs and errors. The value is free
+// text of the provider, so only the documented reasons of the Anthropic and
+// OpenAI APIs are shown.
+func displayStopReason(stopReason string) string {
+	switch stopReason {
+	case "":
+		return "none"
+	case "end_turn", "max_tokens", "stop_sequence", "tool_use", "pause_turn", "refusal", "model_context_window_exceeded",
+		"stop", "length", "tool_calls", "function_call", "content_filter":
+		return stopReason
+	}
+	return "other"
+}
+
 // stopTracker keeps the stop reason of the latest model call of one run. The
 // harness does not expose it: a refused turn has no text and no tool calls, so it
 // ends as ReasonCompleted, the same as a model that chose to stop.

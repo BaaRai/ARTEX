@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/norma/llm"
 )
 
@@ -847,4 +848,28 @@ func TestLLMPoolCustomRoundTripperEOFHandling(t *testing.T) {
 			})
 		}
 	})
+}
+
+// Under llmpolicy.WithStopOnRefusal a refusal ends the call on the member that gave it;
+// other errors fail over, and calls without the mark are unchanged.
+func TestStopOnRefusal(t *testing.T) {
+	marked := llmpolicy.WithStopOnRefusal(context.Background())
+	for _, tc := range []struct {
+		err          string
+		marked, bare bool // fails over
+	}{
+		{`openai: status 400: {"error":{"code":"cyber_policy"}}`, false, true},
+		{`openai: status 403: {"error":{"code":"content_filter"}}`, false, true},
+		{`stream error: content_policy_violation`, false, true},
+		{`openai: status 429: slow down`, true, true},
+		{`openai: status 400: bad request`, false, false},
+	} {
+		err := errors.New(tc.err)
+		if got := shouldFailover(marked, err); got != tc.marked {
+			t.Errorf("marked, %s: fails over = %v", tc.err, got)
+		}
+		if got := shouldFailover(context.Background(), err); got != tc.bare {
+			t.Errorf("not marked, %s: fails over = %v", tc.err, got)
+		}
+	}
 }
