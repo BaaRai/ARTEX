@@ -209,3 +209,26 @@ test("persistent errors wait before reconnecting and close cancels the retry", a
   t.mock.timers.tick(60000);
   assert.equal(requests, 2);
 });
+
+test("SSE requires the exact media type and accepts parameters", async (t) => {
+  for (const [type, expected] of [
+    ["text/event-stream-json", []],
+    ["Text/Event-Stream ; charset=utf-8", ["open", "hello"]],
+  ]) {
+    const fetchMock = t.mock.method(globalThis, "fetch", async () =>
+      new Response("data: hello\n\n", { headers: { "Content-Type": type } }),
+    );
+    const events = [];
+    const stream = new SSEStream(
+      "/api/logs/stream",
+      () => null,
+      () => assert.fail("unexpected authentication failure"),
+    );
+    stream.onopen = () => events.push("open");
+    stream.onmessage = (event) => events.push(event.data);
+    await setImmediate();
+    stream.close();
+    fetchMock.mock.restore();
+    assert.deepEqual(events, expected, type);
+  }
+});
