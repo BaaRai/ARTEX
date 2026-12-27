@@ -252,7 +252,7 @@ type Traffic struct {
 	dir                string
 	addr               string
 	db                 *sql.DB
-	wmu                sync.Mutex // serializes record() vs DeleteHost (incl. blob GC)
+	wmu                writeLock // serializes record() vs DeleteHost (incl. blob GC)
 	sigCacheMu         sync.Mutex
 	sigCacheGen        uint64
 	sigCache           map[string]signalCacheEntry
@@ -383,6 +383,12 @@ type Traffic struct {
 	// loginFlows the login each proxied flow carries.
 	logins     atomic.Pointer[loginGuard]
 	loginFlows sync.Map // flowKey -> *loginAttempt
+	// synced commits with synchronous=FULL. Deletes and archive imports use it: once
+	// they return, blobs, staged trees, the staging journal or the archive package
+	// are removed for good, so a power loss must not undo them.
+	synced *sql.DB
+	// writes batches the commits of concurrent recorders (write_batch.go).
+	writes writeQueue
 	// recon and backoff read the answers of the target (recon.go).
 	recon   *reconTracker
 	backoff *egress.Backoff
@@ -390,6 +396,8 @@ type Traffic struct {
 	relaxed atomic.Pointer[func(taskID string) bool]
 	// hints points an intent to RawHTTP and RaceHTTP (wire_hints.go).
 	hints *hintTracker
+	// leads keeps the parsed exchanges that the planner reads (observer_state.go).
+	leads *leadStore
 }
 
 // SetRelaxedTasks sets which tasks are exempt from the stop of repeating Bash calls
@@ -422,6 +430,9 @@ func Open(dir, addr string) (*Traffic, error) {
 	if err := os.MkdirAll(blobsRoot, 0o700); err != nil {
 		return nil, err
 	}
+	if err := resetStaging(dir); err != nil {
+		return nil, fmt.Errorf("prepare the blob staging directory: %w", err)
+	}
 	tightenBlobPerms(blobsRoot)
 	// busy_timeout is a per-connection setting, so it belongs in the DSN rather
 	// than in a one-off Exec: the pool opens connections on demand, and an Exec
@@ -430,10 +441,16 @@ func Open(dir, addr string) (*Traffic, error) {
 	// The driver splits the DSN at the first '?', so a data directory containing
 	// one would silently name a different file; that path falls back to a bare
 	// DSN, where initIndex still applies the pragmas to its own connection.
+	//
+	// synchronous=NORMAL syncs the log at checkpoints instead of at each commit,
+	// which the proxy waited for once per exchange. A killed process loses nothing.
+	// A power loss can lose the exchanges since the last sync, and the index stays
+	// consistent.
 	index := filepath.Join(dir, "_index", "index.sqlite")
-	dsn := index
+	dsn, syncedDSN := index, index
 	if !strings.ContainsRune(index, '?') {
-		dsn = "file:" + index + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
+		pragmas := "file:" + index + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous"
+		dsn, syncedDSN = pragmas+"(NORMAL)", pragmas+"(FULL)"
 	}
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -446,6 +463,7 @@ func Open(dir, addr string) (*Traffic, error) {
 	}
 	t.recon, t.backoff = newReconTracker(NotFoundStorm()), egress.NewBackoff()
 	t.hints = newHintTracker()
+	t.leads = newLeadStore(t)
 	if t.fts {
 		t.ftsq = newFTSQueue(t)
 		t.ftsq.resume()
@@ -528,6 +546,11 @@ func Open(dir, addr string) (*Traffic, error) {
 	})
 	p.AddAddon(&sink{t: t})
 	p.AddAddon(&requestGuard{t: t})
+	// Last, so that no error path above has to close it: it connects on first use.
+	if t.synced, err = sql.Open("sqlite", syncedDSN); err != nil {
+		db.Close()
+		return nil, err
+	}
 	t.proxy = p
 	t.causal.Store(NewCausalAnalyzer())
 	t.sweeping.Go(t.sweepSnapshots) // stops on t.closed; Close waits for it
@@ -904,12 +927,13 @@ func (t *Traffic) Close() error {
 	if tsrv != nil {
 		_ = tsrv.Close()
 	}
+	t.leads.close()
 	t.reaping.Wait()
 	t.sweeping.Wait()
 	if t.ftsq != nil {
 		t.ftsq.close()
 	}
-	return errors.Join(proxyErr, t.db.Close())
+	return errors.Join(proxyErr, t.synced.Close(), t.db.Close())
 }
 
 // stopping reports whether Close has been called. A nil channel (the zero value)
@@ -1161,10 +1185,6 @@ func (t *Traffic) writeViews(rq requestView, rs responseView, lines []rewrite.Tr
 	// it runs before the write lock so concurrent records do not wait on it.
 	reqIdx, reqDecoded := indexBody(rq.header, rq.body)
 	respIdx, respDecoded := indexBody(rs.header, rs.body)
-	// The write lock covers blob + index writes, so DeleteHost (and its blob GC)
-	// can run under the same lock without racing a concurrent record.
-	t.wmu.Lock()
-	defer t.wmu.Unlock()
 	var host, tmpl, url, uri string
 	if rq.url != nil {
 		host = rq.url.Hostname()
@@ -1173,23 +1193,15 @@ func (t *Traffic) writeViews(rq requestView, rs responseView, lines []rewrite.Tr
 		uri = rq.url.RequestURI()
 	}
 	method := rq.method
-	now := time.Now()
-	id := t.newExchangeID(now)
-
 	ct := rs.header.Get("Content-Type")
 	reqHead := requestHead(rq, uri)
 	respHead := fmt.Sprintf("HTTP %d\n%s", rs.status, headerLines(rs.header))
-	// Bodies are spilled before the transaction opens: blob writes are filesystem
-	// work and must not sit inside the SQLite write lock.
-	reqB := t.spill(rq.body, rq.header.Get("Content-Type"))
-	respB := t.spill(rs.body, ct)
-	if reqDecoded {
-		reqB.index = reqIdx
+	if durationMs < 0 {
+		durationMs = 0
 	}
-	if respDecoded {
-		respB.index = respIdx
-	}
-	trace := t.spillTrace(lines)
+	reqStaged, respStaged := t.stageBlob(rq.body), t.stageBlob(rs.body)
+	defer reqStaged.discard()
+	defer respStaged.discard()
 
 	// A rewritten exchange is logged by host, step and rule ids only: its URL
 	// and the error text may carry a value a rule wrote.
@@ -1202,85 +1214,89 @@ func (t *Traffic) writeViews(rq requestView, rs responseView, lines []rewrite.Tr
 		slog.Error("[traffic] failed to record exchange", "url", url, "step", step, "err", err)
 	}
 
-	tx, err := t.db.Begin()
-	if err != nil {
-		fail("beginning transaction", err)
-		return nil, "", 0
-	}
-	defer tx.Rollback() //nolint:errcheck // no-op once committed
-
-	// An id can repeat (seconds plus a rolling counter); the trace of the
-	// exchange it replaces must not stay attached to this one.
-	if _, err := tx.Exec(`DELETE FROM exchange_rewrites WHERE exchange_id=?`, id); err != nil {
-		fail("clearing rewrite trace", err)
-		return nil, "", 0
-	}
-	// path stays empty for db-resident exchanges; a non-empty path marks a legacy
-	// row whose bodies still live in the old on-disk tree (see Get).
-	if durationMs < 0 {
-		durationMs = 0
-	}
-	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,task_id,duration_ms)
+	var (
+		now         time.Time
+		id          string
+		reqB, respB storedBody
+		trace       []storedBody
+		job         *ftsJob
+	)
+	// The write lock covers blob + index writes, so DeleteHost (and its blob GC)
+	// can run under the same lock without racing a concurrent record.
+	causalGen, err := t.write(func() {
+		now = time.Now()
+		id = t.newExchangeID(now)
+		reqB = t.spillStaged(rq.body, rq.header.Get("Content-Type"), maxInlineBody, reqStaged)
+		respB = t.spillStaged(rs.body, ct, maxInlineBody, respStaged)
+		if reqDecoded {
+			reqB.index = reqIdx
+		}
+		if respDecoded {
+			respB.index = respIdx
+		}
+		trace = t.spillTrace(lines)
+	}, func(tx *sql.Tx) error {
+		// An id can repeat (seconds plus a rolling counter); the trace of the
+		// exchange it replaces must not stay attached to this one.
+		if _, err := tx.Exec(`DELETE FROM exchange_rewrites WHERE exchange_id=?`, id); err != nil {
+			return &recordError{"clearing rewrite trace", err}
+		}
+		// path stays empty for db-resident exchanges; a non-empty path marks a legacy
+		// row whose bodies still live in the old on-disk tree (see Get).
+		res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,task_id,duration_ms)
 VALUES(?,?,?,?,?,?,?,?,?,?,'',?,?)`,
-		id, now.Unix(), host, method, tmpl, url, rs.status, ct,
-		len(rq.body), len(rs.body), taskID, durationMs)
-	if err != nil {
-		fail("writing index", err)
-		return nil, "", 0
-	}
-	rowid, err := res.LastInsertId()
-	if err != nil {
-		fail("fetching rowid", err)
-		return nil, "", 0
-	}
+			id, now.Unix(), host, method, tmpl, url, rs.status, ct,
+			len(rq.body), len(rs.body), taskID, durationMs)
+		if err != nil {
+			return &recordError{"writing index", err}
+		}
+		rowid, err := res.LastInsertId()
+		if err != nil {
+			return &recordError{"fetching rowid", err}
+		}
 
-	if _, err := tx.Exec(`INSERT OR REPLACE INTO exchange_bodies(id,req_head,req_body,req_blob,resp_head,resp_body,resp_blob)
+		if _, err := tx.Exec(`INSERT OR REPLACE INTO exchange_bodies(id,req_head,req_body,req_blob,resp_head,resp_body,resp_blob)
 VALUES(?,?,?,?,?,?,?)`,
-		id, reqHead, reqB.inline, nullIfEmpty(reqB.hash), respHead, respB.inline, nullIfEmpty(respB.hash)); err != nil {
-		fail("writing body", err)
-		return nil, "", 0
-	}
-
-	for _, h := range []string{reqB.hash, respB.hash} {
-		if h == "" {
-			continue
+			id, reqHead, reqB.inline, nullIfEmpty(reqB.hash), respHead, respB.inline, nullIfEmpty(respB.hash)); err != nil {
+			return &recordError{"writing body", err}
 		}
-		if _, err := tx.Exec(`INSERT OR IGNORE INTO blob_refs(hash,exchange_id) VALUES(?,?)`, h, id); err != nil {
-			fail("registering blob reference", err)
-			return nil, "", 0
-		}
-	}
 
-	if err := writeTrace(tx, id, lines, trace); err != nil {
+		for _, h := range []string{reqB.hash, respB.hash} {
+			if h == "" {
+				continue
+			}
+			if _, err := tx.Exec(`INSERT OR IGNORE INTO blob_refs(hash,exchange_id) VALUES(?,?)`, h, id); err != nil {
+				return &recordError{"registering blob reference", err}
+			}
+		}
+
+		if err := writeTrace(tx, id, lines, trace); err != nil {
+			return err
+		}
+
+		if t.fts {
+			// The index is fed from memory, so a body that spilled to _blobs is still
+			// fully searchable even though only its preview is stored inline. Only the
+			// recorded views are indexed, never a value a rule wrote.
+			idx := strings.Join([]string{url, reqHead, reqB.index, respHead, respB.index}, "\n")
+			if t.ftsq != nil {
+				if _, err := tx.Exec(`INSERT OR REPLACE INTO ex_fts_pending(rowid,id,content) VALUES(?,?,?)`, rowid, id, idx); err != nil {
+					return &recordError{"queueing full-text index", err}
+				}
+				job = &ftsJob{rowid: rowid, id: id, size: len(idx)}
+			} else if _, err := tx.Exec(`INSERT INTO ex_fts(rowid,content) VALUES(?,?)`, rowid, idx); err != nil {
+				return &recordError{"writing full-text index", err}
+			}
+		}
+		return nil
+	})
+	if err != nil {
 		var re *recordError
 		errors.As(err, &re)
 		fail(re.step, re.err)
 		return nil, "", 0
 	}
-
-	var job *ftsJob
-	if t.fts {
-		// The index is fed from memory, so a body that spilled to _blobs is still
-		// fully searchable even though only its preview is stored inline. Only the
-		// recorded views are indexed, never a value a rule wrote.
-		idx := strings.Join([]string{url, reqHead, reqB.index, respHead, respB.index}, "\n")
-		if t.ftsq != nil {
-			if _, err := tx.Exec(`INSERT OR REPLACE INTO ex_fts_pending(rowid,id,content) VALUES(?,?,?)`, rowid, id, idx); err != nil {
-				fail("queueing full-text index", err)
-				return nil, "", 0
-			}
-			job = &ftsJob{rowid: rowid, id: id}
-		} else if _, err := tx.Exec(`INSERT INTO ex_fts(rowid,content) VALUES(?,?)`, rowid, idx); err != nil {
-			fail("writing full-text index", err)
-			return nil, "", 0
-		}
-	}
-
-	if err := tx.Commit(); err != nil {
-		fail("committing", err)
-		return nil, "", 0
-	}
-	return job, id, t.causalGen.Load()
+	return job, id, causalGen
 }
 
 // appliedRules reports whether a trace rewrote its exchange, with the ids of
@@ -1360,6 +1376,11 @@ func (t *Traffic) spill(body []byte, contentType string) storedBody {
 // spillAt is spill with the inline threshold as a parameter: bodies up to
 // maxInline stay inline. Stream messages use a much lower one (maxStreamInline).
 func (t *Traffic) spillAt(body []byte, contentType string, maxInline int) storedBody {
+	return t.spillStaged(body, contentType, maxInline, nil)
+}
+
+// spillStaged is spillAt for a body that stageBlob may have written already.
+func (t *Traffic) spillStaged(body []byte, contentType string, maxInline int, staged *stagedBlob) storedBody {
 	if len(body) == 0 {
 		return storedBody{}
 	}
@@ -1374,8 +1395,13 @@ func (t *Traffic) spillAt(body []byte, contentType string, maxInline int) stored
 		return storedBody{inline: body, index: indexText()}
 	}
 
-	sum := sha256.Sum256(body)
-	h := hex.EncodeToString(sum[:])
+	var h string
+	if staged != nil {
+		h = staged.hash
+	} else {
+		sum := sha256.Sum256(body)
+		h = hex.EncodeToString(sum[:])
+	}
 	// One bucket level (256 buckets) is enough to keep any single directory small;
 	// the store only ever holds bodies above maxInlineBody, deduplicated by hash.
 	blobDir := filepath.Join(t.dir, "_blobs", "sha256", h[:2])
@@ -1387,7 +1413,7 @@ func (t *Traffic) spillAt(body []byte, contentType string, maxInline int) stored
 		slog.Error("[traffic] failed to restrict blob directory", "err", err)
 	}
 	blobPath := filepath.Join(blobDir, h+".bin")
-	if !blobMatches(blobPath, body) {
+	if !staged.place(blobPath) && !blobMatches(blobPath, body) {
 		if err := writeBlobAtomic(blobDir, blobPath, h, body); err != nil {
 			slog.Error("[traffic] failed to write blob", "hash", h, "err", err)
 			return storedBody{inline: clipBytes(body, blobPreview), index: indexText(), err: err}
@@ -2199,7 +2225,7 @@ func (t *Traffic) DeleteHost(host string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	tx, err := t.db.Begin()
+	tx, err := t.synced.Begin()
 	if err != nil {
 		return 0, err
 	}
@@ -2248,7 +2274,7 @@ func (t *Traffic) DeleteOlderThan(cutoffUnix int64) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	tx, err := t.db.Begin()
+	tx, err := t.synced.Begin()
 	if err != nil {
 		return 0, err
 	}
@@ -2300,7 +2326,7 @@ func (t *Traffic) DeleteAll() (deleted int64, reclaimed int64, err error) {
 	if err != nil {
 		return 0, 0, err
 	}
-	tx, err := t.db.Begin()
+	tx, err := t.synced.Begin()
 	if err != nil {
 		return 0, 0, err
 	}
@@ -2701,7 +2727,7 @@ func (t *Traffic) stageDeleteHostsExact(hosts []string, archiveID, taskID int64)
 		}
 	}
 
-	tx, err := t.db.Begin()
+	tx, err := t.synced.Begin()
 	if err != nil {
 		return abort(err)
 	}
@@ -2832,7 +2858,7 @@ func (t *Traffic) hostsHaveNoExchanges(hosts []string) (bool, error) {
 }
 
 func (t *Traffic) deleteArchivedHosts(hosts []string) error {
-	tx, err := t.db.Begin()
+	tx, err := t.synced.Begin()
 	if err != nil {
 		return err
 	}

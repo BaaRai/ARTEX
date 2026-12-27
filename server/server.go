@@ -29,6 +29,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/archivestore"
+	"github.com/Autumn-27/artex/cvss"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/intercept"
@@ -330,6 +331,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	})
 	s.engine.SetFrontierGateResetter(s.resetTaskFrontierGate)
 	s.engine.stallEscalation = s.withStallEscalation
+	s.engine.plannerEscalation = s.withPlannerEscalation
 	// Global readiness (Ready()/llm_configured): a global active LLM provider is
 	// installed. Task-level runnability is separate (ReadyFor → the resolver above).
 	s.engine.SetReadiness(func() bool {
@@ -1471,6 +1473,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/asset-intercept/rules/{id}/toggle", perm.Authenticated, s.assetInterceptToggleRule)
 
 	s.handle(mux, "GET /api/intercept/pending", perm.Authenticated, s.interceptListPending)
+	s.handle(mux, "GET /api/intercept/pending/count", perm.Authenticated, s.interceptPendingCount)
 	s.handle(mux, "GET /api/intercept/pending/{id}", perm.Authenticated, s.interceptGetOne)
 	s.handle(mux, "POST /api/intercept/pending/{id}/decide", perm.Authenticated, s.interceptDecide)
 	s.handle(mux, "POST /api/intercept/pending/batch-decide", perm.Authenticated, s.interceptBatchDecide)
@@ -2299,8 +2302,8 @@ type createTaskReq struct {
 	// SkipGoalDecomposition makes the goal, as typed, the single goal of the task, without
 	// the model call that decomposes it. Omitted = false (true in ctf mode).
 	SkipGoalDecomposition *bool `json:"skip_goal_decomposition,omitempty"`
-	// EscalationLLMProfileID: the LLM profile that takes over the task's workers after
-	// repeated dead ends (stall escalation). Omitted = ARTEX_ESCALATION_LLM_PROFILE, 0 = off.
+	// EscalationLLMProfileID: the LLM profile that takes over the task's workers, and single
+	// planning rounds, after repeated dead ends (stall escalation). Omitted = ARTEX_ESCALATION_LLM_PROFILE, 0 = off.
 	EscalationLLMProfileID *int64 `json:"escalation_llm_profile_id,omitempty"`
 	// BootstrapGraceSeconds: how long the seed intent works alone before its own writes
 	// wake the planner, 0 (default) to 600. It has no effect without seed_first_intent.
@@ -3573,7 +3576,8 @@ func (s *Server) findingLineage(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"nodes": taskNodeDTOs(nodes), "edges": edgeDTOs(edges)})
 }
 
-// patchFinding partially updates a finding: any subset of {status, severity}.
+// patchFinding partially updates a finding: any subset of
+// {status, severity, name, vulnclass, report_state, cvss_vector}.
 // The id is the standalone findings-table id (DTO finding_id). Severity edits are
 // mirrored onto the originating exploration node so the per-task view stays in
 // sync. Returns the updated finding DTO.
@@ -3584,19 +3588,34 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Status      *string `json:"status"`
-		ReportState *string `json:"report_state"`
-		Severity    *string `json:"severity"`
-		Name        *string `json:"name"`
-		VulnClass   *string `json:"vulnclass"`
+		Status      *string         `json:"status"`
+		ReportState *string         `json:"report_state"`
+		Severity    *string         `json:"severity"`
+		Name        *string         `json:"name"`
+		VulnClass   *string         `json:"vulnclass"`
+		CVSSVector  *string         `json:"cvss_vector"` // "" clears the vector
+		CVSSScore   json.RawMessage `json:"cvss_score"`
+		CVSSRating  json.RawMessage `json:"cvss_rating"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, 400, "bad json: "+err.Error())
 		return
 	}
-	if body.Status == nil && body.ReportState == nil && body.Severity == nil && body.Name == nil && body.VulnClass == nil {
-		writeErr(w, 400, "nothing to update: provide status/severity/name/vulnclass/report_state")
+	if len(body.CVSSScore) > 0 || len(body.CVSSRating) > 0 {
+		writeErr(w, 400, "cvss_score and cvss_rating are computed from cvss_vector and cannot be set")
 		return
+	}
+	if body.Status == nil && body.ReportState == nil && body.Severity == nil && body.Name == nil && body.VulnClass == nil && body.CVSSVector == nil {
+		writeErr(w, 400, "nothing to update: provide status/severity/name/vulnclass/report_state/cvss_vector")
+		return
+	}
+	if body.CVSSVector != nil && strings.TrimSpace(*body.CVSSVector) != "" {
+		canonical, err := cvss.Canonical(*body.CVSSVector)
+		if err != nil {
+			writeErr(w, 400, "bad cvss_vector: "+err.Error())
+			return
+		}
+		body.CVSSVector = &canonical
 	}
 	if body.Status != nil && !db.ValidFindingStatus(*body.Status) {
 		writeErr(w, 400, "bad status: "+*body.Status)
@@ -3632,8 +3651,13 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 		Severity:    body.Severity,
 		Name:        body.Name,
 		VulnClass:   body.VulnClass,
+		CVSSVector:  body.CVSSVector,
 	})
 	if err != nil {
+		if errors.Is(err, db.ErrTaskArchiveState) {
+			writeErr(w, 409, err.Error())
+			return
+		}
 		writeErr(w, 500, err.Error())
 		return
 	}

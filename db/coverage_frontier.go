@@ -389,11 +389,15 @@ func normCoverageActor(actor string) (string, error) {
 // TaskCoverageConfig returns a task's task_mode, coverage_profile, and risk_classes.
 // Missing rows default safely to goal mode.
 func (s *AssetStore) TaskCoverageConfig(taskID int64) (mode, profile string, classes []string, err error) {
+	return s.TaskCoverageConfigContext(context.Background(), taskID)
+}
+
+func (s *AssetStore) TaskCoverageConfigContext(ctx context.Context, taskID int64) (mode, profile string, classes []string, err error) {
 	if s == nil || s.db == nil || taskID <= 0 {
 		return TaskModeGoal, "", nil, nil
 	}
 	var rawClasses []byte
-	err = s.db.QueryRow(`SELECT COALESCE(task_mode,'goal'), COALESCE(coverage_profile,''), COALESCE(coverage_risk_classes,'[]'::jsonb)
+	err = s.db.QueryRowContext(ctx, `SELECT COALESCE(task_mode,'goal'), COALESCE(coverage_profile,''), COALESCE(coverage_risk_classes,'[]'::jsonb)
 FROM tasks WHERE id=$1`, taskID).Scan(&mode, &profile, &rawClasses)
 	if err == sql.ErrNoRows {
 		return TaskModeGoal, "", nil, nil
@@ -827,19 +831,19 @@ WHERE task_id=$1 AND intent_id=$2 AND state='running'`, taskID, intentID)
 // coverage_frontier cell inside RecordCoverage's transaction. Waived cells stay
 // waived unless a vulnerability is reported. A result that is not proven neither
 // closes nor creates a cell.
-func syncFrontierFromEntryTx(tx *sql.Tx, taskID int64, e CoverageEntry) error {
+func syncFrontierFromEntryTx(ctx context.Context, tx *sql.Tx, taskID int64, e CoverageEntry) error {
 	var mode string
-	if err := tx.QueryRow(`SELECT COALESCE(task_mode,'goal') FROM tasks WHERE id=$1`, taskID).Scan(&mode); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(task_mode,'goal') FROM tasks WHERE id=$1`, taskID).Scan(&mode); err != nil {
 		if err == sql.ErrNoRows {
 			return nil
 		}
 		return err
 	}
-	if skip, err := leavesFrontierAlone(tx, taskID, e); err != nil || skip {
+	if skip, err := leavesFrontierAlone(ctx, tx, taskID, e); err != nil || skip {
 		return err
 	}
 	nextState := FrontierStateForOutcome(e)
-	res, err := tx.Exec(`UPDATE coverage_frontier
+	res, err := tx.ExecContext(ctx, `UPDATE coverage_frontier
 SET state = CASE
       WHEN state = 'waived' AND $6 <> 'vulnerable' THEN state
       ELSE $6
@@ -863,7 +867,7 @@ WHERE task_id=$1 AND surface=$2 AND risk_area=$3 AND actor=$4 AND vector=$5`,
 	// only the actor='' cell is seeded, so an actor-labeled recording closes it
 	// cleanly instead of leaving actor='' permanently open with an orphan cell.
 	if e.Actor != "" && (nextState == FrontierStateVulnerable || !isActorScopedRiskArea(e.RiskArea)) {
-		res2, err := tx.Exec(`UPDATE coverage_frontier
+		res2, err := tx.ExecContext(ctx, `UPDATE coverage_frontier
 SET state = CASE
       WHEN state = 'waived' AND $5 <> 'vulnerable' THEN state
       ELSE $5
@@ -884,13 +888,13 @@ WHERE task_id=$1 AND surface=$2 AND risk_area=$3 AND actor='' AND vector=$4`,
 		return nil
 	}
 	var current int
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM coverage_frontier WHERE task_id=$1`, taskID).Scan(&current); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM coverage_frontier WHERE task_id=$1`, taskID).Scan(&current); err != nil {
 		return err
 	}
 	if current >= MaxFrontierCellsPerTask {
 		return nil
 	}
-	_, err = tx.Exec(`INSERT INTO coverage_frontier(task_id, surface, risk_area, actor, vector, state, intent_id, evidence)
+	_, err = tx.ExecContext(ctx, `INSERT INTO coverage_frontier(task_id, surface, risk_area, actor, vector, state, intent_id, evidence)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
 ON CONFLICT (task_id, surface, risk_area, actor, vector) DO NOTHING`,
 		taskID, e.Surface, e.RiskArea, e.Actor, e.Vector, nextState, nullID(e.IntentID), e.Evidence)
