@@ -11,6 +11,7 @@ Self-hosted multi-agent offensive security. A planner explores, workers run real
 and every finding stays bound to the assets and HTTP traffic that prove it.
 
 [![Release](https://badgen.net/github/release/BaaRai/ARTEX?label=release&color=6b34db)](https://github.com/BaaRai/ARTEX/releases)
+[![Downloads](https://img.shields.io/github/downloads/BaaRai/ARTEX/total?color=6b34db)](https://github.com/BaaRai/ARTEX/releases)
 [![License](https://img.shields.io/github/license/BaaRai/ARTEX?color=6b34db)](LICENSE)
 [![X](web/public/x-badge.svg)](https://x.com/racem_m3lm)
 [![CI](https://github.com/BaaRai/ARTEX/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/BaaRai/ARTEX/actions/workflows/ci.yml)
@@ -311,7 +312,10 @@ worker remains confined to the intent it claimed.
   targets that were not approved. It governs the targets a tool call declares, not a sandboxed
   worker's sockets, which the sandbox egress list decides. Each flip is recorded in the task's
   activity history with the operator, the client address, and the previous and new setting.
-- **Turbo mode**: a per-task switch, off by default, set at creation or from the task overview.
+- **Turbo mode**: a per-task switch, set at creation or from the task overview. It is on by default
+  for a task created in the web UI or with `POST /api/tasks`; to review requests yourself, turn it
+  off in the form or send `"turbo": false`. The bundled MCP server is the exception:
+  `artex_create_task` leaves it off unless the call passes `turbo: true`.
   While it is on, the approval requests of that task (target approvals and interception approvals)
   are accepted automatically instead of waiting for an operator. Each one goes through the decision
   an operator's click takes and is recorded with `decided_by: turbo`; a target approval pins the
@@ -597,7 +601,7 @@ The opt-in overlay starts the digest-pinned `ghidra-headless-rest` image on an i
 `internal: true` Compose network (no host port, no outbound egress, `read_only`, `cap_drop: ALL`,
 `no-new-privileges`, `pids_limit`/`mem_limit`/`cpus`) and attaches `artex` to both `default` and
 `ghidra-internal` (`ARTEX_GHIDRA_URL=http://ghidra:9090`). Without the overlay nothing changes and
-the tools report that the service is not configured. See [`docs/ghidra.md`](docs/ghidra.md) for the
+no agent is given these tools. See [`docs/ghidra.md`](docs/ghidra.md) for the
 trust boundary, tool list, resource use and troubleshooting.
 
 ### Option 3: prebuilt binaries (Releases)
@@ -624,6 +628,36 @@ neither.
 sha256sum -c SHA256SUMS                           # add --ignore-missing if you downloaded only some zips
 gh attestation verify <zip> --repo BaaRai/ARTEX   # built by this repository's release workflow
 ```
+
+For a release ZIP available for inspection on Windows, open PowerShell in the directory
+containing the ZIP and `SHA256SUMS`:
+
+```powershell
+$zip = 'artex-<version>-windows-amd64.zip' # replace with the exact downloaded asset filename
+Get-FileHash -LiteralPath $zip -Algorithm SHA256
+Get-Content -LiteralPath 'SHA256SUMS'
+```
+
+Compare the `Hash` value with the checksum next to that exact filename in `SHA256SUMS`
+(hexadecimal letter case is immaterial). If the entry is missing, the hashes differ, or
+attestation verification fails, treat the archive as unverified until investigated.
+
+The checksums and attestations produced by the [release workflow](.github/workflows/release.yml)
+cover its built ZIP assets. GitHub separately generates source archives such as
+`ARTEX-main.zip` and the release page's "Source code (zip)" and "Source code (tar.gz)".
+A branch snapshot changes as the branch advances, and even an archive of a fixed commit
+can have different compressed bytes over time. See [GitHub's source archive guidance](https://docs.github.com/en/repositories/working-with-files/using-files/downloading-source-code-archives).
+
+**If antivirus software flags a download**, stop using the flagged file, keep quarantined
+or removed files in that state, and leave antivirus protection enabled. A checksum
+comparison checks the archive against the published manifest, and a verified attestation
+establishes build provenance. The detection still requires separate assessment.
+On Windows, the [Protection History](https://support.microsoft.com/en-us/windows/security/windows-security/protection-history-in-the-windows-security-app)
+page can provide the alert details. For a suspected compromise, report it privately using
+[SECURITY.md](SECURITY.md#reporting-a-vulnerability). Include the exact download URL,
+release tag or commit if known, detection name, time, security software and signature
+version, and SHA-256 if already available without restoring the file. Redact sensitive
+information before reporting.
 
 ### Option 4: build the single binary from source
 
@@ -1083,7 +1117,7 @@ Daily cron example (03:20, operator crontab):
 > Upgrading swaps the program and never touches data: the Postgres volume `pgdata`, `./data`
 > (traffic index, task files, transcripts), `./keys` (`jwt.key`, `secret.key`) and `./skills` are
 > preserved. **No manual database step is needed**: on every start ARTEX applies its embedded
-> `schema.sql` baseline, then any pending numbered migration from `db/migrations/`, in order, each
+> `schema.sql` baseline, then [pending migrations](docs/ARCHITECTURE.md#database-migrations) in dependency order, each
 > in its own transaction. Restarting the new binary is the upgrade. Back up `./data`, `keys/` and
 > the database before upgrading.
 
@@ -1251,7 +1285,7 @@ flowchart TB
 | **server** | `net/http` routing, JWT auth, SSE; `Manager` owns tasks, engines and DB stores |
 | **engine** | One `plannerLoop` + N worker goroutines per task; intent claiming, timeout/pause/drain |
 | **agent** | goals / planner / worker / mainagent; `ToolSet` exposes the dual graphs as LLM tools |
-| **db** | PostgreSQL persistence (pgx); embedded schema and numbered migrations applied at startup |
+| **db** | PostgreSQL persistence (pgx); embedded schema and migrations applied at startup |
 | **Supporting** | Recording MITM proxy, approval gate, async enrichment, MCP/skills/memory/report |
 
 For the code-level map (execution flow, trust boundaries, decisions) see

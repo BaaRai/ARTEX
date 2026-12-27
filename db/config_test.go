@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -108,7 +109,7 @@ func TestConfigStores(t *testing.T) {
 	for _, p := range list {
 		if p.ID == pid {
 			b, _ := json.Marshal(p)
-			if string(b) == "" || contains(string(b), "secret123") {
+			if string(b) == "" || strings.Contains(string(b), "secret123") {
 				t.Fatalf("api key leaked in list json: %s", b)
 			}
 			if p.APIKeyHint != "…t123" {
@@ -197,16 +198,4 @@ func TestConfigStores(t *testing.T) {
 		t.Fatalf("skill visibility should be cleared on delete: %+v", names2)
 	}
 	d.DeleteMCP(mid)
-}
-
-func contains(s, sub string) bool {
-	return len(s) >= len(sub) && (indexOf(s, sub) >= 0)
-}
-func indexOf(s, sub string) int {
-	for i := 0; i+len(sub) <= len(s); i++ {
-		if s[i:i+len(sub)] == sub {
-			return i
-		}
-	}
-	return -1
 }

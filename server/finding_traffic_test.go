@@ -36,6 +36,7 @@ func trafficEvidenceServer(t *testing.T) (*Server, *db.RecordedFinding, func(str
 	if err != nil {
 		t.Fatal(err)
 	}
+	m.traffic.SetPolicyStart(m.constraintPolicyStart)
 	task, err := m.CreateTask("traffic evidence API", "local evidence", nil, 0, 0)
 	if err != nil {
 		t.Fatal(err)

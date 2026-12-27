@@ -219,6 +219,9 @@ func (s *Server) launchReservedCleanRoom(retest *db.FindingRetest, conv *db.Conv
 	s.chatMu.Unlock()
 	ctx, cancel := s.conversationRunContext(conv.ID, busyKey)
 	s.conversationWG.Go(func() {
+		if s.replayCleanRoom(ctx, cancel, retest, conv, busyKey) {
+			return
+		}
 		select {
 		case cleanRoomSlots <- struct{}{}:
 			defer func() { <-cleanRoomSlots }()

@@ -161,7 +161,8 @@ func classifyPollCall(toolName, inputJSON string) pollCall {
 	if toolName == executeExtraToolName || platformToolResetsPoll(toolName) {
 		return pollCall{reset: true}
 	}
-	return classifyExtraPoll(toolName, inputJSON, wrapped || extraToolParticipates(toolName))
+	auto := wrapped && !intercept.DeferrableBuiltin(toolName) // a direct call of such a tool is no poll
+	return classifyExtraPoll(toolName, inputJSON, auto || extraToolParticipates(toolName))
 }
 
 func builtinPollTool(name string) bool {

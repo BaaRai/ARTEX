@@ -138,7 +138,7 @@ func TestPasswordWritesRevokeUserSessions(t *testing.T) {
 	}
 	revoked := func(id string) bool {
 		t.Helper()
-		s, err := d.GetSession(id)
+		s, err := d.GetSession(t.Context(), id)
 		if err != nil || s == nil {
 			t.Fatalf("session %s: %v, %v", id, s, err)
 		}
@@ -278,7 +278,7 @@ func TestMovePasswordSetting(t *testing.T) {
 	}
 	revoked := func(id string) bool {
 		t.Helper()
-		s, err := d.GetSession(id)
+		s, err := d.GetSession(t.Context(), id)
 		if err != nil || s == nil {
 			t.Fatalf("session %s: %v, %v", id, s, err)
 		}
