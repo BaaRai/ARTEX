@@ -1123,9 +1123,23 @@ func TestArchiveRoundTripMultiLineContentEncoding(t *testing.T) {
 	fInline.Response.Header.Add("Content-Encoding", "gzip")
 	src.record(fInline)
 
-	// Pad uncompressed payload past inline storage threshold so response spills to a blob.
+	// Use stored gzip blocks so the compressed body exceeds the spill threshold.
+	gzipStored := func(data []byte) []byte {
+		var buf bytes.Buffer
+		zw, err := gzip.NewWriterLevel(&buf, gzip.NoCompression)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := zw.Write(data); err != nil {
+			t.Fatal(err)
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
 	blobPayload := append([]byte(blobMarker+" "), bytes.Repeat([]byte("0123456789abcdef"), (maxInlineBody+64*1024)/16)...)
-	fBlob := newFlow(host, "GET", "/blob", nil, gzipOf(blobPayload), withRespType("text/plain"))
+	fBlob := newFlow(host, "GET", "/blob", nil, gzipStored(blobPayload), withRespType("text/plain"))
 	fBlob.Response.Header.Add("Content-Encoding", "identity")
 	fBlob.Response.Header.Add("Content-Encoding", "gzip")
 	src.record(fBlob)
@@ -1155,6 +1169,10 @@ func TestArchiveRoundTripMultiLineContentEncoding(t *testing.T) {
 				t.Fatalf("%s search %s = (%d rows, total %d, %v), want %d", label, marker, len(rows), total, err, want)
 			}
 		}
+	}
+	var blobCount int
+	if err := src.db.QueryRow(`SELECT count(*) FROM exchange_bodies WHERE COALESCE(resp_blob,'') <> ''`).Scan(&blobCount); err != nil || blobCount != 1 {
+		t.Fatalf("expected 1 spilled resp_blob before export, got count=%d err=%v", blobCount, err)
 	}
 	check(src, "recorded")
 
