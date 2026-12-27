@@ -287,3 +287,27 @@ func TestDecodeBodyFullMultipleContentEncodingLines(t *testing.T) {
 		t.Fatal("comma-separated gzip, br should be rejected")
 	}
 }
+
+func TestDecodedResponseFullReadsAllContentEncodingLines(t *testing.T) {
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	_, _ = io.WriteString(gz, compressedPage)
+	_ = gz.Close()
+
+	tr, _ := openTraffic(t)
+	if _, err := tr.db.Exec(`INSERT INTO exchange_bodies(id,resp_head,resp_body) VALUES(?,?,?)`,
+		"ex-id-gzip", "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Encoding: identity\r\nContent-Encoding: gzip\r\n\r\n", buf.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if _, body, complete, ok := tr.decodedResponseFull("ex-id-gzip"); !ok || !complete || string(body) != compressedPage {
+		t.Fatalf("identity + gzip stored response: ok=%v complete=%v body=%q", ok, complete, body)
+	}
+
+	if _, err := tr.db.Exec(`INSERT INTO exchange_bodies(id,resp_head,resp_body) VALUES(?,?,?)`,
+		"ex-gzip-br", "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Encoding: gzip\r\nContent-Encoding: br\r\n\r\n", buf.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, ok := tr.decodedResponseFull("ex-gzip-br"); ok {
+		t.Fatal("gzip + br stored response should be rejected")
+	}
+}
