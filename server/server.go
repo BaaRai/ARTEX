@@ -4387,6 +4387,22 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 	s.streamLogsFrom(w, r, logSink)
 }
 
+// endWritesOnStop makes the writes of a stream fail shortly after the server stops.
+// A client that no longer reads blocks them, and http.Server.Shutdown waits for the
+// handler. The second lets the other clients get the end of the stream.
+func (s *Server) endWritesOnStop(w http.ResponseWriter) (release func()) {
+	done := make(chan struct{})
+	stop := context.AfterFunc(s.ctx, func() {
+		defer close(done)
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(time.Second))
+	})
+	return func() {
+		if !stop() {
+			<-done // w must not be used after the handler returns
+		}
+	}
+}
+
 func (s *Server) streamLogsFrom(w http.ResponseWriter, r *http.Request, sink *logSinkT) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -4408,16 +4424,17 @@ func (s *Server) streamLogsFrom(w http.ResponseWriter, r *http.Request, sink *lo
 	// always leaves a wake-up. The cursor filters any overlap with the replay.
 	ch, unsub := sink.subscribe()
 	defer unsub()
+	defer s.endWritesOnStop(w)()
 	ctx := r.Context()
 	sendRecent := func(tail, batch int) bool {
 		for {
 			lines, cursor := sink.readWindow(since, tail, batch)
 			if len(lines) == 0 {
 				// A wake-up already covered by replay still checks for logout.
-				return s.sessionOK(tok)
+				return s.sessionOK(ctx, tok)
 			}
 			for _, l := range lines {
-				if ctx.Err() != nil || !s.sessionOK(tok) {
+				if ctx.Err() != nil || s.ctx.Err() != nil || !s.sessionOK(ctx, tok) {
 					return false
 				}
 				b, _ := json.Marshal(l)
@@ -4443,6 +4460,8 @@ func (s *Server) streamLogsFrom(w http.ResponseWriter, r *http.Request, sink *lo
 		select {
 		case <-ctx.Done():
 			return
+		case <-s.ctx.Done():
+			return // http.Server.Shutdown waits for this handler
 		case _, ok := <-ch:
 			// Bound the live snapshot held across a slow flush to the
 			// former per-subscriber queue size, even for a full ring.
@@ -4450,7 +4469,7 @@ func (s *Server) streamLogsFrom(w http.ResponseWriter, r *http.Request, sink *lo
 				return
 			}
 		case <-ping.C:
-			if !s.sessionOK(tok) {
+			if !s.sessionOK(ctx, tok) {
 				return
 			}
 			fmt.Fprint(w, ": ping\n\n")
@@ -4502,6 +4521,7 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 	// id was already replayed.
 	ch, unsub := s.engine.Broadcaster().Subscribe(t.ID)
 	defer unsub()
+	defer s.endWritesOnStop(w)()
 
 	// Open the stream before the history replay below, which runs DB queries:
 	// until the first bytes arrive the client keeps showing "Reconnecting".
@@ -4511,10 +4531,13 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 
 	// Emit a standard SSE id: line so the browser echoes it as Last-Event-ID on
 	// auto-reconnect (see cursor precedence above).
-	sendSSE := func(a db.Activity) {
+	rc := http.NewResponseController(w) // unlike http.Flusher, its Flush reports errors
+	sendSSE := func(a db.Activity) error {
 		b, _ := json.Marshal(activityDTO(a))
-		fmt.Fprintf(w, "id: %d\ndata: %s\n\n", a.ID, b)
-		flusher.Flush()
+		if _, err := fmt.Fprintf(w, "id: %d\ndata: %s\n\n", a.ID, b); err != nil {
+			return err
+		}
+		return rc.Flush()
 	}
 
 	// Compensate the DB backlog after `since` in batches until caught up. This is the
@@ -4525,17 +4548,29 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 	// DB is the source of truth). The Broadcaster keeps buffering live events meanwhile;
 	// the id<=since skip below drops any that this replay already covered.
 	const replayBatch = 500
+	ctx := r.Context()
+	queryCtx, cancelQuery := context.WithCancel(ctx) // a slow page must not hold the shutdown either
+	defer cancelQuery()
+	defer context.AfterFunc(s.ctx, cancelQuery)()
 	for {
-		items, cursor, err := t.Store.ActivityList(intentPtr, since, replayBatch)
+		if ctx.Err() != nil || s.ctx.Err() != nil {
+			return
+		}
+		items, cursor, err := t.Store.ActivityListContext(queryCtx, intentPtr, since, replayBatch)
+		if queryCtx.Err() != nil {
+			return
+		}
 		if err != nil {
 			log.Printf("[activity/stream] task=%s replay since=%d: %v", t.ID, since, err)
 			return
 		}
 		for _, a := range items {
-			if !s.sessionOK(tok) {
+			if ctx.Err() != nil || s.ctx.Err() != nil || !s.sessionOK(ctx, tok) {
 				return
 			}
-			sendSSE(a)
+			if sendSSE(a) != nil {
+				return // the client resumes from the last id it received
+			}
 		}
 		if cursor > since {
 			since = cursor
@@ -4546,15 +4581,16 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 	}
 	flusher.Flush()
 
-	ctx := r.Context()
 	ping := time.NewTicker(20 * time.Second)
 	defer ping.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-s.ctx.Done():
+			return // http.Server.Shutdown waits for this handler
 		case a, ok := <-ch:
-			if !ok || !s.sessionOK(tok) {
+			if !ok || !s.sessionOK(ctx, tok) {
 				return
 			}
 			if a.ID <= since {
@@ -4564,9 +4600,11 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 				continue // scoped session: only this intent's steps
 			}
 			since = a.ID
-			sendSSE(a)
+			if sendSSE(a) != nil {
+				return
+			}
 		case <-ping.C:
-			if !s.sessionOK(tok) {
+			if !s.sessionOK(ctx, tok) {
 				return
 			}
 			fmt.Fprint(w, ": ping\n\n")

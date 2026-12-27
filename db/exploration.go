@@ -1409,21 +1409,33 @@ func (s *ExplorationStore) FactOnlyIntents(limit int) ([]FactOnlyIntent, error) 
 		var r FactOnlyIntent
 		err := rows.Scan(&r.IntentID, &r.Summary, &r.Facts)
 		return r, err
-	}, `SELECT i.id, COALESCE(i.payload->>'summary',''), count(*)
-FROM exploration_edges e
-JOIN exploration_nodes i ON i.id=e.src_id AND i.exploration_id=e.exploration_id
-JOIN exploration_nodes d ON d.id=e.dst_id AND d.exploration_id=e.exploration_id
-WHERE e.exploration_id=$1 AND e.rel=$2 AND d.kind=$3
-  AND i.state IN ('done','blocked','exhausted','stopped')
-  AND NOT EXISTS (
-    SELECT 1 FROM exploration_edges e2
-    JOIN exploration_nodes f ON f.id=e2.dst_id AND f.exploration_id=e2.exploration_id
-    WHERE e2.exploration_id=e.exploration_id AND e2.src_id=e.src_id
-      AND e2.rel=$2 AND f.kind='finding')
-GROUP BY i.id, 2
-ORDER BY i.id DESC
-LIMIT $4`, s.expID, RelYields, KindFact, limit)
+	}, factOnlyIntentsSQL, s.expID, RelYields, KindFact, limit)
 }
+
+// factOnlyIntentsSQL is the query of FactOnlyIntents. Parameters: exploration, RelYields,
+// KindFact, limit.
+//
+// PostgreSQL expects one row of a task that its statistics do not know yet. The index on
+// the exploration then looks as good as the one on the node id, and each lookup reads the
+// whole task. So a node is found by its id alone: PostgreSQL moves no condition into or out
+// of a sub-select with OFFSET 0. The exploration is compared outside, because inside its
+// index could be used again. The intents are sorted before their edges are looked up, so
+// that the query can stop at the limit.
+const factOnlyIntentsSQL = `SELECT i.id, COALESCE(i.payload->>'summary',''), y.facts
+FROM (
+  SELECT id, payload FROM exploration_nodes
+  WHERE exploration_id=$1 AND kind='intent' AND state IN ('done','blocked','exhausted','stopped')
+  ORDER BY id DESC
+) i
+CROSS JOIN LATERAL (
+  SELECT count(*) FILTER (WHERE n.kind=$3) AS facts, count(*) FILTER (WHERE n.kind='finding') AS findings
+  FROM exploration_edges e
+  JOIN LATERAL (SELECT * FROM exploration_nodes WHERE id=e.dst_id OFFSET 0) n ON n.exploration_id=e.exploration_id
+  WHERE e.exploration_id=$1 AND e.src_id=i.id AND e.rel=$2
+) y
+WHERE y.facts>0 AND y.findings=0
+ORDER BY i.id DESC
+LIMIT $4`
 
 // FindingIntentsTerminal is the inherited-history variant: it returns finding
 // lineage only when the producing intent has reached an immutable terminal
@@ -2093,6 +2105,11 @@ func (s *ExplorationStore) TokenStatsBySession() ([]SessionTokenUsage, error) {
 // ActivityList returns steps after sinceID (exclusive), optionally filtered by node.
 // Returns items and the new cursor (max id seen).
 func (s *ExplorationStore) ActivityList(nodeID *int64, sinceID int64, limit int) ([]Activity, int64, error) {
+	return s.ActivityListContext(context.Background(), nodeID, sinceID, limit)
+}
+
+// ActivityListContext is ActivityList with a query that ends when ctx does.
+func (s *ExplorationStore) ActivityListContext(ctx context.Context, nodeID *int64, sinceID int64, limit int) ([]Activity, int64, error) {
 	if limit <= 0 {
 		limit = 300
 	}
@@ -2103,7 +2120,7 @@ FROM activity WHERE exploration_id=$1 AND id>$2 ORDER BY id LIMIT $3`, []any{s.e
 		q, args = `SELECT `+cols+`
 FROM activity WHERE exploration_id=$1 AND node_id=$2 AND id>$3 ORDER BY id LIMIT $4`, []any{s.expID, *nodeID, sinceID, limit}
 	}
-	out, err := queryList(s.db, scanActivity, q, args...)
+	out, err := queryListContext(ctx, s.db, scanActivity, q, args...)
 	if err != nil {
 		return nil, sinceID, err
 	}
