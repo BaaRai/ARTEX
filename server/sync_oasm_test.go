@@ -2,17 +2,20 @@ package server
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/mcphttp"
 )
 
 const (
@@ -299,12 +302,18 @@ type fakeOASM struct {
 	down     bool   // the probes of the web services fail
 	stuck    bool   // every page names itself as the next one
 	name     string // of the projects
+	fail     string // the way every call fails, with the API key in the message
 	closed   int
 	sessions int
 	tools    []string
 }
 
 func (f *fakeOASM) setDeny(v bool) { f.mu.Lock(); f.deny = v; f.mu.Unlock() }
+
+func (f *fakeOASM) setFail(v string) { f.mu.Lock(); f.fail = v; f.mu.Unlock() }
+
+// oasmDiagnostic is an upstream message that repeats the API key.
+const oasmDiagnostic = "upstream diagnostic for " + oasmTestKey
 
 func newFakeOASM(t *testing.T) *fakeOASM {
 	t.Helper()
@@ -339,9 +348,23 @@ func newFakeOASM(t *testing.T) *fakeOASM {
 	}
 	tool := func(name string, args map[string]any) string {
 		f.mu.Lock()
-		deny, down, stuck, projectName := f.deny, f.down, f.stuck, f.name
+		deny, down, stuck, projectName, fail := f.deny, f.down, f.stuck, f.name, f.fail
 		f.tools = append(f.tools, name)
 		f.mu.Unlock()
+		switch fail {
+		case "refusal":
+			return `{"error":"` + oasmDiagnostic + `"}`
+		case "text":
+			return `"` + oasmDiagnostic + `"`
+		case "permission":
+			return `{"error":"Not executed: the API key ` + oasmTestKey + ` lacks the \"target.read\" workspace permission for this."}`
+		case "invalid query":
+			return `{"error":{"code":"INVALID_QUERY","message":"` + oasmDiagnostic + `","issues":[{"path":"` + oasmTestKey + `","message":"` + oasmDiagnostic + `"}]}}`
+		case "unknown code":
+			return `{"error":{"code":"` + oasmTestKey + `"}}`
+		case "not json", "tool error":
+			return oasmDiagnostic
+		}
 		switch name {
 		case "list_projects":
 			return `{"data":[{"id":"` + oasmTestProject + `","name":"OASM Sync Test Co","totalAssets":3}],"total":1,"hasNextPage":false}`
@@ -395,6 +418,20 @@ func newFakeOASM(t *testing.T) *fakeOASM {
 			f.mu.Unlock()
 			return
 		}
+		f.mu.Lock()
+		fail := f.fail
+		f.mu.Unlock()
+		switch fail {
+		case "http 401":
+			http.Error(w, oasmDiagnostic, http.StatusUnauthorized)
+			return
+		case "http 500":
+			http.Error(w, oasmDiagnostic, http.StatusInternalServerError)
+			return
+		case "redirect":
+			http.Redirect(w, r, "http://other.example/?key="+oasmTestKey, http.StatusTemporaryRedirect)
+			return
+		}
 		var req struct {
 			ID     int    `json:"id"`
 			Method string `json:"method"`
@@ -418,7 +455,15 @@ func newFakeOASM(t *testing.T) *fakeOASM {
 		case "tools/list":
 			result = map[string]any{"tools": []any{map[string]any{"name": "query_attack_surface"}, map[string]any{"name": "list_projects"}}}
 		case "tools/call":
-			result = map[string]any{"content": []any{map[string]any{"type": "text", "text": tool(req.Params.Name, req.Params.Arguments)}}}
+			if fail == "rpc error" {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32000, "message": oasmDiagnostic}})
+				return
+			}
+			result = map[string]any{
+				"content": []any{map[string]any{"type": "text", "text": tool(req.Params.Name, req.Params.Arguments)}},
+				"isError": fail == "tool error",
+			}
 		default:
 			w.WriteHeader(http.StatusAccepted)
 			return
@@ -842,6 +887,89 @@ func TestOASMSyncStopsStoringWhenCancelled(t *testing.T) {
 	run.syncHosts(ctx, "x", "", oasmAssetQueries("project", "x"))
 	if run.subdomains != 0 || !strings.Contains(strings.Join(run.errs, " "), "sync stopped") {
 		t.Fatalf("subdomains = %d errs = %v", run.subdomains, run.errs)
+	}
+}
+
+// OASM or a proxy before it can repeat the key in a diagnostic: no response may pass it on.
+func TestOASMErrorsNeverRepeatTheAPIKey(t *testing.T) {
+	s, pg := newOASMSyncServer(t)
+	fake := newFakeOASM(t)
+	source := map[string]string{"url": fake.URL, "api_key": oasmTestKey}
+	for fail, want := range map[string]string{
+		"http 401":      "refused the API key",
+		"http 500":      "HTTP 500",
+		"redirect":      "could not connect",
+		"rpc error":     "reported an error",
+		"tool error":    "reported an error",
+		"refusal":       "reported an error",
+		"text":          "reported an error",
+		"unknown code":  "reported an error",
+		"permission":    "target.read",
+		"invalid query": "query",
+		"not json":      "not valid",
+	} {
+		t.Run(fail, func(t *testing.T) {
+			fake.setFail("")
+			if code, _, text := oasmRequest(t, s.syncOASMDatasource, "POST", "/", source); code != 200 {
+				t.Fatalf("save: %d %s", code, text)
+			}
+			fake.setFail(fail)
+			check := func(route, text string) {
+				t.Helper()
+				if strings.Contains(text, oasmTestKey) || strings.Contains(text, "upstream diagnostic") {
+					t.Errorf("%s repeats the diagnostic: %s", route, text)
+				}
+				if !strings.Contains(text, want) {
+					t.Errorf("%s = %s, want it to mention %q", route, text, want)
+				}
+			}
+			for route, c := range map[string]struct {
+				h    http.HandlerFunc
+				body any
+			}{
+				"status":   {s.syncOASMStatus, nil},
+				"projects": {s.syncOASMProjects, nil},
+				"targets":  {s.syncOASMTargets, nil},
+				"sync": {s.syncOASMRun, map[string]any{
+					"dimension": "project", "targets": []string{oasmTestProject}, "create_company": true,
+				}},
+			} {
+				raw, _ := json.Marshal(c.body)
+				rec := httptest.NewRecorder()
+				c.h(rec, httptest.NewRequest("POST", "/", strings.NewReader(string(raw))))
+				check(route, rec.Body.String())
+			}
+			if !strings.HasPrefix(fail, "http ") && fail != "redirect" {
+				return // the connection works, so saving records no error
+			}
+			if code, _, text := oasmRequest(t, s.syncOASMDatasource, "POST", "/", source); code != 200 {
+				t.Fatalf("save: %d %s", code, text)
+			}
+			var stored string
+			if err := pg.QueryRow(`SELECT COALESCE(last_connect_err,'') FROM mcp_servers WHERE name='OASM'`).Scan(&stored); err != nil {
+				t.Fatal(err)
+			}
+			check("the stored connection error", stored)
+		})
+	}
+}
+
+func TestOASMErrorTextNamesTheKind(t *testing.T) {
+	dial := func(err error) error { return &url.Error{Op: "Post", URL: "http://oasm.example", Err: err} }
+	for want, err := range map[string]error{
+		"could not connect":     dial(errors.New("connect: permission denied")),
+		"certificate":           dial(&tls.CertificateVerificationError{Err: errors.New("unknown authority")}),
+		"in time":               dial(context.DeadlineExceeded),
+		"cancelled":             dial(context.Canceled),
+		"HTTP 404":              fmt.Errorf("renewal failed: %w", &mcphttp.HTTPError{StatusCode: 404}),
+		"busy":                  &oasmError{Code: "BUSY"},
+		"refused the API key":   &oasmError{Message: "Not executed: the API key is no longer valid for this workspace."},
+		"lacks a permission":    &oasmError{Message: "Not executed: the API key lacks the \"new.read\" workspace permission for this."},
+		"larger than the limit": fmt.Errorf("list: %w", oasmLocalError("larger than the limit")),
+	} {
+		if got := oasmErrorText(err); !strings.Contains(got, want) {
+			t.Errorf("oasmErrorText(%v) = %q, want it to mention %q", err, got, want)
+		}
 	}
 }
 

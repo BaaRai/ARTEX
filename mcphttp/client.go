@@ -65,6 +65,15 @@ type rpcError struct {
 
 func (e *rpcError) Error() string { return fmt.Sprintf("mcp rpc error %d: %s", e.Code, e.Message) }
 
+// HTTPError is the answer of a server that refused a request. Body is text of the server and can
+// repeat what the request carried, a key included.
+type HTTPError struct {
+	StatusCode int
+	Body       string
+}
+
+func (e *HTTPError) Error() string { return fmt.Sprintf("mcp http %d: %s", e.StatusCode, e.Body) }
+
 // Client is a connection to one remote MCP server. New uses Streamable HTTP;
 // NewSSE uses the legacy GET /sse + POST /message transport.
 type Client struct {
@@ -723,7 +732,7 @@ func (c *Client) post(ctx context.Context, body rpcRequest, expectResp bool) (_ 
 		if resp.StatusCode == http.StatusNotFound {
 			expired = sid
 		}
-		return nil, expired, fmt.Errorf("mcp http %d: %s", resp.StatusCode, readSnippet(resp.Body))
+		return nil, expired, &HTTPError{StatusCode: resp.StatusCode, Body: readSnippet(resp.Body)}
 	}
 	if !expectResp {
 		return nil, "", nil // notification — no JSON-RPC body to parse

@@ -3,6 +3,7 @@ package server
 import (
 	"cmp"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -95,6 +96,66 @@ func (e *oasmError) Error() string {
 
 func (e *oasmError) transient() bool { return e.Code == "BUSY" || e.Code == "QUERY_TIMEOUT" }
 
+// oasmLocalError is a message written here. It holds no text of OASM, so it can be shown.
+type oasmLocalError string
+
+func (e oasmLocalError) Error() string { return string(e) }
+
+// oasmReadPermissions are the permissions of the read preset of an OASM API key.
+var oasmReadPermissions = []string{"asset.read", "target.read", "vulnerability.read", "project.read"}
+
+// oasmErrorText returns the message an API response may show for err. OASM, or a proxy before it,
+// can repeat the API key in an error, so none of its text is passed on: the message names the kind
+// of the error only, and an error of an unknown kind gets a general one.
+func oasmErrorText(err error) string {
+	var (
+		local    oasmLocalError
+		status   *mcphttp.HTTPError
+		reported *oasmError
+		cert     *tls.CertificateVerificationError
+		request  *url.Error
+		syntax   *json.SyntaxError
+		mismatch *json.UnmarshalTypeError
+	)
+	text := err.Error()
+	switch {
+	case errors.As(err, &local):
+		return string(local)
+	case errors.Is(err, context.Canceled):
+		return "the request to OASM was cancelled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "OASM did not answer in time"
+	case errors.As(err, &status):
+		switch status.StatusCode {
+		case http.StatusUnauthorized, http.StatusForbidden:
+			return fmt.Sprintf("OASM refused the API key (HTTP %d); enter a valid key with the read preset", status.StatusCode)
+		case http.StatusNotFound:
+			return "no MCP server answers at the MCP URL (HTTP 404); check its path"
+		}
+		return fmt.Sprintf("the OASM server answered with HTTP %d", status.StatusCode)
+	case errors.As(err, &cert):
+		return "the TLS certificate of the OASM server is not trusted"
+	case errors.As(err, &request):
+		return "could not connect to OASM; check the MCP URL and that the server is running"
+	case strings.Contains(text, "API key is no longer valid"):
+		return "OASM refused the API key; enter a valid key with the read preset"
+	case strings.Contains(text, "permission"):
+		for _, name := range oasmReadPermissions {
+			if strings.Contains(text, name) {
+				return fmt.Sprintf("the OASM API key lacks the %s permission; create a key with the read preset", name)
+			}
+		}
+		return "the OASM API key lacks a permission; create a key with the read preset"
+	case errors.As(err, &reported) && reported.transient():
+		return "OASM is busy or the query took too long; try again later"
+	case errors.As(err, &reported) && reported.Code == "INVALID_QUERY":
+		return "OASM refused the query; this version of OASM may not be supported"
+	case errors.As(err, &syntax), errors.As(err, &mismatch):
+		return "the answer of OASM is not valid; check that the MCP URL is right and this version of OASM is supported"
+	}
+	return "OASM reported an error; its text is not shown because it can contain the API key, see the log of OASM"
+}
+
 // parseOASMError reads the "error" member of a tool result: a string or an object.
 // It returns nil when there is none.
 func parseOASMError(raw json.RawMessage) error {
@@ -182,7 +243,7 @@ func oasmQueryOnce(ctx context.Context, c oasmCaller, args any) (*oasmQueryResul
 	}
 	res := out.Data[oasmQueryName]
 	if res == nil {
-		return nil, errors.New("OASM: the query returned no result")
+		return nil, oasmLocalError("OASM: the query returned no result")
 	}
 	if err := parseOASMError(res.Error); err != nil {
 		return nil, err
@@ -211,16 +272,16 @@ func oasmQueryAll(ctx context.Context, c oasmCaller, projectID string, query map
 			return nil, false, err
 		}
 		if len(res.Rows) == 0 && res.Truncated {
-			return nil, false, errors.New("OASM: a row is larger than the response limit")
+			return nil, false, oasmLocalError("OASM: a row is larger than the response limit")
 		}
 		if len(res.Rows) == 0 && res.NextCursor != "" {
-			return nil, false, errors.New("OASM: paging does not advance (empty page)")
+			return nil, false, oasmLocalError("OASM: paging does not advance (empty page)")
 		}
 		for _, row := range res.Rows {
 			size += len(row)
 		}
 		if size > oasmMaxBytes {
-			return nil, false, fmt.Errorf("OASM: the listing is larger than %d MiB", oasmMaxBytes>>20)
+			return nil, false, oasmLocalError(fmt.Sprintf("OASM: the listing is larger than %d MiB", oasmMaxBytes>>20))
 		}
 		rows = append(rows, res.Rows...)
 		if len(rows) > maxRows || (len(rows) == maxRows && res.NextCursor != "") {
@@ -230,7 +291,7 @@ func oasmQueryAll(ctx context.Context, c oasmCaller, projectID string, query map
 			return rows, false, nil
 		}
 		if seen[res.NextCursor] {
-			return nil, false, errors.New("OASM: paging does not advance (repeated cursor)")
+			return nil, false, oasmLocalError("OASM: paging does not advance (repeated cursor)")
 		}
 		seen[res.NextCursor] = true
 		cursor = res.NextCursor
@@ -275,13 +336,13 @@ func oasmAssetQueries(dimension, id string) map[string]map[string]any {
 func parseOASMURL(raw string) (*url.URL, error) {
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
-		return nil, errors.New("the MCP URL must be an absolute http or https URL")
+		return nil, oasmLocalError("the MCP URL must be an absolute http or https URL")
 	}
 	if u.User != nil {
-		return nil, errors.New("the MCP URL must not contain credentials")
+		return nil, oasmLocalError("the MCP URL must not contain credentials")
 	}
 	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-		return nil, errors.New("the MCP URL must not contain a query or a fragment; enter the key in the API key field")
+		return nil, oasmLocalError("the MCP URL must not contain a query or a fragment; enter the key in the API key field")
 	}
 	return u, nil
 }
@@ -310,13 +371,13 @@ func oasmOrigin(u *url.URL, projectID string) string {
 func (s *Server) oasmClient(ctx context.Context) (*mcphttp.Client, *url.URL, error) {
 	m, err := s.findMCPByName(oasmMCPName)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, oasmLocalError("failed to read the OASM data source: " + err.Error())
 	}
 	if m == nil || m.URL == "" || !envHasValue(m.Env) {
-		return nil, nil, errors.New("the OASM data source is not configured; enter its MCP URL and API key first")
+		return nil, nil, oasmLocalError("the OASM data source is not configured; enter its MCP URL and API key first")
 	}
 	if !m.Enabled {
-		return nil, nil, errors.New("the OASM data source is disabled; enable it first")
+		return nil, nil, oasmLocalError("the OASM data source is disabled; enable it first")
 	}
 	u, err := parseOASMURL(m.URL) // the MCP page can store any URL
 	if err != nil {
@@ -328,7 +389,7 @@ func (s *Server) oasmClient(ctx context.Context) (*mcphttp.Client, *url.URL, err
 
 func dialOASM(ctx context.Context, m *db.MCPServer) (*mcphttp.Client, error) {
 	if m.Transport != "http" {
-		return nil, fmt.Errorf("the MCP server %s uses the %s transport; the asset sync needs http", m.Name, m.Transport)
+		return nil, oasmLocalError(fmt.Sprintf("the MCP server %s uses the %s transport; the asset sync needs http", m.Name, m.Transport))
 	}
 	return mcphttp.New(ctx, m.Name, m.URL, jsonStrMap(m.Env), m.Insecure, m.TimeoutSeconds)
 }
@@ -381,7 +442,7 @@ func (s *Server) syncOASMStatus(w http.ResponseWriter, r *http.Request) {
 			perr = probeOASM(ctx, m)
 		}
 		if perr != nil {
-			resp["error"] = perr.Error()
+			resp["error"] = oasmErrorText(perr)
 		} else {
 			resp["reachable"] = true
 		}
@@ -453,7 +514,10 @@ func (s *Server) syncOASMDatasource(w http.ResponseWriter, r *http.Request) {
 	// Best effort: fills the tool cache. The status route reports a failing connection.
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	_ = s.discoverAndCacheMCP(ctx, m)
+	if err := s.discoverAndCacheMCP(ctx, m); err != nil {
+		// Replaces the raw error it stored, which the MCP page shows.
+		_ = pg.UpdateMCPHealth(id, false, oasmErrorText(err))
+	}
 	writeJSON(w, 200, map[string]any{"id": id, "enabled": m.Enabled})
 }
 
@@ -466,7 +530,7 @@ func (s *Server) oasmListClient(ctx context.Context, w http.ResponseWriter) *mcp
 	}
 	cl, _, err := s.oasmClient(ctx)
 	if err != nil {
-		writeErr(w, 502, err.Error())
+		writeErr(w, 502, oasmErrorText(err))
 		return nil
 	}
 	return cl
@@ -495,7 +559,7 @@ func (s *Server) syncOASMProjects(w http.ResponseWriter, r *http.Request) {
 		HasNextPage bool `json:"hasNextPage"`
 	}
 	if err := oasmCall(ctx, cl, "list_projects", args, &res); err != nil {
-		writeErr(w, 502, err.Error())
+		writeErr(w, 502, oasmErrorText(err))
 		return
 	}
 	projects := make([]map[string]any, 0, len(res.Data))
@@ -529,7 +593,7 @@ func (s *Server) syncOASMTargets(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := oasmQuery(ctx, cl, "", query)
 	if err != nil {
-		writeErr(w, 502, err.Error())
+		writeErr(w, 502, oasmErrorText(err))
 		return
 	}
 	if cursor != "" && res.NextCursor == cursor {
@@ -540,7 +604,7 @@ func (s *Server) syncOASMTargets(w http.ResponseWriter, r *http.Request) {
 	for _, raw := range res.Rows {
 		var t oasmTarget
 		if err := json.Unmarshal(raw, &t); err != nil {
-			writeErr(w, 502, "failed to parse the target list: "+err.Error())
+			writeErr(w, 502, "failed to parse the target list: "+oasmErrorText(err))
 			return
 		}
 		targets = append(targets, t)
@@ -619,7 +683,7 @@ func (s *Server) syncOASMRun(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	cl, source, err := s.oasmClient(ctx)
 	if err != nil {
-		writeErr(w, 502, err.Error())
+		writeErr(w, 502, oasmErrorText(err))
 		return
 	}
 	defer cl.Close()
@@ -686,7 +750,7 @@ func (o *oasmSync) stopped(ctx context.Context) bool {
 func fetchOASM[T any](ctx context.Context, o *oasmSync, what, id, projectID string, query map[string]any, maxRows int) (out []T, ok bool) {
 	rows, truncated, err := oasmQueryAll(ctx, o.c, projectID, query, maxRows)
 	if err != nil {
-		o.errs = append(o.errs, fmt.Sprintf("%s(%s) fetch failed: %v", what, id, err))
+		o.errs = append(o.errs, fmt.Sprintf("%s(%s) fetch failed: %s", what, id, oasmErrorText(err)))
 		return nil, false
 	}
 	if truncated {
@@ -696,7 +760,7 @@ func fetchOASM[T any](ctx context.Context, o *oasmSync, what, id, projectID stri
 	for _, raw := range rows {
 		var v T
 		if err := json.Unmarshal(raw, &v); err != nil {
-			o.errs = append(o.errs, fmt.Sprintf("%s(%s) parse failed: %v", what, id, err))
+			o.errs = append(o.errs, fmt.Sprintf("%s(%s) parse failed: %s", what, id, oasmErrorText(err)))
 			continue
 		}
 		out = append(out, v)
@@ -710,7 +774,7 @@ func (o *oasmSync) company(ctx context.Context, cs *db.CompanyStore, projectID, 
 		Name string `json:"name"`
 	}
 	if err := oasmCall(ctx, o.c, "inspect_project", map[string]any{"projectId": projectID}, &project); err != nil {
-		o.warnings = append(o.warnings, fmt.Sprintf("failed to fetch details of project %s: %v", projectID, err))
+		o.warnings = append(o.warnings, fmt.Sprintf("failed to fetch details of project %s: %s", projectID, oasmErrorText(err)))
 		return
 	}
 	name := strings.TrimSpace(project.Name)
