@@ -26,6 +26,9 @@ func TestBetterProofComesFromBoundExchanges(t *testing.T) {
 	invalidCORSProofOnSub := boundExchange("cp0s", "proof", "GET", "https://api.corp.test/api", 200)
 	repeated := proof
 	repeated.SnapshotID, repeated.Role = "r1", "baseline"
+	// An open stream bound twice: its messages are its body, and it has grown.
+	grown := repeated
+	grown.SnapshotID, grown.Snapshot.ID, grown.Snapshot.ReqHash = "r2", "r2", "h2"
 	both := []string{BetterProofTraffic, BetterControlTraffic}
 	for name, tc := range map[string]struct {
 		before, added []FindingTrafficBinding
@@ -55,6 +58,7 @@ func TestBetterProofComesFromBoundExchanges(t *testing.T) {
 		"callback acknowledgement":               {nil, []FindingTrafficBinding{boundExchange("x", "proof", "POST", "https://t.local/callback", 202)}, false, nil, 0},
 		"no usable URL":                          {nil, []FindingTrafficBinding{boundExchange("x", "proof", "GET", "://", 200)}, false, nil, 0},
 		"control repeats the proof":              {nil, []FindingTrafficBinding{proof, repeated}, false, both[:1], 1},
+		"control is the proof stream, grown":     {nil, []FindingTrafficBinding{proof, grown}, false, both[:1], 1},
 		"control of a host with no proof":        {nil, []FindingTrafficBinding{proof, boundExchange("x", "baseline", "GET", "https://api.corp.test/", 200)}, false, both[:1], 1},
 		"control without a response":             {[]FindingTrafficBinding{oldProof}, []FindingTrafficBinding{boundExchange("x", "baseline", "GET", "https://t.local/a", 0)}, false, nil, 0},
 		"CORS proof without CORS headers":        {nil, []FindingTrafficBinding{proof}, true, nil, 0},
@@ -85,11 +89,23 @@ func TestRepeatsProofComparesTheWholeRequest(t *testing.T) {
 		"head":   func(s *TrafficEvidenceSnapshot) { s.ReqHead = "other" },
 	} {
 		control := proof
-		control.Role = "baseline"
+		control.Role, control.Snapshot.SourceTrafficID = "baseline", "t-c"
 		change(&control.Snapshot)
 		if repeatsProof(control, []FindingTrafficBinding{proof, control}, false, hosts) {
 			t.Errorf("%s: a different request was called a repetition", name)
 		}
+	}
+	// Two unrelated bindings with empty SourceTrafficID must not match as duplicates (#2318).
+	emptyProof := boundExchange("ep", "proof", "GET", "https://t.local/a?id=1'", 200)
+	emptyProof.Snapshot.SourceTrafficID = ""
+	emptyControl := boundExchange("ec", "baseline", "GET", "https://t.local/a?id=1", 200)
+	emptyControl.Snapshot.SourceTrafficID = ""
+	if repeatsProof(emptyControl, []FindingTrafficBinding{emptyProof, emptyControl}, false, hosts) {
+		t.Fatal("distinct bindings with empty SourceTrafficID were treated as repeating the same proof")
+	}
+	better, added := betterProof(&FindingTraffic{}, &FindingTraffic{Bindings: []FindingTrafficBinding{emptyProof, emptyControl}}, false, hosts)
+	if !slices.Equal(better, []string{BetterProofTraffic, BetterControlTraffic}) || len(added) != 2 {
+		t.Fatalf("empty SourceTrafficID better=%v added=%d, want both and 2", better, len(added))
 	}
 }
 
