@@ -436,8 +436,45 @@ func TestLoginRacingPasswordChangeGetsOldVersion(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || out.Token == "" {
 		t.Fatalf("login token: %v body=%s", err, w.Body.String())
 	}
-	if s.sessionOK(out.Token) {
+	if s.sessionOK(t.Context(), out.Token) {
 		t.Fatal("a login that matched the old password got a token valid after the change")
+	}
+}
+
+// The console gives up on a slow logout and signs out anyway. The session must
+// be revoked all the same: nobody will ask again.
+func TestLogoutRevokesAfterClientLeaves(t *testing.T) {
+	s, login := sessionTestServer(t)
+	tok := login()
+	tx, err := s.m.pg.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(`LOCK TABLE user_sessions IN ACCESS EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	ctx, leave := context.WithCancel(t.Context())
+	defer leave()
+	w := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.authLogout(w, requestWithToken("POST", "/api/auth/logout", tok).WithContext(ctx))
+	}()
+	waitForPGLockWaiter(t, s.m.pg, "%FROM user_sessions s JOIN users u%")
+	leave()
+	select {
+	case <-done:
+	case <-time.After(200 * time.Millisecond): // it still waits for the lock, as it should
+	}
+	_ = tx.Rollback()
+	<-done
+	if w.Code != 204 {
+		t.Errorf("logout status = %d, want 204", w.Code)
+	}
+	if s.sessionOK(t.Context(), tok) {
+		t.Error("the session is still accepted")
 	}
 }
 
@@ -455,7 +492,7 @@ func TestSessionStoreErrorFailsClosed(t *testing.T) {
 	if got := protectedStatus(s, tok); got != 503 {
 		t.Errorf("store error: status %d, want 503", got)
 	}
-	if s.sessionOK(tok) {
+	if s.sessionOK(t.Context(), tok) {
 		t.Error("sessionOK accepted a token while the store failed")
 	}
 	if got := logoutStatus(s, tok); got != 503 {
@@ -468,7 +505,7 @@ func TestSessionStoreErrorFailsClosed(t *testing.T) {
 		t.Errorf("login on store error: status %d, want 503", w.Code)
 	}
 	// No store at all: a jti token is rejected.
-	if (&Server{jwtKey: s.jwtKey}).sessionOK(tok) {
+	if (&Server{jwtKey: s.jwtKey}).sessionOK(t.Context(), tok) {
 		t.Error("sessionOK accepted a jti token without a session store")
 	}
 }
@@ -483,7 +520,7 @@ func TestSessionReadsAndTouchesLimited(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 5 {
-		if !s.sessionOK(tok) {
+		if !s.sessionOK(t.Context(), tok) {
 			t.Fatal("session rejected")
 		}
 	}
@@ -527,14 +564,14 @@ func TestSessionRevokedElsewhereSeenAfterRecheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !s.sessionOK(tok) {
+	if !s.sessionOK(t.Context(), tok) {
 		t.Fatal("session rejected")
 	}
 	if _, err := store.RevokeSession(tokenJTI(t, s, tok)); err != nil {
 		t.Fatal(err)
 	}
 	expireCacheEntries(s) // as if sessionRecheck had passed
-	if s.sessionOK(tok) {
+	if s.sessionOK(t.Context(), tok) {
 		t.Error("a session revoked by another process is still accepted after sessionRecheck")
 	}
 }
@@ -562,7 +599,7 @@ func TestLogoutDuringCheckNotCached(t *testing.T) {
 		t.Fatal(err)
 	}
 	jti := tokenJTI(t, s, tok)
-	if !s.sessionOK(tok) {
+	if !s.sessionOK(t.Context(), tok) {
 		t.Fatal("session rejected")
 	}
 	expireCacheEntries(s)
@@ -576,7 +613,7 @@ func TestLogoutDuringCheckNotCached(t *testing.T) {
 			s.sessCache.revoked(id)
 		})
 	}
-	s.sessionOK(tok) // may answer true: it read the row before the revocation
+	s.sessionOK(t.Context(), tok) // may answer true: it read the row before the revocation
 	store.onGet = nil
 	if _, touches := store.counts(); touches != 1 {
 		t.Fatalf("touches = %d, want 1: the second check must not touch", touches)
@@ -584,7 +621,7 @@ func TestLogoutDuringCheckNotCached(t *testing.T) {
 	if _, ok := s.sessCache.fresh(jti, artexUsername, time.Now()); ok {
 		t.Fatal("a session revoked during the check was cached")
 	}
-	if s.sessionOK(tok) {
+	if s.sessionOK(t.Context(), tok) {
 		t.Error("a session revoked during an earlier check is accepted")
 	}
 }
@@ -605,7 +642,7 @@ func TestSessionRevokedBeforeTouchRejected(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	if s.sessionOK(tok) {
+	if s.sessionOK(t.Context(), tok) {
 		t.Error("a session revoked between the read and the touch is accepted")
 	}
 	store.onGet = nil
@@ -690,7 +727,7 @@ func TestLegacyTokenShape(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := s.sessionOK(tok); got != c.ok {
+		if got := s.sessionOK(t.Context(), tok); got != c.ok {
 			t.Errorf("%s: accepted=%v, want %v", name, got, c.ok)
 		}
 	}
@@ -1040,8 +1077,8 @@ func TestLoginChecksUsersRow(t *testing.T) {
 		}
 		tok := tokenOf(t, w)
 		claims, _ := parseSessionJWT(tok, s.jwtKey)
-		if claims.Subject != "Alice" || !s.sessionOK(tok) {
-			t.Errorf("login as %q: sub=%q accepted=%v, want the stored name Alice", name, claims.Subject, s.sessionOK(tok))
+		if claims.Subject != "Alice" || !s.sessionOK(t.Context(), tok) {
+			t.Errorf("login as %q: sub=%q accepted=%v, want the stored name Alice", name, claims.Subject, s.sessionOK(t.Context(), tok))
 		}
 		if row, _ := store.GetSession(t.Context(), claims.ID); row == nil || row.UserID != alice.ID {
 			t.Errorf("login as %q: session row %+v, want user %d", name, row, alice.ID)

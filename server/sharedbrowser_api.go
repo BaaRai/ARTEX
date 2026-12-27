@@ -184,7 +184,7 @@ func (s *Server) browserStream(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprintf(w, "data: %s\n\n", ev)
 			flusher.Flush()
 		case <-ping.C:
-			if !s.sessionOK(tok) {
+			if !s.sessionOK(ctx, tok) {
 				return
 			}
 			fmt.Fprint(w, ": ping\n\n")

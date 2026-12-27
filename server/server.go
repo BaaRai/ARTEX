@@ -4431,10 +4431,10 @@ func (s *Server) streamLogsFrom(w http.ResponseWriter, r *http.Request, sink *lo
 			lines, cursor := sink.readWindow(since, tail, batch)
 			if len(lines) == 0 {
 				// A wake-up already covered by replay still checks for logout.
-				return s.sessionOK(tok)
+				return s.sessionOK(ctx, tok)
 			}
 			for _, l := range lines {
-				if ctx.Err() != nil || s.ctx.Err() != nil || !s.sessionOK(tok) {
+				if ctx.Err() != nil || s.ctx.Err() != nil || !s.sessionOK(ctx, tok) {
 					return false
 				}
 				b, _ := json.Marshal(l)
@@ -4469,7 +4469,7 @@ func (s *Server) streamLogsFrom(w http.ResponseWriter, r *http.Request, sink *lo
 				return
 			}
 		case <-ping.C:
-			if !s.sessionOK(tok) {
+			if !s.sessionOK(ctx, tok) {
 				return
 			}
 			fmt.Fprint(w, ": ping\n\n")
@@ -4565,7 +4565,7 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, a := range items {
-			if ctx.Err() != nil || s.ctx.Err() != nil || !s.sessionOK(tok) {
+			if ctx.Err() != nil || s.ctx.Err() != nil || !s.sessionOK(ctx, tok) {
 				return
 			}
 			if sendSSE(a) != nil {
@@ -4590,7 +4590,7 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 		case <-s.ctx.Done():
 			return // http.Server.Shutdown waits for this handler
 		case a, ok := <-ch:
-			if !ok || !s.sessionOK(tok) {
+			if !ok || !s.sessionOK(ctx, tok) {
 				return
 			}
 			if a.ID <= since {
@@ -4604,7 +4604,7 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case <-ping.C:
-			if !s.sessionOK(tok) {
+			if !s.sessionOK(ctx, tok) {
 				return
 			}
 			fmt.Fprint(w, ": ping\n\n")

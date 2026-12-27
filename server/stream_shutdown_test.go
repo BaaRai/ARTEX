@@ -222,6 +222,17 @@ func TestBlockedSideQueryDoesNotBlockShutdown(t *testing.T) {
 // (requireAuth) and the ones that repeat while it runs. The read waits for a table lock,
 // the last_seen_at update for a row lock.
 func TestBlockedSessionCheckEndsWithServer(t *testing.T) {
+	testBlockedSessionCheckEnds(t, func(stop, _ context.CancelFunc) { stop() })
+}
+
+// The server can stay up for days, so the check must not wait for a client that left.
+func TestBlockedSessionCheckEndsWithClient(t *testing.T) {
+	testBlockedSessionCheckEnds(t, func(_, leave context.CancelFunc) { leave() })
+}
+
+// testBlockedSessionCheckEnds calls end while each session check waits for a lock. The
+// handler must return before the lock is released, and the session must stay valid.
+func testBlockedSessionCheckEnds(t *testing.T, end func(stop, leave context.CancelFunc)) {
 	s, login := sessionTestServer(t)
 	s.engine = NewEngine(s.m)
 	task, err := s.m.CreateTask("blocked session check", "goal", nil, 0, 0)
@@ -253,7 +264,10 @@ func TestBlockedSessionCheckEndsWithServer(t *testing.T) {
 				ctx, stop := context.WithCancel(t.Context())
 				defer stop()
 				s.ctx = ctx
+				reqCtx, leave := context.WithCancel(t.Context())
+				defer leave()
 				s.sessCache.revokedAll() // the next check reads and updates the row
+				sessionErrLogAt.Store(0) // the next store failure is logged
 				tx, err := s.m.pg.BeginTx(t.Context(), nil)
 				if err != nil {
 					t.Fatal(err)
@@ -261,12 +275,13 @@ func TestBlockedSessionCheckEndsWithServer(t *testing.T) {
 				if _, err := tx.Exec(lock.query); err != nil {
 					t.Fatal(err)
 				}
-				req := withPrincipal(requestWithToken("GET", "/api/stream?task="+task.ID, tok), Principal{})
+				req := withPrincipal(requestWithToken("GET", "/api/stream?task="+task.ID, tok).WithContext(reqCtx), Principal{})
 				req.SetPathValue("requestID", id)
+				w := httptest.NewRecorder()
 				done := make(chan struct{})
 				go func() {
 					defer close(done)
-					c.h.ServeHTTP(httptest.NewRecorder(), req)
+					c.h.ServeHTTP(w, req)
 				}()
 				defer func() { // a failing run must end too
 					stop()
@@ -274,11 +289,22 @@ func TestBlockedSessionCheckEndsWithServer(t *testing.T) {
 					<-done
 				}()
 				waitForPGLockWaiter(t, s.m.pg, lock.waiter)
-				stop()
+				end(stop, leave)
 				select {
 				case <-done:
 				case <-time.After(2 * time.Second):
-					t.Error("the handler still waits for the lock after the server stopped")
+					t.Error("the handler still waits for the lock")
+				}
+				_ = tx.Rollback()
+				<-done
+				if w.Code == 401 { // the console signs out on a 401
+					t.Error("the cancelled check answered 401")
+				}
+				if sessionErrLogAt.Load() != 0 {
+					t.Error("the cancelled check was logged as a store failure")
+				}
+				if !s.sessionOK(t.Context(), tok) {
+					t.Error("the session is no longer accepted")
 				}
 			})
 		}
