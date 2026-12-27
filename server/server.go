@@ -2693,10 +2693,10 @@ func maskIPv4PrefixedHosts(text string) string {
 	return string(masked)
 }
 
-// taskText is the text of a task that its target is read from. The line break
+// taskText is the text of a task that its target is read from. The blank line
 // ends a sentence or a list at the end of the description.
 func taskText(description, goal string) string {
-	return description + "\n" + goal
+	return description + "\n\n" + goal
 }
 
 // parseTarget extracts a target (scheme, host, port) from free text, supporting
@@ -2731,16 +2731,26 @@ var (
 	// Group 1 negates the exclusion ("do not exclude ", "without excluding "), which
 	// then excludes nothing; so may a Thai or Chinese word directly before it.
 	// Group 2 is "use": not using a page means not using its host.
-	reExcludedTarget = regexp.MustCompile(`(?i)(\b(?:no|none|nothing|not|never|cannot|dont|\w+n['’]t|avoid|skip|without|except)\s+(?:(?:is|are|to|be|ever)\s+)?|[\p{Thai}\p{Han}]\s*)?\b(?:(?:not|never|don['’]t)(?:\s+(?:(use)|test|target|touch|scan|attack|assess|visit|access|include))?|except|exclud\w*|avoid|skip|without|out[ -]of[ -]scope)(?:\s+(?:the|host|domain|site|url|testing|touching|scanning))*\s*:?\s*(?:[-*•]\s+)?(?:\*\.)?$`)
+	reExcludedTarget = regexp.MustCompile(`(?i)(\b(?:no|none|nothing|not|never|cannot|dont|\w+n['’]t|avoid|skip|without|except)\s+(?:(?:is|are|to|be|ever)\s+)?|[\p{Thai}\p{Han}]\s*)?\b(?:(?:not|never|don['’]t)(?:\s+(?:(use)|test|target|touch|scan|attack|assess|visit|access|include))?|except|exclud\w*|avoid|skip|without|out[ -]of[ -]scope)(?:\s+(?:the|host|domain|site|url|testing|touching|scanning))*\s*:?\s*(?:(?:[-*•]|\d{1,3}[.)])\s+)?(?:\*\.)?$`)
 	// reExcludedBefore matches text that starts by excluding the name before it:
-	// " is out of scope", " (excluded)".
-	reExcludedBefore = regexp.MustCompile(`(?i)^(?:\s+(?:is|are)(?:\s+(?:both|all))?\s+(?:out[ -]of[ -]scope|excluded)\b|\s*[(–-]*\s*(?:out[ -]of[ -]scope|excluded)\s*(?:[).,;!\n]|$))`)
+	// " is out of scope", " (excluded)". Without a verb it has to stand on the same
+	// line: on the next one it is the heading of what follows. Group 1 is "is",
+	// group 2 the mark that ties it to the one name before it.
+	reExcludedBefore = regexp.MustCompile(`(?i)^(?:\s+(?:(is)|are)(?:\s+(?:both|all))?\s+(?:out[ -]of[ -]scope|excluded)\b|[ \t]*([(–-]*)[ \t]*(?:out[ -]of[ -]scope|excluded)[ \t]*(?:[).,;!\r\n]|$))`)
 	// reExclusionEnd matches what may follow an excluded name. Anything else limits
 	// a part or an action: "do not test example.com/admin", "... at night".
 	reExclusionEnd = regexp.MustCompile(`(?i)^(?:[,;:!)]|\.?\s*$|\.\s|\s*\n|\s+[&-]|\s+(?:and|or|but|then|test|use|target)\b)`)
 	// reListJoin matches the text between two names of one list. The first may have
-	// a path, and each may have its own line with a bullet.
-	reListJoin = regexp.MustCompile(`(?i)^(?:/(?:[^\s,;]*[^\s,;.])?)?(?:[ \t]*,)?(?:\s*\n\s*[-*•]|\s*\b(?:and|or)\b|\s*&)?[ \t]*(?:\*\.)?$`)
+	// a path. A comma may end the line, anything else ends the list there.
+	reListJoin = regexp.MustCompile(`(?i)^(?:/(?:[^\s,;]*[^\s,;.])?)?(?:[ \t]*,(?:[ \t]*\r?\n)?)?(?:\s*\b(?:and|or)\b|\s*&)?[ \t]*(?:\*\.)?$`)
+	// reBulletJoin and reLineJoin match the text between two names below a heading.
+	reBulletJoin = regexp.MustCompile(`^(?:/\S*)?[ \t]*,?\s*\n\s*(?:[-*•]|\d{1,3}[.)])[ \t]*(?:\*\.)?$`)
+	reLineJoin   = regexp.MustCompile(`^(?:/\S*)?[ \t]*\r?\n[ \t]*(?:\*\.)?$`)
+	reBullet     = regexp.MustCompile(`^[ \t]*(?:[-*•]|\d{1,3}[.)])[ \t]*$`)
+	// reAndJoin matches a list that goes on with "and".
+	reAndJoin = regexp.MustCompile(`(?i)(?:\b(?:and|or)\b|&)[ \t]*$`)
+	// reTestVerb matches text that ends by asking to test the next name.
+	reTestVerb = regexp.MustCompile(`(?i)\b(?:test|audit|assess|scan|pentest|check|review|targets?)(?:\s+(?:the|host|domain|site|url))*\s*:?\s*$`)
 	// reLocatedAt matches the text between a name and the URL it is served from:
 	// "login.do at http://...", "example.com staging, hosted on https://...".
 	reLocatedAt = regexp.MustCompile(`(?i)^(?:\s+\w+){0,2}(?:,\s+(?:hosted|served|running|deployed|available))?\s+(?:at|on)\s+$`)
@@ -2838,9 +2848,14 @@ func readHostMentions(text string, hosts ...string) (h hostMentions, masked stri
 		return inside
 	})
 	var prev hostMention
+	heading := false // the names follow a line such as "Out of scope:"
 	for i := range h {
 		m := &h[i]
 		gap, after := text[prev.end:m.start], text[m.end:]
+		sameClause := lastClause(gap) == gap
+		if i > 0 { // "a.example.com is out of scope" does not speak of the next name
+			gap = gap[len(reExcludedBefore.FindString(gap)):]
+		}
 		m.intro = lastClause(gap)
 		m.wildcard = m.wildcard || strings.HasSuffix(gap, "*.")
 		m.others = reOtherHosts.MatchString(m.intro)
@@ -2852,23 +2867,41 @@ func readHostMentions(text string, hosts ...string) (h hostMentions, masked stri
 		}
 		gap, after = trimQuotes(gap, after)
 		cue := reExcludedTarget.FindStringSubmatchIndex(gap)
-		m.listed = cue != nil && cue[2] < 0 || prev.listed && reListJoin.MatchString(gap)
-		m.negated = m.listed || reNegation.MatchString(m.intro) || prev.negated && m.intro == gap
+		if cue != nil {
+			heading = strings.Contains(gap[cue[0]:], "\n")
+		}
+		m.listed = cue != nil && cue[2] < 0 || prev.listed && (reListJoin.MatchString(gap) || heading && (reBulletJoin.MatchString(gap) || reLineJoin.MatchString(gap)))
+		m.negated = m.listed || reNegation.MatchString(m.intro) || prev.negated && sameClause
 		if cue != nil && cue[4] >= 0 { // "do not use" a page
 			m.path, after = false, after[len(extractURLPathSuffix(after)):]
 		}
 		m.excluded = m.listed && !m.path && reExclusionEnd.MatchString(after)
 		prev = *m
 	}
-	// "a.example.com and b.example.com are out of scope"
+	// "a.example.com, b.example.com and c.example.com are out of scope". The list
+	// goes back to the start of its line, and to a name that is to be tested.
 	next := hostMention{start: len(text)}
+	var back, plural, lines bool // the list goes on; over commas; over lines
 	for i := len(h) - 1; i >= 0; i-- {
 		m := &h[i]
-		gap, _ := trimQuotes(text[m.end:next.start], "")
-		if reExcludedBefore.MatchString(gap) || next.listed && reListJoin.MatchString(gap) {
-			m.listed, m.negated, m.excluded = true, true, m.excluded || !m.path
-		}
+		raw := text[m.end:next.start]
 		next = *m
+		gap, _ := trimQuotes(raw, "")
+		if cue := reExcludedBefore.FindStringSubmatchIndex(gap); cue != nil {
+			back = cue[4] < 0 || cue[4] == cue[5]
+			plural = cue[2] < 0
+			lead := gap[:len(gap)-len(strings.TrimLeft(gap, " \t\r\n"))]
+			lines = plural && strings.Contains(lead, "\n") // "- a\n- b\nare out of scope"
+		} else {
+			plural = plural || reAndJoin.MatchString(gap)
+			sameLine := !strings.Contains(raw, "\n") && reListJoin.MatchString(gap) && (m.negated || !reTestVerb.MatchString(m.intro))
+			bullets := lines && strings.Count(raw, "\n") == 1 && reBulletJoin.MatchString(gap) && reBullet.MatchString(m.intro)
+			back = back && plural && (sameLine || bullets)
+			if !back {
+				continue
+			}
+		}
+		m.listed, m.negated, m.excluded = true, true, m.excluded || !m.path
 	}
 	return h, masked
 }

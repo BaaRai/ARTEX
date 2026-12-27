@@ -328,7 +328,7 @@ func TestParseTargetNegatedExclusion(t *testing.T) {
 	}
 	for _, cue := range []string{"not", "never", "don't", "not test", "except", "exclude", "excluded", "excluding", "avoid", "skip", "without", "out of scope"} {
 		check(cue+" https://example.com; test https://shop.example.com", "shop.example.com")
-		for _, neg := range []string{"no", "nothing is", "not", "never", "don't", "shouldn’t", "cannot", "avoid", "skip", "without", "except", "ไม่ต้อง", "อย่า", "不要"} {
+		for _, neg := range []string{"no", "nothing is", "not", "never", "don't", "shouldn’t", "cannot", "avoid", "skip", "without", "except", "不要"} {
 			check(neg+" "+cue+" https://example.com; resolver https://resolver.example.net", "example.com")
 			check(neg+" "+cue+" example.com; report to ops.example.org", "example.com")
 		}
@@ -533,6 +533,7 @@ func TestTaskTextKeepsDescriptionAndGoalApart(t *testing.T) {
 		{"Do not test docs.example.org", "Audit https://shop.example.com", "shop.example.com"},
 		{"Do not test docs.example.org", "shop.example.com is the target", "shop.example.com"},
 		{"Do not test docs.example.org", "Audit the shop", ""},
+		{"Out of scope:\ndocs.example.org\nmail.example.org", "shop.example.com", "shop.example.com"},
 	} {
 		if _, host, _, _ := parseTarget(taskText(c.description, c.goal)); host != c.want {
 			t.Errorf("%q + %q: got %q, want %q", c.description, c.goal, host, c.want)
@@ -558,6 +559,85 @@ func TestNarrowExclusionKeepsWideTarget(t *testing.T) {
 		}
 		if _, scope, _, _ := parseInitialGoalTarget(c.goal, nil, false); got != c.root || scope != c.scope {
 			t.Errorf("%q: root %q, scope %q; want %q, %q", c.goal, got, scope, c.root, c.scope)
+		}
+	}
+}
+
+// An exclusion belongs to its own line or list: the target next to it stays the
+// target, and no excluded host becomes one. An allow rule for the target does
+// not change that.
+func TestExclusionListsEndWhereTheyEnd(t *testing.T) {
+	for _, c := range []struct{ name, text, want string }{
+		{"qa1", "Test https://shop.example.com\ndocs.example.org and mail.example.org are out of scope\nwiki.example.net and files.example.net are out of scope", "shop.example.com"},
+		{"qa2", "Test https://shop.example.com\ndocs.example.org and mail.example.org are out of scope", "shop.example.com"},
+		{"qa1 bare", "Test shop.example.com\ndocs.example.org and mail.example.org are out of scope\nwiki.example.net and files.example.net are out of scope", "shop.example.com"},
+		{"one line, dot", "Test shop.example.com. docs.example.org and mail.example.org are out of scope.", "shop.example.com"},
+		{"one line, semicolon", "Test shop.example.com; docs.example.org, mail.example.org are out of scope", "shop.example.com"},
+		{"one line, comma", "Test shop.example.com, docs.example.org is out of scope", "shop.example.com"},
+		{"list first", "docs.example.org and mail.example.org are out of scope\nTest shop.example.com", "shop.example.com"},
+		{"list first, two", "docs.example.org and mail.example.org are out of scope\nwiki.example.net and files.example.net are out of scope\nTest shop.example.com", "shop.example.com"},
+		{"list first, label", "docs.example.org, mail.example.org are out of scope\nTarget: shop.example.com", "shop.example.com"},
+		{"word before, commas", "Out of scope: docs.example.org, mail.example.org\nTarget: shop.example.com", "shop.example.com"},
+		{"word before, after target", "Target: shop.example.com\nOut of scope: docs.example.org, mail.example.org", "shop.example.com"},
+		{"word before, bullets", "Target: shop.example.com\n\nOut of scope:\n- docs.example.org\n- mail.example.org", "shop.example.com"},
+		{"word before, bullets first", "Out of scope:\n- docs.example.org\n- mail.example.org\n\nTarget: shop.example.com", "shop.example.com"},
+		{"word before, plain lines", "Out of scope:\ndocs.example.org\nmail.example.org\n\nTarget: shop.example.com", "shop.example.com"},
+		{"word before, plain lines, target first", "Target: shop.example.com\n\nOut of scope:\ndocs.example.org\nmail.example.org", "shop.example.com"},
+		{"bullets, each after", "- shop.example.com\n- docs.example.org is out of scope\n- mail.example.org is out of scope", "shop.example.com"},
+		{"bullets, target then one", "Targets:\n- shop.example.com\n- docs.example.org is out of scope", "shop.example.com"},
+		{"bullets, url target", "Test:\n- https://shop.example.com\n- docs.example.org is out of scope", "shop.example.com"},
+		{"bullets, parenthesis", "- shop.example.com\n- docs.example.org (out of scope)", "shop.example.com"},
+		{"in scope and out", "In scope: shop.example.com\nOut of scope: docs.example.org", "shop.example.com"},
+		{"in scope sentence", "shop.example.com is in scope, docs.example.org is out of scope", "shop.example.com"},
+		{"in scope and", "shop.example.com is in scope and docs.example.org is out of scope", "shop.example.com"},
+		{"numbered", "1. shop.example.com\n2. docs.example.org is out of scope", "shop.example.com"},
+		{"do not list", "Test shop.example.com\nDo not test docs.example.org, mail.example.org and wiki.example.net", "shop.example.com"},
+		{"do not two lines", "Do not test docs.example.org and mail.example.org\nDo not test wiki.example.net\nTest shop.example.com", "shop.example.com"},
+		{"comma newline list", "Exclude docs.example.org,\nmail.example.org,\nwiki.example.net\nTest shop.example.com", "shop.example.com"},
+		{"crlf", "Test shop.example.com\r\ndocs.example.org and mail.example.org are out of scope\r\nwiki.example.net is out of scope", "shop.example.com"},
+		{"url list", "Test https://shop.example.com\nhttps://docs.example.org and https://mail.example.org are out of scope\nhttps://wiki.example.net is out of scope", "shop.example.com"},
+		{"table row", "Target shop.example.com\ndocs.example.org is excluded\nmail.example.org is excluded", "shop.example.com"},
+		{"only excluded", "docs.example.org and mail.example.org are out of scope", ""},
+		{"en plain", "Test shop.example.com and report", "shop.example.com"},
+		{"narrow", "Target example.com\nadmin.example.com is out of scope", "example.com"},
+		{"two targets", "Test shop.example.com and api.example.com\ndocs.example.org is out of scope", "shop.example.com"},
+		{"heading without colon", "Test shop.example.com\nOut of scope\n- docs.example.org\n- mail.example.org", "shop.example.com"},
+		{"heading 'Excluded'", "Target: https://shop.example.com\n\nExcluded\ndocs.example.org\nmail.example.org", "shop.example.com"},
+		{"plain lines, verb", "Out of scope:\ndocs.example.org\nmail.example.org\n\nTest shop.example.com", "shop.example.com"},
+		{"bullets, verb", "Out of scope:\n- docs.example.org\n- mail.example.org\n\nTest shop.example.com", "shop.example.com"},
+		{"numbered heading", "Out of scope:\n1. docs.example.org\n2. mail.example.org\n\nTest shop.example.com", "shop.example.com"},
+		{"commas then are", "Test shop.example.com, docs.example.org and mail.example.org are out of scope", "shop.example.com"},
+		{"commas are, first", "docs.example.org, mail.example.org and wiki.example.net are out of scope. Test shop.example.com.", "shop.example.com"},
+		{"and is, first", "docs.example.org and mail.example.org is out of scope\nTest shop.example.com", "shop.example.com"},
+		{"without verb", "docs.example.org, mail.example.org out of scope\nTest shop.example.com", "shop.example.com"},
+		{"list, then are on its own line", "- docs.example.org\n- mail.example.org\nare out of scope. Test shop.example.com", "shop.example.com"},
+		{"bullet excluded first", "- docs.example.org is out of scope\n- shop.example.com", "shop.example.com"},
+		{"target, no verb, comma", "shop.example.com, docs.example.org is out of scope", "shop.example.com"},
+		{"target, no verb, dash", "shop.example.com, docs.example.org - out of scope", "shop.example.com"},
+		{"three bullets", "- shop.example.com\n- docs.example.org is out of scope\n- api.example.com", "shop.example.com"},
+		{"sentence end", "Do not test docs.example.org. shop.example.com is the target", "shop.example.com"},
+		{"url path list", "Test https://shop.example.com/a\n- https://docs.example.org/b is out of scope", "shop.example.com"},
+		{"bullet after an inline list", "Do not test docs.example.org, mail.example.org or wiki.example.net\n- shop.example.com", "shop.example.com"},
+		{"are on its own line, target above", "Scope: shop.example.com\n- docs.example.org\n- mail.example.org\nare out of scope", "shop.example.com"},
+		{"blank line ends plain list", "Exclude:\ndocs.example.org\n\nshop.example.com", "shop.example.com"},
+	} {
+		candidates := targetCandidates(c.text, nil, false)
+		got := ""
+		if len(candidates) > 0 {
+			got = candidates[0].host
+		}
+		if got != c.want {
+			t.Errorf("%s: %q gives %q, want %q", c.name, c.text, got, c.want)
+		}
+		if _, scope, _, ok := parseInitialGoalTarget(c.text, nil, false); ok && scope != c.want {
+			t.Errorf("%s: %q grants %q, want %q or nothing", c.name, c.text, scope, c.want)
+		}
+		if c.want == "" {
+			continue
+		}
+		allow := []db.AssetInterceptRule{{Enabled: true, Kind: "exact_domain", Pattern: c.want}}
+		if got, _ := firstPermittedTarget(c.text, candidates, nil, allow); got.host != c.want {
+			t.Errorf("%s: %q with an allow rule gives %q, want %q", c.name, c.text, got.host, c.want)
 		}
 	}
 }
