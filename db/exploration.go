@@ -948,6 +948,9 @@ func scanNode(sc interface{ Scan(...any) error }) (*Node, error) {
 		return nil, err
 	}
 	n.Payload = json.RawMessage(payload)
+	if n.Kind == KindIntent {
+		n.Payload = withoutIntentRecord(payload)
+	}
 	return &n, nil
 }
 
