@@ -217,14 +217,13 @@ function NavItem({ item, isItemActive, isSubItemActive, isSubmenuOpen }: NavItem
   );
 }
 
-// InterceptPendingBadge polls /api/intercept/pending every 5 s and shows a red
-// count badge when there are unresolved approval requests.
+// InterceptPendingBadge polls /api/intercept/pending/count every 5 s and shows
+// a count badge when there are unresolved approval requests.
 function InterceptPendingBadge() {
   const count =
     useQuery({
-      queryKey: queryKeys.interceptPending(),
-      queryFn: api.interceptPending,
-      select: (list) => list.length,
+      queryKey: queryKeys.interceptPendingCount(),
+      queryFn: api.interceptPendingCount,
       refetchInterval: 5000,
       ...POLL,
     }).data ?? 0;

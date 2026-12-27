@@ -54,6 +54,7 @@ export const queryKeys = {
   conversations: () => ["conversations"] as const,
   conversationTokens: () => ["conversationTokens"] as const,
   interceptPending: () => ["interceptPending"] as const,
+  interceptPendingCount: () => ["interceptPending", "count"] as const,
   tasks: (companyId: number | null = null) => ["tasks", companyId] as const,
   findings: (task?: string, company?: string) => ["findings", task, company] as const,
   stats: (task?: string) => ["stats", task] as const,
