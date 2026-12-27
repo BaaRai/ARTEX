@@ -370,6 +370,13 @@ func (s *Server) cleanupMirroredStopLocked(t *Task, pause bool, chatTurn, token 
 		t.dischargeMirroredStopCleanup(token)
 		return
 	}
+	// A task that has ended keeps no baselines, and this is the server-first
+	// path: the Resume handler mirrors persisted state before it gets here, so
+	// a task whose row is terminal while memory is not would otherwise keep its
+	// entries until bound eviction drops one of them by chance.
+	if isTerminalStatus(lifecycle.Status) {
+		s.forgetEndedTaskBaselines(t)
+	}
 	if err := s.engine.pause(t.ID, agent.AbortPersistedStop); err != nil {
 		// Keep the pending marker: the slot stays occupied while
 		// predecessor processes may still be alive, and the operator
@@ -545,4 +552,19 @@ func (s *Server) controlTasksBatch(w http.ResponseWriter, r *http.Request) {
 		items = append(items, item)
 	}
 	writeJSON(w, 200, map[string]any{"items": items})
+}
+
+// forgetEndedTaskBaselines drops a task's baselines from the shared stateful
+// guard. Baselines exist so that a task's own mutations pass the pre-mutation
+// gate, and the guard's bound is shared with the tasks still running, so an
+// ended task holding them is what makes eviction drop a running task's entries
+// by chance. Called from both terminal paths: the server-first mirror cleanup
+// and the sandbox release hook every ended task reaches.
+func (s *Server) forgetEndedTaskBaselines(t *Task) {
+	if s == nil || s.engine == nil || t == nil {
+		return
+	}
+	if sg := s.engine.statefulGuardForTask(t); sg != nil {
+		sg.ForgetTask(t.ID)
+	}
 }

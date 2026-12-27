@@ -224,14 +224,17 @@ func (s *Server) releaseFinishedTaskSandbox(taskID string) {
 	// (intercept.StatefulTargetGuard.ForgetTask). This is the terminal callback
 	// every ended task reaches, so it runs before the sandbox branch below,
 	// which returns at once outside required sandbox mode.
-	if e := s.engine; e != nil {
-		var t *Task
-		if s.m != nil {
-			t, _ = s.m.Task(taskID)
-		}
-		if sg := e.statefulGuardForTask(t); sg != nil {
-			sg.ForgetTask(taskID)
-		}
+	var t *Task
+	if s.m != nil {
+		t, _ = s.m.Task(taskID)
+	}
+	if t == nil {
+		// The task is gone from the manager, so the guard cannot ask its mode;
+		// a nil task is treated as not a ctf task, which is the case that has
+		// baselines to drop.
+		s.forgetEndedTaskBaselines(&Task{ID: taskID})
+	} else {
+		s.forgetEndedTaskBaselines(t)
 	}
 	if s.sandboxMode != sandbox.ModeRequired || s.sandboxClient == nil {
 		return
