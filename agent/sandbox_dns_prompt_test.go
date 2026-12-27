@@ -30,7 +30,8 @@ func TestSandboxDNSNoteInPentestPrompts(t *testing.T) {
 		body := build()
 		for _, want := range []string{
 			"dig, nslookup, host, getent, getaddrinfo",
-			"have no resolver and fail",
+			"have no resolver for DNS lookups and fail on them",
+			"localhost and 127.0.0.1 may still resolve from /etc/hosts",
 			"egress proxy resolves names",
 			"not evidence that a host is unreachable",
 			"do not record it as a blocked-target fact",

@@ -411,7 +411,7 @@ func workerTrafficBlock(recording bool) string {
 // sandboxDNSNote is the one wording of the sandbox DNS fact, shared by the
 // code-owned prompt block below, the planner egress-denials block and the
 // network_access tool description so the three never drift apart.
-const sandboxDNSNote = "DNS tools inside the sandbox (dig, nslookup, host, getent, getaddrinfo) have no resolver and fail (SERVFAIL, getent rc=2, gaierror); the task's egress proxy resolves names, so a local resolution failure is not evidence that a host is unreachable or missing: do not record it as a blocked-target fact. Test reachability with an HTTP request or another proxy-routed tool."
+const sandboxDNSNote = "DNS tools inside the sandbox (dig, nslookup, host, getent, getaddrinfo) have no resolver for DNS lookups and fail on them (SERVFAIL, getent rc=2, gaierror), though local entries such as localhost and 127.0.0.1 may still resolve from /etc/hosts; the task's egress proxy resolves names, so a local DNS resolution failure is not evidence that a host is unreachable or missing: do not record it as a blocked-target fact. Test reachability with an HTTP request or another proxy-routed tool."
 
 // sandboxDNSBlock is the code-owned, non-editable sandbox DNS note appended to
 // the worker, planner and main-agent prompts (and to execution chat agents
