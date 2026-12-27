@@ -186,9 +186,16 @@ done
 
 sym_out="$PWD/symlink-backups"
 ln -s "$perm_out" "$sym_out"
-if STAMP=20260102T040508Z bash scripts/backup.sh --output-dir "$sym_out" >log 2>&1; then
-  fail "backup accepted symlink output directory"
-fi
-[ ! -e "$perm_out/artex-db-20260102T040508Z.sql.gz" ] || fail "backup wrote through symlink output directory"
+for sym_arg in "$sym_out" "$sym_out/" "$sym_out///"; do
+  if STAMP=20260102T040508Z bash scripts/backup.sh --with-data --output-dir "$sym_arg" >log 2>&1; then
+    fail "backup accepted symlink output directory: $sym_arg"
+  fi
+  [ ! -e "$perm_out/artex-db-20260102T040508Z.sql.gz" ] || fail "backup wrote db dump through symlink output directory: $sym_arg"
+  [ ! -e "$perm_out/artex-data-20260102T040508Z.tar.gz" ] || fail "backup wrote data archive through symlink output directory: $sym_arg"
+done
+
+# A regular private directory with a trailing slash remains accepted.
+STAMP=20260102T040509Z bash scripts/backup.sh --output-dir "$perm_out/"
+[ -f "$perm_out/artex-db-20260102T040509Z.sql.gz" ] || fail "backup did not publish to real output dir with trailing slash"
 
 echo "ok: backup publication and rotation"

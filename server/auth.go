@@ -970,7 +970,7 @@ func (s *Server) loadPasswordVersion() {
 	var err error
 	for attempt := 1; attempt <= 3; attempt++ {
 		var movedNow bool
-		if movedNow, err = s.m.pg.MovePasswordSetting(s.passwordHashKey(), s.passwordVersionKey(), s.legacyRefusedKey(), artexUsername); movedNow {
+		if movedNow, err = s.m.pg.MovePasswordSetting(s.passwordHashKey(), s.passwordVersionKey(), s.legacyRefusedKey(), s.legacyCutoffKey(), artexUsername); movedNow {
 			moved = true
 			log.Printf("[auth] the %s password moved from the setting %s to the users table", artexUsername, s.passwordHashKey())
 		} else if errors.Is(err, db.ErrUserInvalid) {
@@ -1030,7 +1030,7 @@ func (s *Server) resolveLegacyPolicy(artex *db.User, moved, refused bool, cutoff
 		return true, time.Time{}, nil
 	}
 	now := time.Now().UTC()
-	if moved {
+	if moved && (!hasCutoff || cutoffRaw == "") {
 		cutoffUnix := strconv.FormatInt(now.Unix(), 10)
 		inserted, err := s.m.pg.InsertSettingIfAbsent(s.legacyCutoffKey(), cutoffUnix)
 		if err != nil {

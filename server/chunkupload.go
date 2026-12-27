@@ -34,11 +34,12 @@ const (
 	defaultUploadSessionTTL       = time.Hour
 )
 
-// Optional test hooks for deterministic chunk-upload finalize TOCTOU tests
-// (always nil in production).
+// Optional test hooks for deterministic chunk-upload finalize TOCTOU and
+// publication failure tests (always nil / io.Copy in production).
 var (
 	chunkBeforePinHook      func()
 	chunkBeforeFinalizeHook func()
+	chunkCopyFunc           = io.Copy
 )
 
 type uploadReceipt struct {
@@ -894,33 +895,160 @@ func (s *Server) chunkUploadCancel(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"cancelled": true})
 }
 
+func createExclusiveTempFile(parentRoot *os.Root, perm os.FileMode) (string, *os.File, os.FileInfo, error) {
+	var rnd [12]byte
+	for attempt := 0; attempt < 16; attempt++ {
+		if _, err := rand.Read(rnd[:]); err != nil {
+			return "", nil, nil, err
+		}
+		name := ".artex-upload-" + hex.EncodeToString(rnd[:]) + ".tmp"
+		f, err := parentRoot.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+		if errors.Is(err, os.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return "", nil, nil, err
+		}
+		fi, statErr := f.Stat()
+		if statErr != nil || !fi.Mode().IsRegular() || wsFileHasMultipleLinks(fi) {
+			_ = f.Close()
+			removeIfSameFile(parentRoot, name, fi)
+			if statErr != nil {
+				return "", nil, nil, statErr
+			}
+			return "", nil, nil, fmt.Errorf("refusing to write a non-regular or multiply-linked file")
+		}
+		return name, f, fi, nil
+	}
+	return "", nil, nil, fmt.Errorf("failed to allocate temporary upload file")
+}
+
 func copyAssembledToWorkspace(stageRoot *os.Root, assembledName string, parentRoot *os.Root, destName string) error {
+	if !validSingleSegment(assembledName) || !validSingleSegment(destName) {
+		return errPathEscape
+	}
 	src, err := stageRoot.Open(assembledName)
 	if err != nil {
 		return err
 	}
 	defer src.Close()
-	dst, created, err := wsOpenWriteTarget(parentRoot, destName)
+
+	parentInfo, err := parentRoot.Stat(".")
 	if err != nil {
 		return err
 	}
-	var createdInfo os.FileInfo
-	if created {
-		createdInfo, _ = dst.Stat()
+	if !parentInfo.IsDir() {
+		return fmt.Errorf("parent is not a directory")
 	}
-	_, copyErr := io.Copy(dst, src)
-	closeErr := dst.Close()
-	if copyErr != nil {
-		if created {
-			removeIfSameFile(parentRoot, destName, createdInfo)
-		}
-		return copyErr
+
+	before, lstatErr := parentRoot.Lstat(destName)
+	existed := lstatErr == nil
+	if lstatErr != nil && !errors.Is(lstatErr, os.ErrNotExist) {
+		return lstatErr
 	}
-	if closeErr != nil {
-		if created {
-			removeIfSameFile(parentRoot, destName, createdInfo)
+	var destMode os.FileMode
+	if existed {
+		if before.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to write through a symlink")
 		}
-		return closeErr
+		if before.IsDir() {
+			return errWorkspaceTargetIsDir
+		}
+		if !before.Mode().IsRegular() {
+			return fmt.Errorf("refusing to write a non-regular file")
+		}
+		if wsFileHasMultipleLinks(before) {
+			return errWorkspaceMultipleLinks
+		}
+		// Open without truncation to enforce destination write-permission
+		// checks and verify the inode matches before creating the replacement.
+		checkFile, openErr := parentRoot.OpenFile(destName, os.O_WRONLY, 0)
+		if openErr != nil {
+			return openErr
+		}
+		opened, statErr := checkFile.Stat()
+		_ = checkFile.Close()
+		if statErr != nil {
+			return statErr
+		}
+		if !opened.Mode().IsRegular() {
+			return fmt.Errorf("refusing to write a non-regular file")
+		}
+		if !os.SameFile(before, opened) {
+			return errWorkspaceTargetChanged
+		}
+		if wsFileHasMultipleLinks(opened) {
+			return errWorkspaceMultipleLinks
+		}
+		destMode = opened.Mode().Perm()
+	}
+
+	createPerm := os.FileMode(0o644)
+	if existed {
+		createPerm = 0o600
+	}
+	tmpName, tmpFile, tmpInfo, err := createExclusiveTempFile(parentRoot, createPerm)
+	if err != nil {
+		return err
+	}
+	cleanupTmp := func() {
+		removeIfSameFile(parentRoot, tmpName, tmpInfo)
+	}
+
+	if _, err := chunkCopyFunc(tmpFile, src); err != nil {
+		_ = tmpFile.Close()
+		cleanupTmp()
+		return err
+	}
+	if existed {
+		if err := tmpFile.Chmod(destMode); err != nil {
+			_ = tmpFile.Close()
+			cleanupTmp()
+			return err
+		}
+	}
+	if err := tmpFile.Close(); err != nil {
+		cleanupTmp()
+		return err
+	}
+
+	afterParent, err := parentRoot.Stat(".")
+	if err != nil {
+		cleanupTmp()
+		return err
+	}
+	if !os.SameFile(parentInfo, afterParent) {
+		cleanupTmp()
+		return errWorkspaceTargetChanged
+	}
+	cur, curErr := parentRoot.Lstat(destName)
+	if existed {
+		if curErr != nil {
+			cleanupTmp()
+			if errors.Is(curErr, os.ErrNotExist) {
+				return errWorkspaceTargetChanged
+			}
+			return curErr
+		}
+		if cur.Mode()&os.ModeSymlink != 0 || !cur.Mode().IsRegular() || !os.SameFile(before, cur) {
+			cleanupTmp()
+			return errWorkspaceTargetChanged
+		}
+		if wsFileHasMultipleLinks(cur) {
+			cleanupTmp()
+			return errWorkspaceMultipleLinks
+		}
+	} else if curErr == nil {
+		cleanupTmp()
+		return errWorkspaceTargetChanged
+	} else if !errors.Is(curErr, os.ErrNotExist) {
+		cleanupTmp()
+		return curErr
+	}
+
+	if err := parentRoot.Rename(tmpName, destName); err != nil {
+		cleanupTmp()
+		return err
 	}
 	_ = stageRoot.Remove(assembledName)
 	return nil

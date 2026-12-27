@@ -457,6 +457,9 @@ file_mode_octal() {
 ensure_private_output_dir() {
   local dir="$1"
   local mode
+  while [[ "$dir" != "/" && "$dir" == */ ]]; do
+    dir="${dir%/}"
+  done
   if [ -L "$dir" ]; then
     echo "refusing symlink output directory: $dir" >&2
     exit 1
@@ -486,6 +489,9 @@ ensure_private_output_dir() {
   fi
 }
 
+while [[ "$OUTPUT_DIR" != "/" && "$OUTPUT_DIR" == */ ]]; do
+  OUTPUT_DIR="${OUTPUT_DIR%/}"
+done
 ensure_private_output_dir "$OUTPUT_DIR"
 TS=$(date -u +%Y%m%dT%H%M%SZ)
 DB_OUT="$OUTPUT_DIR/artex-db-$TS.sql.gz"

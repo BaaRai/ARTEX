@@ -104,7 +104,8 @@ func TestChatUploadPostVerifyParentSwapCannotReachDeniedSubtree(t *testing.T) {
 		uploadsDir := filepath.Join(workDir, "sessions", sessionID, "uploads")
 
 		s := &Server{m: &Manager{dir: workDir}}
-		chatBeforeSaveHook = swapDirToSymlink(t, uploadsDir, filepath.Join("..", "..", "..", "traffic", "_ca"))
+		target := mustRelSymlinkTarget(t, uploadsDir, caDir)
+		chatBeforeSaveHook = swapDirToSymlink(t, uploadsDir, target)
 		t.Cleanup(func() { chatBeforeSaveHook = nil })
 
 		body, ctype := buildUploadMultipart(t, "file", "evil.pem", "EVIL_CA")
@@ -151,7 +152,8 @@ func TestChatUploadPostVerifyParentSwapCannotReachDeniedSubtree(t *testing.T) {
 
 		s := &Server{m: &Manager{dir: workDir}}
 		calls := 0
-		swap := swapDirToSymlink(t, uploadsDir, filepath.Join("..", "..", "..", "traffic", "_ca"))
+		target := mustRelSymlinkTarget(t, uploadsDir, caDir)
+		swap := swapDirToSymlink(t, uploadsDir, target)
 		chatBeforeSaveHook = func() {
 			calls++
 			if calls == 2 {
@@ -187,7 +189,8 @@ func TestChatUploadPostVerifyParentSwapCannotReachDeniedSubtree(t *testing.T) {
 		uploadsDir := filepath.Join(workDir, "sessions", sessionID, "uploads")
 
 		s := &Server{m: &Manager{dir: workDir}}
-		chatAfterPinHook = swapPinnedDirToSymlink(t, uploadsDir, filepath.Join("..", "..", "..", "traffic", "_ca"))
+		target := mustRelSymlinkTarget(t, uploadsDir, caDir)
+		chatAfterPinHook = swapPinnedDirToSymlink(t, uploadsDir, target)
 		t.Cleanup(func() { chatAfterPinHook = nil })
 
 		body, ctype := buildUploadMultipart(t, "file", "pinned.pem", "SHOULD_STAY_IN_UPLOADS")

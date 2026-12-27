@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,6 +19,7 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/traffic"
 )
 
@@ -41,8 +45,8 @@ func TestProbeHeadThenGetDrainsFingerprintRecordLimit(t *testing.T) {
 		return resp, nil
 	})}
 
-	if got := probeHeadThenGet(context.Background(), client, "http://target.example/login", 1); got != http.StatusOK {
-		t.Fatalf("probe status = %d, want %d", got, http.StatusOK)
+	if got, skipped := probeHeadThenGet(context.Background(), client, "http://target.example/login", 1); got != http.StatusOK || skipped != "" {
+		t.Fatalf("probe status = (%d, %q), want (%d, \"\")", got, skipped, http.StatusOK)
 	}
 	if body.read != traffic.FingerprintRecordBodyLimit {
 		t.Fatalf("fallback GET read %d bytes, want traffic recorder limit %d", body.read, traffic.FingerprintRecordBodyLimit)
@@ -78,14 +82,14 @@ func TestProbeHeadThenGetSlowDrainDoesNotStarveFollowingProbe(t *testing.T) {
 		}, nil
 	})}
 
-	if got := probeHeadThenGet(ctx, client, "http://target.example/login", 2); got != http.StatusOK {
-		t.Fatalf("slow fallback probe status = %d, want %d", got, http.StatusOK)
+	if got, skipped := probeHeadThenGet(ctx, client, "http://target.example/login", 2); got != http.StatusOK || skipped != "" {
+		t.Fatalf("slow fallback probe status = (%d, %q), want (%d, \"\")", got, skipped, http.StatusOK)
 	}
 	if got := slowBody.closeCalls.Load(); got != 1 {
 		t.Fatalf("slow fallback body Close calls = %d, want 1", got)
 	}
-	if got := probeHeadThenGet(ctx, client, "http://target.example/signup", 1); got != http.StatusNoContent {
-		t.Fatalf("following probe status = %d, want %d", got, http.StatusNoContent)
+	if got, skipped := probeHeadThenGet(ctx, client, "http://target.example/signup", 1); got != http.StatusNoContent || skipped != "" {
+		t.Fatalf("following probe status = (%d, %q), want (%d, \"\")", got, skipped, http.StatusNoContent)
 	}
 }
 
@@ -665,6 +669,141 @@ func TestFingerprintExtraProbesRespectPolicyUnit(t *testing.T) {
 	if !strings.Contains(desc, "/login:skipped by policy") || !strings.Contains(desc, "/docs:skipped by policy") || !strings.Contains(desc, "/signup:200") {
 		t.Fatalf("unexpected probe description: %q", desc)
 	}
+}
+
+func TestFingerprintExtraProbesDistinguishSandboxDNSFromPolicyDenial(t *testing.T) {
+	noGate := func(context.Context, string, string, ...string) intercept.TargetResult {
+		return intercept.TargetResult{}
+	}
+	failClient := &http.Client{Transport: fingerprintRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		t.Fatalf("unexpected HTTP request when sandbox pre-check failed: %s", req.URL)
+		return nil, nil
+	})}
+
+	t.Run("dns_lookup_failure_is_not_reported_as_policy_denial", func(t *testing.T) {
+		dnsPolicy := &sandbox.EgressPolicy{
+			Domains: []string{"app.example.com"},
+			Resolver: func(context.Context, string) ([]netip.Addr, error) {
+				return nil, errors.New("temporary dns failure")
+			},
+		}
+		probePaths, probeExists, probeSkipped := runFingerprintExtraProbes(context.Background(), failClient, "http://app.example.com", dnsPolicy, noGate)
+		if len(probePaths) != 0 || len(probeExists) != 0 {
+			t.Fatalf("expected fail-closed skip on DNS failure, got paths=%+v exists=%+v", probePaths, probeExists)
+		}
+		for _, p := range fingerprintExtraProbePaths {
+			reason := probeSkipped[p]
+			if !strings.Contains(reason, "dns") {
+				t.Fatalf("probeSkipped[%q] = %q, want DNS failure wording", p, reason)
+			}
+			if strings.Contains(reason, "by policy") {
+				t.Fatalf("probeSkipped[%q] = %q, must not misreport DNS failure as policy denial", p, reason)
+			}
+		}
+	})
+
+	t.Run("actual_sandbox_policy_denial_keeps_policy_wording", func(t *testing.T) {
+		denyPolicy := &sandbox.EgressPolicy{
+			Domains: []string{"allowed.example.com"},
+		}
+		probePaths, probeExists, probeSkipped := runFingerprintExtraProbes(context.Background(), failClient, "http://denied.example.com", denyPolicy, noGate)
+		if len(probePaths) != 0 || len(probeExists) != 0 {
+			t.Fatalf("expected fail-closed skip on sandbox denial, got paths=%+v exists=%+v", probePaths, probeExists)
+		}
+		for _, p := range fingerprintExtraProbePaths {
+			if got := probeSkipped[p]; got != "skipped by policy (sandbox)" {
+				t.Fatalf("probeSkipped[%q] = %q, want skipped by policy (sandbox)", p, got)
+			}
+		}
+	})
+}
+
+func TestFingerprintExtraProbesPropagatePolicyBlockedRedirects(t *testing.T) {
+	noGate := func(context.Context, string, string, ...string) intercept.TargetResult {
+		return intercept.TargetResult{}
+	}
+
+	t.Run("head_redirect_blocked_suppresses_get_and_records_skipped", func(t *testing.T) {
+		var mu sync.Mutex
+		methods := map[string][]string{}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			methods[r.URL.Path] = append(methods[r.URL.Path], r.Method)
+			mu.Unlock()
+			switch r.URL.Path {
+			case "/login":
+				http.Redirect(w, r, "/blocked-auth", http.StatusFound)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		client := srv.Client()
+		client.CheckRedirect = func(req *http.Request, _ []*http.Request) error {
+			if req.URL.Path == "/blocked-auth" {
+				return &fingerprintPolicyBlockError{
+					reason: "skipped by policy (" + intercept.TargetRuleBlocked + ")",
+					err:    fmt.Errorf("redirect gated (%s): blocked", intercept.TargetRuleBlocked),
+				}
+			}
+			return nil
+		}
+
+		probePaths, probeExists, probeSkipped := runFingerprintExtraProbes(context.Background(), client, srv.URL, nil, noGate)
+		mu.Lock()
+		defer mu.Unlock()
+		if len(methods["/login"]) != 1 || methods["/login"][0] != http.MethodHead {
+			t.Fatalf("expected only HEAD on /login after policy-blocked redirect, got %v", methods["/login"])
+		}
+		if len(methods["/blocked-auth"]) != 0 {
+			t.Fatalf("blocked redirect destination received traffic: %v", methods["/blocked-auth"])
+		}
+		if _, ok := probePaths["/login"]; ok {
+			t.Fatalf("policy-blocked /login redirect must not be recorded in probePaths: %+v", probePaths)
+		}
+		if _, ok := probeExists["/login"]; ok {
+			t.Fatalf("policy-blocked /login redirect must not be recorded in probeExists: %+v", probeExists)
+		}
+		if got := probeSkipped["/login"]; !strings.Contains(got, "skipped by policy") || !strings.Contains(got, intercept.TargetRuleBlocked) {
+			t.Fatalf("probeSkipped[/login] = %q, want skipped by policy (%s)", got, intercept.TargetRuleBlocked)
+		}
+	})
+
+	t.Run("fallback_get_redirect_blocked_records_skipped", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/login":
+				if r.Method == http.MethodHead {
+					w.WriteHeader(http.StatusMethodNotAllowed)
+					return
+				}
+				http.Redirect(w, r, "/blocked-get", http.StatusFound)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		client := srv.Client()
+		client.CheckRedirect = func(req *http.Request, _ []*http.Request) error {
+			if req.URL.Path == "/blocked-get" {
+				return fmt.Errorf("%w: blocked fallback GET redirect", errFingerprintPolicyBlocked)
+			}
+			return nil
+		}
+
+		probePaths, probeExists, probeSkipped := runFingerprintExtraProbes(context.Background(), client, srv.URL, nil, noGate)
+		if _, ok := probePaths["/login"]; ok {
+			t.Fatalf("policy-blocked fallback GET redirect must not be recorded in probePaths: %+v", probePaths)
+		}
+		if _, ok := probeExists["/login"]; ok {
+			t.Fatalf("policy-blocked fallback GET redirect must not be recorded in probeExists: %+v", probeExists)
+		}
+		if got := probeSkipped["/login"]; !strings.Contains(got, "skipped by policy") {
+			t.Fatalf("probeSkipped[/login] = %q, want skipped by policy", got)
+		}
+	})
 }
 
 func TestFingerprintExtraProbesRespectURLBlockRules(t *testing.T) {

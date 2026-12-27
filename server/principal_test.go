@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -628,6 +629,23 @@ func TestPrincipalRejectsNoJTITokenAfterRestart(t *testing.T) {
 			t.Fatalf("no-jti token past cutoff+jwtTTL accepted: %v", err)
 		}
 
+		// Recovery after a password migration whose subsequent reads failed:
+		// MovePasswordSetting persisted the cutoff in the migration transaction,
+		// so a later loadPasswordVersion with moved=false still recovers the
+		// active migration window instead of persisting refusal.
+		artexWithHash := *f.artex
+		artexWithHash.PasswordHash = "migrated-hash"
+		recoveryCutoff := now.Add(-time.Hour)
+		refused, gotCutoff, err := s.resolveLegacyPolicy(&artexWithHash, false, false, strconv.FormatInt(recoveryCutoff.Unix(), 10), true)
+		if err != nil || refused || !gotCutoff.Equal(recoveryCutoff.UTC()) {
+			t.Fatalf("resolveLegacyPolicy(recovery with persisted cutoff) = (%v, %v, %v), want (false, %v, nil)", refused, gotCutoff, err, recoveryCutoff.UTC())
+		}
+		s.sessCache.setLegacyPolicy(&artexWithHash, refused, gotCutoff)
+		preCutoffTok := signed(t, s.jwtKey, claimsFor(artexUsername, "", v, recoveryCutoff.Add(-time.Minute), recoveryCutoff.Add(jwtTTL-time.Minute)))
+		if w := getMe(s, "Bearer "+preCutoffTok); w.Code != 200 {
+			t.Fatalf("GET /api/me(pre-cutoff legacy token after recovery) = %d, want 200", w.Code)
+		}
+
 		// Valid jti-backed session succeeds and returns 401 after logout.
 		s.sessCache.refuseLegacy()
 		validTok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), f.artex, v)
@@ -707,6 +725,74 @@ func TestPrincipalRejectsNoJTITokenAfterRestart(t *testing.T) {
 		}
 		if w := getMe(upgraded, "Bearer "+tok); w.Code != 401 {
 			t.Fatalf("GET /api/me(after logout) = %d, want 401", w.Code)
+		}
+	})
+
+	t.Run("postgres_migration_recovery_keeps_cutoff", func(t *testing.T) {
+		m, err := NewManager(t.TempDir(), "")
+		if err != nil {
+			db.SkipPGUnavailable(t, err)
+		}
+		t.Cleanup(func() { _ = m.Close() })
+		t.Cleanup(clearArtexPassword(t, m))
+
+		stamp := time.Now().UnixNano()
+		s := &Server{
+			m:              m,
+			jwtKey:         []byte("0123456789abcdef0123456789abcdef"),
+			loginLimit:     newLoginLimiter(time.Now),
+			authHashKey:    fmt.Sprintf("test.migrate_recover_hash.%d", stamp),
+			authVersionKey: fmt.Sprintf("test.migrate_recover_version.%d", stamp),
+		}
+		t.Cleanup(func() {
+			_, _ = m.pg.Exec(`DELETE FROM settings WHERE key IN ($1, $2, $3, $4)`, s.authHashKey, s.authVersionKey, s.legacyRefusedKey(), s.legacyCutoffKey())
+		})
+
+		h, err := bcrypt.GenerateFromPassword([]byte("legacy-pass-12"), bcrypt.MinCost)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := m.pg.SetSetting(s.authHashKey, string(h)); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.pg.SetSetting(s.authVersionKey, "4"); err != nil {
+			t.Fatal(err)
+		}
+
+		// Simulate MovePasswordSetting committing while subsequent reads in the
+		// initial loadPasswordVersion fail: the next load runs with moved=false.
+		moved, err := m.pg.MovePasswordSetting(s.passwordHashKey(), s.passwordVersionKey(), s.legacyRefusedKey(), s.legacyCutoffKey(), artexUsername)
+		if err != nil || !moved {
+			t.Fatalf("MovePasswordSetting = (%v, %v), want (true, nil)", moved, err)
+		}
+		cutoffRaw, hasCutoff, err := m.pg.GetSetting(s.legacyCutoffKey())
+		if err != nil || !hasCutoff || cutoffRaw == "" {
+			t.Fatalf("cutoff not persisted in migration tx: raw=%q ok=%v err=%v", cutoffRaw, hasCutoff, err)
+		}
+
+		recovered := &Server{
+			m:              m,
+			jwtKey:         s.jwtKey,
+			authHashKey:    s.authHashKey,
+			authVersionKey: s.authVersionKey,
+		}
+		recovered.loadPasswordVersion()
+
+		if val, ok, err := m.pg.GetSetting(s.legacyRefusedKey()); err != nil || (ok && val == "1") {
+			t.Fatalf("recovery wrongly persisted legacy refusal: val=%q ok=%v err=%v", val, ok, err)
+		}
+		cutoffSec, err := strconv.ParseInt(cutoffRaw, 10, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cutoff := time.Unix(cutoffSec, 0).UTC()
+		preCutoff := signed(t, recovered.jwtKey, claimsFor(artexUsername, "", 4, cutoff.Add(-time.Minute), cutoff.Add(jwtTTL-time.Minute)))
+		if w := getMe(recovered, "Bearer "+preCutoff); w.Code != 200 {
+			t.Fatalf("pre-upgrade legacy token after migration recovery: status %d body=%s, want 200", w.Code, w.Body.String())
+		}
+		postCutoff := signed(t, recovered.jwtKey, claimsFor(artexUsername, "", 4, cutoff.Add(time.Minute), cutoff.Add(jwtTTL)))
+		if w := getMe(recovered, "Bearer "+postCutoff); w.Code != 401 {
+			t.Fatalf("post-cutoff legacy token after migration recovery: status %d body=%s, want 401", w.Code, w.Body.String())
 		}
 	})
 }

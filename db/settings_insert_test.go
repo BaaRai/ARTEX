@@ -3,6 +3,7 @@ package db
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -276,8 +277,9 @@ func TestMovePasswordSetting(t *testing.T) {
 	hashKey := fmt.Sprintf("test.move_hash.%d", stamp)
 	versionKey := fmt.Sprintf("test.move_version.%d", stamp)
 	legacyKey := fmt.Sprintf("test.move_legacy.%d", stamp)
+	cutoffKey := fmt.Sprintf("test.move_cutoff.%d", stamp)
 	t.Cleanup(func() {
-		_, _ = d.Exec(`DELETE FROM settings WHERE key IN ($1, $2, $3)`, hashKey, versionKey, legacyKey)
+		_, _ = d.Exec(`DELETE FROM settings WHERE key IN ($1, $2, $3, $4)`, hashKey, versionKey, legacyKey, cutoffKey)
 	})
 	setting := func(key string) (string, bool) {
 		t.Helper()
@@ -304,22 +306,26 @@ func TestMovePasswordSetting(t *testing.T) {
 		return s.RevokedAt != nil
 	}
 
-	if moved, err := d.MovePasswordSetting(hashKey, versionKey, legacyKey, u.Username); moved || err != nil {
+	if moved, err := d.MovePasswordSetting(hashKey, versionKey, legacyKey, cutoffKey, u.Username); moved || err != nil {
 		t.Fatalf("no setting: moved=%v err=%v", moved, err)
 	}
 	if err := d.SetSetting(hashKey, "first-hash"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.MovePasswordSetting(hashKey, versionKey, legacyKey, u.Username+"-missing"); !errors.Is(err, ErrUserInvalid) {
+	if _, err := d.MovePasswordSetting(hashKey, versionKey, legacyKey, cutoffKey, u.Username+"-missing"); !errors.Is(err, ErrUserInvalid) {
 		t.Fatalf("missing user: %v, want ErrUserInvalid", err)
 	}
 	if v, ok := setting(hashKey); !ok || v != "first-hash" {
 		t.Fatalf("setting after a failed move = %q, %v; want it kept", v, ok)
 	}
+	if v, ok := setting(cutoffKey); ok {
+		t.Fatalf("failed move must not persist cutoffKey: %q", v)
+	}
 
-	// Upgrade: the user has no hash yet. Nothing is signed out.
+	// Upgrade: the user has no hash yet. Nothing is signed out, and cutoffKey
+	// is persisted in the same transaction.
 	first := newSession(u.ID, "move-first")
-	if moved, err := d.MovePasswordSetting(hashKey, versionKey, legacyKey, strings.ToUpper(u.Username)); !moved || err != nil {
+	if moved, err := d.MovePasswordSetting(hashKey, versionKey, legacyKey, cutoffKey, strings.ToUpper(u.Username)); !moved || err != nil {
 		t.Fatalf("move: moved=%v err=%v", moved, err)
 	}
 	if got := userHash(t, d, u.ID); got != "first-hash" {
@@ -337,12 +343,23 @@ func TestMovePasswordSetting(t *testing.T) {
 	if v, ok := setting(legacyKey); ok {
 		t.Errorf("a first move set the legacy refusal to %q", v)
 	}
+	firstCutoff, ok := setting(cutoffKey)
+	if !ok {
+		t.Fatalf("a first move did not persist cutoffKey")
+	}
+	if sec, err := strconv.ParseInt(firstCutoff, 10, 64); err != nil || sec <= 0 {
+		t.Fatalf("invalid persisted cutoffKey = %q (err=%v)", firstCutoff, err)
+	}
 
-	// The same hash again (a copy of the moved setting): no change either.
+	// The same hash again (a copy of the moved setting): no change either, and
+	// the existing cutoff is preserved rather than overwritten.
+	if err := d.SetSetting(cutoffKey, "1700000000"); err != nil {
+		t.Fatal(err)
+	}
 	if err := d.SetSetting(hashKey, "first-hash"); err != nil {
 		t.Fatal(err)
 	}
-	if moved, err := d.MovePasswordSetting(hashKey, versionKey, legacyKey, u.Username); !moved || err != nil {
+	if moved, err := d.MovePasswordSetting(hashKey, versionKey, legacyKey, cutoffKey, u.Username); !moved || err != nil {
 		t.Fatalf("same hash: moved=%v err=%v", moved, err)
 	}
 	if _, ok := setting(versionKey); ok || revoked(first) {
@@ -351,6 +368,9 @@ func TestMovePasswordSetting(t *testing.T) {
 	if _, ok := setting(legacyKey); ok {
 		t.Error("moving the hash the user already has set the legacy refusal")
 	}
+	if v, ok := setting(cutoffKey); !ok || v != "1700000000" {
+		t.Errorf("cutoffKey overwritten on repeat move: got %q (ok=%v), want 1700000000", v, ok)
+	}
 
 	// A setting written after the move (an older reset-password.sh, or a
 	// rollback) replaces the user's hash like a password change.
@@ -358,7 +378,7 @@ func TestMovePasswordSetting(t *testing.T) {
 	if err := d.SetSetting(hashKey, "later-hash"); err != nil {
 		t.Fatal(err)
 	}
-	if moved, err := d.MovePasswordSetting(hashKey, versionKey, legacyKey, u.Username); !moved || err != nil {
+	if moved, err := d.MovePasswordSetting(hashKey, versionKey, legacyKey, cutoffKey, u.Username); !moved || err != nil {
 		t.Fatalf("move over a hash: moved=%v err=%v", moved, err)
 	}
 	if got := userHash(t, d, u.ID); got != "later-hash" {
@@ -377,7 +397,7 @@ func TestMovePasswordSetting(t *testing.T) {
 	if err := d.SetSetting(hashKey, ""); err != nil {
 		t.Fatal(err)
 	}
-	if moved, err := d.MovePasswordSetting(hashKey, versionKey, legacyKey, u.Username); moved || err != nil {
+	if moved, err := d.MovePasswordSetting(hashKey, versionKey, legacyKey, cutoffKey, u.Username); moved || err != nil {
 		t.Fatalf("empty setting: moved=%v err=%v", moved, err)
 	}
 	if _, ok := setting(hashKey); ok || userHash(t, d, u.ID) != "later-hash" {

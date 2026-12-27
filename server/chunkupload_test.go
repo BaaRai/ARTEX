@@ -7,12 +7,15 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -541,7 +544,8 @@ func TestChunkUploadFinalizeParentSwapCannotReachDeniedSubtree(t *testing.T) {
 		}
 
 		uploadsDir := filepath.Join(workDir, "sessions", "chunk-swap-pre", "uploads")
-		chunkBeforePinHook = swapDirToSymlink(t, uploadsDir, filepath.Join("..", "..", "..", "traffic", "_ca"))
+		target := mustRelSymlinkTarget(t, uploadsDir, caDir)
+		chunkBeforePinHook = swapDirToSymlink(t, uploadsDir, target)
 		t.Cleanup(func() { chunkBeforePinHook = nil })
 
 		code, compResp := completeChunkSession(t, s, uploadID)
@@ -582,7 +586,8 @@ func TestChunkUploadFinalizeParentSwapCannotReachDeniedSubtree(t *testing.T) {
 		}
 
 		uploadsDir := filepath.Join(workDir, "sessions", "chunk-swap-post", "uploads")
-		chunkBeforeFinalizeHook = swapPinnedDirToSymlink(t, uploadsDir, filepath.Join("..", "..", "..", "traffic", "_ca"))
+		target := mustRelSymlinkTarget(t, uploadsDir, caDir)
+		chunkBeforeFinalizeHook = swapPinnedDirToSymlink(t, uploadsDir, target)
 		t.Cleanup(func() { chunkBeforeFinalizeHook = nil })
 
 		_, _ = completeChunkSession(t, s, uploadID)
@@ -620,7 +625,8 @@ func TestChunkUploadFinalizeParentSwapCannotReachDeniedSubtree(t *testing.T) {
 			t.Fatalf("put chunk failed: %d %s", rec.Code, rec.Body.String())
 		}
 
-		chunkBeforePinHook = swapDirToSymlink(t, subDir, filepath.Join("traffic", "_ca"))
+		target := mustRelSymlinkTarget(t, subDir, filepath.Dir(caFile))
+		chunkBeforePinHook = swapDirToSymlink(t, subDir, target)
 		t.Cleanup(func() { chunkBeforePinHook = nil })
 
 		code, compResp := completeChunkSession(t, s, uploadID)
@@ -658,13 +664,147 @@ func TestChunkUploadFinalizeParentSwapCannotReachDeniedSubtree(t *testing.T) {
 			t.Fatalf("put chunk failed: %d %s", rec.Code, rec.Body.String())
 		}
 
-		chunkBeforeFinalizeHook = swapPinnedDirToSymlink(t, subDir, filepath.Join("traffic", "_ca"))
+		target := mustRelSymlinkTarget(t, subDir, filepath.Dir(caFile))
+		chunkBeforeFinalizeHook = swapPinnedDirToSymlink(t, subDir, target)
 		t.Cleanup(func() { chunkBeforeFinalizeHook = nil })
 
 		_, _ = completeChunkSession(t, s, uploadID)
 		got, err := os.ReadFile(caFile)
 		if err != nil || string(got) != "REAL_CA_KEY" {
 			t.Fatalf("protected CA file damaged across post-pin workspace chunk finalize swap: got=%q err=%v", got, err)
+		}
+	})
+}
+
+func TestChunkUploadWorkspaceAtomicReplacement(t *testing.T) {
+	t.Run("copy_failure_preserves_existing_file_and_cleans_temp", func(t *testing.T) {
+		workDir := t.TempDir()
+		subDir := filepath.Join(workDir, "sub")
+		destPath := filepath.Join(subDir, "existing.bin")
+		original := "ORIGINAL_IMPORTANT_DATA_1234567890"
+		mustWriteFile(t, destPath, original)
+		s := newTestWorkspaceServer(workDir)
+
+		payload := []byte("NEW_PAYLOAD_THAT_FAILS_HALFWAY_THROUGH")
+		code, initResp := initChunkSession(t, s, map[string]any{
+			"target":    "workspace",
+			"path":      "sub",
+			"filename":  "existing.bin",
+			"totalSize": len(payload),
+			"chunkSize": len(payload),
+		})
+		if code != http.StatusOK {
+			t.Fatalf("init failed: %d %v", code, initResp)
+		}
+		uploadID := initResp["uploadId"].(string)
+		if rec := putChunkPart(s, uploadID, 0, payload); rec.Code != http.StatusOK {
+			t.Fatalf("put chunk failed: %d %s", rec.Code, rec.Body.String())
+		}
+
+		prevCopy := chunkCopyFunc
+		chunkCopyFunc = func(dst io.Writer, src io.Reader) (int64, error) {
+			n, _ := io.CopyN(dst, src, 8)
+			return n, errors.New("simulated EFBIG write failure")
+		}
+		t.Cleanup(func() { chunkCopyFunc = prevCopy })
+
+		code, _ = completeChunkSession(t, s, uploadID)
+		if code != http.StatusInternalServerError {
+			t.Fatalf("failed copy returned HTTP %d, want 500", code)
+		}
+
+		got, err := os.ReadFile(destPath)
+		if err != nil || string(got) != original {
+			t.Fatalf("existing destination corrupted after failed publication: got=%q err=%v, want %q", got, err, original)
+		}
+		entries, err := os.ReadDir(subDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range entries {
+			if strings.HasPrefix(entry.Name(), ".artex-upload-") {
+				t.Fatalf("temporary upload file leaked after failed publication: %s", entry.Name())
+			}
+		}
+	})
+
+	t.Run("preserves_existing_mode_and_permission_checks", func(t *testing.T) {
+		workDir := t.TempDir()
+		subDir := filepath.Join(workDir, "sub")
+		destPath := filepath.Join(subDir, "secret.conf")
+		mustWriteFile(t, destPath, "OLD_SECRET")
+		if runtime.GOOS != "windows" {
+			if err := os.Chmod(destPath, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		s := newTestWorkspaceServer(workDir)
+
+		payload := []byte("UPDATED_SECRET_CONTENT")
+		code, initResp := initChunkSession(t, s, map[string]any{
+			"target":    "workspace",
+			"path":      "sub",
+			"filename":  "secret.conf",
+			"totalSize": len(payload),
+			"chunkSize": len(payload),
+		})
+		if code != http.StatusOK {
+			t.Fatalf("init failed: %d %v", code, initResp)
+		}
+		uploadID := initResp["uploadId"].(string)
+		if rec := putChunkPart(s, uploadID, 0, payload); rec.Code != http.StatusOK {
+			t.Fatalf("put chunk failed: %d %s", rec.Code, rec.Body.String())
+		}
+		code, compResp := completeChunkSession(t, s, uploadID)
+		if code != http.StatusOK {
+			t.Fatalf("complete failed: %d %v", code, compResp)
+		}
+		got, err := os.ReadFile(destPath)
+		if err != nil || string(got) != string(payload) {
+			t.Fatalf("replaced file content = %q (err=%v), want %q", got, err, payload)
+		}
+		if runtime.GOOS != "windows" {
+			fi, err := os.Stat(destPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fi.Mode().Perm() != 0o600 {
+				t.Fatalf("replaced file mode = %o, want 600", fi.Mode().Perm())
+			}
+		}
+
+		// Read-only destination must be rejected when the OS enforces write
+		// permission on the file (skip only if running as root on Unix).
+		roPath := filepath.Join(subDir, "readonly.txt")
+		mustWriteFile(t, roPath, "IMMUTABLE")
+		if err := os.Chmod(roPath, 0o444); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(roPath, 0o644) })
+		if runtime.GOOS != "windows" && os.Geteuid() == 0 {
+			return
+		}
+		code, initResp2 := initChunkSession(t, s, map[string]any{
+			"target":    "workspace",
+			"path":      "sub",
+			"filename":  "readonly.txt",
+			"totalSize": len(payload),
+			"chunkSize": len(payload),
+		})
+		if code != http.StatusOK {
+			t.Fatalf("init readonly failed: %d %v", code, initResp2)
+		}
+		uploadID2 := initResp2["uploadId"].(string)
+		if rec := putChunkPart(s, uploadID2, 0, payload); rec.Code != http.StatusOK {
+			t.Fatalf("put chunk readonly failed: %d %s", rec.Code, rec.Body.String())
+		}
+		code, _ = completeChunkSession(t, s, uploadID2)
+		if code == http.StatusOK {
+			t.Fatalf("chunk upload overwrote read-only destination")
+		}
+		gotRO, err := os.ReadFile(roPath)
+		if err != nil || string(gotRO) != "IMMUTABLE" {
+			t.Fatalf("read-only destination changed: got=%q err=%v", gotRO, err)
 		}
 	})
 }

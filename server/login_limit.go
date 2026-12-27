@@ -23,19 +23,29 @@ const (
 	loginMaxEntries        = 10000            // hard cap on tracked buckets
 	loginGlobalMaxAttempts = 60               // global attempt burst per window across all buckets
 	loginGlobalRefillCost  = loginWindow / loginGlobalMaxAttempts
+	loginGlobalWaitGrace   = 5 * time.Second // grace window for a throttled bucket to claim its retry turn
 )
 
 type loginEntry struct {
-	key          string
-	attempts     int
-	windowStart  time.Time
-	blockedUntil time.Time
-	block        time.Duration // current block length; doubles on every new block or blocked attempt
-	lastSeen     time.Time
-	unblockedIdx int
-	inUnblocked  bool
-	blockedIdx   int
-	inBlocked    bool
+	key           string
+	attempts      int
+	windowStart   time.Time
+	blockedUntil  time.Time
+	block         time.Duration // current block length; doubles on every new block or blocked attempt
+	lastSeen      time.Time
+	unblockedIdx  int
+	inUnblocked   bool
+	blockedIdx    int
+	inBlocked     bool
+	waitTier      uint8 // 0 = not waiting, 1 = throttled once, 2 = confirmed retry waiter
+	waitAttempts  int   // snapshot of attempts while tracked as a waiter
+	waitSeq       uint64
+	waitNextRetry time.Time
+	waitUntil     time.Time
+	waitHeapIdx   int
+	inWaitHeap    bool
+	waitPrev      *loginEntry
+	waitNext      *loginEntry
 }
 
 type unblockedLoginHeap []*loginEntry
@@ -90,6 +100,32 @@ func (h *blockedLoginHeap) Pop() any {
 	return e
 }
 
+type waiterExpiryHeap []*loginEntry
+
+func (h waiterExpiryHeap) Len() int           { return len(h) }
+func (h waiterExpiryHeap) Less(i, j int) bool { return h[i].waitUntil.Before(h[j].waitUntil) }
+func (h waiterExpiryHeap) Swap(i, j int) {
+	h[i], h[j] = h[j], h[i]
+	h[i].waitHeapIdx = i
+	h[j].waitHeapIdx = j
+}
+func (h *waiterExpiryHeap) Push(x any) {
+	e := x.(*loginEntry)
+	e.waitHeapIdx = len(*h)
+	e.inWaitHeap = true
+	*h = append(*h, e)
+}
+func (h *waiterExpiryHeap) Pop() any {
+	old := *h
+	n := len(old)
+	e := old[n-1]
+	old[n-1] = nil
+	e.waitHeapIdx = -1
+	e.inWaitHeap = false
+	*h = old[:n-1]
+	return e
+}
+
 // loginBucketKey maps a client IP to its rate-limit bucket key. IPv6 clients
 // are bucketed by /64 so rotating host bits within one allocation cannot
 // bypass the limit; IPv4-mapped IPv6 addresses are unmapped to IPv4 /32, and
@@ -126,6 +162,12 @@ type loginLimiter struct {
 	lastSweep        time.Time
 	globalBudget     time.Duration
 	globalLastRefill time.Time
+	waitSeq          uint64
+	waitExpiry       waiterExpiryHeap
+	tier1Count       [loginMaxAttempts]int
+	tier2Count       [loginMaxAttempts]int
+	tier2Head        [loginMaxAttempts]*loginEntry
+	tier2Tail        [loginMaxAttempts]*loginEntry
 }
 
 func newLoginLimiter(now func() time.Time) *loginLimiter {
@@ -147,6 +189,140 @@ func (l *loginLimiter) refillGlobalLocked(now time.Time) {
 	l.globalLastRefill = now
 }
 
+func (l *loginLimiter) unlinkTier2Locked(e *loginEntry) {
+	a := e.waitAttempts
+	if e.waitPrev != nil {
+		e.waitPrev.waitNext = e.waitNext
+	} else {
+		l.tier2Head[a] = e.waitNext
+	}
+	if e.waitNext != nil {
+		e.waitNext.waitPrev = e.waitPrev
+	} else {
+		l.tier2Tail[a] = e.waitPrev
+	}
+	e.waitPrev = nil
+	e.waitNext = nil
+	l.tier2Count[a]--
+}
+
+func (l *loginLimiter) appendTier2Locked(e *loginEntry, attempts int) {
+	e.waitAttempts = attempts
+	e.waitPrev = l.tier2Tail[attempts]
+	e.waitNext = nil
+	if l.tier2Tail[attempts] != nil {
+		l.tier2Tail[attempts].waitNext = e
+	} else {
+		l.tier2Head[attempts] = e
+	}
+	l.tier2Tail[attempts] = e
+	l.tier2Count[attempts]++
+}
+
+func (l *loginLimiter) removeWaiterLocked(e *loginEntry) {
+	if e.waitTier == 0 {
+		return
+	}
+	switch e.waitTier {
+	case 1:
+		l.tier1Count[e.waitAttempts]--
+	case 2:
+		l.unlinkTier2Locked(e)
+	}
+	if e.inWaitHeap {
+		heap.Remove(&l.waitExpiry, e.waitHeapIdx)
+	}
+	e.waitTier = 0
+	e.waitAttempts = 0
+	e.waitSeq = 0
+	e.waitNextRetry = time.Time{}
+	e.waitUntil = time.Time{}
+}
+
+func (l *loginLimiter) expireWaitersLocked(now time.Time) {
+	for len(l.waitExpiry) > 0 && !now.Before(l.waitExpiry[0].waitUntil) {
+		l.removeWaiterLocked(l.waitExpiry[0])
+	}
+}
+
+func (l *loginLimiter) syncWaiterAttemptsLocked(e *loginEntry) {
+	if e.waitTier == 0 || e.waitAttempts == e.attempts {
+		return
+	}
+	switch e.waitTier {
+	case 1:
+		l.tier1Count[e.waitAttempts]--
+		e.waitAttempts = e.attempts
+		l.tier1Count[e.waitAttempts]++
+	case 2:
+		l.unlinkTier2Locked(e)
+		l.waitSeq++
+		e.waitSeq = l.waitSeq
+		l.appendTier2Locked(e, e.attempts)
+	}
+}
+
+// waitersAheadLocked counts other live globally-throttled buckets with strictly
+// higher fair-admission priority than e (capped at loginGlobalMaxAttempts).
+// Buckets with fewer admitted attempts in the current window always go first;
+// within the same attempt count, confirmed retrying waiters (waitTier == 2)
+// are served in FIFO order ahead of new or first-throttled callers.
+func (l *loginLimiter) waitersAheadLocked(e *loginEntry) int {
+	ahead := 0
+	for a := 0; a < e.attempts; a++ {
+		ahead += l.tier1Count[a] + l.tier2Count[a]
+		if ahead >= loginGlobalMaxAttempts {
+			return loginGlobalMaxAttempts
+		}
+	}
+	if e.waitTier < 2 {
+		ahead += l.tier2Count[e.attempts]
+		if ahead >= loginGlobalMaxAttempts {
+			return loginGlobalMaxAttempts
+		}
+		return ahead
+	}
+	for cur := l.tier2Head[e.attempts]; cur != nil && cur != e; cur = cur.waitNext {
+		ahead++
+		if ahead >= loginGlobalMaxAttempts {
+			return loginGlobalMaxAttempts
+		}
+	}
+	return ahead
+}
+
+func (l *loginLimiter) recordWaiterLocked(e *loginEntry, now time.Time, wait time.Duration) {
+	retryAt := now.Add(min(wait, loginGlobalRefillCost))
+	until := now.Add(wait + loginGlobalWaitGrace)
+	switch e.waitTier {
+	case 0:
+		e.waitTier = 1
+		e.waitAttempts = e.attempts
+		e.waitNextRetry = retryAt
+		e.waitUntil = until
+		l.tier1Count[e.waitAttempts]++
+		heap.Push(&l.waitExpiry, e)
+	case 1:
+		if !now.Before(e.waitNextRetry) {
+			l.tier1Count[e.waitAttempts]--
+			e.waitTier = 2
+			l.waitSeq++
+			e.waitSeq = l.waitSeq
+			l.appendTier2Locked(e, e.attempts)
+			e.waitNextRetry = time.Time{}
+		}
+		if until.After(e.waitUntil) {
+			e.waitUntil = until
+			heap.Fix(&l.waitExpiry, e.waitHeapIdx)
+		}
+	case 2:
+		if until.After(e.waitUntil) {
+			e.waitUntil = until
+			heap.Fix(&l.waitExpiry, e.waitHeapIdx)
+		}
+	}
+}
+
 func (l *loginLimiter) promoteExpiredBlocksLocked(now time.Time) {
 	for len(l.blocked) > 0 && !now.Before(l.blocked[0].blockedUntil) {
 		e := heap.Pop(&l.blocked).(*loginEntry)
@@ -157,6 +333,7 @@ func (l *loginLimiter) promoteExpiredBlocksLocked(now time.Time) {
 }
 
 func (l *loginLimiter) setBlockedLocked(e *loginEntry) {
+	l.removeWaiterLocked(e)
 	if e.inUnblocked {
 		heap.Remove(&l.unblocked, e.unblockedIdx)
 	}
@@ -220,13 +397,22 @@ func (l *loginLimiter) allow(ip string) time.Duration {
 		return e.block
 	}
 	// Charge the global token bucket for client buckets (skipping token sub-keys
-	// so passwordChangeWait does not double-charge a single request).
+	// so passwordChangeWait does not double-charge a single request). Reserve
+	// replenished units for higher-priority waiting buckets so sustained
+	// competing traffic cannot starve an unrelated operator's retry.
 	if !strings.HasPrefix(key, pwdLimitTokenPrefix) {
 		l.refillGlobalLocked(now)
-		if l.globalBudget < loginGlobalRefillCost {
-			return loginGlobalRefillCost - l.globalBudget
+		l.expireWaitersLocked(now)
+		l.syncWaiterAttemptsLocked(e)
+		ahead := l.waitersAheadLocked(e)
+		needed := time.Duration(ahead+1) * loginGlobalRefillCost
+		if l.globalBudget < needed {
+			wait := min(needed-l.globalBudget, loginWindow)
+			l.recordWaiterLocked(e, now, wait)
+			return wait
 		}
 		l.globalBudget -= loginGlobalRefillCost
+		l.removeWaiterLocked(e)
 	}
 	e.attempts++
 	return 0
@@ -242,6 +428,7 @@ func (l *loginLimiter) reset(ip string) {
 	if e == nil {
 		return
 	}
+	l.removeWaiterLocked(e)
 	if e.inUnblocked {
 		heap.Remove(&l.unblocked, e.unblockedIdx)
 	}
@@ -263,12 +450,14 @@ func (l *loginLimiter) sweep(now time.Time) {
 		l.promoteExpiredBlocksLocked(now)
 		for len(l.unblocked) > 0 && now.Sub(l.unblocked[0].lastSeen) >= loginMaxBlock {
 			e := heap.Pop(&l.unblocked).(*loginEntry)
+			l.removeWaiterLocked(e)
 			delete(l.entries, e.key)
 		}
 		return
 	}
 	for ip, e := range l.entries {
 		if now.Sub(e.lastSeen) >= loginMaxBlock {
+			l.removeWaiterLocked(e)
 			if e.inUnblocked {
 				heap.Remove(&l.unblocked, e.unblockedIdx)
 			}
@@ -290,11 +479,13 @@ func (l *loginLimiter) evictOldest() {
 		l.promoteExpiredBlocksLocked(now)
 		if len(l.unblocked) > 0 {
 			e := heap.Pop(&l.unblocked).(*loginEntry)
+			l.removeWaiterLocked(e)
 			delete(l.entries, e.key)
 			return
 		}
 		if len(l.blocked) > 0 {
 			e := heap.Pop(&l.blocked).(*loginEntry)
+			l.removeWaiterLocked(e)
 			delete(l.entries, e.key)
 			return
 		}
@@ -321,6 +512,7 @@ func (l *loginLimiter) evictOldest() {
 	}
 	if oldest != "" {
 		if e := l.entries[oldest]; e != nil {
+			l.removeWaiterLocked(e)
 			if e.inUnblocked {
 				heap.Remove(&l.unblocked, e.unblockedIdx)
 			}

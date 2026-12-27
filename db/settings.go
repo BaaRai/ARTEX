@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Settings is a tiny key-value store for global app config the UI toggles at
@@ -220,10 +221,14 @@ WHERE lower(username)=lower($1) AND source='local' FOR UPDATE`, username).Scan(&
 // earlier release's first-time setup sets it back to 1, so the new value can
 // be one a token from before the rollback still carries; legacyKey makes the
 // server refuse every token without a session row instead. A first move onto
-// a user without a hash changes none of it, so the upgrade signs no one out.
+// a user without a hash changes none of it, so the upgrade signs no one out;
+// when cutoffKey is non-empty, it records an immutable Unix timestamp cutoff
+// in the same transaction (unless legacyKey is already "1" or cutoffKey already
+// exists), so startup recovery after transient read errors retains the
+// pre-upgrade migration window.
 // moved is false when the setting is absent, or empty (it is deleted then).
 // ErrUserInvalid: no such local user; the setting is kept.
-func (d *DB) MovePasswordSetting(hashKey, versionKey, legacyKey, username string) (moved bool, err error) {
+func (d *DB) MovePasswordSetting(hashKey, versionKey, legacyKey, cutoffKey, username string) (moved bool, err error) {
 	tx, err := d.Begin()
 	if err != nil {
 		return false, err
@@ -261,9 +266,37 @@ WHERE lower(username)=lower($1) AND source='local' FOR UPDATE`, username, hash).
 			if err := refuseLegacyTokens(tx, legacyKey); err != nil {
 				return false, err
 			}
+		} else {
+			if err := recordLegacyCutoff(tx, cutoffKey, legacyKey); err != nil {
+				return false, err
+			}
 		}
 	}
 	return hash != "", tx.Commit()
+}
+
+// recordLegacyCutoff persists cutoffKey with the current UTC Unix timestamp
+// inside tx when cutoffKey is non-empty, unless cutoffKey already exists or
+// legacyKey is already set to "1".
+func recordLegacyCutoff(tx *sql.Tx, cutoffKey, legacyKey string) error {
+	if cutoffKey == "" {
+		return nil
+	}
+	cutoffUnix := strconv.FormatInt(time.Now().UTC().Unix(), 10)
+	if legacyKey != "" {
+		if _, err := tx.Exec(`INSERT INTO settings(key, value)
+SELECT $1, $2
+WHERE NOT EXISTS (SELECT 1 FROM settings WHERE key=$3 AND value='1')
+ON CONFLICT (key) DO NOTHING`, cutoffKey, cutoffUnix, legacyKey); err != nil {
+			return fmt.Errorf("record legacy cutoff: %w", err)
+		}
+		return nil
+	}
+	if _, err := tx.Exec(`INSERT INTO settings(key, value) VALUES ($1, $2)
+ON CONFLICT (key) DO NOTHING`, cutoffKey, cutoffUnix); err != nil {
+		return fmt.Errorf("record legacy cutoff: %w", err)
+	}
+	return nil
 }
 
 // refuseLegacyTokens records legacyKey="1" inside tx when legacyKey is non-empty.

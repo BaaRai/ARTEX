@@ -92,6 +92,47 @@ type TargetFingerprint struct {
 
 var errFingerprintPolicyBlocked = errors.New("target_fingerprint blocked by policy")
 
+type fingerprintPolicyBlockError struct {
+	reason string
+	err    error
+}
+
+func (e *fingerprintPolicyBlockError) Error() string {
+	if e.err != nil {
+		return fmt.Sprintf("%s: %v", e.reason, e.err)
+	}
+	return e.reason
+}
+
+func (e *fingerprintPolicyBlockError) Unwrap() []error {
+	if e.err != nil {
+		return []error{errFingerprintPolicyBlocked, e.err}
+	}
+	return []error{errFingerprintPolicyBlocked}
+}
+
+func sandboxProbeSkipReason(err error) string {
+	switch {
+	case errors.Is(err, sandbox.ErrEgressDNS):
+		return "skipped (dns lookup failed)"
+	case errors.Is(err, sandbox.ErrEgressDenied):
+		return "skipped by policy (sandbox)"
+	default:
+		return "skipped (sandbox check failed)"
+	}
+}
+
+func probeSkipReasonFromErr(err error) (string, bool) {
+	var blocked *fingerprintPolicyBlockError
+	if errors.As(err, &blocked) && blocked.reason != "" {
+		return blocked.reason, true
+	}
+	if errors.Is(err, errFingerprintPolicyBlocked) {
+		return "skipped by policy (redirect)", true
+	}
+	return "", false
+}
+
 var fingerprintExtraProbePaths = []string{"/login", "/signup", "/app", "/docs"}
 
 func fingerprintProbeURLVariants(originBase, path string) (string, []string) {
@@ -139,7 +180,7 @@ func runFingerprintExtraProbes(
 				if probeSkipped == nil {
 					probeSkipped = map[string]string{}
 				}
-				probeSkipped[p] = "skipped by policy (sandbox)"
+				probeSkipped[p] = sandboxProbeSkipReason(err)
 				continue
 			}
 		}
@@ -150,7 +191,14 @@ func runFingerprintExtraProbes(
 			probeSkipped[p] = "skipped by policy (" + res.Code + ")"
 			continue
 		}
-		st := probeHeadThenGet(reqCtx, client, probeURL, len(fingerprintExtraProbePaths)-i)
+		st, skippedReason := probeHeadThenGet(reqCtx, client, probeURL, len(fingerprintExtraProbePaths)-i)
+		if skippedReason != "" {
+			if probeSkipped == nil {
+				probeSkipped = map[string]string{}
+			}
+			probeSkipped[p] = skippedReason
+			continue
+		}
 		probePaths[p] = st
 		probeExists[p] = st > 0 && st != http.StatusNotFound && st != http.StatusGone
 	}
@@ -492,11 +540,17 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 			redirects = append(redirects, req.URL.String())
 			if sandboxPolicy != nil {
 				if err := sandboxPolicy.CheckURL(reqCtx, req.URL.String()); err != nil {
-					return fmt.Errorf("%w: sandbox redirect: %w", errFingerprintPolicyBlocked, err)
+					return &fingerprintPolicyBlockError{
+						reason: sandboxProbeSkipReason(err),
+						err:    fmt.Errorf("sandbox redirect: %w", err),
+					}
 				}
 			}
 			if res := intercept.GateRenderedURL(reqCtx, "target_fingerprint", req.URL.String()); res.Code != "" {
-				return fmt.Errorf("%w: redirect gated (%s): %s", errFingerprintPolicyBlocked, res.Code, res.Reason)
+				return &fingerprintPolicyBlockError{
+					reason: "skipped by policy (" + res.Code + ")",
+					err:    fmt.Errorf("redirect gated (%s): %s", res.Code, res.Reason),
+				}
 			}
 			return nil
 		},
@@ -797,27 +851,30 @@ func fingerprintTransportVia(policy *sandbox.EgressPolicy, open func(context.Con
 	return tr
 }
 
-func probeHeadThenGet(ctx context.Context, client *http.Client, target string, probesRemaining int) int {
+func probeHeadThenGet(ctx context.Context, client *http.Client, target string, probesRemaining int) (int, string) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodHead, target, nil)
 	if err != nil {
-		return 0
+		return 0, ""
 	}
 	resp, err := client.Do(req)
 	if err == nil {
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusMethodNotAllowed {
-			return resp.StatusCode
+			return resp.StatusCode, ""
 		}
-	} else if errors.Is(err, errFingerprintPolicyBlocked) {
-		return 0
+	} else if reason, blocked := probeSkipReasonFromErr(err); blocked {
+		return 0, reason
 	}
 	reqGet, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
-		return 0
+		return 0, ""
 	}
 	respGet, err := client.Do(reqGet)
 	if err != nil {
-		return 0
+		if reason, blocked := probeSkipReasonFromErr(err); blocked {
+			return 0, reason
+		}
+		return 0, ""
 	}
 	closeBody := sync.OnceFunc(func() {
 		_ = respGet.Body.Close()
@@ -832,7 +889,7 @@ func probeHeadThenGet(ctx context.Context, client *http.Client, target string, p
 		drainTimer.Stop()
 	}
 	closeBody()
-	return respGet.StatusCode
+	return respGet.StatusCode, ""
 }
 
 // logFingerprintError logs a failed fingerprint without the credentials of its

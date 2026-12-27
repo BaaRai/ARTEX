@@ -11,6 +11,42 @@ import (
 	"testing"
 )
 
+// mustRelSymlinkTarget returns the relative path from filepath.Dir(linkPath)
+// to intendedTarget and verifies that resolving it lands back on intendedTarget.
+func mustRelSymlinkTarget(t *testing.T, linkPath, intendedTarget string) string {
+	t.Helper()
+	rel, err := filepath.Rel(filepath.Dir(linkPath), intendedTarget)
+	if err != nil {
+		t.Fatalf("filepath.Rel(%q, %q): %v", filepath.Dir(linkPath), intendedTarget, err)
+	}
+	resolved := filepath.Clean(filepath.Join(filepath.Dir(linkPath), rel))
+	if resolved != filepath.Clean(intendedTarget) {
+		t.Fatalf("relative symlink target %q from %q resolves to %q, want %q", rel, linkPath, resolved, intendedTarget)
+	}
+	return rel
+}
+
+func verifySwappedSymlinkTarget(t *testing.T, dir, target string) {
+	t.Helper()
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Errorf("resolve swapped symlink %s -> %s: %v", dir, target, err)
+		return
+	}
+	want := target
+	if !filepath.IsAbs(want) {
+		want = filepath.Join(filepath.Dir(dir), target)
+	}
+	wantResolved, err := filepath.EvalSymlinks(want)
+	if err != nil {
+		t.Errorf("resolve intended target %s: %v", want, err)
+		return
+	}
+	if resolved != wantResolved {
+		t.Errorf("swapped symlink %s -> %s resolved to %s, want %s", dir, target, resolved, wantResolved)
+	}
+}
+
 // swapDirToSymlink returns a one-shot test hook that replaces dir with a
 // symlink to target. It runs after the handler has resolved and validated the
 // request path, which is exactly the race a validated-then-used host path
@@ -28,6 +64,7 @@ func swapDirToSymlink(t *testing.T, dir, target string) func() {
 			return
 		}
 		mustSymlink(t, target, dir)
+		verifySwappedSymlinkTarget(t, dir, target)
 	}
 }
 
@@ -341,6 +378,7 @@ func swapPinnedDirToSymlink(t *testing.T, dir, target string) func() {
 			return
 		}
 		mustSymlink(t, target, dir)
+		verifySwappedSymlinkTarget(t, dir, target)
 	}
 }
 
@@ -358,7 +396,8 @@ func TestWsDeletePostVerifyParentSwapRefused(t *testing.T) {
 		mustWriteFile(t, taskFile, "TASK_COPY")
 
 		s := newTestWorkspaceServer(workDir)
-		wsBeforeDeleteRemoveHook = swapPinnedDirToSymlink(t, taskDir, filepath.Join("..", "..", "..", "traffic", "_ca"))
+		target := mustRelSymlinkTarget(t, taskDir, filepath.Dir(caFile))
+		wsBeforeDeleteRemoveHook = swapPinnedDirToSymlink(t, taskDir, target)
 		t.Cleanup(func() { wsBeforeDeleteRemoveHook = nil })
 
 		rr := wsDo(t, http.MethodDelete, "/api/workspace/delete?path="+url.QueryEscape("tasks/7/main/x/mitmproxy-ca.pem"), s.wsDelete)
@@ -379,7 +418,8 @@ func TestWsDeletePostVerifyParentSwapRefused(t *testing.T) {
 		mustWriteFile(t, taskMirrored, "TASK_MIRROR")
 
 		s := newTestWorkspaceServer(workDir)
-		wsBeforeDeleteRemoveHook = swapPinnedDirToSymlink(t, taskRoot, filepath.Join("..", "..", "..", ".."))
+		target := mustRelSymlinkTarget(t, taskRoot, workDir)
+		wsBeforeDeleteRemoveHook = swapPinnedDirToSymlink(t, taskRoot, target)
 		t.Cleanup(func() { wsBeforeDeleteRemoveHook = nil })
 
 		rr := wsDo(t, http.MethodDelete, "/api/workspace/delete?path="+url.QueryEscape("tasks/7/main/x/traffic/_ca/mitmproxy-ca.pem"), s.wsDelete)
