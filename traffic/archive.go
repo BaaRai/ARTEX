@@ -434,8 +434,8 @@ func archiveIndexDecodes(header http.Header) bool {
 	if isBinaryBody(header.Get("Content-Type"), nil) {
 		return false
 	}
-	enc := strings.ToLower(strings.TrimSpace(header.Get("Content-Encoding")))
-	if strings.Contains(enc, ",") {
+	enc, ok := singleContentEncoding(header)
+	if !ok {
 		return false
 	}
 	switch enc {

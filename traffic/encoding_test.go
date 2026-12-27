@@ -250,3 +250,40 @@ func TestTrafficGetKeepsCompressedPDFEncoded(t *testing.T) {
 		t.Fatalf("traffic_get decoded an application/pdf body:\n%s", out)
 	}
 }
+
+func TestDecodeBodyFullMultipleContentEncodingLines(t *testing.T) {
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	_, _ = io.WriteString(gz, compressedPage)
+	_ = gz.Close()
+
+	// Two separate Content-Encoding lines must be treated as stacked, not just the first line.
+	stacked := http.Header{"Content-Encoding": {"gzip", "br"}}
+	if out, complete, ok := decodeBodyFull(stacked, bytes.NewReader(buf.Bytes()), maxIndexBody); ok || complete || out != nil {
+		t.Fatalf("stacked lines: out=%d complete=%v ok=%v, want rejected", len(out), complete, ok)
+	}
+	if archiveIndexDecodes(stacked) {
+		t.Fatal("archiveIndexDecodes accepted stacked Content-Encoding lines")
+	}
+
+	// A trailing unknown encoding on a second line must also be rejected.
+	unknownSecond := http.Header{"Content-Encoding": {"gzip", "zstd"}}
+	if out, _, ok := decodeBodyFull(unknownSecond, bytes.NewReader(buf.Bytes()), maxIndexBody); ok || out != nil {
+		t.Fatalf("gzip + zstd lines: out=%d ok=%v, want rejected", len(out), ok)
+	}
+
+	// An identity/empty first line before gzip still decodes the single gzip layer.
+	identityThenGzip := http.Header{"Content-Encoding": {"identity", "gzip"}}
+	out, complete, ok := decodeBodyFull(identityThenGzip, bytes.NewReader(buf.Bytes()), maxIndexBody)
+	if !ok || !complete || string(out) != compressedPage {
+		t.Fatalf("identity + gzip lines: out=%q complete=%v ok=%v, want decoded page", out, complete, ok)
+	}
+	if !archiveIndexDecodes(identityThenGzip) {
+		t.Fatal("archiveIndexDecodes rejected identity + gzip lines")
+	}
+
+	// Comma-separated stacked encodings remain rejected.
+	if _, _, ok := decodeBodyFull(http.Header{"Content-Encoding": {"gzip, br"}}, bytes.NewReader(buf.Bytes()), maxIndexBody); ok {
+		t.Fatal("comma-separated gzip, br should be rejected")
+	}
+}
