@@ -26,7 +26,7 @@ func TestMarkdownTruncationKeepsLinks(t *testing.T) {
 				t.Fatalf("body is %d bytes, limit %d", len(got), weComMarkdownLimit)
 			}
 			if !strings.HasSuffix(got, "\n[View details]("+url+")\n") {
-				t.Fatalf("detail link lost, body ends with %q", got[len(got)-80:])
+				t.Fatalf("detail link lost, body ends with %q", got[max(0, len(got)-80):])
 			}
 		})
 	}
