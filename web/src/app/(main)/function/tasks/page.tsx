@@ -1619,7 +1619,15 @@ function TaskControlButton({
 
 // TaskStartAction starts a draft (issue #1590). No other status has anything to
 // start, so it renders nothing and every other row keeps its usual actions.
-function TaskStartAction({ task, disabled, onStart }: { task: Task; disabled: boolean; onStart: (task: Task) => Promise<void> }) {
+function TaskStartAction({
+  task,
+  disabled,
+  onStart,
+}: {
+  task: Task;
+  disabled: boolean;
+  onStart: (task: Task) => Promise<void>;
+}) {
   const [pending, setPending] = React.useState(false);
   if (task.status !== "draft") return null;
   return (
