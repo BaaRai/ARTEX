@@ -31,6 +31,17 @@ services:
     volumes:
       - ./egress-guard/lists:/etc/egress-guard:ro
       - ./egress-guard/logs:/var/log/egress
+    # The guard runs as root in the host network namespace; keep its
+    # processes from gaining privileges through a setuid binary, as the
+    # other long-running services already do.
+    security_opt:
+      - "no-new-privileges:true"
+    # Same log rotation as the long-running services of docker-compose.yml.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     restart: unless-stopped
 
 # Give the ARTEX network a fixed subnet/gateway so dnsmasq and the firewall
