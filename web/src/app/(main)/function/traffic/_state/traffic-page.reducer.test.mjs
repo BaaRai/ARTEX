@@ -116,6 +116,28 @@ test("changing a task filter resets page, rows and checked flows and ignores a s
   assert.equal(reduce([{ type: "trafficLoaded", traffic: next, taskId: "42" }], filtered).list.traffic, next);
 });
 
+test("task history loading distinguishes a pending request, failed request and an empty result", () => {
+  const initial = createTrafficPageState();
+  assert.equal(initial.list.traffic, null);
+  assert.equal(initial.list.loadFailed, false);
+  const filtered = reduce([input("taskId", "42"), { type: "filtersDebounced" }], initial);
+  const stale = reduce([{ type: "trafficLoadFailed", taskId: "21" }], filtered);
+  assert.equal(stale, filtered);
+  const failed = reduce([{ type: "trafficLoadFailed", taskId: "42" }], filtered);
+  assert.equal(failed.list.traffic, null);
+  assert.equal(failed.list.loadFailed, true);
+  const retrying = reduce([{ type: "trafficLoadStarted", taskId: "42" }], failed);
+  assert.equal(retrying.list.loadFailed, false);
+  const empty = { enabled: false, count: 0, total: 0, exchanges: [] };
+  const loaded = reduce([{ type: "trafficLoaded", traffic: empty, taskId: "42" }], retrying);
+  assert.equal(loaded.list.traffic, empty);
+  assert.equal(loaded.list.loadFailed, false);
+  assert.equal(reduce([{ type: "trafficLoadFailed", taskId: "42" }], loaded), loaded);
+  const next = reduce([input("taskId", "43"), { type: "filtersDebounced" }], failed);
+  assert.equal(next.list.traffic, null);
+  assert.equal(next.list.loadFailed, false);
+});
+
 test("previous/next page clamp like the old functional updaters", () => {
   assert.equal(reduce([{ type: "previousPageRequested" }]).pagination.page, 0);
   const s = reduce([

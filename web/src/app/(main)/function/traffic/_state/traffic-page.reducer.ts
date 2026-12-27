@@ -52,8 +52,10 @@ export type TrafficFilters = {
 };
 
 export type TrafficList = {
-  /** Last successful snapshot; null until the first load. */
+  /** Current task snapshot; null until a response arrives. */
   traffic: TrafficResp | null;
+  /** No snapshot is available because the last load failed. */
+  loadFailed: boolean;
   /** Bumped to force a refetch of the current page. */
   reloadTick: number;
 };
@@ -110,6 +112,7 @@ export type TrafficPageAction =
   | { type: "previousPageRequested" }
   | { type: "nextPageRequested"; pageCount: number }
   | { type: "reloadRequested" }
+  | { type: "trafficLoadStarted" | "trafficLoadFailed"; taskId: string }
   | { type: "trafficLoaded"; traffic: TrafficResp; taskId: string }
   | { type: "hostsLoaded"; hosts: TrafficHost[] }
   | { type: "hostPickerChanged"; patch: Partial<TrafficHostPicker> }
@@ -163,7 +166,7 @@ export function createTrafficPageState(): TrafficPageState {
       rewritten: "all",
     },
     pagination: createPagination(DEFAULT_PAGE_SIZE),
-    list: { traffic: null, reloadTick: 0 },
+    list: { traffic: null, loadFailed: false, reloadTick: 0 },
     hostPicker: { hosts: [], selected: [], open: false, countSortDirection: "desc" },
     inspector: { selected: null, detail: null, loading: false, tab: "request" },
     selection: new Set(),
@@ -180,7 +183,7 @@ function withFilters(state: TrafficPageState, filters: TrafficFilters): TrafficP
   // A previous task's rows and checked flows cannot stand in for the new task.
   return filters.applied.taskId === state.filters.applied.taskId
     ? next
-    : { ...next, list: { ...state.list, traffic: null }, selection: new Set() };
+    : { ...next, list: { ...state.list, traffic: null, loadFailed: false }, selection: new Set() };
 }
 
 function withPage(state: TrafficPageState, page: number): TrafficPageState {
@@ -260,9 +263,16 @@ export function trafficPageReducer(state: TrafficPageState, action: TrafficPageA
       return withPage(state, Math.min(action.pageCount - 1, state.pagination.page + 1));
     case "reloadRequested":
       return { ...state, list: { ...state.list, reloadTick: state.list.reloadTick + 1 } };
+    case "trafficLoadStarted":
+    case "trafficLoadFailed": {
+      if (action.taskId !== state.filters.applied.taskId || state.list.traffic !== null) return state;
+      const loadFailed = action.type === "trafficLoadFailed";
+      if (state.list.loadFailed === loadFailed) return state;
+      return { ...state, list: { ...state.list, loadFailed } };
+    }
     case "trafficLoaded":
       if (action.taskId !== state.filters.applied.taskId) return state;
-      return { ...state, list: { ...state.list, traffic: action.traffic } };
+      return { ...state, list: { ...state.list, traffic: action.traffic, loadFailed: false } };
     case "hostsLoaded":
       return { ...state, hostPicker: { ...state.hostPicker, hosts: action.hosts } };
     case "hostPickerChanged":

@@ -102,7 +102,8 @@ export default function TrafficPage() {
   const { viewTab, filters, pagination, list, hostPicker, inspector, linking, deleteMode, harSummary, requests } =
     state;
   const { page, size } = pagination;
-  const { traffic } = list;
+  const { traffic, loadFailed } = list;
+  const listMessage = loadFailed ? t("Failed to load") : t("Loading…");
   const { hosts, selected: selectedHosts } = hostPicker;
   const { detail } = inspector;
   const selectedFlows = state.selection;
@@ -186,6 +187,7 @@ export default function TrafficPage() {
   React.useEffect(() => {
     let alive = true;
     const load = () => {
+      dispatch({ type: "trafficLoadStarted", taskId: applied.taskId });
       api
         .traffic(page, size, applied.host, filters.method, applied.query, {
           taskId: applied.taskId,
@@ -205,7 +207,7 @@ export default function TrafficPage() {
           if (alive) dispatch({ type: "trafficLoaded", traffic: r, taskId: applied.taskId });
         })
         .catch(() => {
-          // Keep the last successful snapshot during transient refresh failures.
+          if (alive) dispatch({ type: "trafficLoadFailed", taskId: applied.taskId });
         });
       api
         .trafficHosts()
@@ -428,6 +430,7 @@ export default function TrafficPage() {
         </div>
         <div className="flex min-w-0 flex-wrap items-center justify-end gap-4 text-sm">
           <span
+            role="status"
             className={cn(
               "inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs font-medium",
               traffic?.enabled
@@ -435,17 +438,28 @@ export default function TrafficPage() {
                 : "border-transparent bg-muted text-muted-foreground",
             )}
           >
-            <RadioTowerIcon className="size-3.5" />
-            {traffic?.enabled ? t("Recording") : t("Disabled")}
+            {traffic !== null ? (
+              <>
+                <RadioTowerIcon className="size-3.5" />
+                {traffic.enabled ? t("Recording") : t("Disabled")}
+              </>
+            ) : (
+              <>
+                {!loadFailed && <Loader2Icon className="size-3.5 animate-spin" />}
+                {listMessage}
+              </>
+            )}
           </span>
           {traffic?.proxy && (
             <span title={traffic.proxy} className="max-w-full truncate font-mono text-xs text-muted-foreground">
               {traffic.proxy}
             </span>
           )}
-          <span className="whitespace-nowrap text-xs text-muted-foreground tabular-nums">
-            {t("{count} records", { count: traffic?.count ?? 0 })}
-          </span>
+          {traffic?.count !== undefined && (
+            <span className="whitespace-nowrap text-xs text-muted-foreground tabular-nums">
+              {t("{count} records", { count: traffic.count })}
+            </span>
+          )}
           <input
             ref={harInputRef}
             type="file"
@@ -717,27 +731,31 @@ export default function TrafficPage() {
             </Select>
 
             <div className="ms-auto flex items-center gap-2 text-xs text-muted-foreground">
-              <span className="tabular-nums">
-                {rangeStart}–{rangeEnd} / {total}
-              </span>
+              {traffic !== null && (
+                <span className="tabular-nums">
+                  {rangeStart}–{rangeEnd} / {total}
+                </span>
+              )}
               <Button
                 variant="outline"
                 size="icon"
                 className="size-8"
-                disabled={page <= 0}
+                disabled={traffic === null || page <= 0}
                 onClick={() => dispatch({ type: "previousPageRequested" })}
                 aria-label={t("Previous page")}
               >
                 <ChevronLeftIcon />
               </Button>
-              <span className="tabular-nums">
-                {page + 1} / {pageCount}
-              </span>
+              {traffic !== null && (
+                <span className="tabular-nums">
+                  {page + 1} / {pageCount}
+                </span>
+              )}
               <Button
                 variant="outline"
                 size="icon"
                 className="size-8"
-                disabled={page + 1 >= pageCount}
+                disabled={traffic === null || page + 1 >= pageCount}
                 onClick={() => dispatch({ type: "nextPageRequested", pageCount })}
                 aria-label={t("Next page")}
               >
@@ -1000,7 +1018,7 @@ export default function TrafficPage() {
                     {exchanges.length === 0 && (
                       <TableRow>
                         <TableCell colSpan={9} className="py-12 text-center text-sm text-muted-foreground">
-                          {traffic === null ? t("Loading…") : t("No matching traffic.")}
+                          {traffic === null ? listMessage : t("No matching traffic.")}
                         </TableCell>
                       </TableRow>
                     )}
