@@ -385,6 +385,11 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 		return nil, 0, fmt.Errorf("target_fingerprint gated (%s): %s", res.Code, res.Reason)
 	}
 
+	// A page that the task text excludes is not requested, as a probe or
+	// through a redirect.
+	mentions, _ := readHostMentions(taskText(t.Description, t.Goal))
+	excluded := mentions.exclusions()
+
 	var redirects []string
 	var crossHostRedirect string
 	transport := s.fingerprintTransport(t.ID, sandboxPolicy)
@@ -407,6 +412,9 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 				return http.ErrUseLastResponse
 			}
 			redirects = append(redirects, req.URL.String())
+			if excluded.matches(seedTargetOf(req.URL), req.URL, false) {
+				return http.ErrUseLastResponse
+			}
 			if sandboxPolicy != nil {
 				if err := sandboxPolicy.CheckURL(reqCtx, req.URL.String()); err != nil {
 					return fmt.Errorf("sandbox target_fingerprint blocked redirect: %w", err)
@@ -460,6 +468,9 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 		originBase := cleanRoot.Scheme + "://" + cleanRoot.Host
 		paths := []string{"/login", "/signup", "/app", "/docs"}
 		for i, p := range paths {
+			if u, err := url.Parse(originBase + p); err != nil || excluded.matches(seedTargetOf(u), u, false) {
+				continue
+			}
 			st := probeHeadThenGet(reqCtx, client, originBase+p, len(paths)-i)
 			probePaths[p] = st
 			probeExists[p] = st > 0 && st != http.StatusNotFound && st != http.StatusGone
@@ -478,7 +489,7 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 	}
 	var warnings []string
 	if isJSON && fingerprintCTFConsoleRe.MatchString(goalLower) {
-		if len(probeExists) > 0 && !anyConsolePath {
+		if len(probeExists) == 4 && !anyConsolePath { // none was left out
 			warnings = append(warnings, fmt.Sprintf("root %s returned JSON (%d) and /login, /signup, /app, /docs are all missing: possible secondary/service vhost; verify the main instance URL", sanitizedURL, resp.StatusCode))
 		} else if strings.Contains(goalLower, "console") {
 			warnings = append(warnings, fmt.Sprintf("root %s returned JSON (%d) while the task goal mentions console — verify whether the web console is on another host or path", sanitizedURL, resp.StatusCode))

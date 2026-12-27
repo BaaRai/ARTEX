@@ -362,6 +362,17 @@ func TestCreateTaskSeedsInitialGoalOperatorScopeWithGuardrails(t *testing.T) {
 		t.Fatalf("LLM gateway host must not seed manual scope, got %+v", got)
 	}
 
+	// 6b. A host that the description excludes gets no operator scope from the Goal.
+	code, body = g.do(t, "POST", "/api/tasks", `{"description":"Do not test docs.example.org","goal":"Audit https://docs.example.org/guide for access control flaws and record verified reproduction evidence.","target_gate":true,"turbo":true}`)
+	exclID, _ := body["id"].(string)
+	if code != 201 || exclID == "" {
+		t.Fatalf("create task with an excluded host: %d %v", code, body)
+	}
+	g.cleanupTask(t, exclID)
+	if got := listManual(exclID); len(got) != 0 {
+		t.Fatalf("a host excluded in the description must not seed manual scope, got %+v", got)
+	}
+
 	// 7. LLM-triggered spawn_task must NEVER seed operator scope from Goal.
 	on := true
 	parent := g.newTask(t, db.TaskCreateOptions{TargetGate: &on, Turbo: true})

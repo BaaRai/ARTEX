@@ -252,6 +252,12 @@ func (s *Server) seedInitialOperatorScope(t *Task, goal string, hasCompanyScope 
 	if !ok {
 		return
 	}
+	// The description may exclude the host that the goal starts with.
+	mentions, _ := readHostMentions(taskText(t.Description, goal))
+	if u, err := url.Parse(targetURL); err != nil || mentions.exclusions().matches(seedTargetOf(u), u, false) {
+		log.Printf("[seed] task %s: no initial operator scope for %q: the task text excludes it", t.ID, value)
+		return
+	}
 	if gw := db.DomainKey(s.llmHost()); gw != "" && db.DomainKey(value) == gw {
 		log.Printf("[seed] task %s: refusing initial operator scope for LLM gateway host %q", t.ID, value)
 		return
