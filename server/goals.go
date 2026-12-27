@@ -71,7 +71,8 @@ func (s *Server) permittedSeedTarget(t *Task, text string) (seedTarget, bool) {
 	}
 	target, ok := firstPermittedTarget(text, candidates, block, allow)
 	if !ok {
-		log.Printf("[seed] task %s: no permitted target host/IP in %q or the task allow rules; no site created (configure scope manually)", t.ID, text)
+		// Never log the text: it can hold credentials and private names.
+		log.Printf("[seed] task %s: no permitted target host/IP in the task text or its allow rules; no site created (configure scope manually)", t.ID)
 	}
 	return target, ok
 }

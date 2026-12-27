@@ -3039,7 +3039,7 @@ func (s *Server) llmHost() string {
 func (s *Server) seed(t *Task, text string) {
 	c := s.seedCandidates(t, text)
 	if len(c) == 0 {
-		log.Printf("[seed] task %s: could not parse a target host/IP from %q; no site created (configure scope manually)", t.ID, text)
+		log.Printf("[seed] task %s: no target host/IP in the task text; no site created (configure scope manually)", t.ID)
 		return
 	}
 	s.seedRoot(t, c[0])
@@ -3104,7 +3104,7 @@ func (s *Server) seedRoot(t *Task, target seedTarget) bool {
 			rootID, err = as.UpsertRootDomain(db.UpsertRootDomainReq{Domain: host, TaskID: taskID})
 		}
 		if err != nil {
-			log.Printf("[seed] task %s: could not create target site %s: %v", t.ID, u, err)
+			log.Printf("[seed] task %s: could not create the root asset: %v", t.ID, err)
 			return false
 		}
 		if rootID > 0 {
