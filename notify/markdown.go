@@ -146,12 +146,16 @@ func markdownBody(m Message, maxBytes int) (string, int) {
 		return b.String()
 	}
 	// Space is only reserved when the whole digest does not fit.
-	if all := render(len(m.Items)) + footer; maxBytes <= 0 || len(all) <= maxBytes {
-		return all, len(m.Items)
+	all := render(len(m.Items))
+	if maxBytes <= 0 || len(all)+len(footer) <= maxBytes {
+		return all + footer, len(m.Items)
 	}
 	// Decided before packing so an omitted link does not displace items.
 	if markdownFooterTooLong(footer, maxBytes) {
 		footer = ""
+		if len(all) <= maxBytes {
+			return all, len(m.Items)
+		}
 	}
 	kept := packItemCount(m.Items, maxBytes, markdownReservedBytes, footer, byteSize, func(it Item, idx int) string {
 		var b strings.Builder

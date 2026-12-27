@@ -113,3 +113,25 @@ func TestMarkdownKeepsLongLinkWhenMessageFits(t *testing.T) {
 		}
 	}
 }
+
+// Without the oversized link the digest gets the whole limit, not the limit
+// minus the reserve.
+func TestMarkdownDigestFillsLimitWithoutOversizedLink(t *testing.T) {
+	m := batchMsg(20)
+	m.HomeURL = ""
+	body, _ := markdownBody(m, 0)
+	m.Items[0].Name += strings.Repeat("a", weComMarkdownLimit-len(body))
+	want, _ := markdownBody(m, 0)
+	if len(want) != weComMarkdownLimit {
+		t.Fatalf("digest is %d bytes, want exactly %d", len(want), weComMarkdownLimit)
+	}
+	m.HomeURL = "https://artex.example/" + strings.Repeat("x", weComMarkdownLimit)
+	if got, kept := markdownBody(m, weComMarkdownLimit); got != want || kept != len(m.Items) {
+		t.Errorf("at the limit: kept %d of %d items, %d bytes, want %d", kept, len(m.Items), len(got), len(want))
+	}
+
+	m.Items[0].Name += "a"
+	if got, kept := markdownBody(m, weComMarkdownLimit); len(got) > weComMarkdownLimit || kept >= len(m.Items) {
+		t.Errorf("one byte over: kept %d of %d items, %d bytes", kept, len(m.Items), len(got))
+	}
+}
