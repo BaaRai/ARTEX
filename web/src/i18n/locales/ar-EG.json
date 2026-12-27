@@ -592,7 +592,7 @@
   "Continue directly": "المتابعة مباشرة",
   "Continue execution directly": "المتابعة في التنفيذ مباشرة",
   "Continue execution directly without sending a message": "المتابعة في التنفيذ مباشرة دون إرسال رسالة",
-  "Controls whether the thinking field is sent. Not sent = the field is omitted (compatible with models like MiniMax that lack support); Disabled = send disabled; Enabled = send enabled. Independent of the effort below.": "يتحكم في ما إذا كان حقل التفكير يُرسل. غير مرسل = يتم حذف الحقل (متوافق مع النماذج مثل MiniMax التي تفتقر للدعم)؛ معطل = الإرسال معطل؛ مفعل = الإرسال مفعل. مستقل عن الجهد أدناه.",
+  "Controls whether the thinking field is sent. Not sent = the field is omitted (compatible with models like MiniMax that lack support); Disabled = send disabled; Enabled = send enabled. Independent of the effort below.": "يتحكم في ما إذا كان حقل التفكير يُرسل. غير مرسل = يتم حذف الحقل (متوافق مع النماذج مثل MiniMax التي تفتقر للدعم)؛ معطل = يُرسل الحقل بالقيمة disabled؛ مفعل = يُرسل الحقل بالقيمة enabled. مستقل عن الجهد أدناه.",
   "Conversation #{id}": "محادثة #{id}",
   "Conversation current-turn input (audit excerpt)": "مدخل المحادثة للدور الحالي (مقتطف تدقيق)",
   "Conversation deleted": "تم حذف المحادثة",
