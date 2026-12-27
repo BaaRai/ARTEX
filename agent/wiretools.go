@@ -379,34 +379,7 @@ type wireLoginChecker interface {
 // keeping the connected target's scheme and host while preserving any path and
 // query carried in a raw request line (including absolute-form targets).
 func wireLoginURL(req wire.RawHTTPRequest, head []byte) string {
-	raw := recordingWireURL(req, head)
-	if len(req.RawWire) == 0 || raw != req.URL {
-		return raw
-	}
-	line := head
-	for i, b := range head {
-		if b == '\r' || b == '\n' {
-			line = head[:i]
-			break
-		}
-	}
-	fields := strings.Fields(string(line))
-	if len(fields) < 2 {
-		return raw
-	}
-	ref, err := url.ParseRequestURI(fields[1])
-	if err != nil || ref.RawQuery == "" {
-		return raw
-	}
-	base, err := url.Parse(req.URL)
-	if err != nil || base.Scheme == "" || base.Host == "" {
-		return raw
-	}
-	base.Path = ref.Path
-	base.RawPath = ref.RawPath
-	base.RawQuery = ref.RawQuery
-	base.Fragment = ""
-	return base.String()
+	return recordingWireURL(req, head)
 }
 
 // reserveWireLogins checks and reserves login capacity for requests, each sent
@@ -526,15 +499,18 @@ func recordingWireURL(req wire.RawHTTPRequest, head []byte) string {
 		return req.URL
 	}
 	target := fields[1]
-	if !strings.HasPrefix(target, "/") {
+	ref, err := url.ParseRequestURI(target)
+	if err != nil {
+		return req.URL
+	}
+	switch {
+	case strings.HasPrefix(target, "/") && !ref.IsAbs() && ref.Host == "":
+	case (strings.EqualFold(ref.Scheme, "http") || strings.EqualFold(ref.Scheme, "https")) && ref.Host != "" && (ref.Path != "" || ref.RawQuery != ""):
+	default:
 		return req.URL
 	}
 	base, err := url.Parse(req.URL)
 	if err != nil || base.Scheme == "" || base.Host == "" {
-		return req.URL
-	}
-	ref, err := url.ParseRequestURI(target)
-	if err != nil || ref.IsAbs() || ref.Host != "" {
 		return req.URL
 	}
 	base.Path = ref.Path
