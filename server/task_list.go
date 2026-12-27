@@ -34,10 +34,12 @@ func excerptGoal(dto *TaskDTO) {
 	}
 }
 
-// foldGoal lowers s for the search. The final sigma counts as a sigma, because
-// browsers lower a capital one at the end of a word to it and Go does not.
+// foldGoal lowers s for the search. Browsers and Go lower two letters differently:
+// a capital sigma at the end of a word (final sigma in the browser) and a capital
+// dotted I (i with a combining dot in the browser). Either form finds the other.
 func foldGoal(s string) string {
-	return strings.ReplaceAll(strings.ToLower(s), "ς", "σ")
+	s = strings.ReplaceAll(strings.ToLower(s), "ς", "σ")
+	return strings.ReplaceAll(s, "i\u0307", "i")
 }
 
 // searchTaskGoals handles GET /api/tasks/search?q=: the ids of the tasks whose

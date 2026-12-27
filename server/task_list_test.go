@@ -37,7 +37,7 @@ func TestTaskListGoalExcerptAndSearch(t *testing.T) {
 		db.SkipPGUnavailable(t, err)
 	}
 	defer m.Close()
-	goal := strings.Repeat("Check https://shop.example.com. ", 400) + "Last word: ZebraFinch, 100% & more ΛΟΓΟΣ"
+	goal := strings.Repeat("Check https://shop.example.com. ", 400) + "Last word: ZebraFinch, 100% & more ΛΟΓΟΣ İstanbul"
 	task, err := m.CreateTaskWithOptions("list excerpt", goal, db.TaskCreateOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -100,6 +100,8 @@ func TestTaskListGoalExcerptAndSearch(t *testing.T) {
 		"100% & more":           true,
 		"λογος":                 true, // final sigma
 		"λογοσ":                 true,
+		"i\u0307stanbul":        true, // as a browser lowers it
+		"istanbul":              true,
 		"%":                     true, // plain text, not a pattern
 		"zebra_inch":            false,
 		"shop.example.com. che": true,
@@ -119,7 +121,8 @@ func TestTaskListGoalExcerptAndSearch(t *testing.T) {
 }
 
 // A retarget can change only text the excerpt lacks. The list then has to say
-// so, and reading the goals during a retarget must be safe (run with -race).
+// so, and the list, the search and the detail must read the goal safely during a
+// retarget (run with -race).
 func TestTaskListGoalHashAndConcurrentRetarget(t *testing.T) {
 	skipWithoutDSN(t)
 	m, err := NewManager(t.TempDir(), "")
