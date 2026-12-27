@@ -281,38 +281,53 @@ func TestEmailSendCancellation(t *testing.T) {
 }
 
 func TestEmailSendPartialDataReplyNotAccepted(t *testing.T) {
-	t.Run("deadline expires mid-250 reply without CRLF", func(t *testing.T) {
-		ln, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer ln.Close()
-		sent, release := make(chan struct{}), make(chan struct{})
-		defer close(release)
-		f := &fakeSMTP{
-			ln:           ln,
-			mailReply:    "250 OK",
-			rcptReply:    "250 OK",
-			dataRawReply: "250 2.0.0 Ok: queued",
-			holdAfterDataRaw: func() {
-				close(sent)
-				<-release
-			},
-		}
-		go f.serve()
+	for _, tc := range []struct {
+		name, reply string
+	}{
+		{"deadline expires mid-250 reply without CRLF", "250 2.0.0 Ok: queued"},
+		{"multiline 250 truncated before final CRLF", "250-2.0.0 queued\r\n250 2.0.0 done"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			sent, release := make(chan struct{}), make(chan struct{})
+			defer close(release)
+			const timeout = 2 * time.Second
+			ctx, cancel := context.WithTimeout(t.Context(), timeout)
+			defer cancel()
+			f := &fakeSMTP{
+				ln:           ln,
+				mailReply:    "250 OK",
+				rcptReply:    "250 OK",
+				dataRawReply: tc.reply,
+				holdAfterDataRaw: func() {
+					if ctx.Err() == nil {
+						close(sent)
+					}
+					<-release
+				},
+			}
+			go f.serve()
 
-		ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
-		defer cancel()
-		kept, sendErr := (emailChannel{}).Send(ctx, emailCfg(t, f, nil), singleMsg())
-		select {
-		case <-sent:
-		case <-time.After(time.Second):
-			t.Fatal("fixture never reached partial DATA reply")
-		}
-		if kept != 0 || !errors.Is(sendErr, context.DeadlineExceeded) || IsPermanent(sendErr) {
-			t.Fatalf("partial 250 without CRLF must fail retryably with deadline exceeded, got kept=%d err=%v (permanent=%v)", kept, sendErr, IsPermanent(sendErr))
-		}
-	})
+			start := time.Now()
+			kept, sendErr := (emailChannel{}).Send(ctx, emailCfg(t, f, nil), singleMsg())
+			if elapsed := time.Since(start); elapsed > timeout+time.Second {
+				t.Fatalf("DATA took %v to return with a %v deadline", elapsed, timeout)
+			}
+			select {
+			case <-sent:
+			default:
+				t.Fatal("fixture did not reach the partial DATA reply before the deadline")
+			}
+			if kept != 0 || !errors.Is(sendErr, context.DeadlineExceeded) || IsPermanent(sendErr) {
+				t.Fatalf("partial 250 must fail retryably with deadline exceeded, got kept=%d err=%v", kept, sendErr)
+			}
+		})
+	}
 
 	t.Run("peer closes after partial 250 without CRLF", func(t *testing.T) {
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -351,39 +366,6 @@ func TestEmailSendPartialDataReplyNotAccepted(t *testing.T) {
 		kept, sendErr := (emailChannel{}).Send(context.Background(), emailCfg(t, f, nil), singleMsg())
 		if kept != 0 || sendErr == nil || IsPermanent(sendErr) {
 			t.Fatalf("bare LF 250 reply must not count as accepted, got kept=%d err=%v (permanent=%v)", kept, sendErr, IsPermanent(sendErr))
-		}
-	})
-
-	t.Run("multiline 250 truncated before final CRLF", func(t *testing.T) {
-		ln, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer ln.Close()
-		sent, release := make(chan struct{}), make(chan struct{})
-		defer close(release)
-		f := &fakeSMTP{
-			ln:           ln,
-			mailReply:    "250 OK",
-			rcptReply:    "250 OK",
-			dataRawReply: "250-2.0.0 queued\r\n250 2.0.0 done",
-			holdAfterDataRaw: func() {
-				close(sent)
-				<-release
-			},
-		}
-		go f.serve()
-
-		ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
-		defer cancel()
-		kept, sendErr := (emailChannel{}).Send(ctx, emailCfg(t, f, nil), singleMsg())
-		select {
-		case <-sent:
-		case <-time.After(time.Second):
-			t.Fatal("fixture never reached truncated multiline DATA reply")
-		}
-		if kept != 0 || !errors.Is(sendErr, context.DeadlineExceeded) || IsPermanent(sendErr) {
-			t.Fatalf("truncated multiline 250 must fail retryably, got kept=%d err=%v (permanent=%v)", kept, sendErr, IsPermanent(sendErr))
 		}
 	})
 
