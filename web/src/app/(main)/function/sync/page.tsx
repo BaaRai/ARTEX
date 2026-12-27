@@ -361,6 +361,7 @@ function SyncWorkbench() {
             <label key={t.key} htmlFor={`at-${t.key}`} className="flex items-center gap-1.5 text-sm">
               <Checkbox
                 id={`at-${t.key}`}
+                aria-label={t.label}
                 checked={!!assetTypes[t.key]}
                 onCheckedChange={(c) => dispatch({ type: "assetTypeToggled", key: t.key, checked: !!c })}
               />
@@ -371,6 +372,7 @@ function SyncWorkbench() {
             <label htmlFor="create-company" className="flex items-center gap-1.5 text-sm">
               <Checkbox
                 id="create-company"
+                aria-label={t("Create a company per project and write its asset scope")}
                 checked={createCompany}
                 onCheckedChange={(c) => dispatch({ type: "createCompanyChanged", checked: !!c })}
               />
@@ -421,13 +423,14 @@ function SyncWorkbench() {
               <TableRow>
                 <TableHead className="w-10">
                   <Checkbox
-                    checked={
-                      rows.length > 0 && selected.size === rows.length
+                    checked={(() => {
+                      const selectedOnPage = rows.filter((r) => selected.has(idOf(r))).length;
+                      return rows.length > 0 && selectedOnPage === rows.length
                         ? true
-                        : selected.size > 0
+                        : selectedOnPage > 0
                           ? "indeterminate"
-                          : false
-                    }
+                          : false;
+                    })()}
                     aria-label={t("Select all")}
                     onCheckedChange={() => dispatch({ type: "allRowsToggled", ids: rows.map(idOf) })}
                   />
