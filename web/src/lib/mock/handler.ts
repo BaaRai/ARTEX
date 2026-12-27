@@ -9,6 +9,7 @@ import {
   isCompanyScopeKind,
   normalizeCompanyScopeValue,
 } from "../company-scope";
+import { foldText } from "../task-list";
 import type {
   Activity,
   ArchiveBatchItem,
@@ -1223,9 +1224,9 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     return { tasks: mockTasks.map(listed), active: mockActiveTask };
   }
   if (path === "/tasks/search" && m === "GET") {
-    const text = (q.get("q") ?? "").trim().toLowerCase();
+    const text = foldText((q.get("q") ?? "").trim());
     return {
-      ids: text ? mockTasks.filter((task) => task.goal.toLowerCase().includes(text)).map((task) => task.id) : [],
+      ids: text ? mockTasks.filter((task) => foldText(task.goal).includes(text)).map((task) => task.id) : [],
     };
   }
   if (path === "/tasks" && m === "POST") {

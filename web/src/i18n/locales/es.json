@@ -2087,6 +2087,7 @@
   "Search description / goal / ID": "Buscar descripción / objetivo / ID",
   "Search everything (URL / method / type / status…)": "Buscar todo (URL / método / tipo / estado…)",
   "Search failed: {error}. Please retype and try again.": "Error de búsqueda: {error}. Vuelve a escribirlo e inténtalo de nuevo.",
+  "Search failed: {error}. Trying again…": "Error en la búsqueda: {error}. Reintentando…",
   "Search findings": "Buscar hallazgos",
   "Search for a command to run...": "Busca un comando para ejecutar...",
   "Search models": "Buscar modelos",

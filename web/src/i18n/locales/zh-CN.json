@@ -2087,6 +2087,7 @@
   "Search description / goal / ID": "搜索描述 / 目标 / ID",
   "Search everything (URL / method / type / status…)": "搜索全部（URL / 方法 / 类型 / 状态码…）",
   "Search failed: {error}. Please retype and try again.": "搜索失败：{error}。请重新输入重试。",
+  "Search failed: {error}. Trying again…": "搜索失败：{error}。正在重试…",
   "Search findings": "检索漏洞内容",
   "Search for a command to run...": "搜索要运行的命令…",
   "Search models": "搜索模型",

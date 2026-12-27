@@ -8,13 +8,29 @@ export const GOAL_SEARCH_DELAY_MS = 250;
 export const GOAL_HOVER_DELAY_MS = 200;
 
 export type TaskSearch = {
-  /** Lower case, trimmed; empty = no search. */
+  /** Trimmed, from foldText; empty = no search. */
   query: string;
+  /** The goals that were searched, from excerptKey; empty = the list had them all. */
+  excerpts: string;
   /** Tasks whose full goal contains the query, found by the server. */
   goalIDs: ReadonlySet<string>;
+  /** Why the server did not search the goals; the other fields still match. */
+  error?: string;
 };
 
-export const NO_TASK_SEARCH: TaskSearch = { query: "", goalIDs: new Set() };
+export const NO_TASK_SEARCH: TaskSearch = { query: "", excerpts: "", goalIDs: new Set() };
+
+// foldText lowers s for the search exactly as foldGoal in server/task_list.go, so
+// that a goal is found the same way whether the list has all of it or an excerpt.
+export function foldText(s: string): string {
+  return s.toLowerCase().replaceAll("ς", "σ").replaceAll("i\u0307", "i");
+}
+
+// isCurrentSearch tells whether search answers text for the goals now in the list.
+// If not, the rows it gives are those of an older search.
+export function isCurrentSearch(search: TaskSearch, text: string, excerpts: string): boolean {
+  return search.query === foldText(text.trim()) && (!search.query || search.excerpts === excerpts);
+}
 
 // matchesTaskSearch looks for the query in the name, category, description,
 // goal and ID. For an excerpt only the server's answer counts: the text the
@@ -22,11 +38,11 @@ export const NO_TASK_SEARCH: TaskSearch = { query: "", goalIDs: new Set() };
 export function matchesTaskSearch(task: Task, { query, goalIDs }: TaskSearch): boolean {
   if (!query) return true;
   return (
-    (task.name ?? "").toLowerCase().includes(query) ||
-    (task.category_name ?? "").toLowerCase().includes(query) ||
-    task.description.toLowerCase().includes(query) ||
-    (task.goal_truncated ? goalIDs.has(task.id) : task.goal.toLowerCase().includes(query)) ||
-    task.id.toLowerCase().includes(query)
+    foldText(task.name ?? "").includes(query) ||
+    foldText(task.category_name ?? "").includes(query) ||
+    foldText(task.description).includes(query) ||
+    (task.goal_truncated ? goalIDs.has(task.id) : foldText(task.goal).includes(query)) ||
+    foldText(task.id).includes(query)
   );
 }
 
@@ -38,29 +54,29 @@ export function excerptKey(tasks: Task[]): string {
 }
 
 // startTaskSearch reports the search for text once: at once when no goal is an
-// excerpt (excerpts, from excerptKey, is empty), else after a pause in typing and the server's answer. The returned
-// function cancels it; call it before the next search.
+// excerpt (excerpts, from excerptKey, is empty), else after a pause in typing and the
+// server's answer or failure. The returned function cancels it; call it before the
+// next search.
 export function startTaskSearch(
   text: string,
   excerpts: string,
   searchGoals: (query: string, signal: AbortSignal) => Promise<string[]>,
   onResult: (search: TaskSearch) => void,
-  onError: (error: Error, search: TaskSearch) => void,
 ): () => void {
   const trimmed = text.trim();
-  const query = trimmed.toLowerCase();
+  const query = foldText(trimmed);
   if (!query || !excerpts) {
-    onResult(query ? { query, goalIDs: new Set() } : NO_TASK_SEARCH);
+    onResult(query ? { query, excerpts, goalIDs: new Set() } : NO_TASK_SEARCH);
     return () => undefined;
   }
   const controller = new AbortController();
   const timer = setTimeout(() => {
     searchGoals(trimmed, controller.signal)
       .then((ids) => {
-        if (!controller.signal.aborted) onResult({ query, goalIDs: new Set(ids) });
+        if (!controller.signal.aborted) onResult({ query, excerpts, goalIDs: new Set(ids) });
       })
       .catch((error: Error) => {
-        if (!controller.signal.aborted) onError(error, { query, goalIDs: new Set() });
+        if (!controller.signal.aborted) onResult({ query, excerpts, goalIDs: new Set(), error: error.message });
       });
   }, GOAL_SEARCH_DELAY_MS);
   return () => {
