@@ -110,6 +110,53 @@ func TestClassifyHTTPActionExpandedMethodOption(t *testing.T) {
 		{`curl -X 'P*' https://target.lab.local/api '`, false},
 		{`curl -H X-HTTP-Method-Override:P* https://target.lab.local/api`, true},
 		{`curl -H "X-HTTP-Method-Override: P*" https://target.lab.local/api`, false},
+		// CodeRabbit round on #2378: the quote that encloses the
+		// header name also encloses the start of its value, so a
+		// closing header quote is not an opening value quote that
+		// swallows the URL. Both spellings pass a literal POST
+		// override; the literal GET forms stay read-only.
+		{`curl -H "X-HTTP-Method-Override: "POST https://target.lab.local/api`, true},
+		{`curl -H 'X-HTTP-Method-Override: POST'"" https://target.lab.local/api`, true},
+		{`curl -H "X-HTTP-Method-Override: "GET https://target.lab.local/`, false},
+		{`curl -H 'X-HTTP-Method-Override: GET'"" https://target.lab.local/`, false},
+		// An unquoted bracket glob expands like * and ? do, in the
+		// override value and in a method word in the text
+		// fallback. A quoted bracket glob is literal text, and a
+		// JSON argv array still reads as the command it names.
+		{`curl -H X-HTTP-Method-Override:P[O]ST https://target.lab.local/api`, true},
+		{`curl -X P[O]ST https://target.lab.local/api '`, true},
+		{`curl -X 'P[O]ST' https://target.lab.local/api '`, false},
+		{`python3 -c 'import subprocess; subprocess.run(["curl", "-X", "POST", "https://target.lab.local/api"])'`, true},
+		{`python3 -c 'import subprocess; subprocess.run(["curl", "-X", "GET", "https://target.lab.local/"])'`, false},
+		// A curl word consumed as a wget option value is a file
+		// name, not a command, so the text fallback must not scan
+		// it as one. A curl behind a wrapper option still counts.
+		{`wget -O curl -X "$DIR" https://target.lab.local/ '`, false},
+		{`xargs -I{} curl -X $M https://target.lab.local/api`, true},
+		{`xargs -I{} curl -X $M https://target.lab.local/api '`, true},
+		// A quoted glob after a value prefix is literal text; the
+		// unquoted spelling stays unknown.
+		{`curl --request=G"*" https://target.lab.local/ '`, false},
+		{`curl --request=G* https://target.lab.local/api '`, true},
+		// A Python headers dict value ends at its closing quote:
+		// the neighboring entry is not part of the override, with
+		// or without a space after the comma.
+		{`python3 -c 'import requests; requests.get("https://target.lab.local/",headers={"X-HTTP-Method-Override":"GET","X-Note":"$M"})'`, false},
+		{`python3 -c 'import requests; requests.get("https://target.lab.local/",headers={"X-HTTP-Method-Override":"POST","X-Note":"$M"})'`, true},
+		// The enclosing-quote reading also sees an unquoted glob
+		// segment after the closing header quote, while a quoted
+		// bracket glob in the override or the method stays
+		// literal.
+		{`curl -H "X-HTTP-Method-Override: "P* https://target.lab.local/api`, true},
+		{`curl -H 'X-HTTP-Method-Override: P[O]ST' https://target.lab.local/ '`, false},
+		{`curl --request='P[O]ST' https://target.lab.local/ '`, false},
+		// Consumption works through a long option and in the
+		// other direction too. An expansion that may be empty
+		// leaves the curl word reachable as an option position,
+		// so it stays a candidate and fails closed.
+		{`wget --output-document curl -X "$DIR" https://target.lab.local/ '`, false},
+		{`curl -o wget --method "$M" https://target.lab.local/ '`, false},
+		{`wget -O"$OUT" curl -X $M https://target.lab.local/api '`, true},
 	}
 	for _, c := range cases {
 		input, _ := json.Marshal(map[string]string{"command": c.command})
@@ -119,6 +166,35 @@ func TestClassifyHTTPActionExpandedMethodOption(t *testing.T) {
 		}
 		if mutating != c.mutating {
 			t.Errorf("%s: mutating = %v, want %v", c.command, mutating, c.mutating)
+		}
+	}
+}
+
+// The py_exec path reads the decoded code, so a headers dict there
+// gets the same value boundary: a literal GET override followed
+// immediately by a neighboring header carrying $M stays read-only,
+// and a literal POST override still mutates.
+func TestClassifyHTTPActionPyExecOverrideDict(t *testing.T) {
+	cases := []struct {
+		code     string
+		mutating bool
+	}{
+		{"import requests\nrequests.get(\"https://target.lab.local/\",headers={\"X-HTTP-Method-Override\":\"GET\",\"X-Note\":\"$M\"})", false},
+		{"import requests\nrequests.get(\"https://target.lab.local/\",headers={\"X-HTTP-Method-Override\":\"POST\",\"X-Note\":\"$M\"})", true},
+		// Concatenated string segments are still the one dict
+		// value, and an f-string interpolation is unknown.
+		{"import requests\nrequests.get(\"https://target.lab.local/\",headers={\"X-HTTP-Method-Override\":\"PO\"\"ST\"})", true},
+		{"import requests\nrequests.get(\"https://target.lab.local/\",headers={'X-HTTP-Method-Override':f\"{M}\",\"X-Note\":\"x\"})", true},
+		{"import requests\nrequests.get(\"https://target.lab.local/\",headers={'X-HTTP-Method-Override':'GET','X-Note':'$M'})", false},
+	}
+	for _, c := range cases {
+		input, _ := json.Marshal(map[string]string{"code": c.code})
+		hosts, mutating := ClassifyHTTPAction("py_exec", input, "", "")
+		if len(hosts) != 1 || hosts[0] != "target.lab.local" {
+			t.Errorf("%s: hosts = %v, want [target.lab.local]", c.code, hosts)
+		}
+		if mutating != c.mutating {
+			t.Errorf("%s: mutating = %v, want %v", c.code, mutating, c.mutating)
 		}
 	}
 }

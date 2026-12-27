@@ -566,42 +566,119 @@ func configTextMutatingDepth(text string, depth int) bool {
 				wgetCandidates = append(wgetCandidates, i)
 			}
 		}
-		if segmentTextMutating(words, curlCandidates, curlOptionStep) ||
-			segmentTextMutating(words, wgetCandidates, wgetOptionStep) {
+		var curlScan, wgetScan segmentOptionScan
+		if len(curlCandidates) > 0 {
+			curlScan = scanSegmentOptions(words, curlOptionStep)
+		}
+		if len(wgetCandidates) > 0 {
+			wgetScan = scanSegmentOptions(words, wgetOptionStep)
+		}
+		// A program word consumed as the other client's option
+		// value is a file name, not a command: in wget -O curl
+		// -X "$DIR" URL the curl word is the output file, and
+		// scanning it as a curl invocation reads -X "$DIR" as an
+		// unknown method. Exclude only a candidate the preceding
+		// scan jumps over without reaching it as an option
+		// position, so a curl behind a wrapper option
+		// (xargs -I{} curl -X $M), which no wget scan consumes,
+		// still counts.
+		var consumedByWget, consumedByCurl map[int]bool
+		if len(curlCandidates) > 0 && len(wgetCandidates) > 0 {
+			consumedByWget = consumedCandidateIndexes(words, wgetCandidates, wgetScan)
+			consumedByCurl = consumedCandidateIndexes(words, curlCandidates, curlScan)
+		}
+		if segmentTextMutating(words, curlCandidates, consumedByWget, curlScan) ||
+			segmentTextMutating(words, wgetCandidates, consumedByCurl, wgetScan) {
 			return true
 		}
 	}
 	return false
 }
 
-// segmentTextMutating reports whether the option scan starting after
-// any candidate program word in one command segment reaches a mutating
-// option, under the step rules of that program's argv scanner.
-func segmentTextMutating(words []callWord, candidates []int, step func([]callWord, int) (bool, []int)) bool {
-	if len(candidates) == 0 {
-		return false
+// segmentOptionScan is one program's option-step graph over a
+// segment's words: steps[i] holds the positions the scan continues
+// from after word i, and mutatingFrom[i] reports whether the scan
+// starting at word i reaches a mutating option.
+type segmentOptionScan struct {
+	steps        [][2]int
+	mutatingFrom []bool
+}
+
+func scanSegmentOptions(words []callWord, step func([]callWord, int) (bool, []int)) segmentOptionScan {
+	// The two extra slots cover a continuation past the last word
+	// (a value option at the end consuming a word that is not
+	// there).
+	scan := segmentOptionScan{
+		steps:        make([][2]int, len(words)),
+		mutatingFrom: make([]bool, len(words)+2),
 	}
-	// reachable[i] reports whether the scan starting at word i
-	// reaches a mutating option. The two extra slots cover a
-	// continuation past the last word (a value option at the
-	// end consuming a word that is not there).
-	reachable := make([]bool, len(words)+2)
-	steps := make([][2]int, len(words))
 	for i := len(words) - 1; i >= 0; i-- {
-		steps[i] = [2]int{-1, -1}
+		scan.steps[i] = [2]int{-1, -1}
 		mutating, next := step(words, i)
 		if mutating {
-			reachable[i] = true
+			scan.mutatingFrom[i] = true
 			continue
 		}
-		copy(steps[i][:], next)
+		copy(scan.steps[i][:], next)
 		for _, n := range next {
-			if reachable[n] {
-				reachable[i] = true
+			if scan.mutatingFrom[n] {
+				scan.mutatingFrom[i] = true
 				break
 			}
 		}
 	}
+	return scan
+}
+
+// consumedCandidateIndexes returns the word indexes a scan starting
+// after any of the given candidate program words jumps over as an
+// option value without also reaching them as an option position. A
+// word the scan can still reach (an expansion that may be empty
+// leaves both readings open) is not consumed: it may be a real
+// command, so it stays a candidate and fails closed.
+func consumedCandidateIndexes(words []callWord, starts []int, scan segmentOptionScan) map[int]bool {
+	visited := make([]bool, len(words)+2)
+	jumped := make([]bool, len(words))
+	stack := make([]int, 0, len(starts))
+	for _, start := range starts {
+		stack = append(stack, start+1)
+	}
+	for len(stack) > 0 {
+		i := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if i < 0 || i >= len(words) || visited[i] {
+			continue
+		}
+		visited[i] = true
+		for _, n := range scan.steps[i] {
+			if n < 0 {
+				continue
+			}
+			for k := i + 1; k < n && k < len(words); k++ {
+				jumped[k] = true
+			}
+			stack = append(stack, n)
+		}
+	}
+	consumed := map[int]bool{}
+	for i, wasJumped := range jumped {
+		if wasJumped && !visited[i] {
+			consumed[i] = true
+		}
+	}
+	return consumed
+}
+
+// segmentTextMutating reports whether the option scan starting after
+// any candidate program word in one command segment reaches a mutating
+// option, under the step rules of that program's argv scanner. A
+// candidate in consumed was taken as the other client's option value,
+// so it is not a command and its scan does not count.
+func segmentTextMutating(words []callWord, candidates []int, consumed map[int]bool, scan segmentOptionScan) bool {
+	if len(candidates) == 0 {
+		return false
+	}
+	steps := scan.steps
 	// A program word after an unconsumed -- is an operand of the
 	// first program, not a new command, so it is not a candidate:
 	// in wget -- wget --config cfg the --config is an operand
@@ -627,7 +704,7 @@ func segmentTextMutating(words []callWord, candidates []int, step func([]callWor
 		}
 	}
 	for _, i := range candidates {
-		if (i == candidates[0] || live[i]) && reachable[i+1] {
+		if !consumed[i] && (i == candidates[0] || live[i]) && scan.mutatingFrom[i+1] {
 			return true
 		}
 	}
@@ -657,6 +734,14 @@ type commandTextToken struct {
 type commandTextFrame struct {
 	kind  string // ', ", \', \" or `
 	value bool   // a quoted option value: spaces stay inside the token
+	// globLiteral reports that glob characters inside this frame
+	// are literal text. That is wider than value: a quote attached
+	// after a value prefix (--request=G"*", -XP'*') or opening the
+	// value of the previous option word (-X 'P*') quotes its glob
+	// even though it did not open a value frame, while a quote
+	// opening a nested command string (os.system("curl -X P*"))
+	// leaves the glob inside it unquoted in the inner shell.
+	globLiteral bool
 }
 
 // isValueOptionWord reports whether a word is an option that takes a
@@ -696,10 +781,13 @@ func isValueOptionWord(word string, attached bool) bool {
 // unescaped expansion marks its token non-literal and cuts its Value
 // at the expansion, which is how the argv scanner reads -e"$COMMAND"
 // and --execute="$COMMAND" as unknown commands; a $ inside a
-// single-quoted value is literal text. An unquoted glob (* or ?)
-// marks its token non-literal the same way, as the parsed path
-// reads it, so -X P* is an unknown method here too, while a quoted
-// glob (-X 'P*') stays literal.
+// single-quoted value is literal text. An unquoted glob (*, ? or a
+// bracket pattern such as P[O]ST) marks its token non-literal the
+// same way, as the parsed path reads it, so -X P* is an unknown
+// method here too, while a quoted glob (-X 'P*', --request=G"*")
+// stays literal. Brackets that hold a list or array literal
+// (["curl", "-X", "POST"]) keep delimiting its elements, so the
+// argv array still reads as the command it names.
 func tokenizeCommandText(text string) []commandTextToken {
 	var tokens []commandTextToken
 	var frames []commandTextFrame
@@ -717,6 +805,9 @@ func tokenizeCommandText(text string) []commandTextToken {
 		}
 		kind := frames[len(frames)-1].kind
 		return kind == "'" || kind == `\'`
+	}
+	topGlobLiteral := func() bool {
+		return len(frames) > 0 && frames[len(frames)-1].globLiteral
 	}
 	emit := func() {
 		if !has {
@@ -760,7 +851,16 @@ func tokenizeCommandText(text string) []commandTextToken {
 		} else {
 			value = isValueOptionWord(prev, false)
 		}
-		frames = append(frames, commandTextFrame{kind: kind, value: value})
+		// A glob inside this quote is literal when the quote is a
+		// value frame, when it attaches to text already in the
+		// token (--request=G"*", -XP'*', P"*"), or when it opens
+		// the value of the previous option word (-X 'P*'), even
+		// where that quote is not a value frame. A quote opening
+		// a nested command string after a non-option word
+		// (os.system("curl -X P*")) quotes nothing in the inner
+		// shell, so its glob stays unquoted.
+		globLiteral := value || buf.Len() > 0 || isValueOptionWord(prev, true)
+		frames = append(frames, commandTextFrame{kind: kind, value: value, globLiteral: globLiteral})
 		justClosed = false
 	}
 
@@ -832,7 +932,32 @@ func tokenizeCommandText(text string) []commandTextToken {
 			} else {
 				emitSep()
 			}
-		case c == '(' || c == ')' || c == '[' || c == ']' || c == '{' || c == '}':
+		case c == '[':
+			switch {
+			case topValue() || topGlobLiteral():
+				has, justClosed = true, false
+				buf.WriteByte(c)
+			default:
+				if n := bracketGlobLen(text[i:]); n > 0 && !strings.Contains(text[i:i+n], ",") {
+					// An unquoted bracket glob expands
+					// like * does, so the token is
+					// non-literal from the bracket on:
+					// curl -X P[O]ST has an unknown
+					// method, not the method P. A
+					// bracket holding commas is a list
+					// literal ([1, 2]), not a glob, and
+					// keeps delimiting its elements.
+					has, justClosed = true, false
+					if literal {
+						literal, prefixLen = false, buf.Len()
+					}
+					buf.WriteString(text[i : i+n])
+					i += n - 1
+				} else {
+					emit()
+				}
+			}
+		case c == '(' || c == ')' || c == ']' || c == '{' || c == '}':
 			if topValue() {
 				has, justClosed = true, false
 				buf.WriteByte(c)
@@ -864,7 +989,7 @@ func tokenizeCommandText(text string) []commandTextToken {
 			buf.WriteByte(c)
 		case c == '*' || c == '?':
 			has, justClosed = true, false
-			if !topValue() && literal {
+			if !topGlobLiteral() && literal {
 				literal, prefixLen = false, buf.Len()
 			}
 			buf.WriteByte(c)
