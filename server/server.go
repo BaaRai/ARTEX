@@ -29,6 +29,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/archivestore"
+	"github.com/Autumn-27/artex/cvss"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/intercept"
@@ -109,6 +110,9 @@ type Server struct {
 	// targetHealthProbe is the active TCP/HEAD liveness probe run before an
 	// unreachable escalation pauses a task; nil uses the task egress dialer.
 	targetHealthProbe func(context.Context, string, string, string) bool
+	// targetBanCheck sends the request that ends or renews a ban; nil uses the
+	// same dialer.
+	targetBanCheck func(context.Context, traffic.TargetHealthEvent) traffic.BanCheck
 
 	loginLimit     *loginLimiter  // per-IP attempt limit on POST /api/auth/login
 	pwdLimit       *loginLimiter  // attempt limit on POST /api/auth/change-password (IP + session token)
@@ -279,6 +283,12 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		provByProfile:  map[int64]*provEntry{},
 		taskAgents:     map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1),
 		loginLimit: newLoginLimiter(time.Now), pwdLimit: newLoginLimiter(time.Now)}
+	if m != nil && m.pg != nil && m.traffic != nil {
+		m.pg.SetDecoyTrafficChecker(m.traffic.SuspectedDecoys)
+	}
+	if m != nil && m.pg != nil {
+		m.pg.SetPuctSignals(s.engine.taskPuctSignals)
+	}
 	s.engine.SetActivityHook(func(taskID string) { s.clearPausedSandboxSeen(taskID) })
 	s.engine.SetMirroredStopHook(s.cleanupMirroredStop, s.currentChatTurn)
 	if m != nil && m.stagnation != nil {
@@ -294,6 +304,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		log.Fatalf("[browser] %v", errSharedBrowserHeadedNoDisplay)
 	}
 	s.engine.SetKillSwitchConfig(dataDir, s.execPriv)
+	agent.SetPyExecCommand(s.pyExecCommand)
 	s.engine.SetSandbox(s.sandboxClient, s.sandboxMode, dataDir)
 	if s.sandboxMode != "" {
 		agent.SetSandboxExecutor(&agent.SandboxExecutor{
@@ -321,6 +332,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		b := s.agentsForTask(t)
 		return b.pl, b.wk
 	})
+	s.engine.SetFrontierGateResetter(s.resetTaskFrontierGate)
+	s.engine.stallEscalation = s.withStallEscalation
+	s.engine.plannerEscalation = s.withPlannerEscalation
 	// Global readiness (Ready()/llm_configured): a global active LLM provider is
 	// installed. Task-level runnability is separate (ReadyFor → the resolver above).
 	s.engine.SetReadiness(func() bool {
@@ -444,7 +458,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	// Fill the tool cache for any enabled MCP that has none yet (notably the
 	// seeded browser MCP on first run). Async so it never blocks startup.
 	go s.discoverEmptyMCPsOnStartup()
-	m.SetTerminalHook(s.releaseFinishedTaskSandbox)
+	m.SetTerminalHook(s.releaseFinishedTask)
 	s.restoreTaskRuntimes()
 	s.startStaleSandboxReap()
 	go s.reconcileConcurrency()
@@ -1462,6 +1476,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/asset-intercept/rules/{id}/toggle", perm.Authenticated, s.assetInterceptToggleRule)
 
 	s.handle(mux, "GET /api/intercept/pending", perm.Authenticated, s.interceptListPending)
+	s.handle(mux, "GET /api/intercept/pending/count", perm.Authenticated, s.interceptPendingCount)
 	s.handle(mux, "GET /api/intercept/pending/{id}", perm.Authenticated, s.interceptGetOne)
 	s.handle(mux, "POST /api/intercept/pending/{id}/decide", perm.Authenticated, s.interceptDecide)
 	s.handle(mux, "POST /api/intercept/pending/batch-decide", perm.Authenticated, s.interceptBatchDecide)
@@ -2280,15 +2295,27 @@ type createTaskReq struct {
 	CompanyIDs           []int64  `json:"company_ids,omitempty"`     // links the company scope and snapshots its current assets; does not copy assets or force intent generation
 	TimeoutSeconds       int      `json:"timeout_seconds"`
 	LLMRotate            *bool    `json:"llm_rotate"`                  // distribute worker intents across the ordered profiles
-	PlanHeartbeatSeconds int      `json:"plan_heartbeat_seconds"`      // planner heartbeat interval (seconds); 0/omitted = default 600 (10min); floor = default = 600, lower values are raised to 600
-	PlanQuietMode        *bool    `json:"plan_quiet_mode,omitempty"`   // planner quiet-mode switch (#86); omitted = default on; false = edge rounds always plan
+	PlanHeartbeatSeconds int      `json:"plan_heartbeat_seconds"`      // planner heartbeat interval (seconds); 0/omitted = default 600 (10min); lower values are raised to the floor, ARTEX_MIN_PLAN_HEARTBEAT_S (default 600, at least 60)
+	PlanQuietMode        *bool    `json:"plan_quiet_mode,omitempty"`   // planner quiet-mode switch (#86); omitted = default on (off in ctf mode); false = edge rounds always plan
 	TargetGate           *bool    `json:"target_gate,omitempty"`       // approval gate for asset targets; omitted/null defaults ON for scoped tasks (company_ids or intercept_rules) and OFF otherwise; pass false to explicitly opt out
 	Turbo                *bool    `json:"turbo,omitempty"`             // Turbo mode: approval requests of the task are accepted automatically and recorded as decided by turbo; omitted/null/true = on, false = off. It does not change target_gate, block rules or sandbox egress.
 	SeedFirstIntent      *bool    `json:"seed_first_intent,omitempty"` // issue one seed intent at creation (content = description + goal) so a worker can start right away without waiting for the first planner round; omitted/null = default off, the standard plan-then-execute flow. Pass true explicitly to enable (for CTF tasks often solved in one work, this skips the pre-start planner round).
 	CoverageEnabled      *bool    `json:"coverage_enabled,omitempty"`  // asset coverage feature; omitted/null = default on (true). false = disables coverage calculation/display/auto-accumulated scope + hides add_task_scope/list_untested_assets. company links are unaffected.
-	TaskMode             string   `json:"task_mode,omitempty"`         // "goal" (default) or "coverage" (Active-SLAM frontier mode)
-	CoverageProfile      string   `json:"coverage_profile,omitempty"`  // built-in profile: web_api, auth_access, recon_surface
-	CoverageRiskClasses  []string `json:"coverage_risk_classes,omitempty"`
+	TaskMode             string   `json:"task_mode,omitempty"`         // "goal" (default), "coverage" (Active-SLAM frontier mode) or "ctf" (isolated lab or benchmark: no pacing rules for production targets, see docs/ctf-mode.md)
+	// SkipGoalDecomposition makes the goal, as typed, the single goal of the task, without
+	// the model call that decomposes it. Omitted = false (true in ctf mode).
+	SkipGoalDecomposition *bool `json:"skip_goal_decomposition,omitempty"`
+	// EscalationLLMProfileID: the LLM profile that takes over the task's workers, and single
+	// planning rounds, after repeated dead ends (stall escalation). Omitted = ARTEX_ESCALATION_LLM_PROFILE, 0 = off.
+	EscalationLLMProfileID *int64 `json:"escalation_llm_profile_id,omitempty"`
+	// HypothesisBranches: how many workers with different angles compete on a stuck
+	// objective, 2 or 3. Omitted = ARTEX_HYPOTHESIS_TOURNAMENT, 0 = off.
+	HypothesisBranches *int `json:"hypothesis_branches,omitempty"`
+	// BootstrapGraceSeconds: how long the seed intent works alone before its own writes
+	// wake the planner, 0 (default) to 600. It has no effect without seed_first_intent.
+	BootstrapGraceSeconds int      `json:"bootstrap_grace_seconds,omitempty"`
+	CoverageProfile       string   `json:"coverage_profile,omitempty"` // built-in profile: web_api, auth_access, recon_surface
+	CoverageRiskClasses   []string `json:"coverage_risk_classes,omitempty"`
 	// InterceptRules: task-level asset interception/allow rules (entered at creation, stored in task_intercept_rules, never the global table).
 	InterceptRules []taskInterceptRuleReq `json:"intercept_rules,omitempty"`
 	// Credentials: test accounts declared at creation (#3). An empty password means
@@ -2317,6 +2344,20 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := s.validateTaskProfileIDs(req.LLMProfileIDs); err != nil {
 		writeErr(w, 400, err.Error())
+		return
+	}
+	if id := req.EscalationLLMProfileID; id != nil && *id != 0 {
+		if err := s.validateTaskProfileIDs([]int64{*id}); err != nil {
+			writeErr(w, 400, "escalation_llm_profile_id: "+err.Error())
+			return
+		}
+	}
+	if req.BootstrapGraceSeconds < 0 || req.BootstrapGraceSeconds > db.MaxBootstrapGraceSeconds {
+		writeErr(w, 400, fmt.Sprintf("bootstrap_grace_seconds must be between 0 and %d", db.MaxBootstrapGraceSeconds))
+		return
+	}
+	if n := req.HypothesisBranches; n != nil && *n != 0 && (*n < db.MinBranches || *n > db.MaxBranches) {
+		writeErr(w, 400, fmt.Sprintf("hypothesis_branches must be 0 or between %d and %d", db.MinBranches, db.MaxBranches))
 		return
 	}
 	if err := goalGateCheck(req.Goal); err != nil {
@@ -2400,6 +2441,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		TargetGate:          req.TargetGate,
 		Turbo:               req.Turbo == nil || *req.Turbo,
 		TurboChangedBy:      s.approver(r), TurboClientIP: clientIP(r, s.trustedProxies),
+		Launch: db.TaskLaunchOptions{EscalationLLMProfileID: req.EscalationLLMProfileID, BootstrapGraceSeconds: req.BootstrapGraceSeconds, HypothesisBranches: req.HypothesisBranches},
 	}, finalizeTask)
 	if err != nil {
 		if errors.Is(err, db.ErrTaskCategoryInvalid) || errors.Is(err, db.ErrTaskCategoryNotFound) {
@@ -2424,9 +2466,13 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	// Seed exact-host operator scope from the operator-typed Goal before launchTask
 	// starts workers, when no company or manual scope was supplied.
 	s.seedInitialOperatorScope(t, req.Goal, len(req.CompanyIDs) > 0)
+	skipGoals := t.ctf()
+	if req.SkipGoalDecomposition != nil {
+		skipGoals = *req.SkipGoalDecomposition
+	}
 	// Shared post-create flow (seed + seed intent + background goal decomposition + engine.Run), reusing the same launchTask as spawn_task.
 	// launchTask is async internally and never blocks the UI — goal decomposition visibly proceeds in the background.
-	s.launchTask(t, req.Description+" "+req.Goal, req.SeedFirstIntent != nil && *req.SeedFirstIntent)
+	s.launchTask(t, req.Description+" "+req.Goal, req.SeedFirstIntent != nil && *req.SeedFirstIntent, skipGoals)
 	writeJSON(w, 201, taskDTO(t, s.resolvedTaskStatus(t)))
 }
 
@@ -3004,6 +3050,7 @@ func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
 	if err := s.m.refreshTaskCompanies(t); err != nil {
 		log.Printf("[tasks] refresh companies of task %s: %v", t.ID, err)
 	}
+	s.resetTaskFrontierGate(t.ID)
 	notifyScopeApproval(t, ts)
 	writeJSON(w, 200, ts)
 }
@@ -3175,6 +3222,7 @@ func (s *Server) taskScopeDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "scope row not found")
 		return
 	}
+	s.resetTaskFrontierGate(t.ID)
 	if err := s.m.refreshTaskCompanies(t); err != nil {
 		log.Printf("[tasks] refresh companies of task %s: %v", t.ID, err)
 	}
@@ -3538,7 +3586,8 @@ func (s *Server) findingLineage(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"nodes": taskNodeDTOs(nodes), "edges": edgeDTOs(edges)})
 }
 
-// patchFinding partially updates a finding: any subset of {status, severity}.
+// patchFinding partially updates a finding: any subset of
+// {status, severity, name, vulnclass, report_state, cvss_vector}.
 // The id is the standalone findings-table id (DTO finding_id). Severity edits are
 // mirrored onto the originating exploration node so the per-task view stays in
 // sync. Returns the updated finding DTO.
@@ -3549,19 +3598,34 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Status      *string `json:"status"`
-		ReportState *string `json:"report_state"`
-		Severity    *string `json:"severity"`
-		Name        *string `json:"name"`
-		VulnClass   *string `json:"vulnclass"`
+		Status      *string         `json:"status"`
+		ReportState *string         `json:"report_state"`
+		Severity    *string         `json:"severity"`
+		Name        *string         `json:"name"`
+		VulnClass   *string         `json:"vulnclass"`
+		CVSSVector  *string         `json:"cvss_vector"` // "" clears the vector
+		CVSSScore   json.RawMessage `json:"cvss_score"`
+		CVSSRating  json.RawMessage `json:"cvss_rating"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, 400, "bad json: "+err.Error())
 		return
 	}
-	if body.Status == nil && body.ReportState == nil && body.Severity == nil && body.Name == nil && body.VulnClass == nil {
-		writeErr(w, 400, "nothing to update: provide status/severity/name/vulnclass/report_state")
+	if len(body.CVSSScore) > 0 || len(body.CVSSRating) > 0 {
+		writeErr(w, 400, "cvss_score and cvss_rating are computed from cvss_vector and cannot be set")
 		return
+	}
+	if body.Status == nil && body.ReportState == nil && body.Severity == nil && body.Name == nil && body.VulnClass == nil && body.CVSSVector == nil {
+		writeErr(w, 400, "nothing to update: provide status/severity/name/vulnclass/report_state/cvss_vector")
+		return
+	}
+	if body.CVSSVector != nil && strings.TrimSpace(*body.CVSSVector) != "" {
+		canonical, err := cvss.Canonical(*body.CVSSVector)
+		if err != nil {
+			writeErr(w, 400, "bad cvss_vector: "+err.Error())
+			return
+		}
+		body.CVSSVector = &canonical
 	}
 	if body.Status != nil && !db.ValidFindingStatus(*body.Status) {
 		writeErr(w, 400, "bad status: "+*body.Status)
@@ -3597,8 +3661,13 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 		Severity:    body.Severity,
 		Name:        body.Name,
 		VulnClass:   body.VulnClass,
+		CVSSVector:  body.CVSSVector,
 	})
 	if err != nil {
+		if errors.Is(err, db.ErrTaskArchiveState) {
+			writeErr(w, 409, err.Error())
+			return
+		}
 		writeErr(w, 500, err.Error())
 		return
 	}
@@ -4318,6 +4387,22 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 	s.streamLogsFrom(w, r, logSink)
 }
 
+// endWritesOnStop makes the writes of a stream fail shortly after the server stops.
+// A client that no longer reads blocks them, and http.Server.Shutdown waits for the
+// handler. The second lets the other clients get the end of the stream.
+func (s *Server) endWritesOnStop(w http.ResponseWriter) (release func()) {
+	done := make(chan struct{})
+	stop := context.AfterFunc(s.ctx, func() {
+		defer close(done)
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(time.Second))
+	})
+	return func() {
+		if !stop() {
+			<-done // w must not be used after the handler returns
+		}
+	}
+}
+
 func (s *Server) streamLogsFrom(w http.ResponseWriter, r *http.Request, sink *logSinkT) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -4339,16 +4424,17 @@ func (s *Server) streamLogsFrom(w http.ResponseWriter, r *http.Request, sink *lo
 	// always leaves a wake-up. The cursor filters any overlap with the replay.
 	ch, unsub := sink.subscribe()
 	defer unsub()
+	defer s.endWritesOnStop(w)()
 	ctx := r.Context()
 	sendRecent := func(tail, batch int) bool {
 		for {
 			lines, cursor := sink.readWindow(since, tail, batch)
 			if len(lines) == 0 {
 				// A wake-up already covered by replay still checks for logout.
-				return s.sessionOK(tok)
+				return s.sessionOK(ctx, tok)
 			}
 			for _, l := range lines {
-				if ctx.Err() != nil || !s.sessionOK(tok) {
+				if ctx.Err() != nil || s.ctx.Err() != nil || !s.sessionOK(ctx, tok) {
 					return false
 				}
 				b, _ := json.Marshal(l)
@@ -4374,6 +4460,8 @@ func (s *Server) streamLogsFrom(w http.ResponseWriter, r *http.Request, sink *lo
 		select {
 		case <-ctx.Done():
 			return
+		case <-s.ctx.Done():
+			return // http.Server.Shutdown waits for this handler
 		case _, ok := <-ch:
 			// Bound the live snapshot held across a slow flush to the
 			// former per-subscriber queue size, even for a full ring.
@@ -4381,7 +4469,7 @@ func (s *Server) streamLogsFrom(w http.ResponseWriter, r *http.Request, sink *lo
 				return
 			}
 		case <-ping.C:
-			if !s.sessionOK(tok) {
+			if !s.sessionOK(ctx, tok) {
 				return
 			}
 			fmt.Fprint(w, ": ping\n\n")
@@ -4433,6 +4521,7 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 	// id was already replayed.
 	ch, unsub := s.engine.Broadcaster().Subscribe(t.ID)
 	defer unsub()
+	defer s.endWritesOnStop(w)()
 
 	// Open the stream before the history replay below, which runs DB queries:
 	// until the first bytes arrive the client keeps showing "Reconnecting".
@@ -4442,10 +4531,13 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 
 	// Emit a standard SSE id: line so the browser echoes it as Last-Event-ID on
 	// auto-reconnect (see cursor precedence above).
-	sendSSE := func(a db.Activity) {
+	rc := http.NewResponseController(w) // unlike http.Flusher, its Flush reports errors
+	sendSSE := func(a db.Activity) error {
 		b, _ := json.Marshal(activityDTO(a))
-		fmt.Fprintf(w, "id: %d\ndata: %s\n\n", a.ID, b)
-		flusher.Flush()
+		if _, err := fmt.Fprintf(w, "id: %d\ndata: %s\n\n", a.ID, b); err != nil {
+			return err
+		}
+		return rc.Flush()
 	}
 
 	// Compensate the DB backlog after `since` in batches until caught up. This is the
@@ -4456,17 +4548,29 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 	// DB is the source of truth). The Broadcaster keeps buffering live events meanwhile;
 	// the id<=since skip below drops any that this replay already covered.
 	const replayBatch = 500
+	ctx := r.Context()
+	queryCtx, cancelQuery := context.WithCancel(ctx) // a slow page must not hold the shutdown either
+	defer cancelQuery()
+	defer context.AfterFunc(s.ctx, cancelQuery)()
 	for {
-		items, cursor, err := t.Store.ActivityList(intentPtr, since, replayBatch)
+		if ctx.Err() != nil || s.ctx.Err() != nil {
+			return
+		}
+		items, cursor, err := t.Store.ActivityListContext(queryCtx, intentPtr, since, replayBatch)
+		if queryCtx.Err() != nil {
+			return
+		}
 		if err != nil {
 			log.Printf("[activity/stream] task=%s replay since=%d: %v", t.ID, since, err)
 			return
 		}
 		for _, a := range items {
-			if !s.sessionOK(tok) {
+			if ctx.Err() != nil || s.ctx.Err() != nil || !s.sessionOK(ctx, tok) {
 				return
 			}
-			sendSSE(a)
+			if sendSSE(a) != nil {
+				return // the client resumes from the last id it received
+			}
 		}
 		if cursor > since {
 			since = cursor
@@ -4477,15 +4581,16 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 	}
 	flusher.Flush()
 
-	ctx := r.Context()
 	ping := time.NewTicker(20 * time.Second)
 	defer ping.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-s.ctx.Done():
+			return // http.Server.Shutdown waits for this handler
 		case a, ok := <-ch:
-			if !ok || !s.sessionOK(tok) {
+			if !ok || !s.sessionOK(ctx, tok) {
 				return
 			}
 			if a.ID <= since {
@@ -4495,9 +4600,11 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 				continue // scoped session: only this intent's steps
 			}
 			since = a.ID
-			sendSSE(a)
+			if sendSSE(a) != nil {
+				return
+			}
 		case <-ping.C:
-			if !s.sessionOK(tok) {
+			if !s.sessionOK(ctx, tok) {
 				return
 			}
 			fmt.Fprint(w, ": ping\n\n")
@@ -4702,6 +4809,10 @@ func (s *Server) getTrafficExchange(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeErr(w, 404, err.Error())
 		return
+	}
+	// The store keeps the bytes as sent; show the text of a compressed body.
+	if decoded, ok := tr.DecodedResponse(id); ok {
+		resp = decoded
 	}
 	// A WebSocket or SSE exchange carries its messages separately
 	// (GET /api/traffic/stream); stream_kind is "" for an ordinary exchange.
@@ -5750,6 +5861,7 @@ type reportStats interface {
 	CountsByType() (map[string]int, error)
 	CountsByTypeForTask(int64) (map[string]int, error)
 	CoverageLedger(int64) (*db.CoverageLedger, error)
+	CoverageResidual(int64) (*db.CoverageResidual, error)
 }
 
 func (s *Server) reportStatsStore() reportStats {
@@ -5784,10 +5896,16 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var ledger *db.CoverageLedger
+	var residual *db.CoverageResidual
 	if t.CoverageEnabled {
 		if ledger, err = stats.CoverageLedger(taskID); err != nil {
 			log.Printf("[report] task=%s coverage ledger: %v", t.ID, err)
 			writeErr(w, 500, "report unavailable: the coverage ledger lookup failed, retry")
+			return
+		}
+		if residual, err = stats.CoverageResidual(taskID); err != nil {
+			log.Printf("[report] task=%s coverage residual: %v", t.ID, err)
+			writeErr(w, 500, "report unavailable: the coverage frontier lookup failed, retry")
 			return
 		}
 	}
@@ -5814,7 +5932,7 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 	md := report.Markdown(report.Input{
 		Title: t.Description, Goal: t.Goal, GeneratedAt: time.Now(),
 		AssetCounts: counts, Findings: findings, Coverage: ledger,
-		Quality: quality,
+		Quality: quality, Residual: residual,
 	})
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 	w.WriteHeader(200)

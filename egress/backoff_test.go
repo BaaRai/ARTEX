@@ -2,6 +2,7 @@ package egress
 
 import (
 	"context"
+	"math"
 	"net/http"
 	"strings"
 	"testing"
@@ -231,6 +232,31 @@ func TestRateLimited(t *testing.T) {
 	} {
 		if got := RateLimited(c.status, c.header, []byte(c.body)); got != c.want {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestRetryAfterIsNotBounded(t *testing.T) {
+	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	for v, want := range map[string]time.Duration{
+		"":                        -1,
+		"soon":                    -1,
+		"-5":                      -1,
+		"1.5":                     -1,
+		"0":                       0,
+		" 2400 ":                  40 * time.Minute,
+		"9223372036":              9223372036 * time.Second,
+		"9223372037":              math.MaxInt64,
+		"99999999999999999999999": math.MaxInt64,
+		now.Add(time.Hour).Format(http.TimeFormat):  time.Hour,
+		now.Add(-time.Hour).Format(http.TimeFormat): 0,
+	} {
+		got, ok := RetryAfter(http.Header{"Retry-After": {v}}, now)
+		if !ok {
+			got = -1
+		}
+		if got != want {
+			t.Errorf("Retry-After %q = %v, want %v", v, got, want)
 		}
 	}
 }

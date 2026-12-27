@@ -9,7 +9,8 @@ async function refreshState() {
   lines.push(`ingested: ${st.ingested} · queued: ${st.queued} · failed: ${st.failed}`);
   if (st.lastError) lines.push(st.lastError);
   $("status").textContent = lines.join("\n");
-  $("error").textContent = st.capturing ? "" : (st.lastError || "");
+  const err = st.capturing ? "" : (st.lastError || "");
+  if ($("error").textContent !== err) $("error").textContent = err;
 }
 
 $("save").addEventListener("click", async () => {
