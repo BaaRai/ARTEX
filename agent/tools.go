@@ -1586,7 +1586,11 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	if gateWarn != "" {
 		payload["gate_constant_shadow_warning"] = gateWarn
 	}
-	id, err := t.ts.AddIntent(payload, priority, anchors, "planner")
+	origin := "planner"
+	if t.worker == "human" { // the chat of a person: not ranked with the planner's work
+		origin = t.worker
+	}
+	id, err := t.ts.AddIntent(payload, priority, anchors, origin)
 	if err != nil {
 		return 0, err
 	}

@@ -193,6 +193,7 @@ type Engine struct {
 	coordStarted sync.Map // taskID -> ownership token of the live deadline coordinator (deduplicated across Run/reload)
 	budgets      sync.Map // taskID -> *agent.BudgetLedger, run budget meter (nil = no budget configured; see engine_budget.go)
 	hostBudgets  sync.Map // taskID -> *agent.HostBudget, spend and yield per target host (target_ban.go)
+	puctSignals  sync.Map // taskID -> []db.PuctSignal of the last planning round (puct.go)
 
 	// Profile pricing snapshot for live cost-budget metering (see engine_budget.go).
 	priceCacheMu     sync.Mutex
@@ -507,6 +508,7 @@ func (e *Engine) StopTask(taskID string) {
 	e.coordStarted.Delete(taskID)
 	e.budgets.Delete(taskID)
 	e.hostBudgets.Delete(taskID)
+	e.puctSignals.Delete(taskID)
 	e.clearPendingCost(taskID)
 	e.clearUnpricedWarnings(taskID)
 	e.timeoutMu.Delete(taskID)
@@ -2469,6 +2471,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	}
 	if errors.Is(err, agent.ErrSweepLoopDetected) || errors.Is(workCause, agent.ErrSweepLoopDetected) {
 		if t.turbo.Load() {
+			e.recordPuct(t, name, intent, token, "exhausted")
 			if perr := t.Store.SettleIntentClaim(intent.ID, token, "exhausted"); perr != nil {
 				log.Printf("[worker %s] task %s intent #%d failed to exhaust after sweep loop: %v", name, t.ID, intent.ID, perr)
 				return true
@@ -2499,6 +2502,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	}
 	if errors.Is(err, agent.ErrPollLoopDetected) || errors.Is(workCause, agent.ErrPollLoopDetected) {
 		if t.turbo.Load() {
+			e.recordPuct(t, name, intent, token, "exhausted")
 			if perr := t.Store.SettleIntentClaim(intent.ID, token, "exhausted"); perr != nil {
 				log.Printf("[worker %s] task %s intent #%d failed to exhaust after poll loop: %v", name, t.ID, intent.ID, perr)
 				return true
@@ -2531,6 +2535,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 			errors.As(workCause, &ferr)
 		}
 		if t.turbo.Load() {
+			e.recordPuct(t, name, intent, token, "exhausted")
 			if perr := t.Store.SettleIntentClaim(intent.ID, token, "exhausted"); perr != nil {
 				log.Printf("[worker %s] task %s intent #%d failed to exhaust after failure loop: %v", name, t.ID, intent.ID, perr)
 				return true
@@ -2641,6 +2646,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	if state == "blocked" && isTaskLLMChainExhausted(err) {
 		stateErr = t.Store.SettleIntentClaimBlocked(intent.ID, token, db.IntentBlockedLLMQuota)
 	} else {
+		e.recordPuct(t, name, intent, token, state)
 		stateErr = t.Store.SettleIntentClaim(intent.ID, token, state)
 	}
 	if stateErr != nil {
@@ -2769,13 +2775,17 @@ func sleepCtx(ctx context.Context, d time.Duration) (done bool) {
 // on high-pressure hosts defer to other equal-priority intents across page
 // boundaries while always keeping higher priorities ahead of lower ones. Both rules
 // depend on state outside the database, so a claim in one statement is only tried
-// while neither applies.
+// while neither applies. All of this is the order of a task that nothing is known
+// about yet: claimPuct comes first.
 func (e *Engine) claimNext(t *Task, name string) (*db.Node, string, time.Time) {
 	hold, limit := e.banHold(t), 20
 	if hold != nil {
 		limit = banFrontier
 	}
 	high := e.hostBudget(t.ID).HighHosts()
+	if in, token, at := e.claimPuct(t, name, hold, high); in != nil {
+		return in, token, at
+	}
 	if hold == nil && len(high) == 0 {
 		claimedAt := time.Now()
 		if in, token, _ := t.Store.ClaimNextReadyIntent(name); in != nil {
