@@ -1439,6 +1439,12 @@ func commandMatchesMutatingHTTP(prog string, rest []callWord, shallow string, st
 		if (p == "curl" || p == "curlie") && curlShortBodyRe.MatchString(shallow) {
 			return true
 		}
+		// A config file, an abbreviated long option and a curl --expand-
+		// form send the same mutating request under spellings the literal
+		// patterns above do not match.
+		if configFileOrAbbreviatedOptionMutating(p, rest) {
+			return true
+		}
 		return false
 	}
 	if isScriptInterpreter(p) {
@@ -1450,7 +1456,14 @@ func commandMatchesMutatingHTTP(prog string, rest []callWord, shallow string, st
 		return false
 	}
 	// find's -exec and GNU parallel's command list keep their child as a
-	// separate argv, which the shell parser never descends into.
+	// separate argv, which the shell parser never descends into. A substitution
+	// keeps its place there, so `parallel -P $(nproc) curl` still has an operand
+	// between -P and curl.
+	if stmt != nil {
+		if _, ok := stmt.Cmd.(*syntax.CallExpr); ok {
+			shallow = renderStmtSubst(stmt, substPlaceholder)
+		}
+	}
 	return mutatingThroughExecWrapper(shallow)
 }
 
@@ -1670,7 +1683,7 @@ func isCommandWrapperName(prog string) bool {
 }
 
 func scriptPayloadMatchesMutatingHTTP(prog, payload string, depth int) bool {
-	if mutatingScriptCallRe.MatchString(payload) || oneLinerNamesMutatingCall(payload) || curlShortBodyRe.MatchString(payload) {
+	if mutatingScriptCallRe.MatchString(payload) || oneLinerNamesMutatingCall(payload) || curlShortBodyRe.MatchString(payload) || configFileTextMutating(payload) {
 		return true
 	}
 	if depth >= 3 {
@@ -1749,6 +1762,7 @@ func textMatchesMutatingHTTP(text string) bool {
 		mutatingRawRequestLineRe.MatchString(text) ||
 		mutatingBodyFlagRe.MatchString(text) ||
 		curlShortBodyRe.MatchString(text) ||
+		configFileTextMutating(text) ||
 		mutatingScriptCallRe.MatchString(text) ||
 		oneLinerNamesMutatingCall(text) ||
 		httpieMutatingRe.MatchString(text)
@@ -2175,6 +2189,12 @@ func renderWordUnquotedShallow(w *syntax.Word) string {
 }
 
 func renderWordShallow(w *syntax.Word) string {
+	return renderWordSubst(w, "")
+}
+
+// renderWordSubst renders a word with subst in place of each command or process
+// substitution.
+func renderWordSubst(w *syntax.Word, subst string) string {
 	if w == nil {
 		return ""
 	}
@@ -2183,13 +2203,13 @@ func renderWordShallow(w *syntax.Word) string {
 	for _, part := range w.Parts {
 		switch p := part.(type) {
 		case *syntax.CmdSubst, *syntax.ProcSubst:
-			continue
+			sb.WriteString(subst)
 		case *syntax.DblQuoted:
 			sb.WriteByte('"')
 			for _, qp := range p.Parts {
 				switch qp.(type) {
 				case *syntax.CmdSubst, *syntax.ProcSubst:
-					continue
+					sb.WriteString(subst)
 				default:
 					_ = printer.Print(&sb, qp)
 				}
@@ -2203,6 +2223,10 @@ func renderWordShallow(w *syntax.Word) string {
 }
 
 func renderStmtShallow(stmt *syntax.Stmt) string {
+	return renderStmtSubst(stmt, "")
+}
+
+func renderStmtSubst(stmt *syntax.Stmt, subst string) string {
 	if stmt == nil {
 		return ""
 	}
@@ -2210,16 +2234,16 @@ func renderStmtShallow(stmt *syntax.Stmt) string {
 	if call, ok := stmt.Cmd.(*syntax.CallExpr); ok {
 		for _, a := range call.Assigns {
 			if a.Name != nil && a.Value != nil {
-				parts = append(parts, a.Name.Value+"="+renderWordShallow(a.Value))
+				parts = append(parts, a.Name.Value+"="+renderWordSubst(a.Value, subst))
 			}
 		}
 		for _, w := range call.Args {
-			parts = append(parts, renderWordShallow(w))
+			parts = append(parts, renderWordSubst(w, subst))
 		}
 	}
 	for _, r := range stmt.Redirs {
 		if r.Hdoc != nil {
-			parts = append(parts, renderWordShallow(r.Hdoc))
+			parts = append(parts, renderWordSubst(r.Hdoc, subst))
 		}
 	}
 	return strings.Join(parts, " ")
