@@ -500,6 +500,46 @@ leg), and mounts the task's capture CA directory (`egress-audit/_capture-ca/<id>
 `/etc/artex-capture` in worker pods. Without `ARTEX_CAPTURE_UPSTREAM`, the Kubernetes backend keeps
 proxies unchained and adds no capture NetworkPolicy rules or CA mount.
 
+### Docker memory observation
+
+Set `ARTEX_DOCKER_MEMORY_OBSERVE=true` on the Docker runner to include a
+`memory` object in authenticated `GET /v1/health` responses when the engine
+is reachable. The default is off. The setting leaves worker limits and
+scheduling unchanged.
+
+```json
+{
+  "memory": {
+    "inventory_ready": true,
+    "configured_limit_mib": 5376,
+    "running_limit_mib": 4352,
+    "unknown_components": 0,
+    "inventory_age_seconds": 2
+  }
+}
+```
+
+The runner lists containers labeled `artex.managed_by=artex-runner` and
+reads their configured `HostConfig.Memory` limits. It rounds each limit
+up to MiB. The configured total includes stopped and leftover containers.
+The running total includes only those with `State.Running=true`. Neither
+value measures actual or peak memory consumption.
+
+One background loop uses a four-second ticker and a ten-second timeout per
+pass. Passes never overlap. If a pass runs past a tick, the next pass can
+start immediately. Health reads the cached result without waiting for the
+inventory. Age starts when collection begins.
+
+Use the totals only when `inventory_ready=true`. An initial, incomplete or
+expired sample (at least five seconds old) reports `inventory_ready=false`.
+A pass taking more than one second can leave a gap in readiness before
+the next result arrives. If every pass takes at least five seconds, even
+successful samples are stale on arrival. Missing or unlimited limits, a
+missing running state, ambiguous identities and failed inspections count
+as unknown components. A failed list leaves the count unknown even when
+`unknown_components` is zero. The error category excludes daemon output
+and remains visible until the next sample replaces it.
+
 ### Upstream proxy for task egress
 
 `ARTEX_EGRESS_UPSTREAM_PROXY` on the runner names one HTTP, HTTPS, or SOCKS5

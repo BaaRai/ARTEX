@@ -98,6 +98,9 @@ type DockerConfig struct {
 	// LandlockEnforce when empty, LandlockRequired to fail closed where the
 	// kernel cannot enforce it, or LandlockOff.
 	Landlock string
+	// ObserveDockerMemory enables the read-only Docker memory observation in
+	// runner health. Default false leaves existing behavior unchanged.
+	ObserveDockerMemory bool
 }
 
 // captureRequest is the capture state one exec request asks for.
@@ -255,6 +258,9 @@ type DockerBackend struct {
 	// engineKnown/podman record which engine answered /_ping.
 	engineKnown atomic.Bool
 	podman      atomic.Bool
+	// A single observer publishes immutable snapshots for the health handler.
+	memoryOnce sync.Once
+	memory     atomic.Pointer[DockerMemorySnapshot]
 	// execDeadlineGrace overrides defaultExecDeadlineGrace in unit tests when > 0.
 	execDeadlineGrace time.Duration
 }
