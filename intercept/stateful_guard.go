@@ -691,8 +691,10 @@ var (
 	// -x stays the proxy.
 	mutatingMethodFlagRe = regexp.MustCompile(`(?:^|\s)(?:(?-i:-[0-46BGIJLMNORSVZafgijklnpqsv#]*X)|--request|--method)\s*=*\s*\\?["']?(?i:POST|PUT|PATCH|DELETE)\b`)
 	// A method override header changes what the server does with the request, so
-	// a GET carrying one is not read-only. Only a mutating override counts.
-	mutatingMethodOverrideRe = regexp.MustCompile(`(?i)\b(?:x-http-method-override|x-method-override|x-http-method)\s*:\s*["']?(?:POST|PUT|PATCH|DELETE)\b`)
+	// a GET carrying one is not read-only. Only a mutating override counts, and
+	// an override value that only exists at run time ($METHOD) is unknown, so
+	// it counts too.
+	mutatingMethodOverrideRe = regexp.MustCompile(`(?i)\b(?:x-http-method-override|x-method-override|x-http-method)\s*:\s*["']?(?:(?:POST|PUT|PATCH|DELETE)\b|\$[A-Za-z_{])`)
 	// A raw request line written into a command, for example through a pipe to
 	// nc, openssl s_client or a here-document, is a real request even though no
 	// HTTP client program appears in the command.

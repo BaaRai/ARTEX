@@ -263,6 +263,16 @@ func curlConfigOrAbbreviatedOptionMutating(rest []callWord) bool {
 				abbreviatedOption(name, "json", 2),
 				abbreviatedOption(name, "upload-file", 2):
 				return true
+			case abbreviatedOption(name, "request", 3):
+				// A method value that only exists at run time
+				// (--request $METHOD) is unknown, not read-only,
+				// exactly as --expand-request and wget --method
+				// already treat it.
+				value, known, took := optionValue(rest, i, val, hasVal)
+				if methodValueMutating(value, known) {
+					return true
+				}
+				consumed = took
 			case strings.HasPrefix(name, "expand-"):
 				switch strings.TrimPrefix(name, "expand-") {
 				case "config", "json", "upload-file",
@@ -287,6 +297,30 @@ func curlConfigOrAbbreviatedOptionMutating(rest []callWord) bool {
 			for j := 1; j < len(tok); j++ {
 				if tok[j] == 'K' {
 					return true
+				}
+				if tok[j] == 'X' {
+					// -X takes the method attached (-XPOST,
+					// -X$METHOD, -XP"$M") or as the next word
+					// (-X $METHOD). An attached expansion in a
+					// non-literal word (-X"$METHOD") is unknown
+					// either way: nonempty it is the method
+					// itself, empty the next word is.
+					if j+1 < len(tok) {
+						if methodValueMutating(tok[j+1:], w.Literal) {
+							return true
+						}
+					} else if !w.Literal {
+						return true
+					} else {
+						value, known, consumed := optionValue(rest, i, "", false)
+						if methodValueMutating(value, known) {
+							return true
+						}
+						if consumed {
+							next = []int{i + 2}
+						}
+					}
+					break
 				}
 				if curlOptions.shortArgs[tok[j]] || curlOptions.shortData[tok[j]] {
 					// A value-taking option ends the bundle.
@@ -447,7 +481,7 @@ func wgetrcCommandMutating(command string, known bool) bool {
 // fallbacks, where no parsed argv exists and the guard fails closed on
 // the command text. They stay anchored to a curl or wget word so
 // --config in another program's text does not count.
-var curlConfigTextRe = regexp.MustCompile(`\bcurl(?:ie)?\b[^;&|]*\s(?:-[0-46BGIJLMNORSVZafgijklnpqsv#]*K|--(?:conf|confi|config|js|jso|up|upl|uplo|uploa|upload(?:-[\w-]*)?|expand-(?:data[\w-]*|form[\w-]*|json|upload-file|config))(?:[\s=@'"{\\]|$)|--expand-request\s*=?\s*\\?["']?(?i:POST|PUT|PATCH|DELETE)\b)`)
+var curlConfigTextRe = regexp.MustCompile(`\bcurl(?:ie)?\b[^;&|]*\s(?:-[0-46BGIJLMNORSVZafgijklnpqsv#]*K|--(?:conf|confi|config|js|jso|up|upl|uplo|uploa|upload(?:-[\w-]*)?|expand-(?:data[\w-]*|form[\w-]*|json|upload-file|config))(?:[\s=@'"{\\]|$)|--expand-request\s*=?\s*\\?["']?(?i:POST|PUT|PATCH|DELETE)\b|(?:-[0-46BGIJLMNORSVZafgijklnpqsv#]*X\s*|--(?:req|requ|reque|reques|request|expand-request)\s*=?\s*)\\?["']?\$[A-Za-z_{])`)
 
 func configFileTextMutating(text string) bool {
 	return curlConfigTextRe.MatchString(text) || wgetConfigTextMutating(text)
