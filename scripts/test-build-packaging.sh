@@ -68,6 +68,7 @@ ZIP
   cmp previous.zip "packages/$name.zip"
   cmp previous.sums packages/SHA256SUMS
 
+  cp previous.zip packages/unrelated.zip
   mkdir publish-bin
   REAL_MV=$(command -v mv)
   export REAL_MV
@@ -97,6 +98,7 @@ MV
       fi
       grep -q 'forced publish failure' rebuild.log
       cmp previous.zip "packages/$name.zip"
+      cmp previous.zip packages/unrelated.zip
       cmp previous.sums packages/SHA256SUMS
       if [ "$prior" = present ]; then
         grep -qx previous "packages/$windows"
@@ -134,9 +136,27 @@ MV
   fi
   grep -q 'path separators' rebuild.log
 
+  if ARTEX_TARGETS=,, bash build.sh > rebuild.log 2>&1; then
+    echo "expected an empty target list to fail" >&2
+    exit 1
+  fi
+  grep -q 'ARTEX_TARGETS' rebuild.log
+
+  ln -s SHA256SUMS packages/manifest.zip
+  if bash build.sh > rebuild.log 2>&1; then
+    echo "expected a ZIP alias of the manifest to fail" >&2
+    exit 1
+  fi
+  grep -q 'aliases SHA256SUMS' rebuild.log
+  cmp previous.zip "packages/$name.zip"
+  cmp previous.sums packages/SHA256SUMS
+  rm packages/manifest.zip
+
+  mkdir packages/unpacked.zip
   ln -s "$name.zip" packages/older.zip
   bash build.sh > rebuild.log 2>&1 || { cat rebuild.log >&2; exit 1; }
   grep -qx local "packages/$name/config.json"
+  cmp previous.zip packages/unrelated.zip
   python3 - "$name" <<'PYZIP'
 import hashlib
 import pathlib
@@ -145,11 +165,13 @@ import zipfile
 
 name = sys.argv[1]
 packages = pathlib.Path("packages")
-assert sorted(p.name for p in packages.iterdir()) == ["SHA256SUMS", name, name + ".zip", "older.zip"]
+assert sorted(p.name for p in packages.iterdir()) == [
+    "SHA256SUMS", name, name + ".zip", "older.zip", "unpacked.zip", "unrelated.zip"
+]
 path = packages / f"{name}.zip"
 lines = (packages / "SHA256SUMS").read_text().splitlines()
 assert sorted(line.split() for line in lines) == sorted(
-    [hashlib.sha256(p.read_bytes()).hexdigest(), p.name] for p in packages.glob("*.zip")
+    [hashlib.sha256(p.read_bytes()).hexdigest(), p.name] for p in packages.glob("*.zip") if p.is_file()
 )
 with zipfile.ZipFile(path) as archive:
     assert archive.read(f"{name}/skills/fixture.txt") == b"updated\n"

@@ -308,6 +308,9 @@ if [ "$ARTEX_PACKAGE" = "1" ]; then
   manifest="$package_stage/SHA256SUMS"
   : > "$manifest"
   artifacts=("$package_stage"/*.zip "$manifest")
+  if [ "${#artifacts[@]}" -lt 2 ] || [ ! -f "${artifacts[0]}" ]; then
+    die "no ZIPs built; ARTEX_TARGETS must name at least one OS/ARCH target"
+  fi
   mkdir "$package_stage/previous"
   for artifact in "${artifacts[@]}"; do
     dest="$ARTEX_PACKAGE_DIR/${artifact##*/}"
@@ -323,7 +326,16 @@ if [ "$ARTEX_PACKAGE" = "1" ]; then
     if [ "$artifact" = "$manifest" ]; then
       # Hash the final paths, including aliases of replaced ZIPs. Publish
       # the manifest last so checksum failures also roll back the archives.
-      (cd "$ARTEX_PACKAGE_DIR" && for archive in *.zip; do "${checksum[@]}" -- "$archive"; done) > "$manifest"
+      (
+        cd "$ARTEX_PACKAGE_DIR"
+        for archive in *.zip; do
+          [ -f "$archive" ] || continue
+          if [[ -L "$archive" && "$archive" -ef SHA256SUMS ]]; then
+            die "$archive aliases SHA256SUMS and cannot be checksummed"
+          fi
+          "${checksum[@]}" -- "$archive"
+        done
+      ) > "$manifest"
     fi
     mv -f "$artifact" "$ARTEX_PACKAGE_DIR/"
   done
