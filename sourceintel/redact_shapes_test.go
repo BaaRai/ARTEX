@@ -225,6 +225,8 @@ func TestRedactSecretsAuthorizationContextStopsAtTheHeaderValue(t *testing.T) {
 	for _, in := range []string{
 		`curl -H "Authorization: Bearer abc" "https://h/p?password=` + secret + `"`,
 		`curl -H 'Authorization: Bearer abc' 'https://h/p?password=` + secret + `'`,
+		`Authorization: Bearer abc curl https://h/p?password=` + secret,
+		`Authorization: Digest username=bob, nonce=n0nc3val curl https://h/p?password=` + secret,
 	} {
 		if got := RedactSecrets(in); strings.Contains(got, secret) {
 			t.Errorf("RedactSecrets(%q) = %q, still carries the password", in, got)

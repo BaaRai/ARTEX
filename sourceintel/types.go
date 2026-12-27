@@ -441,8 +441,23 @@ func isAssignValueStop(c byte, commaInValue bool) bool {
 // inAuthorizationParameterList reports whether the assignment at pos sits in the
 // parameter list of a structured Authorization header on the same line, where a
 // comma separates parameters. Everywhere else a comma is ordinary value text.
+func isStructuredAuthScheme(value string) bool {
+	trimmed := strings.TrimLeft(value, " \t")
+	end := strings.IndexAny(trimmed, " \t\r\n,;&?|<>=`")
+	scheme := trimmed
+	if end >= 0 {
+		scheme = trimmed[:end]
+	}
+	switch strings.ToLower(scheme) {
+	case "digest", "negotiate", "aws4-hmac-sha256", "apikey", "mutual", "token":
+		return true
+	default:
+		return false
+	}
+}
+
 func inAuthorizationParameterList(s string, pos int, cache *authLineCache) bool {
-	_, _, beforeDQ, beforeSQ, afterDQ, afterSQ, ok := cache.at(s, pos)
+	_, nameEnd, beforeDQ, beforeSQ, afterDQ, afterSQ, ok := cache.at(s, pos)
 	if !ok {
 		return false
 	}
@@ -455,7 +470,13 @@ func inAuthorizationParameterList(s string, pos int, cache *authLineCache) bool 
 	if beforeDQ%2 == 1 || beforeSQ%2 == 1 {
 		return afterDQ == 0 && afterSQ == 0
 	}
-	return afterDQ%2 == 0 && afterSQ%2 == 0
+	if afterDQ%2 != 0 || afterSQ%2 != 0 {
+		return false
+	}
+	if !isStructuredAuthScheme(s[nameEnd:pos]) {
+		return false
+	}
+	return !cache.paramStopped
 }
 
 // authLineCache remembers, per line, the first Authorization header name on it
@@ -463,18 +484,19 @@ func inAuthorizationParameterList(s string, pos int, cache *authLineCache) bool 
 // assignment on a line rescanned the line prefix, which is quadratic for a line
 // of thousands of `password=...&` pairs.
 type authLineCache struct {
-	line      int
-	start     int
-	nameEnd   int
-	beforeDQ  int
-	beforeSQ  int
-	afterDQ   int
-	afterSQ   int
-	cursor    int
-	hasLine   bool
-	hasScan   bool
-	lineStart int
-	scannedTo int
+	line         int
+	start        int
+	nameEnd      int
+	beforeDQ     int
+	beforeSQ     int
+	afterDQ      int
+	afterSQ      int
+	cursor       int
+	paramStopped bool
+	hasLine      bool
+	hasScan      bool
+	lineStart    int
+	scannedTo    int
 }
 
 // at reports where the line's Authorization name is and the quote parity before
@@ -506,6 +528,7 @@ func (c *authLineCache) at(s string, pos int) (start, nameEnd int, beforeDQ, bef
 		}
 		c.afterDQ, c.afterSQ = 0, 0
 		c.beforeDQ, c.beforeSQ = 0, 0
+		c.paramStopped = false
 		c.cursor = lineStart
 		if c.start >= 0 {
 			c.beforeDQ, c.beforeSQ = strings.Count(s[lineStart:c.start], `"`), strings.Count(s[lineStart:c.start], "'")
@@ -513,8 +536,12 @@ func (c *authLineCache) at(s string, pos int) (start, nameEnd int, beforeDQ, bef
 		}
 	}
 	if pos > c.cursor {
-		c.afterDQ += strings.Count(s[c.cursor:pos], `"`)
-		c.afterSQ += strings.Count(s[c.cursor:pos], "'")
+		seg := s[c.cursor:pos]
+		c.afterDQ += strings.Count(seg, `"`)
+		c.afterSQ += strings.Count(seg, "'")
+		if !c.paramStopped && strings.ContainsAny(seg, "?&;|<>`\r\n") {
+			c.paramStopped = true
+		}
 		c.cursor = pos
 	}
 	if c.start < 0 || c.nameEnd > pos {
