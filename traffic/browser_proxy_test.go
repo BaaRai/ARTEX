@@ -3,6 +3,7 @@ package traffic
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -39,6 +40,67 @@ func TestBrowserProxyRequestPreservesUpgradeConnectionHeader(t *testing.T) {
 	got = string(req.head)
 	if strings.Contains(got, "Connection: keep-alive") || !strings.Contains(got, "Connection: close\r\n") {
 		t.Fatalf("plain HTTP connection header = %q, want close", got)
+	}
+}
+
+func TestBrowserProxyRequestBareUpgradeInjectsConnectionClose(t *testing.T) {
+	bareUpgrade := "GET http://allowed.example/ HTTP/1.1\r\nHost: allowed.example\r\nConnection: keep-alive\r\nUpgrade: foo\r\nProxy-Authorization: Basic secret\r\n\r\n"
+	req, err := readBrowserProxyRequest(bufio.NewReader(strings.NewReader(bareUpgrade)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, label := range []string{"head", "originHead"} {
+		got := string(req.head)
+		if label == "originHead" {
+			got = string(req.originHead)
+		}
+		if !strings.Contains(got, "Connection: close\r\n") {
+			t.Fatalf("%s missing Connection: close: %q", label, got)
+		}
+		if strings.Contains(strings.ToLower(got), "keep-alive") {
+			t.Fatalf("%s retained keep-alive: %q", label, got)
+		}
+		if strings.Contains(strings.ToLower(got), "upgrade:") {
+			t.Fatalf("%s retained bare Upgrade header: %q", label, got)
+		}
+		if strings.Contains(strings.ToLower(got), "proxy-authorization") {
+			t.Fatalf("%s leaked Proxy-Authorization: %q", label, got)
+		}
+	}
+
+	// Mixed Connection: keep-alive, Upgrade with valid Upgrade strips keep-alive
+	// and emits only Connection: Upgrade without forcing Connection: close.
+	mixed := "GET http://allowed.example/ws HTTP/1.1\r\nHost: allowed.example\r\nConnection: keep-alive, Upgrade\r\nUpgrade: websocket\r\nProxy-Authorization: Basic secret\r\n\r\n"
+	req, err = readBrowserProxyRequest(bufio.NewReader(strings.NewReader(mixed)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(req.head)
+	if !strings.Contains(got, "Connection: Upgrade\r\n") || !strings.Contains(got, "Upgrade: websocket\r\n") {
+		t.Fatalf("mixed upgrade missing canonical headers: %q", got)
+	}
+	if strings.Contains(strings.ToLower(got), "keep-alive") || strings.Contains(got, "Connection: close") || strings.Contains(got, "Proxy-Authorization") {
+		t.Fatalf("mixed upgrade leaked keep-alive/close/auth: %q", got)
+	}
+
+	// Empty Upgrade header value must not count as a real upgrade request.
+	emptyUpgrade := "GET http://allowed.example/ HTTP/1.1\r\nHost: allowed.example\r\nConnection: Upgrade\r\nUpgrade:   \r\n\r\n"
+	req, err = readBrowserProxyRequest(bufio.NewReader(strings.NewReader(emptyUpgrade)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(req.head), "Connection: close\r\n") || strings.Contains(string(req.head), "Connection: Upgrade") {
+		t.Fatalf("empty Upgrade value did not fall back to Connection: close: %q", string(req.head))
+	}
+
+	// Duplicate Proxy-Authorization or Host headers are rejected.
+	for _, bad := range []string{
+		"GET http://allowed.example/ HTTP/1.1\r\nHost: allowed.example\r\nProxy-Authorization: Basic a\r\nProxy-Authorization: Basic b\r\n\r\n",
+		"GET http://allowed.example/ HTTP/1.1\r\nHost: allowed.example\r\nHost: evil.example\r\n\r\n",
+	} {
+		if _, err := readBrowserProxyRequest(bufio.NewReader(strings.NewReader(bad))); err == nil {
+			t.Fatalf("expected error for malformed request %q", bad)
+		}
 	}
 }
 
@@ -274,4 +336,239 @@ WHERE e.task_id='101' AND e.url LIKE '%/plain/%' AND (lower(b.req_head) LIKE '%p
 	if !blockedDialed.Load() {
 		t.Fatal("policy dial was not consulted for blocked.example")
 	}
+}
+
+func TestBrowserProxyPolicyOnlyModeBlocksRedirectsAndRebinding(t *testing.T) {
+	if _, err := StartBrowserProxy(BrowserProxyConfig{TaskID: "404"}); err == nil {
+		t.Fatal("StartBrowserProxy without Traffic or Dial must fail")
+	}
+
+	var sawAuthHeader atomic.Bool
+	plainOrigin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Proxy-Authorization") != "" || r.Header.Get("Proxy-Connection") != "" {
+			sawAuthHeader.Store(true)
+		}
+		switch r.URL.Path {
+		case "/redir":
+			http.Redirect(w, r, "http://169.254.169.254/latest/meta-data/", http.StatusFound)
+		case "/echo":
+			body, _ := io.ReadAll(r.Body)
+			_, _ = fmt.Fprintf(w, "%s:%s", r.Method, string(body))
+		default:
+			_, _ = io.WriteString(w, "plain-policy-ok")
+		}
+	}))
+	defer plainOrigin.Close()
+	plainAddr := strings.TrimPrefix(plainOrigin.URL, "http://")
+
+	tlsOrigin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "tls-policy-ok")
+	}))
+	defer tlsOrigin.Close()
+	tlsAddr := strings.TrimPrefix(tlsOrigin.URL, "https://")
+
+	var mu sync.Mutex
+	dialTargets := []string{}
+	var upstreamOpenCalled atomic.Bool
+
+	bp, err := StartBrowserProxy(BrowserProxyConfig{
+		Traffic: nil,
+		TaskID:  "404",
+		Dial: func(ctx context.Context, network, target string, open DialFunc) (net.Conn, error) {
+			mu.Lock()
+			dialTargets = append(dialTargets, target)
+			mu.Unlock()
+			host, _, _ := net.SplitHostPort(target)
+			switch host {
+			case "100.64.0.1", "fd7a:115c:a1e0::1", "169.254.169.254", "127.0.0.1", "::1":
+				return nil, fmt.Errorf("egress denied: %s", host)
+			case "unreachable.example":
+				return open(ctx, network, "127.0.0.1:1")
+			case "allowed.example.com":
+				if strings.HasSuffix(target, ":443") {
+					return open(ctx, network, tlsAddr)
+				}
+				return open(ctx, network, plainAddr)
+			default:
+				return nil, fmt.Errorf("egress denied: unexpected host %s", host)
+			}
+		},
+		UpstreamOpen: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			upstreamOpenCalled.Store(true)
+			var d net.Dialer
+			return d.DialContext(ctx, network, addr)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bp.Close()
+
+	if bp.Recording() {
+		t.Fatal("policy-only BrowserProxy reported Recording() == true")
+	}
+	if !strings.HasPrefix(bp.AuthURL(), "http://artex-task:") || bp.URL() == bp.AuthURL() {
+		t.Fatalf("unexpected policy-only URLs: auth=%q bare=%q", bp.AuthURL(), bp.URL())
+	}
+
+	makeClient := func(rawProxy string) *http.Client {
+		u, err := url.Parse(rawProxy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tr := tlsOrigin.Client().Transport.(*http.Transport).Clone()
+		tr.Proxy = http.ProxyURL(u)
+		return &http.Client{Transport: tr}
+	}
+
+	// Unauthenticated and forged requests are refused with 407 when AllowUnauthenticated is false.
+	unauthResp, err := makeClient(bp.URL()).Get("http://allowed.example.com/unauth")
+	if err == nil {
+		_, _ = io.Copy(io.Discard, unauthResp.Body)
+		unauthResp.Body.Close()
+		if unauthResp.StatusCode != http.StatusProxyAuthRequired {
+			t.Fatalf("unauthenticated status = %d, want 407", unauthResp.StatusCode)
+		}
+	}
+	wrongURL, _ := url.Parse(bp.URL())
+	wrongURL.User = url.UserPassword(TaskMarkerUser, "404.wrongsecret")
+	wrongResp, err := makeClient(wrongURL.String()).Get("http://allowed.example.com/wrong")
+	if err == nil {
+		_, _ = io.Copy(io.Discard, wrongResp.Body)
+		wrongResp.Body.Close()
+		if wrongResp.StatusCode != http.StatusProxyAuthRequired {
+			t.Fatalf("wrong-auth status = %d, want 407", wrongResp.StatusCode)
+		}
+	}
+
+	client := makeClient(bp.AuthURL())
+
+	// Plain HTTP GET and POST to allowed target succeed and strip Proxy-Authorization.
+	resp, err := client.Get("http://allowed.example.com/ok")
+	if err != nil {
+		t.Fatalf("policy-only plain GET: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || string(body) != "plain-policy-ok" {
+		t.Fatalf("plain GET = (%d, %q), want (200, plain-policy-ok)", resp.StatusCode, string(body))
+	}
+	postResp, err := client.Post("http://allowed.example.com/echo", "text/plain", strings.NewReader("payload"))
+	if err != nil {
+		t.Fatalf("policy-only POST: %v", err)
+	}
+	postBody, _ := io.ReadAll(postResp.Body)
+	postResp.Body.Close()
+	if postResp.StatusCode != 200 || string(postBody) != "POST:payload" {
+		t.Fatalf("plain POST = (%d, %q), want (200, POST:payload)", postResp.StatusCode, string(postBody))
+	}
+	if sawAuthHeader.Load() {
+		t.Fatal("policy-only proxy leaked Proxy-Authorization or Proxy-Connection to origin")
+	}
+	if !upstreamOpenCalled.Load() {
+		t.Fatal("policy-only proxy did not invoke configured UpstreamOpen")
+	}
+
+	// HTTPS via CONNECT to allowed target succeeds.
+	tlsResp, err := client.Get("https://allowed.example.com/tls")
+	if err != nil {
+		t.Fatalf("policy-only HTTPS GET: %v", err)
+	}
+	tlsBody, _ := io.ReadAll(tlsResp.Body)
+	tlsResp.Body.Close()
+	if tlsResp.StatusCode != 200 || string(tlsBody) != "tls-policy-ok" {
+		t.Fatalf("HTTPS GET = (%d, %q), want (200, tls-policy-ok)", tlsResp.StatusCode, string(tlsBody))
+	}
+
+	// Non-CONNECT https:// absolute-URI request is rejected in policy-only mode.
+	rawConn, err := net.Dial("tcp", bp.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	authU, _ := url.Parse(bp.AuthURL())
+	pass, _ := authU.User.Password()
+	_, _ = fmt.Fprintf(rawConn, "GET https://allowed.example.com/raw HTTP/1.1\r\nHost: allowed.example.com\r\nProxy-Authorization: Basic %s\r\n\r\n",
+		basicAuthHeader(authU.User.Username(), pass))
+	rawStatus, _ := bufio.NewReader(rawConn).ReadString('\n')
+	_ = rawConn.Close()
+	if !strings.Contains(rawStatus, " 400 ") {
+		t.Fatalf("non-CONNECT https:// status line = %q, want 400", rawStatus)
+	}
+
+	// Denied targets (management ranges, IMDS, loopback) are refused on both plain HTTP and CONNECT.
+	for _, rawTarget := range []string{
+		"http://100.64.0.1/secret",
+		"http://[fd7a:115c:a1e0::1]/secret",
+		"http://169.254.169.254/latest/meta-data/",
+		"http://127.0.0.1:8787/api",
+	} {
+		r, err := client.Get(rawTarget)
+		if err != nil {
+			t.Fatalf("plain denied %s transport err: %v", rawTarget, err)
+		}
+		_, _ = io.Copy(io.Discard, r.Body)
+		r.Body.Close()
+		if r.StatusCode != http.StatusForbidden {
+			t.Fatalf("plain denied %s status = %d, want 403", rawTarget, r.StatusCode)
+		}
+	}
+	for _, rawTarget := range []string{
+		"https://100.64.0.1/secret",
+		"https://[fd7a:115c:a1e0::1]/secret",
+		"https://169.254.169.254/latest/meta-data/",
+		"https://127.0.0.1:8787/api",
+	} {
+		r, err := client.Get(rawTarget)
+		if err == nil {
+			_, _ = io.Copy(io.Discard, r.Body)
+			r.Body.Close()
+			t.Fatalf("CONNECT denied %s unexpectedly succeeded with status %d", rawTarget, r.StatusCode)
+		}
+	}
+
+	// HTTP 302 redirect from an allowed target to IMDS is blocked on the redirect hop.
+	redirResp, err := client.Get("http://allowed.example.com/redir")
+	if err != nil {
+		t.Fatalf("redirect test transport err: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, redirResp.Body)
+	redirResp.Body.Close()
+	if redirResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("redirect to IMDS status = %d, want 403", redirResp.StatusCode)
+	}
+
+	// Policy-allowed target whose upstream TCP connect fails returns 502 Bad Gateway.
+	badGW, err := client.Get("http://unreachable.example/down")
+	if err != nil {
+		t.Fatalf("unreachable target transport err: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, badGW.Body)
+	badGW.Body.Close()
+	if badGW.StatusCode != http.StatusBadGateway {
+		t.Fatalf("upstream dial error status = %d, want 502", badGW.StatusCode)
+	}
+
+	// Background Chromium noise is blocked before Dial is consulted.
+	mu.Lock()
+	beforeNoise := len(dialTargets)
+	mu.Unlock()
+	noiseResp, err := client.Get("http://clients2.google.com/time/1/current?cup2key=x")
+	if err != nil {
+		t.Fatalf("noise request error: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, noiseResp.Body)
+	noiseResp.Body.Close()
+	if noiseResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("noise status = %d, want 403", noiseResp.StatusCode)
+	}
+	mu.Lock()
+	afterNoise := len(dialTargets)
+	mu.Unlock()
+	if afterNoise != beforeNoise {
+		t.Fatalf("noise request reached policy dial: %v", dialTargets[beforeNoise:afterNoise])
+	}
+}
+
+func basicAuthHeader(user, pass string) string {
+	return base64.StdEncoding.EncodeToString([]byte(user + ":" + pass))
 }

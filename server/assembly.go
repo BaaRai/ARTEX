@@ -147,8 +147,8 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 						browserRevokes = append(browserRevokes, revoke)
 					}
 					if dial == nil {
-						// Explicit headed configuration failed; do not fall back to the
-						// stock headless browser MCP.
+						// Explicit headed configuration or required-sandbox shared-browser
+						// preparation failed; do not fall back to the stock headless browser MCP.
 						continue
 					}
 					usedSharedBrowser = usedSharedBrowser || shared

@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -25,6 +26,11 @@ var browserLookupNetIP = func(ctx context.Context, host string) ([]netip.Addr, e
 	}
 	return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 }
+
+// browserTaskSandboxInfo loads a task's sandbox scope and deny rules. It is a
+// variable so tests can exercise sandbox-required browser proxy policy without
+// requiring PostgreSQL.
+var browserTaskSandboxInfo = taskSandboxRunInfoChecked
 
 // browserResolveAllowedTarget resolves host once and refuses any answer that is
 // loopback, unspecified, link-local, multicast, metadata or otherwise local.
@@ -51,27 +57,50 @@ func browserResolveAllowedTarget(ctx context.Context, host string, gateways brow
 	return out, nil
 }
 
-// browserProxyForTask returns a browser proxy listener dedicated to one task,
-// or nil when traffic capture is off (the browser then keeps its normal proxy
-// configuration). It fails closed when the recording proxy is available but
-// the listener cannot be created.
+// browserProxyForTask returns a browser proxy listener dedicated to one task.
+// When traffic capture is on, it pins connections through the recording proxy.
+// When ARTEX_SANDBOX=required and traffic capture is off, it still starts a
+// policy-only (non-recording) BrowserProxy enforcing browserTaskPinDial so
+// Chromium cannot bypass connect-time egress checks. Outside required sandbox
+// mode with capture off, it returns nil so the browser keeps its normal proxy
+// configuration.
 func (s *Server) browserProxyForTask(taskID string) (*traffic.BrowserProxy, error) {
-	if s == nil || s.m == nil || s.m.traffic == nil || !s.m.TrafficEnabled() {
+	sandboxReq := agent.SandboxRequired()
+	if s == nil || s.m == nil {
+		if sandboxReq {
+			return nil, errors.New("task manager unavailable for sandbox browser proxy")
+		}
 		return nil, nil
 	}
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" || taskID == "0" {
+		if sandboxReq {
+			return nil, fmt.Errorf("sandbox browser proxy requires a valid task id (got %q)", taskID)
+		}
 		return nil, nil
 	}
-	bp, err := traffic.StartBrowserProxy(traffic.BrowserProxyConfig{
-		Traffic:     s.m.traffic,
+	captureOn := s.m.traffic != nil && s.m.TrafficEnabled()
+	if !captureOn && !sandboxReq {
+		return nil, nil
+	}
+	cfg := traffic.BrowserProxyConfig{
 		TaskID:      taskID,
 		Dial:        s.m.browserTaskPinDial(taskID),
 		NoiseFilter: s.m.browserTaskNoiseFilter(taskID),
 		// Direct Chromium rejects userinfo in --proxy-server; it authenticates
 		// by reaching this task-dedicated loopback listener on its bare URL.
 		AllowUnauthenticated: true,
-	})
+	}
+	if captureOn {
+		cfg.Traffic = s.m.traffic
+	} else if gp := strings.TrimSpace(s.m.GlobalProxy()); gp != "" {
+		open, err := traffic.ProxyDialer(gp)
+		if err != nil {
+			return nil, fmt.Errorf("browser global egress proxy: %w", err)
+		}
+		cfg.UpstreamOpen = open
+	}
+	bp, err := traffic.StartBrowserProxy(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -180,7 +209,7 @@ func (m *Manager) browserTaskPinDial(taskID string) traffic.PinDial {
 		if agent.SandboxRequired() {
 			var info agent.SandboxRunInfo
 			if scopeTaskID != "" {
-				info, err = taskSandboxRunInfoChecked(m.pg, m.dir, scopeTaskID)
+				info, err = browserTaskSandboxInfo(m.pg, m.dir, scopeTaskID)
 				if err != nil {
 					return nil, fmt.Errorf("browser egress denied: %w", err)
 				}
@@ -189,6 +218,7 @@ func (m *Manager) browserTaskPinDial(taskID string) traffic.PinDial {
 			}
 			sbCtx := agent.WithSandboxRunInfo(ctx, info)
 			pol := agent.SandboxEgressPolicy(sbCtx)
+			pol.Resolver = browserLookupNetIP
 			pinnedIP, err := pol.Check(sbCtx, host, port, "browser")
 			if err != nil {
 				return nil, fmt.Errorf("browser egress denied: %w", err)
@@ -268,7 +298,7 @@ func (m *Manager) browserTaskScopeAllowsHost(taskID, host string) bool {
 	if m == nil {
 		return false
 	}
-	info, err := taskSandboxRunInfoChecked(m.pg, m.dir, strings.TrimSpace(taskID))
+	info, err := browserTaskSandboxInfo(m.pg, m.dir, strings.TrimSpace(taskID))
 	if err != nil {
 		return false
 	}

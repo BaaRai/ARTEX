@@ -22,9 +22,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/evidence"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/traffic"
 )
 
@@ -275,6 +277,7 @@ func TestSharedBrowserArgsKeepPasswordStoreAndDisableBackgroundNoise(t *testing.
 	want := map[string]bool{
 		"--password-store=basic": false, "--disable-background-networking": false,
 		"--disable-component-update": false, "--proxy-server=http://127.0.0.1:9999": false,
+		"--proxy-bypass-list=<-loopback>": false,
 	}
 	for _, a := range args {
 		if _, ok := want[a]; ok {
@@ -542,5 +545,195 @@ func TestScopedFindingRecorderSeesBrowserProxyTraffic(t *testing.T) {
 	}
 	if _, foundOther, err := rec.TrafficScopeForTask(context.Background(), 43, id); err != nil || foundOther {
 		t.Fatalf("foreign task lookup = (found=%v err=%v), want not found", foundOther, err)
+	}
+}
+
+func TestBrowserProxyForTaskRequiredSandboxWithCaptureOff(t *testing.T) {
+	prevExec := agent.CurrentSandboxExecutor()
+	origLookup := browserLookupNetIP
+	origInfo := browserTaskSandboxInfo
+	t.Cleanup(func() {
+		agent.SetSandboxExecutor(prevExec)
+		browserLookupNetIP = origLookup
+		browserTaskSandboxInfo = origInfo
+	})
+	t.Setenv("ARTEX_LLM_BASE_URL", "")
+	t.Setenv("LLM_BASE_URL", "")
+
+	m := &Manager{tasks: map[string]*Task{"42": {ID: "42"}}}
+	s := &Server{m: m}
+	if m.TrafficEnabled() || m.traffic != nil {
+		t.Fatalf("precondition failed: traffic capture should be off")
+	}
+
+	// Outside required sandbox mode with capture off, no proxy is attached.
+	agent.SetSandboxExecutor(nil)
+	if bp, err := s.browserProxyForTask("42"); bp != nil || err != nil {
+		if bp != nil {
+			_ = bp.Close()
+		}
+		t.Fatalf("capture-off non-sandbox browserProxyForTask = (%v, %v), want (nil, nil)", bp, err)
+	}
+
+	// Under ARTEX_SANDBOX=required, browserProxyForTask must fail closed when
+	// manager or task ID is missing, and return a policy-only BrowserProxy when
+	// traffic capture is off.
+	agent.SetSandboxExecutor(&agent.SandboxExecutor{Mode: sandbox.ModeRequired})
+	if bp, err := (&Server{}).browserProxyForTask("42"); bp != nil || err == nil {
+		if bp != nil {
+			_ = bp.Close()
+		}
+		t.Fatalf("required sandbox without manager = (%v, %v), want error", bp, err)
+	}
+	for _, badID := range []string{"", "0"} {
+		if bp, err := s.browserProxyForTask(badID); bp != nil || err == nil {
+			if bp != nil {
+				_ = bp.Close()
+			}
+			t.Fatalf("required sandbox taskID=%q = (%v, %v), want error", badID, bp, err)
+		}
+	}
+
+	browserTaskSandboxInfo = func(_ *db.DB, _, taskID string) (agent.SandboxRunInfo, error) {
+		info := agent.SandboxRunInfo{
+			TaskID:       taskID,
+			ScopeDomains: []string{"allowed.example"},
+			ScopeCIDRs:   []string{"203.0.113.0/24"},
+		}
+		return info, nil
+	}
+	browserLookupNetIP = func(_ context.Context, host string) ([]netip.Addr, error) {
+		switch strings.ToLower(strings.TrimSuffix(host, ".")) {
+		case "rebind-loopback.allowed.example":
+			return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+		case "rebind-imds.allowed.example":
+			return []netip.Addr{netip.MustParseAddr("169.254.169.254")}, nil
+		case "rebind-mgmt.allowed.example":
+			return []netip.Addr{netip.MustParseAddr("100.64.0.1")}, nil
+		case "rebind-rfc1918.allowed.example":
+			return []netip.Addr{netip.MustParseAddr("10.0.0.5")}, nil
+		default:
+			if ip, err := netip.ParseAddr(strings.Trim(host, "[]")); err == nil {
+				return []netip.Addr{ip.Unmap().WithZone("")}, nil
+			}
+			return []netip.Addr{netip.MustParseAddr("198.51.100.9")}, nil
+		}
+	}
+
+	bp, err := s.browserProxyForTask("42")
+	if err != nil || bp == nil {
+		t.Fatalf("required sandbox capture-off browserProxyForTask = (%v, %v), want policy-only proxy", bp, err)
+	}
+	defer bp.Close()
+	if bp.Recording() {
+		t.Fatal("capture-off sandbox BrowserProxy must run in policy-only (non-recording) mode")
+	}
+
+	proxyURL, err := url.Parse(bp.URL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)}}
+
+	// Loopback, IMDS, management networks, RFC1918, out-of-scope hosts, and
+	// DNS-rebound in-scope names must all be refused with 403 over plain HTTP.
+	for _, target := range []string{
+		"http://127.0.0.1:8787/api/tasks",
+		"http://[::1]:8787/api/tasks",
+		"http://localhost:8787/api/tasks",
+		"http://169.254.169.254/latest/meta-data/",
+		"http://100.64.0.1/secret",
+		"http://[fd7a:115c:a1e0::1]/secret",
+		"http://10.0.0.5/internal",
+		"http://rebind-loopback.allowed.example/secret",
+		"http://rebind-imds.allowed.example/latest/meta-data/",
+		"http://rebind-mgmt.allowed.example/secret",
+		"http://rebind-rfc1918.allowed.example/internal",
+		"http://evil.example/out-of-scope",
+	} {
+		resp, err := client.Get(target)
+		if err != nil {
+			t.Fatalf("GET %s unexpected transport err: %v", target, err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("GET %s status = %d, want 403", target, resp.StatusCode)
+		}
+	}
+
+	// CONNECT tunnels to loopback, IMDS, management, and rebound targets fail closed too.
+	for _, target := range []string{
+		"https://127.0.0.1:8787/",
+		"https://169.254.169.254/",
+		"https://100.64.0.1/",
+		"https://[fd7a:115c:a1e0::1]/",
+		"https://rebind-loopback.allowed.example/",
+	} {
+		resp, err := client.Get(target)
+		if err == nil {
+			_, _ = io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+			t.Fatalf("CONNECT %s unexpectedly succeeded with status %d", target, resp.StatusCode)
+		}
+	}
+
+	// EnsureTask must also fail closed in ARTEX_SANDBOX=required when taskID,
+	// TaskProxy factory, or returned proxy is missing.
+	bNoFactory := newSharedBrowser(context.Background(), sharedBrowserConfig{ProfileDir: t.TempDir()})
+	if err := bNoFactory.EnsureTask(context.Background(), "task-42", "", "", "t42/worker", "42"); err == nil {
+		t.Fatal("EnsureTask without TaskProxy factory succeeded in required sandbox")
+	}
+	bNilProxy := newSharedBrowser(context.Background(), sharedBrowserConfig{
+		ProfileDir: t.TempDir(),
+		TaskProxy:  func(string) (*traffic.BrowserProxy, error) { return nil, nil },
+	})
+	if err := bNilProxy.EnsureTask(context.Background(), "task-42", "", "", "t42/worker", "42"); err == nil {
+		t.Fatal("EnsureTask with nil TaskProxy result succeeded in required sandbox")
+	}
+	if err := bNilProxy.EnsureTask(context.Background(), "operator", "", "", "chat/s1", ""); err == nil {
+		t.Fatal("EnsureTask with empty taskID succeeded in required sandbox")
+	}
+
+	// Verify an in-scope target passes browserTaskPinDial with its pinned IP
+	// under ARTEX_SANDBOX=required, while a rebound or denied target never
+	// reaches open.
+	browserLookupNetIP = func(_ context.Context, host string) ([]netip.Addr, error) {
+		switch host {
+		case "allowed.example":
+			return []netip.Addr{netip.MustParseAddr("203.0.113.7")}, nil
+		case "rebind.allowed.example":
+			return []netip.Addr{netip.MustParseAddr("169.254.169.254")}, nil
+		default:
+			return []netip.Addr{netip.MustParseAddr("198.51.100.9")}, nil
+		}
+	}
+	var dialed []string
+	open := func(_ context.Context, _, addr string) (net.Conn, error) {
+		dialed = append(dialed, addr)
+		return stubNetConn{}, nil
+	}
+	dial := m.browserTaskPinDial("42")
+	if _, err := dial(context.Background(), "tcp", "rebind.allowed.example:80", open); err == nil {
+		t.Fatal("DNS rebinding to IMDS was allowed by browserTaskPinDial in required sandbox")
+	}
+	if len(dialed) != 0 {
+		t.Fatalf("denied target reached open: %v", dialed)
+	}
+	conn, err := dial(context.Background(), "tcp", "allowed.example:443", open)
+	if err != nil || conn == nil {
+		t.Fatalf("in-scope allowed.example dial failed: conn=%v err=%v", conn, err)
+	}
+	if len(dialed) != 1 || dialed[0] != "203.0.113.7:443" {
+		t.Fatalf("in-scope allowed.example dialed %v, want [203.0.113.7:443]", dialed)
+	}
+
+	// Invalid global proxy fails closed instead of silently dialing direct.
+	mBadProxy := &Manager{tasks: map[string]*Task{"42": {ID: "42"}}, globalProxy: "ftp://bad.example:21"}
+	if badBP, err := (&Server{m: mBadProxy}).browserProxyForTask("42"); badBP != nil || err == nil {
+		if badBP != nil {
+			_ = badBP.Close()
+		}
+		t.Fatalf("invalid global proxy = (%v, %v), want fail-closed error", badBP, err)
 	}
 }
