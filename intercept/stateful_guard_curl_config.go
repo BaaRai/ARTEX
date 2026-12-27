@@ -696,7 +696,10 @@ func isValueOptionWord(word string, attached bool) bool {
 // unescaped expansion marks its token non-literal and cuts its Value
 // at the expansion, which is how the argv scanner reads -e"$COMMAND"
 // and --execute="$COMMAND" as unknown commands; a $ inside a
-// single-quoted value is literal text.
+// single-quoted value is literal text. An unquoted glob (* or ?)
+// marks its token non-literal the same way, as the parsed path
+// reads it, so -X P* is an unknown method here too, while a quoted
+// glob (-X 'P*') stays literal.
 func tokenizeCommandText(text string) []commandTextToken {
 	var tokens []commandTextToken
 	var frames []commandTextFrame
@@ -856,6 +859,12 @@ func tokenizeCommandText(text string) []commandTextToken {
 		case c == '$' && i+1 < len(text) && strings.IndexByte("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_{(@*#?$!0123456789-", text[i+1]) >= 0:
 			has, justClosed = true, false
 			if !topSingleValue() && literal {
+				literal, prefixLen = false, buf.Len()
+			}
+			buf.WriteByte(c)
+		case c == '*' || c == '?':
+			has, justClosed = true, false
+			if !topValue() && literal {
 				literal, prefixLen = false, buf.Len()
 			}
 			buf.WriteByte(c)

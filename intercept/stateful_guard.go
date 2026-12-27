@@ -697,7 +697,10 @@ var (
 	// and a value that only exists at run time is unknown, so it counts
 	// however the expansion is spelled ($METHOD, $1, $(printf POST),
 	// backticks, P"$M").
-	methodOverrideHeaderRe = regexp.MustCompile(`(?i)\b(?:x-http-method-override|x-method-override|x-http-method)["']?\s*:\s*`)
+	// The name may follow an escaped line ending in a printf format
+	// (\r\nX-HTTP-Method-Override: POST), where the n of \n is a word
+	// character and \b would never match before the name.
+	methodOverrideHeaderRe = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_-]|\\[rn])(?:x-http-method-override|x-method-override|x-http-method)["']?\s*:\s*`)
 	// A raw request line written into a command, for example through a pipe to
 	// nc, openssl s_client or a here-document, is a real request even though no
 	// HTTP client program appears in the command.
@@ -1892,7 +1895,10 @@ func scriptPayloadMatchesMutatingHTTP(prog, payload string, depth int, budget *r
 // stays read-only and prose after a literal value is not part of it.
 func methodOverrideMutating(text string) bool {
 	for _, loc := range methodOverrideHeaderRe.FindAllStringIndex(text, -1) {
-		value := overrideValueToken(text[loc[1]:])
+		value, unknown := overrideValueToken(text[loc[1]:])
+		if unknown {
+			return true
+		}
 		if value == "" {
 			continue
 		}
@@ -1906,38 +1912,121 @@ func methodOverrideMutating(text string) bool {
 	return false
 }
 
+// maxOverrideValueScan bounds how much text one override value scan
+// reads. A value that does not terminate within the bound (an
+// unmatched parenthesis, quote or backtick in repeated header text)
+// is unknown and fails closed, instead of every repeated header
+// rescanning the remaining suffix. Real method values and the
+// expansions that produce them sit far inside the bound.
+const maxOverrideValueScan = 4096
+
 // overrideValueToken reads one header value from the text after the
-// colon. A quoted value runs to its closing quote. Otherwise the value
-// runs to the next separator, keeping spaces inside a command
-// substitution or backticks, so the complete value is classified
-// rather than its first word.
-func overrideValueToken(rest string) string {
-	if rest == "" {
-		return ""
-	}
-	if q := rest[0]; q == '"' || q == '\'' {
-		if end := strings.IndexByte(rest[1:], q); end >= 0 {
-			return rest[:end+2]
-		}
-	}
+// colon, as the one shell word or raw header line it is written as.
+// Adjacent quoted and unquoted segments are one value, so the scan
+// continues through them until an unquoted separator and the quote
+// delimiters are not part of the value: ""$METHOD, "P"$M" and "PO"ST
+// classify by their complete value, not by their first segment.
+// Spaces inside a command substitution or backticks stay in the
+// value for the same reason. An escaped line ending ends the value,
+// so a raw request written with printf escapes (POST\r\n) classifies
+// by the method before the escape. unknown reports a value the
+// shell would expand before sending (an unquoted glob) or one that
+// does not terminate within maxOverrideValueScan; both fail closed.
+func overrideValueToken(rest string) (value string, unknown bool) {
+	var buf strings.Builder
+	var quote byte
 	depth := 0
 	inBackticks := false
-	for i := 0; i < len(rest); i++ {
-		switch c := rest[i]; {
+	scan := rest
+	if len(scan) > maxOverrideValueScan {
+		scan = scan[:maxOverrideValueScan]
+	}
+	for i := 0; i < len(scan); i++ {
+		c := scan[i]
+		if c == '\\' && escapedLineEnding(scan[i:]) {
+			return buf.String(), unknown
+		}
+		switch quote {
+		case '\'':
+			if c == '\'' {
+				quote = 0
+			} else {
+				buf.WriteByte(c)
+			}
+			continue
+		case '"':
+			switch {
+			case c == '"':
+				quote = 0
+			case c == '\\' && i+1 < len(scan) && strings.IndexByte(`"$`+"`"+`\`, scan[i+1]) >= 0:
+				i++
+				buf.WriteByte(scan[i])
+			default:
+				buf.WriteByte(c)
+			}
+			continue
+		}
+		switch {
+		case c == '\'' || c == '"':
+			// A quote right before a separator after value text
+			// closes the quoted string the header was written
+			// in ('X-HTTP-Method-Override: POST' URL), so the
+			// value ends there instead of swallowing the next
+			// word as a quoted segment. The value was quoted,
+			// so a glob character in it is literal text.
+			if buf.Len() > 0 && (i+1 >= len(scan) || isOverrideSeparator(scan[i+1])) {
+				return buf.String(), i+1 >= len(scan) && len(rest) > len(scan)
+			}
+			quote = c
 		case c == '`':
 			inBackticks = !inBackticks
-		case !inBackticks && c == '(':
+			buf.WriteByte(c)
+		case c == '\\' && i+1 < len(scan):
+			// An escaped character is literal value text: it
+			// opens no quote, ends no word and expands no glob.
+			i++
+			buf.WriteByte(scan[i])
+		case c == '(' && !inBackticks:
 			depth++
-		case !inBackticks && c == ')':
+			buf.WriteByte(c)
+		case c == ')' && !inBackticks:
 			if depth > 0 {
 				depth--
 			}
-		case depth == 0 && !inBackticks &&
-			(c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == ';' || c == '&' || c == '|'):
-			return rest[:i]
+			buf.WriteByte(c)
+		case isOverrideSeparator(c) && depth == 0 && !inBackticks:
+			return buf.String(), unknown
+		default:
+			if c == '*' || c == '?' {
+				unknown = true
+			}
+			buf.WriteByte(c)
 		}
 	}
-	return rest
+	if len(rest) > maxOverrideValueScan {
+		return buf.String(), true
+	}
+	return buf.String(), unknown
+}
+
+func isOverrideSeparator(c byte) bool {
+	switch c {
+	case ' ', '\t', '\n', '\r', ';', '&', '|':
+		return true
+	}
+	return false
+}
+
+// escapedLineEnding reports whether s starts with an escaped line
+// ending as written in a printf format or a script string: \r, \n,
+// the doubled-backslash spellings, and the hex and octal forms.
+func escapedLineEnding(s string) bool {
+	for _, esc := range []string{`\r`, `\n`, `\\r`, `\\n`, `\x0d`, `\x0a`, `\x0D`, `\x0A`, `\015`, `\012`} {
+		if strings.HasPrefix(s, esc) {
+			return true
+		}
+	}
+	return false
 }
 
 func textMatchesMutatingHTTP(text string) bool {

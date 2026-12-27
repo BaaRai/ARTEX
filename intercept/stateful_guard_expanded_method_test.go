@@ -2,6 +2,7 @@ package intercept
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -83,6 +84,32 @@ func TestClassifyHTTPActionExpandedMethodOption(t *testing.T) {
 		{`python3 -c 'import os; os.system("curl -H \"X-HTTP-Method-Override: $(printf POST)\" https://target.lab.local/api")'`, true},
 		{`curl -H 'X-HTTP-Method-Override: GET' -H 'X-Note: $M' https://target.lab.local/`, false},
 		{`python3 -c 'import os; os.system("curl -H \"X-HTTP-Method-Override: DELETE\" https://target.lab.local/api")'`, true},
+		// A raw request written with escaped line endings ends the
+		// override value at the escape, so a POST override is seen
+		// and a GET override stays read-only.
+		{`printf 'GET / HTTP/1.1\r\nHost: target.lab.local\r\nX-HTTP-Method-Override: POST\r\n\r\n' | openssl s_client -quiet -connect target.lab.local:443`, true},
+		{`printf 'GET / HTTP/1.1\r\nHost: target.lab.local\r\nX-HTTP-Method-Override: GET\r\n\r\n' | openssl s_client -quiet -connect target.lab.local:443`, false},
+		{`printf 'GET / HTTP/1.1\nHost: target.lab.local\nX-HTTP-Method-Override: DELETE\n\n' | openssl s_client -quiet -connect target.lab.local:443`, true},
+		// Adjacent quoted and unquoted segments are one shell word,
+		// so the complete override value is classified: an
+		// expansion in a later segment is unknown, a literal method
+		// split across segments still counts, and a split literal
+		// read-only method stays read-only.
+		{`curl -H "X-HTTP-Method-Override: ""$METHOD" https://target.lab.local/api`, true},
+		{`curl -H "X-HTTP-Method-Override: "P"$M" https://target.lab.local/api`, true},
+		{`curl -H "X-HTTP-Method-Override: ""POST" https://target.lab.local/api`, true},
+		{`curl -H "X-HTTP-Method-Override: "PO"ST" https://target.lab.local/api`, true},
+		{`curl -H "X-HTTP-Method-Override: "G"ET" https://target.lab.local/`, false},
+		// An unquoted glob in a method value expands to whatever
+		// filenames match, so it is unknown in the text fallback
+		// exactly as in the parsed path. A quoted glob is literal
+		// text and a literal read-only method stays read-only.
+		{`curl -X P* https://target.lab.local/api '`, true},
+		{`curl -X P? https://target.lab.local/api '`, true},
+		{`curl --request=P* https://target.lab.local/api '`, true},
+		{`curl -X 'P*' https://target.lab.local/api '`, false},
+		{`curl -H X-HTTP-Method-Override:P* https://target.lab.local/api`, true},
+		{`curl -H "X-HTTP-Method-Override: P*" https://target.lab.local/api`, false},
 	}
 	for _, c := range cases {
 		input, _ := json.Marshal(map[string]string{"command": c.command})
@@ -93,5 +120,19 @@ func TestClassifyHTTPActionExpandedMethodOption(t *testing.T) {
 		if mutating != c.mutating {
 			t.Errorf("%s: mutating = %v, want %v", c.command, mutating, c.mutating)
 		}
+	}
+}
+
+// Repeated override headers with an unmatched parenthesis must not
+// rescan the remaining suffix for every match. The value never
+// terminates within the scan bound, so it is unknown and fails
+// closed instead of costing quadratic time during classification.
+func TestMethodOverrideMutatingRepeatedUnmatchedParen(t *testing.T) {
+	text := strings.Repeat("X-HTTP-Method-Override: ( ", 10000)
+	if !methodOverrideMutating(text) {
+		t.Errorf("repeated unmatched override value: mutating = false, want true (unknown value fails closed)")
+	}
+	if methodOverrideMutating(strings.Repeat("X-HTTP-Method-Override: GET ", 10000)) {
+		t.Errorf("repeated literal GET override: mutating = true, want false")
 	}
 }
