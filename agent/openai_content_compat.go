@@ -342,10 +342,20 @@ func (b *openAIContentSSEBody) flushDataLines() ([]byte, error) {
 	if len(b.dataLines) == 0 {
 		return nil, nil
 	}
+	last := b.dataLines[len(b.dataLines)-1]
+	multi := len(b.dataLines) > 1
 	out := transformOpenAISSEDataLines(b.dataLines)
 	b.dataLines = nil
 	b.dataBytes = 0
-	return out, openAIStreamError(out)
+	if err := openAIStreamError(out); err != nil {
+		return out, err
+	}
+	if multi {
+		if err := openAIStreamError(last); err != nil {
+			return out, err
+		}
+	}
+	return out, nil
 }
 
 // openAIStreamError returns the error a gateway reported inside the stream,

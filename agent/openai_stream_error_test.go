@@ -22,6 +22,12 @@ func TestOpenAIInStreamError(t *testing.T) {
 		"last line without a newline": "data: {\"error\":{\"message\":\"upstream overloaded\",\"code\":502}}",
 		"last line after data line without separator": "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n" +
 			"data: {\"error\":{\"message\":\"upstream overloaded\",\"code\":502}}",
+		"last line after data line without separator with LF": "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n" +
+			"data: {\"error\":{\"message\":\"upstream overloaded\",\"code\":502}}\n",
+		"last line after data line without separator with CRLF": "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\r\n" +
+			"data: {\"error\":{\"message\":\"upstream overloaded\",\"code\":502}}\r\n",
+		"last line after data line without separator before blank line": "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n" +
+			"data: {\"error\":{\"message\":\"upstream overloaded\",\"code\":502}}\n\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
