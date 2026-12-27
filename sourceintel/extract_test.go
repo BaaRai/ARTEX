@@ -788,15 +788,15 @@ func register(r *gin.Engine, s *Server) {
 		got[rt.Path] = rt.Handler
 	}
 	want := map[string]string{
-		"/exec":    `auth(s.execCmd, "<redacted>")`,
-		"/raw":     "auth(s.handleV2, `<redacted>`)",
-		"/limit":   `rateLimit(s.execCmd, <num>, <num>)`,
+		"/exec":         `auth(s.execCmd, "<redacted>")`,
+		"/raw":          "auth(s.handleV2, `<redacted>`)",
+		"/limit":        `rateLimit(s.execCmd, <num>, <num>)`,
 		"/comment":      `auth(s.execCmd , "<redacted>")`,
 		"/comment-trap": `wrap( "<redacted>", execCmd)`,
 		"/unicode":      `前置func(s.execCmd)`,
 		"/url":          `auth(s.execCmd, "<redacted>")`,
-		"/run":     "inline",
-		"/wrap":    "inline",
+		"/run":          "inline",
+		"/wrap":         "inline",
 	}
 	for path, wantH := range want {
 		if got[path] != wantH {
