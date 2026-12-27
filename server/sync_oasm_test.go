@@ -251,6 +251,7 @@ func TestOASMOriginTellsServersApart(t *testing.T) {
 	for _, other := range []string{
 		"http://oasm.example/api/mcp", "http://oasm.example:443/api/mcp", "https://oasm.example:80/api/mcp",
 		"https://oasm.example:8443/api/mcp", "https://oasm.example/other/api/mcp", "https://[::1]/api/mcp",
+		"https://oasm.example/tenant/one/api/mcp", "https://oasm.example/tenant%2Fone/api/mcp",
 	} {
 		got := origin(other)
 		if prev, dup := seen[got]; dup {

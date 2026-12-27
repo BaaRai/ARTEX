@@ -302,7 +302,7 @@ func shownOASMURL(raw string) string {
 func oasmOrigin(u *url.URL, projectID string) string {
 	host, port := httpEndpoint(u.String())
 	return "oasm:" + u.Scheme + "://" + net.JoinHostPort(strings.ToLower(host), port) +
-		strings.TrimRight(u.Path, "/") + "#" + projectID
+		strings.TrimRight(u.EscapedPath(), "/") + "#" + projectID
 }
 
 // oasmClient dials the configured OASM MCP server and returns its URL. Callers must Close the
