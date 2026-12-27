@@ -67,7 +67,7 @@ discover_bridge() {
     fi
   fi
   if [ -n "$br" ] && ! validate_bridge_name "$br"; then
-    log "invalid bridge interface name: $br"
+    log "invalid bridge interface name: $br" >&2
     return 1
   fi
   printf '%s\n' "$br"
@@ -160,6 +160,9 @@ cleanup_rules() {
   remove_bootstrap_deny
   # bridge-bound anti-spoofing and jump rules
   if [ -n "$BRIDGE" ]; then
+    while $IPT -t raw -C PREROUTING -i "$BRIDGE" ! -s "$SUBNET" -m comment --comment "$SPOOF_CMT" -j DROP 2>/dev/null; do
+      $IPT -t raw -D PREROUTING -i "$BRIDGE" ! -s "$SUBNET" -m comment --comment "$SPOOF_CMT" -j DROP
+    done
     while $IPT -C DOCKER-USER -i "$BRIDGE" ! -s "$SUBNET" -m comment --comment "$SPOOF_CMT" -j DROP 2>/dev/null; do
       $IPT -D DOCKER-USER -i "$BRIDGE" ! -s "$SUBNET" -m comment --comment "$SPOOF_CMT" -j DROP
     done
@@ -274,10 +277,15 @@ apply_rules() {
   if [ "$MODE" = enforce ]; then
     $IPT -A ARTEX-EGRESS -m set --match-set artex_never dst -p tcp -j REJECT --reject-with tcp-reset
     $IPT -A ARTEX-EGRESS -m set --match-set artex_never dst -j REJECT --reject-with icmp-port-unreachable
+    # Allow reply packets for inbound connections (e.g. remote clients reaching
+    # published port 8787 when ARTEX_BIND_ADDR=0.0.0.0) while keeping container-
+    # originated flows (--ctdir ORIGINAL) subject to destination checks on every
+    # packet so revoked or pre-enforce flows cannot bypass updated sets.
+    $IPT -A ARTEX-EGRESS -m conntrack --ctstate ESTABLISHED,RELATED --ctdir REPLY -j RETURN
   else
     # In monitor mode avoid logging every packet of established flows; enforce
-    # deliberately omits any unconditional ESTABLISHED,RELATED shortcut so
-    # revoked or pre-enforce flows cannot bypass updated sets.
+    # only permits reply-direction packets above so container-originated flows
+    # stay subject to updated sets.
     $IPT -A ARTEX-EGRESS -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
   fi
   $IPT -A ARTEX-EGRESS -m set --match-set artex_allow dst -j RETURN
@@ -310,9 +318,12 @@ apply_rules() {
   fi
 
   # Anti-spoofing: drop any packet arriving on the ARTEX bridge with a forged
-  # source address outside ARTEX_SUBNET (inserted at position 1 in DOCKER-USER
-  # and INPUT so spoofed packets cannot bypass the allowlist under loose rp_filter).
+  # source address outside ARTEX_SUBNET. Drop in raw PREROUTING (before conntrack
+  # sees the packet) when available, and at position 1 in DOCKER-USER and INPUT so
+  # spoofed packets cannot poison conntrack or bypass the allowlist under loose rp_filter.
   if [ "$MODE" = enforce ] && [ -n "$BRIDGE" ]; then
+    $IPT -t raw -I PREROUTING 1 -i "$BRIDGE" ! -s "$SUBNET" -m comment --comment "$SPOOF_CMT" -j DROP 2>/dev/null \
+      || log "WARN: iptables raw table unavailable; pre-conntrack bridge anti-spoofing skipped"
     $IPT -I DOCKER-USER 1 -i "$BRIDGE" ! -s "$SUBNET" -m comment --comment "$SPOOF_CMT" -j DROP
     $IPT -I INPUT 1 -i "$BRIDGE" ! -s "$SUBNET" -m comment --comment "$SPOOF_CMT" -j DROP
   fi
@@ -373,12 +384,12 @@ write_dnsmasq_conf() {
           if [[ "$rd" =~ ^[a-z0-9._-]+$ ]]; then
             echo "rebind-domain-ok=/$rd/"
           else
-            log "WARN: ignoring invalid EGRESS_REBIND_DOMAINS entry: $rd"
+            log "WARN: ignoring invalid EGRESS_REBIND_DOMAINS entry: $rd" >&2
           fi
         done
       fi
     else
-      log "WARN: EGRESS_ALLOW_DNS_REBIND=1 — dnsmasq stop-dns-rebind is DISABLED"
+      log "WARN: EGRESS_ALLOW_DNS_REBIND=1 — dnsmasq stop-dns-rebind is DISABLED" >&2
     fi
     if [ -n "${UPSTREAM_DNS:-}" ]; then
       echo "no-resolv"

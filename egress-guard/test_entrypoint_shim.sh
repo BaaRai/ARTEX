@@ -127,6 +127,23 @@ cat > "$TMP/bin/dnsmasq" <<'SHIM'
 #!/usr/bin/env bash
 if [ "${1:-}" = "--test" ]; then
   [ "${FAIL_DNSMASQ_TEST:-0}" = "1" ] && exit 1
+  conf=""
+  for ((i=1; i<=$#; i++)); do
+    if [ "${!i}" = "-C" ]; then
+      j=$((i+1))
+      conf="${!j:-}"
+    fi
+  done
+  if [ -n "$conf" ] && [ -f "$conf" ]; then
+    while IFS= read -r line; do
+      [ -z "$line" ] && continue
+      [[ "$line" == \#* ]] && continue
+      if [[ ! "$line" =~ ^[a-z0-9-]+(=.*)?$ ]]; then
+        echo "dnsmasq: bad option at line: $line" >&2
+        exit 1
+      fi
+    done < "$conf"
+  fi
   exit 0
 fi
 # Record that dnsmasq started; optionally stay running until SIGTERM for cleanup tests
@@ -257,7 +274,8 @@ if ! grep -q "WARNING: EGRESS_MODE=monitor" "$TMP/t5.log"; then
 fi
 echo "PASS: empty scope lists fall back to monitor with loud warning"
 
-# Test 6: enforce removes unconditional ESTABLISHED,RELATED bypass and flushes conntrack
+# Test 6: enforce allows only reply-direction ESTABLISHED,RELATED (preserving inbound published-port replies),
+# omits any unconditional ESTABLISHED,RELATED bypass for container-originated flows, and flushes conntrack.
 echo "example.com" > "$TMP/lists/scope-domains.txt"
 reset_state
 set +e
@@ -265,8 +283,22 @@ run_guard DNSMASQ_STARTED_FILE="$TMP/started6" \
   EGRESS_MODE=enforce ARTEX_SUBNET=172.31.250.0/24 ARTEX_GATEWAY=172.31.250.1 \
   ARTEX_SUBNET6=fd00:artex::/64 >"$TMP/t6.log" 2>&1
 set -e
-if grep -q -- "filter ARTEX-EGRESS .*ESTABLISHED,RELATED.*-j RETURN" "$IP4_STATE"; then
+if grep -Fxq -- "filter ARTEX-EGRESS -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN" "$IP4_STATE"; then
   echo "FAIL: enforce ARTEX-EGRESS has unconditional ESTABLISHED,RELATED RETURN bypass:"
+  cat "$IP4_STATE"
+  exit 1
+fi
+if ! grep -Fxq -- "filter ARTEX-EGRESS -m conntrack --ctstate ESTABLISHED,RELATED --ctdir REPLY -j RETURN" "$IP4_STATE"; then
+  echo "FAIL: enforce ARTEX-EGRESS missing reply-direction ESTABLISHED,RELATED RETURN for inbound published ports:"
+  cat "$IP4_STATE"
+  exit 1
+fi
+reply_line="$(grep -nFx -- "filter ARTEX-EGRESS -m conntrack --ctstate ESTABLISHED,RELATED --ctdir REPLY -j RETURN" "$IP4_STATE" | head -n1 | cut -d: -f1)"
+never_reject_line="$(grep -n -- "filter ARTEX-EGRESS -m set --match-set artex_never dst -j REJECT" "$IP4_STATE" | head -n1 | cut -d: -f1)"
+allow_line6="$(grep -n -- "filter ARTEX-EGRESS -m set --match-set artex_allow dst -j RETURN" "$IP4_STATE" | head -n1 | cut -d: -f1)"
+if [ -z "$reply_line" ] || [ -z "$never_reject_line" ] || [ -z "$allow_line6" ] || \
+   [ "$reply_line" -le "$never_reject_line" ] || [ "$reply_line" -ge "$allow_line6" ]; then
+  echo "FAIL: reply-direction ESTABLISHED,RELATED ($reply_line) must follow artex_never ($never_reject_line) and precede artex_allow ($allow_line6):"
   cat "$IP4_STATE"
   exit 1
 fi
@@ -280,10 +312,15 @@ if ! grep -Fxq -- "-D -f ipv6 -s fd00:artex::/64" "$CONNTRACK_STATE"; then
   cat "$CONNTRACK_STATE"
   exit 1
 fi
-echo "PASS: enforce omits unconditional ESTABLISHED,RELATED bypass and flushes conntrack"
+echo "PASS: enforce allows reply-direction ESTABLISHED,RELATED only and flushes conntrack"
 
-# Test 7: enforce installs bridge anti-spoofing rules in DOCKER-USER & INPUT, cleans up on SIGTERM,
+# Test 7: enforce installs bridge anti-spoofing rules in raw PREROUTING, DOCKER-USER & INPUT, cleans up on SIGTERM,
 # and fails closed (preserving bootstrap deny) if ip finds no bridge for ARTEX_GATEWAY.
+if ! grep -qE '^raw PREROUTING -i br-artex ! -s 172\.31\.250\.0/24 .*-j DROP$' "$IP4_STATE"; then
+  echo "FAIL: missing raw PREROUTING bridge anti-spoofing DROP rule:"
+  cat "$IP4_STATE"
+  exit 1
+fi
 if ! grep -qE '^filter DOCKER-USER -i br-artex ! -s 172\.31\.250\.0/24 .*-j DROP$' "$IP4_STATE"; then
   echo "FAIL: missing DOCKER-USER bridge anti-spoofing DROP rule:"
   cat "$IP4_STATE"
@@ -342,12 +379,25 @@ fi
 echo "PASS: bridge anti-spoofing installed, cleaned up on SIGTERM, and fails closed when bridge missing"
 
 # Test 8: DNS rebinding protection (stop-dns-rebind, EGRESS_REBIND_DOMAINS, artex_never ahead of artex_allow)
+# Also includes an invalid EGRESS_REBIND_DOMAINS entry to ensure warnings go to stderr, not dnsmasq.conf.
 reset_state
+rm -f "$TMP/started8"
 set +e
 run_guard DNSMASQ_STARTED_FILE="$TMP/started8" \
   EGRESS_MODE=enforce ARTEX_SUBNET=172.31.250.0/24 ARTEX_GATEWAY=172.31.250.1 \
-  EGRESS_REBIND_DOMAINS="corp.internal, *.lab.local" >"$TMP/t8.log" 2>&1
+  EGRESS_REBIND_DOMAINS="corp.internal, bad/domain, *.lab.local" >"$TMP/t8.log" 2>&1
 set -e
+test -f "$TMP/started8" || { echo "FAIL: dnsmasq did not start with invalid EGRESS_REBIND_DOMAINS entry"; cat "$TMP/t8.log"; cat "$TMP/run/dnsmasq.conf"; exit 1; }
+if grep -q "\[egress-guard\]" "$TMP/run/dnsmasq.conf"; then
+  echo "FAIL: warning leaked into dnsmasq.conf:"
+  cat "$TMP/run/dnsmasq.conf"
+  exit 1
+fi
+if ! grep -q "ignoring invalid EGRESS_REBIND_DOMAINS entry: bad/domain" "$TMP/t8.log"; then
+  echo "FAIL: expected warning for invalid EGRESS_REBIND_DOMAINS entry in logs:"
+  cat "$TMP/t8.log"
+  exit 1
+fi
 if ! grep -Fxq "stop-dns-rebind" "$TMP/run/dnsmasq.conf"; then
   echo "FAIL: dnsmasq.conf missing stop-dns-rebind:"
   cat "$TMP/run/dnsmasq.conf"
@@ -376,13 +426,26 @@ if [ -z "$never_line" ] || [ -z "$allow_line" ] || [ -z "$scope_line" ] || \
   exit 1
 fi
 
-# Opt-out EGRESS_ALLOW_DNS_REBIND=1 omits stop-dns-rebind while keeping artex_never
+# Opt-out EGRESS_ALLOW_DNS_REBIND=1 omits stop-dns-rebind while keeping artex_never,
+# and writes its warning to stderr rather than dnsmasq.conf.
 reset_state
+rm -f "$TMP/started8b"
 set +e
 run_guard DNSMASQ_STARTED_FILE="$TMP/started8b" \
   EGRESS_MODE=enforce ARTEX_SUBNET=172.31.250.0/24 ARTEX_GATEWAY=172.31.250.1 \
   EGRESS_ALLOW_DNS_REBIND=1 >"$TMP/t8b.log" 2>&1
 set -e
+test -f "$TMP/started8b" || { echo "FAIL: dnsmasq did not start with EGRESS_ALLOW_DNS_REBIND=1"; cat "$TMP/t8b.log"; cat "$TMP/run/dnsmasq.conf"; exit 1; }
+if grep -q "\[egress-guard\]" "$TMP/run/dnsmasq.conf"; then
+  echo "FAIL: EGRESS_ALLOW_DNS_REBIND=1 warning leaked into dnsmasq.conf:"
+  cat "$TMP/run/dnsmasq.conf"
+  exit 1
+fi
+if ! grep -q "EGRESS_ALLOW_DNS_REBIND=1" "$TMP/t8b.log"; then
+  echo "FAIL: expected EGRESS_ALLOW_DNS_REBIND=1 warning in logs:"
+  cat "$TMP/t8b.log"
+  exit 1
+fi
 if grep -Fxq "stop-dns-rebind" "$TMP/run/dnsmasq.conf"; then
   echo "FAIL: EGRESS_ALLOW_DNS_REBIND=1 still emitted stop-dns-rebind"
   exit 1

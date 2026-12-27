@@ -114,9 +114,13 @@ func (p *EgressPolicy) UseUpstreamProxy(ctx context.Context, raw string) error {
 		p.Never = append(p.Never, netip.PrefixFrom(addrs[i], addrs[i].BitLen()))
 	}
 	port, _ := strconv.ParseUint(u.Port(), 10, 16) // checked by ParseUpstreamProxy
+	serverName := strings.TrimSuffix(u.Hostname(), ".")
+	if _, err := netip.ParseAddr(serverName); err != nil {
+		serverName = strings.TrimSuffix(ScopeDomainASCII(toLowerFast(serverName)), ".")
+	}
 	p.upstream = &upstreamProxy{
 		scheme:     u.Scheme,
-		serverName: strings.TrimSuffix(u.Hostname(), "."),
+		serverName: serverName,
 		user:       u.User,
 		timeout:    upstreamProxyTimeout,
 		// IPv4 first, as for a target.

@@ -3,13 +3,18 @@ package sandbox
 import (
 	"bufio"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -995,4 +1000,172 @@ func TestUpstreamProxyHTTPSVerifiesTLSByDefault(t *testing.T) {
 	if _, got := o.asked(); !slices.Contains(got, echo) {
 		t.Fatalf("trusted https proxy asked targets = %v, want %s", got, echo)
 	}
+}
+
+// TestHealthBoundsStalledNeverCIDRsLookup verifies that a stalled Docker
+// /networks response cannot consume GET /v1/health's caller deadline.
+func TestHealthBoundsStalledNeverCIDRsLookup(t *testing.T) {
+	networksStalled := make(chan struct{})
+	b := newFakeDockerBackendWithConfig(t, DockerConfig{}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/_ping":
+			_, _ = w.Write([]byte("OK"))
+		case "/networks":
+			select {
+			case <-networksStalled:
+			default:
+				close(networksStalled)
+			}
+			<-r.Context().Done()
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	rs, err := NewRunnerServer("tok-health-bound", "test", b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	req := httptest.NewRequest(http.MethodGet, "/v1/health", nil).WithContext(ctx)
+	req.Header.Set("Authorization", "Bearer tok-health-bound")
+	rec := httptest.NewRecorder()
+	start := time.Now()
+	rs.Handler().ServeHTTP(rec, req)
+	elapsed := time.Since(start)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body = %s, want 200", rec.Code, rec.Body.String())
+	}
+	if ctx.Err() != nil {
+		t.Fatalf("caller health context expired (elapsed=%v): %v", elapsed, ctx.Err())
+	}
+	var got HealthResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if !got.OK || !got.Docker {
+		t.Fatalf("health response = %+v, want OK=true Docker=true", got)
+	}
+	if len(got.NeverCIDRs) != 0 {
+		t.Fatalf("expected empty best-effort NeverCIDRs on stalled /networks, got %v", got.NeverCIDRs)
+	}
+}
+
+// TestUpstreamProxyHTTPSUnicodeIDNAServerName verifies that UseUpstreamProxy
+// normalizes Unicode DNS hostnames to IDNA ASCII for TLS certificate
+// verification while preserving IP literals unchanged.
+func TestUpstreamProxyHTTPSUnicodeIDNAServerName(t *testing.T) {
+	const unicodeHost = "bücher.example"
+	const asciiHost = "xn--bcher-kva.example"
+
+	// 1. Check UseUpstreamProxy normalization for Unicode DNS name and IP literals.
+	var resolvedHost string
+	pol := &EgressPolicy{
+		Resolver: func(_ context.Context, host string) ([]netip.Addr, error) {
+			resolvedHost = host
+			addrs := []netip.Addr{netip.MustParseAddr("198.51.100.10")}
+			return addrs, nil
+		},
+	}
+	if err := pol.UseUpstreamProxy(context.Background(), "https://"+unicodeHost+":8443"); err != nil {
+		t.Fatalf("UseUpstreamProxy(%s): %v", unicodeHost, err)
+	}
+	if resolvedHost != asciiHost {
+		t.Fatalf("resolved host = %q, want %q", resolvedHost, asciiHost)
+	}
+	if pol.upstream.serverName != asciiHost {
+		t.Fatalf("upstream serverName = %q, want %q", pol.upstream.serverName, asciiHost)
+	}
+
+	for _, ipTC := range []struct {
+		raw  string
+		want string
+	}{
+		{"https://198.51.100.10:8443", "198.51.100.10"},
+		{"https://[2001:db8::1]:8443", "2001:db8::1"},
+	} {
+		ipPol := &EgressPolicy{
+			Resolver: func(_ context.Context, host string) ([]netip.Addr, error) {
+				addrs := []netip.Addr{netip.MustParseAddr(host)}
+				return addrs, nil
+			},
+		}
+		if err := ipPol.UseUpstreamProxy(context.Background(), ipTC.raw); err != nil {
+			t.Fatalf("UseUpstreamProxy(%s): %v", ipTC.raw, err)
+		}
+		if ipPol.upstream.serverName != ipTC.want {
+			t.Fatalf("UseUpstreamProxy(%s) serverName = %q, want %q", ipTC.raw, ipPol.upstream.serverName, ipTC.want)
+		}
+	}
+
+	// 2. Verify end-to-end TLS handshake succeeds against a cert with DNS SAN xn--bcher-kva.example.
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: asciiHost},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		DNSNames:              []string{asciiHost},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := leaf.VerifyHostname(unicodeHost); err == nil {
+		t.Fatalf("expected raw Unicode name %q to fail VerifyHostname against %q SAN", unicodeHost, asciiHost)
+	}
+	if err := leaf.VerifyHostname(pol.upstream.serverName); err != nil {
+		t.Fatalf("normalized serverName %q failed VerifyHostname: %v", pol.upstream.serverName, err)
+	}
+
+	tlsCert := tls.Certificate{Certificate: [][]byte{der}, PrivateKey: priv}
+	o := &operatorProxy{scheme: "http"}
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{tlsCert}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() { defer c.Close(); o.handle(c) }()
+		}
+	}()
+
+	pool := x509.NewCertPool()
+	pool.AddCert(leaf)
+	echo := serveProxy(t, func(c net.Conn) { _, _ = io.Copy(c, c) }).String()
+	polLive, _ := captureTestPolicy(t)
+	polLive.Resolver = func(_ context.Context, host string) ([]netip.Addr, error) {
+		addrs := []netip.Addr{netip.MustParseAddr("198.51.100.10")}
+		return addrs, nil
+	}
+	if err := polLive.UseUpstreamProxy(context.Background(), "https://"+unicodeHost+":8443"); err != nil {
+		t.Fatal(err)
+	}
+	// Redirect the pinned dial address to the local TLS listener while preserving
+	// the normalized serverName populated by UseUpstreamProxy.
+	polLive.upstream.addr = netip.MustParseAddrPort(ln.Addr().String())
+	polLive.upstream.tlsConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
+
+	pLive := NewEgressProxy(polLive)
+	tunnel, br, resp := connect(t, serveWire(t, pLive), echo)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("Unicode IDNA https CONNECT: %s", resp.Status)
+	}
+	echoes(t, tunnel, br)
 }

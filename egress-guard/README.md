@@ -85,8 +85,10 @@ docker compose -f docker-compose.yml -f docker-compose.egress.yml restart egress
   restart the guard after approving or revoking scope, and when a task starts or
   finishes; restarting in `enforce` mode flushes `artex_allow`, flushes active
   conntrack flows sourced from `ARTEX_SUBNET` (and `ARTEX_SUBNET6`), and enforces
-  the new allowlist immediately (with no unconditional `ESTABLISHED,RELATED`
-  bypass ahead of the ipsets).
+  the new allowlist immediately (only reply-direction `ESTABLISHED,RELATED`
+  packets for inbound connections such as published UI ports return early;
+  container-originated flows have no `ESTABLISHED,RELATED` shortcut ahead of the
+  ipsets).
 - **IPv4 only & DNS rebinding protection.** IPv6 scope entries are reported and
   skipped (see Known gaps). By default `dnsmasq` runs with `stop-dns-rebind` and
   `ARTEX-EGRESS` blocks `artex_never` (loopback, unspecified, link-local/IMDS,

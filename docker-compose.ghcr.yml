@@ -285,6 +285,7 @@ services:
       # Runners up to 0.7.2 ignore this setting, and tasks then connect directly:
       # set ARTEX_IMAGE_TAG to a newer release with it (docs/SANDBOX.md).
       ARTEX_EGRESS_UPSTREAM_PROXY: ${ARTEX_EGRESS_UPSTREAM_PROXY:-}
+      ARTEX_ALLOW_UNISOLATED_PODMAN_BRIDGE: ${ARTEX_ALLOW_UNISOLATED_PODMAN_BRIDGE:-}
       ARTEX_WORKER_KVM: ${ARTEX_WORKER_KVM:-}
       ARTEX_WORKER_KVM_GID: ${ARTEX_WORKER_KVM_GID:-}
       ARTEX_WORKER_MEMORY_MIB: ${ARTEX_WORKER_MEMORY_MIB:-}

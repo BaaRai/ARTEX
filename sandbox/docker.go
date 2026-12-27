@@ -240,6 +240,10 @@ type DockerBackend struct {
 	// reclaiming holds one token while reclaimTaskNetworks runs: a mutex whose
 	// wait ends with the caller's context. A caller may hold its task's cleanupMu.
 	reclaiming chan struct{}
+	// sharedNetLock serializes creation, validation, rollback, and reuse of
+	// shared networks (egress-net, capture-net) so a post-create inspection
+	// failure cannot roll back a network another task already validated.
+	sharedNetLock chan struct{}
 	// hostRootMu guards cfg.HostWorkspaceRoot, cfg.HostAuditRoot and
 	// cfg.HostKeysRoot: tasks are set up concurrently and each setup may
 	// record a host root discovered from the runner's own mounts.
@@ -323,7 +327,8 @@ func NewDockerBackend(cfg DockerConfig) *DockerBackend {
 		http:  &http.Client{Transport: tr},
 		tasks: map[string]*taskContainers{},
 
-		reclaiming: make(chan struct{}, 1),
+		reclaiming:    make(chan struct{}, 1),
+		sharedNetLock: make(chan struct{}, 1),
 	}
 }
 
@@ -657,6 +662,14 @@ func (b *DockerBackend) checkNetwork(ctx context.Context, name string, internal 
 }
 
 func (b *DockerBackend) ensureNetwork(ctx context.Context, name string, internal bool, taskID string) error {
+	if taskID == "" && b.sharedNetLock != nil {
+		select {
+		case b.sharedNetLock <- struct{}{}:
+			defer func() { <-b.sharedNetLock }()
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	if err := b.checkNetwork(ctx, name, internal, taskID); !errors.Is(err, ErrNotFound) {
 		return err
 	}

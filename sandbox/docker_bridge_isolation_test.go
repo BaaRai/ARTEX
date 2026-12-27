@@ -1,11 +1,16 @@
 package sandbox
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 func TestTaskBridgeHostIsolation(t *testing.T) {
@@ -150,5 +155,108 @@ func fakeIsolatedBridgeOptions() map[string]string {
 		"com.docker.network.bridge.gateway_mode_ipv4": "isolated",
 		"com.docker.network.bridge.gateway_mode_ipv6": "isolated",
 		"com.docker.network.bridge.inhibit_ipv4":      "true",
+	}
+}
+
+func TestComposeAllowUnisolatedPodmanBridge(t *testing.T) {
+	for _, file := range []string{"docker-compose.yml", "docker-compose.ghcr.yml", "docker-compose.sandbox.yml"} {
+		t.Run(file, func(t *testing.T) {
+			raw, err := os.ReadFile("../" + file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var project struct {
+				Services map[string]struct{ Environment map[string]string }
+			}
+			if err := yaml.Unmarshal(raw, &project); err != nil {
+				t.Fatal(err)
+			}
+			const want = "${ARTEX_ALLOW_UNISOLATED_PODMAN_BRIDGE:-}"
+			for name, svc := range project.Services {
+				got, ok := svc.Environment[EnvAllowUnisolatedPodmanBridge]
+				if ok != (name == "artex-runner") || (ok && got != want) {
+					t.Errorf("%s: %s on %s = %q (present=%v), want %q on artex-runner only", file, EnvAllowUnisolatedPodmanBridge, name, got, ok, want)
+				}
+			}
+		})
+	}
+}
+
+func TestSharedNetworkRollbackSerializedWithReuse(t *testing.T) {
+	var mu sync.Mutex
+	exists := false
+	creates := 0
+	deletes := 0
+	postCreateInspects := 0
+	firstCreateDone := make(chan struct{})
+	var firstCreateOnce sync.Once
+
+	backend := newFakeDockerBackendWithConfig(t, DockerConfig{}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			mu.Lock()
+			if !exists {
+				mu.Unlock()
+				http.NotFound(w, r)
+				return
+			}
+			postCreateInspects++
+			inspectNum := postCreateInspects
+			mu.Unlock()
+			if inspectNum == 1 {
+				// Simulate a transient post-create inspection failure on Task A
+				// after briefly pausing so an unserialized Task B would race in
+				// and reuse the network before rollback deletes it.
+				time.Sleep(40 * time.Millisecond)
+				http.Error(w, "transient inspect error", http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Driver":   "bridge",
+				"Internal": false,
+				"Labels":   map[string]string{LabelManagedBy: ManagedByRunner},
+			})
+		case http.MethodPost:
+			mu.Lock()
+			creates++
+			exists = true
+			mu.Unlock()
+			firstCreateOnce.Do(func() { close(firstCreateDone) })
+			w.WriteHeader(http.StatusCreated)
+		case http.MethodDelete:
+			mu.Lock()
+			deletes++
+			exists = false
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+
+	errA := make(chan error, 1)
+	errB := make(chan error, 1)
+	go func() {
+		errA <- backend.ensureNetwork(context.Background(), "egress-net", false, "")
+	}()
+	<-firstCreateDone
+	go func() {
+		errB <- backend.ensureNetwork(context.Background(), "egress-net", false, "")
+	}()
+
+	if err := <-errA; err == nil {
+		t.Fatalf("Task A unexpectedly succeeded despite post-create inspection failure")
+	}
+	if err := <-errB; err != nil {
+		t.Fatalf("Task B failed: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !exists {
+		t.Fatalf("egress-net was deleted by Task A's rollback after Task B succeeded")
+	}
+	if creates != 2 || deletes != 1 {
+		t.Fatalf("unexpected create/delete counts: creates=%d deletes=%d, want creates=2 deletes=1", creates, deletes)
 	}
 }
