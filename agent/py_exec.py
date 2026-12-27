@@ -392,6 +392,12 @@ def client(opt, code):
                     time.sleep(0.05)
             if conn:
                 kill(conn)
+                conn.close()
+            if again := dial(sock):
+                if not opt["reset"]:
+                    return again
+                kill(again)
+                again.close()
             others = []
             for name in os.listdir(opt["dir"]):
                 if name == "lock":
