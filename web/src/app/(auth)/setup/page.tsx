@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Spinner } from "@/components/ui/spinner";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { auth } from "@/lib/auth";
@@ -58,7 +59,13 @@ export default function SetupPage() {
     }
   }
 
-  if (checking) return null;
+  if (checking) {
+    return (
+      <div className="flex min-h-dvh items-center justify-center text-muted-foreground">
+        <Spinner className="size-5" aria-label={t("Loading…")} suppressHydrationWarning />
+      </div>
+    );
+  }
 
   return (
     <div className="flex h-dvh">
@@ -80,9 +87,9 @@ export default function SetupPage() {
       <div className="flex w-full items-center justify-center bg-background p-8 lg:w-2/3">
         <div className="w-full max-w-md space-y-10 py-24 lg:py-32">
           <div className="space-y-4 text-center">
-            <h2 className="text-2xl font-medium tracking-tight">
+            <h1 className="text-2xl font-medium tracking-tight">
               {unavailable ? t("Cannot confirm initialization state") : t("Set initial password")}
-            </h2>
+            </h1>
             <p className="mx-auto max-w-xl text-muted-foreground">
               {unavailable
                 ? t(
@@ -95,7 +102,11 @@ export default function SetupPage() {
           </div>
           {unavailable ? (
             <div className="flex flex-col gap-4">
-              {error && <p className="text-center text-sm text-destructive">{error}</p>}
+              {error && (
+                <p role="alert" className="text-center text-sm text-destructive">
+                  {error}
+                </p>
+              )}
               <Button type="button" className="w-full" onClick={() => window.location.reload()}>
                 {t("Retry")}
               </Button>
@@ -135,7 +146,11 @@ export default function SetupPage() {
                   autoComplete="new-password"
                 />
               </div>
-              {error && <p className="text-sm text-destructive">{error}</p>}
+              {error && (
+                <p role="alert" className="text-sm text-destructive">
+                  {error}
+                </p>
+              )}
               <Button
                 type="submit"
                 className="w-full"

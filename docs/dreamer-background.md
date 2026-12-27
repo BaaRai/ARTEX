@@ -19,16 +19,22 @@ candidates, facts and intents in place.
 
 ## Processing and limits
 
-- One sequential worker per server, checking once a minute. Started, running,
-  unpaused and unqueued tasks qualify, as do completed (`done`) tasks with
-  unprocessed activity. A completed task drains its remaining eligible activity
-  and then stops claiming passes. Paused, queued, failed, timeout, settling and
-  deleting tasks do not qualify.
+- One worker per server checks for eligible activity once a minute and processes
+  tasks sequentially. Active tasks stored as `created` (the normal active state)
+  or `running` qualify only while their engine is running. Completed tasks (`done`)
+  can process remaining eligible activity without a running engine and stop
+  claiming passes once that activity is exhausted. Paused, queued, failed,
+  timed-out, settling and deleting tasks do not qualify.
 - A PostgreSQL lease prevents two servers from processing the same task together.
   Each task waits at least five minutes between attempts, with at most 48 attempts
   per database day. Restarting or toggling the switch does not reset this budget.
-- A pass reads up to 20 unprocessed eligible activity records, plus up to four
-  recent facts. Source reads and excerpts are bounded. Thinking/usage records,
+- A pass reads up to 20 unprocessed eligible activity records, plus up to 20
+  recent facts. The text of an activity or a fact is cut at 1500 characters, each
+  fact qualifier at 192, and one source at 4096 bytes. The whole window holds at
+  most 24 KiB of JSON, of which activities take at most 14 KiB, so there is room
+  for facts. An activity that does not fit stays unprocessed and is read by a
+  later pass; a fact that does not fit is left out. At most 16384 characters of a
+  stored activity are read. Thinking/usage records,
   `token-ledger` cancellation metering, activities under Dreamer-origin intents
   or produced by graph/history replay, model-authored record, or lease
   coordination tools, coordination-error results (mutation-lease conflicts),
@@ -51,8 +57,11 @@ candidates, facts and intents in place.
   its `record_id` is omitted.
 - Stored task credentials and common credential patterns are removed before the
   model sees data. Excerpts use the existing safe-text projection, including code
-  omission. Fact confidence, source and provenance qualifiers remain separate
-  from the truncated summary. A credential-read failure makes the pass fail closed.
+  omission, and are cut after the credentials were removed. From an activity
+  longer than the read limit, the last line of what was read (at most 8 KiB) is
+  dropped, because it can end inside a credential. Fact confidence, source and
+  provenance qualifiers remain separate from the truncated summary. A
+  credential-read failure makes the pass fail closed.
 - Use the current stored task profile, or the stored global profile when the
   task has none. Environment-only model configuration is not used by this prototype. The guarded model client retains the existing destination policy.
   There is no automatic model failover, task pause or task-budget mutation.
@@ -65,16 +74,22 @@ candidates, facts and intents in place.
 
 ## Cancellation and publication
 
-Running-task passes inherit the existing task execution context solely for
-cancellation; completed-task passes use the server lifecycle context instead.
-Neither starts task execution. Pausing/stopping a running task or shutting down
+Active-task passes inherit the existing task execution context solely for
+cancellation. Completed-task passes use the server lifecycle context instead.
+Neither starts task execution. Pausing/stopping an active task or shutting down
 the server cancels an in-flight pass. Disabling Dreamer invalidates its lease
-generation. Leaving the `running` or `done` state (including pause, queue,
-revival, archive or deletion) also invalidates the lease through the task
+generation. Leaving the `created`, `running` or `done` state (including pause, queue,
+status change, archive or deletion) also invalidates the lease through the task
 trigger. Changes to the selected model are checked during the call and before publication.
 
+Claim and publication lock the task before checking for a queued or running
+archive, so they see archive requests committed during the lock wait. Publication
+checks expiry again before advancing the cursor. If local settlement has begun,
+the engine has stopped for an active task, or a timeout edit holds the settlement
+lock at commit, the pass rolls back. The original attempt still counts.
+
 The final transaction locks the task and Dreamer state, verifies the live lease,
-enabled generation and task status (`running` or `done`), locks and rechecks the selected model profile, then stores the candidate batch,
+enabled generation and task status (`created`, `running` or `done`), locks and rechecks the selected model profile, then stores the candidate batch,
 promotes each candidate that has a write-back into the task graph (facts, relations, and non-duplicate advice) and marks its input records consumed together. A stale/late response cannot overwrite newer data or skip
 history. Failed passes retry on the normal cadence, subject to the daily limit.
 
@@ -100,7 +115,7 @@ produced, from the candidate's own kind:
 | Candidate kind | Write-back |
 | --- | --- |
 | `candidate_fact` | fact node (`confirmed`), carrying its evidence quotes |
-| `relation` | fact node carrying `relation`, `from_fact_id` and `to_fact_id` |
+| `relation` | fact node carrying `relation`, `from_fact_id` and `to_fact_id`, linked to both facts |
 | `advice` | open intent node |
 
 Nodes carry `origin: dreamer` and priority 5, mirroring the `record_fact` and
@@ -108,6 +123,21 @@ Nodes carry `origin: dreamer` and priority 5, mirroring the `record_fact` and
 a recovered candidate proves what was recorded, not that a claim is true.
 Intents trace to the task's origin fact via `derived_from`, like planner-created
 top-level intents.
+
+The node of a relation is connected in the exploration graph: each of its two
+facts has a `derived_from` edge to it, the same link that a capability has from
+its proofs. The kind of relation (`supports`, `contradicts`, `duplicates` or
+`supersedes`) and its direction stay in the node, because the edge table allows
+only the five structural kinds. A fact deleted before the batch is published
+gives no edge, and the rest of the batch is stored. A relation is an unverified
+inference: it hides, closes or replaces neither fact, and it does not bring them
+into a cold digest. It is deleted together with its facts once both are gone,
+unless an intent was opened from it.
+
+A pass that inserted an intent wakes the task's planner. In quiet mode the
+planner still skips that round while work is open and the goals are unchanged;
+free workers pick up the intent on their own. Relations, facts and duplicate
+advice wake nothing.
 
 Write-back happens only when the batch row was newly inserted, so a repeated
 input window cannot duplicate nodes; a write-back failure rolls back the batch,
