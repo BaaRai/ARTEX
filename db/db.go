@@ -149,6 +149,7 @@ type DecoyTrafficChecker func(ctx context.Context, taskID int64, trafficIDs []st
 type DB struct {
 	*sql.DB
 	decoyChecker atomic.Pointer[DecoyTrafficChecker]
+	constraints  constraintRevisionState
 	puctSignals  atomic.Pointer[func(taskID int64) []PuctSignal] // see SetPuctSignals
 }
 
