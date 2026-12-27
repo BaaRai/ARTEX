@@ -223,3 +223,53 @@ test("a timed-out read aborts, releases its loader and ignores a late result", a
   assert.deepEqual(results, ["fresh"]);
   assert.equal(timers.size, 0);
 });
+
+test("cancelling a superseded read aborts and clears its deadline", async () => {
+  let timerId = 0;
+  const timers = new Map();
+  const { loadWithDeadline } = moduleFor("polling", {
+    AbortController,
+    setTimeout(callback) {
+      const id = ++timerId;
+      timers.set(id, callback);
+      return id;
+    },
+    clearTimeout(id) {
+      timers.delete(id);
+    },
+  });
+  const parent = new AbortController();
+  let requestSignal;
+  const request = loadWithDeadline(
+    (signal) => {
+      requestSignal = signal;
+      return new Promise(() => {
+        // Model a network layer that never settles.
+      });
+    },
+    30_000,
+    parent.signal,
+  );
+  await settle();
+  assert.equal(requestSignal.aborted, false);
+  assert.equal(timers.size, 1);
+  parent.abort();
+  await assert.rejects(request, { name: "AbortError" });
+  assert.equal(requestSignal.aborted, true);
+  assert.equal(timers.size, 0);
+
+  let calls = 0;
+  await assert.rejects(
+    loadWithDeadline(
+      () => {
+        calls++;
+        return Promise.resolve();
+      },
+      30_000,
+      parent.signal,
+    ),
+    { name: "AbortError" },
+  );
+  assert.equal(calls, 0);
+  assert.equal(timers.size, 0);
+});

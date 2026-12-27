@@ -187,7 +187,9 @@ export default function TrafficPage() {
   // biome-ignore lint/correctness/useExhaustiveDependencies: reloadTick is an explicit manual-refetch trigger.
   React.useEffect(() => {
     let alive = true;
+    const controller = new AbortController();
     const loadTraffic = createNonOverlappingLoader(async () => {
+      if (!alive) return;
       dispatch({ type: "trafficLoadStarted", taskId: applied.taskId });
       try {
         const r = await loadWithDeadline(
@@ -208,6 +210,7 @@ export default function TrafficPage() {
               signal,
             }),
           TRAFFIC_READ_TIMEOUT_MS,
+          controller.signal,
         );
         if (alive) dispatch({ type: "trafficLoaded", traffic: r, taskId: applied.taskId });
       } catch {
@@ -216,7 +219,11 @@ export default function TrafficPage() {
     });
     const loadHosts = createNonOverlappingLoader(async () => {
       try {
-        const r = await loadWithDeadline((signal) => api.trafficHosts(signal), TRAFFIC_READ_TIMEOUT_MS);
+        const r = await loadWithDeadline(
+          (signal) => api.trafficHosts(signal),
+          TRAFFIC_READ_TIMEOUT_MS,
+          controller.signal,
+        );
         if (alive) dispatch({ type: "hostsLoaded", hosts: r.hosts ?? [] });
       } catch {
         // Keep the last successful host list during transient refresh failures.
@@ -234,6 +241,7 @@ export default function TrafficPage() {
     }, 5000);
     return () => {
       alive = false;
+      controller.abort();
       stopPolling();
     };
   }, [
