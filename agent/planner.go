@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Autumn-27/artex/db"
@@ -80,10 +81,29 @@ type Planner struct {
 	// dispatch it step-by-step over rounds instead of front-loading it in parallel.
 	todoMu sync.Mutex
 	todos  map[int64]*actool.TodoStore
+
+	// reassess: the overview of the last attempt carried hypothesis_reassessment.
+	reassess       atomic.Bool
+	reassessRounds atomic.Int32
 }
 
 func NewPlanner(prov llm.Provider, model, workDir string, tx *transcript.Store, window, maxTurns int) *Planner {
 	return &Planner{prov: prov, model: model, workDir: workDir, tx: tx, window: window, maxTurns: maxTurns, todos: map[int64]*actool.TodoStore{}}
+}
+
+// ReassessmentRounds returns how many completed rounds in a row had an overview with
+// hypothesis_reassessment. The signal stays as long as no new result comes in, so a
+// round on a second model starts the count again: it gets one round, not all of them.
+func (p *Planner) ReassessmentRounds() int { return int(p.reassessRounds.Load()) }
+
+// noteReassessment counts the round that ended with err. A failed one leaves the count.
+func (p *Planner) noteReassessment(ctx context.Context, err error) {
+	switch {
+	case !p.reassess.Load() || ctx.Value(secondModelKey{}) != nil:
+		p.reassessRounds.Store(0)
+	case err == nil:
+		p.reassessRounds.Add(1)
+	}
 }
 
 func (p *Planner) SetRunTimeout(run time.Duration) { p.runTimeout = run }
@@ -852,6 +872,8 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// One envelope (one fresh nonce) per user message (#124, F3).
 	env := newDataEnvelope()
 	overview, compactView := plannerOverviewData(ctx, tsx)
+	_, reassess := overview["hypothesis_reassessment"]
+	p.reassess.Store(reassess)
 	situational := plannerSituationalWithMode(triggers, plannerLookup(ctx, ts, tools), overview, env, compactView)
 	// Task-level deadline / endgame mode (injected via ctx, see taskclock.go). On the
 	// endgame round, the task-timeout planner wrap-up prompt is spliced into this
@@ -936,6 +958,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 		// On by default; ARTEX_UNTRUSTED_BOUNDARY=0 opts out: nonce-frame tool output as untrusted data.
 		UntrustedOutputBoundary: untrustedBoundaryEnabled(),
 	}
+	applySecondModel(ctx, &opts)
 	p.webSearch.applyTo(&opts)
 	if hooks != nil { // typed-nil guard: only set when concrete (avoids harness panic)
 		opts.Hooks = hooks
