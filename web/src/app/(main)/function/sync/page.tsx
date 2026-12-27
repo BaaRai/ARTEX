@@ -301,6 +301,7 @@ function SyncWorkbench() {
           <TableCell onClick={(e) => e.stopPropagation()}>
             <Checkbox
               checked={selected.has(p.id)}
+              aria-label={p.name}
               onCheckedChange={() => dispatch({ type: "selection/toggled", id: p.id })}
             />
           </TableCell>
@@ -319,6 +320,7 @@ function SyncWorkbench() {
         <TableCell onClick={(e) => e.stopPropagation()}>
           <Checkbox
             checked={selected.has(t.name)}
+            aria-label={t.name}
             onCheckedChange={() => dispatch({ type: "selection/toggled", id: t.name })}
           />
         </TableCell>
@@ -383,6 +385,7 @@ function SyncWorkbench() {
             <SearchIcon className="absolute top-1/2 start-2 size-4 -translate-y-1/2 text-muted-foreground" />
             <Input
               className="ps-8"
+              aria-label={dimension === "project" ? t("Search project names") : t("Search task names")}
               placeholder={dimension === "project" ? t("Search project names") : t("Search task names")}
               value={search}
               onChange={(e) => dispatch({ type: "searchChanged", search: e.target.value })}
@@ -394,7 +397,14 @@ function SyncWorkbench() {
               }}
             />
           </div>
-          <Button variant="outline" size="sm" onClick={load} disabled={loading}>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={load}
+            disabled={loading}
+            aria-label={t("Refresh")}
+            title={t("Refresh")}
+          >
             <RefreshCwIcon className={loading ? "size-4 animate-spin" : "size-4"} />
           </Button>
           <div className="flex-1" />
@@ -411,7 +421,14 @@ function SyncWorkbench() {
               <TableRow>
                 <TableHead className="w-10">
                   <Checkbox
-                    checked={rows.length > 0 && selected.size === rows.length}
+                    checked={
+                      rows.length > 0 && selected.size === rows.length
+                        ? true
+                        : selected.size > 0
+                          ? "indeterminate"
+                          : false
+                    }
+                    aria-label={t("Select all")}
                     onCheckedChange={() => dispatch({ type: "allRowsToggled", ids: rows.map(idOf) })}
                   />
                 </TableHead>
