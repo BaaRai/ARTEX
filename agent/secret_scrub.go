@@ -26,6 +26,11 @@ type runSecretsKey struct{}
 
 func withRunSecrets(ctx context.Context) (context.Context, *runSecrets) {
 	r := &runSecrets{set: map[string]struct{}{}}
+	if parent := runSecretsFrom(ctx); parent != nil {
+		for _, s := range parent.all() {
+			r.add(s)
+		}
+	}
 	return context.WithValue(ctx, runSecretsKey{}, r), r
 }
 
@@ -99,7 +104,18 @@ func withTaskCredentialSecretsLoader(ctx context.Context, fn func() []string) co
 	if fn == nil {
 		return ctx
 	}
-	return context.WithValue(ctx, taskCredentialSecretsKey{}, fn)
+	prev, _ := ctx.Value(taskCredentialSecretsKey{}).(func() []string)
+	if prev == nil {
+		return context.WithValue(ctx, taskCredentialSecretsKey{}, fn)
+	}
+	// Preserve any loader already installed by a parent context (for example a
+	// triggered conversation turn's source-task credentials) instead of
+	// replacing it with a local loader that may return nothing.
+	combined := func() []string {
+		out := append([]string(nil), prev()...)
+		return append(out, fn()...)
+	}
+	return context.WithValue(ctx, taskCredentialSecretsKey{}, combined)
 }
 
 func withTaskCredentialSecretsFor(ctx context.Context) context.Context {
@@ -180,13 +196,12 @@ func scrubTranscriptSecrets(store *transcript.Store, sessionID string, secrets [
 			}
 		}
 	}
-	escaped := jsonEscapedSecrets(secrets)
 	for _, path := range paths {
-		scrubTranscriptFile(path, secrets, escaped)
+		scrubTranscriptFile(path, secrets)
 	}
 }
 
-func scrubTranscriptFile(path string, secrets, escaped []string) {
+func scrubTranscriptFile(path string, secrets []string) {
 	raw, err := os.ReadFile(path)
 	if err != nil || len(raw) == 0 {
 		return
@@ -197,10 +212,8 @@ func scrubTranscriptFile(path string, secrets, escaped []string) {
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
-		clean := redact.JSONSecretFields(line)
-		clean = redact.ReplaceAll(clean, secrets)
-		clean = redact.ReplaceAll(clean, escaped)
-		if clean != line {
+		clean, ok := scrubTranscriptLine(line, secrets)
+		if ok && clean != line {
 			lines[i] = clean
 			changed = true
 		}
@@ -213,6 +226,57 @@ func scrubTranscriptFile(path string, secrets, escaped []string) {
 		return
 	}
 	_ = os.Rename(tmp, path)
+}
+
+// scrubTranscriptLine scrubs only JSON string values in one transcript record,
+// keeping object keys and numeric counters byte-faithful so the persisted JSONL
+// remains parseable by Norma. A line that is not a JSON value is left as is.
+func scrubTranscriptLine(line string, secrets []string) (string, bool) {
+	dec := json.NewDecoder(strings.NewReader(line))
+	dec.UseNumber()
+	var value any
+	if err := dec.Decode(&value); err != nil {
+		return line, false
+	}
+	changed := false
+	var walk func(any) any
+	walk = func(v any) any {
+		switch x := v.(type) {
+		case string:
+			clean := redact.JSONSecretFields(x)
+			clean = redact.ReplaceAll(clean, secrets)
+			clean = redact.ReplaceAll(clean, jsonEscapedSecrets(secrets))
+			if clean != x {
+				changed = true
+			}
+			return clean
+		case []any:
+			for i := range x {
+				x[i] = walk(x[i])
+			}
+			return x
+		case map[string]any:
+			for k, val := range x {
+				// Keys are structural: never rewrite them even if a secret
+				// happens to match part of a key name.
+				x[k] = walk(val)
+			}
+			return x
+		default:
+			return v
+		}
+	}
+	cleaned := walk(value)
+	if !changed {
+		return line, false
+	}
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(cleaned); err != nil {
+		return line, false
+	}
+	return strings.TrimSuffix(b.String(), "\n"), true
 }
 
 func jsonEscapedSecrets(secrets []string) []string {
