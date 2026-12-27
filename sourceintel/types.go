@@ -108,6 +108,15 @@ type SourceRoute struct {
 	AuthHint  string   `json:"auth_hint"`
 	Params    []string `json:"params,omitempty"`
 	RiskHints []string `json:"risk_hints,omitempty"`
+	seen      routeSeen
+}
+
+// routeSeen is what the extractor saw of a route beyond the document. Neither the
+// JSON form nor SurfaceHash holds it.
+type routeSeen struct {
+	at    int  // line of the function that handles it, when its place tells
+	whole bool // declared on the application itself: nothing is mounted in front
+	text  bool // in a comment or a docstring
 }
 
 // SourceSink is one statically discovered dangerous sink with bounded,
@@ -118,6 +127,19 @@ type SourceSink struct {
 	Line    int    `json:"line"`
 	Symbol  string `json:"symbol,omitempty"`
 	Snippet string `json:"snippet,omitempty"`
+	// Function is the function the sink is in and Param the request parameter that
+	// reaches it, when known. SurfaceHash leaves both out: a surface ingested before
+	// they existed is still the same one.
+	Function string `json:"function,omitempty"`
+	Param    string `json:"param,omitempty"`
+	seen     sinkSeen
+}
+
+// sinkSeen is the same for a sink.
+type sinkSeen struct {
+	at   int  // line of the declaration of Function
+	text bool // in a comment or a docstring
+	body bool // Param is read from the body of the request
 }
 
 // ExtractStats tracks bounded scan progress and truncation.
@@ -419,9 +441,31 @@ func isAssignValueStop(c byte, commaInValue bool) bool {
 // inAuthorizationParameterList reports whether the assignment at pos sits in the
 // parameter list of a structured Authorization header on the same line, where a
 // comma separates parameters. Everywhere else a comma is ordinary value text.
+func isStructuredAuthScheme(value string) bool {
+	i := 0
+	for i < len(value) && (value[i] == ' ' || value[i] == '\t') {
+		i++
+	}
+	start := i
+	for i < len(value) && value[i] != ' ' && value[i] != '\t' && value[i] != '\r' && value[i] != '\n' {
+		i++
+	}
+	// Require whitespace right after the scheme (matching reAuthStructured) and
+	// skip Lower allocation for schemes longer than aws4-hmac-sha256.
+	if i == start || i-start > len("aws4-hmac-sha256") || i >= len(value) || (value[i] != ' ' && value[i] != '\t') {
+		return false
+	}
+	switch strings.ToLower(value[start:i]) {
+	case "digest", "negotiate", "aws4-hmac-sha256", "apikey", "mutual", "token":
+		return true
+	default:
+		return false
+	}
+}
+
 func inAuthorizationParameterList(s string, pos int, cache *authLineCache) bool {
 	_, _, beforeDQ, beforeSQ, afterDQ, afterSQ, ok := cache.at(s, pos)
-	if !ok {
+	if !ok || cache.paramStopped || !cache.schemeStructured {
 		return false
 	}
 	// The header's own value is what counts. An earlier header on the line does
@@ -441,18 +485,20 @@ func inAuthorizationParameterList(s string, pos int, cache *authLineCache) bool 
 // assignment on a line rescanned the line prefix, which is quadratic for a line
 // of thousands of `password=...&` pairs.
 type authLineCache struct {
-	line      int
-	start     int
-	nameEnd   int
-	beforeDQ  int
-	beforeSQ  int
-	afterDQ   int
-	afterSQ   int
-	cursor    int
-	hasLine   bool
-	hasScan   bool
-	lineStart int
-	scannedTo int
+	line             int
+	start            int
+	nameEnd          int
+	beforeDQ         int
+	beforeSQ         int
+	afterDQ          int
+	afterSQ          int
+	cursor           int
+	paramStopped     bool // defense-in-depth guard stopping parameter context after query/shell delimiters
+	schemeStructured bool
+	hasLine          bool
+	hasScan          bool
+	lineStart        int
+	scannedTo        int
 }
 
 // at reports where the line's Authorization name is and the quote parity before
@@ -484,15 +530,22 @@ func (c *authLineCache) at(s string, pos int) (start, nameEnd int, beforeDQ, bef
 		}
 		c.afterDQ, c.afterSQ = 0, 0
 		c.beforeDQ, c.beforeSQ = 0, 0
+		c.paramStopped = false
+		c.schemeStructured = false
 		c.cursor = lineStart
 		if c.start >= 0 {
 			c.beforeDQ, c.beforeSQ = strings.Count(s[lineStart:c.start], `"`), strings.Count(s[lineStart:c.start], "'")
 			c.cursor = c.nameEnd
+			c.schemeStructured = isStructuredAuthScheme(s[c.nameEnd:lineEnd])
 		}
 	}
 	if pos > c.cursor {
-		c.afterDQ += strings.Count(s[c.cursor:pos], `"`)
-		c.afterSQ += strings.Count(s[c.cursor:pos], "'")
+		seg := s[c.cursor:pos]
+		c.afterDQ += strings.Count(seg, `"`)
+		c.afterSQ += strings.Count(seg, "'")
+		if !c.paramStopped && strings.ContainsAny(seg, "?&;|<>`\r\n") {
+			c.paramStopped = true
+		}
 		c.cursor = pos
 	}
 	if c.start < 0 || c.nameEnd > pos {
@@ -720,6 +773,7 @@ type routeAcc struct {
 	authHint  string
 	params    map[string]struct{}
 	riskHints map[string]struct{}
+	seen      routeSeen
 }
 
 func routeKeyLess(a, b routeKey) bool {
@@ -837,6 +891,7 @@ func (c *boundedRouteCollector) add(r SourceRoute) {
 	acc := &routeAcc{
 		key:      k,
 		authHint: AuthHintUnknown,
+		seen:     r.seen,
 	}
 	mergeRouteField(acc, handler, authHint, r.Params, r.RiskHints)
 	c.byKey[k] = acc
@@ -860,6 +915,7 @@ func (c *boundedRouteCollector) finalize() ([]SourceRoute, bool) {
 			AuthHint:  acc.authHint,
 			Params:    sortedSetKeys(acc.params),
 			RiskHints: sortedSetKeys(acc.riskHints),
+			seen:      acc.seen,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -887,8 +943,19 @@ type sinkKey struct {
 }
 
 type sinkAcc struct {
-	key     sinkKey
-	snippet string
+	key             sinkKey
+	snippet         string
+	function, param string
+	seen            sinkSeen
+}
+
+// least returns the first of two strings in order, an empty one last, so that the
+// result does not depend on which came first.
+func least(a, b string) string {
+	if a == "" || b != "" && b < a {
+		return b
+	}
+	return a
 }
 
 func sinkKeyLess(a, b sinkKey) bool {
@@ -918,6 +985,8 @@ func (h *sinkMaxHeap) Pop() any {
 	*h = old[:n-1]
 	return item
 }
+
+const maxFunctionName = 80 // runes
 
 type boundedSinkCollector struct {
 	maxItems        int // <0: unlimited, 0: suppress all, >0: bounded top-K
@@ -959,10 +1028,18 @@ func (c *boundedSinkCollector) add(sk SourceSink) {
 		line:   line,
 	}
 	snip := sanitizeSinkSnippet(kind, sk.Snippet, c.maxSnippetRunes)
+	function, param := BoundSnippet(sk.Function, maxFunctionName), RedactSecrets(sk.Param)
+	if !reParamName.MatchString(param) {
+		param = ""
+	}
 
 	if existing, ok := c.byKey[k]; ok {
-		if snip != "" && (existing.snippet == "" || snip < existing.snippet) {
-			existing.snippet = snip
+		existing.snippet = least(existing.snippet, snip)
+		if least(existing.function, function) != existing.function {
+			existing.function, existing.seen.at = function, sk.seen.at
+		}
+		if least(existing.param, param) != existing.param {
+			existing.param, existing.seen.body = param, sk.seen.body
 		}
 		return
 	}
@@ -978,8 +1055,11 @@ func (c *boundedSinkCollector) add(sk SourceSink) {
 	}
 
 	acc := &sinkAcc{
-		key:     k,
-		snippet: snip,
+		key:      k,
+		snippet:  snip,
+		function: function,
+		param:    param,
+		seen:     sk.seen,
 	}
 	c.byKey[k] = acc
 	if c.maxItems > 0 {
@@ -994,11 +1074,14 @@ func (c *boundedSinkCollector) finalize() ([]SourceSink, bool) {
 	out := make([]SourceSink, 0, len(c.byKey))
 	for _, acc := range c.byKey {
 		out = append(out, SourceSink{
-			Kind:    acc.key.kind,
-			File:    acc.key.file,
-			Line:    acc.key.line,
-			Symbol:  acc.key.symbol,
-			Snippet: acc.snippet,
+			Kind:     acc.key.kind,
+			File:     acc.key.file,
+			Line:     acc.key.line,
+			Symbol:   acc.key.symbol,
+			Snippet:  acc.snippet,
+			Function: acc.function,
+			Param:    acc.param,
+			seen:     acc.seen,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {

@@ -80,6 +80,10 @@ func (s *Server) pgCreateCustomTool(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "http tools must provide a parameter JSON Schema (cannot be left empty)")
 		return
 	}
+	if err := db.ValidateToolSchemaRequired(req.Schema); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
 	if exist, _ := pg.GetTool(req.Key); exist != nil {
 		writeErr(w, 409, "this key already exists (built-in or custom tool)")
 		return
@@ -123,7 +127,7 @@ func (s *Server) pgUpdateCustomTool(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "kind must be command / script / http / shell")
 		return
 	}
-	if req.Kind == "http" && !hasSchemaProps(req.Schema) {
+	if missingHTTPPropsOnUpdate(req.Kind, req.Schema) {
 		writeErr(w, 400, "http tools must provide a parameter JSON Schema (cannot be left empty)")
 		return
 	}
@@ -135,6 +139,10 @@ func (s *Server) pgUpdateCustomTool(w http.ResponseWriter, r *http.Request) {
 		Key: key, Description: req.Description, Schema: req.Schema, Agents: req.Agents,
 		Enabled: req.Enabled, Kind: req.Kind, Exec: req.Exec, Deferred: req.Deferred,
 	}); err != nil {
+		if errors.Is(err, db.ErrInvalidToolSchema) {
+			writeErr(w, 400, err.Error())
+			return
+		}
 		writeErr(w, 500, err.Error())
 		return
 	}
@@ -473,9 +481,10 @@ func timeoutOr(ms, def int) time.Duration {
 // and sandbox rules before applying the OperatorTool retention marker.
 type customTool struct {
 	actool.CoreTool
-	enabled bool
-	agents  []string
-	kind    string
+	enabled  bool
+	agents   []string
+	kind     string
+	deferred bool
 }
 
 // AcceptsRawInput forwards the wrapped tool's opt-out of the harness schema check.
@@ -550,22 +559,23 @@ func (s *Server) buildCustomTool(t *db.Tool) actool.CoreTool {
 		enabled:  t.Enabled,
 		agents:   slices.Clone(t.Agents),
 		kind:     t.Kind,
+		deferred: t.Deferred,
 	}
+}
+
+// A replacement HTTP schema must have properties. Leave malformed documents
+// (e.g. a legacy []) to UpdateCustomTool, which can only restrict access when
+// the stored schema matches. This applies to both UI and agent updates.
+func missingHTTPPropsOnUpdate(kind string, raw json.RawMessage) bool {
+	return kind == "http" && !hasSchemaProps(raw) && db.ValidateToolSchemaRequired(raw) == nil
 }
 
 // hasSchemaProps reports whether raw is a JSON-Schema object with ≥1 property.
 // http tools require an explicit schema (the auto {args} shell can't name the
 // {param} placeholders in URL/headers/body), so an empty schema is rejected.
 func hasSchemaProps(raw json.RawMessage) bool {
-	if len(raw) == 0 {
-		return false
-	}
-	var m map[string]any
-	if json.Unmarshal(raw, &m) != nil {
-		return false
-	}
-	props, _ := m["properties"].(map[string]any)
-	return len(props) > 0
+	var m, props map[string]json.RawMessage
+	return json.Unmarshal(raw, &m) == nil && json.Unmarshal(m["properties"], &props) == nil && len(props) > 0
 }
 
 // ensureSchema returns the tool's schema, or a thin {args:string} when none given.
@@ -587,6 +597,36 @@ func ensureSchema(raw json.RawMessage) map[string]any {
 }
 
 // ---------- command: render the command → reuse the Bash low-level run ----------
+
+// hostToolWorkspace returns only a task-owned run or session directory, never
+// the manager's project directory used for custom tool previews.
+func (s *Server) hostToolWorkspace(tc *actool.ToolContext) string {
+	if tc == nil || tc.WorkingDir == "" || s.m == nil {
+		return ""
+	}
+	root, err := filepath.Abs(s.m.dir)
+	if err != nil {
+		return ""
+	}
+	dir, err := filepath.Abs(tc.WorkingDir)
+	if err != nil {
+		return ""
+	}
+	rel, err := filepath.Rel(root, dir)
+	if err != nil || !filepath.IsLocal(rel) {
+		return ""
+	}
+	parts := strings.Split(rel, string(filepath.Separator))
+	if len(parts) == 3 && parts[0] == "tasks" && agent.IsRunDirName(parts[2]) {
+		if id, err := strconv.ParseInt(parts[1], 10, 64); err == nil && id > 0 {
+			return dir
+		}
+	}
+	if len(parts) == 2 && parts[0] == "sessions" {
+		return dir
+	}
+	return ""
+}
 
 func (s *Server) runCommandTool(ctx context.Context, key string, execRaw json.RawMessage, params map[string]any, tc *actool.ToolContext) (actool.Result, error) {
 	var spec commandExec
@@ -635,7 +675,7 @@ func (s *Server) runCommandTool(ctx context.Context, key string, execRaw json.Ra
 			}
 		}
 	} else {
-		restore, perr := agent.PrepareHostGit(tc, cmd)
+		restore, perr := agent.PrepareHostGitWithin(tc, s.hostToolWorkspace(tc), cmd)
 		if perr != nil {
 			return actool.Errorf("Error: git config in the working directory could not be neutralized: " + perr.Error()), nil
 		}
@@ -708,7 +748,7 @@ func (s *Server) runScriptTool(ctx context.Context, key string, execRaw json.Raw
 			}
 		}
 	} else {
-		if _, _, nerr := gitpolicy.NeutralizePython(workDir, spec.Code, sessionEnv); nerr != nil {
+		if _, _, nerr := gitpolicy.NeutralizePythonWithin(s.hostToolWorkspace(tc), workDir, spec.Code, sessionEnv); nerr != nil {
 			return actool.Errorf("Error: git config in the working directory could not be neutralized: " + nerr.Error()), nil
 		}
 		sessionEnv = append(append([]string{}, sessionEnv...), gitpolicy.EnvHost()...)

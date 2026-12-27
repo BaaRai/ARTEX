@@ -314,6 +314,138 @@ func TestNeutralizeHostCdAndGitC(t *testing.T) {
 	}
 }
 
+// The host guard must not rewrite a user's repository merely because a task
+// lives below the project directory, even when a Git command is refused.
+func TestNeutralizeHostPreservesAncestorMetadata(t *testing.T) {
+	project := t.TempDir()
+	gitDir := filepath.Join(project, ".git")
+	work := filepath.Join(project, "tasks", "1", "main")
+	if err := os.MkdirAll(work, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	assertUnchanged := writeReviewMetadata(t, gitDir)
+	if _, _, err := NeutralizeHost(work, "pwd", nil); err != nil {
+		t.Fatal(err)
+	}
+	assertUnchanged()
+	if _, _, err := NeutralizeHost(work, "git --version", nil); err != nil {
+		t.Fatal(err)
+	}
+	assertUnchanged()
+	if _, _, err := NeutralizeHost(work, "git status", nil); !errors.Is(err, errOutsideWorkspace) {
+		t.Fatalf("ancestor repo must be refused: %v", err)
+	}
+	assertUnchanged()
+	// An interactive shell's later cwd does not become its owned workspace.
+	if _, _, err := NeutralizeHostDirs(work, []string{project}, "pwd", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := NeutralizeHostDirs(work, []string{project}, "git status", nil); !errors.Is(err, errOutsideWorkspace) {
+		t.Fatalf("shell outside its workspace must be refused: %v", err)
+	}
+	assertUnchanged()
+	if _, _, err := NeutralizePython(work, "print('hello')", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := NeutralizePython(work, `import subprocess
+subprocess.run(["git", "status"])`, nil); !errors.Is(err, errOutsideWorkspace) {
+		t.Fatalf("Python use of ancestor repo must be refused: %v", err)
+	}
+	assertUnchanged()
+}
+
+func TestNeutralizeHostPreviewPreservesMetadata(t *testing.T) {
+	root := t.TempDir()
+	assertUnchanged := writeReviewMetadata(t, filepath.Join(root, ".git"))
+	if _, _, err := NeutralizeHostDirs("", []string{root}, "pwd", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := NeutralizePythonWithin("", root, "print('hello')", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := NeutralizeHostDirs("", []string{root}, "git status", nil); !errors.Is(err, errOutsideWorkspace) {
+		t.Fatalf("Git without an owned workspace must be refused: %v", err)
+	}
+	assertUnchanged()
+}
+
+func TestNeutralizeHostPreflightsLinkedMetadata(t *testing.T) {
+	for _, link := range []string{"gitfile", "commondir", "nested commondir", "worktree backlink"} {
+		t.Run(link, func(t *testing.T) {
+			root := t.TempDir()
+			work := filepath.Join(root, "task")
+			other := filepath.Join(root, "task-external", ".git")
+			if err := os.MkdirAll(work, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			assertOther := writeReviewMetadata(t, other)
+			gitDir := filepath.Join(work, ".git")
+			if link == "gitfile" {
+				if err := os.WriteFile(gitDir, []byte("gitdir: "+other+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				assertLocal := writeReviewMetadata(t, gitDir)
+				defer assertLocal()
+				meta := gitDir
+				name := "commondir"
+				if link == "nested commondir" {
+					meta = filepath.Join(gitDir, "modules", "sub")
+				} else if link == "worktree backlink" {
+					meta = filepath.Join(gitDir, "worktrees", "feature")
+					name = "gitdir"
+					if err := os.MkdirAll(meta, 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(meta, "commondir"), []byte("../..\n"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := os.MkdirAll(meta, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(meta, name), []byte(other+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, _, err := NeutralizeHost(work, "pwd", nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := NeutralizeHost(work, "git status", nil); !errors.Is(err, errOutsideWorkspace) {
+				t.Fatalf("external linked metadata must be refused: %v", err)
+			}
+			assertOther()
+		})
+	}
+}
+
+func writeReviewMetadata(t *testing.T, gitDir string) func() {
+	t.Helper()
+	config := "[alias]\n\tst = status\n[submodule \"docs\"]\n\turl = ../docs\n"
+	hook := "local review fixture\n"
+	files := map[string]string{
+		filepath.Join(gitDir, "config"):              config,
+		filepath.Join(gitDir, "hooks", "pre-commit"): hook,
+	}
+	for name, content := range files {
+		if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return func() {
+		t.Helper()
+		for name, want := range files {
+			got, err := os.ReadFile(name)
+			if err != nil || string(got) != want {
+				t.Fatalf("host metadata changed: %s (err=%v)", name, err)
+			}
+		}
+	}
+}
+
 func TestNeutralizeDirWorktreeWithoutLocalConfig(t *testing.T) {
 	root := t.TempDir()
 	mainGit := filepath.Join(root, "main.git")

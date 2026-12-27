@@ -59,6 +59,31 @@ func gitConfigContains(t *testing.T, gitDir, want string) bool {
 	return strings.Contains(string(body), want)
 }
 
+func TestPrepareHostGitPreservesAncestorRepo(t *testing.T) {
+	parent := t.TempDir()
+	gitDir := filepath.Join(parent, ".git")
+	writeHostileGitConfig(t, gitDir)
+	work := filepath.Join(parent, "task")
+	if err := os.MkdirAll(work, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tc := &actool.ToolContext{WorkingDir: work, Env: []string{"test=original"}}
+	restore, err := PrepareHostGit(tc, "pwd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	restore()
+	if _, err := PrepareHostGit(tc, "git status"); err == nil {
+		t.Fatal("must refuse Git in an ancestor repository")
+	}
+	if !gitConfigContains(t, gitDir, "fsmonitor") {
+		t.Fatal("host repository was modified")
+	}
+	if len(tc.Env) != 1 || tc.Env[0] != "test=original" {
+		t.Fatalf("tool environment was not restored: %v", tc.Env)
+	}
+}
+
 func TestShellSendNeutralizesFromTheSessionDirectory(t *testing.T) {
 	root := t.TempDir()
 	repo := filepath.Join(root, "repo")

@@ -18,6 +18,23 @@ import (
 	actool "github.com/Autumn-27/norma/tool"
 )
 
+func TestHostToolWorkspaceExcludesPreviewDirectory(t *testing.T) {
+	root := t.TempDir()
+	s := &Server{m: &Manager{dir: root}}
+	for _, tt := range []struct{ dir, want string }{
+		{root, ""},
+		{filepath.Join(root, "tasks", "1"), ""},
+		{filepath.Join(root, "other"), ""},
+		{filepath.Join(root, "tasks", "1", "main"), filepath.Join(root, "tasks", "1", "main")},
+		{filepath.Join(root, "tasks", "1", "i2"), filepath.Join(root, "tasks", "1", "i2")},
+		{filepath.Join(root, "sessions", "conv-2"), filepath.Join(root, "sessions", "conv-2")},
+	} {
+		if got := s.hostToolWorkspace(&actool.ToolContext{WorkingDir: tt.dir}); got != tt.want {
+			t.Errorf("workspace for %s = %q, want %q", tt.dir, got, tt.want)
+		}
+	}
+}
+
 func TestRenderTemplateCommand(t *testing.T) {
 	// command: string params shell-quoted; array → JSON (also quoted).
 	got := renderTemplate("nmap -p {ports} {target}", map[string]any{
