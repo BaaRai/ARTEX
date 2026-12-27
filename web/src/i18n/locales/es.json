@@ -3090,6 +3090,7 @@
   "Trap cleared; {count} trap(s) still pending": "Trampa eliminada; {count} trampa(s) sigue(n) pendiente(s)",
   "Trap cleared; task queued": "Trampa eliminada; tarea en cola",
   "Trap cleared": "Trampa eliminada",
+  "Trap review is no longer current. Refresh and review again.": "La revisión de la trampa ya no está vigente. Actualiza y revisa de nuevo.",
   "Artifact trap pending operator review": "Trampa de artefacto pendiente de revisión del operador",
   "Clear trap and resume task": "Eliminar trampa y reanudar tarea"
 }

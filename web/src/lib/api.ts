@@ -526,15 +526,15 @@ export const api = {
   controlTask: (id: string, action: "pause" | "resume" | "resume_planning") =>
     post<{ id: string; paused: boolean; queued: boolean; status: string }>(`/tasks/${id}/control`, { action }),
   taskTraps: (id: string) => get<{ traps: TaskTrap[] }>(`/tasks/${id}/traps`),
-  clearTaskTrap: (id: string, trapId: number, resume = true) =>
+  clearTaskTrap: (id: string, trapId: number, reviewVersion: string, resume = true) =>
     post<{
       id: string;
       paused: boolean;
       queued: boolean;
       status: string;
-      trap_cleared?: boolean;
+      trap_cleared: boolean;
       pending_traps?: number;
-    }>(`/tasks/${id}/control`, { action: "clear_trap", trap_id: trapId, resume }),
+    }>(`/tasks/${id}/control`, { action: "clear_trap", trap_id: trapId, trap_review_version: reviewVersion, resume }),
   extendTask: (id: string, seconds: number) =>
     post<{
       id: string;

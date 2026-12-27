@@ -23,7 +23,7 @@ type taskControlResult struct {
 	Paused       bool   `json:"paused"`
 	Queued       bool   `json:"queued"`
 	Status       string `json:"status"`
-	TrapCleared  bool   `json:"trap_cleared,omitempty"`
+	TrapCleared  bool   `json:"trap_cleared"`
 	PendingTraps int    `json:"pending_traps,omitempty"`
 }
 
@@ -300,13 +300,16 @@ func (s *Server) applyTaskControlWithCauseCheck(t *Task, action string, pauseCau
 // audit identity is "operator"; clearing the last pending trap releases the
 // scheduler hold and, by default, admits the task again so the operator does
 // not need a direct database update or a second hidden recovery action.
-func (s *Server) clearTaskTrap(t *Task, trapID int64, resume bool) (taskControlResult, error) {
+func (s *Server) clearTaskTrap(t *Task, trapID int64, reviewVersion string, resume bool) (taskControlResult, error) {
 	if t == nil {
 		return taskControlResult{}, fmt.Errorf("task not found")
 	}
 	out := taskControlResult{ID: t.ID}
 	if trapID <= 0 {
 		return out, fmt.Errorf("trap_id must be positive")
+	}
+	if reviewVersion == "" {
+		return out, fmt.Errorf("trap_review_version is required; refresh and review the current trap")
 	}
 	n, err := strconv.ParseInt(t.ID, 10, 64)
 	if err != nil {
@@ -336,17 +339,19 @@ func (s *Server) clearTaskTrap(t *Task, trapID int64, resume bool) (taskControlR
 		if !found {
 			return fmt.Errorf("trap %d does not belong to task %s", trapID, t.ID)
 		}
-		if _, err := s.m.pg.ClearTaskTrap(n, trapID, "operator"); err != nil {
+		cleared, err := s.m.pg.ClearTaskTrap(n, trapID, reviewVersion, "operator")
+		if err != nil {
 			return err
 		}
-		out.TrapCleared = true
+		out.TrapCleared = cleared
 		pending, err := s.m.pg.TaskTrapPendingCount(n)
 		if err != nil {
-			return fmt.Errorf("trap cleared, but pending-trap state is unavailable: %w", err)
+			return fmt.Errorf("pending-trap state is unavailable: %w", err)
 		}
 		out.PendingTraps = pending
-		out.Status = t.lifecycleSnapshot().Status
-		if pending > 0 {
+		lifecycle := t.lifecycleSnapshot()
+		out.Status, out.Paused, out.Queued = lifecycle.Status, lifecycle.Paused, lifecycle.Queued
+		if !cleared || pending > 0 {
 			return nil
 		}
 		s.engine.releaseTaskTrapHold(t.ID)
@@ -360,11 +365,12 @@ func (s *Server) clearTaskTrap(t *Task, trapID int64, resume bool) (taskControlR
 	if !resumeAfterClear {
 		return out, nil
 	}
-	queued, err := s.admitTaskAfterTrapClear(t, clearedHash)
+	queued, err := s.admitTaskAfterTrapClear(t, clearedHash, reviewVersion)
 	if err != nil {
 		return out, fmt.Errorf("trap cleared, but task resume failed: %w", err)
 	}
 	out.Queued = queued
+	out.Paused = false
 	out.Status = map[bool]string{true: "queued", false: "running"}[queued]
 	return out, nil
 }

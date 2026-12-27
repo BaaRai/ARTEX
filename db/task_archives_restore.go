@@ -381,6 +381,14 @@ FROM task_archives a WHERE a.id=$1 AND a.task_id=s.task_id AND a.aggregate_stats
 		if table == "task_path_scope" {
 			query += " AND review_claim='' AND review_claimed_at IS NULL"
 		}
+		if table == "task_traps" {
+			// Preserve the report, but require a fresh review after restore. Omitting
+			// review_version also lets packages predating it restore safely.
+			const reports = `id, task_id, artifact_hash, artifact_path, reason, fact_node_id,
+reported_by, cleared, cleared_by, cleared_at, created_at`
+			query = `INSERT INTO task_traps (` + reports + `) SELECT ` + reports + `
+FROM json_populate_recordset(NULL::task_traps,$1::json) WHERE task_id=$2`
+		}
 		res, err := tx.Exec(query, string(raw), taskID)
 		if err != nil {
 			return nil, fmt.Errorf("restore %s: %w", table, err)

@@ -382,8 +382,10 @@ function TaskDetailInner() {
   async function clearTrap(trap: TaskTrap) {
     setClearingTrap(trap.id);
     try {
-      const res = await api.clearTaskTrap(id, trap.id, true);
-      if (res.pending_traps && res.pending_traps > 0) {
+      const res = await api.clearTaskTrap(id, trap.id, trap.review_version, true);
+      if (!res.trap_cleared) {
+        toast.error(t("Trap review is no longer current. Refresh and review again."));
+      } else if (res.pending_traps && res.pending_traps > 0) {
         toast.success(t("Trap cleared; {count} trap(s) still pending", { count: res.pending_traps }));
       } else if (res.queued) {
         toast.success(t("Trap cleared; task queued"));
@@ -582,7 +584,7 @@ function TaskDetailInner() {
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={clearingTrap === trap.id}
+                  disabled={clearingTrap === trap.id || !trap.review_version}
                   onClick={() => void clearTrap(trap)}
                 >
                   {clearingTrap === trap.id && <Spinner data-icon="inline-start" />}

@@ -3090,6 +3090,7 @@
   "Trap cleared; {count} trap(s) still pending": "Piège effacé ; {count} piège(s) toujours en attente",
   "Trap cleared; task queued": "Piège effacé ; tâche mise en file",
   "Trap cleared": "Piège effacé",
+  "Trap review is no longer current. Refresh and review again.": "La revue du piège n’est plus à jour. Actualisez et examinez à nouveau.",
   "Artifact trap pending operator review": "Piège d’artefact en attente d’examen par l’opérateur",
   "Clear trap and resume task": "Effacer le piège et reprendre la tâche"
 }

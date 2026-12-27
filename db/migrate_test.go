@@ -342,6 +342,61 @@ CREATE TABLE migration_probe (applied_before INTEGER);
 INSERT INTO migration_probe SELECT count(*) FROM schema_migrations;
 `)}
 
+func TestTaskTrapReviewVersionUpgrade(t *testing.T) {
+	dsn := scratchDSN(t, "trap_review")
+	const added = "task_trap_review_version.sql"
+	files := fstest.MapFS{}
+	names, err := fs.Glob(migrationsFS(), "*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
+		if name == added {
+			continue
+		}
+		content, err := fs.ReadFile(migrationsFS(), name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[name] = &fstest.MapFile{Data: content}
+	}
+	d, err := openWithMigrations(dsn, files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	task, err := d.CreateTask("migration trap review", "test", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO task_traps(task_id,artifact_hash,reason,cleared,cleared_by,cleared_at) VALUES
+($1,'pending','review required',FALSE,NULL,NULL),($1,'cleared','already reviewed',TRUE,'operator',now())`, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	before := readApplied(t, d)
+	d.Close()
+	d, err = Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	after := readApplied(t, d)
+	if len(after) != len(before)+1 || !slices.Equal(after[:len(before)], before) || after[len(before)].name != added {
+		t.Fatal("review-version migration changed the existing migration history")
+	}
+	pending, err := d.TaskTrapByHash(task.ID, "pending")
+	if err != nil || pending == nil || pending.Cleared || pending.ReviewVersion == "" {
+		t.Fatalf("migrated pending report = %+v, %v", pending, err)
+	}
+	cleared, err := d.TaskTrapByHash(task.ID, "cleared")
+	if err != nil || cleared == nil || !cleared.Cleared || cleared.ClearedBy != "operator" || cleared.ReviewVersion == "" || cleared.ReviewVersion == pending.ReviewVersion {
+		t.Fatalf("migrated cleared report = %+v, %v", cleared, err)
+	}
+	if changed, err := d.ClearTaskTrap(task.ID, pending.ID, "", "operator"); err != nil || changed {
+		t.Fatalf("unversioned decision = %v, %v", changed, err)
+	}
+}
+
 func TestMigrationsApplyNewVersionOnceInOrder(t *testing.T) {
 	dsn := scratchDSN(t, "order")
 	fsys := withEmbedded(t, fstest.MapFS{"0003_probe.sql": probeMigration})

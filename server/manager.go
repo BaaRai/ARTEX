@@ -1996,6 +1996,9 @@ func (m *Manager) applyTaskAdmission(id, expectedStatus, status string, queued b
 	  AND ($2 IN ('done','failed','timeout') OR NOT EXISTS (
 	      SELECT 1 FROM task_traps WHERE task_id=$1 AND NOT cleared
 	  ))
+	  AND ($11='' OR EXISTS (
+	      SELECT 1 FROM task_traps WHERE task_id=$1 AND artifact_hash=$10 AND cleared AND review_version=$11
+	  ))
 	  -- A reviewed hash can lift its own persisted pause even if the
 	  -- lifecycle mirror is stale. It cannot clear a different fact.
 	  AND (NOT paused OR $8 OR EXISTS (
@@ -2026,7 +2029,7 @@ func (m *Manager) applyTaskAdmission(id, expectedStatus, status string, queued b
 		defer tx.Rollback() //nolint:errcheck
 		queryRow = tx.QueryRow
 	}
-	err = queryRow(admitSQL, n, status, queued, mode, preservePosition, expectedStatus, checks.requireOpenGoal, expectedPaused, checks.requirePaused, checks.clearedTrapHash).
+	err = queryRow(admitSQL, n, status, queued, mode, preservePosition, expectedStatus, checks.requireOpenGoal, expectedPaused, checks.requirePaused, checks.clearedTrapHash, checks.clearedTrapVersion).
 		Scan(&queuedAt, &committedMode, &completedAt, &firstRunAt, &deadlineAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		// The rejection checks below need a free connection, even with a pool of one.

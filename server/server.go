@@ -1797,9 +1797,10 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Action string `json:"action"`
-		TrapID int64  `json:"trap_id"`
-		Resume *bool  `json:"resume"`
+		Action            string `json:"action"`
+		TrapID            int64  `json:"trap_id"`
+		TrapReviewVersion string `json:"trap_review_version"`
+		Resume            *bool  `json:"resume"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, err.Error())
@@ -1813,7 +1814,7 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request) {
 	var err error
 	if req.Action == "clear_trap" {
 		resume := req.Resume == nil || *req.Resume
-		result, err = s.clearTaskTrap(t, req.TrapID, resume)
+		result, err = s.clearTaskTrap(t, req.TrapID, req.TrapReviewVersion, resume)
 	} else {
 		result, err = s.applyTaskControl(t, req.Action)
 	}

@@ -348,6 +348,7 @@ VALUES ($1,repeat('a',64),'{"proposals":[{"text":"preserved note"}]}',ARRAY[9007
 	if err != nil {
 		t.Fatal(err)
 	}
+	reviewVersion := trapReviewVersion(t, d, task.ID, trapHash)
 	if err := d.CompleteTaskArchive(archive.ID, snapshot, "/tmp/test-task.tar.zst", "abc", 100, 50); err != nil {
 		t.Fatal(err)
 	}
@@ -429,6 +430,18 @@ VALUES ($1,repeat('a',64),'{"proposals":[{"text":"preserved note"}]}',ARRAY[9007
 	}
 	snapshot.DataCounts["task_dreamer_activity"] = 1
 	snapshot.Tables["task_dreamer_activity"] = activityRows
+	// A package produced before review versions existed must still restore.
+	trapRows, err := decodeArchiveRows(snapshot.Tables["task_traps"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range trapRows {
+		delete(row, "review_version")
+	}
+	snapshot.Tables["task_traps"], err = json.Marshal(trapRows)
+	if err != nil {
+		t.Fatal(err)
+	}
 	warnings, err := d.RestoreTaskArchiveWithLLMRecords(
 		archive.ID, snapshot, int64((10 * time.Minute).Seconds()), bytes.NewReader(llmRecords.Bytes()),
 	)
@@ -472,6 +485,12 @@ AND b.payload->'proposals'->0->>'text'='preserved note' AND b.record_ids[1]=9007
 	report, err := d.TaskTrapByHash(task.ID, trapHash)
 	if err != nil || report == nil || report.ID != reportID || report.Cleared || report.Reason != "review updated" || report.FactNodeID == nil || *report.FactNodeID != nodeID {
 		t.Fatalf("restored report = %+v, want pending report %d linked to fact %d: %v", report, reportID, nodeID, err)
+	}
+	if report.ReviewVersion == "" || report.ReviewVersion == reviewVersion {
+		t.Fatal("restored report did not receive a fresh review version")
+	}
+	if cleared, err := d.ClearTaskTrap(task.ID, reportID, reviewVersion, "operator"); err != nil || cleared {
+		t.Fatalf("pre-archive review cleared restored report: %v, %v", cleared, err)
 	}
 	assertFactCaptureFixture(t, d, legacyFactID, repairedFactCaptureFixture, 1)
 	assertFactCaptureFixture(t, d, strayFactID, repairedStrayFactCaptureFixture, 1)

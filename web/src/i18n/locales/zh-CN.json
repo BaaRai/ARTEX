@@ -3090,6 +3090,7 @@
   "Trap cleared; {count} trap(s) still pending": "陷阱已清除，仍有 {count} 个陷阱待处理",
   "Trap cleared; task queued": "陷阱已清除，任务已排队",
   "Trap cleared": "陷阱已清除",
+  "Trap review is no longer current. Refresh and review again.": "陷阱审核已过期，请刷新后重新审核。",
   "Artifact trap pending operator review": "制品陷阱等待操作员审核",
   "Clear trap and resume task": "清除陷阱并恢复任务"
 }

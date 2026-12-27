@@ -97,7 +97,7 @@ func TestTaskTraps(t *testing.T) {
 
 	// Clearing one trap must not clear TaskTrapPending while the other is still
 	// pending.
-	cleared, err := d.ClearTaskTrap(task.ID, id1, "operator-alice")
+	cleared, err := d.ClearTaskTrap(task.ID, id1, got.ReviewVersion, "operator-alice")
 	if err != nil {
 		t.Fatalf("ClearTaskTrap id1: %v", err)
 	}
@@ -114,7 +114,7 @@ func TestTaskTraps(t *testing.T) {
 	}
 
 	// Clearing an already-cleared trap is a no-op, not an error.
-	clearedAgain, err := d.ClearTaskTrap(task.ID, id1, "operator-bob")
+	clearedAgain, err := d.ClearTaskTrap(task.ID, id1, got.ReviewVersion, "operator-bob")
 	if err != nil {
 		t.Fatalf("ClearTaskTrap id1 (repeat): %v", err)
 	}
@@ -122,7 +122,7 @@ func TestTaskTraps(t *testing.T) {
 		t.Fatalf("ClearTaskTrap id1 (repeat) reported cleared=true")
 	}
 
-	if _, err := d.ClearTaskTrap(task.ID, id2, "operator-alice"); err != nil {
+	if _, err := d.ClearTaskTrap(task.ID, id2, trapReviewVersion(t, d, task.ID, "hash-b"), "operator-alice"); err != nil {
 		t.Fatalf("ClearTaskTrap id2: %v", err)
 	}
 	if pending, err := d.TaskTrapPending(task.ID); err != nil {
@@ -183,7 +183,7 @@ func TestReportTrapFeedsGuardAndClearRemovesOnlyReportHash(t *testing.T) {
 	if hit, err := d.MatchingArtifactTrap(task.ID, []string{reportHash}); err != nil || hit != reportHash {
 		t.Fatalf("guard lookup = %q, %v; want report hash", hit, err)
 	}
-	if cleared, err := d.ClearTaskTrap(task.ID, trapID, "operator"); err != nil || !cleared {
+	if cleared, err := d.ClearTaskTrap(task.ID, trapID, trapReviewVersion(t, d, task.ID, reportHash), "operator"); err != nil || !cleared {
 		t.Fatalf("clear report trap = %v, %v", cleared, err)
 	}
 	if hit, err := d.MatchingArtifactTrap(task.ID, []string{reportHash}); err != nil || hit != "" {
@@ -207,7 +207,7 @@ func TestReportTrapFeedsGuardAndClearRemovesOnlyReportHash(t *testing.T) {
 	}, "worker-2", nil); err != nil {
 		t.Fatal(err)
 	}
-	if cleared, err := d.ClearTaskTrap(task.ID, sharedTrapID, "operator"); err != nil || !cleared {
+	if cleared, err := d.ClearTaskTrap(task.ID, sharedTrapID, trapReviewVersion(t, d, task.ID, sharedHash), "operator"); err != nil || !cleared {
 		t.Fatalf("clear shared report trap = %v, %v", cleared, err)
 	}
 	if hit, err := d.MatchingArtifactTrap(task.ID, []string{sharedHash}); err != nil || hit != sharedHash {
@@ -250,7 +250,8 @@ func TestRepeatedReportReopensClearedTrapAndDigestBlock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cleared, err := d.ClearTaskTrap(task.ID, trapID, "operator"); err != nil || !cleared {
+	firstVersion := trapReviewVersion(t, d, task.ID, hash)
+	if cleared, err := d.ClearTaskTrap(task.ID, trapID, firstVersion, "operator"); err != nil || !cleared {
 		t.Fatalf("clear first report = %v, %v", cleared, err)
 	}
 	reopenedID, stopped, err := d.RecordTaskTrapAndStop(task.ID, hash, "/workspace/reopen.pkl", "second report", "worker-2", nil)
@@ -261,9 +262,30 @@ func TestRepeatedReportReopensClearedTrapAndDigestBlock(t *testing.T) {
 	if err != nil || reopened == nil || reopened.Cleared || reopened.ReportedBy != "worker-2" {
 		t.Fatalf("reopened trap = %+v, %v", reopened, err)
 	}
+	if reopened.ReviewVersion == firstVersion || reopened.ReviewVersion == "" {
+		t.Fatal("reopened report reused its previous review version")
+	}
+	if cleared, err := d.ClearTaskTrap(task.ID, trapID, firstVersion, "operator"); err != nil || cleared {
+		t.Fatalf("stale review cleared reopened report: %v, %v", cleared, err)
+	}
+	if pending, err := d.TaskTrapPending(task.ID); err != nil || !pending {
+		t.Fatalf("stale decision changed pending state: %v, %v", pending, err)
+	}
 	if hit, err := d.MatchingArtifactTrap(task.ID, []string{hash}); err != nil || hit != hash {
 		t.Fatalf("reopened digest block = %q, %v", hit, err)
 	}
+	if cleared, err := d.ClearTaskTrap(task.ID, trapID, reopened.ReviewVersion, "operator"); err != nil || !cleared {
+		t.Fatalf("review of reopened report = %v, %v", cleared, err)
+	}
+}
+
+func trapReviewVersion(t *testing.T, d *DB, taskID int64, hash string) string {
+	t.Helper()
+	trap, err := d.TaskTrapByHash(taskID, hash)
+	if err != nil || trap == nil || trap.ReviewVersion == "" {
+		t.Fatalf("missing review version: %+v, %v", trap, err)
+	}
+	return trap.ReviewVersion
 }
 
 func TestRecordTaskTrapAndStopRollsBackWhenStatusWriteFails(t *testing.T) {

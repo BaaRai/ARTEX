@@ -193,8 +193,11 @@ func (s *Server) admitPausedTask(t *Task) (queued bool, err error) {
 	return s.admitTaskWhen(t, "resume", admissionChecks{requirePaused: true})
 }
 
-func (s *Server) admitTaskAfterTrapClear(t *Task, clearedHash string) (queued bool, err error) {
-	return s.admitTaskWhen(t, "resume", admissionChecks{clearedTrapHash: clearedHash})
+func (s *Server) admitTaskAfterTrapClear(t *Task, clearedHash, reviewVersion string) (queued bool, err error) {
+	if reviewVersion == "" {
+		return false, fmt.Errorf("trap review version is required")
+	}
+	return s.admitTaskWhen(t, "resume", admissionChecks{clearedTrapHash: clearedHash, clearedTrapVersion: reviewVersion})
 }
 
 // The zero value is an ordinary admission. Only operator Resume lifts a
@@ -204,6 +207,7 @@ type admissionChecks struct {
 	blockTimeoutRevive bool
 	requireOpenGoal    bool
 	clearedTrapHash    string
+	clearedTrapVersion string
 }
 
 func (s *Server) admitTaskWhen(t *Task, mode string, checks admissionChecks) (queued bool, err error) {
@@ -222,6 +226,17 @@ func (s *Server) admitTaskWhen(t *Task, mode string, checks admissionChecks) (qu
 		return false, err
 	}
 	defer unlock()
+	// The clearance and admission use separate containment sections. Make sure
+	// a later report/decision did not supersede the reviewed report in between.
+	if checks.clearedTrapVersion != "" {
+		trap, err := s.m.pg.TaskTrapByHash(parseTaskIDForTrap(t.ID), checks.clearedTrapHash)
+		if err != nil {
+			return false, err
+		}
+		if trap == nil || !trap.Cleared || trap.ReviewVersion != checks.clearedTrapVersion {
+			return false, fmt.Errorf("task %s trap review was superseded; refresh and review the current trap", t.ID)
+		}
+	}
 	if s.engine.isTaskTrapHeld(t.ID) {
 		pending, err := s.m.pg.TaskTrapPending(parseTaskIDForTrap(t.ID))
 		if err != nil {

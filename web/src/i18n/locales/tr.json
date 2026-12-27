@@ -3090,6 +3090,7 @@
   "Trap cleared; {count} trap(s) still pending": "Tuzak temizlendi; {count} tuzak hâlâ beklemede",
   "Trap cleared; task queued": "Tuzak temizlendi; görev kuyruğa alındı",
   "Trap cleared": "Tuzak temizlendi",
+  "Trap review is no longer current. Refresh and review again.": "Tuzak incelemesi artık güncel değil. Yenileyip yeniden inceleyin.",
   "Artifact trap pending operator review": "Yapay nesne tuzağı operatör incelemesi bekliyor",
   "Clear trap and resume task": "Tuzağı temizle ve görevi sürdür"
 }

@@ -2,7 +2,11 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync"
@@ -83,14 +87,14 @@ func TestClearTaskTrapReleasesSchedulerHold(t *testing.T) {
 	secondTrapID := traps[1].ID
 	s := newAdmissionTestServer(m, nil)
 	s.engine.holdTaskTrap(task.ID)
-	result, err := s.clearTaskTrap(task, firstTrapID, false)
+	result, err := s.clearTaskTrap(task, firstTrapID, traps[0].ReviewVersion, false)
 	if err != nil || !result.TrapCleared || result.PendingTraps != 1 {
 		t.Fatalf("clear trap = %+v, %v", result, err)
 	}
 	if !s.engine.isTaskTrapHeld(task.ID) {
 		t.Fatal("scheduler hold was released while another trap remained")
 	}
-	result, err = s.clearTaskTrap(task, secondTrapID, false)
+	result, err = s.clearTaskTrap(task, secondTrapID, traps[1].ReviewVersion, false)
 	if err != nil || !result.TrapCleared || result.PendingTraps != 0 {
 		t.Fatalf("clear last trap = %+v, %v", result, err)
 	}
@@ -99,6 +103,86 @@ func TestClearTaskTrapReleasesSchedulerHold(t *testing.T) {
 	}
 	if pending, err := m.pg.TaskTrapPending(taskID); err != nil || pending {
 		t.Fatalf("pending after clear = %v, %v", pending, err)
+	}
+}
+
+func TestStaleTrapDecisionCannotResume(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	defer m.Close()
+	defer restoreConcurrencySetting(t, m)()
+	if err := m.SetConcurrency(false, defaultConcurrencyLimit); err != nil {
+		t.Fatal(err)
+	}
+	task, err := m.CreateTask("stale trap decision", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) }()
+	taskID, _ := strconv.ParseInt(task.ID, 10, 64)
+	hash := strings.Repeat("b", 64)
+	if stopped, err := m.RecordTaskTrapAndStop(task.ID, hash, "", "initial review", "worker", nil); err != nil || !stopped {
+		t.Fatalf("record trap: %v, %v", stopped, err)
+	}
+	first, err := m.pg.TaskTrapByHash(taskID, hash)
+	if err != nil || first == nil {
+		t.Fatalf("read first report: %+v, %v", first, err)
+	}
+	s := newAdmissionTestServer(m, nil)
+	s.engine.holdTaskTrap(task.ID)
+	if result, err := s.clearTaskTrap(task, first.ID, first.ReviewVersion, false); err != nil || !result.TrapCleared {
+		t.Fatalf("clear without resume: %+v, %v", result, err)
+	}
+	assertStopped := func(version string, wantPending bool) {
+		t.Helper()
+		// The HTTP contract must explicitly report a consumed/stale decision as
+		// false, even with resume=true. It must not admit the stopped task.
+		req := httptest.NewRequest(http.MethodPost, "/api/tasks/"+task.ID+"/control", strings.NewReader(fmt.Sprintf(`{"action":"clear_trap","trap_id":%d,"trap_review_version":%q,"resume":true}`, first.ID, version)))
+		req.SetPathValue("id", task.ID)
+		rec := httptest.NewRecorder()
+		s.control(rec, req)
+		var result struct {
+			TrapCleared *bool  `json:"trap_cleared"`
+			Status      string `json:"status"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &result); rec.Code != http.StatusOK || err != nil || result.TrapCleared == nil || *result.TrapCleared || result.Status != "timeout" {
+			t.Fatalf("stale review response: status=%d body=%s err=%v", rec.Code, rec.Body.String(), err)
+		}
+		if pending, err := m.pg.TaskTrapPending(taskID); err != nil || pending != wantPending {
+			t.Fatalf("pending changed: %v, %v", pending, err)
+		}
+		if persisted, err := m.pg.GetTask(taskID); err != nil || persisted == nil || persisted.Status != "timeout" || s.engine.Started(task.ID) {
+			t.Fatalf("stale review admitted the task: %+v, %v", persisted, err)
+		}
+	}
+	assertStopped(first.ReviewVersion, false)
+	// Reopening the same row must require a new review even if the caller
+	// retries a previously consumed decision with the same report ID.
+	if _, err := m.RecordTaskTrapAndStop(task.ID, hash, "", "new review", "worker", nil); err != nil {
+		t.Fatal(err)
+	}
+	s.engine.holdTaskTrap(task.ID)
+	assertStopped(first.ReviewVersion, true)
+	if !s.engine.isTaskTrapHeld(task.ID) {
+		t.Fatal("stale review released the containment hold")
+	}
+	if hit, err := m.pg.MatchingArtifactTrap(taskID, []string{hash}); err != nil || hit != hash {
+		t.Fatalf("stale review removed the digest block: %q, %v", hit, err)
+	}
+	second, err := m.pg.TaskTrapByHash(taskID, hash)
+	if err != nil || second == nil {
+		t.Fatalf("read new review: %+v, %v", second, err)
+	}
+	if result, err := s.clearTaskTrap(task, second.ID, second.ReviewVersion, false); err != nil || !result.TrapCleared {
+		t.Fatalf("clear newer review without resuming: %+v, %v", result, err)
+	}
+	if _, err := s.admitTaskAfterTrapClear(task, hash, first.ReviewVersion); err == nil {
+		t.Fatal("superseded clearance was accepted for admission")
+	}
+	if task.lifecycleSnapshot().Status != "timeout" || s.engine.Started(task.ID) {
+		t.Fatal("superseded admission resumed the task")
 	}
 }
 
@@ -133,7 +217,7 @@ func TestClearTaskTrapAllowsExplicitFactPauseRecovery(t *testing.T) {
 	}
 	s := newAdmissionTestServer(m, nil)
 	s.engine.holdTaskTrap(task.ID)
-	result, err := s.clearTaskTrap(task, traps[0].ID, true)
+	result, err := s.clearTaskTrap(task, traps[0].ID, traps[0].ReviewVersion, true)
 	if err != nil || result.Status != "running" || result.PendingTraps != 0 {
 		t.Fatalf("explicit recovery = %+v, %v", result, err)
 	}
@@ -174,7 +258,7 @@ func TestClearTaskTrapKeepsSeparateFactPause(t *testing.T) {
 	}
 	s := newAdmissionTestServer(m, nil)
 	s.engine.holdTaskTrap(task.ID)
-	result, err := s.clearTaskTrap(task, traps[0].ID, true)
+	result, err := s.clearTaskTrap(task, traps[0].ID, traps[0].ReviewVersion, true)
 	if err == nil || !strings.Contains(err.Error(), "separate fact-backed") {
 		t.Fatalf("separate fact pause clearance = %+v, %v", result, err)
 	}
@@ -206,6 +290,17 @@ func TestAdmissionRetriesIncompleteTrapCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	task.updateLifecycle(func(state *taskLifecycleState) { state.Status = "timeout" })
+	hash := strings.Repeat("e", 64)
+	if _, err := m.pg.RecordTaskTrap(taskID, hash, "", "reviewed report", "worker", nil); err != nil {
+		t.Fatal(err)
+	}
+	review, err := m.pg.TaskTrapByHash(taskID, hash)
+	if err != nil || review == nil {
+		t.Fatalf("read report: %+v, %v", review, err)
+	}
+	if cleared, err := m.pg.ClearTaskTrap(taskID, review.ID, review.ReviewVersion, "operator"); err != nil || !cleared {
+		t.Fatalf("clear reviewed report: %v, %v", cleared, err)
+	}
 	task.localPauseIncomplete = true
 	s := newAdmissionTestServer(m, nil)
 	calls := 0
@@ -216,13 +311,13 @@ func TestAdmissionRetriesIncompleteTrapCleanup(t *testing.T) {
 		}
 		return nil
 	}
-	if _, err := s.admitTaskAfterTrapClear(task, strings.Repeat("e", 64)); err == nil || !strings.Contains(err.Error(), "cleanup still busy") {
+	if _, err := s.admitTaskAfterTrapClear(task, hash, review.ReviewVersion); err == nil || !strings.Contains(err.Error(), "cleanup still busy") {
 		t.Fatalf("first cleanup retry = %v", err)
 	}
 	if !task.localPauseIncomplete {
 		t.Fatal("failed cleanup cleared localPauseIncomplete")
 	}
-	queued, err := s.admitTaskAfterTrapClear(task, strings.Repeat("e", 64))
+	queued, err := s.admitTaskAfterTrapClear(task, hash, review.ReviewVersion)
 	if err != nil || queued || calls < 2 || calls > 3 || task.localPauseIncomplete {
 		t.Fatalf("cleanup recovery = queued:%v calls:%d flag:%v err:%v", queued, calls, task.localPauseIncomplete, err)
 	}

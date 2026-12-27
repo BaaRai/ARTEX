@@ -3090,6 +3090,7 @@
   "Trap cleared; {count} trap(s) still pending": "Armadilha limpa; {count} armadilha(s) ainda pendente(s)",
   "Trap cleared; task queued": "Armadilha limpa; tarefa na fila",
   "Trap cleared": "Armadilha limpa",
+  "Trap review is no longer current. Refresh and review again.": "A revisão da armadilha não está mais atualizada. Atualize e revise novamente.",
   "Artifact trap pending operator review": "Armadilha de artefato aguardando revisão do operador",
   "Clear trap and resume task": "Limpar armadilha e retomar tarefa"
 }

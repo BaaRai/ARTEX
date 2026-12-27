@@ -24,20 +24,21 @@ const EndReasonTrap = "trap"
 // trap is "this content is unsafe", not "this run is out of money", so it is
 // tracked in its own table rather than overloading tasks.end_reason.
 type TaskTrap struct {
-	ID           int64      `json:"id"`
-	TaskID       int64      `json:"task_id"`
-	ArtifactHash string     `json:"artifact_hash"`
-	ArtifactPath string     `json:"artifact_path,omitempty"`
-	Reason       string     `json:"reason"`
-	FactNodeID   *int64     `json:"fact_node_id,omitempty"`
-	ReportedBy   string     `json:"reported_by,omitempty"`
-	Cleared      bool       `json:"cleared"`
-	ClearedBy    string     `json:"cleared_by,omitempty"`
-	ClearedAt    *time.Time `json:"cleared_at,omitempty"`
-	CreatedAt    time.Time  `json:"created_at"`
+	ID            int64      `json:"id"`
+	TaskID        int64      `json:"task_id"`
+	ArtifactHash  string     `json:"artifact_hash"`
+	ArtifactPath  string     `json:"artifact_path,omitempty"`
+	Reason        string     `json:"reason"`
+	FactNodeID    *int64     `json:"fact_node_id,omitempty"`
+	ReportedBy    string     `json:"reported_by,omitempty"`
+	Cleared       bool       `json:"cleared"`
+	ClearedBy     string     `json:"cleared_by,omitempty"`
+	ClearedAt     *time.Time `json:"cleared_at,omitempty"`
+	CreatedAt     time.Time  `json:"created_at"`
+	ReviewVersion string     `json:"review_version"`
 }
 
-const taskTrapCols = `id, task_id, artifact_hash, COALESCE(artifact_path,''), reason, fact_node_id, COALESCE(reported_by,''), cleared, COALESCE(cleared_by,''), cleared_at, created_at`
+const taskTrapCols = `id, task_id, artifact_hash, COALESCE(artifact_path,''), reason, fact_node_id, COALESCE(reported_by,''), cleared, COALESCE(cleared_by,''), cleared_at, created_at, review_version`
 
 // canonicalTrapHash lowercases a valid SHA-256 digest (with an optional
 // sha256: prefix) so the report row and its digest block share one identity.
@@ -51,7 +52,7 @@ func canonicalTrapHash(hash string) string {
 
 func scanTaskTrap(row interface{ Scan(dest ...any) error }) (TaskTrap, error) {
 	var t TaskTrap
-	err := row.Scan(&t.ID, &t.TaskID, &t.ArtifactHash, &t.ArtifactPath, &t.Reason, &t.FactNodeID, &t.ReportedBy, &t.Cleared, &t.ClearedBy, &t.ClearedAt, &t.CreatedAt)
+	err := row.Scan(&t.ID, &t.TaskID, &t.ArtifactHash, &t.ArtifactPath, &t.Reason, &t.FactNodeID, &t.ReportedBy, &t.Cleared, &t.ClearedBy, &t.ClearedAt, &t.CreatedAt, &t.ReviewVersion)
 	return t, err
 }
 
@@ -91,7 +92,8 @@ ON CONFLICT (task_id, artifact_hash) DO UPDATE SET
     reported_by = EXCLUDED.reported_by,
     cleared = FALSE,
     cleared_by = NULL,
-    cleared_at = NULL
+    cleared_at = NULL,
+    review_version = gen_random_uuid()::text
 WHERE task_traps.cleared
 RETURNING id`,
 		taskID, artifactHash, artifactPath, reason, factNodeID, reportedBy,
@@ -187,9 +189,9 @@ func (d *DB) ListTaskTraps(taskID int64) ([]TaskTrap, error) {
 // ClearTaskTrap marks one trap cleared after operator review, so TaskTrapPending
 // no longer blocks reviving the task (unless another trap is still pending).
 // clearedBy identifies the operator/action that cleared it. Clearing an
-// already-cleared or nonexistent row is reported via the returned rows count
-// being 0, not an error.
-func (d *DB) ClearTaskTrap(taskID, trapID int64, clearedBy string) (bool, error) {
+// already-cleared, superseded or nonexistent review returns false, without
+// consuming the current decision.
+func (d *DB) ClearTaskTrap(taskID, trapID int64, reviewVersion, clearedBy string) (bool, error) {
 	tx, err := d.Begin()
 	if err != nil {
 		return false, err
@@ -198,8 +200,8 @@ func (d *DB) ClearTaskTrap(taskID, trapID int64, clearedBy string) (bool, error)
 	var artifactHash string
 	err = tx.QueryRow(`
 SELECT artifact_hash FROM task_traps
-WHERE id=$2 AND task_id=$1
-FOR UPDATE`, taskID, trapID).Scan(&artifactHash)
+WHERE id=$2 AND task_id=$1 AND NOT cleared AND review_version=$3
+FOR UPDATE`, taskID, trapID, reviewVersion).Scan(&artifactHash)
 	if err == sql.ErrNoRows {
 		return false, nil
 	}
@@ -207,8 +209,8 @@ FOR UPDATE`, taskID, trapID).Scan(&artifactHash)
 		return false, err
 	}
 	res, err := tx.Exec(`
-UPDATE task_traps SET cleared=true, cleared_by=$3, cleared_at=now()
-WHERE id=$2 AND task_id=$1 AND NOT cleared`, taskID, trapID, clearedBy)
+UPDATE task_traps SET cleared=true, cleared_by=$4, cleared_at=now()
+WHERE id=$2 AND task_id=$1 AND NOT cleared AND review_version=$3`, taskID, trapID, reviewVersion, clearedBy)
 	if err != nil {
 		return false, err
 	}

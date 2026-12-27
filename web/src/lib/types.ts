@@ -62,6 +62,7 @@ export interface TaskTrap {
   cleared_by?: string;
   cleared_at?: string;
   created_at: string;
+  review_version: string;
 }
 
 // TaskPlanning is the planner_progress row of GET /tasks/{id}.
