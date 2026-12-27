@@ -891,9 +891,45 @@ func exceedsLimit(limit, a, b int64) bool {
 	return limit < 0 || a > limit || b > limit-a
 }
 
+func addCapOverflowSafe(a, b int64) int64 {
+	if a < 0 {
+		return -1
+	}
+	if a > math.MaxInt64-b {
+		return math.MaxInt64
+	}
+	return a + b
+}
+
+// readFileBounded reads at most maxBytes bytes (using a maxBytes+1 sentinel when
+// below math.MaxInt64) so a file growing after os.Stat cannot exceed the budget.
+func readFileBounded(path string, maxBytes int64) ([]byte, bool, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, false, err
+	}
+	defer f.Close()
+	if maxBytes < 0 {
+		data, err := io.ReadAll(f)
+		return data, false, err
+	}
+	limit := maxBytes
+	if maxBytes < math.MaxInt64 {
+		limit = maxBytes + 1
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit))
+	if err != nil {
+		return nil, false, err
+	}
+	if maxBytes < math.MaxInt64 && int64(len(data)) > maxBytes {
+		return nil, true, nil
+	}
+	return data, false, nil
+}
+
 // loadFullExchangeWithin checks inline lengths, blob sizes, and legacy file
-// sizes before loading bodies when maxBytes >= 0, returning tooLarge=true
-// without allocating oversized bodies.
+// sizes before loading bodies when maxBytes >= 0, and caps every file read at
+// the remaining budget so files growing after os.Stat cannot over-allocate.
 func (t *Traffic) loadFullExchangeWithin(id, legacyPath string, maxBytes int64) (reqHead string, reqBody []byte, respHead string, respBody []byte, tooLarge bool, err error) {
 	tx, err := t.db.Begin()
 	if err != nil {
@@ -905,8 +941,11 @@ func (t *Traffic) loadFullExchangeWithin(id, legacyPath string, maxBytes int64) 
 	err = tx.QueryRow(`SELECT req_head,COALESCE(LENGTH(req_body),0),req_blob,resp_head,COALESCE(LENGTH(resp_body),0),resp_blob
 FROM exchange_bodies WHERE id=?`, id).Scan(&reqHead, &reqInlineLen, &reqBlob, &respHead, &respInlineLen, &respBlob)
 	if errors.Is(err, sql.ErrNoRows) && strings.TrimSpace(legacyPath) != "" {
+		const legacyFrameAllowance = int64(8)
+		const singleLegacyFrame = int64(4)
 		reqPath := filepath.Join(t.dir, legacyPath, "request.http")
 		respPath := filepath.Join(t.dir, legacyPath, "response.http")
+		legacyCap := maxBytes
 		if maxBytes >= 0 {
 			reqSize, statErr := fileSizeIfPresent(reqPath)
 			if statErr != nil {
@@ -916,21 +955,42 @@ FROM exchange_bodies WHERE id=?`, id).Scan(&reqHead, &reqInlineLen, &reqBlob, &r
 			if statErr != nil {
 				return "", nil, "", nil, false, statErr
 			}
-			const legacyFrameAllowance = int64(8)
-			if maxBytes < math.MaxInt64-legacyFrameAllowance && exceedsLimit(maxBytes+legacyFrameAllowance, reqSize, respSize) {
+			legacyCap = addCapOverflowSafe(maxBytes, legacyFrameAllowance)
+			if maxBytes < math.MaxInt64-legacyFrameAllowance && exceedsLimit(legacyCap, reqSize, respSize) {
 				return "", nil, "", nil, true, nil
 			}
 		}
-		rb, readErr := os.ReadFile(reqPath)
+		reqCap := maxBytes
+		if maxBytes >= 0 {
+			reqCap = addCapOverflowSafe(maxBytes, singleLegacyFrame)
+		}
+		rb, over, readErr := readFileBounded(reqPath, reqCap)
 		if readErr != nil && !os.IsNotExist(readErr) {
 			return "", nil, "", nil, false, readErr
 		}
-		pb, readErr := os.ReadFile(respPath)
-		if readErr != nil && !os.IsNotExist(readErr) {
-			return "", nil, "", nil, false, readErr
+		if over {
+			return "", nil, "", nil, true, nil
 		}
 		reqHead, reqBody = splitLegacyHTTP(rb)
+		respCap := maxBytes
+		if maxBytes >= 0 {
+			rem := maxBytes - int64(len(reqHead)) - int64(len(reqBody))
+			if rem < 0 {
+				return "", nil, "", nil, true, nil
+			}
+			respCap = addCapOverflowSafe(rem, singleLegacyFrame)
+		}
+		pb, over, readErr := readFileBounded(respPath, respCap)
+		if readErr != nil && !os.IsNotExist(readErr) {
+			return "", nil, "", nil, false, readErr
+		}
+		if over {
+			return "", nil, "", nil, true, nil
+		}
 		respHead, respBody = splitLegacyHTTP(pb)
+		if maxBytes >= 0 && exceedsLimit(maxBytes-int64(len(reqHead))-int64(len(reqBody)), int64(len(respHead)), int64(len(respBody))) {
+			return "", nil, "", nil, true, nil
+		}
 		return reqHead, reqBody, respHead, respBody, false, nil
 	}
 	if err != nil {
@@ -964,26 +1024,42 @@ FROM exchange_bodies WHERE id=?`, id).Scan(&reqHead, &reqInlineLen, &reqBlob, &r
 			respSize = fi.Size()
 		}
 	}
+	bodyBudget := int64(-1)
 	if maxBytes >= 0 {
-		bodyBudget := maxBytes - int64(len(reqHead)) - int64(len(respHead))
+		bodyBudget = maxBytes - int64(len(reqHead)) - int64(len(respHead))
 		if exceedsLimit(bodyBudget, reqSize, respSize) {
 			return "", nil, "", nil, true, nil
 		}
 	}
 	if reqPath != "" {
-		reqBody, err = os.ReadFile(reqPath)
+		var over bool
+		reqBody, over, err = readFileBounded(reqPath, bodyBudget)
 		if err != nil {
 			return "", nil, "", nil, false, err
+		}
+		if over {
+			return "", nil, "", nil, true, nil
 		}
 	} else if reqInlineLen > 0 {
 		if err = tx.QueryRow(`SELECT req_body FROM exchange_bodies WHERE id=?`, id).Scan(&reqBody); err != nil {
 			return "", nil, "", nil, false, err
 		}
 	}
+	respBudget := bodyBudget
+	if maxBytes >= 0 {
+		respBudget = bodyBudget - int64(len(reqBody))
+		if respBudget < 0 {
+			return "", nil, "", nil, true, nil
+		}
+	}
 	if respPath != "" {
-		respBody, err = os.ReadFile(respPath)
+		var over bool
+		respBody, over, err = readFileBounded(respPath, respBudget)
 		if err != nil {
 			return "", nil, "", nil, false, err
+		}
+		if over {
+			return "", nil, "", nil, true, nil
 		}
 	} else if respInlineLen > 0 {
 		if err = tx.QueryRow(`SELECT resp_body FROM exchange_bodies WHERE id=?`, id).Scan(&respBody); err != nil {

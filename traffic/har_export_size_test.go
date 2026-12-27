@@ -101,3 +101,53 @@ func TestExportHAROversizedInlinePreviewAndMaxInt64Limit(t *testing.T) {
 		t.Fatalf("legacy math.MaxInt64 got entries=%d meta=%+v err=%v, want 1 untruncated entry", len(legDoc.Log.Entries), legMeta, err)
 	}
 }
+
+func TestExportHARInlineOnlyOversizedAndBoundedFileRead(t *testing.T) {
+	tr, _ := openTraffic(t)
+	// Inline-only 16 MiB resp_body with no resp_blob must fail the budget before scanning.
+	tr.record(newFlow("inline-only.example.test", "GET", "/big-inline", nil, []byte("ok"), withRespType("text/plain")))
+	if tr.ftsq != nil {
+		tr.ftsq.wait()
+	}
+	var exID string
+	if err := tr.db.QueryRow(`SELECT id FROM exchanges WHERE host='inline-only.example.test'`).Scan(&exID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tr.db.Exec(`UPDATE exchange_bodies SET resp_blob=NULL, resp_body=? WHERE id=?`, bytes.Repeat([]byte("C"), 16<<20), exID); err != nil {
+		t.Fatal(err)
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	doc, meta, err := tr.ExportHAR(PageQuery{Host: "inline-only.example.test", RespMin: -1, RespMax: -1}, HARExportOptions{
+		MaxEntries:    10,
+		MaxTotalBytes: 1024,
+	})
+	runtime.ReadMemStats(&after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Log.Entries) != 0 || !meta.Truncated || meta.TruncatedReason != "max_bytes" {
+		t.Fatalf("inline-only got entries=%d meta=%+v, want 0 truncated max_bytes", len(doc.Log.Entries), meta)
+	}
+	if delta := after.TotalAlloc - before.TotalAlloc; delta > 4<<20 {
+		t.Fatalf("ExportHAR allocated %d bytes for inline-only 16 MiB body", delta)
+	}
+
+	// readFileBounded stops at maxBytes+1 even if the file grows beyond the prior stat.
+	grown := filepath.Join(t.TempDir(), "grown.bin")
+	if err := os.WriteFile(grown, bytes.Repeat([]byte("D"), 6<<20), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runtime.ReadMemStats(&before)
+	data, over, err := readFileBounded(grown, 1024)
+	runtime.ReadMemStats(&after)
+	if err != nil || !over || data != nil {
+		t.Fatalf("readFileBounded got len=%d over=%v err=%v, want nil, true, nil", len(data), over, err)
+	}
+	if delta := after.TotalAlloc - before.TotalAlloc; delta > 1<<20 {
+		t.Fatalf("readFileBounded allocated %d bytes for a 6 MiB file with limit 1024", delta)
+	}
+	if got, over, err := readFileBounded(grown, math.MaxInt64); err != nil || over || len(got) != 6<<20 {
+		t.Fatalf("readFileBounded(math.MaxInt64) got len=%d over=%v err=%v", len(got), over, err)
+	}
+}
