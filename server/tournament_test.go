@@ -194,7 +194,8 @@ func TestOpenTournament(t *testing.T) {
 		return func(m *Manager) {
 			// without traffic capture it has no link; install before server.New starts the engine
 			link := &stagnationLink{m: m, tracker: traffic.NewStagnationTracker(1000), health: traffic.NewTargetHealthTracker(),
-				wake: make(chan struct{}, 1), sem: make(chan struct{}, 4), done: make(chan struct{}), auditStop: make(chan struct{})}
+				wake: make(chan struct{}, 1), sem: make(chan struct{}, 4), done: make(chan struct{}),
+				auditCursors: map[string]*egressAuditCursor{}, auditStop: make(chan struct{})}
 			m.stagnation = link
 			go link.run()
 			t.Cleanup(link.stop)
