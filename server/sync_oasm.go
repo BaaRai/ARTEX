@@ -281,20 +281,31 @@ func parseOASMURL(raw string) (*url.URL, error) {
 	return u, nil
 }
 
-// oasmClient dials the configured OASM MCP server. Callers must Close the client: OASM allows
-// an API key three open sessions.
-func (s *Server) oasmClient(ctx context.Context) (*mcphttp.Client, error) {
+// oasmOrigin identifies a project of an OASM server. A project name is unique in one workspace
+// only, by exact spelling, and can change, so the origin does not contain the name.
+func oasmOrigin(u *url.URL, projectID string) string {
+	return "oasm:" + strings.ToLower(u.Host) + strings.TrimRight(u.Path, "/") + "#" + projectID
+}
+
+// oasmClient dials the configured OASM MCP server and returns its URL. Callers must Close the
+// client: OASM allows an API key three open sessions.
+func (s *Server) oasmClient(ctx context.Context) (*mcphttp.Client, *url.URL, error) {
 	m, err := s.findMCPByName(oasmMCPName)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if m == nil || m.URL == "" || !envHasValue(m.Env) {
-		return nil, errors.New("the OASM data source is not configured; enter its MCP URL and API key first")
+		return nil, nil, errors.New("the OASM data source is not configured; enter its MCP URL and API key first")
 	}
 	if !m.Enabled {
-		return nil, errors.New("the OASM data source is disabled; enable it first")
+		return nil, nil, errors.New("the OASM data source is disabled; enable it first")
 	}
-	return dialOASM(ctx, m)
+	u, err := parseOASMURL(m.URL) // the MCP page can store any URL
+	if err != nil {
+		return nil, nil, err
+	}
+	cl, err := dialOASM(ctx, m)
+	return cl, u, err
 }
 
 func dialOASM(ctx context.Context, m *db.MCPServer) (*mcphttp.Client, error) {
@@ -430,7 +441,7 @@ func (s *Server) oasmListClient(ctx context.Context, w http.ResponseWriter) *mcp
 	if s.pg(w) == nil {
 		return nil
 	}
-	cl, err := s.oasmClient(ctx)
+	cl, _, err := s.oasmClient(ctx)
 	if err != nil {
 		writeErr(w, 502, err.Error())
 		return nil
@@ -583,7 +594,7 @@ func (s *Server) syncOASMRun(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 	defer cancel()
-	cl, err := s.oasmClient(ctx)
+	cl, source, err := s.oasmClient(ctx)
 	if err != nil {
 		writeErr(w, 502, err.Error())
 		return
@@ -599,7 +610,7 @@ func (s *Server) syncOASMRun(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		if req.Dimension == "project" && req.CreateCompany {
-			run.company(ctx, cs, id)
+			run.company(ctx, cs, id, oasmOrigin(source, id))
 		}
 		queries := oasmAssetQueries(req.Dimension, id)
 		projectID := ""
@@ -671,7 +682,7 @@ func fetchOASM[T any](ctx context.Context, o *oasmSync, what, id, projectID stri
 }
 
 // company creates the company of an OASM project and scopes it to the project's targets.
-func (o *oasmSync) company(ctx context.Context, cs *db.CompanyStore, projectID string) {
+func (o *oasmSync) company(ctx context.Context, cs *db.CompanyStore, projectID, origin string) {
 	var project struct {
 		Name string `json:"name"`
 	}
@@ -691,28 +702,25 @@ func (o *oasmSync) company(ctx context.Context, cs *db.CompanyStore, projectID s
 	if !ok {
 		return
 	}
-	if len(targets) == 0 {
-		o.warnings = append(o.warnings, fmt.Sprintf("project %s has no targets; no company created", name))
-		return
-	}
 	lines := make([]string, 0, len(targets))
 	for _, t := range targets {
 		lines = append(lines, t.Value)
 	}
 	// Imported from OASM, not entered by the operator: until an operator approves the rules
 	// they neither attribute assets to the company nor grant sandbox egress.
-	problems, err := cs.ImportCompany(name, lines, "oasm:"+name)
-	if errors.Is(err, db.ErrCompanyNotImported) {
-		o.warnings = append(o.warnings, fmt.Sprintf("company %s already exists with a scope that is not managed by this sync; it was not changed", name))
-		return
-	}
-	if err != nil {
-		o.warnings = append(o.warnings, fmt.Sprintf("failed to import company %s: %v", name, err))
-		return
-	}
-	o.companies = append(o.companies, name)
+	problems, err := cs.ImportCompany(name, lines, origin)
 	for _, p := range problems {
 		o.warnings = append(o.warnings, fmt.Sprintf("company %s scope: %s", name, p))
+	}
+	switch {
+	case err == nil:
+		o.companies = append(o.companies, name)
+	case errors.Is(err, db.ErrCompanyNotImported):
+		o.warnings = append(o.warnings, fmt.Sprintf("company %s already exists, and its scope was saved by an operator or does not come from project %s; it was not changed", name, projectID))
+	case errors.Is(err, db.ErrImportWithoutScope):
+		o.warnings = append(o.warnings, fmt.Sprintf("project %s has no valid target; no company was created or changed", name))
+	default:
+		o.warnings = append(o.warnings, fmt.Sprintf("failed to import company %s: %v", name, err))
 	}
 }
 

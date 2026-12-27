@@ -18,6 +18,8 @@ import (
 const (
 	oasmTestKey      = "oasm_AAAABBBBCCCC_testsecret"
 	oasmTestProject  = "11111111-1111-4111-8111-111111111111"
+	oasmTwinProject  = "44444444-4444-4444-8444-444444444444" // has the name of oasmTestProject
+	oasmBadProject   = "55555555-5555-4555-8555-555555555555" // has no valid target
 	oasmTestTarget   = "22222222-2222-4222-8222-222222222222"
 	oasmOtherTarget  = "33333333-3333-4333-8333-333333333333"
 	oasmTestRootHost = "oasm-sync-test.example"
@@ -259,8 +261,9 @@ type fakeOASM struct {
 	*httptest.Server
 	mu       sync.Mutex
 	deny     bool
-	down     bool // the probes of the web services fail
-	stuck    bool // every page names itself as the next one
+	down     bool   // the probes of the web services fail
+	stuck    bool   // every page names itself as the next one
+	name     string // of the projects
 	closed   int
 	sessions int
 	tools    []string
@@ -271,7 +274,7 @@ func (f *fakeOASM) setDeny(v bool) { f.mu.Lock(); f.deny = v; f.mu.Unlock() }
 func newFakeOASM(t *testing.T) *fakeOASM {
 	t.Helper()
 	t.Setenv("ARTEX_MCP_ALLOW_LOCAL", "1") // the fake listens on loopback
-	f := &fakeOASM{}
+	f := &fakeOASM{name: "OASM Sync Test Co"}
 	data := map[string][]string{
 		"targets": {
 			`{"id":"` + oasmTestTarget + `","value":"` + oasmTestRootHost + `","type":"DOMAIN"}`,
@@ -301,20 +304,31 @@ func newFakeOASM(t *testing.T) *fakeOASM {
 	}
 	tool := func(name string, args map[string]any) string {
 		f.mu.Lock()
-		deny, down, stuck := f.deny, f.down, f.stuck
+		deny, down, stuck, projectName := f.deny, f.down, f.stuck, f.name
 		f.tools = append(f.tools, name)
 		f.mu.Unlock()
 		switch name {
 		case "list_projects":
 			return `{"data":[{"id":"` + oasmTestProject + `","name":"OASM Sync Test Co","totalAssets":3}],"total":1,"hasNextPage":false}`
 		case "inspect_project":
-			return `{"id":"` + oasmTestProject + `","name":"OASM Sync Test Co"}`
+			if args["projectId"] == oasmBadProject {
+				projectName = "OASM Bad Targets Co"
+			}
+			return fmt.Sprintf(`{"id":%q,"name":%q}`, args["projectId"], projectName)
 		case "query_attack_surface":
 			if deny {
 				return `{"error":"Not executed: the API key lacks the \"asset.read\" workspace permission for this."}`
 			}
 			q := args["queries"].(map[string]any)[oasmQueryName].(map[string]any)
 			rows := data[q["from"].(string)]
+			if q["from"] == "targets" {
+				switch args["projectId"] {
+				case oasmTwinProject:
+					rows = []string{`{"id":"t9","value":"twin.example","type":"DOMAIN"}`}
+				case oasmBadProject:
+					rows = []string{`{"id":"t8","value":"1.2.3.4/99","type":"CIDR"}`}
+				}
+			}
 			start := 0
 			if c, _ := q["cursor"].(string); c != "" {
 				_, _ = fmt.Sscanf(c, "at-%d", &start)
@@ -396,7 +410,7 @@ func newOASMSyncServer(t *testing.T) (*Server, *db.DB) {
 	}
 	clean := func() {
 		_, _ = pg.Exec(`DELETE FROM mcp_servers WHERE lower(name)='oasm'`)
-		_, _ = pg.Exec(`DELETE FROM companies WHERE name='OASM Sync Test Co'`)
+		_, _ = pg.Exec(`DELETE FROM companies WHERE name IN ('OASM Sync Test Co','OASM Bad Targets Co')`)
 		_, _ = pg.Exec(`DELETE FROM assets WHERE domain LIKE '%' || $1 OR root_domain=$1 OR ip IN ('198.51.100.7','198.51.100.8','2001:db8::8') OR domain LIKE '2001:%db8:%'`, oasmTestRootHost)
 	}
 	clean()
@@ -607,6 +621,68 @@ func TestOASMSyncLeavesACompanyOfAnOperatorAlone(t *testing.T) {
 		t.Fatalf("added = %d problems = %v", added, problems)
 	}
 	sync(1)
+}
+
+// OASM allows projects whose names differ only in case, or that are in different workspaces,
+// so the name does not say where the rules of a company come from.
+func TestOASMSyncTellsProjectsWithOneNameApart(t *testing.T) {
+	s, _ := newOASMSyncServer(t)
+	fake := newFakeOASM(t)
+	connect := func(f *fakeOASM) {
+		t.Helper()
+		if code, _, text := oasmRequest(t, s.syncOASMDatasource, "POST", "/", map[string]string{"url": f.URL, "api_key": oasmTestKey}); code != 200 {
+			t.Fatalf("datasource: %d %s", code, text)
+		}
+	}
+	// sync imports the projects and checks that the company keeps the rules of the first one.
+	sync := func(when string, imported, refused bool, projects ...string) {
+		t.Helper()
+		code, out, text := oasmRequest(t, s.syncOASMRun, "POST", "/", map[string]any{
+			"dimension": "project", "targets": projects, "create_company": true,
+		})
+		if code != 200 || (out["companies"] != nil) != imported || strings.Contains(text, "it was not changed") != refused {
+			t.Fatalf("%s: %d %s", when, code, text)
+		}
+		c, err := s.companyStore().GetCompanyByName("OASM Sync Test Co")
+		if err != nil || c == nil {
+			t.Fatalf("%s: company = %v err = %v", when, c, err)
+		}
+		scope, err := s.companyStore().GetScope(c.ID)
+		if err != nil || len(scope) != 2 {
+			t.Fatalf("%s: scope = %v err = %v, want 2 rules", when, scope, err)
+		}
+		for _, rule := range scope {
+			if rule.Raw == "twin.example" {
+				t.Fatalf("%s: the company got a target of the other project", when)
+			}
+		}
+	}
+	connect(fake)
+	sync("two projects in one sync", true, true, oasmTestProject, oasmTwinProject)
+	sync("the other project alone", false, true, oasmTwinProject)
+	sync("the same project again", true, false, oasmTestProject)
+	fake.mu.Lock()
+	fake.name = "oasm  sync TEST co"
+	fake.mu.Unlock()
+	sync("the name spelled differently", true, false, oasmTestProject)
+
+	connect(newFakeOASM(t))
+	sync("the same id on another server", false, true, oasmTestProject)
+}
+
+func TestOASMSyncCreatesNoCompanyWithoutValidTargets(t *testing.T) {
+	s, _ := newOASMSyncServer(t)
+	fake := newFakeOASM(t)
+	oasmRequest(t, s.syncOASMDatasource, "POST", "/", map[string]string{"url": fake.URL, "api_key": oasmTestKey})
+	code, out, text := oasmRequest(t, s.syncOASMRun, "POST", "/", map[string]any{
+		"dimension": "project", "targets": []string{oasmBadProject}, "create_company": true,
+	})
+	if code != 200 || out["companies"] != nil || !strings.Contains(text, "no valid target") || !strings.Contains(text, "1.2.3.4/99") {
+		t.Fatalf("sync: %d %s", code, text)
+	}
+	if c, err := s.companyStore().GetCompanyByName("OASM Bad Targets Co"); err != nil || c != nil {
+		t.Fatalf("company = %v err = %v, want none", c, err)
+	}
 }
 
 func TestOASMDatasourceResetsInsecureForAnotherURL(t *testing.T) {

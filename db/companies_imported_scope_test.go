@@ -53,6 +53,14 @@ func TestImportCompanyLeavesOperatorCompaniesAlone(t *testing.T) {
 		t.Fatalf("approved = %d err = %v, want none", approved, err)
 	}
 
+	// The same name from another origin is another company.
+	if _, err := cs.ImportCompany(name, []string{"c.example"}, "import:y"); !errors.Is(err, ErrCompanyNotImported) {
+		t.Fatalf("import from another origin: err = %v, want a refusal", err)
+	}
+	if _, n := rules(name); n != 2 {
+		t.Fatalf("import from another origin: rules = %d, want 2", n)
+	}
+
 	// Adding a rule that was imported approves it but keeps its reason.
 	if added, _, _, problems := cs.AddScope(c.ID, []string{"a.example"}, "mine", true); added != 1 {
 		t.Fatalf("approve: added = %d problems = %v", added, problems)
@@ -72,4 +80,33 @@ func TestImportCompanyLeavesOperatorCompaniesAlone(t *testing.T) {
 	if c, _ := rules("Empty Import Test"); c.Name != "Empty Import Test" {
 		t.Fatalf("the import renamed the company to %q", c.Name)
 	}
+}
+
+// An empty company could not be told from one of an operator, so later imports would refuse it.
+func TestImportCompanyNeedsAValidRule(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { d.Close() })
+	cs := d.Companies()
+
+	const name = "import without rules test"
+	for _, lines := range [][]string{nil, {"1.2.3.4/99"}} {
+		problems, err := cs.ImportCompany(name, lines, "import:x")
+		if !errors.Is(err, ErrImportWithoutScope) || len(problems) != len(lines) {
+			t.Fatalf("import of %v: problems = %v err = %v", lines, problems, err)
+		}
+		if c, err := cs.GetCompanyByName(name); err != nil || c != nil {
+			t.Fatalf("import of %v: company = %v err = %v, want none", lines, c, err)
+		}
+	}
+	if _, err := cs.ImportCompany(name, []string{"a.example"}, "import:x"); err != nil {
+		t.Fatalf("import after the targets were corrected: %v", err)
+	}
+	c, err := cs.GetCompanyByName(name)
+	if err != nil || c == nil {
+		t.Fatalf("company = %v err = %v", c, err)
+	}
+	cleanupCompany(d, c.ID)
 }

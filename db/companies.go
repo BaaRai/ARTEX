@@ -51,6 +51,8 @@ var (
 	ErrCompanyNotFound     = errors.New("company not found")
 	// ErrCompanyNotImported refuses an import into a company that the import does not manage.
 	ErrCompanyNotImported = errors.New("the company is not managed by this import")
+	// ErrImportWithoutScope refuses an import that has no valid scope rule.
+	ErrImportWithoutScope = errors.New("the import has no valid scope rule")
 )
 
 const (
@@ -345,13 +347,20 @@ func (s *CompanyStore) AddScopeInputs(companyID int64, inputs []ScopeInput, reas
 // one that an earlier import created. The name is chosen there and can match a company of the
 // operator, and saving a company approves the rules shown with it. So an existing company is
 // left unchanged (ErrCompanyNotImported) unless all of its rules, at least one, are
-// unapproved and have this reason. The check runs under the lock of the insertion.
-func (s *CompanyStore) ImportCompany(name string, lines []string, reason string) (problems []string, err error) {
+// unapproved and have this origin. The check runs under the lock of the insertion.
+//
+// origin is stored as the reason of the rules. It must identify the imported record by an id,
+// not by its name. Without a valid rule nothing is stored (ErrImportWithoutScope): a company
+// without rules has no origin.
+func (s *CompanyStore) ImportCompany(name string, lines []string, origin string) (problems []string, err error) {
 	inputs := make([]ScopeInput, 0, len(lines))
 	for _, line := range lines {
 		inputs = append(inputs, ScopeInput{Value: line})
 	}
-	_, _, _, _, problems, err = s.CreateCompanyWithScope(name, "", inputs, reason, false)
+	if rules, _, problems := parseScopeInputs(inputs); len(rules) == 0 {
+		return problems, ErrImportWithoutScope
+	}
+	_, _, _, _, problems, err = s.CreateCompanyWithScope(name, "", inputs, origin, false)
 	if !errors.Is(err, ErrCompanyNameConflict) {
 		return problems, err
 	}
@@ -362,12 +371,12 @@ func (s *CompanyStore) ImportCompany(name string, lines []string, reason string)
 	if company == nil { // deleted since the conflict
 		return nil, ErrCompanyNotFound
 	}
-	_, _, _, problems, err = s.addScopeInputs(company.ID, inputs, reason, false, func(tx *sql.Tx) error {
+	_, _, _, problems, err = s.addScopeInputs(company.ID, inputs, origin, false, func(tx *sql.Tx) error {
 		var imported bool
 		if err := tx.QueryRow(`
 SELECT COALESCE(bool_and(NOT approved_by_operator AND reason IS NOT DISTINCT FROM $2), FALSE)
 FROM company_scope WHERE company_id = $1`,
-			company.ID, reason).Scan(&imported); err != nil {
+			company.ID, origin).Scan(&imported); err != nil {
 			return err
 		}
 		if !imported {
