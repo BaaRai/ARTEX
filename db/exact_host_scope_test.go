@@ -91,11 +91,20 @@ func TestExactHostScopeSupport(t *testing.T) {
 	if !scopeRowCovers(TaskScope{Kind: "exact_host", Domain: "api.example.com"}, TaskScope{Kind: "exact_host", Domain: "api.example.com"}) {
 		t.Fatal("exact_host should cover identical exact_host")
 	}
+	if !scopeRowCovers(TaskScope{Kind: "exact_host", Domain: "API.Example.COM."}, TaskScope{Kind: "exact_host", Domain: "api.example.com"}) {
+		t.Fatal("exact_host should match normalized trailing-dot/case variants")
+	}
+	if scopeRowCovers(TaskScope{Kind: "exact_host", Domain: "api.example.com."}, TaskScope{Kind: "exact_host", Domain: "sub.api.example.com"}) {
+		t.Fatal("normalized exact_host must not cover child host")
+	}
+	if scopeRowCovers(TaskScope{Kind: "exact_host", Domain: "."}, TaskScope{Kind: "exact_host", Domain: "."}) {
+		t.Fatal("dot-only exact_host must not match")
+	}
 	if scopeRowCovers(TaskScope{Kind: "exact_host", Domain: "api.example.com"}, TaskScope{Kind: "subdomain", Domain: "api.example.com"}) {
 		t.Fatal("exact_host must not cover subdomain")
 	}
-	if !strings.Contains(declaredScopeFilter, "ts.kind = 'exact_host'") || !strings.Contains(coverageScopeMatches, normAssetDomain) {
-		t.Fatal("coverage CTE predicates must guard exact_host kind and normalize domain equality")
+	if !strings.Contains(declaredScopeFilter, "ts.kind = 'exact_host'") || !strings.Contains(coverageScopeMatches, normAssetDomain) || !strings.Contains(scopeTargetCTE, "ts.kind='exact_host'") {
+		t.Fatal("coverage and scopeTarget CTE predicates must guard exact_host kind and normalize domain equality")
 	}
 
 	conn := &exactHostConnector{}
@@ -119,7 +128,6 @@ func TestExactHostScopeSupport(t *testing.T) {
 		t.Fatalf("HostInDeclaredScope(sub.api.example.com) = (%v, %v), want (false, nil)", inScopeSub, err)
 	}
 }
-
 
 func TestExactHostCoverageIsolation(t *testing.T) {
 	d, assets, _ := testSetup(t)
@@ -199,5 +207,18 @@ func TestExactHostCoverageIsolation(t *testing.T) {
 	slices.Sort(gotSrcIDs)
 	if !slices.Equal(gotSrcIDs, wantIDs) {
 		t.Fatalf("ListUntestedAssetsWithSources IDs = %v, want %v", gotSrcIDs, wantIDs)
+	}
+
+	listed, err := assets.QueryDSLInScope("", "", task.ID, 50, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotListedIDs := make([]int64, 0, len(listed))
+	for _, a := range listed {
+		gotListedIDs = append(gotListedIDs, a.ID)
+	}
+	slices.Sort(gotListedIDs)
+	if !slices.Equal(gotListedIDs, wantIDs) {
+		t.Fatalf("QueryDSLInScope IDs = %v, want %v", gotListedIDs, wantIDs)
 	}
 }

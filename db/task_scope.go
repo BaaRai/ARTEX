@@ -616,14 +616,16 @@ func scopeRowCovers(existing, cand TaskScope) bool {
 			return cand.Domain == existing.Domain
 		}
 	case "exact_host":
-		if existing.Domain == "" || cand.Domain == "" {
+		eDom := strings.TrimRight(strings.ToLower(strings.TrimSpace(existing.Domain)), ".")
+		cDom := strings.TrimRight(strings.ToLower(strings.TrimSpace(cand.Domain)), ".")
+		if eDom == "" || cDom == "" {
 			return false
 		}
 		if existing.Kind == "root_domain" {
-			return cand.Domain == existing.Domain || strings.HasSuffix(cand.Domain, "."+existing.Domain)
+			return cDom == eDom || strings.HasSuffix(cDom, "."+eDom)
 		}
 		if existing.Kind == "subdomain" || existing.Kind == "exact_host" {
-			return cand.Domain == existing.Domain
+			return cDom == eDom
 		}
 	case "ip", "cidr":
 		if existing.Net == "" || cand.Net == "" {
