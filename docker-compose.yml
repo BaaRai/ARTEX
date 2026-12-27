@@ -147,6 +147,11 @@ services:
       # default 2). See .env.example.
       ARTEX_ESCALATION_LLM_PROFILE: ${ARTEX_ESCALATION_LLM_PROFILE:-}
       ARTEX_ESCALATION_AFTER_STALLS: ${ARTEX_ESCALATION_AFTER_STALLS:-}
+      # Hypothesis tournament (empty = off; on, 2 or 3), LLM profile per branch, and comparisons
+      # with a normal answer per claim whose proof fails (empty = 4, 0 = off). See .env.example.
+      ARTEX_HYPOTHESIS_TOURNAMENT: ${ARTEX_HYPOTHESIS_TOURNAMENT:-}
+      ARTEX_HYPOTHESIS_LLM_PROFILES: ${ARTEX_HYPOTHESIS_LLM_PROFILES:-}
+      ARTEX_POC_REPAIR_STEPS: ${ARTEX_POC_REPAIR_STEPS:-}
       # DNS-enrichment resolvers (empty = /etc/resolv.conf, off = disabled),
       # per-call context-size telemetry (empty = on; 0/false/off/no disables),
       # paused-sandbox idle grace (empty = 30m) and RSI lessons mode
@@ -198,6 +203,7 @@ services:
       ARTEX_SANDBOX: ${ARTEX_SANDBOX:-required}
       ARTEX_STATEFUL_GUARD: ${ARTEX_STATEFUL_GUARD:-on}
       ARTEX_STATEFUL_LEASE_TTL_S: ${ARTEX_STATEFUL_LEASE_TTL_S:-}
+      ARTEX_PUCT_SCHEDULER: ${ARTEX_PUCT_SCHEDULER:-on}
       # Opt-in tmux-backed interactive PTY sessions inside worker containers (off by default).
       # Note: container isolation, egress proxy, and target gate remain active, but Bash-only
       # argv rules and the built-in "Pipe into a shell" rule do not inspect shell_send input.
