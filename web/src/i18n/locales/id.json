@@ -2301,7 +2301,7 @@
   "Tag": "Tag",
   "Taken from the current user message.": "Diambil dari pesan pengguna saat ini.",
   "Target": "Target",
-  "Assets are not in these companies yet. To add them, open Assets → Companies → Edit, check the scope and save it.": "Aset belum masuk ke perusahaan ini. Untuk memasukkannya, buka Aset → Perusahaan → Ubah, periksa cakupannya, lalu simpan.",
+  "Assets are not in these companies yet. To add them, open Assets → Companies → Edit, check the scope and save it. Only assets that match the scope are added: IP addresses need an IP or CIDR rule, and assets of another company may stay there.": "Aset belum masuk ke perusahaan ini. Untuk memasukkannya, buka Aset → Perusahaan → Ubah, periksa cakupannya, lalu simpan. Hanya aset yang cocok dengan cakupan yang dimasukkan: alamat IP memerlukan aturan IP atau CIDR, dan aset milik perusahaan lain dapat tetap di sana.",
   "The company scope is every target of the project, which can be wider than its assets in OASM. Assets join the company only after you save that scope yourself.": "Cakupan perusahaan adalah semua target proyek dan bisa lebih luas daripada asetnya di OASM. Aset baru masuk ke perusahaan setelah Anda sendiri menyimpan cakupan tersebut.",
   "Target assets matching this rule are intercepted globally": "Aset target yang cocok dengan aturan ini akan dicegat secara global",
   "Target category": "Kategori target",

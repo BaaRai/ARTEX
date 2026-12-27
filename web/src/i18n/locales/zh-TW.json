@@ -2301,7 +2301,7 @@
   "Tag": "標籤",
   "Taken from the current user message.": "取自當前使用者訊息。",
   "Target": "目標",
-  "Assets are not in these companies yet. To add them, open Assets → Companies → Edit, check the scope and save it.": "資產尚未歸入這些企業。如需歸入，請開啟「資產 → 企業 → 編輯」，檢查範圍並儲存。",
+  "Assets are not in these companies yet. To add them, open Assets → Companies → Edit, check the scope and save it. Only assets that match the scope are added: IP addresses need an IP or CIDR rule, and assets of another company may stay there.": "資產尚未歸入這些企業。如需歸入，請開啟「資產 → 企業 → 編輯」，檢查範圍並儲存。只有與範圍相符的資產才會歸入：IP 位址需要 IP 或 CIDR 規則，已屬於其他企業的資產可能維持不變。",
   "The company scope is every target of the project, which can be wider than its assets in OASM. Assets join the company only after you save that scope yourself.": "企業範圍包含專案的所有目標，可能比其在 OASM 中的資產更廣。只有在您親自儲存該範圍後，資產才會歸入企業。",
   "Target assets matching this rule are intercepted globally": "命中此規則的目標資產會被全域性攔截",
   "Target category": "目標分類",

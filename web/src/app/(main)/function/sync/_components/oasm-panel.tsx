@@ -385,7 +385,7 @@ function Workbench() {
         {!!state.syncResult?.companies?.length && (
           <p className="text-amber-600 text-sm dark:text-amber-500">
             {t(
-              "Assets are not in these companies yet. To add them, open Assets → Companies → Edit, check the scope and save it.",
+              "Assets are not in these companies yet. To add them, open Assets → Companies → Edit, check the scope and save it. Only assets that match the scope are added: IP addresses need an IP or CIDR rule, and assets of another company may stay there.",
             )}
           </p>
         )}

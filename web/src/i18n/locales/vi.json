@@ -2301,7 +2301,7 @@
   "Tag": "Thẻ",
   "Taken from the current user message.": "Lấy từ tin nhắn người dùng hiện tại.",
   "Target": "Mục tiêu",
-  "Assets are not in these companies yet. To add them, open Assets → Companies → Edit, check the scope and save it.": "Tài sản chưa được gán vào các công ty này. Để gán, mở Tài sản → Các công ty → Chỉnh sửa, kiểm tra phạm vi rồi lưu.",
+  "Assets are not in these companies yet. To add them, open Assets → Companies → Edit, check the scope and save it. Only assets that match the scope are added: IP addresses need an IP or CIDR rule, and assets of another company may stay there.": "Tài sản chưa được gán vào các công ty này. Để gán, mở Tài sản → Các công ty → Chỉnh sửa, kiểm tra phạm vi rồi lưu. Chỉ tài sản khớp phạm vi mới được gán: địa chỉ IP cần có quy tắc IP hoặc CIDR, và tài sản của công ty khác có thể vẫn ở công ty đó.",
   "The company scope is every target of the project, which can be wider than its assets in OASM. Assets join the company only after you save that scope yourself.": "Phạm vi của công ty gồm mọi mục tiêu của dự án, nên có thể rộng hơn tài sản của dự án trong OASM. Tài sản chỉ được gán vào công ty sau khi chính bạn lưu phạm vi đó.",
   "Target assets matching this rule are intercepted globally": "Tài sản mục tiêu khớp quy tắc này bị chặn trên toàn cục",
   "Target category": "Danh mục mục tiêu",

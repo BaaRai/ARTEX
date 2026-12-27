@@ -2301,7 +2301,7 @@
   "Tag": "Etiqueta",
   "Taken from the current user message.": "Tomado del mensaje actual del usuario.",
   "Target": "Objetivo",
-  "Assets are not in these companies yet. To add them, open Assets → Companies → Edit, check the scope and save it.": "Los activos aún no están en estas empresas. Para asignarlos, abra Activos → Empresas → Editar, revise el alcance y guárdelo.",
+  "Assets are not in these companies yet. To add them, open Assets → Companies → Edit, check the scope and save it. Only assets that match the scope are added: IP addresses need an IP or CIDR rule, and assets of another company may stay there.": "Los activos aún no están en estas empresas. Para asignarlos, abra Activos → Empresas → Editar, revise el alcance y guárdelo. Solo se asignan los activos que coinciden con el alcance: las direcciones IP necesitan una regla de IP o CIDR, y los activos de otra empresa pueden quedarse en ella.",
   "The company scope is every target of the project, which can be wider than its assets in OASM. Assets join the company only after you save that scope yourself.": "El alcance de la empresa incluye todos los objetivos del proyecto y puede ser más amplio que sus activos en OASM. Los activos se asignan a la empresa solo después de que guarde usted ese alcance.",
   "Target assets matching this rule are intercepted globally": "Los activos objetivo que coincidan con esta regla se interceptan de forma global",
   "Target category": "Categoría de destino",
