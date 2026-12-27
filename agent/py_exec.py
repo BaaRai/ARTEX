@@ -137,7 +137,10 @@ def interpret(requests, private):
             return 0
         if isinstance(error, SystemExit):
             if error.code is None or isinstance(error.code, int):
-                return int(error.code or 0)
+                code = int(error.code or 0)
+                if -(1 << 63) <= code < (1 << 63):
+                    return code
+                return 1
             print(error.code, file=sys.stderr)
             return 1
         # tb_next skips the frame of this file.
