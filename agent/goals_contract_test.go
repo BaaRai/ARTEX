@@ -370,8 +370,8 @@ func TestStopObservingProviderKeepsLastStop(t *testing.T) {
 	}
 }
 
-// Logs and errors show only known stop reasons and none of the provider's own
-// text; the typed cause stays reachable.
+// Logs, errors and activities show only known stop reasons and none of the
+// provider's own text; the typed cause stays reachable.
 func TestDecomposeGoalsHidesProviderText(t *testing.T) {
 	const private = "private provider text"
 	rejection := errors.New(`openai: status 400: {"error":{"code":"content_policy_violation","message":"` + private + `"}}`)
@@ -394,8 +394,17 @@ func TestDecomposeGoalsHidesProviderText(t *testing.T) {
 			prev := log.Writer()
 			log.SetOutput(&logs)
 			defer log.SetOutput(prev)
+			failed := 0
+			emit := func(r db.Activity) {
+				if strings.Contains(r.Summary+r.Detail+string(r.Metadata), private) {
+					t.Errorf("activity shows the text of the provider: %q / %q", r.Summary, r.Detail)
+				}
+				if r.Kind == "result" && r.IsError && strings.Contains(r.Summary, "refused by the provider") {
+					failed++
+				}
+			}
 			prov := &scriptedDecomposerProvider{turns: tc.turns, err: tc.err}
-			_, err := DecomposeGoals(t.Context(), prov, t.TempDir(), "Full assessment of app.example.com", "", nil, guardTaskStore(t), 0, nil)
+			_, err := DecomposeGoals(t.Context(), prov, t.TempDir(), "Full assessment of app.example.com", "", nil, guardTaskStore(t), 0, emit)
 			if !errors.Is(err, tc.want) || (tc.err != nil && !errors.Is(err, tc.err)) {
 				t.Fatalf("err = %v, want it to wrap %v and %v", err, tc.want, tc.err)
 			}
@@ -404,6 +413,9 @@ func TestDecomposeGoalsHidesProviderText(t *testing.T) {
 			}
 			if strings.Contains(logs.String(), private) {
 				t.Errorf("log shows the text of the provider: %s", logs.String())
+			}
+			if (failed == 1) != (tc.err != nil) {
+				t.Errorf("%d activities report the refusal", failed)
 			}
 			if prov.calls() != tc.calls {
 				t.Errorf("%d LLM calls, want %d", prov.calls(), tc.calls)

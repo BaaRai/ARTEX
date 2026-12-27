@@ -195,6 +195,11 @@ func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir,
 	captureEmit := func(r db.Activity) {
 		if emit != nil {
 			r.Worker = "planner"
+			// A refusal that arrived as an error carries the provider's own text.
+			if r.Kind == "result" && r.IsError && llmpolicy.IsContentPolicyRefusal(errors.New(r.Detail)) {
+				r.Summary = ErrGoalDecompositionRefused.Error()
+				r.Detail = r.Summary
+			}
 			emit(r)
 		}
 	}
