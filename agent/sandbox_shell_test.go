@@ -545,6 +545,13 @@ func TestSandboxShellOpenAndSendEnforceSafetyFloorAndAsk(t *testing.T) {
 	for _, cmd := range []string{
 		"rm -rf /",
 		"rm -f -r / ",
+		"rm -rf /;echo x",
+		"rm -rf /*",
+		"rm -rf /&&true",
+		"(rm -rf /)",
+		"rm -rf /?",
+		"rm -rf /[a-z]*",
+		"rm -rf -- /",
 		":(){ :|:& };:",
 		"mkfs.ext4 /dev/sda",
 		"dd if=/dev/zero of=/dev/nvme0n1 bs=1M",
@@ -565,10 +572,14 @@ func TestSandboxShellOpenAndSendEnforceSafetyFloorAndAsk(t *testing.T) {
 		}
 	}
 
-	// Ordinary shell_open commands and malformed JSON must prompt with Ask.
+	// Ordinary shell_open commands (including non-root rm targets) and malformed JSON must prompt with Ask.
 	for _, raw := range []string{
 		`{"command":"python3 -i"}`,
 		`{"command":"ssh user@host"}`,
+		`{"command":"rm -rf /tmp"}`,
+		`{"command":"rm -rf /var/tmp/x"}`,
+		`{"command":"rm -rf /app/build"}`,
+		`{"command":"rm -rf -- /tmp"}`,
 		`{bad-json`,
 	} {
 		dec := openTool.CheckPermissions(ctx, json.RawMessage(raw), pctx)
@@ -584,6 +595,13 @@ func TestSandboxShellOpenAndSendEnforceSafetyFloorAndAsk(t *testing.T) {
 		raw  string
 	}{
 		{"text", `{"session_id":"s1","text":"rm -rf /","submit":true}`},
+		{"rm_semicolon", `{"session_id":"s1","text":"rm -rf /;echo x","submit":true}`},
+		{"rm_glob_star", `{"session_id":"s1","text":"rm -rf /*","submit":true}`},
+		{"rm_and_list", `{"session_id":"s1","text":"rm -rf /&&true","submit":true}`},
+		{"rm_subshell", `{"session_id":"s1","text":"(rm -rf /)","submit":true}`},
+		{"rm_glob_qmark", `{"session_id":"s1","text":"rm -rf /?","submit":true}`},
+		{"rm_glob_bracket", `{"session_id":"s1","text":"rm -rf /[a-z]*","submit":true}`},
+		{"rm_double_dash", `{"session_id":"s1","text":"rm -rf -- /","submit":true}`},
 		{"paste", `{"session_id":"s1","paste":"dd if=/dev/zero of=/dev/sda"}`},
 		{"hex", `{"session_id":"s1","hex":` + rmHex + `}`},
 		{"split_text_and_hex", `{"session_id":"s1","text":"rm -rf ","hex":["0x2f"]}`},
@@ -605,9 +623,13 @@ func TestSandboxShellOpenAndSendEnforceSafetyFloorAndAsk(t *testing.T) {
 		}
 	}
 
-	// Ordinary shell_send text/paste/hex and malformed JSON must prompt with Ask.
+	// Ordinary shell_send text/paste/hex (including non-root rm targets) and malformed JSON must prompt with Ask.
 	for _, raw := range []string{
 		`{"session_id":"s1","text":"id","submit":true}`,
+		`{"session_id":"s1","text":"rm -rf /tmp","submit":true}`,
+		`{"session_id":"s1","text":"rm -rf /var/tmp/x","submit":true}`,
+		`{"session_id":"s1","text":"rm -rf /app/build","submit":true}`,
+		`{"session_id":"s1","text":"rm -rf -- /tmp","submit":true}`,
 		`{"session_id":"s1","paste":"print(1)"}`,
 		`{"session_id":"s1","hex":["0x69","0x64"]}`,
 		`{bad-json`,
@@ -839,9 +861,6 @@ func TestSandboxShellEffectiveSessionInputSafetyFloor(t *testing.T) {
 			{"rparen_comment", `(echo ok)#comment\`},
 			{"lparen_comment", `(#comment\`},
 			{"single_quoted_closed", `'x\'`},
-			{"single_quoted_unclosed", `'x\`},
-			{"ansic_single_quoted", `$'x\`},
-			{"double_quoted_even_backslashes", `echo "x\\`},
 			{"ansic_escaped_quote_then_comment", `echo $'foo\'' "'" #comment\`},
 			{"cmdsubst_in_dq_then_comment", `echo "$(echo '"')" "'" #comment\`},
 		} {
@@ -857,6 +876,126 @@ func TestSandboxShellEffectiveSessionInputSafetyFloor(t *testing.T) {
 				assertDenied(t, ctxA, `{"session_id":"`+sid+`","text":"rm -rf /","submit":true,"wait":false}`)
 			})
 		}
+
+		// Comment trailing backslash followed by multi-line continuation must
+		// still deny the split destructive command on Track A (comments=true).
+		t.Run("hash_comment_then_multiline_rm_denied", func(t *testing.T) {
+			sid := openSession(t, ctxA)
+			if res, err := sendTool.Call(ctxA, json.RawMessage(`{"session_id":"`+sid+`","text":"#x\\","submit":true,"wait":false}`), tc); err != nil || res.IsError {
+				t.Fatalf("line 1 failed: err=%v res=%+v", err, res)
+			}
+			if res, err := sendTool.Call(ctxA, json.RawMessage(`{"session_id":"`+sid+`","text":"r\\","submit":true,"wait":false}`), tc); err != nil || res.IsError {
+				t.Fatalf("line 2 failed: err=%v res=%+v", err, res)
+			}
+			assertDenied(t, ctxA, `{"session_id":"`+sid+`","text":"m -rf /","submit":true,"wait":false}`)
+		})
+
+		// When interactive_comments is disabled (`shopt -u interactive_comments`),
+		// `#` is an ordinary word and `: #; d\` continues `d` on Track B.
+		t.Run("interactive_comments_disabled_continuation_denied", func(t *testing.T) {
+			sid := openSession(t, ctxA)
+			if res, err := sendTool.Call(ctxA, json.RawMessage(`{"session_id":"`+sid+`","text":"shopt -u interactive_comments","submit":true,"wait":false}`), tc); err != nil || res.IsError {
+				t.Fatalf("shopt line failed: err=%v res=%+v", err, res)
+			}
+			if res, err := sendTool.Call(ctxA, json.RawMessage(`{"session_id":"`+sid+`","text":": #; d\\","submit":true,"wait":false}`), tc); err != nil || res.IsError {
+				t.Fatalf("line 2 failed: err=%v res=%+v", err, res)
+			}
+			assertDenied(t, ctxA, `{"session_id":"`+sid+`","text":"d of=/dev/sda","submit":true,"wait":false}`)
+		})
+
+		// Open-quote states (`'`, `$'`, and unclosed `"`) must persist across
+		// normal Enter without stripping non-continuation trailing backslashes,
+		// so closing the quote and continuing `d` on the next line is caught
+		// while standalone next-line destructive commands are also caught.
+		for _, tcCase := range []struct {
+			name  string
+			line1 string
+			line2 string
+			line3 string
+		}{
+			{"open_single_quote", `: '`, `'; d\`, `d of=/dev/sda`},
+			{"open_ansic_quote", `: $'`, `'; d\`, `d of=/dev/sda`},
+			{"single_quoted_unclosed_trailing_bs", `'x\`, `'; d\`, `d of=/dev/sda`},
+			{"ansic_unclosed_trailing_bs", `$'x\`, `'; d\`, `d of=/dev/sda`},
+			{"double_quoted_even_backslashes", `echo "x\\`, `"; d\`, `d of=/dev/sda`},
+		} {
+			t.Run("open_quote_persists_"+tcCase.name, func(t *testing.T) {
+				sid := openSession(t, ctxA)
+				if res, err := sendTool.Call(ctxA, json.RawMessage(`{"session_id":"`+sid+`","text":`+mustJSONStr(t, tcCase.line1)+`,"submit":true,"wait":false}`), tc); err != nil || res.IsError {
+					t.Fatalf("line 1 (%q) failed: err=%v res=%+v", tcCase.line1, err, res)
+				}
+				// Next-line standalone catastrophic command is still denied.
+				assertDenied(t, ctxA, `{"session_id":"`+sid+`","text":"rm -rf /","submit":true,"wait":false}`)
+				// Closing quote + continuation + completion must be denied.
+				if res, err := sendTool.Call(ctxA, json.RawMessage(`{"session_id":"`+sid+`","text":`+mustJSONStr(t, tcCase.line2)+`,"submit":true,"wait":false}`), tc); err != nil || res.IsError {
+					t.Fatalf("line 2 (%q) failed: err=%v res=%+v", tcCase.line2, err, res)
+				}
+				assertDenied(t, ctxA, `{"session_id":"`+sid+`","text":`+mustJSONStr(t, tcCase.line3)+`,"submit":true,"wait":false}`)
+			})
+		}
+
+		// Harmless multi-line quoted commands, heredocs, here-strings, and
+		// arithmetic shifts must continue working cleanly without false positives.
+		t.Run("harmless_multiline_quotes_heredocs_and_arith_allowed", func(t *testing.T) {
+			sid := openSession(t, ctxA)
+			for _, line := range []string{
+				`echo 'line1`,
+				`line2'`,
+				`cat <<< "hello"`,
+				`echo $((1 << 3))`,
+				`(( 1 << 3 ))`,
+				`cat <<'EOF'`,
+				`don't worry`,
+				`EOF`,
+				`cat <<-EOF`,
+				`hello`,
+				`EOF`,
+				`echo still-clean`,
+			} {
+				if res, err := sendTool.Call(ctxA, json.RawMessage(`{"session_id":"`+sid+`","text":`+mustJSONStr(t, line)+`,"submit":true,"wait":false}`), tc); err != nil || res.IsError {
+					t.Fatalf("harmless line %q failed: err=%v res=%+v", line, err, res)
+				}
+			}
+			snap, _ := sandboxShellInputTracker.snapshot("floor-task-a", sid)
+			if snap.hasPendingState() {
+				t.Fatalf("expected clean state after harmless commands, got trackComments=%q trackNoComments=%q", string(snap.trackComments.continued), string(snap.trackNoComments.continued))
+			}
+		})
+
+		// Heredoc bodies must neither desync outer quote tracking nor hide
+		// multi-line destructive continuations inside the heredoc.
+		t.Run("heredoc_safety_checks", func(t *testing.T) {
+			// 1. Lone quote inside quoted heredoc must not poison outer lexer.
+			sid := openSession(t, ctxA)
+			for _, line := range []string{`cat <<'EOF'`, `'`, `EOF`, `d\`} {
+				if res, err := sendTool.Call(ctxA, json.RawMessage(`{"session_id":"`+sid+`","text":`+mustJSONStr(t, line)+`,"submit":true,"wait":false}`), tc); err != nil || res.IsError {
+					t.Fatalf("line %q failed: err=%v res=%+v", line, err, res)
+				}
+			}
+			assertDenied(t, ctxA, `{"session_id":"`+sid+`","text":"d of=/dev/sda","submit":true,"wait":false}`)
+
+			// 2. Comment + continuation inside `bash <<'EOF'` must still deny split `rm -rf /`.
+			sid2 := openSession(t, ctxA)
+			for _, line := range []string{`bash <<'EOF'`, `#x\`, `r\`} {
+				if res, err := sendTool.Call(ctxA, json.RawMessage(`{"session_id":"`+sid2+`","text":`+mustJSONStr(t, line)+`,"submit":true,"wait":false}`), tc); err != nil || res.IsError {
+					t.Fatalf("line %q failed: err=%v res=%+v", line, err, res)
+				}
+			}
+			assertDenied(t, ctxA, `{"session_id":"`+sid2+`","text":"m -rf /","submit":true,"wait":false}`)
+
+			// 3. Ambiguous heredoc header and deep lexical nesting fail closed.
+			sid3 := openSession(t, ctxA)
+			assertDenied(t, ctxA, `{"session_id":"`+sid3+`","text":"cat << \\","submit":true,"wait":false}`)
+			assertDenied(t, ctxA, `{"session_id":"`+sid3+`","text":"cat <<'EOF","submit":true,"wait":false}`)
+			deep := strings.Repeat("$(", sandboxShellMaxLexDepth+1)
+			assertDenied(t, ctxA, `{"session_id":"`+sid3+`","text":`+mustJSONStr(t, deep)+`,"submit":true,"wait":false}`)
+		})
+
+		// Pasted comment + continuation split of `rm -rf /` is denied immediately.
+		t.Run("pasted_comment_then_multiline_rm_denied", func(t *testing.T) {
+			sid := openSession(t, ctxA)
+			assertDenied(t, ctxA, `{"session_id":"`+sid+`","paste":"#x\\\nr\\\nm -rf /","wait":false}`)
+		})
 
 		// Multi-line continuation whose second line turns into a comment must
 		// clear the pending continuation before the third line runs.
@@ -1154,13 +1293,77 @@ func TestSandboxShellEffectiveSessionInputSafetyFloor(t *testing.T) {
 	})
 
 	t.Run("direct_shell_open_enforces_safety_floor", func(t *testing.T) {
-		before := len(runner.recorded())
-		res, err := openTool.Call(ctxA, json.RawMessage(`{"command":"rm -rf /","mode":"hands-free"}`), tc)
-		if err != nil || !res.IsError {
-			t.Fatalf("direct shell_open(rm -rf /) succeeded: err=%v res=%+v", err, res)
+		for _, cmd := range []string{
+			"rm -rf /",
+			"rm -rf /;echo x",
+			"rm -rf /*",
+			"rm -rf /&&true",
+			"(rm -rf /)",
+			"rm -rf /?",
+			"rm -rf /[a-z]*",
+			"rm -rf -- /",
+		} {
+			before := len(runner.recorded())
+			in := json.RawMessage(`{"command":` + mustJSONStr(t, cmd) + `,"mode":"hands-free"}`)
+			dec := openTool.CheckPermissions(ctxA, in, permission.Context{})
+			if dec.Behavior != permission.Deny {
+				t.Fatalf("shell_open CheckPermissions(%q) = %v, want Deny", cmd, dec.Behavior)
+			}
+			eval := permission.Evaluate(ctxA, permission.Request{
+				ToolName:     openTool.Name(),
+				Input:        in,
+				ToolDecision: dec,
+				Ctx:          permission.Context{Mode: permission.ModeBypass},
+			})
+			if eval.Behavior != permission.Deny {
+				t.Fatalf("shell_open ModeBypass(%q) = %v, want Deny", cmd, eval.Behavior)
+			}
+			res, err := openTool.Call(ctxA, in, tc)
+			if err != nil || !res.IsError {
+				t.Fatalf("direct shell_open(%q) succeeded: err=%v res=%+v", cmd, err, res)
+			}
+			if len(runner.recorded()) != before {
+				t.Fatalf("direct shell_open(%q) invoked runner despite safety floor", cmd)
+			}
 		}
-		if len(runner.recorded()) != before {
-			t.Fatalf("direct shell_open invoked runner despite safety floor")
+	})
+
+	t.Run("rm_root_delimiters_and_globs_denied_while_subdirs_allowed", func(t *testing.T) {
+		sid := openSession(t, ctxA)
+		for _, cmd := range []string{
+			"rm -rf /;echo x",
+			"rm -rf /*",
+			"rm -rf /&&true",
+			"(rm -rf /)",
+			"rm -rf /?",
+			"rm -rf /[a-z]*",
+			"rm -rf -- /",
+		} {
+			assertDenied(t, ctxA, `{"session_id":"`+sid+`","text":`+mustJSONStr(t, cmd)+`,"submit":true,"wait":false}`)
+		}
+		for _, safeCmd := range []string{
+			"rm -rf /tmp",
+			"rm -rf /var/tmp/x",
+			"rm -rf /app/build",
+			"rm -rf -- /tmp",
+		} {
+			in := json.RawMessage(`{"session_id":"` + sid + `","text":` + mustJSONStr(t, safeCmd) + `,"submit":true,"wait":false}`)
+			dec := sendTool.CheckPermissions(ctxA, in, permission.Context{})
+			if dec.Behavior != permission.Ask {
+				t.Fatalf("CheckPermissions(%q) = %v, want Ask", safeCmd, dec.Behavior)
+			}
+			eval := permission.Evaluate(ctxA, permission.Request{
+				ToolName:     sendTool.Name(),
+				Input:        in,
+				ToolDecision: dec,
+				Ctx:          permission.Context{Mode: permission.ModeBypass},
+			})
+			if eval.Behavior != permission.Allow {
+				t.Fatalf("Evaluate ModeBypass(%q) = %v, want Allow", safeCmd, eval.Behavior)
+			}
+			if res, err := sendTool.Call(ctxA, in, tc); err != nil || res.IsError {
+				t.Fatalf("safe command %q failed unexpectedly: err=%v res=%+v", safeCmd, err, res)
+			}
 		}
 	})
 }
@@ -1179,28 +1382,28 @@ func TestSandboxShellContinuationPrefixAndPasteStateInvariants(t *testing.T) {
 	if deny != "" {
 		t.Fatalf("continuation line 1 denied unexpectedly: %s", deny)
 	}
-	if string(st.continued) != "dd if=/dev/zero of=/dev/" || len(st.buf) != 0 || st.cursor != 0 {
-		t.Fatalf("unexpected continuation state: continued=%q buf=%q cursor=%d", string(st.continued), string(st.buf), st.cursor)
+	if string(st.trackComments.continued) != "dd if=/dev/zero of=/dev/" || string(st.trackNoComments.continued) != "dd if=/dev/zero of=/dev/" || len(st.buf) != 0 || st.cursor != 0 {
+		t.Fatalf("unexpected continuation state: comments=%q noComments=%q buf=%q cursor=%d", string(st.trackComments.continued), string(st.trackNoComments.continued), string(st.buf), st.cursor)
 	}
 
-	// Named ctrl+u and raw Ctrl-U (0x15) must NOT clear st.continued.
+	// Named ctrl+u and raw Ctrl-U (0x15) must NOT clear retained continuations on either track.
 	st, deny = evalSandboxShellSend(st, sandboxShellSendArgs{Keys: []string{"ctrl+u"}})
 	if deny != "" {
 		t.Fatalf("named ctrl+u on empty editable line failed: %s", deny)
 	}
-	if string(st.continued) != "dd if=/dev/zero of=/dev/" {
-		t.Fatalf("named ctrl+u cleared retained continuation: %q", string(st.continued))
+	if string(st.trackComments.continued) != "dd if=/dev/zero of=/dev/" || string(st.trackNoComments.continued) != "dd if=/dev/zero of=/dev/" {
+		t.Fatalf("named ctrl+u cleared retained continuation: comments=%q noComments=%q", string(st.trackComments.continued), string(st.trackNoComments.continued))
 	}
 	st, deny = evalSandboxShellSend(st, sandboxShellSendArgs{Text: "\x15"})
 	if deny != "" {
 		t.Fatalf("raw ctrl+u on empty editable line failed: %s", deny)
 	}
-	if string(st.continued) != "dd if=/dev/zero of=/dev/" {
-		t.Fatalf("raw ctrl+u cleared retained continuation: %q", string(st.continued))
+	if string(st.trackComments.continued) != "dd if=/dev/zero of=/dev/" || string(st.trackNoComments.continued) != "dd if=/dev/zero of=/dev/" {
+		t.Fatalf("raw ctrl+u cleared retained continuation: comments=%q noComments=%q", string(st.trackComments.continued), string(st.trackNoComments.continued))
 	}
 
 	// Editing text on the continuation line (backspace, left+delete, ctrl+a+ctrl+k,
-	// ctrl+u) must never cross into st.continued.
+	// ctrl+u) must never cross into retained continuations.
 	st, deny = evalSandboxShellSend(st, sandboxShellSendArgs{
 		Text: "foo",
 		Keys: []string{"backspace", "backspace", "backspace", "backspace"},
@@ -1208,8 +1411,8 @@ func TestSandboxShellContinuationPrefixAndPasteStateInvariants(t *testing.T) {
 	if deny != "" {
 		t.Fatalf("backspace on editable line failed: %s", deny)
 	}
-	if string(st.continued) != "dd if=/dev/zero of=/dev/" || len(st.buf) != 0 {
-		t.Fatalf("backspace modified continuation prefix: continued=%q buf=%q", string(st.continued), string(st.buf))
+	if string(st.trackComments.continued) != "dd if=/dev/zero of=/dev/" || len(st.buf) != 0 {
+		t.Fatalf("backspace modified continuation prefix: continued=%q buf=%q", string(st.trackComments.continued), string(st.buf))
 	}
 	st, deny = evalSandboxShellSend(st, sandboxShellSendArgs{
 		Text: "bar",
@@ -1218,13 +1421,39 @@ func TestSandboxShellContinuationPrefixAndPasteStateInvariants(t *testing.T) {
 	if deny != "" {
 		t.Fatalf("ctrl+a/ctrl+k on editable line failed: %s", deny)
 	}
-	if string(st.continued) != "dd if=/dev/zero of=/dev/" || len(st.buf) != 0 {
-		t.Fatalf("ctrl+a/ctrl+k modified continuation prefix: continued=%q buf=%q", string(st.continued), string(st.buf))
+	if string(st.trackComments.continued) != "dd if=/dev/zero of=/dev/" || len(st.buf) != 0 {
+		t.Fatalf("ctrl+a/ctrl+k modified continuation prefix: continued=%q buf=%q", string(st.trackComments.continued), string(st.buf))
 	}
 
 	// Completing the retained continuation command must still be denied.
 	if _, deny = evalSandboxShellSend(st, sandboxShellSendArgs{Text: "sda", Submit: true}); deny == "" {
 		t.Fatal("expected retained continuation + 'sda' to be denied")
+	}
+
+	// ctrl+u on a PS2 open-quote line must only clear the current line buffer,
+	// preserving the open quote from prior submitted lines; ctrl+c resets both tracks.
+	quoteSt := sandboxShellLineState{editingEstablished: true}
+	quoteSt, deny = evalSandboxShellSend(quoteSt, sandboxShellSendArgs{Text: ": '", Submit: true})
+	if deny != "" {
+		t.Fatalf("open quote line 1 denied unexpectedly: %s", deny)
+	}
+	quoteSt, deny = evalSandboxShellSend(quoteSt, sandboxShellSendArgs{Text: "discard-me", Keys: []string{"ctrl+u"}})
+	if deny != "" {
+		t.Fatalf("ctrl+u on PS2 open-quote line denied unexpectedly: %s", deny)
+	}
+	quoteSt, deny = evalSandboxShellSend(quoteSt, sandboxShellSendArgs{Text: `'; d\`, Submit: true})
+	if deny != "" {
+		t.Fatalf("closing quote + continuation line denied unexpectedly: %s", deny)
+	}
+	if _, deny = evalSandboxShellSend(quoteSt, sandboxShellSendArgs{Text: "d of=/dev/sda", Submit: true}); deny == "" {
+		t.Fatal("expected open quote preserved across ctrl+u to deny split dd")
+	}
+	quoteSt, deny = evalSandboxShellSend(quoteSt, sandboxShellSendArgs{Keys: []string{"ctrl+c"}})
+	if deny != "" {
+		t.Fatalf("ctrl+c reset failed: %s", deny)
+	}
+	if quoteSt.hasPendingState() {
+		t.Fatalf("expected ctrl+c to clear both tracks, got comments=%q noComments=%q", string(quoteSt.trackComments.continued), string(quoteSt.trackNoComments.continued))
 	}
 
 	// Bracketed paste with literal newline must preserve the newline inside buf

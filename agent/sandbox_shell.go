@@ -61,6 +61,9 @@ const (
 	sandboxShellMaxHexBytes        = 1024
 	sandboxShellHexChunkSize       = 256
 	sandboxShellMaxPendingRunes    = 16384
+	maxSandboxShellTrackBytes      = 16384
+	sandboxShellMaxLexDepth        = 32
+	sandboxShellMaxHeredocs        = 4
 	sandboxShellMaxTrackedSessions = 4096
 )
 
@@ -231,10 +234,10 @@ func noteWorkerDegradation(ctx context.Context) {
 // sandbox tmux interactive shell tools hard-deny irreversibly destructive
 // commands regardless of permission mode (including ModeBypass).
 var sandboxCatastrophicShell = []*regexp.Regexp{
-	regexp.MustCompile(`\brm\s+(-[a-zA-Z]*\s+)*-[a-zA-Z]*[rf][a-zA-Z]*\s+(-[a-zA-Z]+\s+)*/(\s|$)`), // rm -rf /
-	regexp.MustCompile(`:\s*\(\s*\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;`),                               // fork bomb
-	regexp.MustCompile(`\bmkfs\.\w+\s+/dev/`),                                                      // format a device
-	regexp.MustCompile(`\bdd\b[^\n]*\bof=/dev/(sd|nvme|hd)`),                                       // overwrite a disk
+	regexp.MustCompile(`\brm\s+(-[a-zA-Z]*\s+|--[a-zA-Z-]+\s+)*(?:-[a-zA-Z]*[rf][a-zA-Z]*|--(?:recursive|force))\s+(-[a-zA-Z]+\s+|--[a-zA-Z-]*\s+)*/+([\s;&|<>)*?\[` + "`" + `]|$)`), // rm -rf /
+	regexp.MustCompile(`:\s*\(\s*\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;`), // fork bomb
+	regexp.MustCompile(`\bmkfs\.\w+\s+/dev/`),                        // format a device
+	regexp.MustCompile(`\bdd\b[^\n]*\bof=/dev/(sd|nvme|hd)`),         // overwrite a disk
 }
 
 var sandboxShellNamedKeyBytes = map[string]string{
@@ -270,66 +273,12 @@ type sandboxShellSessionKey struct {
 	sessionID string
 }
 
-type sandboxShellLineState struct {
-	continued          []rune
-	buf                []rune
-	cursor             int
-	hasPastedNewline   bool
-	editingEstablished bool
-	indeterminate      bool
-}
-
-func (s sandboxShellLineState) clone() sandboxShellLineState {
-	var continued []rune
-	if len(s.continued) > 0 {
-		continued = make([]rune, len(s.continued))
-		copy(continued, s.continued)
-	}
-	var buf []rune
-	if len(s.buf) > 0 {
-		buf = make([]rune, len(s.buf))
-		copy(buf, s.buf)
-	}
-	return sandboxShellLineState{
-		continued:          continued,
-		buf:                buf,
-		cursor:             s.cursor,
-		hasPastedNewline:   s.hasPastedNewline,
-		editingEstablished: s.editingEstablished,
-		indeterminate:      s.indeterminate,
-	}
-}
-
-func (s *sandboxShellLineState) effectiveRunes() []rune {
-	if len(s.continued) == 0 {
-		return s.buf
-	}
-	if len(s.buf) == 0 {
-		return s.continued
-	}
-	full := make([]rune, 0, len(s.continued)+len(s.buf))
-	full = append(full, s.continued...)
-	full = append(full, s.buf...)
-	return full
-}
-
-func (s *sandboxShellLineState) effectiveCommand() string {
-	return string(s.effectiveRunes())
-}
-
-func (s *sandboxShellLineState) pendingLen() int {
-	return len(s.continued) + len(s.buf)
-}
-
-func (s *sandboxShellLineState) canEdit() bool {
-	return s.editingEstablished && !s.hasPastedNewline
-}
-
 type shellLexKind uint8
 
 const (
 	shellLexUnquoted    shellLexKind = iota
 	shellLexCmdSubst                 // $(...)
+	shellLexArith                    // $((...)) or ((...))
 	shellLexSingleQuote              // '...'
 	shellLexAnsiCQuote               // $'...'
 	shellLexDoubleQuote              // "..." or $"..."
@@ -342,6 +291,406 @@ type shellLexFrame struct {
 	kind        shellLexKind
 	atWordStart bool
 	parenDepth  int
+	isArithCmd  bool
+}
+
+type shellHeredoc struct {
+	delim     string
+	stripTabs bool
+}
+
+type shellLexState struct {
+	stack     []shellLexFrame
+	heredocs  []shellHeredoc
+	inHeredoc bool
+	inComment bool
+}
+
+func (l shellLexState) clone() shellLexState {
+	var stack []shellLexFrame
+	if len(l.stack) > 0 {
+		stack = make([]shellLexFrame, len(l.stack))
+		copy(stack, l.stack)
+	}
+	var heredocs []shellHeredoc
+	if len(l.heredocs) > 0 {
+		heredocs = make([]shellHeredoc, len(l.heredocs))
+		copy(heredocs, l.heredocs)
+	}
+	return shellLexState{
+		stack:     stack,
+		heredocs:  heredocs,
+		inHeredoc: l.inHeredoc,
+		inComment: l.inComment,
+	}
+}
+
+func (l *shellLexState) ensureInit() {
+	if len(l.stack) == 0 {
+		l.stack = []shellLexFrame{{kind: shellLexUnquoted, atWordStart: true}}
+	}
+}
+
+func (l *shellLexState) pushFrame(f shellLexFrame) bool {
+	if len(l.stack) >= sandboxShellMaxLexDepth {
+		return false
+	}
+	l.stack = append(l.stack, f)
+	return true
+}
+
+func (l *shellLexState) isCompleteAtNewline() bool {
+	if l.inHeredoc || len(l.heredocs) > 0 {
+		return false
+	}
+	if len(l.stack) == 0 {
+		return true
+	}
+	return len(l.stack) == 1 && l.stack[0].kind == shellLexUnquoted
+}
+
+func (l *shellLexState) isClean() bool {
+	if l.inHeredoc || len(l.heredocs) > 0 || l.inComment {
+		return false
+	}
+	if len(l.stack) == 0 {
+		return true
+	}
+	return len(l.stack) == 1 && l.stack[0].kind == shellLexUnquoted && l.stack[0].atWordStart
+}
+
+func (l *shellLexState) finishNonContinuedLine() {
+	l.ensureInit()
+	l.inComment = false
+	top := &l.stack[len(l.stack)-1]
+	if top.kind == shellLexUnquoted || top.kind == shellLexCmdSubst {
+		top.atWordStart = true
+		if len(l.heredocs) > 0 {
+			l.inHeredoc = true
+		}
+	}
+}
+
+type sandboxShellTrack struct {
+	continued   []rune
+	byteLen     int
+	lex         shellLexState
+	heredocBody *sandboxShellTrack
+}
+
+func (t sandboxShellTrack) clone() sandboxShellTrack {
+	var continued []rune
+	if len(t.continued) > 0 {
+		continued = make([]rune, len(t.continued))
+		copy(continued, t.continued)
+	}
+	var body *sandboxShellTrack
+	if t.heredocBody != nil {
+		c := t.heredocBody.clone()
+		body = &c
+	}
+	return sandboxShellTrack{
+		continued:   continued,
+		byteLen:     t.byteLen,
+		lex:         t.lex.clone(),
+		heredocBody: body,
+	}
+}
+
+func (t *sandboxShellTrack) reset() {
+	t.continued = nil
+	t.byteLen = 0
+	t.lex = shellLexState{}
+	t.heredocBody = nil
+}
+
+func (t *sandboxShellTrack) isPending() bool {
+	return len(t.continued) > 0 || !t.lex.isClean()
+}
+
+func (t *sandboxShellTrack) effectiveCommand(buf []rune) string {
+	if len(t.continued) == 0 {
+		return string(buf)
+	}
+	if len(buf) == 0 {
+		return string(t.continued)
+	}
+	full := make([]rune, 0, len(t.continued)+len(buf))
+	full = append(full, t.continued...)
+	full = append(full, buf...)
+	return string(full)
+}
+
+func utf8RunesByteLen(rs []rune) int {
+	n := 0
+	for _, r := range rs {
+		n += utf8.RuneLen(r)
+	}
+	return n
+}
+
+func (t *sandboxShellTrack) appendContinued(rs []rune, addNewline bool) bool {
+	addRunes := len(rs)
+	addBytes := utf8RunesByteLen(rs)
+	if addNewline {
+		addRunes++
+		addBytes++
+	}
+	if len(t.continued)+addRunes > sandboxShellMaxPendingRunes || t.byteLen+addBytes > maxSandboxShellTrackBytes {
+		return false
+	}
+	t.continued = append(t.continued, rs...)
+	if addNewline {
+		t.continued = append(t.continued, '\n')
+	}
+	t.byteLen += addBytes
+	return true
+}
+
+func (t *sandboxShellTrack) submitSingleLine(line []rune, interactiveComments, allowHeredoc bool) bool {
+	if t.lex.inHeredoc && len(t.lex.heredocs) > 0 {
+		hd := t.lex.heredocs[0]
+		lineStr := string(line)
+		matched := lineStr == hd.delim
+		if !matched && hd.stripTabs {
+			matched = strings.TrimLeft(lineStr, "\t") == hd.delim
+		}
+		if matched {
+			t.lex.heredocs = t.lex.heredocs[1:]
+			t.heredocBody = nil
+			if len(t.lex.heredocs) > 0 {
+				t.heredocBody = &sandboxShellTrack{}
+				return t.appendContinued(line, true)
+			}
+			t.lex.inHeredoc = false
+			if t.lex.isCompleteAtNewline() {
+				t.reset()
+				return true
+			}
+			t.lex.ensureInit()
+			top := &t.lex.stack[len(t.lex.stack)-1]
+			if top.kind == shellLexUnquoted || top.kind == shellLexCmdSubst {
+				top.atWordStart = true
+			}
+			return t.appendContinued(line, true)
+		}
+		if !t.appendContinued(line, true) {
+			return false
+		}
+		if t.heredocBody == nil {
+			t.heredocBody = &sandboxShellTrack{}
+		}
+		return t.heredocBody.submitSingleLine(line, interactiveComments, false)
+	}
+
+	cont, ambig := scanShellLineSegment(&t.lex, line, interactiveComments, allowHeredoc)
+	if ambig {
+		return false
+	}
+	if cont {
+		return t.appendContinued(line[:len(line)-1], false)
+	}
+	t.lex.finishNonContinuedLine()
+	if t.lex.isCompleteAtNewline() {
+		t.reset()
+		return true
+	}
+	if t.lex.inHeredoc && t.heredocBody == nil {
+		t.heredocBody = &sandboxShellTrack{}
+	}
+	return t.appendContinued(line, true)
+}
+
+func (t *sandboxShellTrack) endsWithContinuation(buf []rune, interactiveComments bool) bool {
+	if len(buf) == 0 || buf[len(buf)-1] != '\\' {
+		return false
+	}
+	clone := t.clone()
+	lines := splitShellBufLines(buf)
+	for i := 0; i < len(lines)-1; i++ {
+		if !clone.submitSingleLine(lines[i], interactiveComments, true) {
+			return true
+		}
+	}
+	last := lines[len(lines)-1]
+	if clone.lex.inHeredoc {
+		if clone.heredocBody != nil {
+			return clone.heredocBody.endsWithContinuation(last, interactiveComments)
+		}
+		return false
+	}
+	cont, ambig := scanShellLineSegment(&clone.lex, last, interactiveComments, false)
+	return cont || ambig
+}
+
+// sandboxShellLineState tracks pending interactive shell input across two
+// bounded lexical tracks: trackComments (interactive_comments enabled, default
+// in interactive Bash) and trackNoComments (interactive_comments disabled via
+// `shopt -u interactive_comments`).
+type sandboxShellLineState struct {
+	trackComments      sandboxShellTrack
+	trackNoComments    sandboxShellTrack
+	buf                []rune
+	bufBytes           int
+	cursor             int
+	hasPastedNewline   bool
+	editingEstablished bool
+	indeterminate      bool
+}
+
+func (s sandboxShellLineState) clone() sandboxShellLineState {
+	var buf []rune
+	if len(s.buf) > 0 {
+		buf = make([]rune, len(s.buf))
+		copy(buf, s.buf)
+	}
+	return sandboxShellLineState{
+		trackComments:      s.trackComments.clone(),
+		trackNoComments:    s.trackNoComments.clone(),
+		buf:                buf,
+		bufBytes:           s.bufBytes,
+		cursor:             s.cursor,
+		hasPastedNewline:   s.hasPastedNewline,
+		editingEstablished: s.editingEstablished,
+		indeterminate:      s.indeterminate,
+	}
+}
+
+func (s *sandboxShellLineState) effectiveCommand() string {
+	return s.trackComments.effectiveCommand(s.buf)
+}
+
+func (s *sandboxShellLineState) maxTrackPendingRunes() int {
+	n := len(s.trackComments.continued)
+	if len(s.trackNoComments.continued) > n {
+		n = len(s.trackNoComments.continued)
+	}
+	if s.trackComments.heredocBody != nil && len(s.trackComments.heredocBody.continued) > n {
+		n = len(s.trackComments.heredocBody.continued)
+	}
+	if s.trackNoComments.heredocBody != nil && len(s.trackNoComments.heredocBody.continued) > n {
+		n = len(s.trackNoComments.heredocBody.continued)
+	}
+	return n
+}
+
+func (s *sandboxShellLineState) maxTrackPendingBytes() int {
+	n := s.trackComments.byteLen
+	if s.trackNoComments.byteLen > n {
+		n = s.trackNoComments.byteLen
+	}
+	if s.trackComments.heredocBody != nil && s.trackComments.heredocBody.byteLen > n {
+		n = s.trackComments.heredocBody.byteLen
+	}
+	if s.trackNoComments.heredocBody != nil && s.trackNoComments.heredocBody.byteLen > n {
+		n = s.trackNoComments.heredocBody.byteLen
+	}
+	return n
+}
+
+func (s *sandboxShellLineState) pendingLen() int {
+	return s.maxTrackPendingRunes() + len(s.buf)
+}
+
+func (s *sandboxShellLineState) hasPendingState() bool {
+	return len(s.buf) > 0 || s.trackComments.isPending() || s.trackNoComments.isPending()
+}
+
+func (s *sandboxShellLineState) canEdit() bool {
+	return s.editingEstablished && !s.hasPastedNewline
+}
+
+func (s *sandboxShellLineState) hasLineContinuationOnAnyTrack() bool {
+	return s.trackComments.endsWithContinuation(s.buf, true) ||
+		s.trackNoComments.endsWithContinuation(s.buf, false)
+}
+
+func (s *sandboxShellLineState) checkTracksWithBuf(buf []rune) bool {
+	seen := make([]string, 0, 5)
+	check := func(cmd string) bool {
+		if cmd == "" {
+			return false
+		}
+		for _, prev := range seen {
+			if prev == cmd {
+				return false
+			}
+		}
+		seen = append(seen, cmd)
+		_, hit := sandboxShellFloor(cmd)
+		return hit
+	}
+	return s.checkTracksWithBufUsing(buf, check)
+}
+
+func (s *sandboxShellLineState) checkTracksWithBufUsing(buf []rune, check func(string) bool) bool {
+	if check(s.trackComments.effectiveCommand(buf)) {
+		return true
+	}
+	if s.trackComments.heredocBody != nil && check(s.trackComments.heredocBody.effectiveCommand(buf)) {
+		return true
+	}
+	if check(s.trackNoComments.effectiveCommand(buf)) {
+		return true
+	}
+	if s.trackNoComments.heredocBody != nil && check(s.trackNoComments.heredocBody.effectiveCommand(buf)) {
+		return true
+	}
+	return check(string(buf))
+}
+
+func (s *sandboxShellLineState) checkSafetyFloor() bool {
+	seen := make([]string, 0, 8)
+	check := func(cmd string) bool {
+		if cmd == "" {
+			return false
+		}
+		for _, prev := range seen {
+			if prev == cmd {
+				return false
+			}
+		}
+		seen = append(seen, cmd)
+		_, hit := sandboxShellFloor(cmd)
+		return hit
+	}
+	if s.checkTracksWithBufUsing(s.buf, check) {
+		return true
+	}
+	if s.hasPastedNewline {
+		parts := splitShellBufLines(s.buf)
+		if len(parts) > 1 {
+			simComments := s.trackComments.clone()
+			simNoComments := s.trackNoComments.clone()
+			for i := 0; i < len(parts)-1; i++ {
+				line := parts[i]
+				if check(simComments.effectiveCommand(line)) ||
+					(simComments.heredocBody != nil && check(simComments.heredocBody.effectiveCommand(line))) ||
+					check(simNoComments.effectiveCommand(line)) ||
+					(simNoComments.heredocBody != nil && check(simNoComments.heredocBody.effectiveCommand(line))) ||
+					check(string(line)) {
+					return true
+				}
+				_ = simComments.submitSingleLine(line, true, true)
+				_ = simNoComments.submitSingleLine(line, false, true)
+				if check(simComments.effectiveCommand(nil)) ||
+					(simComments.heredocBody != nil && check(simComments.heredocBody.effectiveCommand(nil))) ||
+					check(simNoComments.effectiveCommand(nil)) ||
+					(simNoComments.heredocBody != nil && check(simNoComments.heredocBody.effectiveCommand(nil))) {
+					return true
+				}
+			}
+			tail := parts[len(parts)-1]
+			if check(simComments.effectiveCommand(tail)) ||
+				(simComments.heredocBody != nil && check(simComments.heredocBody.effectiveCommand(tail))) ||
+				check(simNoComments.effectiveCommand(tail)) ||
+				(simNoComments.heredocBody != nil && check(simNoComments.heredocBody.effectiveCommand(tail))) ||
+				check(string(tail)) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func isShellMetaChar(r rune) bool {
@@ -353,148 +702,368 @@ func isShellMetaChar(r rune) bool {
 	}
 }
 
-func consumeShellEscape(buf []rune, i int) int {
-	if buf[i+1] == '\r' && i+2 < len(buf) && buf[i+2] == '\n' {
-		return i + 2
+func splitShellBufLines(buf []rune) [][]rune {
+	var lines [][]rune
+	start := 0
+	for i := 0; i < len(buf); i++ {
+		if buf[i] == '\r' || buf[i] == '\n' {
+			lines = append(lines, buf[start:i])
+			if buf[i] == '\r' && i+1 < len(buf) && buf[i+1] == '\n' {
+				i++
+			}
+			start = i + 1
+		}
 	}
-	return i + 1
+	lines = append(lines, buf[start:])
+	return lines
 }
 
-// hasShellLineContinuation reports whether buf ends with an unescaped trailing
-// backslash that Bash/POSIX shells treat as a line continuation (`\<newline>`).
-// Trailing backslashes inside comments (unquoted '#' at word start), single
-// quotes ('...'), or ANSI-C quotes ($'...') are never line continuations;
-// unescaped trailing backslashes in unquoted, double-quoted, backtick, or
-// expansion contexts are.
-func hasShellLineContinuation(buf []rune) bool {
-	if len(buf) == 0 || buf[len(buf)-1] != '\\' {
-		return false
+// parseShellHeredocOperator parses a Bash/POSIX heredoc operator (`<<` or
+// `<<-`) starting at line[start] (where line[start:start+2] == "<<").
+// Syntax errors such as an empty delimiter at EOL or before a metacharacter
+// return ok=false, ambig=false. Ambiguous delimiters (unclosed quote, trailing
+// line continuation, ANSI-C/expansion syntax) return ambig=true.
+func parseShellHeredocOperator(line []rune, start int, interactiveComments bool) (endIdx int, hd shellHeredoc, ok bool, ambig bool) {
+	j := start + 2
+	stripTabs := false
+	if j < len(line) && line[j] == '-' {
+		stripTabs = true
+		j++
 	}
-	stack := make([]shellLexFrame, 1, 8)
-	stack[0] = shellLexFrame{kind: shellLexUnquoted, atWordStart: true}
-	inComment := false
-
-	for i := 0; i < len(buf); i++ {
-		r := buf[i]
-		top := &stack[len(stack)-1]
-		if inComment {
-			if r == '\n' || r == '\r' {
-				inComment = false
-				top.atWordStart = true
+	for j < len(line) && (line[j] == ' ' || line[j] == '\t') {
+		j++
+	}
+	if j >= len(line) {
+		return len(line) - 1, shellHeredoc{}, false, false
+	}
+	if isShellMetaChar(line[j]) || (interactiveComments && line[j] == '#') {
+		return j - 1, shellHeredoc{}, false, false
+	}
+	var delim strings.Builder
+	for j < len(line) {
+		c := line[j]
+		if c == ' ' || c == '\t' || isShellMetaChar(c) {
+			break
+		}
+		switch c {
+		case '\\':
+			if j == len(line)-1 {
+				return j, shellHeredoc{}, false, true
 			}
+			j++
+			delim.WriteRune(line[j])
+			j++
+		case '\'':
+			j++
+			closed := false
+			for j < len(line) {
+				if line[j] == '\'' {
+					j++
+					closed = true
+					break
+				}
+				delim.WriteRune(line[j])
+				j++
+			}
+			if !closed {
+				return len(line) - 1, shellHeredoc{}, false, true
+			}
+		case '"':
+			j++
+			closed := false
+			for j < len(line) {
+				if line[j] == '\\' {
+					if j == len(line)-1 {
+						return j, shellHeredoc{}, false, true
+					}
+					if line[j+1] == '"' || line[j+1] == '\\' || line[j+1] == '$' || line[j+1] == '`' {
+						j++
+						delim.WriteRune(line[j])
+						j++
+						continue
+					}
+					delim.WriteRune('\\')
+					j++
+					continue
+				}
+				if line[j] == '"' {
+					j++
+					closed = true
+					break
+				}
+				delim.WriteRune(line[j])
+				j++
+			}
+			if !closed {
+				return len(line) - 1, shellHeredoc{}, false, true
+			}
+		case '`':
+			return j, shellHeredoc{}, false, true
+		case '$':
+			if j+1 < len(line) && (line[j+1] == '\'' || line[j+1] == '"' || line[j+1] == '(' || line[j+1] == '{') {
+				return j, shellHeredoc{}, false, true
+			}
+			delim.WriteRune(c)
+			j++
+		default:
+			delim.WriteRune(c)
+			j++
+		}
+	}
+	return j - 1, shellHeredoc{delim: delim.String(), stripTabs: stripTabs}, true, false
+}
+
+// scanShellLineSegment advances l across a single newline-free line segment.
+// It returns continued=true when the line ends with an unescaped shell line
+// continuation backslash (`\<newline>`), and ambig=true when the lexical depth
+// or heredoc bounds are exceeded or an ambiguous heredoc header is encountered.
+func scanShellLineSegment(l *shellLexState, line []rune, interactiveComments, allowHeredoc bool) (continued bool, ambig bool) {
+	l.ensureInit()
+
+	for i := 0; i < len(line); i++ {
+		if l.inComment {
 			continue
 		}
+		r := line[i]
+		top := &l.stack[len(l.stack)-1]
+
 		switch top.kind {
 		case shellLexUnquoted, shellLexCmdSubst:
 			switch r {
-			case ' ', '\t', '\n', '\r':
+			case ' ', '\t':
 				top.atWordStart = true
 			case '#':
-				if top.atWordStart {
-					// Unquoted '#' at word start begins a shell comment extending
-					// to the newline; its trailing '\' is never a continuation.
-					inComment = true
+				if interactiveComments && top.atWordStart {
+					l.inComment = true
 					continue
 				}
 				top.atWordStart = false
 			case '\\':
-				if i == len(buf)-1 {
-					return true
+				if i == len(line)-1 {
+					return true, false
 				}
-				if buf[i+1] == '\r' || buf[i+1] == '\n' {
-					// `\<newline>` is stripped without introducing a word boundary.
-					i = consumeShellEscape(buf, i)
-					continue
-				}
-				i++ // escape next rune; escaped char is part of the current word
+				i++
 				top.atWordStart = false
 			case '\'':
 				top.atWordStart = false
-				stack = append(stack, shellLexFrame{kind: shellLexSingleQuote})
+				if !l.pushFrame(shellLexFrame{kind: shellLexSingleQuote}) {
+					return false, true
+				}
 			case '"':
 				top.atWordStart = false
-				stack = append(stack, shellLexFrame{kind: shellLexDoubleQuote})
+				if !l.pushFrame(shellLexFrame{kind: shellLexDoubleQuote}) {
+					return false, true
+				}
 			case '`':
 				top.atWordStart = false
-				stack = append(stack, shellLexFrame{kind: shellLexBacktick})
+				if !l.pushFrame(shellLexFrame{kind: shellLexBacktick}) {
+					return false, true
+				}
 			case '$':
 				top.atWordStart = false
-				if i+1 < len(buf) {
-					switch buf[i+1] {
+				if i+1 < len(line) {
+					switch line[i+1] {
 					case '\'':
 						i++
-						stack = append(stack, shellLexFrame{kind: shellLexAnsiCQuote})
+						if !l.pushFrame(shellLexFrame{kind: shellLexAnsiCQuote}) {
+							return false, true
+						}
 					case '"':
 						i++
-						stack = append(stack, shellLexFrame{kind: shellLexDoubleQuote})
+						if !l.pushFrame(shellLexFrame{kind: shellLexDoubleQuote}) {
+							return false, true
+						}
 					case '(':
-						i++
-						stack = append(stack, shellLexFrame{kind: shellLexCmdSubst, atWordStart: true})
+						if i+2 < len(line) && line[i+2] == '(' {
+							i += 2
+							if !l.pushFrame(shellLexFrame{kind: shellLexArith}) {
+								return false, true
+							}
+						} else {
+							i++
+							if !l.pushFrame(shellLexFrame{kind: shellLexCmdSubst, atWordStart: true}) {
+								return false, true
+							}
+						}
 					case '{':
 						i++
-						stack = append(stack, shellLexFrame{kind: shellLexParamExp})
+						if !l.pushFrame(shellLexFrame{kind: shellLexParamExp}) {
+							return false, true
+						}
 					}
 				}
+			case '<':
+				if allowHeredoc && i+1 < len(line) && line[i+1] == '<' {
+					if i+2 < len(line) && line[i+2] == '<' {
+						// Here-string `<<<`: not a heredoc.
+						i += 2
+						top.atWordStart = true
+						continue
+					}
+					nextIdx, hd, ok, hdAmbig := parseShellHeredocOperator(line, i, interactiveComments)
+					if hdAmbig {
+						return false, true
+					}
+					if ok {
+						if len(l.heredocs) >= sandboxShellMaxHeredocs {
+							return false, true
+						}
+						l.heredocs = append(l.heredocs, hd)
+					}
+					i = nextIdx
+					top.atWordStart = true
+					continue
+				}
+				top.atWordStart = true
+			case '(':
+				if top.atWordStart && i+1 < len(line) && line[i+1] == '(' {
+					i++
+					top.atWordStart = true
+					if !l.pushFrame(shellLexFrame{kind: shellLexArith, isArithCmd: true}) {
+						return false, true
+					}
+					continue
+				}
+				if top.kind == shellLexCmdSubst {
+					top.parenDepth++
+				}
+				top.atWordStart = true
+			case ')':
+				if top.kind == shellLexCmdSubst {
+					if top.parenDepth > 0 {
+						top.parenDepth--
+						top.atWordStart = true
+					} else {
+						l.stack = l.stack[:len(l.stack)-1]
+					}
+					continue
+				}
+				top.atWordStart = true
 			default:
 				if isShellMetaChar(r) {
-					if top.kind == shellLexCmdSubst {
-						if r == '(' {
-							top.parenDepth++
-							top.atWordStart = true
-							continue
-						}
-						if r == ')' {
-							if top.parenDepth > 0 {
-								top.parenDepth--
-								top.atWordStart = true
-							} else {
-								stack = stack[:len(stack)-1]
-							}
-							continue
-						}
-					}
 					top.atWordStart = true
 				} else {
 					top.atWordStart = false
 				}
 			}
 
+		case shellLexArith:
+			switch r {
+			case '\\':
+				if i == len(line)-1 {
+					return true, false
+				}
+				i++
+			case '(':
+				top.parenDepth++
+			case ')':
+				if top.parenDepth > 0 {
+					top.parenDepth--
+				} else if i+1 < len(line) && line[i+1] == ')' {
+					i++
+					l.stack = l.stack[:len(l.stack)-1]
+				} else if top.isArithCmd {
+					l.stack = l.stack[:len(l.stack)-1]
+				} else {
+					top.kind = shellLexCmdSubst
+					top.parenDepth = 0
+					top.atWordStart = true
+				}
+			case '\'':
+				if !l.pushFrame(shellLexFrame{kind: shellLexSingleQuote}) {
+					return false, true
+				}
+			case '"':
+				if !l.pushFrame(shellLexFrame{kind: shellLexDoubleQuote}) {
+					return false, true
+				}
+			case '`':
+				if !l.pushFrame(shellLexFrame{kind: shellLexBacktick}) {
+					return false, true
+				}
+			case '$':
+				if i+1 < len(line) {
+					switch line[i+1] {
+					case '\'':
+						i++
+						if !l.pushFrame(shellLexFrame{kind: shellLexAnsiCQuote}) {
+							return false, true
+						}
+					case '"':
+						i++
+						if !l.pushFrame(shellLexFrame{kind: shellLexDoubleQuote}) {
+							return false, true
+						}
+					case '(':
+						if i+2 < len(line) && line[i+2] == '(' {
+							i += 2
+							if !l.pushFrame(shellLexFrame{kind: shellLexArith}) {
+								return false, true
+							}
+						} else {
+							i++
+							if !l.pushFrame(shellLexFrame{kind: shellLexCmdSubst, atWordStart: true}) {
+								return false, true
+							}
+						}
+					case '{':
+						i++
+						if !l.pushFrame(shellLexFrame{kind: shellLexParamExp}) {
+							return false, true
+						}
+					}
+				}
+			}
+
 		case shellLexSingleQuote:
 			if r == '\'' {
-				stack = stack[:len(stack)-1]
+				l.stack = l.stack[:len(l.stack)-1]
 			}
 
 		case shellLexAnsiCQuote:
 			switch r {
 			case '\\':
-				if i == len(buf)-1 {
-					return false
+				if i == len(line)-1 {
+					return false, false
 				}
 				i++
 			case '\'':
-				stack = stack[:len(stack)-1]
+				l.stack = l.stack[:len(l.stack)-1]
 			}
 
 		case shellLexDoubleQuote:
 			switch r {
 			case '\\':
-				if i == len(buf)-1 {
-					return true
+				if i == len(line)-1 {
+					return true, false
 				}
-				i = consumeShellEscape(buf, i)
+				i++
 			case '"':
-				stack = stack[:len(stack)-1]
+				l.stack = l.stack[:len(l.stack)-1]
 			case '`':
-				stack = append(stack, shellLexFrame{kind: shellLexBacktick})
+				if !l.pushFrame(shellLexFrame{kind: shellLexBacktick}) {
+					return false, true
+				}
 			case '$':
-				if i+1 < len(buf) {
-					switch buf[i+1] {
+				if i+1 < len(line) {
+					switch line[i+1] {
 					case '(':
-						i++
-						stack = append(stack, shellLexFrame{kind: shellLexCmdSubst, atWordStart: true})
+						if i+2 < len(line) && line[i+2] == '(' {
+							i += 2
+							if !l.pushFrame(shellLexFrame{kind: shellLexArith}) {
+								return false, true
+							}
+						} else {
+							i++
+							if !l.pushFrame(shellLexFrame{kind: shellLexCmdSubst, atWordStart: true}) {
+								return false, true
+							}
+						}
 					case '{':
 						i++
-						stack = append(stack, shellLexFrame{kind: shellLexParamExpDQ})
+						if !l.pushFrame(shellLexFrame{kind: shellLexParamExpDQ}) {
+							return false, true
+						}
 					}
 				}
 			}
@@ -502,44 +1071,65 @@ func hasShellLineContinuation(buf []rune) bool {
 		case shellLexBacktick:
 			switch r {
 			case '\\':
-				if i == len(buf)-1 {
-					return true
+				if i == len(line)-1 {
+					return true, false
 				}
-				i = consumeShellEscape(buf, i)
+				i++
 			case '`':
-				stack = stack[:len(stack)-1]
+				l.stack = l.stack[:len(l.stack)-1]
 			}
 
 		case shellLexParamExp:
 			switch r {
 			case '\\':
-				if i == len(buf)-1 {
-					return true
+				if i == len(line)-1 {
+					return true, false
 				}
-				i = consumeShellEscape(buf, i)
+				i++
 			case '}':
-				stack = stack[:len(stack)-1]
+				l.stack = l.stack[:len(l.stack)-1]
 			case '\'':
-				stack = append(stack, shellLexFrame{kind: shellLexSingleQuote})
+				if !l.pushFrame(shellLexFrame{kind: shellLexSingleQuote}) {
+					return false, true
+				}
 			case '"':
-				stack = append(stack, shellLexFrame{kind: shellLexDoubleQuote})
+				if !l.pushFrame(shellLexFrame{kind: shellLexDoubleQuote}) {
+					return false, true
+				}
 			case '`':
-				stack = append(stack, shellLexFrame{kind: shellLexBacktick})
+				if !l.pushFrame(shellLexFrame{kind: shellLexBacktick}) {
+					return false, true
+				}
 			case '$':
-				if i+1 < len(buf) {
-					switch buf[i+1] {
+				if i+1 < len(line) {
+					switch line[i+1] {
 					case '\'':
 						i++
-						stack = append(stack, shellLexFrame{kind: shellLexAnsiCQuote})
+						if !l.pushFrame(shellLexFrame{kind: shellLexAnsiCQuote}) {
+							return false, true
+						}
 					case '"':
 						i++
-						stack = append(stack, shellLexFrame{kind: shellLexDoubleQuote})
+						if !l.pushFrame(shellLexFrame{kind: shellLexDoubleQuote}) {
+							return false, true
+						}
 					case '(':
-						i++
-						stack = append(stack, shellLexFrame{kind: shellLexCmdSubst, atWordStart: true})
+						if i+2 < len(line) && line[i+2] == '(' {
+							i += 2
+							if !l.pushFrame(shellLexFrame{kind: shellLexArith}) {
+								return false, true
+							}
+						} else {
+							i++
+							if !l.pushFrame(shellLexFrame{kind: shellLexCmdSubst, atWordStart: true}) {
+								return false, true
+							}
+						}
 					case '{':
 						i++
-						stack = append(stack, shellLexFrame{kind: shellLexParamExp})
+						if !l.pushFrame(shellLexFrame{kind: shellLexParamExp}) {
+							return false, true
+						}
 					}
 				}
 			}
@@ -547,28 +1137,71 @@ func hasShellLineContinuation(buf []rune) bool {
 		case shellLexParamExpDQ:
 			switch r {
 			case '\\':
-				if i == len(buf)-1 {
-					return true
+				if i == len(line)-1 {
+					return true, false
 				}
-				i = consumeShellEscape(buf, i)
+				i++
 			case '}':
-				stack = stack[:len(stack)-1]
+				l.stack = l.stack[:len(l.stack)-1]
 			case '"':
-				stack = append(stack, shellLexFrame{kind: shellLexDoubleQuote})
+				if !l.pushFrame(shellLexFrame{kind: shellLexDoubleQuote}) {
+					return false, true
+				}
 			case '`':
-				stack = append(stack, shellLexFrame{kind: shellLexBacktick})
+				if !l.pushFrame(shellLexFrame{kind: shellLexBacktick}) {
+					return false, true
+				}
 			case '$':
-				if i+1 < len(buf) {
-					switch buf[i+1] {
+				if i+1 < len(line) {
+					switch line[i+1] {
 					case '(':
-						i++
-						stack = append(stack, shellLexFrame{kind: shellLexCmdSubst, atWordStart: true})
+						if i+2 < len(line) && line[i+2] == '(' {
+							i += 2
+							if !l.pushFrame(shellLexFrame{kind: shellLexArith}) {
+								return false, true
+							}
+						} else {
+							i++
+							if !l.pushFrame(shellLexFrame{kind: shellLexCmdSubst, atWordStart: true}) {
+								return false, true
+							}
+						}
 					case '{':
 						i++
-						stack = append(stack, shellLexFrame{kind: shellLexParamExpDQ})
+						if !l.pushFrame(shellLexFrame{kind: shellLexParamExpDQ}) {
+							return false, true
+						}
 					}
 				}
 			}
+		}
+	}
+	return false, false
+}
+
+// hasShellLineContinuation reports whether buf ends with an unescaped trailing
+// backslash that Bash/POSIX shells (with interactive_comments enabled) treat as
+// a line continuation (`\<newline>`). Trailing backslashes inside comments
+// (unquoted '#' at word start), single quotes ('...'), or ANSI-C quotes ($'...')
+// are never line continuations; unescaped trailing backslashes in unquoted,
+// double-quoted, backtick, or expansion contexts are.
+func hasShellLineContinuation(buf []rune) bool {
+	if len(buf) == 0 || buf[len(buf)-1] != '\\' {
+		return false
+	}
+	var lex shellLexState
+	lex.ensureInit()
+	lines := splitShellBufLines(buf)
+	for i, line := range lines {
+		cont, ambig := scanShellLineSegment(&lex, line, true, false)
+		if ambig {
+			return false
+		}
+		if i == len(lines)-1 {
+			return cont
+		}
+		if !cont {
+			lex.finishNonContinuedLine()
 		}
 	}
 	return false
@@ -578,31 +1211,26 @@ func (s *sandboxShellLineState) submitLine() string {
 	if s.indeterminate {
 		return sandboxShellIndeterminateDenyMsg
 	}
-	full := s.effectiveRunes()
-	if _, hit := sandboxShellFloor(string(full)); hit {
+	if s.checkSafetyFloor() {
 		return sandboxShellFloorDenyMsg
 	}
-	if len(s.continued) > 0 {
-		if _, hit := sandboxShellFloor(string(s.buf)); hit {
+	lines := splitShellBufLines(s.buf)
+	for i, line := range lines {
+		if i > 0 && s.checkTracksWithBuf(line) {
+			return sandboxShellFloorDenyMsg
+		}
+		if !s.trackComments.submitSingleLine(line, true, true) {
+			return sandboxShellIndeterminateDenyMsg
+		}
+		if !s.trackNoComments.submitSingleLine(line, false, true) {
+			return sandboxShellIndeterminateDenyMsg
+		}
+		if s.checkTracksWithBuf(nil) {
 			return sandboxShellFloorDenyMsg
 		}
 	}
-	// Preserve genuine shell backslash line continuations outside the editable
-	// line buffer so commands split across `\<Enter>` stay joined for safety
-	// checks and cannot be cleared by current-line edits, while never retaining
-	// trailing backslashes from comments, single quotes, or ANSI-C quotes.
-	if len(s.buf) > 0 && s.buf[len(s.buf)-1] == '\\' && hasShellLineContinuation(full) {
-		s.continued = append(s.continued, s.buf[:len(s.buf)-1]...)
-		s.buf = nil
-		s.cursor = 0
-		s.hasPastedNewline = false
-		if _, hit := sandboxShellFloor(s.effectiveCommand()); hit {
-			return sandboxShellFloorDenyMsg
-		}
-		return ""
-	}
-	s.continued = nil
 	s.buf = nil
+	s.bufBytes = 0
 	s.cursor = 0
 	s.hasPastedNewline = false
 	return ""
@@ -612,7 +1240,8 @@ func (s *sandboxShellLineState) insertRune(r rune) string {
 	if s.indeterminate {
 		return sandboxShellIndeterminateDenyMsg
 	}
-	if s.pendingLen() >= sandboxShellMaxPendingRunes {
+	rLen := utf8.RuneLen(r)
+	if s.pendingLen() >= sandboxShellMaxPendingRunes || s.maxTrackPendingBytes()+s.bufBytes+rLen > maxSandboxShellTrackBytes {
 		return sandboxShellIndeterminateDenyMsg
 	}
 	if s.cursor == len(s.buf) {
@@ -622,6 +1251,7 @@ func (s *sandboxShellLineState) insertRune(r rune) string {
 		copy(s.buf[s.cursor+1:], s.buf[s.cursor:])
 		s.buf[s.cursor] = r
 	}
+	s.bufBytes += rLen
 	s.cursor++
 	return ""
 }
@@ -631,6 +1261,7 @@ func (s *sandboxShellLineState) backspace() string {
 		return sandboxShellIndeterminateDenyMsg
 	}
 	if s.cursor > 0 {
+		s.bufBytes -= utf8.RuneLen(s.buf[s.cursor-1])
 		s.buf = append(s.buf[:s.cursor-1], s.buf[s.cursor:]...)
 		s.cursor--
 	}
@@ -642,14 +1273,17 @@ func (s *sandboxShellLineState) deleteChar() string {
 		return sandboxShellIndeterminateDenyMsg
 	}
 	if s.cursor < len(s.buf) {
+		s.bufBytes -= utf8.RuneLen(s.buf[s.cursor])
 		s.buf = append(s.buf[:s.cursor], s.buf[s.cursor+1:]...)
 	}
 	return ""
 }
 
 func (s *sandboxShellLineState) resetInterrupt() {
-	s.continued = nil
+	s.trackComments.reset()
+	s.trackNoComments.reset()
 	s.buf = nil
+	s.bufBytes = 0
 	s.cursor = 0
 	s.hasPastedNewline = false
 	s.indeterminate = false
@@ -899,7 +1533,7 @@ func applySandboxShellBytes(s *sandboxShellLineState, data []byte) string {
 				// single continuation while Unix PTY ICRNL splits it into two
 				// newlines.
 				if b == '\r' && i+1 < len(data) && data[i+1] == '\n' {
-					if len(s.buf) > 0 && s.buf[len(s.buf)-1] == '\\' && hasShellLineContinuation(s.effectiveRunes()) {
+					if len(s.buf) > 0 && s.buf[len(s.buf)-1] == '\\' && s.hasLineContinuationOnAnyTrack() {
 						return sandboxShellUncheckableEditMsg
 					}
 				}
@@ -912,7 +1546,7 @@ func applySandboxShellBytes(s *sandboxShellLineState, data []byte) string {
 					return sandboxShellUncheckableEditMsg
 				}
 				if !s.indeterminate {
-					if _, hit := sandboxShellFloor(s.effectiveCommand()); hit {
+					if s.checkSafetyFloor() {
 						return sandboxShellFloorDenyMsg
 					}
 				}
@@ -934,7 +1568,7 @@ func applySandboxShellBytes(s *sandboxShellLineState, data []byte) string {
 				if !s.canEdit() {
 					return sandboxShellUncheckableEditMsg
 				}
-				if s.pendingLen() == 0 {
+				if !s.hasPendingState() {
 					// EOF on empty line.
 				} else if s.cursor < len(s.buf) {
 					s.deleteChar()
@@ -970,6 +1604,7 @@ func applySandboxShellBytes(s *sandboxShellLineState, data []byte) string {
 					return sandboxShellUncheckableEditMsg
 				}
 				s.buf = s.buf[:s.cursor]
+				s.bufBytes = utf8RunesByteLen(s.buf)
 				i++
 			case 0x0c: // Ctrl-L (redraw screen)
 				if s.indeterminate {
@@ -979,7 +1614,7 @@ func applySandboxShellBytes(s *sandboxShellLineState, data []byte) string {
 					return sandboxShellUncheckableEditMsg
 				}
 				i++
-			case 0x15: // Ctrl-U (clear current editable line only at EOL; leaves continued prefix intact)
+			case 0x15: // Ctrl-U (clear current editable line only at EOL; leaves continued/open-quote tracks intact)
 				if s.indeterminate {
 					return sandboxShellIndeterminateDenyMsg
 				}
@@ -990,6 +1625,7 @@ func applySandboxShellBytes(s *sandboxShellLineState, data []byte) string {
 					return sandboxShellUncheckableEditMsg
 				}
 				s.buf = nil
+				s.bufBytes = 0
 				s.cursor = 0
 				i++
 			case 0x1a: // Ctrl-Z (suspend; allowed only on empty line)
@@ -999,7 +1635,7 @@ func applySandboxShellBytes(s *sandboxShellLineState, data []byte) string {
 				if !s.canEdit() {
 					return sandboxShellUncheckableEditMsg
 				}
-				if s.pendingLen() != 0 {
+				if s.hasPendingState() {
 					return sandboxShellUncheckableEditMsg
 				}
 				i++
@@ -1092,7 +1728,7 @@ func applySandboxShellNamedKey(s *sandboxShellLineState, rawKey string) string {
 		return s.submitLine()
 	case "ctrl+c":
 		if !s.indeterminate {
-			if _, hit := sandboxShellFloor(s.effectiveCommand()); hit {
+			if s.checkSafetyFloor() {
 				return sandboxShellFloorDenyMsg
 			}
 		}
@@ -1102,7 +1738,7 @@ func applySandboxShellNamedKey(s *sandboxShellLineState, rawKey string) string {
 		if s.indeterminate {
 			return sandboxShellIndeterminateDenyMsg
 		}
-		if s.pendingLen() == 0 {
+		if !s.hasPendingState() {
 			return ""
 		}
 		if !s.canEdit() {
@@ -1117,7 +1753,7 @@ func applySandboxShellNamedKey(s *sandboxShellLineState, rawKey string) string {
 		if s.indeterminate {
 			return sandboxShellIndeterminateDenyMsg
 		}
-		if s.pendingLen() != 0 {
+		if s.hasPendingState() {
 			return sandboxShellUncheckableEditMsg
 		}
 		return ""
@@ -1158,6 +1794,7 @@ func applySandboxShellNamedKey(s *sandboxShellLineState, rawKey string) string {
 			return sandboxShellUncheckableEditMsg
 		}
 		s.buf = nil
+		s.bufBytes = 0
 		s.cursor = 0
 		return ""
 	case "ctrl+k":
@@ -1168,6 +1805,7 @@ func applySandboxShellNamedKey(s *sandboxShellLineState, rawKey string) string {
 			return sandboxShellUncheckableEditMsg
 		}
 		s.buf = s.buf[:s.cursor]
+		s.bufBytes = utf8RunesByteLen(s.buf)
 		return ""
 	case "left":
 		if s.indeterminate {
@@ -1254,13 +1892,8 @@ func evalSandboxShellSend(cur sandboxShellLineState, a sandboxShellSendArgs) (sa
 			return cur, msg
 		}
 	}
-	if _, hit := sandboxShellFloor(next.effectiveCommand()); hit {
+	if next.checkSafetyFloor() {
 		return cur, sandboxShellFloorDenyMsg
-	}
-	if len(next.continued) > 0 {
-		if _, hit := sandboxShellFloor(string(next.buf)); hit {
-			return cur, sandboxShellFloorDenyMsg
-		}
 	}
 	return next, ""
 }
