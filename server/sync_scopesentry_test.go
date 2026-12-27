@@ -83,9 +83,11 @@ func TestMCPGateKeyAndScopeSentrySkillAlignment(t *testing.T) {
 	}
 }
 
-// A project target the scope parser rejects must be reported to the operator,
-// and the valid targets of the same project must still be stored.
-func TestSyncSSRunReportsRejectedProjectTargets(t *testing.T) {
+// runScopeSentryProjectSync syncs one project with the given targets from a fake
+// ScopeSentry server and returns the reported warnings and errors, and how many
+// scope rules the company has afterwards.
+func runScopeSentryProjectSync(t *testing.T, company, target string) (warnings, errs []string, stored int) {
+	t.Helper()
 	skipWithoutDSN(t)
 	t.Setenv(mcphttp.AllowLocalTargetsEnv, "1")
 	m, err := NewManager(t.TempDir(), "")
@@ -94,13 +96,7 @@ func TestSyncSSRunReportsRejectedProjectTargets(t *testing.T) {
 	}
 	t.Cleanup(func() { m.Close() })
 
-	const company = "scopesentry rejected targets"
-	var target strings.Builder
-	target.WriteString("rejected-targets.example\n")
-	for i := range maxScopeWarnings + 2 {
-		fmt.Fprintf(&target, "10.0.%d.1-10.0.%d.254\n", i, i)
-	}
-	project, _ := json.Marshal(map[string]string{"name": company, "target": target.String()})
+	project, _ := json.Marshal(map[string]string{"name": company, "target": target})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			ID     int    `json:"id"`
@@ -164,21 +160,47 @@ func TestSyncSSRunReportsRejectedProjectTargets(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 		t.Fatal(err)
 	}
-	if len(out.Errors) != 0 || len(out.Warnings) != maxScopeWarnings+1 {
-		t.Fatalf("got %d warnings and errors %v, want %d warnings: %v", len(out.Warnings), out.Errors, maxScopeWarnings+1, out.Warnings)
-	}
-	if !strings.Contains(out.Warnings[0], company) || !strings.Contains(out.Warnings[0], "10.0.0.1-10.0.0.254") {
-		t.Errorf("warning %q does not name the company and the rejected target", out.Warnings[0])
-	}
-	if last := out.Warnings[maxScopeWarnings]; !strings.Contains(last, "2 more") {
-		t.Errorf("last warning %q does not count the targets left out", last)
-	}
-	var stored int
 	if err := m.pg.QueryRow(`SELECT count(*) FROM company_scope s JOIN companies c ON c.id=s.company_id
-WHERE c.name=$1 AND s.domain='rejected-targets.example'`, company).Scan(&stored); err != nil {
+WHERE c.name=$1`, company).Scan(&stored); err != nil {
 		t.Fatal(err)
 	}
+	return out.Warnings, out.Errors, stored
+}
+
+// A project target the scope parser rejects must be reported to the operator,
+// and the valid targets of the same project must still be stored.
+func TestSyncSSRunReportsRejectedProjectTargets(t *testing.T) {
+	const company = "scopesentry rejected targets"
+	var target strings.Builder
+	target.WriteString("rejected-targets.example\n")
+	for i := range maxScopeWarnings + 2 {
+		fmt.Fprintf(&target, "10.0.%d.1-10.0.%d.254\n", i, i)
+	}
+	warnings, errs, stored := runScopeSentryProjectSync(t, company, target.String())
+	if len(errs) != 0 || len(warnings) != maxScopeWarnings+1 {
+		t.Fatalf("got %d warnings and errors %v, want %d warnings: %v", len(warnings), errs, maxScopeWarnings+1, warnings)
+	}
+	if !strings.Contains(warnings[0], company) || !strings.Contains(warnings[0], "10.0.0.1-10.0.0.254") {
+		t.Errorf("warning %q does not name the project and the rejected target", warnings[0])
+	}
+	if last := warnings[maxScopeWarnings]; !strings.Contains(last, "2 more") {
+		t.Errorf("last warning %q does not count the targets left out", last)
+	}
 	if stored != 1 {
-		t.Errorf("valid target stored %d times, want 1", stored)
+		t.Errorf("stored %d scope rules, want the valid target only", stored)
+	}
+}
+
+// One oversized target aborts the whole scope write, so the sync must report an
+// error for the project instead of one rejected target.
+func TestSyncSSRunReportsFailedProjectScope(t *testing.T) {
+	const company = "scopesentry failed scope"
+	warnings, errs, stored := runScopeSentryProjectSync(t, company,
+		"failed-scope.example\n"+strings.Repeat("a", db.MaxCompanyScopeRawRunes+1))
+	if len(errs) != 1 || !strings.Contains(errs[0], company) || !strings.Contains(errs[0], "no target was added") {
+		t.Errorf("errors %v, want one that says no target of the project was added", errs)
+	}
+	if len(warnings) != 0 || stored != 0 {
+		t.Errorf("warnings %v and %d stored rules, want none", warnings, stored)
 	}
 }

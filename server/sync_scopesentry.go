@@ -26,7 +26,7 @@ const (
 	scopeSentryMCPName = "ScopeSentry"
 	syncMaxPerType     = 5000 // per-target per-type ingestion guard cap
 	syncDefaultPage    = 100
-	maxScopeWarnings   = 20 // rejected project targets listed per company; the rest are counted
+	maxScopeWarnings   = 20 // rejected project targets listed per project; the rest are counted
 )
 
 // findMCPByName returns the best matching MCP server row for name (case-insensitive),
@@ -312,13 +312,20 @@ func (s *Server) syncSSRun(w http.ResponseWriter, r *http.Request) {
 						if len(roots) > 0 {
 							// Imported from ScopeSentry, not entered by the operator:
 							// attributes assets but grants no sandbox egress.
-							_, _, _, rejected := cs.AddScope(cid, roots, "scopesentry:"+name, false)
+							inputs := make([]db.ScopeInput, len(roots))
+							for i, root := range roots {
+								inputs[i].Value = root
+							}
+							_, _, _, rejected, serr := cs.AddScopeInputsChecked(cid, inputs, "scopesentry:"+name, false)
+							if serr != nil {
+								errs = append(errs, fmt.Sprintf("project %s: no target was added to the company scope: %v", name, serr))
+							}
 							for i, reason := range rejected {
 								if i == maxScopeWarnings {
-									warnings = append(warnings, fmt.Sprintf("company %s: %d more targets not added to the scope", name, len(rejected)-i))
+									warnings = append(warnings, fmt.Sprintf("project %s: %d more targets rejected from the company scope", name, len(rejected)-i))
 									break
 								}
-								warnings = append(warnings, fmt.Sprintf("company %s: target not added to the scope: %s", name, reason))
+								warnings = append(warnings, fmt.Sprintf("project %s: target rejected from the company scope: %s", name, reason))
 							}
 						}
 					}
