@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -886,12 +887,18 @@ func fileSizeIfPresent(path string) (int64, error) {
 	return fi.Size(), nil
 }
 
-// loadFullExchangeWithin checks blob and legacy file sizes before reading them
-// when maxBytes >= 0, returning tooLarge=true without loading oversized bodies.
+func exceedsLimit(limit, a, b int64) bool {
+	return limit < 0 || a > limit || b > limit-a
+}
+
+// loadFullExchangeWithin checks inline lengths, blob sizes, and legacy file
+// sizes before loading bodies when maxBytes >= 0, returning tooLarge=true
+// without allocating oversized bodies.
 func (t *Traffic) loadFullExchangeWithin(id, legacyPath string, maxBytes int64) (reqHead string, reqBody []byte, respHead string, respBody []byte, tooLarge bool, err error) {
 	var reqBlob, respBlob sql.NullString
-	err = t.db.QueryRow(`SELECT req_head,req_body,req_blob,resp_head,resp_body,resp_blob
-FROM exchange_bodies WHERE id=?`, id).Scan(&reqHead, &reqBody, &reqBlob, &respHead, &respBody, &respBlob)
+	var reqInlineLen, respInlineLen int64
+	err = t.db.QueryRow(`SELECT req_head,COALESCE(LENGTH(req_body),0),req_blob,resp_head,COALESCE(LENGTH(resp_body),0),resp_blob
+FROM exchange_bodies WHERE id=?`, id).Scan(&reqHead, &reqInlineLen, &reqBlob, &respHead, &respInlineLen, &respBlob)
 	if errors.Is(err, sql.ErrNoRows) && strings.TrimSpace(legacyPath) != "" {
 		reqPath := filepath.Join(t.dir, legacyPath, "request.http")
 		respPath := filepath.Join(t.dir, legacyPath, "response.http")
@@ -904,7 +911,8 @@ FROM exchange_bodies WHERE id=?`, id).Scan(&reqHead, &reqBody, &reqBlob, &respHe
 			if statErr != nil {
 				return "", nil, "", nil, false, statErr
 			}
-			if reqSize+respSize > maxBytes+8 {
+			const legacyFrameAllowance = int64(8)
+			if maxBytes < math.MaxInt64-legacyFrameAllowance && exceedsLimit(maxBytes+legacyFrameAllowance, reqSize, respSize) {
 				return "", nil, "", nil, true, nil
 			}
 		}
@@ -924,7 +932,7 @@ FROM exchange_bodies WHERE id=?`, id).Scan(&reqHead, &reqBody, &reqBlob, &respHe
 		return "", nil, "", nil, false, err
 	}
 	var reqPath, respPath string
-	var reqSize, respSize int64 = int64(len(reqBody)), int64(len(respBody))
+	reqSize, respSize := reqInlineLen, respInlineLen
 	if reqBlob.Valid && reqBlob.String != "" {
 		reqPath, err = t.blobPath(reqBlob.String)
 		if err != nil {
@@ -951,18 +959,29 @@ FROM exchange_bodies WHERE id=?`, id).Scan(&reqHead, &reqBody, &reqBlob, &respHe
 			respSize = fi.Size()
 		}
 	}
-	if maxBytes >= 0 && int64(len(reqHead))+int64(len(respHead))+reqSize+respSize > maxBytes {
-		return "", nil, "", nil, true, nil
+	if maxBytes >= 0 {
+		bodyBudget := maxBytes - int64(len(reqHead)) - int64(len(respHead))
+		if exceedsLimit(bodyBudget, reqSize, respSize) || exceedsLimit(bodyBudget, reqInlineLen, respInlineLen) {
+			return "", nil, "", nil, true, nil
+		}
 	}
 	if reqPath != "" {
 		reqBody, err = os.ReadFile(reqPath)
 		if err != nil {
 			return "", nil, "", nil, false, err
 		}
+	} else if reqInlineLen > 0 {
+		if err = t.db.QueryRow(`SELECT req_body FROM exchange_bodies WHERE id=?`, id).Scan(&reqBody); err != nil {
+			return "", nil, "", nil, false, err
+		}
 	}
 	if respPath != "" {
 		respBody, err = os.ReadFile(respPath)
 		if err != nil {
+			return "", nil, "", nil, false, err
+		}
+	} else if respInlineLen > 0 {
+		if err = t.db.QueryRow(`SELECT resp_body FROM exchange_bodies WHERE id=?`, id).Scan(&respBody); err != nil {
 			return "", nil, "", nil, false, err
 		}
 	}
