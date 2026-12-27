@@ -59,13 +59,16 @@ func (s *ExplorationStore) StalledIntents(ctx context.Context, current int64) (i
 // EndedIntent is one finished intent as StalledIntents sees it.
 type EndedIntent struct {
 	Payload json.RawMessage
+	Anchors []int64
 	Gained  bool // it made progress (intentGain)
 }
 
 // EndedIntents returns the last 100 finished intents that count for StalledIntents,
 // newest first, for a caller that counts only some of them.
 func (s *ExplorationStore) EndedIntents(ctx context.Context, current int64) ([]EndedIntent, error) {
-	rows, err := s.db.QueryContext(ctx, endedIntents+`SELECT n.payload, s.gain FROM scored s JOIN exploration_nodes n ON n.id=s.id
+	rows, err := s.db.QueryContext(ctx, endedIntents+`SELECT n.payload, s.gain,
+COALESCE((SELECT json_agg(ea.asset_id ORDER BY ea.asset_id) FROM exploration_anchors ea WHERE ea.node_id=s.id), '[]'::json)::text
+FROM scored s JOIN exploration_nodes n ON n.id=s.id
 WHERE s.gain OR NOT s.cut ORDER BY s.ended_at DESC NULLS LAST, s.id DESC LIMIT 100`,
 		s.expID, current, IntentBlockedLLMQuota, FactSubtypeAutoCheckpoint)
 	if err != nil {
@@ -75,8 +78,14 @@ WHERE s.gain OR NOT s.cut ORDER BY s.ended_at DESC NULLS LAST, s.id DESC LIMIT 1
 	var out []EndedIntent
 	for rows.Next() {
 		var in EndedIntent
-		if err := rows.Scan(&in.Payload, &in.Gained); err != nil {
+		var anchorsJSON string
+		if err := rows.Scan(&in.Payload, &in.Gained, &anchorsJSON); err != nil {
 			return nil, err
+		}
+		if anchorsJSON != "" && anchorsJSON != "[]" {
+			if err := json.Unmarshal([]byte(anchorsJSON), &in.Anchors); err != nil {
+				return nil, err
+			}
 		}
 		out = append(out, in)
 	}
