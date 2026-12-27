@@ -124,7 +124,14 @@ func markdownBody(m Message, maxBytes int) (string, int) {
 		// A single message is sent even if oversized (with final truncation as
 		// the backstop): partial information about one vulnerability is better
 		// than sending nothing at all.
-		return TruncateBytes(b.String(), maxBytes), 1
+		// The backlink is built from the admin-configured public_base_url, is
+		// not untrusted content, and must be a clickable link, so it is emitted
+		// as-is.
+		footer := ""
+		if u := m.Items[0].DetailURL; u != "" {
+			footer = fmt.Sprintf("[View details](%s)\n", u)
+		}
+		return markdownFit(b.String(), footer, maxBytes), 1
 	}
 
 	footer := ""
@@ -143,8 +150,26 @@ func markdownBody(m Message, maxBytes int) (string, int) {
 	for i, it := range items {
 		writeItem(&b, it, fmt.Sprintf("%d. ", i+1), false, m.limits())
 	}
-	b.WriteString(footer)
-	return TruncateBytes(b.String(), maxBytes), kept
+	return markdownFit(b.String(), footer, maxBytes), kept
+}
+
+// markdownFit cuts body so that body+footer fits maxBytes, then appends footer,
+// so a long body never costs the message its link. A footer that would crowd out
+// the message header is omitted. maxBytes<=0 means unlimited.
+func markdownFit(body, footer string, maxBytes int) string {
+	if maxBytes <= 0 || len(body)+len(footer) <= maxBytes {
+		return body + footer
+	}
+	if footer == "" {
+		return TruncateBytes(body, maxBytes)
+	}
+	// The cut can remove the newline that ends the body.
+	footer = "\n" + strings.TrimPrefix(footer, "\n")
+	budget := maxBytes - len(footer)
+	if budget < markdownReservedBytes {
+		return TruncateBytes(body, maxBytes)
+	}
+	return TruncateBytes(body, budget) + footer
 }
 
 // markdownBatchIntro renders the opening of a digest message: time window, item
@@ -190,13 +215,11 @@ func markdownBatchIntro(m Message, items []Item, total int) string {
 // writeItem renders a single vulnerability item.
 //
 // prefix is the sequence number in a digest list; single=true renders the full
-// version (with summary and backlink), while the digest list renders only a
-// one-line summary — otherwise a 50-item digest becomes a long document.
+// version (with summary), while the digest list renders only a one-line
+// summary — otherwise a 50-item digest becomes a long document.
 //
 // All content from outside (title/class/assets/summary) goes through
-// markdownText: single-lining + escaping. The backlink is built from the
-// admin-configured public_base_url, is not untrusted content, and must be a
-// clickable link, so it is emitted as-is.
+// markdownText: single-lining + escaping.
 func writeItem(b *strings.Builder, it Item, prefix string, single bool, lim Limits) {
 	line := fmt.Sprintf("%s**%s**", prefix, withSeverityEscaped("%s · %s", it.Severity, markdownText(it.Title(), 0), markdownLabel))
 	if !single {
@@ -230,8 +253,5 @@ func writeItem(b *strings.Builder, it Item, prefix string, single bool, lim Limi
 		if s := markdownText(it.Summary, lim.SummaryRunes); s != "" {
 			fmt.Fprintf(b, "**Summary**: %s\n", s)
 		}
-	}
-	if it.DetailURL != "" {
-		fmt.Fprintf(b, "[View details](%s)\n", it.DetailURL)
 	}
 }
