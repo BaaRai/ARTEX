@@ -724,6 +724,27 @@ func TestRequestReassessmentCarriedNewAssetReopensCellsPG(t *testing.T) {
 	}
 }
 
+func TestLatestReassessmentPlanCorruptJSONReturnsErrorPG(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	task, err := d.CreateTaskWithOptions("reassessment corrupt plan", "corrupt settings must not look empty", TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	key := reassessmentPlanKey(task.ID)
+	if _, err := d.Exec(`INSERT INTO settings(key,value) VALUES($1,'{not-json') ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value`, key); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM settings WHERE key=$1`, key) })
+	if plan, err := d.Assets().LatestReassessmentPlan(task.ID); err == nil || plan != nil {
+		t.Fatalf("corrupt plan returned plan=%+v err=%v, want decode error", plan, err)
+	}
+}
+
 func TestTaskDeletionRemovesReassessmentPlanPG(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {

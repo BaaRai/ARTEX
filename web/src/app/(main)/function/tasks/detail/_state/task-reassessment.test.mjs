@@ -101,3 +101,32 @@ test("only the latest of concurrent POSTs applies its result and clears busy", a
   assert.equal(state.plan.requested_at, "second");
   assert.equal(state.busy, false);
 });
+
+test("GET failures surface an error and do not look like an empty plan", async () => {
+  const { state, coordinator } = makeCoordinator();
+  coordinator.beginTask("task-1");
+  await coordinator.load("task-1", async () => {
+    throw new Error("plan read failed");
+  });
+  assert.equal(state.plan, null);
+  assert.equal(state.err, "plan read failed");
+
+  await coordinator.load("task-1", async () => plan("loaded"));
+  assert.equal(state.plan.requested_at, "loaded");
+  assert.equal(state.err, "");
+});
+
+test("a failed refresh keeps the loaded plan and shows the error", async () => {
+  const { state, coordinator } = makeCoordinator();
+  coordinator.beginTask("task-1");
+  await coordinator.load("task-1", async () => plan("prior"));
+  await coordinator.load("task-1", async () => {
+    throw new Error("refresh failed");
+  });
+  assert.equal(state.plan.requested_at, "prior");
+  assert.equal(state.err, "refresh failed");
+
+  await coordinator.load("task-1", async () => plan("recovered"));
+  assert.equal(state.plan.requested_at, "recovered");
+  assert.equal(state.err, "");
+});

@@ -110,7 +110,7 @@ func (s *AssetStore) LatestReassessmentPlan(taskID int64) (*ReassessmentPlan, er
 	}
 	var plan ReassessmentPlan
 	if err := json.Unmarshal([]byte(raw), &plan); err != nil {
-		return &ReassessmentPlan{TaskID: taskID, Items: []ReassessmentItem{}}, nil
+		return nil, fmt.Errorf("decode reassessment plan for task %d: %w", taskID, err)
 	}
 	if plan.Items == nil {
 		plan.Items = []ReassessmentItem{}

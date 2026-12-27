@@ -86,9 +86,8 @@ export function TaskReassessmentCard({ taskId }: { taskId: string }) {
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
         {err ? <p className="text-xs text-red-500">{err}</p> : null}
-        {!hasPlan ? (
-          <p className="text-muted-foreground text-xs">{t("No reassessment requested yet.")}</p>
-        ) : (
+        {!hasPlan && !err && <p className="text-muted-foreground text-xs">{t("No reassessment requested yet.")}</p>}
+        {hasPlan && (
           <>
             <div className="text-muted-foreground flex flex-wrap items-center gap-2 text-xs">
               <span>{t("Last requested {time}", { time: formatShortDateTime(plan.requested_at) })}</span>

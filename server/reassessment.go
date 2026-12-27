@@ -56,8 +56,20 @@ func (s *Server) requestTaskReassessment(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var req taskReassessmentRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+	dec := json.NewDecoder(r.Body)
+	if err := dec.Decode(&req); err != nil && !errors.Is(err, io.EOF) {
 		writeErr(w, 400, "bad json: "+err.Error())
+		return
+	}
+	// Only one JSON value is a request. Reject trailing non-whitespace tokens
+	// before any task operation or plan write; an empty body stays valid.
+	var trailing any
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		if err == nil {
+			writeErr(w, 400, "bad json: multiple JSON values")
+		} else {
+			writeErr(w, 400, "bad json: "+err.Error())
+		}
 		return
 	}
 	if req.Limit < 0 || req.Limit > db.MaxReassessmentLimit {

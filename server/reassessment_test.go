@@ -91,7 +91,19 @@ func TestTaskReassessmentAPIPG(t *testing.T) {
 	if resp := request("POST", "/api/tasks/"+created.ID+"/reassessment", `{"reason":"`+strings.Repeat("x", db.MaxReassessmentReason+1)+`"}`); resp.Code != http.StatusBadRequest {
 		t.Fatalf("long reason status = %d, want 400: %s", resp.Code, resp.Body.String())
 	}
-
+	for _, body := range []string{`{"limit":1} junk`, `{"limit":1} {"limit":2}`} {
+		resp := request("POST", "/api/tasks/"+created.ID+"/reassessment", body)
+		if resp.Code != http.StatusBadRequest {
+			t.Fatalf("trailing JSON %q status = %d, want 400: %s", body, resp.Code, resp.Body.String())
+		}
+		var count int
+		if err := s.m.PG().QueryRow(`SELECT COUNT(*) FROM settings WHERE key=$1`, "reassessment.plan."+fmt.Sprint(taskID)).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 0 {
+			t.Fatalf("trailing JSON %q persisted %d plan row(s) for this task", body, count)
+		}
+	}
 	resp = request("POST", "/api/tasks/"+created.ID+"/reassessment", `{"reason":"operator review","limit":5}`)
 	if resp.Code != http.StatusOK {
 		t.Fatalf("POST reassessment status = %d: %s", resp.Code, resp.Body.String())

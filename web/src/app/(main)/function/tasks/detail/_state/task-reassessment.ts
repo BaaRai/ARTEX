@@ -35,11 +35,17 @@ export function createReassessmentCoordinator(sink: ReassessmentCoordinatorSink)
       const gen = ++requestGen;
       return fetchPlan()
         .then((next) => {
-          if (activeTaskId === taskId && requestGen === gen) sink.setPlan(next);
+          if (activeTaskId === taskId && requestGen === gen) {
+            sink.setErr("");
+            sink.setPlan(next);
+          }
         })
-        .catch(() => {
-          // Degrade gracefully: an unavailable asset store or transient failure
-          // leaves the card empty until the next poll or manual request.
+        .catch((e) => {
+          // Keep any previously loaded plan, but never present a failed GET as
+          // a successful empty response. A later successful poll clears this.
+          if (activeTaskId === taskId && requestGen === gen) {
+            sink.setErr((e as Error).message || "Could not load reassessment plan.");
+          }
         });
     },
     request(taskId, postPlan) {
