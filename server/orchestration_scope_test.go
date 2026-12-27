@@ -335,3 +335,91 @@ func TestDelegateToTaskEnforcesCallerTaskScopePG(t *testing.T) {
 		}
 	}
 }
+
+func TestSeedTaskCredentialDomainFilterMigrationPG(t *testing.T) {
+	s, _, _ := trafficEvidenceServer(t)
+	pg := s.m.pg
+	const flag = "task_credential_domain_filter_v1"
+
+	for _, key := range []string{"list_task_credentials", "save_task_credential"} {
+		old, err := pg.GetTool(key)
+		if err != nil || old == nil {
+			t.Fatalf("missing seeded tool %s: %v", key, err)
+		}
+		orig := old
+		t.Cleanup(func() {
+			bindings, _ := json.Marshal(orig.Agents)
+			_ = pg.UpdateTool(key, orig.Description, orig.Schema, bindings, orig.Enabled)
+		})
+	}
+	t.Cleanup(func() { _ = pg.SetSetting(flag, "true") })
+
+	// 1. Legacy rows with unchanged legacy descriptions and parameterless list schema:
+	// migration adds optional domain property and updates descriptions while preserving bindings/enabled.
+	legacyListSchema := json.RawMessage(`{"type":"object","properties":{}}`)
+	saveRow, _ := pg.GetTool("save_task_credential")
+	if err := pg.UpdateTool("list_task_credentials", oldListTaskCredentialsDescription, legacyListSchema, json.RawMessage(`["custom-worker"]`), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := pg.UpdateTool("save_task_credential", oldSaveTaskCredentialDescription, saveRow.Schema, json.RawMessage(`["custom-saver"]`), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := pg.SetSetting(flag, "false"); err != nil {
+		t.Fatal(err)
+	}
+
+	s.seedTaskCredentialDomainFilter()
+
+	migratedList, err := pg.GetTool("list_task_credentials")
+	if err != nil || migratedList == nil {
+		t.Fatal(err)
+	}
+	if migratedList.Enabled || len(migratedList.Agents) != 1 || migratedList.Agents[0] != "custom-worker" {
+		t.Fatalf("migration altered list_task_credentials bindings/enabled: enabled=%v agents=%v", migratedList.Enabled, migratedList.Agents)
+	}
+	if !strings.Contains(migratedList.Description, "DOMAIN-BINDING RULE") {
+		t.Fatalf("list_task_credentials legacy description was not upgraded: %q", migratedList.Description)
+	}
+	var listSchema map[string]any
+	if err := json.Unmarshal(migratedList.Schema, &listSchema); err != nil {
+		t.Fatal(err)
+	}
+	props, _ := listSchema["properties"].(map[string]any)
+	if _, ok := props["domain"]; !ok {
+		t.Fatalf("list_task_credentials schema missing domain property after migration: %s", string(migratedList.Schema))
+	}
+
+	migratedSave, err := pg.GetTool("save_task_credential")
+	if err != nil || migratedSave == nil {
+		t.Fatal(err)
+	}
+	if migratedSave.Enabled || len(migratedSave.Agents) != 1 || migratedSave.Agents[0] != "custom-saver" {
+		t.Fatalf("migration altered save_task_credential bindings/enabled: enabled=%v agents=%v", migratedSave.Enabled, migratedSave.Agents)
+	}
+	if !strings.Contains(migratedSave.Description, "operator-provided passwords cannot be overwritten") {
+		t.Fatalf("save_task_credential legacy description was not upgraded: %q", migratedSave.Description)
+	}
+
+	// 2. Operator-edited descriptions and custom domain schema survive a re-run.
+	customSchema := json.RawMessage(`{"type":"object","properties":{"domain":{"type":"string","description":"OPERATOR DOMAIN DESC"}}}`)
+	if err := pg.UpdateTool("list_task_credentials", "OPERATOR LIST DESC", customSchema, json.RawMessage(`["custom-worker"]`), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := pg.UpdateTool("save_task_credential", "OPERATOR SAVE DESC", saveRow.Schema, json.RawMessage(`["custom-saver"]`), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := pg.SetSetting(flag, "false"); err != nil {
+		t.Fatal(err)
+	}
+
+	s.seedTaskCredentialDomainFilter()
+
+	editedList, _ := pg.GetTool("list_task_credentials")
+	editedSave, _ := pg.GetTool("save_task_credential")
+	if editedList.Description != "OPERATOR LIST DESC" || !strings.Contains(string(editedList.Schema), "OPERATOR DOMAIN DESC") {
+		t.Fatalf("migration overwrote operator list_task_credentials edits: desc=%q schema=%s", editedList.Description, string(editedList.Schema))
+	}
+	if editedSave.Description != "OPERATOR SAVE DESC" {
+		t.Fatalf("migration overwrote operator save_task_credential description: %q", editedSave.Description)
+	}
+}

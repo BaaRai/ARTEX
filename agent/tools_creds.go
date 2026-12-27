@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"net"
+	"net/netip"
 	"net/url"
 	"strings"
 
@@ -113,15 +114,25 @@ func (t *ToolSet) listTaskCredentials() actool.CoreTool {
 		})
 }
 
-// parseCredDomain extracts normalized lowercase host and optional port from a
-// credential domain or filter value (bare host, host:port, [ipv6]:port, or URL).
+// parseCredDomain extracts normalized lowercase host (with canonical IP
+// literals) and optional port from a credential domain or filter value (bare
+// host, host:port, [ipv6]:port, or URL). HTTP/HTTPS URLs without an explicit
+// port resolve to their scheme default ("80"/"443"), while bare-host inputs
+// leave port empty so they continue to act as port wildcards.
 func parseCredDomain(raw string) (host, port string) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return "", ""
 	}
+	var defaultPort string
 	if strings.Contains(s, "://") {
 		if u, err := url.Parse(s); err == nil && u.Host != "" {
+			switch strings.ToLower(u.Scheme) {
+			case "http":
+				defaultPort = "80"
+			case "https":
+				defaultPort = "443"
+			}
 			s = u.Host
 		}
 	}
@@ -135,13 +146,23 @@ func parseCredDomain(raw string) (host, port string) {
 	if s == "" {
 		return "", ""
 	}
+	canonicalHost := func(h string) string {
+		h = strings.TrimPrefix(strings.TrimSuffix(strings.TrimSpace(h), "]"), "[")
+		h = strings.TrimSuffix(strings.ToLower(h), ".")
+		if addr, err := netip.ParseAddr(h); err == nil {
+			return addr.Unmap().String()
+		}
+		return h
+	}
 	if h, p, err := net.SplitHostPort(s); err == nil {
-		host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(h)), ".")
+		host = canonicalHost(h)
 		port = strings.TrimSpace(p)
+		if port == "" {
+			port = defaultPort
+		}
 		return host, port
 	}
-	s = strings.TrimPrefix(strings.TrimSuffix(s, "]"), "[")
-	return strings.TrimSuffix(strings.ToLower(s), "."), ""
+	return canonicalHost(s), defaultPort
 }
 
 // credDomainMatches reports whether a credential stored for entryDomain applies
@@ -161,7 +182,9 @@ func credDomainMatches(entryDomain, filter string) bool {
 	if eh == fh {
 		return true
 	}
-	if net.ParseIP(eh) == nil && net.ParseIP(fh) == nil && strings.Contains(eh, ".") {
+	_, eIP := netip.ParseAddr(eh)
+	_, fIP := netip.ParseAddr(fh)
+	if eIP != nil && fIP != nil && strings.Contains(eh, ".") {
 		return strings.HasSuffix(fh, "."+eh)
 	}
 	return false

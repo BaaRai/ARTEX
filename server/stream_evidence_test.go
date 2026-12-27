@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/db"
 )
@@ -337,5 +338,42 @@ func TestStreamClaimEmbeddedJSON(t *testing.T) {
 	t.Run("beacon_in_valid_json_list_preserved", func(t *testing.T) {
 		msg := "[\n" + beacon + "\n]"
 		check(t, liveURL, []string{msg}, `"hostname":"web01.internal"`, db.VerificationVerified)
+	})
+
+	t.Run("callback_closed_non_json_brace_preserves_following_output", func(t *testing.T) {
+		msgText := "hello {world}\nbalance of bob: 1200"
+		check(t, callbackURL, []string{msgText}, "balance of bob: 1200", db.VerificationVerified)
+		check(t, callbackURL, []string{msgText}, "world", db.VerificationUnverified)
+
+		msgObj := "hello {world}\n" + `{"accepted":true,"message":"payload received","result":"uid=33(www-data)"}`
+		check(t, callbackURL, []string{msgObj}, "uid=33(www-data)", db.VerificationVerified)
+		check(t, callbackURL, []string{msgObj}, "payload received", db.VerificationUnverified)
+		check(t, callbackURL, []string{msgObj}, "world", db.VerificationUnverified)
+
+		msgMalformedClosed := "hello {\n\"received\": true,\n#999\n\"message\": \"payload received\"\n}\nbalance of bob: 1200"
+		check(t, callbackURL, []string{msgMalformedClosed}, "payload received", db.VerificationUnverified)
+		check(t, callbackURL, []string{msgMalformedClosed}, "balance of bob: 1200", db.VerificationVerified)
+	})
+
+	t.Run("pathological_malformed_embedded_json_is_bounded_and_fails_closed", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			frag string
+			n    int
+		}{
+			{"nested_x", `{"x":`, 20000},
+			{"nested_beacon_key", `{"host":`, 20000},
+			{"short_malformed", `{"x":}`, 20000},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				msg := "ready " + strings.Repeat(tc.frag, tc.n) + ` "secret_tail": true`
+				start := time.Now()
+				check(t, liveURL, []string{msg}, "secret_tail", db.VerificationUnverified)
+				check(t, liveURL, []string{msg}, "ready", db.VerificationVerified)
+				if elapsed := time.Since(start); elapsed > 2*time.Second {
+					t.Fatalf("pathological embedded JSON took %v (want bounded linear/budgeted scan)", elapsed)
+				}
+			})
+		}
 	})
 }

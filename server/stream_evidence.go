@@ -3,6 +3,8 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
 	"strconv"
 	"strings"
 
@@ -70,53 +72,281 @@ func streamMessages(snap db.TrafficEvidenceSnapshot, body []byte) []string {
 	return out
 }
 
+const (
+	// embeddedJSONFailedScanBudget bounds total bytes read across failed or
+	// overlapping embedded JSON parse attempts per stream message, preventing
+	// superlinear scanning on pathological inputs such as repeated `{"x":` tails.
+	embeddedJSONFailedScanBudget = 256 * 1024
+	// embeddedJSONMaxFailedAttempts bounds how many failed embedded JSON parse
+	// attempts a single message may perform before rejecting its remainder.
+	embeddedJSONMaxFailedAttempts = 128
+)
+
+var errEmbeddedJSONBudgetExhausted = errors.New("embedded JSON parse budget exhausted")
+
+type parseBudgetReader struct {
+	s       string
+	pos     int
+	limit   int
+	limited bool
+}
+
+func (r *parseBudgetReader) Read(p []byte) (int, error) {
+	if r.pos >= len(r.s) {
+		return 0, io.EOF
+	}
+	if r.limit >= 0 && r.pos >= r.limit {
+		r.limited = true
+		return 0, errEmbeddedJSONBudgetExhausted
+	}
+	n := len(p)
+	if rem := len(r.s) - r.pos; n > rem {
+		n = rem
+	}
+	if r.limit >= 0 {
+		if allow := r.limit - r.pos; n > allow {
+			n = allow
+		}
+	}
+	copy(p[:n], r.s[r.pos:r.pos+n])
+	r.pos += n
+	return n, nil
+}
+
+// looksLikeJSONObjectStart reports whether s[start:] begins with '{' followed
+// by optional JSON whitespace and either '"' or '}', which is necessary for any
+// valid JSON object or partial telemetry beacon.
+func looksLikeJSONObjectStart(s string, start int) bool {
+	for i := start + 1; i < len(s); i++ {
+		switch s[i] {
+		case ' ', '\t', '\r', '\n':
+			continue
+		case '"', '}':
+			return true
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+// findBalancedBraceSpan locates the end offset (exclusive) of a brace-delimited
+// span starting at s[start] == '{', ignoring braces inside double-quoted
+// strings. If the span never closes (or ends inside an unclosed string), closed
+// is false.
+func findBalancedBraceSpan(s string, start int) (end int, closed bool) {
+	depth := 0
+	inString := false
+	escaped := false
+	for i := start; i < len(s); i++ {
+		b := s[i]
+		if inString {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if b == '\\' {
+				escaped = true
+				continue
+			}
+			if b == '"' {
+				inString = false
+			}
+			continue
+		}
+		switch b {
+		case '"':
+			inString = true
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return i + 1, true
+			}
+		}
+	}
+	return len(s), false
+}
+
+// cutBeaconBudgeted mirrors cutBeacon while enforcing a shared byte budget and
+// failing immediately upon encountering any non-beacon key.
+func cutBeaconBudgeted(s string, failedBudget *int) (hit bool, exhausted bool) {
+	if *failedBudget <= 0 {
+		return false, true
+	}
+	seen := map[string]json.RawMessage{"host": nil, "user": nil, "cwd": nil, "cmd": nil}
+	br := &parseBudgetReader{s: s, limit: *failedBudget}
+	dec := json.NewDecoder(br)
+	if token, err := dec.Token(); err != nil || token != json.Delim('{') {
+		*failedBudget -= br.pos
+		return false, br.limited || *failedBudget <= 0
+	}
+	for {
+		token, err := dec.Token()
+		if err == nil {
+			key, ok := token.(string)
+			if !ok {
+				*failedBudget -= br.pos
+				return false, br.limited || *failedBudget <= 0
+			}
+			seen[key] = nil
+			if !beaconObject(seen) {
+				*failedBudget -= br.pos
+				return false, br.limited || *failedBudget <= 0
+			}
+			var value json.RawMessage
+			err = dec.Decode(&value)
+		}
+		if err != nil {
+			*failedBudget -= br.pos
+			if br.limited || errors.Is(err, errEmbeddedJSONBudgetExhausted) {
+				return false, true
+			}
+			return (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)) && beaconObject(seen), *failedBudget <= 0
+		}
+	}
+}
+
 // stripRejectedEmbeddedJSON scans a non-JSON-valid stream message for embedded
 // JSON objects (single-line, multi-line, or truncated/unclosed tails) and runs
 // each candidate through classifyBoundBody before any per-line fallback.
 // Rejected object spans are removed so their interior lines cannot survive line
 // splitting and corroborate quotes; remaining non-JSON slices stay separated so
-// removed spans cannot fuse adjacent text into synthetic phrases.
+// removed spans cannot fuse adjacent text into synthetic phrases. Failed parses
+// share a bounded budget per message and fail closed on the unprocessed suffix
+// if the budget is exhausted.
 func stripRejectedEmbeddedJSON(snap db.TrafficEvidenceSnapshot, message string) (chunks []string, rejected bool, note string, outputs []string) {
+	isCallback := db.CallbackPath(snap.URL)
+	failedBudget := embeddedJSONFailedScanBudget
+	failedAttempts := 0
+	// Allow a single valid embedded object up to the full message size while
+	// bounding cumulative total parsing work across the message linearly.
+	totalBudget := len(message) * 2
+	if totalBudget < embeddedJSONFailedScanBudget {
+		totalBudget = embeddedJSONFailedScanBudget
+	}
+
 	lastCopy := 0
+	rejectTail := func(cutAt int, reason string) {
+		if cutAt > lastCopy {
+			chunks = append(chunks, message[lastCopy:cutAt])
+		}
+		lastCopy = len(message)
+		rejected = true
+		if reason != "" {
+			note = reason
+		} else if note == "" {
+			note = "stream message contains excessive malformed embedded JSON, not corroboration"
+		}
+	}
+
+	firstUnresolvedStart := -1
 	for i := 0; i < len(message); {
 		rel := strings.IndexByte(message[i:], '{')
 		if rel < 0 {
 			break
 		}
 		start := i + rel
-		dec := json.NewDecoder(strings.NewReader(message[start:]))
-		var raw json.RawMessage
-		if err := dec.Decode(&raw); err == nil {
-			end := start + int(dec.InputOffset())
-			if end > start {
-				span := normalizeEvidenceText(message[start:end])
-				cl := classifyBoundBody(snap, boundBody{text: span})
-				if cl.note != "" {
-					if start > lastCopy {
-						chunks = append(chunks, message[lastCopy:start])
-					}
-					lastCopy = end
-					rejected = true
-					note = cl.note
-					outputs = append(outputs, cl.outputs...)
+		tailStart := start
+		if firstUnresolvedStart >= lastCopy && firstUnresolvedStart < tailStart {
+			tailStart = firstUnresolvedStart
+		}
+		decodeAttempted := false
+		if looksLikeJSONObjectStart(message, start) {
+			if failedBudget <= 0 || failedAttempts >= embeddedJSONMaxFailedAttempts || totalBudget <= 0 {
+				rejectTail(tailStart, "")
+				break
+			}
+			decodeAttempted = true
+			br := &parseBudgetReader{s: message[start:], limit: totalBudget}
+			dec := json.NewDecoder(br)
+			var raw json.RawMessage
+			if err := dec.Decode(&raw); err == nil {
+				consumed := int(dec.InputOffset())
+				end := start + consumed
+				if consumed > 0 {
+					totalBudget -= consumed
 				}
-				i = end
-				continue
+				if end > start {
+					span := normalizeEvidenceText(message[start:end])
+					cl := classifyBoundBody(snap, boundBody{text: span})
+					if cl.note != "" {
+						if start > lastCopy {
+							chunks = append(chunks, message[lastCopy:start])
+						}
+						lastCopy = end
+						rejected = true
+						note = cl.note
+						outputs = append(outputs, cl.outputs...)
+					}
+					i = end
+					continue
+				}
+			} else {
+				failedAttempts++
+				failedBudget -= br.pos
+				totalBudget -= br.pos
+				if firstUnresolvedStart < lastCopy {
+					firstUnresolvedStart = start
+				}
+				if br.limited || errors.Is(err, errEmbeddedJSONBudgetExhausted) || failedBudget <= 0 || failedAttempts >= embeddedJSONMaxFailedAttempts || totalBudget <= 0 {
+					reason := ""
+					if isCallback {
+						reason = "callback response is an unreadable JSON object, not corroboration"
+					}
+					rejectTail(firstUnresolvedStart, reason)
+					break
+				}
 			}
 		}
-		// Unclosed or malformed '{...' tail: on callback paths classifyBoundBody
-		// rejects any unreadable object via startsJSONObject; elsewhere check
-		// cutBeacon directly (O(1) fail on non-JSON '{') before normalizing.
-		if db.CallbackPath(snap.URL) || cutBeacon(message[start:]) {
-			cl := classifyBoundBody(snap, boundBody{text: normalizeEvidenceText(message[start:]), truncated: true})
+		if isCallback {
+			// Distinguish closed non-JSON brace spans (e.g. "hello {world}\n..."
+			// or malformed closed receipts) from unclosed JSON tails so a
+			// rejected closed span cannot corroborate quotes while valid text
+			// or later JSON objects after it are still classified.
+			end, closed := findBalancedBraceSpan(message, start)
+			span := message[start:end]
+			cl := classifyBoundBody(snap, boundBody{text: normalizeEvidenceText(span), truncated: true})
 			if cl.note != "" {
 				if start > lastCopy {
 					chunks = append(chunks, message[lastCopy:start])
 				}
-				lastCopy = len(message)
+				lastCopy = end
 				rejected = true
 				note = cl.note
 				outputs = append(outputs, cl.outputs...)
+				firstUnresolvedStart = -1
+				if !closed {
+					break
+				}
+				i = end
+				continue
+			}
+			firstUnresolvedStart = -1
+			if closed {
+				i = end
+				continue
+			}
+			break
+		}
+		if decodeAttempted {
+			hit, exhausted := cutBeaconBudgeted(message[start:], &failedBudget)
+			if hit {
+				cl := classifyBoundBody(snap, boundBody{text: normalizeEvidenceText(message[start:]), truncated: true})
+				if cl.note != "" {
+					if start > lastCopy {
+						chunks = append(chunks, message[lastCopy:start])
+					}
+					lastCopy = len(message)
+					rejected = true
+					note = cl.note
+					outputs = append(outputs, cl.outputs...)
+					break
+				}
+			}
+			if exhausted {
+				rejectTail(firstUnresolvedStart, "")
 				break
 			}
 		}

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -16,6 +17,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/landlock"
 	"github.com/Autumn-27/artex/sandbox"
@@ -40,24 +42,26 @@ func SandboxInteractiveShellEnabled() bool {
 }
 
 const (
-	sandboxShellMaxSessions  = 8
-	sandboxShellDefRows      = 24
-	sandboxShellDefCols      = 80
-	sandboxShellMinRows      = 8
-	sandboxShellMaxRows      = 120
-	sandboxShellMinCols      = 40
-	sandboxShellMaxCols      = 240
-	sandboxShellDefLines     = 200
-	sandboxShellMaxLines     = 500
-	sandboxShellDefBytes     = 8192
-	sandboxShellMaxBytes     = 65536
-	sandboxShellDefQuietMS   = 1500
-	sandboxShellMaxQuietMS   = 10000
-	sandboxShellDefTimeoutMS = 15000
-	sandboxShellMaxTimeoutMS = 30000
-	sandboxShellPollInterval = 250 * time.Millisecond
-	sandboxShellMaxHexBytes  = 1024
-	sandboxShellHexChunkSize = 256
+	sandboxShellMaxSessions        = 8
+	sandboxShellDefRows            = 24
+	sandboxShellDefCols            = 80
+	sandboxShellMinRows            = 8
+	sandboxShellMaxRows            = 120
+	sandboxShellMinCols            = 40
+	sandboxShellMaxCols            = 240
+	sandboxShellDefLines           = 200
+	sandboxShellMaxLines           = 500
+	sandboxShellDefBytes           = 8192
+	sandboxShellMaxBytes           = 65536
+	sandboxShellDefQuietMS         = 1500
+	sandboxShellMaxQuietMS         = 10000
+	sandboxShellDefTimeoutMS       = 15000
+	sandboxShellMaxTimeoutMS       = 30000
+	sandboxShellPollInterval       = 250 * time.Millisecond
+	sandboxShellMaxHexBytes        = 1024
+	sandboxShellHexChunkSize       = 256
+	sandboxShellMaxPendingRunes    = 16384
+	sandboxShellMaxTrackedSessions = 4096
 )
 
 var (
@@ -254,25 +258,556 @@ func sandboxShellKeyToBytes(k string) (string, bool) {
 	return "", false
 }
 
-func sandboxShellHexToBytes(items []string) []byte {
-	out := make([]byte, 0, len(items))
-	for _, raw := range items {
+const (
+	sandboxShellFloorDenyMsg         = "denied: input appears irreversibly destructive and is blocked by the safety floor"
+	sandboxShellUncheckableEditMsg   = "denied: interactive shell input contains terminal editing or control sequences that cannot be verified by the safety floor"
+	sandboxShellIndeterminateDenyMsg = "denied: pending interactive shell input cannot be determined safely; send ctrl+c to reset the line or close the session"
+)
+
+type sandboxShellSessionKey struct {
+	taskID    string
+	sessionID string
+}
+
+type sandboxShellLineState struct {
+	buf           []rune
+	cursor        int
+	indeterminate bool
+}
+
+func (s sandboxShellLineState) clone() sandboxShellLineState {
+	var buf []rune
+	if len(s.buf) > 0 {
+		buf = make([]rune, len(s.buf))
+		copy(buf, s.buf)
+	}
+	return sandboxShellLineState{
+		buf:           buf,
+		cursor:        s.cursor,
+		indeterminate: s.indeterminate,
+	}
+}
+
+func (s *sandboxShellLineState) submitLine() string {
+	if s.indeterminate {
+		return sandboxShellIndeterminateDenyMsg
+	}
+	if _, hit := sandboxShellFloor(string(s.buf)); hit {
+		return sandboxShellFloorDenyMsg
+	}
+	// Preserve shell backslash line continuations (odd trailing '\') so
+	// commands split across `\<Enter>` lines stay joined for safety checks.
+	backslashes := 0
+	for i := len(s.buf) - 1; i >= 0 && s.buf[i] == '\\'; i-- {
+		backslashes++
+	}
+	if backslashes%2 == 1 {
+		s.buf = s.buf[:len(s.buf)-1]
+		s.cursor = len(s.buf)
+		if _, hit := sandboxShellFloor(string(s.buf)); hit {
+			return sandboxShellFloorDenyMsg
+		}
+		return ""
+	}
+	s.buf = nil
+	s.cursor = 0
+	return ""
+}
+
+func (s *sandboxShellLineState) insertRune(r rune) string {
+	if s.indeterminate {
+		return sandboxShellIndeterminateDenyMsg
+	}
+	if len(s.buf) >= sandboxShellMaxPendingRunes {
+		return sandboxShellIndeterminateDenyMsg
+	}
+	if s.cursor == len(s.buf) {
+		s.buf = append(s.buf, r)
+	} else {
+		s.buf = append(s.buf, 0)
+		copy(s.buf[s.cursor+1:], s.buf[s.cursor:])
+		s.buf[s.cursor] = r
+	}
+	s.cursor++
+	return ""
+}
+
+func (s *sandboxShellLineState) backspace() string {
+	if s.indeterminate {
+		return sandboxShellIndeterminateDenyMsg
+	}
+	if s.cursor > 0 {
+		s.buf = append(s.buf[:s.cursor-1], s.buf[s.cursor:]...)
+		s.cursor--
+	}
+	return ""
+}
+
+func (s *sandboxShellLineState) deleteChar() string {
+	if s.indeterminate {
+		return sandboxShellIndeterminateDenyMsg
+	}
+	if s.cursor < len(s.buf) {
+		s.buf = append(s.buf[:s.cursor], s.buf[s.cursor+1:]...)
+	}
+	return ""
+}
+
+func (s *sandboxShellLineState) resetInterrupt() {
+	s.buf = nil
+	s.cursor = 0
+	s.indeterminate = false
+}
+
+type sandboxShellTrackedSession struct {
+	execMu sync.Mutex
+	state  sandboxShellLineState
+}
+
+type sandboxShellSessionTracker struct {
+	mu       sync.Mutex
+	sessions map[sandboxShellSessionKey]*sandboxShellTrackedSession
+	order    []sandboxShellSessionKey
+	evicted  bool
+}
+
+var sandboxShellInputTracker = &sandboxShellSessionTracker{
+	sessions: map[sandboxShellSessionKey]*sandboxShellTrackedSession{},
+}
+
+func (t *sandboxShellSessionTracker) ensureLocked(key sandboxShellSessionKey) *sandboxShellTrackedSession {
+	if sess, ok := t.sessions[key]; ok {
+		return sess
+	}
+	if len(t.order) >= sandboxShellMaxTrackedSessions {
+		oldest := t.order[0]
+		t.order = t.order[1:]
+		delete(t.sessions, oldest)
+		t.evicted = true
+	}
+	sess := &sandboxShellTrackedSession{}
+	t.sessions[key] = sess
+	t.order = append(t.order, key)
+	return sess
+}
+
+func (t *sandboxShellSessionTracker) getOrCreate(taskID, sessionID string) *sandboxShellTrackedSession {
+	key := sandboxShellSessionKey{taskID: taskID, sessionID: sessionID}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if sess, ok := t.sessions[key]; ok {
+		return sess
+	}
+	sess := t.ensureLocked(key)
+	if t.evicted {
+		sess.state.indeterminate = true
+	}
+	return sess
+}
+
+func (t *sandboxShellSessionTracker) snapshot(taskID, sessionID string) sandboxShellLineState {
+	key := sandboxShellSessionKey{taskID: taskID, sessionID: sessionID}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if sess, ok := t.sessions[key]; ok {
+		return sess.state.clone()
+	}
+	if t.evicted {
+		return sandboxShellLineState{indeterminate: true}
+	}
+	return sandboxShellLineState{}
+}
+
+func (t *sandboxShellSessionTracker) commit(taskID, sessionID string, next sandboxShellLineState) {
+	key := sandboxShellSessionKey{taskID: taskID, sessionID: sessionID}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	sess := t.ensureLocked(key)
+	sess.state = next.clone()
+}
+
+func (t *sandboxShellSessionTracker) reset(taskID, sessionID string) {
+	key := sandboxShellSessionKey{taskID: taskID, sessionID: sessionID}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	sess := t.ensureLocked(key)
+	sess.state = sandboxShellLineState{}
+}
+
+func (t *sandboxShellSessionTracker) markIndeterminate(taskID, sessionID string) {
+	key := sandboxShellSessionKey{taskID: taskID, sessionID: sessionID}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	sess := t.ensureLocked(key)
+	sess.state = sandboxShellLineState{indeterminate: true}
+}
+
+func (t *sandboxShellSessionTracker) markUnknownIfUntracked(taskID, sessionID string) {
+	if taskID == "" || !validSandboxSessionID(sessionID) {
+		return
+	}
+	key := sandboxShellSessionKey{taskID: taskID, sessionID: sessionID}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if _, ok := t.sessions[key]; ok {
+		return
+	}
+	sess := t.ensureLocked(key)
+	sess.state = sandboxShellLineState{indeterminate: true}
+}
+
+func (t *sandboxShellSessionTracker) delete(taskID, sessionID string) {
+	key := sandboxShellSessionKey{taskID: taskID, sessionID: sessionID}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	delete(t.sessions, key)
+	for i, k := range t.order {
+		if k == key {
+			t.order = append(t.order[:i], t.order[i+1:]...)
+			break
+		}
+	}
+}
+
+type sandboxShellSendArgs struct {
+	SessionID string   `json:"session_id"`
+	Text      string   `json:"text"`
+	Paste     string   `json:"paste"`
+	Submit    bool     `json:"submit"`
+	Keys      []string `json:"keys"`
+	Hex       []string `json:"hex"`
+}
+
+func parseHexRawBytes(hexArgs []string) ([]byte, error) {
+	if len(hexArgs) > sandboxShellMaxHexBytes {
+		return nil, fmt.Errorf("hex payload exceeds max %d bytes", sandboxShellMaxHexBytes)
+	}
+	out := make([]byte, 0, len(hexArgs))
+	for _, raw := range hexArgs {
 		s := strings.TrimSpace(raw)
 		s = strings.TrimPrefix(strings.TrimPrefix(s, "0x"), "0X")
 		if len(s) == 0 || len(s) > 2 {
+			return nil, fmt.Errorf("invalid hex byte: %q", raw)
+		}
+		v, err := strconv.ParseUint(s, 16, 8)
+		if err != nil {
+			return nil, fmt.Errorf("invalid hex byte: %q", raw)
+		}
+		out = append(out, byte(v))
+	}
+	return out, nil
+}
+
+func applySandboxShellEscape(s *sandboxShellLineState, rest []byte) (int, bool) {
+	// Permit only exact, complete, single-step cursor-movement and forward-delete
+	// sequences. Reject bare ESC, history keys, parameterized CSI, Meta/Alt
+	// editing chords, OSC, and bracketed paste delimiters.
+	switch {
+	case bytes.HasPrefix(rest, []byte("\x1b[D")), bytes.HasPrefix(rest, []byte("\x1bOD")):
+		if s.cursor > 0 {
+			s.cursor--
+		}
+		return 3, true
+	case bytes.HasPrefix(rest, []byte("\x1b[C")), bytes.HasPrefix(rest, []byte("\x1bOC")):
+		if s.cursor < len(s.buf) {
+			s.cursor++
+		}
+		return 3, true
+	case bytes.HasPrefix(rest, []byte("\x1b[H")), bytes.HasPrefix(rest, []byte("\x1bOH")):
+		s.cursor = 0
+		return 3, true
+	case bytes.HasPrefix(rest, []byte("\x1b[1~")):
+		s.cursor = 0
+		return 4, true
+	case bytes.HasPrefix(rest, []byte("\x1b[F")), bytes.HasPrefix(rest, []byte("\x1bOF")):
+		s.cursor = len(s.buf)
+		return 3, true
+	case bytes.HasPrefix(rest, []byte("\x1b[4~")):
+		s.cursor = len(s.buf)
+		return 4, true
+	case bytes.HasPrefix(rest, []byte("\x1b[3~")):
+		s.deleteChar()
+		return 4, true
+	default:
+		return 0, false
+	}
+}
+
+func applySandboxShellBytes(s *sandboxShellLineState, data []byte, allowEditing bool) string {
+	for i := 0; i < len(data); {
+		b := data[i]
+		if b < utf8.RuneSelf {
+			switch b {
+			case '\r', '\n':
+				if msg := s.submitLine(); msg != "" {
+					return msg
+				}
+				i++
+			case 0x03: // Ctrl-C
+				if !allowEditing {
+					return sandboxShellUncheckableEditMsg
+				}
+				s.resetInterrupt()
+				i++
+			case 0x01: // Ctrl-A (home)
+				if !allowEditing {
+					return sandboxShellUncheckableEditMsg
+				}
+				if s.indeterminate {
+					return sandboxShellIndeterminateDenyMsg
+				}
+				s.cursor = 0
+				i++
+			case 0x04: // Ctrl-D (EOF on empty line, forward-delete before EOL)
+				if !allowEditing {
+					return sandboxShellUncheckableEditMsg
+				}
+				if s.indeterminate {
+					return sandboxShellIndeterminateDenyMsg
+				}
+				if len(s.buf) == 0 {
+					// EOF on empty line.
+				} else if s.cursor < len(s.buf) {
+					s.deleteChar()
+				} else {
+					return sandboxShellUncheckableEditMsg
+				}
+				i++
+			case 0x05: // Ctrl-E (end)
+				if !allowEditing {
+					return sandboxShellUncheckableEditMsg
+				}
+				if s.indeterminate {
+					return sandboxShellIndeterminateDenyMsg
+				}
+				s.cursor = len(s.buf)
+				i++
+			case 0x08, 0x7f: // BS / DEL (backward-delete-char)
+				if !allowEditing {
+					return sandboxShellUncheckableEditMsg
+				}
+				if msg := s.backspace(); msg != "" {
+					return msg
+				}
+				i++
+			case 0x0b: // Ctrl-K (kill to EOL)
+				if !allowEditing {
+					return sandboxShellUncheckableEditMsg
+				}
+				if s.indeterminate {
+					return sandboxShellIndeterminateDenyMsg
+				}
+				s.buf = s.buf[:s.cursor]
+				i++
+			case 0x0c: // Ctrl-L (redraw screen)
+				if !allowEditing {
+					return sandboxShellUncheckableEditMsg
+				}
+				if s.indeterminate {
+					return sandboxShellIndeterminateDenyMsg
+				}
+				i++
+			case 0x15: // Ctrl-U (unambiguous line clear only at EOL)
+				if !allowEditing {
+					return sandboxShellUncheckableEditMsg
+				}
+				if s.indeterminate {
+					return sandboxShellIndeterminateDenyMsg
+				}
+				if s.cursor != len(s.buf) {
+					return sandboxShellUncheckableEditMsg
+				}
+				s.buf = nil
+				s.cursor = 0
+				i++
+			case 0x1a: // Ctrl-Z (suspend; allowed only on empty line)
+				if !allowEditing {
+					return sandboxShellUncheckableEditMsg
+				}
+				if s.indeterminate {
+					return sandboxShellIndeterminateDenyMsg
+				}
+				if len(s.buf) != 0 {
+					return sandboxShellUncheckableEditMsg
+				}
+				i++
+			case 0x1b: // ESC
+				if !allowEditing {
+					return sandboxShellUncheckableEditMsg
+				}
+				if s.indeterminate {
+					return sandboxShellIndeterminateDenyMsg
+				}
+				consumed, ok := applySandboxShellEscape(s, data[i:])
+				if !ok {
+					return sandboxShellUncheckableEditMsg
+				}
+				i += consumed
+			default:
+				if b < 0x20 {
+					return sandboxShellUncheckableEditMsg
+				}
+				if msg := s.insertRune(rune(b)); msg != "" {
+					return msg
+				}
+				i++
+			}
 			continue
 		}
-		if v, err := strconv.ParseUint(s, 16, 8); err == nil {
-			out = append(out, byte(v))
+		// Reject invalid UTF-8 bytes and C1 controls (U+0080..U+009F) because
+		// raw high-bit bytes can act as Meta editing chords or 8-bit CSI.
+		r, sz := utf8.DecodeRune(data[i:])
+		if r == utf8.RuneError && sz == 1 {
+			return sandboxShellUncheckableEditMsg
+		}
+		if r <= 0x9f {
+			return sandboxShellUncheckableEditMsg
+		}
+		if msg := s.insertRune(r); msg != "" {
+			return msg
+		}
+		i += sz
+	}
+	return ""
+}
+
+func applySandboxShellNamedKey(s *sandboxShellLineState, rawKey string) string {
+	switch strings.ToLower(strings.TrimSpace(rawKey)) {
+	case "enter", "return":
+		return s.submitLine()
+	case "ctrl+c":
+		s.resetInterrupt()
+		return ""
+	case "ctrl+d":
+		if s.indeterminate {
+			return sandboxShellIndeterminateDenyMsg
+		}
+		if len(s.buf) == 0 {
+			return ""
+		}
+		if s.cursor < len(s.buf) {
+			s.deleteChar()
+			return ""
+		}
+		return sandboxShellUncheckableEditMsg
+	case "ctrl+z":
+		if s.indeterminate {
+			return sandboxShellIndeterminateDenyMsg
+		}
+		if len(s.buf) != 0 {
+			return sandboxShellUncheckableEditMsg
+		}
+		return ""
+	case "ctrl+l":
+		if s.indeterminate {
+			return sandboxShellIndeterminateDenyMsg
+		}
+		return ""
+	case "ctrl+a", "home":
+		if s.indeterminate {
+			return sandboxShellIndeterminateDenyMsg
+		}
+		s.cursor = 0
+		return ""
+	case "ctrl+e", "end":
+		if s.indeterminate {
+			return sandboxShellIndeterminateDenyMsg
+		}
+		s.cursor = len(s.buf)
+		return ""
+	case "ctrl+u":
+		if s.indeterminate {
+			return sandboxShellIndeterminateDenyMsg
+		}
+		if s.cursor != len(s.buf) {
+			return sandboxShellUncheckableEditMsg
+		}
+		s.buf = nil
+		s.cursor = 0
+		return ""
+	case "ctrl+k":
+		if s.indeterminate {
+			return sandboxShellIndeterminateDenyMsg
+		}
+		s.buf = s.buf[:s.cursor]
+		return ""
+	case "left":
+		if s.indeterminate {
+			return sandboxShellIndeterminateDenyMsg
+		}
+		if s.cursor > 0 {
+			s.cursor--
+		}
+		return ""
+	case "right":
+		if s.indeterminate {
+			return sandboxShellIndeterminateDenyMsg
+		}
+		if s.cursor < len(s.buf) {
+			s.cursor++
+		}
+		return ""
+	case "backspace":
+		return s.backspace()
+	case "delete":
+		return s.deleteChar()
+	case "space":
+		return s.insertRune(' ')
+	default:
+		// Reject tab completion, bare ESC, history recall (up/down/pageup/pagedown),
+		// and unknown keys that cannot be checked safely.
+		return sandboxShellUncheckableEditMsg
+	}
+}
+
+// evalSandboxShellSend applies the incoming shell_send fields in exact tmux
+// transmission order (text -> submit -> keys -> hex -> paste) onto a copy of
+// cur, enforcing the safety floor on every submitted and resulting pending line
+// and failing closed on uncheckable editing sequences or indeterminate state.
+func evalSandboxShellSend(cur sandboxShellLineState, a sandboxShellSendArgs) (sandboxShellLineState, string) {
+	next := cur.clone()
+	if a.Text != "" {
+		if msg := applySandboxShellBytes(&next, []byte(a.Text), true); msg != "" {
+			return cur, msg
 		}
 	}
-	return out
+	if a.Submit {
+		if msg := next.submitLine(); msg != "" {
+			return cur, msg
+		}
+	}
+	for _, k := range a.Keys {
+		if msg := applySandboxShellNamedKey(&next, k); msg != "" {
+			return cur, msg
+		}
+	}
+	if len(a.Hex) > 0 {
+		hexRaw, err := parseHexRawBytes(a.Hex)
+		if err != nil {
+			return cur, sandboxShellUncheckableEditMsg
+		}
+		if msg := applySandboxShellBytes(&next, hexRaw, true); msg != "" {
+			return cur, msg
+		}
+	}
+	if a.Paste != "" {
+		if _, hit := sandboxShellFloor(a.Paste); hit {
+			return cur, sandboxShellFloorDenyMsg
+		}
+		if msg := applySandboxShellBytes(&next, []byte(a.Paste), false); msg != "" {
+			return cur, msg
+		}
+	}
+	if _, hit := sandboxShellFloor(string(next.buf)); hit {
+		return cur, sandboxShellFloorDenyMsg
+	}
+	return next, ""
 }
 
 func sandboxShellFloor(text string) (permission.Decision, bool) {
 	for _, re := range sandboxCatastrophicShell {
 		if re.MatchString(text) {
-			return permission.Denied("denied: input appears irreversibly destructive and is blocked by the safety floor"), true
+			return permission.Denied(sandboxShellFloorDenyMsg), true
 		}
 	}
 	return permission.Decision{}, false
@@ -291,22 +826,22 @@ func sandboxShellOpenPermissions(_ context.Context, input json.RawMessage, _ per
 	return permission.AskUser("open interactive shell session: " + strconv.Quote(in.Command))
 }
 
-func sandboxShellSendPermissions(_ context.Context, input json.RawMessage, _ permission.Context) permission.Decision {
-	var a struct {
-		SessionID string   `json:"session_id"`
-		Text      string   `json:"text"`
-		Paste     string   `json:"paste"`
-		Submit    bool     `json:"submit"`
-		Keys      []string `json:"keys"`
-		Hex       []string `json:"hex"`
-	}
+func sandboxShellSendPermissions(ctx context.Context, input json.RawMessage, _ permission.Context) permission.Decision {
+	var a sandboxShellSendArgs
 	if err := json.Unmarshal(input, &a); err != nil {
 		return permission.AskUser("send to interactive shell session: malformed arguments")
 	}
-	if a.Text == "" && a.Paste == "" && len(a.Hex) == 0 {
-		return permission.Allowed() // named keys / Enter only
+	var cur sandboxShellLineState
+	if info, ok := SandboxRunInfoFromContext(ctx); ok && info.TaskID != "" && validSandboxSessionID(a.SessionID) {
+		cur = sandboxShellInputTracker.snapshot(info.TaskID, a.SessionID)
 	}
-	hexBytes := sandboxShellHexToBytes(a.Hex)
+	if _, denyMsg := evalSandboxShellSend(cur, a); denyMsg != "" {
+		return permission.Denied(denyMsg)
+	}
+	if a.Text == "" && a.Paste == "" && len(a.Hex) == 0 {
+		return permission.Allowed() // verified safe named keys / Enter only
+	}
+	hexBytes, _ := parseHexRawBytes(a.Hex)
 	var b strings.Builder
 	b.WriteString(a.Text)
 	if a.Submit {
@@ -319,16 +854,7 @@ func sandboxShellSendPermissions(_ context.Context, input json.RawMessage, _ per
 	}
 	b.Write(hexBytes)
 	b.WriteString(a.Paste)
-	stream := b.String()
-	for _, candidate := range []string{stream, a.Text, string(hexBytes), a.Paste} {
-		if candidate == "" {
-			continue
-		}
-		if d, hit := sandboxShellFloor(candidate); hit {
-			return d
-		}
-	}
-	return permission.AskUser("send to interactive shell session " + a.SessionID + ": " + strconv.Quote(stream))
+	return permission.AskUser("send to interactive shell session " + a.SessionID + ": " + strconv.Quote(b.String()))
 }
 
 func sandboxShellTool(name, desc string, schema map[string]any, readOnly bool, run func(context.Context, json.RawMessage, *actool.ToolContext) (actool.Result, error)) actool.CoreTool {
@@ -607,6 +1133,9 @@ func newSandboxShellOpen() actool.CoreTool {
 		if strings.TrimSpace(a.Command) == "" {
 			return actool.Errorf("command is required"), nil
 		}
+		if d, hit := sandboxShellFloor(a.Command); hit {
+			return actool.Errorf(d.Message), nil
+		}
 		mode := strings.TrimSpace(a.Mode)
 		if mode == "" {
 			mode = "hands-free"
@@ -662,6 +1191,7 @@ func newSandboxShellOpen() actool.CoreTool {
 		if resp.ExitCode != 0 {
 			return actool.Errorf(fmt.Sprintf("failed to open sandbox session (exit %d): %s", resp.ExitCode, strings.TrimSpace(resp.Stderr+resp.Stdout))), nil
 		}
+		sandboxShellInputTracker.reset(info.TaskID, sid)
 
 		if mode == "hands-free" {
 			_, running, ec, _, capErr := captureSandboxTmuxPane(ctx, sock, sid, tc, false, 10, 1024)
@@ -714,7 +1244,7 @@ func newSandboxShellSend() actool.CoreTool {
 		"timeout_ms":   map[string]any{"type": "integer", "description": "hard wait timeout in ms (default 15000, max 30000)"},
 	}, "session_id")
 	return sandboxShellToolGated("shell_send", desc, schema, false, sandboxShellSendPermissions, func(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
-		_, sock, err := sandboxShellContext(ctx)
+		info, sock, err := sandboxShellContext(ctx)
 		if err != nil {
 			return actool.Errorf("Error: " + err.Error()), nil
 		}
@@ -784,33 +1314,49 @@ func newSandboxShellSend() actool.CoreTool {
 			return nil
 		}
 
+		// Serialize check -> tmux send -> state commit per (task, session) so
+		// concurrent sends cannot interleave bytes ahead of the safety check.
+		sess := sandboxShellInputTracker.getOrCreate(info.TaskID, a.SessionID)
+		sess.execMu.Lock()
+		curState := sandboxShellInputTracker.snapshot(info.TaskID, a.SessionID)
+		nextState, denyMsg := evalSandboxShellSend(curState, sandboxShellSendArgs{
+			SessionID: a.SessionID,
+			Text:      a.Text,
+			Paste:     a.Paste,
+			Submit:    a.Submit,
+			Keys:      a.Keys,
+			Hex:       a.Hex,
+		})
+		if denyMsg != "" {
+			sess.execMu.Unlock()
+			return actool.Errorf(denyMsg), nil
+		}
+
+		var sendErr error
 		if a.Text != "" {
-			if err := sendTmuxHexChunks(ctx, sock, a.SessionID, bytesToTmuxHex([]byte(a.Text)), tc); err != nil {
-				return actool.Errorf(err.Error()), nil
-			}
+			sendErr = sendTmuxHexChunks(ctx, sock, a.SessionID, bytesToTmuxHex([]byte(a.Text)), tc)
 		}
-		if a.Submit {
-			if err := sendArgv([]string{"tmux", "-S", sock, "send-keys", "-t", exactPaneTarget(a.SessionID), "Enter"}); err != nil {
-				return actool.Errorf(err.Error()), nil
-			}
+		if sendErr == nil && a.Submit {
+			sendErr = sendArgv([]string{"tmux", "-S", sock, "send-keys", "-t", exactPaneTarget(a.SessionID), "Enter"})
 		}
-		if len(tmuxKeys) > 0 {
+		if sendErr == nil && len(tmuxKeys) > 0 {
 			argv := append([]string{"tmux", "-S", sock, "send-keys", "-t", exactPaneTarget(a.SessionID)}, tmuxKeys...)
-			if err := sendArgv(argv); err != nil {
-				return actool.Errorf(err.Error()), nil
-			}
+			sendErr = sendArgv(argv)
 		}
-		if len(hexBytes) > 0 {
-			if err := sendTmuxHexChunks(ctx, sock, a.SessionID, hexBytes, tc); err != nil {
-				return actool.Errorf(err.Error()), nil
-			}
+		if sendErr == nil && len(hexBytes) > 0 {
+			sendErr = sendTmuxHexChunks(ctx, sock, a.SessionID, hexBytes, tc)
 		}
-		if a.Paste != "" {
+		if sendErr == nil && a.Paste != "" {
 			bracketed := "\x1b[200~" + a.Paste + "\x1b[201~"
-			if err := sendTmuxHexChunks(ctx, sock, a.SessionID, bytesToTmuxHex([]byte(bracketed)), tc); err != nil {
-				return actool.Errorf(err.Error()), nil
-			}
+			sendErr = sendTmuxHexChunks(ctx, sock, a.SessionID, bytesToTmuxHex([]byte(bracketed)), tc)
 		}
+		if sendErr != nil {
+			sandboxShellInputTracker.markIndeterminate(info.TaskID, a.SessionID)
+			sess.execMu.Unlock()
+			return actool.Errorf(sendErr.Error()), nil
+		}
+		sandboxShellInputTracker.commit(info.TaskID, a.SessionID, nextState)
+		sess.execMu.Unlock()
 
 		wait := a.Wait == nil || *a.Wait
 		if !wait {
@@ -891,7 +1437,7 @@ func newSandboxShellRead() actool.CoreTool {
 func newSandboxShellClose() actool.CoreTool {
 	schema := obj(map[string]any{"session_id": str("session id")}, "session_id")
 	return sandboxShellTool("shell_close", "Close a sandbox interactive session (kills the tmux session and its processes inside the worker container).", schema, false, func(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
-		_, sock, err := sandboxShellContext(ctx)
+		info, sock, err := sandboxShellContext(ctx)
 		if err != nil {
 			return actool.Errorf("Error: " + err.Error()), nil
 		}
@@ -921,6 +1467,7 @@ func newSandboxShellClose() actool.CoreTool {
 		if resp.ExitCode != 0 {
 			return actool.Errorf("session not found: " + a.SessionID), nil
 		}
+		sandboxShellInputTracker.delete(info.TaskID, a.SessionID)
 		return sandboxShellJSON(ctx, map[string]any{"session_id": a.SessionID, "closed": true})
 	})
 }
@@ -928,7 +1475,7 @@ func newSandboxShellClose() actool.CoreTool {
 func newSandboxShellList() actool.CoreTool {
 	schema := obj(map[string]any{})
 	return sandboxShellTool("shell_list", "List active sandbox interactive sessions for the current task.", schema, true, func(ctx context.Context, _ json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
-		_, sock, err := sandboxShellContext(ctx)
+		info, sock, err := sandboxShellContext(ctx)
 		if err != nil {
 			return actool.Errorf("Error: " + err.Error()), nil
 		}
@@ -938,6 +1485,9 @@ func newSandboxShellList() actool.CoreTool {
 		}
 		if sessions == nil {
 			sessions = []sandboxTmuxSession{}
+		}
+		for _, sess := range sessions {
+			sandboxShellInputTracker.markUnknownIfUntracked(info.TaskID, sess.SessionID)
 		}
 		return sandboxShellJSON(ctx, map[string]any{"sessions": sessions})
 	})

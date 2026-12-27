@@ -702,6 +702,7 @@ func (s *Server) seedOrchestrationTools() {
 	s.seedWorkerReadbackRebind()   // repairs an old migration's wrong removal: re-binds search_all_worker_traces/get_worker_trace/node_detail back onto worker (one-time)
 	s.seedTaskCredentialBindings() // save/list_task_credential onto worker + pentest (one-time, #3)
 	s.healListTaskCredentialsSchema()
+	s.seedTaskCredentialDomainFilter() // add optional domain filter + updated legacy credential tool descriptions (one-time)
 	s.healToolSchemaRequired()
 	s.seedAutoReportFindingBinding()
 	s.unbindGoalMetDefault()
@@ -1258,6 +1259,79 @@ func (s *Server) healListTaskCredentialsSchema() {
 	if _, err := s.m.pg.Exec(`UPDATE tools SET schema = schema - 'required', updated_at=now() WHERE key='list_task_credentials' AND schema->'required' = '[""]'::jsonb`); err != nil {
 		log.Printf("[tools] heal list_task_credentials schema failed: %v", err)
 	}
+}
+
+const (
+	oldListTaskCredentialsDescription = "List this task's test accounts: user-declared accounts (e.g. program-provided aliases; a user-declared entry with an empty password means: register an account on that domain with a strong password, then record it via save_task_credential) plus accounts recorded by earlier runs. Check this BEFORE registering a new account, and use matching entries for authenticated testing."
+	oldSaveTaskCredentialDescription  = "Record (or update) a test account for this task's target. ALWAYS call this immediately after registering an account on the target, with the exact username and password you chose, so the account is not lost. Also use it to update a known account whose password changed. Same (domain, username) is overwritten in place, not duplicated.\nReturns: {id, domain, username, source}."
+)
+
+// seedTaskCredentialDomainFilter upgrades already-seeded task-credential tool
+// rows ONCE (guarded by a settings flag) so existing installations expose the
+// optional domain property on list_task_credentials and receive the updated
+// descriptions when the stored description still matches the unchanged legacy
+// default. Operator edits, bindings, and enabled flags are preserved.
+func (s *Server) seedTaskCredentialDomainFilter() {
+	const flag = "task_credential_domain_filter_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	var listSeed, saveSeed *agent.ToolSeed
+	for _, sd := range agent.BuiltinToolSeeds() {
+		seed := sd
+		switch seed.Key {
+		case "list_task_credentials":
+			listSeed = &seed
+		case "save_task_credential":
+			saveSeed = &seed
+		}
+	}
+	if listSeed != nil {
+		row, err := s.m.pg.GetTool("list_task_credentials")
+		if err != nil {
+			log.Printf("[tools] load list_task_credentials: %v", err)
+			return
+		}
+		if row != nil && row.System {
+			var schema map[string]any
+			if err := json.Unmarshal(row.Schema, &schema); err != nil || schema == nil {
+				log.Printf("[tools] invalid schema for list_task_credentials: %v", err)
+				return
+			}
+			props := objectProperty(schema, "properties")
+			if _, exists := props["domain"]; !exists {
+				if seedProps, ok := listSeed.Schema["properties"].(map[string]any); ok {
+					if domProp, ok := seedProps["domain"]; ok {
+						props["domain"] = domProp
+					}
+				}
+				raw, err := json.Marshal(schema)
+				if err != nil {
+					log.Printf("[tools] marshal list_task_credentials schema: %v", err)
+					return
+				}
+				res, err := s.m.pg.Exec(`UPDATE tools SET schema=$2::jsonb, updated_at=now() WHERE key=$1 AND system AND schema=$3::jsonb`, "list_task_credentials", string(raw), string(row.Schema))
+				if err != nil {
+					log.Printf("[tools] upgrade list_task_credentials schema: %v", err)
+					return
+				}
+				if n, _ := res.RowsAffected(); n != 1 {
+					return // preserve concurrent operator edit; retry next startup
+				}
+			}
+			if _, err := s.m.pg.Exec(`UPDATE tools SET description=$1, updated_at=now() WHERE key='list_task_credentials' AND system AND description=$2`, listSeed.Desc, oldListTaskCredentialsDescription); err != nil {
+				log.Printf("[tools] upgrade list_task_credentials description: %v", err)
+				return
+			}
+		}
+	}
+	if saveSeed != nil {
+		if _, err := s.m.pg.Exec(`UPDATE tools SET description=$1, updated_at=now() WHERE key='save_task_credential' AND system AND description=$2`, saveSeed.Desc, oldSaveTaskCredentialDescription); err != nil {
+			log.Printf("[tools] upgrade save_task_credential description: %v", err)
+			return
+		}
+	}
+	_ = s.m.pg.SetSetting(flag, "true")
 }
 
 // One malformed tool can invalidate a whole model request. Repair old rows

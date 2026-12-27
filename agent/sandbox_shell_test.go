@@ -633,3 +633,291 @@ func TestSandboxShellOpenAndSendEnforceSafetyFloorAndAsk(t *testing.T) {
 		}
 	}
 }
+
+func TestSandboxShellEffectiveSessionInputSafetyFloor(t *testing.T) {
+	prev := CurrentSandboxExecutor()
+	t.Cleanup(func() { SetSandboxExecutor(prev) })
+
+	sessions := map[string]bool{}
+	var failNextSend atomicBoolForTest
+	runner := &fakeShellRunner{
+		fn: func(_ string, req sandbox.ExecRequest) (sandbox.ExecResponse, error) {
+			switch {
+			case slices.Contains(req.Argv, "list-sessions"):
+				if len(sessions) == 0 {
+					return sandbox.ExecResponse{ExitCode: 1, Stderr: "no server running"}, nil
+				}
+				var lines []string
+				for sid := range sessions {
+					lines = append(lines, sid+"\t0\tbash")
+				}
+				return sandbox.ExecResponse{Stdout: strings.Join(lines, "\n")}, nil
+			case slices.Contains(req.Argv, "new-session"):
+				idx := slices.Index(req.Argv, "-s")
+				sessions[req.Argv[idx+1]] = true
+				return sandbox.ExecResponse{}, nil
+			case len(req.Argv) >= 6 && req.Argv[3] == "has-session":
+				sid := strings.TrimPrefix(req.Argv[5], "=")
+				if sessions[sid] {
+					return sandbox.ExecResponse{}, nil
+				}
+				return sandbox.ExecResponse{ExitCode: 1}, nil
+			case len(req.Argv) >= 4 && req.Argv[3] == "display-message":
+				return sandbox.ExecResponse{Stdout: "0\t"}, nil
+			case len(req.Argv) >= 4 && req.Argv[3] == "capture-pane":
+				return sandbox.ExecResponse{Stdout: "$ "}, nil
+			case len(req.Argv) >= 4 && req.Argv[3] == "send-keys":
+				if failNextSend.swap(false) {
+					return sandbox.ExecResponse{ExitCode: 1, Stderr: "simulated send failure"}, nil
+				}
+				return sandbox.ExecResponse{}, nil
+			case len(req.Argv) >= 6 && req.Argv[3] == "kill-session":
+				delete(sessions, strings.TrimPrefix(req.Argv[5], "="))
+				return sandbox.ExecResponse{}, nil
+			default:
+				return sandbox.ExecResponse{}, nil
+			}
+		},
+	}
+	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired, Runner: runner})
+
+	openTool := findShellTool(t, "shell_open")
+	sendTool := findShellTool(t, "shell_send")
+	closeTool := findShellTool(t, "shell_close")
+	listTool := findShellTool(t, "shell_list")
+
+	ctxA := WithSandboxRunInfo(t.Context(), SandboxRunInfo{TaskID: "floor-task-a", TaskDir: "/data/tasks/a"})
+	ctxB := WithSandboxRunInfo(t.Context(), SandboxRunInfo{TaskID: "floor-task-b", TaskDir: "/data/tasks/b"})
+	tc := &actool.ToolContext{WorkingDir: "/data/tasks/a"}
+
+	openSession := func(ctx context.Context) string {
+		t.Helper()
+		res, err := openTool.Call(ctx, json.RawMessage(`{"command":"bash","mode":"hands-free"}`), tc)
+		if err != nil || res.IsError {
+			t.Fatalf("shell_open failed: err=%v res=%+v", err, res)
+		}
+		var out struct {
+			SessionID string `json:"session_id"`
+		}
+		if err := json.Unmarshal([]byte(resultText(res)), &out); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			sandboxShellInputTracker.delete(func() string {
+				info, _ := SandboxRunInfoFromContext(ctx)
+				return info.TaskID
+			}(), out.SessionID)
+		})
+		return out.SessionID
+	}
+
+	countSendKeys := func() int {
+		n := 0
+		for _, c := range runner.recorded() {
+			if len(c.Argv) >= 4 && c.Argv[3] == "send-keys" {
+				n++
+			}
+		}
+		return n
+	}
+
+	assertDenied := func(t *testing.T, ctx context.Context, raw string) {
+		t.Helper()
+		in := json.RawMessage(raw)
+		dec := sendTool.CheckPermissions(ctx, in, permission.Context{})
+		if dec.Behavior != permission.Deny {
+			t.Fatalf("CheckPermissions(%s) = %v, want Deny", raw, dec.Behavior)
+		}
+		eval := permission.Evaluate(ctx, permission.Request{
+			ToolName:     sendTool.Name(),
+			Input:        in,
+			ToolDecision: dec,
+			Ctx:          permission.Context{Mode: permission.ModeBypass},
+		})
+		if eval.Behavior != permission.Deny {
+			t.Fatalf("Evaluate ModeBypass(%s) = %v, want Deny", raw, eval.Behavior)
+		}
+		before := countSendKeys()
+		res, err := sendTool.Call(ctx, in, tc)
+		if err != nil {
+			t.Fatalf("Call(%s) err: %v", raw, err)
+		}
+		if !res.IsError {
+			t.Fatalf("Call(%s) succeeded, want error: %s", raw, resultText(res))
+		}
+		if after := countSendKeys(); after != before {
+			t.Fatalf("Call(%s) transmitted %d send-keys calls despite denial", raw, after-before)
+		}
+	}
+
+	t.Run("split_across_calls_denied_on_completion", func(t *testing.T) {
+		sid := openSession(ctxA)
+		res, err := sendTool.Call(ctxA, json.RawMessage(`{"session_id":"`+sid+`","text":"dd if=/dev/zero of=/dev/","wait":false}`), tc)
+		if err != nil || res.IsError {
+			t.Fatalf("part 1 failed: err=%v res=%+v", err, res)
+		}
+		// Completing the destructive command via text, hex, or paste must be denied
+		// under ModeBypass and transmit zero bytes.
+		assertDenied(t, ctxA, `{"session_id":"`+sid+`","text":"sda","submit":true,"wait":false}`)
+		assertDenied(t, ctxA, `{"session_id":"`+sid+`","hex":["0x73","0x64","0x61","0x0d"],"wait":false}`)
+		assertDenied(t, ctxA, `{"session_id":"`+sid+`","paste":"sda","wait":false}`)
+
+		// Other tasks/sessions are isolated and can send "sda" safely.
+		sidB := openSession(ctxB)
+		resB, err := sendTool.Call(ctxB, json.RawMessage(`{"session_id":"`+sidB+`","text":"sda","submit":true,"wait":false}`), tc)
+		if err != nil || resB.IsError {
+			t.Fatalf("unrelated task/session should not inherit pending buffer: err=%v res=%+v", err, resB)
+		}
+
+		// Interrupting with ctrl+c clears the pending line so ordinary commands work.
+		ctrlC := json.RawMessage(`{"session_id":"` + sid + `","keys":["ctrl+c"],"wait":false}`)
+		if dec := sendTool.CheckPermissions(ctxA, ctrlC, permission.Context{}); dec.Behavior != permission.Allow {
+			t.Fatalf("ctrl+c permission = %v, want Allow", dec.Behavior)
+		}
+		if res, err := sendTool.Call(ctxA, ctrlC, tc); err != nil || res.IsError {
+			t.Fatalf("ctrl+c failed: err=%v res=%+v", err, res)
+		}
+		if res, err := sendTool.Call(ctxA, json.RawMessage(`{"session_id":"`+sid+`","text":"echo sda","submit":true,"wait":false}`), tc); err != nil || res.IsError {
+			t.Fatalf("ordinary command after ctrl+c failed: err=%v res=%+v", err, res)
+		}
+	})
+
+	t.Run("single_call_and_cross_call_editing_caught", func(t *testing.T) {
+		sid := openSession(ctxA)
+		// Single-call DEL (0x7f) and BS (0x08) backward-delete bypasses.
+		assertDenied(t, ctxA, `{"session_id":"`+sid+`","text":"dd if=/dev/zero of=/dev/X\u007fsda\r","wait":false}`)
+		assertDenied(t, ctxA, `{"session_id":"`+sid+`","text":"dd if=/dev/zero of=/dev/X\u0008sda\r","wait":false}`)
+		// Single-call cursor movement + insertion/deletion.
+		assertDenied(t, ctxA, `{"session_id":"`+sid+`","text":"dd if=/dev/zero of=/dev/da\u001b[D\u001b[Ds\r","wait":false}`)
+		assertDenied(t, ctxA, `{"session_id":"`+sid+`","text":"dd if=/dev/zero of=/dev/Xsda","keys":["left","left","left","left","delete","enter"],"wait":false}`)
+		// Single-call hex with DEL.
+		assertDenied(t, ctxA, `{"session_id":"`+sid+`","text":"dd if=/dev/zero of=/dev/X","hex":["0x7f","0x73","0x64","0x61","0x0d"],"wait":false}`)
+
+		// Cross-call named-key-only backspace turning safe prefix into "rm -rf /".
+		if res, err := sendTool.Call(ctxA, json.RawMessage(`{"session_id":"`+sid+`","text":"rm -rf /tmp","wait":false}`), tc); err != nil || res.IsError {
+			t.Fatalf("safe prefix failed: err=%v res=%+v", err, res)
+		}
+		assertDenied(t, ctxA, `{"session_id":"`+sid+`","keys":["backspace","backspace","backspace","enter"],"wait":false}`)
+		assertDenied(t, ctxA, `{"session_id":"`+sid+`","keys":["left","left","left","ctrl+k","enter"],"wait":false}`)
+		// Clear with ctrl+u at EOL and verify ordinary editing works.
+		if res, err := sendTool.Call(ctxA, json.RawMessage(`{"session_id":"`+sid+`","keys":["ctrl+u"],"wait":false}`), tc); err != nil || res.IsError {
+			t.Fatalf("ctrl+u at EOL failed: err=%v res=%+v", err, res)
+		}
+		if res, err := sendTool.Call(ctxA, json.RawMessage(`{"session_id":"`+sid+`","text":"echX\u007fo ok","submit":true,"wait":false}`), tc); err != nil || res.IsError {
+			t.Fatalf("harmless backspace edit failed: err=%v res=%+v", err, res)
+		}
+	})
+
+	t.Run("backslash_line_continuation_tracked", func(t *testing.T) {
+		sid := openSession(ctxA)
+		if res, err := sendTool.Call(ctxA, json.RawMessage(`{"session_id":"`+sid+`","text":"dd if=/dev/zero of=/dev/\\","submit":true,"wait":false}`), tc); err != nil || res.IsError {
+			t.Fatalf("continued line 1 failed: err=%v res=%+v", err, res)
+		}
+		assertDenied(t, ctxA, `{"session_id":"`+sid+`","text":"sda","submit":true,"wait":false}`)
+	})
+
+	t.Run("uncheckable_editing_and_control_sequences_denied", func(t *testing.T) {
+		sid := openSession(ctxA)
+		for _, tcCase := range []struct {
+			name string
+			raw  string
+		}{
+			{"named_up", `{"session_id":"` + sid + `","keys":["up"],"wait":false}`},
+			{"named_down", `{"session_id":"` + sid + `","keys":["down"],"wait":false}`},
+			{"named_tab", `{"session_id":"` + sid + `","keys":["tab"],"wait":false}`},
+			{"named_esc", `{"session_id":"` + sid + `","keys":["esc"],"wait":false}`},
+			{"named_pageup", `{"session_id":"` + sid + `","keys":["pageup"],"wait":false}`},
+			{"raw_ctrl_w", `{"session_id":"` + sid + `","text":"dd if=/dev/zero of=/dev/ foo\u0017sda\r","wait":false}`},
+			{"raw_ctrl_t", `{"session_id":"` + sid + `","hex":["0x14"],"wait":false}`},
+			{"raw_ctrl_y", `{"session_id":"` + sid + `","hex":["0x19"],"wait":false}`},
+			{"raw_ctrl_r", `{"session_id":"` + sid + `","hex":["0x12"],"wait":false}`},
+			{"raw_tab", `{"session_id":"` + sid + `","text":"dd if=/dev/zero of=/dev/sd\t\r","wait":false}`},
+			{"raw_nul", `{"session_id":"` + sid + `","hex":["0x00"],"wait":false}`},
+			{"raw_bare_esc", `{"session_id":"` + sid + `","hex":["0x1b"],"wait":false}`},
+			{"raw_alt_d", `{"session_id":"` + sid + `","hex":["0x1b","0x64"],"wait":false}`},
+			{"raw_param_csi", `{"session_id":"` + sid + `","text":"\u001b[2D","wait":false}`},
+			{"raw_invalid_utf8_meta", `{"session_id":"` + sid + `","hex":["0xff"],"wait":false}`},
+			{"raw_c1_csi", `{"session_id":"` + sid + `","text":"\u009bD","wait":false}`},
+			{"paste_escape_breakout", `{"session_id":"` + sid + `","paste":"ok\u001b[201~\u007fbad","wait":false}`},
+		} {
+			t.Run(tcCase.name, func(t *testing.T) {
+				assertDenied(t, ctxA, tcCase.raw)
+			})
+		}
+	})
+
+	t.Run("indeterminate_state_fails_closed_until_ctrl_c", func(t *testing.T) {
+		sid := openSession(ctxA)
+		// 1. Failed tmux send leaves session indeterminate.
+		failNextSend.store(true)
+		res, err := sendTool.Call(ctxA, json.RawMessage(`{"session_id":"`+sid+`","text":"echo hi","submit":true,"wait":false}`), tc)
+		if err != nil || !res.IsError {
+			t.Fatalf("expected simulated send failure, got err=%v res=%+v", err, res)
+		}
+		assertDenied(t, ctxA, `{"session_id":"`+sid+`","text":"echo ok","submit":true,"wait":false}`)
+		assertDenied(t, ctxA, `{"session_id":"`+sid+`","submit":true,"wait":false}`)
+		// ctrl+c resets indeterminate state.
+		if res, err := sendTool.Call(ctxA, json.RawMessage(`{"session_id":"`+sid+`","keys":["ctrl+c"],"wait":false}`), tc); err != nil || res.IsError {
+			t.Fatalf("ctrl+c reset failed: err=%v res=%+v", err, res)
+		}
+		if res, err := sendTool.Call(ctxA, json.RawMessage(`{"session_id":"`+sid+`","text":"echo recovered","submit":true,"wait":false}`), tc); err != nil || res.IsError {
+			t.Fatalf("send after recovery failed: err=%v res=%+v", err, res)
+		}
+
+		// 2. Pending buffer overflow fails closed without losing earlier bytes.
+		huge := strings.Repeat("a", sandboxShellMaxPendingRunes+1)
+		assertDenied(t, ctxA, `{"session_id":"`+sid+`","text":"`+huge+`","wait":false}`)
+
+		// 3. Pre-existing untracked session discovered by shell_list fails closed until ctrl+c.
+		sessions["s777"] = true
+		t.Cleanup(func() {
+			delete(sessions, "s777")
+			sandboxShellInputTracker.delete("floor-task-a", "s777")
+		})
+		if res, err := listTool.Call(ctxA, json.RawMessage(`{}`), tc); err != nil || res.IsError {
+			t.Fatalf("shell_list failed: err=%v res=%+v", err, res)
+		}
+		assertDenied(t, ctxA, `{"session_id":"s777","submit":true,"wait":false}`)
+		if res, err := sendTool.Call(ctxA, json.RawMessage(`{"session_id":"s777","keys":["ctrl+c"],"wait":false}`), tc); err != nil || res.IsError {
+			t.Fatalf("ctrl+c on pre-existing session failed: err=%v res=%+v", err, res)
+		}
+		if res, err := sendTool.Call(ctxA, json.RawMessage(`{"session_id":"s777","text":"id","submit":true,"wait":false}`), tc); err != nil || res.IsError {
+			t.Fatalf("send after ctrl+c on pre-existing session failed: err=%v res=%+v", err, res)
+		}
+
+		// 4. Closing a session removes tracked state cleanly.
+		if res, err := closeTool.Call(ctxA, json.RawMessage(`{"session_id":"`+sid+`"}`), tc); err != nil || res.IsError {
+			t.Fatalf("shell_close failed: err=%v res=%+v", err, res)
+		}
+	})
+
+	t.Run("direct_shell_open_enforces_safety_floor", func(t *testing.T) {
+		before := len(runner.recorded())
+		res, err := openTool.Call(ctxA, json.RawMessage(`{"command":"rm -rf /","mode":"hands-free"}`), tc)
+		if err != nil || !res.IsError {
+			t.Fatalf("direct shell_open(rm -rf /) succeeded: err=%v res=%+v", err, res)
+		}
+		if len(runner.recorded()) != before {
+			t.Fatalf("direct shell_open invoked runner despite safety floor")
+		}
+	})
+}
+
+type atomicBoolForTest struct {
+	mu sync.Mutex
+	v  bool
+}
+
+func (b *atomicBoolForTest) store(v bool) {
+	b.mu.Lock()
+	b.v = v
+	b.mu.Unlock()
+}
+
+func (b *atomicBoolForTest) swap(v bool) bool {
+	b.mu.Lock()
+	old := b.v
+	b.v = v
+	b.mu.Unlock()
+	return old
+}
