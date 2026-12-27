@@ -2,6 +2,7 @@ package notify
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 )
 
@@ -127,53 +128,71 @@ func markdownBody(m Message, maxBytes int) (string, int) {
 		// The backlink is built from the admin-configured public_base_url, is
 		// not untrusted content, and must be a clickable link, so it is not
 		// escaped like the text above.
-		footer := markdownFooter(m.Items[0].DetailURL, "View details", maxBytes)
+		footer := markdownFooter(m.Items[0].DetailURL, "View details")
 		return markdownFit(b.String(), footer, maxBytes), 1
 	}
 
-	footer := markdownFooter(m.HomeURL, "View all on the platform", maxBytes)
+	footer := markdownFooter(m.HomeURL, "View all on the platform")
 	if footer != "" {
 		footer = "\n" + footer
+	}
+	render := func(kept int) string {
+		items := m.Items[:kept]
+		var b strings.Builder
+		b.WriteString(markdownBatchIntro(m, items, len(m.Items)))
+		for i, it := range items {
+			writeItem(&b, it, fmt.Sprintf("%d. ", i+1), false, m.limits())
+		}
+		return b.String()
+	}
+	// Space is only reserved when the whole digest does not fit.
+	if all := render(len(m.Items)) + footer; maxBytes <= 0 || len(all) <= maxBytes {
+		return all, len(m.Items)
+	}
+	// Decided before packing so an omitted link does not displace items.
+	if markdownFooterTooLong(footer, maxBytes) {
+		footer = ""
 	}
 	kept := packItemCount(m.Items, maxBytes, markdownReservedBytes, footer, byteSize, func(it Item, idx int) string {
 		var b strings.Builder
 		writeItem(&b, it, fmt.Sprintf("%d. ", idx+1), false, m.limits())
 		return b.String()
 	})
-
-	items := m.Items[:kept]
-	var b strings.Builder
-	b.WriteString(markdownBatchIntro(m, items, len(m.Items)))
-	for i, it := range items {
-		writeItem(&b, it, fmt.Sprintf("%d. ", i+1), false, m.limits())
-	}
-	return markdownFit(b.String(), footer, maxBytes), kept
+	return markdownFit(render(kept), footer, maxBytes), kept
 }
 
-// markdownURL percent-encodes the characters that end or break a Markdown link
-// destination. public_base_url may contain them in its path. Existing percent
-// escapes are left alone.
+// markdownEntity matches what Markdown decodes as an HTML entity, also inside a
+// link destination.
+var markdownEntity = regexp.MustCompile(`&(#?[0-9A-Za-z]+);`)
+
+// markdownURL percent-encodes the characters that end, break or change a
+// Markdown link destination. public_base_url may contain them in its path.
+// Existing percent escapes are left alone. For an entity such as &copy; only the
+// semicolon is encoded: & stays a query separator, and the link also works in
+// clients that do not decode entities.
 func markdownURL(u string) string {
-	return strings.NewReplacer(" ", "%20", "(", "%28", ")", "%29").Replace(u)
+	u = strings.NewReplacer(" ", "%20", "(", "%28", ")", "%29", `\`, "%5C").Replace(u)
+	return markdownEntity.ReplaceAllString(u, "&${1}%3B")
 }
 
-// markdownFooter renders the link footer or omits it if it would crowd out the
-// message header. Decided before packing so an omitted link does not displace
-// digest items. maxBytes<=0 means unlimited.
-func markdownFooter(u, label string, maxBytes int) string {
+// markdownFooter renders the link footer; empty without a URL.
+func markdownFooter(u, label string) string {
 	if u == "" {
 		return ""
 	}
-	footer := fmt.Sprintf("[%s](%s)\n", label, markdownURL(u))
-	// One more byte for the newline in front of the link.
-	if maxBytes > 0 && len(footer)+1 > maxBytes-markdownReservedBytes {
-		return ""
-	}
-	return footer
+	return fmt.Sprintf("[%s](%s)\n", label, markdownURL(u))
+}
+
+// markdownFooterTooLong reports whether the footer would crowd out the message
+// header in a message that has to be cut.
+func markdownFooterTooLong(footer string, maxBytes int) bool {
+	return len(footer) > maxBytes-markdownReservedBytes
 }
 
 // markdownFit cuts body so that body+footer fits maxBytes, then appends footer,
-// so a long body never costs the message its link. maxBytes<=0 means unlimited.
+// so a long body never costs the message its link. When a cut is needed, a
+// footer that would crowd out the message header is omitted. maxBytes<=0 means
+// unlimited.
 func markdownFit(body, footer string, maxBytes int) string {
 	if maxBytes <= 0 || len(body)+len(footer) <= maxBytes {
 		return body + footer
@@ -183,6 +202,9 @@ func markdownFit(body, footer string, maxBytes int) string {
 	}
 	// The cut can remove the newline that ends the body.
 	footer = "\n" + strings.TrimPrefix(footer, "\n")
+	if markdownFooterTooLong(footer, maxBytes) {
+		return TruncateBytes(body, maxBytes)
+	}
 	return TruncateBytes(body, maxBytes-len(footer)) + footer
 }
 

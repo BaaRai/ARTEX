@@ -44,6 +44,10 @@ func TestMarkdownLinkDestinationsAreEncoded(t *testing.T) {
 		{"closing parenthesis", "https://artex.example/edition)2026", "https://artex.example/edition%292026"},
 		{"parentheses", "https://artex.example/edition(2026)", "https://artex.example/edition%282026%29"},
 		{"space", "https://artex.example/edition 2026", "https://artex.example/edition%202026"},
+		{"backslash", `https://artex.example/a\-b`, "https://artex.example/a%5C-b"},
+		{"named entity", "https://artex.example/edition&copy;2026", "https://artex.example/edition&copy%3B2026"},
+		{"numeric entity", "https://artex.example/a&#169;b", "https://artex.example/a&#169%3Bb"},
+		{"query separator", "https://artex.example/?a=1&copy=2", "https://artex.example/?a=1&copy=2"},
 		{"already encoded", "https://artex.example/a%20b%29c", "https://artex.example/a%20b%29c"},
 	} {
 		// The long summary checks that the encoded length is what gets budgeted.
@@ -89,6 +93,23 @@ func TestMarkdownOmitsOversizedLink(t *testing.T) {
 		want, count := markdownBody(m, weComMarkdownLimit)
 		if got != want || kept != count {
 			t.Errorf("batch=%t: oversized link changed the body or item count (%d, want %d)", m.Batch, kept, count)
+		}
+	}
+}
+
+// The link is only given up when the message has to be cut.
+func TestMarkdownKeepsLongLinkWhenMessageFits(t *testing.T) {
+	url := "https://artex.example/" + strings.Repeat("x", 3760)
+	single := Message{Items: []Item{{Severity: "high", Name: "SQL injection", Summary: "short", DetailURL: url}}}
+	batch := Message{Batch: true, HomeURL: url, Items: []Item{{Severity: "high", Name: "SQL injection"}, {Severity: "low", Name: "Banner"}}}
+	for _, m := range []Message{single, batch} {
+		got, kept := markdownBody(m, weComMarkdownLimit)
+		want, _ := markdownBody(m, 0)
+		if len(want) > weComMarkdownLimit {
+			t.Fatalf("batch=%t: message is %d bytes and does not fit", m.Batch, len(want))
+		}
+		if got != want || kept != len(m.Items) || !strings.Contains(got, "]("+url+")") {
+			t.Errorf("batch=%t: kept %d items, %d bytes, want the whole message of %d bytes", m.Batch, kept, len(got), len(want))
 		}
 	}
 }
