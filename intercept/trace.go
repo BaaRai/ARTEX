@@ -74,16 +74,25 @@ func (t *Trace) Append(e db.InterceptContextEntry) {
 	t.append(e)
 }
 
+// Start records a tool call using the raw hook input for correlation and
+// digests, while storing a redacted representation as context text.
 func (t *Trace) Start(id, tool string, input []byte) {
-	input = redact.ToolInput(tool, input)
+	t.StartWithDisplay(id, tool, input, redact.ToolInput(tool, input))
+}
+
+// StartWithDisplay records a tool call whose correlation identity comes from
+// input (the raw bytes the guard hook sees) and whose stored context text is
+// display (which may already be redacted and literal-secret scrubbed).
+func (t *Trace) StartWithDisplay(id, tool string, input, display []byte) {
+	digest := digestInput(input)
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.calls[id] = &tracedCall{key: tool + ":" + digestInput(input), audit: db.InterceptAudit{
-		RunID: t.runID, ToolUseID: id, Correlation: "exact", InputDigest: digestInput(input),
+	t.calls[id] = &tracedCall{key: tool + ":" + digest, audit: db.InterceptAudit{
+		RunID: t.runID, ToolUseID: id, Correlation: "exact", InputDigest: digest,
 		UserMessage: t.user, UserTruncated: t.userCut, CapturedAt: time.Now().UTC(),
 		Context: append([]db.InterceptContextEntry{}, t.entries...), ContextTruncated: t.cut,
 	}}
-	t.append(db.InterceptContextEntry{Kind: "tool_use", Tool: tool, ToolUseID: id, Text: string(input)})
+	t.append(db.InterceptContextEntry{Kind: "tool_use", Tool: tool, ToolUseID: id, Text: string(display)})
 }
 
 // WithCall claims the event before model review starts, so subsequent tools

@@ -850,6 +850,10 @@ func (t *ToolSet) MainAgentTools() []actool.CoreTool {
 		// asset management (handlers guard nil store internally)
 		t.insertAssets(), t.addCompanyScope(), t.listAssets(),
 		t.addFinding(), t.recordFact(),
+		// Task credentials: kept in the per-task base set so an explicit
+		// catalog binding to mainagent resolves the task-scoped handlers, but
+		// excluded from the default seed below.
+		t.saveTaskCredential(), t.listTaskCredentials(),
 		t.addTaskScope(),
 		// list_untested_assets: query untested assets in this task's scope on demand
 		// (by type + paginated), and decide on supplementary testing yourself.

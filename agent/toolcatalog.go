@@ -82,6 +82,14 @@ func builtinToolsByAgent() map[string][]actool.CoreTool {
 // given to no agent by default; bind it manually when needed.
 var defaultUnbound = map[string]bool{"goal_met": true}
 
+// mainagentOptInTools stay in MainAgentTools so a per-task mainagent run has
+// live handlers when an operator explicitly binds them in the catalog, but
+// they are never seeded as default mainagent bindings.
+var mainagentOptInTools = map[string]bool{
+	"save_task_credential":  true,
+	"list_task_credentials": true,
+}
+
 // BuiltinToolSeeds dedupes and merges each agent's built-in tool set into the seed
 // list: tools with the same name (e.g. list_assets, which several agents have)
 // merge into one record, with Agents as the union; tools in defaultUnbound are
@@ -98,6 +106,9 @@ func BuiltinToolSeeds() []ToolSeed {
 	var keys []string
 	for _, ak := range order {
 		for _, t := range byAgent[ak] {
+			if ak == "mainagent" && mainagentOptInTools[t.Name()] {
+				continue
+			}
 			a, ok := m[t.Name()]
 			if !ok {
 				a = &acc{tool: t}
@@ -121,6 +132,26 @@ func BuiltinToolSeeds() []ToolSeed {
 			Schema: a.tool.InputSchema(),
 			Agents: agents,
 		})
+	}
+	return out
+}
+
+// IsMainagentOptInTool reports whether a tool stays in MainAgentTools for
+// explicit catalog bindings but is excluded from default mainagent tool sets.
+func IsMainagentOptInTool(name string) bool { return mainagentOptInTools[name] }
+
+// DropMainagentOptInTools removes mainagent's opt-in credential tools when the
+// caller cannot verify catalog bindings (no resolver or a tools-table outage),
+// so they fail closed instead of becoming default bindings.
+func DropMainagentOptInTools(agentKey string, tools []actool.CoreTool) []actool.CoreTool {
+	if agentKey != "mainagent" || len(tools) == 0 {
+		return tools
+	}
+	out := make([]actool.CoreTool, 0, len(tools))
+	for _, t := range tools {
+		if !mainagentOptInTools[t.Name()] {
+			out = append(out, t)
+		}
 	}
 	return out
 }

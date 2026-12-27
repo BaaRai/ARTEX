@@ -87,6 +87,8 @@ func AugmentTools(ctx context.Context, agentKey string, base []actool.CoreTool) 
 	// and pass through untouched, so deferred/unlock wiring stays consistent.
 	if resolve := ToolResolve(); resolve != nil {
 		out = resolve(ctx, agentKey, out)
+	} else {
+		out = DropMainagentOptInTools(agentKey, out)
 	}
 	out = filterRunTools(ctx, out)
 	if !deferBuiltinTools(agentKey, out, &def) {

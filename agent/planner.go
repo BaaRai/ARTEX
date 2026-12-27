@@ -1002,11 +1002,11 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// pause / kill / shutdown.
 	input += "\n\n" + planningRoundContract
 	var toolErrors []string
-	ctx = withTaskCredentialSecretsLoader(ctx, func() []string {
+	ctx = withTaskCredentialSecretsLoader(ctx, func(c context.Context) []string {
 		if ts == nil || taskID <= 0 {
 			return nil
 		}
-		list, err := ts.TaskCredentials(taskID)
+		list, err := ts.TaskCredentialsContext(c, taskID)
 		if err != nil {
 			return nil
 		}

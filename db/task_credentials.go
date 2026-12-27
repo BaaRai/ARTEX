@@ -192,3 +192,9 @@ func (s *ExplorationStore) UpsertTaskCredential(taskID int64, in TaskCredentialI
 func (s *ExplorationStore) TaskCredentials(taskID int64) ([]TaskCredential, error) {
 	return s.db.TaskCredentials(taskID)
 }
+
+// TaskCredentialsContext lists a task's credentials with a caller-supplied
+// context so a cancelled turn or chat stops waiting on the database.
+func (s *ExplorationStore) TaskCredentialsContext(ctx context.Context, taskID int64) ([]TaskCredential, error) {
+	return s.db.TaskCredentialsContext(ctx, taskID)
+}

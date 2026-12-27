@@ -181,15 +181,22 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 				call.inner = inner
 			}
 			calls[ev.ToolUse.ID] = call
-			in := string(redact.ToolInput(ev.ToolUse.Name, ev.ToolUse.Input))
+			rawIn := ev.ToolUse.Input
+			in := string(redact.ToolInput(ev.ToolUse.Name, rawIn))
 			if secrets != nil {
-				secrets.addFromJSON(ev.ToolUse.Input)
+				secrets.addFromJSON(rawIn)
 				in = secrets.scrub(in)
 			}
 			lastTool.start(ev.ToolUse.ID, ev.ToolUse.Name, in)
-			auditTrace.Start(ev.ToolUse.ID, ev.ToolUse.Name, []byte(in))
+			// Correlation and digests use the raw hook input so the audit still
+			// binds to the guard's WithCall event; only the persisted context
+			// text uses the redacted representation.
+			auditTrace.StartWithDisplay(ev.ToolUse.ID, ev.ToolUse.Name, rawIn, []byte(in))
 			pollDet.onToolUse(ev.ToolUse.ID, ev.ToolUse.Name, in)
-			failDet.onToolUse(ev.ToolUse.ID, ev.ToolUse.Name, in)
+			// Feed the failure-loop detector the original input so distinct
+			// commands that differ only by a known password do not collapse
+			// into one identical signature after literal scrubbing.
+			failDet.onToolUse(ev.ToolUse.ID, ev.ToolUse.Name, string(rawIn))
 			gateDet.onToolUse(ev.ToolUse.ID, ev.ToolUse.Name, in)
 			rec(db.Activity{Kind: "tool_use", Tool: ev.ToolUse.Name, ToolUseID: ev.ToolUse.ID,
 				Summary: ev.ToolUse.Name + " " + firstLine(in, 200), Detail: in, Metadata: toolActivityMeta{InnerTool: call.inner}.raw()})

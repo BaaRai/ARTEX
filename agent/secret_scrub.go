@@ -100,29 +100,29 @@ func (r *runSecrets) scrub(text string) string {
 // before the first tool call.
 type taskCredentialSecretsKey struct{}
 
-func withTaskCredentialSecretsLoader(ctx context.Context, fn func() []string) context.Context {
+func withTaskCredentialSecretsLoader(ctx context.Context, fn func(context.Context) []string) context.Context {
 	if fn == nil {
 		return ctx
 	}
-	prev, _ := ctx.Value(taskCredentialSecretsKey{}).(func() []string)
+	prev, _ := ctx.Value(taskCredentialSecretsKey{}).(func(context.Context) []string)
 	if prev == nil {
 		return context.WithValue(ctx, taskCredentialSecretsKey{}, fn)
 	}
 	// Preserve any loader already installed by a parent context (for example a
 	// triggered conversation turn's source-task credentials) instead of
 	// replacing it with a local loader that may return nothing.
-	combined := func() []string {
-		out := append([]string(nil), prev()...)
-		return append(out, fn()...)
+	combined := func(c context.Context) []string {
+		out := append([]string(nil), prev(c)...)
+		return append(out, fn(c)...)
 	}
 	return context.WithValue(ctx, taskCredentialSecretsKey{}, combined)
 }
 
 func withTaskCredentialSecretsFor(ctx context.Context) context.Context {
 	ctx, r := ensureRunSecrets(ctx)
-	fn, _ := ctx.Value(taskCredentialSecretsKey{}).(func() []string)
+	fn, _ := ctx.Value(taskCredentialSecretsKey{}).(func(context.Context) []string)
 	if fn != nil {
-		for _, s := range fn() {
+		for _, s := range fn(ctx) {
 			r.add(s)
 		}
 	}
@@ -132,7 +132,7 @@ func withTaskCredentialSecretsFor(ctx context.Context) context.Context {
 // WithTaskCredentialSecretsIDs preloads stored passwords for several task IDs
 // (triggered chat turns can merge events from more than one source task).
 func WithTaskCredentialSecretsIDs(ctx context.Context, db *db.DB, taskIDs []int64) context.Context {
-	return withTaskCredentialSecretsLoader(ctx, func() []string {
+	return withTaskCredentialSecretsLoader(ctx, func(c context.Context) []string {
 		if db == nil {
 			return nil
 		}
@@ -142,14 +142,14 @@ func WithTaskCredentialSecretsIDs(ctx context.Context, db *db.DB, taskIDs []int6
 			if id <= 0 {
 				continue
 			}
-			list, err := db.TaskCredentials(id)
+			list, err := db.TaskCredentialsContext(c, id)
 			if err != nil {
 				continue
 			}
-			for _, c := range list {
-				if c.Password != "" && !seen[c.Password] {
-					seen[c.Password] = true
-					out = append(out, c.Password)
+			for _, cred := range list {
+				if cred.Password != "" && !seen[cred.Password] {
+					seen[cred.Password] = true
+					out = append(out, cred.Password)
 				}
 			}
 		}
@@ -161,18 +161,18 @@ func WithTaskCredentialSecretsIDs(ctx context.Context, db *db.DB, taskIDs []int6
 // scrubber so a model echoing a stored credential in prose or a trace is
 // masked too.
 func WithTaskCredentialSecrets(ctx context.Context, ts *db.ExplorationStore, taskID int64) context.Context {
-	return withTaskCredentialSecretsLoader(ctx, func() []string {
+	return withTaskCredentialSecretsLoader(ctx, func(c context.Context) []string {
 		if ts == nil || taskID <= 0 {
 			return nil
 		}
-		list, err := ts.TaskCredentials(taskID)
+		list, err := ts.TaskCredentialsContext(c, taskID)
 		if err != nil {
 			return nil
 		}
 		out := make([]string, 0, len(list))
-		for _, c := range list {
-			if c.Password != "" {
-				out = append(out, c.Password)
+		for _, cred := range list {
+			if cred.Password != "" {
+				out = append(out, cred.Password)
 			}
 		}
 		return out
@@ -239,10 +239,17 @@ func scrubTranscriptLine(line string, secrets []string) (string, bool) {
 		return line, false
 	}
 	changed := false
-	var walk func(any) any
-	walk = func(v any) any {
+	var walk func(any, bool) any
+	walk = func(v any, force bool) any {
 		switch x := v.(type) {
 		case string:
+			if force {
+				if x == "" || x == redact.Marker {
+					return x
+				}
+				changed = true
+				return redact.Marker
+			}
 			clean := redact.JSONSecretFields(x)
 			clean = redact.ReplaceAll(clean, secrets)
 			clean = redact.ReplaceAll(clean, jsonEscapedSecrets(secrets))
@@ -252,21 +259,23 @@ func scrubTranscriptLine(line string, secrets []string) (string, bool) {
 			return clean
 		case []any:
 			for i := range x {
-				x[i] = walk(x[i])
+				x[i] = walk(x[i], force)
 			}
 			return x
 		case map[string]any:
 			for k, val := range x {
 				// Keys are structural: never rewrite them even if a secret
-				// happens to match part of a key name.
-				x[k] = walk(val)
+				// happens to match part of a key name. Values under a
+				// credential field name are masked even when no secret value
+				// was observed earlier in the run.
+				x[k] = walk(val, force || redact.SensitiveKey(k))
 			}
 			return x
 		default:
 			return v
 		}
 	}
-	cleaned := walk(value)
+	cleaned := walk(value, false)
 	if !changed {
 		return line, false
 	}

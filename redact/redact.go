@@ -5,6 +5,7 @@ package redact
 
 import (
 	"encoding/json"
+	"io"
 	"regexp"
 	"strings"
 )
@@ -17,9 +18,29 @@ var (
 	// field and replaces its string value. It works on raw text so it also
 	// catches JSON embedded in an untrusted-output frame or a review prompt.
 	secretJSONField = regexp.MustCompile(`(?i)("(?:password|passwd|pwd|passphrase|secret|client[_-]?secret|api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|authorization|cookie)"\s*:\s*)"(?:[^"\\]|\\.)*"`)
-	// credentialToolInput is the credential tools whose arguments/results can
-	// carry a plaintext password.
 )
+
+// SensitiveKey reports whether a decoded JSON object key names a credential
+// field. Matching is case-insensitive and treats '-' and '_' as equivalent, so
+// escaped keys such as "pass\u0077ord" (decoded to "password") and common
+// suffixed forms like "new_password" are recognized.
+func SensitiveKey(key string) bool {
+	k := strings.ToLower(strings.TrimSpace(key))
+	if k == "" {
+		return false
+	}
+	k = strings.ReplaceAll(k, "-", "_")
+	switch k {
+	case "password", "passwd", "pwd", "passphrase", "secret",
+		"client_secret", "clientsecret", "api_key", "apikey",
+		"access_token", "refresh_token", "auth_token", "token",
+		"authorization", "cookie":
+		return true
+	}
+	return strings.HasSuffix(k, "_password") ||
+		strings.HasSuffix(k, "_secret") ||
+		strings.HasSuffix(k, "_token")
+}
 
 func isCredentialTool(name string) bool {
 	switch name {
@@ -65,11 +86,70 @@ func NeedsToolRedaction(name string) bool {
 }
 
 // JSONSecretFields replaces credential-like JSON string values in raw text.
+// Valid JSON is decoded and walked field-by-field: decoded keys (including
+// escaped ones) are recognized, numeric counters and keys are preserved, and
+// nested objects are handled. Non-JSON framed text falls back to the regex.
 func JSONSecretFields(text string) string {
 	if text == "" || !strings.ContainsAny(text, "\"") {
 		return text
 	}
+	if clean, handled := redactJSONText(text); handled {
+		return clean
+	}
 	return secretJSONField.ReplaceAllString(text, `${1}"`+Marker+`"`)
+}
+
+// redactJSONText structurally masks credential JSON fields in one valid JSON
+// value. handled is false when text is not a single valid JSON value (or has
+// trailing data), so the caller can use the raw-text fallback instead.
+func redactJSONText(text string) (clean string, handled bool) {
+	dec := json.NewDecoder(strings.NewReader(text))
+	dec.UseNumber()
+	var value any
+	if err := dec.Decode(&value); err != nil {
+		return text, false
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return text, false
+	}
+	changed := false
+	var walk func(any, bool) any
+	walk = func(v any, force bool) any {
+		switch x := v.(type) {
+		case string:
+			if force && x != Marker {
+				changed = true
+				return Marker
+			}
+			return x
+		case []any:
+			for i := range x {
+				x[i] = walk(x[i], force)
+			}
+			return x
+		case map[string]any:
+			for k, val := range x {
+				// Keys are structural: keep the decoded key name even when a
+				// secret value happens to match part of it.
+				x[k] = walk(val, force || SensitiveKey(k))
+			}
+			return x
+		default:
+			return v
+		}
+	}
+	cleaned := walk(value, false)
+	if !changed {
+		return text, true
+	}
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(cleaned); err != nil {
+		return text, true
+	}
+	return strings.TrimSuffix(b.String(), "\n"), true
 }
 
 // ToolInput masks credential fields in a tool-use argument payload. It applies
@@ -89,6 +169,14 @@ func ToolInput(name string, input []byte) []byte {
 		var wrapper map[string]json.RawMessage
 		if json.Unmarshal(input, &wrapper) != nil {
 			return []byte(JSONSecretFields(string(input)))
+		}
+		// InnerTool decodes the params field case-insensitively, so remove every
+		// alias (for example "PARAMS") before writing the redacted lowercase one;
+		// otherwise the original plaintext field would survive alongside it.
+		for key := range wrapper {
+			if strings.EqualFold(key, "params") {
+				delete(wrapper, key)
+			}
 		}
 		wrapper["params"] = redacted
 		if raw, err := json.Marshal(wrapper); err == nil {

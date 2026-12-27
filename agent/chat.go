@@ -297,11 +297,11 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	// re-unlock skill-gated MCPs from prior Skill() calls in the reloaded history so
 	// revealed tools stay callable across the fresh session.
 	seedUnlockFromHistory(s.Messages(), def.UnlockSkill)
-	ctx = withTaskCredentialSecretsLoader(ctx, func() []string {
+	ctx = withTaskCredentialSecretsLoader(ctx, func(ctx context.Context) []string {
 		if c.ts == nil || c.taskID <= 0 {
 			return nil
 		}
-		list, err := c.ts.TaskCredentials(c.taskID)
+		list, err := c.ts.TaskCredentialsContext(ctx, c.taskID)
 		if err != nil {
 			return nil
 		}

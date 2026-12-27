@@ -47,3 +47,33 @@ func TestJSONSecretFieldsLeavesOrdinaryJSON(t *testing.T) {
 		t.Fatalf("ordinary JSON changed: %s", got)
 	}
 }
+
+func TestRedactionHandlesEscapedAndNestedKeysWithoutChangingCounters(t *testing.T) {
+	in := `{"username":"alice","pass\u0077ord":"s3cret-value","nested":{"new_password":"nested-value"},"count":1234,"token_count":7}`
+	got := JSONSecretFields(in)
+	if strings.Contains(got, "s3cret-value") || strings.Contains(got, "nested-value") {
+		t.Fatalf("escaped/nested sensitive field leaked: %s", got)
+	}
+	if !strings.Contains(got, `"count":1234`) || !strings.Contains(got, `"token_count":7`) {
+		t.Fatalf("numeric counters changed: %s", got)
+	}
+	if !strings.Contains(got, `"username":"alice"`) {
+		t.Fatalf("non-secret field changed: %s", got)
+	}
+	// Framed text around JSON still uses the raw fallback.
+	framed := `prefix {"password":"s3cret-value"} suffix`
+	if got := JSONSecretFields(framed); strings.Contains(got, "s3cret-value") || !strings.Contains(got, "[REDACTED]") {
+		t.Fatalf("framed JSON not redacted: %s", got)
+	}
+}
+
+func TestWrappedCredentialToolReplacesCaseInsensitiveParamsAlias(t *testing.T) {
+	in := []byte(`{"tool_name":"save_task_credential","PARAMS":{"domain":"x.test","username":"alice","password":"s3cret-value"}}`)
+	got := string(ToolInput("ExecuteExtraTool", in))
+	if strings.Contains(got, "s3cret-value") || strings.Contains(got, "PARAMS") {
+		t.Fatalf("wrapper alias leaked plaintext: %s", got)
+	}
+	if !strings.Contains(got, `"params"`) || !strings.Contains(got, `"password":"[REDACTED]"`) {
+		t.Fatalf("wrapper params not redacted under lowercase field: %s", got)
+	}
+}

@@ -547,6 +547,9 @@ func contains(ss []string, v string) bool {
 // unbound rows are excluded while eligible ones receive the OperatorTool
 // retention marker for Tool RAG.
 func resolveCatalogFallback(ctx context.Context, agentKey string, tools []actool.CoreTool) []actool.CoreTool {
+	if agentKey == "mainagent" {
+		tools = agent.DropMainagentOptInTools(agentKey, tools)
+	}
 	if tools == nil {
 		return []actool.CoreTool{}
 	}

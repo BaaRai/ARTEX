@@ -94,9 +94,81 @@ func TestScrubTranscriptLeavesNonJSONLineUntouched(t *testing.T) {
 	}
 }
 
+func TestScrubTranscriptMasksDecodedSensitiveKeysRoundTrip(t *testing.T) {
+	store := transcript.NewStore(t.TempDir())
+	sessionID := "scrub-sensitive-key"
+	path := store.MainPath(sessionID)
+	const directSecret = "nested-unregistered-secret"
+	const escapedSecret = "escaped-key-secret"
+	rec := transcript.Record{
+		UUID:      "u-sensitive",
+		SessionID: sessionID,
+		Type:      "message",
+		Timestamp: "2026-12-27T00:00:00Z",
+		Usage:     &llm.Usage{InputTokens: 42, OutputTokens: 3},
+		Message: &llm.Message{
+			Role: llm.RoleAssistant,
+			Content: []llm.ContentBlock{{
+				Type:  llm.BlockToolUse,
+				ID:    "call-sensitive",
+				Name:  "save_task_credential",
+				Input: json.RawMessage(`{"domain":"x.test","username":"alice","password":"` + directSecret + `","meta":{"pass\u0077ord":"` + escapedSecret + `"}}`),
+			}},
+		},
+	}
+	if err := store.Append(path, rec); err != nil {
+		t.Fatal(err)
+	}
+	// Neither secret was registered in the run scrubber: redaction must come
+	// from the decoded sensitive field names themselves.
+	scrubTranscriptSecrets(store, sessionID, nil)
+
+	recs, err := store.Load(path)
+	if err != nil {
+		t.Fatalf("Norma transcript no longer parses after scrub: %v", err)
+	}
+	if len(recs) != 1 || recs[0].Message == nil || recs[0].Usage == nil {
+		t.Fatalf("unexpected records after scrub: %+v", recs)
+	}
+	if recs[0].Usage.InputTokens != 42 || recs[0].Usage.OutputTokens != 3 {
+		t.Fatalf("numeric counters changed: %+v", recs[0].Usage)
+	}
+	if len(recs[0].Message.Content) != 1 {
+		t.Fatalf("content blocks changed: %+v", recs[0].Message.Content)
+	}
+	raw := string(recs[0].Message.Content[0].Input)
+	if strings.Contains(raw, directSecret) || strings.Contains(raw, escapedSecret) {
+		t.Fatalf("decoded sensitive field leaked in transcript input: %s", raw)
+	}
+	var input struct {
+		Domain   string `json:"domain"`
+		Username string `json:"username"`
+		Password string `json:"password"`
+		Meta     struct {
+			Password string `json:"password"`
+		} `json:"meta"`
+	}
+	if err := json.Unmarshal(recs[0].Message.Content[0].Input, &input); err != nil {
+		t.Fatalf("tool input is no longer valid JSON: %v (%s)", err, raw)
+	}
+	if input.Password != "[REDACTED]" || input.Meta.Password != "[REDACTED]" {
+		t.Fatalf("sensitive fields not masked: %s", raw)
+	}
+	if input.Domain != "x.test" || input.Username != "alice" {
+		t.Fatalf("non-secret fields changed: %s", raw)
+	}
+}
+
 func TestWithTaskCredentialSecretsLoaderPreservesParentLoader(t *testing.T) {
-	ctx := withTaskCredentialSecretsLoader(context.Background(), func() []string { return []string{"parent-secret"} })
-	ctx = withTaskCredentialSecretsLoader(ctx, func() []string { return []string{"local-secret"} })
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	ctx := withTaskCredentialSecretsLoader(cancelled, func(c context.Context) []string {
+		if c.Err() == nil {
+			t.Error("credential loader did not receive the turn context")
+		}
+		return []string{"parent-secret"}
+	})
+	ctx = withTaskCredentialSecretsLoader(ctx, func(context.Context) []string { return []string{"local-secret"} })
 	ctx, secrets := withRunSecrets(ctx)
 	_ = secrets
 	ctx = withTaskCredentialSecretsFor(ctx)

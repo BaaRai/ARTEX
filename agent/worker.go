@@ -1038,11 +1038,11 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// enters the wrap-up phase on the live ctx, so a run whose tool overran the budget
 	// still settles (no external hard-timeout backstop needed). ctx itself carries only
 	// pause / planner kill / shutdown, which the engine distinguishes and re-queues/stops.
-	ctx = withTaskCredentialSecretsLoader(ctx, func() []string {
+	ctx = withTaskCredentialSecretsLoader(ctx, func(c context.Context) []string {
 		if ts == nil || taskID <= 0 {
 			return nil
 		}
-		list, err := ts.TaskCredentials(taskID)
+		list, err := ts.TaskCredentialsContext(c, taskID)
 		if err != nil {
 			return nil
 		}
