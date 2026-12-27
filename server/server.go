@@ -2131,9 +2131,14 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	// Pre-task ("staging") uploads live in drafts/<id>/uploads and are referenced
+	// by absolute path in the description/goal; move them into the task's run dir
+	// and rewrite those paths so the sandboxed worker can actually read them.
+	seedDesc, seedGoal := req.Description, req.Goal
+	s.migrateStagingUploads(t, &seedDesc, &seedGoal)
 	// Shared post-create flow (seed + seed intent + background goal decomposition + engine.Run), reusing the same launchTask as spawn_task.
 	// launchTask is async internally and never blocks the UI — goal decomposition visibly proceeds in the background.
-	s.launchTask(t, req.Description+" "+req.Goal, req.SeedFirstIntent != nil && *req.SeedFirstIntent)
+	s.launchTask(t, seedDesc+" "+seedGoal, req.SeedFirstIntent != nil && *req.SeedFirstIntent)
 	writeJSON(w, 201, taskDTO(t, s.resolvedTaskStatus(t)))
 }
 
