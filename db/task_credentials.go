@@ -16,9 +16,9 @@ import (
 // that row's domain only. It is not a credential to replay at an identity
 // provider, a cloud API, or a package index.
 //
-// Passwords are encrypted at rest (secrets.go) and masked by the HTTP API; the
-// agent tools read them decrypted. Anything injected into agent context transits to the LLM
-// provider, so only dedicated test accounts belong here.
+// Passwords are encrypted at rest (secrets.go) and masked by the HTTP API.
+// Agent-facing projections omit recovered secret values; explicit legacy test
+// account reads can send those test-account passwords to the model provider.
 type TaskCredential struct {
 	ID           int64     `json:"id"`
 	TaskID       int64     `json:"task_id"`
@@ -289,6 +289,54 @@ func (d *DB) TaskCredentialsContext(ctx context.Context, taskID int64) ([]TaskCr
 		out = append(out, c)
 	}
 	return out, rows.Err()
+}
+
+// TaskCredentialProjection describes a credential for agent-facing displays.
+// Target-origin secrets and their notes are omitted before decryption. General
+// overviews also omit legacy passwords; explicit test-account reads may retain
+// the pre-existing legacy password behavior.
+type TaskCredentialProjection struct {
+	ID           int64
+	Domain       string
+	Username     string
+	Source       string
+	SecretSource string
+	Note         string
+	HasPassword  bool
+	Password     string `json:"-"`
+}
+
+func (d *DB) taskCredentialProjections(taskID int64, includeLegacyPassword bool) ([]TaskCredentialProjection, error) {
+	rows, err := d.Query(`
+		SELECT id, domain, username,
+			CASE WHEN $2 AND source <> 'target' AND secret_source <> 'target' AND target_secret = '' THEN password ELSE '' END,
+			source, secret_source,
+			CASE WHEN source = 'target' OR secret_source = 'target' OR target_secret <> '' THEN '' ELSE note END,
+			password <> '' OR target_secret <> ''
+		FROM task_credentials WHERE task_id = $1 ORDER BY id`, taskID, includeLegacyPassword)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []TaskCredentialProjection
+	for rows.Next() {
+		var c TaskCredentialProjection
+		if err := rows.Scan(&c.ID, &c.Domain, &c.Username, &c.Password, &c.Source, &c.SecretSource, &c.Note, &c.HasPassword); err != nil {
+			return nil, err
+		}
+		if c.Password != "" {
+			c.Password, err = openSecret(colCredPass, c.Password)
+			if err != nil {
+				return nil, err
+			}
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func (s *ExplorationStore) TaskCredentialProjections(taskID int64, includeLegacyPassword bool) ([]TaskCredentialProjection, error) {
+	return s.db.taskCredentialProjections(taskID, includeLegacyPassword)
 }
 
 // DeleteTaskCredential removes one entry; taskID scopes the delete so a stale
