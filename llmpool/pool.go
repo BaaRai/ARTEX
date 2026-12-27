@@ -277,8 +277,9 @@ func exhausted(last error) error {
 // caller must still get the 413, because the harness compacts the context on it
 // and the smaller request may then fit the profile that sent it. A compatibility
 // rejection that was already retried ends the chain with or without a 413 before it.
+// So does a refusal of a call that must not reach another profile.
 func tryNext(ctx context.Context, last, err error) bool {
-	if llmpolicy.IsThinkingCompatibilityRetried(err) {
+	if llmpolicy.IsThinkingCompatibilityRetried(err) || llmpolicy.StopsOnRefusal(ctx, err) {
 		return false
 	}
 	return shouldFailover(ctx, err) || tooLarge(last) && !isContextErr(ctx, err)
@@ -303,7 +304,7 @@ func shouldFailover(ctx context.Context, err error) bool {
 	if err == nil {
 		return false
 	}
-	if isContextErr(ctx, err) || llmpolicy.StopsOnRefusal(ctx, err) {
+	if isContextErr(ctx, err) {
 		return false
 	}
 	// A compatibility rejection already retried with the corrected thinking mode
@@ -358,7 +359,7 @@ func logReason(err error) string {
 	if tooLarge(err) {
 		return "status 413: request too large"
 	}
-	if isContentPolicyRefusal(err) {
+	if llmpolicy.IsContentPolicyRefusal(err) {
 		return "content refused by the provider"
 	}
 	if !shouldFailover(context.Background(), err) {
