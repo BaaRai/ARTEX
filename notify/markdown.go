@@ -125,18 +125,18 @@ func markdownBody(m Message, maxBytes int) (string, int) {
 		// the backstop): partial information about one vulnerability is better
 		// than sending nothing at all.
 		// The backlink is built from the admin-configured public_base_url, is
-		// not untrusted content, and must be a clickable link, so it is emitted
-		// as-is.
+		// not untrusted content, and must be a clickable link, so it is not
+		// escaped like the text above.
 		footer := ""
 		if u := m.Items[0].DetailURL; u != "" {
-			footer = fmt.Sprintf("[View details](%s)\n", u)
+			footer = fmt.Sprintf("[View details](%s)\n", markdownURL(u))
 		}
 		return markdownFit(b.String(), footer, maxBytes), 1
 	}
 
 	footer := ""
 	if m.HomeURL != "" {
-		footer = fmt.Sprintf("\n[View all on the platform](%s)\n", m.HomeURL)
+		footer = fmt.Sprintf("\n[View all on the platform](%s)\n", markdownURL(m.HomeURL))
 	}
 	kept := packItemCount(m.Items, maxBytes, markdownReservedBytes, footer, byteSize, func(it Item, idx int) string {
 		var b strings.Builder
@@ -151,6 +151,13 @@ func markdownBody(m Message, maxBytes int) (string, int) {
 		writeItem(&b, it, fmt.Sprintf("%d. ", i+1), false, m.limits())
 	}
 	return markdownFit(b.String(), footer, maxBytes), kept
+}
+
+// markdownURL percent-encodes the characters that end or break a Markdown link
+// destination. public_base_url may contain them in its path. Existing percent
+// escapes are left alone.
+func markdownURL(u string) string {
+	return strings.NewReplacer(" ", "%20", "(", "%28", ")", "%29").Replace(u)
 }
 
 // markdownFit cuts body so that body+footer fits maxBytes, then appends footer,

@@ -31,3 +31,45 @@ func TestMarkdownTruncationKeepsLinks(t *testing.T) {
 		})
 	}
 }
+
+// public_base_url may hold spaces and parentheses in its path. Verbatim, they
+// end the link destination early or stop it from being a link.
+func TestMarkdownLinkDestinationsAreEncoded(t *testing.T) {
+	const suffix = "/function/findings/detail?id=42"
+	for _, tc := range []struct{ name, base, want string }{
+		{"closing parenthesis", "https://artex.example/edition)2026", "https://artex.example/edition%292026"},
+		{"parentheses", "https://artex.example/edition(2026)", "https://artex.example/edition%282026%29"},
+		{"space", "https://artex.example/edition 2026", "https://artex.example/edition%202026"},
+		{"already encoded", "https://artex.example/a%20b%29c", "https://artex.example/a%20b%29c"},
+	} {
+		// The long summary checks that the encoded length is what gets budgeted.
+		for size, summary := range map[string]string{"short": "a", "cut": strings.Repeat("a", 5000)} {
+			t.Run(tc.name+"/"+size, func(t *testing.T) {
+				item := Item{Severity: "high", Name: "SQL injection", Summary: summary, DetailURL: tc.base + suffix}
+				single := Message{Limits: &Limits{SummaryRunes: 0, AssetsShown: 3}, Items: []Item{item}}
+				batch := Message{Batch: true, HomeURL: tc.base, Items: []Item{item, item}}
+				if size == "cut" {
+					batch.Items = make([]Item, 200)
+					for i := range batch.Items {
+						batch.Items[i] = item
+					}
+				}
+				for _, c := range []struct {
+					m    Message
+					link string
+				}{
+					{single, "\n[View details](" + tc.want + suffix + ")\n"},
+					{batch, "\n[View all on the platform](" + tc.want + ")\n"},
+				} {
+					got, _ := markdownBody(c.m, weComMarkdownLimit)
+					if len(got) > weComMarkdownLimit {
+						t.Errorf("body is %d bytes, limit %d", len(got), weComMarkdownLimit)
+					}
+					if !strings.HasSuffix(got, c.link) {
+						t.Errorf("want link %q, body ends with %q", c.link, got[max(0, len(got)-120):])
+					}
+				}
+			})
+		}
+	}
+}
