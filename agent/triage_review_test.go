@@ -51,7 +51,7 @@ func TestBuildDuplicateStateCutsOnRuneBoundary(t *testing.T) {
 			Summary:   strings.Repeat("утечка данных через параметр ", 20),
 		})
 	}
-	state := buildDuplicateState(TriageCandidate{Name: "SQLi", Summary: strings.Repeat("данные ", 200)}, existing)
+	state, _ := buildDuplicateState(TriageCandidate{Name: "SQLi", Summary: strings.Repeat("данные ", 200)}, existing)
 	if len(state) > triageMaxStateChars {
 		t.Fatalf("state is %d bytes, cap is %d", len(state), triageMaxStateChars)
 	}
