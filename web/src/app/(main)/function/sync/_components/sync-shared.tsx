@@ -25,12 +25,11 @@ export function StatusBadge({ status, loading }: { status: AssetSyncStatus | nul
 
 /** Counts, companies, warnings and errors of a finished sync. */
 export function SyncResult({ result }: { result: AssetSyncResult }) {
-  const synced = result.synced ?? {};
   const labels: Record<string, string> = { subdomain: t("Subdomain"), service: t("Service"), app: t("App"), ip: "IP" };
   return (
     <div className="space-y-2 rounded-md border bg-muted/40 p-3 text-sm">
       <div className="flex flex-wrap gap-3">
-        {Object.entries(synced).map(([k, v]) => (
+        {Object.entries(result.synced).map(([k, v]) => (
           <Badge key={k} variant="secondary">
             {labels[k] ?? k}: {v}
           </Badge>
