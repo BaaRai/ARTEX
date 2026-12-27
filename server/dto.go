@@ -44,7 +44,9 @@ type TaskDTO struct {
 	PinnedAt            string             `json:"pinned_at,omitempty"`
 	Description         string             `json:"description"`
 	Goal                string             `json:"goal"`
-	Status              string             `json:"status"` // created | running | paused | done | failed
+	GoalTruncated       bool               `json:"goal_truncated,omitempty"` // only with GET /api/tasks?goal=excerpt: goal is cut
+	GoalHash            string             `json:"goal_hash,omitempty"`      // with goal_truncated: identifies the full goal
+	Status              string             `json:"status"`                   // created | running | paused | done | failed
 	CreatedAt           string             `json:"created_at"`
 	TimeoutSeconds      int                `json:"timeout_seconds"`    // 0 = no wall-clock limit
 	CreatedUnix         int64              `json:"created_unix"`       // created_at as unix seconds (for run-duration calc)

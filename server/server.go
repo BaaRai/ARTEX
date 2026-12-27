@@ -1155,6 +1155,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/logs/stream", perm.Authenticated, s.streamLogs)
 
 	s.handle(mux, "GET /api/tasks", perm.Authenticated, s.listTasks)
+	s.handle(mux, "GET /api/tasks/search", perm.Authenticated, s.searchTaskGoals)
 	s.handle(mux, "POST /api/tasks", perm.Authenticated, s.createTask)
 	// Draft tasks (issue #1590): a task created with draft=true exists but does
 	// not run; these two routes edit it and start it.
@@ -1669,6 +1670,8 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 	// non-numeric id, or one no task is scoped to, returns an empty list.
 	companyParam := strings.TrimSpace(r.URL.Query().Get("company"))
 	companyID, companyErr := strconv.ParseInt(companyParam, 10, 64)
+	// goal=excerpt cuts long goals, for clients that poll the list.
+	excerpt := r.URL.Query().Get("goal") == "excerpt"
 	dtos := make([]TaskDTO, 0, len(list))
 	for _, t := range list {
 		if companyParam != "" && (companyErr != nil || !slices.Contains(t.lifecycleSnapshot().CompanyIDs, companyID)) {
@@ -1677,6 +1680,9 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 		dto := taskDTO(t, s.resolvedTaskStatus(t))
 		applyTaskArchiveBlocker(&dto, archiveBlockers)
 		s.applyTaskMetrics(&dto, t, metrics[t.ExpID])
+		if excerpt {
+			excerptGoal(&dto)
+		}
 		dtos = append(dtos, dto)
 	}
 	writeJSON(w, 200, map[string]any{"tasks": dtos, "active": active})
