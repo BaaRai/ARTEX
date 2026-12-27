@@ -27,6 +27,7 @@ func clearBudgetEnv(t *testing.T) {
 		"ARTEX_INTENT_BUDGET_TOKENS", "ARTEX_INTENT_BUDGET_TURNS",
 		"ARTEX_TASK_BUDGET_COST", "ARTEX_TASK_BUDGET_USD",
 		"ARTEX_INTENT_BUDGET_COST", "ARTEX_INTENT_BUDGET_USD",
+		"ARTEX_BUDGET_CACHE_FACTOR",
 	} {
 		t.Setenv(k, "")
 	}
@@ -72,6 +73,61 @@ func TestEngineBudgetPassthroughAndGate(t *testing.T) {
 	}
 	if block, _, _ := h.PreToolUse(ctx, "record_fact", nil); block {
 		t.Fatal("budget: write-back tool refused during the wrap-up")
+	}
+}
+
+func TestEngineBudgetCacheFactorFromEnv(t *testing.T) {
+	clearBudgetEnv(t)
+	t.Setenv("ARTEX_TASK_BUDGET_TOKENS", "100000")
+	t.Setenv("ARTEX_BUDGET_CACHE_FACTOR", "0.1")
+
+	e := NewEngine(nil)
+	ledger := testBudgetLedger(t, e, "cache-task")
+	if ledger.CacheFactor() != 0.1 {
+		t.Fatalf("ledger.CacheFactor() = %v, want 0.1", ledger.CacheFactor())
+	}
+
+	// 60k input with 50k cache_read: fresh 10k + 0.1*50k (5k) = 15k spent (remaining 85k >= 50k estimate).
+	// Without the discount, 60k spent would leave 40k < 50k and block claims.
+	_, meter := budgetIntent(context.Background(), ledger)
+	meter.Record(llm.Usage{InputTokens: 60_000, CacheReadTokens: 50_000})
+	if got := ledger.State().Spent.Tokens; got != 15_000 {
+		t.Fatalf("spent tokens = %d, want 15000", got)
+	}
+	if e.budgetBlocksClaim("cache-task") {
+		t.Fatal("discounted cache hit should leave enough budget to keep dispatching")
+	}
+}
+
+func TestEngineBudgetCacheFactorRoundingMatchesRestore(t *testing.T) {
+	clearBudgetEnv(t)
+	t.Setenv("ARTEX_TASK_BUDGET_TOKENS", "100000")
+	t.Setenv("ARTEX_BUDGET_CACHE_FACTOR", "0.145")
+
+	// Live ledger with factor 0.145 on 100 input / 100 cache-read must round
+	// exact decimal 14.5 -> 15 (matching PostgreSQL numeric restore).
+	liveEngine := NewEngine(nil)
+	liveLedger := testBudgetLedger(t, liveEngine, "rounding-live")
+	liveLedger.Record(llm.Usage{InputTokens: 100, CacheReadTokens: 100})
+	liveTokens := liveLedger.State().Spent.Tokens
+	if liveTokens != 15 {
+		t.Fatalf("live spent tokens (factor=0.145, 100/100) = %d, want 15", liveTokens)
+	}
+
+	pg := openToolsPG(t)
+	id := strconv.FormatInt(time.Now().UnixNano(), 10)
+	t.Cleanup(func() { _, _ = pg.Exec("DELETE FROM llm_usage WHERE task_id=$1", id) })
+	if err := pg.InsertLLMUsage(&pgdb.LLMUsage{
+		TaskID: id, Worker: "worker", Model: "m", Status: "ok",
+		InputTokens: 100, CacheRead: 100,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	m := &Manager{pg: pg, tasks: map[string]*Task{id: {ID: id}}}
+	restoredEngine := NewEngine(m)
+	restoredLedger := testBudgetLedger(t, restoredEngine, id)
+	if got := restoredLedger.State().Spent.Tokens; got != liveTokens {
+		t.Fatalf("restored spent tokens = %d, want live %d", got, liveTokens)
 	}
 }
 

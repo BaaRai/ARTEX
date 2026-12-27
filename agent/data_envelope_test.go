@@ -348,6 +348,37 @@ func TestDataEnvelopeFramesPriorDebriefOverviewFields(t *testing.T) {
 	}
 }
 
+func TestDataEnvelopeFramesHostSignals(t *testing.T) {
+	env := newDataEnvelope()
+	data := envelopeOverview()
+	data["host_cooldowns"] = map[string]any{
+		"note":  hostCooldownNote,
+		"hosts": []map[string]any{{"host": "waf.example.test:443", "until": "2026-12-24T10:30:00Z", "http_status": 429, "end_given_by_host": true}},
+	}
+	data["host_budget"] = map[string]any{
+		"note":  hostBudgetNote,
+		"hosts": []map[string]any{{"host": "app.example.test:443", "mu": 0.65, "runs": 4}},
+	}
+
+	out := renderOverviewSections(data, env)
+	for _, field := range []string{"host_cooldowns", "host_budget"} {
+		if !strings.Contains(out, dataOpenPrefix+env.nonce+" field="+field+"]]") {
+			t.Fatalf("missing data envelope frame for %s:\n%s", field, out)
+		}
+	}
+	inside, outside := splitFrames(t, out, env.nonce)
+	for _, token := range []string{"waf.example.test:443", "app.example.test:443", hostCooldownNote, hostBudgetNote} {
+		if !strings.Contains(inside, token) || strings.Contains(outside, token) {
+			t.Fatalf("host signal %q not strictly inside data envelope", token)
+		}
+	}
+
+	workerOut := renderWorkerGraphOverview(data, env)
+	if strings.Contains(workerOut, "host_cooldowns") || strings.Contains(workerOut, "host_budget") {
+		t.Fatalf("host signals leaked into worker overview:\n%s", workerOut)
+	}
+}
+
 // Hidden tag characters and bidirectional overrides are dropped and chat
 // template tokens are broken, as text and as json.Marshal writes them, also when
 // a hidden character splits a token or a marker.

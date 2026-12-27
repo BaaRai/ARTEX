@@ -122,13 +122,14 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useQueryState } from "@/hooks/use-query-state";
 import { intlLocale, t } from "@/i18n";
-import { api } from "@/lib/api";
+import { ApiError, api } from "@/lib/api";
 import { COVERAGE_PROFILES } from "@/lib/coverage-frontier";
 import { formatBytes, formatTokens } from "@/lib/format";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { setVisibleInterval } from "@/lib/polling";
 import { type SortDirection, useStoredSortPreference } from "@/lib/sort-preference";
 import type {
+  ArchiveBatchItem,
   Company,
   CoverageProfile,
   DeleteTaskOptions,
@@ -143,6 +144,13 @@ import type {
 import { cn } from "@/lib/utils";
 import { useActiveCompanyID } from "@/stores/company/company-store";
 
+import { TaskArchiveOverview } from "./_components/task-archive-overview";
+import {
+  type ArchiveOperation,
+  archiveDeleteControls,
+  archiveOverviewReducer,
+  initialArchiveOverviewState,
+} from "./_state/archive-overview.reducer";
 import {
   categoryManagementSheetReducer,
   initialCategoryManagementSheetState,
@@ -1655,10 +1663,12 @@ function ArchiveDeleteDialog({
   archives,
   onConfirm,
   trigger,
+  disabled = false,
 }: {
   archives: TaskArchive[];
-  onConfirm: () => Promise<void>;
+  onConfirm: () => Promise<unknown>;
   trigger: React.ReactNode;
+  disabled?: boolean;
 }) {
   const [open, setOpen] = React.useState(false);
   const [pending, setPending] = React.useState(false);
@@ -1683,13 +1693,16 @@ function ArchiveDeleteDialog({
           <AlertDialogCancel disabled={pending}>{t("Cancel")}</AlertDialogCancel>
           <AlertDialogAction
             variant="destructive"
-            disabled={pending}
+            disabled={pending || disabled}
             onClick={async (event) => {
               event.preventDefault();
+              if (pending || disabled) return;
               setPending(true);
               try {
                 await onConfirm();
                 setOpen(false);
+              } catch {
+                // The caller reports the failure. Leave the confirmation open for retry.
               } finally {
                 setPending(false);
               }
@@ -1704,14 +1717,163 @@ function ArchiveDeleteDialog({
   );
 }
 
+function ArchiveOverviewDialog({
+  archiveID,
+  taskID,
+  onRestore,
+  onDelete,
+  onClose,
+  onReturnFocus,
+}: {
+  archiveID: number;
+  taskID: number;
+  onRestore: (archive: TaskArchive) => Promise<TaskArchive | undefined>;
+  onDelete: (archive: TaskArchive) => Promise<TaskArchive | undefined>;
+  onClose: () => void;
+  onReturnFocus: () => void;
+}) {
+  const [detail, dispatch] = React.useReducer(archiveOverviewReducer, initialArchiveOverviewState);
+  const { archive, missing, error, pending } = detail;
+  const titleRef = React.useRef<HTMLHeadingElement>(null);
+  const mounted = React.useRef(false);
+  const latestRequest = React.useRef(0);
+  const operationPending = React.useRef(false);
+
+  const load = React.useCallback(async () => {
+    if (!mounted.current || operationPending.current) return;
+    const request = ++latestRequest.current;
+    dispatch({ type: "requestStarted", request });
+    try {
+      const record = await api.taskArchive(archiveID);
+      if (mounted.current && request === latestRequest.current) {
+        dispatch({ type: "requestLoaded", request, archive: record });
+      }
+    } catch (cause) {
+      if (mounted.current && request === latestRequest.current) {
+        const message = cause instanceof Error ? cause.message : String(cause);
+        dispatch({
+          type: "requestFailed",
+          request,
+          error: message,
+          missing: cause instanceof ApiError ? cause.status === 404 : message === "archive not found",
+        });
+      }
+    }
+  }, [archiveID]);
+
+  React.useEffect(() => {
+    if (missing) return;
+    mounted.current = true;
+    void load();
+    const stopPolling = setVisibleInterval(load, 2_000);
+    return () => {
+      mounted.current = false;
+      ++latestRequest.current;
+      stopPolling();
+    };
+  }, [load, missing]);
+
+  async function runOperation(
+    operation: ArchiveOperation,
+    action: (archive: TaskArchive) => Promise<TaskArchive | undefined>,
+  ) {
+    if (!archive || error || operationPending.current) return;
+    operationPending.current = true;
+    dispatch({ type: "operationStarted", request: ++latestRequest.current, operation });
+    let queued: TaskArchive | undefined;
+    try {
+      queued = await action(archive);
+    } finally {
+      operationPending.current = false;
+      if (mounted.current) {
+        dispatch({ type: "operationFinished", archive: queued });
+        void load();
+      }
+    }
+  }
+
+  const canRestore = !error && (archive?.state === "ready" || archive?.state === "restore_failed");
+  const deleteControls = archiveDeleteControls(detail);
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent
+        className="text-start sm:max-w-2xl"
+        onOpenAutoFocus={(event) => {
+          // Start at the heading of this read-only overview instead of focusing a restore/delete action.
+          if (titleRef.current) {
+            event.preventDefault();
+            titleRef.current.focus();
+          }
+        }}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          onReturnFocus();
+        }}
+      >
+        <DialogHeader>
+          <DialogTitle ref={titleRef} tabIndex={-1}>
+            {t("Archived task overview")}
+          </DialogTitle>
+          <DialogDescription>{t("Task #{id}", { id: taskID })}</DialogDescription>
+          {archive && (
+            <div>
+              <ArchiveStateBadge state={archive.state} />
+            </div>
+          )}
+        </DialogHeader>
+        {missing && <p role="status">{t("Task archive is no longer available.")}</p>}
+        {error && (
+          <p role="status" className="text-destructive [overflow-wrap:anywhere]">
+            {t("Failed to load: {error}", { error })}
+          </p>
+        )}
+        {!archive && !missing && !error && (
+          <div className="flex justify-center py-12">
+            <Spinner />
+          </div>
+        )}
+        {archive && <TaskArchiveOverview archive={archive} />}
+        <DialogFooter showCloseButton onFocus={(event) => event.target.scrollIntoView({ block: "nearest" })}>
+          {canRestore && (
+            <Button
+              variant="outline"
+              disabled={pending !== null}
+              onClick={() => void runOperation("restore", onRestore)}
+            >
+              {pending === "restore" ? <Spinner data-icon="inline-start" /> : <Undo2Icon data-icon="inline-start" />}
+              {t("Restore task")}
+            </Button>
+          )}
+          {deleteControls.visible && archive && (
+            <ArchiveDeleteDialog
+              archives={[archive]}
+              disabled={deleteControls.disabled}
+              onConfirm={() => runOperation("delete", onDelete)}
+              trigger={
+                <Button variant="destructive" disabled={deleteControls.disabled}>
+                  <Trash2Icon data-icon="inline-start" />
+                  {t("Delete permanently")}
+                </Button>
+              }
+            />
+          )}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
   const [panelState, dispatch] = React.useReducer(taskArchivesPanelReducer, initialTaskArchivesPanelState);
   const { query, state: stateFilter } = panelState.filters;
   const { page, size: pageSize } = panelState.pagination;
   const { items: archives, total, loaded } = panelState.list;
   const loading = !loaded;
-  const { selected } = panelState;
+  const { selected, overview } = panelState;
   const pendingRestoreIDs = React.useRef(new Set<number>());
+  const overviewTrigger = React.useRef<HTMLButtonElement>(null);
+  const searchRef = React.useRef<HTMLInputElement>(null);
 
   const load = React.useCallback(async () => {
     try {
@@ -1772,19 +1934,14 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
 
   async function restoreMany(items: TaskArchive[]) {
     try {
-      const result =
-        items.length === 1
-          ? {
-              items: [
-                {
-                  id: String(items[0].id),
-                  ok: true,
-                  queued: true,
-                  archive_id: (await api.restoreTaskArchive(items[0].id)).id,
-                },
-              ],
-            }
-          : await api.restoreTaskArchives(items.map((archive) => archive.id));
+      let queued: TaskArchive | undefined;
+      let result: { items: ArchiveBatchItem[] };
+      if (items.length === 1) {
+        queued = await api.restoreTaskArchive(items[0].id);
+        result = { items: [{ id: String(items[0].id), ok: true, queued: true, archive_id: queued.id }] };
+      } else {
+        result = await api.restoreTaskArchives(items.map((archive) => archive.id));
+      }
       const succeeded = result.items.filter((item) => item.ok).length;
       const failed = result.items.length - succeeded;
       for (const item of result.items) {
@@ -1794,6 +1951,7 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
       if (succeeded > 0) toast.success(t("Queued {count} tasks for restore", { count: succeeded }));
       if (failed > 0) toast.error(t("{count} tasks could not be restored", { count: failed }));
       afterAction();
+      return queued;
     } catch (error) {
       toast.error(t("Restore failed: {error}", { error: (error as Error).message }));
     }
@@ -1801,24 +1959,20 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
 
   async function deleteMany(items: TaskArchive[]) {
     try {
-      const result =
-        items.length === 1
-          ? {
-              items: [
-                {
-                  id: String(items[0].id),
-                  ok: true,
-                  queued: true,
-                  archive_id: (await api.deleteTaskArchive(items[0].id)).id,
-                },
-              ],
-            }
-          : await api.deleteTaskArchives(items.map((archive) => archive.id));
+      let queued: TaskArchive | undefined;
+      let result: { items: ArchiveBatchItem[] };
+      if (items.length === 1) {
+        queued = await api.deleteTaskArchive(items[0].id);
+        result = { items: [{ id: String(items[0].id), ok: true, queued: true, archive_id: queued.id }] };
+      } else {
+        result = await api.deleteTaskArchives(items.map((archive) => archive.id));
+      }
       const succeeded = result.items.filter((item) => item.ok).length;
       const failed = result.items.length - succeeded;
       if (succeeded > 0) toast.success(t("Queued {count} archives for permanent deletion", { count: succeeded }));
       if (failed > 0) toast.error(t("{count} archives could not be deleted", { count: failed }));
       afterAction();
+      return queued;
     } catch (error) {
       toast.error(t("Permanent delete failed: {error}", { error: (error as Error).message }));
       throw error;
@@ -1844,6 +1998,7 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
           <div className="relative w-full sm:max-w-xs">
             <SearchIcon className="pointer-events-none absolute top-1/2 start-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
             <Input
+              ref={searchRef}
               value={query}
               onChange={(event) => dispatch({ type: "queryChanged", query: event.target.value })}
               placeholder={t("Search task name / description / ID")}
@@ -2009,6 +2164,19 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
                     </TableCell>
                     <TableCell className="text-end">
                       <div className="flex justify-end gap-0.5">
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          aria-label={t("Overview")}
+                          aria-haspopup="dialog"
+                          title={t("Overview")}
+                          onClick={(event) => {
+                            overviewTrigger.current = event.currentTarget;
+                            dispatch({ type: "overviewOpened", id: archive.id, taskID: archive.task_id });
+                          }}
+                        >
+                          <EyeIcon />
+                        </Button>
                         {ARCHIVE_FAILED_STATES.has(archive.state) && (
                           <Button
                             size="icon"
@@ -2062,6 +2230,20 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
           onPageChange={(nextPage) => dispatch({ type: "pagination/pageChanged", page: nextPage })}
           onPageSizeChange={(size) => dispatch({ type: "pagination/sizeChanged", size })}
         />
+        {overview && (
+          <ArchiveOverviewDialog
+            key={overview.id}
+            archiveID={overview.id}
+            taskID={overview.taskID}
+            onRestore={(archive) => restoreMany([archive])}
+            onDelete={(archive) => deleteMany([archive])}
+            onClose={() => dispatch({ type: "overviewClosed" })}
+            onReturnFocus={() => {
+              const trigger = overviewTrigger.current;
+              (trigger?.isConnected ? trigger : searchRef.current)?.focus();
+            }}
+          />
+        )}
       </CardContent>
     </Card>
   );
@@ -3276,7 +3458,7 @@ function CreateTaskSheet({
         seedFirstIntent,
         planHeartbeatSeconds: heartbeatSec,
         coverageEnabled,
-        taskMode: taskMode === "coverage" ? "coverage" : undefined,
+        taskMode: taskMode === "goal" ? undefined : taskMode,
         coverageProfile: taskMode === "coverage" ? coverageProfile : undefined,
         targetGate: targetGateMode === "auto" ? undefined : targetGateMode === "on",
         turbo, // always sent explicitly because the server defaults omitted turbo to true
@@ -3639,12 +3821,20 @@ function CreateTaskSheet({
                     <NativeSelectOption value="coverage">
                       {t("Coverage (exhaust surface x risk frontier)")}
                     </NativeSelectOption>
+                    <NativeSelectOption value="ctf">{t("CTF / lab (isolated benchmark)")}</NativeSelectOption>
                   </NativeSelect>
                   <p className="text-muted-foreground text-xs">
                     {t(
                       "Goal mode finishes as soon as all goals are proven. Coverage mode builds a surface x risk frontier and keeps planning until every cell is verified, vulnerable, out of scope, or waived.",
                     )}
                   </p>
+                  {taskMode === "ctf" && (
+                    <p className="text-xs text-amber-600 dark:text-amber-400">
+                      {t(
+                        "Only for isolated labs you own: the pacing rules that protect production targets are off for this task, the goal is used as typed, and no report is written automatically. Scope, network policy, credential handling and the sandbox still apply.",
+                      )}
+                    </p>
+                  )}
                 </div>
                 {taskMode === "coverage" && (
                   <div className="grid gap-2">

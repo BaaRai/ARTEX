@@ -534,6 +534,13 @@ func (g *BashLoopGuard) ObserveResponse(s BashLoopSample) {
 			st.bodyTruncated = bodyTruncated
 			st.lastExchange = s.ExchangeID
 			if st.streak >= g.repeat {
+				// The delay of a time-based extraction is its answer: only the
+				// answers since it last changed speed are identical.
+				if run, oracle := latencyRun(st.durations); oracle {
+					st.streak = min(st.streak, run)
+				}
+			}
+			if st.streak >= g.repeat {
 				info := bashPreemptInfo{
 					Key: key, Status: s.Status, Skeleton: sh.Skeleton, HeaderFP: sh.HeaderFP,
 					Count: st.streak, Threshold: g.repeat, ExchangeID: s.ExchangeID,

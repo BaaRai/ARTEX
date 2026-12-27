@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -601,6 +602,7 @@ func (t *ToolSet) runIngestSourceSurfaceWithBackend(_ context.Context, in json.R
 	}
 
 	var surf *sourceintel.Surface
+	sourceDir, workOf := "", "" // what stands in front of the file names of surf, and where that is
 	switch {
 	case strings.TrimSpace(a.SurfaceJSON) != "":
 		surf, err = sourceintel.ParseSurfaceJSON([]byte(a.SurfaceJSON))
@@ -631,9 +633,16 @@ func (t *ToolSet) runIngestSourceSurfaceWithBackend(_ context.Context, in json.R
 		if err != nil {
 			return actool.Errorf("extract source_dir: " + err.Error()), nil
 		}
+		sourceDir, workOf = surf.RootHint, workingDir
+		sourceExposures.noteSurface(t.taskID, surf, func(string) bool { return true })
+	}
+	surfaceHash := surf.SurfaceHash()
+	if target, err := url.Parse(baseURL); err == nil {
+		key := strings.Join([]string{baseURL, workOf, cmp.Or(surf.RootHint, surf.RepoName, surfaceHash)}, " ")
+		sourceExposures.noteLeads(t.taskID, leadSource{key: key, dir: sourceDir, host: canonicalWireHost(host), base: target.Path},
+			surf, func(string) bool { return true })
 	}
 
-	surfaceHash := surf.SurfaceHash()
 	candidateCells, candidateCellsCapped := sourceSurfaceCells(surf, baseURL, actor)
 	candidateHash := sourceFrontierCellsHash(candidateCells)
 
