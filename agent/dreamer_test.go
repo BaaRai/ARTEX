@@ -35,8 +35,22 @@ func dreamerSnapshot() DreamerSnapshot {
 const dreamerValidResponse = `{"proposals":[
  {"kind":"candidate_fact","text":"The log records three omitted entries.","evidence":[{"kind":"activity","id":11,"quote":"3 records were omitted"}]},
  {"kind":"relation","text":"The later report may supersede the earlier completeness note.","relation":"supersedes","from_fact_id":12,"to_fact_id":11,"evidence":[{"kind":"fact","id":12,"quote":"Later report contains all records"},{"kind":"fact","id":11,"quote":"Earlier report omitted 3 records"}]},
- {"kind":"advice","text":"Review whether the two reports describe the same revision before updating the note.","evidence":[{"kind":"fact","id":11,"quote":"confidence=observed"}]}
+ {"kind":"advice","text":"Review whether the two reports describe the same revision before updating the note.","evidence":[{"kind":"activity","id":11,"quote":"3 records were omitted"}]}
 ]}`
+
+func TestDreamerPromptRejectsMetaAuditAndBoundsAdvice(t *testing.T) {
+	for _, want := range []string{
+		"Do not audit record bookkeeping or metadata",
+		"provenance notes",
+		"concrete next investigation direction",
+		"cite at least one activity",
+		"At most 2 advice items",
+	} {
+		if !strings.Contains(dreamerSystem, want) {
+			t.Errorf("dreamer prompt missing %q", want)
+		}
+	}
+}
 
 func TestDreamerReturnsReviewWithoutToolsOrMutatingSources(t *testing.T) {
 	snapshot := dreamerSnapshot()
@@ -74,6 +88,32 @@ func TestDreamerReturnsReviewWithoutToolsOrMutatingSources(t *testing.T) {
 	}
 	if !reflect.DeepEqual(snapshot.Sources, before) {
 		t.Fatal("Reflect modified its input records")
+	}
+}
+
+func TestDreamerMaxTokensOption(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		configured int
+		want       int
+	}{
+		{"default", 0, 4096},
+		{"below floor", 2048, 4096},
+		{"larger profile cap", 8192, 8192},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := 0
+			d := Dreamer{Enabled: true, MaxTokens: tc.configured, Provider: dreamerProvider{complete: func(_ context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+				got = req.MaxTokens
+				return dreamerMessage(dreamerValidResponse), "end_turn", llm.Usage{InputTokens: 10, OutputTokens: 5}, nil
+			}}}
+			if _, _, err := d.Reflect(context.Background(), dreamerSnapshot()); err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.want {
+				t.Fatalf("completion MaxTokens = %d, want %d", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -164,6 +204,52 @@ func TestDreamerRejectsInvalidSourceWindowBeforeCallingProvider(t *testing.T) {
 	}
 }
 
+func TestDreamerAdviceValidationBoundaries(t *testing.T) {
+	advice := func(text string) string {
+		return `{"kind":"advice","text":"` + text + `","evidence":[{"kind":"activity","id":11,"quote":"3 records were omitted"}]}`
+	}
+	for _, tc := range []struct {
+		name    string
+		body    string
+		wantErr string
+		props   int
+	}{
+		{
+			name:  "two distinct advice items",
+			body:  `{"proposals":[` + advice("Inspect the missing records in report A") + `,` + advice("Verify the revision of report B") + `]}`,
+			props: 2,
+		},
+		{
+			name:    "three distinct advice items",
+			body:    `{"proposals":[` + advice("Inspect report A") + `,` + advice("Verify report B") + `,` + advice("Compare report A and B revisions") + `]}`,
+			wantErr: "proposal 3: at most 2 advice items are allowed",
+		},
+		{
+			name:    "advice without activity",
+			body:    `{"proposals":[{"kind":"advice","text":"Review the reports","evidence":[{"kind":"fact","id":11,"quote":"Earlier report omitted 3 records"}]}]}`,
+			wantErr: "proposal 1: an advice must cite an activity",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			d := Dreamer{Enabled: true, Provider: dreamerProvider{complete: func(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+				calls++
+				return dreamerMessage(tc.body), "end_turn", llm.Usage{OutputTokens: 17}, nil
+			}}}
+			got, usage, err := d.Reflect(context.Background(), dreamerSnapshot())
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) || got != nil || calls != 3 || usage.OutputTokens != 17*3 {
+					t.Fatalf("result=%+v usage=%+v calls=%d error=%v, want error containing %q", got, usage, calls, err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil || got == nil || len(got.Proposals) != tc.props || calls != 1 {
+				t.Fatalf("result=%+v calls=%d error=%v, want %d proposals", got, calls, err, tc.props)
+			}
+		})
+	}
+}
+
 func TestDreamerRejectsUnusableCompletion(t *testing.T) {
 	for _, tc := range []struct{ name, body, stop string }{
 		{"missing proposals", `{}`, "end_turn"},
@@ -200,10 +286,11 @@ func TestDreamerRejectsUnusableCompletion(t *testing.T) {
 				return dreamerMessage(tc.body), tc.stop, llm.Usage{OutputTokens: 17}, nil
 			}}}
 			got, usage, err := d.Reflect(context.Background(), dreamerSnapshot())
-			// Only a complete answer that fails validation is asked for again.
+			// Only a bounded complete answer that fails validation is asked for
+			// again; oversized output is terminal instead of being echoed.
 			want := 1
-			if tc.stop == "end_turn" {
-				want = dreamerMaxAttempts
+			if tc.stop == "end_turn" && len(tc.body) <= 32*1024 {
+				want = DreamerMaxAttempts
 			}
 			if err == nil || got != nil || usage.OutputTokens != 17*want || calls != want {
 				t.Fatalf("result=%+v usage=%+v calls=%d error=%v", got, usage, calls, err)

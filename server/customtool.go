@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -78,6 +79,10 @@ func (s *Server) pgCreateCustomTool(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "http tools must provide a parameter JSON Schema (cannot be left empty)")
 		return
 	}
+	if err := db.ValidateToolSchemaRequired(req.Schema); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
 	if exist, _ := pg.GetTool(req.Key); exist != nil {
 		writeErr(w, 409, "this key already exists (built-in or custom tool)")
 		return
@@ -121,7 +126,7 @@ func (s *Server) pgUpdateCustomTool(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "kind must be command / script / http / shell")
 		return
 	}
-	if req.Kind == "http" && !hasSchemaProps(req.Schema) {
+	if missingHTTPPropsOnUpdate(req.Kind, req.Schema) {
 		writeErr(w, 400, "http tools must provide a parameter JSON Schema (cannot be left empty)")
 		return
 	}
@@ -133,6 +138,10 @@ func (s *Server) pgUpdateCustomTool(w http.ResponseWriter, r *http.Request) {
 		Key: key, Description: req.Description, Schema: req.Schema, Agents: req.Agents,
 		Enabled: req.Enabled, Kind: req.Kind, Exec: req.Exec, Deferred: req.Deferred,
 	}); err != nil {
+		if errors.Is(err, db.ErrInvalidToolSchema) {
+			writeErr(w, 400, err.Error())
+			return
+		}
 		writeErr(w, 500, err.Error())
 		return
 	}
@@ -315,6 +324,16 @@ func (s *Server) pythonInterpreter() string {
 	return detectPython()
 }
 
+// pyExecCommand is the command line of the py_exec interpreter: the Python of the
+// custom tools, under the identity, environment and no_new_privs of the agent's Bash.
+func (s *Server) pyExecCommand(args []string) (string, []string, error) {
+	interp := s.pythonInterpreter()
+	if interp == "" {
+		return "", nil, errors.New("python3 was not found on this host; use Bash")
+	}
+	return execDropCommand(s.execPriv, interp, args)
+}
+
 // seedPythonInterpreter stores the auto-detected interpreter on startup if unset
 // (never clobbers a user-set value).
 func (s *Server) seedPythonInterpreter() {
@@ -456,6 +475,33 @@ func timeoutOr(ms, def int) time.Duration {
 
 // ---------- common tool construction ----------
 
+// customTool wraps a built custom tool with the eligibility loaded from its DB
+// row so ToolResolve's catalog-failure fallback can enforce enabled, binding,
+// and sandbox rules before applying the OperatorTool retention marker.
+type customTool struct {
+	actool.CoreTool
+	enabled  bool
+	agents   []string
+	kind     string
+	deferred bool
+}
+
+// AcceptsRawInput forwards the wrapped tool's opt-out of the harness schema check.
+func (c *customTool) AcceptsRawInput() bool {
+	r, ok := c.CoreTool.(interface{ AcceptsRawInput() bool })
+	return ok && r.AcceptsRawInput()
+}
+
+func (c *customTool) eligible(agentKey string, noSandbox bool) bool {
+	if !c.enabled || !contains(c.agents, agentKey) {
+		return false
+	}
+	if noSandbox && (c.kind == "command" || c.kind == "script" || c.kind == "http") {
+		return false
+	}
+	return true
+}
+
 // customTools builds CoreTools for every user-defined (system=false) tool row.
 // shell-kind tools are environment hints only — they surface in the Bash tool
 // description via ToolResolve and do NOT create callable tool entries here.
@@ -500,28 +546,35 @@ func (s *Server) buildCustomTool(t *db.Tool) actool.CoreTool {
 			return actool.Errorf("unknown custom tool kind: " + kind), nil
 		}
 	}
-	return actool.Build(actool.Spec{
+	built := actool.Build(actool.Spec{
 		Name: key, Description: t.Description, Schema: schema,
 		Permissions: func(context.Context, json.RawMessage, permission.Context) permission.Decision {
 			return permission.Allowed()
 		},
 		Run: run,
 	})
+	return &customTool{
+		CoreTool: built,
+		enabled:  t.Enabled,
+		agents:   slices.Clone(t.Agents),
+		kind:     t.Kind,
+		deferred: t.Deferred,
+	}
+}
+
+// A replacement HTTP schema must have properties. Leave malformed documents
+// (e.g. a legacy []) to UpdateCustomTool, which can only restrict access when
+// the stored schema matches. This applies to both UI and agent updates.
+func missingHTTPPropsOnUpdate(kind string, raw json.RawMessage) bool {
+	return kind == "http" && !hasSchemaProps(raw) && db.ValidateToolSchemaRequired(raw) == nil
 }
 
 // hasSchemaProps reports whether raw is a JSON-Schema object with ≥1 property.
 // http tools require an explicit schema (the auto {args} shell can't name the
 // {param} placeholders in URL/headers/body), so an empty schema is rejected.
 func hasSchemaProps(raw json.RawMessage) bool {
-	if len(raw) == 0 {
-		return false
-	}
-	var m map[string]any
-	if json.Unmarshal(raw, &m) != nil {
-		return false
-	}
-	props, _ := m["properties"].(map[string]any)
-	return len(props) > 0
+	var m, props map[string]json.RawMessage
+	return json.Unmarshal(raw, &m) == nil && json.Unmarshal(m["properties"], &props) == nil && len(props) > 0
 }
 
 // ensureSchema returns the tool's schema, or a thin {args:string} when none given.
@@ -653,14 +706,18 @@ func (s *Server) runScriptTool(ctx context.Context, key string, execRaw json.Raw
 		} else {
 			body = formatSandboxScriptOutput(sresp)
 			if sresp.ExitCode != 0 || sresp.TimedOut {
-				err = fmt.Errorf("%s\n[exit code %d]", strings.TrimSpace(body), sresp.ExitCode)
+				err = fmt.Errorf("[exit code %d]", sresp.ExitCode)
 			}
 		}
 	} else {
 		body, err = execPython(ctx, interp, key, spec.Code, params, workDir, sessionEnv, timeoutOr(spec.TimeoutMs, 120000), s.execPriv)
 	}
 	if err != nil {
-		return actool.Errorf(err.Error()), nil
+		msg := err.Error()
+		if strings.TrimSpace(body) != "" {
+			msg = actool.Capture(tc, body) + "\n" + msg
+		}
+		return actool.Errorf(msg), nil
 	}
 	intercept.RecordStatefulReadOnly(ctx, key, rawParams, spec.Code, "")
 	return actool.Text(actool.Capture(tc, body)), nil
@@ -676,7 +733,8 @@ func formatSandboxScriptOutput(resp sandbox.ExecResponse) string {
 
 // execPython writes the code to a temp .py under workDir/.tools, runs it via interp
 // with the params JSON on stdin + scalar params mirrored to TOOL_<NAME> env, and
-// returns combined stdout+stderr (with a timeout/exit note). Standalone + testable.
+// returns combined stdout+stderr. A script that times out or exits non-zero returns
+// an error next to the output it printed. Standalone + testable.
 // When agent processes run as the executor, the script goes to priv.ScriptDir
 // instead: the executor can write workDir, so it could make workDir/.tools a
 // symlink and have the server, which is root, create and chown a file through it.
@@ -720,13 +778,14 @@ func execPython(ctx context.Context, interp, key, code string, params map[string
 	pj, _ := json.Marshal(params)
 	c.Stdin = bytes.NewReader(pj) // parameter JSON goes via stdin
 	out, err := c.CombinedOutput()
-	body := string(out)
-	if runCtx.Err() == context.DeadlineExceeded {
-		body += "\n... [terminated on timeout] ..."
-	} else if err != nil {
-		body += "\n[exit: " + err.Error() + "]"
+	if err != nil {
+		if runCtx.Err() == context.DeadlineExceeded {
+			err = errors.New("... [terminated on timeout] ...")
+		} else {
+			err = fmt.Errorf("[exit: %w]", err)
+		}
 	}
-	return body, nil
+	return string(out), err
 }
 
 // ---------- http: native request + proxy ----------
