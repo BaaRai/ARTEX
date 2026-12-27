@@ -331,7 +331,16 @@ func TestImpactSQLi(t *testing.T) {
 		{"version that the value does not ask for", "SQL injection", impactOK, []citedExchange{base, cite("proof", at+"-1+UNION+SELECT+1", 200, "<li>10.11.6-MariaDB-1</li>")}},
 		{"version in a condition", "SQL injection", impactOK, []citedExchange{base, cite("proof", at+"1+OR+@@version", 200, "10.11.6-MariaDB-1")}},
 		{"error, the browser differs too", "SQL injection", impactShown, []citedExchange{cite("baseline", at+"1", 200, full, "req:User-Agent", "a", "req:X-A", "1"), cite("proof", at+"1%27", 500, sqlErr, "req:User-Agent", "b", "req:X-B", "1")}},
+		{"error, same identity with browser differences", "SQL injection", impactShown, []citedExchange{cite("baseline", at+"1", 200, full, "req:Cookie", "sid=A", "req:Authorization", "Bearer tok", "req:User-Agent", "a", "req:X-A", "1"), cite("proof", at+"1%27", 500, sqlErr, "req:Cookie", "sid=A", "req:Authorization", "Bearer tok", "req:User-Agent", "b", "req:X-B", "1")}},
+		{"error, added empty parameter", "SQL injection", impactOK, []citedExchange{base, cite("proof", at+"1%27&debug=", 500, sqlErr)}},
+		{"error, different cookie identity", "SQL injection", impactOK, []citedExchange{cite("baseline", at+"1", 200, full, "req:Cookie", "sid=A"), cite("proof", at+"1%27", 500, sqlErr, "req:Cookie", "sid=B")}},
+		{"error, added cookie identity", "SQL injection", impactOK, []citedExchange{base, cite("proof", at+"1%27", 500, sqlErr, "req:Cookie", "sid=B")}},
+		{"error, different authorization", "SQL injection", impactOK, []citedExchange{cite("baseline", at+"1", 200, full, "req:Authorization", "Bearer A"), cite("proof", at+"1%27", 500, sqlErr, "req:Authorization", "Bearer B")}},
+		{"error, removed authorization", "SQL injection", impactOK, []citedExchange{cite("baseline", at+"1", 200, full, "req:Authorization", "Bearer A"), cite("proof", at+"1%27", 500, sqlErr)}},
+		{"error, added response-selecting header", "SQL injection", impactOK, []citedExchange{base, cite("proof", at+"1%27", 500, sqlErr, "req:X-Forwarded-Host", "admin.internal")}},
+		{"error, different host header", "SQL injection", impactOK, []citedExchange{cite("baseline", at+"1", 200, full, "req:Host", "app.test"), cite("proof", at+"1%27", 500, sqlErr, "req:Host", "admin.app.test")}},
 		{"error in a header that the baseline does not send", "SQL injection", impactOK, []citedExchange{base, cite("proof", at+"1", 500, sqlErr, "req:X-A", "1'")}},
+		{"error in a cookie that the baseline does not send", "SQL injection", impactOK, []citedExchange{base, cite("proof", at+"1", 500, sqlErr, "req:Cookie", "sid=1'")}},
 		{"error in a header that both send", "SQL injection", impactShown, []citedExchange{cite("baseline", at+"1", 200, full, "req:X-A", "1", "req:X-B", "1"), cite("proof", at+"1", 500, sqlErr, "req:X-A", "1'", "req:X-C", "1")}},
 		{"error, the baseline is of another host", "SQL injection", impactOK, []citedExchange{cite("baseline", "https://www.app.test/items?id=1", 200, full), cite("proof", at+"1%27", 500, sqlErr)}},
 		{"error of a supporting exchange", "SQL injection", impactDoubt, []citedExchange{base, cite("supporting", at+"1%27", 500, sqlErr), cite("proof", at+"2", 200, full)}},
@@ -452,6 +461,16 @@ func TestImpactSSTI(t *testing.T) {
 	base := cite("baseline", at+"bob", 200, "Hello bob")
 	runImpactTests(t, []impactTest{
 		{"computed", "SSTI", impactShown, []citedExchange{base, cite("proof", at+"%7B%7B1234*4321%7D%7D", 200, "Hello 5332114")}},
+		{"computed, same identity with browser differences", "SSTI", impactShown, []citedExchange{
+			cite("baseline", at+"bob", 200, "Welcome to your personal profile, bob", "req:Cookie", "sid=A", "req:User-Agent", "browser"),
+			cite("proof", at+"%7B%7B1234*4321%7D%7D", 200, "Welcome to your personal profile, 5332114", "req:Cookie", "sid=A", "req:User-Agent", "tool")}},
+		{"computed, different cookie identity", "SSTI", impactOK, []citedExchange{
+			cite("baseline", at+"bob", 200, "Welcome to your personal profile, bob", "req:Cookie", "sid=A"),
+			cite("proof", at+"%7B%7B1234*4321%7D%7D", 200, "Welcome to your personal profile, 5332114", "req:Cookie", "sid=B")}},
+		{"computed, different jwt in custom header", "SSTI", impactOK, []citedExchange{
+			cite("baseline", at+"bob", 200, "Hello bob", "req:X-Custom", testJWT("HS256", `{"sub":"alice"}`, "sig1")),
+			cite("proof", at+"%7B%7B1234*4321%7D%7D", 200, "Hello 5332114", "req:X-Custom", testJWT("HS256", `{"sub":"bob"}`, "sig2"))}},
+		{"computed, added empty flag parameter", "SSTI", impactOK, []citedExchange{base, cite("proof", at+"%7B%7B1234*4321%7D%7D&preview=", 200, "Hello 5332114")}},
 		{"grouped", "SSTI", impactShown, []citedExchange{base, cite("proof", at+"$%7B1234*4321%7D", 200, "Hello 5,332,114")}},
 		{"repeated string", "SSTI", impactShown, []citedExchange{base, cite("proof", at+"%7B%7B7*%277%27%7D%7D", 200, "Hello 7777777")}},
 		{"on the page that shows it later", "SSTI", impactOK, []citedExchange{post(cite("supporting", "https://app.test/profile", 302, ""), `{"name":"{{1234*4321}}"}`, "Content-Type", "application/json"), cite("proof", "https://app.test/me", 200, "Hello 5332114")}},
@@ -685,6 +704,12 @@ func TestImpactLFI(t *testing.T) {
 
 		{"passwd without a baseline", "LFI", impactOK, []citedExchange{cite("proof", at+"../../etc/passwd", 200, passwd)}},
 		{"passwd, another value differs too", "LFI", impactOK, []citedExchange{normal, cite("proof", at+"../../etc/passwd&a=b", 200, passwd)}},
+		{"passwd, added empty parameter", "LFI", impactOK, []citedExchange{normal, cite("proof", at+"../../etc/passwd&example=", 200, passwd)}},
+		{"passwd, both have empty parameter", "LFI", impactShown, []citedExchange{cite("baseline", at+"help.txt&example=", 200, "help"), cite("proof", at+"../../etc/passwd&example=", 200, passwd)}},
+		{"passwd, baseline parameter is empty", "LFI", impactShown, []citedExchange{cite("baseline", at, 200, "help"), cite("proof", at+"../../etc/passwd", 200, passwd)}},
+		{"passwd, different cookie identity", "LFI", impactOK, []citedExchange{cite("baseline", at+"help.txt", 200, "help", "req:Cookie", "sid=A"), cite("proof", at+"../../etc/passwd", 200, passwd, "req:Cookie", "sid=B")}},
+		{"passwd, added authorization", "LFI", impactOK, []citedExchange{normal, cite("proof", at+"../../etc/passwd", 200, passwd, "req:Authorization", "Bearer tok")}},
+		{"passwd, same identity with browser differences", "LFI", impactShown, []citedExchange{cite("baseline", at+"help.txt", 200, "help", "req:Cookie", "sid=A", "req:User-Agent", "Mozilla/5.0"), cite("proof", at+"../../etc/passwd", 200, passwd, "req:Cookie", "sid=A", "req:User-Agent", "curl/8.0")}},
 		{"passwd as an address", "LFI", impactOK, []citedExchange{normal, cite("proof", at+"file:///etc/passwd", 200, passwd)}},
 		{"passwd by its plain path", "LFI", impactOK, []citedExchange{normal, cite("proof", at+"/etc/passwd", 200, passwd)}},
 		{"passwd of a path inside", "LFI", impactOK, []citedExchange{normal, cite("proof", at+"passwd", 200, passwd)}},

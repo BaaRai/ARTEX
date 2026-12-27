@@ -778,3 +778,81 @@ func TestLoginGuardIgnoresOutcomesAfterAccountReplaced(t *testing.T) {
 		t.Fatalf("replacement account failures=%d, want 0", failures)
 	}
 }
+
+func TestLoginGuardWireLoginTaskIDAttribution(t *testing.T) {
+	tr, err := Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tr.Close() })
+	s := guardLogins(tr)
+
+	const targetURL = "https://shop.example.test/protected"
+	auth := "Basic " + base64.StdEncoding.EncodeToString([]byte("alice:Right-1"))
+	reqHead := []byte("GET /protected HTTP/1.1\r\nHost: shop.example.test\r\nAuthorization: " + auth + "\r\n\r\n")
+
+	// Mark the Basic credential as previously accepted for task 42.
+	if _, err := tr.RecordWireExchange(WireExchange{
+		TaskID:      "cleanroom-replay-1",
+		LoginTaskID: "42",
+		Method:      "GET",
+		URL:         targetURL,
+		Status:      http.StatusOK,
+		RequestHead: reqHead,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	u, _ := url.Parse(targetURL)
+	attempt := s.g.attempt("42", u, http.Header{"Authorization": {auth}}, nil)
+	s.g.mu.Lock()
+	acc := s.g.account(attempt)
+	if acc == nil || !acc.accepted(attempt) {
+		s.g.mu.Unlock()
+		t.Fatal("accepted replay login was not attributed to task 42")
+	}
+	s.g.mu.Unlock()
+
+	// Now suppose the credential starts returning 401 during clean-room replays.
+	// Each replay stores under its own owner ("cleanroom-replay-*") while reporting
+	// the failure to task 42's login guard before releasing its reservation.
+	for i := range loginMaxFailures {
+		release, err := tr.CheckWireLogins([]WireExchange{{TaskID: "42", URL: targetURL, RequestHead: reqHead}}, 1)
+		if err != nil {
+			t.Fatalf("attempt %d unexpectedly refused: %v", i+1, err)
+		}
+		owner := "cleanroom-replay-" + strconv.Itoa(i+2)
+		id, err := tr.RecordWireExchange(WireExchange{
+			TaskID:      owner,
+			LoginTaskID: "42",
+			Method:      "GET",
+			URL:         targetURL,
+			Status:      http.StatusUnauthorized,
+			RequestHead: reqHead,
+		})
+		release()
+		if err != nil {
+			t.Fatalf("attempt %d record failed: %v", i+1, err)
+		}
+		var storedOwner string
+		if err := tr.DB().QueryRow(`SELECT task_id FROM exchanges WHERE id=?`, id).Scan(&storedOwner); err != nil {
+			t.Fatal(err)
+		}
+		if storedOwner != owner {
+			t.Fatalf("stored owner = %q, want %q", storedOwner, owner)
+		}
+	}
+
+	// After two 401s, the previously accepted credential must be cleared and a
+	// third attempt must be held by the guard.
+	if release, err := tr.CheckWireLogins([]WireExchange{{TaskID: "42", URL: targetURL, RequestHead: reqHead}}, 1); err == nil {
+		release()
+		t.Fatal("third login after two replay 401s was not held by login guard")
+	}
+	s.g.mu.Lock()
+	acc = s.g.currentAccount(attempt)
+	if acc == nil || acc.failures != loginMaxFailures || acc.accepted(attempt) {
+		s.g.mu.Unlock()
+		t.Fatalf("unexpected account state after replay 401s: %+v", acc)
+	}
+	s.g.mu.Unlock()
+}

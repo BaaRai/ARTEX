@@ -737,6 +737,12 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 		m.traffic.BashLoopGuard().SetCaptureEnabled(m.trafficOn)
 		m.traffic.SetTaskLogins(taskLogins(pg))
 		m.traffic.SetRelaxedTasks(m.ctfTask)
+		m.traffic.SetPolicyStart(func(taskID string) pgdb.ConstraintPolicySnapshot {
+			if task, ok := m.Task(taskID); ok && task.Store != nil {
+				return task.Store.ConstraintStartSnapshot()
+			}
+			return pgdb.ConstraintPolicySnapshot{}
+		})
 	}
 	m.initOOB()
 	// LLM recording switch (off by default). The recorder reads this flag on every call.

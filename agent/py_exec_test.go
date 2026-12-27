@@ -359,17 +359,18 @@ func TestPyExecBadCode(t *testing.T) {
 	const after = "\nNothing was run; the session and its variables are unchanged.\n\n\n[exit code 1]"
 	long := strings.Repeat("a", 150)
 	bothPyTransports(t, func(t *testing.T, f *pyFixture) {
-		for _, tc := range []struct{ name, code, want string }{
-			{"parser", "x = 0\ndef broken(:", "SyntaxError at line 2, column 12: invalid syntax\n    def broken(:\n               ^"},
-			{"only the compiler refuses it", "x = 0\nif x:\n  return", "SyntaxError at line 3, column 3: 'return' outside function\n      return\n      ^"},
-			{"its column counts bytes", "\u00e9 = '\u00e9\u00e9'; return 1", "SyntaxError at line 1, column 11: 'return' outside function\n    \u00e9 = '\u00e9\u00e9'; return 1\n              ^"},
-			{"every line end counts", "a = 1\r\nb = '\x0c\u2028'\rreturn", "SyntaxError at line 3, column 1: 'return' outside function\n    return\n    ^"},
-			{"indentation", "if 1:\nx = 0", "IndentationError at line 2, column 1: expected an indented block after 'if' statement on line 1\n    x = 0\n    ^"},
-			{"tab", "if 1:\n        x = 0\n\tb = 2", "TabError at line 3, column "},
-			{"control character", "x = 0 \x1b[2J", "SyntaxError at line 1, column 7: invalid non-printable character U+001B\n    x = 0 \\x1b[2J\n          ^"},
-			{"long line", long + " = " + long + " 1 " + long, "SyntaxError at line 1, column "},
-			{"long reason", "def f():\n    " + strings.Repeat("b", 1000) + " = 1\n    global " + strings.Repeat("b", 1000), "SyntaxError at line 3, column 5: name 'bbb"},
-			{"no line", strings.Repeat("-", 60000) + "1", "MemoryError: "},
+		for _, tc := range []struct{ name, code, want, tail string }{
+			{"parser", "x = 0\ndef broken(:", "SyntaxError at line 2, column 12: invalid syntax\n    def broken(:\n               ^", ""},
+			{"only the compiler refuses it", "x = 0\nif x:\n  return", "SyntaxError at line 3, column 3: 'return' outside function\n      return\n      ^", ""},
+			{"its column counts bytes", "\u00e9 = '\u00e9\u00e9'; return 1", "SyntaxError at line 1, column 11: 'return' outside function\n    \u00e9 = '\u00e9\u00e9'; return 1\n              ^", ""},
+			{"every line end counts", "a = 1\r\nb = '\x0c\u2028'\rreturn", "SyntaxError at line 3, column 1: 'return' outside function\n    return\n    ^", ""},
+			// Python 3.9 reports "expected an indented block"; 3.10+ adds "after 'if' statement on line 1".
+			{"indentation", "if 1:\nx = 0", "IndentationError at line 2, column 1: expected an indented block", "\n    x = 0\n    ^"},
+			{"tab", "if 1:\n        x = 0\n\tb = 2", "TabError at line 3, column ", ""},
+			{"control character", "x = 0 \x1b[2J", "SyntaxError at line 1, column 7: invalid non-printable character U+001B\n    x = 0 \\x1b[2J\n          ^", ""},
+			{"long line", long + " = " + long + " 1 " + long, "SyntaxError at line 1, column ", ""},
+			{"long reason", "def f():\n    " + strings.Repeat("b", 1000) + " = 1\n    global " + strings.Repeat("b", 1000), "SyntaxError at line 3, column 5: name 'bbb", ""},
+			{"no line", strings.Repeat("-", 60000) + "1", "MemoryError: ", ""},
 		} {
 			f.ok("x = 5")
 			pid := f.pid("default")
@@ -377,7 +378,7 @@ func TestPyExecBadCode(t *testing.T) {
 				args["code"] = tc.code
 				res := f.call(1, args)
 				out := res.Flatten()
-				if !res.IsError || !strings.HasPrefix(out, tc.want) || !strings.HasSuffix(out, after) || len(out) > 700 || strings.Contains(out, ": \n") {
+				if !res.IsError || !strings.HasPrefix(out, tc.want) || !strings.HasSuffix(out, tc.tail+after) || len(out) > 700 || strings.Contains(out, ": \n") {
 					t.Errorf("%s, %s: IsError %v, %d bytes: %q", tc.name, how, res.IsError, len(out), out)
 				}
 				if strings.HasSuffix(tc.want, "^") && out != tc.want+after {
@@ -479,9 +480,13 @@ func TestPyExecLocalCheck(t *testing.T) {
 		}
 		return "python3", args, nil
 	})
+	// Python 3.9 reports "unexpected EOF while parsing"; 3.10+ reports "'(' was never closed".
 	res := f.call(1, pyArgs{"code": "secret_word = ("})
-	if len(seen) != 2 || !res.IsError || !strings.Contains(res.Flatten(), "was never closed") {
-		t.Fatalf("%d commands: %q", len(seen), res.Flatten())
+	out := res.Flatten()
+	if len(seen) != 2 || !res.IsError || !strings.HasPrefix(out, "SyntaxError at line 1") ||
+		(!strings.Contains(out, "was never closed") && !strings.Contains(out, "unexpected EOF")) ||
+		!strings.Contains(out, "Nothing was run") {
+		t.Fatalf("%d commands: %q", len(seen), out)
 	}
 	for _, arg := range slices.Concat(seen...) {
 		if strings.Contains(arg, "secret_word") || len(arg) >= 128*1024 {

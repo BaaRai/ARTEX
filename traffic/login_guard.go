@@ -621,6 +621,10 @@ func (g *loginGuard) wireAttempt(w WireExchange) *loginAttempt {
 	if g == nil || err != nil {
 		return nil
 	}
+	taskID := strings.TrimSpace(w.LoginTaskID)
+	if taskID == "" {
+		taskID = strings.TrimSpace(w.TaskID)
+	}
 	header := rawHeadHeader(w.RequestHead)
-	return g.attempt(strings.TrimSpace(w.TaskID), u, header, wireBodyView(header, w.RequestBody))
+	return g.attempt(taskID, u, header, wireBodyView(header, w.RequestBody))
 }

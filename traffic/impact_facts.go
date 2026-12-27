@@ -23,8 +23,11 @@ import (
 // request.
 
 const (
-	maxRequestValues     = 256
-	maxRequestValueBytes = 64 << 10
+	maxRequestValues        = 256
+	maxRequestValueBytes    = 64 << 10
+	maxRequestJSONDepth     = 64
+	maxRequestJSONPathBytes = 4 << 10
+	maxRequestJSONNodes     = 4096
 
 	// RequestInBody is the place of a body that is neither a form nor JSON.
 	RequestInBody = "body"
@@ -85,7 +88,10 @@ func RequestValues(x AccessExchange) (values []RequestValue, complete bool) {
 			complete = false
 		}
 	case isJSON:
-		addJSONValues(root, "", add)
+		nodes := 0
+		if !addJSONValues(root, "", 0, &nodes, add) {
+			complete = false
+		}
 	case strings.Contains(mediaType, "form-urlencoded"), mediaType == "" && !bytes.ContainsAny(x.Body, "<\r\n "):
 		pairs(ProbeInForm, string(x.Body))
 	default:
@@ -116,18 +122,58 @@ func unescapedValue(s string, unescape func(string) (string, error)) string {
 	return s
 }
 
-func addJSONValues(v any, key string, add func(place, name, value string)) {
+func addJSONValues(v any, key string, depth int, nodes *int, add func(place, name, value string)) bool {
+	*nodes++
+	if *nodes > maxRequestJSONNodes {
+		return false
+	}
 	switch x := v.(type) {
 	case map[string]any:
+		if len(x) == 0 {
+			return true
+		}
+		if depth >= maxRequestJSONDepth {
+			return false
+		}
+		complete := true
 		for _, k := range slices.Sorted(maps.Keys(x)) {
-			addJSONValues(x[k], key+"."+k, add)
+			if len(key)+1+len(k) > maxRequestJSONPathBytes {
+				complete = false
+				continue
+			}
+			if !addJSONValues(x[k], key+"."+k, depth+1, nodes, add) {
+				complete = false
+				if *nodes > maxRequestJSONNodes {
+					return false
+				}
+			}
 		}
+		return complete
 	case []any:
-		for i, e := range x {
-			addJSONValues(e, key+"."+strconv.Itoa(i), add)
+		if len(x) == 0 {
+			return true
 		}
+		if depth >= maxRequestJSONDepth {
+			return false
+		}
+		complete := true
+		for i, e := range x {
+			idx := strconv.Itoa(i)
+			if len(key)+1+len(idx) > maxRequestJSONPathBytes {
+				complete = false
+				continue
+			}
+			if !addJSONValues(e, key+"."+idx, depth+1, nodes, add) {
+				complete = false
+				if *nodes > maxRequestJSONNodes {
+					return false
+				}
+			}
+		}
+		return complete
 	default:
 		add(ProbeInJSON, key, fmt.Sprint(x))
+		return true
 	}
 }
 

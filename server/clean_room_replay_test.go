@@ -540,15 +540,62 @@ func TestCleanRoomReplayReadsTheCurrentState(t *testing.T) {
 	run("task in deletion", false, 0)
 	s.engine.deleting.Delete(taskID)
 
-	// Constraints of the time of the evidence, and permissions, do not matter.
+	// Constraints of the time of the evidence, and permissions, do not matter,
+	// provided request-start provenance proves every deny predated request start.
 	task, _ := s.m.Task(taskID)
-	for _, kind := range []string{"deny", "allow"} {
-		if _, err := task.Store.AddConstraint(kind, kind+" text", "human"); err != nil {
+	denyID, err := task.Store.AddConstraint("deny", "deny text", "human")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := task.Store.AddConstraint("allow", "allow text", "human"); err != nil {
+		t.Fatal(err)
+	}
+	// Unprovenanced exchanges fail closed when any deny constraint exists.
+	fx.exec(t, `UPDATE task_constraints SET updated_at=CASE WHEN kind='deny' THEN now()-interval '1 hour' ELSE now()+interval '1 hour' END`)
+	run("prohibition without request-start provenance", false, 0)
+
+	// Exchanges captured with request-start provenance after the older deny
+	// constraint committed are allowed, even alongside a newer allow constraint.
+	bindWire := func(role, path string, status int, header, body string, start db.ConstraintPolicySnapshot) {
+		t.Helper()
+		host := strings.TrimPrefix(fx.target.URL, "http://")
+		wireID, err := s.m.traffic.RecordWireExchange(traffic.WireExchange{
+			TaskID:       taskID,
+			PolicyStart:  &start,
+			Method:       "GET",
+			URL:          fx.target.URL + path,
+			Status:       status,
+			RequestHead:  []byte("GET " + path + " HTTP/1.1\r\nHost: " + host + "\r\nUser-Agent: topsecret" + fx.header + "\r\n\r\n"),
+			ResponseHead: []byte(fmt.Sprintf("HTTP/1.1 %d X\r\n%s\r\n\r\n", status, header)),
+			ResponseBody: []byte(body),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.evidenceStore().Bind(t.Context(), id, []db.TrafficRef{{TrafficID: wireID, Role: role}}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	fx.exec(t, `UPDATE task_constraints SET updated_at=CASE WHEN kind='deny' THEN now()-interval '1 hour' ELSE now()+interval '1 hour' END`)
+	fx.exec(t, `DELETE FROM finding_traffic_bindings WHERE finding_id=$1`, id)
+	afterDenyStart := s.m.traffic.CapturePolicyStart(taskID)
+	bindWire("baseline", "/go?next=/home", 302, "Location: /home", "", afterDenyStart)
+	bindWire("proof", "/go?next="+replayLanding, 302, "Location: "+replayLanding, "", afterDenyStart)
+	fx.exec(t, `UPDATE finding_retests SET snapshot=jsonb_set(snapshot,'{clean_room,evidence_version}',(SELECT to_jsonb(evidence_version) FROM findings WHERE id=$2)) WHERE id=$1`, retest.ID, id)
 	run("older prohibition, newer permission", true, 3)
+
+	// Updating the deny constraint after request start blocks replay even if an
+	// in-flight request finishes and is recorded afterward.
+	inFlightStart := s.m.traffic.CapturePolicyStart(taskID)
+	if err := task.Store.UpdateConstraint(denyID, "deny", "updated deny text"); err != nil {
+		t.Fatal(err)
+	}
+	run("updated prohibition", false, 0)
+	fx.exec(t, `DELETE FROM finding_traffic_bindings WHERE finding_id=$1`, id)
+	bindWire("baseline", "/go?next=/home", 302, "Location: /home", "", inFlightStart)
+	bindWire("proof", "/go?next="+replayLanding, 302, "Location: "+replayLanding, "", inFlightStart)
+	fx.exec(t, `UPDATE finding_retests SET snapshot=jsonb_set(snapshot,'{clean_room,evidence_version}',(SELECT to_jsonb(evidence_version) FROM findings WHERE id=$2)) WHERE id=$1`, retest.ID, id)
+	run("prohibition updated while request was in flight", false, 0)
+	fx.exec(t, `DELETE FROM task_constraints WHERE exploration_id=$1`, task.ExpID)
 
 	// What single requests cannot show stands in the name or in the class.
 	for _, word := range []string{"Race", "time", "timing", "blind", "out of band", "OOB", "callbacks", "chained", "multi-step", "second order", "stored", "persistent"} {
@@ -598,13 +645,15 @@ func TestCleanRoomReplayReadsTheCurrentState(t *testing.T) {
 	fx.bind(t, "base3", "baseline", "GET", "/go?next=3", 200, "", "")
 	fx.exec(t, `UPDATE finding_retests SET snapshot=jsonb_set(jsonb_set(snapshot,'{clean_room,quotes}','["`+failed+`"]'),'{clean_room,evidence_version}',(SELECT to_jsonb(evidence_version) FROM findings WHERE id=$2)) WHERE id=$1`, retest.ID, id)
 	run("login, and a second baseline", true, 4)
-	for range 2 {
-		if _, err := s.m.traffic.RecordWireExchange(traffic.WireExchange{TaskID: taskID, Method: "GET", URL: fx.target.URL + "/go", Status: 401,
-			RequestHead: []byte("GET /go HTTP/1.1\r\nAuthorization: Basic YWxpY2U6d3Jvbmc=\r\n\r\n")}); err != nil {
-			t.Fatal(err)
-		}
+	// When previously accepted Basic credentials start returning 401 during
+	// replay, each failure must be attributed to the real task ID so the login
+	// guard clears acceptance and blocks after two failures.
+	fx.target.answer = func(_ int, w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
 	}
-	run("login after two refused ones", false, 0)
+	run("first replay 401 counts against task login guard", false, 1)
+	run("second replay 401 exhausts task login guard", false, 1)
+	run("third replay held by login guard after replay 401s", false, 0)
 }
 
 // The connection goes through the global proxy, and what is withdrawn while it is

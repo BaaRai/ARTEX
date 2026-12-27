@@ -348,16 +348,13 @@ func (s *Server) replayAllowed(ctx context.Context, tid int64, x replayExchange)
 			return errors.New("the host has banned the task")
 		}
 	}
-	// The recorded request was sent under the constraints of its time. A prohibition
-	// that was added or changed since is a text that only the session can read.
-	constraints, err := task.Store.ListConstraints()
-	if err != nil {
+	// Free-text prohibitions can only be interpreted by the clean-room session.
+	// Replay is allowed past a deny constraint only when trustworthy
+	// request-start provenance proves the committed prohibition already
+	// applied before the original request started.
+	start, hasStart := s.m.traffic.ExchangePolicyStart(x.snap.SourceTrafficID)
+	if err := task.Store.CheckDenyConstraintsForStart(ctx, start, hasStart); err != nil {
 		return err
-	}
-	for _, c := range constraints {
-		if c.Kind == "deny" && c.UpdatedAt.After(time.Unix(x.snap.CapturedAt, 0)) {
-			return errors.New("a prohibition is newer than the evidence")
-		}
 	}
 	pol := agent.SandboxEgressPolicy(agent.WithSandboxRunInfo(ctx, taskSandboxRunInfo(s.m.pg, s.m.dir, taskID)))
 	if pol == nil || pol.CheckURL(ctx, x.snap.URL) != nil {
@@ -426,8 +423,12 @@ func (s *Server) sendReplay(ctx context.Context, tid int64, owner string, x repl
 	reply := replayReply{replayExchange: x}
 	incomplete := sendErr != nil || res.Truncated || res.Error != "" || res.FramingAnomaly != ""
 	if res.MaybeSent {
+		reqHead := res.RequestHead
+		if len(reqHead) == 0 {
+			reqHead = head
+		}
 		if reply.id, err = s.m.traffic.RecordWireExchange(traffic.WireExchange{
-			TaskID: owner, Method: req.Method, URL: req.URL, Status: res.StatusCode, RequestHead: res.RequestHead,
+			TaskID: owner, LoginTaskID: taskID, Method: req.Method, URL: req.URL, Status: res.StatusCode, RequestHead: reqHead,
 			ResponseHead: res.ResponseHead, ResponseBody: res.ResponseBody, DurationMS: res.DurationMS, Incomplete: incomplete,
 		}); err != nil {
 			return replayReply{}, errors.New("a request could not be recorded")

@@ -2,9 +2,11 @@ package traffic
 
 import (
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRequestValues(t *testing.T) {
@@ -80,6 +82,81 @@ func TestRequestValues(t *testing.T) {
 	}
 	if !(RequestValue{Place: ProbeInCookie}).InHead() || !(RequestValue{Place: ProbeInHeader}).InHead() || (RequestValue{Place: ProbeInQuery}).InHead() {
 		t.Error("the place of a value")
+	}
+}
+
+func TestRequestValuesBoundsDeepJSONPaths(t *testing.T) {
+	// Reproduces deeply nested JSON objects with long keys (e.g. 9,000 levels of
+	// 90-byte keys): path construction must stop before blowing up memory.
+	const depth = 9000
+	key := strings.Repeat("k", 90)
+	var obj strings.Builder
+	obj.Grow(depth*(len(key)+5) + 4)
+	for range depth {
+		obj.WriteString(`{"`)
+		obj.WriteString(key)
+		obj.WriteString(`":`)
+	}
+	obj.WriteString("1")
+	for range depth {
+		obj.WriteByte('}')
+	}
+	body := []byte(obj.String())
+
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	start := time.Now()
+	values, complete := RequestValues(AccessExchange{
+		URL:     "https://app.test/api",
+		Headers: []HARHeader{{Name: "Content-Type", Value: "application/json"}},
+		Body:    body,
+	})
+	elapsed := time.Since(start)
+	runtime.ReadMemStats(&after)
+	if complete {
+		t.Fatal("deeply nested JSON with long keys was marked complete")
+	}
+	if elapsed > 5*time.Second {
+		t.Fatalf("deeply nested JSON took too long: %s", elapsed)
+	}
+	if alloc := after.TotalAlloc - before.TotalAlloc; alloc > 128<<20 {
+		t.Fatalf("deeply nested JSON allocated %d MiB, want bounded allocations", alloc>>20)
+	}
+	for _, v := range values {
+		if v.Place == ProbeInJSON && len(v.Name) > maxRequestJSONPathBytes {
+			t.Fatalf("JSON path exceeded bound: %d > %d", len(v.Name), maxRequestJSONPathBytes)
+		}
+	}
+
+	// Deeply nested arrays exceed the depth cap and report incomplete.
+	nestedArr := []byte(strings.Repeat("[", maxRequestJSONDepth+20) + "1" + strings.Repeat("]", maxRequestJSONDepth+20))
+	if _, complete := RequestValues(AccessExchange{URL: "https://app.test/api", Body: nestedArr}); complete {
+		t.Fatal("deeply nested JSON arrays were marked complete")
+	}
+
+	// Many empty containers exceed the visited-node budget and report incomplete.
+	manyEmpty := []byte("[" + strings.Repeat("{},", maxRequestJSONNodes+10) + "{}]")
+	if _, complete := RequestValues(AccessExchange{URL: "https://app.test/api", Body: manyEmpty}); complete {
+		t.Fatal("oversized empty-object JSON array was marked complete")
+	}
+
+	// A single oversized key is skipped and marks incomplete, while siblings still extract.
+	longKey := strings.Repeat("a", maxRequestJSONPathBytes)
+	mixed := []byte(`{"` + longKey + `":"hidden","ok":"seen"}`)
+	got, complete := RequestValues(AccessExchange{URL: "https://app.test/api", Body: mixed})
+	if complete {
+		t.Fatal("oversized JSON key was marked complete")
+	}
+	if !slices.Contains(got, RequestValue{Place: ProbeInJSON, Name: ".ok", Value: "seen"}) {
+		t.Fatalf("sibling key missing after skipping oversized key: %+v", got)
+	}
+
+	// Valid JSON within all bounds stays complete.
+	okBody := []byte(strings.Repeat(`{"a":`, 8) + `"v"` + strings.Repeat("}", 8))
+	if got, complete := RequestValues(AccessExchange{URL: "https://app.test/api", Body: okBody}); !complete ||
+		!slices.Contains(got, RequestValue{Place: ProbeInJSON, Name: strings.Repeat(".a", 8), Value: "v"}) {
+		t.Fatalf("bounded nested JSON failed: complete=%v values=%+v", complete, got)
 	}
 }
 

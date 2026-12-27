@@ -18,7 +18,14 @@ import (
 // headers, including duplicates and non-canonical casing, so deliberately
 // ambiguous framing stays readable in the SQLite body row.
 type WireExchange struct {
-	TaskID       string
+	TaskID string
+	// LoginTaskID, when set, is the numeric task whose login guard observes the
+	// response while TaskID remains the stored exchange owner (e.g. clean-room
+	// replay, which records exchanges under a separate owner).
+	LoginTaskID string
+	// PolicyStart, when set, holds the task's committed constraint policy
+	// snapshot captured before the outbound request started.
+	PolicyStart  *db.ConstraintPolicySnapshot
 	IntentID     int64 // intent whose tool call sent it; 0 when unknown
 	Method       string
 	URL          string
@@ -156,6 +163,11 @@ VALUES(?,?,?,?,?,?,?)`,
 	if err != nil {
 		return "", err
 	}
+	var policyStart db.ConstraintPolicySnapshot
+	if storedTaskID != "" && w.PolicyStart != nil {
+		policyStart = *w.PolicyStart
+	}
+	t.recordPolicyStart(id, policyStart)
 	if job != nil {
 		t.ftsq.add(*job)
 	}
@@ -379,8 +391,8 @@ func wireObserverViews(u *url.URL, method, reqHead string, reqBody []byte, respH
 		respHeader.Add(h.Name, h.Value)
 	}
 	return requestView{
-			method: method, url: u, proto: proto, header: reqHeader, rawHost: rawHost, body: reqBody,
-		}, responseView{
-			status: status, header: respHeader, body: respBody,
-		}, true
+		method: method, url: u, proto: proto, header: reqHeader, rawHost: rawHost, body: reqBody,
+	}, responseView{
+		status: status, header: respHeader, body: respBody,
+	}, true
 }

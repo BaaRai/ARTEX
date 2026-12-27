@@ -213,19 +213,112 @@ func (c *impactCase) inBaseline(match func(text string) bool) bool {
 	return slices.ContainsFunc(c.items, func(x *impactItem) bool { return x.role == "baseline" && match(x.text) })
 }
 
+// Identity-bearing and response-selecting headers that must remain fixed across
+// a baseline/proof comparison even when a request parameter differs.
+var (
+	impactIdentityHeaderRe      = regexp.MustCompile(`(?i)auth|token|session|cookie|key|secret|credential|jwt|csrf|xsrf|signature|user|account|principal|identity|role|tenant|org|impersonat`)
+	impactResponseSelectHeaders = map[string]bool{
+		"content-type":           true,
+		"forwarded":              true,
+		"if-match":               true,
+		"if-modified-since":      true,
+		"if-none-match":          true,
+		"if-range":               true,
+		"if-unmodified-since":    true,
+		"origin":                 true,
+		"range":                  true,
+		"x-forwarded-for":        true,
+		"x-forwarded-host":       true,
+		"x-forwarded-prefix":     true,
+		"x-forwarded-proto":      true,
+		"x-http-method":          true,
+		"x-http-method-override": true,
+		"x-method-override":      true,
+		"x-original-url":         true,
+		"x-real-ip":              true,
+		"x-requested-with":       true,
+		"x-rewrite-url":          true,
+	}
+)
+
+// impactStickyHead reports a head map key ("cookie ..." or "header ...") that
+// carries identity or selects the response/route, and therefore must match even
+// when a parameter differs.
+func impactStickyHead(k, va, vb string) bool {
+	if strings.HasPrefix(k, traffic.ProbeInCookie+" ") {
+		return true
+	}
+	name, ok := strings.CutPrefix(k, traffic.ProbeInHeader+" ")
+	if !ok {
+		return false
+	}
+	if i := strings.LastIndexByte(name, '#'); i >= 0 && i+1 < len(name) {
+		if _, err := strconv.Atoi(name[i+1:]); err == nil {
+			name = name[:i]
+		}
+	}
+	if impactResponseSelectHeaders[name] {
+		return true
+	}
+	if name != "user-agent" && impactIdentityHeaderRe.MatchString(name) {
+		return true
+	}
+	if (strings.Count(va, ".") >= 2 || strings.Count(vb, ".") >= 2) &&
+		len(traffic.RequestJWTs(traffic.AccessExchange{Headers: []traffic.HARHeader{{Value: va}, {Value: vb}}})) > 0 {
+		return true
+	}
+	return false
+}
+
+// hostOrigin returns the effective Host origin of the request, falling back to
+// its URL origin when no Host header is present. Multiple conflicting Host
+// headers yield a sentinel so pairs with ambiguous routing never match.
+func (x *impactItem) hostOrigin() string {
+	base := traffic.AccessOrigin(x.URL)
+	scheme := ""
+	if u, err := url.Parse(x.URL); err == nil {
+		scheme = strings.ToLower(u.Scheme)
+	}
+	found := ""
+	for _, h := range x.Headers {
+		if !strings.EqualFold(strings.TrimSpace(h.Name), "Host") {
+			continue
+		}
+		v := strings.TrimSpace(h.Value)
+		cur := strings.ToLower(v)
+		if scheme != "" {
+			if origin := traffic.AccessOrigin(scheme + "://" + v); origin != "" {
+				cur = origin
+			}
+		}
+		if found != "" && found != cur {
+			return "\x00multiple-host"
+		}
+		found = cur
+	}
+	if found == "" {
+		return base
+	}
+	return found
+}
+
 // diff returns in how many values two requests differ, and that value in each
-// when it is one. Headers count only when everything else is equal: a browser
-// and a tool never send the same ones.
+// when it is one. Identity-bearing and response-selecting headers always count,
+// including additions and removals; unrelated metadata headers count only when
+// everything else is equal and both requests send them, because a browser and a
+// tool never send the same ones.
 func (x *impactItem) diff(y *impactItem) (key, mine, theirs string, n int) {
-	if x.Method != y.Method || traffic.AccessOrigin(x.URL) != traffic.AccessOrigin(y.URL) {
+	if x.Method != y.Method || traffic.AccessOrigin(x.URL) != traffic.AccessOrigin(y.URL) || x.hostOrigin() != y.hostOrigin() {
 		return "", "", "", math.MaxInt
 	}
-	compare := func(a, b map[string]string, skip func(k string) bool) {
+	compare := func(a, b map[string]string, skip func(k string, inA, inB bool) bool) {
 		keys := slices.AppendSeq(slices.Collect(maps.Keys(a)), maps.Keys(b))
 		slices.Sort(keys)
 		for _, k := range slices.Compact(keys) {
-			if a[k] != b[k] && !skip(k) {
-				key, mine, theirs = k, a[k], b[k]
+			va, inA := a[k]
+			vb, inB := b[k]
+			if (inA != inB || va != vb) && !skip(k, inA, inB) {
+				key, mine, theirs = k, va, vb
 				n++
 			}
 		}
@@ -234,12 +327,25 @@ func (x *impactItem) diff(y *impactItem) (key, mine, theirs string, n int) {
 	if otherPath {
 		key, mine, theirs, n = traffic.ProbeInPath, strings.TrimPrefix(x.path(), "/"), strings.TrimPrefix(y.path(), "/"), 1
 	}
-	compare(x.params, y.params, func(k string) bool { return otherPath && strings.HasPrefix(k, traffic.ProbeInPath+" ") })
+	compare(x.params, y.params, func(k string, _, _ bool) bool { return otherPath && strings.HasPrefix(k, traffic.ProbeInPath+" ") })
+	// Compare identity-bearing and response-selecting headers even when a
+	// parameter differs. Adding or removing one is never a single-value change.
+	stickyPresenceDiff := false
+	compare(x.head, y.head, func(k string, inA, inB bool) bool {
+		if !impactStickyHead(k, x.head[k], y.head[k]) {
+			return true
+		}
+		if inA != inB {
+			stickyPresenceDiff = true
+		}
+		return false
+	})
+	if stickyPresenceDiff {
+		return "", "", "", math.MaxInt
+	}
 	if n == 0 {
-		compare(x.head, y.head, func(k string) bool {
-			_, inX := x.head[k]
-			_, inY := y.head[k]
-			return !inX || !inY
+		compare(x.head, y.head, func(k string, inA, inB bool) bool {
+			return !inA || !inB || impactStickyHead(k, x.head[k], y.head[k])
 		})
 	}
 	return key, mine, theirs, n
