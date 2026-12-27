@@ -46,6 +46,8 @@ cd ARTEX
 
 ```bash
 docker compose logs artex | grep "Setup token"
+# veya tek başına Compose v2 için:
+docker-compose logs artex | grep "Setup token"
 ```
 
 Ayrıntılı kurulum, Windows/macOS Docker Desktop katmanı, SELinux ve sorun giderme adımları için [Kurulum Rehberi (INSTALL.tr.md)](INSTALL.tr.md) dosyasına bakın.
