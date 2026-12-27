@@ -145,7 +145,7 @@ func (e *Engine) hostStalls(ctx context.Context, t *Task, intent *db.Node) (int,
 		if !slices.Contains(gained, false) {
 			break
 		}
-		named := hostsOf(&db.Node{Payload: in.Payload})
+		named := hostsOf(&db.Node{Payload: in.Payload, Anchors: in.Anchors})
 		for i, host := range hosts {
 			if gained[i] || len(named) > 0 && !slices.Contains(named, host) {
 				continue
