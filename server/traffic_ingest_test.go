@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -132,17 +133,30 @@ func TestIngestRejectsPanelOriginAndSessionToken(t *testing.T) {
 	s := &Server{m: &Manager{traffic: tr}}
 	const callerJWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhZG1pbiJ9.panel-session-secret-token"
 
-	post := func(host, body string) (int, map[string]int) {
+	postWith := func(host string, isTLS bool, body string, cookies ...*http.Cookie) (int, map[string]int) {
 		t.Helper()
-		r := httptest.NewRequest(http.MethodPost, "http://"+host+"/api/traffic/ingest", strings.NewReader(body))
+		scheme := "http"
+		if isTLS {
+			scheme = "https"
+		}
+		r := httptest.NewRequest(http.MethodPost, scheme+"://"+host+"/api/traffic/ingest", strings.NewReader(body))
 		r.Host = host
+		if isTLS {
+			r.TLS = &tls.ConnectionState{}
+		}
 		r.Header.Set("Authorization", "Bearer "+callerJWT)
 		r.Header.Set("Content-Type", "application/json")
+		for _, c := range cookies {
+			r.AddCookie(c)
+		}
 		w := httptest.NewRecorder()
 		s.ingestTraffic(w, r)
 		var out map[string]int
 		_ = json.Unmarshal(w.Body.Bytes(), &out)
 		return w.Code, out
+	}
+	post := func(host, body string) (int, map[string]int) {
+		return postWith(host, false, body)
 	}
 
 	payload := fmt.Sprintf(`{"exchanges":[
@@ -164,14 +178,41 @@ func TestIngestRejectsPanelOriginAndSessionToken(t *testing.T) {
 		t.Fatalf("counts = %+v, want ingested=2 failed=6", counts)
 	}
 
-	// Default-port panel host (behind TLS termination) also rejects https:// and http:// panel origin.
+	// Default-port panel host (behind upstream TLS termination, r.TLS == nil)
+	// rejects both implicit and explicit default-port panel URLs while keeping
+	// unrelated ports accepted.
 	code, counts = post("panel.corp", `{"exchanges":[
 		{"method":"GET","url":"https://panel.corp/api/tasks","status":200,"responseBody":"nope"},
+		{"method":"GET","url":"https://panel.corp:443/api/tasks","status":200,"responseBody":"nope-explicit-443"},
+		{"method":"GET","url":"https://panel.corp:0443/api/tasks","status":200,"responseBody":"nope-padded-443"},
 		{"method":"GET","url":"http://panel.corp/api/tasks","status":200,"responseBody":"nope"},
-		{"method":"GET","url":"https://panel.corp:8443/app","status":200,"responseBody":"other-port"}
+		{"method":"GET","url":"http://panel.corp:80/api/tasks","status":200,"responseBody":"nope-explicit-80"},
+		{"method":"GET","url":"https://panel.corp:8443/app","status":200,"responseBody":"other-port"},
+		{"method":"GET","url":"http://panel.corp:8080/app","status":200,"responseBody":"other-http-port"}
+	]}`)
+	if code != http.StatusOK || counts["ingested"] != 2 || counts["failed"] != 5 {
+		t.Fatalf("default-port panel host (TLS nil) counts = %d %+v, want ingested=2 failed=5", code, counts)
+	}
+
+	// Direct-TLS panel host (r.TLS != nil) applies the same default-port equivalence.
+	code, counts = postWith("panel.corp", true, `{"exchanges":[
+		{"method":"GET","url":"https://panel.corp:443/api/tasks","status":200,"responseBody":"nope"},
+		{"method":"GET","url":"http://panel.corp:80/api/tasks","status":200,"responseBody":"nope"},
+		{"method":"GET","url":"https://panel.corp:8443/tls-app","status":200,"responseBody":"other-tls-port"}
 	]}`)
 	if code != http.StatusOK || counts["ingested"] != 1 || counts["failed"] != 2 {
-		t.Fatalf("default-port panel host counts = %d %+v, want ingested=1 failed=2", code, counts)
+		t.Fatalf("default-port panel host (TLS on) counts = %d %+v, want ingested=1 failed=2", code, counts)
+	}
+
+	// The panel's Next.js route-guard marker cookie (artex_token=1) on the ingest
+	// request must not be treated as a session credential, so target exchanges
+	// carrying "1" in headers/cookies still ingest while callerJWT is rejected.
+	code, counts = postWith("127.0.0.1:8787", false, fmt.Sprintf(`{"exchanges":[
+		{"method":"GET","url":"https://target.example/flag","status":200,"requestHeaders":{"x-enabled":"1","Cookie":"flag=1"},"responseBody":"ok"},
+		{"method":"GET","url":"https://target.example/still-leaks","status":200,"requestHeaders":{"Authorization":"Bearer %s"},"responseBody":"nope"}
+	]}`, callerJWT), &http.Cookie{Name: "artex_token", Value: "1"})
+	if code != http.StatusOK || counts["ingested"] != 1 || counts["failed"] != 1 {
+		t.Fatalf("marker-cookie ingest counts = %d %+v, want ingested=1 failed=1", code, counts)
 	}
 
 	// Confirm neither panel /api/* URLs nor callerJWT exist in exchanges, exchange_bodies, or ex_fts.
@@ -192,7 +233,7 @@ func TestIngestRejectsPanelOriginAndSessionToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rows) != 3 {
-		t.Fatalf("recorded exchanges = %d, want 3 legitimate entries", len(rows))
+	if len(rows) != 6 {
+		t.Fatalf("recorded exchanges = %d, want 6 legitimate entries", len(rows))
 	}
 }

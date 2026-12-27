@@ -24,22 +24,32 @@ func TestCustomToolRedactionMasksSecretsInStorageAndScopedTools(t *testing.T) {
 		secretKey  = "API_KEY_SECRET_456"
 		secretBody = `{"password":"BODY_SECRET_789"}`
 	)
+	type observedReq struct {
+		auth  string
+		key   string
+		pub   string
+		added string
+		body  string
+		count int
+	}
 	var (
-		mu       sync.Mutex
-		gotAuth  string
-		gotKey   string
-		gotPub   string
-		gotBody  string
-		gotCount int
+		mu   sync.Mutex
+		seen = make(map[string]*observedReq)
 	)
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		mu.Lock()
-		gotAuth = r.Header.Get("Authorization")
-		gotKey = r.Header.Get("X-Api-Key")
-		gotPub = r.Header.Get("X-Public")
-		gotBody = string(b)
-		gotCount++
+		rec := seen[r.URL.Path]
+		if rec == nil {
+			rec = &observedReq{}
+			seen[r.URL.Path] = rec
+		}
+		rec.auth = r.Header.Get("Authorization")
+		rec.key = r.Header.Get("X-Api-Key")
+		rec.pub = r.Header.Get("X-Public")
+		rec.added = r.Header.Get("X-Added")
+		rec.body = string(b)
+		rec.count++
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"ok":true}`)
@@ -92,8 +102,19 @@ func TestCustomToolRedactionMasksSecretsInStorageAndScopedTools(t *testing.T) {
 	sendPinned("", "/secret-unattributed")
 
 	mu.Lock()
-	if gotCount != 3 || gotAuth != secretAuth || gotKey != secretKey || gotPub != "visible-public-value" || gotBody != secretBody {
-		t.Fatalf("target saw count=%d auth=%q key=%q pub=%q body=%q", gotCount, gotAuth, gotKey, gotPub, gotBody)
+	for _, tc := range []struct {
+		path      string
+		wantAdded string
+	}{
+		{"/secret-plain", ""},
+		{"/secret-rewritten", "1"},
+		{"/secret-unattributed", ""},
+	} {
+		rec := seen[tc.path]
+		if rec == nil || rec.count != 1 || rec.auth != secretAuth || rec.key != secretKey || rec.pub != "visible-public-value" || rec.body != secretBody || rec.added != tc.wantAdded {
+			t.Fatalf("target %s saw %+v, want count=1 auth=%q key=%q pub=%q body=%q added=%q",
+				tc.path, rec, secretAuth, secretKey, "visible-public-value", secretBody, tc.wantAdded)
+		}
 	}
 	mu.Unlock()
 
@@ -126,6 +147,13 @@ func TestCustomToolRedactionMasksSecretsInStorageAndScopedTools(t *testing.T) {
 	if err != nil || searchRes.IsError {
 		t.Fatalf("traffic_search failed: err=%v out=%s", err, searchRes.Flatten())
 	}
+	searchFlat := searchRes.Flatten()
+	if !strings.Contains(searchFlat, "/secret-plain") || !strings.Contains(searchFlat, "/secret-rewritten") {
+		t.Fatalf("scoped traffic_search missing task-42 exchanges:\n%s", searchFlat)
+	}
+	if strings.Contains(searchFlat, "/secret-unattributed") {
+		t.Fatalf("scoped traffic_search leaked unattributed exchange:\n%s", searchFlat)
+	}
 	for _, secret := range []string{"CUSTOM_TOOL_SECRET_123", "API_KEY_SECRET_456", "BODY_SECRET_789"} {
 		res, err := searchTool.Call(context.Background(), json.RawMessage(`{"host":"tool.example","body_contains":"`+secret+`"}`), nil)
 		if err != nil {
@@ -136,15 +164,30 @@ func TestCustomToolRedactionMasksSecretsInStorageAndScopedTools(t *testing.T) {
 		}
 	}
 
-	rows, err := tr.DB().Query(`SELECT id, task_id FROM exchanges WHERE host='tool.example' ORDER BY url`)
+	wantTaskByURL := map[string]string{
+		"http://tool.example/secret-plain":        "42",
+		"http://tool.example/secret-rewritten":    "42",
+		"http://tool.example/secret-unattributed": "",
+	}
+	rows, err := tr.DB().Query(`SELECT id, url, task_id FROM exchanges WHERE host='tool.example' ORDER BY url`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer rows.Close()
+	rowCount := 0
+	scopedGets := 0
 	for rows.Next() {
-		var id, taskID string
-		if err := rows.Scan(&id, &taskID); err != nil {
+		var id, rawURL, taskID string
+		if err := rows.Scan(&id, &rawURL, &taskID); err != nil {
 			t.Fatal(err)
+		}
+		rowCount++
+		wantTask, ok := wantTaskByURL[rawURL]
+		if !ok {
+			t.Fatalf("unexpected recorded url %q", rawURL)
+		}
+		if taskID != wantTask {
+			t.Fatalf("exchange %s (%s) task_id = %q, want %q", id, rawURL, taskID, wantTask)
 		}
 		reqText, _, err := tr.Get(id)
 		if err != nil {
@@ -161,18 +204,28 @@ func TestCustomToolRedactionMasksSecretsInStorageAndScopedTools(t *testing.T) {
 				t.Fatalf("exchange %s leaked secret %q in Get():\n%s", id, secret, reqText)
 			}
 		}
-		if taskID == "42" {
+		if wantTask == "42" {
+			scopedGets++
 			got, err := getTool.Call(context.Background(), json.RawMessage(`{"id":"`+id+`"}`), nil)
 			if err != nil || got.IsError {
 				t.Fatalf("traffic_get(%s): err=%v out=%s", id, err, got.Flatten())
 			}
 			flat := got.Flatten()
+			if !strings.Contains(flat, CustomToolRedactedValue) {
+				t.Fatalf("traffic_get(%s) missing redaction marker:\n%s", id, flat)
+			}
 			for _, secret := range []string{"CUSTOM_TOOL_SECRET_123", "API_KEY_SECRET_456", "BODY_SECRET_789"} {
 				if strings.Contains(flat, secret) {
 					t.Fatalf("traffic_get(%s) leaked secret %q:\n%s", id, secret, flat)
 				}
 			}
 		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if rowCount != 3 || scopedGets != 2 {
+		t.Fatalf("verified rowCount=%d scopedGets=%d, want 3 and 2", rowCount, scopedGets)
 	}
 
 	// Verify raw SQLite exchange_bodies and ex_fts contain zero secret bytes.

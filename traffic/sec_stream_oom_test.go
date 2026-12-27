@@ -2,7 +2,9 @@ package traffic
 
 import (
 	"bytes"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -182,8 +184,12 @@ func TestWebSocketStreamBudgetClosesOversizedStream(t *testing.T) {
 		defer c.Close()
 		_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
 		_, msg, err := c.ReadMessage()
-		if err == nil && len(msg) >= 512*1024 {
-			t.Fatalf("oversized single WSS frame (%d bytes) passed through instead of closing at budget", len(msg))
+		if err == nil {
+			t.Fatalf("oversized single WSS frame (%d bytes) unexpectedly delivered instead of closing at budget", len(msg))
+		}
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
+			t.Fatalf("oversized single WSS frame timed out instead of terminating stream: %v", err)
 		}
 	})
 
@@ -213,12 +219,18 @@ func TestWebSocketStreamBudgetClosesOversizedStream(t *testing.T) {
 		defer c.Close()
 		_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
 		var total int
+		var termErr error
 		for {
 			_, msg, rerr := c.ReadMessage()
 			total += len(msg)
 			if rerr != nil {
+				termErr = rerr
 				break
 			}
+		}
+		var ne net.Error
+		if errors.As(termErr, &ne) && ne.Timeout() {
+			t.Fatalf("WebSocket flood timed out after %d bytes instead of terminating stream: %v", total, termErr)
 		}
 		if total >= 64*8*1024 {
 			t.Fatalf("client received all %d bytes from WebSocket flood; expected stream to close at budget", total)

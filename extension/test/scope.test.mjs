@@ -40,7 +40,8 @@ function load({
   vm.runInContext(readFileSync(new URL("../background.js", import.meta.url), "utf8"), ctx);
   const send = (msg) => new Promise((resolve) => listeners.message(msg, {}, resolve));
   const ev = (m, p) => listeners.event({ tabId: 7 }, m, p);
-  return { posted, fetchCalls, store, send, ev };
+  const detach = () => listeners.detach({ tabId: 7 });
+  return { posted, fetchCalls, store, send, ev, detach };
 }
 
 function emitSimple(ev, id, method, url, reqHeaders = {}, postData = "", respHeaders = {}) {
@@ -201,4 +202,224 @@ test("invalid wildcard allowedHosts input is rejected at start", async () => {
   const h = load({ allowedHosts: "*", tabUrl: "https://target.example/" });
   const res = await h.send({ type: "start" });
   assert.equal(res.ok, false);
+});
+
+test("A -> excluded B -> accepted C keeps absolute ExtraInfo cursor and hop order", async () => {
+  const { posted, send, ev } = load({ tabUrl: "https://target.example/" });
+  assert.equal((await send({ type: "start" })).ok, true);
+
+  // Hop A (in-scope, slot 0)
+  ev("Network.requestWillBeSent", {
+    requestId: "abc",
+    request: { method: "GET", url: "https://target.example/a", headers: {} },
+  });
+  // Hop B (excluded, slot 1) arrives before A's ExtraInfo settles
+  ev("Network.requestWillBeSent", {
+    requestId: "abc",
+    redirectHasExtraInfo: true,
+    redirectResponse: { status: 302, headers: { Location: "https://sso.excluded.example/b" } },
+    request: { method: "GET", url: "https://sso.excluded.example/b", headers: {} },
+  });
+  // Hop C (back in-scope, slot 2) arrives before A's ExtraInfo settles
+  ev("Network.requestWillBeSent", {
+    requestId: "abc",
+    redirectHasExtraInfo: true,
+    redirectResponse: { status: 302, headers: { Location: "https://target.example/c" } },
+    request: { method: "GET", url: "https://target.example/c", headers: {} },
+  });
+  ev("Network.responseReceived", {
+    requestId: "abc",
+    hasExtraInfo: true,
+    response: { status: 200, headers: { "content-type": "text/plain" } },
+  });
+  ev("Network.loadingFinished", { requestId: "abc" });
+
+  // ExtraInfo arrives in a later turn (slot 0 = A, slot 1 = excluded B, slot 2 = C).
+  setTimeout(() => {
+    ev("Network.requestWillBeSentExtraInfo", { requestId: "abc", headers: { cookie: "a=1" } });
+    ev("Network.responseReceivedExtraInfo", { requestId: "abc", headers: { "set-cookie": "a_resp=1" } });
+    ev("Network.requestWillBeSentExtraInfo", { requestId: "abc", headers: { cookie: "b=EXCLUDED_SECRET" } });
+    ev("Network.responseReceivedExtraInfo", { requestId: "abc", headers: { "set-cookie": "b_resp=EXCLUDED_SECRET" } });
+    ev("Network.requestWillBeSentExtraInfo", { requestId: "abc", headers: { cookie: "c=2" } });
+    ev("Network.responseReceivedExtraInfo", { requestId: "abc", headers: { "set-cookie": "c_resp=2" } });
+  }, 40);
+
+  await send({ type: "stop" });
+  assert.deepEqual(
+    posted.map((e) => `${e.status} ${e.url}`),
+    ["302 https://target.example/a", "200 https://target.example/c"]
+  );
+  assert.equal(posted[0].requestHeaders.cookie, "a=1");
+  assert.equal(posted[0].responseHeaders["set-cookie"], "a_resp=1");
+  assert.equal(posted[1].requestHeaders.cookie, "c=2");
+  assert.equal(posted[1].responseHeaders["set-cookie"], "c_resp=2");
+});
+
+test("A -> excluded B -> accepted C preserves submission order even when C settles before A", async () => {
+  const { posted, send, ev } = load({ tabUrl: "https://target.example/" });
+  assert.equal((await send({ type: "start" })).ok, true);
+
+  ev("Network.requestWillBeSent", {
+    requestId: "ord",
+    request: { method: "GET", url: "https://target.example/first", headers: {} },
+  });
+  ev("Network.requestWillBeSent", {
+    requestId: "ord",
+    redirectHasExtraInfo: true,
+    redirectResponse: { status: 302, headers: { Location: "https://sso.excluded.example/mid" } },
+    request: { method: "GET", url: "https://sso.excluded.example/mid", headers: {} },
+  });
+  ev("Network.requestWillBeSent", {
+    requestId: "ord",
+    redirectHasExtraInfo: false,
+    redirectResponse: { status: 302, headers: { Location: "https://target.example/last" } },
+    request: { method: "GET", url: "https://target.example/last", headers: {} },
+  });
+  // Final hop C has no ExtraInfo and finishes immediately, while hop A waits for ExtraInfo in a later turn.
+  ev("Network.responseReceived", {
+    requestId: "ord",
+    hasExtraInfo: false,
+    response: { status: 200, headers: { "content-type": "text/plain" } },
+  });
+  ev("Network.loadingFinished", { requestId: "ord" });
+
+  setTimeout(() => {
+    ev("Network.requestWillBeSentExtraInfo", { requestId: "ord", headers: { cookie: "first=1" } });
+    ev("Network.responseReceivedExtraInfo", { requestId: "ord", headers: { "set-cookie": "first=2" } });
+  }, 60);
+
+  await send({ type: "stop" });
+  assert.deepEqual(
+    posted.map((e) => `${e.status} ${e.url}`),
+    ["302 https://target.example/first", "200 https://target.example/last"]
+  );
+  assert.equal(posted[0].requestHeaders.cookie, "first=1");
+});
+
+test("excluded first hop with early ExtraInfo retains cursor so later hop token cookie is still dropped", async () => {
+  const { posted, send, ev } = load({
+    token: "artex-admin-jwt-secret",
+    tabUrl: "https://target.example/",
+  });
+  assert.equal((await send({ type: "start" })).ok, true);
+
+  // ExtraInfo for excluded hop 0 arrives BEFORE requestWillBeSent.
+  ev("Network.requestWillBeSentExtraInfo", { requestId: "early", headers: { cookie: "sso=1" } });
+  ev("Network.requestWillBeSent", {
+    requestId: "early",
+    request: { method: "GET", url: "https://sso.excluded.example/start", headers: {} },
+  });
+  ev("Network.responseReceivedExtraInfo", { requestId: "early", headers: { "set-cookie": "sso=2" } });
+  // Hop 1 is in-scope by URL, but its ExtraInfo Cookie carries the extension token.
+  ev("Network.requestWillBeSentExtraInfo", {
+    requestId: "early",
+    headers: { cookie: "artex_token=artex-admin-jwt-secret" },
+  });
+  ev("Network.requestWillBeSent", {
+    requestId: "early",
+    redirectHasExtraInfo: true,
+    redirectResponse: { status: 302, headers: { Location: "https://target.example/callback" } },
+    request: { method: "GET", url: "https://target.example/callback", headers: {} },
+  });
+  ev("Network.responseReceived", {
+    requestId: "early",
+    hasExtraInfo: true,
+    response: { status: 200, headers: { "content-type": "text/plain" } },
+  });
+  ev("Network.responseReceivedExtraInfo", { requestId: "early", headers: { "content-type": "text/plain" } });
+  ev("Network.loadingFinished", { requestId: "early" });
+
+  await send({ type: "stop" });
+  assert.deepEqual(posted, []);
+});
+
+test("ExtraInfo entry survives until all dependent captures finish after loadingFinished", async () => {
+  const { posted, send, ev } = load({ tabUrl: "https://target.example/" });
+  assert.equal((await send({ type: "start" })).ok, true);
+
+  // A (in-scope, slot 0) -> excluded B (no ExtraInfo) -> C (in-scope, slot 1)
+  ev("Network.requestWillBeSent", {
+    requestId: "latec",
+    request: { method: "GET", url: "https://target.example/a", headers: {} },
+  });
+  ev("Network.requestWillBeSentExtraInfo", { requestId: "latec", headers: { cookie: "a=ok" } });
+  ev("Network.responseReceivedExtraInfo", { requestId: "latec", headers: { "set-cookie": "a_s=1" } });
+  ev("Network.requestWillBeSent", {
+    requestId: "latec",
+    redirectHasExtraInfo: true,
+    redirectResponse: { status: 302, headers: { Location: "https://sso.excluded.example/b" } },
+    request: { method: "GET", url: "https://sso.excluded.example/b", headers: {} },
+  });
+  ev("Network.requestWillBeSent", {
+    requestId: "latec",
+    redirectHasExtraInfo: false,
+    redirectResponse: { status: 302, headers: { Location: "https://target.example/c" } },
+    request: { method: "GET", url: "https://target.example/c", headers: {} },
+  });
+  ev("Network.responseReceived", {
+    requestId: "latec",
+    hasExtraInfo: true,
+    response: { status: 200, headers: { "content-type": "text/plain" } },
+  });
+  // loadingFinished removes requestId from session.requests while C still waits for late ExtraInfo.
+  ev("Network.loadingFinished", { requestId: "latec" });
+  setTimeout(() => {
+    ev("Network.requestWillBeSentExtraInfo", { requestId: "latec", headers: { cookie: "c=late-cookie" } });
+    ev("Network.responseReceivedExtraInfo", { requestId: "latec", headers: { "x-late-c": "yes" } });
+  }, 50);
+
+  await send({ type: "stop" });
+  assert.deepEqual(
+    posted.map((e) => e.url),
+    ["https://target.example/a", "https://target.example/c"]
+  );
+  assert.equal(posted[1].requestHeaders.cookie, "c=late-cookie");
+  assert.equal(posted[1].responseHeaders["x-late-c"], "yes");
+});
+
+test("accepted exchange waiting across detach is delivered on flushNow and stop without dropping scope or token filter", async () => {
+  for (const mode of ["flushNow", "stop"]) {
+    const { posted, send, ev, detach } = load({
+      token: "artex-admin-jwt-secret",
+      tabUrl: "https://target.example/",
+    });
+    assert.equal((await send({ type: "start" })).ok, true);
+
+    // Accepted in-scope request waiting for ExtraInfo when detach happens.
+    ev("Network.requestWillBeSent", {
+      requestId: "ok1",
+      request: { method: "GET", url: "https://target.example/accepted", headers: {} },
+    });
+    ev("Network.responseReceived", {
+      requestId: "ok1",
+      hasExtraInfo: true,
+      response: { status: 200, headers: { "content-type": "text/plain" } },
+    });
+    ev("Network.requestWillBeSentExtraInfo", { requestId: "ok1", headers: { cookie: "app=1" } });
+    ev("Network.loadingFinished", { requestId: "ok1" });
+
+    // Accepted request whose already-buffered ExtraInfo carries the extension token must still be dropped after detach.
+    ev("Network.requestWillBeSent", {
+      requestId: "tok1",
+      request: { method: "GET", url: "https://target.example/secret", headers: {} },
+    });
+    ev("Network.responseReceived", {
+      requestId: "tok1",
+      hasExtraInfo: true,
+      response: { status: 200, headers: { "content-type": "text/plain" } },
+    });
+    ev("Network.requestWillBeSentExtraInfo", {
+      requestId: "tok1",
+      headers: { Authorization: "Bearer artex-admin-jwt-secret" },
+    });
+    ev("Network.loadingFinished", { requestId: "tok1" });
+
+    detach();
+    await send({ type: mode });
+    assert.deepEqual(
+      posted.map((e) => e.url),
+      ["https://target.example/accepted"],
+      `mode=${mode} failed to deliver only the accepted exchange`
+    );
+  }
 });

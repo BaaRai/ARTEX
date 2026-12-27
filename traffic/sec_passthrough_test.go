@@ -43,14 +43,15 @@ func TestMalformedTargetResponseDoesNotDisableRecording(t *testing.T) {
 	urlA := localhostURL(portA.URL)
 	urlB := localhostURL(portB.URL)
 
-	// Trigger malformed HTTP response on port A.
+	// Trigger malformed HTTP response on port A; the affected request must fail with 502.
 	resp, err := client.Get(urlA + "/trigger")
-	if err == nil {
-		_, _ = io.Copy(io.Discard, resp.Body)
-		resp.Body.Close()
-		if resp.StatusCode == http.StatusOK {
-			t.Fatal("malformed target reply unexpectedly succeeded with 200")
-		}
+	if err != nil {
+		t.Fatalf("malformed target reply GET error = %v, want HTTP 502", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("malformed target reply status = %d, want 502", resp.StatusCode)
 	}
 	if !brokenSent.Load() {
 		t.Fatal("port A never sent the malformed HTTP reply")

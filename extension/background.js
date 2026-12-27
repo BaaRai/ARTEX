@@ -84,7 +84,8 @@ function parseHttpUrl(raw) {
   const hostname = normalizeHost(host);
   if (!hostname) return null;
   const effectivePort = port || (protocol === "https:" ? "443" : "80");
-  return { protocol, hostname, port, effectivePort, hasUserinfo };
+  const defaultPort = protocol === "https:" ? "443" : "80";
+  return { protocol, hostname, port: port === defaultPort ? "" : port, effectivePort, hasUserinfo };
 }
 
 function validateServerUrl(raw) {
@@ -151,7 +152,8 @@ function sameOriginAsServer(parsedReq, serverParsed) {
   if (serverParsed.port) {
     return parsedReq.effectivePort === serverParsed.effectivePort;
   }
-  return !parsedReq.port || parsedReq.effectivePort === serverParsed.effectivePort;
+  const reqDefault = parsedReq.protocol === "https:" ? "443" : "80";
+  return parsedReq.effectivePort === reqDefault || parsedReq.effectivePort === serverParsed.effectivePort;
 }
 
 function headersCarryToken(headers, token) {
@@ -311,25 +313,37 @@ async function start(msg) {
 }
 
 async function stop() {
-  if (session.capturing && session.tabId != null) {
-    // Take no new exchange, and finish the ones already accepted.
-    session.stopping = true;
-    while (session.pending.size) await Promise.allSettled(session.pending);
+  const owner = session;
+  const tabId = owner.capturing ? owner.tabId : null;
+  // Take no new exchange, and finish the ones already accepted (including any
+  // that were still waiting for ExtraInfo when debugger detach fired).
+  owner.stopping = true;
+  while (owner.pending.size) await Promise.allSettled(owner.pending);
+  if (session === owner) {
     await flush();
+  }
+  if (tabId != null) {
     try {
-      await chrome.debugger.sendCommand({ tabId: session.tabId }, "Network.disable", {});
-      await chrome.debugger.detach({ tabId: session.tabId });
+      await chrome.debugger.sendCommand({ tabId }, "Network.disable", {});
+      await chrome.debugger.detach({ tabId });
     } catch (_) {
       // tab may already be gone; nothing to do
     }
   }
-  session.capturing = false;
-  session.tabId = null;
-  session.allowedHosts = [];
-  session.serverOrigin = null;
-  session.token = "";
-  chrome.action.setBadgeText({ text: "" });
-  await saveState();
+  if (session === owner) {
+    session.capturing = false;
+    session.tabId = null;
+    session.allowedHosts = [];
+    session.serverOrigin = null;
+    session.token = "";
+    session.requests.clear();
+    for (const [id, entry] of session.extras) {
+      entry.chainOpen = false;
+      cleanupExtras(session, id, entry);
+    }
+    chrome.action.setBadgeText({ text: "" });
+    await saveState();
+  }
   return { ok: true };
 }
 
@@ -343,33 +357,64 @@ function truncate(s) {
   return s.slice(0, MAX_BODY) + "\n... [truncated by extension]";
 }
 
+function isExtrasLive(entry) {
+  return Boolean(entry && (entry.chainOpen || entry.activeCaptures > 0));
+}
+
+function cleanupExtras(owner, requestId, entry) {
+  if (!entry || isExtrasLive(entry)) return;
+  if (owner.extras.get(requestId) === entry) {
+    owner.extras.delete(requestId);
+  }
+}
+
 // CDP reports Cookie and Set-Cookie only in the *ExtraInfo events, which can
 // arrive before or after the event they belong to.
-function extrasFor(requestId) {
-  let extras = session.extras.get(requestId);
+function extrasFor(requestId, owner = session) {
+  let extras = owner.extras.get(requestId);
   if (!extras) {
-    if (session.extras.size >= MAX_TRACKED) {
-      // Entries of finished requests first: a live one is still being read.
-      let oldest = session.extras.keys().next().value;
-      for (const [id, entry] of session.extras) {
-        if (!entry.live) {
-          oldest = id;
+    if (owner.extras.size >= MAX_TRACKED) {
+      // Evict unattached/finished entries first, then excluded chains with no
+      // pending captures, before ever touching an active in-scope entry.
+      let victim = null;
+      for (const [id, entry] of owner.extras) {
+        if (!isExtrasLive(entry)) {
+          victim = id;
           break;
         }
       }
-      session.extras.delete(oldest);
+      if (victim === null) {
+        for (const [id, entry] of owner.extras) {
+          if (entry.activeCaptures === 0 && !owner.requests.has(id)) {
+            victim = id;
+            break;
+          }
+        }
+      }
+      if (victim === null) {
+        victim = owner.extras.keys().next().value;
+      }
+      owner.extras.delete(victim);
     }
-    extras = { request: [], response: [], live: false };
-    session.extras.set(requestId, extras);
+    extras = {
+      request: [],
+      response: [],
+      nextHop: 0,
+      lastHop: null,
+      activeCaptures: 0,
+      chainOpen: false,
+    };
+    owner.extras.set(requestId, extras);
   }
   return extras;
 }
 
 // waitForExtras returns the full headers of one hop once both events are in.
-async function waitForExtras(info) {
+async function waitForExtras(info, owner) {
   if (!info.hasExtra) return {};
   const { extras, hop } = info;
   for (let waited = 0; waited < EXTRA_WAIT_MS && !(extras.request[hop] && extras.response[hop]); waited += 20) {
+    if (owner && session !== owner) return {};
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
   return { request: extras.request[hop], response: extras.response[hop] };
@@ -403,8 +448,30 @@ function track(exchange) {
   return done;
 }
 
+function trackCapture(owner, reqId, extras, exchange) {
+  extras.activeCaptures++;
+  const done = track(
+    exchange.finally(() => {
+      extras.activeCaptures--;
+      cleanupExtras(owner, reqId, extras);
+    })
+  );
+  extras.lastHop = done;
+  return done;
+}
+
 async function queueExchange(info, response, includeBody = true) {
   const owner = session;
+  const tabId = owner.tabId;
+  // Snapshot filtering context when the exchange is accepted so debugger detach
+  // clearing session state does not drop already-accepted exchanges or disable
+  // token checks / redaction for them.
+  const filterCtx = {
+    allowedHosts: Array.isArray(owner.allowedHosts) ? [...owner.allowedHosts] : [],
+    serverOrigin: owner.serverOrigin,
+    token: owner.token,
+    redactHeaders: owner.redactHeaders,
+  };
   const respHeaders = {};
   // CDP hands back response.headers as a plain object (dict), not an array of
   // {name,value} records; iterating it with for...of throws "object is not
@@ -431,10 +498,10 @@ async function queueExchange(info, response, includeBody = true) {
 
   let reqBody = info.postData || "";
   let respBody = "";
-  if (includeBody && !skipBody(mime)) {
+  if (includeBody && !skipBody(mime) && tabId != null) {
     try {
       const body = await chrome.debugger.sendCommand(
-        { tabId: session.tabId },
+        { tabId },
         "Network.getResponseBody",
         { requestId: info.requestId }
       );
@@ -447,7 +514,7 @@ async function queueExchange(info, response, includeBody = true) {
   }
 
   // After the body: the browser may discard it while this waits.
-  const extra = await waitForExtras(info);
+  const extra = await waitForExtras(info, owner);
   for (const [k, v] of Object.entries(extra.response || {})) respHeaders[k.toLowerCase()] = v;
   await info.previousHop;
   if (session !== owner) return; // another capture started during the wait
@@ -455,15 +522,15 @@ async function queueExchange(info, response, includeBody = true) {
   let reqHeaders = oneLine(mergeHeaders(info.headers || {}, extra.request));
   let finalRespHeaders = oneLine(respHeaders);
   if (
-    !isUrlInScope(info.url, owner) ||
-    headersCarryToken(reqHeaders, owner.token) ||
-    headersCarryToken(finalRespHeaders, owner.token)
+    !isUrlInScope(info.url, filterCtx) ||
+    headersCarryToken(reqHeaders, filterCtx.token) ||
+    headersCarryToken(finalRespHeaders, filterCtx.token)
   ) {
     session.dropped++;
     await saveState();
     return;
   }
-  if (owner.redactHeaders) {
+  if (filterCtx.redactHeaders) {
     reqHeaders = redactSensitiveHeaders(reqHeaders);
     finalRespHeaders = redactSensitiveHeaders(finalRespHeaders);
   }
@@ -530,94 +597,103 @@ async function flush() {
 
 chrome.debugger.onEvent.addListener((source, method, params) => {
   if (!session.capturing || !source.tabId || source.tabId !== session.tabId) return;
+  const owner = session;
   if (method === "Network.requestWillBeSentExtraInfo") {
-    extrasFor(params.requestId).request.push(params.headers || {});
+    extrasFor(params.requestId, owner).request.push(params.headers || {});
   } else if (method === "Network.responseReceivedExtraInfo") {
-    extrasFor(params.requestId).response.push(params.headers || {});
-  } else if (session.stopping) {
+    extrasFor(params.requestId, owner).response.push(params.headers || {});
+  } else if (owner.stopping) {
     return;
   } else if (method === "Network.requestWillBeSent") {
-    let hop = 0;
-    let previousHop;
+    const reqId = params.requestId;
+    const extras = extrasFor(reqId, owner);
+    extras.chainOpen = true;
     if (params.redirectResponse) {
-      const prior = session.requests.get(params.requestId);
+      const prior = owner.requests.get(reqId);
+      const priorHasExtra = !!params.redirectHasExtraInfo;
       if (prior) {
         // CDP keeps the same requestId across a redirect and reports the hop
         // through redirectResponse; there is no retrievable redirect body.
-        prior.hasExtra = !!params.redirectHasExtraInfo;
-        hop = prior.hop + (prior.hasExtra ? 1 : 0);
-        previousHop = track(queueExchange(prior, params.redirectResponse, false));
-      } else if (params.redirectHasExtraInfo) {
+        prior.hasExtra = priorHasExtra;
+        if (priorHasExtra) extras.nextHop++;
+        trackCapture(owner, reqId, extras, queueExchange(prior, params.redirectResponse, false));
+      } else if (priorHasExtra) {
         // A dropped prior hop may still emit *ExtraInfo events; advance the
-        // hop cursor so an in-scope redirect target never reads its headers.
-        const ex = extrasFor(params.requestId);
-        ex.skipped = (ex.skipped || 0) + 1;
-        hop = ex.skipped;
+        // absolute cursor so a later in-scope hop never reads its headers.
+        extras.nextHop++;
       }
     }
-    if (!isUrlInScope(params.request.url) || headersCarryToken(params.request.headers, session.token)) {
-      session.requests.delete(params.requestId);
-      if (previousHop) {
-        const { extras } = session;
-        const reqId = params.requestId;
-        previousHop.finally(() => {
-          if (!session.requests.has(reqId)) extras.delete(reqId);
-        });
-      } else {
-        session.extras.delete(params.requestId);
-      }
-      session.dropped++;
+    const hop = extras.nextHop;
+    const previousHop = extras.lastHop;
+    if (!isUrlInScope(params.request.url, owner) || headersCarryToken(params.request.headers, owner.token)) {
+      owner.requests.delete(reqId);
+      owner.dropped++;
       saveState();
       return;
     }
     const postData = truncate(params.request.postData || "");
-    if (!session.requests.has(params.requestId) && session.requests.size >= MAX_TRACKED) {
-      const oldest = session.requests.keys().next().value;
-      session.requests.delete(oldest);
+    if (!owner.requests.has(reqId) && owner.requests.size >= MAX_TRACKED) {
+      const oldest = owner.requests.keys().next().value;
+      owner.requests.delete(oldest);
     }
-    const extras = extrasFor(params.requestId);
-    extras.live = true;
-    session.requests.set(params.requestId, {
-      requestId: params.requestId,
+    owner.requests.set(reqId, {
+      requestId: reqId,
       method: params.request.method,
       url: params.request.url,
       headers: params.request.headers,
       postData,
       extras,
-      hop, // index into extras; hops without ExtraInfo do not count
-      previousHop, // keeps a redirect chain in order
+      hop, // absolute index into extras; hops without ExtraInfo do not advance it
+      previousHop, // keeps accepted hops in a redirect chain in order across excluded hops
     });
   } else if (method === "Network.responseReceived") {
-    const info = session.requests.get(params.requestId);
+    const info = owner.requests.get(params.requestId);
     if (info) {
       info.response = params.response;
       info.hasExtra = !!params.hasExtraInfo;
     }
   } else if (method === "Network.loadingFailed") {
-    session.requests.delete(params.requestId);
-    session.extras.delete(params.requestId);
+    const reqId = params.requestId;
+    owner.requests.delete(reqId);
+    const extras = owner.extras.get(reqId);
+    if (extras) {
+      extras.chainOpen = false;
+      cleanupExtras(owner, reqId, extras);
+    }
   } else if (method === "Network.loadingFinished") {
-    const info = session.requests.get(params.requestId);
-    session.requests.delete(params.requestId);
+    const reqId = params.requestId;
+    const info = owner.requests.get(reqId);
+    owner.requests.delete(reqId);
+    const extras = owner.extras.get(reqId);
     if (!info || !info.response) {
-      session.extras.delete(params.requestId);
+      if (extras) {
+        extras.chainOpen = false;
+        cleanupExtras(owner, reqId, extras);
+      }
       return;
     }
-    const { extras } = session;
-    track(queueExchange(info, info.response)).then(() => extras.delete(params.requestId));
+    info.extras.chainOpen = false;
+    trackCapture(owner, reqId, info.extras, queueExchange(info, info.response));
   }
 });
 
 chrome.debugger.onDetach.addListener((source) => {
   if (session.capturing && source.tabId === session.tabId) {
     // DevTools opened, or the tab navigated somewhere undebaggable: stop
-    // cleanly instead of silently dropping events.
-    session.capturing = false;
-    session.tabId = null;
-    session.allowedHosts = [];
-    session.serverOrigin = null;
-    session.token = "";
-    session.lastError = "debugger detached (DevTools opened?)";
+    // cleanly instead of silently dropping events. Pending exchanges already
+    // accepted keep their snapshotted filtering context until they settle.
+    const owner = session;
+    owner.capturing = false;
+    owner.tabId = null;
+    owner.allowedHosts = [];
+    owner.serverOrigin = null;
+    owner.token = "";
+    owner.requests.clear();
+    for (const [id, entry] of owner.extras) {
+      entry.chainOpen = false;
+      cleanupExtras(owner, id, entry);
+    }
+    owner.lastError = "debugger detached (DevTools opened?)";
     chrome.action.setBadgeText({ text: "" });
     saveState();
   }
@@ -646,10 +722,15 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       case "stop":
         sendResponse(await stop());
         return;
-      case "flushNow":
-        await flush();
+      case "flushNow": {
+        const owner = session;
+        if (!owner.capturing) {
+          while (owner.pending.size) await Promise.allSettled(owner.pending);
+        }
+        if (session === owner) await flush();
         sendResponse(await stateSnapshot());
         return;
+      }
       default:
         sendResponse({ ok: false, error: "unknown message" });
     }

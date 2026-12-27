@@ -667,13 +667,47 @@ func RecordingProxyPanelURLFor(proxyURL string) string {
 	return proxyURL
 }
 
+// recordingProxyHopFor returns the registered recording proxy's host:port when
+// proxy targets that proxy, accepting either an unsigned address or one
+// already carrying internal recording-proxy userinfo (artex-task, artex-panel,
+// artex-pace). Arbitrary third-party userinfo is still rejected.
+func recordingProxyHopFor(proxy string) string {
+	if hop := SandboxProxyHop(proxy); hop != "" {
+		return hop
+	}
+	reg := recordingProxy.Load()
+	if reg == nil || reg.hop == "" || reg.pin == nil {
+		return ""
+	}
+	raw := strings.TrimSpace(proxy)
+	if raw == "" {
+		return ""
+	}
+	if !strings.Contains(raw, "://") {
+		raw = "http://" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil || !strings.EqualFold(u.Scheme, "http") || u.User == nil || u.Hostname() == "" || u.Port() == "" {
+		return ""
+	}
+	switch u.User.Username() {
+	case "artex-task", "artex-panel", "artex-pace":
+	default:
+		return ""
+	}
+	if hop := net.JoinHostPort(u.Hostname(), u.Port()); hop == reg.hop {
+		return hop
+	}
+	return ""
+}
+
 // RecordingProxyPinnedDialContext wraps baseDial so connections targeting the
 // registered recording proxy are pinned via PinUpstream in non-sandbox mode.
 // Context metadata such as traffic.WithCustomToolRedaction and task attribution
 // is propagated directly into the recording proxy's per-connection route while
 // targets are still dialed through open (respecting any global egress proxy).
 func RecordingProxyPinnedDialContext(proxyURL string, baseDial func(ctx context.Context, network, addr string) (net.Conn, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
-	hop := SandboxProxyHop(proxyURL)
+	hop := recordingProxyHopFor(proxyURL)
 	if baseDial == nil {
 		baseDial = (&net.Dialer{}).DialContext
 	}
@@ -707,11 +741,18 @@ func RecordingProxyPinnedDialContext(proxyURL string, baseDial func(ctx context.
 
 // RecordingProxyTaskURLFor returns proxyURL carrying per-task attribution
 // credentials when proxyURL matches the registered recording proxy, taskID is
-// non-empty, and a task URL signer is registered; otherwise it returns proxyURL
-// unchanged.
+// non-empty, and a task URL signer is registered. For unpaced callers with an
+// empty taskID it falls back to RecordingProxyPanelURLFor when a panel URL
+// signer is registered; otherwise it returns proxyURL unchanged.
 func RecordingProxyTaskURLFor(proxyURL, taskID string, paced bool) string {
 	taskID = strings.TrimSpace(taskID)
-	if taskID == "" || SandboxProxyHop(proxyURL) == "" {
+	if SandboxProxyHop(proxyURL) == "" {
+		return proxyURL
+	}
+	if taskID == "" {
+		if !paced {
+			return RecordingProxyPanelURLFor(proxyURL)
+		}
 		return proxyURL
 	}
 	fn := recordingProxyTaskURL.Load()

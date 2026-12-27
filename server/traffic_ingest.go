@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -100,7 +101,7 @@ func splitPanelHostPort(rawHost string, isTLS bool) (host, port string, explicit
 	}
 	if h, p, err := net.SplitHostPort(rawHost); err == nil {
 		h = normalizeIngestHost(h)
-		p = strings.TrimSpace(p)
+		p = normalizeIngestPort(p)
 		if p == "" {
 			return h, defaultPort, false
 		}
@@ -109,6 +110,17 @@ func splitPanelHostPort(rawHost string, isTLS bool) (host, port string, explicit
 	// Bare host or bracketed IPv6 without port.
 	h := strings.TrimPrefix(strings.TrimSuffix(rawHost, "]"), "[")
 	return normalizeIngestHost(h), defaultPort, false
+}
+
+func normalizeIngestPort(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	if n, err := strconv.Atoi(p); err == nil && n > 0 && n <= 65535 {
+		return strconv.Itoa(n)
+	}
+	return p
 }
 
 func normalizeIngestHost(h string) string {
@@ -131,30 +143,27 @@ func isPanelOriginURL(u *url.URL, scheme, panelHost, panelPort string, panelExpl
 	if !sameHost {
 		return false
 	}
-	exPort := u.Port()
-	exEffPort := exPort
+	exSchemeDefault := "80"
+	if scheme == "https" {
+		exSchemeDefault = "443"
+	}
+	exEffPort := normalizeIngestPort(u.Port())
 	if exEffPort == "" {
-		if scheme == "https" {
-			exEffPort = "443"
-		} else {
-			exEffPort = "80"
-		}
+		exEffPort = exSchemeDefault
 	}
 	if panelExplicitPort {
 		return exEffPort == panelPort
 	}
-	return exPort == "" || exEffPort == panelPort
+	return exEffPort == exSchemeDefault || exEffPort == panelPort
 }
 
+// extractCallerSessionTokens extracts the caller's authenticated bearer JWT.
+// Cookies (such as the panel's Next.js route-guard marker artex_token=1) are
+// never API session credentials and must not be added here.
 func extractCallerSessionTokens(r *http.Request) []string {
 	var tokens []string
 	if tok := extractIngestBearerToken(r.Header.Get("Authorization")); tok != "" {
 		tokens = append(tokens, tok)
-	}
-	for _, c := range r.Cookies() {
-		if v := strings.TrimSpace(c.Value); v != "" && (c.Name == "artex_token" || c.Name == "session") {
-			tokens = append(tokens, v)
-		}
 	}
 	return tokens
 }
