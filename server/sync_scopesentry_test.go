@@ -84,9 +84,9 @@ func TestMCPGateKeyAndScopeSentrySkillAlignment(t *testing.T) {
 }
 
 // runScopeSentryProjectSync syncs one project with the given targets from a fake
-// ScopeSentry server and returns the reported warnings and errors, and how many
-// scope rules the company has afterwards.
-func runScopeSentryProjectSync(t *testing.T, company, target string) (warnings, errs []string, stored int) {
+// ScopeSentry server and returns the reported warnings and errors, and the
+// scope rules the company has afterwards, separated by commas.
+func runScopeSentryProjectSync(t *testing.T, company, target string) (warnings, errs []string, stored string) {
 	t.Helper()
 	skipWithoutDSN(t)
 	t.Setenv(mcphttp.AllowLocalTargetsEnv, "1")
@@ -160,7 +160,8 @@ func runScopeSentryProjectSync(t *testing.T, company, target string) (warnings, 
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.pg.QueryRow(`SELECT count(*) FROM company_scope s JOIN companies c ON c.id=s.company_id
+	if err := m.pg.QueryRow(`SELECT COALESCE(string_agg(COALESCE(s.domain, s.net::text, s.value), ',' ORDER BY s.id), '')
+FROM company_scope s JOIN companies c ON c.id=s.company_id
 WHERE c.name=$1`, company).Scan(&stored); err != nil {
 		t.Fatal(err)
 	}
@@ -186,8 +187,8 @@ func TestSyncSSRunReportsRejectedProjectTargets(t *testing.T) {
 	if last := warnings[maxScopeWarnings]; !strings.Contains(last, "2 more") {
 		t.Errorf("last warning %q does not count the targets left out", last)
 	}
-	if stored != 1 {
-		t.Errorf("stored %d scope rules, want the valid target only", stored)
+	if stored != "rejected-targets.example" {
+		t.Errorf("stored scope %q, want the valid target only", stored)
 	}
 }
 
@@ -200,7 +201,7 @@ func TestSyncSSRunReportsFailedProjectScope(t *testing.T) {
 	if len(errs) != 1 || !strings.Contains(errs[0], company) || !strings.Contains(errs[0], "no target was added") {
 		t.Errorf("errors %v, want one that says no target of the project was added", errs)
 	}
-	if len(warnings) != 0 || stored != 0 {
-		t.Errorf("warnings %v and %d stored rules, want none", warnings, stored)
+	if len(warnings) != 0 || stored != "" {
+		t.Errorf("warnings %v and stored scope %q, want none", warnings, stored)
 	}
 }
