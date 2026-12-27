@@ -2301,6 +2301,7 @@
   "Tag": "Etiket",
   "Taken from the current user message.": "Mevcut kullanıcı mesajından alınmıştır.",
   "Target": "Hedef",
+  "Assets are not in these companies yet. To add them, open Assets → Companies → Edit, check the scope and save it.": "Varlıklar henüz bu şirketlerde değil. Eklemek için Varlıklar → Şirketler → Düzenle yolunu açın, kapsamı kontrol edip kaydedin.",
   "The company scope is every target of the project, which can be wider than its assets in OASM. Assets join the company only after you save that scope yourself.": "Şirket kapsamı projenin tüm hedeflerini içerir ve OASM'deki varlıklarından daha geniş olabilir. Varlıklar, ancak bu kapsamı kendiniz kaydettikten sonra şirkete katılır.",
   "Target assets matching this rule are intercepted globally": "Bu kuralla eşleşen hedef varlıklar genel olarak yakalanır",
   "Target category": "Hedef kategori",

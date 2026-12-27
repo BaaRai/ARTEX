@@ -2301,6 +2301,7 @@
   "Tag": "标签",
   "Taken from the current user message.": "取自当前用户消息。",
   "Target": "目标",
+  "Assets are not in these companies yet. To add them, open Assets → Companies → Edit, check the scope and save it.": "资产尚未归入这些企业。如需归入，请打开“资产 → 企业 → 编辑”，检查范围并保存。",
   "The company scope is every target of the project, which can be wider than its assets in OASM. Assets join the company only after you save that scope yourself.": "企业范围包含项目的所有目标，可能比其在 OASM 中的资产更广。只有在您亲自保存该范围后，资产才会归入企业。",
   "Target assets matching this rule are intercepted globally": "命中此规则的目标资产会被全局拦截",
   "Target category": "目标分类",

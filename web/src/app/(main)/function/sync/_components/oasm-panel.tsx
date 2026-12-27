@@ -382,6 +382,13 @@ function Workbench() {
         </div>
 
         {state.syncResult && <SyncResult result={state.syncResult} />}
+        {!!state.syncResult?.companies?.length && (
+          <p className="text-amber-600 text-sm dark:text-amber-500">
+            {t(
+              "Assets are not in these companies yet. To add them, open Assets → Companies → Edit, check the scope and save it.",
+            )}
+          </p>
+        )}
       </CardContent>
     </Card>
   );
