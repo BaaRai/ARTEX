@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -357,6 +358,7 @@ type composeProject struct {
 	} `json:"networks"`
 	Services map[string]struct {
 		Networks    map[string]any    `json:"networks"`
+		SecurityOpt []string          `json:"security_opt"`
 		Volumes     []map[string]any  `json:"volumes"`
 		Environment map[string]string `json:"environment"`
 	} `json:"services"`
@@ -370,6 +372,11 @@ func composeRendered(t *testing.T, extra ...string) composeProject {
 }
 
 func renderComposeFiles(t *testing.T, files []string, extra ...string) composeProject {
+	t.Helper()
+	return renderComposeWithArgs(t, files, nil, extra)
+}
+
+func renderComposeWithArgs(t *testing.T, files, composeArgs, extra []string) composeProject {
 	t.Helper()
 	if _, err := exec.LookPath("docker"); err != nil {
 		t.Skip("docker CLI not available")
@@ -388,6 +395,7 @@ func renderComposeFiles(t *testing.T, files []string, extra ...string) composePr
 	// --env-file /dev/null: Compose would otherwise also read the checkout's
 	// .env, which would make the rendered fixture depend on the developer's file.
 	args := []string{"compose", "--env-file", os.DevNull}
+	args = append(args, composeArgs...)
 	for _, file := range files {
 		args = append(args, "-f", file)
 	}
@@ -486,12 +494,363 @@ func TestComposeDocumentedOverlaysRender(t *testing.T) {
 		{"jepa", []string{"../docker-compose.yml", "../docker-compose.jepa.yml"}, "jepa"},
 		{"ghcr-jepa", []string{"../docker-compose.ghcr.yml", "../docker-compose.jepa.yml"}, "jepa"},
 		{"selinux", []string{"../docker-compose.yml", "../docker-compose.selinux.yml"}, "artex"},
+		{"ghcr-selinux", []string{"../docker-compose.ghcr.yml", "../docker-compose.selinux.yml"}, "artex"},
+		{"jepa-selinux", []string{"../docker-compose.yml", "../docker-compose.jepa.yml", "../docker-compose.selinux.yml", "../docker-compose.jepa-selinux.yml"}, "artex"},
+		{"ghcr-jepa-selinux", []string{"../docker-compose.ghcr.yml", "../docker-compose.jepa.yml", "../docker-compose.selinux.yml", "../docker-compose.jepa-selinux.yml"}, "artex"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := renderComposeFiles(t, tc.files)
 			if _, ok := cfg.Services[tc.service]; !ok {
 				t.Fatalf("rendered compose has no %q service", tc.service)
+			}
+		})
+	}
+}
+
+// TestComposeSELinuxOverlay verifies that docker-compose.selinux.yml keeps
+// ./keys and panel-private ./data/private under non-overlapping private labels (:Z),
+// shares only the explicit task/audit/skills subdirectories (:z), omits
+// ./data/jepa when JEPA is not selected, keeps JEPA alone free of SELinux relabels,
+// isolates the shared ./data/jepa mounts to docker-compose.jepa-selinux.yml, and
+// scopes label=disable to artex-runner alone.
+func TestComposeSELinuxOverlay(t *testing.T) {
+	repoRoot, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatalf("resolve repo root: %v", err)
+	}
+
+	assertSELinux := func(proj composeProject, svcName, target, wantSubpath, wantLabel string, wantRO bool) {
+		t.Helper()
+		wantSrc := filepath.Clean(filepath.Join(repoRoot, wantSubpath))
+		var vol map[string]any
+		for _, v := range proj.Services[svcName].Volumes {
+			if tgt, _ := v["target"].(string); tgt == target {
+				vol = v
+				break
+			}
+		}
+		if vol == nil {
+			t.Fatalf("%s missing mount for %s", svcName, target)
+		}
+		if src, _ := vol["source"].(string); filepath.Clean(src) != wantSrc {
+			t.Fatalf("%s %s source = %q, want %q", svcName, target, src, wantSrc)
+		}
+		bind, _ := vol["bind"].(map[string]any)
+		if got, _ := bind["selinux"].(string); got != wantLabel {
+			t.Fatalf("%s %s selinux label = %q, want %q", svcName, target, got, wantLabel)
+		}
+		if ro, _ := vol["read_only"].(bool); ro != wantRO {
+			t.Fatalf("%s %s read_only = %v, want %v", svcName, target, ro, wantRO)
+		}
+	}
+
+	assertPrivateSharedDisjoint := func(proj composeProject) {
+		t.Helper()
+		var privSources, sharedSources []string
+		for _, svc := range proj.Services {
+			for _, v := range svc.Volumes {
+				typ, _ := v["type"].(string)
+				if typ != "bind" {
+					continue
+				}
+				src, _ := v["source"].(string)
+				bind, _ := v["bind"].(map[string]any)
+				switch lbl, _ := bind["selinux"].(string); lbl {
+				case "Z":
+					privSources = append(privSources, filepath.Clean(src))
+				case "z":
+					sharedSources = append(sharedSources, filepath.Clean(src))
+				}
+			}
+		}
+		for _, priv := range privSources {
+			for _, shared := range sharedSources {
+				if bindWithin(shared, priv) || bindWithin(priv, shared) {
+					t.Fatalf("private :Z mount %q overlaps shared :z mount %q", priv, shared)
+				}
+			}
+		}
+	}
+
+	assertNoMount := func(proj composeProject, svcName, target string) {
+		t.Helper()
+		for _, v := range proj.Services[svcName].Volumes {
+			if tgt, _ := v["target"].(string); tgt == target {
+				t.Fatalf("%s unexpectedly declares mount for %s: %v", svcName, target, v)
+			}
+		}
+	}
+
+	assertNoLabelOptExcept := func(proj composeProject, allowed string) {
+		t.Helper()
+		for svcName, svc := range proj.Services {
+			if svcName == allowed {
+				continue
+			}
+			for _, opt := range svc.SecurityOpt {
+				if strings.HasPrefix(opt, "label=") || strings.HasPrefix(opt, "label:") {
+					t.Fatalf("%s must stay SELinux-confined, got security_opt %v", svcName, svc.SecurityOpt)
+				}
+			}
+		}
+	}
+
+	// SELinux alone: non-overlapping private ./data/private (:Z) and no ./data/jepa mount on artex.
+	cfg := renderComposeFiles(t, []string{"../docker-compose.yml", "../docker-compose.selinux.yml"})
+	assertRunnerSocket(t, cfg, "/var/run/docker.sock")
+	assertSELinux(cfg, "artex", "/app/keys", "keys", "Z", false)
+	assertSELinux(cfg, "artex", "/app/data", "data/private", "Z", false)
+	assertSELinux(cfg, "artex", "/app/data/tasks", "data/tasks", "z", false)
+	assertSELinux(cfg, "artex", "/app/data/egress-audit", "data/egress-audit", "z", false)
+	assertSELinux(cfg, "artex", "/app/skills", "skills", "z", false)
+	assertNoMount(cfg, "artex", "/app/data/jepa")
+	assertSELinux(cfg, "artex-runner", "/app/data/tasks", "data/tasks", "z", false)
+	assertSELinux(cfg, "artex-runner", "/app/data/egress-audit", "data/egress-audit", "z", false)
+	assertSELinux(cfg, "artex-runner", "/app/skills", "skills", "z", true)
+	assertPrivateSharedDisjoint(cfg)
+
+	runnerOpts := cfg.Services["artex-runner"].SecurityOpt
+	if len(runnerOpts) != 2 || runnerOpts[0] != "no-new-privileges:true" || runnerOpts[1] != "label=disable" {
+		t.Fatalf("artex-runner security_opt = %v, want [no-new-privileges:true label=disable]", runnerOpts)
+	}
+	assertNoLabelOptExcept(cfg, "artex-runner")
+
+	// JEPA alone: jepa-train archive mount has no SELinux relabel.
+	jepaOnlyCfg := renderComposeWithArgs(t, []string{"../docker-compose.yml", "../docker-compose.jepa.yml"}, []string{"--profile", "train"}, nil)
+	assertSELinux(jepaOnlyCfg, "jepa-train", "/archive", "data/jepa", "", true)
+	assertNoLabelOptExcept(jepaOnlyCfg, "")
+
+	// JEPA + SELinux + jepa-selinux companion overlay (in either order before the companion):
+	// shares only ./data/jepa (:z) while ./data/private keeps :Z and jepa-model volume stays intact.
+	for _, files := range [][]string{
+		{"../docker-compose.yml", "../docker-compose.jepa.yml", "../docker-compose.selinux.yml", "../docker-compose.jepa-selinux.yml"},
+		{"../docker-compose.yml", "../docker-compose.selinux.yml", "../docker-compose.jepa.yml", "../docker-compose.jepa-selinux.yml"},
+	} {
+		jepaCfg := renderComposeWithArgs(t, files, []string{"--profile", "train"}, nil)
+		assertSELinux(jepaCfg, "artex", "/app/data", "data/private", "Z", false)
+		assertSELinux(jepaCfg, "artex", "/app/data/jepa", "data/jepa", "z", false)
+		assertSELinux(jepaCfg, "jepa-train", "/archive", "data/jepa", "z", true)
+		hasModelVol := false
+		for _, v := range jepaCfg.Services["jepa-train"].Volumes {
+			if tgt, _ := v["target"].(string); tgt == "/data/jepa" {
+				if typ, _ := v["type"].(string); typ == "volume" {
+					hasModelVol = true
+				}
+			}
+		}
+		if !hasModelVol {
+			t.Fatalf("jepa-train missing jepa-model volume mount in %v: %v", files, jepaCfg.Services["jepa-train"].Volumes)
+		}
+		assertPrivateSharedDisjoint(jepaCfg)
+		assertNoLabelOptExcept(jepaCfg, "artex-runner")
+	}
+}
+
+func TestRunnerPropagatesSharedSELinuxBinds(t *testing.T) {
+	ws := t.TempDir()
+	audit := t.TempDir()
+	hostWS := "/opt/artex/data/tasks"
+	hostAudit := "/opt/artex/data/egress-audit"
+	cases := []struct {
+		name        string
+		inspect     map[string]any
+		wantWork    string
+		wantAudit   string
+		wantCapture string
+	}{
+		{
+			name: "shared z via Mounts Mode",
+			inspect: map[string]any{
+				"Mounts": []map[string]any{
+					{"Type": "bind", "Source": hostWS, "Destination": ws, "Mode": "rw,z"},
+					{"Type": "bind", "Source": hostAudit, "Destination": audit, "Mode": "rw,z"},
+				},
+			},
+			wantWork:    ":/workspace:rw,z",
+			wantAudit:   ":/audit:rw,z",
+			wantCapture: ":" + WorkerCaptureDir + ":ro,z",
+		},
+		{
+			name: "shared z via HostConfig Binds",
+			inspect: map[string]any{
+				"Mounts": []map[string]any{
+					{"Type": "bind", "Source": hostWS, "Destination": ws},
+					{"Type": "bind", "Source": hostAudit, "Destination": audit},
+				},
+				"HostConfig": map[string]any{
+					"Binds": []string{hostWS + ":" + ws + ":z", hostAudit + ":" + audit + ":rw,z"},
+				},
+			},
+			wantWork:    ":/workspace:rw,z",
+			wantAudit:   ":/audit:rw,z",
+			wantCapture: ":" + WorkerCaptureDir + ":ro,z",
+		},
+		{
+			name: "private Z and unlabeled do not add z",
+			inspect: map[string]any{
+				"Mounts": []map[string]any{
+					{"Type": "bind", "Source": hostWS, "Destination": ws, "Mode": "rw,Z"},
+					{"Type": "bind", "Source": hostAudit, "Destination": audit, "Mode": "rw"},
+				},
+			},
+			wantWork:    ":/workspace:rw",
+			wantAudit:   ":/audit:rw",
+			wantCapture: ":" + WorkerCaptureDir + ":ro",
+		},
+		{
+			name: "volume with mode z does not add bind z",
+			inspect: map[string]any{
+				"Mounts": []map[string]any{
+					{"Type": "volume", "Source": hostWS, "Destination": ws, "Mode": "rw,z"},
+					{"Type": "volume", "Source": hostAudit, "Destination": audit, "Mode": "rw,z"},
+				},
+			},
+			wantWork:    ":/workspace:rw",
+			wantAudit:   ":/audit:rw",
+			wantCapture: ":" + WorkerCaptureDir + ":ro",
+		},
+		{
+			name: "only workspace shared z adds z to work only",
+			inspect: map[string]any{
+				"Mounts": []map[string]any{
+					{"Type": "bind", "Source": hostWS, "Destination": ws, "Mode": "rw,z"},
+					{"Type": "bind", "Source": hostAudit, "Destination": audit, "Mode": "rw,Z"},
+				},
+			},
+			wantWork:    ":/workspace:rw,z",
+			wantAudit:   ":/audit:rw",
+			wantCapture: ":" + WorkerCaptureDir + ":ro",
+		},
+		{
+			name: "only audit shared z adds z to audit and capture only",
+			inspect: map[string]any{
+				"Mounts": []map[string]any{
+					{"Type": "bind", "Source": hostWS, "Destination": ws, "Mode": "rw,Z"},
+					{"Type": "bind", "Source": hostAudit, "Destination": audit, "Mode": "rw,z"},
+				},
+			},
+			wantWork:    ":/workspace:rw",
+			wantAudit:   ":/audit:rw,z",
+			wantCapture: ":" + WorkerCaptureDir + ":ro,z",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			bindsByName := map[string][]string{}
+			createdNets := map[string]map[string]any{}
+			var mcpLabels map[string]string
+			mcpID := strings.Repeat("a", 64)
+			cfg := DockerConfig{
+				WorkspaceRoot:     ws,
+				HostWorkspaceRoot: hostWS,
+				AuditRoot:         audit,
+				HostAuditRoot:     hostAudit,
+				CaptureUpstream:   "artex:8788",
+			}
+			b := newFakeDockerBackendWithConfig(t, cfg, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				p := r.URL.Path
+				switch {
+				case r.Method == http.MethodGet && p == "/containers/"+mcpID+"/json":
+					mu.Lock()
+					defer mu.Unlock()
+					writeMCPInspect(w, mcpID, mcpLabels, 128<<20)
+				case r.Method == http.MethodGet && strings.HasPrefix(p, "/containers/") && strings.HasSuffix(p, "/json"):
+					_ = json.NewEncoder(w).Encode(tc.inspect)
+				case r.Method == http.MethodGet && p == "/networks":
+					_ = json.NewEncoder(w).Encode([]map[string]any{{
+						"Name":   DefaultEgressNet,
+						"Driver": "bridge",
+						"IPAM":   map[string]any{"Config": []map[string]string{{"Subnet": "172.30.0.0/16", "Gateway": "172.30.0.1"}}},
+					}})
+				case r.Method == http.MethodGet && strings.HasPrefix(p, "/networks/"):
+					name := strings.TrimPrefix(p, "/networks/")
+					mu.Lock()
+					spec, ok := createdNets[name]
+					mu.Unlock()
+					if !ok {
+						w.WriteHeader(http.StatusNotFound)
+						return
+					}
+					_ = json.NewEncoder(w).Encode(spec)
+				case r.Method == http.MethodPost && p == "/networks/create":
+					var spec map[string]any
+					_ = json.NewDecoder(r.Body).Decode(&spec)
+					if name, _ := spec["Name"].(string); name != "" {
+						mu.Lock()
+						createdNets[name] = spec
+						mu.Unlock()
+					}
+					_, _ = w.Write([]byte("{}"))
+				case r.Method == http.MethodPost && strings.HasSuffix(p, "/connect"):
+					w.WriteHeader(http.StatusNoContent)
+				case r.Method == http.MethodDelete && strings.HasPrefix(p, "/containers/"):
+					w.WriteHeader(http.StatusNotFound)
+				case r.Method == http.MethodPost && p == "/containers/create":
+					var spec struct {
+						Labels     map[string]string
+						HostConfig struct {
+							Binds []string
+						}
+					}
+					_ = json.NewDecoder(r.Body).Decode(&spec)
+					name := r.URL.Query().Get("name")
+					id := "cid-" + name
+					mu.Lock()
+					bindsByName[name] = spec.HostConfig.Binds
+					if strings.HasPrefix(name, "artex-mcp-") {
+						mcpLabels = spec.Labels
+						id = mcpID
+					}
+					mu.Unlock()
+					_ = json.NewEncoder(w).Encode(map[string]string{"Id": id})
+				case r.Method == http.MethodPost && strings.HasSuffix(p, "/start"):
+					w.WriteHeader(http.StatusNoContent)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+
+			tcTask, err := b.ensureTask(context.Background(), "t1", nil, nil, nil)
+			if err != nil {
+				t.Fatalf("ensureTask: %v", err)
+			}
+			tcTask.capture = true
+			profile := MCPProfile{Image: "tools:test", Command: "/bin/sh", MemoryMiB: 128}
+			m := &mcpContainer{}
+			if tcTask.mcps == nil {
+				tcTask.mcps = map[string]*mcpContainer{}
+			}
+			tcTask.mcps["tools"] = m
+			if _, err := b.ensureMCP(context.Background(), tcTask, "tools", m, profile, tcTask.admissionSnapshot()); err != nil {
+				t.Fatalf("ensureMCP: %v", err)
+			}
+
+			mu.Lock()
+			proxyBinds := bindsByName[ProxyName("t1")]
+			workerBinds := bindsByName["artex-worker-t1"]
+			mcpBinds := bindsByName[mcpContainerName("t1", "tools")]
+			mu.Unlock()
+
+			taskWS := filepath.Join(hostWS, "t1")
+			taskAudit := filepath.Join(hostAudit, "t1")
+			taskCapture := filepath.Join(hostAudit, "_capture-ca", "t1")
+			if want := taskAudit + tc.wantAudit; !slices.Contains(proxyBinds, want) {
+				t.Fatalf("proxy binds = %v, want %q", proxyBinds, want)
+			}
+			if want := taskWS + tc.wantWork; !slices.Contains(workerBinds, want) {
+				t.Fatalf("worker binds = %v, want %q", workerBinds, want)
+			}
+			if want := taskCapture + tc.wantCapture; !slices.Contains(workerBinds, want) {
+				t.Fatalf("worker capture binds = %v, want %q", workerBinds, want)
+			}
+			if want := taskWS + tc.wantWork; !slices.Contains(mcpBinds, want) {
+				t.Fatalf("mcp binds = %v, want %q", mcpBinds, want)
+			}
+			if want := taskCapture + tc.wantCapture; !slices.Contains(mcpBinds, want) {
+				t.Fatalf("mcp capture binds = %v, want %q", mcpBinds, want)
 			}
 		})
 	}

@@ -1,16 +1,32 @@
 # Optional SELinux overlay for enforcing hosts (Fedora, RHEL, Rocky, Alma).
-# Labels ./keys (jwt.key, secret.key) and ./data as private (:Z) so no other
-# container can read them. ./skills gets a shared label (:z) instead: the runner
-# mounts it read-only into every task worker, which a private label would deny.
-#
-# Usage:
+# Opt-in only (not auto-selected by install.sh or update.sh):
 #   docker compose -f docker-compose.yml -f docker-compose.selinux.yml up -d
+#
+# Upgrading an existing ./data deployment: stop artex first (docker compose stop artex),
+# then move every entry under ./data except private, tasks, egress-audit and jepa
+# into ./data/private/ before starting. See INSTALL.md for details.
+#
+# Keeps ./keys (jwt.key, secret.key) and panel-private ./data/private (traffic
+# index, transcripts, noa, sessions) under private labels (:Z) outside the shared
+# subdirectories (./data/tasks, ./data/egress-audit, ./skills), so Docker's
+# recursive :Z relabel on artex start/restart can never overwrite shared :z labels.
+# If also using docker-compose.jepa.yml, layer docker-compose.jepa-selinux.yml last.
+# artex-runner drops SELinux label confinement so it can dial
+# /var/run/docker.sock (container_var_run_t) while keeping no-new-privileges
+# and CHOWN only; all other services keep SELinux confinement.
 services:
   artex:
     volumes: !override
-      - ./data:/app/data:Z
+      - ./data/private:/app/data:Z
+      - ./data/tasks:/app/data/tasks:z
+      - ./data/egress-audit:/app/data/egress-audit:z
       - ./keys:/app/keys:Z
       - ./skills:/app/skills:z
   artex-runner:
+    security_opt: !override
+      - "no-new-privileges:true"
+      - "label=disable"
     volumes:
+      - ./data/tasks:/app/data/tasks:z
+      - ./data/egress-audit:/app/data/egress-audit:z
       - ./skills:/app/skills:ro,z

@@ -114,7 +114,7 @@ func (s *Server) runOneTaskArchiveJob() error {
 		return err
 	}
 	if runErr := s.runClaimedTaskArchiveJob(job); runErr != nil {
-		if errors.Is(runErr, errTaskArchiveOutcomeUnknown) {
+		if errors.Is(runErr, errTaskArchiveOutcomeUnknown) || errors.Is(runErr, errTaskArchiveRollbackIncomplete) {
 			// Leave the active job and journal for startup recovery. A normal
 			// failure would make it retryable before the files are reconciled.
 			return fmt.Errorf("archive job %d (%s) requires startup recovery: %w", job.ID, job.State, runErr)
@@ -169,7 +169,7 @@ func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
 		// again until a restart, even when the archive committed and a restore then
 		// completed. abortTaskDelete rebuilds it from the persisted row, which is
 		// what decides whether the task stays paused.
-		if !committed {
+		if !committed && !errors.Is(runErr, errTaskArchiveRollbackIncomplete) {
 			s.abortTaskDelete(taskID)
 		}
 	}()
@@ -199,7 +199,9 @@ func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
 	}
 	defer func() {
 		if !committed && !errors.Is(runErr, errTaskArchiveOutcomeUnknown) {
-			runErr = errors.Join(runErr, fileStage.rollback())
+			if rbErr := fileStage.rollback(); rbErr != nil {
+				runErr = errors.Join(runErr, errTaskArchiveRollbackIncomplete, rbErr)
+			}
 		}
 	}()
 	streamPath := filepath.Join(fileStage.payload, filepath.FromSlash(pgdb.TaskArchiveLLMRecordsPath))
@@ -338,7 +340,7 @@ func (s *Server) restoreTaskArchive(job *pgdb.TaskArchive) (runErr error) {
 	}
 	_ = s.m.pg.UpdateTaskArchiveProgress(job.ID, "verify_package", 10)
 	restoreParent := filepath.Join(taskArchiveRoot(s.m.dir), ".restore")
-	if err := os.MkdirAll(restoreParent, archiveDirMode); err != nil {
+	if err := mkdirAllSyncedHost(restoreParent, archiveDirMode); err != nil {
 		return err
 	}
 	extracted, err := os.MkdirTemp(restoreParent, fmt.Sprintf("%d-", job.ID))
@@ -346,10 +348,13 @@ func (s *Server) restoreTaskArchive(job *pgdb.TaskArchive) (runErr error) {
 		return err
 	}
 	defer func() {
-		if !errors.Is(runErr, errTaskArchiveOutcomeUnknown) {
-			_ = os.RemoveAll(extracted)
+		if !errors.Is(runErr, errTaskArchiveOutcomeUnknown) && !errors.Is(runErr, errTaskArchiveRollbackIncomplete) {
+			_ = removeHostPathConfined(extracted)
 		}
 	}()
+	if err := syncDir(restoreParent); err != nil {
+		return err
+	}
 	packagePath := job.ArchivePath
 	if strings.HasPrefix(packagePath, "s3://") {
 		_ = s.m.pg.UpdateTaskArchiveProgress(job.ID, "download_and_verify", 12)
@@ -420,7 +425,9 @@ func (s *Server) restoreTaskArchivePayload(job *pgdb.TaskArchive, snapshot *pgdb
 	databaseRestored := false
 	defer func() {
 		if !databaseRestored && !errors.Is(runErr, errTaskArchiveOutcomeUnknown) {
-			runErr = errors.Join(runErr, files.rollback())
+			if rbErr := files.rollback(); rbErr != nil {
+				runErr = errors.Join(runErr, errTaskArchiveRollbackIncomplete, rbErr)
+			}
 		}
 	}()
 	_ = s.m.pg.UpdateTaskArchiveProgress(job.ID, "restore_database", 70)

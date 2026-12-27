@@ -1399,12 +1399,14 @@ type mountPair struct {
 	Destination string `json:"Destination"`
 	Type        string `json:"Type"`
 	Name        string `json:"Name"` // volume name, for Type == "volume"
+	Mode        string `json:"Mode"` // Docker inspect bind options (e.g. "rw,z")
 	// Subpath is the volume subpath mounted, from HostConfig.Mounts: the Mounts
 	// list itself names only the volume.
 	Subpath string `json:"Subpath"`
 	// wholeSpec is set when HostConfig.Binds, or HostConfig.Mounts without a
 	// subpath, names this destination, so the mount is known to be the whole source.
-	wholeSpec bool
+	wholeSpec     bool
+	sharedSELinux bool
 }
 
 // selfMounts inspects the runner's own container (by hostname) via the Docker API
@@ -1441,9 +1443,13 @@ func (b *DockerBackend) selfMounts(ctx context.Context) []mountPair {
 	for i := range info.Mounts {
 		m := &info.Mounts[i]
 		dest := filepath.Clean(m.Destination)
+		m.sharedSELinux = hasBindOption(m.Mode, "z")
 		for _, hb := range info.HostConfig.Binds {
 			if parts := strings.Split(hb, ":"); len(parts) >= 2 && filepath.Clean(parts[1]) == dest {
 				m.wholeSpec = true
+				if len(parts) >= 3 && hasBindOption(parts[2], "z") {
+					m.sharedSELinux = true
+				}
 			}
 		}
 		for _, hm := range info.HostConfig.Mounts {
@@ -1458,6 +1464,31 @@ func (b *DockerBackend) selfMounts(ctx context.Context) []mountPair {
 		}
 	}
 	return info.Mounts
+}
+
+func hasBindOption(opts, want string) bool {
+	for _, opt := range strings.Split(opts, ",") {
+		if strings.TrimSpace(opt) == want {
+			return true
+		}
+	}
+	return false
+}
+
+// bindSELinuxSuffix returns ",z" when the runner's own mount at dest carries a
+// shared SELinux label (:z), keeping per-task mounts shared even when Docker
+// relabels artex's parent ./data:Z mount after child :z mounts.
+func (b *DockerBackend) bindSELinuxSuffix(ctx context.Context, dest string) string {
+	if dest == "" {
+		return ""
+	}
+	clean := filepath.Clean(dest)
+	for _, m := range b.selfMounts(ctx) {
+		if m.Type == "bind" && filepath.Clean(m.Destination) == clean && m.sharedSELinux {
+			return ",z"
+		}
+	}
+	return ""
 }
 
 // hostPathForDest returns the host Source of the runner's own bind mount whose
@@ -2324,7 +2355,7 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 					WorkerPycachePrefix + "/home/exec": "rw,noexec,nosuid,size=64m," + owner + ",mode=0700",
 				},
 				"Binds": append(
-					[]string{b.hostTaskDir(ctx, taskID) + ":/workspace:rw"},
+					[]string{b.hostTaskDir(ctx, taskID) + ":/workspace:rw" + b.bindSELinuxSuffix(ctx, b.cfg.WorkspaceRoot)},
 					b.workerExtraBinds(ctx)...,
 				),
 				"NetworkMode": netName,
@@ -2343,7 +2374,7 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 				return nil, fmt.Errorf("create capture CA directory: %w", err)
 			}
 			hc := workerSpec["HostConfig"].(map[string]any)
-			hc["Binds"] = append(hc["Binds"].([]string), b.hostCaptureDir(ctx, taskID)+":"+WorkerCaptureDir+":ro")
+			hc["Binds"] = append(hc["Binds"].([]string), b.hostCaptureDir(ctx, taskID)+":"+WorkerCaptureDir+":ro"+b.bindSELinuxSuffix(ctx, b.cfg.AuditRoot))
 			workerSpec["Labels"].(map[string]string)[labelCaptureCA] = "1"
 		}
 		if b.cfg.WorkerKVM {
@@ -2519,6 +2550,7 @@ func (b *DockerBackend) ensureProxyLocked(ctx context.Context, tc *taskContainer
 			EnvCaptureToken+"="+tc.captureToken,
 			fmt.Sprintf("ARTEX_CAPTURE_DIRECT_PORT=%d", DefaultCaptureDirectPort))
 	}
+	auditLabel := b.bindSELinuxSuffix(ctx, b.cfg.AuditRoot)
 	proxySpec := map[string]any{
 		"Image": b.cfg.ProxyImage,
 		"User":  fmt.Sprintf("%d:%d", WorkerUID, WorkerGID),
@@ -2536,7 +2568,7 @@ func (b *DockerBackend) ensureProxyLocked(ctx context.Context, tc *taskContainer
 			"Memory":         int64(256 << 20),
 			"NanoCpus":       int64(500_000_000),
 			"NetworkMode":    netName,
-			"Binds":          []string{b.hostAuditDir(ctx, taskID) + ":/audit:rw"},
+			"Binds":          []string{b.hostAuditDir(ctx, taskID) + ":/audit:rw" + auditLabel},
 		},
 	}
 	b.applyTaskExtraHosts(proxySpec["HostConfig"].(map[string]any))
@@ -2554,7 +2586,7 @@ func (b *DockerBackend) ensureProxyLocked(ctx context.Context, tc *taskContainer
 			if err := b.writeTaskResolverFile(); err != nil {
 				return fmt.Errorf("write task resolver file: %w", err)
 			}
-			hostCfg["Binds"] = append(hostCfg["Binds"].([]string), filepath.Join(b.resolveHostAuditRoot(ctx), resolverDirName, resolverFileName)+":/etc/resolv.conf:ro")
+			hostCfg["Binds"] = append(hostCfg["Binds"].([]string), filepath.Join(b.resolveHostAuditRoot(ctx), resolverDirName, resolverFileName)+":/etc/resolv.conf:ro"+auditLabel)
 		}
 	}
 	pid, err := b.createContainer(ctx, proxyName, proxySpec)

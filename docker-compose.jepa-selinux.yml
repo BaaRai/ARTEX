@@ -1,0 +1,17 @@
+# Optional companion overlay when combining BOTH JEPA (docker-compose.jepa.yml)
+# and SELinux (docker-compose.selinux.yml). Layer it after both files:
+#   docker compose -f docker-compose.yml -f docker-compose.jepa.yml -f docker-compose.selinux.yml -f docker-compose.jepa-selinux.yml up -d --build
+#   docker compose -f docker-compose.yml -f docker-compose.jepa.yml -f docker-compose.selinux.yml -f docker-compose.jepa-selinux.yml run --rm jepa-train
+#
+# Shares only ./data/jepa (:z) between artex and jepa-train while panel-private
+# ./data/private keeps its non-overlapping :Z label. Neither
+# docker-compose.jepa.yml nor docker-compose.selinux.yml declares this shared
+# mount on its own.
+services:
+  artex:
+    volumes:
+      - ./data/jepa:/app/data/jepa:z
+
+  jepa-train:
+    volumes:
+      - ./data/jepa:/archive:ro,z

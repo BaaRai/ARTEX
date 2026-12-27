@@ -135,15 +135,19 @@ docker compose up -d artex
 
 检查日志中是否有 `self-test failed` 或 `crash`。使用 Docker Desktop，或在 WSL2 中从 `/mnt/c` 运行 Docker Engine 时，请使用 [Desktop 叠加配置](#在-windows-和-macos-上使用-docker-desktop)。在原生 Linux 上，请确认 `./data`、`./keys` 和 `./skills` 所在文件系统支持 POSIX 文件所有权，避免使用 Windows 或 9p 挂载。
 
-### SELinux 拒绝访问 `./data`、`./keys` 或 `./skills`
+### SELinux 拒绝访问 `./data`、`./keys`、`./skills` 或 `/var/run/docker.sock`
 
-在启用 SELinux 强制模式的 Fedora、RHEL、Rocky 或 Alma 上，绑定挂载需要安全标签。可选择叠加以下配置，为 `./data` 和 `./keys` 设置私有标签 `:Z`，确保只有 ARTEX 容器能读取密钥。沙箱执行器也要读取 `./skills`，因此该目录使用共享标签 `:z`。
+在启用 SELinux 强制模式的 Fedora、RHEL、Rocky 或 Alma 上，绑定挂载需要安全标签，且 `artex-runner` 需要启用 `label=disable` 以连接容器引擎套接字。SELinux 叠加配置严格遵循按需启用（opt-in），不会由 `./install.sh` 或 `./update.sh` 自动选中。
+
+若是从现有的 `./data` 部署升级，请先停止 `artex`（`docker compose stop artex`），将 `./data` 下除 `private`、`tasks`、`egress-audit` 和 `jepa` 之外的所有条目移入 `./data/private/`，然后再按下方命令启动；详情（包括 `COMPOSE_FILE` 及与 `docker-compose.jepa-selinux.yml` 的叠加方式）请参阅 [`INSTALL.md`](INSTALL.md)。
+
+显式叠加此配置（为 `./keys` 和 `./data/private` 设置私有标签 `:Z`，仅为 `./data/tasks`、`./data/egress-audit` 和 `./skills` 设置共享标签 `:z`，并仅对 `artex-runner` 设置 `label=disable` 且保留 `no-new-privileges:true` 与 `CHOWN`）：
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.selinux.yml up -d
 ```
 
-请勿为 `./data` 或 `./keys` 添加 `:z`，否则宿主机上的其他容器也可能读取加密密钥。同理，不要在 `./skills` 中存放密钥等敏感信息。只要文件权限允许，共享标签还会让其他容器中的进程写入 `./skills`。
+请勿为 `./data/private` 或 `./keys` 添加 `:z`，否则宿主机上的其他容器可能读取加密密钥、流量索引和会话记录。同理，不要在 `./skills`、`./data/tasks`、`./data/egress-audit` 和 `./data/jepa` 中存放密钥等敏感信息。只要文件权限允许，共享标签还会让其他容器中的进程写入这些共享子目录。
 
 `./skills` 中的个别文件仍可能带有沙箱执行器无法读取的标签。通过面板创建的技能或技能中的新文件可能继承面板容器的私有标签。在宿主机上移入目录的文件也可能保留原标签。`mv`、`cp -a` 和复制时覆盖已有文件都会保留标签，只有在该目录中新建文件或复制为新文件才能获得共享标签。
 

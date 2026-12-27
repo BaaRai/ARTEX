@@ -136,15 +136,19 @@ docker compose up -d artex
 
 ログで `self-test failed` または `crash` を確認してください。Docker Desktop、または WSL2 内の Docker Engine で `/mnt/c` を使用している場合は、[Desktop オーバーレイ](#windows-および-macos-の-docker-desktop) を使用してください。ネイティブ Linux では、`./data`、`./keys`、`./skills` が Windows や 9p マウントではなく、POSIX 所有権を強制するファイルシステム上にあることを確認してください。
 
-### SELinux が `./data`、`./keys`、`./skills` へのアクセスを拒否する
+### SELinux が `./data`、`./keys`、`./skills` または `/var/run/docker.sock` へのアクセスを拒否する
 
-SELinux が enforcing の Fedora、RHEL、Rocky、または Alma では、バインドマウントにラベルが必要です。オプトインのオーバーレイを重ねると、ARTEX コンテナのみがキーを読み取れるように `./data` と `./keys` にプライベートラベル `:Z` が、サンドボックスワーカーも読み取る `./skills` に共有ラベル `:z` が適用されます：
+SELinux が enforcing の Fedora、RHEL、Rocky、または Alma では、バインドマウントにラベルが必要で、`artex-runner` はコンテナエンジンソケットに接続するために `label=disable` を必要とします。SELinux オーバーレイは厳密なオプトイン方式であり、`./install.sh` や `./update.sh` によって自動選択されることはありません。
+
+既存の `./data` デプロイメントをアップグレードする場合は、先に `artex` を停止し（`docker compose stop artex`）、`./data` 配下の `private`、`tasks`、`egress-audit`、`jepa` 以外のすべてのエントリを `./data/private/` に移動してから起動してください。詳細（`COMPOSE_FILE` や `docker-compose.jepa-selinux.yml` の併用を含む）は [`INSTALL.md`](INSTALL.md) を参照してください。
+
+オプトインのオーバーレイを明示的に重ねてください（`./keys` と `./data/private` にプライベートラベル `:Z` を、`./data/tasks`・`./data/egress-audit`・`./skills` のみに共有ラベル `:z` を適用し、`artex-runner` のみに `no-new-privileges:true`・`CHOWN` 付きで `label=disable` を設定します）：
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.selinux.yml up -d
 ```
 
-`./data` や `./keys` には `:z` を付けないでください。共有ラベルを付けると、ホスト上の他のコンテナが暗号化キーを読み取れるようになります。同じ理由から、`./skills` にはシークレットを置かないでください。共有ラベルにより、ファイル権限が許す範囲で他のコンテナのプロセスが `./skills` に書き込むことも可能になります。
+`./data/private` や `./keys` には `:z` を付けないでください。共有ラベルを付けると、ホスト上の他のコンテナが暗号化キー、トラフィックインデックス、トランスクリプトを読み取れるようになります。同じ理由から、`./skills`、`./data/tasks`、`./data/egress-audit`、`./data/jepa` にはシークレットを置かないでください。共有ラベルにより、ファイル権限が許す範囲で他のコンテナのプロセスがこれらの共有サブディレクトリに書き込むことも可能になります。
 
 それでも `./skills` 内のファイルがサンドボックスワーカーから読み取れないラベルを持つことがあります。パネル内で作成したスキル（新規スキルやその中の新規ファイル）にはパネルコンテナのプライベートラベルが付与されることがあり、ホスト上で `./skills` に移動したファイルは以前のラベルを保持します（`mv` と `cp -a` はラベルを保持し、既存ファイルへの上書きコピーも同様です。そこで新規作成または新規コピーされたファイルのみが共有ラベルを得ます）。コンテナの再起動では確実に修正されません。Podman は一度リラベルしたボリュームの再リラベルをスキップするためです。ホスト上でツリーをリラベルし（`-H` は `./skills` がシンボリックリンクの場合に追跡します）、ファイルが `container_file_t:s0` になっていることを確認してください：
 
