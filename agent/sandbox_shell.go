@@ -223,14 +223,131 @@ func noteWorkerDegradation(ctx context.Context) {
 	log.Printf("[sandbox] task %s: the worker cannot enforce the filesystem policy; its commands run without confinement (set ARTEX_LANDLOCK=required to fail closed)", info.TaskID)
 }
 
+// sandboxCatastrophicShell mirrors Norma's catastrophicBash safety floor so
+// sandbox tmux interactive shell tools hard-deny irreversibly destructive
+// commands regardless of permission mode (including ModeBypass).
+var sandboxCatastrophicShell = []*regexp.Regexp{
+	regexp.MustCompile(`\brm\s+(-[a-zA-Z]*\s+)*-[a-zA-Z]*[rf][a-zA-Z]*\s+(-[a-zA-Z]+\s+)*/(\s|$)`), // rm -rf /
+	regexp.MustCompile(`:\s*\(\s*\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;`),                               // fork bomb
+	regexp.MustCompile(`\bmkfs\.\w+\s+/dev/`),                                                      // format a device
+	regexp.MustCompile(`\bdd\b[^\n]*\bof=/dev/(sd|nvme|hd)`),                                       // overwrite a disk
+}
+
+var sandboxShellNamedKeyBytes = map[string]string{
+	"enter": "\r", "return": "\r", "tab": "\t", "esc": "\x1b", "escape": "\x1b",
+	"backspace": "\x7f", "space": " ", "up": "\x1b[A", "down": "\x1b[B",
+	"right": "\x1b[C", "left": "\x1b[D", "home": "\x1b[H", "end": "\x1b[F",
+	"pageup": "\x1b[5~", "pagedown": "\x1b[6~", "delete": "\x1b[3~",
+}
+
+func sandboxShellKeyToBytes(k string) (string, bool) {
+	k = strings.ToLower(strings.TrimSpace(k))
+	if v, ok := sandboxShellNamedKeyBytes[k]; ok {
+		return v, true
+	}
+	if strings.HasPrefix(k, "ctrl+") && len(k) == 6 {
+		c := k[5]
+		if c >= 'a' && c <= 'z' {
+			return string([]byte{c & 0x1f}), true
+		}
+	}
+	return "", false
+}
+
+func sandboxShellHexToBytes(items []string) []byte {
+	out := make([]byte, 0, len(items))
+	for _, raw := range items {
+		s := strings.TrimSpace(raw)
+		s = strings.TrimPrefix(strings.TrimPrefix(s, "0x"), "0X")
+		if len(s) == 0 || len(s) > 2 {
+			continue
+		}
+		if v, err := strconv.ParseUint(s, 16, 8); err == nil {
+			out = append(out, byte(v))
+		}
+	}
+	return out
+}
+
+func sandboxShellFloor(text string) (permission.Decision, bool) {
+	for _, re := range sandboxCatastrophicShell {
+		if re.MatchString(text) {
+			return permission.Denied("denied: input appears irreversibly destructive and is blocked by the safety floor"), true
+		}
+	}
+	return permission.Decision{}, false
+}
+
+func sandboxShellOpenPermissions(_ context.Context, input json.RawMessage, _ permission.Context) permission.Decision {
+	var in struct {
+		Command string `json:"command"`
+	}
+	if err := json.Unmarshal(input, &in); err != nil {
+		return permission.AskUser("open interactive shell session: malformed arguments")
+	}
+	if d, hit := sandboxShellFloor(in.Command); hit {
+		return d
+	}
+	return permission.AskUser("open interactive shell session: " + strconv.Quote(in.Command))
+}
+
+func sandboxShellSendPermissions(_ context.Context, input json.RawMessage, _ permission.Context) permission.Decision {
+	var a struct {
+		SessionID string   `json:"session_id"`
+		Text      string   `json:"text"`
+		Paste     string   `json:"paste"`
+		Submit    bool     `json:"submit"`
+		Keys      []string `json:"keys"`
+		Hex       []string `json:"hex"`
+	}
+	if err := json.Unmarshal(input, &a); err != nil {
+		return permission.AskUser("send to interactive shell session: malformed arguments")
+	}
+	if a.Text == "" && a.Paste == "" && len(a.Hex) == 0 {
+		return permission.Allowed() // named keys / Enter only
+	}
+	hexBytes := sandboxShellHexToBytes(a.Hex)
+	var b strings.Builder
+	b.WriteString(a.Text)
+	if a.Submit {
+		b.WriteByte('\r')
+	}
+	for _, k := range a.Keys {
+		if s, ok := sandboxShellKeyToBytes(k); ok {
+			b.WriteString(s)
+		}
+	}
+	b.Write(hexBytes)
+	b.WriteString(a.Paste)
+	stream := b.String()
+	for _, candidate := range []string{stream, a.Text, string(hexBytes), a.Paste} {
+		if candidate == "" {
+			continue
+		}
+		if d, hit := sandboxShellFloor(candidate); hit {
+			return d
+		}
+	}
+	return permission.AskUser("send to interactive shell session " + a.SessionID + ": " + strconv.Quote(stream))
+}
+
 func sandboxShellTool(name, desc string, schema map[string]any, readOnly bool, run func(context.Context, json.RawMessage, *actool.ToolContext) (actool.Result, error)) actool.CoreTool {
+	return sandboxShellToolGated(name, desc, schema, readOnly, nil, run)
+}
+
+func sandboxShellToolGated(name, desc string, schema map[string]any, readOnly bool,
+	perm func(context.Context, json.RawMessage, permission.Context) permission.Decision,
+	run func(context.Context, json.RawMessage, *actool.ToolContext) (actool.Result, error)) actool.CoreTool {
+	if perm == nil {
+		perm = func(context.Context, json.RawMessage, permission.Context) permission.Decision {
+			return permission.Allowed()
+		}
+	}
 	return actool.Build(actool.Spec{
 		Name: name, Description: desc, Schema: schema,
-		ReadOnly:   func(json.RawMessage) bool { return readOnly },
-		Concurrent: func(json.RawMessage) bool { return false },
-		Permissions: func(context.Context, json.RawMessage, permission.Context) permission.Decision {
-			return permission.Allowed()
-		},
+		ReadOnly:    func(json.RawMessage) bool { return readOnly },
+		Concurrent:  func(json.RawMessage) bool { return false },
+		Permissions: perm,
 		Run: func(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
 			return run(context.WithValue(ctx, shellDegradedKey{}, new(atomic.Bool)), input, tc)
 		},
@@ -470,7 +587,7 @@ func newSandboxShellOpen() actool.CoreTool {
 		"quiet_ms":         map[string]any{"type": "integer", "description": "optional silence threshold in ms for interactive mode (default 1500, max 10000)"},
 		"startup_grace_ms": map[string]any{"type": "integer", "description": "optional wait cap in ms for interactive mode (default 15000, max 30000)"},
 	}, "command")
-	return sandboxShellTool("shell_open", desc, schema, false, func(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+	return sandboxShellToolGated("shell_open", desc, schema, false, sandboxShellOpenPermissions, func(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
 		info, sock, err := sandboxShellContext(ctx)
 		if err != nil {
 			return actool.Errorf("Error: " + err.Error()), nil
@@ -596,7 +713,7 @@ func newSandboxShellSend() actool.CoreTool {
 		"quiet_ms":     map[string]any{"type": "integer", "description": "silence threshold in ms (default 1500, max 10000)"},
 		"timeout_ms":   map[string]any{"type": "integer", "description": "hard wait timeout in ms (default 15000, max 30000)"},
 	}, "session_id")
-	return sandboxShellTool("shell_send", desc, schema, false, func(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+	return sandboxShellToolGated("shell_send", desc, schema, false, sandboxShellSendPermissions, func(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
 		_, sock, err := sandboxShellContext(ctx)
 		if err != nil {
 			return actool.Errorf("Error: " + err.Error()), nil

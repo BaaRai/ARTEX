@@ -153,20 +153,85 @@ func wrTool(name, desc string, schema map[string]any, run func(context.Context, 
 	})
 }
 
-// delegateToTask resolves the `task_id` in the input, builds a ToolSet bound to
-// that task's store, strips task_id, and calls the chosen per-task tool — so the
-// cross-task read reuses the exact in-task logic against another task.
-func (s *Server) delegateToTask(ctx context.Context, in json.RawMessage, pick func(*agent.ToolSet) actool.CoreTool) (actool.Result, error) {
+// taskAccessAllowedByCaller enforces server-owned caller task scope on
+// delegateToTask so triggered or task-scoped agents (such as the built-in
+// reporter) cannot open another engagement's graph, findings, evidence, or
+// worker traces by passing an arbitrary task_id.
+func (s *Server) taskAccessAllowedByCaller(ctx context.Context, rawTaskID string, write bool) error {
+	targetIDText := strings.TrimSpace(rawTaskID)
+	callerIDs := findingCallerTaskIDs(ctx)
+	if len(callerIDs) == 0 {
+		ri := agent.RunInfoFrom(ctx)
+		// Global cross-task delegation is permitted only for a manual
+		// (non-triggered) conversation with the built-in "auto" orchestrator.
+		// Triggered runs with empty sourceTaskIDs (e.g. scheduled triggers),
+		// "reporter", and unknown callers all fail closed.
+		if ri.AgentKey == "auto" && !ri.Triggered {
+			return nil
+		}
+		return fmt.Errorf("the current task cannot access task %s", targetIDText)
+	}
+	targetID, err := strconv.ParseInt(targetIDText, 10, 64)
+	if err != nil || targetID <= 0 {
+		return fmt.Errorf("the current task cannot access task %s", targetIDText)
+	}
+	inherited := false
+	for _, callerID := range callerIDs {
+		if callerID == targetID {
+			return nil
+		}
+		if s.m == nil {
+			continue
+		}
+		callerTask := s.m.ResolveTask(strconv.FormatInt(callerID, 10))
+		if callerTask == nil {
+			continue
+		}
+		_, in, allowed := findingProvenanceInTask(callerTask, &targetID)
+		if !allowed {
+			continue
+		}
+		if !in {
+			return nil
+		}
+		inherited = true
+	}
+	if inherited {
+		if write {
+			return fmt.Errorf("task %s is a read-only source task; modify the current task instead", targetIDText)
+		}
+		return nil
+	}
+	return fmt.Errorf("the current task cannot access task %s", targetIDText)
+}
+
+// delegateToTask resolves the `task_id` in the input, enforces caller task
+// scope, builds a ToolSet bound to that task's store, strips task_id, and calls
+// the chosen per-task tool — so the cross-task read/write reuses the exact
+// in-task logic against the permitted task.
+func (s *Server) delegateToTask(ctx context.Context, in json.RawMessage, write bool, pick func(*agent.ToolSet) actool.CoreTool) (actool.Result, error) {
 	var head struct {
 		TaskID string `json:"task_id"`
 	}
 	_ = json.Unmarshal(in, &head)
-	if strings.TrimSpace(head.TaskID) == "" {
+	taskID := strings.TrimSpace(head.TaskID)
+	if taskID == "" {
 		return actool.Errorf("task_id is required"), nil
 	}
-	t, ok := s.m.Task(head.TaskID)
+	if err := s.taskAccessAllowedByCaller(ctx, taskID, write); err != nil {
+		return actool.Errorf(err.Error()), nil
+	}
+	if s.m == nil {
+		return actool.Errorf("task not found: " + head.TaskID), nil
+	}
+	t, ok := s.m.Task(taskID)
 	if !ok {
 		return actool.Errorf("task not found: " + head.TaskID), nil
+	}
+	if t.ID != taskID {
+		if err := s.taskAccessAllowedByCaller(ctx, t.ID, write); err != nil {
+			return actool.Errorf(err.Error()), nil
+		}
 	}
 	var m map[string]json.RawMessage
 	_ = json.Unmarshal(in, &m)
@@ -195,11 +260,11 @@ func (s *Server) buildDomainReg() map[string]actool.CoreTool {
 	ts := agent.NewToolSet(nil, "")
 	sg := ts.SetGoalsTool()
 	reg["set_goals"] = wrTool("set_goals", sg.Description(), sg.InputSchema(), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
-		return s.delegateToTask(ctx, in, (*agent.ToolSet).SetGoalsTool)
+		return s.delegateToTask(ctx, in, true, (*agent.ToolSet).SetGoalsTool)
 	})
 	sc := ts.SetConstraintsTool()
 	reg["set_constraints"] = wrTool("set_constraints", sc.Description(), sc.InputSchema(), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
-		return s.delegateToTask(ctx, in, (*agent.ToolSet).SetConstraintsTool)
+		return s.delegateToTask(ctx, in, true, (*agent.ToolSet).SetConstraintsTool)
 	})
 	return reg
 }
@@ -430,7 +495,7 @@ func (s *Server) toolGetTaskGraph() actool.CoreTool {
 	return roTool("get_task_graph", "Read the exploration-graph overview of the given task (same as graph_overview: asset counts / frontier / findings / coverage etc.), selecting the task via task_id.",
 		objSchema(map[string]any{"task_id": strParam("task id")}, "task_id"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
-			return s.delegateToTask(ctx, in, (*agent.ToolSet).GraphOverviewTool)
+			return s.delegateToTask(ctx, in, false, (*agent.ToolSet).GraphOverviewTool)
 		})
 }
 
@@ -438,7 +503,7 @@ func (s *Server) toolListTaskFindings() actool.CoreTool {
 	return roTool("list_task_findings", "Read the confirmed vulnerabilities of the given task (with flags/PoCs; each carries id/task_id/intent_id/vulnclass/severity/summary/status), selecting the task via task_id.",
 		objSchema(map[string]any{"task_id": strParam("task id")}, "task_id"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
-			return s.delegateToTask(ctx, in, (*agent.ToolSet).ListFindingsTool)
+			return s.delegateToTask(ctx, in, false, (*agent.ToolSet).ListFindingsTool)
 		})
 }
 
@@ -453,7 +518,7 @@ func (s *Server) toolAddHint() actool.CoreTool {
 			"asset_ids":    map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "anchored asset ids (optional, 0/1/many; asset ids within that task)"},
 		}, "task_id"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
-			return s.delegateToTask(ctx, in, (*agent.ToolSet).AddHintTool)
+			return s.delegateToTask(ctx, in, true, (*agent.ToolSet).AddHintTool)
 		})
 }
 
@@ -466,7 +531,7 @@ func (s *Server) toolGetWorkerTrace() actool.CoreTool {
 			"step_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "optional: step ids to fetch full content for (at most 12 per call; the rest are listed in omitted_step_ids)"},
 		}, "task_id", "intent_id"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
-			return s.delegateToTask(ctx, in, (*agent.ToolSet).GetWorkerTraceTool)
+			return s.delegateToTask(ctx, in, false, (*agent.ToolSet).GetWorkerTraceTool)
 		})
 }
 
@@ -474,7 +539,7 @@ func (s *Server) toolListWorkerTraces() actool.CoreTool {
 	return roTool("list_task_worker_traces", "List which works (intents) have run in the given task + each one's step count, to find which works are worth reviewing (then use get_task_worker_trace).",
 		objSchema(map[string]any{"task_id": strParam("task id")}, "task_id"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
-			return s.delegateToTask(ctx, in, (*agent.ToolSet).ListWorkerTracesTool)
+			return s.delegateToTask(ctx, in, false, (*agent.ToolSet).ListWorkerTracesTool)
 		})
 }
 
@@ -482,7 +547,7 @@ func (s *Server) toolSearchWorkerTraces() actool.CoreTool {
 	return roTool("search_task_worker_traces", "Search the execution traces of all works in the given task by keyword (returns matching step summaries + intent_id).",
 		objSchema(map[string]any{"task_id": strParam("task id"), "q": strParam("search keyword")}, "task_id", "q"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
-			return s.delegateToTask(ctx, in, (*agent.ToolSet).SearchWorkerTracesTool)
+			return s.delegateToTask(ctx, in, false, (*agent.ToolSet).SearchWorkerTracesTool)
 		})
 }
 
@@ -494,7 +559,7 @@ func (s *Server) toolGetTaskNodeDetail() actool.CoreTool {
 			"id":      map[string]any{"type": "integer", "description": "exploration-graph node id (not an asset id)"},
 		}, "task_id", "id"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
-			return s.delegateToTask(ctx, in, (*agent.ToolSet).NodeDetailTool)
+			return s.delegateToTask(ctx, in, false, (*agent.ToolSet).NodeDetailTool)
 		})
 }
 

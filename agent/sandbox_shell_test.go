@@ -16,6 +16,7 @@ import (
 
 	"github.com/Autumn-27/artex/landlock"
 	"github.com/Autumn-27/artex/sandbox"
+	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -527,5 +528,108 @@ func TestInteractiveShellSurfacesPolicyRefusal(t *testing.T) {
 
 	if _, err := hasSandboxTmuxSession(ctx, "/tmp/x.sock", "s1", nil); err == nil || !strings.Contains(err.Error(), "refusing to run the command") {
 		t.Fatalf("hasSandboxTmuxSession error = %v, want the wrapper's refusal", err)
+	}
+}
+
+func TestSandboxShellOpenAndSendEnforceSafetyFloorAndAsk(t *testing.T) {
+	openTool := findShellTool(t, "shell_open")
+	sendTool := findShellTool(t, "shell_send")
+	readTool := findShellTool(t, "shell_read")
+	closeTool := findShellTool(t, "shell_close")
+	listTool := findShellTool(t, "shell_list")
+
+	ctx := t.Context()
+	pctx := permission.Context{}
+
+	// Catastrophic shell_open inputs must be hard-denied (and survive ModeBypass).
+	for _, cmd := range []string{
+		"rm -rf /",
+		"rm -f -r / ",
+		":(){ :|:& };:",
+		"mkfs.ext4 /dev/sda",
+		"dd if=/dev/zero of=/dev/nvme0n1 bs=1M",
+	} {
+		in := json.RawMessage(`{"command":` + mustJSONStr(t, cmd) + `}`)
+		dec := openTool.CheckPermissions(ctx, in, pctx)
+		if dec.Behavior != permission.Deny {
+			t.Errorf("shell_open(%q) behavior = %v, want Deny", cmd, dec.Behavior)
+		}
+		eval := permission.Evaluate(ctx, permission.Request{
+			ToolName:     openTool.Name(),
+			Input:        in,
+			ToolDecision: dec,
+			Ctx:          permission.Context{Mode: permission.ModeBypass},
+		})
+		if eval.Behavior != permission.Deny {
+			t.Errorf("shell_open(%q) under ModeBypass = %v, want Deny", cmd, eval.Behavior)
+		}
+	}
+
+	// Ordinary shell_open commands and malformed JSON must prompt with Ask.
+	for _, raw := range []string{
+		`{"command":"python3 -i"}`,
+		`{"command":"ssh user@host"}`,
+		`{bad-json`,
+	} {
+		dec := openTool.CheckPermissions(ctx, json.RawMessage(raw), pctx)
+		if dec.Behavior != permission.Ask {
+			t.Errorf("shell_open(%s) behavior = %v, want Ask", raw, dec.Behavior)
+		}
+	}
+
+	// Catastrophic shell_send payloads (text, paste, hex, or split across text+hex) must hard-deny.
+	rmHex := `["0x72","0x6d","0x20","0x2d","0x72","0x66","0x20","0x2f"]` // "rm -rf /"
+	for _, tc := range []struct {
+		name string
+		raw  string
+	}{
+		{"text", `{"session_id":"s1","text":"rm -rf /","submit":true}`},
+		{"paste", `{"session_id":"s1","paste":"dd if=/dev/zero of=/dev/sda"}`},
+		{"hex", `{"session_id":"s1","hex":` + rmHex + `}`},
+		{"split_text_and_hex", `{"session_id":"s1","text":"rm -rf ","hex":["0x2f"]}`},
+		{"fork_bomb_text", `{"session_id":"s1","text":":(){ :|:& };:"}`},
+	} {
+		in := json.RawMessage(tc.raw)
+		dec := sendTool.CheckPermissions(ctx, in, pctx)
+		if dec.Behavior != permission.Deny {
+			t.Errorf("shell_send[%s] behavior = %v, want Deny", tc.name, dec.Behavior)
+		}
+		eval := permission.Evaluate(ctx, permission.Request{
+			ToolName:     sendTool.Name(),
+			Input:        in,
+			ToolDecision: dec,
+			Ctx:          permission.Context{Mode: permission.ModeBypass},
+		})
+		if eval.Behavior != permission.Deny {
+			t.Errorf("shell_send[%s] under ModeBypass = %v, want Deny", tc.name, eval.Behavior)
+		}
+	}
+
+	// Ordinary shell_send text/paste/hex and malformed JSON must prompt with Ask.
+	for _, raw := range []string{
+		`{"session_id":"s1","text":"id","submit":true}`,
+		`{"session_id":"s1","paste":"print(1)"}`,
+		`{"session_id":"s1","hex":["0x69","0x64"]}`,
+		`{bad-json`,
+	} {
+		dec := sendTool.CheckPermissions(ctx, json.RawMessage(raw), pctx)
+		if dec.Behavior != permission.Ask {
+			t.Errorf("shell_send(%s) behavior = %v, want Ask", raw, dec.Behavior)
+		}
+	}
+
+	// Named keys / submit-only sends and read/close/list keep Allow.
+	for _, raw := range []string{
+		`{"session_id":"s1","keys":["ctrl+c"]}`,
+		`{"session_id":"s1","submit":true}`,
+	} {
+		if dec := sendTool.CheckPermissions(ctx, json.RawMessage(raw), pctx); dec.Behavior != permission.Allow {
+			t.Errorf("shell_send(%s) behavior = %v, want Allow", raw, dec.Behavior)
+		}
+	}
+	for _, tl := range []actool.CoreTool{readTool, closeTool, listTool} {
+		if dec := tl.CheckPermissions(ctx, json.RawMessage(`{"session_id":"s1"}`), pctx); dec.Behavior != permission.Allow {
+			t.Errorf("%s behavior = %v, want Allow", tl.Name(), dec.Behavior)
+		}
 	}
 }

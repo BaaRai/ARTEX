@@ -112,6 +112,12 @@ func TestVerificationOfStreamReceipts(t *testing.T) {
 		{"quote over two lines", "/live", "", []string{"balance of bob:\n1200 EUR"}, "balance of bob: 1200 EUR", db.VerificationVerified},
 		{"empty line on a callback path", "/callback/x", "", []string{"balance of bob:\n\n1200 EUR"}, "balance of bob: 1200 EUR", db.VerificationVerified},
 		{"object before a line on a callback path", "/callback/x", "", []string{`{"step":1}` + "\nbalance of bob: 1200"}, "balance of bob: 1200", db.VerificationUnverified},
+		{"multi-line receipt after non-JSON line on callback path", "/callback/x", "", []string{"ready\n{\n\"received\": true,\n\"message\": \"payload received\"\n}"}, "payload received", db.VerificationUnverified},
+		{"non-JSON line beside multi-line receipt on callback path", "/callback/x", "", []string{"balance of bob: 1200\n{\n\"received\": true,\n\"message\": \"payload received\"\n}"}, "balance of bob: 1200", db.VerificationVerified},
+		{"single-line beacon after non-JSON prefix on live path", "/live", "", []string{`ready { "hostname":"web01.internal", "user":"www-data", "cwd":"/var/www", "cmd":"id" }`}, `"hostname":"web01.internal"`, db.VerificationUnverified},
+		{"multi-line beacon after non-JSON line on callback path", "/callback/x", "", []string{"ready\n{\n\"hostname\":\"web01.internal\",\n\"user\":\"www-data\",\n\"cwd\":\"/var/www\",\n\"cmd\":\"id\"\n}"}, `"hostname":"web01.internal"`, db.VerificationUnverified},
+		{"unclosed receipt after non-JSON line on callback path", "/callback/x", "", []string{"ready\n{\n\"received\": true,\n\"message\": \"payload received\""}, "payload received", db.VerificationUnverified},
+		{"unclosed beacon after non-JSON line on live path", "/live", "", []string{"ready\n{\"hostname\":\"web01.internal\",\"user\":\"www-data\",\"cwd\":\"/var/www\",\"cmd\":\"id\""}, `"hostname":"web01.internal"`, db.VerificationUnverified},
 		{"beacon in a list", "/live", "", []string{"[\n" + beacon + "\n]"}, `"hostname":"web01.internal"`, db.VerificationVerified},
 		{"numbers of empty messages", "/live", "", []string{"", "", "", ""}, "#1 #2 #3 #4", db.VerificationUnverified},
 		{"number between two messages", "/live", "", []string{"balance", "of bob"}, "balance #2 of bob", db.VerificationUnverified},
@@ -247,4 +253,89 @@ func TestStreamMessages(t *testing.T) {
 			t.Errorf("%q: messages %q", body, got)
 		}
 	}
+}
+
+func TestStreamClaimEmbeddedJSON(t *testing.T) {
+	const (
+		liveURL     = "https://evidence.local/live"
+		callbackURL = "https://evidence.local/callback/x"
+		beacon      = `{"hostname":"web01.internal","user":"www-data","cwd":"/var/www","cmd":"id"}`
+	)
+	check := func(t *testing.T, rawURL string, messages []string, quote, wantStatus string) {
+		t.Helper()
+		snap := db.TrafficEvidenceSnapshot{URL: rawURL, Status: 200, ContentType: "text/event-stream"}
+		cl := streamClaim(snap, messages)
+		bb := boundBody{
+			text:           normalizeEvidenceText(strings.Join(messages, "\n")),
+			messages:       messages,
+			claimOnly:      cl.note,
+			outputs:        cl.outputs,
+			restrictOutput: cl.restrictOutput,
+		}
+		status, note := assessBoundQuotes([]string{quote}, []boundBody{bb})
+		if status != wantStatus {
+			t.Fatalf("quote=%q status=%s (%s), want %s; claim=%+v", quote, status, note, wantStatus, cl)
+		}
+	}
+
+	t.Run("multi_line_callback_receipt_after_non_json_line", func(t *testing.T) {
+		msg := "ready\n{\n\"received\": true,\n\"message\": \"payload received\"\n}"
+		check(t, callbackURL, []string{msg}, `"message": "payload received"`, db.VerificationUnverified)
+		check(t, callbackURL, []string{msg}, `"received": true,`, db.VerificationUnverified)
+		check(t, callbackURL, []string{msg}, "ready", db.VerificationVerified)
+	})
+
+	t.Run("single_line_beacon_after_non_json_prefix", func(t *testing.T) {
+		msg := `ready { "hostname":"web01.internal", "user":"www-data", "cwd":"/var/www", "cmd":"id" }`
+		check(t, liveURL, []string{msg}, `"hostname":"web01.internal"`, db.VerificationUnverified)
+		check(t, callbackURL, []string{msg}, `"hostname":"web01.internal"`, db.VerificationUnverified)
+		check(t, liveURL, []string{msg}, "ready", db.VerificationVerified)
+	})
+
+	t.Run("multi_line_beacon_after_non_json_line", func(t *testing.T) {
+		msg := "ready\n{\n\"hostname\":\"web01.internal\",\n\"user\":\"www-data\",\n\"cwd\":\"/var/www\",\n\"cmd\":\"id\"\n}"
+		check(t, liveURL, []string{msg}, `"user":"www-data"`, db.VerificationUnverified)
+		check(t, callbackURL, []string{msg}, `"user":"www-data"`, db.VerificationUnverified)
+		check(t, liveURL, []string{msg}, "ready", db.VerificationVerified)
+	})
+
+	t.Run("unclosed_callback_receipt_after_non_json_line", func(t *testing.T) {
+		msg := "ready\n{\n\"received\": true,\n\"message\": \"payload received\""
+		check(t, callbackURL, []string{msg}, "payload received", db.VerificationUnverified)
+		check(t, callbackURL, []string{msg}, "ready", db.VerificationVerified)
+	})
+
+	t.Run("unclosed_beacon_after_non_json_line", func(t *testing.T) {
+		msg := "ready\n{\"hostname\":\"web01.internal\",\"user\":\"www-data\",\"cwd\":\"/var/www\",\"cmd\":\"id\""
+		check(t, liveURL, []string{msg}, `"hostname":"web01.internal"`, db.VerificationUnverified)
+		check(t, liveURL, []string{msg}, "ready", db.VerificationVerified)
+	})
+
+	t.Run("mixed_multi_line_callback_receipt_keeps_only_output_fields", func(t *testing.T) {
+		msg := "ready\n{\n\"accepted\": true,\n\"message\": \"payload received\",\n\"result\": \"uid=33(www-data)\"\n}"
+		check(t, callbackURL, []string{msg}, "payload received", db.VerificationUnverified)
+		check(t, callbackURL, []string{msg}, "uid=33(www-data)", db.VerificationVerified)
+		check(t, callbackURL, []string{msg}, "ready", db.VerificationVerified)
+	})
+
+	t.Run("unmatched_quote_or_braces_before_beacon_cannot_bypass", func(t *testing.T) {
+		msgQuote := "banner \"\n" + beacon
+		check(t, liveURL, []string{msgQuote}, `"hostname":"web01.internal"`, db.VerificationUnverified)
+		msgBrace := "hello {world}\n" + beacon
+		check(t, liveURL, []string{msgBrace}, `"hostname":"web01.internal"`, db.VerificationUnverified)
+		check(t, liveURL, []string{msgBrace}, "hello {world}", db.VerificationVerified)
+	})
+
+	t.Run("stripped_span_does_not_fuse_adjacent_text", func(t *testing.T) {
+		msg := "prefix " + beacon + " suffix"
+		check(t, liveURL, []string{msg}, `"hostname":"web01.internal"`, db.VerificationUnverified)
+		check(t, liveURL, []string{msg}, "prefix suffix", db.VerificationUnverified)
+		check(t, liveURL, []string{msg}, "prefix", db.VerificationVerified)
+		check(t, liveURL, []string{msg}, "suffix", db.VerificationVerified)
+	})
+
+	t.Run("beacon_in_valid_json_list_preserved", func(t *testing.T) {
+		msg := "[\n" + beacon + "\n]"
+		check(t, liveURL, []string{msg}, `"hostname":"web01.internal"`, db.VerificationVerified)
+	})
 }
