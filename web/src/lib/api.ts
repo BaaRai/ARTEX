@@ -1104,9 +1104,10 @@ export const api = {
       sort?: string;
       order?: string;
       company?: number | null;
+      signal?: AbortSignal;
     } = {},
   ) =>
-    get<TrafficResp>(
+    http<TrafficResp>(
       `/traffic?page=${page}&size=${size}` +
         (host ? `&host=${encodeURIComponent(host)}` : "") +
         (method && method !== "all" ? `&method=${encodeURIComponent(method)}` : "") +
@@ -1123,6 +1124,7 @@ export const api = {
         (opts.sort ? `&sort=${encodeURIComponent(opts.sort)}` : "") +
         (opts.order ? `&order=${encodeURIComponent(opts.order)}` : "") +
         (opts.company ? `&company=${opts.company}` : ""),
+      { signal: opts.signal },
     ),
   trafficExchange: (id: string) => get<TrafficDetail>(`/traffic/exchange?id=${encodeURIComponent(id)}`),
   // One page of a WebSocket/SSE exchange's messages, in order.
@@ -1220,7 +1222,7 @@ export const api = {
     URL.revokeObjectURL(objectUrl);
     return { exported, matched, truncated, truncatedReason };
   },
-  trafficHosts: () => get<{ hosts: TrafficHost[] }>(`/traffic/hosts`),
+  trafficHosts: (signal?: AbortSignal) => http<{ hosts: TrafficHost[] }>(`/traffic/hosts`, { signal }),
   trafficDeleteHost: (host: string) => del<{ deleted: number }>(`/traffic?host=${encodeURIComponent(host)}`),
   trafficDeleteHosts: (hosts: string[]) => del<{ deleted: number }>(`/traffic/hosts`, { hosts }),
   // Purges every exchange and compacts the index; `reclaimed` is the bytes of

@@ -39,3 +39,20 @@ test("traffic list and HAR export preserve the same task filter alongside other 
   await assert.rejects(api.trafficExportHAR({ taskId: "" }), (err) => err === stopped);
   assert.ok(requested.slice(2).every((url) => !url.searchParams.has("task_id")));
 });
+
+test("history and host reads forward the caller's cancellation signal", async (t) => {
+  const controller = new AbortController();
+  const requests = [];
+  t.mock.method(globalThis, "fetch", (url, init) => {
+    requests.push(new URL(url, "https://fixture.invalid").pathname);
+    assert.equal(init.signal, controller.signal);
+    return new Promise((_resolve, reject) => {
+      init.signal.addEventListener("abort", () => reject(init.signal.reason), { once: true });
+    });
+  });
+  const traffic = api.traffic(0, 50, "", "", "", { taskId: "42", signal: controller.signal });
+  const hosts = api.trafficHosts(controller.signal);
+  controller.abort();
+  await Promise.all([assert.rejects(traffic, { name: "AbortError" }), assert.rejects(hosts, { name: "AbortError" })]);
+  assert.deepEqual(requests, ["/api/traffic", "/api/traffic/hosts"]);
+});

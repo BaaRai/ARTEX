@@ -169,3 +169,57 @@ test("a rejected load releases its own pending request", async () => {
   await load();
   assert.equal(calls, 3);
 });
+
+test("a timed-out read aborts, releases its loader and ignores a late result", async () => {
+  let timerId = 0;
+  const timers = new Map();
+  const { createNonOverlappingLoader, loadWithDeadline } = moduleFor("polling", {
+    AbortController,
+    setTimeout(callback) {
+      const id = ++timerId;
+      timers.set(id, callback);
+      return id;
+    },
+    clearTimeout(id) {
+      timers.delete(id);
+    },
+  });
+  let calls = 0;
+  let firstSignal;
+  let finishLate;
+  const results = [];
+  let failures = 0;
+  const load = createNonOverlappingLoader(async () => {
+    try {
+      const result = await loadWithDeadline((signal) => {
+        calls++;
+        if (calls === 1) {
+          firstSignal = signal;
+          return new Promise((resolve) => {
+            finishLate = resolve;
+          });
+        }
+        return Promise.resolve("fresh");
+      }, 30_000);
+      results.push(result);
+    } catch {
+      failures++;
+    }
+  });
+  const pending = load();
+  await settle();
+  assert.equal(load(), pending);
+  assert.equal(calls, 1);
+  assert.equal(firstSignal.aborted, false);
+  assert.equal(timers.size, 1);
+  for (const callback of [...timers.values()]) callback();
+  await pending;
+  assert.equal(firstSignal.aborted, true);
+  assert.equal(failures, 1);
+  await load();
+  finishLate("old");
+  await settle();
+  assert.equal(calls, 2);
+  assert.deepEqual(results, ["fresh"]);
+  assert.equal(timers.size, 0);
+});

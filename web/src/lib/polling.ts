@@ -12,6 +12,21 @@ export function createNonOverlappingLoader(load: () => Promise<void>): () => Pro
   };
 }
 
+// Abort a stale read and settle its caller even if the network ignores abort.
+export function loadWithDeadline<T>(load: (signal: AbortSignal) => Promise<T>, timeoutMs: number): Promise<T> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(new Error("Request timed out"));
+    }, timeoutMs);
+  });
+  return Promise.race([Promise.resolve().then(() => load(controller.signal)), deadline]).finally(() => {
+    clearTimeout(timer);
+  });
+}
+
 // Background browser tabs must not keep downloading snapshots. A poll that
 // returns a promise completes before the next interval starts; focus refreshes
 // immediately, without creating a second request while one is still running.

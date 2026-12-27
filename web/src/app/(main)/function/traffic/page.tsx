@@ -49,7 +49,7 @@ import { useRecordHistory } from "@/hooks/use-record-history";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatBytes, formatShortDateTime } from "@/lib/format";
-import { createNonOverlappingLoader, setVisibleInterval } from "@/lib/polling";
+import { createNonOverlappingLoader, loadWithDeadline, setVisibleInterval } from "@/lib/polling";
 import { useStoredSortPreference } from "@/lib/sort-preference";
 import { httpStatusTone } from "@/lib/status";
 import type { TrafficExchange } from "@/lib/types";
@@ -86,6 +86,7 @@ function requestWithHost(raw: string, exchange: TrafficExchange): string {
 // single page, which would only ever list the methods on that page.
 const METHODS = ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"];
 const PAGE_SIZES = [25, 50, 100, 200];
+const TRAFFIC_READ_TIMEOUT_MS = 30_000;
 
 // Server-sortable columns. The list is sent to the backend verbatim as `sort`,
 // which whitelists these same names, so keep them in sync with traffic.Page.
@@ -189,20 +190,25 @@ export default function TrafficPage() {
     const loadTraffic = createNonOverlappingLoader(async () => {
       dispatch({ type: "trafficLoadStarted", taskId: applied.taskId });
       try {
-        const r = await api.traffic(page, size, applied.host, filters.method, applied.query, {
-          taskId: applied.taskId,
-          body: applied.body,
-          path: applied.path,
-          status: filters.status,
-          rewritten: filters.rewritten,
-          respMin: applied.respMin,
-          respMax: applied.respMax,
-          since,
-          until,
-          sort: sort.field,
-          order: sort.direction,
-          company: companyId,
-        });
+        const r = await loadWithDeadline(
+          (signal) =>
+            api.traffic(page, size, applied.host, filters.method, applied.query, {
+              taskId: applied.taskId,
+              body: applied.body,
+              path: applied.path,
+              status: filters.status,
+              rewritten: filters.rewritten,
+              respMin: applied.respMin,
+              respMax: applied.respMax,
+              since,
+              until,
+              sort: sort.field,
+              order: sort.direction,
+              company: companyId,
+              signal,
+            }),
+          TRAFFIC_READ_TIMEOUT_MS,
+        );
         if (alive) dispatch({ type: "trafficLoaded", traffic: r, taskId: applied.taskId });
       } catch {
         if (alive) dispatch({ type: "trafficLoadFailed", taskId: applied.taskId });
@@ -210,7 +216,7 @@ export default function TrafficPage() {
     });
     const loadHosts = createNonOverlappingLoader(async () => {
       try {
-        const r = await api.trafficHosts();
+        const r = await loadWithDeadline((signal) => api.trafficHosts(signal), TRAFFIC_READ_TIMEOUT_MS);
         if (alive) dispatch({ type: "hostsLoaded", hosts: r.hosts ?? [] });
       } catch {
         // Keep the last successful host list during transient refresh failures.
