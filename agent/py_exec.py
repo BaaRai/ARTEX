@@ -373,24 +373,40 @@ def client(opt, code):
             "code": code, "cwd": os.getcwd(), "who": opt["who"], "mark": mark,
             "env": {name: os.environ[name] for name in ENV if name in os.environ},
         }).encode() + b"\n")
-        sources, end = [read, conn], "timeout"
+        sources, end, drain_left = [read, conn], "timeout", None
         while output.status is None:
             left = deadline - time.monotonic()
-            if left <= 0 and conn in sources:
-                # Deadline expired while waiting on the interpreter: stop watching
-                # conn, but finish draining any output already buffered in read.
+            if left <= 0 and drain_left is None:
+                # Freeze the final drain strictly to bytes already buffered in
+                # the pipe at deadline expiry so late writes cannot be accepted.
                 sources = [read]
+                try:
+                    import fcntl, termios
+                    drain_left = struct.unpack(
+                        "i", fcntl.ioctl(read, termios.FIONREAD, b"\x00\x00\x00\x00")
+                    )[0]
+                except (ImportError, OSError):
+                    drain_left = 65536
+                if drain_left <= 0:
+                    break
             timeout = left if conn in sources else 0
             readable = select.select(sources, [], [], max(timeout, 0))[0]
             if conn in readable:
                 # The interpreter ended the request or is dead: all it wrote is in the pipe.
                 sources, end = [read], "died"
             if read in readable:
-                chunk = os.read(read, 65536)
+                limit = 65536 if drain_left is None else min(65536, drain_left)
+                if limit <= 0:
+                    break
+                chunk = os.read(read, limit)
                 if not chunk:
                     end = "died"
                     break
                 output.feed(chunk)
+                if drain_left is not None:
+                    drain_left -= len(chunk)
+                    if drain_left <= 0:
+                        break
             elif not readable:
                 break  # timed out or the pipe is empty
         if output.status is None:
