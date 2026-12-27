@@ -81,7 +81,7 @@ func renderWorkerCoverageFrontier(rep *db.CoverageFrontierReport, env dataEnvelo
 		fmt.Fprintf(&b, "\n\n[Seeded open coverage frontier cells (reference for record_coverage; open %d / total %d)]:\n",
 			rep.OpenCount, rep.TotalCount)
 	}
-	b.WriteString("Stay on your assigned intent. When calling record_coverage for any cell below, reuse its exact seeded surface, risk_area, vector, and actor verbatim instead of inventing custom variants. Cells marked [device] require runtime device/emulator evidence.\n")
+	b.WriteString("Stay on your assigned intent. When calling record_coverage for any cell below, reuse its exact seeded surface, risk_area, vector, and actor verbatim instead of inventing custom variants. A vector http:<method> is one HTTP method of the surface: a test of another method does not cover it. A cell closes only when evidence cites what shows the result: the traffic id of a recorded exchange with that surface and method, or an observed fact tied to recorded tool output (for reported, the finding). Cells marked [device] require runtime device/emulator evidence.\n")
 	b.WriteString(env.wrap(coverageFrontierField, strings.Join(lines, "\n")))
 	if rem := rep.OpenCount - len(rep.TopUncovered); rem > 0 {
 		fmt.Fprintf(&b, "\n- and %d more open frontier cells", rem)
@@ -162,19 +162,37 @@ func renderCoverageFrontierForDevice(rep *db.CoverageFrontierReport, wrapup bool
 	if rep.CandidatesOmitted {
 		fmt.Fprintf(&b, "\n(candidate enumeration stopped at the %d-cell cap; scope-declared candidates beyond the cap are not represented)", db.MaxFrontierCellsPerTask)
 	}
+	b.WriteString(renderCoverageEpoch(rep, hasDevice))
 	if len(rep.TopUncovered) == 0 {
 		return b.String()
 	}
 	lines := make([]string, 0, len(rep.TopUncovered))
 	for _, c := range rep.TopUncovered {
-		lines = append(lines, "- "+c.String())
+		line := "- " + c.String()
+		if c.Late {
+			line += " [late]"
+		}
+		lines = append(lines, line)
 	}
-	b.WriteString("\nTop uncovered blind spots (dispatch intents targeting these and record outcomes via record_coverage):\n")
+	b.WriteString("\nTop uncovered blind spots (dispatch intents targeting these and record outcomes via record_coverage; a cell closes only on cited recorded proof, and vector=http:<method> is one HTTP method):\n")
 	b.WriteString(env.wrap(coverageFrontierField, strings.Join(lines, "\n")))
 	if rem := rep.OpenCount - len(rep.TopUncovered); rem > 0 {
 		fmt.Fprintf(&b, "\n- and %d more uncovered cells", rem)
 	}
 	return b.String()
+}
+
+// renderCoverageEpoch says which open cells hold the task open. It is empty when
+// all of them do.
+func renderCoverageEpoch(rep *db.CoverageFrontierReport, hasDevice bool) string {
+	if rep.Epoch == 0 || rep.LateOpenCount == 0 {
+		return ""
+	}
+	text := fmt.Sprintf("\nCoverage epoch %d of at most %d is frozen: %d open cell(s) gate completion. %d open cell(s) marked [late] were found after that", rep.Epoch, rep.MaxEpochs, rep.BlockingOpenCountForDevice(hasDevice), rep.LateOpenCount)
+	if rep.Epoch < rep.MaxEpochs {
+		return text + ": they gate the next epoch, which starts once this one is covered."
+	}
+	return text + " and no longer gate completion: test them while the task runs, whatever stays open is reported as untested."
 }
 
 // coverageFrontierBlocker returns a non-empty refusal message when the task is
@@ -198,7 +216,7 @@ func (t *ToolSet) coverageFrontierBlocker() (string, error) {
 	}
 	preview := make([]string, 0, len(rep.TopUncovered))
 	for _, c := range rep.TopUncovered {
-		if c.RequiresDevice && !hasDevice {
+		if c.Late || c.RequiresDevice && !hasDevice {
 			continue
 		}
 		preview = append(preview, c.String())

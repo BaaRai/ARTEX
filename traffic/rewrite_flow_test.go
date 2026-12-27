@@ -491,8 +491,9 @@ func TestRewriteRequestErrorRedactedAndCleared(t *testing.T) {
 	}
 }
 
-// RequestError never switches the host of a rewritten request to passthrough,
-// records the rules' last error, and still does so for a request no rule changed.
+// RequestError never switches either a rewritten or an unrewritten host into
+// silent fail-open passthrough, and still records the rewritten rules' last
+// transport error.
 func TestRewriteRequestErrorKeepsInterception(t *testing.T) {
 	tr, _ := openTraffic(t)
 	s := tr.proxy.Addons[0].(*sink)
@@ -516,8 +517,8 @@ func TestRewriteRequestErrorKeepsInterception(t *testing.T) {
 	g := withID(newFlow("plain.example", "GET", "/", nil, nil), 2)
 	s.Request(g)
 	s.RequestError(g, protoErr)
-	if _, flagged := tr.pass.Load("plain.example"); !flagged {
-		t.Fatal("an unrewritten request no longer flags its host")
+	if _, flagged := tr.pass.Load("plain.example"); flagged {
+		t.Fatal("an unrewritten target error must not disable MITM interception")
 	}
 	if e, tb := tr.snaps.counts(); e != 0 || tb != 0 {
 		t.Fatalf("table holds %d entries, %d tombstones", e, tb)
@@ -1098,7 +1099,7 @@ func TestRewriteSensitiveValueNotInTrace(t *testing.T) {
 		if withKey {
 			k = sub
 		}
-		tr.SetRewriteRules(rules(t, k, nil, rewrite.Rule{ID: 6, Phase: rewrite.PhaseRequest,
+		tr.SetRewriteRules(rules(t, k, nil, rewrite.Rule{ID: 6, Phase: rewrite.PhaseRequest, Matchers: rewrite.Matchers{Host: "http://api.example.com"},
 			Actions: []rewrite.Action{{Type: rewrite.ActionSetHeader, Name: "Authorization", Value: secret, Sensitive: true}}}))
 		f := withID(newFlow("api.example.com", "GET", "/", nil, []byte("ok")), 1)
 		s.Request(f)

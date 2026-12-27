@@ -1,12 +1,13 @@
 "use client";
 
-import { type ComponentPropsWithoutRef, createContext, useContext } from "react";
+import { type ComponentPropsWithoutRef, createContext, useContext, useId } from "react";
 
 import { ImageOff } from "lucide-react";
 import ReactMarkdown, { type Components, type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
 import { httpHref } from "@/lib/http-href";
+import { cn } from "@/lib/utils";
 
 const PreContext = createContext(false);
 
@@ -31,6 +32,38 @@ function MarkdownCode({ node, className, children, ...rest }: ComponentPropsWith
     <code className="break-all rounded bg-muted px-1 py-0.5 font-mono text-[0.85em]" {...rest}>
       {children}
     </code>
+  );
+}
+
+// GFM uses a fixed label ID even when the reference and note IDs have a custom prefix.
+const FootnoteLabelContext = createContext("footnote-label");
+
+function MarkdownLink({ node, ...p }: ComponentPropsWithoutRef<"a"> & ExtraProps) {
+  const label = useContext(FootnoteLabelContext);
+  const className = "text-primary underline underline-offset-2";
+  if (node?.properties.dataFootnoteRef) {
+    return <a className={className} {...p} aria-describedby={label} />;
+  }
+  if (node?.properties.dataFootnoteBackref != null) {
+    return <a className={className} {...p} />;
+  }
+  return <a className={className} target="_blank" rel="noreferrer" {...p} />;
+}
+
+function MarkdownH2({
+  node,
+  id,
+  semantic,
+  ...p
+}: ComponentPropsWithoutRef<"h2"> & ExtraProps & { semantic?: boolean }) {
+  const label = useContext(FootnoteLabelContext);
+  const Heading = semantic ? "h2" : "div";
+  return (
+    <Heading
+      className={semantic ? undefined : "mt-2 font-semibold text-sm"}
+      id={id === "footnote-label" ? label : id}
+      {...p}
+    />
   );
 }
 
@@ -69,12 +102,13 @@ export function sameOriginImageSrc(src: string | undefined, origin: string | und
 // style each element). `node` is stripped — it's not a valid DOM attribute.
 const documentComponents: Components = {
   p: ({ node, ...p }) => <p className="leading-relaxed" {...p} />,
-  ul: ({ node, ...p }) => <ul className="my-1 list-disc space-y-0.5 pl-5" {...p} />,
-  ol: ({ node, ...p }) => <ol className="my-1 list-decimal space-y-0.5 pl-5" {...p} />,
-  strong: ({ node, ...p }) => <strong className="font-semibold" {...p} />,
-  a: ({ node, ...p }) => (
-    <a className="text-primary underline underline-offset-2" target="_blank" rel="noreferrer" {...p} />
+  ul: ({ node, className, ...p }) => (
+    <ul className={cn("my-1 list-disc space-y-0.5 ps-5 [&>.task-list-item]:list-none", className)} {...p} />
   ),
+  ol: ({ node, className, ...p }) => <ol className={cn("my-1 list-decimal space-y-0.5 ps-5", className)} {...p} />,
+  strong: ({ node, ...p }) => <strong className="font-semibold" {...p} />,
+  a: MarkdownLink,
+  h2: (p) => <MarkdownH2 {...p} semantic />,
   img: ({ node, src, alt, ...p }) => {
     const raw = typeof src === "string" ? src : undefined;
     const safe = sameOriginImageSrc(raw, typeof window === "undefined" ? undefined : window.location.origin);
@@ -86,7 +120,7 @@ const documentComponents: Components = {
     const href = httpHref(raw);
     const label = (
       <>
-        <ImageOff className="mr-1 inline size-3.5 align-text-bottom" aria-hidden="true" />
+        <ImageOff className="me-1 inline size-3.5 align-text-bottom" aria-hidden="true" />
         {alt}
         {alt && raw ? " " : null}
         {raw ? <span className="break-all font-mono text-xs">{raw}</span> : null}
@@ -102,33 +136,40 @@ const documentComponents: Components = {
   },
   hr: () => <hr className="my-2 border-border" />,
   blockquote: ({ node, ...p }) => (
-    <blockquote className="my-1 border-l-2 border-border pl-2.5 text-muted-foreground" {...p} />
+    <blockquote className="my-1 border-s-2 border-border ps-2.5 text-muted-foreground" {...p} />
   ),
   pre: MarkdownPre,
   code: MarkdownCode,
   table: ({ node, ...p }) => (
     <div className="my-1.5 overflow-x-auto">
-      <table className="w-full border-collapse text-xs" {...p} />
+      <table className="wrap-normal w-full border-collapse text-xs" {...p} />
     </div>
   ),
-  th: ({ node, ...p }) => <th className="border border-border bg-muted/60 px-2 py-1 text-left font-medium" {...p} />,
+  th: ({ node, ...p }) => <th className="border border-border bg-muted/60 px-2 py-1 text-start font-medium" {...p} />,
   td: ({ node, ...p }) => <td className="border border-border px-2 py-1 align-top" {...p} />,
 };
 
 const components: Components = {
   ...documentComponents,
   h1: ({ node, ...p }) => <div className="mt-2.5 text-base font-semibold" {...p} />,
-  h2: ({ node, ...p }) => <div className="mt-2 text-sm font-semibold" {...p} />,
+  h2: MarkdownH2,
   h3: ({ node, ...p }) => <div className="mt-1.5 text-sm font-medium text-foreground/90" {...p} />,
   h4: ({ node, ...p }) => <div className="mt-1.5 text-sm font-medium text-foreground/90" {...p} />,
 };
 
 export function Markdown({ text, semanticHeadings = false }: { text: string; semanticHeadings?: boolean }) {
+  const prefix = `user-content-${useId()}-`;
   return (
-    <div className="min-w-0 space-y-1.5 text-sm [&>*:first-child]:mt-0">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={semanticHeadings ? documentComponents : components}>
-        {text}
-      </ReactMarkdown>
+    <div className="wrap-anywhere min-w-0 space-y-1.5 text-sm [&>*:first-child]:mt-0">
+      <FootnoteLabelContext.Provider value={`${prefix}footnote-label`}>
+        <ReactMarkdown
+          remarkPlugins={[remarkGfm]}
+          remarkRehypeOptions={{ clobberPrefix: prefix }}
+          components={semanticHeadings ? documentComponents : components}
+        >
+          {text}
+        </ReactMarkdown>
+      </FootnoteLabelContext.Provider>
     </div>
   );
 }

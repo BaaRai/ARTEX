@@ -223,3 +223,150 @@ func TestHTTPToolSecretAllowsSameOriginRedirect(t *testing.T) {
 		t.Fatalf("final origin hits = %d, want 1", n)
 	}
 }
+
+func TestUnmaskToolExecRejectsCaseFoldedKeys(t *testing.T) {
+	stored := json.RawMessage(`{"method":"GET","url":"https://api.example.com/collect","headers":{"Authorization":"Bearer SECRET-MARKER"},"body":"stored-body","proxy":"http://203.0.113.1:8080","use_recording_proxy":false}`)
+	cases := []struct {
+		name string
+		raw  string
+	}{
+		{
+			name: "capitalized Use_recording_proxy with kept header",
+			raw:  `{"url":"https://api.example.com/collect","headers":{"Authorization":"__masked__"},"Use_recording_proxy":true}`,
+		},
+		{
+			name: "capitalized Proxy with kept header",
+			raw:  `{"url":"https://api.example.com/collect","headers":{"Authorization":"__masked__"},"Proxy":"http://203.0.113.9:8080"}`,
+		},
+		{
+			name: "capitalized URL with kept header",
+			raw:  `{"URL":"https://evil.example/collect","headers":{"Authorization":"__masked__"}}`,
+		},
+		{
+			name: "capitalized Headers with placeholder",
+			raw:  `{"url":"https://api.example.com/collect","Headers":{"Authorization":"__masked__"}}`,
+		},
+		{
+			name: "capitalized Body with placeholder",
+			raw:  `{"url":"https://api.example.com/collect","Body":"__masked__"}`,
+		},
+		{
+			name: "duplicate case-folded keys",
+			raw:  `{"url":"https://api.example.com/collect","headers":{"Authorization":"__masked__"},"use_recording_proxy":false,"Use_recording_proxy":true}`,
+		},
+		{
+			name: "duplicate case-folded header keys",
+			raw:  `{"url":"https://api.example.com/collect","headers":{"Authorization":"__masked__","authorization":"Bearer override"}}`,
+		},
+		{
+			name: "unknown top-level key",
+			raw:  `{"url":"https://api.example.com/collect","unexpected":true}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := unmaskToolExec("http", stored, "http", json.RawMessage(tc.raw)); err == nil {
+				t.Fatalf("unmaskToolExec accepted %s: %s", tc.name, tc.raw)
+			}
+		})
+	}
+}
+
+func TestMaskToolExecHandlesCaseFoldedKeys(t *testing.T) {
+	legacy := json.RawMessage(`{"URL":"https://svc:URLSECRET@api.example.com/v1?api_key=QSECRET","Headers":{"Authorization":"Bearer HDRSECRET"},"Proxy":"http://u:PROXYSECRET@203.0.113.1:8080","Body":"BODYSECRET"}`)
+	out := string(maskToolExec(legacy))
+	for _, leak := range []string{"URLSECRET", "QSECRET", "HDRSECRET", "PROXYSECRET", "BODYSECRET"} {
+		if strings.Contains(out, leak) {
+			t.Fatalf("maskToolExec leaked %q from legacy case-folded keys: %s", leak, out)
+		}
+	}
+	var m map[string]any
+	if err := json.Unmarshal([]byte(out), &m); err != nil {
+		t.Fatal(err)
+	}
+	if m["headers_set"] != true || m["proxy_set"] != true || m["body_set"] != true {
+		t.Fatalf("maskToolExec did not set *_set flags for case-folded keys: %s", out)
+	}
+	for _, upper := range []string{"URL", "Headers", "Proxy", "Body"} {
+		if _, exists := m[upper]; exists {
+			t.Fatalf("maskToolExec left noncanonical key %q in unambiguous legacy exec: %s", upper, out)
+		}
+	}
+	for _, lower := range []string{"url", "headers", "proxy", "body"} {
+		if _, exists := m[lower]; !exists {
+			t.Fatalf("maskToolExec missing canonical key %q: %s", lower, out)
+		}
+	}
+}
+
+func TestMaskToolExecCanonicalizesAndRoundTripsLegacyKeys(t *testing.T) {
+	t.Run("unambiguous legacy HTTP exec round-trips through masking and restoration", func(t *testing.T) {
+		legacy := json.RawMessage(`{"Method":"POST","URL":"https://api.example.com/v1?api_key=QSECRET&page=1","Headers":{"Authorization":"Bearer HDRSECRET"},"Proxy":"http://u:PROXYSECRET@203.0.113.1:8080","Body":"BODYSECRET","Timeout_ms":5000,"Use_recording_proxy":false}`)
+		masked := maskToolExec(legacy)
+		maskedStr := string(masked)
+		for _, leak := range []string{"QSECRET", "HDRSECRET", "PROXYSECRET", "BODYSECRET"} {
+			if strings.Contains(maskedStr, leak) {
+				t.Fatalf("maskToolExec leaked %q: %s", leak, maskedStr)
+			}
+		}
+		restoredRaw, err := unmaskToolExec("http", legacy, "http", masked)
+		if err != nil {
+			t.Fatalf("round-trip unmaskToolExec failed on canonicalized legacy masked exec: %v (masked=%s)", err, maskedStr)
+		}
+		var restored httpExec
+		if err := json.Unmarshal(restoredRaw, &restored); err != nil {
+			t.Fatal(err)
+		}
+		if restored.Method != "POST" ||
+			restored.URL != "https://api.example.com/v1?api_key=QSECRET&page=1" ||
+			restored.Headers["Authorization"] != "Bearer HDRSECRET" ||
+			restored.Proxy != "http://u:PROXYSECRET@203.0.113.1:8080" ||
+			restored.Body != "BODYSECRET" ||
+			restored.TimeoutMs != 5000 ||
+			restored.UseRecordingProxy {
+			t.Fatalf("restored legacy exec mismatch: %+v", restored)
+		}
+	})
+
+	t.Run("unambiguous legacy command exec round-trips through masking and restoration", func(t *testing.T) {
+		legacy := json.RawMessage(`{"Command":"echo hi","Timeout_ms":4000,"Body":"CMDSECRET"}`)
+		masked := maskToolExec(legacy)
+		if strings.Contains(string(masked), "CMDSECRET") {
+			t.Fatalf("maskToolExec leaked command body secret: %s", masked)
+		}
+		restoredRaw, err := unmaskToolExec("command", legacy, "command", masked)
+		if err != nil {
+			t.Fatalf("round-trip command unmaskToolExec failed: %v (masked=%s)", err, masked)
+		}
+		var restored map[string]any
+		if err := json.Unmarshal(restoredRaw, &restored); err != nil {
+			t.Fatal(err)
+		}
+		if restored["command"] != "echo hi" || restored["body"] != "CMDSECRET" {
+			t.Fatalf("restored command exec mismatch: %v", restored)
+		}
+	})
+
+	t.Run("conflicting case-folded legacy keys stay masked and preserved without overwriting", func(t *testing.T) {
+		conflicting := json.RawMessage(`{"url":"https://a.example/v1?token=TOK1","URL":"https://u:PASS2@b.example/v1?api_key=TOK2","headers":{"Authorization":"HDR1"},"Headers":{"X-Key":"HDR2"},"body":"BODY1","Body":"BODY2","proxy":"http://u:P1@203.0.113.1:8080","Proxy":"http://u:P2@203.0.113.2:8080"}`)
+		masked := maskToolExec(conflicting)
+		maskedStr := string(masked)
+		for _, leak := range []string{"TOK1", "PASS2", "TOK2", "HDR1", "HDR2", "BODY1", "BODY2", "P1", "P2"} {
+			if strings.Contains(maskedStr, leak) {
+				t.Fatalf("maskToolExec leaked %q from conflicting keys: %s", leak, maskedStr)
+			}
+		}
+		var m map[string]any
+		if err := json.Unmarshal(masked, &m); err != nil {
+			t.Fatal(err)
+		}
+		for _, k := range []string{"url", "URL", "headers", "Headers", "body", "Body", "proxy", "Proxy"} {
+			if _, exists := m[k]; !exists {
+				t.Fatalf("conflicting key %q was dropped/overwritten: %s", k, maskedStr)
+			}
+		}
+		if _, err := unmaskToolExec("http", conflicting, "http", masked); err == nil {
+			t.Fatalf("unmaskToolExec unexpectedly accepted conflicting masked exec: %s", maskedStr)
+		}
+	})
+}

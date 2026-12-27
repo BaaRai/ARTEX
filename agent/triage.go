@@ -301,10 +301,7 @@ func triageFirstLine(b []byte) string {
 	if i := strings.IndexByte(s, '\n'); i >= 0 {
 		s = s[:i]
 	}
-	if len(s) > 200 {
-		s = s[:200]
-	}
-	return s
+	return cutRunes(s, 200)
 }
 
 // --- wiring into report_finding ---
@@ -394,15 +391,18 @@ func withNodeID(ans DuplicateAnswer, existing []TriageCandidate) DuplicateAnswer
 	return ans
 }
 
-// triageCandidates reduces finding nodes to question candidates: nodes without a
-// finding row are skipped, the rest ranked by relevance to the candidate (see
-// triageRelevant) and capped. Findings inherited from a directly related task are
-// kept — the agent sees them in list_findings too — and marked so the model knows
-// they are not this task's own.
+// triageCandidates reduces finding nodes to question candidates: dismissed
+// findings (false_positive, duplicate, ignored — the statuses the deterministic
+// fingerprint path skips, #269) are excluded so the model cannot match a new
+// finding against one the operator already rejected; nodes without a finding row
+// are skipped, the rest ranked by relevance to the candidate (see triageRelevant)
+// and capped. Findings inherited from a directly related task are kept — the
+// agent sees them in list_findings too — and marked so the model knows they are
+// not this task's own.
 func triageCandidates(nodes []*db.Node, in db.RecordFindingInput) []TriageCandidate {
 	usable := make([]*db.Node, 0, len(nodes))
 	for _, n := range nodes {
-		if n != nil && n.FindingID > 0 {
+		if n != nil && n.FindingID > 0 && !findingTriageBlocksGoal(findingPayloadStatus(n)) {
 			usable = append(usable, n)
 		}
 	}

@@ -556,6 +556,9 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 			}
 			return
 		}
+		if r != nil {
+			ctx = agent.WithTrafficTaskID(ctx, "retest-"+strconv.FormatInt(c.ID, 10))
+		}
 		if r != nil && r.Status == "pending" {
 			defer func() {
 				if ctx.Err() != nil {
@@ -670,6 +673,9 @@ func (s *Server) readTriggerBehavior(agentKey string) triggerBehavior {
 func (s *Server) StartTriggeredRun(agentKey, title, message string, taskID int64, mergeable bool, taskDesc, taskGoal string) {
 	if s.m.pg == nil || s.chatAgentRef() == nil {
 		return
+	}
+	if agentKey == "reporter" && s.m.ctfTask(strconv.FormatInt(taskID, 10)) {
+		return // no automatic report in ctf mode; the reporter can still be asked by hand
 	}
 	cfg := s.readTriggerBehavior(agentKey) // DB read BEFORE the lock (never under queueMu)
 	// A conversation triggered by a gated task is gated (the flag only, never pins).

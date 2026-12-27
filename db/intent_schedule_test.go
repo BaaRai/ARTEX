@@ -25,6 +25,23 @@ func TestIntentScheduleValidation(t *testing.T) {
 	}
 }
 
+func TestIntentScheduleYearBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		input, want string
+		second      int64
+	}{
+		{"9999-12-31T23:59:59-01:00", "9999-12-31T23:59:59-01:00", 253402304399},
+		{"0000-01-01T00:00:00+01:00", "0000-01-01T00:00:00+01:00", -62167222800},
+		{"9999-12-31T22:59:59.5-01:00", "9999-12-31T23:59:59.5Z", 253402300800},
+		{"0000-01-01T01:00:00+01:00", "0000-01-01T00:00:00Z", -62167219200},
+	} {
+		got, err := normalizeIntentSchedule(map[string]any{"not_before": tc.input})
+		if err != nil || got["not_before"] != tc.want || got["not_before_unix"] != tc.second {
+			t.Errorf("normalize %s = %v, %v; want %s and %d", tc.input, got, err, tc.want, tc.second)
+		}
+	}
+}
+
 func TestDelayedIntentCannotBeClaimedOrStarveReadyWork(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {
@@ -82,5 +99,35 @@ func TestDelayedIntentCannotBeClaimedOrStarveReadyWork(t *testing.T) {
 	}
 	if fr, err = s.ReadyFrontier(20); err != nil || len(fr) != 0 {
 		t.Fatalf("malformed schedule %v %v", fr, err)
+	}
+}
+
+// Only an intent that can still run keeps a task with no open goal open.
+func TestHasActiveIntentByState(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	exp, err := d.CreateExploration("active intent states", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Exec(`DELETE FROM explorations WHERE id=$1`, exp)
+	s := d.Exploration(exp)
+	id, err := s.AddIntent(map[string]any{"summary": "probe"}, 1, nil, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for state, want := range map[string]bool{
+		"open": true, "running": true, "paused": true,
+		"done": false, "blocked": false, "exhausted": false, "stopped": false, StateIntentDeleted: false,
+	} {
+		if _, err := d.Exec(`UPDATE exploration_nodes SET state=$1 WHERE id=$2`, state, id); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := s.HasActiveIntent(); err != nil || got != want {
+			t.Errorf("state %s: active=%v err=%v, want %v", state, got, err, want)
+		}
 	}
 }

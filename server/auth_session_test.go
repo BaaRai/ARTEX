@@ -132,7 +132,7 @@ func (m *memSessions) CreateSession(id string, userID int64, exp time.Time, ua, 
 	return s, nil
 }
 
-func (m *memSessions) GetSession(id string) (*db.UserSession, error) {
+func (m *memSessions) GetSession(_ context.Context, id string) (*db.UserSession, error) {
 	m.mu.Lock()
 	m.gets++
 	if m.err != nil {
@@ -161,7 +161,7 @@ func (m *memSessions) counts() (gets, touches int) {
 	return m.gets, m.touches
 }
 
-func (m *memSessions) TouchSession(id string) (bool, error) {
+func (m *memSessions) TouchSession(_ context.Context, id string) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.touches++
@@ -201,7 +201,7 @@ func sessionTestServer(t *testing.T) (*Server, func() string) {
 		authVersionKey: fmt.Sprintf("test.password_version.%d", stamp),
 	}
 	t.Cleanup(func() {
-		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key IN ($1, $2, $3)`, s.authHashKey, s.authVersionKey, s.legacyRefusedKey())
+		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key IN ($1, $2, $3, $4)`, s.authHashKey, s.authVersionKey, s.legacyRefusedKey(), s.legacyCutoffKey())
 	})
 	t.Cleanup(clearArtexPassword(t, m))
 	s.setupToken = "setup-ok"
@@ -287,7 +287,7 @@ func TestLoginCreatesSessionRow(t *testing.T) {
 	tok := login()
 	jti := tokenJTI(t, s, tok)
 	claims, _ := parseSessionJWT(tok, s.jwtKey)
-	row, err := s.m.pg.GetSession(jti)
+	row, err := s.m.pg.GetSession(t.Context(), jti)
 	if err != nil || row == nil {
 		t.Fatalf("session row: %v, %v", row, err)
 	}
@@ -340,7 +340,7 @@ func TestLogoutRevokesSession(t *testing.T) {
 	if got := logoutStatus(s, tok); got != 204 {
 		t.Fatalf("logout: status %d, want 204", got)
 	}
-	if row, _ := s.m.pg.GetSession(tokenJTI(t, s, tok)); row == nil || row.RevokedAt == nil {
+	if row, _ := s.m.pg.GetSession(t.Context(), tokenJTI(t, s, tok)); row == nil || row.RevokedAt == nil {
 		t.Fatalf("row after logout = %+v, want revoked", row)
 	}
 	if got := protectedStatus(s, tok); got != 401 {
@@ -399,7 +399,7 @@ func TestPasswordChangeRevokesSessions(t *testing.T) {
 		t.Fatalf("change status=%d body=%s", w.Code, w.Body.String())
 	}
 	for _, x := range []string{tok, other} {
-		if row, _ := s.m.pg.GetSession(tokenJTI(t, s, x)); row == nil || row.RevokedAt == nil {
+		if row, _ := s.m.pg.GetSession(t.Context(), tokenJTI(t, s, x)); row == nil || row.RevokedAt == nil {
 			t.Errorf("row after password change = %+v, want revoked", row)
 		}
 		if got := protectedStatus(s, x); got != 401 {
@@ -436,8 +436,45 @@ func TestLoginRacingPasswordChangeGetsOldVersion(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || out.Token == "" {
 		t.Fatalf("login token: %v body=%s", err, w.Body.String())
 	}
-	if s.sessionOK(out.Token) {
+	if s.sessionOK(t.Context(), out.Token) {
 		t.Fatal("a login that matched the old password got a token valid after the change")
+	}
+}
+
+// The console gives up on a slow logout and signs out anyway. The session must
+// be revoked all the same: nobody will ask again.
+func TestLogoutRevokesAfterClientLeaves(t *testing.T) {
+	s, login := sessionTestServer(t)
+	tok := login()
+	tx, err := s.m.pg.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(`LOCK TABLE user_sessions IN ACCESS EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	ctx, leave := context.WithCancel(t.Context())
+	defer leave()
+	w := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.authLogout(w, requestWithToken("POST", "/api/auth/logout", tok).WithContext(ctx))
+	}()
+	waitForPGLockWaiter(t, s.m.pg, "%FROM user_sessions s JOIN users u%")
+	leave()
+	select {
+	case <-done:
+	case <-time.After(200 * time.Millisecond): // it still waits for the lock, as it should
+	}
+	_ = tx.Rollback()
+	<-done
+	if w.Code != 204 {
+		t.Errorf("logout status = %d, want 204", w.Code)
+	}
+	if s.sessionOK(t.Context(), tok) {
+		t.Error("the session is still accepted")
 	}
 }
 
@@ -455,7 +492,7 @@ func TestSessionStoreErrorFailsClosed(t *testing.T) {
 	if got := protectedStatus(s, tok); got != 503 {
 		t.Errorf("store error: status %d, want 503", got)
 	}
-	if s.sessionOK(tok) {
+	if s.sessionOK(t.Context(), tok) {
 		t.Error("sessionOK accepted a token while the store failed")
 	}
 	if got := logoutStatus(s, tok); got != 503 {
@@ -468,7 +505,7 @@ func TestSessionStoreErrorFailsClosed(t *testing.T) {
 		t.Errorf("login on store error: status %d, want 503", w.Code)
 	}
 	// No store at all: a jti token is rejected.
-	if (&Server{jwtKey: s.jwtKey}).sessionOK(tok) {
+	if (&Server{jwtKey: s.jwtKey}).sessionOK(t.Context(), tok) {
 		t.Error("sessionOK accepted a jti token without a session store")
 	}
 }
@@ -483,7 +520,7 @@ func TestSessionReadsAndTouchesLimited(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 5 {
-		if !s.sessionOK(tok) {
+		if !s.sessionOK(t.Context(), tok) {
 			t.Fatal("session rejected")
 		}
 	}
@@ -527,14 +564,14 @@ func TestSessionRevokedElsewhereSeenAfterRecheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !s.sessionOK(tok) {
+	if !s.sessionOK(t.Context(), tok) {
 		t.Fatal("session rejected")
 	}
 	if _, err := store.RevokeSession(tokenJTI(t, s, tok)); err != nil {
 		t.Fatal(err)
 	}
 	expireCacheEntries(s) // as if sessionRecheck had passed
-	if s.sessionOK(tok) {
+	if s.sessionOK(t.Context(), tok) {
 		t.Error("a session revoked by another process is still accepted after sessionRecheck")
 	}
 }
@@ -562,7 +599,7 @@ func TestLogoutDuringCheckNotCached(t *testing.T) {
 		t.Fatal(err)
 	}
 	jti := tokenJTI(t, s, tok)
-	if !s.sessionOK(tok) {
+	if !s.sessionOK(t.Context(), tok) {
 		t.Fatal("session rejected")
 	}
 	expireCacheEntries(s)
@@ -576,7 +613,7 @@ func TestLogoutDuringCheckNotCached(t *testing.T) {
 			s.sessCache.revoked(id)
 		})
 	}
-	s.sessionOK(tok) // may answer true: it read the row before the revocation
+	s.sessionOK(t.Context(), tok) // may answer true: it read the row before the revocation
 	store.onGet = nil
 	if _, touches := store.counts(); touches != 1 {
 		t.Fatalf("touches = %d, want 1: the second check must not touch", touches)
@@ -584,7 +621,7 @@ func TestLogoutDuringCheckNotCached(t *testing.T) {
 	if _, ok := s.sessCache.fresh(jti, artexUsername, time.Now()); ok {
 		t.Fatal("a session revoked during the check was cached")
 	}
-	if s.sessionOK(tok) {
+	if s.sessionOK(t.Context(), tok) {
 		t.Error("a session revoked during an earlier check is accepted")
 	}
 }
@@ -605,7 +642,7 @@ func TestSessionRevokedBeforeTouchRejected(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	if s.sessionOK(tok) {
+	if s.sessionOK(t.Context(), tok) {
 		t.Error("a session revoked between the read and the touch is accepted")
 	}
 	store.onGet = nil
@@ -690,7 +727,7 @@ func TestLegacyTokenShape(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := s.sessionOK(tok); got != c.ok {
+		if got := s.sessionOK(t.Context(), tok); got != c.ok {
 			t.Errorf("%s: accepted=%v, want %v", name, got, c.ok)
 		}
 	}
@@ -731,7 +768,7 @@ func TestInitCreatesSessionAndRevokesOldOnes(t *testing.T) {
 		setupToken:     "setup-ok",
 	}
 	t.Cleanup(func() {
-		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key=$1 OR key=$2`, s.authHashKey, s.authVersionKey)
+		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key IN ($1, $2, $3, $4)`, s.authHashKey, s.authVersionKey, s.legacyRefusedKey(), s.legacyCutoffKey())
 	})
 	t.Cleanup(clearArtexPassword(t, m))
 	w := httptest.NewRecorder()
@@ -745,13 +782,13 @@ func TestInitCreatesSessionAndRevokesOldOnes(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
 		t.Fatal(err)
 	}
-	if row, err := m.pg.GetSession(tokenJTI(t, s, out.Token)); err != nil || row == nil || !row.Active(time.Now()) {
+	if row, err := m.pg.GetSession(t.Context(), tokenJTI(t, s, out.Token)); err != nil || row == nil || !row.Active(time.Now()) {
 		t.Errorf("init session row = %+v, %v; want an active row", row, err)
 	}
 	if got := protectedStatus(s, out.Token); got != 200 {
 		t.Errorf("init token: status %d, want 200", got)
 	}
-	if row, _ := m.pg.GetSession(old); row == nil || row.RevokedAt == nil {
+	if row, _ := m.pg.GetSession(t.Context(), old); row == nil || row.RevokedAt == nil {
 		t.Errorf("session from before init = %+v, want revoked", row)
 	}
 }
@@ -778,7 +815,7 @@ func TestChangePasswordStoreErrorIs503(t *testing.T) {
 
 // An open log stream closes once its session is signed out.
 func TestStreamLogsStopsAfterLogout(t *testing.T) {
-	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: newMemSessions()}
+	s := &Server{ctx: t.Context(), jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: newMemSessions()}
 	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), artexUser(t, s), 0)
 	if err != nil {
 		t.Fatal(err)
@@ -872,18 +909,21 @@ func TestDisabledUserSessionRejected(t *testing.T) {
 }
 
 // Running the first-time setup again (the hash removed by hand) does not
-// restart the password version: a token bound to the earlier password, such
-// as a token from before session rows, which has no row to revoke, stays
-// rejected.
+// restart the password version, revokes sessions bound to the earlier
+// password, and keeps no-jti tokens refused.
 func TestSetupAgainKeepsVersionIncreasing(t *testing.T) {
-	s, _ := sessionTestServer(t)
+	s, login := sessionTestServer(t)
 	v1 := s.pwdVersion.Load()
-	old, err := signJWTVersion(s.jwtKey, v1)
+	oldSession := login()
+	if got := protectedStatus(s, oldSession); got != 200 {
+		t.Fatalf("session token before the reset: status %d", got)
+	}
+	oldLegacy, err := signJWTVersion(s.jwtKey, v1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := protectedStatus(s, old); got != 200 {
-		t.Fatalf("legacy token before the reset: status %d", got)
+	if got := protectedStatus(s, oldLegacy); got != 401 {
+		t.Fatalf("fresh install must refuse no-jti token: status %d, want 401", got)
 	}
 	if _, err := s.m.pg.Exec(`UPDATE users SET password_hash=NULL WHERE lower(username)=lower($1)`, artexUsername); err != nil {
 		t.Fatal(err)
@@ -897,7 +937,10 @@ func TestSetupAgainKeepsVersionIncreasing(t *testing.T) {
 	if v2 := s.pwdVersion.Load(); v2 <= v1 {
 		t.Errorf("version after second setup = %d, want more than %d", v2, v1)
 	}
-	if got := protectedStatus(s, old); got != 401 {
+	if got := protectedStatus(s, oldSession); got != 401 {
+		t.Errorf("session token after the second setup: status %d, want 401", got)
+	}
+	if got := protectedStatus(s, oldLegacy); got != 401 {
 		t.Errorf("legacy token after the second setup: status %d, want 401", got)
 	}
 }
@@ -964,9 +1007,7 @@ func TestStreamActivityStopsAfterLogout(t *testing.T) {
 	if id, err := strconv.ParseInt(task.ID, 10, 64); err == nil {
 		t.Cleanup(func() { _ = m.pg.DeleteTask(id) })
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: newMemSessions()}
+	s := &Server{m: m, engine: NewEngine(m), ctx: t.Context(), jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: newMemSessions()}
 	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), artexUser(t, s), 0)
 	if err != nil {
 		t.Fatal(err)
@@ -1042,10 +1083,10 @@ func TestLoginChecksUsersRow(t *testing.T) {
 		}
 		tok := tokenOf(t, w)
 		claims, _ := parseSessionJWT(tok, s.jwtKey)
-		if claims.Subject != "Alice" || !s.sessionOK(tok) {
-			t.Errorf("login as %q: sub=%q accepted=%v, want the stored name Alice", name, claims.Subject, s.sessionOK(tok))
+		if claims.Subject != "Alice" || !s.sessionOK(t.Context(), tok) {
+			t.Errorf("login as %q: sub=%q accepted=%v, want the stored name Alice", name, claims.Subject, s.sessionOK(t.Context(), tok))
 		}
-		if row, _ := store.GetSession(claims.ID); row == nil || row.UserID != alice.ID {
+		if row, _ := store.GetSession(t.Context(), claims.ID); row == nil || row.UserID != alice.ID {
 			t.Errorf("login as %q: session row %+v, want user %d", name, row, alice.ID)
 		}
 	}
@@ -1166,7 +1207,7 @@ func TestLegacyTokenNeedsEnabledArtex(t *testing.T) {
 		authHashKey:    fmt.Sprintf("test.password_hash.%d", stamp),
 		authVersionKey: fmt.Sprintf("test.password_version.%d", stamp)}
 	t.Cleanup(func() {
-		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key=$1`, s.authVersionKey)
+		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key IN ($1, $2, $3, $4)`, s.authHashKey, s.authVersionKey, s.legacyRefusedKey(), s.legacyCutoffKey())
 		_, _ = m.pg.Exec(`UPDATE users SET disabled_at=NULL, username=$2 WHERE id=$1`, artex.ID, artex.Username)
 	})
 	tok, err := signJWT(s.jwtKey)
@@ -1235,7 +1276,7 @@ func TestUpgradeMovesPasswordFromSetting(t *testing.T) {
 		authVersionKey: fmt.Sprintf("test.password_version.%d", stamp),
 	}
 	t.Cleanup(func() {
-		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key=$1 OR key=$2`, s.authHashKey, s.authVersionKey)
+		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key IN ($1, $2, $3, $4)`, s.authHashKey, s.authVersionKey, s.legacyRefusedKey(), s.legacyCutoffKey())
 	})
 	hash := func(pw string) string {
 		h, err := bcrypt.GenerateFromPassword([]byte(pw), bcrypt.MinCost)
@@ -1438,7 +1479,7 @@ func TestEmptyHashCountsAsNoPassword(t *testing.T) {
 		authHashKey:    fmt.Sprintf("test.password_hash.%d", stamp),
 		authVersionKey: fmt.Sprintf("test.password_version.%d", stamp)}
 	t.Cleanup(func() {
-		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key=$1 OR key=$2`, s.authHashKey, s.authVersionKey)
+		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key IN ($1, $2, $3, $4)`, s.authHashKey, s.authVersionKey, s.legacyRefusedKey(), s.legacyCutoffKey())
 	})
 	if _, err := m.pg.Exec(`UPDATE users SET password_hash='' WHERE lower(username)=lower($1)`, artexUsername); err != nil {
 		t.Fatal(err)
@@ -1515,8 +1556,8 @@ func TestRollbackSetupKeepsKilledTokensDead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := protectedStatus(s, legacy); got != 200 {
-		t.Fatalf("legacy token at version 1: status %d", got)
+	if got := protectedStatus(s, legacy); got != 401 {
+		t.Fatalf("fresh install must refuse no-jti token at version 1: status %d, want 401", got)
 	}
 	r := httptest.NewRequest("POST", "/api/auth/change-password", strings.NewReader(`{"old_password":"correct-horse-1","new_password":"after-leak-pass-1"}`))
 	r.Header.Set("Authorization", "Bearer "+login())
@@ -1568,8 +1609,8 @@ func TestRollbackSetupRefusesTokensFromBefore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := protectedStatus(s, legacy2); got != 200 {
-		t.Fatalf("legacy token at version 2: status %d", got)
+	if got := protectedStatus(s, legacy2); got != 401 {
+		t.Fatalf("no-jti token after password rotation must be refused: status %d, want 401", got)
 	}
 	change(tokenOf(t, loginAs(s, artexUsername, "second-pass-12")), "second-pass-12", "third-pass-123") // version 3
 	if got := protectedStatus(s, legacy2); got != 401 {

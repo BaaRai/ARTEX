@@ -53,7 +53,7 @@ func evidenceFixture(t *testing.T) (*Store, db.RecordFindingInput, string) {
 	return store, in, dir
 }
 
-func seedExchange(t *testing.T, s *Store, id string, body []byte, spill bool) {
+func seedExchange(t *testing.T, s *Store, taskID int64, id string, body []byte, spill bool) {
 	t.Helper()
 	var blob any
 	inline := body
@@ -70,7 +70,11 @@ func seedExchange(t *testing.T, s *Store, id string, body []byte, spill bool) {
 		}
 		inline = []byte("TRUNCATED PREVIEW")
 	}
-	_, err := s.Traffic.DB().Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path) VALUES(?,?,'fixture.local','POST','/test',?,200,'application/octet-stream',2,?,'')`, id, time.Now().Unix(), "https://fixture.local/"+id, len(body))
+	task := ""
+	if taskID > 0 {
+		task = fmt.Sprint(taskID)
+	}
+	_, err := s.Traffic.DB().Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,task_id) VALUES(?,?,'fixture.local','POST','/test',?,200,'application/octet-stream',2,?,'',?)`, id, time.Now().Unix(), "https://fixture.local/"+id, len(body), task)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +89,7 @@ func TestEvidenceBindingLifecycle(t *testing.T) {
 	ctx := context.Background()
 	large := bytes.Repeat([]byte{0, 1, 2, 255, 'a', 'b'}, 180000)
 	for i := 0; i < 3; i++ {
-		seedExchange(t, s, fmt.Sprint(i), large, i == 2)
+		seedExchange(t, s, in.TaskID, fmt.Sprint(i), large, i == 2)
 	}
 	refs := []db.TrafficRef{{TrafficID: "0", Role: "baseline", Note: "normal"}, {TrafficID: "1", Role: "proof", Note: "proof"}, {TrafficID: "2", Role: "verification", Note: "binary"}}
 	r, err := s.Record(ctx, in, refs)
@@ -176,10 +180,133 @@ func TestEvidenceBindingLifecycle(t *testing.T) {
 	}
 }
 
+func TestEvidenceManualBindAllowsUnownedButNotForeign(t *testing.T) {
+	s, in, _ := evidenceFixture(t)
+	ctx := context.Background()
+	seedExchange(t, s, 0, "unowned", []byte("unowned body"), false)
+	seedExchange(t, s, in.TaskID+1, "foreign", []byte("foreign body"), false)
+	f, err := s.Record(ctx, in, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.BindAllowUnowned(ctx, f.FindingID, []db.TrafficRef{{TrafficID: "unowned", Role: "proof"}}); err != nil {
+		t.Fatalf("manual unowned bind: %v", err)
+	}
+	if _, err := s.BindAllowUnowned(ctx, f.FindingID, []db.TrafficRef{{TrafficID: "foreign", Role: "proof"}}); err == nil || !strings.Contains(err.Error(), "does not belong to this task") {
+		t.Fatalf("manual foreign bind = %v, want ownership refusal", err)
+	}
+	if _, err := s.Bind(ctx, f.FindingID, []db.TrafficRef{{TrafficID: "unowned", Role: "proof"}}); err == nil || !strings.Contains(err.Error(), "does not belong to this task") {
+		t.Fatalf("strict unowned bind = %v, want ownership refusal", err)
+	}
+}
+
+// BindForTask serves a caller that acts for one task: it adds this task's
+// exchanges to this task's finding, once, and refuses a finding of another task
+// whatever the exchange.
+func TestEvidenceBindForTaskRefusesAnotherTasksFinding(t *testing.T) {
+	s, in, _ := evidenceFixture(t)
+	ctx := context.Background()
+	seedExchange(t, s, in.TaskID, "mine", []byte("my body"), false)
+	seedExchange(t, s, in.TaskID+1, "foreign", []byte("foreign body"), false)
+	f, err := s.Record(ctx, in, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := []db.TrafficRef{{TrafficID: "mine", Role: "proof"}}
+	for i := 0; i < 2; i++ {
+		list, err := s.BindForTask(ctx, in.TaskID, f.FindingID, ref)
+		if err != nil || len(list.Bindings) != 1 {
+			t.Fatalf("bind %d for the owning task: %+v, %v, want one binding", i, list, err)
+		}
+	}
+	if _, err := s.BindForTask(ctx, in.TaskID+1, f.FindingID, ref); !errors.Is(err, errFindingOfAnotherTask) {
+		t.Fatalf("bind for another task = %v, want the ownership refusal", err)
+	}
+	if _, err := s.BindForTask(ctx, in.TaskID, f.FindingID, []db.TrafficRef{{TrafficID: "foreign", Role: "proof"}}); err == nil || !strings.Contains(err.Error(), "does not belong to this task") {
+		t.Fatalf("bind of a foreign exchange = %v, want the exchange refusal", err)
+	}
+	if _, err := s.BindForTask(ctx, 0, f.FindingID, ref); err == nil {
+		t.Fatal("bind without a task was accepted")
+	}
+	list, err := s.DB.GetFindingTraffic(ctx, f.FindingID)
+	if err != nil || len(list.Bindings) != 1 {
+		t.Fatalf("bindings after the refusals: %+v, %v, want the one of the owning task", list, err)
+	}
+}
+
+func TestEvidenceManualBindUnassignedFinding(t *testing.T) {
+	s, in, _ := evidenceFixture(t)
+	ctx := context.Background()
+	seedExchange(t, s, 0, "unowned", []byte("unowned body"), false)
+	seedExchange(t, s, 0, "incomplete", []byte("partial body"), false)
+	if _, err := s.Traffic.DB().Exec(`UPDATE exchanges SET incomplete=1 WHERE id='incomplete'`); err != nil {
+		t.Fatal(err)
+	}
+	seedExchange(t, s, in.TaskID, "owned", []byte("task-owned body"), false)
+
+	unassignedID, err := s.DB.AddFinding(0, 0, "TEST", "Unassigned finding", "low", "manual finding", "", "operator", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = s.DB.DeleteFinding(unassignedID) })
+
+	if _, err := s.Bind(ctx, unassignedID, []db.TrafficRef{{TrafficID: "unowned", Role: "proof"}}); err == nil || !strings.Contains(err.Error(), "finding has no owning task") {
+		t.Fatalf("strict bind on unassigned finding = %v, want owning task refusal", err)
+	}
+	if _, err := s.BindAllowUnowned(ctx, unassignedID, []db.TrafficRef{{TrafficID: "owned", Role: "proof"}}); err == nil || !strings.Contains(err.Error(), "does not belong to this task") {
+		t.Fatalf("manual bind of task-owned exchange to unassigned finding = %v, want ownership refusal", err)
+	}
+	if _, err := s.BindAllowUnowned(ctx, unassignedID, []db.TrafficRef{{TrafficID: "incomplete", Role: "proof"}}); err == nil || !strings.Contains(err.Error(), "does not belong to this task") {
+		t.Fatalf("manual bind of incomplete unowned exchange = %v, want ownership refusal", err)
+	}
+	got, err := s.BindAllowUnowned(ctx, unassignedID, []db.TrafficRef{{TrafficID: "unowned", Role: "proof"}})
+	if err != nil {
+		t.Fatalf("manual bind of unowned exchange to unassigned finding: %v", err)
+	}
+	if len(got.Bindings) != 1 || got.Bindings[0].Snapshot.SourceTrafficID != "unowned" {
+		t.Fatalf("bindings = %+v, want single unowned binding", got.Bindings)
+	}
+}
+
+func TestEvidencePrepareUnassignedOwnershipRules(t *testing.T) {
+	dir := t.TempDir()
+	tr, err := traffic.Open(filepath.Join(dir, "traffic"), ":0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tr.Close() })
+	s := New(nil, tr, filepath.Join(dir, "evidence"))
+	ctx := context.Background()
+
+	seedExchange(t, s, 0, "unowned", []byte("unowned body"), false)
+	seedExchange(t, s, 0, "incomplete", []byte("partial body"), false)
+	if _, err := s.Traffic.DB().Exec(`UPDATE exchanges SET incomplete=1 WHERE id='incomplete'`); err != nil {
+		t.Fatal(err)
+	}
+	seedExchange(t, s, 42, "owned", []byte("task-owned body"), false)
+
+	if _, err := s.prepare(ctx, 0, []db.TrafficRef{{TrafficID: "unowned", Role: "proof"}}, false); err == nil || !strings.Contains(err.Error(), "requires a task owner") {
+		t.Fatalf("strict prepare with taskID=0 = %v, want task owner refusal", err)
+	}
+	if _, err := s.prepare(ctx, 0, []db.TrafficRef{{TrafficID: "owned", Role: "proof"}}, true); err == nil || !strings.Contains(err.Error(), "does not belong to this task") {
+		t.Fatalf("allowUnowned prepare with taskID=0 and task-owned exchange = %v, want ownership refusal", err)
+	}
+	if _, err := s.prepare(ctx, 0, []db.TrafficRef{{TrafficID: "incomplete", Role: "proof"}}, true); err == nil || !strings.Contains(err.Error(), "does not belong to this task") {
+		t.Fatalf("allowUnowned prepare with taskID=0 and incomplete exchange = %v, want ownership refusal", err)
+	}
+	prepared, err := s.prepare(ctx, 0, []db.TrafficRef{{TrafficID: "unowned", Role: "proof"}}, true)
+	if err != nil {
+		t.Fatalf("allowUnowned prepare with taskID=0 and unowned exchange: %v", err)
+	}
+	if len(prepared) != 1 || prepared[0].Snapshot.SourceTrafficID != "unowned" {
+		t.Fatalf("prepared = %+v, want single unowned snapshot", prepared)
+	}
+}
+
 func TestEvidenceAtomicFailuresAndLegacy(t *testing.T) {
 	s, in, dir := evidenceFixture(t)
 	ctx := context.Background()
-	seedExchange(t, s, "valid", []byte("OK"), false)
+	seedExchange(t, s, in.TaskID, "valid", []byte("OK"), false)
 	counts := func() (findings, nodes int) {
 		s.DB.QueryRow(`SELECT count(*) FROM findings WHERE task_id=$1`, in.TaskID).Scan(&findings)
 		s.DB.QueryRow(`SELECT count(*) FROM exploration_nodes WHERE exploration_id=$1 AND kind='finding'`, in.ExplorationID).Scan(&nodes)
@@ -192,7 +319,7 @@ func TestEvidenceAtomicFailuresAndLegacy(t *testing.T) {
 			local := *s
 			switch kind {
 			case "missing_body":
-				seedExchange(t, s, "broken", []byte("more than preview"), false)
+				seedExchange(t, s, in.TaskID, "broken", []byte("more than preview"), false)
 				s.Traffic.DB().Exec(`UPDATE exchange_bodies SET resp_body=? WHERE id='broken'`, []byte("x"))
 				refs = []db.TrafficRef{{TrafficID: "valid"}, {TrafficID: "broken"}}
 			case "disk_failure":
@@ -217,7 +344,7 @@ func TestEvidenceAtomicFailuresAndLegacy(t *testing.T) {
 	os.MkdirAll(legacy, 0o700)
 	os.WriteFile(filepath.Join(legacy, "request.http"), []byte("GET / HTTP/1.1\nHost: old.local\n"), 0o600)
 	os.WriteFile(filepath.Join(legacy, "response.http"), []byte("HTTP 200\n\nlegacy body"), 0o600)
-	_, err := s.Traffic.DB().Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path) VALUES('old',1,'old.local','GET','/','http://old.local/',200,'text/plain',0,11,'legacy')`)
+	_, err := s.Traffic.DB().Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,task_id) VALUES('old',1,'old.local','GET','/','http://old.local/',200,'text/plain',0,11,'legacy',?)`, fmt.Sprint(in.TaskID))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,7 +359,7 @@ func TestEvidenceAtomicFailuresAndLegacy(t *testing.T) {
 func TestEvidenceConcurrentBindAndDelete(t *testing.T) {
 	s, in, _ := evidenceFixture(t)
 	ctx := context.Background()
-	seedExchange(t, s, "race", bytes.Repeat([]byte("large"), 90000), true)
+	seedExchange(t, s, in.TaskID, "race", bytes.Repeat([]byte("large"), 90000), true)
 	r, err := s.Record(ctx, in, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -281,7 +408,7 @@ func TestEvidenceConcurrentBindAndDelete(t *testing.T) {
 func TestEvidenceGCGraceAndActiveRestore(t *testing.T) {
 	s, in, _ := evidenceFixture(t)
 	ctx := context.Background()
-	seedExchange(t, s, "gc", []byte("unique unreferenced gc body"), false)
+	seedExchange(t, s, in.TaskID, "gc", []byte("unique unreferenced gc body"), false)
 	f, err := s.Record(ctx, in, []db.TrafficRef{{TrafficID: "gc"}})
 	if err != nil {
 		t.Fatal(err)
@@ -441,6 +568,9 @@ func TestEvidenceBindingRewrittenExchange(t *testing.T) {
 	}
 	rewrittenID := exchangeID("/rewritten")
 	plainID := exchangeID("/plain")
+	if _, err := tr.DB().Exec(`UPDATE exchanges SET task_id=? WHERE id IN (?,?)`, task.ID, rewrittenID, plainID); err != nil {
+		t.Fatal(err)
+	}
 
 	store := New(pg, tr, filepath.Join(dir, "evidence"))
 	in := db.RecordFindingInput{
@@ -483,7 +613,94 @@ func TestEvidenceBindingRewrittenExchange(t *testing.T) {
 	if _, err := tr.DB().Exec(`DROP TABLE exchange_rewrites`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.prepare(ctx, []db.TrafficRef{{TrafficID: plainID, Role: "proof"}}); err == nil || !strings.Contains(err.Error(), "rewrite provenance") {
+	if _, err := store.prepare(ctx, in.TaskID, []db.TrafficRef{{TrafficID: plainID, Role: "proof"}}); err == nil || !strings.Contains(err.Error(), "rewrite provenance") {
 		t.Fatalf("prepare with broken exchange_rewrites = %v, want rewrite provenance error", err)
+	}
+}
+
+func TestCopySnapshotsStagesAtomicallyAndVerifiesExisting(t *testing.T) {
+	src := &Store{Dir: t.TempDir()}
+	reqBody := []byte("GET / HTTP/1.1\r\nHost: example.test\r\n\r\n")
+	respBody := []byte("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+	reqSum := sha256.Sum256(reqBody)
+	respSum := sha256.Sum256(respBody)
+	snap := db.TrafficEvidenceSnapshot{
+		ReqHash:  hex.EncodeToString(reqSum[:]),
+		ReqLen:   int64(len(reqBody)),
+		RespHash: hex.EncodeToString(respSum[:]),
+		RespLen:  int64(len(respBody)),
+	}
+	for _, item := range []struct {
+		hash string
+		body []byte
+	}{
+		{snap.ReqHash, reqBody},
+		{snap.RespHash, respBody},
+	} {
+		p, err := hashPath(src.Dir, item.hash)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, item.body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dest := t.TempDir()
+	if err := src.copySnapshots([]db.TrafficEvidenceSnapshot{snap}, dest); err != nil {
+		t.Fatalf("copySnapshots: %v", err)
+	}
+	// No staging temp files should remain after rename.
+	reqTarget, err := hashPath(dest, snap.ReqHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(filepath.Dir(reqTarget))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".copy-") {
+			t.Fatalf("leftover staging file: %s", e.Name())
+		}
+	}
+	// Repeating copySnapshots verifies existing targets cleanly.
+	if err := src.copySnapshots([]db.TrafficEvidenceSnapshot{snap}, dest); err != nil {
+		t.Fatalf("idempotent copySnapshots: %v", err)
+	}
+	// A corrupted existing target must be rejected.
+	if err := os.WriteFile(reqTarget, []byte("corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := src.copySnapshots([]db.TrafficEvidenceSnapshot{snap}, dest); err == nil {
+		t.Fatalf("expected error for corrupted existing target, got nil")
+	}
+}
+
+func TestCopySnapshotsCleansUpTempFileOnIncompleteCopy(t *testing.T) {
+	partialBody := []byte("GET / HTTP/1.1\r\n")
+	sum := sha256.Sum256(partialBody)
+	dest := t.TempDir()
+	reqTarget, err := hashPath(dest, hex.EncodeToString(sum[:]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = copySnapshotBody(bytes.NewReader(partialBody), reqTarget, int64(len(partialBody)+16))
+	if err == nil || !strings.Contains(err.Error(), "incomplete snapshot copy") {
+		t.Fatalf("copySnapshotBody err = %v, want incomplete snapshot copy error", err)
+	}
+	if _, err := os.Stat(reqTarget); !os.IsNotExist(err) {
+		t.Fatalf("target file should not exist after failed copy, stat err = %v", err)
+	}
+	entries, err := os.ReadDir(filepath.Dir(reqTarget))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".copy-") {
+			t.Fatalf("leftover staging file after failed copy: %s", e.Name())
+		}
 	}
 }

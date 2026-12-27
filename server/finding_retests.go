@@ -88,32 +88,8 @@ func (s *Server) startFindingRetest(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "finding not found")
 		return
 	}
-	a, err := pg.GetAgentByKey(db.FindingRetestAgentKey)
-	if err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
-	if a == nil || !a.Enabled {
-		writeErr(w, 409, "the vulnerability retest agent does not exist or is not enabled; configure retester under Agent management")
-		return
-	}
-	for _, key := range []string{"get_finding_retest_context", "record_finding_retest_result"} {
-		t, err := pg.GetTool(key)
-		if err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		if t == nil || !t.Enabled || !slices.Contains(t.Agents, a.Key) {
-			writeErr(w, 409, "enable and bind the tool for the retest agent: "+key)
-			return
-		}
-	}
-	if s.resolveChatAgent(&db.Conversation{AgentKey: a.Key}) == nil {
-		writeErr(w, 503, s.chatUnavailableReason())
-		return
-	}
-	if s.ctx.Err() != nil {
-		writeErr(w, 503, "server is shutting down")
+	if code, reason := s.retestUnavailable(); code != 0 {
+		writeErr(w, code, reason)
 		return
 	}
 	retest, conv, created, err := pg.CreateFindingRetest(r.Context(), id, req.Notes)
@@ -137,6 +113,35 @@ func (s *Server) startFindingRetest(w http.ResponseWriter, r *http.Request) {
 		code = http.StatusAccepted
 	}
 	writeJSON(w, code, map[string]any{"retest": retest, "created": created})
+}
+
+// retestUnavailable returns why no retest can start now, as an HTTP status and
+// its message, or 0.
+func (s *Server) retestUnavailable() (int, string) {
+	pg := s.m.pg
+	a, err := pg.GetAgentByKey(db.FindingRetestAgentKey)
+	if err != nil {
+		return 500, err.Error()
+	}
+	if a == nil || !a.Enabled {
+		return 409, "the vulnerability retest agent does not exist or is not enabled; configure retester under Agent management"
+	}
+	for _, key := range []string{"get_finding_retest_context", "record_finding_retest_result"} {
+		t, err := pg.GetTool(key)
+		if err != nil {
+			return 500, err.Error()
+		}
+		if t == nil || !t.Enabled || !slices.Contains(t.Agents, a.Key) {
+			return 409, "enable and bind the tool for the retest agent: " + key
+		}
+	}
+	if s.resolveChatAgent(&db.Conversation{AgentKey: a.Key}) == nil {
+		return 503, s.chatUnavailableReason()
+	}
+	if s.ctx.Err() != nil {
+		return 503, "server is shutting down"
+	}
+	return 0, ""
 }
 
 // Both tools derive the finding from server-owned conversation context. Tool
@@ -165,14 +170,17 @@ func (s *Server) findingRetestTools() []actool.CoreTool {
 						}
 					}
 				}
+				if room := r.CleanRoom(); room != nil && r.Active() {
+					return s.cleanRoomContext(ctx, r, *room, constraints)
+				}
 				return jsonResult(map[string]any{"retest": r, "current_constraints": constraints})
 			}),
-		wrTool("record_finding_retest_result", "Save the single conclusion for the current retest session; the original vulnerability evidence and report stay unchanged. When the session ends successfully with a fixed verdict, the system automatically sets the vulnerability status to Fixed; other verdicts keep the original status. Evidence from this actual check is required; when it cannot be confirmed, state the blocking reason. Include negative_control for reproduced and fixed verdicts to record the equivalent benign/baseline check.",
+		wrTool("record_finding_retest_result", "Save the single conclusion for the current retest session; the original vulnerability evidence and report stay unchanged. When the session ends successfully with a fixed verdict, the system automatically sets the vulnerability status to Fixed; other verdicts keep the original status. Evidence from this actual check is required; when it cannot be confirmed, state the blocking reason. negative_control is required for reproduced and fixed verdicts: record the equivalent benign/baseline check; without one the result is rejected, so use inconclusive when no control could be run.",
 			objSchema(map[string]any{
 				"verdict":          map[string]any{"type": "string", "enum": []string{"reproduced", "fixed", "inconclusive"}},
 				"summary":          strParam("summary of this retest conclusion"),
 				"evidence":         strParam("Markdown: actual steps, observations, comparisons, and basis for the conclusion of this run; if unconfirmable, list what was checked and the blocking reason"),
-				"negative_control": strParam("optional (recommended for reproduced/fixed): exact equivalent benign/control request or command and its observed output distinguishing the vulnerability from a generic error or static response (max 4000 chars)"),
+				"negative_control": strParam("required for reproduced and fixed, optional for inconclusive: exact equivalent benign/control request or command and its observed output distinguishing the vulnerability from a generic error or static response (max 4000 chars)"),
 			}, "verdict", "summary", "evidence"), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 				var a struct {
 					Verdict         string `json:"verdict"`
@@ -186,21 +194,16 @@ func (s *Server) findingRetestTools() []actool.CoreTool {
 				if strings.TrimSpace(a.Evidence) == "" {
 					return actool.Errorf("evidence is required"), nil
 				}
-				neg := strings.TrimSpace(a.NegativeControl)
-				if len([]rune(neg)) > 4000 {
-					return actool.Errorf("negative_control exceeds maximum length of 4000 characters"), nil
+				if a.Verdict == "fixed" && cleanRoomFrom(ctx) != nil {
+					return actool.Errorf("a clean-room session records reproduced or inconclusive: one failed attempt does not show a fix"), nil
 				}
-				evidence := a.Evidence
-				if neg != "" {
-					evidence = strings.TrimRight(evidence, "\r\n") + "\n\n### Equivalent negative control\n" + neg
-				}
-				if err := s.m.pg.RecordFindingRetestResult(ctx, intercept.ConvIDFromContext(ctx), a.Verdict, a.Summary, evidence); err != nil {
+				if err := s.m.pg.RecordFindingRetestResult(ctx, intercept.ConvIDFromContext(ctx), a.Verdict, a.Summary, a.Evidence, a.NegativeControl); err != nil {
 					return actool.Errorf(err.Error()), nil
 				}
 				return jsonResult(map[string]any{
 					"saved":                     true,
 					"verdict":                   a.Verdict,
-					"negative_control_recorded": neg != "",
+					"negative_control_recorded": strings.TrimSpace(a.NegativeControl) != "",
 				})
 			}),
 	}

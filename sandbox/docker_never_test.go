@@ -27,6 +27,7 @@ type fakeProxyDocker struct {
 	mu               sync.Mutex
 	nets             string // GET /networks body; "" answers 500
 	env              []string
+	workerEnv        []string
 	creates, removes int
 }
 
@@ -51,10 +52,12 @@ func newFakeProxyDocker(t *testing.T) (*DockerBackend, *fakeProxyDocker) {
 		case "DELETE /containers/artex-egress-n1":
 			f.removes++
 		case "POST /containers/create":
+			var spec struct{ Env []string }
+			_ = json.NewDecoder(r.Body).Decode(&spec)
 			if r.URL.Query().Get("name") == "artex-egress-n1" {
-				var spec struct{ Env []string }
-				_ = json.NewDecoder(r.Body).Decode(&spec)
 				f.env, f.creates = spec.Env, f.creates+1
+			} else {
+				f.workerEnv = spec.Env
 			}
 			_ = json.NewEncoder(w).Encode(map[string]string{"Id": strings.TrimPrefix(r.URL.Query().Get("name"), "artex-")})
 		case "POST /containers/worker-n1/exec":
@@ -101,7 +104,7 @@ func TestDockerProxyNeverList(t *testing.T) {
 		{[]string{"0.0.0.0/0", "::/0"},
 			[]string{"203.0.113.10", "10.1.2.3", "172.20.0.5", "172.17.0.5", "192.168.1.1", "2001:db8::10", "fd00:1::5", "64:ff9b::cb00:710a"},
 			[]string{"169.254.169.254", "168.63.129.16", "100.100.100.200", "127.0.0.1", "0.0.0.0", "172.18.0.3", "172.18.0.1",
-				"172.25.0.1", "172.25.0.2", "172.17.0.1", "::1", "::", "fd00:ec2::254", "fd20:ce::254", "fe80::1",
+				"172.25.0.1", "172.25.0.2", "172.17.0.1", "::1", "::", "fd00:ec2::254", "fd00:ec2::23", "fd20:ce::254", "fe80::1",
 				"fd5e:1c2a:9b40::3", "::ffff:169.254.169.254", "64:ff9b::a9fe:a9fe", "64:ff9b::7f00:1", "64:ff9b::a00:1"}},
 		// A private range that holds the egress network.
 		{[]string{"172.16.0.0/12"}, []string{"172.20.0.5"}, []string{"172.18.0.3", "172.17.0.1", "169.254.169.254"}},

@@ -67,12 +67,20 @@ func workerFrom(ctx context.Context) string {
 }
 
 type usageSinkContextKey struct{}
+type profileUsageSinkContextKey struct{}
 
 // WithUsageSink attaches a callback that receives the usage of every metered
 // call made under ctx — the same value, at the same point, as the llm_usage row.
 // The task runtime uses it to meter run budgets.
 func WithUsageSink(ctx context.Context, sink func(llm.Usage)) context.Context {
 	return context.WithValue(ctx, usageSinkContextKey{}, sink)
+}
+
+// WithProfileUsageSink attaches a callback that receives the LLM profile name
+// and usage of every metered call made under ctx, at the same point as the
+// llm_usage row.
+func WithProfileUsageSink(ctx context.Context, sink func(profileName string, usage llm.Usage)) context.Context {
+	return context.WithValue(ctx, profileUsageSinkContextKey{}, sink)
 }
 
 type stopSinkContextKey struct{}
@@ -153,42 +161,7 @@ func parseSession(s string) (taskID, worker string) {
 // harness via transcript.WithSessionID; reading it per-call is race-free even when
 // planner and multiple workers share one Recorder instance.
 func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
-	// Body recording (the heavy debug trace: full request/response) is gated by the
-	// llm_record setting. Lightweight usage metering always runs — it powers token
-	// stats and must be complete even for interrupted/failed runs, so it is NOT
-	// gated. Only body serialization + response accumulation are skipped when off.
-	recordBodies := r.enabled == nil || r.enabled()
-	collectContext := ContextTelemetryEnabled()
-	start := time.Now()
-	session := transcript.SessionIDFrom(ctx)
-	parsedID, worker := parseSession(session)
-	if ov := workerFrom(ctx); ov != "" {
-		worker = ov
-	}
-	expID := db.ParseExpID(parsedID)
-	taskID := TaskIDFrom(ctx)
-	if taskID == "" {
-		// Backward compatibility for non-task callers. For task calls, the task
-		// runtime always supplies the registry id explicitly.
-		taskID = parsedID
-	}
-
-	var ctxMetrics ContextMetrics
-	if collectContext {
-		ctxMetrics = MeasureContext(req)
-	}
-
-	// Serialize the request only when storing bodies (this is the expensive part).
-	// Alongside it, attach a Capture so the HTTP transport can hand back the
-	// untouched wire bodies — the normalized view below cannot reconstruct them
-	// (tool schemas are dropped, tool_use blocks never reach this layer, and the
-	// SSE framing is already decoded). See capture.go.
-	reqBody := ""
-	var capt *Capture
-	if recordBodies {
-		reqBody = r.serializeRequest(req)
-		ctx, capt = NewCapture(ctx)
-	}
+	ctx, c := r.beginCall(ctx, req)
 
 	return func(yield func(llm.StreamEvent, error) bool) {
 		var (
@@ -199,9 +172,9 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 			streamErr   error
 			complete    bool // message_stop was seen
 		)
-		spanCtx, span := r.startSpan(ctx, session, taskID, worker)
-		captureText := recordBodies || captureContent(span)
-		captureThinking := recordBodies || captureReasoning(span)
+		spanCtx, span := r.startSpan(ctx, c.session, c.taskID, c.worker)
+		captureText := c.recordBodies || captureContent(span)
+		captureThinking := c.recordBodies || captureReasoning(span)
 
 		finished := false
 		finish := func(err error) {
@@ -210,20 +183,7 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 			}
 			finished = true
 			r.endSpan(span, usage, stopReason, textBuf.String(), thinkingBuf.String(), err)
-			status := "ok"
-			if err != nil {
-				status = "error"
-			}
-			// Lightweight metering row — always written.
-			r.recordUsage(ctx, taskID, expID, worker, usage, int(time.Since(start).Milliseconds()), status)
-			// Context size telemetry (on by default) — independent of recordBodies.
-			if collectContext {
-				r.recordContext(taskID, worker, ctxMetrics, usage, status)
-			}
-			// Heavy trace row — only when body recording is on.
-			if recordBodies {
-				r.record(req, session, taskID, worker, reqBody, capt, start, textBuf.String(), thinkingBuf.String(), usage, stopReason, err)
-			}
+			c.finish(ctx, usage, stopReason, textBuf.String(), thinkingBuf.String(), err)
 		}
 		defer func() { finish(ctx.Err()) }()
 
@@ -287,49 +247,93 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 // Complete implements the atomic completion path while preserving the same
 // usage metering, normalized body recording and raw wire capture as Stream.
 func (r *Recorder) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
-	recordBodies := r.enabled == nil || r.enabled()
-	collectContext := ContextTelemetryEnabled()
-	start := time.Now()
-	session := transcript.SessionIDFrom(ctx)
-	parsedID, worker := parseSession(session)
+	ctx, c := r.beginCall(ctx, req)
+	spanCtx, span := r.startSpan(ctx, c.session, c.taskID, c.worker)
+	msg, stopReason, usage, err := r.inner.Complete(spanCtx, req)
+	r.endCompleteSpan(span, msg, stopReason, usage, err)
+	if err == nil {
+		reportStop(ctx, stopReason)
+	}
+	var text, thinking string
+	if c.recordBodies {
+		text, thinking = msg.Text(), thinkingText(msg)
+	}
+	c.finish(ctx, usage, stopReason, text, thinking, err)
+	return msg, stopReason, usage, err
+}
+
+type recordedCall struct {
+	r              *Recorder
+	req            llm.CompletionRequest
+	recordBodies   bool
+	collectContext bool
+	start          time.Time
+	session        string
+	taskID         string
+	worker         string
+	expID          int64
+	ctxMetrics     ContextMetrics
+	reqBody        string
+	capt           *Capture
+}
+
+func (r *Recorder) beginCall(ctx context.Context, req llm.CompletionRequest) (context.Context, *recordedCall) {
+	// Body recording (the heavy debug trace: full request/response) is gated by the
+	// llm_record setting. Lightweight usage metering always runs — it powers token
+	// stats and must be complete even for interrupted/failed runs, so it is NOT
+	// gated. Only body serialization + response accumulation are skipped when off.
+	c := &recordedCall{
+		r:              r,
+		req:            req,
+		recordBodies:   r.enabled == nil || r.enabled(),
+		collectContext: ContextTelemetryEnabled(),
+		start:          time.Now(),
+		session:        transcript.SessionIDFrom(ctx),
+	}
+	parsedID, worker := parseSession(c.session)
 	if ov := workerFrom(ctx); ov != "" {
 		worker = ov
 	}
-	expID := db.ParseExpID(parsedID)
-	taskID := TaskIDFrom(ctx)
-	if taskID == "" {
-		taskID = parsedID
+	c.worker = worker
+	c.expID = db.ParseExpID(parsedID)
+	c.taskID = TaskIDFrom(ctx)
+	if c.taskID == "" {
+		// Backward compatibility for non-task callers. For task calls, the task
+		// runtime always supplies the registry id explicitly.
+		c.taskID = parsedID
 	}
 
-	var ctxMetrics ContextMetrics
-	if collectContext {
-		ctxMetrics = MeasureContext(req)
+	if c.collectContext {
+		c.ctxMetrics = MeasureContext(req)
 	}
 
-	reqBody := ""
-	var capt *Capture
-	if recordBodies {
-		reqBody = r.serializeRequest(req)
-		ctx, capt = NewCapture(ctx)
+	// Serialize the request only when storing bodies (this is the expensive part).
+	// Alongside it, attach a Capture so the HTTP transport can hand back the
+	// untouched wire bodies — the normalized view below cannot reconstruct them
+	// (tool schemas are dropped, tool_use blocks never reach this layer, and the
+	// SSE framing is already decoded). See capture.go.
+	if c.recordBodies {
+		c.reqBody = r.serializeRequest(req)
+		ctx, c.capt = NewCapture(ctx)
 	}
+	return ctx, c
+}
 
-	spanCtx, span := r.startSpan(ctx, session, taskID, worker)
-	msg, stopReason, usage, err := r.inner.Complete(spanCtx, req)
-	r.endCompleteSpan(span, msg, stopReason, usage, err)
+func (c *recordedCall) finish(ctx context.Context, usage llm.Usage, stopReason, text, thinking string, err error) {
 	status := "ok"
 	if err != nil {
 		status = "error"
-	} else {
-		reportStop(ctx, stopReason)
 	}
-	r.recordUsage(ctx, taskID, expID, worker, usage, int(time.Since(start).Milliseconds()), status)
-	if collectContext {
-		r.recordContext(taskID, worker, ctxMetrics, usage, status)
+	// Lightweight metering row — always written.
+	c.r.recordUsage(ctx, c.taskID, c.expID, c.worker, usage, int(time.Since(c.start).Milliseconds()), status)
+	// Context size telemetry (on by default) — independent of recordBodies.
+	if c.collectContext {
+		c.r.recordContext(c.taskID, c.worker, c.ctxMetrics, usage, status)
 	}
-	if recordBodies {
-		r.record(req, session, taskID, worker, reqBody, capt, start, msg.Text(), thinkingText(msg), usage, stopReason, err)
+	// Heavy trace row — only when body recording is on.
+	if c.recordBodies {
+		c.r.record(c.req, c.session, c.taskID, c.worker, c.reqBody, c.capt, c.start, text, thinking, usage, stopReason, err)
 	}
-	return msg, stopReason, usage, err
 }
 
 func thinkingText(msg llm.Message) string {
@@ -353,6 +357,9 @@ func (r *Recorder) recordUsage(ctx context.Context, taskID string, expID int64, 
 	}
 	if sink, _ := ctx.Value(usageSinkContextKey{}).(func(llm.Usage)); sink != nil {
 		sink(usage)
+	}
+	if sink, _ := ctx.Value(profileUsageSinkContextKey{}).(func(string, llm.Usage)); sink != nil {
+		sink(r.prof, usage)
 	}
 	if r.pg == nil {
 		return

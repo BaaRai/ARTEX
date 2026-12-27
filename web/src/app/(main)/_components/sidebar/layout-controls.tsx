@@ -1,11 +1,12 @@
 "use client";
 
-import { type ReactNode, useEffect, useId, useState } from "react";
+import { type ComponentRef, type ReactNode, useEffect, useId, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { focusSidebarTrigger } from "@/components/ui/sidebar";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { LOCALES, type Locale, locale, setLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
@@ -38,6 +39,9 @@ export function LayoutControls({
   readonly children: ReactNode;
 }) {
   const id = useId();
+  // The profile button is an anchor, so Radix has no popover trigger to refocus on Escape.
+  const restoreFocus = useRef(false);
+  const profileButton = useRef<ComponentRef<typeof PopoverAnchor>>(null);
   const [version, setVersion] = useState("");
   useEffect(() => {
     if (!open || version) return;
@@ -127,12 +131,26 @@ export function LayoutControls({
 
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
-      <PopoverAnchor asChild>{children}</PopoverAnchor>
+      <PopoverAnchor ref={profileButton} asChild>
+        {children}
+      </PopoverAnchor>
       <PopoverContent
+        onEscapeKeyDown={() => {
+          restoreFocus.current = true;
+        }}
+        onCloseAutoFocus={(event) => {
+          if (!restoreFocus.current) return;
+          restoreFocus.current = false;
+          event.preventDefault();
+          const button = profileButton.current;
+          if (button?.closest("[inert]")) focusSidebarTrigger(button);
+          else button?.focus();
+        }}
         side={side}
         align="end"
         sideOffset={16}
-        className="max-h-[calc(100svh-1rem)] overflow-y-auto"
+        collisionPadding={8}
+        className="max-h-(--radix-popover-content-available-height) max-w-(--radix-popover-content-available-width) overflow-y-auto"
         aria-labelledby={`${id}-title`}
         aria-describedby={`${id}-description`}
       >
@@ -145,7 +163,7 @@ export function LayoutControls({
               {t("Customize your dashboard layout preferences.")}
             </p>
           </div>
-          <div className="space-y-3 **:data-[slot=toggle-group]:w-full **:data-[slot=toggle-group-item]:flex-1 **:data-[slot=toggle-group-item]:text-xs">
+          <div className="space-y-3 **:data-[slot=toggle-group]:w-full **:data-[slot=toggle-group-item]:flex-1 **:data-[slot=toggle-group-item]:text-xs **:data-[slot=toggle-group-item]:aria-checked:bg-popover-foreground **:data-[slot=toggle-group-item]:aria-checked:text-popover">
             <div className="space-y-1">
               <Label htmlFor={`${id}-language`} className="font-medium text-xs">
                 {t("Language")}

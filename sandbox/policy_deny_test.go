@@ -384,3 +384,117 @@ func TestRefreshCarriesDenyRules(t *testing.T) {
 		t.Fatal("refresh denied an allowed name")
 	}
 }
+
+func TestCheckURLPinnedStopsBlockedPinnedAddrAfterDNSChange(t *testing.T) {
+	addrA := netip.MustParseAddr("203.0.113.10")
+	addrB := netip.MustParseAddr("203.0.113.20")
+	privA := netip.MustParseAddr("127.0.0.1")
+
+	build := func(domains, cidrs []string, deny []DenyRule) *EgressPolicy {
+		pol, err := NewEgressPolicy("pinned-recheck", domains, cidrs, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := pol.SetDeny(deny); err != nil {
+			t.Fatal(err)
+		}
+		// DNS now resolves app.example.com to allowed address B.
+		pol.Resolver = fixedResolver(map[string]string{"app.example.com": addrB.String()})
+		return pol
+	}
+
+	ctx := context.Background()
+	fresh := build([]string{"example.com"}, []string{"127.0.0.1/32"}, nil)
+	pol := build([]string{"example.com"}, []string{"127.0.0.1/32"}, nil)
+	pol.Reload = func(context.Context) (*EgressPolicy, error) { return fresh, nil }
+
+	// Baseline: pinned A and scoped loopback A are both allowed.
+	if err := pol.CheckURLPinned(ctx, "https://app.example.com/go", addrA); err != nil {
+		t.Fatalf("CheckURLPinned(allowed A) = %v, want nil", err)
+	}
+	if err := pol.CheckURLPinned(ctx, "http://app.example.com/go", privA); err != nil {
+		t.Fatalf("CheckURLPinned(scoped loopback A) = %v, want nil", err)
+	}
+
+	// Operator blocks A while DNS points to allowed B: CheckURL sees B and passes,
+	// but CheckURLPinned must reject the socket's pinned destination A.
+	fresh = build([]string{"example.com"}, []string{"127.0.0.1/32"}, []DenyRule{{Kind: "exact_ip", Pattern: addrA.String()}})
+	if err := pol.CheckURL(ctx, "https://app.example.com/go"); err != nil {
+		t.Fatalf("CheckURL(rebound to B) = %v, want nil", err)
+	}
+	if err := pol.CheckURLPinned(ctx, "https://app.example.com/go", addrA); err == nil {
+		t.Fatal("CheckURLPinned allowed blocked pinned IP A after DNS changed to B")
+	}
+
+	// Operator withdraws loopback scope CIDR while DNS points to public B:
+	// CheckURL sees B and passes, but CheckURLPinned must reject pinned loopback A.
+	fresh = build([]string{"example.com"}, nil, nil)
+	if err := pol.CheckURL(ctx, "http://app.example.com/go"); err != nil {
+		t.Fatalf("CheckURL(rebound to public B) = %v, want nil", err)
+	}
+	if err := pol.CheckURLPinned(ctx, "http://app.example.com/go", privA); err == nil {
+		t.Fatal("CheckURLPinned allowed private pinned IP A after scope CIDR withdrawal")
+	}
+
+	// Domain block rule or domain removal also rejects even when pinned IP is public.
+	fresh = build([]string{"example.com"}, nil, []DenyRule{{Kind: "exact_domain", Pattern: "app.example.com"}})
+	if err := pol.CheckURLPinned(ctx, "https://app.example.com/go", addrA); err == nil {
+		t.Fatal("CheckURLPinned allowed blocked domain with public pinned IP")
+	}
+
+	// Literal IP URL must match the pinned IP.
+	fresh = build(nil, []string{"203.0.113.0/24"}, nil)
+	if err := pol.CheckURLPinned(ctx, "https://203.0.113.20/go", addrA); err == nil {
+		t.Fatal("CheckURLPinned allowed mismatched literal IP URL and pinned IP")
+	}
+	if err := pol.CheckURLPinned(ctx, "https://203.0.113.20/go", addrB); err != nil {
+		t.Fatalf("CheckURLPinned(matching literal IP) = %v, want nil", err)
+	}
+}
+
+// TestDeniedAddrMatches6to4 verifies that IPv4 exact_ip and cidr deny rules
+// also match the 6to4 (2002::/16) representation of those IPv4 addresses across
+// deniedAddr, ResolveAndCheck, CheckURL, and CheckURLPinned.
+func TestDeniedAddrMatches6to4(t *testing.T) {
+	pol, err := NewEgressPolicy("6to4-deny", nil, []string{"2002::/16"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pol.SetDeny([]DenyRule{
+		{Kind: "exact_ip", Pattern: "203.0.113.10"},
+		{Kind: "cidr", Pattern: "198.51.100.0/24"},
+	}); err != nil {
+		t.Fatalf("SetDeny: %v", err)
+	}
+	ctx := context.Background()
+	for _, tc := range []struct {
+		raw  string
+		kind string
+	}{
+		{"2002:cb00:710a::1", "exact_ip"},
+		{"2002:cb00:710a:abcd::9", "exact_ip"},
+		{"2002:c633:6407::1", "cidr"},
+	} {
+		addr := netip.MustParseAddr(tc.raw)
+		if r, hit := pol.deniedAddr(addr); !hit || r.Kind != tc.kind {
+			t.Errorf("deniedAddr(%s) = (%+v, %v), want (%s, true)", tc.raw, r, hit, tc.kind)
+		}
+		if _, err := pol.ResolveAndCheck(ctx, tc.raw); err == nil {
+			t.Errorf("ResolveAndCheck(%s) allowed despite IPv4 deny rule", tc.raw)
+		}
+		if err := pol.CheckURL(ctx, "http://["+tc.raw+"]/"); err == nil {
+			t.Errorf("CheckURL(%s) allowed despite IPv4 deny rule", tc.raw)
+		}
+		if err := pol.CheckURLPinned(ctx, "http://["+tc.raw+"]/", addr); err == nil {
+			t.Errorf("CheckURLPinned(%s) allowed despite IPv4 deny rule", tc.raw)
+		}
+	}
+	// Neighboring public 6to4 IP not matching any deny rule stays allowed.
+	const okAddr = "2002:cb00:710b::1"
+	if _, hit := pol.deniedAddr(netip.MustParseAddr(okAddr)); hit {
+		t.Errorf("deniedAddr(%s) unexpectedly matched", okAddr)
+	}
+	if _, err := pol.ResolveAndCheck(ctx, okAddr); err != nil {
+		t.Errorf("ResolveAndCheck(%s) = %v, want allowed", okAddr, err)
+	}
+}

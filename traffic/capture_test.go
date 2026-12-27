@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -94,23 +95,26 @@ func TestCaptureMarkerMatchesSandbox(t *testing.T) {
 	if CaptureMarkerUser != sandbox.CaptureMarkerUser {
 		t.Fatalf("traffic marker %q, sandbox marker %q", CaptureMarkerUser, sandbox.CaptureMarkerUser)
 	}
+	if upstreamProxyLine != sandbox.EnvEgressUpstreamProxy {
+		t.Fatalf("traffic line %q, sandbox setting %q", upstreamProxyLine, sandbox.EnvEgressUpstreamProxy)
+	}
 }
 
 func TestCaptureDirectLeg(t *testing.T) {
 	const peer = "172.30.0.7:40000"
 	tr := &Traffic{captureToken: "tok"}
 	basic := func(s string) string { return "Basic " + base64.StdEncoding.EncodeToString([]byte(s)) }
-	if got, task := tr.captureDirectLeg(basic("artex-capture:3129:tok"), peer); got == nil || got.String() != "http://172.30.0.7:3129" || task != "" {
-		t.Fatalf("marker from 172.30.0.7: %v task=%q, want its direct leg with no task", got, task)
+	if got, task, callTok := tr.captureDirectLeg(basic("artex-capture:3129:tok"), peer); got == nil || got.String() != "http://172.30.0.7:3129" || task != "" || callTok != "" {
+		t.Fatalf("marker from 172.30.0.7: %v task=%q callTok=%q, want its direct leg with no task", got, task, callTok)
 	}
-	if got, _ := tr.captureDirectLeg(basic("artex-capture:3129:tok"), "[::ffff:172.30.0.7]:40000"); got == nil || got.String() != "http://172.30.0.7:3129" {
+	if got, _, _ := tr.captureDirectLeg(basic("artex-capture:3129:tok"), "[::ffff:172.30.0.7]:40000"); got == nil || got.String() != "http://172.30.0.7:3129" {
 		t.Fatalf("marker from the mapped form of 172.30.0.7: %v, want its direct leg", got)
 	}
-	if got, task := tr.captureDirectLeg(basic("artex-capture:3129:tok:42"), peer); got == nil || task != "42" {
-		t.Fatalf("attributed marker: %v task=%q, want the leg and task 42", got, task)
+	if got, task, callTok := tr.captureDirectLeg(basic("artex-capture:3129:tok:42"), peer); got == nil || task != "42" || callTok != "" {
+		t.Fatalf("attributed marker: %v task=%q callTok=%q, want the leg and task 42", got, task, callTok)
 	}
-	if got, task := tr.captureDirectLeg(basic("artex-capture:3129:tok:bad/../id"), peer); got == nil || task != "" {
-		t.Fatalf("invalid task id: %v task=%q, want the leg and no attribution", got, task)
+	if got, task, callTok := tr.captureDirectLeg(basic("artex-capture:3129:tok:bad/../id"), peer); got == nil || task != "" || callTok != "" {
+		t.Fatalf("invalid task id: %v task=%q callTok=%q, want the leg and no attribution", got, task, callTok)
 	}
 	for _, auth := range []string{
 		"", basic("artex-pace:artex-pace"), basic("artex-capture::tok"), basic("artex-capture:0:tok"),
@@ -120,18 +124,18 @@ func TestCaptureDirectLeg(t *testing.T) {
 		basic("artex-capture:3129"), basic("artex-capture:3129:"), basic("artex-capture:3129:nope"),
 		basic("artex-capture:3129:to"), basic("artex-capture:tok:3129"),
 	} {
-		if got, _ := tr.captureDirectLeg(auth, peer); got != nil {
+		if got, _, _ := tr.captureDirectLeg(auth, peer); got != nil {
 			t.Errorf("%q: direct leg %v, want none", auth, got)
 		}
 	}
 	for _, bad := range []string{"x", "172.30.0.7", "0.0.0.0:40000", "[::]:40000"} {
-		if got, _ := tr.captureDirectLeg(basic("artex-capture:3129:tok"), bad); got != nil {
+		if got, _, _ := tr.captureDirectLeg(basic("artex-capture:3129:tok"), bad); got != nil {
 			t.Fatalf("peer %q: %v, want none", bad, got)
 		}
 	}
 	// A recording proxy without a token opens no chain, whatever the marker.
 	for _, auth := range []string{basic("artex-capture:3129"), basic("artex-capture:3129:")} {
-		if got, _ := (&Traffic{}).captureDirectLeg(auth, peer); got != nil {
+		if got, _, _ := (&Traffic{}).captureDirectLeg(auth, peer); got != nil {
 			t.Fatalf("no token, %q: %v, want none", auth, got)
 		}
 	}
@@ -416,4 +420,202 @@ func TestFlowTasksReleasedWithoutRecording(t *testing.T) {
 	if gotTaskID != "42" {
 		t.Fatalf("websocket task_id = %q, want 42", gotTaskID)
 	}
+}
+
+func TestAdmitRejectsUnauthenticatedClients(t *testing.T) {
+	t.Run("non_loopback_peers_require_capture_marker", func(t *testing.T) {
+		tr, _ := openTraffic(t)
+		const peer = "172.29.0.5:54321"
+		makeReq := func(auth string) (bool, error) {
+			connID := uuid.New()
+			tr.conns.Store(connKey(peer), connID)
+			defer func() {
+				tr.routes.Delete(connID)
+				tr.conns.Delete(connKey(peer))
+			}()
+			req := httptest.NewRequest(http.MethodGet, "http://target.example/", nil)
+			req.RemoteAddr = peer
+			if auth != "" {
+				req.Header.Set("Proxy-Authorization", auth)
+			}
+			return tr.admit(httptest.NewRecorder(), req)
+		}
+
+		panelU, _ := url.Parse(tr.PanelProxyURL())
+		panelPass, _ := panelU.User.Password()
+		taskU, _ := url.Parse(tr.TaskProxyURL("http://127.0.0.1:8788", "42", false))
+		taskPass, _ := taskU.User.Password()
+		basic := func(u, p string) string {
+			return "Basic " + base64.StdEncoding.EncodeToString([]byte(u+":"+p))
+		}
+
+		for name, auth := range map[string]string{
+			"missing":            "",
+			"arbitrary_basic":    basic("attacker", "secret"),
+			"legacy_pace":        basic("artex-pace", "artex-pace"),
+			"valid_panel_cred":   basic(PanelMarkerUser, panelPass),
+			"valid_task_cred":    basic(TaskMarkerUser, taskPass),
+			"wrong_capture_tok":  basic(CaptureMarkerUser, "8080:wrong-token"),
+			"malformed_auth_hdr": "Bearer not-basic",
+		} {
+			if ok, _ := makeReq(auth); ok {
+				t.Errorf("non-loopback peer with %s was admitted, want 407 refusal", name)
+			}
+		}
+
+		validCapture := basic(CaptureMarkerUser, "8080:"+tr.CaptureToken())
+		if ok, err := makeReq(validCapture); !ok || err != nil {
+			t.Fatalf("non-loopback peer with valid capture marker refused: ok=%v err=%v", ok, err)
+		}
+	})
+
+	t.Run("strict_auth_rejects_unmarked_and_allows_authenticated_clients", func(t *testing.T) {
+		t.Setenv("ARTEX_RECORDING_PROXY_REQUIRE_AUTH", "1")
+		plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.WriteString(w, "plain-ok "+r.URL.Path)
+		}))
+		defer plain.Close()
+		secure := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.WriteString(w, "tls-ok "+r.URL.Path)
+		}))
+		defer secure.Close()
+
+		var echoHits atomic.Int32
+		echoLn, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer echoLn.Close()
+		go func() {
+			for {
+				c, aerr := echoLn.Accept()
+				if aerr != nil {
+					return
+				}
+				echoHits.Add(1)
+				_, _ = io.WriteString(c, "ECHO-REPLY\n")
+				_ = c.Close()
+			}
+		}()
+
+		tr, _, proxyURL := startProxy(t)
+		if !tr.RequireAuth() {
+			t.Fatal("ARTEX_RECORDING_PROXY_REQUIRE_AUTH=1 did not enable RequireAuth")
+		}
+		proxyHost := strings.TrimPrefix(proxyURL, "http://")
+
+		rawStatus := func(method, reqText string) int {
+			t.Helper()
+			c, derr := net.Dial("tcp", proxyHost)
+			if derr != nil {
+				t.Fatal(derr)
+			}
+			defer c.Close()
+			if _, werr := io.WriteString(c, reqText); werr != nil {
+				t.Fatal(werr)
+			}
+			resp, rerr := http.ReadResponse(bufio.NewReader(c), &http.Request{Method: method})
+			if rerr != nil {
+				t.Fatalf("%s: %v", method, rerr)
+			}
+			resp.Body.Close()
+			return resp.StatusCode
+		}
+
+		// (a) Unmarked plain HTTP GET returns 407.
+		unmarked := proxyClient(t, tr, proxyURL)
+		unmarked.Transport.(*http.Transport).DisableKeepAlives = true
+		resp, err := unmarked.Get(plain.URL + "/unmarked")
+		if err != nil {
+			t.Fatalf("unmarked GET error: %v", err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusProxyAuthRequired {
+			t.Fatalf("unmarked plain HTTP status = %d, want 407", resp.StatusCode)
+		}
+
+		// (b) Unmarked CONNECT to TLS target and raw TCP echo server return 407 without dialing echo.
+		tlsAddr := strings.TrimPrefix(secure.URL, "https://")
+		if st := rawStatus(http.MethodConnect, fmt.Sprintf("CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", tlsAddr, tlsAddr)); st != http.StatusProxyAuthRequired {
+			t.Fatalf("unmarked TLS CONNECT status = %d, want 407", st)
+		}
+		echoAddr := echoLn.Addr().String()
+		if st := rawStatus(http.MethodConnect, fmt.Sprintf("CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", echoAddr, echoAddr)); st != http.StatusProxyAuthRequired {
+			t.Fatalf("unmarked raw CONNECT status = %d, want 407", st)
+		}
+		if hits := echoHits.Load(); hits != 0 {
+			t.Fatalf("unmarked CONNECT dialed echo server %d time(s), want 0", hits)
+		}
+
+		// (c) Arbitrary Basic credentials, forged panel credentials, and legacy unsigned pace marker return 407.
+		for name, rawCred := range map[string]string{
+			"arbitrary":    "attacker:secret",
+			"forged_panel": PanelMarkerUser + ":deadbeef",
+			"legacy_pace":  "artex-pace:artex-pace",
+		} {
+			hdr := base64.StdEncoding.EncodeToString([]byte(rawCred))
+			reqText := fmt.Sprintf("GET %s/bad HTTP/1.1\r\nHost: %s\r\nProxy-Authorization: Basic %s\r\nConnection: close\r\n\r\n",
+				plain.URL, strings.TrimPrefix(plain.URL, "http://"), hdr)
+			if st := rawStatus(http.MethodGet, reqText); st != http.StatusProxyAuthRequired {
+				t.Errorf("%s plain HTTP status = %d, want 407", name, st)
+			}
+		}
+
+		// (d) All authenticated paths still succeed.
+		// 1. CaptureMarkerUser + CaptureToken
+		leg := startDirectLeg(t, map[string]string{"plain.example:80": strings.TrimPrefix(plain.URL, "http://")})
+		legClient := proxyClient(t, tr, markerURL(tr, proxyURL, leg.port()))
+		legClient.Transport.(*http.Transport).DisableKeepAlives = true
+		if r, gerr := legClient.Get("http://plain.example/chained"); gerr != nil || r.StatusCode != 200 {
+			t.Fatalf("capture marker failed: resp=%v err=%v", r, gerr)
+		} else {
+			r.Body.Close()
+		}
+
+		// 2. PinUpstream
+		pin := &pinRoutes{routes: map[string]string{"pinned.example:80": strings.TrimPrefix(plain.URL, "http://")}}
+		pClient := pinnedClient(t, tr, proxyURL, pin)
+		if r, gerr := pClient.Get("http://pinned.example/pinned"); gerr != nil || r.StatusCode != 200 {
+			t.Fatalf("PinUpstream failed: resp=%v err=%v", r, gerr)
+		} else {
+			r.Body.Close()
+		}
+
+		// 3. TaskProxyURL (unpaced & paced)
+		for _, paced := range []bool{false, true} {
+			tc := proxyClient(t, tr, tr.TaskProxyURL(proxyURL, "42", paced))
+			tc.Transport.(*http.Transport).DisableKeepAlives = true
+			if r, gerr := tc.Get(plain.URL + "/task"); gerr != nil || r.StatusCode != 200 {
+				t.Fatalf("TaskProxyURL(paced=%v) failed: resp=%v err=%v", paced, r, gerr)
+			} else {
+				r.Body.Close()
+			}
+		}
+
+		// 4. BashCallProxyURL
+		call := tr.BashLoopGuard().BeginBashCall("42", func() {})
+		defer call.Finish()
+		bc := proxyClient(t, tr, tr.BashCallProxyURL(proxyURL, "42", call.Token()))
+		bc.Transport.(*http.Transport).DisableKeepAlives = true
+		if r, gerr := bc.Get(plain.URL + "/bash"); gerr != nil || r.StatusCode != 200 {
+			t.Fatalf("BashCallProxyURL failed: resp=%v err=%v", r, gerr)
+		} else {
+			r.Body.Close()
+		}
+
+		// 5. PanelProxyURL
+		pc := proxyClient(t, tr, tr.PanelProxyURL())
+		pc.Transport.(*http.Transport).DisableKeepAlives = true
+		if r, gerr := pc.Get(plain.URL + "/panel"); gerr != nil || r.StatusCode != 200 {
+			t.Fatalf("PanelProxyURL failed: resp=%v err=%v", r, gerr)
+		} else {
+			r.Body.Close()
+		}
+
+		// 6. Traffic.Replay
+		res, err := tr.Replay(t.Context(), ReplayRequest{Method: http.MethodGet, URL: plain.URL + "/replay"})
+		if err != nil || res.Status != 200 {
+			t.Fatalf("Replay failed under RequireAuth: status=%d err=%v", res.Status, err)
+		}
+	})
 }

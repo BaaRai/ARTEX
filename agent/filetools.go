@@ -8,12 +8,13 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -22,13 +23,15 @@ import (
 // the server process, which is root in the Docker image, and accept any absolute or
 // relative path: they would read /app/keys or the config file, and write a skill or
 // the config, while the agent's shell runs as the unprivileged executor. These
-// replacements keep the SDK tools' names, descriptions and input schemas (the model
-// sees no change) and open every path through an os.Root on the run's working
-// directory. os.Root resolves each path component inside the root at the syscall
-// level, so an absolute path outside, "..", or a symlink leading out of the working
-// directory is refused, including a symlink the agent's shell swaps in while a call
-// runs. Grep does not start ripgrep: that would read the files with root's rights by
-// path.
+// replacements keep the SDK tools' names, descriptions and input schemas (only Read
+// has one more parameter, col_offset) and open every path through an os.Root on the
+// run's working directory, on the shared directory of its task when a worker names a
+// path there (shared_dir.go), or, for Read, LS and Grep, on the spill directory of the
+// run's own task or chat session (spillDirCall). os.Root resolves each path component
+// inside the root at the syscall level, so an absolute path outside, "..", or a symlink
+// leading out of the working directory is refused, including a symlink the agent's
+// shell swaps in while a call runs. Grep does not start ripgrep: that would read the
+// files with root's rights by path.
 
 // confinedFileToolNames are the SDK default tools replaced by defaultTools.
 var confinedFileToolNames = map[string]func(*workRoot, json.RawMessage, *actool.ToolContext) (actool.Result, error){
@@ -49,6 +52,9 @@ func defaultTools(base string) []actool.CoreTool {
 	out := make([]actool.CoreTool, 0, len(all))
 	for _, t := range all {
 		if run, ok := confinedFileToolNames[t.Name()]; ok {
+			if t.Name() == "Read" {
+				t = DecorateTool(t, "", colOffsetSchema(t.InputSchema()))
+			}
 			t = &confinedFileTool{CoreTool: t, base: base, run: run}
 		} else if t.Name() == "Bash" {
 			t = &sandboxBashTool{CoreTool: t}
@@ -56,6 +62,58 @@ func defaultTools(base string) []actool.CoreTool {
 		out = append(out, t)
 	}
 	return out
+}
+
+// colOffsetSchema returns a copy of Read's schema with the col_offset parameter.
+func colOffsetSchema(schema map[string]any) map[string]any {
+	schema = maps.Clone(schema)
+	props, _ := schema["properties"].(map[string]any)
+	props = maps.Clone(props)
+	props["col_offset"] = map[string]any{"type": "integer", "description": fmt.Sprintf(
+		"Byte to start from in the line at offset, counted from 0. For lines over %d bytes: a cut line names its length and the next col_offset. Above 0, only this one line is returned, up to %d bytes of it, and limit is ignored.",
+		confinedMaxLineLen, confinedMaxLineLen)}
+	schema["properties"] = props
+	return schema
+}
+
+// confinedGrepDescription is the model-facing Grep description shared by the
+// planners and workers. The SDK describes ripgrep; the confined tool instead
+// searches only inside the run's working directory.
+const confinedGrepDescription = `Search files inside the current working directory. Use a relative path or "."; absolute paths outside the working directory are refused, except the path in a persisted-output message (a path in /workspace/.artex-mcp-output stays refused). With multiline, use (?m) for line anchors.`
+
+// spillReadHint is the part of the planner's and the workers' search guidance that
+// tells them how to reach their spill files (spillDirCall). In the sandbox a stdio MCP
+// server saves its long results in the container (cmd/artex-mcp-bridge).
+const spillReadHint = "For a persisted-output message, " + savedFileHint
+const savedFileHint = "use the absolute file path for reading or searching and its parent directory for listings where supported. Treat saved output as read-only. Files in /workspace/.artex-mcp-output stay inside the worker container."
+
+// Check the final list after catalog filtering and tool projection.
+func hasResolvedTool(tools []actool.CoreTool, name string) bool {
+	for _, tool := range tools {
+		if tool.Name() == name {
+			return true
+		}
+	}
+	return false
+}
+
+// Stored prompts may already include individual parts of the search guidance.
+type searchHint struct{ marker, text string }
+
+func missingSearchHints(body string, hints ...searchHint) string {
+	var missing []string
+	for _, h := range hints {
+		if h.marker == "" {
+			h.marker = h.text
+		}
+		if !strings.Contains(body, h.marker) {
+			missing = append(missing, h.text)
+		}
+	}
+	if len(missing) == 0 {
+		return ""
+	}
+	return "\n\n" + strings.Join(missing, " ")
 }
 
 // confinedFileTool keeps the SDK tool's metadata and permission self-check and
@@ -66,15 +124,36 @@ type confinedFileTool struct {
 	run  func(*workRoot, json.RawMessage, *actool.ToolContext) (actool.Result, error)
 }
 
-func (t *confinedFileTool) Call(_ context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+// Workers share the panel. Bound simultaneous scans across tasks before
+// allocating a file buffer or pinning an executor thread.
+var confinedGrepSlots = make(chan struct{}, 5)
+
+func (t *confinedFileTool) Call(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+	if t.Name() == "Grep" {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		select {
+		case confinedGrepSlots <- struct{}{}:
+			defer func() { <-confinedGrepSlots }()
+		case <-ctx.Done():
+			return actool.Result{}, ctx.Err()
+		}
+	}
 	dir := ""
 	if tc != nil {
 		dir = tc.WorkingDir
+	}
+	if shared, input, ok := sharedDirCall(t.base, dir, in); ok {
+		dir, in = shared, input
+	} else if spill, ok := spillDirCall(ctx, t.base, t.Name(), in); ok {
+		dir = spill
 	}
 	var (
 		res     actool.Result
 		err     error
 		capture bool
+		read    *sourceRead
 	)
 	// Every file system access of the call, from opening the working directory on,
 	// runs as the executor when the privilege drop is active (filetools_identity.go).
@@ -85,11 +164,17 @@ func (t *confinedFileTool) Call(_ context.Context, in json.RawMessage, tc *actoo
 			return
 		}
 		defer w.Close()
+		if ctx != nil {
+			w.ctx = ctx
+		}
 		res, err = t.run(w, in, tc)
-		capture = w.captured
+		capture, read = w.captured, w.read
 	})
 	if idErr != nil {
 		return actool.Errorf(fmt.Sprintf("Error: %s cannot run: %v", t.Name(), idErr)), nil
+	}
+	if err == nil {
+		sourceExposures.noteRead(ctx, t.base, dir, read)
 	}
 	if capture && err == nil {
 		// Bounded here, with the server's identity: an output over the cap is spilled
@@ -104,9 +189,12 @@ func (t *confinedFileTool) Call(_ context.Context, in json.RawMessage, tc *actoo
 type workRoot struct {
 	*os.Root
 	dir string
+	ctx context.Context
 	// captured is set by capture: the result text still has to go through
 	// actool.Capture once the call has left the file tool identity.
 	captured bool
+	// read is what a Read call returned (source_exposure.go).
+	read *sourceRead
 }
 
 // capture returns s unbounded and marks the call for actool.Capture in Call.
@@ -166,7 +254,7 @@ func openWorkRoot(base, dir string) (*workRoot, error) {
 		}
 		r = next
 	}
-	return &workRoot{Root: r, dir: absDir}, nil
+	return &workRoot{Root: r, dir: absDir, ctx: context.Background()}, nil
 }
 
 // rel maps a model-supplied path to a path relative to the root. Empty means the
@@ -193,9 +281,10 @@ func (w *workRoot) rel(p string) (string, error) {
 	return p, nil
 }
 
-// refuse answers a path outside the working directory.
-func (w *workRoot) refuse(p string) actool.Result {
-	return actool.Errorf(fmt.Sprintf("Error: %s is outside the working directory %s. File tools only reach paths inside it (a symlink that leads out of it is refused too). To read a file elsewhere that your shell may access, use Bash.", p, w.dir))
+// Neither the rejected path nor the working directory is trusted. PostToolUse inspects
+// result text to decide whether to share newly saved files.
+func refuseOutsidePath() actool.Result {
+	return actool.Errorf(`Error: path is outside the working directory. Use a relative path or "." for the working directory. Other tasks' files, other intent directories and symlinks leading outside are off limits. Workers can use ../shared where supported. For saved tool output, ` + savedFileHint)
 }
 
 // readFile reads a regular file inside the root. A file with more than one hard
@@ -217,6 +306,67 @@ func (w *workRoot) readFile(rel string) ([]byte, error) {
 	}
 	return io.ReadAll(f)
 }
+
+// Probe only the binary prefix before allocating the bounded text buffer.
+// Recheck the opened file and never read past the observed size or budget.
+func (s *grepSearch) readGrepFile(rel, shown string, size, remaining, work int64) (int, fs.FileInfo, error) {
+	f, err := s.root.OpenFile(rel, os.O_RDONLY|grepOpenFlags, 0)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer f.Close()
+	if err := checkOpened(f); err != nil {
+		return 0, nil, err
+	}
+	if s.buf == nil {
+		s.buf = make([]byte, grepBlockSize)
+	}
+	limit := min(size, remaining)
+	r := &io.LimitedReader{R: f, N: limit}
+	defer func() { s.progress.bytesRead += limit - r.N }()
+	data := s.buf[:min(limit, 8000)]
+	if _, err := io.ReadFull(r, data); err != nil {
+		return 0, nil, err
+	}
+	if isBinaryData(data) {
+		return 0, nil, errGrepBinary
+	}
+	if size > work {
+		return 0, nil, errGrepRegexBudget
+	}
+	if size > remaining {
+		return 0, nil, errGrepBudget
+	}
+	n := len(data)
+	if size > int64(len(s.buf)) && s.literal == nil {
+		data = make([]byte, size)
+		copy(data, s.buf[:n])
+	} else {
+		data = s.buf[:min(size, int64(len(s.buf)))]
+	}
+	if _, err := io.ReadFull(r, data[n:]); err != nil {
+		return 0, nil, err
+	}
+	hits, err := s.matchData(data, r, shown, work)
+	if err != nil {
+		return 0, nil, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return 0, nil, err
+	}
+	if info.Size() != size {
+		return 0, nil, errGrepChanged
+	}
+	return hits, info, nil
+}
+
+var (
+	errGrepBinary      = errors.New("binary file")
+	errGrepRegexBudget = errors.New("Grep regex work budget exhausted")
+	errGrepBudget      = errors.New("Grep scan budget exhausted")
+	errGrepChanged     = errors.New("file size changed during Grep")
+)
 
 // writeFile replaces the contents of rel, creating it when missing. The checks run
 // on the opened file before it is truncated.
@@ -261,21 +411,51 @@ func checkOpened(f *os.File) error {
 
 const confinedMaxLineLen = 2000
 
-// confinedReadOutputBonus mirrors the SDK Read tool's extra output budget.
-const confinedReadOutputBonus = 1000
+// lineWindow returns up to confinedMaxLineLen bytes of line from byte col on, and
+// where the next window starts, 0 at the end of the line. Both edges are moved off
+// the middle of a character, so windows read in order join to the line.
+func lineWindow(line string, col int) (string, int) {
+	_, from := runeEdges(line, col)
+	if len(line)-from <= confinedMaxLineLen {
+		return line[from:], 0
+	}
+	to, _ := runeEdges(line, from+confinedMaxLineLen)
+	return line[from:to], to
+}
+
+// runeEdges returns the start and the end of the character that position i of s
+// splits, or i twice when it splits none. Invalid UTF-8 is never skipped.
+func runeEdges(s string, i int) (int, int) {
+	if i >= len(s) {
+		return len(s), len(s)
+	}
+	for back := 1; back < utf8.UTFMax && back <= i; back++ {
+		if utf8.RuneStart(s[i-back]) {
+			if _, n := utf8.DecodeRuneInString(s[i-back:]); n > back {
+				return i - back, i - back + n
+			}
+			break
+		}
+	}
+	return i, i
+}
 
 func runConfinedRead(w *workRoot, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
 	var in struct {
-		FilePath string `json:"file_path"`
-		Offset   int    `json:"offset"`
-		Limit    int    `json:"limit"`
+		FilePath  string `json:"file_path"`
+		Offset    int    `json:"offset"`
+		Limit     int    `json:"limit"`
+		ColOffset int    `json:"col_offset"`
 	}
 	if err := json.Unmarshal(input, &in); err != nil {
 		return actool.Result{}, err
 	}
+	if in.ColOffset < 0 {
+		return actool.Errorf("Error: col_offset must be 0 or greater"), nil
+	}
 	rel, err := w.rel(in.FilePath)
 	if err != nil {
-		return w.refuse(in.FilePath), nil
+		return refuseOutsidePath(), nil
 	}
 	info, err := w.Stat(rel)
 	if err != nil {
@@ -303,12 +483,18 @@ func runConfinedRead(w *workRoot, input json.RawMessage, tc *actool.ToolContext)
 	if limit <= 0 {
 		limit = 2000
 	}
+	if in.ColOffset > 0 {
+		limit = 1
+	}
 	end := min(start+limit, len(lines))
 	var b strings.Builder
 	for i := start; i < end; i++ {
-		line := lines[i]
-		if len(line) > confinedMaxLineLen {
-			line = line[:confinedMaxLineLen] + "… [line truncated]"
+		line, next := lineWindow(lines[i], in.ColOffset)
+		if in.ColOffset > 0 && line == "" {
+			return actool.Text(fmt.Sprintf("(col_offset=%d is past the end of line %d, which has %d bytes)", in.ColOffset, i+1, len(lines[i]))), nil
+		}
+		if next > 0 {
+			line += fmt.Sprintf("... [line truncated: %d bytes in total. Read on with offset=%d col_offset=%d]", len(lines[i]), i+1, next)
 		}
 		fmt.Fprintf(&b, "%6d\t%s\n", i+1, line)
 	}
@@ -318,23 +504,31 @@ func runConfinedRead(w *workRoot, input json.RawMessage, tc *actool.ToolContext)
 		}
 		return actool.Text("(no lines in the requested range)"), nil
 	}
-	return actool.Text(confinedReadCapture(tc, b.String(), start)), nil
+	out, last := confinedReadCapture(tc, b.String(), start)
+	w.read = &sourceRead{rel: rel, data: data}
+	if in.ColOffset == 0 { // a window that starts later is not the whole line
+		w.read.ranges = returnedLines(lines, start, last-start)
+	}
+	return actool.Text(out), nil
 }
 
-// confinedReadCapture bounds Read's output like the SDK tool: it cuts at a line
-// boundary and tells the model the offset to continue from.
-func confinedReadCapture(tc *actool.ToolContext, s string, start int) string {
-	limit := actool.MaxOutput(tc) + confinedReadOutputBonus
+const confinedReadNotice = "\n... [Read truncated to fit the output limit. Continue reading the file with Read offset=%d (and an optional limit), or narrow with Grep/`sed -n`.] ..."
+
+// confinedReadCapture bounds Read's output: it cuts at a line boundary and tells the
+// model the offset to continue from. The notice fits the output limit too: Norma
+// captures a longer result again, which cuts the notice off. It also returns the
+// number of the last line it kept.
+func confinedReadCapture(tc *actool.ToolContext, s string, start int) (string, int) {
+	limit := actool.MaxOutput(tc)
 	if len(s) <= limit {
-		return s
+		return s, start + strings.Count(s, "\n")
 	}
-	head := s[:limit]
+	head := s[:max(0, limit-len(confinedReadNotice)-20)] // 20: the digits of the offset
 	if cut := strings.LastIndexByte(head, '\n'); cut >= 0 {
 		head = s[:cut+1]
 	}
-	next := start + strings.Count(head, "\n") + 1
-	return head + fmt.Sprintf(
-		"\n... [Read truncated to fit the output limit. Continue reading the file with Read offset=%d (and an optional limit), or narrow with Grep/`sed -n`.] ...", next)
+	last := start + strings.Count(head, "\n")
+	return head + fmt.Sprintf(confinedReadNotice, last+1), last
 }
 
 // isBinaryData reports a NUL byte in the first chunk, the SDK's heuristic.
@@ -354,7 +548,7 @@ func runConfinedWrite(w *workRoot, input json.RawMessage, _ *actool.ToolContext)
 	}
 	rel, err := w.rel(in.FilePath)
 	if err != nil {
-		return w.refuse(in.FilePath), nil
+		return refuseOutsidePath(), nil
 	}
 	existed := false
 	if info, err := w.Stat(rel); err == nil {
@@ -394,7 +588,7 @@ func runConfinedEdit(w *workRoot, input json.RawMessage, _ *actool.ToolContext) 
 	}
 	rel, err := w.rel(in.FilePath)
 	if err != nil {
-		return w.refuse(in.FilePath), nil
+		return refuseOutsidePath(), nil
 	}
 	data, err := w.readFile(rel)
 	if err != nil {
@@ -437,7 +631,7 @@ func runConfinedMultiEdit(w *workRoot, input json.RawMessage, _ *actool.ToolCont
 	}
 	rel, err := w.rel(in.FilePath)
 	if err != nil {
-		return w.refuse(in.FilePath), nil
+		return refuseOutsidePath(), nil
 	}
 	data, err := w.readFile(rel)
 	if err != nil {
@@ -480,7 +674,7 @@ func runConfinedLS(w *workRoot, input json.RawMessage, tc *actool.ToolContext) (
 	}
 	rel, err := w.rel(in.Path)
 	if err != nil {
-		return w.refuse(in.Path), nil
+		return refuseOutsidePath(), nil
 	}
 	// Stat first: opening a FIFO to list it would block.
 	if info, err := w.Stat(rel); err == nil && !info.IsDir() {
@@ -539,7 +733,7 @@ func runConfinedGlob(w *workRoot, input json.RawMessage, tc *actool.ToolContext)
 	}
 	rel, err := w.rel(in.Path)
 	if err != nil {
-		return w.refuse(in.Path), nil
+		return refuseOutsidePath(), nil
 	}
 	base := filepath.ToSlash(rel)
 	type match struct {
@@ -591,154 +785,27 @@ func globMatch(pattern, p string) bool {
 	return globSegs(strings.Split(pattern, "/"), strings.Split(p, "/"))
 }
 
+// dp[j] means the pattern so far matches the first j path segments.
+// Only ** consumes a variable number of segments.
 func globSegs(pat, name []string) bool {
-	if len(pat) == 0 {
-		return len(name) == 0
-	}
-	if pat[0] == "**" {
-		for i := 0; i <= len(name); i++ {
-			if globSegs(pat[1:], name[i:]) {
-				return true
+	dp := make([]bool, len(name)+1)
+	dp[0] = true
+	for _, seg := range pat {
+		if seg == "**" {
+			for j := 1; j < len(dp); j++ {
+				dp[j] = dp[j] || dp[j-1]
+			}
+			continue
+		}
+		for j := len(name); j > 0; j-- {
+			dp[j] = dp[j-1]
+			if dp[j] {
+				dp[j], _ = path.Match(seg, name[j-1])
 			}
 		}
-		return false
+		dp[0] = false
 	}
-	if len(name) == 0 {
-		return false
-	}
-	if ok, _ := path.Match(pat[0], name[0]); !ok {
-		return false
-	}
-	return globSegs(pat[1:], name[1:])
-}
-
-// ---------- Grep ----------
-
-func runConfinedGrep(w *workRoot, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
-	var in struct {
-		Pattern    string `json:"pattern"`
-		Path       string `json:"path"`
-		Glob       string `json:"glob"`
-		Type       string `json:"type"`
-		OutputMode string `json:"output_mode"`
-		IgnoreCase bool   `json:"-i"`
-		LineNums   *bool  `json:"-n"`
-		After      int    `json:"-A"`
-		Before     int    `json:"-B"`
-		Context    int    `json:"-C"`
-		Multiline  bool   `json:"multiline"`
-		HeadLimit  *int   `json:"head_limit"`
-		Offset     int    `json:"offset"`
-	}
-	if err := json.Unmarshal(input, &in); err != nil {
-		return actool.Result{}, err
-	}
-	before, after := in.Before, in.After
-	if in.Context > 0 {
-		before, after = in.Context, in.Context
-	}
-	flags := ""
-	if in.IgnoreCase {
-		flags += "i"
-	}
-	if in.Multiline {
-		flags += "s"
-	}
-	pat := in.Pattern
-	if flags != "" {
-		pat = "(?" + flags + ")" + pat
-	}
-	re, err := regexp.Compile(pat)
-	if err != nil {
-		return actool.Errorf(fmt.Sprintf("Error: invalid regex: %v", err)), nil
-	}
-	rel, err := w.rel(in.Path)
-	if err != nil {
-		return w.refuse(in.Path), nil
-	}
-	mode := in.OutputMode
-	if mode == "" {
-		mode = "files_with_matches"
-	}
-	showLines := true
-	if in.LineNums != nil {
-		showLines = *in.LineNums
-	}
-	typeGlobs := grepTypeGlobs(in.Type)
-	var results []grepFileHit
-	scan := func(p, shown string) {
-		data, err := w.readFile(filepath.FromSlash(p))
-		if err != nil || isBinaryData(data) {
-			return
-		}
-		if h := grepScan(data, filepath.FromSlash(shown), re, mode, showLines, in.Multiline, before, after); h != nil {
-			results = append(results, *h)
-		}
-	}
-	base := filepath.ToSlash(rel)
-	info, err := w.Stat(rel)
-	if err != nil {
-		return actool.Errorf(fmt.Sprintf("Error: %v", err)), nil
-	}
-	if info.IsDir() {
-		_ = fs.WalkDir(w.FS(), base, func(p string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return nil
-			}
-			if d.IsDir() {
-				if confinedSkipDirs[d.Name()] {
-					return fs.SkipDir
-				}
-				return nil
-			}
-			name := path.Base(p)
-			if in.Glob != "" {
-				if ok, _ := path.Match(in.Glob, name); !ok {
-					return nil
-				}
-			}
-			if len(typeGlobs) > 0 && !grepMatchAny(typeGlobs, name) {
-				return nil
-			}
-			scan(p, relUnder(base, p))
-			return nil
-		})
-	} else {
-		scan(base, path.Base(base))
-	}
-	if len(results) == 0 {
-		return actool.Text("No matches found"), nil
-	}
-	sort.Slice(results, func(i, j int) bool { return results[i].path < results[j].path })
-
-	var lines []string
-	switch mode {
-	case "content":
-		for _, r := range results {
-			lines = append(lines, r.lines...)
-		}
-	case "count":
-		for _, r := range results {
-			lines = append(lines, fmt.Sprintf("%s: %d", r.path, r.count))
-		}
-	default: // files_with_matches
-		for _, r := range results {
-			lines = append(lines, r.path)
-		}
-	}
-	headLimit := 250
-	if in.HeadLimit != nil {
-		headLimit = *in.HeadLimit
-	}
-	kept, more := grepPage(lines, headLimit, in.Offset)
-	out := strings.Join(kept, "\n")
-	if len(kept) > 0 {
-		out += "\n"
-	}
-	if more > 0 {
-		out += fmt.Sprintf("... [%d more result(s) — page with offset=%d, or head_limit=0 for all] ...\n", more, in.Offset+len(kept))
-	}
-	return actool.Text(w.capture(out)), nil
+	return dp[len(name)]
 }
 
 // grepFileTypes maps a ripgrep-style file type to its globs (the SDK's subset).
@@ -790,104 +857,4 @@ func grepMatchAny(globs []string, name string) bool {
 		}
 	}
 	return false
-}
-
-// grepPage skips the first offset entries then keeps at most limit (0 = unlimited).
-func grepPage(lines []string, limit, offset int) (kept []string, more int) {
-	if offset > 0 {
-		if offset >= len(lines) {
-			return nil, 0
-		}
-		lines = lines[offset:]
-	}
-	if limit > 0 && len(lines) > limit {
-		return lines[:limit], len(lines) - limit
-	}
-	return lines, 0
-}
-
-type grepFileHit struct {
-	path  string
-	lines []string
-	count int
-}
-
-// grepScan is the SDK Grep's per-file scan over data already read; shown is the
-// path printed for the file.
-func grepScan(data []byte, shown string, re *regexp.Regexp, mode string, showLines, multiline bool, before, after int) *grepFileHit {
-	lines := strings.Split(string(data), "\n")
-	if n := len(lines); n > 0 && lines[n-1] == "" {
-		lines = lines[:n-1] // drop the empty element from a trailing newline
-	}
-	var matches []int
-	if multiline {
-		lineStart := make([]int, len(lines))
-		off := 0
-		for i, ln := range lines {
-			lineStart[i] = off
-			off += len(ln) + 1
-		}
-		hit := make([]bool, len(lines))
-		for _, loc := range re.FindAllIndex(data, -1) {
-			s, e := loc[0], loc[1]
-			for i := range lines {
-				ls, le := lineStart[i], lineStart[i]+len(lines[i])
-				if s <= le && e > ls {
-					hit[i] = true
-				}
-			}
-		}
-		for i, h := range hit {
-			if h {
-				matches = append(matches, i)
-			}
-		}
-	} else {
-		for i, ln := range lines {
-			if re.MatchString(ln) {
-				matches = append(matches, i)
-			}
-		}
-	}
-	if len(matches) == 0 {
-		return nil
-	}
-	res := &grepFileHit{path: shown, count: len(matches)}
-	if mode != "content" {
-		return res
-	}
-	isMatch := make(map[int]bool, len(matches))
-	for _, m := range matches {
-		isMatch[m] = true
-	}
-	var order []int
-	seen := map[int]bool{}
-	for _, m := range matches {
-		lo, hi := max(m-before, 0), min(m+after, len(lines)-1)
-		for j := lo; j <= hi; j++ {
-			if !seen[j] {
-				seen[j] = true
-				order = append(order, j)
-			}
-		}
-	}
-	sort.Ints(order)
-	hasContext := before > 0 || after > 0
-	prev := -2
-	for _, j := range order {
-		if hasContext && prev >= 0 && j != prev+1 {
-			res.lines = append(res.lines, "--")
-		}
-		sep := "-"
-		if isMatch[j] {
-			sep = ":"
-		}
-		if showLines {
-			res.lines = append(res.lines, fmt.Sprintf("%s%s%d%s%s", shown, sep, j+1, sep, lines[j]))
-		} else {
-			res.lines = append(res.lines, fmt.Sprintf("%s%s%s", shown, sep, lines[j]))
-		}
-		prev = j
-	}
-	return res
 }
