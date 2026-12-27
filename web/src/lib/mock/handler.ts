@@ -1535,7 +1535,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     const index = mockTasks.findIndex((item) => item.id === id);
     if (index >= 0) mockTasks.splice(index, 1);
     mockTaskAssetIDs.delete(id);
-    mockTaskReassessments.delete(numericTaskID);
+    if (numericTaskID !== undefined) mockTaskReassessments.delete(numericTaskID);
     deleteMockTaskAssetSources(id);
     if (numericTaskID !== undefined) {
       for (const asset of mockAssets) asset.task_ids = asset.task_ids.filter((taskID) => taskID !== numericTaskID);
