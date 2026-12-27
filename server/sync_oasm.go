@@ -269,7 +269,9 @@ func oasmAssetQueries(dimension, id string) map[string]map[string]any {
 
 // ---------- data source ----------
 
-// parseOASMURL validates the MCP endpoint of the data source.
+// parseOASMURL validates the MCP endpoint of the data source. The URL is stored and shown as plain
+// text, so it must not carry a secret. OASM takes the key in a header and needs no query, so any
+// query is refused: a list of secret parameter names would miss some.
 func parseOASMURL(raw string) (*url.URL, error) {
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
@@ -278,13 +280,29 @@ func parseOASMURL(raw string) (*url.URL, error) {
 	if u.User != nil {
 		return nil, errors.New("the MCP URL must not contain credentials")
 	}
+	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return nil, errors.New("the MCP URL must not contain a query or a fragment; enter the key in the API key field")
+	}
 	return u, nil
 }
 
+// shownOASMURL returns a stored URL without the parts that can hold a secret. The MCP page can
+// store a URL that parseOASMURL refuses.
+func shownOASMURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path, RawPath: u.RawPath}).String()
+}
+
 // oasmOrigin identifies a project of an OASM server. A project name is unique in one workspace
-// only, by exact spelling, and can change, so the origin does not contain the name.
+// only, by exact spelling, and can change, so the origin does not contain the name. The server is
+// its scheme, host, effective port and path.
 func oasmOrigin(u *url.URL, projectID string) string {
-	return "oasm:" + strings.ToLower(u.Host) + strings.TrimRight(u.Path, "/") + "#" + projectID
+	host, port := httpEndpoint(u.String())
+	return "oasm:" + u.Scheme + "://" + net.JoinHostPort(strings.ToLower(host), port) +
+		strings.TrimRight(u.Path, "/") + "#" + projectID
 }
 
 // oasmClient dials the configured OASM MCP server and returns its URL. Callers must Close the
@@ -350,14 +368,19 @@ func (s *Server) syncOASMStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	configured := m.URL != "" && envHasValue(m.Env)
-	resp["configured"], resp["enabled"], resp["url"] = configured, m.Enabled, m.URL
+	resp["configured"], resp["enabled"], resp["url"] = configured, m.Enabled, shownOASMURL(m.URL)
 	if m.Tools != nil {
 		resp["tools"] = m.Tools
 	}
 	if configured && m.Enabled {
 		ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 		defer cancel()
-		if perr := probeOASM(ctx, m); perr != nil {
+		// A refused URL is not dialed: a connection error repeats the whole URL.
+		_, perr := parseOASMURL(m.URL)
+		if perr == nil {
+			perr = probeOASM(ctx, m)
+		}
+		if perr != nil {
 			resp["error"] = perr.Error()
 		} else {
 			resp["reachable"] = true

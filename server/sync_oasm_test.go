@@ -219,10 +219,44 @@ func TestOASMAssetQueriesCarryTheirFilter(t *testing.T) {
 }
 
 func TestOASMDatasourceURL(t *testing.T) {
-	for _, bad := range []string{"", "host:6276/api/mcp", "ftp://host/api/mcp", "http://", "http://user:pw@host/api/mcp"} {
+	for _, bad := range []string{
+		"", "host:6276/api/mcp", "ftp://host/api/mcp", "http://", "http://user:pw@host/api/mcp",
+		"http://host/api/mcp?api_key=pw", "http://host/api/mcp?x=pw", "http://host/api/mcp?", "http://host/api/mcp#pw",
+		"http://host/api/mcp?key=pw%zz", "http://host:pw/api/mcp?key=pw",
+	} {
 		if _, err := parseOASMURL(bad); err == nil {
 			t.Errorf("parseOASMURL(%q) must fail", bad)
+		} else if strings.Contains(err.Error(), "pw") {
+			t.Errorf("parseOASMURL(%q) repeats the secret: %v", bad, err)
 		}
+	}
+}
+
+func TestOASMOriginTellsServersApart(t *testing.T) {
+	origin := func(raw string) string {
+		t.Helper()
+		u, err := parseOASMURL(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return oasmOrigin(u, oasmTestProject)
+	}
+	base := origin("https://oasm.example/api/mcp")
+	for _, same := range []string{"https://oasm.example:443/api/mcp", "HTTPS://OASM.example/api/mcp/"} {
+		if got := origin(same); got != base {
+			t.Errorf("%s: origin = %q, want %q", same, got, base)
+		}
+	}
+	seen := map[string]string{base: "https://oasm.example/api/mcp"}
+	for _, other := range []string{
+		"http://oasm.example/api/mcp", "http://oasm.example:443/api/mcp", "https://oasm.example:80/api/mcp",
+		"https://oasm.example:8443/api/mcp", "https://oasm.example/other/api/mcp", "https://[::1]/api/mcp",
+	} {
+		got := origin(other)
+		if prev, dup := seen[got]; dup {
+			t.Errorf("%s and %s have one origin: %q", other, prev, got)
+		}
+		seen[got] = other
 	}
 }
 
@@ -625,6 +659,54 @@ func TestOASMSyncLeavesACompanyOfAnOperatorAlone(t *testing.T) {
 
 // OASM allows projects whose names differ only in case, or that are in different workspaces,
 // so the name does not say where the rules of a company come from.
+func TestOASMKeepsSecretsOutOfTheURL(t *testing.T) {
+	s, pg := newOASMSyncServer(t)
+	fake := newFakeOASM(t)
+	const secret = "url-secret"
+	save := func(url string) (int, string) {
+		t.Helper()
+		code, _, text := oasmRequest(t, s.syncOASMDatasource, "POST", "/", map[string]string{"url": url, "api_key": oasmTestKey})
+		return code, text
+	}
+	if code, text := save(fake.URL + "?api_key=" + secret); code != 400 || strings.Contains(text, secret) {
+		t.Fatalf("save a URL with a key: %d %s", code, text)
+	}
+	if n := countRows(t, pg, `SELECT count(*) FROM mcp_servers WHERE name='OASM'`); n != 0 {
+		t.Fatalf("the refused URL left %d rows", n)
+	}
+	if code, text := save(fake.URL); code != 200 {
+		t.Fatalf("save: %d %s", code, text)
+	}
+
+	// The MCP page stores any URL: no route may return its secret, in an error neither.
+	m, err := s.findMCPByName(oasmMCPName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := strings.TrimPrefix(fake.URL, "http://")
+	for stored, shown := range map[string]string{
+		fake.URL + "?api_key=" + secret:               fake.URL,
+		fake.URL + "#" + secret:                       fake.URL,
+		"http://user:" + secret + "@" + host:          fake.URL,
+		"http://127.0.0.1:1/api/mcp?token=" + secret:  "http://127.0.0.1:1/api/mcp",
+		"http://127.0.0.1:" + secret + "/api/mcp?a=b": "",
+	} {
+		m.URL = stored
+		if _, err := pg.SaveMCP(m); err != nil {
+			t.Fatal(err)
+		}
+		_, out, text := oasmRequest(t, s.syncOASMStatus, "GET", "/", nil)
+		if out["url"] != shown || out["reachable"] != false || out["error"] == "" || strings.Contains(text, secret) {
+			t.Errorf("status of %s = %s", stored, text)
+		}
+		for name, h := range map[string]http.HandlerFunc{"projects": s.syncOASMProjects, "targets": s.syncOASMTargets} {
+			if code, _, text := oasmRequest(t, h, "GET", "/", nil); code != 502 || strings.Contains(text, secret) {
+				t.Errorf("%s of %s: %d %s", name, stored, code, text)
+			}
+		}
+	}
+}
+
 func TestOASMSyncTellsProjectsWithOneNameApart(t *testing.T) {
 	s, _ := newOASMSyncServer(t)
 	fake := newFakeOASM(t)
