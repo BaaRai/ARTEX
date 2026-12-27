@@ -732,7 +732,7 @@ func TestCleanRoomReplaySendCheckRechecksPinnedAddr(t *testing.T) {
 	hostPort := "rebind.example.test:" + port
 	baseURL := "http://" + hostPort
 
-	fx.exec(t, `INSERT INTO task_scope(task_id, kind, domain, source, approved_by_operator) VALUES ($1, 'domain', 'rebind.example.test', 'manual', true)`, fx.tid)
+	fx.exec(t, `INSERT INTO task_scope(task_id, kind, domain, source, approved_by_operator) VALUES ($1, 'exact_host', 'rebind.example.test', 'manual', true)`, fx.tid)
 	fx.exec(t, `DELETE FROM finding_traffic_bindings WHERE finding_id=$1`, fx.f.FindingID)
 
 	bindHost := func(id, role, path, location string) {
