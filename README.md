@@ -250,9 +250,10 @@ worker remains confined to the intent it claimed.
   - In the popup, set your ARTEX URL and token, then press **Start capture** on the tab you are
     browsing;
   - Use the site normally; text requests/responses are batched to `POST /api/traffic/ingest`
-    (authenticated). Binary bodies (images, fonts) are skipped, bodies are truncated at 256 KiB,
-    batches are capped at 50 entries;
-  - Press **Stop** when done. Everything stays in your local traffic store.
+    (authenticated) on the configured ARTEX server. Binary bodies (images, fonts) are skipped,
+    bodies are truncated at 256 KiB, batches are capped at 50 entries;
+  - Captured requests may contain session data. Capture only the intended tab and press **Stop**
+    when done, even if Traffic capture is turned off in System settings.
 
   </details>
 - **Opt-in shared browser with live view and take-over** (Function → Browser): disabled by default
