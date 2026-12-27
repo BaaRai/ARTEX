@@ -10,7 +10,7 @@ func TestDrainBrowserLogSkipsDBusNoise(t *testing.T) {
 	sink, _ := captureLogSink(t)
 
 	var in strings.Builder
-	for i := 0; i < 40; i++ {
+	for i := range 40 {
 		if i%2 == 0 {
 			fmt.Fprintf(&in, "[20186:20215:1226/085642.341278:ERROR:dbus/bus.cc:405] Failed to connect to the bus: Could not parse server address: Unknown address type\n")
 		} else {
@@ -19,7 +19,7 @@ func TestDrainBrowserLogSkipsDBusNoise(t *testing.T) {
 	}
 	const realErr = "[20186:20186:1226/085642.400000:ERROR:chrome/browser/process_singleton_posix.cc:300] Failed to create profile singleton lock"
 	in.WriteString(realErr + "\n")
-	for i := 0; i < 25; i++ {
+	for i := range 25 {
 		fmt.Fprintf(&in, "[20186:20186:1226/085642.500000:INFO:startup.cc:%d] startup line %d\n", i, i)
 	}
 

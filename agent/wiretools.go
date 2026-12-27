@@ -375,13 +375,6 @@ type wireLoginChecker interface {
 	CheckWireLogins(reqs []traffic.WireExchange, times int) (func(), error)
 }
 
-// wireLoginURL returns the URL evaluated by the login guard for a wire request,
-// keeping the connected target's scheme and host while preserving any path and
-// query carried in a raw request line (including absolute-form targets).
-func wireLoginURL(req wire.RawHTTPRequest, head []byte) string {
-	return recordingWireURL(req, head)
-}
-
 // reserveWireLogins checks and reserves login capacity for requests, each sent
 // times times, that could lock a predefined account of the task. The caller
 // must call the returned release function after all responses are recorded or
@@ -398,7 +391,7 @@ func reserveWireLogins(ctx context.Context, toolName string, times int, reqs ...
 		if err != nil {
 			continue // refused before it is sent
 		}
-		sent = append(sent, traffic.WireExchange{TaskID: wireTaskID(ctx), URL: wireLoginURL(req, head), RequestHead: head, RequestBody: body})
+		sent = append(sent, traffic.WireExchange{TaskID: wireTaskID(ctx), URL: recordingWireURL(req, head), RequestHead: head, RequestBody: body})
 	}
 	release, err := guard.CheckWireLogins(sent, times)
 	if err != nil {
@@ -560,7 +553,7 @@ func recordWireExchange(ctx context.Context, req wire.RawHTTPRequest, res wire.R
 		PolicyStart:  startSnap,
 		IntentID:     RunInfoFrom(ctx).IntentID,
 		Method:       method,
-		URL:          wireLoginURL(req, head),
+		URL:          recordingWireURL(req, head),
 		Status:       res.StatusCode,
 		RequestHead:  append([]byte(nil), head...),
 		RequestBody:  append([]byte(nil), body...),

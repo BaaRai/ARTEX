@@ -438,11 +438,10 @@ func htmlBlockType1Closed(line []byte, openLine bool) bool {
 
 func htmlBlockType2ClosedOnOpen(line []byte) bool {
 	s := trimLineEnding(line)
-	idx := bytes.Index(s, []byte("<!--"))
-	if idx < 0 {
+	_, after, ok := bytes.Cut(s, []byte("<!--"))
+	if !ok {
 		return false
 	}
-	after := s[idx+4:]
 	i := 0
 	for i < len(after) && after[i] == '-' {
 		i++
@@ -473,11 +472,11 @@ func htmlBlockType4ClosedOnOpen(line []byte) bool {
 
 func htmlBlockType5ClosedOnOpen(line []byte) bool {
 	s := trimLineEnding(line)
-	idx := bytes.Index(s, []byte("<![CDATA["))
-	if idx < 0 {
+	_, after, ok := bytes.Cut(s, []byte("<![CDATA["))
+	if !ok {
 		return false
 	}
-	return bytes.Contains(s[idx+9:], htmlCDATAClose)
+	return bytes.Contains(after, htmlCDATAClose)
 }
 
 func trimLineEnding(line []byte) []byte {

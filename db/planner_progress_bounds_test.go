@@ -501,7 +501,7 @@ func TestPlanningWaitCandidatesSkipInvalidNewerNodes(t *testing.T) {
 	if err := s.SetIntentState(pausedID, "paused"); err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 120; i++ {
+	for range 120 {
 		if _, err := s.AddNode(KindFact, map[string]any{"summary": "incomplete blocked fact", "outcome": "blocked"}, 0, "confirmed", "fixture", nil); err != nil {
 			t.Fatal(err)
 		}
@@ -525,7 +525,7 @@ func TestPlanningWaitCandidatesBoundAndValidate(t *testing.T) {
 	_, s, _ := planningFixture(t)
 	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
 	var newest int64
-	for i := 0; i < 6; i++ {
+	for range 6 {
 		id, err := s.AddNode(KindIntent, map[string]any{"summary": "fixture"}, 0, "paused", "fixture", nil)
 		if err != nil {
 			t.Fatal(err)

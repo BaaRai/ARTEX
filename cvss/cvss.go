@@ -56,7 +56,7 @@ func Parse(s string) (Vector, error) {
 		return Vector{}, fmt.Errorf("invalid CVSS vector %q: must start with \"CVSS:3.1/\"", s)
 	}
 	seen := map[string]string{}
-	for _, part := range strings.Split(rest, "/") {
+	for part := range strings.SplitSeq(rest, "/") {
 		name, value, found := strings.Cut(part, ":")
 		if !found || name == "" || value == "" {
 			return Vector{}, fmt.Errorf("invalid CVSS vector %q: malformed metric %q, want NAME:VALUE", s, part)

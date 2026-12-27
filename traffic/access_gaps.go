@@ -419,7 +419,7 @@ func newAccessExchange(method, tmpl, id, rawURL string, status int, mime, reqCT 
 				apiKeyRaw = append(apiKeyRaw, f[len(f)-1])
 			}
 		case "cookie":
-			for _, pair := range strings.Split(h.Value, ";") {
+			for pair := range strings.SplitSeq(h.Value, ";") {
 				cookies = appendSessionCookie(cookies, pair)
 			}
 		}

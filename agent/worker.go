@@ -617,10 +617,10 @@ func workerRunLimitsLine(ctx context.Context, maxDur time.Duration, maxTurns int
 // the intent is the worker's whole job. It used to live in the system prompt; it now
 // rides in the first user turn (together with the situational overview) so the system
 // prompt stays static/role-only — same move as the planner's situational block.
-// intentAssetIDs pulls the intent's target asset ids out of its payload
+// IntentAssetIDs pulls the intent's target asset ids out of its payload
 // (planner's add_intent stores them as a numeric asset_ids array). nil on absence
 // or malformed payload.
-func intentAssetIDs(intent *db.Node) []int64 {
+func IntentAssetIDs(intent *db.Node) []int64 {
 	if intent == nil || len(intent.Payload) == 0 {
 		return nil
 	}
@@ -865,7 +865,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	dynamicTail += renderIntentTask(intent)
 	dynamicTail += branchAngle(intent)
 	if as != nil {
-		if ids := intentAssetIDs(intent); len(ids) > 0 {
+		if ids := IntentAssetIDs(intent); len(ids) > 0 {
 			if assets, err := as.GetByIDs(ids); err == nil && len(assets) > 0 {
 				if block := renderWorkerIntentAssets(assets, workerEnv); block != "" {
 					if strings.TrimSpace(overview) == "" {

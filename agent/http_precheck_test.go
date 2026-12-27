@@ -245,11 +245,11 @@ func TestHTTPPrecheckCredentials(t *testing.T) {
 	wantProblem(t, "a cookie header that is one placeholder", call("Cookie", "<session>"), "the header Cookie", " in headers "+credUnfilled)
 	wantProblem(t, "cookies that hold a probe", call("Cookie", "a={{7*7}}; b=<svg>; c"), "", "")
 	// The words that name a secret, and those that can stand beside one.
-	for _, word := range strings.Fields(`token jwt session sessionid sid jsessionid phpsessid cookie key apikey password passwd secret credential credentials
+	for word := range strings.FieldsSeq(`token jwt session sessionid sid jsessionid phpsessid cookie key apikey password passwd secret credential credentials
 		creds bearer auth authorization accesstoken authtoken redacted`) {
 		wantProblem(t, word, call("Authorization", "Bearer <"+word+">"), "the header Authorization", " in headers "+credUnfilled)
 	}
-	for _, word := range strings.Fields(`your my the a b here insert replace with valid real actual full raw id value string base access refresh api client csrf xsrf
+	for word := range strings.FieldsSeq(`your my the a b here insert replace with valid real actual full raw id value string base access refresh api client csrf xsrf
 		service app login oauth user admin victim attacker owner guest other new old low high privileged priv from for of paste put`) {
 		wantProblem(t, "token "+word, call("Authorization", "Bearer <token_"+word+">"), "the header Authorization", " in headers "+credUnfilled)
 	}

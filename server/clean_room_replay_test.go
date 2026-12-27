@@ -1076,7 +1076,7 @@ func TestReplayExchangeIsAPlainReadSentAsRecorded(t *testing.T) {
 			t.Errorf("%s: %v", value, err)
 		}
 	}
-	for _, word := range strings.Fields(`insert update delete drop alter create truncate rename grant merge remove destroy reset revoke cancel disable
+	for word := range strings.FieldsSeq(`insert update delete drop alter create truncate rename grant merge remove destroy reset revoke cancel disable
 		shutdown reboot restart stop quit kill purge flush install unlink file_put_contents fwrite exec xp_a lo_a pg_a dbms_a utl_a dblink_a popen system subprocess ProcessBuilder
 		gopher: dict: expect:`) {
 		if _, err := newReplayExchange(replayBinding("proof", "/a?q="+url.QueryEscape("1 "+word), "", nil)); err == nil {

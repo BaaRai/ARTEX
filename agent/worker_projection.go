@@ -395,7 +395,7 @@ func projectPriorHostDebriefs(
 		if prior == nil || prior.Inherited || (currentIntentID > 0 && prior.ID == currentIntentID) {
 			continue
 		}
-		assetMatch := anchoredNodes[prior.ID] || assetIDsOverlap(prior.Anchors, targetAssetSet) || assetIDsOverlap(intentAssetIDs(prior), targetAssetSet)
+		assetMatch := anchoredNodes[prior.ID] || assetIDsOverlap(prior.Anchors, targetAssetSet) || assetIDsOverlap(IntentAssetIDs(prior), targetAssetSet)
 		var priorHosts []string
 		if extractHosts != nil {
 			priorHosts = extractHosts(prior)
@@ -741,7 +741,7 @@ func (t *ToolSet) buildWorkerIntentProjection(ctx context.Context, intent *db.No
 	if intent != nil {
 		proj.IntentID = intent.ID
 		proj.TargetHosts = t.extractIntentHostsFromNode(intent)
-		for _, id := range intentAssetIDs(intent) {
+		for _, id := range IntentAssetIDs(intent) {
 			if id > 0 {
 				targetAssetSet[id] = struct{}{}
 			}

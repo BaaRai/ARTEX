@@ -385,9 +385,9 @@ func TestWorkerIntentProjectionIncludesAssetAnchoredFactsFrontierAndCapabilities
 
 func TestIntentAssetIDsAcceptsLegacyStringIDsAndDeduplicates(t *testing.T) {
 	intent := &db.Node{Payload: []byte(`{"asset_ids":["42",42,0,"-1","not-an-id"]}`)}
-	got := intentAssetIDs(intent)
+	got := IntentAssetIDs(intent)
 	if !slices.Equal(got, []int64{42}) {
-		t.Fatalf("intentAssetIDs() = %v, want [42]", got)
+		t.Fatalf("IntentAssetIDs() = %v, want [42]", got)
 	}
 }
 

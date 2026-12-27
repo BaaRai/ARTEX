@@ -401,8 +401,7 @@ func TestMultilineSMTPResponseCodes(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := readTerminatedSMTPResponse(bufio.NewReader(strings.NewReader(tc.reply)), tc.wantCode)
-			var protocolErr textproto.ProtocolError
-			if !errors.As(err, &protocolErr) {
+			if _, ok := errors.AsType[textproto.ProtocolError](err); !ok {
 				t.Fatalf("want protocol error, got %v", err)
 			}
 		})

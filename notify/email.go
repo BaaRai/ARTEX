@@ -297,8 +297,7 @@ func (r *smtpAuthReader) Read(p []byte) (int, error) {
 // transient transport interruptions, timeouts, and 4xx temporary server errors.
 func smtpAuthError(err error) error {
 	failure := fmt.Errorf("SMTP authentication failed: %w", err)
-	var reply *textproto.Error
-	if errors.As(err, &reply) {
+	if reply, ok := errors.AsType[*textproto.Error](err); ok {
 		if reply.Code >= 500 && reply.Code < 600 {
 			return Permanent(failure)
 		}

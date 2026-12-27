@@ -2,6 +2,7 @@ package intercept
 
 import (
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -468,7 +469,7 @@ func bareRequestBindings(blanked string) []requestBinding {
 	for _, m := range requestImportRe.FindAllStringSubmatchIndex(blanked, -1) {
 		list := strings.Trim(blanked[m[4]:m[5]], "()")
 		binds := false
-		for _, item := range strings.Split(list, ",") {
+		for item := range strings.SplitSeq(list, ",") {
 			fields := strings.Fields(item)
 			if len(fields) == 1 && fields[0] == "Request" {
 				binds = true
@@ -673,10 +674,8 @@ func blankCommentsAndStrings(text string) string {
 
 func aliasImported(text string, re *regexp.Regexp, name string) bool {
 	for _, m := range re.FindAllStringSubmatch(text, -1) {
-		for _, group := range m[1:] {
-			if group == name {
-				return true
-			}
+		if slices.Contains(m[1:], name) {
+			return true
 		}
 	}
 	return false
