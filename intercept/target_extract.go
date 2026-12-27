@@ -36,6 +36,7 @@ var noTargetTools = strSet(
 	"save_task_credential", "list_task_credentials", "ingest_bbot", "ingest_scan_output", "ingest_android_surface", "ingest_source_surface", "record_coverage",
 	// taxonomy lookup: the input is an id or a keyword, never a connection
 	"knowledge_lookup",
+	"cve_lookup",
 	// cross-task orchestration, findings and retests (server)
 	"list_tasks", "list_llm_profiles", "spawn_task", "pause_task", "get_task_graph",
 	"list_task_findings", "add_task_hint", "get_task_worker_trace",
@@ -47,6 +48,7 @@ var noTargetTools = strSet(
 	// local static analysis: inputs are paths, job ids and filters, never a connection
 	"ghidra_status", "ghidra_analyze", "ghidra_job", "ghidra_functions",
 	"ghidra_decompile", "ghidra_strings", "ghidra_attack_surface",
+	"ghidra_summary", "ghidra_imports", "ghidra_xrefs", "ghidra_jobs", "ghidra_cancel",
 	// the operator runs the command, not the platform
 	"ask_operator",
 	// noa context compaction: the input is a summary of the block, and the hosts
@@ -128,6 +130,7 @@ func extractDeclared(toolName string, input []byte) targetList {
 type declaredInput struct {
 	URL     string   `json:"url"`
 	Command string   `json:"command"`
+	Code    string   `json:"code"`
 	Text    string   `json:"text"`
 	Paste   string   `json:"paste"`
 	Hex     []string `json:"hex"`

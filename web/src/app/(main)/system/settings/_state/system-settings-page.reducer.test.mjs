@@ -57,3 +57,52 @@ test("a dirty retention draft survives unrelated settings saves and syncs after 
   const reload = reduce([{ type: "settingsLoaded", settings: { ...settings, traffic_retention_days: 9 } }], saved);
   assert.equal(reload.trafficRetention, "9");
 });
+
+test("unsaved inputs survive the save of another setting and follow their own save", () => {
+  const typed = reduce([
+    { type: "settingsLoaded", settings },
+    { type: "runtimeChanged", patch: { workers: "8" } },
+    { type: "runtimeChanged", patch: { pythonInterpreter: "/opt/venv/bin/python" } },
+    { type: "webSearchChanged", patch: { proxy: "socks5://draft:1080" } },
+  ]);
+  // Another setting is toggled: its response carries every stored value.
+  const toggled = reduce([{ type: "settingsLoaded", settings: { ...settings, noa_compaction: true } }], typed);
+  assert.equal(toggled.switches.noaCompaction, true);
+  assert.deepEqual(toggled.runtime, { workers: "8", pythonInterpreter: "/opt/venv/bin/python" });
+  assert.equal(toggled.webSearch.proxy, "socks5://draft:1080");
+
+  // Saving one input stores that one only.
+  const saved = reduce(
+    [{ type: "settingsLoaded", saved: "webSearchProxy", settings: { ...settings, web_search_proxy: "__masked__" } }],
+    toggled,
+  );
+  assert.equal(saved.webSearch.proxy, "__masked__");
+  assert.equal(saved.runtime.workers, "8");
+  const reloaded = reduce([{ type: "settingsLoaded", settings: { ...settings, web_search_proxy: "" } }], saved);
+  assert.equal(reloaded.webSearch.proxy, "");
+});
+
+test("an unsaved global proxy edit survives settings changes until it is saved", () => {
+  const typed = reduce([
+    { type: "settingsLoaded", settings },
+    { type: "globalProxyChanged", value: "socks5://draft:1080" },
+  ]);
+  assert.equal(reduce([{ type: "globalProxySynced", value: "__masked__" }], typed), typed);
+  const reloaded = systemSettingsPageReducer(typed, {
+    type: "settingsLoaded",
+    settings: { ...settings, global_proxy: "__masked__", workers: 7 },
+  });
+  assert.equal(reloaded.globalProxy, "socks5://draft:1080");
+  assert.equal(reloaded.runtime.workers, "7");
+  // Clean or not, settingsLoaded never sets the draft: only the cache does.
+  const clean = reduce([{ type: "globalProxySaved", value: "__masked__" }], reloaded);
+  const stale = systemSettingsPageReducer(clean, {
+    type: "settingsLoaded",
+    settings: { ...settings, global_proxy: "" },
+  });
+  assert.equal(stale.globalProxy, "__masked__");
+  assert.equal(reduce([{ type: "globalProxySynced", value: "" }], stale).globalProxy, "");
+  const saved = reduce([{ type: "globalProxySaved", value: "__masked__" }], reloaded);
+  assert.equal(saved.globalProxyDirty, false);
+  assert.equal(saved.globalProxy, "__masked__");
+});

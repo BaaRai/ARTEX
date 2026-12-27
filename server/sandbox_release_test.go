@@ -506,7 +506,7 @@ func TestFailedResumeDoesNotResetPausedSandboxGrace(t *testing.T) {
 	s.engine.settling.Store("31", true)
 	t.Cleanup(func() { s.engine.settling.Delete("31") })
 
-	if _, err := s.admitTaskWhen(task, "resume", true, false); err == nil {
+	if _, err := s.admitTaskWhen(task, "resume", true, false, false); err == nil {
 		t.Fatal("expected settling admission to be rejected")
 	}
 	got, ok := s.pausedSandboxSeen.Load("31")

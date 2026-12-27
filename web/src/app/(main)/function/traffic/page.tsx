@@ -630,6 +630,7 @@ export default function TrafficPage() {
             <div className="relative w-48">
               <Input
                 placeholder="host…"
+                aria-label={t("Host")}
                 value={filters.input.host}
                 onChange={(e) => dispatch({ type: "filterInputChanged", field: "host", value: e.target.value })}
                 className="h-8"
@@ -663,13 +664,14 @@ export default function TrafficPage() {
               <SearchIcon className="absolute top-1/2 start-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
               <Input
                 placeholder={t("Search everything (URL / method / type / status…)")}
+                aria-label={t("Search everything (URL / method / type / status…)")}
                 value={filters.input.query}
                 onChange={(e) => dispatch({ type: "filterInputChanged", field: "query", value: e.target.value })}
                 className="h-8 ps-8"
               />
             </div>
             <Select value={filters.method} onValueChange={(method) => dispatch({ type: "methodChanged", method })}>
-              <SelectTrigger size="sm" className="w-32">
+              <SelectTrigger size="sm" className="w-32" aria-label={t("Method")}>
                 <SelectValue placeholder={t("Method")} />
               </SelectTrigger>
               <SelectContent>
@@ -685,7 +687,7 @@ export default function TrafficPage() {
               value={String(size)}
               onValueChange={(v) => dispatch({ type: "pagination/sizeChanged", size: Number(v) })}
             >
-              <SelectTrigger size="sm" className="w-28">
+              <SelectTrigger size="sm" className="w-28" aria-label={t("Rows per page")}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -733,6 +735,7 @@ export default function TrafficPage() {
             <div className="relative w-56">
               <Input
                 placeholder={t("Response content (body keyword, ≥3 chars)")}
+                aria-label={t("Response content (body keyword, ≥3 chars)")}
                 value={filters.input.body}
                 onChange={(e) => dispatch({ type: "filterInputChanged", field: "body", value: e.target.value })}
                 className="h-8"
@@ -741,6 +744,7 @@ export default function TrafficPage() {
             <div className="relative w-52">
               <Input
                 placeholder={t("Path (e.g. /api/user/…)")}
+                aria-label={t("Path (e.g. /api/user/…)")}
                 value={filters.input.path}
                 onChange={(e) => dispatch({ type: "filterInputChanged", field: "path", value: e.target.value })}
                 className="h-8"
@@ -750,7 +754,7 @@ export default function TrafficPage() {
               value={filters.status}
               onValueChange={(status) => dispatch({ type: "statusFilterChanged", status })}
             >
-              <SelectTrigger size="sm" className="w-28">
+              <SelectTrigger size="sm" className="w-28" aria-label={t("Status")}>
                 <SelectValue placeholder={t("Status")} />
               </SelectTrigger>
               <SelectContent>
@@ -766,7 +770,7 @@ export default function TrafficPage() {
               value={filters.rewritten}
               onValueChange={(rewritten) => dispatch({ type: "rewrittenFilterChanged", rewritten })}
             >
-              <SelectTrigger size="sm" className="w-32">
+              <SelectTrigger size="sm" className="w-32" aria-label={t("Rewritten")}>
                 <SelectValue placeholder={t("Rewritten")} />
               </SelectTrigger>
               <SelectContent>
@@ -781,6 +785,7 @@ export default function TrafficPage() {
                 type="number"
                 min={0}
                 placeholder={t("Min (B)")}
+                aria-label={t("Min (B)")}
                 value={filters.input.respMin}
                 onChange={(e) => dispatch({ type: "filterInputChanged", field: "respMin", value: e.target.value })}
                 className="h-8 w-24"
@@ -790,6 +795,7 @@ export default function TrafficPage() {
                 type="number"
                 min={0}
                 placeholder={t("Max (B)")}
+                aria-label={t("Max (B)")}
                 value={filters.input.respMax}
                 onChange={(e) => dispatch({ type: "filterInputChanged", field: "respMax", value: e.target.value })}
                 className="h-8 w-24"

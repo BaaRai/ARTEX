@@ -8,7 +8,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/cvss"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/knowledge"
 	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/artex/traffic"
 )
@@ -382,16 +384,24 @@ type FindingDTO struct {
 	Counterevidence       string                     `json:"counterevidence,omitempty"`      // what was tested and did not work; optional
 	ConfidenceRationale   string                     `json:"confidence_rationale,omitempty"` // why the conclusion holds; optional
 
-	ID          string `json:"id"`
-	FindingID   string `json:"finding_id,omitempty"` // standalone findings-table id — the handle for status updates
-	VulnClass   string `json:"vulnclass"`
-	Name        string `json:"name"`         // vulnerability name; auto-derived from summary or vulnclass when blank
-	Severity    string `json:"severity"`     // critical | high | medium | low
-	Status      string `json:"status"`       // pending | in_progress | confirmed | resolved | fixed | false_positive | ignored | duplicate | risk_accepted
-	ReportState string `json:"report_state"` // none | submitted | accepted | rejected | duplicate; workflow stage, not a triage verdict
-	Summary     string `json:"summary"`
-	Evidence    string `json:"evidence"`
-	Report      string `json:"report,omitempty"` // detailed report (Markdown); returned only by the detail endpoint, empty in lists
+	ID        string `json:"id"`
+	FindingID string `json:"finding_id,omitempty"` // standalone findings-table id — the handle for status updates
+	VulnClass string `json:"vulnclass"`
+	CWE       string `json:"cwe,omitempty"`
+	// CVSS v3.1 base vector and its derived score/rating; all absent when
+	// the finding has no vector. Score is a pointer so a scored 0.0 is
+	// distinguishable from unscored. Severity stays authoritative: a
+	// rating that disagrees with it is shown, never reconciled silently.
+	CVSSVector  string   `json:"cvss_vector,omitempty"`
+	CVSSScore   *float64 `json:"cvss_score,omitempty"`
+	CVSSRating  string   `json:"cvss_rating,omitempty"`
+	Name        string   `json:"name"`         // vulnerability name; auto-derived from summary or vulnclass when blank
+	Severity    string   `json:"severity"`     // critical | high | medium | low
+	Status      string   `json:"status"`       // pending | in_progress | confirmed | resolved | fixed | false_positive | ignored | duplicate | risk_accepted
+	ReportState string   `json:"report_state"` // none | submitted | accepted | rejected | duplicate; workflow stage, not a triage verdict
+	Summary     string   `json:"summary"`
+	Evidence    string   `json:"evidence"`
+	Report      string   `json:"report,omitempty"` // detailed report (Markdown); returned only by the detail endpoint, empty in lists
 
 	IntentID        string            `json:"intent_id,omitempty"`
 	ParamID         string            `json:"param_id,omitempty"`
@@ -444,12 +454,28 @@ func assetLabel(a *db.Asset) string {
 // findingPayload mirrors the JSON written by the worker's report_finding tool
 // (agent/tools.go addFinding): {vulnclass, severity, summary, evidence:{by,poc}}.
 type findingPayload struct {
-	VulnClass string          `json:"vulnclass"`
-	Name      string          `json:"name"`
-	Title     string          `json:"title"`
-	Severity  string          `json:"severity"`
-	Summary   string          `json:"summary"`
-	Evidence  json.RawMessage `json:"evidence"`
+	VulnClass  string          `json:"vulnclass"`
+	CVSSVector string          `json:"cvss_vector"`
+	Name       string          `json:"name"`
+	Title      string          `json:"title"`
+	Severity   string          `json:"severity"`
+	Summary    string          `json:"summary"`
+	Evidence   json.RawMessage `json:"evidence"`
+}
+
+// applyCVSS fills the derived CVSS fields from a stored vector. An empty
+// or unparseable vector leaves all three absent, like an unknown CWE.
+func applyCVSS(d *FindingDTO, vector string) {
+	d.CVSSVector, d.CVSSScore, d.CVSSRating = "", nil, ""
+	if vector == "" {
+		return
+	}
+	v, err := cvss.Parse(vector)
+	if err != nil {
+		return
+	}
+	score := v.Score()
+	d.CVSSVector, d.CVSSScore, d.CVSSRating = v.String(), &score, v.Rating()
 }
 
 func findingDTO(n *db.Node) FindingDTO {
@@ -463,13 +489,15 @@ func findingDTO(n *db.Node) FindingDTO {
 	d := FindingDTO{
 		ID:        i64s(n.ID),
 		VulnClass: p.VulnClass,
+		CWE:       knowledge.CanonicalCWE(p.VulnClass),
 		Name:      name,
-		Severity:  p.Severity,
+		Severity:  db.NormalizeSeverity(p.Severity),
 		Status:    db.FindingPending,
 		Summary:   p.Summary,
 		Evidence:  rawString(p.Evidence),
 		TS:        rfc3339(n.CreatedAt),
 	}
+	applyCVSS(&d, p.CVSSVector)
 	if n.SourceTaskID > 0 {
 		d.SourceTaskID = i64s(n.SourceTaskID)
 	}
@@ -498,6 +526,9 @@ func findingDTOsForOwner(taskID, description string, in []*db.Node, meta map[int
 			d.Status = m.Status
 			d.TrafficCount = m.TrafficCount
 			d.Assets = findingAssetDTOs(m.AssetIDs, assets)
+			// The standalone row is authoritative for the vector; the node
+			// payload mirror can lag on rows created before it existed.
+			applyCVSS(&d, m.CVSSVector)
 		}
 		out = append(out, d)
 	}
@@ -535,8 +566,9 @@ func findingFromDB(f *db.DBFinding, assets map[int64]*db.Asset) FindingDTO {
 		PoELevel: f.PoELevel, VerificationStatus: f.VerificationStatus, VerificationNote: f.VerificationNote,
 		Counterevidence: f.Counterevidence, ConfidenceRationale: f.ConfidenceRationale,
 		VulnClass:   f.VulnClass,
+		CWE:         knowledge.CanonicalCWE(f.VulnClass),
 		Name:        db.ResolveFindingName(f.Name, f.Summary, f.VulnClass),
-		Severity:    f.Severity,
+		Severity:    db.NormalizeSeverity(f.Severity),
 		Status:      status,
 		ReportState: reportState,
 		Summary:     f.Summary,
@@ -544,6 +576,7 @@ func findingFromDB(f *db.DBFinding, assets map[int64]*db.Asset) FindingDTO {
 		Report:      f.Report,
 		TS:          rfc3339(f.CreatedAt),
 	}
+	applyCVSS(&d, f.CVSSVector)
 	d.Assets = findingAssetDTOs(f.AssetIDs, assets)
 	if f.TaskID != nil {
 		d.TaskID = i64s(*f.TaskID)

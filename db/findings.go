@@ -6,10 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Autumn-27/artex/cvss"
 )
 
 // MaxDerivedFindingNameRunes bounds a finding name auto-derived from summary or
@@ -93,6 +96,7 @@ type DBFinding struct {
 
 	Counterevidence     string // what was tested and did not work; optional, "" = not given
 	ConfidenceRationale string // why the conclusion holds; optional, "" = not given
+	CVSSVector          string // canonical CVSS v3.1 base vector; "" = none (NULL). Score/rating are derived, never stored.
 }
 
 // Finding triage states (findings.status).
@@ -108,14 +112,26 @@ const (
 	FindingRiskAccepted  = "risk_accepted"  // Risk accepted
 )
 
+var allFindingStatuses = []string{
+	FindingPending,
+	FindingInProgress,
+	FindingConfirmed,
+	FindingResolved,
+	FindingFixed,
+	FindingFalsePositive,
+	FindingIgnored,
+	FindingDuplicate,
+	FindingRiskAccepted,
+}
+
+// FindingStatuses returns a copy of all known finding triage states in canonical order.
+func FindingStatuses() []string {
+	return slices.Clone(allFindingStatuses)
+}
+
 // ValidFindingStatus reports whether s is a known triage state.
 func ValidFindingStatus(s string) bool {
-	switch s {
-	case FindingPending, FindingInProgress, FindingConfirmed, FindingResolved, FindingFixed,
-		FindingFalsePositive, FindingIgnored, FindingDuplicate, FindingRiskAccepted:
-		return true
-	}
-	return false
+	return slices.Contains(allFindingStatuses, s)
 }
 
 // Finding report stages (findings.report_state). A workflow stage after triage,
@@ -156,11 +172,42 @@ func ValidSeverity(s string) bool {
 	return false
 }
 
+// NormalizeSeverity canonicalizes ARTEX's four public severities and common
+// aliases. Unknown values are preserved so legacy findings remain visible and
+// exports can keep their existing "Other" handling without overstating them.
+func NormalizeSeverity(s string) string {
+	normalized := strings.ToLower(strings.TrimSpace(s))
+	switch normalized {
+	case SeverityCritical:
+		return SeverityCritical
+	case SeverityHigh:
+		return SeverityHigh
+	case SeverityMedium, "moderate":
+		return SeverityMedium
+	case SeverityLow:
+		return SeverityLow
+	default:
+		return normalized
+	}
+}
+
+// normalizedSeveritySQL maps persisted severity values to the same canonical
+// form as NormalizeSeverity. column is an internal, constant SQL identifier.
+func normalizedSeveritySQL(column string) string {
+	trimmed := "lower(regexp_replace(" + column + ", '^[[:space:]]+|[[:space:]]+$', '', 'g'))"
+	return "CASE " + trimmed + " WHEN 'moderate' THEN 'medium' ELSE " + trimmed + " END"
+}
+
+func severityRankSQL(column string) string {
+	return "CASE " + normalizedSeveritySQL(column) + " WHEN 'critical' THEN 4 WHEN 'high' THEN 3 WHEN 'medium' THEN 2 WHEN 'low' THEN 1 ELSE 0 END"
+}
+
 // AddFinding inserts a finding into the standalone findings table. taskID and
 // nodeID may be 0 (stored as NULL). name may be "" (frontend falls back to
 // vulnclass). Returns the new finding id.
 func (d *DB) AddFinding(taskID, nodeID int64, vulnclass, name, severity, summary, evidence, worker string, assetIDs []int64) (int64, error) {
 	name = ResolveFindingName(name, summary, vulnclass)
+	severity = NormalizeSeverity(severity)
 	aidsJSON, _ := json.Marshal(assetIDs)
 	if assetIDs == nil {
 		aidsJSON = []byte("[]")
@@ -187,7 +234,7 @@ const findingSelectCols = `f.id, f.task_id, f.node_id, f.vulnclass, COALESCE(f.n
 	       f.evidence, f.worker, f.asset_ids, COALESCE(f.status, 'pending'), COALESCE(f.report_state, 'none'), f.created_at,
 	       COALESCE(t.description, '') AS task_description, f.evidence_version, f.report_evidence_version,
 	       f.poe_level, COALESCE(f.verification_status, 'unverified'), COALESCE(f.verification_note, ''),
-	       f.counterevidence, f.confidence_rationale,
+	       f.counterevidence, f.confidence_rationale, COALESCE(f.cvss_vector, ''),
  (SELECT count(*) FROM finding_traffic_bindings b WHERE b.finding_id=f.id)`
 
 // scanFindings materializes rows selected via findingSelectCols.
@@ -201,7 +248,7 @@ func scanFindings(rows interface {
 		f := &DBFinding{}
 		var aidsJSON string
 		if err := rows.Scan(&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
-			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.ReportState, &f.CreatedAt, &f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale, &f.TrafficCount); err != nil {
+			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.ReportState, &f.CreatedAt, &f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale, &f.CVSSVector, &f.TrafficCount); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
@@ -285,7 +332,14 @@ func (f FindingFilter) where() (string, []any) {
 		args = append(args, val)
 		conds = append(conds, fmt.Sprintf("f.%s = $%d", col, len(args)))
 	}
-	add("severity", f.Severity)
+	if severity := NormalizeSeverity(f.Severity); severity != "" {
+		args = append(args, severity)
+		conds = append(conds, fmt.Sprintf("%s = $%d", normalizedSeveritySQL("f.severity"), len(args)))
+	} else if f.Severity != "" {
+		// A supplied whitespace-only filter is not the same as no filter. Keep
+		// it restrictive across list, group, tree, and export callers.
+		conds = append(conds, "FALSE")
+	}
 	add("status", f.Status)
 	add("report_state", f.ReportState)
 	add("verification_status", f.VerificationStatus)
@@ -432,7 +486,7 @@ func (d *DB) ListFindingsFiltered(f FindingFilter, limit int) ([]*DBFinding, err
 func (f FindingFilter) orderBy() string {
 	if f.Sort == "severity" {
 		// critical > high > medium > low > others, then newest first.
-		return `CASE f.severity WHEN 'critical' THEN 4 WHEN 'high' THEN 3 WHEN 'medium' THEN 2 WHEN 'low' THEN 1 ELSE 0 END DESC, f.created_at DESC, f.id DESC`
+		return severityRankSQL("f.severity") + ` DESC, f.created_at DESC, f.id DESC`
 	}
 	return "f.created_at DESC, f.id DESC"
 }
@@ -483,7 +537,7 @@ func (d *DB) ListFindingGroups(f FindingFilter, page, pageSize int) ([]FindingGr
 
 	order := "MAX(f.created_at) DESC, t.id DESC NULLS LAST"
 	if f.Sort == "severity" {
-		order = `MAX(CASE f.severity WHEN 'critical' THEN 4 WHEN 'high' THEN 3 WHEN 'medium' THEN 2 WHEN 'low' THEN 1 ELSE 0 END) DESC, MAX(f.created_at) DESC, t.id DESC NULLS LAST`
+		order = `MAX(` + severityRankSQL("f.severity") + `) DESC, MAX(f.created_at) DESC, t.id DESC NULLS LAST`
 	}
 	pageArgs := append(append([]any{}, args...), pageSize, (page-1)*pageSize)
 	query := fmt.Sprintf(`SELECT t.id, COALESCE(t.name,''), COALESCE(t.description,''), COALESCE(
@@ -494,10 +548,10 @@ func (d *DB) ListFindingGroups(f FindingFilter, page, pageSize int) ([]FindingGr
 			ELSE t.status
 		END, ''),
 		COUNT(*),
-		COUNT(*) FILTER (WHERE f.severity='critical'),
-		COUNT(*) FILTER (WHERE f.severity='high'),
-		COUNT(*) FILTER (WHERE f.severity='medium'),
-		COUNT(*) FILTER (WHERE f.severity='low'),
+		COUNT(*) FILTER (WHERE `+normalizedSeveritySQL("f.severity")+`='critical'),
+		COUNT(*) FILTER (WHERE `+normalizedSeveritySQL("f.severity")+`='high'),
+		COUNT(*) FILTER (WHERE `+normalizedSeveritySQL("f.severity")+`='medium'),
+		COUNT(*) FILTER (WHERE `+normalizedSeveritySQL("f.severity")+`='low'),
 		MAX(f.created_at)%s
 		ORDER BY %s LIMIT $%d OFFSET $%d`, grouped, order, len(args)+1, len(args)+2)
 	rows, err := d.Query(query, pageArgs...)
@@ -632,7 +686,7 @@ RETURNING id, created_at`, s.expID, audit.NodeID, utf8Clean(audit.Worker), utf8C
 // filter/everything). The result is ordered by severity descending, then time
 // descending, matching the grouping order of the "export summary report".
 func (d *DB) ListFindingsForExport(f FindingFilter, ids []int64) ([]*DBFinding, error) {
-	const order = `ORDER BY CASE f.severity WHEN 'critical' THEN 4 WHEN 'high' THEN 3 WHEN 'medium' THEN 2 WHEN 'low' THEN 1 ELSE 0 END DESC, f.created_at DESC`
+	order := `ORDER BY ` + severityRankSQL("f.severity") + ` DESC, f.created_at DESC`
 	cols := findingSelectCols + `, COALESCE(f.report, '')`
 
 	var q string
@@ -673,7 +727,7 @@ func (d *DB) ListFindingsForExport(f FindingFilter, ids []int64) ([]*DBFinding, 
 		var aidsJSON string
 		if err := rows.Scan(&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
 			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.ReportState, &f.CreatedAt,
-			&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale, &f.TrafficCount, &f.Report); err != nil {
+			&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale, &f.CVSSVector, &f.TrafficCount, &f.Report); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
@@ -721,30 +775,36 @@ func (d *DB) FindingStats() (*FindingStats, error) {
 // company = whole table. A company view leaves out archived (cold) tasks: their
 // aggregates carry no asset or company attribution.
 func (d *DB) FindingStatsForCompany(company string) (*FindingStats, error) {
-	st := &FindingStats{VulnClasses: []string{}, Tasks: []FindingTaskOption{}}
 	f, err := d.resolveCompany(FindingFilter{Company: company})
 	if err != nil {
 		return nil, err
 	}
+	return readArchiveDashboard(d, func(tx *sql.Tx) (*FindingStats, error) {
+		return findingStats(tx, f)
+	})
+}
+
+func findingStats(tx *sql.Tx, f FindingFilter) (*FindingStats, error) {
+	st := &FindingStats{VulnClasses: []string{}, Tasks: []FindingTaskOption{}}
 	where, args := f.where()
 	and := " WHERE "
 	if where != "" {
 		and = where + " AND "
 	}
 	const from = ` FROM findings f LEFT JOIN tasks t ON f.task_id = t.id`
-	err = d.QueryRow(`SELECT
+	err := tx.QueryRow(`SELECT
 		COUNT(*),
 		COUNT(*) FILTER (WHERE f.status = 'pending'),
 		COUNT(*) FILTER (WHERE f.report_state = 'submitted'),
 		COUNT(*) FILTER (WHERE f.report_state = 'accepted'),
-		COUNT(*) FILTER (WHERE f.severity = 'critical'),
-		COUNT(*) FILTER (WHERE f.severity = 'high'),
-		COUNT(*) FILTER (WHERE f.severity = 'medium'),
-		COUNT(*) FILTER (WHERE f.severity = 'low')`+from+where, args...).Scan(&st.Total, &st.Pending, &st.Submitted, &st.Accepted, &st.Critical, &st.High, &st.Medium, &st.Low)
+		COUNT(*) FILTER (WHERE `+normalizedSeveritySQL("f.severity")+` = 'critical'),
+		COUNT(*) FILTER (WHERE `+normalizedSeveritySQL("f.severity")+` = 'high'),
+		COUNT(*) FILTER (WHERE `+normalizedSeveritySQL("f.severity")+` = 'medium'),
+		COUNT(*) FILTER (WHERE `+normalizedSeveritySQL("f.severity")+` = 'low')`+from+where, args...).Scan(&st.Total, &st.Pending, &st.Submitted, &st.Accepted, &st.Critical, &st.High, &st.Medium, &st.Low)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := d.Query(`SELECT DISTINCT f.vulnclass`+from+and+`f.vulnclass <> '' ORDER BY f.vulnclass`, args...)
+	rows, err := tx.Query(`SELECT DISTINCT f.vulnclass`+from+and+`f.vulnclass <> '' ORDER BY f.vulnclass`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -763,7 +823,7 @@ func (d *DB) FindingStatsForCompany(company string) (*FindingStats, error) {
 	// Task dropdown: tasks that have findings, with description (empty after the
 	// task is deleted; the frontend falls back to the id) and count, the most
 	// recently found first.
-	trows, err := d.Query(`SELECT f.task_id, COALESCE(t.name, ''), COALESCE(t.description, ''), COUNT(*)`+from+and+`f.task_id IS NOT NULL
+	trows, err := tx.Query(`SELECT f.task_id, COALESCE(t.name, ''), COALESCE(t.description, ''), COUNT(*)`+from+and+`f.task_id IS NOT NULL
 		GROUP BY f.task_id, t.name, t.description
 		ORDER BY MAX(f.created_at) DESC`, args...)
 	if err != nil {
@@ -780,10 +840,10 @@ func (d *DB) FindingStatsForCompany(company string) (*FindingStats, error) {
 	if err := trows.Err(); err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(company) != "" {
+	if strings.TrimSpace(f.Company) != "" {
 		return st, nil
 	}
-	archived, err := d.archivedTaskAggregates()
+	archived, err := archivedTaskAggregates(tx)
 	if err != nil {
 		return nil, err
 	}
@@ -812,7 +872,60 @@ func (d *DB) FindingStatsForCompany(company string) (*FindingStats, error) {
 		st.VulnClasses = append(st.VulnClasses, vulnclass)
 	}
 	sort.Strings(st.VulnClasses)
+	// Archived tasks keep their findings only in the archive aggregate, so the
+	// task filter needs them from the archive rows too. Without this, a task
+	// whose findings were all archived is missing from the dropdown.
+	archivedTasks, err := archivedFindingTaskOptions(tx)
+	if err != nil {
+		return nil, err
+	}
+	st.Tasks = mergeArchivedFindingTaskOptions(st.Tasks, archivedTasks)
 	return st, nil
+}
+
+// archivedFindingTaskOptions lists archived tasks that have findings, using the
+// archive's task snapshot and its compact finding aggregate.
+func archivedFindingTaskOptions(tx *sql.Tx) ([]FindingTaskOption, error) {
+	rows, err := tx.Query(`SELECT archive.task_id, COALESCE(archive.task_name, ''), COALESCE(archive.task_description, ''),
+		COALESCE((archive.aggregate_stats->'finding_stats'->>'total')::int, 0)
+FROM task_archives archive
+JOIN tasks task ON task.id=archive.task_id
+WHERE task.archived_at IS NOT NULL
+ORDER BY archive.archived_at DESC, archive.task_id DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []FindingTaskOption
+	for rows.Next() {
+		var opt FindingTaskOption
+		if err := rows.Scan(&opt.ID, &opt.Name, &opt.Description, &opt.Count); err != nil {
+			return nil, err
+		}
+		out = append(out, opt)
+	}
+	return out, rows.Err()
+}
+
+// mergeArchivedFindingTaskOptions appends archived task filter options that
+// have findings and are not already in the live list.
+func mergeArchivedFindingTaskOptions(live, archived []FindingTaskOption) []FindingTaskOption {
+	if len(archived) == 0 {
+		return live
+	}
+	seen := make(map[int64]bool, len(live)+len(archived))
+	for _, opt := range live {
+		seen[opt.ID] = true
+	}
+	out := live
+	for _, opt := range archived {
+		if opt.Count <= 0 || seen[opt.ID] {
+			continue
+		}
+		seen[opt.ID] = true
+		out = append(out, opt)
+	}
+	return out
 }
 
 // GetFinding returns a single finding row (with task_description joined and the
@@ -827,7 +940,7 @@ func (d *DB) GetFinding(id int64) (*DBFinding, error) {
 		WHERE f.id = $1`, id).Scan(
 		&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
 		&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.ReportState, &f.CreatedAt,
-		&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale, &f.TrafficCount, &f.Report)
+		&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale, &f.CVSSVector, &f.TrafficCount, &f.Report)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -910,7 +1023,7 @@ func (d *DB) SetFindingStatus(id int64, status string) (int64, error) {
 			return 0, err
 		}
 		if FindingStatusInvalidatesGoal(status) {
-			if err := reopenGoalsProvedByNodeTx(ctx, tx, nodeID.Int64); err != nil {
+			if err := reopenGoalsProvedByNodeTx(ctx, tx, nodeID.Int64, d.decoyTrafficChecker()); err != nil {
 				return 0, err
 			}
 		}
@@ -1004,6 +1117,13 @@ type FindingPatch struct {
 	Severity    *string
 	Name        *string // empty is allowed: the frontend falls back to the vuln class
 	VulnClass   *string
+	// CVSSVector sets the CVSS v3.1 base vector: a valid vector is stored in
+	// canonical form, "" clears it (NULL). An invalid vector is rejected
+	// before anything is written, leaving the finding untouched, as is any
+	// CVSS change while the finding's task has a non-failed archive (the
+	// archive snapshot would otherwise discard it). There is deliberately
+	// no score field: score and rating are always derived.
+	CVSSVector *string
 }
 
 // PatchFinding applies every set field in one transaction, together with the
@@ -1014,6 +1134,17 @@ type FindingPatch struct {
 // exists. notified is false when the status did not change or its event could
 // not be registered; the latter does not affect the update.
 func (d *DB) PatchFinding(ctx context.Context, id int64, p FindingPatch) (from string, found bool, notified bool, err error) {
+	if p.Severity != nil {
+		normalized := NormalizeSeverity(*p.Severity)
+		p.Severity = &normalized
+	}
+	if p.CVSSVector != nil && strings.TrimSpace(*p.CVSSVector) != "" {
+		canonical, err := cvss.Canonical(*p.CVSSVector)
+		if err != nil {
+			return "", false, false, err
+		}
+		p.CVSSVector = &canonical
+	}
 	inTx := d.withTx
 	if p.Status != nil {
 		// Only the status side effects need the evidence lock. A slow archive
@@ -1021,9 +1152,35 @@ func (d *DB) PatchFinding(ctx context.Context, id int64, p FindingPatch) (from s
 		inTx = d.WithEvidenceTx
 	}
 	err = inTx(ctx, func(tx *sql.Tx) error {
+		if p.CVSSVector != nil {
+			// A CVSS edit must not be acknowledged once the task's archive
+			// is queued: the snapshot may already hold the old vector, and
+			// compaction deletes both live copies, so restore would discard
+			// the acknowledged edit (or resurrect a cleared vector). Reject
+			// it like an evidence write instead. The task row lock comes
+			// first, serializing with archive queueing and compaction,
+			// which lock the same row. Other fields keep their existing
+			// behavior during an archive.
+			var taskID sql.NullInt64
+			err := tx.QueryRowContext(ctx, `SELECT task_id FROM findings WHERE id=$1`, id).Scan(&taskID)
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			found = true
+			if err := LockTaskEvidenceTx(tx, taskID.Int64); err != nil {
+				if errors.Is(err, ErrTaskArchiveState) {
+					return fmt.Errorf("%w: a finding's CVSS vector cannot change while its task is being archived", err)
+				}
+				return err
+			}
+		}
 		var nodeID sql.NullInt64
 		err := tx.QueryRowContext(ctx, `SELECT status, node_id FROM findings WHERE id=$1 FOR UPDATE`, id).Scan(&from, &nodeID)
 		if errors.Is(err, sql.ErrNoRows) {
+			found = false
 			return nil
 		}
 		if err != nil {
@@ -1041,11 +1198,16 @@ func (d *DB) PatchFinding(ctx context.Context, id int64, p FindingPatch) (from s
 				return err
 			}
 		}
+		if p.CVSSVector != nil {
+			if err := setFindingCVSSVectorTx(ctx, tx, id, nodeID, strings.TrimSpace(*p.CVSSVector)); err != nil {
+				return err
+			}
+		}
 		if p.Status == nil {
 			return nil
 		}
 		// Last, so the event snapshot and the lessons read the new values.
-		_, _, changed, ok, err := SetFindingStatusTx(ctx, tx, id, *p.Status)
+		_, _, changed, ok, err := setFindingStatusTx(ctx, tx, id, *p.Status, d.decoyTrafficChecker())
 		if err != nil {
 			return err
 		}
@@ -1091,6 +1253,21 @@ func setFindingColTx(ctx context.Context, tx *sql.Tx, id int64, nodeID sql.NullI
 	return err
 }
 
+// setFindingCVSSVectorTx stores a canonical CVSS vector ("" clears it to
+// NULL) and mirrors it into the node payload, where "" means no vector.
+func setFindingCVSSVectorTx(ctx context.Context, tx *sql.Tx, id int64, nodeID sql.NullInt64, vector string) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE findings SET cvss_vector=NULLIF($1, '') WHERE id=$2`, vector, id); err != nil {
+		return err
+	}
+	if !nodeID.Valid {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE exploration_nodes
+		SET payload = jsonb_set(payload, '{cvss_vector}', to_jsonb($1::text))
+		WHERE id = $2`, vector, nodeID.Int64)
+	return err
+}
+
 // SetFindingSeverity updates one finding's severity (+ node payload sync). Returns
 // rows affected (0 when no finding has that id).
 func (d *DB) SetFindingSeverity(id int64, severity string) (int64, error) {
@@ -1111,9 +1288,10 @@ func (d *DB) SetFindingSeverity(id int64, severity string) (int64, error) {
 type FindingMeta struct {
 	TrafficCount int
 
-	ID       int64
-	Status   string
-	AssetIDs []int64
+	ID         int64
+	Status     string
+	AssetIDs   []int64
+	CVSSVector string // canonical CVSS v3.1 base vector; "" = none
 }
 
 // FindingQuality is the report-only view of one standalone row: the triage meta
@@ -1159,7 +1337,7 @@ func (d *DB) FindingMetaByNodeID(taskID int64) (map[int64]FindingMeta, error) {
 	if taskID <= 0 {
 		return out, nil
 	}
-	rows, err := d.Query(`SELECT node_id, id, COALESCE(status,'pending'), asset_ids, `+findingTrafficCountCol+`
+	rows, err := d.Query(`SELECT node_id, id, COALESCE(status,'pending'), asset_ids, `+findingTrafficCountCol+`, COALESCE(cvss_vector,'')
 		FROM findings
 		WHERE task_id=$1 AND node_id IS NOT NULL`, taskID)
 	if err != nil {
@@ -1170,7 +1348,7 @@ func (d *DB) FindingMetaByNodeID(taskID int64) (map[int64]FindingMeta, error) {
 		var nid int64
 		var m FindingMeta
 		var aidsJSON string
-		if err := rows.Scan(&nid, &m.ID, &m.Status, &aidsJSON, &m.TrafficCount); err != nil {
+		if err := rows.Scan(&nid, &m.ID, &m.Status, &aidsJSON, &m.TrafficCount, &m.CVSSVector); err != nil {
 			return out, err
 		}
 		_ = json.Unmarshal([]byte(aidsJSON), &m.AssetIDs)
@@ -1197,7 +1375,7 @@ func (d *DB) FindingQualityByNodeID(taskID int64) (map[int64]FindingQuality, err
 	if taskID <= 0 {
 		return out, nil
 	}
-	rows, err := d.Query(`SELECT node_id, id, COALESCE(status,'pending'), asset_ids, `+findingTrafficCountCol+`,
+	rows, err := d.Query(`SELECT node_id, id, COALESCE(status,'pending'), asset_ids, `+findingTrafficCountCol+`, COALESCE(cvss_vector,''),
 			COALESCE(poe_level,0), COALESCE(verification_status,'unverified'), COALESCE(verification_note,''), COALESCE(counterevidence,''), COALESCE(confidence_rationale,''),
 			evidence_version, report_evidence_version, COALESCE(report,'')
 		FROM findings
@@ -1210,7 +1388,7 @@ func (d *DB) FindingQualityByNodeID(taskID int64) (map[int64]FindingQuality, err
 		var nid int64
 		var q FindingQuality
 		var aidsJSON string
-		if err := rows.Scan(&nid, &q.ID, &q.Status, &aidsJSON, &q.TrafficCount,
+		if err := rows.Scan(&nid, &q.ID, &q.Status, &aidsJSON, &q.TrafficCount, &q.CVSSVector,
 			&q.PoeLevel, &q.VerificationStatus, &q.VerificationNote, &q.Counterevidence, &q.ConfidenceRationale,
 			&q.EvidenceVersion, &q.ReportEvidenceVersion, &q.Report); err != nil {
 			return out, err

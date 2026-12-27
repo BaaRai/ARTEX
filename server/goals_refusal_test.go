@@ -22,12 +22,12 @@ func setBindFallback(t *testing.T, m *Manager, on bool) {
 	prevPool, prevBind := m.LLMPoolEnabled(), m.LLMPoolBindFallback()
 	t.Cleanup(func() {
 		_ = m.SetLLMPoolEnabled(prevPool)
-		_ = m.SetLLMPoolBindFallback(prevBind)
+		_ = m.pg.SetBool(settingLLMPoolBindFallback, prevBind)
 	})
 	if err := m.SetLLMPoolEnabled(on); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.SetLLMPoolBindFallback(on); err != nil {
+	if err := m.pg.SetBool(settingLLMPoolBindFallback, on); err != nil {
 		t.Fatal(err)
 	}
 }

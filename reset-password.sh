@@ -12,7 +12,9 @@
 #
 # Two deployments:
 #   local (default) — host connects to the database directly with psql. Connection
-#                    info priority: args > --dsn/$ARTEX_PG_DSN > config.json database.*
+#                    info priority: args > --dsn/$ARTEX_PG_DSN > $ARTEX_PG_HOST/PORT/USER/
+#                    PASSWORD/DBNAME/SSLMODE > database.* of --config, $ARTEX_CONFIG or
+#                    ./config.json
 #   docker          — runs psql inside the postgres container via `docker compose
 #                    exec` (or `docker exec`) (compose does not expose 5432 by default).
 #
@@ -67,6 +69,14 @@ while [[ $# -gt 0 ]]; do
     *) die "unknown argument: $1 (see -h for usage)" ;;
   esac
 done
+ARG_DBPASS="$DBPASS"
+
+# The server trims these (config.Path, config.PostgresDSN), but not the password.
+for var in ARTEX_CONFIG ARTEX_PG_DSN ARTEX_PG_HOST ARTEX_PG_PORT ARTEX_PG_USER ARTEX_PG_DBNAME ARTEX_PG_SSLMODE; do
+  val="${!var:-}"
+  val="${val#"${val%%[![:space:]]*}"}"; val="${val%"${val##*[![:space:]]}"}"
+  [[ -n "${!var:-}" ]] && printf -v "$var" '%s' "$val"
+done
 
 # ---- Read database.* from config.json (local mode only, and only when no explicit connection is given) -----
 # Prefer python3 for parsing (robust); fall back to grep when python3 is missing (config.json is a flat per-key file).
@@ -81,14 +91,24 @@ try:
 except Exception:
     sys.exit(1)
 # Supports a direct dsn, or individual fields
-if d.get("dsn"):
-    print("DSN\t" + d["dsn"]); sys.exit(0)
+dsn = d.get("dsn")
+if dsn is not None and not isinstance(dsn, str):
+    sys.exit("error: database.dsn in " + sys.argv[1] + " is not a string")
+if (dsn or "").strip():
+    print("DSN\t" + dsn.strip()); sys.exit(0)
 for k in ("host","port","user","password","dbname","sslmode"):
     if d.get(k) is not None:
         print(k.upper() + "\t" + str(d[k]))
 PY
   else
     # Minimal fallback: grep key by key (values are strings or numbers)
+    # A backslash can spell the dsn key as an escape, which grep does not decode.
+    if grep -qF '\' "$path" || tr '\r\n' '  ' < "$path" \
+        | grep -oiE '"dsn"[[:space:]]*:[[:space:]]*("[^"]*"|[^[:space:],}]+)' \
+        | grep -vE ':[[:space:]]*("[[:space:]]*"|null)$' > /dev/null; then
+      echo "error: $path sets database.dsn or holds a backslash escape, which needs python3 to read; install python3 or pass --dsn" >&2
+      return 1
+    fi
     local k
     for k in host port user password dbname sslmode; do
       local v
@@ -115,9 +135,66 @@ apply_config_fields() {
   done
 }
 
+percent_decode() {
+  local s="${1//\\/\\\\}"
+  printf '%b' "${s//%/\\x}"
+}
+
+# split_dsn sets DSN_NOPASS to the DSN without its password and DSN_PASS to the
+# password, so the password reaches psql through PGPASSWORD and not its argv.
+# A DSN whose password cannot be told apart is refused, without printing it.
+split_dsn() {
+  local dsn="$1" re q="'" hosts
+  DSN_NOPASS="$dsn"; DSN_PASS=""
+  if [[ "$dsn" =~ ^(postgres(ql)?://)(.*)$ ]]; then
+    local scheme="${BASH_REMATCH[1]}" rest="${BASH_REMATCH[3]}" authority tail userinfo
+    authority="${rest%%[/?#]*}"; tail="${rest:${#authority}}"
+    if [[ "$authority" == *@* ]]; then
+      userinfo="${authority%@*}"; authority="${authority##*@}"
+      if [[ "$userinfo" == *:* ]]; then
+        DSN_PASS="$(percent_decode "${userinfo#*:}")"
+        userinfo="${userinfo%%:*}"
+      fi
+      authority="$userinfo@$authority"
+    fi
+    hosts="$(printf '%s' "${authority##*@}" | sed -E 's/\[[^]]*\]//g')"
+    if [[ "$hosts" =~ :[0-9]*[^0-9,] || "${tail%%[?#]*}" == *@* ]]; then
+      die "cannot read the DSN; percent-encode the reserved characters in its password (/ is %2F, ? is %3F, # is %23, @ is %40)"
+    fi
+    re='^(.*[?&])password=([^&#]*)&?(.*)$'
+    if [[ "$tail" =~ $re ]]; then
+      DSN_PASS="$(percent_decode "${BASH_REMATCH[2]}")"
+      tail="${BASH_REMATCH[1]}${BASH_REMATCH[3]}"
+      tail="${tail%[?&]}"
+    fi
+    [[ ! "$tail" =~ [?\&]password= ]] || die "the DSN sets password more than once"
+    DSN_NOPASS="$scheme$authority$tail"
+    return 0
+  fi
+  [[ ! "$dsn" =~ ^[^=[:space:]]*:// ]] || die "the DSN must start with postgres:// or postgresql://, or hold key=value pairs"
+  re="^(.*[[:space:]])password[[:space:]]*=[[:space:]]*(${q}(([^${q}\\\\]|\\\\.)*)${q}|(([^${q}[:space:]\\\\]|\\\\.)([^[:space:]\\\\]|\\\\.)*)?)([[:space:]].*)?\$"
+  if [[ " $dsn" =~ $re ]]; then
+    if [[ "${BASH_REMATCH[2]:0:1}" == "$q" ]]; then
+      DSN_PASS="$(printf '%s' "${BASH_REMATCH[3]}" | sed -E 's/\\(.)/\1/g')"
+    else
+      DSN_PASS="$(printf '%s' "${BASH_REMATCH[5]}" | sed -E 's/\\(.)/\1/g')"
+    fi
+    DSN_NOPASS="${BASH_REMATCH[1]}${BASH_REMATCH[8]}"
+    DSN_NOPASS="$(printf '%s' "$DSN_NOPASS" | sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//')"
+  fi
+  re='(^|[[:space:]])password[[:space:]]*='
+  [[ ! "$DSN_NOPASS" =~ $re ]] || die "cannot read the password in the DSN; set it once and close its quotes"
+}
+
+# The server assembles its DSN from these parts and ignores the config file when
+# any of them is set (config.PostgresDSN), so the script does the same.
+has_pg_env_parts() {
+  [[ -n "${ARTEX_PG_HOST:-}${ARTEX_PG_PORT:-}${ARTEX_PG_USER:-}${ARTEX_PG_PASSWORD:-}${ARTEX_PG_DBNAME:-}${ARTEX_PG_SSLMODE:-}" ]]
+}
+
 # ---- Auto-detect mode ---------------------------------------------------------
 if [[ -z "$MODE" ]]; then
-  if [[ -n "$DSN$HOST$USER$DBNAME" || -n "${ARTEX_PG_DSN:-}" || -f "${CONFIG:-config.json}" ]]; then
+  if [[ -n "$DSN$HOST$USER$DBNAME$CONFIG" || -n "${ARTEX_PG_DSN:-}${ARTEX_CONFIG:-}" ]] || has_pg_env_parts || [[ -f config.json ]]; then
     MODE="local"
   elif command -v docker >/dev/null 2>&1 && [[ -f docker-compose.yml ]]; then
     MODE="docker"
@@ -193,12 +270,17 @@ SQL
 
 # ---- Execute ------------------------------------------------------------------
 if [[ "$MODE" == "local" ]]; then
-  # Connection info priority: command line > --dsn/$ARTEX_PG_DSN > config.json
+  # Connection info priority: command line > --dsn/$ARTEX_PG_DSN > $ARTEX_PG_* > config.json
   if [[ -z "$DSN" && -z "$HOST$USER$DBNAME" ]]; then
     [[ -n "${ARTEX_PG_DSN:-}" ]] && DSN="$ARTEX_PG_DSN"
   fi
-  if [[ -z "$DSN" && -z "$HOST$USER$DBNAME" ]]; then
-    cfg="${CONFIG:-config.json}"
+  if [[ -z "$DSN" && -z "$HOST$USER$DBNAME" ]] && has_pg_env_parts; then
+    info "reading database config from the ARTEX_PG_* environment variables"
+    HOST="${ARTEX_PG_HOST:-}"; USER="${ARTEX_PG_USER:-}"; DBNAME="${ARTEX_PG_DBNAME:-}"
+    PORT="${PORT:-${ARTEX_PG_PORT:-}}"; SSLMODE="${SSLMODE:-${ARTEX_PG_SSLMODE:-}}"
+    DBPASS="${DBPASS:-${ARTEX_PG_PASSWORD:-}}"
+  elif [[ -z "$DSN" && -z "$HOST$USER$DBNAME" ]]; then
+    cfg="${CONFIG:-${ARTEX_CONFIG:-config.json}}"
     if [[ -f "$cfg" ]]; then
       info "reading database config from $cfg"
       apply_config_fields < <(read_config_json "$cfg")
@@ -209,13 +291,31 @@ if [[ "$MODE" == "local" ]]; then
 
   declare -a PSQL_ARGS=()
   if [[ -n "$DSN" ]]; then
-    PSQL_ARGS=("$DSN")
-    target="$DSN"
+    # The password goes to psql through PGPASSWORD, so it shows up neither in
+    # the process list nor in the target line below.
+    split_dsn "$DSN"
+    PSQL_ARGS=("$DSN_NOPASS")
+    [[ -n "$DSN_PASS" ]] && export PGPASSWORD="$DSN_PASS"
+    target="$DSN_NOPASS"
   else
-    [[ -n "$USER"   ]] || die "missing database user (-U) or a valid config.json/DSN"
-    [[ -n "$DBNAME" ]] || die "missing database name (-d) or a valid config.json/DSN"
+    # Like pgx on the server, fall back to libpq's own variables, but only once
+    # some source gave a connection: the server refuses to start without one.
+    if [[ -n "$HOST$USER$DBNAME" ]] || has_pg_env_parts; then
+      if [[ -z "$USER" ]]; then
+        # With no user the server's URL has no user info either, so it drops the
+        # ARTEX_PG_*/config password and pgx keeps the inherited PGPASSWORD.
+        USER="${PGUSER:-}"; DBPASS="$ARG_DBPASS"
+      fi
+      DBNAME="${DBNAME:-${PGDATABASE:-}}"
+    fi
+    [[ -n "$USER"   ]] || die "missing database user (-U, ARTEX_PG_USER or PGUSER) or a valid config.json/DSN"
+    [[ -n "$DBNAME" ]] || die "missing database name (-d, ARTEX_PG_DBNAME or PGDATABASE) or a valid config.json/DSN"
     HOST="${HOST:-127.0.0.1}"; PORT="${PORT:-5432}"; SSLMODE="${SSLMODE:-disable}"
-    PSQL_ARGS=(-h "$HOST" -p "$PORT" -U "$USER" -d "$DBNAME")
+    HOST="${HOST#[}"; HOST="${HOST%]}"
+    PSQL_ARGS=(-h "$HOST" -p "$PORT" -U "$USER")
+    # psql -d expands a value holding "=" as a connection string; PGDATABASE is
+    # always taken as a plain name, like the server's URL path.
+    export PGDATABASE="$DBNAME"
     [[ -n "$SSLMODE" ]] && export PGSSLMODE="$SSLMODE"
     [[ -n "$DBPASS" ]] && export PGPASSWORD="$DBPASS"
     target="$USER@$HOST:$PORT/$DBNAME"
@@ -273,6 +373,8 @@ else
   DNAME="${DBNAME:-${POSTGRES_DB:-artex}}"
   [[ -n "$DBPASS" ]] && export PGPASSWORD="$DBPASS"
   [[ -z "${PGPASSWORD:-}" && -n "${POSTGRES_PASSWORD:-}" ]] && export PGPASSWORD="$POSTGRES_PASSWORD"
+  # Like in local mode, PGDATABASE keeps a name holding "=" a plain name.
+  export PGDATABASE="$DNAME"
 
   info "target: psql -U $DUSER -d $DNAME inside container $CONTAINER (exec=$EXEC_KIND)"
   if [[ "$ASSUME_YES" -ne 1 ]]; then
@@ -283,11 +385,11 @@ else
   # -e with a name only (no value) → inherited from the current environment, so the password never appears in the docker command argv.
   declare -a EXEC_CMD
   if [[ "$EXEC_KIND" == "compose" ]]; then
-    EXEC_CMD=("${COMPOSE_CMD[@]}" exec -T -e ARTEX_RESET_NEWPASS -e PGPASSWORD "$CONTAINER"
-              psql -U "$DUSER" -d "$DNAME" -v ON_ERROR_STOP=1 -q)
+    EXEC_CMD=("${COMPOSE_CMD[@]}" exec -T -e ARTEX_RESET_NEWPASS -e PGPASSWORD -e PGDATABASE "$CONTAINER"
+              psql -U "$DUSER" -v ON_ERROR_STOP=1 -q)
   else
-    EXEC_CMD=(docker exec -i -e ARTEX_RESET_NEWPASS -e PGPASSWORD "$CONTAINER"
-              psql -U "$DUSER" -d "$DNAME" -v ON_ERROR_STOP=1 -q)
+    EXEC_CMD=(docker exec -i -e ARTEX_RESET_NEWPASS -e PGPASSWORD -e PGDATABASE "$CONTAINER"
+              psql -U "$DUSER" -v ON_ERROR_STOP=1 -q)
   fi
 
   if ! printf '%s\n' "$SQL" | "${EXEC_CMD[@]}" >/dev/null; then

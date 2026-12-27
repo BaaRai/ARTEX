@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/internal/managementnet"
 	"golang.org/x/net/idna"
@@ -31,6 +32,7 @@ var defaultDeniedPrefixes = mustParsePrefixes([]string{
 	"168.63.129.16/32", // Azure wireserver / metadata
 	"169.254.0.0/16",   // AWS/GCP/Azure link-local & 169.254.169.254 metadata
 	"172.16.0.0/12",
+	"192.0.0.192/32", // Oracle Cloud metadata
 	"192.168.0.0/16",
 	"224.0.0.0/4",
 	"240.0.0.0/4",
@@ -135,7 +137,7 @@ func (l *EgressLogger) Log(e EgressLogEntry) {
 // egressScopeHint makes sandbox egress denials non-silent regarding target-gate approvals.
 const egressScopeHint = " (approve target in Task Scope; target-gate approval only clears the tool gate and does not widen worker egress)"
 
-var errManagementNetwork = errors.New("egress denied: protected management network; task scope cannot allow this destination")
+var errManagementNetwork = &egressDeniedError{msg: "egress denied: protected management network; task scope cannot allow this destination"}
 
 type EgressPolicy struct {
 	TaskID   string
@@ -172,6 +174,10 @@ type EgressPolicy struct {
 	denyDomains []DenyRule
 	denyIPs     []netip.Addr
 	denyCIDRs   []netip.Prefix
+
+	// upstream, when set, opens every connection to a target instead of Dialer
+	// (UseUpstreamProxy).
+	upstream *upstreamProxy
 }
 
 // IsNeverAllowedIP checks the common runner hard denies without resolving a name.
@@ -270,15 +276,23 @@ func NewEgressPolicy(taskID string, domains, cidrs []string, logger *EgressLogge
 		if d == "" {
 			continue
 		}
-		if exact {
-			if p.exactSet == nil {
-				p.exactSet = map[string]struct{}{}
-			}
-			p.exactSet[d] = struct{}{}
-			continue
+		// A Unicode entry is kept as written and also in its ASCII spelling,
+		// the one clients send.
+		spellings := []string{d}
+		if ascii := ScopeDomainASCII(d); ascii != d {
+			spellings = append(spellings, ascii)
 		}
-		p.Domains = append(p.Domains, d)
-		p.domainSet[d] = struct{}{}
+		for _, d := range spellings {
+			if exact {
+				if p.exactSet == nil {
+					p.exactSet = map[string]struct{}{}
+				}
+				p.exactSet[d] = struct{}{}
+				continue
+			}
+			p.Domains = append(p.Domains, d)
+			p.domainSet[d] = struct{}{}
+		}
 	}
 	p.domainSetLen = len(p.Domains)
 	if len(cidrs) > 0 {
@@ -457,10 +471,35 @@ func canonicalDenyDomain(pattern, kind string) string {
 	if d == "" {
 		return ""
 	}
+	return idnaASCII(d)
+}
+
+// idnaASCII maps a lower-cased name to IDNA ASCII. A name IDNA cannot map is
+// returned as written. Allow entries and block rules share this profile.
+func idnaASCII(d string) string {
 	if ascii, err := idna.Lookup.ToASCII(d); err == nil && ascii != "" {
 		return strings.TrimSuffix(strings.ToLower(ascii), ".")
 	}
 	return d
+}
+
+// ScopeDomainASCII returns the spelling under which a lower-cased scope or host
+// name is also matched: its IDNA ASCII form. The name is returned unchanged if
+// it is already ASCII, if IDNA cannot map it, or if the result is not a host
+// name (empty, an empty label, an IP literal), so the mapping never adds a
+// grant for something other than the same name.
+func ScopeDomainASCII(d string) string {
+	if strings.IndexFunc(d, func(r rune) bool { return r >= utf8.RuneSelf }) < 0 {
+		return d
+	}
+	ascii := idnaASCII(d)
+	if ascii == "" || strings.HasPrefix(ascii, ".") || strings.Contains(ascii, "..") {
+		return d
+	}
+	if _, err := netip.ParseAddr(ascii); err == nil {
+		return d
+	}
+	return ascii
 }
 
 // deniedDomain returns the first block rule matching a host name.
@@ -530,6 +569,16 @@ func (p *EgressPolicy) domainAllowed(host string) bool {
 	if h == "" {
 		return false
 	}
+	if p.scopeCovers(h) {
+		return true
+	}
+	// An ASCII host is returned unchanged, without allocating.
+	ascii := ScopeDomainASCII(h)
+	return ascii != h && p.scopeCovers(ascii)
+}
+
+// scopeCovers matches one spelling of a normalized host against the allowlists.
+func (p *EgressPolicy) scopeCovers(h string) bool {
 	if _, ok := p.exactSet[h]; ok {
 		return true
 	}
@@ -594,6 +643,9 @@ func (p *EgressPolicy) current(ctx context.Context) (*EgressPolicy, error) {
 	if p.Dialer != nil {
 		current.Dialer = p.Dialer
 	}
+	if p.upstream != nil {
+		current.upstream = p.upstream
+	}
 	if p.Logger != nil {
 		current.Logger = p.Logger
 	}
@@ -602,8 +654,9 @@ func (p *EgressPolicy) current(ctx context.Context) (*EgressPolicy, error) {
 
 func (p *EgressPolicy) inNever(addr netip.Addr) bool {
 	// Apply to panel tools too, without a runner-supplied Never list. Scope and
-	// service-specific endpoint allowances cannot open management networks.
-	if managementnet.Contains(addr) {
+	// service-specific endpoint allowances cannot open management networks or
+	// cloud metadata.
+	if managementnet.Contains(addr) || managementnet.IsMetadata(addr) {
 		return true
 	}
 	addr = addr.Unmap()
@@ -627,7 +680,7 @@ func (p *EgressPolicy) ipInScopeCIDR(addr netip.Addr) bool {
 	}
 	if nat64WKP.Contains(addr) {
 		b := addr.As16()
-		if v4 := netip.AddrFrom4([4]byte(b[12:])); p.inNever(v4) || isDefaultDeniedAddr(v4) {
+		if v4 := netip.AddrFrom4([4]byte(b[12:])); p.inNever(v4) || needsScopeCIDR(v4) {
 			return false
 		}
 	}
@@ -673,10 +726,22 @@ func isDefaultDeniedAddr(addr netip.Addr) bool {
 	case 172:
 		return b[1] >= 16 && b[1] <= 31 // 172.16.0.0/12
 	case 192:
-		return b[1] == 168 // 192.168.0.0/16
+		return b[1] == 168 || b == [4]byte{192, 0, 0, 192} // 192.168.0.0/16, 192.0.0.192/32
 	default:
 		return b[0] >= 224 // 224.0.0.0/4, 240.0.0.0/4
 	}
+}
+
+// isLocalInterface is replaced in tests, which cannot choose their host's
+// addresses.
+var isLocalInterface = managementnet.IsLocalInterface
+
+// needsScopeCIDR reports an address that a name in scope does not open: only a
+// scope CIDR covering it does. Besides the default-denied ranges these are the
+// addresses of this host, public ones included. A target's name can point at
+// them, and a service bound to 0.0.0.0 answers there.
+func needsScopeCIDR(addr netip.Addr) bool {
+	return isDefaultDeniedAddr(addr) || isLocalInterface(addr)
 }
 
 type resolverCtxKey struct{}
@@ -700,6 +765,36 @@ var ErrEgressDNS = errors.New("dns lookup failed")
 // connect to (refused, timed out, unreachable).
 var ErrEgressUpstream = errors.New("upstream connection failed")
 
+// ErrEgressDenied marks a refusal of the destination itself: out of scope, on a
+// deny rule or the never list, a protected network, or a scheme, port or ADB
+// request the sandbox does not allow. Only this proves the policy said no. Any
+// other error is a failure to reach a decision or to connect, and a client that
+// read it as a refusal would report a scope denial for a target the policy never
+// evaluated.
+var ErrEgressDenied = errors.New("egress denied")
+
+// egressDeniedError carries ErrEgressDenied while keeping the message the
+// operator and the client already see, so wrapping a refusal changes nothing but
+// its classification.
+type egressDeniedError struct {
+	msg string
+	err error
+}
+
+func (e *egressDeniedError) Error() string { return e.msg }
+
+func (e *egressDeniedError) Unwrap() error { return e.err }
+
+func (e *egressDeniedError) Is(target error) bool { return target == ErrEgressDenied }
+
+// deniedf builds a refusal of the destination. The message is rendered with
+// fmt.Errorf so a %w renders the wrapped error rather than a formatting
+// diagnostic, and the chain is kept so errors.As still finds it.
+func deniedf(format string, args ...any) error {
+	rendered := fmt.Errorf("egress denied: "+format, args...)
+	return &egressDeniedError{msg: rendered.Error(), err: rendered}
+}
+
 // Egress audit decisions besides allow and deny.
 const (
 	EgressDecisionResolveFailed = "resolve_failed"
@@ -711,9 +806,30 @@ const (
 	// hop (dial or CONNECT handshake), not of the target behind it. The failure
 	// stays visible in the audit log; target health ignores it.
 	EgressDecisionCaptureError = "capture_error"
+	// EgressDecisionUpstreamProxy records an allowed connection just before it is
+	// asked of the operator's upstream proxy. The entry with its outcome follows.
+	EgressDecisionUpstreamProxy = "upstream_proxy"
+	// EgressDecisionUpstreamProxyError records a connection that the operator's
+	// upstream proxy did not open, without saying that the target refused it.
+	// Target health ignores it, for recorded traffic as well (failRecorder).
+	EgressDecisionUpstreamProxyError = "upstream_proxy_error"
+	// EgressDecisionBusy records a tunnel refused because the proxy already
+	// relays its maximum. It is neither a scope refusal nor a target failure.
+	EgressDecisionBusy = "proxy_busy"
 )
 
+// resolve looks up the spelling DNS knows: Go's resolver does not map Unicode
+// names. The final dot of an absolute name stays, so that it does not go through
+// the search domains. That dot is looked for after the IDNA mapping too, which
+// reads the Unicode full stops as dots and drops invisible characters.
 func (p *EgressPolicy) resolve(ctx context.Context, host string) ([]netip.Addr, error) {
+	host = toLowerFast(host)
+	mapped, _ := idna.Lookup.ToASCII(host)
+	rooted := strings.HasSuffix(host, ".") || strings.HasSuffix(mapped, ".")
+	host = ScopeDomainASCII(host)
+	if rooted && !strings.HasSuffix(host, ".") {
+		host += "."
+	}
 	if p.Resolver != nil {
 		return p.Resolver(ctx, host)
 	}
@@ -746,7 +862,7 @@ func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.
 	h := strings.TrimSpace(host)
 	h = strings.TrimPrefix(strings.TrimSuffix(h, "]"), "[")
 	if h == "" {
-		return netip.Addr{}, errors.New("egress denied: empty host")
+		return netip.Addr{}, deniedf("empty host")
 	}
 
 	// Literal IP target: blocked by a deny rule, otherwise allowed ONLY if
@@ -757,20 +873,20 @@ func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.
 			return addr, errManagementNetwork
 		}
 		if r, hit := p.deniedAddr(addr); hit {
-			return addr, fmt.Errorf("egress denied: IP %s is %s", addr, denyReason(r))
+			return addr, deniedf("IP %s is %s", addr, denyReason(r))
 		}
 		if !p.ipInScopeCIDR(addr) {
-			return addr, fmt.Errorf("egress denied: IP %s is not in task scope CIDRs%s", addr, egressScopeHint)
+			return addr, deniedf("IP %s is not in task scope CIDRs%s", addr, egressScopeHint)
 		}
 		return addr, nil
 	}
 
 	// Domain target: a block rule wins over any allowlist entry.
 	if r, hit := p.deniedDomain(h); hit {
-		return netip.Addr{}, fmt.Errorf("egress denied: domain %q is %s", h, denyReason(r))
+		return netip.Addr{}, deniedf("domain %q is %s", h, denyReason(r))
 	}
 	if !p.domainAllowed(h) {
-		return netip.Addr{}, fmt.Errorf("egress denied: domain %q is not in task scope%s", h, egressScopeHint)
+		return netip.Addr{}, deniedf("domain %q is not in task scope%s", h, egressScopeHint)
 	}
 
 	addrs, err := p.resolve(ctx, h)
@@ -784,7 +900,7 @@ func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.
 	// same order the target gate applies to a resolved target.
 	for _, addr := range addrs {
 		if r, hit := p.deniedAddr(addr.Unmap()); hit {
-			return addr.Unmap(), fmt.Errorf("egress denied: %q resolves to %s, %s", h, addr.Unmap(), denyReason(r))
+			return addr.Unmap(), deniedf("%q resolves to %s, %s", h, addr.Unmap(), denyReason(r))
 		}
 	}
 
@@ -798,7 +914,7 @@ func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.
 			managementBlocked = true
 			continue
 		}
-		allowed := (rawAddr.Zone() == "" && p.ipInScopeCIDR(addr)) || (!isDefaultDeniedAddr(rawAddr) && !p.inNever(addr))
+		allowed := (rawAddr.Zone() == "" && p.ipInScopeCIDR(addr)) || (!needsScopeCIDR(rawAddr) && !p.inNever(addr))
 		if !allowed {
 			continue
 		}
@@ -815,7 +931,10 @@ func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.
 	if managementBlocked {
 		return netip.Addr{}, errManagementNetwork
 	}
-	return addrs[0].Unmap(), fmt.Errorf("egress denied: %q resolved only to disallowed/private/non-public address %s", h, addrs[0].Unmap())
+	if first := addrs[0].Unmap(); !isDefaultDeniedAddr(first) && isLocalInterface(first) {
+		return first, deniedf("%q resolves to %s, an address of the host ARTEX runs on; only a scope CIDR covering it opens it", h, first)
+	}
+	return addrs[0].Unmap(), deniedf("%q resolved only to disallowed/private/non-public address %s", h, addrs[0].Unmap())
 }
 
 // Check enforces the policy on host:port without dialling: it logs a denial or
@@ -823,7 +942,7 @@ func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.
 func (p *EgressPolicy) Check(ctx context.Context, host string, port int, protocol string) (netip.Addr, error) {
 	if port <= 0 || port > 65535 {
 		p.logDecision(host, port, "", protocol, "deny", 0)
-		return netip.Addr{}, fmt.Errorf("egress denied: invalid port %d", port)
+		return netip.Addr{}, deniedf("invalid port %d", port)
 	}
 	addr, err := p.checkTarget(ctx, host, port, protocol)
 	if err != nil {
@@ -862,11 +981,11 @@ func (p *EgressPolicy) checkTarget(ctx context.Context, host string, port int, p
 				return addr, errManagementNetwork
 			}
 			if r, hit := p.deniedAddr(addr); hit {
-				return addr, fmt.Errorf("egress denied: IP %s is %s", addr, denyReason(r))
+				return addr, deniedf("IP %s is %s", addr, denyReason(r))
 			}
 			if p.IsADBEndpoint(addr, port) {
 				if !ValidADBSerial(p.ADBSerial) {
-					return addr, errors.New("egress denied: ARTEX_ADB_SERIAL is not configured for this task")
+					return addr, deniedf("ARTEX_ADB_SERIAL is not configured for this task")
 				}
 				return addr, nil
 			}
@@ -874,7 +993,7 @@ func (p *EgressPolicy) checkTarget(ctx context.Context, host string, port int, p
 	}
 	addr, err := p.ResolveAndCheck(ctx, host)
 	if err == nil && strings.HasSuffix(protocol, "socks5") && p.IsADBEndpoint(addr, port) && !ValidADBSerial(p.ADBSerial) {
-		return addr, errors.New("egress denied: ARTEX_ADB_SERIAL is not configured for this task")
+		return addr, deniedf("ARTEX_ADB_SERIAL is not configured for this task")
 	}
 	return addr, err
 }
@@ -899,11 +1018,20 @@ func (p *EgressPolicy) dialPinnedAddr(ctx context.Context, host string, port int
 		d := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
 		dialFn = d.DialContext
 	}
+	// An ADB endpoint is the operator's device server, not a target: the
+	// upstream proxy could not reach its local address.
+	if p.upstream != nil && !(strings.HasSuffix(protocol, "socks5") && p.IsADBEndpoint(addr, port)) {
+		dialFn = p.upstream.dial
+		p.logDecision(host, port, addr.String(), protocol, EgressDecisionUpstreamProxy, 0)
+	}
 	conn, err := dialFn(ctx, "tcp", target)
 	if err != nil {
 		decision := EgressDecisionError
-		if errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled) {
+		switch {
+		case errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled):
 			decision = EgressDecisionCancelled
+		case errors.Is(err, errUpstreamProxy):
+			decision = EgressDecisionUpstreamProxyError
 		}
 		p.logDecision(host, port, addr.String(), protocol, decision, 0)
 		return nil, fmt.Errorf("egress: %w to %s: %w", ErrEgressUpstream, target, err)
@@ -943,21 +1071,24 @@ func (p *EgressPolicy) CheckURL(ctx context.Context, rawURL string) error {
 	}
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" {
-		return errors.New("egress denied: empty URL")
+		return deniedf("empty URL")
 	}
 	u, err := url.Parse(rawURL)
 	if err != nil {
-		return fmt.Errorf("egress denied: invalid URL %q: %w", rawURL, err)
+		// deniedf formats with Sprintf, so the parse error has to be wrapped
+		// here: "%w" inside deniedf's own format would print a diagnostic
+		// instead of keeping the *url.Error.
+		return fmt.Errorf("%w: %w", deniedf("invalid URL %q", rawURL), err)
 	}
 	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
 	switch scheme {
 	case "http", "https", "ws", "wss":
 	default:
-		return fmt.Errorf("egress denied: scheme %q is not allowed in sandbox mode", scheme)
+		return deniedf("scheme %q is not allowed in sandbox mode", scheme)
 	}
 	host := strings.TrimSpace(u.Hostname())
 	if host == "" {
-		return fmt.Errorf("egress denied: URL %q has no host", rawURL)
+		return deniedf("URL %q has no host", rawURL)
 	}
 	// Literal IP target: blocked by a deny rule, otherwise allowed ONLY if
 	// explicitly in ScopeCIDRs.
@@ -967,25 +1098,29 @@ func (p *EgressPolicy) CheckURL(ctx context.Context, rawURL string) error {
 			return errManagementNetwork
 		}
 		if r, hit := p.deniedAddr(addr); hit {
-			return fmt.Errorf("egress denied: IP %s is %s", addr, denyReason(r))
+			return deniedf("IP %s is %s", addr, denyReason(r))
 		}
 		if !p.ipInScopeCIDR(addr) {
-			return fmt.Errorf("egress denied: IP %s is not in task scope CIDRs%s", addr, egressScopeHint)
+			return deniedf("IP %s is not in task scope CIDRs%s", addr, egressScopeHint)
 		}
 		return nil
 	}
 	if r, hit := p.deniedDomain(host); hit {
-		return fmt.Errorf("egress denied: domain %q is %s", host, denyReason(r))
+		return deniedf("domain %q is %s", host, denyReason(r))
 	}
 	if !p.domainAllowed(host) {
-		return fmt.Errorf("egress denied: domain %q is not in task scope%s", host, egressScopeHint)
+		return deniedf("domain %q is not in task scope%s", host, egressScopeHint)
 	}
 	addrs, err := p.resolve(ctx, host)
-	if err != nil {
-		return fmt.Errorf("egress denied: dns lookup failed for %q: %v", host, err)
-	}
-	if len(addrs) == 0 {
-		return fmt.Errorf("egress denied: dns lookup for %q returned no addresses", host)
+	if err != nil || len(addrs) == 0 {
+		if err == nil {
+			err = errors.New("no addresses")
+		}
+		// A resolver failure is not a policy refusal: the name is in scope, it
+		// just has no address to connect to. ResolveAndCheck classifies it the
+		// same way, and a caller that reports a proxy failure instead of a
+		// denial depends on the two being different.
+		return fmt.Errorf("TARGET_RESOLVE_FAILED: %q is in task scope but %w (%v); the host has no address to connect to, which is not a scope refusal", host, ErrEgressDNS, err)
 	}
 	for _, rawAddr := range addrs {
 		addr := rawAddr.Unmap()
@@ -993,12 +1128,74 @@ func (p *EgressPolicy) CheckURL(ctx context.Context, rawURL string) error {
 			return errManagementNetwork
 		}
 		if r, hit := p.deniedAddr(addr); hit {
-			return fmt.Errorf("egress denied: %q resolves to %s, %s", host, addr, denyReason(r))
+			return deniedf("%q resolves to %s, %s", host, addr, denyReason(r))
 		}
 		allowedByScope := rawAddr.Zone() == "" && p.ipInScopeCIDR(addr)
-		if !allowedByScope && (isDefaultDeniedAddr(rawAddr) || p.inNever(addr)) {
-			return fmt.Errorf("egress denied: %q resolved to disallowed/private/non-public address %s", host, addr)
+		if !allowedByScope && (needsScopeCIDR(rawAddr) || p.inNever(addr)) {
+			return deniedf("%q resolved to disallowed/private/non-public address %s", host, addr)
 		}
+	}
+	return nil
+}
+
+// CheckURLPinned validates rawURL together with the concrete IP address
+// already selected/dialed for that destination against the current policy,
+// without relying on a fresh DNS lookup that could return a different address.
+func (p *EgressPolicy) CheckURLPinned(ctx context.Context, rawURL string, pinned netip.Addr) error {
+	if p.Reload != nil {
+		current, err := p.current(ctx)
+		if err != nil {
+			return err
+		}
+		return current.CheckURLPinned(ctx, rawURL, pinned)
+	}
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return deniedf("empty URL")
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return fmt.Errorf("%w: %w", deniedf("invalid URL %q", rawURL), err)
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	switch scheme {
+	case "http", "https", "ws", "wss":
+	default:
+		return deniedf("scheme %q is not allowed in sandbox mode", scheme)
+	}
+	host := strings.TrimSpace(u.Hostname())
+	if host == "" {
+		return deniedf("URL %q has no host", rawURL)
+	}
+	if !pinned.IsValid() || pinned.Zone() != "" {
+		return deniedf("invalid pinned IP %q", pinned)
+	}
+	addr := pinned.Unmap()
+	if managementnet.Contains(addr) {
+		return errManagementNetwork
+	}
+	if r, hit := p.deniedAddr(addr); hit {
+		return deniedf("IP %s is %s", addr, denyReason(r))
+	}
+	if hostAddr, err := netip.ParseAddr(host); err == nil {
+		hostAddr = hostAddr.Unmap()
+		if addr != hostAddr {
+			return deniedf("pinned IP %s does not match URL host %s", addr, hostAddr)
+		}
+		if !p.ipInScopeCIDR(addr) {
+			return deniedf("IP %s is not in task scope CIDRs%s", addr, egressScopeHint)
+		}
+		return nil
+	}
+	if r, hit := p.deniedDomain(host); hit {
+		return deniedf("domain %q is %s", host, denyReason(r))
+	}
+	if !p.domainAllowed(host) {
+		return deniedf("domain %q is not in task scope%s", host, egressScopeHint)
+	}
+	allowedByScope := p.ipInScopeCIDR(addr)
+	if !allowedByScope && (needsScopeCIDR(addr) || p.inNever(addr)) {
+		return deniedf("%q pinned to disallowed/private/non-public address %s", host, addr)
 	}
 	return nil
 }

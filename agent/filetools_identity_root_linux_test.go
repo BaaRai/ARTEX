@@ -113,8 +113,10 @@ func TestFileToolsRunAsExecutorAsRoot(t *testing.T) {
 		{"pattern": "TOPSECRET", "output_mode": "content"},
 		{"pattern": "TOPSECRET", "path": "root-only.txt", "output_mode": "content"},
 	} {
-		if out := f.call(t, "Grep", in).Flatten(); strings.Contains(out, confinedSecret) {
-			t.Errorf("Grep %v printed the root-only file: %s", in, out)
+		got := f.call(t, "Grep", in)
+		_, explicit := in["path"]
+		if out := got.Flatten(); strings.Contains(out, confinedSecret) || got.IsError != explicit || (!explicit && !strings.Contains(out, "incomplete scan")) {
+			t.Errorf("Grep %v must report an unreadable file without its contents: %s", in, out)
 		}
 	}
 	res = f.call(t, "Edit", map[string]any{"file_path": "root-only.txt", "old_string": confinedSecret, "new_string": "pwned"})
@@ -136,6 +138,62 @@ func TestFileToolsRunAsExecutorAsRoot(t *testing.T) {
 	}
 	if b, err := os.ReadFile(f.rootOnly); err != nil || string(b) != confinedSecret+"\n" {
 		t.Fatalf("root-only file changed or unreadable by the test: %q %v", b, err)
+	}
+}
+
+// The executor identity reads a spill file with the owner and modes the server gives
+// it, and no file the server has not shared yet.
+func TestFileToolsReadSpillAsRoot(t *testing.T) {
+	f := newFileIdentityFixture(t)
+	dir := TaskSpillDir(f.base, "1")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, mode := range map[string]os.FileMode{"shared.txt": 0o640, "new.txt": 0o600} {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte("spilled output\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := errors.Join(os.Chown(p, 0, testExecID), os.Chmod(p, mode)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := errors.Join(os.Chown(dir, 0, testExecID), os.Chmod(dir, 0o750)); err != nil {
+		t.Fatal(err)
+	}
+	SetFileToolIdentity(&FileToolIdentity{UID: testExecID, GID: testExecID})
+	ctx := WithRunInfo(context.Background(), RunInfo{TaskID: 1})
+	for name, readable := range map[string]bool{"shared.txt": true, "new.txt": false} {
+		in, _ := json.Marshal(map[string]any{"file_path": filepath.Join(dir, name)})
+		res, err := f.tools["Read"].Call(ctx, in, f.tc)
+		if err != nil || res.IsError == readable || strings.Contains(res.Flatten(), "spilled output") != readable {
+			t.Errorf("Read of %s = %q, %v", name, res.Flatten(), err)
+		}
+	}
+}
+
+// Cancel just after Grep's initial check, before the denied open, without
+// relying on the timing of a second goroutine.
+type cancelAfterGrepStart struct {
+	context.Context
+	cancel context.CancelFunc
+}
+
+func (c cancelAfterGrepStart) Err() error {
+	err := c.Context.Err()
+	c.cancel()
+	return err
+}
+
+func TestFileToolGrepCancellationDuringDeniedReadAsRoot(t *testing.T) {
+	f := newFileIdentityFixture(t)
+	SetFileToolIdentity(&FileToolIdentity{UID: testExecID, GID: testExecID})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	raw := json.RawMessage(`{"pattern":"word","path":"root-only.txt"}`)
+	res, err := f.tools["Grep"].Call(cancelAfterGrepStart{ctx, cancel}, raw, f.tc)
+	if !errors.Is(err, context.Canceled) || res.IsError || res.Flatten() != "" {
+		t.Fatalf("cancelled read returned %q, %v", res.Flatten(), err)
 	}
 }
 

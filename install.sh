@@ -81,6 +81,14 @@ json_str(){
   s="${s//$'\t'/\\t}"; s="${s//$'\r'/\\r}"
   printf '"%s"' "$s"
 }
+# check_port dies unless $1 is 1-65535 with no leading zero: Docker reads 05432 as
+# 5432 but config.json rejects it, and 0 makes Docker pick a port config.json lacks.
+check_port(){
+  case "$1" in
+    (''|*[!0-9]*|0*) die "port must be a number from 1 to 65535: $1" ;;
+  esac
+  { [ "${#1}" -le 5 ] && [ "$1" -le 65535 ]; } || die "port must be a number from 1 to 65535: $1"
+}
 # sed_repl escapes $1 for the replacement side of s|...|...|: \, | and &.
 sed_repl(){ printf '%s' "$1" | sed 's/[\\|&]/\\&/g'; }
 
@@ -380,6 +388,9 @@ install_docker(){
 install_local(){
   # The binary refuses to start (fail-closed isolation self-test) unless it can run
   # agent processes as the unprivileged executor, which needs Linux and root.
+  if [ "$DOCKER_HOST_OS" != Linux ]; then
+    die "a local build only runs on Linux (the agent isolation self-test needs it); on $DOCKER_HOST_OS choose 1) All-Docker, or run this script inside WSL2"
+  fi
   if [ "$(id -u)" != "0" ]; then
     warn "not running as root: ./artex will stop at start-up with 'agent isolation self-test failed'; rerun with sudo (see INSTALL.md, Troubleshooting)"
   fi
@@ -389,11 +400,21 @@ install_local(){
   case "$(ask 'Choose' 1)" in
     2)
       ensure_docker 0
-      local pw; pw="$(ask 'Postgres password (press Enter for random)' "$(rand)")"
-      docker run -d --name artex-pg -p 127.0.0.1:5432:5432 \
+      local pw port
+      pw="$(ask 'Postgres password (press Enter for random)' "$(rand)")"
+      port="$(ask 'Host port for PostgreSQL (pick another if 5432 is taken)' 5432)"
+      check_port "$port"
+      local pg_id
+      pg_id="$(docker create --name artex-pg -p "127.0.0.1:${port}:5432" \
         -e POSTGRES_USER=artex -e POSTGRES_PASSWORD="$pw" -e POSTGRES_DB=artex \
-        -v artex-pg:/var/lib/postgresql/data postgres:16-alpine
-      DB_HOST=127.0.0.1 DB_PORT=5432 DB_USER=artex DB_PASS="$pw" DB_NAME=artex DB_SSL=disable ;;
+        -v artex-pg:/var/lib/postgresql/data postgres:16-alpine)" \
+        || die "could not create PostgreSQL; if an artex-pg container already exists, remove it or reuse it via option 1"
+      if ! docker start "$pg_id" >/dev/null; then
+        # Remove by ID: only the container this run created, which would block the rerun.
+        docker rm "$pg_id" >/dev/null
+        die "could not start PostgreSQL; if port ${port} is in use, rerun and pick another"
+      fi
+      DB_HOST=127.0.0.1 DB_PORT="$port" DB_USER=artex DB_PASS="$pw" DB_NAME=artex DB_SSL=disable ;;
     *)
       DB_HOST="$(ask 'Database host' 127.0.0.1)"
       DB_PORT="$(ask 'Port' 5432)"
@@ -404,7 +425,7 @@ install_local(){
   esac
 
   # generate config.json (string values JSON-escaped: a password may contain " or \)
-  case "$DB_PORT" in (*[!0-9]*|'') die "port must be a number: $DB_PORT" ;; esac
+  check_port "$DB_PORT"
   cat > config.json <<JSON
 {
   "database": {
