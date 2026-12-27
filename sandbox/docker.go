@@ -157,6 +157,11 @@ type taskContainers struct {
 	workerCapture    bool
 	workerExtraHosts string
 	workerRecovered  bool
+	// workerUnlabelled marks a recovered worker without LabelInstallation, and
+	// unattributed a task known only from such objects (both protected by mu).
+	// The status leaves these tasks out: see attributedTaskIDs.
+	workerUnlabelled bool
+	unattributed     bool
 	// cleanupMu serializes creation, recovery on exec, and cleanup for this task.
 	// Commands may execute concurrently, but lifecycle changes share this lock.
 	cleanupMu sync.Mutex
@@ -240,6 +245,8 @@ type DockerBackend struct {
 	// cfg.HostKeysRoot: tasks are set up concurrently and each setup may
 	// record a host root discovered from the runner's own mounts.
 	hostRootMu sync.Mutex
+	// installID caches installationID, guarded by hostRootMu.
+	installID string
 	// engineKnown/podman record which engine answered /_ping.
 	engineKnown atomic.Bool
 	podman      atomic.Bool
@@ -487,7 +494,8 @@ func (b *DockerBackend) taskInventory() ([]string, map[string]string, bool) {
 }
 
 // Recover discovers existing runner-created containers by label on startup.
-// It strictly filters by artex.managed_by=artex-runner so it never adopts foreign containers.
+// It strictly filters by artex.managed_by=artex-runner so it never adopts foreign containers,
+// and it leaves what another installation on the daemon labelled as its own alone.
 func (b *DockerBackend) Recover(ctx context.Context) (int, error) {
 	b.mu.Lock()
 	b.inventoryReady = false
@@ -512,6 +520,17 @@ func (b *DockerBackend) Recover(ctx context.Context) (int, error) {
 	if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
 		return 0, err
 	}
+	own := list[:0]
+	for _, c := range list {
+		other, err := b.ofOtherInstallation(ctx, c.Labels)
+		if err != nil {
+			return 0, err
+		}
+		if !other {
+			own = append(own, c)
+		}
+	}
+	list = own
 	var proxies []string
 	b.mu.Lock()
 	for _, c := range list {
@@ -524,8 +543,12 @@ func (b *DockerBackend) Recover(ctx context.Context) (int, error) {
 		}
 		tc := b.tasks[tid]
 		if tc == nil {
-			tc = &taskContainers{taskID: tid, netName: b.cfg.TaskNetPrefix + tid}
+			tc = &taskContainers{taskID: tid, netName: b.cfg.TaskNetPrefix + tid, unattributed: true}
 			b.tasks[tid] = tc
+		}
+		labelled := c.Labels[LabelInstallation] != ""
+		if labelled {
+			tc.unattributed = false
 		}
 		switch c.Labels[LabelComponent] {
 		case ComponentWorker:
@@ -533,6 +556,7 @@ func (b *DockerBackend) Recover(ctx context.Context) (int, error) {
 			tc.generation = workerGeneration("docker", c.ID)
 			tc.workerCapture = c.Labels[labelCaptureCA] == "1"
 			tc.workerRecovered = true
+			tc.workerUnlabelled = !labelled
 			tc.workerLandlock = c.Labels[LabelLandlock]
 			tc.workerModeKnown = true
 		case ComponentProxy:
@@ -581,13 +605,24 @@ func (b *DockerBackend) Recover(ctx context.Context) (int, error) {
 	if err := json.NewDecoder(nets.Body).Decode(&networks); err != nil {
 		return n, err
 	}
+	others := map[string]bool{} // by network ID
+	for _, network := range networks {
+		other, err := b.ofOtherInstallation(ctx, network.Labels)
+		if err != nil {
+			return n, err
+		}
+		others[network.ID] = other
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for _, network := range networks {
 		id := network.Labels[LabelTask]
+		if others[network.ID] {
+			continue
+		}
 		if network.Labels[LabelManagedBy] == ManagedByRunner && ValidateTaskID(id) == nil &&
 			network.Name == b.cfg.TaskNetPrefix+id && network.ID != "" && b.tasks[id] == nil {
-			b.tasks[id] = &taskContainers{taskID: id, netName: network.ID}
+			b.tasks[id] = &taskContainers{taskID: id, netName: network.ID, unattributed: network.Labels[LabelInstallation] == ""}
 		}
 	}
 	b.inventoryReady = true
@@ -636,6 +671,11 @@ func (b *DockerBackend) checkNetwork(ctx context.Context, name string, internal 
 		if existing.Labels[LabelManagedBy] != ManagedByRunner || existing.Labels[LabelTask] != taskID {
 			return fmt.Errorf("existing task network %s has untrusted labels %v (refusing to attach worker)", name, existing.Labels)
 		}
+		if other, err := b.ofOtherInstallation(ctx, existing.Labels); err != nil {
+			return err
+		} else if other {
+			return fmt.Errorf("existing task network %s: %w", name, errOtherInstallation)
+		}
 		// Podman accepts-but-ignores Docker's bridge isolation options
 		// (com.docker.network.bridge.*), so a network it created deliberately
 		// carries none of them. The driver + internal check is the real
@@ -657,7 +697,11 @@ func (b *DockerBackend) ensureNetwork(ctx context.Context, name string, internal
 	}
 	labels := map[string]string{LabelManagedBy: ManagedByRunner}
 	if taskID != "" {
-		labels[LabelTask] = taskID
+		installation, err := b.installationID(ctx)
+		if err != nil {
+			return err
+		}
+		labels[LabelTask], labels[LabelInstallation] = taskID, installation
 	}
 	payload := map[string]any{
 		"Name":           name,
@@ -1008,6 +1052,7 @@ func (b *DockerBackend) reclaimNameHolder(ctx context.Context, name string, spec
 		Config struct {
 			Labels map[string]string `json:"Labels"`
 		} `json:"Config"`
+		HostConfig struct{ Binds []string }
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
 		return "", fmt.Errorf("decode conflicting container %s: %w", name, err)
@@ -1024,7 +1069,18 @@ func (b *DockerBackend) reclaimNameHolder(ctx context.Context, name string, spec
 		return "", fmt.Errorf("%w (spec labels missing or invalid)", errForeignNameHolder)
 	}
 	for k, v := range specLabels {
-		if info.Config.Labels[k] != v {
+		held, labelled := info.Config.Labels[k]
+		if k == LabelInstallation && !labelled {
+			// Created before the label existed: the first bind mount of every
+			// container of a task is that task's own directory.
+			host, _ := spec["HostConfig"].(map[string]any)
+			binds, _ := host["Binds"].([]string)
+			if len(binds) == 0 || !slices.Contains(info.HostConfig.Binds, binds[0]) {
+				return "", errOtherInstallation
+			}
+			continue
+		}
+		if held != v {
 			return "", fmt.Errorf("%w (labels %v)", errForeignNameHolder, info.Config.Labels)
 		}
 	}
@@ -1054,17 +1110,27 @@ type mountPair struct {
 // and returns its bind mounts. It returns nil when not running in a container or on
 // any API error, so callers fall back to their configured paths.
 func (b *DockerBackend) selfMounts(ctx context.Context) []mountPair {
+	mounts, _ := b.inspectSelf(ctx)
+	return mounts
+}
+
+// inspectSelf is selfMounts that tells a daemon without an answer (an error)
+// from one that knows no container of this name.
+func (b *DockerBackend) inspectSelf(ctx context.Context) ([]mountPair, error) {
 	hostname, err := os.Hostname()
 	if err != nil || hostname == "" {
-		return nil
+		return nil, err
 	}
 	resp, err := b.dockerDo(ctx, http.MethodGet, "/containers/"+url.PathEscape(hostname)+"/json", nil)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode >= http.StatusInternalServerError {
+		return nil, fmt.Errorf("%w: inspect the runner's container: HTTP %d", ErrDockerUnavailable, resp.StatusCode)
+	}
 	if resp.StatusCode != http.StatusOK {
-		return nil
+		return nil, nil
 	}
 	var info struct {
 		Mounts     []mountPair `json:"Mounts"`
@@ -1078,8 +1144,8 @@ func (b *DockerBackend) selfMounts(ctx context.Context) []mountPair {
 			} `json:"Mounts"`
 		} `json:"HostConfig"`
 	}
-	if json.NewDecoder(resp.Body).Decode(&info) != nil {
-		return nil
+	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil && !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("decode the runner's container: %w", err)
 	}
 	for i := range info.Mounts {
 		m := &info.Mounts[i]
@@ -1100,7 +1166,7 @@ func (b *DockerBackend) selfMounts(ctx context.Context) []mountPair {
 			}
 		}
 	}
-	return info.Mounts
+	return info.Mounts, nil
 }
 
 // hostPathForDest returns the host Source of the runner's own bind mount whose
@@ -1744,6 +1810,9 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 	// Delete may have completed while this request waited for the lifecycle lock.
 	b.mu.Lock()
 	current := b.tasks[tc.taskID] == tc && (epoch == nil || tc.mcpEpoch == *epoch)
+	if current {
+		tc.unattributed = false
+	}
 	b.mu.Unlock()
 	if !current {
 		return nil, fmt.Errorf("%w: task %s was stopped or deleted", ErrNotFound, tc.taskID)
@@ -1826,6 +1895,11 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 		}
 	}
 
+	installation, err := b.installationID(ctx)
+	if err != nil {
+		return nil, err
+	}
+
 	// Prepare per-task workspace directory (owned by 10001:10001 when running as root)
 	// and separate proxy-only audit directory (NEVER mounted into the worker).
 	localDir := b.localTaskDir(taskID)
@@ -1843,6 +1917,9 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 
 	// Ensure per-task internal network (no direct egress) and shared egress-net for the proxy.
 	if err := b.ensureNetwork(ctx, netName, true, taskID); err != nil {
+		if errors.Is(err, errOtherInstallation) {
+			tc.netName = "" // a delete of this task must not remove it
+		}
 		return nil, err
 	}
 	if err := b.ensureNetwork(ctx, b.cfg.EgressNet, false, ""); err != nil {
@@ -1853,7 +1930,10 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 	if tc.proxyID == "" || tc.scopeHash != sh || tc.proxyExtraHosts != extraHostsHash {
 		// The old proxy goes first: it must not outlive a failed replacement.
 		tc.retireProxyAddr()
-		b.removeContainer(ctx, proxyName)
+		auditBind := b.hostAuditDir(ctx, taskID) + ":/audit:rw"
+		if err := b.removeContainerNamed(ctx, proxyName, auditBind); err != nil {
+			return nil, err
+		}
 		tc.proxyID = ""
 		tc.proxyExtraHosts = ""
 		if tc.capture {
@@ -1908,6 +1988,8 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 				LabelTask:      taskID,
 				LabelComponent: ComponentProxy,
 				LabelManagedBy: ManagedByRunner,
+
+				LabelInstallation: installation,
 			},
 			"HostConfig": map[string]any{
 				"ReadonlyRootfs": true,
@@ -1917,7 +1999,7 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 				"Memory":         int64(256 << 20),
 				"NanoCpus":       int64(500_000_000),
 				"NetworkMode":    netName,
-				"Binds":          []string{b.hostAuditDir(ctx, taskID) + ":/audit:rw"},
+				"Binds":          []string{auditBind},
 			},
 		}
 		b.applyTaskExtraHosts(proxySpec["HostConfig"].(map[string]any))
@@ -1972,8 +2054,9 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 
 	// Create worker container strictly matching CONTRACT.md §4.
 	if tc.workerID == "" {
-		if err := b.removeContainer(ctx, workerName); err != nil {
-			log.Printf("[runner] remove stale worker %s before create: %v", workerName, err)
+		workspaceBind := b.hostTaskDir(ctx, taskID) + ":/workspace:rw"
+		if err := b.removeContainerNamed(ctx, workerName, workspaceBind); err != nil {
+			return nil, err
 		}
 		proxyURL := fmt.Sprintf("http://%s:%d", proxyName, DefaultProxyPort)
 		socksURL := fmt.Sprintf("socks5h://%s:%d", proxyName, DefaultSocksPort)
@@ -2009,6 +2092,8 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 				LabelComponent: ComponentWorker,
 				LabelManagedBy: ManagedByRunner,
 				LabelLandlock:  b.LandlockMode(),
+
+				LabelInstallation: installation,
 			},
 			"HostConfig": map[string]any{
 				"ReadonlyRootfs": true,
@@ -2028,7 +2113,7 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 					WorkerPycachePrefix + "/home/exec": "rw,noexec,nosuid,size=64m," + owner + ",mode=0700",
 				},
 				"Binds": append(
-					[]string{b.hostTaskDir(ctx, taskID) + ":/workspace:rw"},
+					[]string{workspaceBind},
 					b.workerExtraBinds(ctx)...,
 				),
 				"NetworkMode": netName,
@@ -2071,6 +2156,7 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 		b.mu.Lock()
 		tc.workerID = wid
 		tc.generation = workerGeneration("docker", wid)
+		tc.workerUnlabelled = false
 		b.mu.Unlock()
 		tc.workerCapture = withCapture
 		tc.workerExtraHosts = extraHostsHash
@@ -3001,7 +3087,7 @@ func (b *DockerBackend) deleteTask(ctx context.Context, taskID, generation strin
 	} else {
 		tc.proxyID = ""
 	}
-	if err := b.removeNetwork(cctx, tc.netName); err != nil {
+	if err := b.removeTaskNetwork(cctx, tc.netName); err != nil {
 		errs = append(errs, err)
 	} else {
 		tc.netName = ""

@@ -250,10 +250,14 @@ func (b *DockerBackend) ensureMCP(ctx context.Context, tc *taskContainers, name 
 	}
 	// The bridge applies only the administrator's explicit process environment.
 	containerName := mcpContainerName(tc.taskID, name)
+	installation, err := b.installationID(ctx)
+	if err != nil {
+		return "", err
+	}
 	id, err := b.createContainer(ctx, containerName, map[string]any{
 		"Image": p.Image, "User": "10001:10001", "WorkingDir": "/workspace", "Env": env,
 		"Entrypoint": []string{MCPBridge}, "Cmd": append([]string{"--serve", name}, mcpPayloadArgs(config)...),
-		"Labels": map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: tc.taskID, LabelComponent: componentMCP, labelMCPName: name, labelMCPConfig: fingerprint},
+		"Labels": map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: tc.taskID, LabelComponent: componentMCP, LabelInstallation: installation, labelMCPName: name, labelMCPConfig: fingerprint},
 		"HostConfig": map[string]any{
 			"Init":           true, // reap orphaned MCP children; Docker owns container teardown
 			"ReadonlyRootfs": true, "CapDrop": []string{"ALL"}, "SecurityOpt": []string{"no-new-privileges:true"},
@@ -276,6 +280,9 @@ func (b *DockerBackend) ensureMCP(ctx context.Context, tc *taskContainers, name 
 				Config struct{ Labels map[string]string } `json:"Config"`
 			}
 			if resp.StatusCode == 200 && json.NewDecoder(resp.Body).Decode(&info) == nil && info.Config.Labels[LabelManagedBy] == ManagedByRunner && info.Config.Labels[LabelTask] == tc.taskID && info.Config.Labels[LabelComponent] == componentMCP && info.Config.Labels[labelMCPName] == name {
+				if info.Config.Labels[LabelInstallation] != installation {
+					return "", err // the failed create gave its container the label
+				}
 				m.id, m.fingerprint = info.ID, info.Config.Labels[labelMCPConfig]
 			}
 		}

@@ -68,7 +68,7 @@ func runDockerModeReconcile(t *testing.T, label, mode string, wantReplace, failC
 		case "DELETE /containers/old-worker":
 			oldWorkerDeleted.Store(true)
 			w.WriteHeader(http.StatusNoContent)
-		case "DELETE /containers/artex-egress-t1", "POST /networks/egress-net/connect":
+		case "POST /networks/egress-net/connect":
 			w.WriteHeader(http.StatusNoContent)
 		case "POST /containers/create":
 			var spec struct {

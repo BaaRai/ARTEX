@@ -580,6 +580,26 @@ This behavior is surfaced explicitly rather than failing silently:
 
 `GET /api/tasks/{id}/egress` (operator auth) returns what the per-task proxy was started with and what it decided lately, so an operator can tell a blocked host from a host nothing approved: the sandbox mode, the allowlist as it was handed to `artex-egress-<id>` (`domains` and `cidrs`, derived exactly as the proxy derives them — operator-approved task scope, frozen company grants and operator task allow rules), the count of task allow rules that also grant egress, whether `/app/data/egress-audit/<id>/egress.jsonl` exists (`audit_written`, with `audit_size` and `audit_mtime`), and the most recent decision lines from it (`entries`: task, time, host, port, resolved address, protocol, decision, bytes), with `entries_truncated` when older lines were cut. Degraded reads stay `200`: an audit file that does not exist yet returns `audit_written=false` with no entries, and an unavailable PostgreSQL scope read returns a non-empty `scope_error` instead of failing the request. The task Overview tab renders this in its `Task egress` card.
 
+### Reading the Sandbox Status
+
+`GET /api/sandbox/overview` (any signed-in user) returns what the runner runs now, for the Docker and the Kubernetes backend. It only reads, and it takes no task lock.
+
+On Docker the runner labels each worker, proxy, MCP container and task network with its installation (`artex.installation`, a hash of the daemon-side paths of `data/tasks` and `data/egress-audit`), and this route lists only containers with its own. A sandbox created before the runner had this label keeps working, but it is listed only once its worker is created anew.
+
+Two ARTEX installations on one Docker daemon leave each other's labelled containers and networks alone. Container names hold only the task ID, though, so when both have a task with the same ID, the commands of the second one fail with an error that names the other installation: give each installation its own daemon. The same error appears when a data directory was moved while its sandboxes still existed; remove the old containers and networks of the task (`docker ps -a --filter label=artex.installation`).
+
+Before the runner removes a container or a task network by its name, it inspects it and then removes it by ID. A container from before the label counts as its own only if it mounts the task's directory of this installation. If Docker cannot answer the inspect, nothing is removed and the command or the task's cleanup fails; the next one tries again.
+
+- `runner`: whether the runner answered (`reachable`), whether it reaches its backend (`backend_ok`), and its `version`.
+- `tasks`: at most 100, those that run something first, then the newest. Each has its `health` (`healthy`, `starting`, `degraded`, `stopped` or `unknown`), the `state`, `ready` and `created_at` of its `worker` and `proxy`, the number of its other containers or pods (`extra`, MCP servers), its `scope` and the last 20 decisions of its egress audit log (`egress`, from at most the last 32 KiB). `tasks_total` and `tasks_truncated` say when some are left out.
+- `degraded` is normal in some cases. After a restart of the Docker runner a task has no proxy, and after a command timeout or a failed kill it can have no worker; its next command starts a new one. It also shows briefly while Docker sets up a task.
+- `reason` on a running pod is why its container last restarted: a crashing container can look ready between two restarts.
+- `scope` is the allowlist the task's proxy was created with, at most 50 domains and 50 CIDRs, and the number of block rules. With `known: false` there was no proxy, or its scope could not be read in time (the runner log says so).
+
+The answer is `200` also when the runner does not answer as expected. `tasks_error` then says why the list is empty: `unreachable`, `timeout`, `unauthorized`, `backend_unavailable`, `unsupported` (a runner older than this route) or `not_configured`. The panel log has the details. The answer holds no environment, token, certificate or block rule.
+
+The panel reads this from the runner's `GET /v1/tasks`, which needs the runner token like its other routes and answers `409` when it cannot list its containers or pods. On Kubernetes it is one `list` of the runner's pods, which the chart's Role already allows.
+
 ### Upgrade Notes (Migration `0023`)
 
 - Migration `0023_task_scope_operator_approval.sql` adds `task_scope.approved_by_operator BOOLEAN NOT NULL DEFAULT FALSE` and backfills `approved_by_operator = TRUE` for all existing `source = 'manual'` rows so upgraded operator-scoped tasks retain sandbox egress immediately.

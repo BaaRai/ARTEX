@@ -39,7 +39,7 @@ func TestDockerRecoveredWorkerStartsAfterProxyReconciliation(t *testing.T) {
 		case "DELETE /containers/old-proxy":
 			oldProxyRemoved.Store(true)
 			w.WriteHeader(http.StatusNoContent)
-		case "DELETE /containers/artex-egress-t1", "POST /networks/egress-net/connect":
+		case "POST /networks/egress-net/connect":
 			w.WriteHeader(http.StatusNoContent)
 		case "POST /containers/create":
 			if name := r.URL.Query().Get("name"); name != "artex-egress-t1" {

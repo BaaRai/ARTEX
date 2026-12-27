@@ -23,6 +23,8 @@ func workerMemoryLimit(t *testing.T, cfg DockerConfig) int64 {
 	var got int64
 	b := newFakeDockerBackendWithConfig(t, cfg, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case fixedNameInspect(r):
+			http.NotFound(w, r)
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/containers/") && strings.HasSuffix(r.URL.Path, "/json"):
 			_ = json.NewEncoder(w).Encode(map[string]any{"Mounts": []map[string]string{}})
 		case r.Method == http.MethodGet && r.URL.Path == "/networks":

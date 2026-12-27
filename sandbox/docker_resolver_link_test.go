@@ -75,6 +75,8 @@ func newResolverBackend(t *testing.T, defaultRuntime, runtimePath string) (*Dock
 				f.dns = append(f.dns, spec.HostConfig.Dns)
 			}
 			_ = json.NewEncoder(w).Encode(map[string]string{"Id": strings.TrimPrefix(name, "artex-")})
+		case "GET /containers/artex-egress-r1/json", "GET /containers/artex-worker-r1/json":
+			http.NotFound(w, r)
 		case "POST /containers/worker-r1/exec":
 			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "exec-1"})
 		case "POST /exec/exec-1/start":

@@ -653,6 +653,8 @@ func TestDockerBackendRecreatesDeadWorker(t *testing.T) {
 			})
 		case r.Method == http.MethodGet && strings.HasPrefix(p, "/networks/"):
 			_ = json.NewEncoder(w).Encode(map[string]any{"Internal": false, "Labels": map[string]string{}})
+		case fixedNameInspect(r):
+			http.NotFound(w, r)
 		case r.Method == http.MethodPost && p == "/containers/dead-worker/start":
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte("no such container"))
@@ -733,6 +735,8 @@ func TestDockerBackendWorkerPythonBytecodeEnv(t *testing.T) {
 			})
 		case r.Method == http.MethodGet && strings.HasPrefix(p, "/networks/"):
 			_ = json.NewEncoder(w).Encode(map[string]any{"Internal": false, "Labels": map[string]string{}})
+		case fixedNameInspect(r):
+			http.NotFound(w, r)
 		case r.Method == http.MethodPost && p == "/containers/create":
 			if strings.HasPrefix(r.URL.Query().Get("name"), "artex-worker-") {
 				var spec struct {

@@ -107,6 +107,11 @@ func tailEgressLog(dataDir, taskID string) (written bool, size int64, mtime stri
 
 // tailEgressLogN is tailEgressLog keeping at most maxEntries records.
 func tailEgressLogN(dataDir, taskID string, maxEntries int) (written bool, size int64, mtime string, entries []sandbox.EgressLogEntry, truncated bool) {
+	return tailEgressLogBytes(dataDir, taskID, egressTailBytes, maxEntries)
+}
+
+// tailEgressLogBytes is tailEgressLogN reading at most the last maxBytes.
+func tailEgressLogBytes(dataDir, taskID string, maxBytes int64, maxEntries int) (written bool, size int64, mtime string, entries []sandbox.EgressLogEntry, truncated bool) {
 	entries = []sandbox.EgressLogEntry{}
 	root, err := os.OpenRoot(dataDir)
 	if err != nil {
@@ -135,14 +140,14 @@ func tailEgressLogN(dataDir, taskID string, maxEntries int) (written bool, size 
 	size = fi.Size()
 	mtime = fi.ModTime().UTC().Format(time.RFC3339)
 	off := int64(0)
-	if size > egressTailBytes {
-		off = size - egressTailBytes
+	if size > maxBytes {
+		off = size - maxBytes
 		truncated = true
 	}
 	if _, err := f.Seek(off, io.SeekStart); err != nil {
 		return
 	}
-	buf, err := io.ReadAll(io.LimitReader(f, egressTailBytes))
+	buf, err := io.ReadAll(io.LimitReader(f, maxBytes))
 	if err != nil {
 		return
 	}

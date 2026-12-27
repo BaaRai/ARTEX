@@ -268,6 +268,8 @@ func TestRunnerHandsTheUpstreamProxyToTheTaskProxy(t *testing.T) {
 		case "POST /networks/create":
 			w.WriteHeader(http.StatusCreated)
 			_, _ = io.WriteString(w, `{"Id":"net"}`)
+		case "GET /containers/artex-egress-n1/json":
+			w.WriteHeader(http.StatusNotFound)
 		case "POST /containers/create":
 			if r.URL.Query().Get("name") == "artex-egress-n1" {
 				var spec struct{ Env []string }

@@ -42,6 +42,8 @@ func workerBindsIn(t *testing.T, install string, inspect map[string]any) []strin
 	var got []string
 	b := newFakeDockerBackendWithConfig(t, cfg, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case fixedNameInspect(r):
+			http.NotFound(w, r)
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/containers/") && strings.HasSuffix(r.URL.Path, "/json"):
 			_ = json.NewEncoder(w).Encode(inspect)
 		case r.Method == http.MethodGet && r.URL.Path == "/networks":

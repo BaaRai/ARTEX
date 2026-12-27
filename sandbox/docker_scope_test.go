@@ -20,6 +20,8 @@ func TestDockerBackendRecreatesProxyWhenScopeApproved(t *testing.T) {
 	root := t.TempDir()
 	b := NewDockerBackend(DockerConfig{WorkspaceRoot: root, AuditRoot: root})
 
+	b.installID = testInstallation
+
 	labels := map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: "6"}
 
 	var mu sync.Mutex
@@ -36,13 +38,20 @@ func TestDockerBackendRecreatesProxyWhenScopeApproved(t *testing.T) {
 			_, _ = w.Write([]byte("{}"))
 		case "GET /networks":
 			_, _ = w.Write([]byte(`[{"Name":"egress-net","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.18.0.0/16"}]}}]`))
-		case "DELETE /containers/artex-egress-6":
+		case "GET /containers/artex-egress-6/json":
+			mu.Lock()
+			n := proxySeq
+			mu.Unlock()
+			if n == 0 {
+				http.NotFound(w, r)
+				return
+			}
+			writeHolder(w, fmt.Sprintf("proxy-%d", n))
+		case "DELETE /containers/proxy-1", "DELETE /containers/proxy-2":
 			mu.Lock()
 			proxyDeletes++
 			mu.Unlock()
 			w.WriteHeader(http.StatusNoContent)
-		case "DELETE /containers/artex-worker-6":
-			w.WriteHeader(http.StatusNotFound)
 		case "POST /networks/egress-net/connect":
 			w.WriteHeader(http.StatusNoContent)
 		case "POST /containers/create":
@@ -124,8 +133,8 @@ func TestDockerBackendRecreatesProxyWhenScopeApproved(t *testing.T) {
 	if workerCreates != 1 {
 		t.Fatalf("workerCreates = %d, want 1 (proxy should update without recreating worker)", workerCreates)
 	}
-	if proxyDeletes != 3 || len(proxyEnvs) != 3 {
-		t.Fatalf("proxyDeletes=%d len(proxyEnvs)=%d, want 3/3", proxyDeletes, len(proxyEnvs))
+	if proxyDeletes != 2 || len(proxyEnvs) != 3 {
+		t.Fatalf("proxyDeletes=%d len(proxyEnvs)=%d, want 2/3", proxyDeletes, len(proxyEnvs))
 	}
 	if got := envVal(proxyEnvs[0], "ARTEX_SCOPE_DOMAINS"); got != "" {
 		t.Fatalf("initial ARTEX_SCOPE_DOMAINS = %q, want empty", got)
@@ -178,8 +187,6 @@ func TestDockerBackendRefreshesProxyAddrAfterRestart(t *testing.T) {
 			_, _ = w.Write([]byte("{}"))
 		case "GET /networks":
 			_, _ = w.Write([]byte(`[{"Name":"egress-net","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.18.0.0/16"}]}}]`))
-		case "DELETE /containers/artex-egress-7", "DELETE /containers/artex-worker-7":
-			w.WriteHeader(http.StatusNotFound)
 		case "POST /networks/egress-net/connect":
 			w.WriteHeader(http.StatusNoContent)
 		case "POST /containers/create":
@@ -299,10 +306,6 @@ func TestDockerBackendExecReportsProxyAddrAtCompletion(t *testing.T) {
 			_, _ = w.Write([]byte("{}"))
 		case "GET /networks":
 			_, _ = w.Write([]byte(`[{"Name":"egress-net","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.18.0.0/16"}]}}]`))
-		case "DELETE /containers/artex-egress-8":
-			w.WriteHeader(http.StatusNoContent)
-		case "DELETE /containers/artex-worker-8":
-			w.WriteHeader(http.StatusNotFound)
 		case "POST /networks/egress-net/connect":
 			w.WriteHeader(http.StatusNoContent)
 		case "POST /containers/create":
@@ -398,7 +401,7 @@ func TestDockerBackendExecReportsProxyAddrWhileLifecycleStalls(t *testing.T) {
 			_, _ = w.Write([]byte("{}"))
 		case "GET /networks":
 			_, _ = w.Write([]byte(`[{"Name":"egress-net","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.18.0.0/16"}]}}]`))
-		case "DELETE /containers/artex-egress-9":
+		case "GET /containers/artex-egress-9/json":
 			mu.Lock()
 			stall := started
 			mu.Unlock()
@@ -406,8 +409,6 @@ func TestDockerBackendExecReportsProxyAddrWhileLifecycleStalls(t *testing.T) {
 				stallOnce.Do(func() { close(stalled) })
 				<-release
 			}
-			w.WriteHeader(http.StatusNoContent)
-		case "DELETE /containers/artex-worker-9":
 			w.WriteHeader(http.StatusNotFound)
 		case "POST /networks/egress-net/connect":
 			w.WriteHeader(http.StatusNoContent)
@@ -563,7 +564,7 @@ func TestDockerBackendRecoversFromFailedFirstProxyInspect(t *testing.T) {
 					case "GET /containers/json":
 						_ = json.NewEncoder(w).Encode([]map[string]any{{"Id": proxyID, "Labels": labels}})
 					case "GET /networks/artex-task-11":
-						_ = json.NewEncoder(w).Encode(map[string]any{"Internal": true, "Driver": "bridge", "Options": fakeIsolatedBridgeOptions(), "Labels": labels})
+						_ = json.NewEncoder(w).Encode(map[string]any{"Id": "net-11", "Internal": true, "Driver": "bridge", "Options": fakeIsolatedBridgeOptions(), "Labels": labels})
 					case "GET /networks/egress-net":
 						_, _ = w.Write([]byte("{}"))
 					case "GET /networks":
