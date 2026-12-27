@@ -10,11 +10,13 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -333,7 +335,10 @@ func (s *Server) recordedAnswer(snap db.TrafficEvidenceSnapshot) (traffic.Access
 // replayAllowed applies to a request of the replay what holds for a request of an
 // agent of the task. It reads the current state, opens no approval request, and
 // treats a call that an agent could make only after an approval as refused.
-func (s *Server) replayAllowed(ctx context.Context, tid int64, x replayExchange) error {
+// When pinned is valid (inside SendCheck on the already-opened socket), the
+// concrete connected destination IP is checked against current egress, block,
+// and target-gate rules together with the original hostname and URL.
+func (s *Server) replayAllowed(ctx context.Context, tid int64, x replayExchange, pinned netip.Addr) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -357,7 +362,14 @@ func (s *Server) replayAllowed(ctx context.Context, tid int64, x replayExchange)
 		return err
 	}
 	pol := agent.SandboxEgressPolicy(agent.WithSandboxRunInfo(ctx, taskSandboxRunInfo(s.m.pg, s.m.dir, taskID)))
-	if pol == nil || pol.CheckURL(ctx, x.snap.URL) != nil {
+	if pol == nil {
+		return errors.New("the egress policy of the task does not allow the request")
+	}
+	if pinned.IsValid() {
+		if err := pol.CheckURLPinned(ctx, x.snap.URL, pinned); err != nil {
+			return errors.New("the egress policy of the task does not allow the request")
+		}
+	} else if err := pol.CheckURL(ctx, x.snap.URL); err != nil {
 		return errors.New("the egress policy of the task does not allow the request")
 	}
 	global, err := s.m.pg.ListAssetInterceptRules()
@@ -372,10 +384,20 @@ func (s *Server) replayAllowed(ctx context.Context, tid int64, x replayExchange)
 	if net.ParseIP(host) != nil {
 		domains, ips = nil, domains
 	}
+	if pinned.IsValid() {
+		p := pinned.Unmap().WithZone("").String()
+		if !slices.Contains(ips, p) {
+			ips = append(ips, p)
+		}
+	}
 	if _, _, hit := db.MatchAssetInterceptRules(append(global, block...), domains, ips, []string{x.snap.URL}); hit {
 		return errors.New("a block rule covers the request")
 	}
-	if !s.probeTargetGateAllowed(ctx, taskID, host, port, x.url.Scheme) {
+	if pinned.IsValid() {
+		if !s.probeTargetGateAllowedPinned(ctx, taskID, host, port, x.url.Scheme, x.snap.URL, pinned) {
+			return errors.New("the target gate does not cover the request")
+		}
+	} else if !s.probeTargetGateAllowed(ctx, taskID, host, port, x.url.Scheme) {
 		return errors.New("the target gate does not cover the request")
 	}
 	const tool = "RawHTTP" // what an agent would send it with
@@ -398,12 +420,12 @@ func (x replayExchange) endpoint() (string, int) {
 // sendReplay sends one exchange again through the pinned dialer of the task,
 // records it under owner and reads the answer. Redirects are not followed.
 func (s *Server) sendReplay(ctx context.Context, tid int64, owner string, x replayExchange) (replayReply, error) {
-	if err := s.replayAllowed(ctx, tid, x); err != nil {
+	if err := s.replayAllowed(ctx, tid, x, netip.Addr{}); err != nil {
 		return replayReply{}, err
 	}
 	taskID := strconv.FormatInt(tid, 10)
 	host, port := x.endpoint()
-	dial, _, ok := s.targetProbeDial(ctx, traffic.TargetHealthEvent{TaskID: taskID, Host: net.JoinHostPort(host, strconv.Itoa(port)), Scheme: x.url.Scheme})
+	dial, _, ok := s.targetProbeDialPinned(ctx, traffic.TargetHealthEvent{TaskID: taskID, Host: net.JoinHostPort(host, strconv.Itoa(port)), Scheme: x.url.Scheme})
 	if !ok {
 		return replayReply{}, errors.New("the target cannot be reached the way the task may")
 	}
@@ -411,15 +433,37 @@ func (s *Server) sendReplay(ctx context.Context, tid int64, owner string, x repl
 	if err != nil {
 		return replayReply{}, errors.New("a request cannot be built from its recording")
 	}
-	release, err := s.m.traffic.CheckWireLogins([]traffic.WireExchange{{TaskID: taskID, URL: x.snap.URL, RequestHead: head}}, 1)
+	adm, err := s.m.traffic.AdmitWireLogin(traffic.WireExchange{TaskID: taskID, URL: x.snap.URL, RequestHead: head})
 	if err != nil {
 		return replayReply{}, errors.New("the login guard holds the request")
 	}
-	defer release()
+	defer adm.Release()
+	var (
+		pinnedMu   sync.Mutex
+		pinnedAddr netip.Addr
+	)
 	req := x.req
-	// The state can change while the connection is opened.
-	req.SendCheck = func() error { return s.replayAllowed(ctx, tid, x) }
-	res, sendErr := wire.DoRawHTTP(ctx, req, func(dctx context.Context, _, _ string) (net.Conn, error) { return dial(dctx, host, port) })
+	// The state can change while the connection is opened; recheck the concrete
+	// pinned destination selected by dial together with the hostname and URL.
+	req.SendCheck = func() error {
+		pinnedMu.Lock()
+		addr := pinnedAddr
+		pinnedMu.Unlock()
+		if !addr.IsValid() {
+			return errors.New("the connection has no pinned destination address")
+		}
+		return s.replayAllowed(ctx, tid, x, addr)
+	}
+	res, sendErr := wire.DoRawHTTP(ctx, req, func(dctx context.Context, _, _ string) (net.Conn, error) {
+		conn, addr, err := dial(dctx, host, port)
+		if err != nil {
+			return nil, err
+		}
+		pinnedMu.Lock()
+		pinnedAddr = addr
+		pinnedMu.Unlock()
+		return conn, nil
+	})
 	reply := replayReply{replayExchange: x}
 	incomplete := sendErr != nil || res.Truncated || res.Error != "" || res.FramingAnomaly != ""
 	if res.MaybeSent {
@@ -428,7 +472,7 @@ func (s *Server) sendReplay(ctx context.Context, tid int64, owner string, x repl
 			reqHead = head
 		}
 		if reply.id, err = s.m.traffic.RecordWireExchange(traffic.WireExchange{
-			TaskID: owner, LoginTaskID: taskID, Method: req.Method, URL: req.URL, Status: res.StatusCode, RequestHead: reqHead,
+			TaskID: owner, LoginAdmission: adm, Method: req.Method, URL: req.URL, Status: res.StatusCode, RequestHead: reqHead,
 			ResponseHead: res.ResponseHead, ResponseBody: res.ResponseBody, DurationMS: res.DurationMS, Incomplete: incomplete,
 		}); err != nil {
 			return replayReply{}, errors.New("a request could not be recorded")

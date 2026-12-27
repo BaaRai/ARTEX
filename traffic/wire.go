@@ -19,10 +19,12 @@ import (
 // ambiguous framing stays readable in the SQLite body row.
 type WireExchange struct {
 	TaskID string
-	// LoginTaskID, when set, is the numeric task whose login guard observes the
-	// response while TaskID remains the stored exchange owner (e.g. clean-room
-	// replay, which records exchanges under a separate owner).
-	LoginTaskID string
+	// LoginAdmission, when set, carries the login-guard account identity
+	// admitted before the request was sent (from AdmitWireLogin). When present,
+	// RecordWireExchange reports the response status against that admitted
+	// account (ignoring stale outcomes after a password rotation) instead of
+	// reconstructing a fresh attempt from refreshed credentials.
+	LoginAdmission *WireLoginAdmission
 	// PolicyStart, when set, holds the task's committed constraint policy
 	// snapshot captured before the outbound request started.
 	PolicyStart  *db.ConstraintPolicySnapshot
@@ -64,7 +66,9 @@ func (t *Traffic) RecordWireExchange(w WireExchange) (string, error) {
 	if status == 0 {
 		status = rawResponseStatus(w.ResponseHead)
 	}
-	if g := t.logins.Load(); g != nil {
+	if w.LoginAdmission != nil {
+		w.LoginAdmission.observe(status)
+	} else if g := t.logins.Load(); g != nil {
 		g.observe(g.wireAttempt(w), status)
 	}
 	contentType := rawContentType(w.ResponseHead)
@@ -390,9 +394,11 @@ func wireObserverViews(u *url.URL, method, reqHead string, reqBody []byte, respH
 	for _, h := range respHeaders {
 		respHeader.Add(h.Name, h.Value)
 	}
-	return requestView{
+	reqView := requestView{
 		method: method, url: u, proto: proto, header: reqHeader, rawHost: rawHost, body: reqBody,
-	}, responseView{
+	}
+	respView := responseView{
 		status: status, header: respHeader, body: respBody,
-	}, true
+	}
+	return reqView, respView, true
 }

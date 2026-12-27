@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strconv"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/artex/wire"
 	"github.com/Autumn-27/norma/llm"
@@ -715,6 +717,176 @@ func TestCleanRoomReplayChecksAgainOnTheOpenConnection(t *testing.T) {
 	}
 	if n := fx.replays(t); n != 6 {
 		t.Errorf("%d requests recorded", n)
+	}
+}
+
+// Blocking or de-scoping the pinned IP selected by targetProbeDial while DNS
+// flips to another allowed IP must still stop transmission inside SendCheck.
+func TestCleanRoomReplaySendCheckRechecksPinnedAddr(t *testing.T) {
+	fx := newReplayFixture(t)
+	targetURL, err := url.Parse(fx.target.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := targetURL.Port()
+	hostPort := "rebind.example.test:" + port
+	baseURL := "http://" + hostPort
+
+	fx.exec(t, `INSERT INTO task_scope(task_id, kind, domain, source, approved_by_operator) VALUES ($1, 'domain', 'rebind.example.test', 'manual', true)`, fx.tid)
+	fx.exec(t, `DELETE FROM finding_traffic_bindings WHERE finding_id=$1`, fx.f.FindingID)
+
+	bindHost := func(id, role, path, location string) {
+		t.Helper()
+		if _, err := fx.s.m.traffic.DB().Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,task_id) VALUES(?,?,'rebind.example.test','GET','/go',?,302,'text/html',0,0,'',?)`,
+			id, time.Now().Unix(), baseURL+path, strconv.FormatInt(fx.tid, 10)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fx.s.m.traffic.DB().Exec(`INSERT INTO exchange_bodies(id,req_head,resp_head,req_body,resp_body) VALUES(?,?,?,?,?)`, id,
+			"GET "+path+" HTTP/1.1\nHost: "+hostPort+"\nUser-Agent: topsecret", "HTTP/1.1 302 X\nLocation: "+location, []byte{}, []byte{}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fx.s.evidenceStore().Bind(t.Context(), fx.f.FindingID, []db.TrafficRef{{TrafficID: id, Role: role}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bindHost("hbase", "baseline", "/go?next=/home", "/home")
+	bindHost("hproof", "proof", "/go?next="+replayLanding, replayLanding)
+	retest, conv := fx.reserve(t)
+
+	addrA := netip.MustParseAddr("127.0.0.1")
+	addrB := netip.MustParseAddr("203.0.113.2")
+	var (
+		resMu    sync.Mutex
+		resolved = addrA
+	)
+	setResolved := func(addr netip.Addr) {
+		resMu.Lock()
+		resolved = addr
+		resMu.Unlock()
+	}
+	rctx := sandbox.WithResolver(t.Context(), func(_ context.Context, host string) ([]netip.Addr, error) {
+		if strings.TrimSuffix(strings.ToLower(host), ".") == "rebind.example.test" {
+			resMu.Lock()
+			a := resolved
+			resMu.Unlock()
+			return []netip.Addr{a}, nil
+		}
+		return nil, fmt.Errorf("unexpected lookup %q", host)
+	})
+
+	var (
+		opened    atomic.Int32
+		connectMu sync.Mutex
+		onConnect func()
+	)
+	setOnConnect := func(fn func()) {
+		connectMu.Lock()
+		onConnect = fn
+		connectMu.Unlock()
+	}
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		opened.Add(1)
+		connectMu.Lock()
+		fn := onConnect
+		connectMu.Unlock()
+		if fn != nil {
+			fn()
+		}
+		up, err := net.Dial("tcp", r.Host)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer up.Close()
+		w.WriteHeader(http.StatusOK)
+		down, buf, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer down.Close()
+		go func() { _, _ = io.Copy(up, buf); _ = up.(*net.TCPConn).CloseWrite() }()
+		_, _ = io.Copy(down, up)
+	}))
+	defer proxy.Close()
+	fx.s.m.mu.Lock()
+	fx.s.m.globalProxy = proxy.URL
+	fx.s.m.mu.Unlock()
+
+	for _, tc := range []struct {
+		name   string
+		mutate func()
+		revert func()
+	}{
+		{
+			name: "exact_ip block on pinned A after DNS flips to B",
+			mutate: func() {
+				setResolved(addrB)
+				if _, err := fx.s.m.pg.Exec(`INSERT INTO task_intercept_rules(task_id, enabled, action, kind, pattern, note) VALUES ($1, true, 'block', 'exact_ip', '127.0.0.1', 'block A')`, fx.tid); err != nil {
+					t.Error(err)
+				}
+			},
+			revert: func() {
+				fx.exec(t, `DELETE FROM task_intercept_rules WHERE task_id=$1`, fx.tid)
+				setResolved(addrA)
+			},
+		},
+		{
+			name: "fuzzy_ip block on pinned A after DNS flips to B",
+			mutate: func() {
+				setResolved(addrB)
+				if _, err := fx.s.m.pg.Exec(`INSERT INTO task_intercept_rules(task_id, enabled, action, kind, pattern, note) VALUES ($1, true, 'block', 'fuzzy_ip', '127.0.0.', 'fuzzy block A')`, fx.tid); err != nil {
+					t.Error(err)
+				}
+			},
+			revert: func() {
+				fx.exec(t, `DELETE FROM task_intercept_rules WHERE task_id=$1`, fx.tid)
+				setResolved(addrA)
+			},
+		},
+		{
+			name: "scope CIDR for pinned A withdrawn after DNS flips to public B",
+			mutate: func() {
+				setResolved(addrB)
+				if _, err := fx.s.m.pg.Exec(`DELETE FROM task_scope WHERE task_id=$1 AND kind='ip'`, fx.tid); err != nil {
+					t.Error(err)
+				}
+			},
+			revert: func() {
+				fx.exec(t, `INSERT INTO task_scope(task_id, kind, net, source, approved_by_operator) VALUES ($1, 'ip', '127.0.0.1/32', 'manual', true)`, fx.tid)
+				setResolved(addrA)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			beforeOpened := opened.Load()
+			setOnConnect(tc.mutate)
+			_, _, err := fx.s.runCleanRoomReplay(rctx, retest.ID, conv.ID)
+			setOnConnect(nil)
+			tc.revert()
+			if err == nil {
+				t.Fatalf("replay succeeded despite pinned destination A becoming disallowed")
+			}
+			if opened.Load() != beforeOpened+1 {
+				t.Fatalf("connections opened = %d, want %d", opened.Load()-beforeOpened, 1)
+			}
+			if reqs := fx.target.requests(); len(reqs) != 0 {
+				t.Fatalf("target received %q after pinned IP became disallowed", reqs)
+			}
+			if n := fx.replays(t); n != 0 {
+				t.Fatalf("recorded %d replays, want 0", n)
+			}
+		})
+	}
+
+	// Control: with pinned A still allowed, the hostname replay completes.
+	setOnConnect(nil)
+	setResolved(addrA)
+	if _, _, err := fx.s.runCleanRoomReplay(rctx, retest.ID, conv.ID); err != nil {
+		t.Fatalf("control replay failed: %v", err)
+	}
+	if len(fx.target.requests()) != 3 {
+		t.Fatalf("control target requests = %q, want 3", fx.target.requests())
 	}
 }
 
