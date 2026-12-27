@@ -616,7 +616,17 @@ WHERE id=$3`, NotifyStateSending, MaxNotifyAttempts, old); err != nil {
 	if err := d.QueryRow("SELECT state FROM notification_deliveries WHERE id=$1", old).Scan(&state); err != nil || state != NotifyStateFailed {
 		t.Fatalf("expired final lease: state=%q, err=%v", state, err)
 	}
-	rows, err := d.ClaimDigestBatch(ctx, ch.ID, 10, time.Minute)
+	// A cleanup-only poll must leave the next digest on its own schedule.
+	if due, err := d.DigestBatchDue(ctx, ch.ID, window); err != nil || due {
+		t.Fatalf("fresh delivery due immediately after cleanup: due=%v, err=%v", due, err)
+	}
+	if _, err := d.Exec("UPDATE notification_deliveries SET created_at=now()-interval '1 hour' WHERE id=$1", fresh); err != nil {
+		t.Fatal(err)
+	}
+	if due, err := d.DigestBatchDue(ctx, ch.ID, window); err != nil || !due {
+		t.Fatalf("delivery never became due after cleanup: due=%v, err=%v", due, err)
+	}
+	rows, err := d.ClaimDueDigestBatch(ctx, ch.ID, 1, time.Minute, window)
 	if err != nil || len(rows) != 1 || rows[0].ID != fresh || rows[0].Attempts != 1 {
 		t.Fatalf("fresh delivery should still be on its first attempt: rows=%v, err=%v", rows, err)
 	}
