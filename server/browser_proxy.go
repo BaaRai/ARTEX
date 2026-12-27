@@ -93,18 +93,39 @@ func (s *Server) browserProxyForTask(taskID string) (*traffic.BrowserProxy, erro
 	}
 	if captureOn {
 		cfg.Traffic = s.m.traffic
-	} else if gp := strings.TrimSpace(s.m.GlobalProxy()); gp != "" {
-		open, err := traffic.ProxyDialer(gp)
-		if err != nil {
-			return nil, fmt.Errorf("browser global egress proxy: %w", err)
+	} else {
+		if gp := strings.TrimSpace(s.m.GlobalProxy()); gp != "" {
+			if _, err := traffic.ProxyDialer(gp); err != nil {
+				return nil, fmt.Errorf("browser global egress proxy: %w", err)
+			}
 		}
-		cfg.UpstreamOpen = open
+		cfg.UpstreamOpen = s.m.browserPolicyUpstreamOpen()
 	}
 	bp, err := traffic.StartBrowserProxy(cfg)
 	if err != nil {
 		return nil, err
 	}
 	return bp, nil
+}
+
+// browserPolicyUpstreamOpen returns a policy-only BrowserProxy upstream dialer
+// that resolves the current global egress proxy for each new connection.
+// Task destination checks and IP pinning run in browserTaskPinDial before this
+// callback is invoked, so every upstream proxy or direct dial still targets
+// only a validated pinned IP address.
+func (m *Manager) browserPolicyUpstreamOpen() traffic.DialFunc {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		gp := strings.TrimSpace(m.GlobalProxy())
+		if gp == "" {
+			d := &net.Dialer{}
+			return d.DialContext(ctx, network, addr)
+		}
+		open, err := traffic.ProxyDialer(gp)
+		if err != nil {
+			return nil, fmt.Errorf("browser global egress proxy: %w", err)
+		}
+		return open(ctx, network, addr)
+	}
 }
 
 func parseRetestTaskID(taskID string) (int64, bool) {

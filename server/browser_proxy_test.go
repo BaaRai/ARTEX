@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -735,5 +736,252 @@ func TestBrowserProxyForTaskRequiredSandboxWithCaptureOff(t *testing.T) {
 			_ = badBP.Close()
 		}
 		t.Fatalf("invalid global proxy = (%v, %v), want fail-closed error", badBP, err)
+	}
+}
+
+func startMockConnectProxy(t *testing.T, label, originAddr string) (*httptest.Server, func() []string) {
+	t.Helper()
+	var mu sync.Mutex
+	var connects []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodConnect {
+			http.Error(w, "connect only", http.StatusMethodNotAllowed)
+			return
+		}
+		mu.Lock()
+		connects = append(connects, r.Host)
+		mu.Unlock()
+		upstream, err := net.Dial("tcp", originAddr)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			_ = upstream.Close()
+			http.Error(w, "no hijack", http.StatusInternalServerError)
+			return
+		}
+		client, rw, err := hj.Hijack()
+		if err != nil {
+			_ = upstream.Close()
+			return
+		}
+		_, _ = rw.WriteString("HTTP/1.1 200 Connection Established\r\nX-Mock-Proxy: " + label + "\r\n\r\n")
+		_ = rw.Flush()
+		done := make(chan struct{}, 2)
+		go func() {
+			_, _ = io.Copy(upstream, rw)
+			done <- struct{}{}
+		}()
+		go func() {
+			_, _ = io.Copy(client, upstream)
+			done <- struct{}{}
+		}()
+		<-done
+		_ = upstream.Close()
+		_ = client.Close()
+		<-done
+	}))
+	t.Cleanup(srv.Close)
+	getConnects := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		out := make([]string, len(connects))
+		copy(out, connects)
+		return out
+	}
+	return srv, getConnects
+}
+
+func TestBrowserProxyForTaskPolicyOnlyFollowsGlobalProxyChanges(t *testing.T) {
+	prevExec := agent.CurrentSandboxExecutor()
+	origLookup := browserLookupNetIP
+	origInfo := browserTaskSandboxInfo
+	t.Cleanup(func() {
+		agent.SetSandboxExecutor(prevExec)
+		browserLookupNetIP = origLookup
+		browserTaskSandboxInfo = origInfo
+	})
+	t.Setenv("ARTEX_LLM_BASE_URL", "")
+	t.Setenv("LLM_BASE_URL", "")
+	agent.SetSandboxExecutor(&agent.SandboxExecutor{Mode: sandbox.ModeRequired})
+
+	browserTaskSandboxInfo = func(_ *db.DB, _, taskID string) (agent.SandboxRunInfo, error) {
+		info := agent.SandboxRunInfo{
+			TaskID:       taskID,
+			ScopeDomains: []string{"allowed.example"},
+			ScopeCIDRs:   []string{"203.0.113.0/24"},
+		}
+		return info, nil
+	}
+	browserLookupNetIP = func(_ context.Context, host string) ([]netip.Addr, error) {
+		switch strings.ToLower(strings.TrimSuffix(host, ".")) {
+		case "allowed.example":
+			return []netip.Addr{netip.MustParseAddr("203.0.113.7")}, nil
+		default:
+			if ip, err := netip.ParseAddr(strings.Trim(host, "[]")); err == nil {
+				return []netip.Addr{ip.Unmap().WithZone("")}, nil
+			}
+			return []netip.Addr{netip.MustParseAddr("198.51.100.9")}, nil
+		}
+	}
+
+	origin1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "via-proxy-1:"+r.Host)
+	}))
+	t.Cleanup(origin1.Close)
+	origin2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "via-proxy-2:"+r.Host)
+	}))
+	t.Cleanup(origin2.Close)
+
+	proxy1, connects1 := startMockConnectProxy(t, "p1", strings.TrimPrefix(origin1.URL, "http://"))
+	proxy2, connects2 := startMockConnectProxy(t, "p2", strings.TrimPrefix(origin2.URL, "http://"))
+
+	// Start policy-only BrowserProxy with direct routing (no global proxy).
+	m := &Manager{tasks: map[string]*Task{"42": {ID: "42"}}}
+	s := &Server{m: m}
+	bp, err := s.browserProxyForTask("42")
+	if err != nil || bp == nil {
+		t.Fatalf("browserProxyForTask = (%v, %v), want policy-only proxy", bp, err)
+	}
+	t.Cleanup(func() { _ = bp.Close() })
+
+	proxyURL, err := url.Parse(bp.URL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)}}
+
+	// Switch from direct routing to proxy1 without recreating the listener.
+	m.mu.Lock()
+	m.globalProxy = proxy1.URL
+	m.mu.Unlock()
+
+	resp, err := client.Get("http://allowed.example/first")
+	if err != nil {
+		t.Fatalf("GET via proxy1 failed: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || string(body) != "via-proxy-1:allowed.example" {
+		t.Fatalf("GET via proxy1 = (%d, %q), want (200, via-proxy-1:allowed.example)", resp.StatusCode, string(body))
+	}
+	if got := connects1(); len(got) != 1 || got[0] != "203.0.113.7:80" {
+		t.Fatalf("proxy1 CONNECT targets = %v, want [203.0.113.7:80]", got)
+	}
+
+	// Task destination checks must remain active when routing through a global proxy.
+	for _, blocked := range []string{"http://127.0.0.1:8787/secret", "http://evil.example/out"} {
+		bResp, err := client.Get(blocked)
+		if err != nil {
+			t.Fatalf("GET %s unexpected transport err: %v", blocked, err)
+		}
+		_, _ = io.Copy(io.Discard, bResp.Body)
+		bResp.Body.Close()
+		if bResp.StatusCode != http.StatusForbidden {
+			t.Fatalf("GET %s status = %d, want 403", blocked, bResp.StatusCode)
+		}
+	}
+	if got := connects1(); len(got) != 1 {
+		t.Fatalf("blocked destinations reached global proxy1: %v", got)
+	}
+
+	// Switch global proxy from proxy1 to proxy2: next connection uses proxy2.
+	m.mu.Lock()
+	m.globalProxy = proxy2.URL
+	m.mu.Unlock()
+
+	resp, err = client.Get("http://allowed.example/second")
+	if err != nil {
+		t.Fatalf("GET via proxy2 failed: %v", err)
+	}
+	body, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || string(body) != "via-proxy-2:allowed.example" {
+		t.Fatalf("GET via proxy2 = (%d, %q), want (200, via-proxy-2:allowed.example)", resp.StatusCode, string(body))
+	}
+	if got := connects1(); len(got) != 1 {
+		t.Fatalf("proxy1 still received traffic after switch: %v", got)
+	}
+	if got := connects2(); len(got) != 1 || got[0] != "203.0.113.7:80" {
+		t.Fatalf("proxy2 CONNECT targets = %v, want [203.0.113.7:80]", got)
+	}
+
+	// An invalid global proxy fails closed (502) instead of dialing direct.
+	m.mu.Lock()
+	m.globalProxy = "ftp://bad.example:21"
+	m.mu.Unlock()
+
+	resp, err = client.Get("http://allowed.example/invalid")
+	if err != nil {
+		t.Fatalf("GET with invalid global proxy transport err: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("GET with invalid global proxy status = %d, want 502", resp.StatusCode)
+	}
+}
+
+func TestSharedBrowserEnsureTaskInvalidatesPolicyOnlyProxyOnUpstreamChange(t *testing.T) {
+	prevExec := agent.CurrentSandboxExecutor()
+	agent.SetSandboxExecutor(&agent.SandboxExecutor{Mode: sandbox.ModeRequired})
+	t.Cleanup(func() { agent.SetSandboxExecutor(prevExec) })
+
+	bp, err := traffic.StartBrowserProxy(traffic.BrowserProxyConfig{
+		TaskID: "42",
+		Dial: func(context.Context, string, string, traffic.DialFunc) (net.Conn, error) {
+			return nil, errors.New("denied")
+		},
+		AllowUnauthenticated: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = bp.Close() })
+
+	factoryCalls := 0
+	factoryErr := errors.New("recreate requested")
+	b := fakeRunningWithConfig(sharedBrowserConfig{
+		ProfileDir: t.TempDir(),
+		TaskProxy: func(taskID string) (*traffic.BrowserProxy, error) {
+			factoryCalls++
+			return nil, factoryErr
+		},
+	})
+	b.mu.Lock()
+	b.profileScope = "task-42"
+	b.proxy = bp.URL()
+	b.caSPKI = ""
+	b.taskProxy = bp
+	b.taskProxyTask = "42"
+	b.taskProxyCA = ""
+	b.taskProxyUpstream = ""
+	b.mu.Unlock()
+	t.Cleanup(func() {
+		b.mu.Lock()
+		b.conn = nil
+		b.mu.Unlock()
+		b.Stop()
+	})
+
+	// Same task, empty CA path, and unchanged upstream reuses the existing proxy.
+	if err := b.EnsureTask(context.Background(), "task-42", "", "", "t42/worker", "42"); err != nil {
+		t.Fatalf("unchanged upstream EnsureTask failed: %v", err)
+	}
+	if factoryCalls != 0 {
+		t.Fatalf("unchanged upstream invoked factory %d times, want 0", factoryCalls)
+	}
+
+	// Changing the global proxy argument while CA path stays empty invalidates
+	// the cached policy-only proxy instead of reusing a stale upstream.
+	err = b.EnsureTask(context.Background(), "task-42", "http://proxy.corp:8080", "", "t42/worker", "42")
+	if !errors.Is(err, factoryErr) {
+		t.Fatalf("changed upstream EnsureTask err = %v, want %v", err, factoryErr)
+	}
+	if factoryCalls != 1 {
+		t.Fatalf("changed upstream invoked factory %d times, want 1", factoryCalls)
 	}
 }

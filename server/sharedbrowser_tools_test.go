@@ -170,16 +170,16 @@ func TestSandboxCheckBrowserInputEnforcesDenyRules(t *testing.T) {
 			{Kind: "exact_ip", Pattern: "203.0.113.9"},
 		},
 	})
-	if err := sandboxCheckBrowserInput(ctx, "browser__browser_navigate", json.RawMessage(`{"url":"https://admin.example.com/panel"}`)); err == nil {
-		t.Fatal("expected deny rule exact_domain to block admin.example.com")
+	if err := sandboxCheckBrowserInput(ctx, "browser__browser_navigate", json.RawMessage(`{"url":"https://admin.example.com/panel"}`)); err == nil || !strings.Contains(err.Error(), `blocked by exact_domain rule "admin.example.com"`) {
+		t.Fatalf("expected exact_domain deny rule to block admin.example.com, got: %v", err)
 	}
-	if err := sandboxCheckBrowserInput(ctx, "browser__browser_navigate", json.RawMessage(`{"url":"http://203.0.113.9/secret"}`)); err == nil {
-		t.Fatal("expected deny rule exact_ip to block 203.0.113.9")
+	if err := sandboxCheckBrowserInput(ctx, "browser__browser_navigate", json.RawMessage(`{"url":"http://203.0.113.9/secret"}`)); err == nil || !strings.Contains(err.Error(), `blocked by exact_ip rule "203.0.113.9"`) {
+		t.Fatalf("expected exact_ip deny rule to block 203.0.113.9, got: %v", err)
 	}
 	if err := sandboxCheckBrowserInput(ctx, "browser__browser_navigate", json.RawMessage(`{"url":"http://203.0.113.7/ok"}`)); err != nil {
 		t.Fatalf("in-scope non-denied IP was blocked: %v", err)
 	}
-	if err := sandboxCheckBrowserInput(ctx, "browser__browser_navigate", json.RawMessage(`{"url":"http://127.0.0.1:8787/"}`)); err == nil {
-		t.Fatal("expected loopback URL to be blocked")
+	if err := sandboxCheckBrowserInput(ctx, "browser__browser_navigate", json.RawMessage(`{"url":"http://127.0.0.1:8787/"}`)); err == nil || !strings.Contains(err.Error(), "not in task scope CIDRs") {
+		t.Fatalf("expected loopback URL to be blocked by scope, got: %v", err)
 	}
 }

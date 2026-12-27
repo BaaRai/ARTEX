@@ -149,17 +149,18 @@ type sharedBrowser struct {
 	proxyMu  sync.Mutex // serializes task-proxy ownership with launch/Stop
 	castMu   sync.Mutex // serializes refreshScreencast
 
-	mu            sync.Mutex
-	cmd           *exec.Cmd
-	conn          *cdpConn
-	cdpProxy      *cdpProxy
-	profileScope  string // isolated per-task / per-session scope
-	proxy         string
-	caSPKI        string // SHA-256 base64 SPKI pin of ARTEX's recording CA
-	taskProxy     *traffic.BrowserProxy
-	taskProxyTask string
-	taskProxyCA   string
-	lastErr       string
+	mu                sync.Mutex
+	cmd               *exec.Cmd
+	conn              *cdpConn
+	cdpProxy          *cdpProxy
+	profileScope      string // isolated per-task / per-session scope
+	proxy             string
+	caSPKI            string // SHA-256 base64 SPKI pin of ARTEX's recording CA
+	taskProxy         *traffic.BrowserProxy
+	taskProxyTask     string
+	taskProxyCA       string
+	taskProxyUpstream string
+	lastErr           string
 
 	pages    map[string]*sbPage
 	sessions map[string]string // target id → flatten session id
@@ -448,9 +449,9 @@ func (b *sharedBrowser) EnsureTask(ctx context.Context, scope, proxy, caCertPath
 	b.proxyMu.Lock()
 	defer b.proxyMu.Unlock()
 	b.mu.Lock()
-	existing, existingTask, existingCA := b.taskProxy, b.taskProxyTask, b.taskProxyCA
+	existing, existingTask, existingCA, existingUpstream := b.taskProxy, b.taskProxyTask, b.taskProxyCA, b.taskProxyUpstream
 	b.mu.Unlock()
-	if existing != nil && existingTask == taskID && existingCA == caCertPath {
+	if existing != nil && existingTask == taskID && existingCA == caCertPath && existingUpstream == proxy {
 		ensureCA := caCertPath
 		if !existing.Recording() {
 			ensureCA = ""
@@ -470,7 +471,7 @@ func (b *sharedBrowser) EnsureTask(ctx context.Context, scope, proxy, caCertPath
 		}
 		b.mu.Lock()
 		old := b.taskProxy
-		b.taskProxy, b.taskProxyTask, b.taskProxyCA = nil, "", ""
+		b.taskProxy, b.taskProxyTask, b.taskProxyCA, b.taskProxyUpstream = nil, "", "", ""
 		b.mu.Unlock()
 		if old != nil {
 			_ = old.Close()
@@ -487,7 +488,7 @@ func (b *sharedBrowser) EnsureTask(ctx context.Context, scope, proxy, caCertPath
 	}
 	b.mu.Lock()
 	old := b.taskProxy
-	b.taskProxy, b.taskProxyTask, b.taskProxyCA = tp, taskID, caCertPath
+	b.taskProxy, b.taskProxyTask, b.taskProxyCA, b.taskProxyUpstream = tp, taskID, caCertPath, proxy
 	b.mu.Unlock()
 	if old != nil {
 		_ = old.Close()
@@ -731,7 +732,7 @@ func (b *sharedBrowser) Stop() {
 	b.stopLocked()
 	b.mu.Lock()
 	tp := b.taskProxy
-	b.taskProxy, b.taskProxyTask, b.taskProxyCA = nil, "", ""
+	b.taskProxy, b.taskProxyTask, b.taskProxyCA, b.taskProxyUpstream = nil, "", "", ""
 	b.mu.Unlock()
 	if tp != nil {
 		_ = tp.Close()

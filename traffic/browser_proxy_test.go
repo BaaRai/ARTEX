@@ -93,14 +93,144 @@ func TestBrowserProxyRequestBareUpgradeInjectsConnectionClose(t *testing.T) {
 		t.Fatalf("empty Upgrade value did not fall back to Connection: close: %q", string(req.head))
 	}
 
-	// Duplicate Proxy-Authorization or Host headers are rejected.
+	// Duplicate Proxy-Authorization or Host headers are rejected, including
+	// when the first occurrence has an empty value.
 	for _, bad := range []string{
 		"GET http://allowed.example/ HTTP/1.1\r\nHost: allowed.example\r\nProxy-Authorization: Basic a\r\nProxy-Authorization: Basic b\r\n\r\n",
+		"GET http://allowed.example/ HTTP/1.1\r\nHost: allowed.example\r\nProxy-Authorization:\r\nProxy-Authorization: Basic b\r\n\r\n",
 		"GET http://allowed.example/ HTTP/1.1\r\nHost: allowed.example\r\nHost: evil.example\r\n\r\n",
+		"GET http://allowed.example/ HTTP/1.1\r\nHost:\r\nHost: evil.example\r\n\r\n",
+		"CONNECT allowed.example:443 HTTP/1.1\r\nHost:\r\nHost: evil.example:443\r\n\r\n",
 	} {
 		if _, err := readBrowserProxyRequest(bufio.NewReader(strings.NewReader(bad))); err == nil {
 			t.Fatalf("expected error for malformed request %q", bad)
 		}
+	}
+}
+
+func TestBrowserProxyRequestHostRewriteAndOriginTargets(t *testing.T) {
+	// Absolute-form request with a mismatched Host header must forward the
+	// approved URI authority as Host in originHead, not the mismatched header.
+	mismatched := "GET http://allowed.example:8080/a?x=1 HTTP/1.1\r\nHost: other.example\r\nX-Trace: 1\r\n\r\n"
+	req, err := readBrowserProxyRequest(bufio.NewReader(strings.NewReader(mismatched)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin := string(req.originHead)
+	if !strings.HasPrefix(origin, "GET /a?x=1 HTTP/1.1\r\nHost: allowed.example:8080\r\n") {
+		t.Fatalf("mismatched absolute-form originHead = %q", origin)
+	}
+	if strings.Contains(origin, "other.example") {
+		t.Fatalf("originHead retained mismatched Host header: %q", origin)
+	}
+	if !strings.Contains(origin, "X-Trace: 1\r\n") {
+		t.Fatalf("originHead dropped non-Host header: %q", origin)
+	}
+
+	// Absolute-form request with an empty supplied Host header must emit only
+	// a single Host header carrying the URI authority.
+	emptyHost := "GET http://allowed.example/a HTTP/1.1\r\nHost:\r\n\r\n"
+	req, err = readBrowserProxyRequest(bufio.NewReader(strings.NewReader(emptyHost)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin = string(req.originHead)
+	if strings.Count(strings.ToLower(origin), "\nhost:") != 1 || !strings.Contains(origin, "Host: allowed.example\r\n") {
+		t.Fatalf("empty-Host absolute-form originHead = %q", origin)
+	}
+
+	// Origin-form request containing "://" in its query string must remain
+	// accepted and preserve both its path/query and supplied Host header.
+	originQuery := "GET /redirect?url=https://example.test/next HTTP/1.1\r\nHost: allowed.example:8080\r\n\r\n"
+	req, err = readBrowserProxyRequest(bufio.NewReader(strings.NewReader(originQuery)))
+	if err != nil {
+		t.Fatalf("origin-form with URL in query failed: %v", err)
+	}
+	if req.host != "allowed.example" || req.port != 8080 || req.path != "/redirect?url=https://example.test/next" {
+		t.Fatalf("unexpected origin-form parse: host=%q port=%d path=%q", req.host, req.port, req.path)
+	}
+	origin = string(req.originHead)
+	if !strings.HasPrefix(origin, "GET /redirect?url=https://example.test/next HTTP/1.1\r\nHost: allowed.example:8080\r\n") {
+		t.Fatalf("origin-form originHead = %q", origin)
+	}
+
+	// Asterisk-form OPTIONS request preserves "*" and supplied Host header.
+	asterisk := "OPTIONS * HTTP/1.1\r\nHost: allowed.example\r\n\r\n"
+	req, err = readBrowserProxyRequest(bufio.NewReader(strings.NewReader(asterisk)))
+	if err != nil {
+		t.Fatalf("asterisk-form failed: %v", err)
+	}
+	if req.host != "allowed.example" || req.port != 80 || req.path != "*" {
+		t.Fatalf("unexpected asterisk-form parse: host=%q port=%d path=%q", req.host, req.port, req.path)
+	}
+	if !strings.HasPrefix(string(req.originHead), "OPTIONS * HTTP/1.1\r\nHost: allowed.example\r\n") {
+		t.Fatalf("asterisk-form originHead = %q", string(req.originHead))
+	}
+
+	// Targets with unsupported schemes are still rejected.
+	for _, bad := range []string{
+		"GET ftp://allowed.example/file HTTP/1.1\r\nHost: allowed.example\r\n\r\n",
+		"GET file:///etc/passwd HTTP/1.1\r\nHost: allowed.example\r\n\r\n",
+		"GET ws://allowed.example/ws HTTP/1.1\r\nHost: allowed.example\r\n\r\n",
+		"GET javascript:alert(1) HTTP/1.1\r\nHost: allowed.example\r\n\r\n",
+	} {
+		if _, err := readBrowserProxyRequest(bufio.NewReader(strings.NewReader(bad))); err == nil {
+			t.Fatalf("expected error for unsupported scheme request %q", bad)
+		}
+	}
+
+	// Policy-only proxy rejects an explicit empty Proxy-Authorization even when
+	// AllowUnauthenticated is true, and rewrites mismatched absolute-form Host
+	// headers before forwarding to the origin.
+	var seenHost atomic.Value
+	originSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenHost.Store(r.Host)
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer originSrv.Close()
+	originAddr := strings.TrimPrefix(originSrv.URL, "http://")
+
+	bp, err := StartBrowserProxy(BrowserProxyConfig{
+		TaskID:               "405",
+		AllowUnauthenticated: true,
+		Dial: func(ctx context.Context, network, target string, open DialFunc) (net.Conn, error) {
+			if target == "allowed.example:80" {
+				return open(ctx, network, originAddr)
+			}
+			return nil, fmt.Errorf("denied: %s", target)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bp.Close()
+
+	// Empty Proxy-Authorization must return 407 even with AllowUnauthenticated.
+	conn, err := net.Dial("tcp", bp.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.WriteString(conn, "GET http://allowed.example/a HTTP/1.1\r\nHost: allowed.example\r\nProxy-Authorization:\r\n\r\n")
+	status, _ := bufio.NewReader(conn).ReadString('\n')
+	_ = conn.Close()
+	if !strings.Contains(status, " 407 ") {
+		t.Fatalf("empty Proxy-Authorization status = %q, want 407", status)
+	}
+
+	// Mismatched Host on absolute-form request delivers Host: allowed.example to origin.
+	conn, err = net.Dial("tcp", bp.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.WriteString(conn, "GET http://allowed.example/a HTTP/1.1\r\nHost: other.example\r\n\r\n")
+	status, _ = bufio.NewReader(conn).ReadString('\n')
+	_, _ = io.Copy(io.Discard, conn)
+	_ = conn.Close()
+	if !strings.Contains(status, " 200 ") {
+		t.Fatalf("mismatched Host request status = %q, want 200", status)
+	}
+	if got, _ := seenHost.Load().(string); got != "allowed.example" {
+		t.Fatalf("origin saw Host %q, want allowed.example", got)
 	}
 }
 

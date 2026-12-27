@@ -240,6 +240,7 @@ type browserProxyRequest struct {
 	head       []byte
 	originHead []byte
 	auth       string
+	hasAuth    bool
 }
 
 func (b *BrowserProxy) verifyAuth(header string) bool {
@@ -263,7 +264,7 @@ func (b *BrowserProxy) handle(client net.Conn) {
 		return
 	}
 	_ = client.SetReadDeadline(time.Time{})
-	if req.auth != "" {
+	if req.hasAuth {
 		if !b.verifyAuth(req.auth) {
 			writeBrowserProxyStatus(client, 407, "Proxy Authentication Required")
 			return
@@ -438,6 +439,9 @@ func readBrowserProxyRequest(br *bufio.Reader) (*browserProxyRequest, error) {
 	version := fields[2]
 	var hostHeader string
 	var auth string
+	var sawHost bool
+	var sawAuth bool
+	hostLineIdx := -1
 	var headerLines []string
 	blank := "\r\n"
 	upgrade := false
@@ -479,17 +483,22 @@ func readBrowserProxyRequest(br *bufio.Reader) (*browserProxyRequest, error) {
 		value = strings.TrimSpace(value)
 		switch lower {
 		case "proxy-authorization":
-			if auth != "" {
+			if sawAuth {
 				return nil, errors.New("duplicate proxy authorization header")
 			}
+			sawAuth = true
 			auth = value
 			// Never forward the internal task token to the recorder or target.
 			continue
 		case "host":
-			if method != "CONNECT" && hostHeader != "" {
+			if sawHost {
 				return nil, errors.New("duplicate host header")
 			}
+			sawHost = true
 			hostHeader = value
+			if method != "CONNECT" {
+				hostLineIdx = len(headerLines)
+			}
 		case "proxy-connection":
 			continue
 		case "keep-alive":
@@ -512,7 +521,7 @@ func readBrowserProxyRequest(br *bufio.Reader) (*browserProxyRequest, error) {
 		}
 		headerLines = append(headerLines, raw)
 	}
-	scheme, host, port, path, urlHost, err := browserProxyTarget(method, target, hostHeader)
+	scheme, host, port, path, urlHost, absoluteForm, err := browserProxyTarget(method, target, hostHeader)
 	if err != nil {
 		return nil, err
 	}
@@ -542,12 +551,15 @@ func readBrowserProxyRequest(br *bufio.Reader) (*browserProxyRequest, error) {
 		origin.WriteByte(' ')
 		origin.WriteString(version)
 		origin.WriteString("\r\n")
-		if hostHeader == "" && urlHost != "" {
+		if absoluteForm {
 			origin.WriteString("Host: ")
 			origin.WriteString(urlHost)
 			origin.WriteString("\r\n")
 		}
-		for _, line := range headerLines {
+		for i, line := range headerLines {
+			if absoluteForm && i == hostLineIdx {
+				continue
+			}
 			origin.WriteString(line)
 		}
 		if upgradeRequested {
@@ -568,23 +580,31 @@ func readBrowserProxyRequest(br *bufio.Reader) (*browserProxyRequest, error) {
 		head:       []byte(forward.String()),
 		originHead: originHead,
 		auth:       auth,
+		hasAuth:    sawAuth,
 	}
 	return req, nil
 }
 
-func browserProxyTarget(method, target, hostHeader string) (scheme, host string, port int, path, urlHost string, err error) {
+func browserProxyTarget(method, target, hostHeader string) (scheme, host string, port int, path, urlHost string, absoluteForm bool, err error) {
 	if method == "CONNECT" {
 		host, port, err = splitBrowserTarget(target, 443)
 		if err != nil {
-			return "", "", 0, "", "", err
+			return "", "", 0, "", "", false, err
 		}
-		return "", host, port, "", "", nil
+		return "", host, port, "", "", false, nil
+	}
+	if target == "*" || strings.HasPrefix(target, "/") {
+		host, port, err = splitBrowserTarget(hostHeader, 80)
+		if err != nil {
+			return "", "", 0, "", "", false, err
+		}
+		return "http", host, port, target, hostHeader, false, nil
 	}
 	lowTarget := strings.ToLower(target)
 	if strings.HasPrefix(lowTarget, "http://") || strings.HasPrefix(lowTarget, "https://") {
 		u, perr := url.Parse(target)
 		if perr != nil || u.Hostname() == "" {
-			return "", "", 0, "", "", errors.New("invalid proxy request URL")
+			return "", "", 0, "", "", false, errors.New("invalid proxy request URL")
 		}
 		scheme = strings.ToLower(u.Scheme)
 		port = 80
@@ -594,24 +614,16 @@ func browserProxyTarget(method, target, hostHeader string) (scheme, host string,
 		if p := u.Port(); p != "" {
 			n, perr := strconv.Atoi(p)
 			if perr != nil || n < 1 || n > 65535 {
-				return "", "", 0, "", "", errors.New("invalid proxy request port")
+				return "", "", 0, "", "", false, errors.New("invalid proxy request port")
 			}
 			port = n
 		}
-		return scheme, u.Hostname(), port, u.RequestURI(), u.Host, nil
+		return scheme, u.Hostname(), port, u.RequestURI(), u.Host, true, nil
 	}
-	if strings.Contains(target, "://") {
-		return "", "", 0, "", "", errors.New("unsupported proxy request scheme")
+	if strings.Contains(target, "://") || strings.Contains(target, ":") {
+		return "", "", 0, "", "", false, errors.New("unsupported proxy request scheme")
 	}
-	host, port, err = splitBrowserTarget(hostHeader, 80)
-	if err != nil {
-		return "", "", 0, "", "", err
-	}
-	path = target
-	if path != "*" && !strings.HasPrefix(path, "/") {
-		path = "/"
-	}
-	return "http", host, port, path, hostHeader, nil
+	return "", "", 0, "", "", false, errors.New("invalid proxy request target")
 }
 
 func splitBrowserTarget(raw string, defaultPort int) (string, int, error) {
