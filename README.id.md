@@ -251,9 +251,10 @@ worker tetap terbatas pada intent yang diklaimnya.
   - Di popup, atur URL dan token ARTEX, lalu tekan **Start capture** pada tab yang sedang kamu
     jelajahi;
   - Gunakan situs seperti biasa; request/response teks dikirim berbatch ke `POST /api/traffic/ingest`
-    (terautentikasi). Body binary (gambar, font) dilewati, body dipotong pada 256 KiB,
-    batch dibatasi 50 entri;
-  - Tekan **Stop** setelah selesai. Semua tetap di traffic store lokalmu.
+    (terautentikasi) di server ARTEX yang dikonfigurasi. Body binary (gambar, font) dilewati,
+    body dipotong pada 256 KiB, batch dibatasi 50 entri;
+  - Request yang direkam dapat memuat data sesi. Rekam hanya tab yang dimaksud dan tekan
+    **Stop** setelah selesai, meskipun Traffic capture dinonaktifkan di pengaturan Sistem.
 
   </details>
 - **Browser bersama opt-in dengan live view dan take-over** (Function → Browser): nonaktif secara default
