@@ -12,7 +12,7 @@ import (
 )
 
 func TestPostToolUseDoesNotInferWrapperIncidentFromCombinedOutput(t *testing.T) {
-	line := gitpolicy.NewIncident([]string{"core.fsmonitor"}, false).Line()
+	line := gitpolicy.IncidentDiagnostic + "\n" + gitpolicy.Sentinel + `{"reason":"git_config_neutralized","keys":["core.fsmonitor"]}`
 	var got []db.Activity
 	ctx := intercept.WithTaskContext(context.Background(), "1", "worker", func(a db.Activity) {
 		got = append(got, a)

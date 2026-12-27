@@ -249,7 +249,7 @@ func execInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 	}
 	resp, err := ex.Runner.Exec(ctx, info.TaskID, req)
 	if err == nil {
-		recordGitIncidents(ctx, resp.GitIncidents...)
+		recordGitIncidents(ctx, gitpolicy.IncidentSourceSandbox, resp.GitIncidents...)
 		recordSandboxProxy(info.TaskID, resp.ProxyRevision, resp.ProxyHosts...)
 	}
 	// A run deadline or task cancellation says nothing about runner health.
@@ -260,11 +260,14 @@ func execInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 	return resp, err
 }
 
-func recordGitIncidents(ctx context.Context, incidents ...gitpolicy.Incident) {
+func recordGitIncidents(ctx context.Context, source string, incidents ...gitpolicy.Incident) {
 	for _, inc := range incidents {
-		if inc.Reason != "git_config_neutralized" {
+		if inc.Reason != gitpolicy.IncidentReason {
 			continue
 		}
+		// Older supervisors may still report full configuration keys. Rebuild
+		// the detail with the source known by the caller and safe categories.
+		inc = gitpolicy.NewIncident(source, inc.Keys, inc.Hooks)
 		raw, err := json.Marshal(inc)
 		if err != nil {
 			continue
@@ -825,7 +828,7 @@ func RecordGitIncident(ctx context.Context, removed []string, hooks bool) {
 	if len(removed) == 0 && !hooks {
 		return
 	}
-	recordGitIncidents(ctx, gitpolicy.NewIncident(removed, hooks))
+	recordGitIncidents(ctx, gitpolicy.IncidentSourceHost, gitpolicy.NewIncident(gitpolicy.IncidentSourceHost, removed, hooks))
 }
 
 // sandboxExecError is the result of a Bash or py_exec call whose sandbox execution

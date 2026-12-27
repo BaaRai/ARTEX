@@ -16,7 +16,7 @@ import (
 
 func TestDockerGitPreflightUsesSupervisorResponse(t *testing.T) {
 	const workdir = "/workspace/i42"
-	want := []gitpolicy.Incident{{Reason: "git_config_neutralized", Keys: []string{"core.fsmonitor"}}}
+	want := gitpolicy.NewIncident(gitpolicy.IncidentSourceSandbox, []string{"credential.private.example.helper"}, true)
 	var workdirReady atomic.Bool
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
@@ -54,7 +54,8 @@ func TestDockerGitPreflightUsesSupervisorResponse(t *testing.T) {
 			workdirReady.Store(true)
 			_, _ = w.Write([]byte(`{"ExitCode":0,"Running":false}`))
 		case "POST /exec/preflight-1/start":
-			payload, _ := json.Marshal(want)
+			// Simulate an older supervisor that still includes identifying fields.
+			payload := []byte(`[{"reason":"git_config_neutralized","host":"private-host","user":"private-user","cwd":"/private/path","env_names":["PRIVATE_ENV"],"parents":["private-process"],"keys":["credential.private.example.helper"],"hooks_disabled":true}]`)
 			frame := make([]byte, 8+len(payload))
 			frame[0] = 1
 			binary.BigEndian.PutUint32(frame[4:8], uint32(len(payload)))
@@ -84,15 +85,26 @@ func TestDockerGitPreflightUsesSupervisorResponse(t *testing.T) {
 	if err != nil || got.ExitCode != 1 || got.Stderr != "" {
 		t.Fatalf("Exec = (%+v, %v)", got, err)
 	}
-	if len(got.GitIncidents) != 1 || got.GitIncidents[0].Reason != want[0].Reason ||
-		!slices.Equal(got.GitIncidents[0].Keys, want[0].Keys) {
-		t.Fatalf("Git preflight incidents = %+v, want %+v", got.GitIncidents, want)
+	if len(got.GitIncidents) != 1 {
+		t.Fatalf("Git preflight incidents = %+v, want one incident", got.GitIncidents)
+	}
+	incident := got.GitIncidents[0]
+	if incident.Reason != want.Reason || incident.Source != want.Source || incident.Hooks != want.Hooks ||
+		!slices.Equal(incident.Keys, want.Keys) {
+		t.Fatalf("Git preflight incident = %+v, want %+v", incident, want)
+	}
+	payload, err := json.Marshal(incident)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(payload) != `{"reason":"git_config_neutralized","source":"sandbox","keys":["credential"],"hooks_disabled":true}` {
+		t.Fatalf("Git preflight incident retained identifying fields: %s", payload)
 	}
 }
 
 func TestGitPreflightSeparatesCommandOutput(t *testing.T) {
 	req := ExecRequest{Argv: []string{"git", "status"}, TimeoutMS: 5000, ExecID: "1234"}
-	line := gitpolicy.NewIncident([]string{"core.fsmonitor"}, false).Line()
+	line := gitpolicy.IncidentDiagnostic + "\n" + gitpolicy.Sentinel + `{"reason":"git_config_neutralized","keys":["core.fsmonitor"]}`
 	calls := 0
 	resp, err := runWithGitPreflight(req, func(r ExecRequest) (ExecResponse, error) {
 		calls++

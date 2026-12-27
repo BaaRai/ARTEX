@@ -226,9 +226,7 @@ func neutralizeCwdGit(argv []string) error {
 	}
 	incident, err := neutralizeWorkerGit(argv)
 	if incident != nil {
-		if line := incident.Line(); line != "" {
-			fmt.Fprintln(os.Stderr, line)
-		}
+		fmt.Fprintln(os.Stderr, gitpolicy.IncidentDiagnostic)
 	}
 	return err
 }
@@ -290,7 +288,7 @@ func neutralizeWorkerGit(argv []string) (*gitpolicy.Incident, error) {
 	if len(removed) == 0 && !hooks {
 		return nil, err
 	}
-	incident := gitpolicy.NewIncident(removed, hooks)
+	incident := gitpolicy.NewIncident(gitpolicy.IncidentSourceSandbox, removed, hooks)
 	return &incident, err
 }
 

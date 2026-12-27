@@ -296,6 +296,13 @@ func runWithGitPreflight(req ExecRequest, run func(ExecRequest) (ExecResponse, e
 	if err := json.Unmarshal([]byte(raw), &pre.GitIncidents); err != nil {
 		return ExecResponse{}, fmt.Errorf("decode git preflight result: %w", err)
 	}
+	// Supervisor images from an older release may still return full config
+	// keys. Minimize the incident before exposing the structured response.
+	for i, inc := range pre.GitIncidents {
+		if inc.Reason == gitpolicy.IncidentReason {
+			pre.GitIncidents[i] = gitpolicy.NewIncident(gitpolicy.IncidentSourceSandbox, inc.Keys, inc.Hooks)
+		}
+	}
 	if pre.ExitCode != 0 {
 		return pre, nil
 	}

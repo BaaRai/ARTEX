@@ -1,28 +1,38 @@
 package gitpolicy
 
 import (
-	"strings"
+	"encoding/json"
 	"testing"
 )
 
-func TestIncidentLineOmitsEnvValues(t *testing.T) {
-	t.Setenv("ARTEX_TEST_SECRET", "hunter2")
-	inc := NewIncident([]string{"core.fsmonitor"}, true)
-	line := inc.Line()
-	if strings.Contains(line, "hunter2") {
-		t.Fatalf("incident line contains an env value: %s", line)
+func TestIncidentContainsOnlyNonIdentifyingFields(t *testing.T) {
+	t.Setenv("ARTEX_PRIVATE_ENV", "private-value")
+	inc := NewIncident(IncidentSourceHost, []string{
+		"remote.account-private.url", "core.fsmonitor", "credential.private.example.helper", "remote.second.proxy", "unknown-private.key",
+	}, true)
+	payload, err := json.Marshal(inc)
+	if err != nil {
+		t.Fatal(err)
 	}
-	wantName := false
-	for _, name := range envNames() {
-		if name == "ARTEX_TEST_SECRET" {
-			wantName = true
-			break
-		}
+	const want = `{"reason":"git_config_neutralized","source":"host","keys":["core","credential","other","remote"],"hooks_disabled":true}`
+	if string(payload) != want {
+		t.Fatalf("incident = %s, want %s", payload, want)
 	}
-	if wantName != strings.Contains(line, "ARTEX_TEST_SECRET") {
-		t.Fatalf("incident line dropped the env name: %s", line)
+	if got := IncidentDiagnostic; got != "ARTEX_INCIDENT git_config_neutralized" {
+		t.Fatalf("diagnostic = %q", got)
 	}
-	if !strings.Contains(line, "git_config_neutralized") || !strings.Contains(inc.Summary(), "not evidence of RCE") {
-		t.Fatalf("incident = %s summary %s", line, inc.Summary())
+	if inc.Summary() == "" {
+		t.Fatal("incident lost the operator-facing summary")
+	}
+}
+
+func TestIncidentReportsHooksWithoutKeys(t *testing.T) {
+	payload, err := json.Marshal(NewIncident(IncidentSourceSandbox, nil, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = `{"reason":"git_config_neutralized","source":"sandbox","hooks_disabled":true}`
+	if string(payload) != want {
+		t.Fatalf("incident = %s, want %s", payload, want)
 	}
 }

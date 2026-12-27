@@ -108,11 +108,38 @@ func TestGitPreflightReturnsStructuredSupervisorIncident(t *testing.T) {
 	if err := json.Unmarshal(stdout, &incidents); err != nil {
 		t.Fatalf("decode preflight stdout %q: %v", stdout, err)
 	}
-	if len(incidents) != 1 || incidents[0].Reason != "git_config_neutralized" || len(incidents[0].Keys) != 1 || incidents[0].Keys[0] != "core.fsmonitor" {
-		t.Fatalf("structured incidents = %+v, want one core.fsmonitor removal", incidents)
+	if len(incidents) != 1 || incidents[0].Reason != gitpolicy.IncidentReason || incidents[0].Source != gitpolicy.IncidentSourceSandbox ||
+		len(incidents[0].Keys) != 1 || incidents[0].Keys[0] != "core" {
+		t.Fatalf("structured incidents = %+v, want one core config category removal", incidents)
+	}
+	const want = `[{"reason":"git_config_neutralized","source":"sandbox","keys":["core"],"hooks_disabled":false}]`
+	if strings.TrimSpace(string(stdout)) != want {
+		t.Fatalf("structured incident exposed unexpected data: %q", stdout)
 	}
 	if strings.Contains(string(stdout), gitpolicy.Sentinel) {
 		t.Fatalf("structured result still uses text sentinel: %q", stdout)
+	}
+}
+
+func TestGitNeutralizationStderrIsFixedDiagnostic(t *testing.T) {
+	repo := t.TempDir()
+	gitDir := filepath.Join(repo, ".git")
+	if err := os.Mkdir(gitDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gitDir, "config"), []byte("[credential \"private-subsection\"]\n\thelper =\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(copyWrapper(t), "5000", "--", "/bin/true")
+	cmd.Dir = repo
+	cmd.Env = append(os.Environ(), testMainEnv+"=1", "ARTEX_PRIVATE_ENV=private-value")
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	if _, err := cmd.Output(); err != nil {
+		t.Fatalf("wrapped command: %v, stderr=%q", err, stderr.String())
+	}
+	if got := stderr.String(); got != gitpolicy.IncidentDiagnostic+"\n" {
+		t.Fatalf("stderr = %q, want only the fixed diagnostic", got)
 	}
 }
 

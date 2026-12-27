@@ -8,6 +8,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"syscall"
 
@@ -32,19 +33,9 @@ func run() int {
 		fmt.Fprintf(os.Stderr, "artex-git: %s\n", err.Error())
 		return 1
 	}
-	for _, gitDir := range gitDirs {
-		removed, hooks, nerr := gitpolicy.NeutralizeDir(gitDir)
-		// Keep the marker as a diagnostic. The runner records incidents only
-		// from the supervisor's separate structured preflight response.
-		if len(removed) > 0 || hooks {
-			if line := gitpolicy.NewIncident(removed, hooks).Line(); line != "" {
-				fmt.Fprintln(os.Stderr, line)
-			}
-		}
-		if nerr != nil {
-			fmt.Fprintf(os.Stderr, "artex-git: %s\n", nerr.Error())
-			return 1
-		}
+	if err := neutralizeGitDirs(gitDirs, os.Stderr); err != nil {
+		fmt.Fprintf(os.Stderr, "artex-git: %s\n", err.Error())
+		return 1
 	}
 	env := append(gitpolicy.ScrubEnv(os.Environ()), gitpolicy.Env()...)
 	env = append(env, "GIT_EXEC_PATH="+gitpolicy.ExecPath)
@@ -54,4 +45,19 @@ func run() int {
 		return 127
 	}
 	return 0
+}
+
+// neutralizeGitDirs writes only a fixed diagnostic for the local safety action.
+// The runner trusts the separate supervisor response for structured incidents.
+func neutralizeGitDirs(gitDirs []string, stderr io.Writer) error {
+	for _, gitDir := range gitDirs {
+		removed, hooks, err := gitpolicy.NeutralizeDir(gitDir)
+		if len(removed) > 0 || hooks {
+			fmt.Fprintln(stderr, gitpolicy.IncidentDiagnostic)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
