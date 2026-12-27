@@ -10,6 +10,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -32,6 +33,10 @@ const defaultAttributeValueLengthLimit = 16384
 // export is off. ARTEX never reads or sets the OpenTelemetry global, so a
 // provider installed by anything else in the process cannot turn its spans on.
 var active atomic.Pointer[activeTracer]
+
+// providerMu serializes provider install/restore so concurrent restores
+// cannot interleave with a newer installation.
+var providerMu sync.Mutex
 
 type activeTracer struct{ tracer trace.Tracer }
 
@@ -97,10 +102,20 @@ func SetTracerProvider(tp trace.TracerProvider) (restore func()) {
 	if tp != nil {
 		next = &activeTracer{tracer: tp.Tracer(instrumentationName)}
 	}
+	providerMu.Lock()
 	prev := active.Swap(next)
-	// Only undo our own installation: if a newer provider has taken over
-	// since, restoring must not clobber it.
-	return func() { active.CompareAndSwap(next, prev) }
+	providerMu.Unlock()
+	// Only undo our own installation, exactly once: if a newer provider
+	// has taken over since, restoring must not clobber it, and a second
+	// restore call must not undo a provider installed after the first.
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			providerMu.Lock()
+			defer providerMu.Unlock()
+			active.CompareAndSwap(next, prev)
+		})
+	}
 }
 
 // Enabled reports whether ARTEX's spans are on.

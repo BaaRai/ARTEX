@@ -41,3 +41,19 @@ func TestSetTracerProviderRestoreDoesNotClobberNewer(t *testing.T) {
 		t.Fatal("in-order restores should turn spans back off")
 	}
 }
+
+// A second restore call must not undo a provider installed after the first.
+func TestSetTracerProviderRestoreIsIdempotent(t *testing.T) {
+	t.Cleanup(func() { SetTracerProvider(nil) })
+	SetTracerProvider(nil)
+	restore := SetTracerProvider(noop.NewTracerProvider())
+	restore()
+	if Enabled() {
+		t.Fatal("restore should turn spans back off")
+	}
+	SetTracerProvider(noop.NewTracerProvider())
+	restore()
+	if !Enabled() {
+		t.Fatal("second restore clobbered the newer provider")
+	}
+}
