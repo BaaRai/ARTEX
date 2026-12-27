@@ -25,3 +25,14 @@ test("a filter change returns to the first page; an unchanged filter keeps the s
   assert.equal(filtered.pagination.page, initial.pagination.page);
   assert.equal(reduce([{ type: "stateFilterChanged", state: "ready" }], filtered), filtered);
 });
+
+test("an open archive overview survives list and pagination changes", () => {
+  const s = reduce([
+    { type: "overviewOpened", id: 2, taskID: 42 },
+    { type: "selection/pruned", keep: [3, 1] },
+    { type: "queryChanged", query: "different task" },
+    { type: "pagination/pageChanged", page: 2 },
+  ]);
+  assert.deepEqual(s.overview, { id: 2, taskID: 42 });
+  assert.equal(reduce([{ type: "overviewClosed" }], s).overview, null);
+});

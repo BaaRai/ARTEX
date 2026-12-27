@@ -21,6 +21,7 @@ export type TaskArchivesPanelState = {
   pagination: Pagination;
   /** Selected archive IDs, always a subset of the current page. */
   selected: Set<number>;
+  overview: { id: number; taskID: number } | null;
 };
 
 export type TaskArchivesPanelAction =
@@ -28,12 +29,15 @@ export type TaskArchivesPanelAction =
   | SelectionAction<number>
   | { type: "queryChanged"; query: string }
   | { type: "stateFilterChanged"; state: string }
-  | { type: "archiveSelectionToggled"; id: number; checked: boolean };
+  | { type: "archiveSelectionToggled"; id: number; checked: boolean }
+  | { type: "overviewOpened"; id: number; taskID: number }
+  | { type: "overviewClosed" };
 
 export const initialTaskArchivesPanelState: TaskArchivesPanelState = {
   filters: { query: "", state: "all" },
   pagination: createPagination(20, 1),
   selected: new Set(),
+  overview: null,
 };
 
 function withSelection(state: TaskArchivesPanelState, action: SelectionAction<number>): TaskArchivesPanelState {
@@ -64,5 +68,9 @@ export function taskArchivesPanelReducer(
       };
     case "archiveSelectionToggled":
       return withSelection(state, { type: "selection/changed", ids: [action.id], selected: action.checked });
+    case "overviewOpened":
+      return { ...state, overview: { id: action.id, taskID: action.taskID } };
+    case "overviewClosed":
+      return setSlice(state, "overview", null);
   }
 }
