@@ -210,3 +210,82 @@ func TestArgvDenyRuleUnwrapsSimpleLaunchers(t *testing.T) {
 		t.Error("ArgvAllowDenied(screen) = false, want true")
 	}
 }
+
+func TestArgvDenyRuleUnwrapsAdditionalLaunchers(t *testing.T) {
+	matched := []string{
+		`bwrap --ro-bind / / nmap x.htb`,
+		`bwrap --ro-bind / / --dev /dev --proc /proc --unshare-all -- nmap x.htb`,
+		`proot nmap x.htb`,
+		`proot -b /tmp nmap x.htb`,
+		`proot -0 --rootfs /rootfs nmap x.htb`,
+		`sshpass -p x nmap x.htb`,
+		`sshpass -e nmap x.htb`,
+		`prlimit /bin/sh -c 'nmap x.htb'`,
+		`setarch linux64 nmap x.htb`,
+		`linux64 nmap x.htb`,
+		`gdb -batch -ex 'shell nmap x.htb'`,
+		`gdb -batch -ex '!nmap x.htb'`,
+		`gdb -ex='shell nmap x.htb'`,
+		`gdb --eval-command='shell nmap x.htb'`,
+		`gdb --args nmap x.htb`,
+		`gdb -batch --args nmap x.htb`,
+		`gdb -batch -ex run /usr/bin/nmap`,
+		`make --eval='$(shell nmap x.htb)'`,
+		`make --eval='$(shell nmap x.htb)' --version`,
+		`gmake --eval='$(shell nmap x.htb)'`,
+		`ssh -o 'ProxyCommand=nmap x.htb' h`,
+		`ssh -oProxyCommand='nmap x.htb' h`,
+		`ssh -o "LocalCommand nmap x.htb" h`,
+		`ssh -o RemoteCommand='nmap x.htb' h`,
+		`ssh -o KnownHostsCommand='nmap x.htb' h`,
+	}
+	mayMatch := []string{
+		`bwrap --unknown-opt / nmap x.htb`,
+		`bwrap --args 3 ls`,
+		`gdb -batch -x evil.gdb`,
+		`gdb -batch -ex "$CMD"`,
+		`make -f evil.mk`,
+		`make all`,
+		`ssh -o "$OPT" h`,
+		`ssh -F ./custom_ssh_config h`,
+	}
+	noMatch := []string{
+		`bwrap --ro-bind / / ls`,
+		`bwrap --help`,
+		`proot -b /tmp ls`,
+		`proot --version`,
+		`sshpass -V`,
+		`sshpass -p x ls`,
+		`prlimit --version`,
+		`setarch --list`,
+		`gdb --version`,
+		`gdb -h`,
+		`gdb -batch -ex 'print 1+1'`,
+		`make --version`,
+		`make -v`,
+		`make --help`,
+		`ssh user@host ls`,
+		`ssh -F /dev/null user@host ls`,
+		`ssh -V`,
+	}
+
+	for _, action := range []string{"deny", "ask"} {
+		for _, cmd := range matched {
+			dec, ok := matchSingleArgvRule(action, `["nmap"]`, "Bash", bashInput(cmd))
+			if !ok || dec.Action != action {
+				t.Errorf("%s nmap on %q: got (%s, %v), want %s", action, cmd, dec.Action, ok, action)
+			}
+		}
+		for _, cmd := range mayMatch {
+			dec, ok := matchSingleArgvRule(action, `["nmap"]`, "Bash", bashInput(cmd))
+			if !ok || dec.Action != "ask" || (action == "deny" && dec.TimeoutAction != "deny") {
+				t.Errorf("%s nmap on %q: got (%s, %v, timeout %q), want possible ask", action, cmd, dec.Action, ok, dec.TimeoutAction)
+			}
+		}
+		for _, cmd := range noMatch {
+			if dec, ok := matchSingleArgvRule(action, `["nmap"]`, "Bash", bashInput(cmd)); ok {
+				t.Errorf("%s nmap on benign %q: got %s, want no match", action, cmd, dec.Action)
+			}
+		}
+	}
+}

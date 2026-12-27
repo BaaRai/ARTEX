@@ -769,3 +769,50 @@ func TestExtractTargetsAndroidURIsAndCustomSchemes(t *testing.T) {
 		wantTargets(t, "fail-closed "+tc.cmd, targetsOf("Bash", command(tc.cmd)), tc.want...)
 	}
 }
+
+func TestExtractTargetsZeroNetDevTCPAndBareIPv4Forms(t *testing.T) {
+	cases := []struct {
+		cmd  string
+		want []Target
+	}{
+		{"exec 3<>/dev/tcp/0/8787", []Target{{TargetIP, "0.0.0.0", 8787}}},
+		{"exec 3<>/dev/tcp/0x0/8787", []Target{{TargetIP, "0.0.0.0", 8787}}},
+		{"exec 3<>/dev/tcp/0.0/8787", []Target{{TargetIP, "0.0.0.0", 8787}}},
+		{"exec 3<>/dev/tcp/00.00.00.00/8787", []Target{{TargetIP, "0.0.0.0", 8787}}},
+		{"exec 3<>/dev/tcp/::/8787", []Target{{TargetIP, "::", 8787}}},
+		{"exec 3<>/dev/tcp/[::]/8787", []Target{{TargetIP, "::", 8787}}},
+		{"exec 3<>/dev/udp/::1/53", []Target{{TargetIP, "::1", 53}}},
+		{"curl 0:8787/api/health", []Target{{TargetIP, "0.0.0.0", 8787}}},
+		{"curl 0x0:8787/api/health", []Target{{TargetIP, "0.0.0.0", 8787}}},
+		{"curl 0.0:8787/api/health", []Target{{TargetIP, "0.0.0.0", 8787}}},
+		{"curl 00.00.00.00:8787/api/health", []Target{{TargetIP, "0.0.0.0", 8787}}},
+		{"curl 0xa9fea9fe/latest/meta-data/", []Target{{TargetIP, "169.254.169.254", 0}}},
+		{"curl 2852039166/latest/meta-data/", []Target{{TargetIP, "169.254.169.254", 0}}},
+		{"curl 127.1/api/health", []Target{{TargetIP, "127.0.0.1", 0}}},
+		{"curl 169.16689662/latest/meta-data/", []Target{{TargetIP, "169.254.169.254", 0}}},
+		{"curl proxy:0x7f.0.0.1", []Target{{TargetIP, "127.0.0.1", 0}}},
+		{
+			"curl --resolve allowed.example:80:0177.0.0.1 https://allowed.example/",
+			[]Target{
+				{TargetDomain, "allowed.example", 443},
+				{TargetIP, "127.0.0.1", 0},
+				{TargetDomain, "allowed.example", 80},
+			},
+		},
+	}
+	for _, tc := range cases {
+		wantTargets(t, "Bash "+tc.cmd, targetsOf("Bash", command(tc.cmd)), tc.want...)
+	}
+
+	// Negative controls: port pairs, timestamps, slices, versions, and fractions must yield 0 targets.
+	for _, cmd := range []string{
+		"docker run -p 8080:80 img",
+		"echo 12:30",
+		"python3 -c 'print(a[0:3], a[1:3])'",
+		"echo 1.2.3",
+		"cat file.0x1",
+		"echo 0/1 1/2 2024/01/02",
+	} {
+		wantTargets(t, "negative "+cmd, targetsOf("Bash", command(cmd)))
+	}
+}

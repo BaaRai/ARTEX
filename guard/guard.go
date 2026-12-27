@@ -8,6 +8,7 @@
 package guard
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -103,6 +104,9 @@ func WithAdvisor(ctx context.Context, a Advisor) context.Context {
 func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 	intercept.TouchStatefulHeartbeat(ctx)
 	cmd := toolAuditCommand(ev)
+	if hasAmbiguousToolInput(ev.ToolName, ev.Input) {
+		return g.block(ev.ToolName, systemBlockMessage("tool input contains duplicate or case-colliding JSON keys"), cmd)
+	}
 	var decided bool
 	res := g.applyIntercept(ctx, ev, cmd, &decided)
 	if res.Decision != "block" {
@@ -213,24 +217,101 @@ func (g *Guard) gateScope(ctx context.Context) (intercept.TargetScope, bool) {
 //
 // decided is set when the call that passes was decided by a rule, the judge or
 // a person (an allow, an answered ask, an approved target request).
+// hasAmbiguousToolInput reports whether the tool call's top-level JSON object
+// (or the unwrapped params object of ExecuteExtraTool) defines duplicate keys
+// or two keys that collide under case-insensitive matching (strings.EqualFold).
+// Rejecting ambiguous top-level keys ensures the guard, intercept rules, risk
+// scorer, approval UI, and Go struct-decoding tool handlers all read the same
+// fields.
+func hasAmbiguousToolInput(toolName string, input []byte) bool {
+	if hasAmbiguousTopLevelJSONKeys(input) {
+		return true
+	}
+	if _, innerInput, wrapped := intercept.UnwrapExtraTool(toolName, input); wrapped {
+		return hasAmbiguousTopLevelJSONKeys(innerInput)
+	}
+	return false
+}
+
+func hasAmbiguousTopLevelJSONKeys(raw []byte) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	tok, err := dec.Token()
+	if err != nil {
+		return false
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok || delim != '{' {
+		return false
+	}
+	asciiSeen := make(map[string]struct{}, 8)
+	var nonASCIISeen []string
+	var allSeen []string
+	for dec.More() {
+		kTok, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		key, ok := kTok.(string)
+		if !ok {
+			return false
+		}
+		if isASCIIString(key) {
+			low := strings.ToLower(key)
+			if _, dup := asciiSeen[low]; dup {
+				return true
+			}
+			for _, prev := range nonASCIISeen {
+				if strings.EqualFold(prev, key) {
+					return true
+				}
+			}
+			asciiSeen[low] = struct{}{}
+		} else {
+			for _, prev := range allSeen {
+				if strings.EqualFold(prev, key) {
+					return true
+				}
+			}
+			nonASCIISeen = append(nonASCIISeen, key)
+		}
+		allSeen = append(allSeen, key)
+		var skip json.RawMessage
+		if err := dec.Decode(&skip); err != nil {
+			return false
+		}
+	}
+	return false
+}
+
+func isASCIIString(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
 func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string, decided *bool) hook.Result {
+	// The hook sees ExecuteExtraTool for every deferred custom tool and every MCP
+	// tool; the inner name is what actually runs. Unwrap up front so both the
+	// target-only built-in deny floor and the full rule / persistence paths
+	// inspect the real inner call as well as the wrapper.
+	innerTool, innerInput, wrapped := intercept.UnwrapExtraTool(ev.ToolName, ev.Input)
 	if g.targetOnly && g.interceptor != nil {
-		// The planner and the main agent run Bash too (#124, F11): the built-in
-		// deny rules apply to them, before the target gate. User rules and the
-		// judge stay with the full guard.
-		if dec, ok := g.interceptor.MatchBuiltin(ev.ToolName, ev.Input); ok {
+		// The planner and the main agent run Bash and deferred tools too (#124,
+		// F11): the built-in deny rules apply to them, before the target gate.
+		// User rules and the judge stay with the full guard.
+		if dec, matchedTool, matchedInput, ok := g.interceptor.MatchBuiltinCall(ev.ToolName, ev.Input); ok {
 			ctx = intercept.WithCall(ctx, ev.ToolName, ev.Input)
-			g.interceptor.Log(ctx, intercept.ConvIDFromContext(ctx), dec, ev.ToolName, ev.Input, "denied")
+			g.interceptor.Log(ctx, intercept.ConvIDFromContext(ctx), dec, matchedTool, matchedInput, "denied")
 			return g.block(ev.ToolName, systemBlockMessage(dec.Message), cmd)
 		}
 	}
 	scope, gated := g.gateScope(ctx)
-	// The hook sees ExecuteExtraTool for every deferred custom tool and every MCP
-	// tool; the inner name is what actually runs. The rules and the persistence
-	// approval must decide on that real call. The wrapper's entry in the tool
-	// scope covers everything it dispatches, so a rule keyed on the inner name
-	// applies even when the inner name is not listed separately.
-	innerTool, innerInput, wrapped := intercept.UnwrapExtraTool(ev.ToolName, ev.Input)
 	rules := !g.targetOnly && g.interceptor != nil && g.interceptor.IsToolEnabled(ev.ToolName)
 	innerRules := !g.targetOnly && g.interceptor != nil && wrapped &&
 		(g.interceptor.IsToolEnabled(ev.ToolName) || g.interceptor.IsToolEnabled(innerTool))

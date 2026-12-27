@@ -1,6 +1,7 @@
 package intercept
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -355,5 +356,149 @@ func TestArgvTrapAndXargsReplaceThroughMatch(t *testing.T) {
 	dec, ok = ic.Match("Bash", bashInput(`echo rm | xargs -I{} {} -rf /tmp/x`))
 	if !ok || dec.Action != "ask" || dec.RuleID != 1 || dec.TimeoutAction != "deny" {
 		t.Errorf("xargs -I{} {}: got (%+v, %v), want ask of rule 1 timing out to deny", dec, ok)
+	}
+}
+
+func TestArgvAndDecodedParseErrorFailClosed(t *testing.T) {
+	// Complete statements before a trailing syntax error still execute in Bash
+	// and must match argv deny/ask rules directly; an unparseable fragment with
+	// no exact match must route to ask (timing out to deny for deny rules).
+	for _, action := range []string{"deny", "ask"} {
+		dec, ok := matchSingleArgvRule(action, `["nmap"]`, "Bash", bashInput("nmap -V\n)"))
+		if !ok || dec.Action != action {
+			t.Errorf("%s nmap on nmap -V\\n): got (%+v, %v), want %s", action, dec, ok, action)
+		}
+		dec, ok = matchSingleArgvRule(action, `["nmap"]`, "Bash", bashInput("bash -c 'nmap -V\n)'"))
+		if !ok || dec.Action != action {
+			t.Errorf("%s nmap on nested syntax error: got (%+v, %v), want %s", action, dec, ok, action)
+		}
+		dec, ok = matchSingleArgvRule(action, `["nmap"]`, "Bash", bashInput("echo ok\n)"))
+		if !ok || dec.Action != "ask" || (action == "deny" && dec.TimeoutAction != "deny") {
+			t.Errorf("%s nmap on unparseable trailing fragment: got (%+v, %v), want fail-closed ask", action, dec, ok)
+		}
+	}
+
+	// Quote-escaped destructive commands before a trailing syntax error must
+	// still be recovered and decoded for built-in text deny rules.
+	ic := New(nil)
+	ic.SetRulesForTest([]db.InterceptRule{{
+		ID: 1, Name: "[built-in] Recursive force delete rm -rf", Enabled: true, Priority: 100,
+		MatchTarget: "tool_input", MatchType: "regex", Action: "deny",
+		Pattern: `(?i)\brm\b.{0,80}(?:-[a-z]*r[a-z]*f|--recursive)`,
+	}})
+	in := bashInput("r\\m -rf /tmp/x\n)")
+	if dec, ok := ic.Match("Bash", in); !ok || dec.Action != "deny" {
+		t.Errorf("Match missed quote-escaped rm before syntax error: (%+v, %v)", dec, ok)
+	}
+	if dec, ok := ic.MatchBuiltin("Bash", in); !ok || dec.Action != "deny" {
+		t.Errorf("MatchBuiltin missed quote-escaped rm before syntax error: (%+v, %v)", dec, ok)
+	}
+}
+
+func TestArgvSplitBracePairFailClosed(t *testing.T) {
+	for _, action := range []string{"deny", "ask"} {
+		for _, cmd := range []string{`{nmap,''} -V`, `n{m,""}ap -V`, `/usr/bin/{nmap,''} -V`} {
+			dec, ok := matchSingleArgvRule(action, `["nmap"]`, "Bash", bashInput(cmd))
+			if !ok || dec.Action != "ask" || (action == "deny" && dec.TimeoutAction != "deny") {
+				t.Errorf("%s nmap on %q: got (%+v, %v), want possible ask", action, cmd, dec, ok)
+			}
+		}
+		for _, cmd := range []string{`echo '{nmap,foo}'`, `echo "{nmap,foo}"`, `echo {nmap}`} {
+			if dec, ok := matchSingleArgvRule(action, `["nmap"]`, "Bash", bashInput(cmd)); ok {
+				t.Errorf("%s nmap on benign %q unexpectedly matched: %+v", action, cmd, dec)
+			}
+		}
+	}
+}
+
+func TestShellSendHexAndCommandToolsMatchArgvAndDecodedRules(t *testing.T) {
+	hexOf := func(s string) []byte {
+		toks := make([]string, len(s))
+		for i := 0; i < len(s); i++ {
+			toks[i] = "0x" + strings.ToLower(string([]byte{
+				"0123456789abcdef"[s[i]>>4],
+				"0123456789abcdef"[s[i]&0x0f],
+			}))
+		}
+		b, _ := json.Marshal(map[string]any{"session_id": "s1", "hex": toks})
+		return b
+	}
+
+	// (a) shell_send hex encoding "nmap -V\n" is denied by argv rule ["nmap"].
+	if dec, ok := matchSingleArgvRule("deny", `["nmap"]`, "shell_send", hexOf("nmap -V\n")); !ok || dec.Action != "deny" {
+		t.Errorf("shell_send hex nmap: got (%+v, %v), want deny", dec, ok)
+	}
+	// Split across text + hex in send order also matches.
+	splitIn, _ := json.Marshal(map[string]any{
+		"session_id": "s1",
+		"text":       "nm",
+		"hex":        []string{"0x61", "0x70", "0x20", "0x2d", "0x56", "0x0a"},
+	})
+	if dec, ok := matchSingleArgvRule("deny", `["nmap"]`, "shell_send", splitIn); !ok || dec.Action != "deny" {
+		t.Errorf("shell_send split text+hex nmap: got (%+v, %v), want deny", dec, ok)
+	}
+
+	// (b) shell_send hex encoding "rm -rf /tmp/x\n" is denied by built-in rm rule via Match and MatchBuiltin.
+	ic := New(nil)
+	ic.SetRulesForTest([]db.InterceptRule{{
+		ID: 1, Name: "[built-in] Recursive force delete rm -rf", Enabled: true, Priority: 100,
+		MatchTarget: "tool_input", MatchType: "regex", Action: "deny",
+		Pattern: `(?i)\brm\b.{0,80}(?:-[a-z]*r[a-z]*f|--recursive)`,
+	}})
+	hexRM := hexOf("rm -rf /tmp/x\n")
+	if dec, ok := ic.Match("shell_send", hexRM); !ok || dec.Action != "deny" {
+		t.Errorf("Match shell_send hex rm -rf: got (%+v, %v), want deny", dec, ok)
+	}
+	if dec, ok := ic.MatchBuiltin("shell_send", hexRM); !ok || dec.Action != "deny" {
+		t.Errorf("MatchBuiltin shell_send hex rm -rf: got (%+v, %v), want deny", dec, ok)
+	}
+
+	// (c) Monitor and shell_open get both Bash quote decoding and argv deny/ask rules.
+	for _, tool := range []string{"Monitor", "shell_open"} {
+		if dec, ok := matchSingleArgvRule("deny", `["nmap"]`, tool, bashInput(`n''map -V`)); !ok || dec.Action != "deny" {
+			t.Errorf("%s quoted nmap: got (%+v, %v), want deny", tool, dec, ok)
+		}
+		if dec, ok := ic.Match(tool, bashInput(`r\m -rf /tmp/x`)); !ok || dec.Action != "deny" {
+			t.Errorf("%s escaped rm -rf: got (%+v, %v), want deny", tool, dec, ok)
+		}
+		if dec, ok := ic.MatchBuiltin(tool, bashInput(`r\m -rf /tmp/x`)); !ok || dec.Action != "deny" {
+			t.Errorf("MatchBuiltin %s escaped rm -rf: got (%+v, %v), want deny", tool, dec, ok)
+		}
+	}
+
+	// (d) shell_send with backspace obfuscation in hex is directly denied after backspace resolution,
+	// while ANSI escape sequences or editing keys fail closed to ask (timeout deny).
+	bsHex := hexOf("nmax\x08p -V\n")
+	if dec, ok := matchSingleArgvRule("deny", `["nmap"]`, "shell_send", bsHex); !ok || dec.Action != "deny" {
+		t.Errorf("shell_send backspace hex nmap: got (%+v, %v), want deny", dec, ok)
+	}
+	bsRM := hexOf("rmx\x08 -rf /tmp/x\n")
+	if dec, ok := ic.MatchBuiltin("shell_send", bsRM); !ok || dec.Action != "deny" {
+		t.Errorf("shell_send backspace hex rm -rf: got (%+v, %v), want deny", dec, ok)
+	}
+	escHex := hexOf("nm\x1b[Cap -V\n")
+	if dec, ok := matchSingleArgvRule("deny", `["nmap"]`, "shell_send", escHex); !ok || dec.Action != "ask" || dec.TimeoutAction != "deny" {
+		t.Errorf("shell_send ESC hex: got (%+v, %v), want ask timing out to deny", dec, ok)
+	}
+	bsKeys, _ := json.Marshal(map[string]any{"session_id": "s1", "text": "nmax", "keys": []string{"backspace"}, "paste": "p -V\n"})
+	if dec, ok := matchSingleArgvRule("deny", `["nmap"]`, "shell_send", bsKeys); !ok || dec.Action != "ask" || dec.TimeoutAction != "deny" {
+		t.Errorf("shell_send backspace keys: got (%+v, %v), want ask timing out to deny", dec, ok)
+	}
+
+	// (e) Benign calls remain unmatched, and argv allow rules stay Bash-only.
+	if dec, ok := matchSingleArgvRule("deny", `["nmap"]`, "Monitor", bashInput("tail -f /var/log/app.log")); ok {
+		t.Errorf("benign Monitor matched: %+v", dec)
+	}
+	if dec, ok := matchSingleArgvRule("deny", `["nmap"]`, "shell_open", bashInput("bash")); ok {
+		t.Errorf("benign shell_open matched: %+v", dec)
+	}
+	if dec, ok := matchSingleArgvRule("deny", `["nmap"]`, "shell_send", []byte(`{"session_id":"s1","text":"ls -la\n"}`)); ok {
+		t.Errorf("benign shell_send text matched: %+v", dec)
+	}
+	if dec, ok := matchSingleArgvRule("deny", `["nmap"]`, "shell_send", []byte(`{"session_id":"s1","keys":["ctrl+c"]}`)); ok {
+		t.Errorf("benign shell_send ctrl+c matched: %+v", dec)
+	}
+	if dec, ok := matchSingleArgvRule("allow", `["whois"]`, "shell_send", []byte(`{"session_id":"s1","text":"whois example.com\n"}`)); ok {
+		t.Errorf("shell_send matched Bash-only allow rule: %+v", dec)
 	}
 }

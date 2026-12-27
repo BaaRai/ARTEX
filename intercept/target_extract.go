@@ -126,14 +126,22 @@ func extractDeclared(toolName string, input []byte) targetList {
 	return out
 }
 
-// declaredInput holds the fields of the built-in tools that carry a target.
+// declaredInput holds the fields of the built-in tools decoded with Go struct
+// semantics (case-insensitive key matching, last duplicate wins) so target
+// extraction, rule matching, and risk scoring read the same values the tools do.
 type declaredInput struct {
-	URL     string   `json:"url"`
-	Command string   `json:"command"`
-	Code    string   `json:"code"`
-	Text    string   `json:"text"`
-	Paste   string   `json:"paste"`
-	Hex     []string `json:"hex"`
+	URL          string   `json:"url"`
+	Command      string   `json:"command"`
+	Code         string   `json:"code"`
+	Text         string   `json:"text"`
+	Paste        string   `json:"paste"`
+	Hex          []string `json:"hex"`
+	Keys         []string `json:"keys"`
+	Submit       bool     `json:"submit"`
+	FilePath     string   `json:"file_path"`
+	Path         string   `json:"path"`
+	NotebookPath string   `json:"notebook_path"`
+	Method       string   `json:"method"`
 }
 
 // DecodeShellHex returns the bytes that the hex field of a shell_send call
@@ -240,8 +248,9 @@ var (
 	// [IPv6] and [IPv6]:port.
 	reBracketed = regexp.MustCompile(`\[([0-9A-Fa-f:.]+(?:%[\w.\-]+)?)\](?::(\d{1,5}))?`)
 	// The bash /dev/tcp and /dev/udp paths connect to the host and port they
-	// name; the host may be any form of an IPv4 address.
-	reDevTCP = regexp.MustCompile(`(?i)/dev/(?:tcp|udp)/([\w.\-]+)/(\d{1,5})`)
+	// name; the host may be any form of an IPv4 address, an IPv6 literal
+	// (including :: and bracketed forms), or a hostname.
+	reDevTCP = regexp.MustCompile(`(?i)/dev/(?:tcp|udp)/([\w.:\-\[\]]+)/(\d{1,5})`)
 	// The other IPv4 forms inet_aton reads (127.1, 2130706433, 0x7f000001,
 	// 0177.0.0.1), with or without a port: one to four parts, checked by the
 	// parser afterwards.
@@ -302,7 +311,7 @@ func (l *targetList) scanWithDepth(s string, depth int) {
 	// The /dev/tcp and /dev/udp paths and the other IPv4 forms have their own
 	// passes; either can be the only thing a string holds.
 	canDevTCP := hasSlash && containsASCIIFold(s, "/dev/")
-	canIPv4Forms := hasDigit && (dotCount > 0 || colonCount > 0)
+	canIPv4Forms := hasDigit && (dotCount > 0 || colonCount > 0 || hasSlash)
 	if !canIntentNoSlash && !canURL && !canBracket && !canIPv6 && !canIPv4 && !canHostPort && !canDevTCP && !canIPv4Forms {
 		return
 	}
@@ -344,7 +353,7 @@ func (l *targetList) scanWithDepth(s string, depth int) {
 				for _, host := range urlHosts(string(b[m[4]:m[5]])) {
 					// A host that is not a name ($HOST, a glob) is what the shell or the
 					// client will make of it, which the gate cannot read.
-					if t, ok := NormalizeTarget(scheme + host); ok && (t.Kind != TargetDomain || validHostname(t.Host)) && !appSchemeLabel(scheme, t) {
+					if t, ok := NormalizeTarget(scheme + host); ok && (t.Kind != TargetDomain || extractableURLHostname(t.Host)) && !appSchemeLabel(scheme, t) {
 						l.add(t)
 						found = true
 					}
@@ -359,6 +368,24 @@ func (l *targetList) scanWithDepth(s string, depth int) {
 			blank(m[0], m[4])
 			blank(m[5], m[1])
 			return found
+		})
+	}
+	if canDevTCP {
+		each(reDevTCP, func(m []int) bool {
+			port := validPort(string(b[m[4]:m[5]]))
+			if port == 0 {
+				return false
+			}
+			rawHost := string(b[m[2]:m[3]])
+			if strings.HasPrefix(rawHost, "[") && strings.HasSuffix(rawHost, "]") {
+				rawHost = rawHost[1 : len(rawHost)-1]
+			}
+			kind, host, ok := normalizeHost(rawHost, true)
+			if !ok {
+				return false
+			}
+			l.add(Target{Kind: kind, Host: host, Port: port})
+			return true
 		})
 	}
 	if canBracket {
@@ -385,20 +412,6 @@ func (l *targetList) scanWithDepth(s string, depth int) {
 				t.Port = validPort(string(b[m[4]:m[5]]))
 			}
 			l.add(t)
-			return true
-		})
-	}
-	if canDevTCP {
-		each(reDevTCP, func(m []int) bool {
-			port := validPort(string(b[m[4]:m[5]]))
-			if port == 0 {
-				return false
-			}
-			kind, host, ok := normalizeHost(string(b[m[2]:m[3]]), true)
-			if !ok || kind == TargetIP && strings.HasPrefix(host, "0.") {
-				return false
-			}
-			l.add(Target{Kind: kind, Host: host, Port: port})
 			return true
 		})
 	}
@@ -459,19 +472,30 @@ func (l *targetList) scanWithDepth(s string, depth int) {
 		})
 	}
 	// The other forms of an IPv4 address, which a client given no scheme parses
-	// as it parses a URL host. They follow the rule for names: a form that is
-	// not four parts is a host only with a port, as name:port is, so a number,
-	// a version (1.2.3) or a file name (file.0x1) is not read. Four parts are an
-	// address with or without a port, as a dotted quad is. A form in 0.0.0.0/8
-	// is not read: no client connects there, and 8080:80, 12:30 or a slice
-	// bound a[1:3] read that way.
+	// as it parses a URL host. Four-part forms (0177.0.0.1, 0x7f.0.0.1) are
+	// addresses with or without a port (including after a colon such as curl's
+	// --resolve host:port:ip). Shorter forms are accepted with a port or when
+	// followed by a URL path slash (127.1/path, 0xa9fea9fe/path,
+	// 2852039166/path), while bare numbers, versions (1.2.3), file names
+	// (file.0x1), port mappings (8080:80), timestamps (12:30), and slices
+	// (a[0:3], a[1:3]) stay ignored. Explicit 0.0.0.0/8 address forms
+	// (0:port, 0x0:port, 0.0:port, 00.00.00.00) are preserved because Linux
+	// connects 0.0.0.0 to local loopback.
 	if canIPv4Forms {
-		each(reIPv4Forms, func(m []int) bool {
-			start, end := m[0], m[1]
+		checkIPv4Form := func(start, end int) bool {
+			host, port, hasPort := strings.Cut(string(b[start:end]), ":")
+			dots := strings.Count(host, ".")
 			if start > 0 {
 				switch prev := b[start-1]; {
-				case isWord(prev), prev == '.', prev == ':', prev == '\\':
+				case isWord(prev), prev == '.', prev == '\\':
 					return false
+				case prev == ':':
+					// Allow colon-delimited 4-part non-standard IPv4 quads
+					// (e.g. --resolve host:80:0177.0.0.1, proxy:0x7f.0.0.1).
+					// IPv4-mapped IPv6 literals were already consumed above.
+					if dots != 3 {
+						return false
+					}
 				case prev == '-':
 					// A name-version token (app-1.2.3.4) is not an address; a shell
 					// expansion (${x-127.1:8080}) is. A name that starts at shell
@@ -491,13 +515,28 @@ func (l *targetList) scanWithDepth(s string, depth int) {
 			if !endsToken(b, end) || end < len(b) && b[end] == ':' {
 				return false
 			}
-			host, port, hasPort := strings.Cut(string(b[start:end]), ":")
-			if !hasPort && strings.Count(host, ".") != 3 {
+			hasPathSlash := end < len(b) && b[end] == '/'
+			if !hasPort && dots != 3 && !hasPathSlash {
 				return false
 			}
 			kind, addr, ok := normalizeHost(host, true)
-			if !ok || kind != TargetIP || strings.HasPrefix(addr, "0.") {
+			if !ok || kind != TargetIP {
 				return false
+			}
+			if strings.HasPrefix(addr, "0.") {
+				isHex := strings.HasPrefix(host, "0x") || strings.HasPrefix(host, "0X")
+				inBracket := start > 0 && b[start-1] == '['
+				switch {
+				case dots == 3:
+					// Explicit 4-part quad (e.g. 00.00.00.00).
+				case hasPort && (dots > 0 || isHex || (host == "0" && !inBracket)):
+					// Explicit 0.0.0.0/8 host:port (0:8787, 0x0:8787, 0.0:8787),
+					// excluding slices ([0:3]) and port/time pairs (8080:80, 12:30).
+				case hasPathSlash && isHex:
+					// Explicit hex 0x0/path.
+				default:
+					return false
+				}
 			}
 			t := Target{Kind: TargetIP, Host: addr}
 			if hasPort {
@@ -507,7 +546,27 @@ func (l *targetList) scanWithDepth(s string, depth int) {
 			}
 			l.add(t)
 			return true
-		})
+		}
+		// Step manually so a rejected "port:firstOctet" match (e.g. "80:0177" in
+		// "host:80:0177.0.0.1") resumes after its ":" instead of swallowing the
+		// following 4-part non-standard IPv4 literal.
+		for pos := 0; pos < len(b); {
+			loc := reIPv4Forms.FindIndex(b[pos:])
+			if loc == nil {
+				break
+			}
+			start, end := pos+loc[0], pos+loc[1]
+			if checkIPv4Form(start, end) {
+				blank(start, end)
+				pos = end
+				continue
+			}
+			if colon := bytes.IndexByte(b[start:end], ':'); colon >= 0 {
+				pos = start + colon + 1
+			} else {
+				pos = end
+			}
+		}
 	}
 	if canHostPort {
 		each(reHostPort, func(m []int) bool {
@@ -612,7 +671,7 @@ func (l *targetList) scanIntent(full, authority, rest string, depth int) bool {
 			effScheme = innerScheme + "://"
 		}
 		for _, host := range urlHosts(authority) {
-			if t, ok := NormalizeTarget(effScheme + host); ok && (t.Kind != TargetDomain || validHostname(t.Host)) && !appSchemeLabel(effScheme, t) {
+			if t, ok := NormalizeTarget(effScheme + host); ok && (t.Kind != TargetDomain || extractableURLHostname(t.Host)) && !appSchemeLabel(effScheme, t) {
 				l.add(t)
 				authorityFound = true
 			}
