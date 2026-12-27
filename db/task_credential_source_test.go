@@ -394,6 +394,49 @@ func TestTargetCredentialNoteClearedOnOperatorTakeover(t *testing.T) {
 	}
 }
 
+func TestTaskCredentialProjectionOmitsTargetSecret(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	task, err := d.CreateTask("credential projection", "test credential privacy", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = d.DeleteTask(task.ID) }()
+	legacy, err := d.UpsertTaskCredential(task.ID, TaskCredentialInput{
+		Domain: "example.test", Username: "operator", Password: "synthetic-operator-secret", Source: TaskCredentialSourceUser,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret := "synthetic-target-secret-that-must-stay-private"
+	target, err := d.UpsertTaskCredential(task.ID, TaskCredentialInput{
+		Domain: "example.test", Username: "observed", Password: secret, Note: secret, Source: TaskCredentialSourceTarget,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Do not decrypt target values just to show metadata, even when the stored
+	// ciphertext cannot be opened.
+	if _, err := d.Exec(`UPDATE task_credentials SET target_secret='unreadable' WHERE id=$1`, target.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, includeLegacy := range []bool{false, true} {
+		rows, err := d.taskCredentialProjections(task.ID, includeLegacy)
+		if err != nil || len(rows) != 2 {
+			t.Fatalf("projection count=%d err=%v", len(rows), err)
+		}
+		if rows[0].ID != legacy.ID || !rows[0].HasPassword || (rows[0].Password != "") != includeLegacy {
+			t.Fatal("legacy projection did not respect the explicit read mode")
+		}
+		if rows[1].ID != target.ID || !rows[1].HasPassword || rows[1].Password != "" || rows[1].Note != "" || rows[1].Source != TaskCredentialSourceTarget {
+			t.Fatal("target projection retained sensitive fields or lost provenance")
+		}
+	}
+}
+
 func TestCredentialStoredSourceStaysOperator(t *testing.T) {
 	if got := credentialStoredSource(TaskCredentialSourceUser, TaskCredentialSourceAgent); got != TaskCredentialSourceUser {
 		t.Fatalf("agent fill relabeled the operator row as %q", got)

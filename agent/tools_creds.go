@@ -91,7 +91,7 @@ func taskCredentialSaveResult(c db.TaskCredential, err error) (actool.Result, er
 func (t *ToolSet) listTaskCredentials() actool.CoreTool {
 	return writeTool(
 		"list_task_credentials",
-		"List this task's test accounts: user-declared accounts (e.g. program-provided aliases; a user-declared entry with an empty password means: register an account on that domain with a strong password, then record it via save_task_credential) plus accounts recorded by earlier runs. Check this BEFORE registering a new account, and use matching entries for authenticated testing. An entry with source=target was recovered from the target: use it only against that entry's domain, and do not send it to an identity provider, a cloud API, or a package index.",
+		"List this task's test accounts: user-declared accounts (e.g. program-provided aliases; a user-declared entry with an empty password means: register an account on that domain with a strong password, then record it via save_task_credential) plus accounts recorded by earlier runs. Check this BEFORE registering a new account, and use matching entries for authenticated testing. Recovered entries report their source and whether a secret is stored; their password is omitted.",
 		obj(map[string]any{}),
 		func(_ context.Context, _ json.RawMessage) (actool.Result, error) {
 			if t.ts == nil {
@@ -106,7 +106,7 @@ func (t *ToolSet) listTaskCredentials() actool.CoreTool {
 				}
 				t.taskID = taskID
 			}
-			list, err := t.ts.TaskCredentials(taskID)
+			list, err := t.ts.TaskCredentialProjections(taskID, true)
 			if err != nil {
 				return actool.Errorf("list_task_credentials failed: " + err.Error()), nil
 			}
@@ -114,9 +114,15 @@ func (t *ToolSet) listTaskCredentials() actool.CoreTool {
 			for _, c := range list {
 				row := map[string]any{
 					"id": c.ID, "domain": c.Domain, "username": c.Username,
-					"password": c.Password, "source": c.Source, "note": c.Note,
+					"has_password": c.HasPassword, "source": c.Source, "note": c.Note,
 				}
-				if c.Source == db.TaskCredentialSourceTarget {
+				if c.Password != "" {
+					row["password"] = c.Password
+				}
+				if c.SecretSource != "" && c.SecretSource != c.Source {
+					row["secret_source"] = c.SecretSource
+				}
+				if c.Source == db.TaskCredentialSourceTarget || c.SecretSource == db.TaskCredentialSourceTarget {
 					row["use_limit"] = TargetCredentialUseLimit
 				}
 				rows = append(rows, row)
@@ -125,36 +131,34 @@ func (t *ToolSet) listTaskCredentials() actool.CoreTool {
 		})
 }
 
-// taskCredentialOverview renders the credentials block injected into the worker's
-// graph overview. Empty user-side passwords surface as an explicit instruction
-// (the agent generates and records one) rather than a half-entry.
+// taskCredentialOverview renders metadata for the worker's graph overview.
+// Secret values are omitted; the has_password field describes availability.
 func (t *ToolSet) taskCredentialOverview() []map[string]any {
 	if t.ts == nil || t.taskID <= 0 {
 		return nil
 	}
-	list, err := t.ts.TaskCredentials(t.taskID)
+	list, err := t.ts.TaskCredentialProjections(t.taskID, false)
 	if err != nil || len(list) == 0 {
 		return nil
 	}
 	out := make([]map[string]any, 0, len(list))
 	for _, c := range list {
 		m := map[string]any{
-			"domain":   c.Domain,
-			"username": c.Username,
-			"source":   c.Source,
+			"domain":       c.Domain,
+			"username":     c.Username,
+			"source":       c.Source,
+			"has_password": c.HasPassword,
 		}
 		if c.Note != "" {
 			m["note"] = c.Note
 		}
-		if c.Password == "" {
-			m["instruction"] = "no password yet: register an account with this username on this domain (choose a strong unique password), then record it via save_task_credential"
-		} else {
-			m["password"] = c.Password
+		if !c.HasPassword && c.Source == db.TaskCredentialSourceUser {
+			m["instruction"] = "no password yet"
 		}
 		if c.SecretSource != "" && c.SecretSource != c.Source {
 			m["secret_source"] = c.SecretSource
 		}
-		if c.Source == db.TaskCredentialSourceTarget {
+		if c.Source == db.TaskCredentialSourceTarget || c.SecretSource == db.TaskCredentialSourceTarget {
 			m["use_limit"] = TargetCredentialUseLimit
 		}
 		out = append(out, m)
