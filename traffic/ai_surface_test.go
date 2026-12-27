@@ -163,6 +163,36 @@ func TestAISurfaceTestVectorsWording(t *testing.T) {
 	}
 }
 
+func TestAISurfacePortFiltering(t *testing.T) {
+	tr, _ := openTraffic(t)
+	chatReq := []byte(`{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}`)
+	chatResp := []byte(`{"choices":[{"message":{"role":"assistant","content":"ok"}}]}`)
+
+	// Implicit default port 443 and 80 on app.test.
+	seedAISurfaceExchange(t, tr, "POST", "https://app.test/v1/chat/completions", nil, chatReq, 200, nil, chatResp)
+	seedAISurfaceExchange(t, tr, "POST", "http://app.test/v1/chat/completions", nil, chatReq, 200, nil, chatResp)
+	// Different port whose number starts with "80", query-string ":80", and a subdomain on ":80".
+	seedAISurfaceExchange(t, tr, "POST", "http://app.test:8080/v1/chat/completions", nil, chatReq, 200, nil, chatResp)
+	seedAISurfaceExchange(t, tr, "POST", "https://app.test/v1/chat/completions?next=http://evil.test:80/", nil, chatReq, 200, nil, chatResp)
+	seedAISurfaceExchange(t, tr, "POST", "http://sub.app.test:80/v1/chat/completions", nil, chatReq, 200, nil, chatResp)
+
+	rep80, err := tr.AISurface(context.Background(), "app.test:80", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep80.Host != "app.test:80" || rep80.Scanned != 1 || rep80.EndpointCount != 1 {
+		t.Fatalf("app.test:80: host=%q scanned=%d endpoints=%d, want host=app.test:80 scanned=1 endpoints=1", rep80.Host, rep80.Scanned, rep80.EndpointCount)
+	}
+
+	rep443, err := tr.AISurface(context.Background(), "https://app.test:443", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep443.Host != "app.test:443" || rep443.Scanned != 2 || rep443.EndpointCount != 1 {
+		t.Fatalf("app.test:443: host=%q scanned=%d endpoints=%d, want host=app.test:443 scanned=2 endpoints=1", rep443.Host, rep443.Scanned, rep443.EndpointCount)
+	}
+}
+
 func TestAISurfaceToolContract(t *testing.T) {
 	tr, _ := openTraffic(t)
 	var found bool

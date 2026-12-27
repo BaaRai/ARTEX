@@ -14,6 +14,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/report"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -43,6 +44,9 @@ func jsonResult(v any) (actool.Result, error) {
 func (s *Server) hostTools(ctx context.Context) ([]actool.CoreTool, map[string][]string) {
 	tools := append(s.m.HostTools(), s.orchestrationTools()...)
 	tools = append(tools, s.dnslogTool())
+	if s.m != nil && s.m.oob != nil && s.m.oob.store != nil {
+		tools = append(tools, s.oobProbeTool())
+	}
 	tools = append(tools, s.findingRetestTools()...)
 	tools = append(tools, s.platformTools()...) // platform operation tools (create/edit skills/tools/MCP, for Auto)
 	if agent.SandboxContextMissing(ctx) {
@@ -58,10 +62,9 @@ func (s *Server) hostTools(ctx context.Context) ([]actool.CoreTool, map[string][
 	// name into a deferred entry only for agents it's actually bound to (so we don't
 	// advertise a tool the per-agent binding will drop from the callable set).
 	deferred := map[string][]string{}
-	rows, _ := s.m.pg.ListCustomTools()
-	for _, t := range rows {
-		if t.Deferred && t.Enabled {
-			deferred[t.Key] = t.Agents
+	for _, t := range custom {
+		if ct, ok := t.(*customTool); ok && ct.deferred && ct.enabled {
+			deferred[ct.Name()] = ct.agents
 		}
 	}
 	return tools, deferred
@@ -399,7 +402,7 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 			// Shared post-create flow: HTTP task creation (server.go createTask) reuses this same launchTask:
 			// seed + a visibly-in-background goal decomposition (round 0 / LLM steps / per-goal) + engine.Run.
 			// seed_first_intent defaults to false (the standard plan-then-execute flow); simple tasks may enable it to issue one work test directly.
-			s.launchTask(t, a.Description+" "+a.Goal, a.SeedFirstIntent)
+			s.launchTask(t, a.Description+" "+a.Goal, a.SeedFirstIntent, false)
 			return actool.Text(fmt.Sprintf("task created: %s", t.ID)), nil
 		})
 }
@@ -456,11 +459,11 @@ func (s *Server) toolAddHint() actool.CoreTool {
 
 func (s *Server) toolGetWorkerTrace() actool.CoreTool {
 	return roTool("get_task_worker_trace",
-		"View how one work (intent) in the given task ran: get_task_worker_trace(task_id, intent_id) shows step summaries; then pass step_ids=[...] to fetch the full content of those steps (at most 5 per call; passing more returns only the first 5).",
+		"View how one work (intent) in the given task ran: get_task_worker_trace(task_id, intent_id) shows step summaries; then pass step_ids=[...] to fetch the full content of those steps (at most 12 per call; long ones are shortened when read together, fetch such a step alone to get it in full).",
 		objSchema(map[string]any{
 			"task_id":   strParam("task id"),
 			"intent_id": map[string]any{"type": "integer", "description": "intent id (the work within that task)"},
-			"step_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "optional: step ids to fetch full content for (at most 5 per call; passing more returns only the first 5, the rest are listed in omitted_step_ids)"},
+			"step_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "optional: step ids to fetch full content for (at most 12 per call; the rest are listed in omitted_step_ids)"},
 		}, "task_id", "intent_id"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			return s.delegateToTask(ctx, in, (*agent.ToolSet).GetWorkerTraceTool)
@@ -553,6 +556,9 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			if err := s.findingReportWritableByCaller(ctx, finding); err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
+			if err := report.UnsupportedClaim(a.Report); err != nil {
+				return actool.Errorf("report not saved: " + err.Error()), nil
+			}
 			n, err := s.m.pg.SetFindingReportVersionByNodeID(ctx, nodeID, a.Report, a.EvidenceVersion)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
@@ -562,13 +568,16 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			}
 			// The report is saved above; verification only decides the status. A
 			// downgrade is recorded and reported, never used to drop the report.
-			status, note := s.assessFindingVerification(ctx, findingID, poe, a.EvidenceQuotes)
-			if err := s.m.pg.SetFindingVerification(findingID, status, poe, note); err != nil {
+			status, note, startRetest, err := s.assessAndRecordReportVerification(ctx, findingID, poe, a.EvidenceQuotes)
+			if err != nil {
 				return actool.Errorf("report saved, but verification not recorded: " + err.Error()), nil
 			}
+			s.steerPocRepair(ctx, finding, status, note)
 			msg := fmt.Sprintf("finding %d report updated (%d chars)\nverification: %s", nodeID, len(a.Report), status)
 			if status == db.VerificationVerified {
 				msg += fmt.Sprintf(" (POE L%d)", poe)
+			} else if startRetest != nil {
+				msg += " - " + startRetest() + cleanRoomHeldNote
 			} else {
 				msg += " - " + note + "\nwarning: the report is saved but the finding is not verified. To reach verified, declare poe_level 3 or 4 and pass exact quotes copied from a bound proof/verification response body."
 			}
@@ -628,6 +637,7 @@ func (s *Server) seedOrchestrationTools() {
 	s.seedWorkerReadbackRebind()   // repairs an old migration's wrong removal: re-binds search_all_worker_traces/get_worker_trace/node_detail back onto worker (one-time)
 	s.seedTaskCredentialBindings() // save/list_task_credential onto worker + pentest (one-time, #3)
 	s.healListTaskCredentialsSchema()
+	s.healToolSchemaRequired()
 	s.seedAutoReportFindingBinding()
 	s.unbindGoalMetDefault()
 	s.reseedGoalsPrompt()             // goals prompt gains the "extract operation constraints" step → old DBs append a new default version (one-time)
@@ -885,66 +895,75 @@ func (s *Server) reseedAutoPrompt() {
 	log.Printf("[prompts] auto prompt: appended a new default version (explicit dispatch rules, one-time)")
 }
 
-// reseedPlannerPrompt refreshes the planner prompt to [the current code default] — the default body was slimmed down and "restraint" demoted to
-// dedup-only, adding "depth over coverage" and the "hard floor: with unmet goals and no running intents, output is mandatory", and bounding the re-check of negative conclusions.
-// Bump the flag below (currently v2) whenever the default changes materially so existing old DBs refresh once more. SeedPromptIfEmpty is first-insert-only; versions already in old DBs never got it, so version management
-// [appends a new version] and switches to it (ResetPromptToDefault); old versions stay in history, and users who customized can recover from the version record.
-// settings flag guard → done only once. Fresh DBs need nothing (SeedPromptIfEmpty already seeds the latest default). Structurally identical to
-// reseedGoalsPrompt.
-func (s *Server) reseedPlannerPrompt() {
-	const flag = "planner_prompt_compact_realistic_v2"
-	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
-		return
-	}
-	defer func() { _ = s.m.pg.SetSetting(flag, "true") }() // attempt only once regardless of outcome
-	a, err := s.m.pg.GetAgentByKey("planner")
-	if err != nil || a == nil {
-		return // fresh DB without agent rows yet: seedPrompts seeds the latest default directly, this migration is unnecessary
-	}
-	tmpl := agent.BuiltinPromptSeeds()["planner"]
-	if tmpl == "" {
-		return
-	}
-	// Fresh DB: seedPrompts already seeded the latest default → the current version equals the code default, no duplicate version needed.
-	if cur, err := s.m.pg.CurrentPrompt(a.ID); err == nil && cur == tmpl {
-		return
-	}
-	if _, err := s.m.pg.ResetPromptToDefault(a.ID, tmpl); err != nil {
-		log.Printf("[prompts] failed to refresh planner prompt to the new default: %v", err)
-		return
-	}
-	log.Printf("[prompts] planner prompt: appended a new default version (slimmed rework + restraint demoted to dedup + depth-first + bounded negative re-checks, one-time)")
+// promptReseedStore is the subset of *db.DB used by the default-prompt
+// refresh helpers, kept as an interface so the versioned refresh logic can be
+// unit tested without PostgreSQL.
+type promptReseedStore interface {
+	GetSetting(key string) (value string, ok bool, err error)
+	SetSetting(key, value string) error
+	GetAgentByKey(key string) (*db.Agent, error)
+	CurrentPrompt(agentID int64) (string, error)
+	ResetPromptToDefault(agentID int64, tmpl string) (int, error)
 }
 
-// reseedWorkerPrompt refreshes the worker prompt to [the current code default] — the record_fact section of the default body dropped the whole "for negative conclusions,
-// write observations + tentative readings" sentence and decoupled confidence (observed/inferred) from "whether this intent's options are exhausted" (these easily mislead the planner),
-// and tightened per-item facts arrays to the rare exception of "fully independent of each other, impossible to merge". v5: evidence quotes output lines only
-// and the command goes in detail, matching the provenance check. Bump the flag so existing old DBs refresh once more.
-// SeedPromptIfEmpty is first-insert-only; versions already in old DBs never got it, so version management [appends a new version] and switches to it; old versions stay in history and can be recovered.
-// settings flag guard → done only once. Fresh DBs need nothing. Structurally identical to reseedGoalsPrompt.
-func (s *Server) reseedWorkerPrompt() {
-	const flag = "worker_prompt_compact_v5"
-	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+const (
+	plannerPromptReseedFlag = "planner_prompt_compact_realistic_v8"
+	workerPromptReseedFlag  = "worker_prompt_compact_v9"
+)
+
+// reseedPromptDefault appends the current code default as a new prompt version
+// once per flag when the stored prompt differs. Fresh DBs seed the latest
+// default directly and need no duplicate version.
+func reseedPromptDefault(pg promptReseedStore, agentKey, flag, logFailure, logSuccess string) {
+	if pg == nil {
 		return
 	}
-	defer func() { _ = s.m.pg.SetSetting(flag, "true") }() // attempt only once regardless of outcome
-	a, err := s.m.pg.GetAgentByKey("worker")
-	if err != nil || a == nil {
-		return // fresh DB without agent rows yet: seedPrompts seeds the latest default directly, this migration is unnecessary
+	if v, _, _ := pg.GetSetting(flag); v == "true" {
+		return
 	}
-	tmpl := agent.BuiltinPromptSeeds()["worker"]
+	a, err := pg.GetAgentByKey(agentKey)
+	if err != nil {
+		return
+	}
+	if a == nil {
+		_ = pg.SetSetting(flag, "true")
+		return
+	}
+	tmpl := agent.BuiltinPromptSeeds()[agentKey]
 	if tmpl == "" {
+		_ = pg.SetSetting(flag, "true")
 		return
 	}
-	// Fresh DB: seedPrompts already seeded the latest default → the current version equals the code default, no duplicate version needed.
-	if cur, err := s.m.pg.CurrentPrompt(a.ID); err == nil && cur == tmpl {
+	if cur, err := pg.CurrentPrompt(a.ID); err == nil && cur == tmpl {
+		_ = pg.SetSetting(flag, "true")
 		return
 	}
-	if _, err := s.m.pg.ResetPromptToDefault(a.ID, tmpl); err != nil {
-		log.Printf("[prompts] failed to refresh worker prompt to the new default: %v", err)
+	if _, err := pg.ResetPromptToDefault(a.ID, tmpl); err != nil {
+		log.Printf(logFailure, err)
 		return
 	}
-	log.Printf("[prompts] worker prompt: appended a new default version (evidence quotes output lines only, the command goes in detail, one-time)")
+	_ = pg.SetSetting(flag, "true")
+	log.Print(logSuccess)
+}
+
+// reseedPlannerPrompt refreshes the planner prompt to the current code default,
+// adding the wire-tool RaceHTTP guidance (never re-dispatch a FALSIFIED_CLAIMS
+// hypothesis without new evidence, prioritize OBSERVED_DELTAS and
+// ADJACENT_PIVOTS). Bump the flag whenever the default changes materially.
+func (s *Server) reseedPlannerPrompt() {
+	reseedPromptDefault(s.m.pg, "planner", plannerPromptReseedFlag,
+		"[prompts] failed to refresh planner prompt to the new default: %v",
+		"[prompts] planner prompt: appended a new default version (wire tools / RaceHTTP guidance, one-time)")
+}
+
+// reseedWorkerPrompt refreshes the worker prompt to the current code default,
+// adding the RaceHTTP concurrency rule, falsification-first, mutation-budget, mandatory-oracle, and
+// structured-identifier discipline. Bump the flag whenever the default changes
+// materially.
+func (s *Server) reseedWorkerPrompt() {
+	reseedPromptDefault(s.m.pg, "worker", workerPromptReseedFlag,
+		"[prompts] failed to refresh worker prompt to the new default: %v",
+		"[prompts] worker prompt: appended a new default version (RaceHTTP / falsification-first discipline, one-time)")
 }
 
 // reporterToolCallMessage must unconditionally require reading get_finding_traffic once before writing the report.
@@ -1173,6 +1192,14 @@ func (s *Server) seedTaskCredentialBindings() {
 func (s *Server) healListTaskCredentialsSchema() {
 	if _, err := s.m.pg.Exec(`UPDATE tools SET schema = schema - 'required', updated_at=now() WHERE key='list_task_credentials' AND schema->'required' = '[""]'::jsonb`); err != nil {
 		log.Printf("[tools] heal list_task_credentials schema failed: %v", err)
+	}
+}
+
+// One malformed tool can invalidate a whole model request. Repair old rows
+// with the same required-name rule used for new writes.
+func (s *Server) healToolSchemaRequired() {
+	if err := s.m.pg.HealToolSchemaRequired(); err != nil {
+		log.Printf("[tools] heal tool schema required failed: %v", err)
 	}
 }
 

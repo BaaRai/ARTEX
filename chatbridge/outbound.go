@@ -2,6 +2,7 @@ package chatbridge
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -37,7 +38,7 @@ const secretKey = `[a-z0-9_.-]*(?:password|passwd|passphrase|pwd|secret|token|ap
 var (
 	indentedCodeRe = regexp.MustCompile(`(?m)(?:^(?: {4}|\t)[^\n]*(?:\n|$))+`)
 	privateKeyRe   = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(-----END [A-Z0-9 ]*PRIVATE KEY-----|$)`)
-	urlUserinfoRe  = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://)[^\s/?#@]+@`)
+	urlSchemeRe    = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://`)
 	authHeaderRe   = regexp.MustCompile(`(?im)\b((?:proxy-)?authorization|cookie|set-cookie|x-api-key|x-auth-token)(\s*:\s*)[^\r\n]+`)
 	bearerRe       = regexp.MustCompile(`(?i)\b(bearer|basic)(\s+)[A-Za-z0-9._~+/=-]{8,}`)
 	curlUserRe     = regexp.MustCompile(`(?i)((?:^|\s)(?:-u|--user|--proxy-user)(?:\s+|=))(?:"[^"\n]*"|'[^'\n]*'|\S+)`)
@@ -201,6 +202,38 @@ func lineEnd(s string, p int) int {
 	return len(s)
 }
 
+// MaskSecrets replaces every occurrence of the secrets in text. Occurrences are
+// found in the original text and those that overlap are masked as one, so a
+// secret that contains or runs into another one leaves no part readable.
+func MaskSecrets(text string, secrets []string) string {
+	var spans [][2]int
+	for _, s := range secrets {
+		if s == "" {
+			continue
+		}
+		for from := 0; ; {
+			i := strings.Index(text[from:], s)
+			if i < 0 {
+				break
+			}
+			spans = append(spans, [2]int{from + i, from + i + len(s)})
+			from += i + 1
+		}
+	}
+	slices.SortFunc(spans, func(a, b [2]int) int { return a[0] - b[0] })
+	var out strings.Builder
+	end := 0
+	for i, sp := range spans {
+		if i == 0 || sp[0] >= end {
+			out.WriteString(text[end:sp[0]])
+			out.WriteString(Redacted)
+		}
+		end = max(end, sp[1])
+	}
+	out.WriteString(text[end:])
+	return out.String()
+}
+
 // SafeText prepares untrusted text for a chat message: it drops code, masks
 // secrets and cuts the result to maxRunes runes (0 = no cut), marking a cut
 // with an ellipsis.
@@ -209,13 +242,15 @@ func SafeText(text string, secrets []string, maxRunes int) string {
 	out = dropFencedCode(out)
 	out = indentedCodeRe.ReplaceAllString(out, CodeOmitted+"\n")
 	out = privateKeyRe.ReplaceAllString(out, Redacted)
+	long := make([]string, 0, len(secrets))
 	for _, s := range secrets {
 		// Very short values (a PIN, "admin") would mask ordinary words.
 		if s = strings.TrimSpace(s); utf8.RuneCountInString(s) >= 4 {
-			out = strings.ReplaceAll(out, s, Redacted)
+			long = append(long, s)
 		}
 	}
-	out = urlUserinfoRe.ReplaceAllString(out, "${1}"+Redacted+"@")
+	out = MaskSecrets(out, long)
+	out = maskURLUserinfo(out)
 	out = authHeaderRe.ReplaceAllString(out, "${1}${2}"+Redacted)
 	out = bearerRe.ReplaceAllString(out, "${1}${2}"+Redacted)
 	out = curlUserRe.ReplaceAllString(out, "${1}"+Redacted)

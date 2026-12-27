@@ -82,7 +82,7 @@ func (t *Traffic) DiffIdentity(ctx context.Context, baselineID, comparisonID str
 			c.limitations = append(c.limitations, "request body exceeds the 1 MiB comparison limit")
 		}
 		_, _, respHeaders := parseStoredResponseHead(e.RespHead)
-		c.body, err = identityResponseBody(e.Response, findHeaderValue(respHeaders, "Content-Encoding"))
+		c.body, err = identityResponseBody(e.Response, contentEncodingHeader(respHeaders))
 		if err != nil {
 			c.limitations = append(c.limitations, err.Error())
 		}
@@ -255,10 +255,22 @@ func identityResponseBody(r io.Reader, encoding string) ([]byte, error) {
 	if len(body) > identityBodyLimit {
 		return nil, errors.New("response body exceeds the 1 MiB comparison limit")
 	}
-	var decoded io.Reader
-	switch strings.ToLower(strings.TrimSpace(encoding)) {
-	case "", "identity":
+	enc := ""
+	for part := range strings.SplitSeq(encoding, ",") {
+		switch v := strings.ToLower(strings.TrimSpace(part)); v {
+		case "", "identity", "none":
+		default:
+			if enc != "" {
+				return nil, errors.New("unsupported or stacked response Content-Encoding")
+			}
+			enc = v
+		}
+	}
+	if enc == "" {
 		return body, nil
+	}
+	var decoded io.Reader
+	switch enc {
 	case "gzip", "x-gzip":
 		decoded, err = gzip.NewReader(bytes.NewReader(body))
 	case "deflate":
@@ -294,7 +306,7 @@ func identityJSON(body []byte) (any, bool) {
 	return value, true
 }
 
-func (t *Traffic) identityDiffTool() actool.CoreTool {
+func (t *Traffic) identityDiffTool(scope TaskScope) actool.CoreTool {
 	return actool.Build(actool.Spec{
 		Name: "diff_identity",
 		Description: "Compare two already-recorded HTTP exchanges from authorization tests using different sessions. " +
@@ -323,6 +335,15 @@ func (t *Traffic) identityDiffTool() actool.CoreTool {
 			if err := json.Unmarshal(in, &args); err != nil {
 				return actool.Errorf("decode arguments: " + err.Error()), nil
 			}
+			args.BaselineID = strings.TrimSpace(args.BaselineID)
+			args.ComparisonID = strings.TrimSpace(args.ComparisonID)
+			taskIDs, err := t.scopeTaskIDs(scope, ctx)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			if err := t.checkExchangeIDsTasks(ctx, []string{args.BaselineID, args.ComparisonID}, taskIDs); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
 			result, err := t.DiffIdentity(ctx, args.BaselineID, args.ComparisonID)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
@@ -331,4 +352,16 @@ func (t *Traffic) identityDiffTool() actool.CoreTool {
 			return actool.Text(string(raw)), nil
 		},
 	})
+}
+
+// contentEncodingHeader joins every Content-Encoding header value in order so
+// callers do not drop repeated lines via findHeaderValue.
+func contentEncodingHeader(headers []HARHeader) string {
+	var values []string
+	for _, h := range headers {
+		if strings.EqualFold(strings.TrimSpace(h.Name), "Content-Encoding") {
+			values = append(values, h.Value)
+		}
+	}
+	return strings.Join(values, ", ")
 }

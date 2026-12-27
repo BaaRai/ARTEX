@@ -390,8 +390,8 @@ func TestManagementNetworkIsolatedDelivery(t *testing.T) {
 			_, _ = io.WriteString(c, "250 fixture\r\n")
 		}
 	}()
-	if c, err := emailDial(context.Background(), ln.Addr().String(), "100.64.0.42", false); err == nil {
-		c.Close()
+	if _, closeSession, err := emailDial(context.Background(), ln.Addr().String(), "100.64.0.42", false); err == nil {
+		closeSession()
 		t.Fatal("SMTP reached protected fixture without an exception")
 	} else if !strings.Contains(err.Error(), "protected management network") {
 		t.Fatalf("unexpected SMTP failure: %v", err)
@@ -400,10 +400,11 @@ func TestManagementNetworkIsolatedDelivery(t *testing.T) {
 		t.Fatal("refused SMTP dial reached fixture")
 	}
 	t.Setenv(PrivateEndpointsEnv, ln.Addr().String())
-	c, err := emailDial(context.Background(), ln.Addr().String(), "100.64.0.42", false)
+	c, closeSession, err := emailDial(context.Background(), ln.Addr().String(), "100.64.0.42", false)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer closeSession()
 	_ = c.Quit()
 	if smtpHits.Load() != 1 {
 		t.Fatal("explicit SMTP exception did not reach fixture")
@@ -485,7 +486,7 @@ func TestProtectedAddressBoundaries(t *testing.T) {
 
 func TestMetadataCannotBecomeAnIntegration(t *testing.T) {
 	t.Setenv(AllowLocalTargetsEnv, "1")
-	for _, raw := range []string{"100.100.100.200", "::ffff:100.100.100.200", "64:ff9b::6464:64c8", "2002:6464:64c8::1"} {
+	for _, raw := range []string{"100.100.100.200", "::ffff:100.100.100.200", "64:ff9b::6464:64c8", "2002:6464:64c8::1", "fd20:ce::254", "fd00:ec2::23"} {
 		if !managementnet.IsMetadata(netip.MustParseAddr(raw)) {
 			t.Errorf("%s not classified as metadata", raw)
 		}
@@ -498,7 +499,7 @@ func TestMetadataCannotBecomeAnIntegration(t *testing.T) {
 	if err := checkDeliveryDial("", "100.64.0.42:443"); err == nil || !strings.Contains(err.Error(), "ARTEX_NOTIFY_PRIVATE_ENDPOINTS") {
 		t.Errorf("eligible relay refusal must explain the opt-in: %v", err)
 	}
-	for _, raw := range []string{"100.100.100.199", "100.100.100.201", "fd7a:115c:a1e0::42"} {
+	for _, raw := range []string{"100.100.100.199", "100.100.100.201", "fd7a:115c:a1e0::42", "fd20:ce::253", "fd00:ec3::24", "fd00::23"} {
 		if managementnet.IsMetadata(netip.MustParseAddr(raw)) {
 			t.Errorf("%s classified as metadata", raw)
 		}

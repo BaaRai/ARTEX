@@ -21,6 +21,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Autumn-27/artex/traffic"
 )
 
 // The shared browser.
@@ -84,6 +86,9 @@ type sharedBrowserConfig struct {
 	OperatorLockTimeout time.Duration
 	// Now overrides the clock in tests; nil uses time.Now.
 	Now func() time.Time
+	// TaskProxy creates a loopback browser proxy dedicated to one task. Nil
+	// keeps the previous static-proxy behavior (tests/operator-only setups).
+	TaskProxy func(taskID string) (*traffic.BrowserProxy, error)
 }
 
 // sbPage is one open tab as the server tracks it.
@@ -140,16 +145,19 @@ type sharedBrowser struct {
 	cfg    sharedBrowserConfig
 
 	launchMu sync.Mutex // serializes Ensure/stop
+	proxyMu  sync.Mutex // serializes task-proxy ownership with launch/Stop
 	castMu   sync.Mutex // serializes refreshScreencast
 
-	mu           sync.Mutex
-	cmd          *exec.Cmd
-	conn         *cdpConn
-	cdpProxy     *cdpProxy
-	profileScope string // isolated per-task / per-session scope
-	proxy        string
-	caSPKI       string // SHA-256 base64 SPKI pin of ARTEX's recording CA
-	lastErr      string
+	mu            sync.Mutex
+	cmd           *exec.Cmd
+	conn          *cdpConn
+	cdpProxy      *cdpProxy
+	profileScope  string // isolated per-task / per-session scope
+	proxy         string
+	caSPKI        string // SHA-256 base64 SPKI pin of ARTEX's recording CA
+	taskProxy     *traffic.BrowserProxy
+	taskProxyTask string
+	lastErr       string
 
 	pages    map[string]*sbPage
 	sessions map[string]string // target id → flatten session id
@@ -329,6 +337,10 @@ func sharedBrowserArgs(profileDir, proxy, caSPKI, goos string, headed bool) []st
 		"--no-default-browser-check",
 		"--password-store=basic",
 		"--disable-dev-shm-usage",
+		"--disable-background-networking",
+		"--disable-component-update",
+		"--disable-sync",
+		"--disable-default-apps",
 		fmt.Sprintf("--window-size=%d,%d", sharedBrowserWidth, sharedBrowserHeight),
 	)
 	if goos == "linux" {
@@ -400,6 +412,48 @@ func (b *sharedBrowser) Ensure(ctx context.Context, scope, proxy, caCertPath, ho
 	b.mu.Unlock()
 	b.broadcastStatus()
 	return err
+}
+
+// EnsureTask starts or reuses the shared browser with a loopback proxy
+// dedicated to taskID when a task proxy factory is configured. The shared
+// browser is single-profile at a time; changing task switches the Chromium
+// process to the new task-scoped proxy and closes the previous listener after
+// the new browser is up. A factory error fails closed rather than falling back
+// to an unscoped capture route.
+func (b *sharedBrowser) EnsureTask(ctx context.Context, scope, proxy, caCertPath, holder, taskID string) error {
+	if taskID == "" || b.cfg.TaskProxy == nil {
+		return b.Ensure(ctx, scope, proxy, caCertPath, holder)
+	}
+	// Serialize proxy creation, browser launch and ownership commit with Stop so
+	// overlapping EnsureTask calls cannot close the proxy a newer launch uses or
+	// leak a listener after Stop.
+	b.proxyMu.Lock()
+	defer b.proxyMu.Unlock()
+	b.mu.Lock()
+	existing, existingTask := b.taskProxy, b.taskProxyTask
+	b.mu.Unlock()
+	if existing != nil && existingTask == taskID {
+		return b.Ensure(ctx, scope, existing.URL(), caCertPath, holder)
+	}
+	tp, err := b.cfg.TaskProxy(taskID)
+	if err != nil {
+		return fmt.Errorf("task browser proxy: %w", err)
+	}
+	if tp == nil {
+		return b.Ensure(ctx, scope, proxy, caCertPath, holder)
+	}
+	if err := b.Ensure(ctx, scope, tp.URL(), caCertPath, holder); err != nil {
+		_ = tp.Close()
+		return err
+	}
+	b.mu.Lock()
+	old := b.taskProxy
+	b.taskProxy, b.taskProxyTask = tp, taskID
+	b.mu.Unlock()
+	if old != nil {
+		_ = old.Close()
+	}
+	return nil
 }
 
 // IssueMCPEndpoint ensures the authenticated server-side CDP proxy is running
@@ -514,14 +568,38 @@ func (b *sharedBrowser) launch(ctx context.Context, scope, proxy, caSPKI string)
 	return nil
 }
 
+// isBrowserStderrNoise reports Chromium stderr lines that are expected in a
+// headless container with no D-Bus daemon. Chromium emits roughly twenty
+// dbus/bus.cc and dbus/object_proxy.cc errors on every launch before any real
+// startup message, so counting them against the diagnostic line budget below
+// hides the lines that explain a failed launch. Only the structured Chromium
+// header is inspected, so page console output that merely contains the marker
+// is still logged.
+func isBrowserStderrNoise(line string) bool {
+	if !strings.HasPrefix(line, "[") {
+		return false
+	}
+	end := strings.IndexByte(line, ']')
+	if end < 0 {
+		return false
+	}
+	header := line[1:end]
+	parts := strings.SplitN(header, ":", 4)
+	return len(parts) == 4 && strings.HasPrefix(parts[3], "ERROR:dbus/")
+}
+
 func drainBrowserLog(r interface{ Read([]byte) (int, error) }) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64<<10), 1<<20)
 	n := 0
 	for sc.Scan() {
+		line := sc.Text()
+		if isBrowserStderrNoise(line) {
+			continue
+		}
 		// Chromium is chatty on stderr; keep the first lines for diagnosis only.
 		if n < 20 {
-			log.Printf("[browser] %s", sc.Text())
+			log.Printf("[browser] %s", line)
 			n++
 		}
 	}
@@ -607,9 +685,18 @@ func (b *sharedBrowser) stopLocked() {
 
 // Stop closes the browser; the profile stays on disk.
 func (b *sharedBrowser) Stop() {
+	b.proxyMu.Lock()
+	defer b.proxyMu.Unlock()
 	b.launchMu.Lock()
 	defer b.launchMu.Unlock()
 	b.stopLocked()
+	b.mu.Lock()
+	tp := b.taskProxy
+	b.taskProxy, b.taskProxyTask = nil, ""
+	b.mu.Unlock()
+	if tp != nil {
+		_ = tp.Close()
+	}
 }
 
 // Running reports whether the browser is up.

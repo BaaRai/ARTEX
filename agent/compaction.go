@@ -20,12 +20,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -45,6 +47,7 @@ type Compactor struct {
 	maxDur   time.Duration // hard cap on one background compaction
 
 	maxTokensFn func() int // resolver: the profile's per-reply output cap (nil/0 = none)
+	windowFn    func() int // resolver: the model's context window (nil/0 = unknown)
 
 	mu      sync.Mutex
 	running map[int64]bool
@@ -73,13 +76,26 @@ func NewCompactor(prov llm.Provider, model string) *Compactor {
 	}
 }
 
-// compactionMaxTokens is the output cap of one compaction summary when the
-// profile sets none, or a smaller one.
-const compactionMaxTokens = 1500
+const (
+	// compactionMaxTokens is the output cap of one compaction summary when the
+	// profile sets none. Models that think by default spend their thinking from the
+	// same budget, so it is far more than the summary needs.
+	compactionMaxTokens = 8192
+	// compactionMinTokens is the least a summary gets, whatever the profile says.
+	compactionMinTokens = 1500
+)
 
-// SetMaxTokens wires a resolver for the profile's per-reply output cap. A cap
-// above compactionMaxTokens raises the summary's cap to it, so models whose
-// thinking counts against max_tokens can still finish the summary (#1413).
+// SetWindow wires a resolver for the context window of the model. The default cap
+// takes at most a quarter of it, which leaves room for the input on small models.
+func (c *Compactor) SetWindow(fn func() int) {
+	if c == nil {
+		return
+	}
+	c.windowFn = fn
+}
+
+// SetMaxTokens wires a resolver for the profile's per-reply output cap. A cap the
+// profile sets is the summary's cap, down to compactionMinTokens (#1413).
 func (c *Compactor) SetMaxTokens(fn func() int) {
 	if c == nil {
 		return
@@ -89,8 +105,13 @@ func (c *Compactor) SetMaxTokens(fn func() int) {
 
 func (c *Compactor) maxTokens() int {
 	if c.maxTokensFn != nil {
-		if n := c.maxTokensFn(); n > compactionMaxTokens {
-			return n
+		if n := c.maxTokensFn(); n > 0 {
+			return max(n, compactionMinTokens)
+		}
+	}
+	if c.windowFn != nil {
+		if w := c.windowFn(); w > 0 {
+			return max(min(compactionMaxTokens, w/4), compactionMinTokens)
 		}
 	}
 	return compactionMaxTokens
@@ -207,20 +228,7 @@ func (c *Compactor) maintain(ts *db.ExplorationStore) (round int64, uncompressed
 // (tiered append, §5). Existing digests are untouched. Returns true when every
 // planned block was folded (or nothing needed folding).
 func (c *Compactor) minor(ctx context.Context, ts *db.ExplorationStore) bool {
-	round, err := ts.RoundNo()
-	if err != nil {
-		return false
-	}
-	// Never tag an old payload with a newer version if the two reads race.
-	cvers, err := ts.ContentVersions()
-	if err != nil {
-		return false
-	}
-	g, nodeByID, err := loadColdGraph(ts)
-	if err != nil {
-		return false
-	}
-	stamps, err := ts.ColdStamps()
+	round, cvers, g, nodeByID, stamps, err := loadColdSnapshot(ts)
 	if err != nil {
 		return false
 	}
@@ -245,8 +253,8 @@ func (c *Compactor) minor(ctx context.Context, ts *db.ExplorationStore) bool {
 		if ctx.Err() != nil {
 			return false // run budget spent: leave the rest for the next round instead of logging every block as failed
 		}
-		p, err := c.prepareBlock(ctx, ts, g, b, nodeByID, cvers, 1)
-		if err != nil || !replaceBatch(ctx, ts, nodeByID, nil, []db.PreparedDigest{p}) {
+		p, failure := c.prepareBlock(ctx, ts, g, b, nodeByID, cvers, 1)
+		if failure != nil || !replaceBatch(ctx, ts, nodeByID, nil, []db.PreparedDigest{p}) {
 			complete = false
 		}
 	}
@@ -269,20 +277,7 @@ func (c *Compactor) minor(ctx context.Context, ts *db.ExplorationStore) bool {
 // direction merge and where "later became connected" blocks unify (§5.2).
 // Returns true when every batch was committed (or there was nothing to do).
 func (c *Compactor) major(ctx context.Context, ts *db.ExplorationStore) bool {
-	round, err := ts.RoundNo()
-	if err != nil {
-		return false
-	}
-	// Never tag an old payload with a newer version if the two reads race.
-	cvers, err := ts.ContentVersions()
-	if err != nil {
-		return false
-	}
-	g, nodeByID, err := loadColdGraph(ts)
-	if err != nil {
-		return false
-	}
-	stamps, err := ts.ColdStamps()
+	round, cvers, g, nodeByID, stamps, err := loadColdSnapshot(ts)
 	if err != nil {
 		return false
 	}
@@ -405,12 +400,18 @@ const compactionPrepareConcurrency = 8
 // untouched so a later round can retry it.
 func (c *Compactor) prepareBlocks(ctx context.Context, ts *db.ExplorationStore, g *coldGraph, blocks []block, nodeByID map[int64]*db.Node, cvers map[int64]int, generation map[int64]int) ([]db.PreparedDigest, error) {
 	if err := ctx.Err(); err != nil {
+		logCompactionBatchAborted(ts, len(blocks), 0, err)
 		return nil, err
 	}
 	prepared := make([]db.PreparedDigest, len(blocks))
 	if len(blocks) == 1 {
-		p, err := c.prepareBlock(ctx, ts, g, blocks[0], nodeByID, cvers, generation[blocks[0].Members[0]]+1)
-		if err != nil {
+		p, failure := c.prepareBlock(ctx, ts, g, blocks[0], nodeByID, cvers, generation[blocks[0].Members[0]]+1)
+		if failure != nil {
+			logCompactionBatchAborted(ts, len(blocks), 0, failure.ctxErr)
+			return nil, failure.err
+		}
+		if err := ctx.Err(); err != nil {
+			logCompactionBatchAborted(ts, len(blocks), 1, err)
 			return nil, err
 		}
 		prepared[0] = p
@@ -423,6 +424,7 @@ func (c *Compactor) prepareBlocks(ctx context.Context, ts *db.ExplorationStore, 
 	var wg sync.WaitGroup
 	var firstErr error
 	var once sync.Once
+	var preparedCount atomic.Int32
 	for range workers {
 		wg.Add(1)
 		go func() {
@@ -431,12 +433,19 @@ func (c *Compactor) prepareBlocks(ctx context.Context, ts *db.ExplorationStore, 
 				if runCtx.Err() != nil {
 					return
 				}
-				p, err := c.prepareBlock(runCtx, ts, g, blocks[i], nodeByID, cvers, generation[blocks[i].Members[0]]+1)
-				if err != nil {
-					once.Do(func() { firstErr = err; cancel() })
+				p, failure := c.prepareBlock(runCtx, ts, g, blocks[i], nodeByID, cvers, generation[blocks[i].Members[0]]+1)
+				if failure != nil {
+					// A canceled sibling must not win the race to record the failure.
+					if failure.ctxErr == nil {
+						once.Do(func() {
+							firstErr = failure.err
+							cancel()
+						})
+					}
 					return
 				}
 				prepared[i] = p
+				preparedCount.Add(1)
 			}
 		}()
 	}
@@ -450,31 +459,57 @@ feed:
 	}
 	close(jobs)
 	wg.Wait()
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
 	if firstErr != nil {
+		logCompactionBatchAborted(ts, len(blocks), int(preparedCount.Load()), nil)
 		return nil, firstErr
 	}
-	if err := runCtx.Err(); err != nil {
+	if err := ctx.Err(); err != nil {
+		logCompactionBatchAborted(ts, len(blocks), int(preparedCount.Load()), err)
 		return nil, err
 	}
 	return prepared, nil
 }
 
-func (c *Compactor) prepareBlock(ctx context.Context, ts *db.ExplorationStore, g *coldGraph, b block, nodeByID map[int64]*db.Node, cvers map[int64]int, generation int) (db.PreparedDigest, error) {
+// Only fixed codes reach the log. Provider errors can contain request or response data.
+func logCompactionBatchAborted(ts *db.ExplorationStore, blocks, prepared int, ctxErr error) {
+	reason, code := "block_error", "compression_failed"
+	switch ctxErr {
+	case context.DeadlineExceeded:
+		reason, code = "run_budget", "deadline_exceeded"
+	case context.Canceled:
+		reason, code = "context_canceled", "canceled"
+	}
+	expID := int64(0)
+	if ts != nil {
+		expID = ts.ID()
+	}
+	slog.Warn("[compaction] batch aborted",
+		"exp", expID,
+		"blocks", blocks,
+		"prepared", prepared,
+		"reason", reason,
+		"err", code)
+}
+
+type compactionBlockFailure struct {
+	err    error
+	ctxErr error // set only when the returned error matches the block context
+}
+
+func (c *Compactor) prepareBlock(ctx context.Context, ts *db.ExplorationStore, g *coldGraph, b block, nodeByID map[int64]*db.Node, cvers map[int64]int, generation int) (db.PreparedDigest, *compactionBlockFailure) {
 	body, err := c.compress(ctx, g, b, nodeByID)
 	if err != nil {
-		// A cancellation from the run budget (or from a sibling block's error
-		// in the same batch) is not a provider compression failure.
-		if ctx.Err() == nil {
-			expID := int64(0)
-			if ts != nil {
-				expID = ts.ID()
-			}
-			slog.Warn("[compaction] compress failed", "exp", expID, "block", b.Members, "err", err)
+		// A concurrent cancellation cannot explain an unrelated provider error.
+		// A provider's own timeout also need not exhaust the run budget.
+		if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(err, ctxErr) {
+			return db.PreparedDigest{}, &compactionBlockFailure{err: err, ctxErr: ctxErr}
 		}
-		return db.PreparedDigest{}, err
+		expID := int64(0)
+		if ts != nil {
+			expID = ts.ID()
+		}
+		slog.Warn("[compaction] compress failed", "exp", expID, "block", b.Members)
+		return db.PreparedDigest{}, &compactionBlockFailure{err: err}
 	}
 	payload := digestPayload(body, b, nodeByID, generation, blockSignature(b, cvers))
 	return db.PreparedDigest{Payload: payload, MemberIDs: b.Members}, nil
@@ -534,6 +569,21 @@ func (c *Compactor) finish(expID int64) {
 
 // --- helpers: db ↔ coldgraph ---
 
+func loadColdSnapshot(ts *db.ExplorationStore) (round int64, cvers map[int64]int, g *coldGraph, nodeByID map[int64]*db.Node, stamps map[int64]*int64, err error) {
+	if round, err = ts.RoundNo(); err != nil {
+		return
+	}
+	// Never tag an old payload with a newer version if the two reads race.
+	if cvers, err = ts.ContentVersions(); err != nil {
+		return
+	}
+	if g, nodeByID, err = loadColdGraph(ts); err != nil {
+		return
+	}
+	stamps, err = ts.ColdStamps()
+	return
+}
+
 // loadColdGraph reads the exploration's nodes + edges and builds the cold-graph
 // view plus an id→node index (for summaries/payload during compression).
 func loadColdGraph(ts *db.ExplorationStore) (*coldGraph, map[int64]*db.Node, error) {
@@ -556,6 +606,10 @@ func loadColdGraph(ts *db.ExplorationStore) (*coldGraph, map[int64]*db.Node, err
 	}
 	cgEdges := make([]cgEdge, 0, len(edges))
 	for _, e := range edges {
+		// A relation is only a guess of Dreamer: it must not fold the facts that it links.
+		if to := byID[e.To]; e.Rel == db.RelDerivedFrom && to != nil && to.Kind == db.KindFact && to.Origin == "dreamer" {
+			continue
+		}
 		cgEdges = append(cgEdges, cgEdge{From: e.From, Rel: e.Rel, To: e.To})
 	}
 	return newColdGraph(cgNodes, cgEdges), byID, nil

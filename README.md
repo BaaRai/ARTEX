@@ -11,6 +11,7 @@ Self-hosted multi-agent offensive security. A planner explores, workers run real
 and every finding stays bound to the assets and HTTP traffic that prove it.
 
 [![Release](https://badgen.net/github/release/BaaRai/ARTEX?label=release&color=6b34db)](https://github.com/BaaRai/ARTEX/releases)
+[![Downloads](https://img.shields.io/github/downloads/BaaRai/ARTEX/total?color=6b34db)](https://github.com/BaaRai/ARTEX/releases)
 [![License](https://img.shields.io/github/license/BaaRai/ARTEX?color=6b34db)](LICENSE)
 [![X](web/public/x-badge.svg)](https://x.com/racem_m3lm)
 [![CI](https://github.com/BaaRai/ARTEX/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/BaaRai/ARTEX/actions/workflows/ci.yml)
@@ -249,9 +250,10 @@ worker remains confined to the intent it claimed.
   - In the popup, set your ARTEX URL and token, then press **Start capture** on the tab you are
     browsing;
   - Use the site normally; text requests/responses are batched to `POST /api/traffic/ingest`
-    (authenticated). Binary bodies (images, fonts) are skipped, bodies are truncated at 256 KiB,
-    batches are capped at 50 entries;
-  - Press **Stop** when done. Everything stays in your local traffic store.
+    (authenticated) on the configured ARTEX server. Binary bodies (images, fonts) are skipped,
+    bodies are truncated at 256 KiB, batches are capped at 50 entries;
+  - Captured requests may contain session data. Capture only the intended tab and press **Stop**
+    when done, even if Traffic capture is turned off in System settings.
 
   </details>
 - **Opt-in shared browser with live view and take-over** (Function → Browser): disabled by default
@@ -311,13 +313,20 @@ worker remains confined to the intent it claimed.
   targets that were not approved. It governs the targets a tool call declares, not a sandboxed
   worker's sockets, which the sandbox egress list decides. Each flip is recorded in the task's
   activity history with the operator, the client address, and the previous and new setting.
-- **Turbo mode**: a per-task switch, off by default, set at creation or from the task overview.
+- **Turbo mode**: a per-task switch, set at creation or from the task overview. It is on by default
+  for a task created in the web UI or with `POST /api/tasks`; to review requests yourself, turn it
+  off in the form or send `"turbo": false`. The bundled MCP server is the exception:
+  `artex_create_task` leaves it off unless the call passes `turbo: true`.
   While it is on, the approval requests of that task (target approvals and interception approvals)
   are accepted automatically instead of waiting for an operator. Each one goes through the decision
   an operator's click takes and is recorded with `decided_by: turbo`; a target approval pins the
   addresses for the task, as a click does, and creates no rule and no exemption. Turbo is not the
   target gate switch: the gate stays on, a target or a call that a block or deny rule refuses stays
   refused, and sandbox egress, platform exemptions and every other network control are unchanged.
+  Turbo approves a Task Scope entry only when it falls inside the scope the operator approved: a
+  subdomain of an approved domain, an address or range inside an approved range, a company the
+  operator granted. Anything else the agent asks for waits for an operator, because the agent reads
+  content the target controls and must not widen the engagement's scope on its own.
   Two kinds of request still wait for an operator: the approval of a command that a deny rule
   matches or may match (the ask stands for the deny rule, or outranks it), and the built-in
   approvals of persistent changes (custom tools, MCP servers, skills).
@@ -477,7 +486,7 @@ built-in skills are used.
 #### Compose stack from the prebuilt image
 
 `docker-compose.ghcr.yml` runs the same ARTEX + PostgreSQL stack from the released image, with no
-checkout build. It pins `0.7.1` unless `ARTEX_IMAGE_TAG` overrides it. Download the file and
+checkout build. It pins `0.7.2` unless `ARTEX_IMAGE_TAG` overrides it. Download the file and
 `.env.example` for the initial installation:
 
 ```bash
@@ -500,6 +509,11 @@ mode. [Interactive results](docs/LANDLOCK.md#interactive-sessions) include
 `landlock_warning` when the worker reports degraded enforcement. Set
 `ARTEX_LANDLOCK=required` if workers must refuse to run without Landlock.
 
+Changing the mode replaces existing workers at each task's next command.
+For immediate enforcement, stop and remove the affected workers during the
+upgrade. Their background processes and interactive sessions otherwise
+keep the old policy. See the [Landlock upgrade steps](docs/LANDLOCK.md#upgrading).
+
 ```bash
 docker compose -f docker-compose.ghcr.yml --profile build-only pull
 # --profile build-only also updates artex-worker and artex-egress-proxy, which the
@@ -507,10 +521,11 @@ docker compose -f docker-compose.ghcr.yml --profile build-only pull
 docker compose -f docker-compose.ghcr.yml up -d
 ```
 
-`ARTEX_IMAGE_TAG` defaults to `0.7.1` in `docker-compose.ghcr.yml`; set it to a newer tag (for
-example `ARTEX_IMAGE_TAG=v0.7.2`) to pin explicitly, or to `latest` to float. To use
+`ARTEX_IMAGE_TAG` defaults to `0.7.2` in `docker-compose.ghcr.yml`; set it to a published tag (for
+example `ARTEX_IMAGE_TAG=0.7.2`) to pin explicitly, or to `latest` to float. To use
 custom skills, copy them into a host directory and add `- ./skills:/app/skills` to the `artex`
-volumes, which overrides the built-in `/app/skills`.
+volumes, which overrides the built-in `/app/skills`, and `- ./skills:/app/skills:ro` to the
+`artex-runner` volumes, so sandboxed commands read the same skills.
 
 #### Docker Desktop on Windows and macOS
 
@@ -587,7 +602,7 @@ The opt-in overlay starts the digest-pinned `ghidra-headless-rest` image on an i
 `internal: true` Compose network (no host port, no outbound egress, `read_only`, `cap_drop: ALL`,
 `no-new-privileges`, `pids_limit`/`mem_limit`/`cpus`) and attaches `artex` to both `default` and
 `ghidra-internal` (`ARTEX_GHIDRA_URL=http://ghidra:9090`). Without the overlay nothing changes and
-the tools report that the service is not configured. See [`docs/ghidra.md`](docs/ghidra.md) for the
+no agent is given these tools. See [`docs/ghidra.md`](docs/ghidra.md) for the
 trust boundary, tool list, resource use and troubleshooting.
 
 ### Option 3: prebuilt binaries (Releases)
@@ -615,13 +630,43 @@ sha256sum -c SHA256SUMS                           # add --ignore-missing if you 
 gh attestation verify <zip> --repo BaaRai/ARTEX   # built by this repository's release workflow
 ```
 
+For a release ZIP available for inspection on Windows, open PowerShell in the directory
+containing the ZIP and `SHA256SUMS`:
+
+```powershell
+$zip = 'artex-<version>-windows-amd64.zip' # replace with the exact downloaded asset filename
+Get-FileHash -LiteralPath $zip -Algorithm SHA256
+Get-Content -LiteralPath 'SHA256SUMS'
+```
+
+Compare the `Hash` value with the checksum next to that exact filename in `SHA256SUMS`
+(hexadecimal letter case is immaterial). If the entry is missing, the hashes differ, or
+attestation verification fails, treat the archive as unverified until investigated.
+
+The checksums and attestations produced by the [release workflow](.github/workflows/release.yml)
+cover its built ZIP assets. GitHub separately generates source archives such as
+`ARTEX-main.zip` and the release page's "Source code (zip)" and "Source code (tar.gz)".
+A branch snapshot changes as the branch advances, and even an archive of a fixed commit
+can have different compressed bytes over time. See [GitHub's source archive guidance](https://docs.github.com/en/repositories/working-with-files/using-files/downloading-source-code-archives).
+
+**If antivirus software flags a download**, stop using the flagged file, keep quarantined
+or removed files in that state, and leave antivirus protection enabled. A checksum
+comparison checks the archive against the published manifest, and a verified attestation
+establishes build provenance. The detection still requires separate assessment.
+On Windows, the [Protection History](https://support.microsoft.com/en-us/windows/security/windows-security/protection-history-in-the-windows-security-app)
+page can provide the alert details. For a suspected compromise, report it privately using
+[SECURITY.md](SECURITY.md#reporting-a-vulnerability). Include the exact download URL,
+release tag or commit if known, detection name, time, security software and signature
+version, and SHA-256 if already available without restoring the file. Redact sensitive
+information before reporting.
+
 ### Option 4: build the single binary from source
 
 Requires Node.js >= 20.9 (Node 22 LTS recommended; the frontend uses Next.js 16) and Go. `./build.sh` checks the Node version up front.
 
 ```bash
 cd web && npm ci && npm run build:static && cd ..
-cp -r web/out server/webui/dist
+rm -rf server/webui/dist && mkdir -p server/webui && cp -r web/out server/webui/dist
 CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
 ./start.sh
 ```
@@ -666,6 +711,8 @@ runtime supports it.
 "Ollama", default base URL `http://127.0.0.1:11434/v1`). Optional:
 `ARTEX_LLM_PROVIDER` (`anthropic | openai | openai-responses | ollama | bedrock-gateway`), `ARTEX_LLM_MODEL`,
 `ARTEX_LLM_BASE_URL`, `ARTEX_LLM_PROXY`. The model list and the connection test only reach public addresses; to test a local server, add its exact `host:port` to `ARTEX_LLM_PRIVATE_ENDPOINTS` (comma-separated, for example `host.docker.internal:11434`). On a self-hosted model, see [docs/local-models.md](docs/local-models.md) for the four settings that decide whether a task can finish by proof.
+
+See [LLM data retention](docs/llm-data-retention.md) for what ARTEX stores and how to remove it.
 
 **Base URL gotcha**: for the Anthropic format, enter the host **without** `/v1` (for example
 `https://api.anthropic.com`); ARTEX appends `/v1/messages`. OpenAI-format providers append
@@ -777,6 +824,28 @@ nothing launched from Bash is paced. The low-and-slow prompt block supplies the 
 every case.
 The **Target noise** card in System settings sets the profile at runtime (no restart) and shows the
 per-host counters; once saved, that setting takes precedence over `ARTEX_NOISE_PROFILE`.
+
+**Target backoff and sterile sweeps (on by default, with traffic capture)**: whatever the noise
+profile, a host that answers a proxied request with a rate limit (429, 503 with `Retry-After`, a
+bot check) gets a pause (`Retry-After`, 30 s at most), then one request at a time, and full speed
+again as it answers normally. `ARTEX_TARGET_BACKOFF=off` turns this off. When a worker gets 400
+"not found" answers in a row on varied paths of a host, without one new route, its Bash result
+says so; at 1600 the command is stopped. A new route starts the count again. A host that answers
+every unknown path with the same page counts as "not found". `ARTEX_NOT_FOUND_STORM` sets the 400,
+and `off` turns the detection off.
+
+**CTF / lab mode (opt-in per task)**: `"task_mode": "ctf"`, or **CTF / lab** in the task form, turns
+the pacing rules for production targets off for one task on an isolated target you own. Scope,
+network policy, credential handling and the sandbox stay. See [docs/ctf-mode.md](docs/ctf-mode.md).
+
+**Tool hints (on by default, with traffic capture)**: when a worker does by hand in Bash what a
+compiled tool does exactly, the result of the command names the tool. Three different requests that
+a WAF refuses on one endpoint (403/406) point to RawHTTP `waf_differential`; parallel copies of one
+changing request, or three changing requests to a route such as `/redeem` or `/transfer`, point to
+RaceHTTP; conflicting framing written by hand in one request (`Transfer-Encoding` with
+`Content-Length`, or either of them twice) points to RawHTTP `desync_probe`. Each hint is given once per
+intent (per endpoint for the WAF) and never stops a command. `ARTEX_BASH_PREEMPT_REPEAT=off` turns
+the hints off with the loop detection.
 
 **DNS enrichment egress (own boundary)**: the async enrichment engine queries DNS directly, not
 through the recording proxy, so a configured HTTP proxy neither carries nor hides those lookups.
@@ -962,6 +1031,14 @@ known to be HTTPS: directly over TLS, or via `X-Forwarded-Proto: https` from a t
 same list above enables it, so with nginx in front, the 443 server answers with HSTS after you set
 `ARTEX_TRUSTED_PROXIES`.
 
+**Embedding the console**: set `ARTEX_FRAME_ANCESTORS` to a comma-separated list of HTTPS parent
+origins (for example `https://console.example.com`) to let a control plane show the console in an
+iframe. When the list is non-empty the CSP `frame-ancestors` carries those origins and
+`X-Frame-Options` is omitted. Empty (the default) keeps `frame-ancestors 'self'` and
+`X-Frame-Options: SAMEORIGIN`. Only list origins you control: a page on one of them can frame the
+console with the signed-in operator's session. Plain HTTP is not accepted (CSP would also match its
+HTTPS upgrade).
+
 > Only when SSE needs a different origin from the page (e.g. a dedicated subdomain) should you set
 > `NEXT_PUBLIC_SSE_BASE` **at build time** (it is baked into the static bundle during `next build`;
 > setting it at container runtime has no effect).
@@ -1041,7 +1118,7 @@ Daily cron example (03:20, operator crontab):
 > Upgrading swaps the program and never touches data: the Postgres volume `pgdata`, `./data`
 > (traffic index, task files, transcripts), `./keys` (`jwt.key`, `secret.key`) and `./skills` are
 > preserved. **No manual database step is needed**: on every start ARTEX applies its embedded
-> `schema.sql` baseline, then any pending numbered migration from `db/migrations/`, in order, each
+> `schema.sql` baseline, then [pending migrations](docs/ARCHITECTURE.md#database-migrations) in dependency order, each
 > in its own transaction. Restarting the new binary is the upgrade. Back up `./data`, `keys/` and
 > the database before upgrading.
 
@@ -1127,7 +1204,7 @@ cp -r <extracted dir>/skills ./ && cp <extracted dir>/artex ./
 ```bash
 git pull
 cd web && npm ci && npm run build:static && cd ..
-cp -r web/out server/webui/dist
+rm -rf server/webui/dist && mkdir -p server/webui && cp -r web/out server/webui/dist
 CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
 # restart ./start.sh
 ```
@@ -1209,7 +1286,7 @@ flowchart TB
 | **server** | `net/http` routing, JWT auth, SSE; `Manager` owns tasks, engines and DB stores |
 | **engine** | One `plannerLoop` + N worker goroutines per task; intent claiming, timeout/pause/drain |
 | **agent** | goals / planner / worker / mainagent; `ToolSet` exposes the dual graphs as LLM tools |
-| **db** | PostgreSQL persistence (pgx); embedded schema and numbered migrations applied at startup |
+| **db** | PostgreSQL persistence (pgx); embedded schema and migrations applied at startup |
 | **Supporting** | Recording MITM proxy, approval gate, async enrichment, MCP/skills/memory/report |
 
 For the code-level map (execution flow, trust boundaries, decisions) see

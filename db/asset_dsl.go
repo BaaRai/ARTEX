@@ -2,9 +2,12 @@ package db
 
 import (
 	"fmt"
+	"math"
+	"math/big"
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Expr is one leaf DSL clause.
@@ -88,8 +91,12 @@ func tokenize(s string) ([]tok, error) {
 	var tokens []tok
 	i := 0
 	for i < len(s) {
-		for i < len(s) && unicode.IsSpace(rune(s[i])) {
-			i++
+		for i < len(s) {
+			r, size := utf8.DecodeRuneInString(s[i:])
+			if !unicode.IsSpace(r) {
+				break
+			}
+			i += size
 		}
 		if i >= len(s) {
 			break
@@ -221,7 +228,7 @@ func (p *dslParser) parseAtom() (*astNode, error) {
 //
 // Syntax:
 //
-//	field=value      fuzzy match (ILIKE '%value%')
+//	field=value      contains value (ILIKE); % _ and \ match themselves
 //	field==value     exact match
 //	field!=value     exclude fuzzy
 //	port>8080        numeric comparison
@@ -232,6 +239,9 @@ func (p *dslParser) parseAtom() (*astNode, error) {
 func ParseDSL(s string) (*astNode, error) {
 	if strings.TrimSpace(s) == "" {
 		return nil, nil
+	}
+	if !utf8.ValidString(s) {
+		return nil, fmt.Errorf("DSL syntax error: invalid UTF-8")
 	}
 	if len(s) > dslMaxLen {
 		return nil, fmt.Errorf("DSL query is too long")
@@ -306,7 +316,7 @@ func (b *whereBuilder) buildLeaf(e Expr) (string, error) {
 
 	// bare-text: OR across all text fields + arrays
 	if f == "" {
-		p := b.next("%" + e.Value + "%")
+		p := b.next(likeContains(e.Value))
 		var parts []string
 		for _, col := range fullTextCols {
 			parts = append(parts, col+" ILIKE "+p)
@@ -353,8 +363,14 @@ func (b *whereBuilder) buildLeaf(e Expr) (string, error) {
 
 	// numeric fields
 	if col, ok := knownNumericFields[f]; ok {
-		n, err := strconv.Atoi(e.Value)
+		// The columns are INTEGER: a wider value would only fail in the database.
+		n, err := strconv.ParseInt(e.Value, 10, 32)
 		if err != nil {
+			// ParseInt reports a range error as soon as the digits overflow, even
+			// when what follows them is not a number, so check the whole value.
+			if _, isInt := new(big.Int).SetString(e.Value, 10); isInt {
+				return "", fmt.Errorf("field %s value out of range: %s (must be between %d and %d)", f, e.Value, math.MinInt32, math.MaxInt32)
+			}
 			return "", fmt.Errorf("field %s requires an integer value: %s", f, e.Value)
 		}
 		op := e.Op
@@ -377,9 +393,10 @@ func (b *whereBuilder) buildLeaf(e Expr) (string, error) {
 		case "==":
 			return b.next(e.Value) + " = ANY(" + col + ")", nil
 		case "!=":
-			return "NOT (" + b.next(e.Value) + " = ANY(" + col + "))", nil
+			p := b.next(likeContains(e.Value))
+			return "NOT EXISTS (SELECT 1 FROM unnest(" + col + ") t(v) WHERE v ILIKE " + p + ")", nil
 		case "=":
-			p := b.next("%" + e.Value + "%")
+			p := b.next(likeContains(e.Value))
 			return "EXISTS (SELECT 1 FROM unnest(" + col + ") t(v) WHERE v ILIKE " + p + ")", nil
 		default:
 			return "", fmt.Errorf("array field %s does not support operator %s", f, e.Op)
@@ -390,13 +407,13 @@ func (b *whereBuilder) buildLeaf(e Expr) (string, error) {
 	if col, ok := knownStringFields[f]; ok {
 		switch e.Op {
 		case "=":
-			return col + " ILIKE " + b.next("%"+e.Value+"%"), nil
+			return col + " ILIKE " + b.next(likeContains(e.Value)), nil
 		case "==":
 			return col + " = " + b.next(e.Value), nil
 		case "!=":
 			// NOT ILIKE on NULL is NULL, which would also drop the assets that
 			// have no value for the field; they do not match, so keep them.
-			return "(" + col + " IS NULL OR " + col + " NOT ILIKE " + b.next("%"+e.Value+"%") + ")", nil
+			return "(" + col + " IS NULL OR " + col + " NOT ILIKE " + b.next(likeContains(e.Value)) + ")", nil
 		default:
 			return "", fmt.Errorf("string field %s does not support operator %s", f, e.Op)
 		}
@@ -477,8 +494,12 @@ func readToken(s string, pos int) (string, int) {
 		return val, i
 	}
 	i := pos
-	for i < len(s) && !unicode.IsSpace(rune(s[i])) && s[i] != '(' && s[i] != ')' {
-		i++
+	for i < len(s) {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if unicode.IsSpace(r) || r == '(' || r == ')' {
+			break
+		}
+		i += size
 	}
 	return s[pos:i], i
 }

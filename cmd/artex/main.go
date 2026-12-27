@@ -4,6 +4,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"io"
 	"log"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -226,6 +228,11 @@ func run() int {
 	for _, p := range trusted {
 		trustedAddrs = append(trustedAddrs, p.String())
 	}
+	frameAncestors, err := server.ParseFrameAncestors(os.Getenv("ARTEX_FRAME_ANCESTORS"))
+	if err != nil {
+		slog.Error("[config] invalid ARTEX_FRAME_ANCESTORS", "err", err)
+		return 1
+	}
 
 	// NewManager resolves the DSN too, but does so internally. Calling
 	// PostgresDSN here is idempotent (no connection, no side effects) and lets
@@ -249,6 +256,16 @@ func run() int {
 		UntrustedBoundary: agent.UntrustedBoundaryEnabled(),
 		TrustedProxies:    trustedAddrs,
 	})
+
+	// Bind before anything that a live server on the same data also uses. Preparing
+	// the exec privilege changes the group of its run directories, and opening the
+	// stores marks every running retest and side question as interrupted by a
+	// restart, so a second start on a busy port must fail before both.
+	ln, err := net.Listen("tcp", cmp.Or(*addr, ":http")) // the default of ListenAndServe
+	if err != nil {
+		slog.Error("[http] listen failed", "err", err)
+		return 1
+	}
 
 	// Agent processes run as the executor identity, never as the server's root (see
 	// server/execpriv.go). An explicit option that cannot be applied stops the start.
@@ -340,12 +357,11 @@ func run() int {
 		server.LogSandboxOffBanner()
 	}
 
-	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir, server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation), server.WithSharedBrowser(*sharedBrowser), server.WithSharedBrowserHeaded(*sharedBrowserHeaded), server.WithSharedBrowserLockTimeout(*sharedBrowserLockTimeout), server.WithSandbox(sandboxClient, sandboxCfg.Mode))
+	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir, server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithFrameAncestors(frameAncestors), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation), server.WithSharedBrowser(*sharedBrowser), server.WithSharedBrowserHeaded(*sharedBrowserHeaded), server.WithSharedBrowserLockTimeout(*sharedBrowserLockTimeout), server.WithSandbox(sandboxClient, sandboxCfg.Mode))
 	// ReadTimeout bounds how long the request headers and body may take to arrive.
 	// It does not limit how long a handler runs, so an event stream stays open.
 	// WriteTimeout is left unset: a write deadline would cut that stream.
 	httpSrv := &http.Server{
-		Addr:              *addr,
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Minute,
@@ -354,7 +370,7 @@ func run() int {
 
 	go func() {
 		slog.Info("ARTEX backend listening", "version", version, "addr", *addr, "data", *dataDir, "workers", mgr.Workers())
-		if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		if err := httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("serve: %v", err)
 		}
 	}()

@@ -41,6 +41,25 @@ func TestMCPProfilesAreAdministratorConfiguration(t *testing.T) {
 	}
 }
 
+// An administrator-owned profile may set WGETRC for its MCP server; the
+// capture restriction that reserves WGETRC applies to task exec env, and
+// refusing the profile would stop unrelated profiles in the same file from
+// loading.
+func TestMCPProfileEnvAllowsWgetRC(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "profiles.json")
+	raw := `{"rea":{"image":"tools:local","command":"/usr/bin/rea","memory_mib":4096,"env":{"WGETRC":"/opt/mcp/wgetrc"}}}`
+	if err := os.WriteFile(p, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	profiles, err := LoadMCPProfiles(p)
+	if err != nil {
+		t.Fatalf("profile with WGETRC refused: %v", err)
+	}
+	if got := profiles["rea"].Env["WGETRC"]; got != "/opt/mcp/wgetrc" {
+		t.Fatalf("profile WGETRC = %q", got)
+	}
+}
+
 func TestMCPRouteRejectsRuntimeOverrides(t *testing.T) {
 	b := NewDockerBackend(DockerConfig{})
 	rs, _ := NewRunnerServer("token", "test", b)
@@ -360,6 +379,10 @@ func TestMCPContainerHardening(t *testing.T) {
 func TestMCPRecoveryRetainsUnknownProfileForCleanup(t *testing.T) {
 	f := &fakeDocker{}
 	b := newFakeDockerBackend(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/networks" {
+			w.Write([]byte("[]"))
+			return
+		}
 		if r.URL.Path == "/containers/json" {
 			_ = json.NewEncoder(w).Encode([]any{
 				map[string]any{"Id": "mcp-1", "Labels": map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: "t1", LabelComponent: componentMCP, labelMCPName: "removed-profile", labelMCPConfig: "old"}},
@@ -476,7 +499,7 @@ func TestDockerMCPIsolation(t *testing.T) {
 	// live test cannot adopt or remove another runner's task containers.
 	transport := recovered.http.Transport
 	recovered.http.Transport = mcpTestTransport(func(r *http.Request) (*http.Response, error) {
-		if r.URL.Path == "/containers/json" {
+		if r.URL.Path == "/containers/json" || r.URL.Path == "/networks" {
 			r = r.Clone(r.Context())
 			query := r.URL.Query()
 			query.Set("filters", fmt.Sprintf(`{"label":[%q,%q]}`, LabelManagedBy+"="+ManagedByRunner, LabelTask+"="+task))

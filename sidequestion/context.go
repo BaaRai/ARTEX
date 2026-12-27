@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/norma/llm"
 )
 
@@ -83,14 +84,6 @@ const summaryInstruction = "You only produce a short summary for independent sid
 // Summaries themselves must fit. Process UTF-8-safe bounded chunks rather than
 // submitting the same oversized request to the summarizer. The call cap spans
 // history, snapshot and overflow recovery under the caller's one deadline.
-func isThinkingBetweenToolsErr(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "between_tools") && strings.Contains(msg, "thinking")
-}
-
 // IsSummaryRequest reports whether req is a side-question context summary call.
 func IsSummaryRequest(req llm.CompletionRequest) bool {
 	return len(req.System) > 0 && req.System[0] == summaryInstruction
@@ -110,20 +103,28 @@ func (b *contextBuilder) summarize(ctx context.Context, prior, text string) (str
 			return "", ErrContextBudget
 		}
 		n := min(len(text), chunkBytes)
-		for n < len(text) && !utf8.RuneStart(text[n]) {
-			n--
-		}
-		part := text[:n]
-		req := llm.CompletionRequest{
-			System: []string{summaryInstruction}, MaxTokens: 2048,
-			Messages: []llm.Message{llm.UserText("[Prior summary]\n" + prior + "\n[New material fragment]\n" + part)},
-		}
-		if EstimateInputTokens(req)+req.MaxTokens+512 > b.window {
-			return "", ErrContextBudget
+		var req llm.CompletionRequest
+		for {
+			for n < len(text) && !utf8.RuneStart(text[n]) {
+				n--
+			}
+			req = llm.CompletionRequest{
+				System: []string{summaryInstruction}, MaxTokens: 2048,
+				Messages: []llm.Message{llm.UserText("[Prior summary]\n" + prior + "\n[New material fragment]\n" + text[:n])},
+			}
+			over := EstimateInputTokens(req) + req.MaxTokens + 512 - b.window
+			if over <= 0 {
+				break
+			}
+			// The estimate rounds the overhead and the full request separately,
+			// so the chunk can be a few tokens too long: cut only those.
+			if n -= over * 3; n <= 0 {
+				return "", ErrContextBudget
+			}
 		}
 		b.calls++
 		msg, stop, usage, err := b.service.Provider.Complete(ctx, req)
-		if err != nil && isThinkingBetweenToolsErr(err) {
+		if err != nil && ctx.Err() == nil && llmpolicy.IsThinkingBetweenToolsError(err) && !llmpolicy.IsThinkingCompatibilityRetried(err) {
 			b.usage.Add(usage)
 			req.Thinking = "between_tools"
 			msg, stop, usage, err = b.service.Provider.Complete(ctx, req)

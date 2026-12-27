@@ -1,18 +1,135 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/traffic"
 )
+
+type fingerprintRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f fingerprintRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestProbeHeadThenGetDrainsFingerprintRecordLimit(t *testing.T) {
+	body := &countingReadCloser{Reader: bytes.NewReader(make([]byte, traffic.FingerprintRecordBodyLimit+1))}
+	client := &http.Client{Transport: fingerprintRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		resp := &http.Response{
+			StatusCode: http.StatusMethodNotAllowed,
+			Header:     make(http.Header),
+			Body:       http.NoBody,
+			Request:    req,
+		}
+		if req.Method == http.MethodGet {
+			resp.StatusCode = http.StatusOK
+			resp.Body = body
+		}
+		return resp, nil
+	})}
+
+	if got := probeHeadThenGet(context.Background(), client, "http://target.example/login", 1); got != http.StatusOK {
+		t.Fatalf("probe status = %d, want %d", got, http.StatusOK)
+	}
+	if body.read != traffic.FingerprintRecordBodyLimit {
+		t.Fatalf("fallback GET read %d bytes, want traffic recorder limit %d", body.read, traffic.FingerprintRecordBodyLimit)
+	}
+	if !body.closed {
+		t.Fatal("fallback GET body was not closed")
+	}
+}
+
+func TestProbeHeadThenGetSlowDrainDoesNotStarveFollowingProbe(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+
+	slowBody := newBlockingReadCloser(ctx)
+	client := &http.Client{Transport: fingerprintRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if err := req.Context().Err(); err != nil {
+			return nil, err
+		}
+		status := http.StatusNoContent
+		body := io.ReadCloser(http.NoBody)
+		if req.URL.Path == "/login" {
+			status = http.StatusMethodNotAllowed
+			if req.Method == http.MethodGet {
+				status = http.StatusOK
+				body = slowBody
+			}
+		}
+		return &http.Response{
+			StatusCode: status,
+			Header:     make(http.Header),
+			Body:       body,
+			Request:    req,
+		}, nil
+	})}
+
+	if got := probeHeadThenGet(ctx, client, "http://target.example/login", 2); got != http.StatusOK {
+		t.Fatalf("slow fallback probe status = %d, want %d", got, http.StatusOK)
+	}
+	if got := slowBody.closeCalls.Load(); got != 1 {
+		t.Fatalf("slow fallback body Close calls = %d, want 1", got)
+	}
+	if got := probeHeadThenGet(ctx, client, "http://target.example/signup", 1); got != http.StatusNoContent {
+		t.Fatalf("following probe status = %d, want %d", got, http.StatusNoContent)
+	}
+}
+
+type blockingReadCloser struct {
+	ctx        context.Context
+	closed     chan struct{}
+	closeCalls atomic.Int32
+}
+
+func newBlockingReadCloser(ctx context.Context) *blockingReadCloser {
+	return &blockingReadCloser{ctx: ctx, closed: make(chan struct{})}
+}
+
+func (r *blockingReadCloser) Read([]byte) (int, error) {
+	select {
+	case <-r.closed:
+		return 0, io.ErrClosedPipe
+	case <-r.ctx.Done():
+		return 0, r.ctx.Err()
+	}
+}
+
+func (r *blockingReadCloser) Close() error {
+	if r.closeCalls.Add(1) == 1 {
+		close(r.closed)
+	}
+	return nil
+}
+
+type countingReadCloser struct {
+	io.Reader
+	read   int
+	closed bool
+}
+
+func (r *countingReadCloser) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	r.read += n
+	return n, err
+}
+
+func (r *countingReadCloser) Close() error {
+	r.closed = true
+	return nil
+}
 
 func TestAsyncFingerprintParticipatesInTaskDeleteBarrier(t *testing.T) {
 	skipWithoutDSN(t)

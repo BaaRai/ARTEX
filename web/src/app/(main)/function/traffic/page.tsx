@@ -49,7 +49,7 @@ import { useRecordHistory } from "@/hooks/use-record-history";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatBytes, formatShortDateTime } from "@/lib/format";
-import { setVisibleInterval } from "@/lib/polling";
+import { createNonOverlappingLoader, loadWithDeadline, setVisibleInterval } from "@/lib/polling";
 import { useStoredSortPreference } from "@/lib/sort-preference";
 import { httpStatusTone } from "@/lib/status";
 import type { TrafficExchange } from "@/lib/types";
@@ -59,7 +59,7 @@ import { useActiveCompanyID } from "@/stores/company/company-store";
 import { ReplayPanel } from "./_components/replay-panel";
 import { StreamMessagesPanel } from "./_components/stream-messages";
 import { TamperHooksPanel } from "./_components/tamper-hooks-panel";
-import { createTrafficPageState, trafficPageReducer } from "./_state/traffic-page.reducer";
+import { createTrafficPageState, normalizeTrafficTaskId, trafficPageReducer } from "./_state/traffic-page.reducer";
 
 function MethodBadge({ method }: { method: string }) {
   return <Badge className="shrink-0 font-mono">{method}</Badge>;
@@ -86,6 +86,7 @@ function requestWithHost(raw: string, exchange: TrafficExchange): string {
 // single page, which would only ever list the methods on that page.
 const METHODS = ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"];
 const PAGE_SIZES = [25, 50, 100, 200];
+const TRAFFIC_READ_TIMEOUT_MS = 30_000;
 
 // Server-sortable columns. The list is sent to the backend verbatim as `sort`,
 // which whitelists these same names, so keep them in sync with traffic.Page.
@@ -102,7 +103,8 @@ export default function TrafficPage() {
   const { viewTab, filters, pagination, list, hostPicker, inspector, linking, deleteMode, harSummary, requests } =
     state;
   const { page, size } = pagination;
-  const { traffic } = list;
+  const { traffic, loadFailed } = list;
+  const listMessage = loadFailed ? t("Failed to load") : t("Loading…");
   const { hosts, selected: selectedHosts } = hostPicker;
   const { detail } = inspector;
   const selectedFlows = state.selection;
@@ -143,6 +145,7 @@ export default function TrafficPage() {
   }, [
     filters.input.host,
     filters.input.query,
+    filters.input.taskId,
     filters.input.body,
     filters.input.path,
     filters.input.respMin,
@@ -152,11 +155,23 @@ export default function TrafficPage() {
   ]);
 
   const { applied } = filters;
+  const taskIdInput = normalizeTrafficTaskId(filters.input.taskId);
+  const taskIdInvalid = taskIdInput === null;
+  const taskFilterReady = taskIdInput === applied.taskId;
   // datetime-local uses the operator's timezone; the API always receives an explicit UTC offset.
   const since = applied.since ? new Date(applied.since).toISOString() : "";
   const until = applied.until ? new Date(applied.until).toISOString() : "";
   const hasAdvancedFilter =
-    Boolean(applied.body || applied.path || applied.respMin || applied.respMax || applied.since || applied.until) ||
+    Boolean(
+      filters.input.taskId ||
+        applied.taskId ||
+        applied.body ||
+        applied.path ||
+        applied.respMin ||
+        applied.respMax ||
+        applied.since ||
+        applied.until,
+    ) ||
     filters.status !== "all" ||
     filters.rewritten !== "all";
 
@@ -172,35 +187,52 @@ export default function TrafficPage() {
   // biome-ignore lint/correctness/useExhaustiveDependencies: reloadTick is an explicit manual-refetch trigger.
   React.useEffect(() => {
     let alive = true;
+    const controller = new AbortController();
+    const loadTraffic = createNonOverlappingLoader(async () => {
+      if (!alive) return;
+      dispatch({ type: "trafficLoadStarted", taskId: applied.taskId });
+      try {
+        const r = await loadWithDeadline(
+          (signal) =>
+            api.traffic(page, size, applied.host, filters.method, applied.query, {
+              taskId: applied.taskId,
+              body: applied.body,
+              path: applied.path,
+              status: filters.status,
+              rewritten: filters.rewritten,
+              respMin: applied.respMin,
+              respMax: applied.respMax,
+              since,
+              until,
+              sort: sort.field,
+              order: sort.direction,
+              company: companyId,
+              signal,
+            }),
+          TRAFFIC_READ_TIMEOUT_MS,
+          controller.signal,
+        );
+        if (alive) dispatch({ type: "trafficLoaded", traffic: r, taskId: applied.taskId });
+      } catch {
+        if (alive) dispatch({ type: "trafficLoadFailed", taskId: applied.taskId });
+      }
+    });
+    const loadHosts = createNonOverlappingLoader(async () => {
+      try {
+        const r = await loadWithDeadline(
+          (signal) => api.trafficHosts(signal),
+          TRAFFIC_READ_TIMEOUT_MS,
+          controller.signal,
+        );
+        if (alive) dispatch({ type: "hostsLoaded", hosts: r.hosts ?? [] });
+      } catch {
+        // Keep the last successful host list during transient refresh failures.
+      }
+    });
     const load = () => {
-      api
-        .traffic(page, size, applied.host, filters.method, applied.query, {
-          body: applied.body,
-          path: applied.path,
-          status: filters.status,
-          rewritten: filters.rewritten,
-          respMin: applied.respMin,
-          respMax: applied.respMax,
-          since,
-          until,
-          sort: sort.field,
-          order: sort.direction,
-          company: companyId,
-        })
-        .then((r) => {
-          if (alive) dispatch({ type: "trafficLoaded", traffic: r });
-        })
-        .catch(() => {
-          // Keep the last successful snapshot during transient refresh failures.
-        });
-      api
-        .trafficHosts()
-        .then((r) => {
-          if (alive) dispatch({ type: "hostsLoaded", hosts: r.hosts ?? [] });
-        })
-        .catch(() => {
-          // Keep the last successful host list during transient refresh failures.
-        });
+      // The two endpoints refresh independently, sharing their own in-flight request.
+      void loadTraffic();
+      void loadHosts();
     };
     load();
     const stopPolling = setVisibleInterval(() => {
@@ -209,6 +241,7 @@ export default function TrafficPage() {
     }, 5000);
     return () => {
       alive = false;
+      controller.abort();
       stopPolling();
     };
   }, [
@@ -217,6 +250,7 @@ export default function TrafficPage() {
     applied.host,
     filters.method,
     applied.query,
+    applied.taskId,
     applied.body,
     applied.path,
     filters.status,
@@ -362,6 +396,7 @@ export default function TrafficPage() {
   };
 
   const handleHarExport = async () => {
+    if (!taskFilterReady) return;
     dispatch({ type: "request/started", key: "harExport" });
     try {
       const meta = await api.trafficExportHAR({
@@ -369,6 +404,7 @@ export default function TrafficPage() {
         host: applied.host,
         method: filters.method,
         q: applied.query,
+        taskId: applied.taskId,
         body: applied.body,
         path: applied.path,
         status: filters.status,
@@ -411,6 +447,7 @@ export default function TrafficPage() {
         </div>
         <div className="flex min-w-0 flex-wrap items-center justify-end gap-4 text-sm">
           <span
+            role="status"
             className={cn(
               "inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs font-medium",
               traffic?.enabled
@@ -418,17 +455,28 @@ export default function TrafficPage() {
                 : "border-transparent bg-muted text-muted-foreground",
             )}
           >
-            <RadioTowerIcon className="size-3.5" />
-            {traffic?.enabled ? t("Recording") : t("Disabled")}
+            {traffic !== null ? (
+              <>
+                <RadioTowerIcon className="size-3.5" />
+                {traffic.enabled ? t("Recording") : t("Disabled")}
+              </>
+            ) : (
+              <>
+                {!loadFailed && <Loader2Icon className="size-3.5 animate-spin" />}
+                {listMessage}
+              </>
+            )}
           </span>
           {traffic?.proxy && (
             <span title={traffic.proxy} className="max-w-full truncate font-mono text-xs text-muted-foreground">
               {traffic.proxy}
             </span>
           )}
-          <span className="whitespace-nowrap text-xs text-muted-foreground tabular-nums">
-            {t("{count} records", { count: traffic?.count ?? 0 })}
-          </span>
+          {traffic?.count !== undefined && (
+            <span className="whitespace-nowrap text-xs text-muted-foreground tabular-nums">
+              {t("{count} records", { count: traffic.count })}
+            </span>
+          )}
           <input
             ref={harInputRef}
             type="file"
@@ -450,7 +498,7 @@ export default function TrafficPage() {
             variant="outline"
             size="sm"
             className="h-8"
-            disabled={harExporting || !traffic?.count}
+            disabled={harExporting || !traffic?.count || !taskFilterReady}
             onClick={() => void handleHarExport()}
           >
             {harExporting ? <Loader2Icon className="size-3.5 animate-spin" /> : <DownloadIcon className="size-3.5" />}
@@ -504,7 +552,7 @@ export default function TrafficPage() {
                   </p>
                 ) : null}
                 {harSummary.errors && harSummary.errors.length > 0 ? (
-                  <ul className="list-disc pl-4 text-muted-foreground">
+                  <ul className="list-disc ps-4 text-muted-foreground">
                     {harSummary.errors.slice(0, 5).map((item) => (
                       <li key={`${item.index}-${item.reason}`} className="font-mono">
                         #{item.index}: {item.reason}
@@ -606,7 +654,7 @@ export default function TrafficPage() {
                           onCheckedChange={() => dispatch({ type: "hostToggled", host: h.host })}
                         />
                         <span className="truncate font-mono">{h.host}</span>
-                        <span className="ml-auto shrink-0 tabular-nums text-muted-foreground">{h.count}</span>
+                        <span className="ms-auto shrink-0 tabular-nums text-muted-foreground">{h.count}</span>
                       </label>
                     ))
                   )}
@@ -630,6 +678,7 @@ export default function TrafficPage() {
             <div className="relative w-48">
               <Input
                 placeholder="host…"
+                aria-label={t("Host")}
                 value={filters.input.host}
                 onChange={(e) => dispatch({ type: "filterInputChanged", field: "host", value: e.target.value })}
                 className="h-8"
@@ -660,16 +709,17 @@ export default function TrafficPage() {
               {t("Purge all")}
             </Button>
             <div className="relative max-w-sm flex-1">
-              <SearchIcon className="absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+              <SearchIcon className="absolute top-1/2 start-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
               <Input
                 placeholder={t("Search everything (URL / method / type / status…)")}
+                aria-label={t("Search everything (URL / method / type / status…)")}
                 value={filters.input.query}
                 onChange={(e) => dispatch({ type: "filterInputChanged", field: "query", value: e.target.value })}
-                className="h-8 pl-8"
+                className="h-8 ps-8"
               />
             </div>
             <Select value={filters.method} onValueChange={(method) => dispatch({ type: "methodChanged", method })}>
-              <SelectTrigger size="sm" className="w-32">
+              <SelectTrigger size="sm" className="w-32" aria-label={t("Method")}>
                 <SelectValue placeholder={t("Method")} />
               </SelectTrigger>
               <SelectContent>
@@ -685,7 +735,7 @@ export default function TrafficPage() {
               value={String(size)}
               onValueChange={(v) => dispatch({ type: "pagination/sizeChanged", size: Number(v) })}
             >
-              <SelectTrigger size="sm" className="w-28">
+              <SelectTrigger size="sm" className="w-28" aria-label={t("Rows per page")}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -697,28 +747,34 @@ export default function TrafficPage() {
               </SelectContent>
             </Select>
 
-            <div className="ml-auto flex items-center gap-2 text-xs text-muted-foreground">
-              <span className="tabular-nums">
-                {rangeStart}–{rangeEnd} / {total}
-              </span>
+            <div className="ms-auto flex items-center gap-2 text-xs text-muted-foreground">
+              {traffic !== null && (
+                <span className="tabular-nums">
+                  {rangeStart}–{rangeEnd} / {total}
+                </span>
+              )}
               <Button
                 variant="outline"
                 size="icon"
                 className="size-8"
-                disabled={page <= 0}
+                disabled={traffic === null || page <= 0}
                 onClick={() => dispatch({ type: "previousPageRequested" })}
+                aria-label={t("Previous page")}
               >
                 <ChevronLeftIcon />
               </Button>
-              <span className="tabular-nums">
-                {page + 1} / {pageCount}
-              </span>
+              {traffic !== null && (
+                <span className="tabular-nums">
+                  {page + 1} / {pageCount}
+                </span>
+              )}
               <Button
                 variant="outline"
                 size="icon"
                 className="size-8"
-                disabled={page + 1 >= pageCount}
+                disabled={traffic === null || page + 1 >= pageCount}
                 onClick={() => dispatch({ type: "nextPageRequested", pageCount })}
+                aria-label={t("Next page")}
               >
                 <ChevronRightIcon />
               </Button>
@@ -727,10 +783,28 @@ export default function TrafficPage() {
 
           {/* Advanced filters (issue #177): narrow 660k+ exchanges down to the one packet. */}
           <div className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/30 px-2 py-1.5">
-            <span className="pl-1 text-xs font-medium text-muted-foreground">{t("Advanced filters")}</span>
+            <span className="ps-1 text-xs font-medium text-muted-foreground">{t("Advanced filters")}</span>
+            <div className="flex flex-wrap items-center gap-2">
+              <Input
+                inputMode="numeric"
+                placeholder={t("Task ID")}
+                aria-label={t("Task ID")}
+                aria-invalid={taskIdInvalid}
+                aria-describedby={taskIdInvalid ? "traffic-task-filter-error" : undefined}
+                value={filters.input.taskId}
+                onChange={(e) => dispatch({ type: "filterInputChanged", field: "taskId", value: e.target.value })}
+                className="h-8 w-36"
+              />
+              {taskIdInvalid && (
+                <span id="traffic-task-filter-error" role="alert" className="text-xs text-destructive">
+                  {t("Invalid task ID")}
+                </span>
+              )}
+            </div>
             <div className="relative w-56">
               <Input
                 placeholder={t("Response content (body keyword, ≥3 chars)")}
+                aria-label={t("Response content (body keyword, ≥3 chars)")}
                 value={filters.input.body}
                 onChange={(e) => dispatch({ type: "filterInputChanged", field: "body", value: e.target.value })}
                 className="h-8"
@@ -739,6 +813,7 @@ export default function TrafficPage() {
             <div className="relative w-52">
               <Input
                 placeholder={t("Path (e.g. /api/user/…)")}
+                aria-label={t("Path (e.g. /api/user/…)")}
                 value={filters.input.path}
                 onChange={(e) => dispatch({ type: "filterInputChanged", field: "path", value: e.target.value })}
                 className="h-8"
@@ -748,7 +823,7 @@ export default function TrafficPage() {
               value={filters.status}
               onValueChange={(status) => dispatch({ type: "statusFilterChanged", status })}
             >
-              <SelectTrigger size="sm" className="w-28">
+              <SelectTrigger size="sm" className="w-28" aria-label={t("Status")}>
                 <SelectValue placeholder={t("Status")} />
               </SelectTrigger>
               <SelectContent>
@@ -764,7 +839,7 @@ export default function TrafficPage() {
               value={filters.rewritten}
               onValueChange={(rewritten) => dispatch({ type: "rewrittenFilterChanged", rewritten })}
             >
-              <SelectTrigger size="sm" className="w-32">
+              <SelectTrigger size="sm" className="w-32" aria-label={t("Rewritten")}>
                 <SelectValue placeholder={t("Rewritten")} />
               </SelectTrigger>
               <SelectContent>
@@ -779,6 +854,7 @@ export default function TrafficPage() {
                 type="number"
                 min={0}
                 placeholder={t("Min (B)")}
+                aria-label={t("Min (B)")}
                 value={filters.input.respMin}
                 onChange={(e) => dispatch({ type: "filterInputChanged", field: "respMin", value: e.target.value })}
                 className="h-8 w-24"
@@ -788,6 +864,7 @@ export default function TrafficPage() {
                 type="number"
                 min={0}
                 placeholder={t("Max (B)")}
+                aria-label={t("Max (B)")}
                 value={filters.input.respMax}
                 onChange={(e) => dispatch({ type: "filterInputChanged", field: "respMax", value: e.target.value })}
                 className="h-8 w-24"
@@ -883,6 +960,7 @@ export default function TrafficPage() {
                         className="w-36"
                       />
                       <TableHead className="w-44">host</TableHead>
+                      <TableHead className="w-24">{t("Task ID")}</TableHead>
                       <TableHead className="w-20">{t("Method")}</TableHead>
                       <TableHead>URL</TableHead>
                       <SortableHead
@@ -901,7 +979,7 @@ export default function TrafficPage() {
                         direction={sort.direction}
                         onSort={toggleSort}
                         align="right"
-                        className="w-24 text-right"
+                        className="w-24 text-end"
                       />
                     </TableRow>
                   </TableHeader>
@@ -926,6 +1004,7 @@ export default function TrafficPage() {
                           {formatShortDateTime(e.ts)}
                         </TableCell>
                         <TableCell className="font-mono text-xs">{e.host}</TableCell>
+                        <TableCell className="font-mono text-xs tabular-nums">{e.task_id || "—"}</TableCell>
                         <TableCell>
                           <MethodBadge method={e.method} />
                         </TableCell>
@@ -950,13 +1029,13 @@ export default function TrafficPage() {
                           </span>
                         </TableCell>
                         <TableCell className="text-xs text-muted-foreground">{e.content_type}</TableCell>
-                        <TableCell className="text-right text-xs tabular-nums">{formatBytes(e.resp_len)}</TableCell>
+                        <TableCell className="text-end text-xs tabular-nums">{formatBytes(e.resp_len)}</TableCell>
                       </TableRow>
                     ))}
                     {exchanges.length === 0 && (
                       <TableRow>
-                        <TableCell colSpan={8} className="py-12 text-center text-sm text-muted-foreground">
-                          {traffic === null ? t("Loading…") : t("No matching traffic.")}
+                        <TableCell colSpan={9} className="py-12 text-center text-sm text-muted-foreground">
+                          {traffic === null ? listMessage : t("No matching traffic.")}
                         </TableCell>
                       </TableRow>
                     )}
@@ -978,7 +1057,7 @@ export default function TrafficPage() {
               {selected && (
                 <>
                   <SheetHeader className="border-b px-5 py-4">
-                    <div className="flex items-center gap-2 pr-8">
+                    <div className="flex items-center gap-2 pe-8">
                       <MethodBadge method={selected.method} />
                       <Badge
                         variant="secondary"
@@ -994,7 +1073,7 @@ export default function TrafficPage() {
                           {t("Rewritten")}
                         </Badge>
                       ) : null}
-                      <span className="ml-auto text-xs text-muted-foreground tabular-nums">
+                      <span className="ms-auto text-xs text-muted-foreground tabular-nums">
                         {formatShortDateTime(selected.ts)}
                       </span>
                     </div>
@@ -1123,6 +1202,15 @@ export default function TrafficPage() {
                       )}
                     </>
                   )}
+                  {(deleteMode === "filter" || deleteMode === "selected") &&
+                    (filters.input.taskId || applied.taskId) && (
+                      <>
+                        <br />
+                        {t(
+                          "Deletion includes matching traffic from every task and unassigned traffic, regardless of the task filter.",
+                        )}
+                      </>
+                    )}
                 </AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>

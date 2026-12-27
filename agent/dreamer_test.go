@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/norma/llm"
 )
 
@@ -36,8 +35,22 @@ func dreamerSnapshot() DreamerSnapshot {
 const dreamerValidResponse = `{"proposals":[
  {"kind":"candidate_fact","text":"The log records three omitted entries.","evidence":[{"kind":"activity","id":11,"quote":"3 records were omitted"}]},
  {"kind":"relation","text":"The later report may supersede the earlier completeness note.","relation":"supersedes","from_fact_id":12,"to_fact_id":11,"evidence":[{"kind":"fact","id":12,"quote":"Later report contains all records"},{"kind":"fact","id":11,"quote":"Earlier report omitted 3 records"}]},
- {"kind":"advice","text":"Review whether the two reports describe the same revision before updating the note.","evidence":[{"kind":"fact","id":11,"quote":"confidence=observed"}]}
+ {"kind":"advice","text":"Review whether the two reports describe the same revision before updating the note.","evidence":[{"kind":"activity","id":11,"quote":"3 records were omitted"}]}
 ]}`
+
+func TestDreamerPromptRejectsMetaAuditAndBoundsAdvice(t *testing.T) {
+	for _, want := range []string{
+		"Do not audit record bookkeeping or metadata",
+		"provenance notes",
+		"concrete next investigation direction",
+		"cite at least one activity",
+		"At most 2 advice items",
+	} {
+		if !strings.Contains(dreamerSystem, want) {
+			t.Errorf("dreamer prompt missing %q", want)
+		}
+	}
+}
 
 func TestDreamerReturnsReviewWithoutToolsOrMutatingSources(t *testing.T) {
 	snapshot := dreamerSnapshot()
@@ -46,7 +59,7 @@ func TestDreamerReturnsReviewWithoutToolsOrMutatingSources(t *testing.T) {
 	calls := 0
 	d := Dreamer{Enabled: true, Provider: dreamerProvider{complete: func(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
 		calls++
-		if len(req.Tools) != 0 || req.MaxTokens != 4096 || req.Thinking != "" || len(req.Messages) != 1 {
+		if len(req.Tools) != 0 || req.MaxTokens != 4096 || len(req.Messages) != 1 {
 			t.Fatalf("unexpected tools, budget or message count: %+v", req)
 		}
 		deadline, ok := ctx.Deadline()
@@ -78,95 +91,48 @@ func TestDreamerReturnsReviewWithoutToolsOrMutatingSources(t *testing.T) {
 	}
 }
 
-func TestDreamerRequestOptionsAndBetweenToolsRetry(t *testing.T) {
-	var requests []llm.CompletionRequest
-	authorized := 0
-	provider := dreamerProvider{complete: func(_ context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
-		requests = append(requests, req)
-		switch len(requests) {
-		case 1:
-			if req.Thinking != "disabled" || req.MaxTokens != 8192 {
-				t.Fatalf("first request options = thinking %q, max_tokens %d", req.Thinking, req.MaxTokens)
+func TestDreamerMaxTokensOption(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		configured int
+		want       int
+	}{
+		{"default", 0, 4096},
+		{"below floor", 2048, 4096},
+		{"larger profile cap", 8192, 8192},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := 0
+			d := Dreamer{Enabled: true, MaxTokens: tc.configured, Provider: dreamerProvider{complete: func(_ context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+				got = req.MaxTokens
+				return dreamerMessage(dreamerValidResponse), "end_turn", llm.Usage{InputTokens: 10, OutputTokens: 5}, nil
+			}}}
+			if _, _, err := d.Reflect(context.Background(), dreamerSnapshot()); err != nil {
+				t.Fatal(err)
 			}
-			return llm.Message{}, "", llm.Usage{InputTokens: 31, OutputTokens: 7},
-				errors.New(`anthropic: status 400: To turn thinking off on this model, send "thinking": {"type": "between_tools"} instead of {"type": "disabled"}.`)
-		case 2:
-			if req.Thinking != "between_tools" || req.MaxTokens != 8192 {
-				t.Fatalf("retry request options = thinking %q, max_tokens %d", req.Thinking, req.MaxTokens)
+			if got != tc.want {
+				t.Fatalf("completion MaxTokens = %d, want %d", got, tc.want)
 			}
-			return dreamerMessage(dreamerValidResponse), "end_turn", llm.Usage{InputTokens: 33, OutputTokens: 5}, nil
-		default:
-			t.Fatal("Dreamer made more than one compatibility retry")
-			return llm.Message{}, "", llm.Usage{}, nil
-		}
-	}}
-	d := Dreamer{
-		Enabled: true, Provider: provider, Thinking: "disabled", MaxTokens: 8192,
-		RetryThinkingCompatibility: true,
-		BeforeCompatibilityRetry: func() bool {
-			authorized++
-			return true
-		},
-	}
-	got, usage, err := d.Reflect(context.Background(), dreamerSnapshot())
-	if err != nil || got == nil || len(got.Proposals) != 3 {
-		t.Fatalf("Reflect after compatibility retry: result=%+v error=%v", got, err)
-	}
-	if len(requests) != 2 || usage.InputTokens != 64 || usage.OutputTokens != 12 || authorized != 1 {
-		t.Fatalf("compatibility attempts=%d authorized=%d usage=%+v", len(requests), authorized, usage)
+		})
 	}
 }
 
-func TestDreamerDoesNotRetryMarkedThinkingCompatibilityError(t *testing.T) {
+func TestDreamerCompletedTaskRuns(t *testing.T) {
+	snapshot := dreamerSnapshot()
+	snapshot.Status = "done"
 	calls := 0
-	base := errors.New(`anthropic: status 400: To turn thinking off on this model, send "thinking": {"type": "between_tools"} instead of {"type": "disabled"}.`)
-	provider := dreamerProvider{complete: func(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	d := Dreamer{Enabled: true, Provider: dreamerProvider{complete: func(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
 		calls++
-		return llm.Message{}, "", llm.Usage{InputTokens: 19, OutputTokens: 4}, llmpolicy.MarkThinkingCompatibilityRetried(base)
-	}}
-	d := Dreamer{Enabled: true, Provider: provider, Thinking: "disabled", RetryThinkingCompatibility: true}
-	got, usage, err := d.Reflect(context.Background(), dreamerSnapshot())
-	if err == nil || got != nil || calls != 1 || usage.InputTokens != 19 || usage.OutputTokens != 4 {
-		t.Fatalf("result=%+v usage=%+v calls=%d error=%v", got, usage, calls, err)
-	}
-}
-
-func TestDreamerDoesNotRetryCompatibilityWithoutCallerOptIn(t *testing.T) {
-	calls := 0
-	provider := dreamerProvider{complete: func(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
-		calls++
-		return llm.Message{}, "", llm.Usage{InputTokens: 19, OutputTokens: 4},
-			errors.New(`anthropic: status 400: To turn thinking off on this model, send "thinking": {"type": "between_tools"} instead of {"type": "disabled"}.`)
-	}}
-	d := Dreamer{Enabled: true, Provider: provider}
-	got, usage, err := d.Reflect(context.Background(), dreamerSnapshot())
-	if err == nil || got != nil || calls != 1 || usage.InputTokens != 19 || usage.OutputTokens != 4 {
-		t.Fatalf("result=%+v usage=%+v calls=%d error=%v", got, usage, calls, err)
-	}
-}
-
-func TestDreamerChecksCompatibilityRetryAuthorization(t *testing.T) {
-	calls, checks := 0, 0
-	provider := dreamerProvider{complete: func(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
-		calls++
-		return llm.Message{}, "", llm.Usage{InputTokens: 19, OutputTokens: 4},
-			errors.New(`anthropic: status 400: To turn thinking off on this model, send "thinking": {"type": "between_tools"} instead of {"type": "disabled"}.`)
-	}}
-	d := Dreamer{
-		Enabled: true, Provider: provider, Thinking: "disabled", RetryThinkingCompatibility: true,
-		BeforeCompatibilityRetry: func() bool {
-			checks++
-			return false
-		},
-	}
-	got, usage, err := d.Reflect(context.Background(), dreamerSnapshot())
-	if err == nil || got != nil || calls != 1 || checks != 1 || usage.InputTokens != 19 || usage.OutputTokens != 4 {
-		t.Fatalf("result=%+v usage=%+v calls=%d checks=%d error=%v", got, usage, calls, checks, err)
+		return dreamerMessage(dreamerValidResponse), "end_turn", llm.Usage{InputTokens: 9, OutputTokens: 4}, nil
+	}}}
+	got, usage, err := d.Reflect(context.Background(), snapshot)
+	if err != nil || calls != 1 || got == nil || got.Status != "candidate" || len(got.Proposals) != 3 || usage.InputTokens != 9 || usage.OutputTokens != 4 {
+		t.Fatalf("completed task reflection: result=%+v usage=%+v calls=%d error=%v", got, usage, calls, err)
 	}
 }
 
 func TestDreamerDisabledAndInactiveMakeNoCall(t *testing.T) {
-	for _, name := range []string{"disabled", "paused flag", "queued flag", "paused", "queued", "created", "done", "failed", "timeout", "unknown", "empty", "self only"} {
+	for _, name := range []string{"disabled", "paused flag", "queued flag", "paused", "queued", "created", "failed", "timeout", "unknown", "empty", "self only"} {
 		t.Run(name, func(t *testing.T) {
 			snapshot := dreamerSnapshot()
 			d := Dreamer{Enabled: true, Provider: dreamerProvider{complete: func(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
@@ -238,6 +204,52 @@ func TestDreamerRejectsInvalidSourceWindowBeforeCallingProvider(t *testing.T) {
 	}
 }
 
+func TestDreamerAdviceValidationBoundaries(t *testing.T) {
+	advice := func(text string) string {
+		return `{"kind":"advice","text":"` + text + `","evidence":[{"kind":"activity","id":11,"quote":"3 records were omitted"}]}`
+	}
+	for _, tc := range []struct {
+		name    string
+		body    string
+		wantErr string
+		props   int
+	}{
+		{
+			name:  "two distinct advice items",
+			body:  `{"proposals":[` + advice("Inspect the missing records in report A") + `,` + advice("Verify the revision of report B") + `]}`,
+			props: 2,
+		},
+		{
+			name:    "three distinct advice items",
+			body:    `{"proposals":[` + advice("Inspect report A") + `,` + advice("Verify report B") + `,` + advice("Compare report A and B revisions") + `]}`,
+			wantErr: "proposal 3: at most 2 advice items are allowed",
+		},
+		{
+			name:    "advice without activity",
+			body:    `{"proposals":[{"kind":"advice","text":"Review the reports","evidence":[{"kind":"fact","id":11,"quote":"Earlier report omitted 3 records"}]}]}`,
+			wantErr: "proposal 1: an advice must cite an activity",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			d := Dreamer{Enabled: true, Provider: dreamerProvider{complete: func(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+				calls++
+				return dreamerMessage(tc.body), "end_turn", llm.Usage{OutputTokens: 17}, nil
+			}}}
+			got, usage, err := d.Reflect(context.Background(), dreamerSnapshot())
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) || got != nil || calls != 3 || usage.OutputTokens != 17*3 {
+					t.Fatalf("result=%+v usage=%+v calls=%d error=%v, want error containing %q", got, usage, calls, err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil || got == nil || len(got.Proposals) != tc.props || calls != 1 {
+				t.Fatalf("result=%+v calls=%d error=%v, want %d proposals", got, calls, err, tc.props)
+			}
+		})
+	}
+}
+
 func TestDreamerRejectsUnusableCompletion(t *testing.T) {
 	for _, tc := range []struct{ name, body, stop string }{
 		{"missing proposals", `{}`, "end_turn"},
@@ -274,7 +286,13 @@ func TestDreamerRejectsUnusableCompletion(t *testing.T) {
 				return dreamerMessage(tc.body), tc.stop, llm.Usage{OutputTokens: 17}, nil
 			}}}
 			got, usage, err := d.Reflect(context.Background(), dreamerSnapshot())
-			if err == nil || got != nil || usage.OutputTokens != 17 || calls != 1 {
+			// Only a bounded complete answer that fails validation is asked for
+			// again; oversized output is terminal instead of being echoed.
+			want := 1
+			if tc.stop == "end_turn" && len(tc.body) <= 32*1024 {
+				want = DreamerMaxAttempts
+			}
+			if err == nil || got != nil || usage.OutputTokens != 17*want || calls != want {
 				t.Fatalf("result=%+v usage=%+v calls=%d error=%v", got, usage, calls, err)
 			}
 		})

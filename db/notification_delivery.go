@@ -116,9 +116,7 @@ func scanNotificationDelivery(sc interface{ Scan(...any) error }) (*Notification
 	return &dl, nil
 }
 
-// claimQuery describes one claim: first select and lock candidates per sel, then set
-// them to sending and extend the lease. The lease position in sel is a $n placeholder
-// supplied by the caller.
+// claimQuery selects and locks the IDs and attempt counts of due candidates.
 type claimQuery struct {
 	sql  string
 	args []any
@@ -144,7 +142,7 @@ func (d *DB) ClaimRealtimeDeliveries(ctx context.Context, channelID int64, limit
 		return nil, nil
 	}
 	return d.claimDeliveries(ctx, lease, claimQuery{
-		sql: `SELECT dd.id FROM notification_deliveries dd
+		sql: `SELECT dd.id, dd.attempts FROM notification_deliveries dd
 JOIN notification_channels c ON c.id = dd.channel_id
 WHERE dd.channel_id = $1 AND dd.state IN ($2,$3) AND dd.next_attempt_at <= now()
   AND c.enabled AND c.mode = $4
@@ -155,40 +153,37 @@ LIMIT $5`,
 	}, nil)
 }
 
-// DigestBatchDue reports whether the channel has accumulated a due batch: there are
-// pending deliveries, and the **oldest one** has reached the digest period in age.
-//
-// The decision is based on the oldest delivery's age rather than the wall clock: a freshly
-// created channel does not immediately emit a one-item "digest" just because it aligned to
-// an hour boundary, and a long-backlogged batch does not wait yet another round.
-//
-// Separate from ClaimDigestBatch because the semantics differ: this function only answers
-// "should it send", while claiming takes **all** of the channel's pending rows (including
-// those not yet of age) — otherwise one period would be split into multiple messages and
-// the digest would be pointless.
+// DigestBatchDue is a read-only preflight so idle ticks don't lock a batch.
+// A live lease or a retry in backoff cannot start a new digest. The claim
+// rechecks the age under lock, since another dispatcher can get there first.
 func (d *DB) DigestBatchDue(ctx context.Context, channelID int64, minAge time.Duration) (bool, error) {
 	var due bool
 	err := d.QueryRowContext(ctx, `SELECT EXISTS (
   SELECT 1 FROM notification_deliveries d
   JOIN notification_channels c ON c.id = d.channel_id
-  WHERE d.channel_id = $1 AND d.state IN ($2,$3) AND c.enabled
-  GROUP BY d.channel_id
-  HAVING min(d.created_at) <= now() - make_interval(secs => $4)
-)`, channelID, NotifyStatePending, NotifyStateSending, int64(minAge.Seconds())).Scan(&due)
+  WHERE d.channel_id = $1 AND d.state IN ($2,$3) AND d.next_attempt_at <= now()
+    AND c.enabled AND c.mode = $4
+    AND d.created_at <= now() - make_interval(secs => $5)
+)`, channelID, NotifyStatePending, NotifyStateSending, NotifyModeDigest, minAge.Seconds()).Scan(&due)
 	return due, err
 }
 
-// ClaimDigestBatch claims the channel's currently due pending deliveries as one digest
-// batch, at most MaxDigestBatchSize rows per batch.
+// ClaimDigestBatch claims eligible deliveries without waiting for a digest period.
+func (d *DB) ClaimDigestBatch(ctx context.Context, channelID int64, limit int, lease time.Duration) ([]*NotificationDelivery, error) {
+	return d.ClaimDueDigestBatch(ctx, channelID, limit, lease, 0)
+}
+
+// ClaimDueDigestBatch includes fresh deliveries only if a claimable delivery
+// in this batch has reached minAge. Exhausted leases still go to claimDeliveries
+// for retirement, but cannot make a fresh batch due.
 //
 // All deliveries in one batch share a batch_id, using the smallest id in the set as the
 // batch number (stable, readable, no extra sequence needed). Retries use COALESCE to keep
 // the original batch number, so "these N went out together" stays true across retries.
 //
-// Takes the first N rows by ascending id rather than random rows: the earliest-produced
-// deliveries go out first, so under a backlog there is no starvation where "new findings
-// go first and old findings queue forever".
-func (d *DB) ClaimDigestBatch(ctx context.Context, channelID int64, limit int, lease time.Duration) ([]*NotificationDelivery, error) {
+// Prioritize rows that have reached minAge before applying the limit. Concurrent
+// transactions can give an older delivery a larger ID. Return the batch in ID order.
+func (d *DB) ClaimDueDigestBatch(ctx context.Context, channelID int64, limit int, lease, minAge time.Duration) ([]*NotificationDelivery, error) {
 	if limit <= 0 {
 		return nil, nil
 	}
@@ -206,13 +201,23 @@ func (d *DB) ClaimDigestBatch(ctx context.Context, channelID int64, limit int, l
 		limit = MaxDigestBatchSize
 	}
 	out, err := d.claimDeliveries(ctx, lease, claimQuery{
-		sql: `SELECT dd.id FROM notification_deliveries dd
-JOIN notification_channels c ON c.id = dd.channel_id
-WHERE dd.channel_id = $1 AND dd.state IN ($2,$3) AND dd.next_attempt_at <= now() AND c.enabled
-ORDER BY dd.id
-FOR UPDATE OF dd SKIP LOCKED
-LIMIT $4`,
-		args: []any{channelID, NotifyStatePending, NotifyStateSending, limit},
+		sql: `WITH candidates AS (
+  SELECT dd.id, dd.attempts, dd.created_at <= now() - make_interval(secs => $7) AS mature
+  FROM notification_deliveries dd
+  JOIN notification_channels c ON c.id = dd.channel_id
+  WHERE dd.channel_id = $1 AND dd.state IN ($2,$3) AND dd.next_attempt_at <= now()
+    AND c.enabled AND c.mode = $4
+  ORDER BY mature DESC, dd.id
+  FOR UPDATE OF dd SKIP LOCKED
+  LIMIT $5
+)
+SELECT id, attempts FROM candidates
+WHERE attempts >= $6 OR EXISTS (
+  SELECT 1 FROM candidates
+  WHERE attempts < $6 AND mature
+)
+ORDER BY id`,
+		args: []any{channelID, NotifyStatePending, NotifyStateSending, NotifyModeDigest, limit, MaxNotifyAttempts, minAge.Seconds()},
 	}, func(tx *sql.Tx, ids []int64) error {
 		batchID := ids[0]
 		for _, id := range ids {
@@ -237,9 +242,18 @@ func (d *DB) claimDeliveries(ctx context.Context, lease time.Duration, cq claimQ
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op after a successful commit
 
-	ids, err := selectForClaim(ctx, tx, cq.sql, cq.args...)
+	ids, exhausted, err := selectForClaim(ctx, tx, cq.sql, cq.args...)
 	if err != nil {
 		return nil, err
+	}
+	// A worker can exit after the final claim without reporting the outcome.
+	// Retire those rows under the claim locks, before assigning a digest batch.
+	if len(exhausted) > 0 {
+		const reason = "Delivery attempt limit reached without confirmation. Check the destination before resending."
+		if _, err := tx.ExecContext(ctx, `UPDATE notification_deliveries SET state=$1, last_error=$2
+WHERE id=ANY($3::bigint[])`, NotifyStateFailed, reason, exhausted); err != nil {
+			return nil, err
+		}
 	}
 	if len(ids) == 0 {
 		return nil, tx.Commit()
@@ -266,21 +280,25 @@ WHERE id IN (`+ph+`)`,
 	return out, tx.Commit()
 }
 
-func selectForClaim(ctx context.Context, tx *sql.Tx, query string, args ...any) ([]int64, error) {
+func selectForClaim(ctx context.Context, tx *sql.Tx, query string, args ...any) (ids, exhausted []int64, err error) {
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer rows.Close()
-	var ids []int64
 	for rows.Next() {
 		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
+		var attempts int
+		if err := rows.Scan(&id, &attempts); err != nil {
+			return nil, nil, err
+		}
+		if attempts >= MaxNotifyAttempts {
+			exhausted = append(exhausted, id)
+			continue
 		}
 		ids = append(ids, id)
 	}
-	return ids, rows.Err()
+	return ids, exhausted, rows.Err()
 }
 
 func loadDeliveriesTx(ctx context.Context, tx *sql.Tx, ids []int64) ([]*NotificationDelivery, error) {
@@ -301,67 +319,46 @@ func loadDeliveriesTx(ctx context.Context, tx *sql.Tx, ids []int64) ([]*Notifica
 	return out, rows.Err()
 }
 
-// MarkDeliveriesSent marks a batch of deliveries as delivered.
-func (d *DB) MarkDeliveriesSent(ctx context.Context, ids []int64) error {
-	ph, args := placeholders(2, ids)
-	if len(args) == 0 {
-		return nil
+// Results apply only to the claim that produced them. One claim sets the same
+// next_attempt_at on every row (PostgreSQL now() is stable in a transaction).
+// A late result must not overwrite a manual resend or a subsequent claim.
+//
+// CompleteDeliveries records the sent prefix and refunds the unsent tail of a
+// segmented digest in one statement. A crash cannot commit just the prefix.
+func (d *DB) CompleteDeliveries(ctx context.Context, ids []int64, leaseUntil time.Time, delivered int) error {
+	if delivered <= 0 || delivered > len(ids) {
+		return fmt.Errorf("invalid delivered count %d for %d deliveries", delivered, len(ids))
 	}
-	_, err := d.ExecContext(ctx, `UPDATE notification_deliveries
-SET state=$1, sent_at=now(), last_error='' WHERE id IN (`+ph+`)`, append([]any{NotifyStateSent}, args...)...)
+	reason := ""
+	if delivered < len(ids) {
+		reason = fmt.Sprintf("this message reached the channel length limit; only the first %d entries were delivered, the rest are left for the next batch", delivered)
+	}
+	_, err := d.ExecContext(ctx, `UPDATE notification_deliveries d
+SET state = CASE WHEN item.pos <= $2 THEN $3 ELSE $4 END,
+    sent_at = CASE WHEN item.pos <= $2 THEN now() ELSE NULL END,
+    last_error = CASE WHEN item.pos <= $2 THEN '' ELSE $5 END,
+    attempts = CASE WHEN item.pos <= $2 THEN d.attempts ELSE GREATEST(d.attempts-1, 0) END,
+    next_attempt_at = CASE WHEN item.pos <= $2 THEN d.next_attempt_at ELSE now() END
+FROM unnest($1::bigint[]) WITH ORDINALITY AS item(id, pos)
+WHERE d.id=item.id AND d.state=$6 AND d.next_attempt_at=$7`,
+		ids, delivered, NotifyStateSent, NotifyStatePending, reason, NotifyStateSending, leaseUntil)
 	return err
 }
 
 // RescheduleDeliveries returns a batch of deliveries to pending and pushes back their retry time.
-//
-// Returning to pending instead of introducing a new intermediate state keeps "how many
-// chances remain" expressed in exactly one place (MaxNotifyAttempts), so the state machine's
-// branches do not grow with the retry policy.
-func (d *DB) RescheduleDeliveries(ctx context.Context, ids []int64, delay time.Duration, errMsg string) error {
-	ph, args := placeholders(4, ids)
-	if len(args) == 0 {
-		return nil
-	}
+func (d *DB) RescheduleDeliveries(ctx context.Context, ids []int64, leaseUntil time.Time, delay time.Duration, errMsg string) error {
 	_, err := d.ExecContext(ctx, `UPDATE notification_deliveries
 SET state=$1, next_attempt_at=now()+make_interval(secs => $2), last_error=$3
-WHERE id IN (`+ph+`)`,
-		append([]any{NotifyStatePending, delay.Seconds(), truncateNotifyError(errMsg)}, args...)...)
-	return err
-}
-
-// DeferDeliveries returns a batch of deliveries to pending, immediately claimable again,
-// and **revokes the attempt counted at claim time**.
-//
-// There is exactly one use case: when a digest message is segmented by the channel's length
-// limit, the entries that did not fit into the current segment stay for the next batch.
-// That is not a failure, so it must not consume retry budget — attempts was optimistically
-// +1 at claim time and must be decremented back here. Otherwise a 500-entry backlog would
-// be cut into 25 segments of 20, and the tail entries would be judged failed by
-// MaxNotifyAttempts at segment 3 without ever having errored.
-//
-// GREATEST(...,0) covers the case of "someone manually resent and zeroed attempts before
-// this ran", keeping the counter from going negative.
-func (d *DB) DeferDeliveries(ctx context.Context, ids []int64, reason string) error {
-	ph, args := placeholders(3, ids)
-	if len(args) == 0 {
-		return nil
-	}
-	_, err := d.ExecContext(ctx, `UPDATE notification_deliveries
-SET state=$1, attempts=GREATEST(attempts-1, 0), next_attempt_at=now(), last_error=$2
-WHERE id IN (`+ph+`)`,
-		append([]any{NotifyStatePending, truncateNotifyError(reason)}, args...)...)
+WHERE id=ANY($4::bigint[]) AND state=$5 AND next_attempt_at=$6`,
+		NotifyStatePending, delay.Seconds(), truncateNotifyError(errMsg), ids, NotifyStateSending, leaseUntil)
 	return err
 }
 
 // FailDeliveries marks a batch of deliveries as permanently failed, awaiting manual resend in the delivery history.
-func (d *DB) FailDeliveries(ctx context.Context, ids []int64, errMsg string) error {
-	// Placeholders start at $3: $1 is state, $2 is last_error.
-	ph, args := placeholders(3, ids)
-	if len(args) == 0 {
-		return nil
-	}
-	_, err := d.ExecContext(ctx, `UPDATE notification_deliveries SET state=$1, last_error=$2 WHERE id IN (`+ph+`)`,
-		append([]any{NotifyStateFailed, truncateNotifyError(errMsg)}, args...)...)
+func (d *DB) FailDeliveries(ctx context.Context, ids []int64, leaseUntil time.Time, errMsg string) error {
+	_, err := d.ExecContext(ctx, `UPDATE notification_deliveries SET state=$1, last_error=$2
+WHERE id=ANY($3::bigint[]) AND state=$4 AND next_attempt_at=$5`,
+		NotifyStateFailed, truncateNotifyError(errMsg), ids, NotifyStateSending, leaseUntil)
 	return err
 }
 

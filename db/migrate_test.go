@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"maps"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -140,24 +141,33 @@ func assertEmbeddedApplied(t *testing.T, d *DB) []appliedMigration {
 	if len(applied) != len(want) {
 		t.Fatalf("schema_migrations = %+v, want the %d embedded migrations", applied, len(want))
 	}
-	for i, w := range want {
-		got := applied[i]
-		if got.version != w.version || got.name != w.name || got.checksum != w.checksum {
-			t.Errorf("schema_migrations row %d = %+v, want version %d name %s checksum %s", i, got, w.version, w.name, w.checksum)
+	byName := map[string]migration{}
+	for _, m := range want {
+		byName[m.name] = m
+	}
+	for i, got := range applied {
+		w, ok := byName[got.name]
+		if !ok || got.checksum != w.checksum || (w.version <= lastNumberedMigration && got.version != w.version) {
+			t.Fatalf("unexpected migration row %d: %+v", i, got)
 		}
+		for _, dep := range w.requires {
+			if _, pending := byName[dep]; pending {
+				t.Fatalf("%s ran before %s", got.name, dep)
+			}
+		}
+		delete(byName, got.name)
 	}
 	return applied
 }
 
-// The embedded migrations are numbered 1..N with no gap. Open applies them in
-// version order, so a missing number is a migration left out of the tree.
+// A fresh install must include the full numbered prefix without gaps.
 func TestEmbeddedMigrationsContiguous(t *testing.T) {
 	ms, err := loadMigrations(migrationsFS())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ms) == 0 {
-		t.Fatal("no embedded migrations")
+	if len(ms) < lastNumberedMigration {
+		t.Fatal("missing numbered migrations")
 	}
 	versions := make([]int, len(ms))
 	for i, m := range ms {
@@ -180,10 +190,8 @@ func assertReopenIsNoop(t *testing.T, dsn string, before []appliedMigration) {
 	}
 	defer d.Close()
 	after := assertEmbeddedApplied(t, d)
-	for i := range before {
-		if !after[i].appliedAt.Equal(before[i].appliedAt) {
-			t.Errorf("migration %04d applied_at changed: %v -> %v", before[i].version, before[i].appliedAt, after[i].appliedAt)
-		}
+	if !slices.Equal(after, before) {
+		t.Fatal("reopening changed migration history")
 	}
 	for range 2 {
 		if err := d.EnsureLLMRecordsTable(); err != nil {
@@ -218,6 +226,11 @@ func TestOpenMigratesFreshDatabase(t *testing.T) {
 		t.Fatalf("Open: %v", err)
 	}
 	applied := assertEmbeddedApplied(t, d)
+	for i, m := range applied {
+		if m.version != i+1 {
+			t.Errorf("fresh install: %s at version %d, want %d", m.name, m.version, i+1)
+		}
+	}
 	d.Close()
 	assertReopenIsNoop(t, dsn, applied)
 }
@@ -270,6 +283,56 @@ func TestOpenAdoptsExistingTablesWithoutSchemaMigrations(t *testing.T) {
 	}
 	d.Close()
 	assertReopenIsNoop(t, dsn, applied)
+}
+
+func TestPathScopeReviewMigrationReplay(t *testing.T) {
+	dsn := scratchDSN(t, "path_review")
+	d, err := Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	task, err := d.CreateTask("migration fixture", "test", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := d.Exec(q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Backfill a legacy request, then replay with current rows that have no note.
+	exec("ALTER TABLE task_path_scope DROP COLUMN request_reason, DROP COLUMN reviewed_at")
+	exec("INSERT INTO task_path_scope(task_id, path, access, reason) VALUES ($1, '/srv/legacy', 'read', 'legacy note')", task.ID)
+	for _, name := range []string{"0046_task_path_request_reason.sql", "0047_task_path_scope_decision.sql"} {
+		migration, err := fs.ReadFile(migrationsFS(), name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		exec(string(migration))
+	}
+	exec(`INSERT INTO task_path_scope(task_id, path, access, reviewed_at, decided_by) VALUES
+		($1, '/srv/reviewed', 'read', '2022-01-02 03:04:05+00', 'model'),
+		($1, '/srv/cancelled', 'read', NULL, '')`, task.ID)
+	exec("DROP TABLE schema_migrations")
+
+	reopened, err := Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	var legacy, reviewed, cancelled int
+	if err := reopened.QueryRow(`SELECT
+		count(*) FILTER (WHERE path='/srv/legacy' AND reviewed_at IS NOT NULL AND request_reason='legacy note' AND reason IS NULL),
+		count(*) FILTER (WHERE path='/srv/reviewed' AND reviewed_at='2022-01-02 03:04:05+00' AND request_reason IS NULL),
+		count(*) FILTER (WHERE path='/srv/cancelled' AND reviewed_at IS NULL AND request_reason IS NULL)
+		FROM task_path_scope WHERE task_id=$1`, task.ID).Scan(&legacy, &reviewed, &cancelled); err != nil {
+		t.Fatal(err)
+	}
+	if legacy != 1 || reviewed != 1 || cancelled != 1 {
+		t.Fatalf("preserved notes and review states: legacy=%d reviewed=%d cancelled=%d", legacy, reviewed, cancelled)
+	}
 }
 
 // probeMigration records how many migrations were already applied when it
@@ -412,7 +475,7 @@ func TestMigrationsRefuseOutOfOrderVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer raw.Close()
-	after := readApplied(t, &DB{raw})
+	after := readApplied(t, &DB{DB: raw})
 	if len(after) != len(before) {
 		t.Fatalf("schema_migrations changed: before %+v, after %+v", before, after)
 	}
