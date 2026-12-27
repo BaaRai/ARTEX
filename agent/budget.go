@@ -746,8 +746,11 @@ func (m *PlannerMeter) Finish() {
 
 // BudgetWrapupBlocks reports whether a worker tool is refused once its budget is
 // exhausted: all but the write-back tools, so the run records facts and stops.
+// set_finding_status is a write-back too — report_finding leaves a finding at
+// pending, so without it a finding first reported during wrap-up could never be
+// triaged and would stay invisible to lesson extraction, retest and reporting.
 func BudgetWrapupBlocks(tool string) bool {
-	return tool != "record_fact" && tool != "insert_assets" && tool != "report_finding" && tool != "update_finding_report" && tool != "record_coverage"
+	return tool != "record_fact" && tool != "insert_assets" && tool != "report_finding" && tool != "update_finding_report" && tool != "record_coverage" && tool != "set_finding_status"
 }
 
 // PlannerWrapupBlocks reports whether a tool is forbidden during a forced budget
@@ -768,17 +771,19 @@ func PlannerWrapupBlocks(tool string) bool {
 
 // PlannerBudgetExhaustedBlocks reports whether a planner tool is refused once
 // the round's budget is exhausted: only final goal judgment and finding
-// write-back remain allowed.
+// write-back remain allowed. set_finding_status is part of write-back —
+// report_finding leaves a finding at pending, so triaging it must stay allowed
+// or a finding reported in this final round would be stuck invisible.
 func PlannerBudgetExhaustedBlocks(tool string) bool {
-	return tool != "prove_goal" && tool != "goal_met" && tool != "report_finding" && tool != "update_finding_report"
+	return tool != "prove_goal" && tool != "goal_met" && tool != "report_finding" && tool != "update_finding_report" && tool != "set_finding_status"
 }
 
 // WorkerBudgetWrapup is returned in place of a refused tool call.
-const WorkerBudgetWrapup = "[Budget reached] This intent's token/turn budget is used up; the tool call was not executed. Do not run any more commands or probes. Write back what you identified but have not persisted yet (insert_assets, record_fact, report_finding). If you leave work unfinished, record it with record_fact, outcome incomplete, and a checkpoint that says what is already done, the path of the files it left in your work directory, the command that was running and the next step; never copy literal secrets (passwords, tokens, cookies, Authorization headers) into the checkpoint. Then, in a single standalone sentence of plain text, summarize what you did and your key conclusions."
+const WorkerBudgetWrapup = "[Budget reached] This intent's token/turn budget is used up; the tool call was not executed. Do not run any more commands or probes. Write back what you identified but have not persisted yet (insert_assets, record_fact, report_finding); for each finding you report, then call set_finding_status(status=\"confirmed\") on it, because report_finding leaves it at pending and a pending finding is invisible to lesson extraction, retest and reporting. If you leave work unfinished, record it with record_fact, outcome incomplete, and a checkpoint that says what is already done, the path of the files it left in your work directory, the command that was running and the next step; never copy literal secrets (passwords, tokens, cookies, Authorization headers) into the checkpoint. Then, in a single standalone sentence of plain text, summarize what you did and your key conclusions."
 
 // PlannerBudgetWrapup is returned in place of a refused planner tool call when
 // the task budget is exhausted or the forced wrap-up round forbids the tool.
-const PlannerBudgetWrapup = "[Budget reached] This task's token/turn budget is used up; the tool call was not executed. Do not dispatch new intents, add goals, or run probes. Only call prove_goal or report_finding/update_finding_report if already proven by existing evidence, then finish with a single standalone sentence summarizing where the task stands."
+const PlannerBudgetWrapup = "[Budget reached] This task's token/turn budget is used up; the tool call was not executed. Do not dispatch new intents, add goals, or run probes. Only call prove_goal or report_finding/update_finding_report if already proven by existing evidence; set_finding_status stays allowed so you can triage a finding you report (report_finding leaves it pending, which is invisible downstream). Then finish with a single standalone sentence summarizing where the task stands."
 
 const plannerBudgetWrapup = "**The task's token/turn budget is exhausted and the task is about to end** (a normal end, not an error). Based on the current facts and findings, make the final goal judgment: call prove_goal for goals proven met by evidence. **Do not generate any new intents** (they will not be executed). Then, in a single standalone sentence of plain text, summarize where the task stands."
 
