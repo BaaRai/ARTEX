@@ -95,6 +95,11 @@ type stallLab struct {
 // one unless edit changes the options.
 func newStallLab(t *testing.T, edit func(l *stallLab, opts *db.TaskCreateOptions)) *stallLab {
 	t.Helper()
+	return newStallLabWith(t, nil, edit)
+}
+
+func newStallLabWith(t *testing.T, beforeServer func(*Manager), edit func(l *stallLab, opts *db.TaskCreateOptions)) *stallLab {
+	t.Helper()
 	skipWithoutDSN(t)
 	resetLLMFailStreaksForTest()
 	m, err := NewManager(t.TempDir(), "")
@@ -115,6 +120,9 @@ func newStallLab(t *testing.T, edit func(l *stallLab, opts *db.TaskCreateOptions
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = m.pg.DeleteProfile(model.id) })
+	}
+	if beforeServer != nil {
+		beforeServer(m)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	l.s = New(ctx, m, "", m.dir, m.dir)
