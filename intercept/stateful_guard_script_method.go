@@ -2,6 +2,7 @@ package intercept
 
 import (
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -399,47 +400,72 @@ func constructorKind(blanked, qualifier string, callStart int, bindings []reques
 		return ""
 	}
 	// A bare Request is whichever library imported the name last
-	// before the call at module level in straight-line code: Python
-	// binds the name to the import that executes last, and the text
-	// order is that order here. Bindings from another scope or under
-	// a condition never reach this list, so they cannot suppress a
-	// body the module-level binding carries. With no binding before
-	// the call, the caller falls back to the argument-name heuristic.
+	// before the call in the scope the call runs in: Python binds
+	// the name to the import that executes last, and the text order
+	// is that order here. A function-local import governs calls in
+	// its own block, so a local urllib import makes the positional
+	// body a POST even when the module-level name is the requests
+	// constructor, and a local requests import governs its block
+	// the other way. A local import in some other function governs
+	// nothing here, and a conditional module-level import that may
+	// not execute cannot suppress a body the straight-line binding
+	// carries, though a conditional urllib import after it may have
+	// rebound the name, so its possible body is preserved. With no
+	// binding before the call, the caller falls back to the
+	// argument-name heuristic.
 	kind := ""
+	kindPos := -1
+	localKind := ""
+	uncertainUrllibPos := -1
 	for _, binding := range bindings {
 		if binding.pos >= callStart {
 			break
 		}
-		kind = binding.kind
+		switch {
+		case binding.moduleLevel:
+			kind = binding.kind
+			kindPos = binding.pos
+		case binding.scopeEnd > 0 && callStart < binding.scopeEnd:
+			localKind = binding.kind
+		case binding.uncertain && binding.kind == "urllib":
+			uncertainUrllibPos = binding.pos
+		}
+	}
+	if localKind != "" {
+		return localKind
+	}
+	if uncertainUrllibPos > kindPos {
+		return "urllib"
 	}
 	return kind
 }
 
 // requestBinding is one from-import that binds the bare name Request,
-// at its offset in the text, with the library it binds it to.
+// at its offset in the text, with the library it binds it to and the
+// scope it binds it in: moduleLevel for straight-line module code,
+// scopeEnd for the end of the enclosing function or class block of a
+// local import, or uncertain for a conditional module-level import
+// that may or may not execute.
 type requestBinding struct {
-	pos  int
-	kind string
+	pos         int
+	kind        string
+	moduleLevel bool
+	scopeEnd    int
+	uncertain   bool
 }
 
 var requestImportRe = regexp.MustCompile(`\bfrom\s+(urllib\.request|urllib|requests|httpx)\s+import\s+(\([^)]*\)|[^\n;]*)`)
 
-// bareRequestBindings lists, in text order, every module-level
-// straight-line import that binds the bare name Request. The text is
+// bareRequestBindings lists, in text order, every import that binds
+// the bare name Request, each tagged with its scope. The text is
 // already comment- and string-blanked, so an import named in either
-// binds nothing. An import in another scope (inside a function or
-// class) or under a condition or try that may not execute is left
-// out: its binding does not govern a module-level call, and letting
-// the latest such import win would suppress a urllib body the
-// module-level binding carries. The name can arrive anywhere in an
-// import list, including a parenthesised one, but an item that
-// aliases it to another name (Request as Other) does not bind Request.
+// binds nothing. The name can arrive anywhere in an import list,
+// including a parenthesised one, but an item that aliases it to
+// another name (Request as Other) does not bind Request.
 func bareRequestBindings(blanked string) []requestBinding {
 	var bindings []requestBinding
+	var lines []codeLine
 	for _, m := range requestImportRe.FindAllStringSubmatchIndex(blanked, -1) {
-		if !importIsModuleLevel(blanked, m[0]) {
-			continue
-		}
 		list := strings.Trim(blanked[m[4]:m[5]], "()")
 		binds := false
 		for _, item := range strings.Split(list, ",") {
@@ -458,9 +484,108 @@ func bareRequestBindings(blanked string) []requestBinding {
 		if strings.HasPrefix(blanked[m[2]:m[3]], "urllib") {
 			kind = "urllib"
 		}
-		bindings = append(bindings, requestBinding{pos: m[0], kind: kind})
+		binding := requestBinding{pos: m[0], kind: kind, moduleLevel: importIsModuleLevel(blanked, m[0])}
+		if !binding.moduleLevel {
+			if lines == nil {
+				lines = codeLines(blanked)
+			}
+			binding.scopeEnd, binding.uncertain = bindingScope(blanked, lines, m[0])
+		}
+		bindings = append(bindings, binding)
 	}
 	return bindings
+}
+
+// codeLine is one line of blanked code: its offset span, its visual
+// indent column, and its trimmed text.
+type codeLine struct {
+	start   int
+	end     int
+	indent  int
+	trimmed string
+}
+
+func codeLines(blanked string) []codeLine {
+	var lines []codeLine
+	for start := 0; start <= len(blanked); {
+		end := strings.IndexByte(blanked[start:], '\n')
+		lineEnd := len(blanked)
+		next := len(blanked) + 1
+		if end >= 0 {
+			lineEnd = start + end
+			next = lineEnd + 1
+		}
+		text := blanked[start:lineEnd]
+		indent := 0
+		for i := 0; i < len(text) && (text[i] == ' ' || text[i] == '\t'); i++ {
+			if text[i] == '\t' {
+				indent += 8 - indent%8
+			} else {
+				indent++
+			}
+		}
+		lines = append(lines, codeLine{start: start, end: lineEnd, indent: indent, trimmed: strings.TrimSpace(text)})
+		start = next
+	}
+	return lines
+}
+
+// bindingScope reports the scope of a non-straight-line import at pos:
+// the end offset of the enclosing function or class block when the
+// import is local to one, so calls inside that block are governed by
+// it and calls after the dedent are not, or uncertain when the import
+// sits in a conditional module-level block (an if, try or loop suite)
+// that may bind the module name if it executes.
+func bindingScope(blanked string, lines []codeLine, pos int) (scopeEnd int, uncertain bool) {
+	lineIdx := sort.Search(len(lines), func(i int) bool { return lines[i].start > pos }) - 1
+	if lineIdx < 0 {
+		return 0, true
+	}
+	line := lines[lineIdx]
+	if prefix := blanked[line.start:pos]; sameLineSuiteHeader(prefix) {
+		// "def send(): from urllib.request import Request" binds
+		// the name for the rest of that line's suite only.
+		return line.end, false
+	}
+	minIndent := line.indent
+	for i := lineIdx - 1; i >= 0; i-- {
+		if lines[i].trimmed == "" || lines[i].indent >= minIndent {
+			continue
+		}
+		if isScopeHeader(lines[i].trimmed) {
+			for j := i + 1; j < len(lines); j++ {
+				if lines[j].trimmed != "" && lines[j].indent <= lines[i].indent {
+					return lines[j].start, false
+				}
+			}
+			return len(blanked), false
+		}
+		minIndent = lines[i].indent
+		if minIndent == 0 {
+			break
+		}
+	}
+	return 0, true
+}
+
+// sameLineSuiteHeader reports whether the text before an import on its
+// line opens a function or class suite the import sits in.
+func sameLineSuiteHeader(prefix string) bool {
+	trimmed := strings.TrimSpace(prefix)
+	for _, header := range []string{"def ", "async def ", "class "} {
+		if strings.HasPrefix(trimmed, header) || strings.Contains(trimmed, "; "+header) {
+			return strings.Contains(trimmed, ":")
+		}
+	}
+	return false
+}
+
+// isScopeHeader reports whether a trimmed line opens a function or
+// class block.
+func isScopeHeader(trimmed string) bool {
+	return strings.HasPrefix(trimmed, "def ") ||
+		strings.HasPrefix(trimmed, "async def ") ||
+		strings.HasPrefix(trimmed, "class ")
 }
 
 // importIsModuleLevel reports whether the import at pos in blanked

@@ -74,7 +74,7 @@ func oneLinerMatchIsPrinted(text string, loc []int, idx *statementIndex) bool {
 		return false
 	}
 	if span, ok := idx.regexSpanAt(loc[0]); ok {
-		return !regexMatchInInterpolation(text, span, loc[0])
+		return !idx.regexMatchInInterpolation(text, span, loc[0])
 	}
 	quoted := scan.quoteCounts[0]%2 == 1 || scan.quoteCounts[1]%2 == 1 || scan.quoteCounts[2]%2 == 1
 	if !quoted || scan.open == 0 {
@@ -83,65 +83,94 @@ func oneLinerMatchIsPrinted(text string, loc []int, idx *statementIndex) bool {
 	return scan.interpOpen <= scan.interpClose
 }
 
+// regexInterpScan is the incremental interpolation state of one regex
+// literal span, advanced across its matches in order: restarting the
+// scan at the opening slash for every match is quadratic when one
+// printed pattern names the call shape repeatedly.
+type regexInterpScan struct {
+	span    [2]int
+	pos     int
+	stack   []regexInterpFrame
+	inClass bool
+}
+
+type regexInterpFrame struct {
+	kind  byte // 'i' for interpolation code, otherwise the quote byte
+	depth int  // brace depth inside an interpolation frame
+}
+
 // regexMatchInInterpolation reports whether the match at matchStart sits
 // inside a #{...} interpolation of the regex literal span, where it is code
 // the interpreter runs, rather than in plain regex body text or in a string
 // inside an interpolation, where it is documentation. A hash inside a
 // character class or escaped is regex text and opens no interpolation.
-func regexMatchInInterpolation(text string, span [2]int, matchStart int) bool {
-	type frame struct {
-		kind  byte // 'i' for interpolation code, otherwise the quote byte
-		depth int  // brace depth inside an interpolation frame
+// Matches arrive in order within a span, so the scan position and frame
+// stack carry forward between consecutive matches and the pass stays
+// linear; a match in another span or behind the scanned position starts
+// a fresh scan.
+func (idx *statementIndex) regexMatchInInterpolation(text string, span [2]int, matchStart int) bool {
+	scan := idx.interp
+	if scan == nil || scan.span != span || matchStart < scan.pos {
+		scan = &regexInterpScan{span: span, pos: span[0] + 1}
+		idx.interp = scan
 	}
-	var stack []frame
-	inClass := false
-	for i := span[0] + 1; i < matchStart; i++ {
+	for scan.pos < matchStart {
+		i := scan.pos
 		b := text[i]
-		if len(stack) == 0 {
+		if i+1 == matchStart && (b == '\\' || b == '#') {
+			// A trailing escape or hash opener pairs with the
+			// byte at matchStart, which this match does not
+			// include: leave it unconsumed so the next match
+			// judges the pair whole. It opens nothing by
+			// itself, so this match's verdict is unchanged.
+			break
+		}
+		scan.pos = i + 1
+		if len(scan.stack) == 0 {
 			switch {
 			case b == '\\':
-				i++
-			case inClass:
+				scan.pos = i + 2
+			case scan.inClass:
 				if b == ']' {
-					inClass = false
+					scan.inClass = false
 				}
 			case b == '[':
-				inClass = true
+				scan.inClass = true
 			case b == '#' && i+1 < matchStart && text[i+1] == '{':
-				stack = append(stack, frame{kind: 'i', depth: 1})
-				i++
+				scan.stack = append(scan.stack, regexInterpFrame{kind: 'i', depth: 1})
+				scan.pos = i + 2
 			}
 			continue
 		}
-		top := &stack[len(stack)-1]
+		top := &scan.stack[len(scan.stack)-1]
 		if top.kind != 'i' {
 			switch {
 			case b == '\\':
-				i++
+				scan.pos = i + 2
 			case b == top.kind:
-				stack = stack[:len(stack)-1]
+				scan.stack = scan.stack[:len(scan.stack)-1]
 			case top.kind == '"' && b == '#' && i+1 < matchStart && text[i+1] == '{':
-				stack = append(stack, frame{kind: 'i', depth: 1})
-				i++
+				scan.stack = append(scan.stack, regexInterpFrame{kind: 'i', depth: 1})
+				scan.pos = i + 2
 			}
 			continue
 		}
 		switch {
 		case b == '"' || b == '\'' || b == '`':
-			stack = append(stack, frame{kind: b})
+			scan.stack = append(scan.stack, regexInterpFrame{kind: b})
 		case b == '#' && i+1 < matchStart && text[i+1] == '{':
-			stack = append(stack, frame{kind: 'i', depth: 1})
-			i++
+			scan.stack = append(scan.stack, regexInterpFrame{kind: 'i', depth: 1})
+			scan.pos = i + 2
 		case b == '{':
 			top.depth++
 		case b == '}':
 			top.depth--
 			if top.depth == 0 {
-				stack = stack[:len(stack)-1]
+				scan.stack = scan.stack[:len(scan.stack)-1]
 			}
 		}
 	}
-	return len(stack) > 0 && stack[len(stack)-1].kind == 'i'
+	return len(scan.stack) > 0 && scan.stack[len(scan.stack)-1].kind == 'i'
 }
 
 // statementIndex indexes the statement starts of one text, built in a
@@ -177,6 +206,7 @@ type statementIndex struct {
 	regexSpans [][2]int
 	built      bool
 	scan       *stmtScan
+	interp     *regexInterpScan
 }
 
 // stmtScan is the incremental scan state of one statement, advanced
@@ -518,17 +548,20 @@ func newRegexScanCache() *regexScanCache {
 }
 
 // closingSlash returns the offset of the slash that closes a regex
-// whose body starts at pos, or -1 when the line ends first.
+// whose body starts at pos, or -1 when the line ends first. The cache
+// key also carries whether a statement boundary has been crossed, since
+// that decides what a // pair means below.
 func (c *regexScanCache) closingSlash(text string, pos, end int) int {
 	var path []int
 	state := regexStateNormal
+	boundary := 0
 	result := -1
 	for j := pos; ; {
 		if j >= end {
 			result = -1
 			break
 		}
-		key := j*regexStateCount + state
+		key := (j*regexStateCount+state)*2 + boundary
 		if known, ok := c.closing[key]; ok {
 			result = known
 			break
@@ -541,6 +574,24 @@ func (c *regexScanCache) closingSlash(text string, pos, end int) int {
 		}
 		if state == regexStateNormal && b == '/' {
 			if j+1 < end && text[j+1] == '/' {
+				if boundary == 1 {
+					// An unescaped // cannot sit in a
+					// regex body, since its first slash
+					// would close the literal, so a pair
+					// after a statement boundary is a URL
+					// inside a later statement and the
+					// opening slash was division. Reject
+					// it here: skipping the pair and
+					// trusting the identifier check after
+					// the next slash fails when the URL
+					// ends in a slash before its closing
+					// quote, which that check accepts as
+					// the regex close, swallowing the
+					// boundary and the print keyword
+					// between them.
+					result = -1
+					break
+				}
 				// The pair // is one operator token, never a
 				// regex close followed by an opener: a URL
 				// slash pair inside a later string must not
@@ -554,6 +605,13 @@ func (c *regexScanCache) closingSlash(text string, pos, end int) int {
 			}
 			result = j
 			break
+		}
+		if state == regexStateNormal && b == ';' {
+			// A semicolon is the statement boundary a false span
+			// would swallow on one line. Braces do not count:
+			// an interpolation opener carries one, and a URL
+			// string inside #{...} is regex body text.
+			boundary = 1
 		}
 		j, state = regexScanStep(text, j, state)
 	}

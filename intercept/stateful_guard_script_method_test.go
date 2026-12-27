@@ -156,6 +156,24 @@ func TestClassifyHTTPActionScriptPositionalMethodMutations(t *testing.T) {
 		{"python_function_local_requests_import_ignored", "python3 <<'EOF'\nfrom urllib.request import Request, urlopen\n\ndef unused():\n    from requests import Request\n\nurlopen(Request(\"https://target.lab.local/api\", b\"x\"))\nEOF", true},
 		{"python_conditional_requests_import_ignored", "python3 <<'EOF'\nfrom urllib.request import Request, urlopen\nif False:\n    from requests import Request\nurlopen(Request(\"https://target.lab.local/api\", b\"x\"))\nEOF", true},
 		{"python_same_line_conditional_requests_import_ignored", "python3 <<'EOF'\nfrom urllib.request import Request, urlopen\nif False: from requests import Request\nurlopen(Request(\"https://target.lab.local/api\", b\"x\"))\nEOF", true},
+		// The trailing slash of a printed URL is not a regex close
+		// either: the division slash before print must not swallow
+		// the statement break and the print keyword.
+		{"python_division_then_printed_request_trailing_slash", "python3 <<'EOF'\nmatch = 4; match / +2; print(\"Request('https://target.lab.local/', data=b'x')\")\nEOF", false},
+		// A function-local urllib import governs calls in that
+		// function, even when the module-level name is the requests
+		// constructor: the positional body sends a POST.
+		{"python_function_local_urllib_import_governs_call", "python3 <<'EOF'\nfrom requests import Request\n\ndef send():\n    from urllib.request import Request, urlopen\n    urlopen(Request(\"https://target.lab.local/api\", b\"x\"))\n\nsend()\nEOF", true},
+		// The mirror image stays a read: a function-local requests
+		// import governs its own function, and a function-local
+		// urllib import in an unused function does not rebind the
+		// module-level requests name.
+		{"python_function_local_requests_import_governs_call", "python3 <<'EOF'\nfrom urllib.request import Request, urlopen\n\ndef send():\n    from requests import Request\n    urlopen(Request(req_target, blob))\n\nsend()\nEOF", false},
+		{"python_unused_function_urllib_import_ignored", "python3 <<'EOF'\nfrom requests import Request\nfrom urllib.request import urlopen\n\ndef unused():\n    from urllib.request import Request\n\nurlopen(Request(req_target, blob))\nEOF", false},
+		// A conditional module-level urllib import after the
+		// requests binding may have rebound the name, so its
+		// possible body is preserved.
+		{"python_conditional_urllib_import_preserved", "python3 <<'EOF'\nfrom requests import Request\nfrom urllib.request import urlopen\nif cond:\n    from urllib.request import Request\nurlopen(Request(req_target, blob))\nEOF", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

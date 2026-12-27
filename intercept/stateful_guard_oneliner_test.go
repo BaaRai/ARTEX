@@ -410,6 +410,22 @@ func TestOneLinerScanSingleStatementLinear(t *testing.T) {
 	}
 }
 
+// TestOneLinerScanPrintedRegexLinear pins the printed check against
+// many matches inside one printed regex literal: rescanning the regex
+// body from its opening slash for every match, to judge interpolation,
+// is quadratic in the match count. Every match here is plain regex
+// body text, so the scan must stay a read.
+func TestOneLinerScanPrintedRegexLinear(t *testing.T) {
+	text := `puts /` + strings.Repeat(`Net::HTTP::Post.new(1); `, 16384) + `/`
+	start := time.Now()
+	if oneLinerNamesMutatingCall(text) {
+		t.Fatalf("oneLinerNamesMutatingCall(printed regex) = true, want false")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("oneLinerNamesMutatingCall(printed regex) took %v, want linear scan", elapsed)
+	}
+}
+
 // TestOneLinerScanFailedRegexLinear pins failed regex detection against
 // a Perl quote literal full of slash-bracket pairs: each slash can open
 // a regex whose character class never closes, so rescanning the suffix
