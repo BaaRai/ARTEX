@@ -522,4 +522,41 @@ func TestShellSendHexAndCommandToolsMatchArgvAndDecodedRules(t *testing.T) {
 	if dec, ok := matchSingleArgvRule("deny", `["printf"]`, "Bash", bashInput("echo ok\rprintf probe\r")); ok {
 		t.Errorf("Bash source parsing should not treat bare CR as statement separator: got %+v", dec)
 	}
+
+	// (g) Ctrl-D does not separate commands on a nonempty Readline buffer:
+	// fragments joined across keys:["ctrl+d"] still match argv deny rules, and
+	// ctrl+d itself is opaque, while ctrl+c / ctrl+z keep separating commands.
+	ctrlDJoin, _ := json.Marshal(map[string]any{
+		"session_id": "s1",
+		"text":       "pri",
+		"keys":       []string{"ctrl+d"},
+		"hex":        []string{"6e", "74", "66", "20", "50", "52", "4f", "42", "45", "0a"},
+	})
+	if dec, ok := matchSingleArgvRule("deny", `["printf"]`, "shell_send", ctrlDJoin); !ok || dec.Action != "deny" {
+		t.Errorf("shell_send text+ctrl+d+hex printf: got (%+v, %v), want deny", dec, ok)
+	}
+	ctrlDPaste, _ := json.Marshal(map[string]any{
+		"session_id": "s1",
+		"text":       "pri",
+		"keys":       []string{"ctrl+d"},
+		"paste":      "ntf PROBE\n",
+	})
+	if dec, ok := matchSingleArgvRule("deny", `["printf"]`, "shell_send", ctrlDPaste); !ok || dec.Action != "deny" {
+		t.Errorf("shell_send text+ctrl+d+paste printf: got (%+v, %v), want deny", dec, ok)
+	}
+	if dec, ok := matchSingleArgvRule("deny", `["printf"]`, "shell_send", []byte(`{"session_id":"s1","keys":["ctrl+d"]}`)); !ok || dec.Action != "ask" || dec.TimeoutAction != "deny" {
+		t.Errorf("shell_send ctrl+d alone: got (%+v, %v), want opaque ask timing out to deny", dec, ok)
+	}
+	ctrlCSep, _ := json.Marshal(map[string]any{
+		"session_id": "s1",
+		"text":       "echo ok",
+		"keys":       []string{"ctrl+c"},
+		"paste":      "printf PROBE\n",
+	})
+	if dec, ok := matchSingleArgvRule("deny", `["printf"]`, "shell_send", ctrlCSep); !ok || dec.Action != "deny" {
+		t.Errorf("shell_send text+ctrl+c+paste printf: got (%+v, %v), want deny", dec, ok)
+	}
+	if dec, ok := matchSingleArgvRule("deny", `["printf"]`, "shell_send", []byte(`{"session_id":"s1","text":"echo ok","keys":["ctrl+z"],"paste":"ls\n"}`)); ok {
+		t.Errorf("benign shell_send ctrl+z matched: %+v", dec)
+	}
 }

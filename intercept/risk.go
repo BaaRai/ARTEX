@@ -146,13 +146,15 @@ func shellSendEffective(f declaredInput) (rendered string, opaque bool) {
 			buf.WriteByte(' ')
 		case "enter", "return":
 			buf.WriteByte('\n')
-		case "ctrl+c", "ctrl+d", "ctrl+z":
+		case "ctrl+c", "ctrl+z":
 			if buf.Len() > 0 && buf.String()[buf.Len()-1] != '\n' {
 				buf.WriteByte('\n')
 			}
 		case "ctrl+l", "pageup", "pagedown":
 			// Screen redraw/scroll does not alter the typed line.
 		default:
+			// Editing, navigation, and ctrl+d (which leaves a nonempty
+			// Readline buffer intact rather than splitting commands) are opaque.
 			opaque = true
 		}
 	}

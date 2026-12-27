@@ -2,6 +2,7 @@ package intercept
 
 import (
 	"path"
+	"slices"
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
@@ -222,6 +223,16 @@ type cmdScanContext struct {
 	urlClientSpans     []byteSpan
 	suppressShortSlash []byteSpan
 	suppressZeroPort   []byteSpan
+	embeddedCmds       []string
+}
+
+func (c *cmdScanContext) addEmbedded(s string) {
+	if strings.TrimSpace(s) == "" || len(c.embeddedCmds) >= maxEmbeddedCmdScans {
+		return
+	}
+	if !slices.Contains(c.embeddedCmds, s) {
+		c.embeddedCmds = append(c.embeddedCmds, s)
+	}
 }
 
 func inByteSpans(spans []byteSpan, start, end int) bool {
@@ -257,75 +268,1175 @@ var urlClientCommands = strSet(
 	"ab", "wrk", "hey", "vegeta", "siege",
 )
 
-// nonNetworkLocalCommands are local file, text, date, archive, and math tools
-// whose literal arguments do not dial scheme-less shorter IPv4/path forms
-// (e.g. "cat 1.2.3/README") or bare "0:port" forms (e.g. "date -d 'today 0:30'").
-var nonNetworkLocalCommands = strSet(
-	"cat", "tac", "head", "tail", "less", "more", "nl", "od", "hexdump", "xxd", "strings",
-	"ls", "ll", "dir", "vdir", "tree", "stat", "file", "wc", "du", "df", "find", "fd", "locate",
+// pureLocalDataCommands are non-network local filesystem, checksum, and
+// compression utilities that have no command-execution options and do not emit
+// command-line operands verbatim as executable stdout. Execution-capable or
+// script-bearing tools (awk/gawk/mawk/nawk, sed, tar, zip, cpio, sort, split,
+// install, less, more, vi/vim/nvim/nano, dc, bc, rg/ag/ack, jq/yq, fd,
+// ffmpeg/ffprobe) are intentionally excluded; find has dedicated option-aware
+// handling below.
+var pureLocalDataCommands = strSet(
+	"cat", "tac", "head", "tail", "od", "hexdump", "xxd", "strings",
+	"ls", "ll", "dir", "vdir", "tree", "file", "wc", "du", "df", "locate",
 	"cp", "mv", "rm", "rmdir", "mkdir", "mktemp", "touch", "ln", "readlink", "realpath",
-	"basename", "dirname", "chmod", "chown", "chgrp", "umask", "install", "truncate", "shred", "dd",
+	"chmod", "chown", "chgrp", "umask", "truncate", "shred", "dd",
 	"cd", "pwd", "pushd", "popd",
-	"echo", "printf", "grep", "egrep", "fgrep", "rg", "ag", "ack",
-	"sed", "awk", "gawk", "mawk", "nawk", "cut", "paste", "join", "sort", "uniq", "tr",
-	"fold", "fmt", "column", "comm", "diff", "cmp", "patch", "jq", "yq",
+	"cut", "paste", "join", "uniq", "tr", "fold", "fmt", "comm", "cmp", "patch",
 	"base64", "base32", "md5sum", "sha1sum", "sha256sum", "sha512sum", "cksum", "sum",
-	"tee", "split", "csplit", "rev", "expand", "unexpand",
-	"tar", "gzip", "gunzip", "zcat", "zgrep", "bzip2", "bunzip2", "bzcat",
-	"xz", "unxz", "xzcat", "zstd", "unzstd", "zip", "unzip", "7z", "cpio", "ar",
-	"date", "cal", "sleep", "uptime", "uname", "id", "whoami", "ps", "kill", "pkill", "pgrep",
-	"bc", "dc", "expr", "seq", "factor", "true", "false", "test", "[",
-	"ffmpeg", "ffprobe", "vi", "vim", "nvim", "nano",
+	"tee", "csplit", "rev", "expand", "unexpand",
+	"gzip", "gunzip", "zcat", "bzip2", "bunzip2", "bzcat",
+	"xz", "unxz", "xzcat", "zstd", "unzstd", "unzip", "7z",
+	"cal", "sleep", "uptime", "uname", "id", "whoami", "ps", "kill", "pkill", "pgrep",
+	"factor", "true", "false", "test", "[",
 )
 
-// buildCommandScanContext parses command as Bash and records byte spans for
-// ambiguous shorthand IPv4/path and 0:port disambiguation. Returns nil on parse
-// errors so the scanner fails closed.
-func buildCommandScanContext(command string) *cmdScanContext {
-	p := syntax.NewParser(syntax.Variant(syntax.LangBash))
-	f, err := p.Parse(strings.NewReader(command), "")
-	if err != nil || f == nil {
-		return nil
+// stdoutEmittingLocalCommands are non-execution local utilities that can print
+// literal command-line arguments or format strings to stdout. Their literal
+// operands are suppressed only when stdout is not captured, piped, or part of
+// a function body (and for echo/printf, not redirected to a file).
+var stdoutEmittingLocalCommands = strSet(
+	"echo", "printf", "date", "stat", "basename", "dirname",
+	"expr", "seq", "nl", "column", "diff",
+	"grep", "egrep", "fgrep", "zgrep",
+)
+
+// Docker/Podman/nerdctl CLI option arities so launcher option scanning stops
+// cleanly at the IMAGE/container-command boundary and fails closed on unknown
+// options.
+var (
+	dockerGlobalShortFlags = byteSet("D v r")
+	dockerGlobalShortArgs  = byteSet("c H l a n")
+	dockerGlobalLongFlags  = nameSet("debug tls tlsverify version help remote syslog noout insecure-registry experimental")
+	dockerGlobalLongArgs   = nameSet("config context host log-level tlscacert tlscert tlskey " +
+		"address cgroup-manager cni-netconfpath cni-path cni-config-dir conmon connection data-root " +
+		"events-backend hooks-dir identity imagestore module network-cmd-path network-config-dir " +
+		"namespace out root runroot runtime runtime-flag snapshotter ssh storage-driver storage-opt " +
+		"tmpdir url volumepath")
+
+	dockerRunShortFlags = byteSet("d i t P q")
+	dockerRunShortArgs  = byteSet("a c e h l m p u v w")
+	dockerRunLongFlags  = nameSet("detach disable-content-trust env-host help http-proxy init interactive " +
+		"no-healthcheck no-hosts oom-kill-disable passwd privileged publish-all quiet read-only " +
+		"read-only-tmpfs replace rm rmi rootfs sig-proxy tls-verify tty unsetenv-all use-api-socket")
+	dockerRunLongArgs = nameSet("add-host annotation arch attach authfile blkio-weight blkio-weight-device " +
+		"cap-add cap-drop cgroup-conf cgroup-parent cgroupns cgroups chrootdirs cidfile conmon-pidfile " +
+		"cosign-key cpu-period cpu-quota cpu-rt-period cpu-rt-runtime cpu-shares cpus cpuset-cpus cpuset-mems " +
+		"decryption-key detach-keys device device-cgroup-rule device-read-bps device-read-iops " +
+		"device-write-bps device-write-iops dns dns-opt dns-option dns-search domainname entrypoint " +
+		"env env-file env-merge expose gidmap gpus group-add group-entry " +
+		"health-cmd health-interval health-on-failure health-retries health-start-interval health-start-period " +
+		"health-startup-cmd health-startup-interval health-startup-retries health-startup-success " +
+		"health-startup-timeout health-timeout hostname hostuser image-volume init-ctr init-path ip ip6 ipc " +
+		"ipfs-address isolation kernel-memory label label-file link link-local-ip log-driver log-opt " +
+		"mac-address memory memory-reservation memory-swap memory-swappiness mount name net net-alias " +
+		"network network-alias oom-score-adj os passwd-entry personality pid pidfile pids-limit platform " +
+		"pod pod-id-file preserve-fd preserve-fds publish pull rdt-class requires restart retry retry-delay " +
+		"runtime sdnotify secret security-opt shm-size shm-size-systemd stop-signal stop-timeout " +
+		"storage-opt subgidname subuidname sysctl systemd timeout tmpfs tz uidmap ulimit umask unsetenv " +
+		"user userns uts variant verify volume volumes-from workdir")
+
+	dockerExecShortFlags = byteSet("d i t")
+	dockerExecShortArgs  = byteSet("e u w")
+	dockerExecLongFlags  = nameSet("detach interactive privileged tty help")
+	dockerExecLongArgs   = nameSet("cidfile detach-keys env env-file preserve-fd preserve-fds user workdir")
+)
+
+var (
+	findNoArgPredicates = nameSet("-print -print0 -ls -delete -empty -readable -writable -executable " +
+		"-true -false -depth -d -mount -xdev -prune -quit -ignore_readdir_race -noignore_readdir_race " +
+		"-noleaf -nowarn -warn -daystart -follow -not -and -a -or -o ( ) ! ,")
+	findLocalArgPredicates = nameSet("-name -iname -path -ipath -wholename -iwholename -lname -ilname " +
+		"-regex -iregex -regextype -maxdepth -mindepth -type -xtype -size " +
+		"-mtime -atime -ctime -mmin -amin -cmin -newer -anewer -cnewer " +
+		"-perm -user -group -uid -gid -inum -links -samefile -fstype " +
+		"-fprint -fprint0 -fls")
+)
+
+func wordSpanOf(w *syntax.Word) byteSpan {
+	return byteSpan{start: int(w.Pos().Offset()), end: int(w.End().Offset())}
+}
+
+func wordText(w *syntax.Word, printer *syntax.Printer) string {
+	if w == nil {
+		return ""
 	}
-	execOutput := map[*syntax.Stmt]bool{}
-	syntax.Walk(f, func(n syntax.Node) bool {
-		switch x := n.(type) {
-		case *syntax.BinaryCmd:
-			if (x.Op == syntax.Pipe || x.Op == syntax.PipeAll) && x.X != nil {
-				execOutput[x.X] = true
+	if cw := callWordOf(w); cw.Literal {
+		return cw.Value
+	}
+	return renderWordQuoteFree(w, printer)
+}
+
+func hasFileOutputRedir(redirs []*syntax.Redirect) bool {
+	for _, r := range redirs {
+		switch r.Op {
+		case syntax.RdrOut, syntax.AppOut, syntax.ClbOut, syntax.RdrAll, syntax.AppAll, syntax.RdrInOut:
+			if r.Word == nil {
+				continue
 			}
-		case *syntax.CmdSubst:
-			for _, s := range x.Stmts {
-				execOutput[s] = true
+			if cw := callWordOf(r.Word); cw.Literal && cw.Value == "/dev/null" {
+				continue
 			}
-		case *syntax.ProcSubst:
-			for _, s := range x.Stmts {
-				execOutput[s] = true
+			return true
+		case syntax.DplOut:
+			if r.Word == nil {
+				continue
+			}
+			if cw := callWordOf(r.Word); !cw.Literal || (cw.Value != "1" && cw.Value != "2" && cw.Value != "-") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func extractRedirTexts(redirs []*syntax.Redirect, printer *syntax.Printer) []string {
+	var out []string
+	for _, r := range redirs {
+		switch r.Op {
+		case syntax.WordHdoc:
+			if r.Word != nil {
+				if s := wordText(r.Word, printer); strings.TrimSpace(s) != "" {
+					out = append(out, s)
+				}
+			}
+		case syntax.Hdoc, syntax.DashHdoc:
+			if r.Hdoc != nil {
+				s := wordText(r.Hdoc, printer)
+				if r.Op == syntax.DashHdoc {
+					lines := strings.Split(s, "\n")
+					for i, line := range lines {
+						lines[i] = strings.TrimLeft(line, "\t")
+					}
+					s = strings.Join(lines, "\n")
+				}
+				if strings.TrimSpace(s) != "" {
+					out = append(out, s)
+				}
+			}
+		}
+	}
+	return out
+}
+
+func markRedirURLSpans(redirs []*syntax.Redirect, ctx *cmdScanContext) {
+	for _, r := range redirs {
+		switch r.Op {
+		case syntax.WordHdoc:
+			if r.Word != nil {
+				ctx.urlClientSpans = append(ctx.urlClientSpans, wordSpanOf(r.Word))
+			}
+		case syntax.Hdoc, syntax.DashHdoc:
+			if r.Hdoc != nil {
+				ctx.urlClientSpans = append(ctx.urlClientSpans, wordSpanOf(r.Hdoc))
+			}
+		}
+	}
+}
+
+func extractProducerText(st *syntax.Stmt, prog string, args []*syntax.Word, printer *syntax.Printer) string {
+	switch prog {
+	case "echo":
+		newline, escapes := true, false
+		i := 0
+		for i < len(args) {
+			cw := callWordOf(args[i])
+			if !cw.Literal || len(cw.Value) <= 1 || cw.Value[0] != '-' || strings.Trim(cw.Value[1:], "neE") != "" {
+				break
+			}
+			for _, c := range cw.Value[1:] {
+				switch c {
+				case 'n':
+					newline = false
+				case 'e':
+					escapes = true
+				case 'E':
+					escapes = false
+				}
+			}
+			i++
+		}
+		parts := make([]string, 0, len(args)-i)
+		for _, a := range args[i:] {
+			parts = append(parts, wordText(a, printer))
+		}
+		text := strings.Join(parts, " ")
+		if escapes {
+			text = unescapeANSIC(text)
+		}
+		if newline {
+			text += "\n"
+		}
+		return text
+	case "printf":
+		if len(args) > 0 && callWordOf(args[0]).Literal && callWordOf(args[0]).Value == "--" {
+			args = args[1:]
+		}
+		if len(args) == 0 {
+			return ""
+		}
+		format := unescapeANSIC(wordText(args[0], printer))
+		if !strings.Contains(format, "%") {
+			return format
+		}
+		vals := make([]string, 0, len(args)-1)
+		for _, a := range args[1:] {
+			vals = append(vals, wordText(a, printer))
+		}
+		var sb strings.Builder
+		valIdx := 0
+		maxIters := max(1, len(vals))
+		for iter := 0; iter < maxIters; iter++ {
+			consumed := false
+			for j := 0; j < len(format); j++ {
+				if format[j] != '%' || j+1 >= len(format) {
+					sb.WriteByte(format[j])
+					continue
+				}
+				j++
+				switch format[j] {
+				case '%':
+					sb.WriteByte('%')
+				case 's', 'b':
+					consumed = true
+					if valIdx < len(vals) {
+						v := vals[valIdx]
+						if format[j] == 'b' {
+							v = unescapeANSIC(v)
+						}
+						sb.WriteString(v)
+						valIdx++
+					}
+				default:
+					// Other format specifier: preserve literal fallback so
+					// remaining values stay inspectable.
+					sb.WriteByte('%')
+					sb.WriteByte(format[j])
+				}
+			}
+			if !consumed || valIdx >= len(vals) {
+				break
+			}
+		}
+		return sb.String()
+	case "cat":
+		if len(args) == 0 || (len(args) == 1 && callWordOf(args[0]).Literal && callWordOf(args[0]).Value == "-") {
+			if texts := extractRedirTexts(st.Redirs, printer); len(texts) > 0 {
+				return strings.Join(texts, "\n")
+			}
+		}
+	}
+	return ""
+}
+
+func extractShellFlagPayload(args []*syntax.Word, printer *syntax.Printer) (string, bool) {
+	hasC := false
+	i := 0
+	for i < len(args) {
+		cw := callWordOf(args[i])
+		if !cw.Literal {
+			// Check non-literal --command="..." form.
+			if raw := wordText(args[i], printer); strings.HasPrefix(raw, "--command=") {
+				return raw[len("--command="):], true
+			}
+			break
+		}
+		tok := cw.Value
+		if tok == "--" || tok == "-" {
+			i++
+			break
+		}
+		if !strings.HasPrefix(tok, "-") && !strings.HasPrefix(tok, "+") {
+			break
+		}
+		if strings.HasPrefix(tok, "--") {
+			name := tok[2:]
+			if flagName, val, ok := strings.Cut(name, "="); ok {
+				if flagName == "command" {
+					return val, true
+				}
+				i++
+				continue
+			}
+			if name == "command" {
+				if i+1 < len(args) {
+					return wordText(args[i+1], printer), true
+				}
+				return "", false
+			}
+			if shellLongArg[name] {
+				i += 2
+				continue
+			}
+			if shellLongNoArg[name] {
+				i++
+				continue
+			}
+			break
+		}
+		sign := tok[0]
+		flags := tok[1:]
+		consumedNext := false
+		unknown := false
+		for j := 0; j < len(flags); j++ {
+			ch := flags[j]
+			switch {
+			case ch == 'c' && sign == '-':
+				hasC = true
+			case ch == 'o' || ch == 'O':
+				if j+1 < len(flags) {
+					j = len(flags)
+				} else {
+					consumedNext = true
+				}
+			case strings.IndexByte(shellShortNoArg, ch) >= 0:
+				continue
+			default:
+				unknown = true
+			}
+		}
+		if unknown {
+			break
+		}
+		if consumedNext {
+			i += 2
+		} else {
+			i++
+		}
+	}
+	if hasC && i < len(args) {
+		return wordText(args[i], printer), true
+	}
+	return "", false
+}
+
+func extractRunnerFlagPayload(prog string, args []*syntax.Word, printer *syntax.Printer) (string, bool) {
+	for i := 0; i < len(args); i++ {
+		cw := callWordOf(args[i])
+		if !cw.Literal {
+			if raw := wordText(args[i], printer); strings.HasPrefix(raw, "--command=") {
+				return raw[len("--command="):], true
+			}
+			continue
+		}
+		tok := cw.Value
+		if tok == "--" {
+			if prog == "sg" && i+2 < len(args) {
+				return wordText(args[i+2], printer), true
+			}
+			break
+		}
+		if tok == "-c" || tok == "--command" || tok == "--session-command" {
+			if i+1 < len(args) {
+				return wordText(args[i+1], printer), true
+			}
+			return "", false
+		}
+		if after, ok := strings.CutPrefix(tok, "--command="); ok {
+			return after, true
+		}
+		if after, ok := strings.CutPrefix(tok, "--session-command="); ok {
+			return after, true
+		}
+		if strings.HasPrefix(tok, "-") && !strings.HasPrefix(tok, "--") {
+			if idx := strings.IndexByte(tok[1:], 'c'); idx >= 0 {
+				rest := tok[1+idx+1:]
+				if rest != "" {
+					return rest, true
+				}
+				if i+1 < len(args) {
+					return wordText(args[i+1], printer), true
+				}
+				return "", false
+			}
+		}
+	}
+	if prog == "sg" {
+		// "sg [-] group command" runs command via /bin/sh -c.
+		pos := 0
+		for i := 0; i < len(args); i++ {
+			cw := callWordOf(args[i])
+			if i == 0 && cw.Literal && cw.Value == "-" {
+				continue
+			}
+			if cw.Literal && strings.HasPrefix(cw.Value, "-") {
+				continue
+			}
+			pos++
+			if pos == 2 {
+				return wordText(args[i], printer), true
+			}
+		}
+	}
+	return "", false
+}
+
+func findExecClauses(args []*syntax.Word) [][]*syntax.Word {
+	var clauses [][]*syntax.Word
+	for i := 0; i < len(args); i++ {
+		cw := callWordOf(args[i])
+		if !cw.Literal {
+			continue
+		}
+		switch cw.Value {
+		case "-exec", "-execdir", "-ok", "-okdir":
+			start := i + 1
+			end := start
+			terminated := false
+			for end < len(args) {
+				if ew := callWordOf(args[end]); ew.Literal && (ew.Value == ";" || ew.Value == "+") {
+					terminated = true
+					break
+				}
+				end++
+			}
+			if terminated && end > start {
+				clauses = append(clauses, args[start:end])
+				i = end
+			}
+		}
+	}
+	return clauses
+}
+
+func suppressFindLocalArgs(args []*syntax.Word, ctx *cmdScanContext) {
+	suppressWord := func(w *syntax.Word) {
+		sp := wordSpanOf(w)
+		ctx.suppressShortSlash = append(ctx.suppressShortSlash, sp)
+		ctx.suppressZeroPort = append(ctx.suppressZeroPort, sp)
+	}
+	i := 0
+	// Leading find options: -H, -L, -P, -O<level>, -D <debugopts>.
+	for i < len(args) {
+		cw := callWordOf(args[i])
+		if !cw.Literal {
+			return
+		}
+		tok := cw.Value
+		switch {
+		case tok == "-H" || tok == "-L" || tok == "-P" || strings.HasPrefix(tok, "-O"):
+			i++
+		case tok == "-D":
+			if i+1 >= len(args) || !callWordOf(args[i+1]).Literal {
+				return
+			}
+			i += 2
+		default:
+			goto startingPoints
+		}
+	}
+startingPoints:
+	for i < len(args) {
+		cw := callWordOf(args[i])
+		if !cw.Literal {
+			return
+		}
+		tok := cw.Value
+		if tok == "(" || tok == ")" || tok == "!" || tok == "," || strings.HasPrefix(tok, "-") {
+			break
+		}
+		suppressWord(args[i])
+		i++
+	}
+	// Expression predicates: suppress only proven local-data operands and never
+	// touch -exec/-execdir/-ok/-okdir command clauses or -printf/-fprintf.
+	for i < len(args) {
+		cw := callWordOf(args[i])
+		if !cw.Literal {
+			return
+		}
+		tok := cw.Value
+		switch {
+		case tok == "-exec" || tok == "-execdir" || tok == "-ok" || tok == "-okdir":
+			end := i + 1
+			terminated := false
+			for end < len(args) {
+				if ew := callWordOf(args[end]); ew.Literal && (ew.Value == ";" || ew.Value == "+") {
+					terminated = true
+					break
+				}
+				end++
+			}
+			if !terminated {
+				return
+			}
+			i = end + 1
+		case tok == "-printf":
+			if i+1 >= len(args) {
+				return
+			}
+			i += 2
+		case tok == "-fprintf":
+			if i+2 >= len(args) {
+				return
+			}
+			i += 3
+		case findNoArgPredicates[tok]:
+			i++
+		case findLocalArgPredicates[tok] || (strings.HasPrefix(tok, "-newer") && len(tok) == 8):
+			if i+1 >= len(args) || !callWordOf(args[i+1]).Literal {
+				return
+			}
+			suppressWord(args[i+1])
+			i += 2
+		default:
+			// Unknown predicate: fail closed and stop suppressing later words.
+			return
+		}
+	}
+}
+
+// parseContainerLauncher parses docker, podman, and nerdctl invocations with
+// exact global and subcommand option arities. When allowSuppress is true, only
+// proven publish (-p/--publish) and volume (-v/--volume) operands before the
+// IMAGE operand of run/create are suppressed; option scanning stops strictly at
+// the container-command boundary (or fails closed on any non-literal word or
+// unknown option without '='). Returns the container command words and any
+// literal --entrypoint value for URL-client / embedded-shell inspection.
+func parseContainerLauncher(args []*syntax.Word, ctx *cmdScanContext, allowSuppress bool) (containerArgs []*syntax.Word, entrypointVal string) {
+	i := 0
+	// Stage 1: global options before the subcommand.
+	for i < len(args) {
+		cw := callWordOf(args[i])
+		if !cw.Literal {
+			return nil, ""
+		}
+		tok := cw.Value
+		if tok == "--" {
+			i++
+			break
+		}
+		if tok == "-" || !strings.HasPrefix(tok, "-") {
+			break
+		}
+		if strings.HasPrefix(tok, "--") {
+			name, _, hasEq := strings.Cut(tok[2:], "=")
+			switch {
+			case hasEq:
+				i++
+			case dockerGlobalLongFlags[name]:
+				i++
+			case dockerGlobalLongArgs[name]:
+				if i+1 >= len(args) || (allowSuppress && !callWordOf(args[i+1]).Literal) {
+					return nil, ""
+				}
+				i += 2
+			default:
+				return nil, ""
+			}
+			continue
+		}
+		cluster := tok[1:]
+		consumedNext := false
+		for j := 0; j < len(cluster); j++ {
+			c := cluster[j]
+			switch {
+			case dockerGlobalShortFlags[c]:
+				continue
+			case dockerGlobalShortArgs[c]:
+				if j == len(cluster)-1 {
+					if i+1 >= len(args) || (allowSuppress && !callWordOf(args[i+1]).Literal) {
+						return nil, ""
+					}
+					consumedNext = true
+				}
+				j = len(cluster)
+			default:
+				return nil, ""
+			}
+		}
+		if consumedNext {
+			i += 2
+		} else {
+			i++
+		}
+	}
+	if i >= len(args) {
+		return nil, ""
+	}
+	sub := callWordOf(args[i])
+	if !sub.Literal {
+		return nil, ""
+	}
+	subName := sub.Value
+	i++
+	if subName == "container" {
+		if i >= len(args) {
+			return nil, ""
+		}
+		sub2 := callWordOf(args[i])
+		if !sub2.Literal {
+			return nil, ""
+		}
+		subName = sub2.Value
+		i++
+	}
+	switch subName {
+	case "run", "create":
+		for i < len(args) {
+			cw := callWordOf(args[i])
+			if !cw.Literal {
+				return nil, ""
+			}
+			tok := cw.Value
+			if tok == "--" {
+				i++
+				break
+			}
+			if tok == "-" || !strings.HasPrefix(tok, "-") {
+				break
+			}
+			if strings.HasPrefix(tok, "--") {
+				name, val, hasEq := strings.Cut(tok[2:], "=")
+				switch {
+				case name == "publish":
+					if hasEq {
+						if allowSuppress {
+							sp := wordSpanOf(args[i])
+							ctx.suppressZeroPort = append(ctx.suppressZeroPort, sp)
+							ctx.suppressShortSlash = append(ctx.suppressShortSlash, sp)
+						}
+						i++
+					} else {
+						if i+1 >= len(args) || (allowSuppress && !callWordOf(args[i+1]).Literal) {
+							return nil, ""
+						}
+						if allowSuppress {
+							sp := wordSpanOf(args[i+1])
+							ctx.suppressZeroPort = append(ctx.suppressZeroPort, sp)
+							ctx.suppressShortSlash = append(ctx.suppressShortSlash, sp)
+						}
+						i += 2
+					}
+				case name == "volume":
+					if hasEq {
+						if allowSuppress {
+							ctx.suppressShortSlash = append(ctx.suppressShortSlash, wordSpanOf(args[i]))
+						}
+						i++
+					} else {
+						if i+1 >= len(args) || (allowSuppress && !callWordOf(args[i+1]).Literal) {
+							return nil, ""
+						}
+						if allowSuppress {
+							ctx.suppressShortSlash = append(ctx.suppressShortSlash, wordSpanOf(args[i+1]))
+						}
+						i += 2
+					}
+				case name == "entrypoint":
+					if hasEq {
+						entrypointVal = val
+						i++
+					} else {
+						if i+1 >= len(args) || (allowSuppress && !callWordOf(args[i+1]).Literal) {
+							return nil, ""
+						}
+						if ep := callWordOf(args[i+1]); ep.Literal {
+							entrypointVal = ep.Value
+						}
+						i += 2
+					}
+				case hasEq:
+					i++
+				case dockerRunLongFlags[name]:
+					i++
+				case dockerRunLongArgs[name]:
+					if i+1 >= len(args) || (allowSuppress && !callWordOf(args[i+1]).Literal) {
+						return nil, ""
+					}
+					i += 2
+				default:
+					return nil, ""
+				}
+				continue
+			}
+			cluster := tok[1:]
+			consumedNext := false
+			for j := 0; j < len(cluster); j++ {
+				c := cluster[j]
+				attached := j < len(cluster)-1
+				switch {
+				case c == 'p':
+					if attached {
+						if allowSuppress {
+							sp := wordSpanOf(args[i])
+							ctx.suppressZeroPort = append(ctx.suppressZeroPort, sp)
+							ctx.suppressShortSlash = append(ctx.suppressShortSlash, sp)
+						}
+					} else {
+						if i+1 >= len(args) || (allowSuppress && !callWordOf(args[i+1]).Literal) {
+							return nil, ""
+						}
+						if allowSuppress {
+							sp := wordSpanOf(args[i+1])
+							ctx.suppressZeroPort = append(ctx.suppressZeroPort, sp)
+							ctx.suppressShortSlash = append(ctx.suppressShortSlash, sp)
+						}
+						consumedNext = true
+					}
+					j = len(cluster)
+				case c == 'v':
+					if attached {
+						if allowSuppress {
+							ctx.suppressShortSlash = append(ctx.suppressShortSlash, wordSpanOf(args[i]))
+						}
+					} else {
+						if i+1 >= len(args) || (allowSuppress && !callWordOf(args[i+1]).Literal) {
+							return nil, ""
+						}
+						if allowSuppress {
+							ctx.suppressShortSlash = append(ctx.suppressShortSlash, wordSpanOf(args[i+1]))
+						}
+						consumedNext = true
+					}
+					j = len(cluster)
+				case dockerRunShortFlags[c]:
+					continue
+				case dockerRunShortArgs[c]:
+					if !attached {
+						if i+1 >= len(args) || (allowSuppress && !callWordOf(args[i+1]).Literal) {
+							return nil, ""
+						}
+						consumedNext = true
+					}
+					j = len(cluster)
+				default:
+					return nil, ""
+				}
+			}
+			if consumedNext {
+				i += 2
+			} else {
+				i++
+			}
+		}
+		if i < len(args) && i+1 < len(args) {
+			return args[i+1:], entrypointVal
+		}
+		return nil, entrypointVal
+	case "exec":
+		for i < len(args) {
+			cw := callWordOf(args[i])
+			if !cw.Literal {
+				return nil, ""
+			}
+			tok := cw.Value
+			if tok == "--" {
+				i++
+				break
+			}
+			if tok == "-" || !strings.HasPrefix(tok, "-") {
+				break
+			}
+			if strings.HasPrefix(tok, "--") {
+				name, _, hasEq := strings.Cut(tok[2:], "=")
+				switch {
+				case hasEq, dockerExecLongFlags[name]:
+					i++
+				case dockerExecLongArgs[name]:
+					if i+1 >= len(args) || (allowSuppress && !callWordOf(args[i+1]).Literal) {
+						return nil, ""
+					}
+					i += 2
+				default:
+					return nil, ""
+				}
+				continue
+			}
+			cluster := tok[1:]
+			consumedNext := false
+			for j := 0; j < len(cluster); j++ {
+				c := cluster[j]
+				attached := j < len(cluster)-1
+				switch {
+				case dockerExecShortFlags[c]:
+					continue
+				case dockerExecShortArgs[c]:
+					if !attached {
+						if i+1 >= len(args) || (allowSuppress && !callWordOf(args[i+1]).Literal) {
+							return nil, ""
+						}
+						consumedNext = true
+					}
+					j = len(cluster)
+				default:
+					return nil, ""
+				}
+			}
+			if consumedNext {
+				i += 2
+			} else {
+				i++
+			}
+		}
+		if i < len(args) && i+1 < len(args) {
+			return args[i+1:], ""
+		}
+	}
+	return nil, ""
+}
+
+func argsConsumeURLsFromStdin(args []*syntax.Word, depth int) bool {
+	if len(args) == 0 || depth > 4 {
+		return false
+	}
+	cw0 := callWordOf(args[0])
+	if !cw0.Literal || cw0.Value == "" {
+		return false
+	}
+	prog := path.Base(cw0.Value)
+	if urlClientCommands[prog] {
+		return true
+	}
+	if _, ok := wrapperSpecs[prog]; ok {
+		rest := make([]callWord, len(args)-1)
+		for i, a := range args[1:] {
+			rest[i] = callWordOf(a)
+			rest[i].word = a
+		}
+		cands, _ := stripOneWrapperCandidates(prog, rest)
+		for _, cand := range cands {
+			if len(cand) == 0 {
+				continue
+			}
+			candWords := make([]*syntax.Word, 0, len(cand))
+			for _, w := range cand {
+				if w.word != nil {
+					candWords = append(candWords, w.word)
+				}
+			}
+			if argsConsumeURLsFromStdin(candWords, depth+1) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func stmtConsumesURLsFromStdin(st *syntax.Stmt) bool {
+	if st == nil {
+		return false
+	}
+	found := false
+	syntax.Walk(st, func(n syntax.Node) bool {
+		if found {
+			return false
+		}
+		if call, ok := n.(*syntax.CallExpr); ok && len(call.Args) > 0 {
+			if argsConsumeURLsFromStdin(call.Args, 0) {
+				found = true
+				return false
 			}
 		}
 		return true
 	})
-	ctx := &cmdScanContext{}
-	wordSpan := func(w *syntax.Word) byteSpan {
-		return byteSpan{start: int(w.Pos().Offset()), end: int(w.End().Offset())}
+	return found
+}
+
+// buildCommandScanContext parses command as Bash and records byte spans for
+// ambiguous shorthand IPv4/path and 0:port disambiguation, plus embedded shell
+// command views. On partial/syntax-error parses, URL-client and embedded-view
+// detection still runs on recovered statements while all suppressions are
+// disabled so the scanner fails closed.
+func buildCommandScanContext(command string) *cmdScanContext {
+	f, hasCmd, parseErr := parseBashString(command)
+	if !hasCmd || f == nil {
+		return nil
 	}
+	execOutput := map[*syntax.Stmt]bool{}
+	fileOutput := map[*syntax.Stmt]bool{}
+	var execRoots []*syntax.Stmt
+	markStmtTree := func(target map[*syntax.Stmt]bool, root *syntax.Stmt, recordRoot bool) {
+		if root == nil {
+			return
+		}
+		if recordRoot && !target[root] {
+			execRoots = append(execRoots, root)
+		}
+		syntax.Walk(root, func(inner syntax.Node) bool {
+			if s, ok := inner.(*syntax.Stmt); ok {
+				if target[s] {
+					return false
+				}
+				target[s] = true
+			}
+			return true
+		})
+	}
+	ctx := &cmdScanContext{}
+	syntax.Walk(f, func(n syntax.Node) bool {
+		switch x := n.(type) {
+		case *syntax.BinaryCmd:
+			if (x.Op == syntax.Pipe || x.Op == syntax.PipeAll) && x.X != nil {
+				markStmtTree(execOutput, x.X, true)
+				if stmtConsumesURLsFromStdin(x.Y) {
+					ctx.urlClientSpans = append(ctx.urlClientSpans, byteSpan{
+						start: int(x.X.Pos().Offset()),
+						end:   int(x.X.End().Offset()),
+					})
+				}
+			}
+		case *syntax.CmdSubst:
+			for _, s := range x.Stmts {
+				markStmtTree(execOutput, s, true)
+			}
+		case *syntax.ProcSubst:
+			for _, s := range x.Stmts {
+				markStmtTree(execOutput, s, true)
+			}
+		case *syntax.FuncDecl:
+			if x.Body != nil {
+				markStmtTree(execOutput, x.Body, true)
+			}
+		case *syntax.CoprocClause:
+			if x.Stmt != nil {
+				markStmtTree(execOutput, x.Stmt, true)
+			}
+		case *syntax.Stmt:
+			if hasFileOutputRedir(x.Redirs) {
+				markStmtTree(fileOutput, x, false)
+			}
+		}
+		return true
+	})
+
+	printer := syntax.NewPrinter()
+	var inspectDetect func(st *syntax.Stmt, args []*syntax.Word, redirs []*syntax.Redirect, inExec, inFile bool, wrapDepth int)
+	inspectDetect = func(st *syntax.Stmt, args []*syntax.Word, redirs []*syntax.Redirect, inExec, inFile bool, wrapDepth int) {
+		if len(args) == 0 || wrapDepth > 4 {
+			return
+		}
+		cw0 := callWordOf(args[0])
+		if !cw0.Literal || cw0.Value == "" {
+			return
+		}
+		prog := path.Base(cw0.Value)
+		rest := args[1:]
+		if urlClientCommands[prog] {
+			if len(rest) > 0 {
+				ctx.urlClientSpans = append(ctx.urlClientSpans, byteSpan{
+					start: int(rest[0].Pos().Offset()),
+					end:   int(rest[len(rest)-1].End().Offset()),
+				})
+			}
+			markRedirURLSpans(redirs, ctx)
+			return
+		}
+		switch {
+		case prog == "eval":
+			evalArgs := rest
+			if len(evalArgs) > 0 && callWordOf(evalArgs[0]).Literal && callWordOf(evalArgs[0]).Value == "--" {
+				evalArgs = evalArgs[1:]
+			}
+			parts := make([]string, 0, len(evalArgs))
+			for _, a := range evalArgs {
+				parts = append(parts, wordText(a, printer))
+			}
+			ctx.addEmbedded(strings.Join(parts, " "))
+		case isShellWrapper(prog):
+			if payload, ok := extractShellFlagPayload(rest, printer); ok {
+				ctx.addEmbedded(payload)
+			}
+			for _, t := range extractRedirTexts(redirs, printer) {
+				ctx.addEmbedded(t)
+			}
+		case prog == "su" || prog == "runuser" || prog == "script" || prog == "sg":
+			if payload, ok := extractRunnerFlagPayload(prog, rest, printer); ok {
+				ctx.addEmbedded(payload)
+			}
+			if prog == "su" || prog == "sg" {
+				for _, t := range extractRedirTexts(redirs, printer) {
+					ctx.addEmbedded(t)
+				}
+			}
+		case prog == "env":
+			for i := 0; i < len(rest); i++ {
+				cw := callWordOf(rest[i])
+				if !cw.Literal {
+					if raw := wordText(rest[i], printer); strings.HasPrefix(raw, "--split-string=") {
+						ctx.addEmbedded(raw[len("--split-string="):])
+						break
+					}
+					continue
+				}
+				tok := cw.Value
+				if tok == "--" {
+					break
+				}
+				if tok == "-S" || tok == "--split-string" {
+					if i+1 < len(rest) {
+						ctx.addEmbedded(wordText(rest[i+1], printer))
+					}
+					break
+				}
+				if after, ok := strings.CutPrefix(tok, "--split-string="); ok {
+					ctx.addEmbedded(after)
+					break
+				}
+				if strings.HasPrefix(tok, "-S") && len(tok) > 2 {
+					ctx.addEmbedded(tok[2:])
+					break
+				}
+			}
+		case prog == "flock":
+			for i := 0; i < len(rest); i++ {
+				cw := callWordOf(rest[i])
+				if !cw.Literal {
+					continue
+				}
+				tok := cw.Value
+				if tok == "--" {
+					break
+				}
+				if tok == "-c" || tok == "--command" {
+					if i+1 < len(rest) {
+						ctx.addEmbedded(wordText(rest[i+1], printer))
+					}
+					break
+				}
+				if after, ok := strings.CutPrefix(tok, "--command="); ok {
+					ctx.addEmbedded(after)
+					break
+				}
+			}
+		case prog == "trap":
+			tArgs := rest
+			for len(tArgs) > 0 {
+				cw := callWordOf(tArgs[0])
+				if !cw.Literal {
+					break
+				}
+				if cw.Value == "--" {
+					tArgs = tArgs[1:]
+					break
+				}
+				if cw.Value == "-p" || cw.Value == "-l" {
+					tArgs = nil
+					break
+				}
+				if strings.HasPrefix(cw.Value, "-") && len(cw.Value) > 1 {
+					tArgs = tArgs[1:]
+					continue
+				}
+				break
+			}
+			if len(tArgs) >= 2 {
+				action := wordText(tArgs[0], printer)
+				if action != "-" && action != "" {
+					ctx.addEmbedded(action)
+				}
+			}
+		case prog == "alias":
+			for _, a := range rest {
+				s := wordText(a, printer)
+				if s == "--" || s == "-p" {
+					continue
+				}
+				if _, val, ok := strings.Cut(s, "="); ok {
+					ctx.addEmbedded(val)
+				}
+			}
+		case prog == "find":
+			for _, clause := range findExecClauses(rest) {
+				inspectDetect(nil, clause, nil, false, false, wrapDepth+1)
+			}
+			if inExec || inFile {
+				for i := 0; i < len(rest); i++ {
+					if cw := callWordOf(rest[i]); cw.Literal && cw.Value == "-printf" && i+1 < len(rest) {
+						ctx.addEmbedded(unescapeANSIC(wordText(rest[i+1], printer)))
+						i++
+					}
+				}
+			}
+		case prog == "docker" || prog == "podman" || prog == "nerdctl":
+			cArgs, epVal := parseContainerLauncher(rest, ctx, false)
+			if epVal != "" {
+				epBase := path.Base(epVal)
+				if urlClientCommands[epBase] && len(cArgs) > 0 {
+					ctx.urlClientSpans = append(ctx.urlClientSpans, byteSpan{
+						start: int(cArgs[0].Pos().Offset()),
+						end:   int(cArgs[len(cArgs)-1].End().Offset()),
+					})
+				} else if isShellWrapper(epBase) {
+					if payload, ok := extractShellFlagPayload(cArgs, printer); ok {
+						ctx.addEmbedded(payload)
+					}
+				}
+			}
+			if len(cArgs) > 0 {
+				inspectDetect(nil, cArgs, nil, false, false, wrapDepth+1)
+			}
+		case prog == "echo" || prog == "printf" || prog == "cat":
+			if inExec || ((prog == "echo" || prog == "printf") && inFile) {
+				if st != nil {
+					ctx.addEmbedded(extractProducerText(st, prog, rest, printer))
+				}
+			}
+		case prog == "time":
+			j := 0
+			for j < len(rest) && callWordOf(rest[j]).Literal {
+				tok := callWordOf(rest[j]).Value
+				if tok == "--" {
+					j++
+					break
+				}
+				if tok == "-p" {
+					j++
+					continue
+				}
+				break
+			}
+			if j < len(rest) {
+				inspectDetect(st, rest[j:], redirs, inExec, inFile, wrapDepth+1)
+			}
+		}
+		if _, ok := wrapperSpecs[prog]; ok {
+			callRest := make([]callWord, len(rest))
+			for i, a := range rest {
+				callRest[i] = callWordOf(a)
+				callRest[i].word = a
+			}
+			cands, _ := stripOneWrapperCandidates(prog, callRest)
+			for _, cand := range cands {
+				if len(cand) == 0 {
+					continue
+				}
+				candWords := make([]*syntax.Word, 0, len(cand))
+				for _, w := range cand {
+					if w.word != nil {
+						candWords = append(candWords, w.word)
+					}
+				}
+				if prog == "xargs" && argsConsumeURLsFromStdin(candWords, 0) {
+					markRedirURLSpans(redirs, ctx)
+				}
+				inspectDetect(st, candWords, redirs, inExec, inFile, wrapDepth+1)
+			}
+		}
+	}
+
 	syntax.Walk(f, func(n syntax.Node) bool {
 		st, ok := n.(*syntax.Stmt)
 		if !ok {
 			return true
 		}
-		for _, r := range st.Redirs {
-			switch r.Op {
-			case syntax.RdrIn, syntax.RdrOut, syntax.AppOut, syntax.RdrInOut, syntax.ClbOut, syntax.RdrAll, syntax.AppAll:
-				if r.Word != nil && callWordOf(r.Word).Literal {
-					sp := wordSpan(r.Word)
-					ctx.suppressShortSlash = append(ctx.suppressShortSlash, sp)
-					ctx.suppressZeroPort = append(ctx.suppressZeroPort, sp)
+		if !parseErr {
+			for _, r := range st.Redirs {
+				switch r.Op {
+				case syntax.RdrIn, syntax.RdrOut, syntax.AppOut, syntax.RdrInOut, syntax.ClbOut, syntax.RdrAll, syntax.AppAll:
+					if r.Word != nil && callWordOf(r.Word).Literal {
+						sp := wordSpanOf(r.Word)
+						ctx.suppressShortSlash = append(ctx.suppressShortSlash, sp)
+						ctx.suppressZeroPort = append(ctx.suppressZeroPort, sp)
+					}
 				}
 			}
 		}
 		call, ok := st.Cmd.(*syntax.CallExpr)
 		if !ok || len(call.Args) == 0 {
+			return true
+		}
+		inspectDetect(st, call.Args, st.Redirs, execOutput[st], fileOutput[st], 0)
+		if parseErr {
 			return true
 		}
 		prog, argIdx, ok := unwrapSimpleLocalCall(call.Args)
@@ -334,42 +1445,11 @@ func buildCommandScanContext(command string) *cmdScanContext {
 		}
 		args := call.Args[argIdx:]
 		if urlClientCommands[prog] {
-			sp := byteSpan{
-				start: int(args[0].Pos().Offset()),
-				end:   int(args[len(args)-1].End().Offset()),
-			}
-			ctx.urlClientSpans = append(ctx.urlClientSpans, sp)
 			return true
 		}
 		switch prog {
 		case "docker", "podman", "nerdctl":
-			for i := 0; i < len(args); i++ {
-				cw := callWordOf(args[i])
-				if !cw.Literal {
-					continue
-				}
-				tok := cw.Value
-				switch {
-				case tok == "-p" || tok == "--publish":
-					if i+1 < len(args) && callWordOf(args[i+1]).Literal {
-						sp := wordSpan(args[i+1])
-						ctx.suppressZeroPort = append(ctx.suppressZeroPort, sp)
-						ctx.suppressShortSlash = append(ctx.suppressShortSlash, sp)
-						i++
-					}
-				case (strings.HasPrefix(tok, "-p") && len(tok) > 2) || strings.HasPrefix(tok, "--publish="):
-					sp := wordSpan(args[i])
-					ctx.suppressZeroPort = append(ctx.suppressZeroPort, sp)
-					ctx.suppressShortSlash = append(ctx.suppressShortSlash, sp)
-				case tok == "-v" || tok == "--volume":
-					if i+1 < len(args) && callWordOf(args[i+1]).Literal {
-						ctx.suppressShortSlash = append(ctx.suppressShortSlash, wordSpan(args[i+1]))
-						i++
-					}
-				case (strings.HasPrefix(tok, "-v") && len(tok) > 2) || strings.HasPrefix(tok, "--volume="):
-					ctx.suppressShortSlash = append(ctx.suppressShortSlash, wordSpan(args[i]))
-				}
-			}
+			parseContainerLauncher(args, ctx, true)
 			return true
 		case "kubectl":
 			subIdx := -1
@@ -394,19 +1474,32 @@ func buildCommandScanContext(command string) *cmdScanContext {
 			if subIdx >= 0 {
 				for _, a := range args[subIdx+1:] {
 					if callWordOf(a).Literal {
-						ctx.suppressZeroPort = append(ctx.suppressZeroPort, wordSpan(a))
+						ctx.suppressZeroPort = append(ctx.suppressZeroPort, wordSpanOf(a))
 					}
 				}
 			}
 			return true
+		case "find":
+			suppressFindLocalArgs(args, ctx)
+			return true
 		}
-		if nonNetworkLocalCommands[prog] {
-			if (prog == "echo" || prog == "printf") && execOutput[st] {
+		if stdoutEmittingLocalCommands[prog] {
+			if execOutput[st] || ((prog == "echo" || prog == "printf") && fileOutput[st]) {
 				return true
 			}
 			for _, a := range args {
 				if callWordOf(a).Literal {
-					sp := wordSpan(a)
+					sp := wordSpanOf(a)
+					ctx.suppressShortSlash = append(ctx.suppressShortSlash, sp)
+					ctx.suppressZeroPort = append(ctx.suppressZeroPort, sp)
+				}
+			}
+			return true
+		}
+		if pureLocalDataCommands[prog] {
+			for _, a := range args {
+				if callWordOf(a).Literal {
+					sp := wordSpanOf(a)
 					ctx.suppressShortSlash = append(ctx.suppressShortSlash, sp)
 					ctx.suppressZeroPort = append(ctx.suppressZeroPort, sp)
 				}
@@ -414,12 +1507,53 @@ func buildCommandScanContext(command string) *cmdScanContext {
 		}
 		return true
 	})
+
+	// Concatenate multi-statement producer output within each compound
+	// execOutput root (e.g. `{ echo -n 'curl '; echo '127.1/255'; } | sh`).
+	for _, root := range execRoots {
+		var combined strings.Builder
+		count := 0
+		syntax.Walk(root, func(n syntax.Node) bool {
+			if n != root {
+				switch n.(type) {
+				case *syntax.CmdSubst, *syntax.ProcSubst, *syntax.FuncDecl:
+					return false
+				}
+			}
+			st, ok := n.(*syntax.Stmt)
+			if !ok {
+				return true
+			}
+			call, ok := st.Cmd.(*syntax.CallExpr)
+			if !ok || len(call.Args) == 0 {
+				return true
+			}
+			prog, argIdx, ok := unwrapSimpleLocalCall(call.Args)
+			if !ok {
+				return true
+			}
+			if prog == "echo" || prog == "printf" || prog == "cat" {
+				var pArgs []*syntax.Word
+				if argIdx < len(call.Args) {
+					pArgs = call.Args[argIdx:]
+				}
+				if out := extractProducerText(st, prog, pArgs, printer); out != "" {
+					combined.WriteString(out)
+					count++
+				}
+			}
+			return true
+		})
+		if count >= 2 {
+			ctx.addEmbedded(combined.String())
+		}
+	}
 	return ctx
 }
 
 // unwrapSimpleLocalCall resolves the basename of the executed program after
-// simple transparent prefixes (sudo, env, command, exec, nice, nohup, time).
-// Returns ok=false if any prefix word is non-literal or ambiguous.
+// simple transparent prefixes (sudo, env, command, exec, nohup, time).
+// Returns ok=false if any prefix word is non-literal or uses an unknown option.
 func unwrapSimpleLocalCall(args []*syntax.Word) (prog string, argIdx int, ok bool) {
 	i := 0
 	for i < len(args) {
@@ -429,7 +1563,7 @@ func unwrapSimpleLocalCall(args []*syntax.Word) (prog string, argIdx int, ok boo
 		}
 		base := path.Base(cw.Value)
 		switch base {
-		case "command", "exec", "nohup", "time":
+		case "command":
 			i++
 			for i < len(args) {
 				next := callWordOf(args[i])
@@ -440,9 +1574,72 @@ func unwrapSimpleLocalCall(args []*syntax.Word) (prog string, argIdx int, ok boo
 					i++
 					break
 				}
-				if strings.HasPrefix(next.Value, "-") {
+				if next.Value == "-p" {
 					i++
 					continue
+				}
+				if strings.HasPrefix(next.Value, "-") && next.Value != "-" {
+					return "", 0, false
+				}
+				break
+			}
+		case "exec":
+			i++
+			for i < len(args) {
+				next := callWordOf(args[i])
+				if !next.Literal {
+					return "", 0, false
+				}
+				if next.Value == "--" {
+					i++
+					break
+				}
+				if next.Value == "-c" || next.Value == "-l" {
+					i++
+					continue
+				}
+				if next.Value == "-a" {
+					if i+1 >= len(args) || !callWordOf(args[i+1]).Literal {
+						return "", 0, false
+					}
+					i += 2
+					continue
+				}
+				if strings.HasPrefix(next.Value, "-") && next.Value != "-" {
+					return "", 0, false
+				}
+				break
+			}
+		case "nohup":
+			i++
+			if i < len(args) {
+				next := callWordOf(args[i])
+				if !next.Literal {
+					return "", 0, false
+				}
+				if next.Value == "--" {
+					i++
+				} else if strings.HasPrefix(next.Value, "-") && next.Value != "-" {
+					return "", 0, false
+				}
+			}
+		case "time":
+			i++
+			for i < len(args) {
+				next := callWordOf(args[i])
+				if !next.Literal {
+					return "", 0, false
+				}
+				if next.Value == "--" {
+					i++
+					break
+				}
+				if next.Value == "-p" {
+					i++
+					continue
+				}
+				if strings.HasPrefix(next.Value, "-") && next.Value != "-" {
+					return "", 0, false
 				}
 				break
 			}
@@ -460,13 +1657,22 @@ func unwrapSimpleLocalCall(args []*syntax.Word) (prog string, argIdx int, ok boo
 				if next.Value == "-S" || strings.HasPrefix(next.Value, "-S") || next.Value == "--split-string" || strings.HasPrefix(next.Value, "--split-string=") {
 					return "", 0, false
 				}
-				if next.Value == "-u" || next.Value == "--unset" || next.Value == "-C" || next.Value == "--chdir" {
+				if next.Value == "-u" || next.Value == "--unset" || next.Value == "-C" || next.Value == "--chdir" || next.Value == "-a" || next.Value == "--argv0" {
+					if i+1 >= len(args) || !callWordOf(args[i+1]).Literal {
+						return "", 0, false
+					}
 					i += 2
 					continue
 				}
-				if strings.HasPrefix(next.Value, "-") || next.AssignLike {
+				if next.Value == "-" || next.Value == "-i" || next.Value == "-0" || next.Value == "-v" ||
+					next.Value == "--ignore-environment" || next.Value == "--null" || next.Value == "--debug" ||
+					strings.HasPrefix(next.Value, "--unset=") || strings.HasPrefix(next.Value, "--chdir=") || strings.HasPrefix(next.Value, "--argv0=") ||
+					next.AssignLike {
 					i++
 					continue
+				}
+				if strings.HasPrefix(next.Value, "-") {
+					return "", 0, false
 				}
 				break
 			}
@@ -481,13 +1687,26 @@ func unwrapSimpleLocalCall(args []*syntax.Word) (prog string, argIdx int, ok boo
 					i++
 					break
 				}
-				if next.Value == "-u" || next.Value == "-g" || next.Value == "-C" || next.Value == "-D" || next.Value == "-h" || next.Value == "-p" || next.Value == "-R" || next.Value == "-r" || next.Value == "-t" || next.Value == "-U" {
+				if next.Value == "-u" || next.Value == "-g" || next.Value == "-C" || next.Value == "-D" || next.Value == "-h" || next.Value == "-p" || next.Value == "-R" || next.Value == "-r" || next.Value == "-t" || next.Value == "-U" ||
+					next.Value == "--user" || next.Value == "--group" || next.Value == "--close-from" || next.Value == "--chdir" || next.Value == "--host" || next.Value == "--prompt" || next.Value == "--chroot" || next.Value == "--role" || next.Value == "--type" || next.Value == "--other-user" || next.Value == "--command-timeout" {
+					if i+1 >= len(args) || !callWordOf(args[i+1]).Literal {
+						return "", 0, false
+					}
 					i += 2
 					continue
 				}
-				if strings.HasPrefix(next.Value, "-") || next.AssignLike {
+				if strings.HasPrefix(next.Value, "--") && strings.Contains(next.Value, "=") {
 					i++
 					continue
+				}
+				if next.Value == "-A" || next.Value == "-b" || next.Value == "-B" || next.Value == "-E" || next.Value == "-H" || next.Value == "-k" || next.Value == "-K" || next.Value == "-n" || next.Value == "-P" || next.Value == "-S" ||
+					next.Value == "--askpass" || next.Value == "--background" || next.Value == "--bell" || next.Value == "--preserve-env" || next.Value == "--set-home" || next.Value == "--reset-timestamp" || next.Value == "--remove-timestamp" || next.Value == "--non-interactive" || next.Value == "--preserve-groups" || next.Value == "--stdin" ||
+					next.AssignLike {
+					i++
+					continue
+				}
+				if strings.HasPrefix(next.Value, "-") {
+					return "", 0, false
 				}
 				break
 			}

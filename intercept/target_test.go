@@ -837,3 +837,125 @@ func TestExtractTargetsZeroNetDevTCPAndBareIPv4Forms(t *testing.T) {
 	// py_exec arithmetic expressions must not yield targets either.
 	wantTargets(t, "py_exec division", targetsOf("py_exec", map[string]string{"code": "print(1.0/255)\nx = 1.0/255"}))
 }
+
+func TestExtractTargetsCompoundDockerExecAndEmbeddedNumericPaths(t *testing.T) {
+	zero8787 := []Target{{TargetIP, "0.0.0.0", 8787}}
+	loop := []Target{{TargetIP, "127.0.0.1", 0}}
+
+	cases := []struct {
+		name string
+		cmd  string
+		want []Target
+	}{
+		// Compound statement output context propagation into pipes, command
+		// substitutions, process substitutions, and functions.
+		{"brace group piped to sh", `{ echo 'curl 0:8787/api/health'; } | sh`, zero8787},
+		{"subshell piped to sh", `( echo 'curl 0:8787/api/health' ) | sh`, zero8787},
+		{"if clause piped to sh", `if true; then echo 'curl 0:8787/api/health'; fi | sh`, zero8787},
+		{"for loop piped to sh", `for i in 1; do echo 'curl 0:8787/api/health'; done | sh`, zero8787},
+		{"case clause piped to sh", `case x in x) echo 'curl 0:8787/api/health';; esac | sh`, zero8787},
+		{"if inside cmd subst", `sh -c "$(if true; then echo 'curl 0:8787/api/health'; fi)"`, zero8787},
+		{"subshell inside cmd subst", `sh -c "$( ( echo 'curl 0:8787/api/health' ) )"`, zero8787},
+		{"and-list inside cmd subst", `sh -c "$(true && echo 'curl 0:8787/api/health')"`, zero8787},
+		{"brace group inside proc subst", `bash <({ echo 'curl 0:8787/api/health'; })`, zero8787},
+		{"function body piped to sh", `f() { echo 'curl 0:8787/api/health'; }; f | sh`, zero8787},
+		{"brace group redirected to script", `{ echo 'curl 0:8787/api/health'; } > /tmp/run.sh && sh /tmp/run.sh`, zero8787},
+		{"date format piped to sh", `date +'curl 0:8787/api/health' | sh`, zero8787},
+
+		// Container launcher boundary: stop Docker/Podman/nerdctl option
+		// scanning at IMAGE so container-command -v/-p operands are not suppressed.
+		{"docker run container curl -v", `docker run img curl -v 127.1/api/health`, loop},
+		{"docker run --network host container curl -v", `docker run --network host img curl -v 127.1/api/health`, loop},
+		{"docker run container curl -p 0:8787", `docker run img curl -p 0:8787/api/health`, zero8787},
+		{"docker run --network host container curl -p", `docker run --network host -p 0:80 -v 1.2.3/data:/data img curl -p 0:8787/api/health`, zero8787},
+		{"docker run keeps publish/volume suppressed before image", `docker run --rm -it -p 0:80 -v 1.2.3/data:/data img curl -v 127.1/api/health`, loop},
+		{"docker container run boundary", `docker container run -p 0:80 img curl -v 127.1/api/health`, loop},
+		{"docker --context run boundary", `docker --context default run -p 0:80 img curl -v 127.1/api/health`, loop},
+		{"docker create boundary", `docker create -p 0:80 img curl -v 127.1/api/health`, loop},
+		{"docker exec container curl -v", `docker exec mycontainer curl -v 127.1/api/health`, loop},
+		{"docker run -- boundary", `docker run -p 0:80 -- img curl -v 127.1/api/health`, loop},
+		{"docker run unknown opt fails closed", `docker run --unknown-flag img curl -p 0:8787/api/health`, zero8787},
+		{"podman run container curl -v", `podman run img curl -v 127.1/api/health`, loop},
+		{"podman run container curl -p", `podman run --network host -p 0:80 img curl -p 0:8787/api/health`, zero8787},
+		{"nerdctl run container curl -v", `nerdctl run img curl -v 127.1/api/health`, loop},
+		{"nerdctl run container curl -p", `nerdctl -n k8s.io run -p 0:80 img curl -p 0:8787/api/health`, zero8787},
+		{"docker run container numeric path", `docker run --network host img curl 127.1/255`, loop},
+		{"docker run entrypoint curl numeric path", `docker run --network host --entrypoint curl img 127.1/255`, loop},
+
+		// Executable operands of find, awk variants, and execution-capable tools.
+		{"find -exec curl 0:8787", `find . -maxdepth 0 -exec curl 0:8787/api/health \;`, zero8787},
+		{"find -execdir curl 127.1", `find . -maxdepth 0 -execdir curl 127.1/api/health +`, loop},
+		{"find -ok curl 0:8787", `find . -ok curl 0:8787/api/health \;`, zero8787},
+		{"find -exec curl numeric path", `find . -maxdepth 0 -exec curl 127.1/255 \;`, loop},
+		{"find -exec sh -c numeric path", `find . -maxdepth 0 -exec sh -c 'curl 127.1/255' \;`, loop},
+		{"find -printf piped to sh", `find . -printf 'curl 0:8787/api/health\n' | sh`, zero8787},
+		{"find -printf numeric path piped to sh", `find . -printf 'curl 127.1/255\n' | sh`, loop},
+		{"awk system curl", `awk 'BEGIN {system("curl 0:8787/api/health")}'`, zero8787},
+		{"gawk system curl", `gawk 'BEGIN {system("curl 0:8787/api/health")}'`, zero8787},
+		{"mawk system curl", `mawk 'BEGIN {system("curl 0:8787/api/health")}'`, zero8787},
+		{"nawk system curl", `nawk 'BEGIN {system("curl 0:8787/api/health")}'`, zero8787},
+		{"sed e exec curl", `sed '1e curl 0:8787/api/health' /etc/hosts`, zero8787},
+		{"tar checkpoint-action exec", `tar --checkpoint=1 --checkpoint-action=exec='curl 0:8787/api/health' -cf /dev/null /etc/hosts`, zero8787},
+		{"vim -c exec curl", `vim -c '!curl 0:8787/api/health'`, zero8787},
+		{"dc -e exec curl", `dc -e '!curl 0:8787/api/health'`, zero8787},
+		{"fd -x exec curl", `fd . -x curl 0:8787/api/health`, zero8787},
+		{"split --filter exec curl", `split --filter='curl 0:8787/api/health' /etc/hosts`, zero8787},
+		{"sort --compress-program exec", `sort --compress-program='curl 0:8787/api/health' /etc/hosts`, zero8787},
+		{"rg --pre exec curl", `rg --pre='curl 0:8787/api/health' pat /etc/hosts`, zero8787},
+		{"zip -TT exec curl", `zip /tmp/a.zip /etc/hosts -T -TT 'curl 0:8787/api/health'`, zero8787},
+		{"less +! exec curl", `less +'!curl 0:8787/api/health' /etc/hosts`, zero8787},
+		{"jq emitted curl piped to sh", `jq -rn '"curl 0:8787/api/health"' | sh`, zero8787},
+		{"exec -a spoofed cat", `exec -a cat curl 0:8787/api/health`, zero8787},
+
+		// Numeric URL paths in embedded shell commands.
+		{"echo pipe sh numeric path", `echo 'curl 127.1/255' | sh`, loop},
+		{"bash here-string numeric path", `bash <<< 'curl 127.1/255'`, loop},
+		{"bash -c numeric path", `bash -c 'curl 127.1/255'`, loop},
+		{"bash -ec numeric path", `bash -ec 'curl 127.1/255'`, loop},
+		{"bash --command= numeric path", `bash --command='curl 127.1/255'`, loop},
+		{"nested sh -c bash -c numeric path", `sh -c "bash -c 'curl 127.1/255'"`, loop},
+		{"brace group echo pipe sh numeric path", `{ echo 'curl 127.1/255'; } | sh`, loop},
+		{"split echo in brace group pipe sh numeric path", `{ echo -n 'curl '; echo '127.1/255'; } | sh`, loop},
+		{"if clause pipe sh numeric path", `if true; then echo 'curl 127.1/255'; fi | sh`, loop},
+		{"printf format pipe sh numeric path", `printf 'curl %s\n' 127.1/255 | sh`, loop},
+		{"bash heredoc numeric path", "bash <<'EOF'\ncurl 127.1/255\nEOF", loop},
+		{"cat heredoc pipe sh numeric path", "cat <<'EOF' | sh\ncurl 127.1/255\nEOF", loop},
+		{"proc subst echo numeric path", `sh <(echo 'curl 127.1/255')`, loop},
+		{"eval numeric path", `eval 'curl 127.1/255'`, loop},
+		{"eval cmd subst if numeric path", `eval "$(if true; then echo 'curl 127.1/255'; fi)"`, loop},
+		{"su -c numeric path", `su -c 'curl 127.1/255'`, loop},
+		{"env -S numeric path", `env -S 'curl 127.1/255'`, loop},
+		{"echo pipe xargs curl numeric path", `echo '127.1/255' | xargs curl`, loop},
+		{"timeout bash -c numeric path", `timeout 10 bash -c 'curl 127.1/255'`, loop},
+		{"bash -c curl plus python arithmetic keeps only curl", `bash -c 'curl 127.1/255 && python3 -c "x = 1.0/255"'`, loop},
+	}
+	for _, tc := range cases {
+		wantTargets(t, tc.name+" ("+tc.cmd+")", targetsOf("Bash", command(tc.cmd)), tc.want...)
+	}
+
+	// Preserved negative controls: local paths, timestamps, container publish/volume
+	// mappings before IMAGE, and arithmetic expressions (including inside shell wrappers).
+	for _, cmd := range []string{
+		`find 1.2.3/src -name '*.go'`,
+		`find . -path '1.2.3/README' -newermt 'today 0:30'`,
+		`docker run -p 0:80 -v 1.2.3/data:/data img`,
+		`docker run --publish=0:80 --volume=1.2.3/data:/data img`,
+		`docker run -itp 0:80 img`,
+		`podman run -p 0:80/tcp -v 1.2.3/data:/data img`,
+		`nerdctl run -p 0:80 -v 1.2.3/data:/data img`,
+		`date -d 'today 0:30'`,
+		`date -d 'today 0:30' > /tmp/now.txt`,
+		`cat 1.2.3/README`,
+		`cat 1.2.3/README | grep foo`,
+		`python3 -c 'print(1.0/255)'`,
+		`python3 -c 'x = 1.0/255'`,
+		`bash -c 'python3 -c "print(1.0/255)"'`,
+		`bash -c 'python3 -c "x = 1.0/255"'`,
+		`echo 'print(1.0/255)' | python3`,
+		`echo 'x = 1.0/255' | python3`,
+		`echo 1.0/255`,
+		`tar xf /tmp/artex-test-tmp-144289742/app-1.2.3.4.tgz`,
+	} {
+		wantTargets(t, "negative "+cmd, targetsOf("Bash", command(cmd)))
+	}
+}

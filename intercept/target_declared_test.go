@@ -208,3 +208,51 @@ func TestDecodeShellHex(t *testing.T) {
 		}
 	}
 }
+
+// End-to-end CheckTargets regression coverage for exact_ip block rules against
+// compound-grouped pipes, Docker/Podman/nerdctl container commands, executable
+// operands (find -exec, awk system), and numeric URL paths in embedded shells.
+func TestCheckTargetsBlocksCompoundDockerExecAndEmbeddedForms(t *testing.T) {
+	g := newGate(t)
+	g.store.rules = []db.AssetInterceptRule{
+		{Enabled: true, Kind: "exact_ip", Pattern: "0.0.0.0"},
+		{Enabled: true, Kind: "exact_ip", Pattern: "127.0.0.1"},
+	}
+	bashJSON := func(cmd string) string {
+		b, _ := json.Marshal(map[string]string{"command": cmd})
+		return string(b)
+	}
+	blockedCases := []struct {
+		name string
+		cmd  string
+		host string
+	}{
+		{"grouped echo pipe sh", `{ echo 'curl 0:8787/api/health'; } | sh`, "0.0.0.0"},
+		{"subshell echo pipe sh", `( echo 'curl 0:8787/api/health' ) | sh`, "0.0.0.0"},
+		{"conditional inside cmd subst", `sh -c "$(if true; then echo 'curl 0:8787/api/health'; fi)"`, "0.0.0.0"},
+		{"docker run container curl -v", `docker run --network host img curl -v 127.1/api/health`, "127.0.0.1"},
+		{"docker run container curl -p", `docker run --network host img curl -p 0:8787/api/health`, "0.0.0.0"},
+		{"podman run container curl -v", `podman run --network host img curl -v 127.1/api/health`, "127.0.0.1"},
+		{"nerdctl run container curl -p", `nerdctl run --network host img curl -p 0:8787/api/health`, "0.0.0.0"},
+		{"find -exec curl", `find . -maxdepth 0 -exec curl 0:8787/api/health \;`, "0.0.0.0"},
+		{"awk system curl", `awk 'BEGIN {system("curl 0:8787/api/health")}'`, "0.0.0.0"},
+		{"echo pipe sh numeric path", `echo 'curl 127.1/255' | sh`, "127.0.0.1"},
+		{"bash here-string numeric path", `bash <<< 'curl 127.1/255'`, "127.0.0.1"},
+		{"bash -c numeric path", `bash -c 'curl 127.1/255'`, "127.0.0.1"},
+	}
+	for _, tc := range blockedCases {
+		res := g.blocked(tc.name, TargetRuleBlocked, g.check("Bash", bashJSON(tc.cmd)))
+		if res.Host != tc.host {
+			t.Errorf("%s: blocked host = %q, want %q", tc.name, res.Host, tc.host)
+		}
+	}
+	for _, cmd := range []string{
+		`python3 -c 'print(1.0/255)'`,
+		`bash -c 'python3 -c "print(1.0/255)"'`,
+		`date -d 'today 0:30'`,
+		`docker run -p 0:80 -v 1.2.3/data:/data img`,
+		`find 1.2.3/src -name '*.go'`,
+	} {
+		g.passes("benign "+cmd, g.check("Bash", bashJSON(cmd)))
+	}
+}

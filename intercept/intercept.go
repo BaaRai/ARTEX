@@ -1222,13 +1222,16 @@ func shellCommandSubjects(toolName string, input []byte) (cmds []string, opaque 
 					combined.WriteByte(' ')
 				case "enter", "return":
 					combined.WriteByte('\n')
-				case "ctrl+c", "ctrl+d", "ctrl+z":
+				case "ctrl+c", "ctrl+z":
 					if combined.Len() > 0 && combined.String()[combined.Len()-1] != '\n' {
 						combined.WriteByte('\n')
 					}
 				case "ctrl+l", "pageup", "pagedown":
 					// Screen redraw/scroll keys do not edit command text.
 				default:
+					// Line-editing, navigation, and EOF/delete keys (including
+					// ctrl+d, which leaves a nonempty Readline buffer intact
+					// instead of separating commands) are opaque.
 					opaque = true
 				}
 			}

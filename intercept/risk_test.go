@@ -237,6 +237,26 @@ func TestEffectiveCommandAndScoreRiskShellSendAndExtraTool(t *testing.T) {
 			want:  "",
 		},
 		{
+			name:  "ctrl+c separates buffered command",
+			input: `{"text":"echo a","keys":["ctrl+c"],"paste":"id"}`,
+			want:  "echo a\nid",
+		},
+		{
+			name:  "ctrl+z separates buffered command",
+			input: `{"text":"echo a","keys":["ctrl+z"],"paste":"id"}`,
+			want:  "echo a\nid",
+		},
+		{
+			name:  "ctrl+d marks opaque instead of splitting command",
+			input: `{"text":"pri","keys":["ctrl+d"],"hex":["6e","74","66","20","50","52","4f","42","45","0a"]}`,
+			want:  opaqueTerminalDisplay,
+		},
+		{
+			name:  "ctrl+d alone marks opaque",
+			input: `{"keys":["ctrl+d"]}`,
+			want:  opaqueTerminalDisplay,
+		},
+		{
 			name:  "backspace key marks opaque",
 			input: `{"text":"sux","keys":["backspace"],"paste":"do id"}`,
 			want:  opaqueTerminalDisplay,
@@ -271,6 +291,10 @@ func TestEffectiveCommandAndScoreRiskShellSendAndExtraTool(t *testing.T) {
 	splitSudo := json.RawMessage(`{"text":"su","hex":["64","6f","20","69","64","0a"]}`)
 	if r := ScoreRisk("shell_send", splitSudo); r.Score != 50 || r.Level != "medium" || !slices.Equal(r.Reasons, []string{sig(privilege)}) {
 		t.Errorf("split shell_send sudo: got %+v, want medium (50, privilege)", r)
+	}
+	ctrlDSudo := json.RawMessage(`{"text":"su","keys":["ctrl+d"],"hex":["64","6f","20","69","64","0a"]}`)
+	if r := ScoreRisk("shell_send", ctrlDSudo); r.Score != 50 || r.Level != "medium" || !slices.Equal(r.Reasons, []string{sig(privilege)}) {
+		t.Errorf("shell_send ctrl+d joined sudo: got %+v, want medium (50, privilege)", r)
 	}
 
 	// ScoreRisk unwraps ExecuteExtraTool just like EffectiveCommand does.

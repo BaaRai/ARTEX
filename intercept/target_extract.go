@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -181,10 +182,16 @@ func declaredFields(input []byte) declaredInput {
 	return in
 }
 
+const (
+	maxEmbeddedCmdDepth = 4
+	maxEmbeddedCmdScans = 32
+)
+
 type targetList struct {
-	targets []Target
-	seen    map[Target]bool
-	urls    []string // the URLs that name a target, as written
+	targets       []Target
+	seen          map[Target]bool
+	urls          []string // the URLs that name a target, as written
+	embeddedScans int
 }
 
 func (l *targetList) add(t Target) {
@@ -491,6 +498,7 @@ func (l *targetList) scanWithDepth(s string, depth int, fromCommand bool) {
 	if canIPv4Forms {
 		var cmdCtx *cmdScanContext
 		cmdCtxBuilt := false
+		skippedNumericDenom := false
 		getCmdCtx := func() *cmdScanContext {
 			if !fromCommand {
 				return nil
@@ -547,6 +555,7 @@ func (l *targetList) scanWithDepth(s string, depth int, fromCommand bool) {
 						return false
 					}
 					if !isHex && isNumericDenominator(b, end) && !ctx.inURLClient(start, end) {
+						skippedNumericDenom = true
 						return false
 					}
 				} else if !isHex && isNumericDenominator(b, end) {
@@ -604,6 +613,30 @@ func (l *targetList) scanWithDepth(s string, depth int, fromCommand bool) {
 				pos = start + colon + 1
 			} else {
 				pos = end
+			}
+		}
+		// When a shorter IPv4/numeric-path token (e.g. 127.1/255) was skipped
+		// outside an outer URL-client span, inspect embedded shell command
+		// views (bash -c, bash <<<, echo '...' | sh, eval, etc.) so embedded
+		// URL clients retain numeric URL paths while arithmetic like
+		// print(1.0/255) stays excluded.
+		if fromCommand && skippedNumericDenom && cmdCtx != nil && len(cmdCtx.embeddedCmds) > 0 && depth < maxEmbeddedCmdDepth {
+			for _, sub := range cmdCtx.embeddedCmds {
+				if sub == s || l.embeddedScans >= maxEmbeddedCmdScans {
+					continue
+				}
+				l.embeddedScans++
+				subList := targetList{embeddedScans: l.embeddedScans}
+				subList.scanWithDepth(sub, depth+1, true)
+				l.embeddedScans = subList.embeddedScans
+				for _, t := range subList.targets {
+					l.add(t)
+				}
+				for _, u := range subList.urls {
+					if !slices.Contains(l.urls, u) {
+						l.urls = append(l.urls, u)
+					}
+				}
 			}
 		}
 	}
