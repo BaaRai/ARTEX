@@ -178,6 +178,15 @@ func parseMCPURL(raw string) (*url.URL, error) {
 	if originKey(u) == "" {
 		return nil, errors.New("mcp url must be an absolute http or https URL with a host")
 	}
+	// url.Parse accepts a numeric port outside 1..65535; left through, it
+	// only fails downstream, where the transport error echoes the full
+	// configured URL (query token included) for both HTTP and SSE.
+	if port := u.Port(); port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return nil, errors.New("mcp url port must be between 1 and 65535")
+		}
+	}
 	return u, nil
 }
 
@@ -346,7 +355,10 @@ func readSSEEndpoint(r *bufio.Reader, base *url.URL) (string, error) {
 			abs = base.ResolveReference(u)
 		}
 		if !sameOrigin(base, abs) {
-			return "", fmt.Errorf("mcp sse endpoint %q is not on the configured origin", abs.Redacted())
+			// Constant reason only: the advertised endpoint may carry a
+			// session token in its query, and Redacted() strips just the
+			// password.
+			return "", errors.New("mcp sse endpoint is not on the configured origin")
 		}
 		return abs.String(), nil
 	}
