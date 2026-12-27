@@ -53,6 +53,8 @@ func (c *nulCaptureConn) QueryContext(_ context.Context, query string, args []dr
 		return &nulCaptureRows{cols: []string{"evidence_version", "report_evidence_version"}, rows: [][]driver.Value{{int64(1), int64(1)}}}, nil
 	case strings.Contains(query, "COALESCE(MAX(position)+1,0)"):
 		return &nulCaptureRows{cols: []string{"pos"}, rows: [][]driver.Value{{int64(0)}}}, nil
+	case strings.Contains(query, "COALESCE(payload->>'summary','')"):
+		return &nulCaptureRows{cols: []string{"summary"}, rows: [][]driver.Value{{"ab"}}}, nil
 	default:
 		return &nulCaptureRows{cols: []string{"ok"}}, nil
 	}
@@ -159,5 +161,51 @@ func TestNulCleanAcrossNodeDreamerAndFindingWrites(t *testing.T) {
 	}
 	if foundFindingInserts != 1 {
 		t.Fatalf("expected 1 findings insert, got %d", foundFindingInserts)
+	}
+
+	// 4. Intent deduplication must use the cleaned summary ("a\x00b" matches existing "ab").
+	tx3, err := d.BeginTx(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dupWBs := []DreamerWriteback{{Kind: KindIntent, Payload: map[string]any{"summary": "a\x00b"}}}
+	dupIDs := make([]int64, len(dupWBs))
+	if err := insertDreamerWritebacks(context.Background(), tx3, 1, dupWBs, dupIDs); err != nil {
+		_ = tx3.Rollback()
+		t.Fatal(err)
+	}
+	_ = tx3.Commit()
+	if dupIDs[0] != 0 {
+		t.Fatalf("expected duplicate NUL-bearing intent to be skipped, got node ID %d", dupIDs[0])
+	}
+
+	// 5. addFindingTrafficTx must clean item.Ref.Note before binding insert.
+	beforeCalls := len(capConn.calls)
+	tx4, err := d.BeginTx(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap := TrafficEvidenceSnapshot{SourceTrafficID: "t1", Method: "GET", URL: "https://example.test/"}
+	snap.ID = TrafficSnapshotID(snap)
+	prep := []PreparedTrafficEvidence{{
+		Ref:      TrafficRef{TrafficID: "t1", Role: "supporting", Note: "n\x00ote"},
+		Snapshot: snap,
+	}}
+	if err := addFindingTrafficTx(context.Background(), tx4, 1, prep, nil); err != nil {
+		_ = tx4.Rollback()
+		t.Fatal(err)
+	}
+	_ = tx4.Commit()
+	foundBindingInsert := false
+	for _, call := range capConn.calls[beforeCalls:] {
+		if strings.Contains(call.query, "INSERT INTO finding_traffic_bindings") {
+			foundBindingInsert = true
+			if note, ok := call.args[3].(string); !ok || note != "note" {
+				t.Fatalf("finding_traffic_bindings note = %q, want %q", call.args[3], "note")
+			}
+		}
+	}
+	if !foundBindingInsert {
+		t.Fatal("expected finding_traffic_bindings insert")
 	}
 }
