@@ -3,6 +3,8 @@ package sandbox
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -657,7 +659,8 @@ func TestUpstreamProxySurvivesAPolicyReload(t *testing.T) {
 
 func TestParseUpstreamProxy(t *testing.T) {
 	for _, good := range []string{
-		"http://proxy.example:3128", " http://10.0.0.5:8080/ ", "socks5://203.0.113.7:1080", "HTTP://gost:3128",
+		"http://proxy.example:3128", " http://10.0.0.5:8080/ ", "https://proxy.example:8443", "HTTPS://u:p%40ss@proxy.example:8443",
+		"socks5://203.0.113.7:1080", "HTTP://gost:3128",
 		"http://user:p%40ss%2Fword@proxy.example:3128", "socks5://user@proxy.example:1080", "http://[2001:db8::7]:3128",
 	} {
 		if u, err := ParseUpstreamProxy(good); err != nil || u.Hostname() == "" {
@@ -667,7 +670,7 @@ func TestParseUpstreamProxy(t *testing.T) {
 	long := strings.Repeat("s3cr3t", 50)
 	for _, bad := range []string{
 		"proxy.example:3128", "203.0.113.7:3128", "//proxy.example:3128", "http:proxy.example:3128", "http://:3128",
-		"https://u:s3cr3t@proxy.example:3128", "socks5h://u:s3cr3t@proxy.example:1080", "socks4://proxy.example:1080",
+		"ftp://u:s3cr3t@proxy.example:3128", "socks5h://u:s3cr3t@proxy.example:1080", "socks4://proxy.example:1080",
 		"http://u:s3cr3t@proxy.example", "http://u:s3cr3t@proxy.example:", "http://u:s3cr3t@proxy.example:0",
 		"http://u:s3cr3t@proxy.example:65536", "http://u:s3cr3t@proxy.example:31x8",
 		"http://u:s3cr3t@proxy.example:3128/path", "http://u:s3cr3t@proxy.example:3128?q", "http://u:s3cr3t@proxy.example:3128?q=1",
@@ -843,5 +846,153 @@ func TestComposeEgressUpstreamProxy(t *testing.T) {
 				t.Errorf("%s: %s on %s = %q", file, EnvEgressUpstreamProxy, name, got)
 			}
 		}
+	}
+}
+
+// TestHealthReportsUpstreamProxyConfiguredWithoutLeakingURL verifies that
+// GET /v1/health reports whether ARTEX_EGRESS_UPSTREAM_PROXY is set (and
+// infrastructure never_cidrs) without ever exposing the proxy host, URL, or
+// credentials.
+func TestHealthReportsUpstreamProxyConfiguredWithoutLeakingURL(t *testing.T) {
+	const secretProxy = "https://opuser:s3cr3tpass@jump.corp.invalid:8443"
+	for _, tc := range []struct {
+		name      string
+		proxy     string
+		wantField bool
+	}{
+		{"configured", secretProxy, true},
+		{"unconfigured", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, _ := newFakeProxyDocker(t)
+			b.cfg.EgressUpstreamProxy = tc.proxy
+			rs, err := NewRunnerServer("tok-upstream-health", "test", b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodGet, "/v1/health", nil)
+			req.Header.Set("Authorization", "Bearer tok-upstream-health")
+			rec := httptest.NewRecorder()
+			rs.Handler().ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
+			}
+			raw := rec.Body.String()
+			for _, secret := range []string{"opuser", "s3cr3tpass", "jump.corp.invalid", "8443"} {
+				if strings.Contains(raw, secret) {
+					t.Fatalf("health response leaked %q: %s", secret, raw)
+				}
+			}
+			var got HealthResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.EgressUpstreamProxyConfigured != tc.wantField {
+				t.Fatalf("EgressUpstreamProxyConfigured = %v, want %v (body=%s)", got.EgressUpstreamProxyConfigured, tc.wantField, raw)
+			}
+			if !slices.Contains(got.NeverCIDRs, "172.18.0.0/16") || !slices.Contains(got.NeverCIDRs, "64:ff9b:1::/48") {
+				t.Fatalf("NeverCIDRs missing infrastructure/hard-deny prefixes: %v", got.NeverCIDRs)
+			}
+		})
+	}
+}
+
+// TestUpstreamProxyHTTPSVerifiesTLSByDefault verifies that https:// upstream
+// proxies establish TLS 1.2+ with certificate verification against system roots
+// by default (failing closed on untrusted certs without leaking credentials or
+// falling back to direct connections) and tunnel traffic when trusted.
+func TestUpstreamProxyHTTPSVerifiesTLSByDefault(t *testing.T) {
+	// Generate a self-signed certificate for 127.0.0.1 via httptest.
+	certSrc := httptest.NewTLSServer(nil)
+	leaf := certSrc.Certificate()
+	tlsCert := certSrc.TLS.Certificates[0]
+	certSrc.Close()
+
+	o := &operatorProxy{scheme: "http", auth: true}
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{tlsCert}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() { defer c.Close(); o.handle(c) }()
+		}
+	}()
+	proxyAddr := netip.MustParseAddrPort(ln.Addr().String())
+	echo := serveProxy(t, func(c net.Conn) { _, _ = io.Copy(c, c) }).String()
+	_, echoPort, _ := net.SplitHostPort(echo)
+
+	// 1. Default TLS config (system roots): untrusted self-signed cert fails closed.
+	polUntrusted, logUntrusted := captureTestPolicy(t)
+	polUntrusted.upstream = &upstreamProxy{
+		scheme:     "https",
+		serverName: "127.0.0.1",
+		user:       url.UserPassword(upstreamUser, upstreamPass),
+		addr:       proxyAddr,
+		timeout:    5 * time.Second,
+	}
+	polUntrusted.Dialer = func(_ context.Context, _, addr string) (net.Conn, error) {
+		t.Errorf("untrusted https proxy fell back to direct connection to %s", addr)
+		return nil, errors.New("direct dial forbidden")
+	}
+	pUntrusted := NewEgressProxy(polUntrusted)
+	code, body := wireStatus(t, serveWire(t, pUntrusted), "CONNECT allowed.example:"+echoPort+" HTTP/1.1\r\nHost: allowed.example:"+echoPort+"\r\n\r\n")
+	if code != http.StatusBadGateway || !strings.Contains(body, "failed the TLS handshake") {
+		t.Fatalf("untrusted https proxy: status=%d body=%q, want 502 TLS handshake failure", code, body)
+	}
+	rawLog, _ := os.ReadFile(logUntrusted)
+	for _, secret := range []string{upstreamUser, upstreamPass, proxyAddr.String()} {
+		if strings.Contains(body+string(rawLog), secret) {
+			t.Fatalf("untrusted https proxy error/log leaked %q", secret)
+		}
+	}
+
+	// 2. Trusted CA pool with wrong ServerName still fails closed (hostname verification).
+	pool := x509.NewCertPool()
+	pool.AddCert(leaf)
+	polWrongHost, _ := captureTestPolicy(t)
+	polWrongHost.upstream = &upstreamProxy{
+		scheme:     "https",
+		serverName: "wrong.example",
+		user:       url.UserPassword(upstreamUser, upstreamPass),
+		addr:       proxyAddr,
+		timeout:    5 * time.Second,
+		tlsConfig:  &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
+	}
+	polWrongHost.Dialer = func(_ context.Context, _, addr string) (net.Conn, error) {
+		t.Errorf("wrong-host https proxy fell back to direct connection to %s", addr)
+		return nil, errors.New("direct dial forbidden")
+	}
+	if _, _, err := polWrongHost.DialPinned(context.Background(), "allowed.example", int(netip.MustParseAddrPort(echo).Port()), "https-connect"); !errors.Is(err, errUpstreamProxy) {
+		t.Fatalf("wrong ServerName: err = %v, want errUpstreamProxy", err)
+	}
+
+	// 3. Trusted CA pool with matching ServerName tunnels traffic to the pinned address.
+	polTrusted, _ := captureTestPolicy(t)
+	polTrusted.upstream = &upstreamProxy{
+		scheme:     "https",
+		serverName: "127.0.0.1",
+		user:       url.UserPassword(upstreamUser, upstreamPass),
+		addr:       proxyAddr,
+		timeout:    5 * time.Second,
+		tlsConfig:  &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
+	}
+	polTrusted.Dialer = func(_ context.Context, _, addr string) (net.Conn, error) {
+		t.Errorf("trusted https proxy fell back to direct connection to %s", addr)
+		return nil, errors.New("direct dial forbidden")
+	}
+	pTrusted := NewEgressProxy(polTrusted)
+	tunnel, br, resp := connect(t, serveWire(t, pTrusted), echo)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("trusted https CONNECT: %s", resp.Status)
+	}
+	echoes(t, tunnel, br)
+	if _, got := o.asked(); !slices.Contains(got, echo) {
+		t.Fatalf("trusted https proxy asked targets = %v, want %s", got, echo)
 	}
 }

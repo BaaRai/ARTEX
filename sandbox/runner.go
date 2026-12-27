@@ -148,6 +148,16 @@ func (rs *RunnerServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 	if reporter, ok := rs.backend.(interface{ LandlockMode() string }); ok {
 		resp.LandlockMode = reporter.LandlockMode()
 	}
+	if reporter, ok := rs.backend.(interface{ EgressUpstreamProxyConfigured() bool }); ok {
+		resp.EgressUpstreamProxyConfigured = reporter.EgressUpstreamProxyConfigured()
+	}
+	if dockerOK {
+		if reporter, ok := rs.backend.(interface {
+			InfrastructureNeverCIDRs(context.Context) []string
+		}); ok {
+			resp.NeverCIDRs = reporter.InfrastructureNeverCIDRs(r.Context())
+		}
+	}
 	if !dockerOK {
 		writeRunnerJSON(w, http.StatusConflict, resp)
 		return

@@ -3,6 +3,8 @@ package sandbox
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
+	"sync"
 	"testing"
 )
 
@@ -13,27 +15,45 @@ func TestTaskBridgeHostIsolation(t *testing.T) {
 	for _, tc := range []struct {
 		name                                                                    string
 		internal, existing, conflict, unsupported, dualStack, isolated, wantErr bool
-		podman                                                                  bool
+		dropCreatedOptions                                                      bool
+		podman, allowUnisolatedPodman                                           bool
+		wantCreates                                                             int
+		wantDeletes                                                             int
 	}{
-		{name: "create", internal: true},
-		{name: "ordinary egress"},
-		{name: "reuse isolated", internal: true, existing: true, isolated: true},
-		{name: "legacy bridge", internal: true, existing: true, wantErr: true},
-		{name: "conflicting legacy bridge", internal: true, conflict: true, wantErr: true},
-		{name: "conflicting isolated bridge", internal: true, conflict: true, isolated: true},
-		{name: "unisolated IPv6 gateway", internal: true, existing: true, isolated: true, dualStack: true, wantErr: true},
-		{name: "unsupported daemon", internal: true, unsupported: true, wantErr: true},
+		{name: "create", internal: true, wantCreates: 1},
+		{name: "ordinary egress", wantCreates: 1},
+		{name: "reuse isolated", internal: true, existing: true, isolated: true, wantCreates: 0},
+		{name: "legacy bridge", internal: true, existing: true, wantErr: true, wantCreates: 0},
+		{name: "conflicting legacy bridge", internal: true, conflict: true, wantErr: true, wantCreates: 1},
+		{name: "conflicting isolated bridge", internal: true, conflict: true, isolated: true, wantCreates: 1},
+		{name: "unisolated IPv6 gateway", internal: true, existing: true, isolated: true, dualStack: true, wantErr: true, wantCreates: 0},
+		{name: "unsupported daemon", internal: true, unsupported: true, wantErr: true, wantCreates: 1},
+		// A daemon that returns 201 Created while silently dropping Docker's
+		// bridge isolation options must fail closed on the first exec and clean
+		// up the newly created unisolated network.
+		{name: "created_network_dropped_options_rejected", internal: true, dropCreatedOptions: true, wantErr: true, wantCreates: 1, wantDeletes: 1},
 		// Podman accepts-but-ignores Docker's com.docker.network.bridge.*
-		// options, so its networks always look like legacy bridges. The
-		// isolated-gateway check must not reject them (only driver+internal
-		// stay enforced there), and the create must not send the options.
-		{name: "podman create", internal: true, podman: true},
-		{name: "podman legacy-looking bridge", internal: true, existing: true, podman: true},
+		// options, so fail closed by default unless the operator explicitly
+		// opts in via AllowUnisolatedPodmanBridge.
+		{name: "podman_fails_closed_by_default", internal: true, podman: true, wantErr: true, wantCreates: 0},
+		{name: "podman_existing_fails_closed_by_default", internal: true, existing: true, podman: true, wantErr: true, wantCreates: 0},
+		{name: "podman_explicit_opt_in", internal: true, podman: true, allowUnisolatedPodman: true, wantCreates: 1},
+		{name: "podman_existing_explicit_opt_in", internal: true, existing: true, podman: true, allowUnisolatedPodman: true, wantCreates: 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
 			exists := tc.existing
+			createdInternal := tc.internal
+			createdLabels := map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: "fixture"}
+			createdOpts := map[string]string{}
+			if tc.isolated {
+				createdOpts[ipv4] = "isolated"
+				createdOpts[inhibit] = "true"
+			}
 			creates := 0
-			backend := newFakeDockerBackend(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			deletes := 0
+			cfg := DockerConfig{AllowUnisolatedPodmanBridge: tc.allowUnisolatedPodman}
+			backend := newFakeDockerBackendWithConfig(t, cfg, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == http.MethodGet && r.URL.Path == "/_ping" {
 					if tc.podman {
 						w.Header().Set("Libpod-Api-Version", "6.2.1")
@@ -41,23 +61,27 @@ func TestTaskBridgeHostIsolation(t *testing.T) {
 					w.Write([]byte("OK"))
 					return
 				}
+				mu.Lock()
+				defer mu.Unlock()
 				switch r.Method {
 				case http.MethodGet:
 					if !exists {
 						http.NotFound(w, r)
 						return
 					}
-					opts := map[string]string{}
-					if tc.isolated {
-						opts[ipv4] = "isolated"
-						opts[inhibit] = "true"
-					}
-					json.NewEncoder(w).Encode(map[string]any{"Driver": "bridge", "Internal": true, "EnableIPv6": tc.dualStack, "Options": opts, "Labels": map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: "fixture"}})
+					json.NewEncoder(w).Encode(map[string]any{
+						"Driver":     "bridge",
+						"Internal":   createdInternal,
+						"EnableIPv6": tc.dualStack,
+						"Options":    createdOpts,
+						"Labels":     createdLabels,
+					})
 				case http.MethodPost:
 					creates++
 					var spec struct {
 						Driver   string
 						Internal bool
+						Labels   map[string]string
 						Options  map[string]string
 					}
 					if err := json.NewDecoder(r.Body).Decode(&spec); err != nil {
@@ -84,7 +108,23 @@ func TestTaskBridgeHostIsolation(t *testing.T) {
 						http.Error(w, "unsupported option", http.StatusBadRequest)
 						return
 					}
+					exists = true
+					createdInternal = spec.Internal
+					createdLabels = spec.Labels
+					if tc.dropCreatedOptions {
+						createdOpts = map[string]string{}
+					} else {
+						createdOpts = spec.Options
+					}
 					w.WriteHeader(http.StatusCreated)
+				case http.MethodDelete:
+					if strings.HasPrefix(r.URL.Path, "/networks/") {
+						deletes++
+						exists = false
+						w.WriteHeader(http.StatusNoContent)
+						return
+					}
+					http.NotFound(w, r)
 				}
 			}))
 			taskID := "fixture"
@@ -95,8 +135,11 @@ func TestTaskBridgeHostIsolation(t *testing.T) {
 			if (err != nil) != tc.wantErr {
 				t.Errorf("want error %t, got %v", tc.wantErr, err)
 			}
-			if tc.existing && creates != 0 || !tc.existing && creates != 1 {
-				t.Errorf("unexpected create count %d", creates)
+			if creates != tc.wantCreates {
+				t.Errorf("unexpected create count %d, want %d", creates, tc.wantCreates)
+			}
+			if deletes != tc.wantDeletes {
+				t.Errorf("unexpected delete count %d, want %d", deletes, tc.wantDeletes)
 			}
 		})
 	}
