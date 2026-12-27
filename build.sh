@@ -254,31 +254,6 @@ build_target() {
   ok "Build complete: $output"
 }
 
-stage_checksums() (
-  if command -v sha256sum >/dev/null 2>&1; then
-    checksum=(sha256sum)
-  elif command -v shasum >/dev/null 2>&1; then
-    checksum=(shasum -a 256)
-  else
-    die "packaging requires sha256sum or shasum"
-  fi
-
-  cd "$ARTEX_PACKAGE_DIR"
-  [ ! -d SHA256SUMS ] || die "checksum path is a directory: $ARTEX_PACKAGE_DIR/SHA256SUMS"
-  stage="${package_stage##*/}"
-  # Keep checksums for other versions and targets. Hash replacements only
-  # from staging so a failed checksum command leaves the old release intact.
-  {
-    for archive in *.zip; do
-      [ -f "$archive" ] || continue
-      [ ! -f "$stage/$archive" ] || continue
-      "${checksum[@]}" "$archive"
-    done
-    cd "$stage"
-    for archive in *.zip; do "${checksum[@]}" "$archive"; done
-  } > "$stage/SHA256SUMS"
-)
-
 rollback_packages() {
   local artifact name failed=0
   for artifact in "${artifacts[@]}"; do
@@ -286,13 +261,13 @@ rollback_packages() {
     [ ! -e "$artifact" ] || continue
     name=${artifact##*/}
     if [ -e "$package_stage/previous/$name" ] || [ -L "$package_stage/previous/$name" ]; then
-      mv "$package_stage/previous/$name" "$ARTEX_PACKAGE_DIR/" || failed=1
+      mv -f "$package_stage/previous/$name" "$ARTEX_PACKAGE_DIR/" || failed=1
     else
       rm -f -- "$ARTEX_PACKAGE_DIR/$name" || failed=1
     fi
   done
   if [ "$failed" = 1 ]; then
-    warn "Rollback incomplete. Previous files retained in $package_stage/previous"
+    warn "Rollback incomplete. Recover files from $package_stage/previous before removing $package_stage"
     return 1
   fi
   rm -rf -- "$package_stage"
@@ -321,8 +296,18 @@ for target in "${targets[@]}"; do
 done
 
 if [ "$ARTEX_PACKAGE" = "1" ]; then
-  stage_checksums
-  artifacts=("$package_stage"/*.zip "$package_stage/SHA256SUMS")
+  if command -v sha256sum >/dev/null 2>&1; then
+    checksum=(sha256sum)
+  elif command -v shasum >/dev/null 2>&1; then
+    checksum=(shasum -a 256)
+  else
+    die "packaging requires sha256sum or shasum"
+  fi
+  [ ! -d "$ARTEX_PACKAGE_DIR/SHA256SUMS" ] || die "checksum path is a directory: $ARTEX_PACKAGE_DIR/SHA256SUMS"
+
+  manifest="$package_stage/SHA256SUMS"
+  : > "$manifest"
+  artifacts=("$package_stage"/*.zip "$manifest")
   mkdir "$package_stage/previous"
   for artifact in "${artifacts[@]}"; do
     dest="$ARTEX_PACKAGE_DIR/${artifact##*/}"
@@ -335,12 +320,18 @@ if [ "$ARTEX_PACKAGE" = "1" ]; then
 
   trap rollback_packages EXIT
   for artifact in "${artifacts[@]}"; do
-    mv "$artifact" "$ARTEX_PACKAGE_DIR/"
+    if [ "$artifact" = "$manifest" ]; then
+      # Hash the final paths, including aliases of replaced ZIPs. Publish
+      # the manifest last so checksum failures also roll back the archives.
+      (cd "$ARTEX_PACKAGE_DIR" && for archive in *.zip; do "${checksum[@]}" -- "$archive"; done) > "$manifest"
+    fi
+    mv -f "$artifact" "$ARTEX_PACKAGE_DIR/"
   done
   trap - EXIT
   rm -rf -- "$package_stage"
   for artifact in "${artifacts[@]}"; do
-    ok "Published: $ARTEX_PACKAGE_DIR/${artifact##*/}"
+    [ "$artifact" = "$manifest" ] || ok "Release archive: $ARTEX_PACKAGE_DIR/${artifact##*/}"
   done
+  ok "Checksum file: $ARTEX_PACKAGE_DIR/SHA256SUMS"
   info "Release packages generated in: $ARTEX_PACKAGE_DIR"
 fi
