@@ -3,7 +3,7 @@
 
 export type TaskStatus = "created" | "queued" | "running" | "paused" | "done" | "failed" | "timeout";
 export type EngineMode = "exploring" | "paused" | "stalled" | "idle";
-export type TaskMode = "goal" | "coverage";
+export type TaskMode = "goal" | "coverage" | "ctf";
 export type CoverageProfile = "web_api" | "auth_access" | "recon_surface" | "android_apk";
 
 export interface Task {
@@ -42,7 +42,7 @@ export interface Task {
   archive_blocked_by_task_id?: string; // live direct dependent that must be archived first
   company_ids?: number[]; // associated company scopes; current company assets join the task at creation
   coverage_enabled?: boolean; // asset coverage feature switch (fixed at creation, on by default); false = do not compute/show coverage
-  task_mode?: TaskMode | string; // "goal" (default) or "coverage" (Active-SLAM frontier mode)
+  task_mode?: TaskMode | string; // "goal" (default), "coverage" (Active-SLAM frontier mode) or "ctf" (isolated lab)
   coverage_profile?: string; // built-in coverage profile name when in coverage mode
   coverage_risk_classes?: string[]; // normalized risk classes tracked in coverage mode
   planning?: TaskPlanning; // planner recovery state; task detail only, absent without a planner_progress row
@@ -585,6 +585,9 @@ export interface Finding {
   finding_id?: string; // row id in the standalone findings table, the handle for status updates (may be missing for old in-task nodes)
   vulnclass: string;
   cwe?: string; // canonical CWE ID when vulnclass matches the embedded CWE catalog
+  cvss_vector?: string; // canonical CVSS v3.1 base vector; absent when unscored
+  cvss_score?: number; // derived from cvss_vector server-side; never stored or client-set
+  cvss_rating?: string; // qualitative rating derived from cvss_score (none|low|medium|high|critical)
   name?: string; // vulnerability name; display falls back to vulnclass when empty
   severity: Severity;
   status: FindingStatus;
@@ -766,7 +769,7 @@ export interface LLMAuditProfile {
 }
 
 export interface LLMTransition {
-  mode: "automatic" | "manual" | "exhausted";
+  mode: "automatic" | "manual" | "exhausted" | "stall_escalation";
   reason: string;
   previous?: LLMAuditProfile;
   next?: LLMAuditProfile;

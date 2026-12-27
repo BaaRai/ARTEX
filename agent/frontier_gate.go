@@ -804,7 +804,7 @@ func collectUnhealthyHostsForTask(p *Planner, taskID int64, ts *db.ExplorationSt
 // a subsequent check, it is marked stalled and no longer blocks termination.
 // Unprobed routes found after the last route epoch are never vetoed.
 func (p *Planner) evaluateFrontierCompletenessGate(
-	_ context.Context,
+	ctx context.Context,
 	taskID int64,
 	as *db.AssetStore,
 	ts *db.ExplorationStore,
@@ -813,7 +813,7 @@ func (p *Planner) evaluateFrontierCompletenessGate(
 	stacksAll []traffic.ProxyStack,
 	triggers []TriggerEvent,
 ) (*FrontierCompletenessVetoError, []FrontierBlindSpot) {
-	if p == nil || ts == nil {
+	if p == nil || ts == nil || ctfModeFrom(ctx) {
 		return nil, nil
 	}
 	stateKey := taskID
