@@ -335,6 +335,8 @@ func TestPyExecErrorsKeepTheInterpreter(t *testing.T) {
 			{"def broken(:", true, []string{"SyntaxError", "[exit code 1]"}},
 			{"import sys\nsys.exit()", false, []string{"(the code printed nothing)"}},
 			{"import sys\nsys.exit(3)", true, []string{"[exit code 3]"}},
+			{"import sys\nsys.exit(1 << 63)", true, []string{"[exit code 1]"}},
+			{"import sys\nsys.exit(-(1 << 63) - 1)", true, []string{"[exit code 1]"}},
 			{"raise SystemExit('no luck')", true, []string{"no luck", "[exit code 1]"}},
 			{"raise KeyboardInterrupt", true, []string{"KeyboardInterrupt", "[exit code 1]"}},
 		} {
