@@ -124,11 +124,11 @@ ON CONFLICT (key) DO NOTHING`, key, value)
 }
 
 // RotatePassword stores hash as the password of the local user userID,
-// increments the monotonic password version and revokes every session of the
-// user, in one transaction. A failure leaves all of it unchanged. The
-// returned version is the value new sessions must carry. ErrUserInvalid: no
-// such local user.
-func (d *DB) RotatePassword(userID int64, hash, versionKey string) (int64, error) {
+// increments the monotonic password version, revokes every session of the
+// user, and records legacyKey="1" to refuse no-jti tokens, all in one
+// transaction. A failure leaves all of it unchanged. The returned version is
+// the value new sessions must carry. ErrUserInvalid: no such local user.
+func (d *DB) RotatePassword(userID int64, hash, versionKey, legacyKey string) (int64, error) {
 	tx, err := d.Begin()
 	if err != nil {
 		return 0, err
@@ -150,6 +150,9 @@ func (d *DB) RotatePassword(userID int64, hash, versionKey string) (int64, error
 	if err := revokeSessionsOf(tx, userID); err != nil {
 		return 0, err
 	}
+	if err := refuseLegacyTokens(tx, legacyKey); err != nil {
+		return 0, err
+	}
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
@@ -158,14 +161,15 @@ func (d *DB) RotatePassword(userID int64, hash, versionKey string) (int64, error
 
 // InsertPassword sets the password of the local user username (any letter
 // case) only when it has none, and in the same transaction increments the
-// password version and revokes the user's sessions. The version is 1 on a new
+// password version, revokes the user's sessions, and records legacyKey="1" so
+// fresh installs permanently refuse no-jti tokens. The version is 1 on a new
 // install, or the stored version plus one when a version row is left from an
 // earlier password (its hash was removed, for example by hand to run the
 // first-time setup again). The version never goes back, so a token bound to an
 // earlier password, which may have no session row to revoke, is not accepted
 // again. inserted is false when the user already has a password; nothing is
 // written then. ErrUserInvalid: no such local user.
-func (d *DB) InsertPassword(username, hash, versionKey string) (version int64, inserted bool, err error) {
+func (d *DB) InsertPassword(username, hash, versionKey, legacyKey string) (version int64, inserted bool, err error) {
 	tx, err := d.Begin()
 	if err != nil {
 		return 0, false, err
@@ -193,6 +197,9 @@ WHERE lower(username)=lower($1) AND source='local' FOR UPDATE`, username).Scan(&
 		return 0, false, err
 	}
 	if err := revokeSessionsOf(tx, id); err != nil {
+		return 0, false, err
+	}
+	if err := refuseLegacyTokens(tx, legacyKey); err != nil {
 		return 0, false, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -251,13 +258,24 @@ WHERE lower(username)=lower($1) AND source='local' FOR UPDATE`, username, hash).
 			if err := revokeSessionsOf(tx, id); err != nil {
 				return false, err
 			}
-			if _, err := tx.Exec(`INSERT INTO settings(key, value) VALUES ($1, '1')
-ON CONFLICT (key) DO UPDATE SET value = '1', updated_at = now()`, legacyKey); err != nil {
+			if err := refuseLegacyTokens(tx, legacyKey); err != nil {
 				return false, err
 			}
 		}
 	}
 	return hash != "", tx.Commit()
+}
+
+// refuseLegacyTokens records legacyKey="1" inside tx when legacyKey is non-empty.
+func refuseLegacyTokens(tx *sql.Tx, legacyKey string) error {
+	if legacyKey == "" {
+		return nil
+	}
+	if _, err := tx.Exec(`INSERT INTO settings(key, value) VALUES ($1, '1')
+ON CONFLICT (key) DO UPDATE SET value = '1', updated_at = now()`, legacyKey); err != nil {
+		return fmt.Errorf("refuse legacy tokens: %w", err)
+	}
+	return nil
 }
 
 // bumpPasswordVersion increments the password version in tx, starting at 1,

@@ -222,6 +222,16 @@ func runPrincipalTable(t *testing.T, f *principalFixture) {
 		}
 	}
 
+	// Fresh installs refuse no-jti legacy tokens by default; explicitly enable
+	// a legacy policy on the fixture only for the legacy-token table case below,
+	// after verifying that a fresh PostgreSQL install refuses it out of the box.
+	if _, _, allowed := s.sessCache.legacyUser(); !allowed {
+		if w := getMe(s, "Bearer "+legacy); w.Code != 401 {
+			t.Errorf("fresh install legacy token: status %d body=%s, want 401", w.Code, w.Body.String())
+		}
+		s.sessCache.setLegacyUser(f.artex, false)
+	}
+
 	for _, c := range []struct {
 		name, tok string
 		user      *db.User
@@ -578,4 +588,125 @@ func TestStreamsNeedPrincipal(t *testing.T) {
 			t.Errorf("%s through requireAuth: status %d body=%s, want %d", c.name, w.Code, w.Body.String(), c.chain)
 		}
 	}
+}
+
+func TestPrincipalRejectsNoJTITokenAfterRestart(t *testing.T) {
+	t.Run("memory_refused_and_expired_cutoff", func(t *testing.T) {
+		f := memPrincipalFixture(t)
+		s := f.s
+		v := s.pwdVersion.Load()
+		now := time.Now().Truncate(time.Second)
+
+		// Forged no-jti token signed with jwtKey for ARTEX at the current pwd version.
+		forgedNoJTI := signed(t, s.jwtKey, claimsFor(artexUsername, "", v, now.Add(-time.Minute), now.Add(jwtTTL-time.Minute)))
+
+		// Once refused (fresh install or password rotation), no-jti tokens fail
+		// with errInvalidSession / HTTP 401 while jti-backed sessions work and
+		// are revocable via logout.
+		s.sessCache.refuseLegacy()
+		if _, err := s.principalForToken(t.Context(), forgedNoJTI); !errors.Is(err, errInvalidSession) {
+			t.Fatalf("principalForToken(no-jti after refusal) = %v, want errInvalidSession", err)
+		}
+		if w := getMe(s, "Bearer "+forgedNoJTI); w.Code != 401 {
+			t.Fatalf("GET /api/me(no-jti after refusal) = %d, want 401", w.Code)
+		}
+
+		// Even with an explicit upgrade cutoff, tokens issued at or after the
+		// cutoff are refused, and once jwtTTL passes after the cutoff all
+		// no-jti tokens are refused without reopening on restart.
+		cutoff := now.Add(-2 * time.Hour)
+		s.sessCache.setLegacyPolicy(f.artex, false, cutoff)
+		postCutoff := signed(t, s.jwtKey, claimsFor(artexUsername, "", v, cutoff.Add(time.Minute), cutoff.Add(jwtTTL)))
+		if _, err := s.principalForToken(t.Context(), postCutoff); !errors.Is(err, errInvalidSession) {
+			t.Fatalf("post-cutoff no-jti token accepted: %v", err)
+		}
+		expiredCutoff := now.Add(-jwtTTL - time.Minute)
+		s.sessCache.setLegacyPolicy(f.artex, false, expiredCutoff)
+		oldIat := expiredCutoff.Add(-time.Minute)
+		expiredWindowTok := signed(t, s.jwtKey, claimsFor(artexUsername, "", v, oldIat, now.Add(time.Hour)))
+		if _, err := s.principalForToken(t.Context(), expiredWindowTok); !errors.Is(err, errInvalidSession) {
+			t.Fatalf("no-jti token past cutoff+jwtTTL accepted: %v", err)
+		}
+
+		// Valid jti-backed session succeeds and returns 401 after logout.
+		s.sessCache.refuseLegacy()
+		validTok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), f.artex, v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if w := getMe(s, "Bearer "+validTok); w.Code != 200 {
+			t.Fatalf("GET /api/me(valid jti) = %d, want 200", w.Code)
+		}
+		if code := logoutStatus(s, validTok); code != 204 {
+			t.Fatalf("logout(valid jti) = %d, want 204", code)
+		}
+		if w := getMe(s, "Bearer "+validTok); w.Code != 401 {
+			t.Fatalf("GET /api/me(after logout) = %d, want 401", w.Code)
+		}
+	})
+
+	t.Run("postgres_fresh_install_and_restarts", func(t *testing.T) {
+		s, login := sessionTestServer(t)
+		v := s.pwdVersion.Load()
+		now := time.Now().Truncate(time.Second)
+		forged := signed(t, s.jwtKey, claimsFor(artexUsername, "", v, now.Add(-time.Minute), now.Add(jwtTTL-time.Minute)))
+
+		// Fresh install rejects no-jti token immediately.
+		if w := getMe(s, "Bearer "+forged); w.Code != 401 {
+			t.Fatalf("fresh install GET /api/me(no-jti) = %d, want 401", w.Code)
+		}
+
+		// Simulated process restart (new Server, advanced legacyIssuedBefore)
+		// without MovePasswordSetting still rejects no-jti tokens.
+		prevStart := legacyIssuedBefore
+		legacyIssuedBefore = now.Add(2 * time.Hour)
+		t.Cleanup(func() { legacyIssuedBefore = prevStart })
+
+		restarted := &Server{
+			m:              s.m,
+			jwtKey:         s.jwtKey,
+			authHashKey:    s.authHashKey,
+			authVersionKey: s.authVersionKey,
+		}
+		restarted.loadPasswordVersion()
+		forgedAfterRestart := signed(t, restarted.jwtKey, claimsFor(artexUsername, "", v, legacyIssuedBefore.Add(-time.Minute), legacyIssuedBefore.Add(jwtTTL-time.Minute)))
+		if _, err := restarted.principalForToken(t.Context(), forgedAfterRestart); !errors.Is(err, errInvalidSession) {
+			t.Fatalf("after restart principalForToken(no-jti) = %v, want errInvalidSession", err)
+		}
+		if w := getMe(restarted, "Bearer "+forgedAfterRestart); w.Code != 401 {
+			t.Fatalf("after restart GET /api/me(no-jti) = %d, want 401", w.Code)
+		}
+
+		// Even an existing initialized install whose legacy_tokens_refused was
+		// unset (e.g. upgraded from a prior release) refuses no-jti tokens on
+		// startup and persists the refusal flag.
+		if _, err := s.m.pg.Exec(`DELETE FROM settings WHERE key IN ($1, $2)`, s.legacyRefusedKey(), s.legacyCutoffKey()); err != nil {
+			t.Fatal(err)
+		}
+		upgraded := &Server{
+			m:              s.m,
+			jwtKey:         s.jwtKey,
+			authHashKey:    s.authHashKey,
+			authVersionKey: s.authVersionKey,
+		}
+		upgraded.loadPasswordVersion()
+		if w := getMe(upgraded, "Bearer "+forgedAfterRestart); w.Code != 401 {
+			t.Fatalf("upgraded initialized install GET /api/me(no-jti) = %d, want 401", w.Code)
+		}
+		if val, ok, err := s.m.pg.GetSetting(s.legacyRefusedKey()); err != nil || !ok || val != "1" {
+			t.Fatalf("expected legacyRefusedKey=1 persisted, got val=%q ok=%v err=%v", val, ok, err)
+		}
+
+		// Valid jti-backed session works across restarts and returns 401 after logout.
+		tok := login()
+		if w := getMe(upgraded, "Bearer "+tok); w.Code != 200 {
+			t.Fatalf("GET /api/me(valid jti) = %d, want 200", w.Code)
+		}
+		if code := logoutStatus(upgraded, tok); code != 204 {
+			t.Fatalf("POST /api/auth/logout(valid jti) = %d, want 204", code)
+		}
+		if w := getMe(upgraded, "Bearer "+tok); w.Code != 401 {
+			t.Fatalf("GET /api/me(after logout) = %d, want 401", w.Code)
+		}
+	})
 }

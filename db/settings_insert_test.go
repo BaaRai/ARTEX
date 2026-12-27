@@ -83,14 +83,17 @@ func TestRotatePasswordRollsBackHashWhenVersionCannotIncrement(t *testing.T) {
 	stamp := time.Now().UnixNano()
 	versionKey := fmt.Sprintf("test.rotate_version.%d", stamp)
 	freshKey := fmt.Sprintf("test.rotate_fresh.%d", stamp)
-	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM settings WHERE key=$1 OR key=$2`, versionKey, freshKey) })
+	legacyKey := fmt.Sprintf("test.rotate_legacy.%d", stamp)
+	t.Cleanup(func() {
+		_, _ = d.Exec(`DELETE FROM settings WHERE key IN ($1, $2, $3)`, versionKey, freshKey, legacyKey)
+	})
 	if _, err := d.SetUserPassword(u.ID, "old-hash"); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.SetSetting(versionKey, "not-a-number"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.RotatePassword(u.ID, "new-hash", versionKey); err == nil {
+	if _, err := d.RotatePassword(u.ID, "new-hash", versionKey, legacyKey); err == nil {
 		t.Fatal("increment of a non-numeric version should fail")
 	}
 	if got := userHash(t, d, u.ID); got != "old-hash" {
@@ -100,16 +103,22 @@ func TestRotatePasswordRollsBackHashWhenVersionCannotIncrement(t *testing.T) {
 	if err != nil || ver != "not-a-number" {
 		t.Fatalf("version=%q err=%v, want the previous value", ver, err)
 	}
+	if _, ok, err := d.GetSetting(legacyKey); err != nil || ok {
+		t.Fatalf("failed rotation must roll back legacyKey write: ok=%v err=%v", ok, err)
+	}
 
-	n, err := d.RotatePassword(u.ID, "new-hash", freshKey)
+	n, err := d.RotatePassword(u.ID, "new-hash", freshKey, legacyKey)
 	if err != nil || n != 1 || userHash(t, d, u.ID) != "new-hash" {
 		t.Fatalf("first rotation: version=%d err=%v, want 1 and the new hash", n, err)
 	}
-	n, err = d.RotatePassword(u.ID, "newer-hash", freshKey)
+	if v, ok, err := d.GetSetting(legacyKey); err != nil || !ok || v != "1" {
+		t.Fatalf("rotation must set legacyKey=1: val=%q ok=%v err=%v", v, ok, err)
+	}
+	n, err = d.RotatePassword(u.ID, "newer-hash", freshKey, legacyKey)
 	if err != nil || n != 2 {
 		t.Fatalf("second version=%d err=%v, want 2", n, err)
 	}
-	if _, err := d.RotatePassword(-1, "x", freshKey); !errors.Is(err, ErrUserInvalid) {
+	if _, err := d.RotatePassword(-1, "x", freshKey, legacyKey); !errors.Is(err, ErrUserInvalid) {
 		t.Errorf("RotatePassword of a missing user: %v, want ErrUserInvalid", err)
 	}
 }
@@ -128,7 +137,8 @@ func TestPasswordWritesRevokeUserSessions(t *testing.T) {
 	other := testPasswordUser(t, d, "Rotate-Other")
 	stamp := time.Now().UnixNano()
 	versionKey := fmt.Sprintf("test.revoke_version.%d", stamp)
-	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM settings WHERE key=$1`, versionKey) })
+	legacyKey := fmt.Sprintf("test.revoke_legacy.%d", stamp)
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM settings WHERE key IN ($1, $2)`, versionKey, legacyKey) })
 
 	newSession := func(userID int64, id string) {
 		t.Helper()
@@ -147,8 +157,11 @@ func TestPasswordWritesRevokeUserSessions(t *testing.T) {
 
 	newSession(u.ID, fmt.Sprintf("init-mine-%d", stamp))
 	newSession(other.ID, fmt.Sprintf("init-other-%d", stamp))
-	if _, inserted, err := d.InsertPassword(strings.ToLower(u.Username), "h1", versionKey); err != nil || !inserted {
+	if _, inserted, err := d.InsertPassword(strings.ToLower(u.Username), "h1", versionKey, legacyKey); err != nil || !inserted {
 		t.Fatalf("InsertPassword: inserted=%v err=%v", inserted, err)
+	}
+	if v, ok, err := d.GetSetting(legacyKey); err != nil || !ok || v != "1" {
+		t.Errorf("InsertPassword did not persist legacyKey=1: val=%q ok=%v err=%v", v, ok, err)
 	}
 	if userHash(t, d, u.ID) != "h1" || userHash(t, d, other.ID) != "" {
 		t.Error("InsertPassword did not set exactly the user's password")
@@ -159,7 +172,7 @@ func TestPasswordWritesRevokeUserSessions(t *testing.T) {
 
 	newSession(u.ID, fmt.Sprintf("rot-mine-%d", stamp))
 	newSession(other.ID, fmt.Sprintf("rot-other-%d", stamp))
-	if _, err := d.RotatePassword(u.ID, "h2", versionKey); err != nil {
+	if _, err := d.RotatePassword(u.ID, "h2", versionKey, legacyKey); err != nil {
 		t.Fatal(err)
 	}
 	if !revoked(fmt.Sprintf("rot-mine-%d", stamp)) || revoked(fmt.Sprintf("rot-other-%d", stamp)) {
@@ -178,32 +191,34 @@ func TestInsertPasswordKeepsVersionIncreasing(t *testing.T) {
 	t.Cleanup(func() { d.Close() })
 
 	u := testPasswordUser(t, d, "reinit")
-	versionKey := fmt.Sprintf("test.reinit_version.%d", time.Now().UnixNano())
-	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM settings WHERE key=$1`, versionKey) })
+	stamp := time.Now().UnixNano()
+	versionKey := fmt.Sprintf("test.reinit_version.%d", stamp)
+	legacyKey := fmt.Sprintf("test.reinit_legacy.%d", stamp)
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM settings WHERE key IN ($1, $2)`, versionKey, legacyKey) })
 
-	if v, inserted, err := d.InsertPassword(u.Username, "h1", versionKey); err != nil || !inserted || v != 1 {
+	if v, inserted, err := d.InsertPassword(u.Username, "h1", versionKey, legacyKey); err != nil || !inserted || v != 1 {
 		t.Fatalf("first InsertPassword = %d, %v, %v; want 1", v, inserted, err)
 	}
-	if v, err := d.RotatePassword(u.ID, "h2", versionKey); err != nil || v != 2 {
+	if v, err := d.RotatePassword(u.ID, "h2", versionKey, legacyKey); err != nil || v != 2 {
 		t.Fatalf("RotatePassword = %d, %v; want 2", v, err)
 	}
-	if _, inserted, err := d.InsertPassword(u.Username, "h3", versionKey); err != nil || inserted || userHash(t, d, u.ID) != "h2" {
+	if _, inserted, err := d.InsertPassword(u.Username, "h3", versionKey, legacyKey); err != nil || inserted || userHash(t, d, u.ID) != "h2" {
 		t.Fatalf("InsertPassword over a hash: inserted=%v err=%v; want false and the hash kept", inserted, err)
 	}
 	if _, err := d.SetUserPassword(u.ID, ""); err != nil {
 		t.Fatal(err)
 	}
-	if v, inserted, err := d.InsertPassword(u.Username, "h4", versionKey); err != nil || !inserted || v != 3 {
+	if v, inserted, err := d.InsertPassword(u.Username, "h4", versionKey, legacyKey); err != nil || !inserted || v != 3 {
 		t.Fatalf("InsertPassword after the hash was removed = %d, %v, %v; want 3", v, inserted, err)
 	}
-	if _, _, err := d.InsertPassword(u.Username+"-missing", "h5", versionKey); !errors.Is(err, ErrUserInvalid) {
+	if _, _, err := d.InsertPassword(u.Username+"-missing", "h5", versionKey, legacyKey); !errors.Is(err, ErrUserInvalid) {
 		t.Errorf("InsertPassword of a missing user: %v, want ErrUserInvalid", err)
 	}
 	// An empty hash is no password, as login and the status check read it.
 	if _, err := d.Exec(`UPDATE users SET password_hash='' WHERE id=$1`, u.ID); err != nil {
 		t.Fatal(err)
 	}
-	if v, inserted, err := d.InsertPassword(u.Username, "h6", versionKey); err != nil || !inserted || v != 4 || userHash(t, d, u.ID) != "h6" {
+	if v, inserted, err := d.InsertPassword(u.Username, "h6", versionKey, legacyKey); err != nil || !inserted || v != 4 || userHash(t, d, u.ID) != "h6" {
 		t.Fatalf("InsertPassword over an empty hash = %d, %v, %v; want 4, the hash set", v, inserted, err)
 	}
 }
@@ -217,15 +232,17 @@ func TestInsertPasswordOnlyOnce(t *testing.T) {
 	t.Cleanup(func() { d.Close() })
 
 	u := testPasswordUser(t, d, "once")
-	versionKey := fmt.Sprintf("test.once_version.%d", time.Now().UnixNano())
-	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM settings WHERE key=$1`, versionKey) })
+	stamp := time.Now().UnixNano()
+	versionKey := fmt.Sprintf("test.once_version.%d", stamp)
+	legacyKey := fmt.Sprintf("test.once_legacy.%d", stamp)
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM settings WHERE key IN ($1, $2)`, versionKey, legacyKey) })
 	var wg sync.WaitGroup
 	var inserted atomic.Int32
 	for i := range 8 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, ok, err := d.InsertPassword(u.Username, fmt.Sprintf("h%d", i), versionKey)
+			_, ok, err := d.InsertPassword(u.Username, fmt.Sprintf("h%d", i), versionKey, legacyKey)
 			if err != nil {
 				t.Error(err)
 			}

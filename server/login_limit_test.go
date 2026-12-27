@@ -323,3 +323,86 @@ func TestHealthHidesVersionWithoutToken(t *testing.T) {
 		t.Fatalf("valid token: body=%s want service and version", w.Body.String())
 	}
 }
+
+func TestLoginLimiterIPv6PrefixBucketing(t *testing.T) {
+	t.Run("direct_ipv6_same_64_shares_bucket", func(t *testing.T) {
+		clk := newFakeClock()
+		_, post := loginServer(t, clk)
+		for i := 1; i <= loginMaxAttempts; i++ {
+			remote := fmt.Sprintf("[2001:db8:1:2::%x]:40000", i)
+			if w := post(remote, "wrong-password", nil); w.Code != 401 {
+				t.Fatalf("attempt %d from %s: status=%d want 401", i, remote, w.Code)
+			}
+		}
+		// 11th distinct host inside the same /64 must be blocked even with the right password.
+		if w := post("[2001:db8:1:2::b]:40000", oldPassword, nil); w.Code != 429 {
+			t.Fatalf("11th address in same /64: status=%d want 429; body=%s", w.Code, w.Body.String())
+		}
+		// A distinct /64 prefix is unaffected.
+		if w := post("[2001:db8:1:3::1]:40000", oldPassword, nil); w.Code != 200 {
+			t.Fatalf("different /64: status=%d want 200; body=%s", w.Code, w.Body.String())
+		}
+	})
+
+	t.Run("trusted_proxy_xff_ipv6_same_64_shares_bucket", func(t *testing.T) {
+		clk := newFakeClock()
+		s, post := loginServer(t, clk)
+		s.trustedProxies = mustTrusted(t, "127.0.0.1/32")
+		const proxy = "127.0.0.1:50000"
+		for i := 1; i <= loginMaxAttempts; i++ {
+			xff := fmt.Sprintf("2001:db8:1:2::%x", i)
+			if w := post(proxy, "wrong-password", map[string]string{"X-Forwarded-For": xff}); w.Code != 401 {
+				t.Fatalf("attempt %d via XFF %s: status=%d want 401", i, xff, w.Code)
+			}
+		}
+		if w := post(proxy, oldPassword, map[string]string{"X-Forwarded-For": "2001:db8:1:2::b"}); w.Code != 429 {
+			t.Fatalf("11th XFF address in same /64: status=%d want 429", w.Code)
+		}
+		if w := post(proxy, oldPassword, map[string]string{"X-Forwarded-For": "2001:db8:1:3::1"}); w.Code != 200 {
+			t.Fatalf("different /64 via XFF: status=%d want 200", w.Code)
+		}
+	})
+
+	t.Run("ipv4_mapped_and_zoned_ipv6_normalization", func(t *testing.T) {
+		if got := loginBucketKey("::ffff:192.0.2.10"); got != "192.0.2.10" {
+			t.Fatalf("IPv4-mapped key = %q, want 192.0.2.10", got)
+		}
+		if got := loginBucketKey("fe80::1%eth0"); got != "fe80::/64" {
+			t.Fatalf("zoned IPv6 key = %q, want fe80::/64", got)
+		}
+		if got := loginBucketKey("fe80::beef%eth1"); got != "fe80::/64" {
+			t.Fatalf("zoned IPv6 key 2 = %q, want fe80::/64", got)
+		}
+	})
+}
+
+func TestLoginLimiterGlobalBudget(t *testing.T) {
+	clk := newFakeClock()
+	_, post := loginServer(t, clk)
+
+	// Distribute failed logins across distinct IPv6 /64 prefixes so no single
+	// prefix hits its per-bucket limit.
+	for i := 1; i <= loginGlobalMaxAttempts; i++ {
+		remote := fmt.Sprintf("[2001:db8:abcd:%x::1]:40000", i)
+		if w := post(remote, "wrong-password", nil); w.Code != 401 {
+			t.Fatalf("distributed attempt %d from %s: status=%d want 401", i, remote, w.Code)
+		}
+	}
+
+	// Next attempt from yet another /64 prefix triggers the global throttle
+	// with a short bounded retry delay.
+	w := post("[2001:db8:abcd:ffff::1]:40000", "wrong-password", nil)
+	if w.Code != 429 {
+		t.Fatalf("global budget exceeded: status=%d want 429; body=%s", w.Code, w.Body.String())
+	}
+	if got := w.Header().Get("Retry-After"); got != "1" {
+		t.Fatalf("global throttle Retry-After=%q want 1", got)
+	}
+
+	// Once one refill interval elapses, a legitimate login succeeds (slows
+	// rather than permanently locks out).
+	clk.advance(loginGlobalRefillCost)
+	if w := post("[2001:db8:abcd:fffe::1]:40000", oldPassword, nil); w.Code != 200 {
+		t.Fatalf("legitimate login after refill: status=%d want 200; body=%s", w.Code, w.Body.String())
+	}
+}

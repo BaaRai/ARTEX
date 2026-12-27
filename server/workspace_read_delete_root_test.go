@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -315,6 +316,78 @@ func TestWorkspaceDeniedPrefixSwapRefused(t *testing.T) {
 		}
 		if _, err := os.Stat(filepath.Join(archivesDir, "inner", "archive-victim.txt")); err != nil {
 			t.Fatalf("wsDelete removed archives data across a symlink swap: %v", err)
+		}
+	})
+}
+
+// swapPinnedDirToSymlink moves dir aside and replaces its path with a symlink
+// to target while a handler holds an open handle on dir. On Windows, open
+// directory handles prevent renaming the pinned directory itself, which already
+// blocks the swap at the OS level.
+func swapPinnedDirToSymlink(t *testing.T, dir, target string) func() {
+	t.Helper()
+	swapped := false
+	return func() {
+		if swapped {
+			return
+		}
+		swapped = true
+		moved := dir + ".moved"
+		if err := os.Rename(dir, moved); err != nil {
+			if runtime.GOOS == "windows" {
+				return
+			}
+			t.Errorf("rename %s -> %s: %v", dir, moved, err)
+			return
+		}
+		mustSymlink(t, target, dir)
+	}
+}
+
+// TestWsDeletePostVerifyParentSwapRefused verifies that swapping a verified
+// parent directory to a relative symlink pointing at traffic/_ca after parent
+// verification/pinning and immediately before removal cannot delete denied
+// platform files.
+func TestWsDeletePostVerifyParentSwapRefused(t *testing.T) {
+	t.Run("parent_swapped_to_traffic_ca_after_pin", func(t *testing.T) {
+		workDir := t.TempDir()
+		caFile := filepath.Join(workDir, "traffic", "_ca", "mitmproxy-ca.pem")
+		taskDir := filepath.Join(workDir, "tasks", "7", "main", "x")
+		taskFile := filepath.Join(taskDir, "mitmproxy-ca.pem")
+		mustWriteFile(t, caFile, "CA_PRIVATE_KEY")
+		mustWriteFile(t, taskFile, "TASK_COPY")
+
+		s := newTestWorkspaceServer(workDir)
+		wsBeforeDeleteRemoveHook = swapPinnedDirToSymlink(t, taskDir, filepath.Join("..", "..", "..", "traffic", "_ca"))
+		t.Cleanup(func() { wsBeforeDeleteRemoveHook = nil })
+
+		rr := wsDo(t, http.MethodDelete, "/api/workspace/delete?path="+url.QueryEscape("tasks/7/main/x/mitmproxy-ca.pem"), s.wsDelete)
+		_ = rr
+
+		got, err := os.ReadFile(caFile)
+		if err != nil || string(got) != "CA_PRIVATE_KEY" {
+			t.Fatalf("protected CA file damaged or deleted after post-pin parent swap: got=%q err=%v", got, err)
+		}
+	})
+
+	t.Run("ancestor_swapped_to_data_root_after_pin", func(t *testing.T) {
+		workDir := t.TempDir()
+		caFile := filepath.Join(workDir, "traffic", "_ca", "mitmproxy-ca.pem")
+		taskRoot := filepath.Join(workDir, "tasks", "7", "main", "x")
+		taskMirrored := filepath.Join(taskRoot, "traffic", "_ca", "mitmproxy-ca.pem")
+		mustWriteFile(t, caFile, "CA_PRIVATE_KEY")
+		mustWriteFile(t, taskMirrored, "TASK_MIRROR")
+
+		s := newTestWorkspaceServer(workDir)
+		wsBeforeDeleteRemoveHook = swapPinnedDirToSymlink(t, taskRoot, filepath.Join("..", "..", "..", ".."))
+		t.Cleanup(func() { wsBeforeDeleteRemoveHook = nil })
+
+		rr := wsDo(t, http.MethodDelete, "/api/workspace/delete?path="+url.QueryEscape("tasks/7/main/x/traffic/_ca/mitmproxy-ca.pem"), s.wsDelete)
+		_ = rr
+
+		got, err := os.ReadFile(caFile)
+		if err != nil || string(got) != "CA_PRIVATE_KEY" {
+			t.Fatalf("protected CA file damaged or deleted after ancestor swap to data root: got=%q err=%v", got, err)
 		}
 	})
 }

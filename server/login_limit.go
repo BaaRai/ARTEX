@@ -1,6 +1,7 @@
 package server
 
 import (
+	"container/heap"
 	"fmt"
 	"net"
 	"net/http"
@@ -11,61 +12,199 @@ import (
 	"time"
 )
 
-// Login attempts are limited per client IP, never per account: a per-account
+// Login attempts are limited per client bucket, never per account: a per-account
 // lockout would let anyone lock the admin out by failing on purpose.
 const (
-	loginMaxAttempts = 10               // attempts allowed per IP per window
-	loginWindow      = time.Minute      // the counting window
-	loginBaseBlock   = time.Minute      // length of the first block
-	loginMaxBlock    = 15 * time.Minute // cap on the block; an entry idle this long is dropped
-	loginSweepEvery  = time.Minute      // how often stale entries are swept
-	loginMaxEntries  = 10000            // hard cap on tracked IPs
+	loginMaxAttempts       = 10               // attempts allowed per client bucket per window
+	loginWindow            = time.Minute      // the counting window
+	loginBaseBlock         = time.Minute      // length of the first block
+	loginMaxBlock          = 15 * time.Minute // cap on the block; an entry idle this long is dropped
+	loginSweepEvery        = time.Minute      // how often stale entries are swept
+	loginMaxEntries        = 10000            // hard cap on tracked buckets
+	loginGlobalMaxAttempts = 60               // global attempt burst per window across all buckets
+	loginGlobalRefillCost  = loginWindow / loginGlobalMaxAttempts
 )
 
 type loginEntry struct {
+	key          string
 	attempts     int
 	windowStart  time.Time
 	blockedUntil time.Time
 	block        time.Duration // current block length; doubles on every new block or blocked attempt
 	lastSeen     time.Time
+	unblockedIdx int
+	inUnblocked  bool
+	blockedIdx   int
+	inBlocked    bool
 }
 
-// loginLimiter counts login attempts per IP. Past loginMaxAttempts in one
-// loginWindow the IP is blocked for loginBaseBlock; every attempt while blocked,
-// and every later block, doubles the block up to loginMaxBlock. State is in
-// memory only and swept of idle entries, so a restart clears it.
+type unblockedLoginHeap []*loginEntry
+
+func (h unblockedLoginHeap) Len() int           { return len(h) }
+func (h unblockedLoginHeap) Less(i, j int) bool { return h[i].lastSeen.Before(h[j].lastSeen) }
+func (h unblockedLoginHeap) Swap(i, j int) {
+	h[i], h[j] = h[j], h[i]
+	h[i].unblockedIdx = i
+	h[j].unblockedIdx = j
+}
+func (h *unblockedLoginHeap) Push(x any) {
+	e := x.(*loginEntry)
+	e.unblockedIdx = len(*h)
+	e.inUnblocked = true
+	*h = append(*h, e)
+}
+func (h *unblockedLoginHeap) Pop() any {
+	old := *h
+	n := len(old)
+	e := old[n-1]
+	old[n-1] = nil
+	e.unblockedIdx = -1
+	e.inUnblocked = false
+	*h = old[:n-1]
+	return e
+}
+
+type blockedLoginHeap []*loginEntry
+
+func (h blockedLoginHeap) Len() int           { return len(h) }
+func (h blockedLoginHeap) Less(i, j int) bool { return h[i].blockedUntil.Before(h[j].blockedUntil) }
+func (h blockedLoginHeap) Swap(i, j int) {
+	h[i], h[j] = h[j], h[i]
+	h[i].blockedIdx = i
+	h[j].blockedIdx = j
+}
+func (h *blockedLoginHeap) Push(x any) {
+	e := x.(*loginEntry)
+	e.blockedIdx = len(*h)
+	e.inBlocked = true
+	*h = append(*h, e)
+}
+func (h *blockedLoginHeap) Pop() any {
+	old := *h
+	n := len(old)
+	e := old[n-1]
+	old[n-1] = nil
+	e.blockedIdx = -1
+	e.inBlocked = false
+	*h = old[:n-1]
+	return e
+}
+
+// loginBucketKey maps a client IP to its rate-limit bucket key. IPv6 clients
+// are bucketed by /64 so rotating host bits within one allocation cannot
+// bypass the limit; IPv4-mapped IPv6 addresses are unmapped to IPv4 /32, and
+// IPv6 zones are stripped. Non-IP keys (such as token buckets) pass through.
+func loginBucketKey(ip string) string {
+	if strings.HasPrefix(ip, pwdLimitTokenPrefix) {
+		return ip
+	}
+	addr, err := netip.ParseAddr(strings.TrimSpace(ip))
+	if err != nil {
+		return ip
+	}
+	addr = addr.Unmap().WithZone("")
+	if addr.Is6() {
+		return netip.PrefixFrom(addr, 64).Masked().String()
+	}
+	return addr.String()
+}
+
+// loginLimiter counts login attempts per client bucket (IPv4 /32 or IPv6 /64)
+// and enforces a global token-bucket budget across all buckets. Past
+// loginMaxAttempts in one loginWindow the bucket is blocked for loginBaseBlock;
+// every attempt while blocked, and every later block, doubles the block up to
+// loginMaxBlock. When the global budget is exhausted, attempts receive a short
+// bounded wait so distributed guessing slows down without locking out
+// legitimate operators. State is in memory only and swept of idle entries, so
+// a restart clears it.
 type loginLimiter struct {
-	mu        sync.Mutex
-	now       func() time.Time
-	entries   map[string]*loginEntry
-	lastSweep time.Time
+	mu               sync.Mutex
+	now              func() time.Time
+	entries          map[string]*loginEntry
+	unblocked        unblockedLoginHeap
+	blocked          blockedLoginHeap
+	lastSweep        time.Time
+	globalBudget     time.Duration
+	globalLastRefill time.Time
 }
 
 func newLoginLimiter(now func() time.Time) *loginLimiter {
-	return &loginLimiter{now: now, entries: map[string]*loginEntry{}}
+	return &loginLimiter{
+		now:          now,
+		entries:      map[string]*loginEntry{},
+		globalBudget: loginWindow,
+	}
+}
+
+func (l *loginLimiter) refillGlobalLocked(now time.Time) {
+	if l.globalLastRefill.IsZero() {
+		l.globalLastRefill = now
+		return
+	}
+	if elapsed := now.Sub(l.globalLastRefill); elapsed > 0 {
+		l.globalBudget = min(l.globalBudget+elapsed, loginWindow)
+	}
+	l.globalLastRefill = now
+}
+
+func (l *loginLimiter) promoteExpiredBlocksLocked(now time.Time) {
+	for len(l.blocked) > 0 && !now.Before(l.blocked[0].blockedUntil) {
+		e := heap.Pop(&l.blocked).(*loginEntry)
+		if !e.inUnblocked {
+			heap.Push(&l.unblocked, e)
+		}
+	}
+}
+
+func (l *loginLimiter) setBlockedLocked(e *loginEntry) {
+	if e.inUnblocked {
+		heap.Remove(&l.unblocked, e.unblockedIdx)
+	}
+	if e.inBlocked {
+		heap.Fix(&l.blocked, e.blockedIdx)
+	} else {
+		heap.Push(&l.blocked, e)
+	}
+}
+
+func (l *loginLimiter) setUnblockedLocked(e *loginEntry) {
+	if e.inBlocked {
+		heap.Remove(&l.blocked, e.blockedIdx)
+	}
+	if e.inUnblocked {
+		heap.Fix(&l.unblocked, e.unblockedIdx)
+	} else {
+		heap.Push(&l.unblocked, e)
+	}
 }
 
 // allow records one attempt from ip. It returns 0 when the attempt may go on,
-// otherwise how long ip must wait.
+// otherwise how long the caller must wait.
 func (l *loginLimiter) allow(ip string) time.Duration {
+	key := loginBucketKey(ip)
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
 	l.sweep(now)
-	e := l.entries[ip]
+	e := l.entries[key]
 	if e == nil {
 		if len(l.entries) >= loginMaxEntries {
 			l.evictOldest()
 		}
-		e = &loginEntry{windowStart: now}
-		l.entries[ip] = e
+		e = &loginEntry{key: key, windowStart: now, lastSeen: now}
+		l.entries[key] = e
+		heap.Push(&l.unblocked, e)
+	} else if e.key == "" {
+		e.key = key
 	}
 	e.lastSeen = now
 	if now.Before(e.blockedUntil) {
 		e.block = min(2*e.block, loginMaxBlock)
 		e.blockedUntil = now.Add(e.block)
+		l.setBlockedLocked(e)
 		return e.block
 	}
+	l.setUnblockedLocked(e)
 	if now.Sub(e.windowStart) >= loginWindow {
 		e.attempts, e.windowStart = 0, now
 	}
@@ -77,18 +216,39 @@ func (l *loginLimiter) allow(ip string) time.Duration {
 		}
 		e.blockedUntil = now.Add(e.block)
 		e.attempts, e.windowStart = 0, now
+		l.setBlockedLocked(e)
 		return e.block
+	}
+	// Charge the global token bucket for client buckets (skipping token sub-keys
+	// so passwordChangeWait does not double-charge a single request).
+	if !strings.HasPrefix(key, pwdLimitTokenPrefix) {
+		l.refillGlobalLocked(now)
+		if l.globalBudget < loginGlobalRefillCost {
+			return loginGlobalRefillCost - l.globalBudget
+		}
+		l.globalBudget -= loginGlobalRefillCost
 	}
 	e.attempts++
 	return 0
 }
 
-// reset forgets ip, after a successful login. A blocked IP never reaches the
-// password check, so this only runs outside a block.
+// reset forgets ip, after a successful login. A blocked bucket never reaches
+// the password check, so this only runs outside a block.
 func (l *loginLimiter) reset(ip string) {
+	key := loginBucketKey(ip)
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	delete(l.entries, ip)
+	e := l.entries[key]
+	if e == nil {
+		return
+	}
+	if e.inUnblocked {
+		heap.Remove(&l.unblocked, e.unblockedIdx)
+	}
+	if e.inBlocked {
+		heap.Remove(&l.blocked, e.blockedIdx)
+	}
+	delete(l.entries, key)
 }
 
 // sweep drops entries idle for loginMaxBlock, at most once per loginSweepEvery.
@@ -99,8 +259,22 @@ func (l *loginLimiter) sweep(now time.Time) {
 		return
 	}
 	l.lastSweep = now
+	if len(l.unblocked)+len(l.blocked) == len(l.entries) {
+		l.promoteExpiredBlocksLocked(now)
+		for len(l.unblocked) > 0 && now.Sub(l.unblocked[0].lastSeen) >= loginMaxBlock {
+			e := heap.Pop(&l.unblocked).(*loginEntry)
+			delete(l.entries, e.key)
+		}
+		return
+	}
 	for ip, e := range l.entries {
 		if now.Sub(e.lastSeen) >= loginMaxBlock {
+			if e.inUnblocked {
+				heap.Remove(&l.unblocked, e.unblockedIdx)
+			}
+			if e.inBlocked {
+				heap.Remove(&l.blocked, e.blockedIdx)
+			}
 			delete(l.entries, ip)
 		}
 	}
@@ -112,6 +286,20 @@ func (l *loginLimiter) sweep(now time.Time) {
 // is the one that goes.
 func (l *loginLimiter) evictOldest() {
 	now := l.now()
+	if len(l.unblocked)+len(l.blocked) == len(l.entries) {
+		l.promoteExpiredBlocksLocked(now)
+		if len(l.unblocked) > 0 {
+			e := heap.Pop(&l.unblocked).(*loginEntry)
+			delete(l.entries, e.key)
+			return
+		}
+		if len(l.blocked) > 0 {
+			e := heap.Pop(&l.blocked).(*loginEntry)
+			delete(l.entries, e.key)
+			return
+		}
+		return
+	}
 	var oldest string
 	var at time.Time
 	found := false
@@ -132,6 +320,14 @@ func (l *loginLimiter) evictOldest() {
 		}
 	}
 	if oldest != "" {
+		if e := l.entries[oldest]; e != nil {
+			if e.inUnblocked {
+				heap.Remove(&l.unblocked, e.unblockedIdx)
+			}
+			if e.inBlocked {
+				heap.Remove(&l.blocked, e.blockedIdx)
+			}
+		}
 		delete(l.entries, oldest)
 	}
 }

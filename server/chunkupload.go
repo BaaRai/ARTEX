@@ -34,6 +34,13 @@ const (
 	defaultUploadSessionTTL       = time.Hour
 )
 
+// Optional test hooks for deterministic chunk-upload finalize TOCTOU tests
+// (always nil in production).
+var (
+	chunkBeforePinHook      func()
+	chunkBeforeFinalizeHook func()
+)
+
 type uploadReceipt struct {
 	completed bool
 	cancelled bool
@@ -449,10 +456,16 @@ func (s *Server) chunkUploadPut(w http.ResponseWriter, r *http.Request) {
 	// Unique per-attempt temp filename isolates overlapping retries for the same index.
 	attemptID := mgr.tmpSeq.Add(1)
 	sessDir := filepath.Join(uploadTempRootDir, uploadID)
-	tmpRel := filepath.Join(sessDir, fmt.Sprintf("chunk-%d-%d.tmp", index, attemptID))
-	partRel := filepath.Join(sessDir, fmt.Sprintf("chunk-%d.part", index))
+	stageRoot, err := openRootRealDir(root, sessDir, false, 0)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "failed to open upload staging directory: "+err.Error())
+		return
+	}
+	defer stageRoot.Close()
+	tmpName := fmt.Sprintf("chunk-%d-%d.tmp", index, attemptID)
+	partName := fmt.Sprintf("chunk-%d.part", index)
 
-	out, err := root.OpenFile(tmpRel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	out, err := stageRoot.OpenFile(tmpName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "failed to open chunk file: "+err.Error())
 		return
@@ -463,7 +476,7 @@ func (s *Server) chunkUploadPut(w http.ResponseWriter, r *http.Request) {
 	written, copyErr := io.Copy(io.MultiWriter(out, h), r.Body)
 	closeErr := out.Close()
 	if copyErr != nil {
-		_ = root.Remove(tmpRel)
+		_ = stageRoot.Remove(tmpName)
 		var maxErr *http.MaxBytesError
 		if errors.As(copyErr, &maxErr) {
 			writeErr(w, http.StatusRequestEntityTooLarge, "chunk exceeds expected size")
@@ -473,12 +486,12 @@ func (s *Server) chunkUploadPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if closeErr != nil {
-		_ = root.Remove(tmpRel)
+		_ = stageRoot.Remove(tmpName)
 		writeErr(w, http.StatusInternalServerError, "failed to close chunk file: "+closeErr.Error())
 		return
 	}
 	if written != expectedSize {
-		_ = root.Remove(tmpRel)
+		_ = stageRoot.Remove(tmpName)
 		writeErr(w, http.StatusBadRequest, fmt.Sprintf("chunk size mismatch: got %d bytes, expected %d", written, expectedSize))
 		return
 	}
@@ -492,14 +505,14 @@ func (s *Server) chunkUploadPut(w http.ResponseWriter, r *http.Request) {
 	if sess.cancelled || sess.completing || sess.completed {
 		sess.mu.Unlock()
 		sess.chunkMu.Unlock()
-		_ = root.Remove(tmpRel)
+		_ = stageRoot.Remove(tmpName)
 		writeErr(w, http.StatusConflict, "upload session is no longer active")
 		return
 	}
-	if err := root.Rename(tmpRel, partRel); err != nil {
+	if err := stageRoot.Rename(tmpName, partName); err != nil {
 		sess.mu.Unlock()
 		sess.chunkMu.Unlock()
-		_ = root.Remove(tmpRel)
+		_ = stageRoot.Remove(tmpName)
 		writeErr(w, http.StatusInternalServerError, "failed to commit chunk file: "+err.Error())
 		return
 	}
@@ -609,7 +622,17 @@ func (s *Server) chunkUploadComplete(w http.ResponseWriter, r *http.Request) {
 	sess.lastActivity = time.Now()
 	sess.mu.Unlock()
 
+	var stageRoot *os.Root
+	closeStageRoot := func() {
+		if stageRoot != nil {
+			_ = stageRoot.Close()
+			stageRoot = nil
+		}
+	}
+	defer closeStageRoot()
+
 	cleanupFailure := func() {
+		closeStageRoot()
 		sess.mu.Lock()
 		sess.cancelled = true
 		sess.mu.Unlock()
@@ -627,9 +650,14 @@ func (s *Server) chunkUploadComplete(w http.ResponseWriter, r *http.Request) {
 	defer root.Close()
 
 	sessDir := filepath.Join(uploadTempRootDir, uploadID)
-	assembledRel := filepath.Join(sessDir, "assembled")
+	stageRoot, err = openRootRealDir(root, sessDir, false, 0)
+	if err != nil {
+		cleanupFailure()
+		writeErr(w, http.StatusInternalServerError, "failed to open upload staging directory: "+err.Error())
+		return
+	}
 	// Use 0o644 inside the 0o700 staging dir so the process umask filters new file permissions.
-	assembled, err := root.OpenFile(assembledRel, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	assembled, err := stageRoot.OpenFile("assembled", os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
 	if err != nil {
 		cleanupFailure()
 		writeErr(w, http.StatusInternalServerError, "failed to create assembled file: "+err.Error())
@@ -639,8 +667,8 @@ func (s *Server) chunkUploadComplete(w http.ResponseWriter, r *http.Request) {
 	h := sha256.New()
 	var totalWritten int64
 	for i := 0; i < sess.totalChunks; i++ {
-		partRel := filepath.Join(sessDir, fmt.Sprintf("chunk-%d.part", i))
-		partFile, err := root.Open(partRel)
+		partName := fmt.Sprintf("chunk-%d.part", i)
+		partFile, err := stageRoot.Open(partName)
 		if err != nil {
 			_ = assembled.Close()
 			cleanupFailure()
@@ -693,35 +721,34 @@ func (s *Server) chunkUploadComplete(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		relUploads := filepath.Join(relBase, "uploads")
-		if err := ensureRootRealDir(root, relUploads, 0o755); err != nil {
-			cleanupFailure()
-			writeErr(w, http.StatusInternalServerError, "failed to create directory: "+err.Error())
-			return
+		if chunkBeforePinHook != nil {
+			chunkBeforePinHook()
 		}
 
 		mgr.placeMu.Lock()
-		var relDest, finalName string
+		var finalName string
+		uploadsRoot, pinErr := openRootRealDir(root, relUploads, true, 0o755)
+		if pinErr != nil {
+			mgr.placeMu.Unlock()
+			cleanupFailure()
+			writeErr(w, http.StatusInternalServerError, "failed to create directory: "+pinErr.Error())
+			return
+		}
+		if chunkBeforeFinalizeHook != nil {
+			chunkBeforeFinalizeHook()
+		}
 		for attempt := 0; attempt < 16; attempt++ {
-			relDest, finalName, err = uniqueRootUploadPath(root, relUploads, sess.filename)
+			_, finalName, err = uniqueRootUploadPath(uploadsRoot, ".", sess.filename)
 			if err != nil {
 				break
 			}
-			// Link atomically fails with os.ErrExist if relDest exists, preserving O_EXCL semantics.
-			err = root.Link(assembledRel, relDest)
-			if err == nil {
-				_ = root.Remove(assembledRel)
-				break
-			}
-			if errors.Is(err, os.ErrExist) {
-				continue
-			}
-			// Exclusive copy fallback when hardlinks are unsupported by the underlying filesystem.
-			err = exclusiveCopyInRoot(root, assembledRel, relDest, 0o644)
+			err = exclusiveCopyBetweenRoots(stageRoot, "assembled", uploadsRoot, finalName, 0o644)
 			if errors.Is(err, os.ErrExist) {
 				continue
 			}
 			break
 		}
+		_ = uploadsRoot.Close()
 		mgr.placeMu.Unlock()
 		if err != nil {
 			cleanupFailure()
@@ -732,6 +759,7 @@ func (s *Server) chunkUploadComplete(w http.ResponseWriter, r *http.Request) {
 		if sess.scope == "task" {
 			s.clearPausedSandboxSeen(sess.scopeID)
 		}
+		relDest := filepath.Join(relUploads, finalName)
 		abs := filepath.Join(s.m.dir, relDest)
 		payload := map[string]any{
 			"attachment": chatAttachment{
@@ -747,11 +775,17 @@ func (s *Server) chunkUploadComplete(w http.ResponseWriter, r *http.Request) {
 		sess.mu.Unlock()
 		mgr.saveReceipt(uploadID, uploadReceipt{completed: true, payload: payload, createdAt: time.Now()})
 		mgr.deleteSession(uploadID)
+		closeStageRoot()
 		_ = root.RemoveAll(sessDir)
 
 		writeJSON(w, http.StatusOK, payload)
 
 	case "workspace":
+		if !validSingleSegment(sess.filename) {
+			cleanupFailure()
+			writeErr(w, http.StatusBadRequest, "invalid filename")
+			return
+		}
 		wsRoot, err := os.OpenRoot(s.m.dir)
 		if err != nil {
 			cleanupFailure()
@@ -782,62 +816,27 @@ func (s *Server) chunkUploadComplete(w http.ResponseWriter, r *http.Request) {
 		if wsBeforeWriteHook != nil {
 			wsBeforeWriteHook()
 		}
-		if parent := filepath.Dir(destRel); parent != "." {
-			if err := verifyRootRealDir(wsRoot, parent); err != nil {
-				cleanupFailure()
-				writeErr(w, http.StatusInternalServerError, safeFSErr(err))
-				return
-			}
+		if chunkBeforePinHook != nil {
+			chunkBeforePinHook()
 		}
-
-		if existing, statErr := wsRoot.Lstat(destRel); statErr == nil {
-			if existing.Mode()&os.ModeSymlink != 0 {
-				cleanupFailure()
-				writeErr(w, http.StatusInternalServerError, safeFSErr(errPathEscape))
-				return
-			}
-			if existing.IsDir() {
-				cleanupFailure()
-				writeErr(w, http.StatusInternalServerError, safeFSErr(errWorkspaceTargetIsDir))
-				return
-			}
-			if !existing.Mode().IsRegular() {
-				cleanupFailure()
-				writeErr(w, http.StatusInternalServerError, "refusing to write a non-regular file")
-				return
-			}
-			if wsFileHasMultipleLinks(existing) {
-				cleanupFailure()
-				writeErr(w, http.StatusInternalServerError, safeFSErr(errWorkspaceMultipleLinks))
-				return
-			}
-			// Enforce file-level write permission check matching wsOpenWriteTarget.
-			wf, openErr := wsRoot.OpenFile(destRel, os.O_WRONLY, 0)
-			if openErr != nil {
-				cleanupFailure()
-				writeErr(w, http.StatusInternalServerError, safeFSErr(openErr))
-				return
-			}
-			_ = wf.Close()
-			if err := wsRoot.Chmod(assembledRel, existing.Mode().Perm()); err != nil {
-				cleanupFailure()
-				writeErr(w, http.StatusInternalServerError, safeFSErr(err))
-				return
-			}
-		} else if !errors.Is(statErr, os.ErrNotExist) {
+		parentRoot, err := openRootRealDir(wsRoot, dirRootRel, false, 0)
+		if err != nil {
 			cleanupFailure()
-			writeErr(w, http.StatusInternalServerError, safeFSErr(statErr))
+			writeErr(w, http.StatusInternalServerError, safeFSErr(err))
 			return
 		}
+		defer parentRoot.Close()
+		if wsBeforeWriteOpenHook != nil {
+			wsBeforeWriteOpenHook()
+		}
+		if chunkBeforeFinalizeHook != nil {
+			chunkBeforeFinalizeHook()
+		}
 
-		// Move assembled file from s.m.dir/.upload-tmp/<id>/assembled into wsRoot/destRel,
-		// falling back to wsOpenWriteTarget copy if the target is on another filesystem.
-		if err := wsRoot.Rename(assembledRel, destRel); err != nil {
-			if copyErr := copyAssembledToWorkspace(wsRoot, assembledRel, destRel); copyErr != nil {
-				cleanupFailure()
-				writeErr(w, http.StatusInternalServerError, safeFSErr(copyErr))
-				return
-			}
+		if copyErr := copyAssembledToWorkspace(stageRoot, "assembled", parentRoot, sess.filename); copyErr != nil {
+			cleanupFailure()
+			writeErr(w, http.StatusInternalServerError, safeFSErr(copyErr))
+			return
 		}
 
 		payload := map[string]any{
@@ -852,6 +851,7 @@ func (s *Server) chunkUploadComplete(w http.ResponseWriter, r *http.Request) {
 		sess.mu.Unlock()
 		mgr.saveReceipt(uploadID, uploadReceipt{completed: true, payload: payload, createdAt: time.Now()})
 		mgr.deleteSession(uploadID)
+		closeStageRoot()
 		_ = root.RemoveAll(sessDir)
 
 		writeJSON(w, http.StatusOK, payload)
@@ -894,48 +894,70 @@ func (s *Server) chunkUploadCancel(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"cancelled": true})
 }
 
-func copyAssembledToWorkspace(wsRoot *os.Root, assembledRel, destRel string) error {
-	src, err := wsRoot.Open(assembledRel)
+func copyAssembledToWorkspace(stageRoot *os.Root, assembledName string, parentRoot *os.Root, destName string) error {
+	src, err := stageRoot.Open(assembledName)
 	if err != nil {
 		return err
 	}
 	defer src.Close()
-	dst, err := wsOpenWriteTarget(wsRoot, destRel)
+	dst, created, err := wsOpenWriteTarget(parentRoot, destName)
 	if err != nil {
 		return err
+	}
+	var createdInfo os.FileInfo
+	if created {
+		createdInfo, _ = dst.Stat()
 	}
 	_, copyErr := io.Copy(dst, src)
 	closeErr := dst.Close()
 	if copyErr != nil {
+		if created {
+			removeIfSameFile(parentRoot, destName, createdInfo)
+		}
 		return copyErr
 	}
 	if closeErr != nil {
+		if created {
+			removeIfSameFile(parentRoot, destName, createdInfo)
+		}
 		return closeErr
 	}
-	_ = wsRoot.Remove(assembledRel)
+	_ = stageRoot.Remove(assembledName)
 	return nil
 }
 
-func exclusiveCopyInRoot(root *os.Root, srcRel, dstRel string, perm os.FileMode) error {
-	src, err := root.Open(srcRel)
+func exclusiveCopyBetweenRoots(srcRoot *os.Root, srcName string, dstRoot *os.Root, dstName string, perm os.FileMode) error {
+	if !validSingleSegment(srcName) || !validSingleSegment(dstName) {
+		return errPathEscape
+	}
+	src, err := srcRoot.Open(srcName)
 	if err != nil {
 		return err
 	}
 	defer src.Close()
-	dst, err := root.OpenFile(dstRel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	dst, err := dstRoot.OpenFile(dstName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
 	if err != nil {
 		return err
 	}
+	fi, statErr := dst.Stat()
+	if statErr != nil || !fi.Mode().IsRegular() || wsFileHasMultipleLinks(fi) {
+		_ = dst.Close()
+		removeIfSameFile(dstRoot, dstName, fi)
+		if statErr != nil {
+			return statErr
+		}
+		return fmt.Errorf("refusing to write a non-regular or multiply-linked file")
+	}
 	if _, err := io.Copy(dst, src); err != nil {
 		_ = dst.Close()
-		_ = root.Remove(dstRel)
+		removeIfSameFile(dstRoot, dstName, fi)
 		return err
 	}
 	if err := dst.Close(); err != nil {
-		_ = root.Remove(dstRel)
+		removeIfSameFile(dstRoot, dstName, fi)
 		return err
 	}
-	_ = root.Remove(srcRel)
+	_ = srcRoot.Remove(srcName)
 	return nil
 }
 

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/traffic"
 )
 
@@ -600,5 +601,174 @@ func TestTargetFingerprintFactAndWarningsTableDriven(t *testing.T) {
 				t.Fatalf("expected non-error Target fingerprint warning activity")
 			}
 		})
+	}
+}
+
+func TestFingerprintExtraProbesRespectPolicyUnit(t *testing.T) {
+	var mu sync.Mutex
+	hits := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		hits[r.URL.Path]++
+		mu.Unlock()
+		switch r.URL.Path {
+		case "/login":
+			if r.Method == http.MethodHead {
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		case "/signup":
+			w.WriteHeader(http.StatusOK)
+		case "/app":
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer srv.Close()
+
+	gate := func(_ context.Context, _ string, rawURL string, _ ...string) intercept.TargetResult {
+		if rawURL == srv.URL+"/login" || strings.Contains(rawURL, "/docs") {
+			return intercept.TargetResult{Code: intercept.TargetRuleBlocked, Reason: "blocked by URL rule"}
+		}
+		return intercept.TargetResult{}
+	}
+
+	probePaths, probeExists, probeSkipped := runFingerprintExtraProbes(context.Background(), srv.Client(), srv.URL, nil, gate)
+	mu.Lock()
+	defer mu.Unlock()
+	if hits["/login"] != 0 || hits["/docs"] != 0 {
+		t.Fatalf("blocked extra probes received traffic: hits=%v", hits)
+	}
+	if hits["/signup"] == 0 || hits["/app"] == 0 {
+		t.Fatalf("allowed extra probes were not executed: hits=%v", hits)
+	}
+	if _, ok := probePaths["/login"]; ok {
+		t.Fatalf("blocked /login must not appear in probePaths: %+v", probePaths)
+	}
+	if _, ok := probeExists["/docs"]; ok {
+		t.Fatalf("blocked /docs must not appear in probeExists: %+v", probeExists)
+	}
+	if probePaths["/signup"] != http.StatusOK || !probeExists["/signup"] {
+		t.Fatalf("/signup probe mismatch: paths=%+v exists=%+v", probePaths, probeExists)
+	}
+	if probePaths["/app"] != http.StatusNotFound || probeExists["/app"] {
+		t.Fatalf("/app probe mismatch: paths=%+v exists=%+v", probePaths, probeExists)
+	}
+	for _, blocked := range []string{"/login", "/docs"} {
+		if got := probeSkipped[blocked]; !strings.Contains(got, "skipped by policy") || !strings.Contains(got, intercept.TargetRuleBlocked) {
+			t.Fatalf("probeSkipped[%q] = %q, want skipped by policy (%s)", blocked, got, intercept.TargetRuleBlocked)
+		}
+	}
+	desc := formatFingerprintProbeDesc(probePaths, probeSkipped)
+	if !strings.Contains(desc, "/login:skipped by policy") || !strings.Contains(desc, "/docs:skipped by policy") || !strings.Contains(desc, "/signup:200") {
+		t.Fatalf("unexpected probe description: %q", desc)
+	}
+}
+
+func TestFingerprintExtraProbesRespectURLBlockRules(t *testing.T) {
+	t.Setenv("ARTEX_FINGERPRINT_PROBES", "1")
+	g := newGateServer(t)
+	on := true
+	task := g.newTask(t, db.TaskCreateOptions{TargetGate: &on})
+
+	var mu sync.Mutex
+	hits := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		hits[r.URL.Path]++
+		mu.Unlock()
+		switch r.URL.Path {
+		case "/":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"ok"}`))
+		case "/login":
+			if r.Method == http.MethodHead {
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		case "/signup":
+			w.WriteHeader(http.StatusNotFound)
+		case "/app":
+			w.WriteHeader(http.StatusNotFound)
+		case "/docs":
+			w.WriteHeader(http.StatusOK)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	_, port, err := net.SplitHostPort(srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := &countingResolver{answers: map[string][]string{"app.example.com": {"203.0.113.7"}}}
+	g.m.interceptor.SetResolver(res)
+	dialer := newRouteDialer(g)
+	dialer.route("203.0.113.7:"+port, srv.Listener.Addr().String())
+	key := "app.example.com:" + port
+	origin := "http://" + key
+	goal := origin + "/"
+
+	if r := intercept.GateRenderedURL(gatedCtx(task, 0), "target_fingerprint", goal); r.Code != intercept.TargetApprovalPending {
+		t.Fatalf("goal before approval: %+v", r)
+	}
+	id, _, _, ok := openTargetRequest(t, g.m.pg, task.ID, key)
+	if !ok {
+		t.Fatalf("no approval request for %s", key)
+	}
+	decide(t, g, id, "allowed")
+
+	exactRule, err := g.m.pg.CreateAssetInterceptRule("exact_url", origin+"/login", "block login probe", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = g.m.pg.DeleteAssetInterceptRule(exactRule.ID)
+		g.m.interceptor.Invalidate()
+	})
+	fuzzyRule, err := g.m.pg.CreateAssetInterceptRule("fuzzy_url", "/docs", "block docs probe", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = g.m.pg.DeleteAssetInterceptRule(fuzzyRule.ID)
+		g.m.interceptor.Invalidate()
+	})
+	g.m.interceptor.Invalidate()
+
+	fp, _, err := g.s.FingerprintTarget(t.Context(), task, goal)
+	if err != nil || fp == nil {
+		t.Fatalf("FingerprintTarget failed: fp=%+v err=%v", fp, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if hits["/"] != 1 {
+		t.Fatalf("root hits = %d, want 1", hits["/"])
+	}
+	if hits["/login"] != 0 || hits["/docs"] != 0 {
+		t.Fatalf("blocked URL rules bypassed by extra probes: hits=%v", hits)
+	}
+	if hits["/signup"] == 0 || hits["/app"] == 0 {
+		t.Fatalf("allowed extra probes were not requested: hits=%v", hits)
+	}
+	for _, blocked := range []string{"/login", "/docs"} {
+		if got := fp.ProbeSkipped[blocked]; !strings.Contains(got, "skipped by policy") || !strings.Contains(got, intercept.TargetRuleBlocked) {
+			t.Fatalf("fp.ProbeSkipped[%q] = %q, want skipped by policy (%s)", blocked, got, intercept.TargetRuleBlocked)
+		}
+		if _, exists := fp.ProbePaths[blocked]; exists {
+			t.Fatalf("blocked path %q unexpectedly recorded in ProbePaths: %+v", blocked, fp.ProbePaths)
+		}
+		if _, exists := fp.ProbeExists[blocked]; exists {
+			t.Fatalf("blocked path %q unexpectedly recorded in ProbeExists: %+v", blocked, fp.ProbeExists)
+		}
+	}
+	for _, w := range fp.Warnings {
+		if strings.Contains(w, "are all missing") {
+			t.Fatalf("policy-skipped probes must not trigger all-missing warning: %q", w)
+		}
 	}
 }

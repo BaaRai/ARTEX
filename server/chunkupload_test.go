@@ -324,9 +324,7 @@ func TestChunkUploadSecurityAndHardening(t *testing.T) {
 	if err := os.MkdirAll(symSess, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(outsideDir, filepath.Join(symSess, "uploads")); err != nil {
-		t.Fatal(err)
-	}
+	mustSymlink(t, outsideDir, filepath.Join(symSess, "uploads"))
 
 	s := &Server{m: &Manager{dir: workDir}}
 
@@ -513,4 +511,160 @@ func TestChunkUploadStartupOrphanReapAndContextCancel(t *testing.T) {
 	}
 
 	cancel()
+}
+
+func TestChunkUploadFinalizeParentSwapCannotReachDeniedSubtree(t *testing.T) {
+	payload := []byte("CHUNK_UPLOAD_PAYLOAD")
+
+	t.Run("chat_swap_before_finalize_pin", func(t *testing.T) {
+		workDir := t.TempDir()
+		caDir := filepath.Join(workDir, "traffic", "_ca")
+		if err := os.MkdirAll(caDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		s := &Server{m: &Manager{dir: workDir}}
+
+		code, initResp := initChunkSession(t, s, map[string]any{
+			"target":    "chat",
+			"scope":     "session",
+			"id":        "chunk-swap-pre",
+			"filename":  "evil.pem",
+			"totalSize": len(payload),
+			"chunkSize": len(payload),
+		})
+		if code != http.StatusOK {
+			t.Fatalf("init failed: %d %v", code, initResp)
+		}
+		uploadID := initResp["uploadId"].(string)
+		if rec := putChunkPart(s, uploadID, 0, payload); rec.Code != http.StatusOK {
+			t.Fatalf("put chunk failed: %d %s", rec.Code, rec.Body.String())
+		}
+
+		uploadsDir := filepath.Join(workDir, "sessions", "chunk-swap-pre", "uploads")
+		chunkBeforePinHook = swapDirToSymlink(t, uploadsDir, filepath.Join("..", "..", "..", "traffic", "_ca"))
+		t.Cleanup(func() { chunkBeforePinHook = nil })
+
+		code, compResp := completeChunkSession(t, s, uploadID)
+		if code == http.StatusOK {
+			t.Fatalf("chunk chat finalize succeeded across symlink swap: %d %v", code, compResp)
+		}
+		entries, err := os.ReadDir(caDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("chunk chat finalize wrote into denied traffic/_ca: %v", entries)
+		}
+	})
+
+	t.Run("chat_swap_after_finalize_pin", func(t *testing.T) {
+		workDir := t.TempDir()
+		caDir := filepath.Join(workDir, "traffic", "_ca")
+		if err := os.MkdirAll(caDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		s := &Server{m: &Manager{dir: workDir}}
+
+		code, initResp := initChunkSession(t, s, map[string]any{
+			"target":    "chat",
+			"scope":     "session",
+			"id":        "chunk-swap-post",
+			"filename":  "pinned.pem",
+			"totalSize": len(payload),
+			"chunkSize": len(payload),
+		})
+		if code != http.StatusOK {
+			t.Fatalf("init failed: %d %v", code, initResp)
+		}
+		uploadID := initResp["uploadId"].(string)
+		if rec := putChunkPart(s, uploadID, 0, payload); rec.Code != http.StatusOK {
+			t.Fatalf("put chunk failed: %d %s", rec.Code, rec.Body.String())
+		}
+
+		uploadsDir := filepath.Join(workDir, "sessions", "chunk-swap-post", "uploads")
+		chunkBeforeFinalizeHook = swapPinnedDirToSymlink(t, uploadsDir, filepath.Join("..", "..", "..", "traffic", "_ca"))
+		t.Cleanup(func() { chunkBeforeFinalizeHook = nil })
+
+		_, _ = completeChunkSession(t, s, uploadID)
+		entries, err := os.ReadDir(caDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("chunk chat finalize wrote into denied traffic/_ca after pin: %v", entries)
+		}
+	})
+
+	t.Run("workspace_swap_before_finalize_pin", func(t *testing.T) {
+		workDir := t.TempDir()
+		caFile := filepath.Join(workDir, "traffic", "_ca", "mitmproxy-ca.pem")
+		subDir := filepath.Join(workDir, "sub")
+		mustWriteFile(t, caFile, "REAL_CA_KEY")
+		if err := os.MkdirAll(subDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		s := newTestWorkspaceServer(workDir)
+
+		code, initResp := initChunkSession(t, s, map[string]any{
+			"target":    "workspace",
+			"path":      "sub",
+			"filename":  "mitmproxy-ca.pem",
+			"totalSize": len(payload),
+			"chunkSize": len(payload),
+		})
+		if code != http.StatusOK {
+			t.Fatalf("init failed: %d %v", code, initResp)
+		}
+		uploadID := initResp["uploadId"].(string)
+		if rec := putChunkPart(s, uploadID, 0, payload); rec.Code != http.StatusOK {
+			t.Fatalf("put chunk failed: %d %s", rec.Code, rec.Body.String())
+		}
+
+		chunkBeforePinHook = swapDirToSymlink(t, subDir, filepath.Join("traffic", "_ca"))
+		t.Cleanup(func() { chunkBeforePinHook = nil })
+
+		code, compResp := completeChunkSession(t, s, uploadID)
+		if code == http.StatusOK {
+			t.Fatalf("chunk workspace finalize succeeded across symlink swap: %d %v", code, compResp)
+		}
+		got, err := os.ReadFile(caFile)
+		if err != nil || string(got) != "REAL_CA_KEY" {
+			t.Fatalf("protected CA file damaged across workspace chunk finalize swap: got=%q err=%v", got, err)
+		}
+	})
+
+	t.Run("workspace_swap_after_finalize_pin", func(t *testing.T) {
+		workDir := t.TempDir()
+		caFile := filepath.Join(workDir, "traffic", "_ca", "mitmproxy-ca.pem")
+		subDir := filepath.Join(workDir, "sub")
+		mustWriteFile(t, caFile, "REAL_CA_KEY")
+		if err := os.MkdirAll(subDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		s := newTestWorkspaceServer(workDir)
+
+		code, initResp := initChunkSession(t, s, map[string]any{
+			"target":    "workspace",
+			"path":      "sub",
+			"filename":  "mitmproxy-ca.pem",
+			"totalSize": len(payload),
+			"chunkSize": len(payload),
+		})
+		if code != http.StatusOK {
+			t.Fatalf("init failed: %d %v", code, initResp)
+		}
+		uploadID := initResp["uploadId"].(string)
+		if rec := putChunkPart(s, uploadID, 0, payload); rec.Code != http.StatusOK {
+			t.Fatalf("put chunk failed: %d %s", rec.Code, rec.Body.String())
+		}
+
+		chunkBeforeFinalizeHook = swapPinnedDirToSymlink(t, subDir, filepath.Join("traffic", "_ca"))
+		t.Cleanup(func() { chunkBeforeFinalizeHook = nil })
+
+		_, _ = completeChunkSession(t, s, uploadID)
+		got, err := os.ReadFile(caFile)
+		if err != nil || string(got) != "REAL_CA_KEY" {
+			t.Fatalf("protected CA file damaged across post-pin workspace chunk finalize swap: got=%q err=%v", got, err)
+		}
+	})
 }
