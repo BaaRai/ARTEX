@@ -2769,8 +2769,12 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     if (decidedBy && !["human", "rule", "model", "system", "turbo"].includes(decidedBy))
       throw new Error("invalid decided_by");
     const filtered = mockInterceptHistory.filter((row) => {
-      const source =
-        row.decision_source || (row.rule_id ? "rule" : row.reason?.startsWith("[model]") ? "model" : "unknown");
+      let source = row.decision_source ?? "";
+      if (!source) {
+        if (row.rule_id) source = "rule";
+        else if (row.reason?.startsWith("[model]")) source = "model";
+        else source = "unknown";
+      }
       return (
         (seg[1] !== "task" || row.task_id === decodeURIComponent(seg[2])) &&
         (!status || row.status === status) &&
