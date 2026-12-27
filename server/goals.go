@@ -748,7 +748,8 @@ func (s *Server) createGoals(ctx context.Context, t *Task, emit func(db.Activity
 // unless bound-profile fallback is on (as in poolForBinding); then it falls back
 // to what the role would use without the binding (the task chain head, else the
 // global profile). A task chain falls back to its next ready profile. ok is
-// false when there is no different provider to try. from and to name the
+// false when there is no different provider to try. The returned runtime stays on
+// the picked profile: when that one fails, the retry ends. from and to name the
 // profiles for the log and the task activity.
 func (s *Server) goalRefusalFallback(ctx context.Context, t *Task, current *taskLLMRuntime) (context.Context, *taskLLMRuntime, string, string, bool) {
 	if current == nil || t == nil {
@@ -763,10 +764,7 @@ func (s *Server) goalRefusalFallback(ctx context.Context, t *Task, current *task
 		if err != nil || sel.provider == nil {
 			return ctx, nil, "", "", false
 		}
-		toID := sel.profileID
-		if toID == 0 {
-			toID = sel.healthProfileID
-		}
+		toID := sel.sourceID
 		// A Pool has no health id of its own, and it does not fail over on a
 		// refusal: the request goes to its head.
 		if pool, ok := sel.provider.(*llmpool.Pool); ok {
@@ -775,6 +773,7 @@ func (s *Server) goalRefusalFallback(ctx context.Context, t *Task, current *task
 		if toID != 0 && toID == boundID {
 			return ctx, nil, "", "", false
 		}
+		fb.only = &toID
 		return ctx, fb, profileLabel(boundID), profileLabel(toID), true
 	}
 	taskNum, err := parseTaskID(t.ID)
@@ -791,7 +790,9 @@ func (s *Server) goalRefusalFallback(ctx context.Context, t *Task, current *task
 	}
 	for _, id := range pt.ReadyLLMProfileIDs {
 		if id != active {
-			return withLLMProfilePin(ctx, id), current, profileLabel(active), profileLabel(id), true
+			fb := *current
+			fb.only = &id
+			return withLLMProfilePin(ctx, id), &fb, profileLabel(active), profileLabel(id), true
 		}
 	}
 	return ctx, nil, "", "", false

@@ -61,6 +61,11 @@ type taskLLMRuntime struct {
 	// task chain or the global profile. The goal decomposer's refusal fallback
 	// uses it after the bound profile refused the request.
 	skipBinding bool
+	// only, set on the goal decomposer's refusal fallback, is the one profile its
+	// calls may go to (0 = environment configuration). The session carries that
+	// profile's streaming mode and output cap, and the next profile in line may be
+	// the one that refused, so the calls stop instead of failing over.
+	only *int64
 }
 
 // binding returns the role's agent-bound provider unless skipBinding is set.
@@ -171,6 +176,19 @@ type taskLLMSelection struct {
 	sourceID int64
 	// escalation is set when the selection comes from the run's stall escalation.
 	escalation *stallEscalation
+}
+
+// onlyOn returns the selection restricted to profile id: a failover pool is
+// replaced by its head, and any other profile is an error.
+func (sel taskLLMSelection) onlyOn(id int64) (taskLLMSelection, error) {
+	if pool, ok := sel.provider.(*llmpool.Pool); ok {
+		head := pool.Head()
+		sel.provider, sel.sourceID, sel.healthProfileID = head.Prov, head.ID, head.ID
+	}
+	if sel.sourceID != id {
+		return sel, fmt.Errorf("%s is no longer available for the retry after a refusal", profileLabel(id))
+	}
+	return sel, nil
 }
 
 // llmProfilePin carries a per-run chain-head override through the call stack
@@ -346,7 +364,13 @@ func parseTaskID(id string) (int64, error) {
 // health for providers that are not the failover Pool.
 func (r *taskLLMRuntime) streamHooks() taskLLMStreamHooks {
 	return taskLLMStreamHooks{
-		current: func(ctx context.Context) (taskLLMSelection, error) { return r.currentFor(ctx) },
+		current: func(ctx context.Context) (taskLLMSelection, error) {
+			sel, err := r.currentFor(ctx)
+			if err != nil || r.only == nil {
+				return sel, err
+			}
+			return sel.onlyOn(*r.only)
+		},
 		recordHealth: func(ctx context.Context, profileID int64, stream, committed bool, err error) {
 			if profileID == 0 || r.s == nil || r.s.llmHealth == nil {
 				return
@@ -363,6 +387,13 @@ func (r *taskLLMRuntime) streamHooks() taskLLMStreamHooks {
 			}
 			if pt, getErr := r.s.m.pg.GetTask(taskNum); getErr == nil && pt != nil {
 				r.s.syncTaskLLMState(pt)
+			}
+			if r.only != nil {
+				// Without a next profile the caller stops with the cause.
+				if transition.Advanced {
+					r.s.emitTaskLLMTransition(selection.task, transition, cause)
+				}
+				return db.TaskLLMTransition{PreviousProfileID: transition.PreviousProfileID, ChainExhausted: transition.ChainExhausted}, nil
 			}
 			return transition, nil
 		},
