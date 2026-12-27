@@ -225,7 +225,7 @@ func (d *DB) RetargetTask(ctx context.Context, taskID int64, oldHost, newBaseURL
 	}
 	cRows.Close()
 	for _, cu := range cUpds {
-		if _, err := tx.ExecContext(ctx, `UPDATE task_constraints SET text=$1 WHERE id=$2`, cu.text, cu.id); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE task_constraints SET text=$1, updated_at=now() WHERE id=$2`, cu.text, cu.id); err != nil {
 			return nil, err
 		}
 		res.ConstraintsUpdated++

@@ -14,13 +14,14 @@ type Constraint struct {
 	Text      string    `json:"text"`
 	Origin    string    `json:"origin,omitempty"` // goals | human | system
 	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"-"` // of the last change of its kind or its text
 }
 
 // ListConstraints returns this exploration's constraints, allow before deny, oldest
 // first within each group (stable render order for the prompt block + UI).
 func (s *ExplorationStore) ListConstraints() ([]Constraint, error) {
 	rows, err := s.db.Query(`
-SELECT id, kind, text, COALESCE(origin,''), created_at
+SELECT id, kind, text, COALESCE(origin,''), created_at, updated_at
 FROM task_constraints WHERE exploration_id=$1
 ORDER BY (kind='deny'), id`, s.expID)
 	if err != nil {
@@ -30,7 +31,7 @@ ORDER BY (kind='deny'), id`, s.expID)
 	var out []Constraint
 	for rows.Next() {
 		var c Constraint
-		if err := rows.Scan(&c.ID, &c.Kind, &c.Text, &c.Origin, &c.CreatedAt); err != nil {
+		if err := rows.Scan(&c.ID, &c.Kind, &c.Text, &c.Origin, &c.CreatedAt, &c.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, c)

@@ -1368,6 +1368,7 @@ func (t *ToolSet) raceHTTPTool() actool.CoreTool {
 				b.ExchangeID = id
 				res.ExchangeIDs = append(res.ExchangeIDs, id)
 			}
+			raceBatches.add(newRaceBatch(wireTaskID(ctx), reqs, res.Attempts))
 			res.Buckets = wire.BuildRaceBuckets(res.Attempts)
 			type attemptSummary struct {
 				Index          int    `json:"index"`
