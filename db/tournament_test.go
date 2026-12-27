@@ -1049,24 +1049,18 @@ func TestBranchReportedTracksProofAttributionEdges(t *testing.T) {
 		}
 	})
 
-	t.Run("CancelIntent reads branch_reported_findings and preserves higher-ID re-reported finding", func(t *testing.T) {
+	t.Run("CancelIntent reads nodes and edges in one snapshot and preserves higher-ID re-reported finding", func(t *testing.T) {
 		d, st := openBranchSQLDB(t, []branchSQLStep{
 			{match: "FOR UPDATE", cols: []string{"one"}, rows: [][]driver.Value{{int64(1)}}},
 			{
-				match: "branch_reported_findings",
-				cols:  []string{"id", "kind", "state", "origin", "reported"},
+				match: "UNION ALL",
+				cols:  []string{"row_kind", "id_a", "id_b", "col1", "state", "origin", "reported"},
 				rows: [][]driver.Value{
-					{int64(100), KindIntent, "done", OriginTournament, "[200]"},
-					{int64(200), KindFinding, "confirmed", "worker", ""},
-					{int64(201), KindFinding, "confirmed", "worker", ""},
-				},
-			},
-			{
-				match: "SELECT src_id, rel, dst_id FROM exploration_edges",
-				cols:  []string{"src_id", "rel", "dst_id"},
-				rows: [][]driver.Value{
-					{int64(100), RelYields, int64(200)},
-					{int64(100), RelYields, int64(201)},
+					{int64(0), int64(100), int64(0), KindIntent, "done", OriginTournament, "[200]"},
+					{int64(0), int64(200), int64(0), KindFinding, "confirmed", "worker", ""},
+					{int64(0), int64(201), int64(0), KindFinding, "confirmed", "worker", ""},
+					{int64(1), int64(100), int64(200), RelYields, "", "", ""},
+					{int64(1), int64(100), int64(201), RelYields, "", "", ""},
 				},
 			},
 			// Token rollup query for cancelled intent 100.
@@ -1086,10 +1080,13 @@ func TestBranchReportedTracksProofAttributionEdges(t *testing.T) {
 		if cleanup.Intents != 1 || cleanup.Findings != 1 {
 			t.Fatalf("cleanup = %+v, want 1 intent and 1 finding", cleanup)
 		}
-		if got := st.args[6]; !reflect.DeepEqual(got, []any{int64(201)}) {
+		if !strings.Contains(st.queries[1], "branch_reported_findings") || !strings.Contains(st.queries[1], "FROM exploration_edges") {
+			t.Fatalf("expected single snapshot query reading both nodes and edges, got: %s", st.queries[1])
+		}
+		if got := st.args[5]; !reflect.DeepEqual(got, []any{int64(201)}) {
 			t.Fatalf("deleted finding node_id = %v, want [201]", got)
 		}
-		deletedNodes := []int64{st.args[7][0].(int64), st.args[8][0].(int64)}
+		deletedNodes := []int64{st.args[6][0].(int64), st.args[7][0].(int64)}
 		slices.Sort(deletedNodes)
 		if !slices.Equal(deletedNodes, []int64{100, 201}) {
 			t.Fatalf("deleted exploration_nodes = %v, want [100 201]", deletedNodes)

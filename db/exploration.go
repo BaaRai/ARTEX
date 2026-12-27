@@ -679,64 +679,59 @@ func (s *ExplorationStore) CancelIntent(id int64) (IntentCleanup, error) {
 	}
 
 	// Load the whole graph's nodes (to decide protected) and edges (to compute
-	// downward reachability + the parent sets). The graph is small for real tasks.
+	// downward reachability + the parent sets) in one statement so both share a
+	// single PostgreSQL snapshot under READ COMMITTED; a concurrent
+	// BranchReported commit cannot expose a yields edge without its
+	// branch_reported_findings marker. The graph is small for real tasks.
 	kind := map[int64]string{}
 	protected := map[int64]bool{}
 	relation := map[int64]bool{}
 	reReported := map[[2]int64]bool{}
-	nrows, err := tx.Query(`SELECT id, kind, state, COALESCE(origin,''),
-		COALESCE(CASE WHEN kind='intent' AND origin='`+OriginTournament+`' AND jsonb_typeof(payload->'branch_reported_findings')='array'
-			THEN payload->>'branch_reported_findings' END, '')
-		FROM exploration_nodes WHERE exploration_id=$1`, s.expID)
-	if err != nil {
-		return out, err
-	}
-	for nrows.Next() {
-		var nid int64
-		var k, st, origin, reportedJSON string
-		if err := nrows.Scan(&nid, &k, &st, &origin, &reportedJSON); err != nil {
-			nrows.Close()
-			return out, err
-		}
-		kind[nid] = k
-		relation[nid] = k == KindFact && origin == "dreamer"
-		if k == KindGoal || (k == KindFact && st == StateOrigin) {
-			protected[nid] = true // goals and task root facts are never deleted with an intent
-		}
-		if reportedJSON != "" {
-			var fids []int64
-			if err := json.Unmarshal([]byte(reportedJSON), &fids); err == nil {
-				for _, fid := range fids {
-					reReported[[2]int64{nid, fid}] = true
-				}
-			}
-		}
-	}
-	nrows.Close()
-	if err := nrows.Err(); err != nil {
-		return out, err
-	}
-
 	parentsOf := map[int64][]int64{} // dst -> src of every edge pointing at it (any rel, including covers: members covered by a digest thus have a digest parent and are kept)
 	downOf := map[int64][]int64{}    // src -> downward neighbors along yields/derived_from
-	erows, err := tx.Query(`SELECT src_id, rel, dst_id FROM exploration_edges WHERE exploration_id=$1`, s.expID)
+	rows, err := tx.Query(`SELECT 0 AS row_kind, id, 0::bigint AS dst_id, kind, state, COALESCE(origin,''),
+		COALESCE(CASE WHEN kind='intent' AND origin='`+OriginTournament+`' AND jsonb_typeof(payload->'branch_reported_findings')='array'
+			THEN payload->>'branch_reported_findings' END, '')
+		FROM exploration_nodes WHERE exploration_id=$1
+		UNION ALL
+		SELECT 1 AS row_kind, src_id, dst_id, rel, '', '', ''
+		FROM exploration_edges WHERE exploration_id=$1`, s.expID)
 	if err != nil {
 		return out, err
 	}
-	for erows.Next() {
-		var src, dst int64
-		var rel string
-		if err := erows.Scan(&src, &rel, &dst); err != nil {
-			erows.Close()
+	for rows.Next() {
+		var rowKind int
+		var idA, idB int64
+		var col1, st, origin, reportedJSON string
+		if err := rows.Scan(&rowKind, &idA, &idB, &col1, &st, &origin, &reportedJSON); err != nil {
+			rows.Close()
 			return out, err
 		}
+		if rowKind == 0 {
+			nid, k := idA, col1
+			kind[nid] = k
+			relation[nid] = k == KindFact && origin == "dreamer"
+			if k == KindGoal || (k == KindFact && st == StateOrigin) {
+				protected[nid] = true // goals and task root facts are never deleted with an intent
+			}
+			if reportedJSON != "" {
+				var fids []int64
+				if err := json.Unmarshal([]byte(reportedJSON), &fids); err == nil {
+					for _, fid := range fids {
+						reReported[[2]int64{nid, fid}] = true
+					}
+				}
+			}
+			continue
+		}
+		src, dst, rel := idA, idB, col1
 		parentsOf[dst] = append(parentsOf[dst], src)
 		if rel == RelYields || rel == RelDerivedFrom {
 			downOf[src] = append(downOf[src], dst)
 		}
 	}
-	erows.Close()
-	if err := erows.Err(); err != nil {
+	rows.Close()
+	if err := rows.Err(); err != nil {
 		return out, err
 	}
 
