@@ -163,6 +163,8 @@ sandbox:
   # mounts of pre-existing directories fail with EACCES even as root
   # (mkdir /app/data/tasks/<id>: permission denied). Example: "s0:c900,c901".
   # Use High number (0-1023) for category. They must be different to avoid collisions
+  # After a change, the next command of a running task replaces its pods:
+  # /workspace is kept, running processes, /tmp and /home/exec are lost.
   selinuxLevel: ""
   # How long the runner waits for a task's pods and network policies.
   podReadyTimeout: 2m

@@ -152,6 +152,9 @@ type kubeTask struct {
 	// task's current proxy pod and NetworkPolicy.
 	capture      bool
 	captureToken string
+	// selinuxStale marks an adopted task with a pod that does not run at the
+	// configured SELinux level: its pods are replaced on first use.
+	selinuxStale bool
 	// verified is set once this process has applied the task's policies and
 	// probed its network; adopted tasks (Recover) are re-checked on first use.
 	verified bool
@@ -629,6 +632,13 @@ func (b *KubernetesBackend) Recover(ctx context.Context) (int, error) {
 			kt.proxyPod, kt.proxyUID = p.Metadata.Name, p.Metadata.UID
 			kt.scopeHash = p.Metadata.Annotations[AnnotationScope]
 		}
+		// The scope hash covers the level, but it is only an annotation: check
+		// the spec too. Without a configured level nothing is checked, because
+		// a platform may assign one itself (OpenShift does).
+		if want := b.cfg.SELinuxLevel; want != "" && !p.runsAtSELinuxLevel(want) {
+			log.Printf("[runner] task %s: pod %s does not run at SELinux level %s, its pods will be replaced", tid, p.Metadata.Name, want)
+			kt.selinuxStale, kt.verified = true, false
+		}
 		kt.generation = workerGeneration("kube", kt.workerUID)
 		b.tasks[tid] = kt
 	}
@@ -724,7 +734,7 @@ func (b *KubernetesBackend) prepareDirs(taskID string) {
 	for _, dir := range []string{filepath.Join(b.cfg.WorkspaceRoot, taskID), filepath.Join(b.cfg.AuditRoot, taskID)} {
 		if err := os.MkdirAll(dir, 0o775); err != nil {
 			if os.IsPermission(err) {
-				log.Printf("[runner] mkdir %s: %v (SELinux enforcing on the node? set sandbox.selinuxLevel in the Helm chart, or run the node with SELinux permissive)", dir, err)
+				log.Printf("[runner] mkdir %s: %v (SELinux enforcing on the node? set sandbox.selinuxLevel in the Helm chart)", dir, err)
 			} else {
 				log.Printf("[runner] mkdir %s: %v", dir, err)
 			}
@@ -1333,6 +1343,11 @@ func (b *KubernetesBackend) ensureTaskCapture(ctx context.Context, taskID string
 	if captureOn {
 		rawScope += "|capture=" + b.cfg.CaptureUpstream + "|" + captureToken
 	}
+	// Pods of another level lose the shared volume. Only a set level is added,
+	// so the pods of installations without one keep their hash.
+	if b.cfg.SELinuxLevel != "" {
+		rawScope += "|selinux=" + b.cfg.SELinuxLevel
+	}
 	sh := sha256Hex(rawScope)
 	proxyOK, err := b.podAlive(ctx, kt.proxyPod, kt.proxyUID)
 	workerOK := false
@@ -1349,10 +1364,10 @@ func (b *KubernetesBackend) ensureTaskCapture(ctx context.Context, taskID string
 	kt.verified = false
 	kt.capture = captureOn
 	kt.captureToken = captureToken
-	// A scope or capture change replaces both pods, so the probes run in a
-	// worker no command has touched (a hostile process in a used worker could
-	// fake them).
-	keep := kt.scopeHash == sh
+	// A scope, capture or SELinux level change replaces both pods, so the probes
+	// run in a worker no command has touched (a hostile process in a used worker
+	// could fake them).
+	keep := kt.scopeHash == sh && !kt.selinuxStale
 	keepWorker := keep && workerOK && kt.workerLandlock == b.LandlockMode() && captureMountOK
 	if keep && !keepWorker && workerOK {
 		// The policy mode and capture CA mount are part of the worker pod's
@@ -1376,6 +1391,7 @@ func (b *KubernetesBackend) ensureTaskCapture(ctx context.Context, taskID string
 		return nil, err
 	}
 	kt.verified = true
+	kt.selinuxStale = false
 	kt.workerLandlock = b.LandlockMode()
 	if !keepWorker {
 		kt.workerCapture = b.cfg.CaptureUpstream != ""
