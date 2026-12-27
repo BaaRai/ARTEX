@@ -43,13 +43,14 @@ func TestExportHAROversizedInlinePreviewAndMaxInt64Limit(t *testing.T) {
 	tr, _ := openTraffic(t)
 	// Simulate an archive row holding a small blob alongside a 16 MiB inline body.
 	tr.record(newFlow("inline.example.test", "GET", "/p", nil, []byte("small"), withRespType("text/plain")))
+	tr.ftsq.wait()
 	var exID string
 	if err := tr.db.QueryRow(`SELECT id FROM exchanges WHERE host='inline.example.test'`).Scan(&exID); err != nil {
 		t.Fatal(err)
 	}
 	sum := sha256.Sum256([]byte("tiny"))
 	hash := hex.EncodeToString(sum[:])
-	bp := filepath.Join(tr.dir, "_blobs", hash[:2], hash+".bin")
+	bp := filepath.Join(tr.dir, "_blobs", "sha256", hash[:2], hash+".bin")
 	if err := os.MkdirAll(filepath.Dir(bp), 0o755); err != nil {
 		t.Fatal(err)
 	}
