@@ -260,8 +260,7 @@ stage_checksums() (
   elif command -v shasum >/dev/null 2>&1; then
     checksum=(shasum -a 256)
   else
-    warn "Neither sha256sum nor shasum detected; skipping SHA256SUMS"
-    return 0
+    die "packaging requires sha256sum or shasum"
   fi
 
   cd "$ARTEX_PACKAGE_DIR"
@@ -280,12 +279,33 @@ stage_checksums() (
   } > "$stage/SHA256SUMS"
 )
 
+rollback_packages() {
+  local artifact name failed=0
+  for artifact in "${artifacts[@]}"; do
+    # Only successful renames have removed their source from staging.
+    [ ! -e "$artifact" ] || continue
+    name=${artifact##*/}
+    if [ -e "$package_stage/previous/$name" ] || [ -L "$package_stage/previous/$name" ]; then
+      mv "$package_stage/previous/$name" "$ARTEX_PACKAGE_DIR/" || failed=1
+    else
+      rm -f -- "$ARTEX_PACKAGE_DIR/$name" || failed=1
+    fi
+  done
+  if [ "$failed" = 1 ]; then
+    warn "Rollback incomplete. Previous files retained in $package_stage/previous"
+    return 1
+  fi
+  rm -rf -- "$package_stage"
+}
+
 mkdir -p "$ARTEX_OUTPUT_DIR"
 if [ "$ARTEX_PACKAGE" = "1" ]; then
   mkdir -p "$ARTEX_PACKAGE_DIR"
   # An unpacked release may already occupy the directory named after a target.
   # Build privately on the destination filesystem until all targets succeed.
-  package_stage=$(mktemp -d "$ARTEX_PACKAGE_DIR/.artex-package.XXXXXXXX")
+  # A second publisher must not overwrite files while we are rolling back.
+  package_stage="$ARTEX_PACKAGE_DIR/.artex-package.lock"
+  mkdir -m 700 "$package_stage" || die "check for a running or interrupted build in $package_stage"
   trap 'rm -rf -- "$package_stage"' EXIT
 fi
 
@@ -302,13 +322,25 @@ done
 
 if [ "$ARTEX_PACKAGE" = "1" ]; then
   stage_checksums
-  for archive in "$package_stage"/*.zip; do
-    mv "$archive" "$ARTEX_PACKAGE_DIR/"
-    ok "Release archive: $ARTEX_PACKAGE_DIR/${archive##*/}"
+  artifacts=("$package_stage"/*.zip "$package_stage/SHA256SUMS")
+  mkdir "$package_stage/previous"
+  for artifact in "${artifacts[@]}"; do
+    dest="$ARTEX_PACKAGE_DIR/${artifact##*/}"
+    if [ -e "$dest" ] || [ -L "$dest" ]; then
+      # Retain the old inode until the manifest lands. Fall back to a copy
+      # on filesystems without hard links.
+      ln -P "$dest" "$package_stage/previous/" 2>/dev/null || cp -pP "$dest" "$package_stage/previous/"
+    fi
   done
-  if [ -f "$package_stage/SHA256SUMS" ]; then
-    mv "$package_stage/SHA256SUMS" "$ARTEX_PACKAGE_DIR/"
-    ok "Checksum file: $ARTEX_PACKAGE_DIR/SHA256SUMS"
-  fi
+
+  trap rollback_packages EXIT
+  for artifact in "${artifacts[@]}"; do
+    mv "$artifact" "$ARTEX_PACKAGE_DIR/"
+  done
+  trap - EXIT
+  rm -rf -- "$package_stage"
+  for artifact in "${artifacts[@]}"; do
+    ok "Published: $ARTEX_PACKAGE_DIR/${artifact##*/}"
+  done
   info "Release packages generated in: $ARTEX_PACKAGE_DIR"
 fi

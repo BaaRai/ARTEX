@@ -68,6 +68,51 @@ ZIP
   cmp previous.zip "packages/$name.zip"
   cmp previous.sums packages/SHA256SUMS
 
+  mkdir publish-bin
+  REAL_MV=$(command -v mv)
+  export REAL_MV
+  cat > publish-bin/mv <<'MV'
+#!/usr/bin/env bash
+if [ "${1##*/}" = "$FAIL_MOVE" ]; then
+  echo 'forced publish failure' >&2
+  exit 1
+fi
+exec "$REAL_MV" "$@"
+MV
+  chmod +x publish-bin/mv
+  for fail_move in artex-fixture-windows-amd64.zip SHA256SUMS; do
+    if PATH="$PWD/publish-bin:$PATH" FAIL_MOVE="$fail_move" ARTEX_TARGETS=linux/amd64,windows/amd64 \
+        bash build.sh --release > rebuild.log 2>&1; then
+      echo "expected failure moving $fail_move" >&2
+      exit 1
+    fi
+    grep -q 'forced publish failure' rebuild.log
+    cmp previous.zip "packages/$name.zip"
+    cmp previous.sums packages/SHA256SUMS
+    [ ! -e packages/artex-fixture-windows-amd64.zip ]
+    grep -qx local "packages/$name/config.json"
+    [ "$(find packages -mindepth 1 -maxdepth 1 | wc -l)" -eq 3 ]
+  done
+
+  mkdir no-checksum
+  for tool in bash chmod cp dirname go mkdir mktemp mv rm zip; do
+    ln -s "$(command -v "$tool")" "no-checksum/$tool"
+  done
+  if PATH="$PWD/no-checksum" bash build.sh > rebuild.log 2>&1; then
+    echo "expected packaging without a checksum tool to fail" >&2
+    exit 1
+  fi
+  grep -q 'sha256sum or shasum' rebuild.log
+  cmp previous.zip "packages/$name.zip"
+  cmp previous.sums packages/SHA256SUMS
+
+  mkdir packages/.artex-package.lock
+  if bash build.sh > rebuild.log 2>&1; then
+    echo "expected another publisher to be refused" >&2
+    exit 1
+  fi
+  rmdir packages/.artex-package.lock
+
   if ARTEX_BUILD_VERSION=release/fixture bash build.sh > rebuild.log 2>&1; then
     echo "accepted a nested package name" >&2
     exit 1
