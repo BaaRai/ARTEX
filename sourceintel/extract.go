@@ -888,7 +888,7 @@ func isIdentChar(c byte) bool {
 // `typed[func(*gin.Context)](execCmd)`.
 func hasGoInlineFuncLiteral(expr string) bool {
 	for _, loc := range reGoInlineFunc.FindAllStringIndex(expr, -1) {
-		openIdx := strings.IndexByte(expr[loc[0]:loc[1]], '(')
+		openIdx := strings.LastIndexByte(expr[loc[0]:loc[1]], '(')
 		if openIdx < 0 {
 			continue
 		}
