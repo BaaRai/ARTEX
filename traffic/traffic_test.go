@@ -310,6 +310,56 @@ WHEN OLD.host='b.example.com' BEGIN SELECT RAISE(ABORT, 'forced delete failure')
 	}
 }
 
+func TestStageDeleteHostsExactMatchesMixedCaseRecordedHost(t *testing.T) {
+	tr, _ := openTraffic(t)
+	flow := newFlow("x", "GET", "/", nil, []byte("ok"))
+	flow.Request.URL, _ = url.Parse("https://Mixed.Example.com/")
+	tr.record(flow)
+
+	stage, err := tr.StageDeleteHostsExact([]string{"mixed.example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stage.Deleted() != 1 {
+		t.Fatalf("staged deleted=%d, want 1", stage.Deleted())
+	}
+	if err := stage.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := tr.DB().QueryRow(`SELECT COUNT(*) FROM exchanges WHERE host='Mixed.Example.com'`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("restored index count=%d err=%v, want 1", count, err)
+	}
+	stage, err = tr.StageDeleteHostsExact([]string{"mixed.example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stage.Deleted() != 1 {
+		t.Fatalf("staged deleted=%d, want 1", stage.Deleted())
+	}
+	if err := stage.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := tr.DB().QueryRow(`SELECT COUNT(*) FROM exchanges`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("remaining index count=%d err=%v, want 0", count, err)
+	}
+}
+
+func TestPageCompanyHostsMatchesMixedCaseRecordedHost(t *testing.T) {
+	tr, _ := openTraffic(t)
+	flow := newFlow("x", "GET", "/", nil, []byte("ok"))
+	flow.Request.URL, _ = url.Parse("https://Mixed.Example.com/")
+	tr.record(flow)
+
+	rows, total, err := tr.Page(PageQuery{Hosts: []string{"mixed.example.com"}, RespMin: -1, RespMax: -1}, 0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 1 || len(rows) != 1 || rows[0].Host != "Mixed.Example.com" {
+		t.Fatalf("Page = total %d rows %+v, want 1 row keeping host Mixed.Example.com", total, rows)
+	}
+}
+
 func TestStageDeleteHostsExactRollbackRestoresIndexAndTree(t *testing.T) {
 	dir := t.TempDir()
 	tr, err := Open(dir, "127.0.0.1:0")

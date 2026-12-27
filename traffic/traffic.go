@@ -2022,7 +2022,7 @@ func (t *Traffic) pageWhere(f PageQuery) (where string, args []any) {
 		if err != nil {
 			add("1=0")
 		} else {
-			add("host IN (SELECT value FROM json_each(?))", string(raw))
+			add("lower(host) IN (SELECT lower(value) FROM json_each(?))", string(raw))
 		}
 	}
 	if id := strings.TrimSpace(f.TaskID); id != "" {
@@ -2755,7 +2755,7 @@ func (t *Traffic) stageDeleteHostsExact(hosts []string, archiveID, taskID int64)
 	}
 	stage.tx = tx
 	for _, h := range unique {
-		n, err := t.deleteWhere(tx, `host=?`, h)
+		n, err := t.deleteWhere(tx, `lower(host)=?`, strings.ToLower(h))
 		if err != nil {
 			return fail(err)
 		}
@@ -2869,7 +2869,7 @@ func (t *Traffic) RecoverHostDeleteStages(archiveCommitted func(int64, int64) (b
 func (t *Traffic) hostsHaveNoExchanges(hosts []string) (bool, error) {
 	for _, host := range hosts {
 		var count int
-		if err := t.db.QueryRow(`SELECT count(*) FROM exchanges WHERE host=?`, host).Scan(&count); err != nil {
+		if err := t.db.QueryRow(`SELECT count(*) FROM exchanges WHERE lower(host)=?`, strings.ToLower(host)).Scan(&count); err != nil {
 			return false, err
 		}
 		if count > 0 {
@@ -2886,7 +2886,7 @@ func (t *Traffic) deleteArchivedHosts(hosts []string) error {
 	}
 	defer tx.Rollback() //nolint:errcheck
 	for _, host := range hosts {
-		if _, err := t.deleteWhere(tx, `host=?`, host); err != nil {
+		if _, err := t.deleteWhere(tx, `lower(host)=?`, strings.ToLower(host)); err != nil {
 			return err
 		}
 	}
