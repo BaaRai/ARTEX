@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"strings"
 )
@@ -54,7 +55,16 @@ func snapshotCompanyEgress(ex egressExecer, taskID int64, companyIDs []int64) er
 // CompanyEgressForTask returns the frozen entries one operator-approved company
 // grant gave this task. A company without entries grants no egress.
 func (d *DB) CompanyEgressForTask(taskID, companyID int64) ([]ScopeEgress, error) {
-	rows, err := d.Query(`
+	return d.CompanyEgressForTaskContext(context.Background(), taskID, companyID)
+}
+
+// CompanyEgressForTaskContext is CompanyEgressForTask honoring ctx cancellation
+// and deadlines.
+func (d *DB) CompanyEgressForTaskContext(ctx context.Context, taskID, companyID int64) ([]ScopeEgress, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	rows, err := d.QueryContext(ctx, `
 SELECT kind, value FROM task_scope_egress
 WHERE task_id=$1 AND company_id=$2
 ORDER BY kind, value`, taskID, companyID)

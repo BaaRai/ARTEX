@@ -46,6 +46,10 @@ type BrowserProxyConfig struct {
 	// reach the recording proxy, egress denials or passive signals. Nil uses
 	// IsChromiumBackgroundNoise.
 	NoiseFilter func(host, path string) bool
+	// NoiseFilterContext is the context-aware form of NoiseFilter. When set, it
+	// takes precedence over NoiseFilter and receives a context canceled when
+	// the proxy closes or the policy deadline expires.
+	NoiseFilterContext func(ctx context.Context, host, path string) bool
 	// AllowUnauthenticated permits a bare loopback client with no
 	// Proxy-Authorization when it targets this task-dedicated listener. This is
 	// required only for direct Chromium launches (Chromium rejects proxy URL
@@ -66,7 +70,7 @@ type BrowserProxy struct {
 	ln            net.Listener
 	url           string
 	authURL       string
-	noise         func(host, path string) bool
+	noise         func(ctx context.Context, host, path string) bool
 	allowUnauth   bool
 
 	ctx    context.Context
@@ -112,9 +116,19 @@ func StartBrowserProxy(cfg BrowserProxyConfig) (*BrowserProxy, error) {
 		u.User = url.UserPassword(TaskMarkerUser, localAuthPass)
 		authURL = u.String()
 	}
-	noise := cfg.NoiseFilter
-	if noise == nil {
-		noise = IsChromiumBackgroundNoise
+	var noise func(ctx context.Context, host, path string) bool
+	switch {
+	case cfg.NoiseFilterContext != nil:
+		noise = cfg.NoiseFilterContext
+	case cfg.NoiseFilter != nil:
+		fn := cfg.NoiseFilter
+		noise = func(_ context.Context, host, path string) bool {
+			return fn(host, path)
+		}
+	default:
+		noise = func(_ context.Context, host, path string) bool {
+			return IsChromiumBackgroundNoise(host, path)
+		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	b := &BrowserProxy{
@@ -273,7 +287,10 @@ func (b *BrowserProxy) handle(client net.Conn) {
 		writeBrowserProxyStatus(client, 407, "Proxy Authentication Required")
 		return
 	}
-	if b.noise(req.host, req.path) {
+	noiseCtx, cancelNoise := context.WithTimeout(b.ctx, browserProxyDialTimeout)
+	isNoise := b.noise(noiseCtx, req.host, req.path)
+	cancelNoise()
+	if isNoise {
 		writeBrowserProxyStatus(client, 403, "Forbidden")
 		return
 	}
@@ -413,13 +430,28 @@ func readBrowserProxyRequest(br *bufio.Reader) (*browserProxyRequest, error) {
 	var rawLines []string
 	total := 0
 	for {
-		line, err := br.ReadString('\n')
-		if err != nil {
-			return nil, fmt.Errorf("read proxy request head: %w", err)
-		}
-		total += len(line)
-		if total > browserProxyMaxHead {
-			return nil, errors.New("proxy request head too large")
+		var lineBuf []byte
+		var line string
+		for {
+			chunk, err := br.ReadSlice('\n')
+			total += len(chunk)
+			if total > browserProxyMaxHead {
+				return nil, errors.New("proxy request head too large")
+			}
+			if err == bufio.ErrBufferFull {
+				lineBuf = append(lineBuf, chunk...)
+				continue
+			}
+			if err != nil {
+				return nil, fmt.Errorf("read proxy request head: %w", err)
+			}
+			if len(lineBuf) > 0 {
+				lineBuf = append(lineBuf, chunk...)
+				line = string(lineBuf)
+			} else {
+				line = string(chunk)
+			}
+			break
 		}
 		rawLines = append(rawLines, line)
 		if strings.TrimRight(line, "\r\n") == "" {

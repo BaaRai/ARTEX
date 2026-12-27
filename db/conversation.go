@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"time"
@@ -181,7 +182,15 @@ ORDER BY (pinned_at IS NOT NULL) DESC, pinned_at DESC NULLS LAST, updated_at DES
 
 // GetConversation returns one thread (nil, nil if absent).
 func (d *DB) GetConversation(id int64) (*Conversation, error) {
-	c, err := scanConv(d.QueryRow(`SELECT `+convCols+` FROM conversations WHERE id=$1`, id))
+	return d.GetConversationContext(context.Background(), id)
+}
+
+// GetConversationContext is GetConversation honoring ctx cancellation and deadlines.
+func (d *DB) GetConversationContext(ctx context.Context, id int64) (*Conversation, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	c, err := scanConv(d.QueryRowContext(ctx, `SELECT `+convCols+` FROM conversations WHERE id=$1`, id))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}

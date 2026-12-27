@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestBrowserProxyRequestPreservesUpgradeConnectionHeader(t *testing.T) {
@@ -701,4 +702,210 @@ func TestBrowserProxyPolicyOnlyModeBlocksRedirectsAndRebinding(t *testing.T) {
 
 func basicAuthHeader(user, pass string) string {
 	return base64.StdEncoding.EncodeToString([]byte(user + ":" + pass))
+}
+
+func TestBrowserProxyRequestRejectsOversizedUnterminatedHead(t *testing.T) {
+	// Unterminated single line larger than browserProxyMaxHead must fail
+	// immediately with "proxy request head too large" without waiting for '\n'.
+	unterminated := strings.Repeat("A", browserProxyMaxHead+1)
+	if _, err := readBrowserProxyRequest(bufio.NewReader(strings.NewReader(unterminated))); err == nil || !strings.Contains(err.Error(), "proxy request head too large") {
+		t.Fatalf("unterminated oversized head err = %v, want proxy request head too large", err)
+	}
+
+	// A valid request containing a header line larger than bufio's default 4 KiB
+	// buffer and totaling exactly browserProxyMaxHead bytes must succeed.
+	reqLine := "GET http://allowed.example/ok HTTP/1.1\r\n"
+	hostLine := "Host: allowed.example\r\n"
+	largeVal := strings.Repeat("v", 10<<10)
+	largeHeader := "X-Large: " + largeVal + "\r\n"
+	padPrefix := "X-Pad: "
+	padSuffix := "\r\n\r\n"
+	rem := browserProxyMaxHead - len(reqLine) - len(hostLine) - len(largeHeader) - len(padPrefix) - len(padSuffix)
+	if rem < 0 {
+		t.Fatalf("unexpected negative remaining budget: %d", rem)
+	}
+	exactHead := reqLine + hostLine + largeHeader + padPrefix + strings.Repeat("p", rem) + padSuffix
+	if len(exactHead) != browserProxyMaxHead {
+		t.Fatalf("exactHead len = %d, want %d", len(exactHead), browserProxyMaxHead)
+	}
+	req, err := readBrowserProxyRequest(bufio.NewReader(strings.NewReader(exactHead)))
+	if err != nil {
+		t.Fatalf("exact 64 KiB head failed: %v", err)
+	}
+	if !strings.Contains(string(req.head), "X-Large: "+largeVal+"\r\n") {
+		t.Fatal("large multi-chunk header line was not preserved intact")
+	}
+
+	// One byte over browserProxyMaxHead with newlines is rejected.
+	overHead := reqLine + hostLine + largeHeader + padPrefix + strings.Repeat("p", rem+1) + padSuffix
+	if _, err := readBrowserProxyRequest(bufio.NewReader(strings.NewReader(overHead))); err == nil || !strings.Contains(err.Error(), "proxy request head too large") {
+		t.Fatalf("oversized multi-line head err = %v, want proxy request head too large", err)
+	}
+
+	// Live unauthenticated TCP client streaming > browserProxyMaxHead bytes with
+	// no newline and keeping the socket open must get 400 promptly without
+	// reaching Dial or waiting for the 30-second header timeout.
+	var dialCalled atomic.Bool
+	bp, err := StartBrowserProxy(BrowserProxyConfig{
+		TaskID:               "406",
+		AllowUnauthenticated: false,
+		Dial: func(ctx context.Context, network, target string, open DialFunc) (net.Conn, error) {
+			dialCalled.Store(true)
+			return nil, errors.New("unexpected dial")
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bp.Close()
+
+	conn, err := net.Dial("tcp", bp.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+
+	writeDone := make(chan struct{})
+	go func() {
+		defer close(writeDone)
+		chunk := []byte(strings.Repeat("A", 8192))
+		for sent := 0; sent < browserProxyMaxHead+16384; sent += len(chunk) {
+			if _, werr := conn.Write(chunk); werr != nil {
+				return
+			}
+		}
+	}()
+
+	status, err := bufio.NewReader(conn).ReadString('\n')
+	if err != nil {
+		t.Fatalf("read status for unterminated oversized head: %v", err)
+	}
+	if !strings.Contains(status, " 400 ") {
+		t.Fatalf("unterminated oversized head status = %q, want 400", status)
+	}
+	if dialCalled.Load() {
+		t.Fatal("unterminated oversized head reached policy dial")
+	}
+	_ = conn.Close()
+	<-writeDone
+}
+
+func TestBrowserProxyCloseCancelsBlockedPolicyDialAndNoiseFilter(t *testing.T) {
+	t.Run("policy dial", func(t *testing.T) {
+		entered := make(chan struct{})
+		dialErrCh := make(chan error, 1)
+		bp, err := StartBrowserProxy(BrowserProxyConfig{
+			TaskID:               "407",
+			AllowUnauthenticated: true,
+			Dial: func(ctx context.Context, network, target string, open DialFunc) (net.Conn, error) {
+				close(entered)
+				<-ctx.Done()
+				dialErrCh <- ctx.Err()
+				return nil, ctx.Err()
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		conn, err := net.Dial("tcp", bp.Addr())
+		if err != nil {
+			_ = bp.Close()
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if _, err := io.WriteString(conn, "GET http://slow-policy.example/ HTTP/1.1\r\nHost: slow-policy.example\r\n\r\n"); err != nil {
+			_ = bp.Close()
+			t.Fatal(err)
+		}
+
+		select {
+		case <-entered:
+		case <-time.After(2 * time.Second):
+			_ = bp.Close()
+			t.Fatal("policy dial was not entered")
+		}
+
+		closeDone := make(chan error, 1)
+		go func() { closeDone <- bp.Close() }()
+
+		select {
+		case err := <-closeDone:
+			if err != nil {
+				t.Fatalf("Close returned error: %v", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("BrowserProxy.Close blocked waiting for canceled policy dial")
+		}
+
+		select {
+		case err := <-dialErrCh:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("dial ctx err = %v, want context.Canceled", err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("policy dial did not observe cancellation")
+		}
+	})
+
+	t.Run("noise filter context", func(t *testing.T) {
+		entered := make(chan struct{})
+		noiseErrCh := make(chan error, 1)
+		bp, err := StartBrowserProxy(BrowserProxyConfig{
+			TaskID:               "408",
+			AllowUnauthenticated: true,
+			Dial: func(ctx context.Context, network, target string, open DialFunc) (net.Conn, error) {
+				return nil, errors.New("unexpected dial")
+			},
+			NoiseFilterContext: func(ctx context.Context, host, path string) bool {
+				close(entered)
+				<-ctx.Done()
+				noiseErrCh <- ctx.Err()
+				return true
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		conn, err := net.Dial("tcp", bp.Addr())
+		if err != nil {
+			_ = bp.Close()
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if _, err := io.WriteString(conn, "CONNECT www.google.com:443 HTTP/1.1\r\nHost: www.google.com:443\r\n\r\n"); err != nil {
+			_ = bp.Close()
+			t.Fatal(err)
+		}
+
+		select {
+		case <-entered:
+		case <-time.After(2 * time.Second):
+			_ = bp.Close()
+			t.Fatal("noise filter was not entered")
+		}
+
+		closeDone := make(chan error, 1)
+		go func() { closeDone <- bp.Close() }()
+
+		select {
+		case err := <-closeDone:
+			if err != nil {
+				t.Fatalf("Close returned error: %v", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("BrowserProxy.Close blocked waiting for canceled noise filter")
+		}
+
+		select {
+		case err := <-noiseErrCh:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("noise ctx err = %v, want context.Canceled", err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("noise filter did not observe cancellation")
+		}
+	})
 }

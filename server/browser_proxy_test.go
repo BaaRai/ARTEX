@@ -7,6 +7,8 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"database/sql"
+	"database/sql/driver"
 	"encoding/pem"
 	"errors"
 	"io"
@@ -595,7 +597,7 @@ func TestBrowserProxyForTaskRequiredSandboxWithCaptureOff(t *testing.T) {
 		}
 	}
 
-	browserTaskSandboxInfo = func(_ *db.DB, _, taskID string) (agent.SandboxRunInfo, error) {
+	browserTaskSandboxInfo = func(_ context.Context, _ *db.DB, _, taskID string) (agent.SandboxRunInfo, error) {
 		info := agent.SandboxRunInfo{
 			TaskID:       taskID,
 			ScopeDomains: []string{"allowed.example"},
@@ -807,7 +809,7 @@ func TestBrowserProxyForTaskPolicyOnlyFollowsGlobalProxyChanges(t *testing.T) {
 	t.Setenv("LLM_BASE_URL", "")
 	agent.SetSandboxExecutor(&agent.SandboxExecutor{Mode: sandbox.ModeRequired})
 
-	browserTaskSandboxInfo = func(_ *db.DB, _, taskID string) (agent.SandboxRunInfo, error) {
+	browserTaskSandboxInfo = func(_ context.Context, _ *db.DB, _, taskID string) (agent.SandboxRunInfo, error) {
 		info := agent.SandboxRunInfo{
 			TaskID:       taskID,
 			ScopeDomains: []string{"allowed.example"},
@@ -983,5 +985,260 @@ func TestSharedBrowserEnsureTaskInvalidatesPolicyOnlyProxyOnUpstreamChange(t *te
 	}
 	if factoryCalls != 1 {
 		t.Fatalf("changed upstream invoked factory %d times, want 1", factoryCalls)
+	}
+}
+
+type fakePolicySQLConnector struct {
+	onQuery func(ctx context.Context, query string) (driver.Rows, error)
+}
+
+func (c *fakePolicySQLConnector) Connect(context.Context) (driver.Conn, error) {
+	return &fakePolicySQLConn{onQuery: c.onQuery}, nil
+}
+
+func (c *fakePolicySQLConnector) Driver() driver.Driver { return nil }
+
+type fakePolicySQLConn struct {
+	onQuery func(ctx context.Context, query string) (driver.Rows, error)
+}
+
+func (c *fakePolicySQLConn) Prepare(string) (driver.Stmt, error) {
+	return nil, errors.New("unsupported")
+}
+func (c *fakePolicySQLConn) Close() error              { return nil }
+func (c *fakePolicySQLConn) Begin() (driver.Tx, error) { return nil, errors.New("unsupported") }
+func (c *fakePolicySQLConn) QueryContext(ctx context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
+	if c.onQuery != nil {
+		return c.onQuery(ctx, query)
+	}
+	return &fakePolicySQLRows{}, nil
+}
+
+type fakePolicySQLRows struct {
+	cols []string
+	rows [][]driver.Value
+	idx  int
+}
+
+func (r *fakePolicySQLRows) Columns() []string { return r.cols }
+func (r *fakePolicySQLRows) Close() error      { return nil }
+func (r *fakePolicySQLRows) Next(dest []driver.Value) error {
+	if r.idx >= len(r.rows) {
+		return io.EOF
+	}
+	copy(dest, r.rows[r.idx])
+	r.idx++
+	return nil
+}
+
+func newFakePolicyDB(t *testing.T, onQuery func(ctx context.Context, query string) (driver.Rows, error)) (*db.DB, *sql.DB) {
+	t.Helper()
+	sqlDB := sql.OpenDB(&fakePolicySQLConnector{onQuery: onQuery})
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	return &db.DB{DB: sqlDB}, sqlDB
+}
+
+func TestBrowserPolicyDBReadsHonorCancellationAndUnblockProxyClose(t *testing.T) {
+	prevExec := agent.CurrentSandboxExecutor()
+	origLookup := browserLookupNetIP
+	origInfo := browserTaskSandboxInfo
+	t.Cleanup(func() {
+		agent.SetSandboxExecutor(prevExec)
+		browserLookupNetIP = origLookup
+		browserTaskSandboxInfo = origInfo
+	})
+	t.Setenv("ARTEX_LLM_BASE_URL", "")
+	t.Setenv("LLM_BASE_URL", "")
+	agent.SetSandboxExecutor(&agent.SandboxExecutor{Mode: sandbox.ModeRequired})
+	browserTaskSandboxInfo = taskSandboxRunInfoCheckedContext
+	browserLookupNetIP = func(_ context.Context, _ string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("203.0.113.7")}, nil
+	}
+
+	t.Run("exhausted pool cancels pin dial and unblocks BrowserProxy.Close", func(t *testing.T) {
+		pgDB, sqlDB := newFakePolicyDB(t, nil)
+		sqlDB.SetMaxOpenConns(1)
+		held, err := sqlDB.Conn(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer held.Close()
+
+		m := &Manager{pg: pgDB, tasks: map[string]*Task{"42": {ID: "42"}}}
+		s := &Server{m: m}
+
+		var opened bool
+		open := func(context.Context, string, string) (net.Conn, error) {
+			opened = true
+			return stubNetConn{}, nil
+		}
+
+		// Direct dial cancellation while pool is exhausted returns immediately and fails closed.
+		dialCtx, cancel := context.WithCancel(context.Background())
+		errCh := make(chan error, 1)
+		go func() {
+			_, derr := m.browserTaskPinDial("42")(dialCtx, "tcp", "allowed.example:443", open)
+			errCh <- derr
+		}()
+		time.Sleep(30 * time.Millisecond)
+		cancel()
+		select {
+		case derr := <-errCh:
+			if !errors.Is(derr, context.Canceled) {
+				t.Fatalf("canceled pin dial err = %v, want context.Canceled", derr)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("browserTaskPinDial stayed blocked on exhausted DB pool after cancellation")
+		}
+		if opened {
+			t.Fatal("canceled pin dial reached upstream open")
+		}
+
+		// End-to-end policy-only BrowserProxy.Close must not hang when a request
+		// is queued on the exhausted DB pool (in ListProfilesContext or noise filter).
+		for _, reqLine := range []string{
+			"GET http://allowed.example/ HTTP/1.1\r\nHost: allowed.example\r\n\r\n",
+			"CONNECT www.google.com:443 HTTP/1.1\r\nHost: www.google.com:443\r\n\r\n",
+		} {
+			bp, err := s.browserProxyForTask("42")
+			if err != nil || bp == nil {
+				t.Fatalf("browserProxyForTask = (%v, %v)", bp, err)
+			}
+			conn, err := net.Dial("tcp", bp.Addr())
+			if err != nil {
+				_ = bp.Close()
+				t.Fatal(err)
+			}
+			_, _ = io.WriteString(conn, reqLine)
+			time.Sleep(40 * time.Millisecond)
+
+			closeDone := make(chan error, 1)
+			go func() { closeDone <- bp.Close() }()
+			select {
+			case cerr := <-closeDone:
+				if cerr != nil {
+					_ = conn.Close()
+					t.Fatalf("BrowserProxy.Close err = %v", cerr)
+				}
+			case <-time.After(2 * time.Second):
+				_ = conn.Close()
+				t.Fatalf("BrowserProxy.Close hung on exhausted DB pool for %q", reqLine)
+			}
+			_ = conn.Close()
+		}
+	})
+
+	now := time.Now()
+	findingCols := make([]string, 24)
+	retestCols := make([]string, 12)
+	convCols := make([]string, 9)
+
+	blockCases := []struct {
+		name      string
+		taskID    string
+		blockMark string
+	}{
+		{name: "gateway_profiles", taskID: "42", blockMark: "FROM llm_profiles"},
+		{name: "task_scope", taskID: "42", blockMark: "FROM task_scope "},
+		{name: "task_scope_egress", taskID: "42", blockMark: "FROM task_scope_egress"},
+		{name: "task_intercept_rules", taskID: "42", blockMark: "FROM task_intercept_rules"},
+		{name: "asset_intercept_rules", taskID: "42", blockMark: "FROM asset_intercept_rules"},
+		{name: "retest_lookup", taskID: "retest-9", blockMark: "FROM finding_retests"},
+		{name: "retest_finding", taskID: "retest-9", blockMark: "FROM findings f"},
+		{name: "retest_conversation", taskID: "retest-9", blockMark: "FROM conversations"},
+	}
+
+	for _, tc := range blockCases {
+		t.Run(tc.name, func(t *testing.T) {
+			entered := make(chan struct{})
+			release := make(chan struct{})
+			t.Cleanup(func() { close(release) })
+
+			pgDB, _ := newFakePolicyDB(t, func(ctx context.Context, query string) (driver.Rows, error) {
+				if strings.Contains(query, tc.blockMark) {
+					select {
+					case <-entered:
+					default:
+						close(entered)
+					}
+					select {
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					case <-release:
+						return nil, errors.New("test safety release")
+					}
+				}
+				switch {
+				case strings.Contains(query, "FROM llm_profiles"):
+					return &fakePolicySQLRows{}, nil
+				case strings.Contains(query, "SELECT snapshot FROM finding_retests"):
+					return &fakePolicySQLRows{
+						cols: []string{"snapshot"},
+						rows: [][]driver.Value{{[]byte("{}")}},
+					}, nil
+				case strings.Contains(query, "FROM finding_retests"):
+					return &fakePolicySQLRows{
+						cols: retestCols,
+						rows: [][]driver.Value{{int64(1), int64(77), int64(9), "running", "", "", "", "", "", now, nil, nil}},
+					}, nil
+				case strings.Contains(query, "FROM findings f"):
+					return &fakePolicySQLRows{
+						cols: findingCols,
+						rows: [][]driver.Value{{
+							int64(77), int64(42), nil, "ssrf", "f1", "high", "sum", "ev", "w1", "[]",
+							"pending", "none", now, "desc", int64(1), int64(0), int64(0), "unverified",
+							"", "", "", "", int64(0), "",
+						}},
+					}, nil
+				case strings.Contains(query, "FROM conversations"):
+					return &fakePolicySQLRows{
+						cols: convCols,
+						rows: [][]driver.Value{{int64(9), "retester", "retest", nil, nil, now, now, false, false}},
+					}, nil
+				case strings.Contains(query, "FROM task_scope "):
+					return &fakePolicySQLRows{
+						cols: []string{"kind", "domain", "net", "value", "company_id"},
+						rows: [][]driver.Value{{"company", "", "", "", int64(5)}},
+					}, nil
+				default:
+					return &fakePolicySQLRows{}, nil
+				}
+			})
+
+			m := &Manager{pg: pgDB, tasks: map[string]*Task{"42": {ID: "42"}}}
+			var opened bool
+			open := func(context.Context, string, string) (net.Conn, error) {
+				opened = true
+				return stubNetConn{}, nil
+			}
+			dialCtx, cancel := context.WithCancel(context.Background())
+			errCh := make(chan error, 1)
+			go func() {
+				_, derr := m.browserTaskPinDial(tc.taskID)(dialCtx, "tcp", "allowed.example:443", open)
+				errCh <- derr
+			}()
+
+			select {
+			case <-entered:
+			case derr := <-errCh:
+				t.Fatalf("dial returned before reaching %s: %v", tc.name, derr)
+			case <-time.After(2 * time.Second):
+				t.Fatalf("dial never reached %s", tc.name)
+			}
+
+			cancel()
+
+			select {
+			case derr := <-errCh:
+				if !errors.Is(derr, context.Canceled) {
+					t.Fatalf("%s canceled dial err = %v, want context.Canceled", tc.name, derr)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatalf("%s did not honor dial context cancellation", tc.name)
+			}
+			if opened {
+				t.Fatalf("%s reached upstream open after cancellation", tc.name)
+			}
+		})
 	}
 }
