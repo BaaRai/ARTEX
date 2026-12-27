@@ -234,6 +234,16 @@ func TestRedactSecretsAuthorizationContextStopsAtTheHeaderValue(t *testing.T) {
 			t.Errorf("RedactSecrets(%q) = %q, still carries the password", in, got)
 		}
 	}
+	// Direct classifier check for delimiter tracking (paramStopped) beyond the
+	// earlier structured-header redaction pass in RedactSecrets.
+	var cache authLineCache
+	digestWithURL := "Authorization: Digest username=bob, nonce=n0nc3val curl https://h/p?password=" + secret
+	if !inAuthorizationParameterList(digestWithURL, strings.Index(digestWithURL, "nonce="), &cache) {
+		t.Error("expected Digest nonce parameter to be in authorization parameter list")
+	}
+	if inAuthorizationParameterList(digestWithURL, strings.Index(digestWithURL, "password="), &cache) {
+		t.Error("expected query password after ? delimiter to stop authorization parameter list")
+	}
 	// The parameter list of a structured header still separates its parameters.
 	if got := RedactSecrets(`Authorization: Digest username="bob", nonce="n0nc3val", response="0123456789abcdef"`); strings.Contains(got, "0123456789abcdef") {
 		t.Errorf("Digest response survived: %q", got)

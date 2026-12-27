@@ -493,7 +493,7 @@ type authLineCache struct {
 	afterDQ          int
 	afterSQ          int
 	cursor           int
-	paramStopped     bool
+	paramStopped     bool // defense-in-depth guard stopping parameter context after query/shell delimiters
 	schemeStructured bool
 	hasLine          bool
 	hasScan          bool
