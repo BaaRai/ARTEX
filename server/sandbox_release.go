@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/sandbox"
 )
 
@@ -201,6 +202,13 @@ func (m *Manager) lockTaskSandbox(taskID string) func() {
 	}
 }
 
+// releaseFinishedTask is the terminal hook. A task whose workers drained keeps its
+// exec context, so its Python sessions are closed here.
+func (s *Server) releaseFinishedTask(taskID string) {
+	agent.ClosePyExecSessions(taskID)
+	s.releaseFinishedTaskSandbox(taskID)
+}
+
 // releaseFinishedTaskSandbox asynchronously removes the worker, egress proxy,
 // MCP containers, and per-task network once a terminal task becomes quiescent.
 // Workspace files on disk are preserved; a later chat or revive recreates the
@@ -217,7 +225,11 @@ func (s *Server) releaseFinishedTaskSandbox(taskID string) {
 	// every ended task reaches, so it runs before the sandbox branch below,
 	// which returns at once outside required sandbox mode.
 	if e := s.engine; e != nil {
-		if sg := e.statefulGuardForTask(); sg != nil {
+		var t *Task
+		if s.m != nil {
+			t, _ = s.m.Task(taskID)
+		}
+		if sg := e.statefulGuardForTask(t); sg != nil {
 			sg.ForgetTask(taskID)
 		}
 	}

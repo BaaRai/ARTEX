@@ -7,7 +7,7 @@ import "testing"
 // under required sandbox where the sandbox release below it runs.
 func TestTerminalHookDropsTheFinishedTasksBaselines(t *testing.T) {
 	e := &Engine{}
-	sg := e.statefulGuardForTask()
+	sg := e.statefulGuardForTask(nil)
 	if sg == nil {
 		t.Skip("the stateful target guard is disabled")
 	}

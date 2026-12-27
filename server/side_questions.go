@@ -538,7 +538,10 @@ func (s *Server) sideEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("requestID")
-	first, err := s.m.pg.SideRequest(r.Context(), id)
+	queryCtx, cancelQuery := context.WithCancel(r.Context()) // a slow query must not hold the shutdown
+	defer cancelQuery()
+	defer context.AfterFunc(s.ctx, cancelQuery)()
+	first, err := s.m.pg.SideRequest(queryCtx, id)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -550,19 +553,20 @@ func (s *Server) sideEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Accel-Buffering", "no")
+	defer s.endWritesOnStop(w)()
 	seq := int64(-1)
 	tick := time.NewTicker(250 * time.Millisecond)
 	defer tick.Stop()
 	heartbeat := time.NewTicker(15 * time.Second)
 	defer heartbeat.Stop()
 	for {
-		if !s.sessionOK(tok) {
+		if !s.sessionOK(queryCtx, tok) {
 			return
 		}
 		e := first
 		first = nil
 		if e == nil {
-			e, err = s.m.pg.SideRequest(r.Context(), id)
+			e, err = s.m.pg.SideRequest(queryCtx, id)
 		}
 		if err != nil {
 			return
