@@ -690,7 +690,7 @@ func TestSandboxShellEffectiveSessionInputSafetyFloor(t *testing.T) {
 	ctxB := WithSandboxRunInfo(t.Context(), SandboxRunInfo{TaskID: "floor-task-b", TaskDir: "/data/tasks/b"})
 	tc := &actool.ToolContext{WorkingDir: "/data/tasks/a"}
 
-	openSession := func(ctx context.Context) string {
+	openSession := func(t *testing.T, ctx context.Context) string {
 		t.Helper()
 		res, err := openTool.Call(ctx, json.RawMessage(`{"command":"bash","mode":"hands-free"}`), tc)
 		if err != nil || res.IsError {
@@ -703,6 +703,7 @@ func TestSandboxShellEffectiveSessionInputSafetyFloor(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() {
+			delete(sessions, out.SessionID)
 			sandboxShellInputTracker.delete(func() string {
 				info, _ := SandboxRunInfoFromContext(ctx)
 				return info.TaskID
@@ -751,7 +752,7 @@ func TestSandboxShellEffectiveSessionInputSafetyFloor(t *testing.T) {
 	}
 
 	t.Run("split_across_calls_denied_on_completion", func(t *testing.T) {
-		sid := openSession(ctxA)
+		sid := openSession(t, ctxA)
 		res, err := sendTool.Call(ctxA, json.RawMessage(`{"session_id":"`+sid+`","text":"dd if=/dev/zero of=/dev/","wait":false}`), tc)
 		if err != nil || res.IsError {
 			t.Fatalf("part 1 failed: err=%v res=%+v", err, res)
@@ -763,7 +764,7 @@ func TestSandboxShellEffectiveSessionInputSafetyFloor(t *testing.T) {
 		assertDenied(t, ctxA, `{"session_id":"`+sid+`","paste":"sda","wait":false}`)
 
 		// Other tasks/sessions are isolated and can send "sda" safely.
-		sidB := openSession(ctxB)
+		sidB := openSession(t, ctxB)
 		resB, err := sendTool.Call(ctxB, json.RawMessage(`{"session_id":"`+sidB+`","text":"sda","submit":true,"wait":false}`), tc)
 		if err != nil || resB.IsError {
 			t.Fatalf("unrelated task/session should not inherit pending buffer: err=%v res=%+v", err, resB)
@@ -783,7 +784,7 @@ func TestSandboxShellEffectiveSessionInputSafetyFloor(t *testing.T) {
 	})
 
 	t.Run("single_call_and_cross_call_editing_caught", func(t *testing.T) {
-		sid := openSession(ctxA)
+		sid := openSession(t, ctxA)
 		// Single-call DEL (0x7f) and BS (0x08) backward-delete bypasses.
 		assertDenied(t, ctxA, `{"session_id":"`+sid+`","text":"dd if=/dev/zero of=/dev/X\u007fsda\r","wait":false}`)
 		assertDenied(t, ctxA, `{"session_id":"`+sid+`","text":"dd if=/dev/zero of=/dev/X\u0008sda\r","wait":false}`)
@@ -812,7 +813,7 @@ func TestSandboxShellEffectiveSessionInputSafetyFloor(t *testing.T) {
 	})
 
 	t.Run("backslash_line_continuation_tracked", func(t *testing.T) {
-		sid := openSession(ctxA)
+		sid := openSession(t, ctxA)
 		if res, err := sendTool.Call(ctxA, json.RawMessage(`{"session_id":"`+sid+`","text":"dd if=/dev/zero of=/dev/\\","submit":true,"wait":false}`), tc); err != nil || res.IsError {
 			t.Fatalf("continued line 1 failed: err=%v res=%+v", err, res)
 		}
@@ -820,6 +821,128 @@ func TestSandboxShellEffectiveSessionInputSafetyFloor(t *testing.T) {
 		assertDenied(t, ctxA, `{"session_id":"`+sid+`","text":"\u0015","wait":false}`)
 		assertDenied(t, ctxA, `{"session_id":"`+sid+`","hex":["0x15"],"wait":false}`)
 		assertDenied(t, ctxA, `{"session_id":"`+sid+`","text":"sda","submit":true,"wait":false}`)
+	})
+
+	t.Run("comment_and_quoted_backslash_continuations", func(t *testing.T) {
+		// Comment trailing backslashes must NOT be retained as continuations,
+		// otherwise a comment prefix like "#x" would break \b word boundaries
+		// on the independent command that Bash executes on the next line.
+		for _, tcCase := range []struct {
+			name  string
+			line1 string
+		}{
+			{"hash_start_comment", `#x\`},
+			{"space_comment", `echo ok #comment\`},
+			{"semicolon_comment", `echo ok;#comment\`},
+			{"pipe_comment", `echo ok|#comment\`},
+			{"amp_comment", `true&#comment\`},
+			{"rparen_comment", `(echo ok)#comment\`},
+			{"lparen_comment", `(#comment\`},
+			{"single_quoted_closed", `'x\'`},
+			{"single_quoted_unclosed", `'x\`},
+			{"ansic_single_quoted", `$'x\`},
+			{"double_quoted_even_backslashes", `echo "x\\`},
+			{"ansic_escaped_quote_then_comment", `echo $'foo\'' "'" #comment\`},
+			{"cmdsubst_in_dq_then_comment", `echo "$(echo '"')" "'" #comment\`},
+		} {
+			t.Run(tcCase.name, func(t *testing.T) {
+				sid := openSession(t, ctxA)
+				if res, err := sendTool.Call(ctxA, json.RawMessage(`{"session_id":"`+sid+`","text":`+mustJSONStr(t, tcCase.line1)+`,"submit":true,"wait":false}`), tc); err != nil || res.IsError {
+					t.Fatalf("line 1 (%q) failed: err=%v res=%+v", tcCase.line1, err, res)
+				}
+				snap, _ := sandboxShellInputTracker.snapshot("floor-task-a", sid)
+				if got := snap.effectiveCommand(); got != "" {
+					t.Fatalf("line 1 (%q) retained unexpected continuation prefix %q", tcCase.line1, got)
+				}
+				assertDenied(t, ctxA, `{"session_id":"`+sid+`","text":"rm -rf /","submit":true,"wait":false}`)
+			})
+		}
+
+		// Multi-line continuation whose second line turns into a comment must
+		// clear the pending continuation before the third line runs.
+		t.Run("multiline_continuation_into_comment", func(t *testing.T) {
+			sid := openSession(t, ctxA)
+			if res, err := sendTool.Call(ctxA, json.RawMessage(`{"session_id":"`+sid+`","text":"echo ok \\","submit":true,"wait":false}`), tc); err != nil || res.IsError {
+				t.Fatalf("line 1 failed: err=%v res=%+v", err, res)
+			}
+			if res, err := sendTool.Call(ctxA, json.RawMessage(`{"session_id":"`+sid+`","text":"#comment\\","submit":true,"wait":false}`), tc); err != nil || res.IsError {
+				t.Fatalf("line 2 failed: err=%v res=%+v", err, res)
+			}
+			snap, _ := sandboxShellInputTracker.snapshot("floor-task-a", sid)
+			if got := snap.effectiveCommand(); got != "" {
+				t.Fatalf("expected cleared prefix after continued comment, got %q", got)
+			}
+			assertDenied(t, ctxA, `{"session_id":"`+sid+`","text":"rm -rf /","submit":true,"wait":false}`)
+		})
+
+		// Pasted newline followed by a trailing comment backslash must not
+		// retain a continuation prefix after submit.
+		t.Run("pasted_newline_then_comment_backslash", func(t *testing.T) {
+			sid := openSession(t, ctxA)
+			if res, err := sendTool.Call(ctxA, json.RawMessage(`{"session_id":"`+sid+`","paste":"echo hi\n#comment\\","wait":false}`), tc); err != nil || res.IsError {
+				t.Fatalf("paste failed: err=%v res=%+v", err, res)
+			}
+			if res, err := sendTool.Call(ctxA, json.RawMessage(`{"session_id":"`+sid+`","submit":true,"wait":false}`), tc); err != nil || res.IsError {
+				t.Fatalf("submit failed: err=%v res=%+v", err, res)
+			}
+			snap, _ := sandboxShellInputTracker.snapshot("floor-task-a", sid)
+			if got := snap.effectiveCommand(); got != "" {
+				t.Fatalf("expected cleared prefix after pasted comment line, got %q", got)
+			}
+			assertDenied(t, ctxA, `{"session_id":"`+sid+`","text":"rm -rf /","submit":true,"wait":false}`)
+		})
+
+		// Genuine continuations (including quoted or escaped '#' that do not
+		// start comments, and unescaped '\' inside double quotes) must retain
+		// the continuation prefix.
+		t.Run("genuine_colon_continuation_retained", func(t *testing.T) {
+			sid := openSession(t, ctxA)
+			if res, err := sendTool.Call(ctxA, json.RawMessage(`{"session_id":"`+sid+`","text":": x\\","submit":true,"wait":false}`), tc); err != nil || res.IsError {
+				t.Fatalf("line 1 failed: err=%v res=%+v", err, res)
+			}
+			snap, _ := sandboxShellInputTracker.snapshot("floor-task-a", sid)
+			if got := snap.effectiveCommand(); got != ": x" {
+				t.Fatalf("retained continuation = %q, want %q", got, ": x")
+			}
+			if res, err := sendTool.Call(ctxA, json.RawMessage(`{"session_id":"`+sid+`","text":"foo","submit":true,"wait":false}`), tc); err != nil || res.IsError {
+				t.Fatalf("line 2 failed: err=%v res=%+v", err, res)
+			}
+			snap, _ = sandboxShellInputTracker.snapshot("floor-task-a", sid)
+			if got := snap.effectiveCommand(); got != "" {
+				t.Fatalf("expected empty buffer after submitting continued line, got %q", got)
+			}
+		})
+
+		t.Run("quoted_hash_retains_continuation", func(t *testing.T) {
+			sid := openSession(t, ctxA)
+			if res, err := sendTool.Call(ctxA, json.RawMessage(`{"session_id":"`+sid+`","text":"\"#notcomment\" \\","submit":true,"wait":false}`), tc); err != nil || res.IsError {
+				t.Fatalf("line 1 failed: err=%v res=%+v", err, res)
+			}
+			snap, _ := sandboxShellInputTracker.snapshot("floor-task-a", sid)
+			if got := snap.effectiveCommand(); got != `"#notcomment" ` {
+				t.Fatalf("retained continuation = %q, want %q", got, `"#notcomment" `)
+			}
+		})
+
+		for _, tcCase := range []struct {
+			name  string
+			line1 string
+			line2 string
+		}{
+			{"double_quoted_hash", `dd if=/dev/zero "#notcomment" of=/dev/\`, `sda`},
+			{"single_quoted_hash", `dd if=/dev/zero '#notcomment' of=/dev/\`, `sda`},
+			{"escaped_hash", `dd if=/dev/zero \#notcomment of=/dev/\`, `sda`},
+			{"midword_hash", `dd if=/dev/zero foo#notcomment of=/dev/\`, `sda`},
+			{"double_quoted_continuation", `dd if=/dev/zero "of=/dev/\`, `sda"`},
+		} {
+			t.Run("genuine_continuation_denies_split_"+tcCase.name, func(t *testing.T) {
+				sid := openSession(t, ctxA)
+				if res, err := sendTool.Call(ctxA, json.RawMessage(`{"session_id":"`+sid+`","text":`+mustJSONStr(t, tcCase.line1)+`,"submit":true,"wait":false}`), tc); err != nil || res.IsError {
+					t.Fatalf("line 1 (%q) failed: err=%v res=%+v", tcCase.line1, err, res)
+				}
+				assertDenied(t, ctxA, `{"session_id":"`+sid+`","text":`+mustJSONStr(t, tcCase.line2)+`,"submit":true,"wait":false}`)
+			})
+		}
 	})
 
 	t.Run("noediting_readline_controls_denied_across_text_hex_and_keys", func(t *testing.T) {
@@ -838,6 +961,7 @@ func TestSandboxShellEffectiveSessionInputSafetyFloor(t *testing.T) {
 		}
 		sid := opened.SessionID
 		t.Cleanup(func() {
+			delete(sessions, sid)
 			sandboxShellInputTracker.delete("floor-task-a", sid)
 		})
 
@@ -868,7 +992,7 @@ func TestSandboxShellEffectiveSessionInputSafetyFloor(t *testing.T) {
 	})
 
 	t.Run("bracketed_paste_preserves_newlines_and_blocks_post_paste_edits", func(t *testing.T) {
-		sid := openSession(ctxA)
+		sid := openSession(t, ctxA)
 		// 1. Pasting text with trailing newline retains the literal newline in the tracker.
 		if res, err := sendTool.Call(ctxA, json.RawMessage(`{"session_id":"`+sid+`","paste":"dd if=/dev/zero of=/dev/\n","wait":false}`), tc); err != nil || res.IsError {
 			t.Fatalf("initial paste failed: err=%v res=%+v", err, res)
@@ -911,7 +1035,7 @@ func TestSandboxShellEffectiveSessionInputSafetyFloor(t *testing.T) {
 	})
 
 	t.Run("uncheckable_editing_and_control_sequences_denied", func(t *testing.T) {
-		sid := openSession(ctxA)
+		sid := openSession(t, ctxA)
 		for _, tcCase := range []struct {
 			name string
 			raw  string
@@ -941,7 +1065,7 @@ func TestSandboxShellEffectiveSessionInputSafetyFloor(t *testing.T) {
 	})
 
 	t.Run("indeterminate_state_fails_closed_until_ctrl_c", func(t *testing.T) {
-		sid := openSession(ctxA)
+		sid := openSession(t, ctxA)
 		// 1. Failed tmux send leaves session indeterminate.
 		failNextSend.store(true)
 		res, err := sendTool.Call(ctxA, json.RawMessage(`{"session_id":"`+sid+`","text":"echo hi","submit":true,"wait":false}`), tc)
@@ -982,6 +1106,50 @@ func TestSandboxShellEffectiveSessionInputSafetyFloor(t *testing.T) {
 		// 4. Closing a session removes tracked state cleanly.
 		if res, err := closeTool.Call(ctxA, json.RawMessage(`{"session_id":"`+sid+`"}`), tc); err != nil || res.IsError {
 			t.Fatalf("shell_close failed: err=%v res=%+v", err, res)
+		}
+	})
+
+	t.Run("unknown_session_defaults_indeterminate_after_restart", func(t *testing.T) {
+		// Simulate a live tmux session with an unsubmitted destructive prefix,
+		// followed by a panel restart that leaves a fresh, empty tracker (no
+		// entries ever evicted). Direct shell_send without shell_list must
+		// reject until ctrl+c resets the terminal or a new shell_open runs.
+		sid := openSession(t, ctxA)
+		if res, err := sendTool.Call(ctxA, json.RawMessage(`{"session_id":"`+sid+`","text":"dd if=/dev/zero of=/dev/","wait":false}`), tc); err != nil || res.IsError {
+			t.Fatalf("pre-restart partial send failed: err=%v res=%+v", err, res)
+		}
+
+		prevTracker := sandboxShellInputTracker
+		sandboxShellInputTracker = &sandboxShellSessionTracker{
+			sessions: map[sandboxShellSessionKey]*sandboxShellTrackedSession{},
+		}
+		t.Cleanup(func() { sandboxShellInputTracker = prevTracker })
+
+		if snap, ok := sandboxShellInputTracker.snapshot("floor-task-a", sid); !ok || !snap.indeterminate {
+			t.Fatalf("snapshot of unknown session after restart = (%+v, %v), want (indeterminate=true, true)", snap, ok)
+		}
+		assertDenied(t, ctxA, `{"session_id":"`+sid+`","text":"sda","submit":true,"wait":false}`)
+		assertDenied(t, ctxA, `{"session_id":"`+sid+`","keys":["ctrl+u"],"wait":false}`)
+
+		// ctrl+c resets the unknown session cleanly.
+		if res, err := sendTool.Call(ctxA, json.RawMessage(`{"session_id":"`+sid+`","keys":["ctrl+c"],"wait":false}`), tc); err != nil || res.IsError {
+			t.Fatalf("ctrl+c reset on unknown session failed: err=%v res=%+v", err, res)
+		}
+		if snap, ok := sandboxShellInputTracker.snapshot("floor-task-a", sid); !ok || snap.indeterminate {
+			t.Fatalf("snapshot after ctrl+c = (%+v, %v), want (indeterminate=false, true)", snap, ok)
+		}
+		if res, err := sendTool.Call(ctxA, json.RawMessage(`{"session_id":"`+sid+`","text":"echo safe","submit":true,"wait":false}`), tc); err != nil || res.IsError {
+			t.Fatalf("send after ctrl+c failed: err=%v res=%+v", err, res)
+		}
+
+		// A fresh shell_open on the restarted tracker establishes clean state
+		// for its new session without needing ctrl+c.
+		freshSID := openSession(t, ctxA)
+		if snap, ok := sandboxShellInputTracker.snapshot("floor-task-a", freshSID); !ok || snap.indeterminate {
+			t.Fatalf("snapshot right after shell_open = (%+v, %v), want (indeterminate=false, true)", snap, ok)
+		}
+		if res, err := sendTool.Call(ctxA, json.RawMessage(`{"session_id":"`+freshSID+`","text":"echo fresh","submit":true,"wait":false}`), tc); err != nil || res.IsError {
+			t.Fatalf("send to freshly opened session failed: err=%v res=%+v", err, res)
 		}
 	})
 
@@ -1094,18 +1262,15 @@ func TestSandboxShellTrackerPinsActiveSendsAndFailsClosedAtCapacity(t *testing.T
 	sandboxShellInputTracker.mu.Lock()
 	origSessions := sandboxShellInputTracker.sessions
 	origOrder := sandboxShellInputTracker.order
-	origEvicted := sandboxShellInputTracker.evicted
 	origMaxCap := sandboxShellInputTracker.maxCap
 	sandboxShellInputTracker.sessions = map[sandboxShellSessionKey]*sandboxShellTrackedSession{}
 	sandboxShellInputTracker.order = nil
-	sandboxShellInputTracker.evicted = false
 	sandboxShellInputTracker.maxCap = 2
 	sandboxShellInputTracker.mu.Unlock()
 	t.Cleanup(func() {
 		sandboxShellInputTracker.mu.Lock()
 		sandboxShellInputTracker.sessions = origSessions
 		sandboxShellInputTracker.order = origOrder
-		sandboxShellInputTracker.evicted = origEvicted
 		sandboxShellInputTracker.maxCap = origMaxCap
 		sandboxShellInputTracker.mu.Unlock()
 	})
@@ -1310,4 +1475,99 @@ func (b *atomicBoolForTest) swap(v bool) bool {
 	b.v = v
 	b.mu.Unlock()
 	return old
+}
+
+func TestHasShellLineContinuation(t *testing.T) {
+	cases := []struct {
+		name string
+		line string
+		want bool
+	}{
+		{"empty", ``, false},
+		{"plain_command", `echo ok`, false},
+		{"bare_backslash", `\`, true},
+		{"colon_continuation", `: x\`, true},
+		{"even_trailing_backslashes", `echo \\`, false},
+		{"odd_trailing_backslashes", `echo \\\`, true},
+		{"comment_start_of_line", `#x\`, false},
+		{"comment_leading_spaces", `   #x\`, false},
+		{"comment_leading_tab", "\t#x\\", false},
+		{"comment_after_space", `echo ok #comment\`, false},
+		{"comment_after_semicolon", `echo ok;#comment\`, false},
+		{"comment_after_pipe", `echo ok|#comment\`, false},
+		{"comment_after_amp", `true&#comment\`, false},
+		{"comment_after_lparen", `(#comment\`, false},
+		{"comment_after_rparen", `(echo ok)#comment\`, false},
+		{"comment_after_lt", `cat <#comment\`, false},
+		{"comment_after_gt", `echo hi >#comment\`, false},
+		{"midword_hash", `echo a#b\`, true},
+		{"assignment_hash", `x=#b\`, true},
+		{"escaped_hash", `echo \#b\`, true},
+		{"escaped_backslash_then_hash", `echo \\#b\`, true},
+		{"escaped_space_then_hash", `echo \ #b\`, true},
+		{"double_quoted_hash_then_continuation", `"#notcomment" \`, true},
+		{"single_quoted_hash_then_continuation", `'#notcomment' \`, true},
+		{"after_double_quote_adjacent_hash", `echo "x"#comment\`, true},
+		{"after_single_quote_adjacent_hash", `echo 'x'#comment\`, true},
+		{"after_cmdsubst_adjacent_hash", `echo $(echo hi)#comment\`, true},
+		{"after_arith_adjacent_hash", `echo $((1+1))#comment\`, true},
+		{"single_quoted_closed_with_bs", `'x\'`, false},
+		{"single_quoted_unclosed_trailing_bs", `'x\`, false},
+		{"ansic_unclosed_trailing_bs", `$'x\`, false},
+		{"double_quoted_unclosed_trailing_bs", `"x\`, true},
+		{"double_quoted_unclosed_even_bs", `"x\\`, false},
+		{"double_quoted_unclosed_odd_bs", `"x\\\`, true},
+		{"double_quoted_closed_after_even_bs", `"x\\"\`, true},
+		{"double_quoted_closed_then_comment", `"x\\" #comment\`, false},
+		{"ansic_escaped_quote_then_comment", `echo $'foo\'' "'" #x\`, false},
+		{"cmdsubst_in_dq_then_comment", `echo "$(echo '"')" "'" #x\`, false},
+		{"backtick_in_dq_then_comment", "echo \"`echo \"hi\"`\" #y\\", false},
+		{"backtick_unclosed_trailing_bs", "echo `echo x\\", true},
+		{"param_exp_hash_then_continuation", `echo ${x:-#}\`, true},
+		{"param_exp_dq_then_comment", `echo "${x:-"a}"}" #x\`, false},
+		{"brace_not_metachar", `echo {#b\`, true},
+		{"pasted_comment_then_continued_line", "#comment\necho ok\\", true},
+		{"pasted_line_then_comment_backslash", "echo ok\n#comment\\", false},
+		{"pasted_space_continuation_into_comment", "echo ok \\\n#comment\\", false},
+		{"pasted_word_continuation_into_hash", "echo ok\\\n#comment\\", true},
+		{"pasted_cmdsubst_comment_rparen", "echo $(#comment)\\", false},
+		{"pasted_cmdsubst_comment_nl_rparen", "echo $(#comment\necho ok)\\", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := hasShellLineContinuation([]rune(tc.line)); got != tc.want {
+				t.Errorf("hasShellLineContinuation(%q) = %v, want %v", tc.line, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSandboxShellTrackerUnknownDefaultsIndeterminate(t *testing.T) {
+	tracker := &sandboxShellSessionTracker{}
+
+	// Fresh tracker with zero prior evictions must report unknown sessions as
+	// indeterminate in both snapshot and acquire.
+	if snap, ok := tracker.snapshot("task-1", "s1"); !ok || !snap.indeterminate {
+		t.Fatalf("snapshot(unknown) = (%+v, %v), want (indeterminate=true, true)", snap, ok)
+	}
+	sess, ok := tracker.acquire("task-1", "s1")
+	if !ok {
+		t.Fatal("acquire(unknown) returned ok=false")
+	}
+	if snap := tracker.snapshotSession(sess); !snap.indeterminate {
+		t.Fatalf("acquire(unknown) state = %+v, want indeterminate=true", snap)
+	}
+	tracker.release("task-1", "s1", sess)
+
+	// reset (called by successful shell_open) establishes clean state.
+	tracker.reset("task-1", "s1")
+	if snap, ok := tracker.snapshot("task-1", "s1"); !ok || snap.indeterminate {
+		t.Fatalf("snapshot(after reset) = (%+v, %v), want (indeterminate=false, true)", snap, ok)
+	}
+
+	// delete returns the session ID to unknown -> indeterminate again.
+	tracker.delete("task-1", "s1")
+	if snap, ok := tracker.snapshot("task-1", "s1"); !ok || !snap.indeterminate {
+		t.Fatalf("snapshot(after delete) = (%+v, %v), want (indeterminate=true, true)", snap, ok)
+	}
 }

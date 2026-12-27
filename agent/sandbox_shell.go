@@ -300,14 +300,21 @@ func (s sandboxShellLineState) clone() sandboxShellLineState {
 	}
 }
 
-func (s *sandboxShellLineState) effectiveCommand() string {
+func (s *sandboxShellLineState) effectiveRunes() []rune {
 	if len(s.continued) == 0 {
-		return string(s.buf)
+		return s.buf
 	}
 	if len(s.buf) == 0 {
-		return string(s.continued)
+		return s.continued
 	}
-	return string(s.continued) + string(s.buf)
+	full := make([]rune, 0, len(s.continued)+len(s.buf))
+	full = append(full, s.continued...)
+	full = append(full, s.buf...)
+	return full
+}
+
+func (s *sandboxShellLineState) effectiveCommand() string {
+	return string(s.effectiveRunes())
 }
 
 func (s *sandboxShellLineState) pendingLen() int {
@@ -318,21 +325,273 @@ func (s *sandboxShellLineState) canEdit() bool {
 	return s.editingEstablished && !s.hasPastedNewline
 }
 
+type shellLexKind uint8
+
+const (
+	shellLexUnquoted    shellLexKind = iota
+	shellLexCmdSubst                 // $(...)
+	shellLexSingleQuote              // '...'
+	shellLexAnsiCQuote               // $'...'
+	shellLexDoubleQuote              // "..." or $"..."
+	shellLexBacktick                 // `...`
+	shellLexParamExp                 // ${...} outside double quotes
+	shellLexParamExpDQ               // ${...} inside double quotes
+)
+
+type shellLexFrame struct {
+	kind        shellLexKind
+	atWordStart bool
+	parenDepth  int
+}
+
+func isShellMetaChar(r rune) bool {
+	switch r {
+	case '|', '&', ';', '(', ')', '<', '>':
+		return true
+	default:
+		return false
+	}
+}
+
+func consumeShellEscape(buf []rune, i int) int {
+	if buf[i+1] == '\r' && i+2 < len(buf) && buf[i+2] == '\n' {
+		return i + 2
+	}
+	return i + 1
+}
+
+// hasShellLineContinuation reports whether buf ends with an unescaped trailing
+// backslash that Bash/POSIX shells treat as a line continuation (`\<newline>`).
+// Trailing backslashes inside comments (unquoted '#' at word start), single
+// quotes ('...'), or ANSI-C quotes ($'...') are never line continuations;
+// unescaped trailing backslashes in unquoted, double-quoted, backtick, or
+// expansion contexts are.
+func hasShellLineContinuation(buf []rune) bool {
+	if len(buf) == 0 || buf[len(buf)-1] != '\\' {
+		return false
+	}
+	stack := make([]shellLexFrame, 1, 8)
+	stack[0] = shellLexFrame{kind: shellLexUnquoted, atWordStart: true}
+	inComment := false
+
+	for i := 0; i < len(buf); i++ {
+		r := buf[i]
+		top := &stack[len(stack)-1]
+		if inComment {
+			if r == '\n' || r == '\r' {
+				inComment = false
+				top.atWordStart = true
+			}
+			continue
+		}
+		switch top.kind {
+		case shellLexUnquoted, shellLexCmdSubst:
+			switch r {
+			case ' ', '\t', '\n', '\r':
+				top.atWordStart = true
+			case '#':
+				if top.atWordStart {
+					// Unquoted '#' at word start begins a shell comment extending
+					// to the newline; its trailing '\' is never a continuation.
+					inComment = true
+					continue
+				}
+				top.atWordStart = false
+			case '\\':
+				if i == len(buf)-1 {
+					return true
+				}
+				if buf[i+1] == '\r' || buf[i+1] == '\n' {
+					// `\<newline>` is stripped without introducing a word boundary.
+					i = consumeShellEscape(buf, i)
+					continue
+				}
+				i++ // escape next rune; escaped char is part of the current word
+				top.atWordStart = false
+			case '\'':
+				top.atWordStart = false
+				stack = append(stack, shellLexFrame{kind: shellLexSingleQuote})
+			case '"':
+				top.atWordStart = false
+				stack = append(stack, shellLexFrame{kind: shellLexDoubleQuote})
+			case '`':
+				top.atWordStart = false
+				stack = append(stack, shellLexFrame{kind: shellLexBacktick})
+			case '$':
+				top.atWordStart = false
+				if i+1 < len(buf) {
+					switch buf[i+1] {
+					case '\'':
+						i++
+						stack = append(stack, shellLexFrame{kind: shellLexAnsiCQuote})
+					case '"':
+						i++
+						stack = append(stack, shellLexFrame{kind: shellLexDoubleQuote})
+					case '(':
+						i++
+						stack = append(stack, shellLexFrame{kind: shellLexCmdSubst, atWordStart: true})
+					case '{':
+						i++
+						stack = append(stack, shellLexFrame{kind: shellLexParamExp})
+					}
+				}
+			default:
+				if isShellMetaChar(r) {
+					if top.kind == shellLexCmdSubst {
+						if r == '(' {
+							top.parenDepth++
+							top.atWordStart = true
+							continue
+						}
+						if r == ')' {
+							if top.parenDepth > 0 {
+								top.parenDepth--
+								top.atWordStart = true
+							} else {
+								stack = stack[:len(stack)-1]
+							}
+							continue
+						}
+					}
+					top.atWordStart = true
+				} else {
+					top.atWordStart = false
+				}
+			}
+
+		case shellLexSingleQuote:
+			if r == '\'' {
+				stack = stack[:len(stack)-1]
+			}
+
+		case shellLexAnsiCQuote:
+			switch r {
+			case '\\':
+				if i == len(buf)-1 {
+					return false
+				}
+				i++
+			case '\'':
+				stack = stack[:len(stack)-1]
+			}
+
+		case shellLexDoubleQuote:
+			switch r {
+			case '\\':
+				if i == len(buf)-1 {
+					return true
+				}
+				i = consumeShellEscape(buf, i)
+			case '"':
+				stack = stack[:len(stack)-1]
+			case '`':
+				stack = append(stack, shellLexFrame{kind: shellLexBacktick})
+			case '$':
+				if i+1 < len(buf) {
+					switch buf[i+1] {
+					case '(':
+						i++
+						stack = append(stack, shellLexFrame{kind: shellLexCmdSubst, atWordStart: true})
+					case '{':
+						i++
+						stack = append(stack, shellLexFrame{kind: shellLexParamExpDQ})
+					}
+				}
+			}
+
+		case shellLexBacktick:
+			switch r {
+			case '\\':
+				if i == len(buf)-1 {
+					return true
+				}
+				i = consumeShellEscape(buf, i)
+			case '`':
+				stack = stack[:len(stack)-1]
+			}
+
+		case shellLexParamExp:
+			switch r {
+			case '\\':
+				if i == len(buf)-1 {
+					return true
+				}
+				i = consumeShellEscape(buf, i)
+			case '}':
+				stack = stack[:len(stack)-1]
+			case '\'':
+				stack = append(stack, shellLexFrame{kind: shellLexSingleQuote})
+			case '"':
+				stack = append(stack, shellLexFrame{kind: shellLexDoubleQuote})
+			case '`':
+				stack = append(stack, shellLexFrame{kind: shellLexBacktick})
+			case '$':
+				if i+1 < len(buf) {
+					switch buf[i+1] {
+					case '\'':
+						i++
+						stack = append(stack, shellLexFrame{kind: shellLexAnsiCQuote})
+					case '"':
+						i++
+						stack = append(stack, shellLexFrame{kind: shellLexDoubleQuote})
+					case '(':
+						i++
+						stack = append(stack, shellLexFrame{kind: shellLexCmdSubst, atWordStart: true})
+					case '{':
+						i++
+						stack = append(stack, shellLexFrame{kind: shellLexParamExp})
+					}
+				}
+			}
+
+		case shellLexParamExpDQ:
+			switch r {
+			case '\\':
+				if i == len(buf)-1 {
+					return true
+				}
+				i = consumeShellEscape(buf, i)
+			case '}':
+				stack = stack[:len(stack)-1]
+			case '"':
+				stack = append(stack, shellLexFrame{kind: shellLexDoubleQuote})
+			case '`':
+				stack = append(stack, shellLexFrame{kind: shellLexBacktick})
+			case '$':
+				if i+1 < len(buf) {
+					switch buf[i+1] {
+					case '(':
+						i++
+						stack = append(stack, shellLexFrame{kind: shellLexCmdSubst, atWordStart: true})
+					case '{':
+						i++
+						stack = append(stack, shellLexFrame{kind: shellLexParamExpDQ})
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
 func (s *sandboxShellLineState) submitLine() string {
 	if s.indeterminate {
 		return sandboxShellIndeterminateDenyMsg
 	}
-	if _, hit := sandboxShellFloor(s.effectiveCommand()); hit {
+	full := s.effectiveRunes()
+	if _, hit := sandboxShellFloor(string(full)); hit {
 		return sandboxShellFloorDenyMsg
 	}
-	// Preserve shell backslash line continuations (odd trailing '\') outside
-	// the editable line buffer so commands split across `\<Enter>` lines stay
-	// joined for safety checks and cannot be cleared by current-line edits.
-	backslashes := 0
-	for i := len(s.buf) - 1; i >= 0 && s.buf[i] == '\\'; i-- {
-		backslashes++
+	if len(s.continued) > 0 {
+		if _, hit := sandboxShellFloor(string(s.buf)); hit {
+			return sandboxShellFloorDenyMsg
+		}
 	}
-	if backslashes%2 == 1 {
+	// Preserve genuine shell backslash line continuations outside the editable
+	// line buffer so commands split across `\<Enter>` stay joined for safety
+	// checks and cannot be cleared by current-line edits, while never retaining
+	// trailing backslashes from comments, single quotes, or ANSI-C quotes.
+	if len(s.buf) > 0 && s.buf[len(s.buf)-1] == '\\' && hasShellLineContinuation(full) {
 		s.continued = append(s.continued, s.buf[:len(s.buf)-1]...)
 		s.buf = nil
 		s.cursor = 0
@@ -407,7 +666,6 @@ type sandboxShellSessionTracker struct {
 	mu       sync.Mutex
 	sessions map[sandboxShellSessionKey]*sandboxShellTrackedSession
 	order    []sandboxShellSessionKey
-	evicted  bool
 	maxCap   int
 }
 
@@ -451,7 +709,6 @@ func (t *sandboxShellSessionTracker) evictOneIdleLocked() bool {
 		if sess.refs == 0 {
 			delete(t.sessions, k)
 			t.order = append(t.order[:i], t.order[i+1:]...)
-			t.evicted = true
 			return true
 		}
 	}
@@ -459,6 +716,9 @@ func (t *sandboxShellSessionTracker) evictOneIdleLocked() bool {
 }
 
 func (t *sandboxShellSessionTracker) ensureLocked(key sandboxShellSessionKey) (*sandboxShellTrackedSession, bool) {
+	if t.sessions == nil {
+		t.sessions = map[sandboxShellSessionKey]*sandboxShellTrackedSession{}
+	}
 	if sess, ok := t.sessions[key]; ok {
 		return sess, true
 	}
@@ -467,9 +727,10 @@ func (t *sandboxShellSessionTracker) ensureLocked(key sandboxShellSessionKey) (*
 			return nil, false
 		}
 	}
-	sess := &sandboxShellTrackedSession{}
-	if t.evicted {
-		sess.state.indeterminate = true
+	// Unknown sessions fail closed until shell_open establishes clean state
+	// or an explicit ctrl+c interrupt resets the remote terminal line.
+	sess := &sandboxShellTrackedSession{
+		state: sandboxShellLineState{indeterminate: true},
 	}
 	t.sessions[key] = sess
 	t.order = append(t.order, key)
@@ -533,10 +794,7 @@ func (t *sandboxShellSessionTracker) snapshot(taskID, sessionID string) (sandbox
 	if len(t.sessions) >= t.limit() && !t.hasIdleEntryLocked() {
 		return sandboxShellLineState{indeterminate: true}, false
 	}
-	if t.evicted {
-		return sandboxShellLineState{indeterminate: true}, true
-	}
-	return sandboxShellLineState{}, true
+	return sandboxShellLineState{indeterminate: true}, true
 }
 
 func (t *sandboxShellSessionTracker) reset(taskID, sessionID string) {
@@ -545,29 +803,10 @@ func (t *sandboxShellSessionTracker) reset(taskID, sessionID string) {
 	defer t.mu.Unlock()
 	sess, ok := t.ensureLocked(key)
 	if !ok {
-		t.evicted = true
 		return
 	}
 	sess.deleted = false
 	sess.state = sandboxShellLineState{}
-}
-
-func (t *sandboxShellSessionTracker) markUnknownIfUntracked(taskID, sessionID string) {
-	if taskID == "" || !validSandboxSessionID(sessionID) {
-		return
-	}
-	key := sandboxShellSessionKey{taskID: taskID, sessionID: sessionID}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if _, ok := t.sessions[key]; ok {
-		return
-	}
-	sess, ok := t.ensureLocked(key)
-	if !ok {
-		t.evicted = true
-		return
-	}
-	sess.state = sandboxShellLineState{indeterminate: true}
 }
 
 func (t *sandboxShellSessionTracker) delete(taskID, sessionID string) {
@@ -660,11 +899,7 @@ func applySandboxShellBytes(s *sandboxShellLineState, data []byte) string {
 				// single continuation while Unix PTY ICRNL splits it into two
 				// newlines.
 				if b == '\r' && i+1 < len(data) && data[i+1] == '\n' {
-					backslashes := 0
-					for j := len(s.buf) - 1; j >= 0 && s.buf[j] == '\\'; j-- {
-						backslashes++
-					}
-					if backslashes%2 == 1 {
+					if len(s.buf) > 0 && s.buf[len(s.buf)-1] == '\\' && hasShellLineContinuation(s.effectiveRunes()) {
 						return sandboxShellUncheckableEditMsg
 					}
 				}
@@ -1021,6 +1256,11 @@ func evalSandboxShellSend(cur sandboxShellLineState, a sandboxShellSendArgs) (sa
 	}
 	if _, hit := sandboxShellFloor(next.effectiveCommand()); hit {
 		return cur, sandboxShellFloorDenyMsg
+	}
+	if len(next.continued) > 0 {
+		if _, hit := sandboxShellFloor(string(next.buf)); hit {
+			return cur, sandboxShellFloorDenyMsg
+		}
 	}
 	return next, ""
 }
@@ -1751,7 +1991,7 @@ func newSandboxShellClose() actool.CoreTool {
 func newSandboxShellList() actool.CoreTool {
 	schema := obj(map[string]any{})
 	return sandboxShellTool("shell_list", "List active sandbox interactive sessions for the current task.", schema, true, func(ctx context.Context, _ json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
-		info, sock, err := sandboxShellContext(ctx)
+		_, sock, err := sandboxShellContext(ctx)
 		if err != nil {
 			return actool.Errorf("Error: " + err.Error()), nil
 		}
@@ -1761,9 +2001,6 @@ func newSandboxShellList() actool.CoreTool {
 		}
 		if sessions == nil {
 			sessions = []sandboxTmuxSession{}
-		}
-		for _, sess := range sessions {
-			sandboxShellInputTracker.markUnknownIfUntracked(info.TaskID, sess.SessionID)
 		}
 		return sandboxShellJSON(ctx, map[string]any{"sessions": sessions})
 	})
