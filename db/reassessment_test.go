@@ -723,3 +723,90 @@ func TestRequestReassessmentCarriedNewAssetReopensCellsPG(t *testing.T) {
 		t.Fatalf("no carried new cell was reopened for %s", healthSurface)
 	}
 }
+
+func TestTaskDeletionRemovesReassessmentPlanPG(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+
+	planRows := func(taskID int64) int {
+		t.Helper()
+		var n int
+		if err := d.QueryRow(`SELECT COUNT(*) FROM settings WHERE key=$1`, reassessmentPlanKey(taskID)).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	planRaw := func(taskID int64) string {
+		t.Helper()
+		var raw string
+		if err := d.QueryRow(`SELECT value FROM settings WHERE key=$1`, reassessmentPlanKey(taskID)).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	cleanupPlan := func(taskID int64) {
+		_, _ = d.Exec(`DELETE FROM settings WHERE key=$1`, reassessmentPlanKey(taskID))
+	}
+
+	// Active task: full deletion must remove the saved plan and its reason.
+	active, err := d.CreateTaskWithOptions("reassessment active delete", "remove plan on delete", TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cleanupPlan(active.ID)
+		_ = d.DeleteTask(active.ID)
+	})
+	const activeReason = "operator active cleanup"
+	if _, err := d.Assets().RequestReassessment(active.ID, activeReason, 5); err != nil {
+		t.Fatal(err)
+	}
+	if got := planRows(active.ID); got != 1 {
+		t.Fatalf("active task plan rows = %d, want 1", got)
+	}
+	if raw := planRaw(active.ID); !strings.Contains(raw, activeReason) {
+		t.Fatalf("active task plan missing reason %q: %s", activeReason, raw)
+	}
+	if err := d.DeleteTask(active.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := planRows(active.ID); got != 0 {
+		t.Fatalf("active task left %d reassessment plan row(s) after deletion", got)
+	}
+
+	// Archived task: deleting the cold stub must remove the plan too.
+	archived, err := d.CreateTaskWithOptions("reassessment archived delete", "remove plan on archive stub delete", TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cleanupPlan(archived.ID)
+		_ = d.DeleteTask(archived.ID)
+	})
+	const archivedReason = "operator archived cleanup"
+	if _, err := d.Assets().RequestReassessment(archived.ID, archivedReason, 5); err != nil {
+		t.Fatal(err)
+	}
+	if got := planRows(archived.ID); got != 1 {
+		t.Fatalf("archived task plan rows before archive = %d, want 1", got)
+	}
+	archiveID, _, _ := archiveTargetTask(t, d, archived.ID)
+	if got := planRows(archived.ID); got != 1 {
+		t.Fatalf("plan rows after archive = %d, want 1 before stub deletion", got)
+	}
+	if _, err := d.QueueTaskArchiveDelete(archiveID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`UPDATE task_archives SET state=$2 WHERE id=$1`, archiveID, Deleting); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.DeleteTaskArchiveStub(archiveID); err != nil {
+		t.Fatal(err)
+	}
+	if got := planRows(archived.ID); got != 0 {
+		t.Fatalf("archived task left %d reassessment plan row(s) after stub deletion", got)
+	}
+}

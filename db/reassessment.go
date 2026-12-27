@@ -83,6 +83,17 @@ func reassessmentPlanKey(taskID int64) string {
 	return reassessmentPlanPrefix + strconv.FormatInt(taskID, 10)
 }
 
+// deleteTaskReassessmentPlan removes the persisted plan (and its operator
+// reason) inside the task deletion transaction. The plan lives in the global
+// settings table, so it does not disappear through the task/exploration
+// cascade on its own.
+func deleteTaskReassessmentPlan(q interface {
+	Exec(query string, args ...any) (sql.Result, error)
+}, taskID int64) error {
+	_, err := q.Exec(`DELETE FROM settings WHERE key=$1`, reassessmentPlanKey(taskID))
+	return err
+}
+
 // LatestReassessmentPlan returns the last stored plan for a task, or an empty
 // plan when none has been requested yet.
 func (s *AssetStore) LatestReassessmentPlan(taskID int64) (*ReassessmentPlan, error) {
