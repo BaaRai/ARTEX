@@ -174,6 +174,29 @@ func TestExhaustedChainKeepsRequestTooLarge(t *testing.T) {
 	}
 }
 
+// A gateway can spell the 413 in any form that statusOf accepts. The harness only
+// knows "status 413", so the exhausted chain must report it that way.
+func TestExhaustedChainReportsEverySpellingOfRequestTooLarge(t *testing.T) {
+	for _, spelling := range []string{"status 413", "HTTP/1.1 413", "status_code=413", "HTTP 413"} {
+		cause := fmt.Errorf("gateway: %s Request Entity Too Large", spelling)
+		p := New([]*Member{
+			member(1, "a", 10, &fakeProv{errs: []error{cause}}),
+			member(2, "b", 5, failProv("b", 503)),
+		}, NewRegistry(nil, nil))
+
+		_, streamErr := drain(p.Stream(context.Background(), llm.CompletionRequest{}))
+		_, _, _, completeErr := p.Complete(context.Background(), llm.CompletionRequest{})
+		for api, err := range map[string]error{"stream": streamErr, "complete": completeErr} {
+			if !compaction.IsOverflow(err) || statusOf(err) != 413 {
+				t.Errorf("%s, %s: err = %v, want a 413 that the harness recognizes", spelling, api, err)
+			}
+			if !errors.Is(err, ErrExhausted) || !errors.Is(err, cause) {
+				t.Errorf("%s, %s: err = %v, want it to wrap ErrExhausted and the cause", spelling, api, err)
+			}
+		}
+	}
+}
+
 // A provider can quote the request in the body of an error that rejects it. The
 // caller gets that text, because the harness reads it, but the logs must not.
 func TestRequestErrorsAreLoggedWithoutTheirBody(t *testing.T) {

@@ -139,7 +139,7 @@ func (p *Pool) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[
 			lastErr = ErrExhausted
 		}
 		slog.Error("[llmpool] failover chain exhausted, all profiles failed", "profiles", len(order), "last_err", logReason(lastErr))
-		yield(llm.StreamEvent{}, fmt.Errorf("%w: %w", ErrExhausted, lastErr))
+		yield(llm.StreamEvent{}, exhausted(lastErr))
 	}
 }
 
@@ -202,7 +202,7 @@ func (p *Pool) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Mes
 		lastErr = ErrExhausted
 	}
 	slog.Error("[llmpool] failover chain exhausted, all profiles failed", "profiles", len(order), "last_err", logReason(lastErr))
-	return llm.Message{}, "", total, fmt.Errorf("%w: %w", ErrExhausted, lastErr)
+	return llm.Message{}, "", total, exhausted(lastErr)
 }
 
 // order picks the members to try, in order: skip those in a cooling-off window
@@ -261,6 +261,16 @@ func statusOf(err error) int {
 
 // tooLarge reports a 413 from the endpoint or its gateway.
 func tooLarge(err error) bool { return err != nil && statusOf(err) == 413 }
+
+// exhausted wraps the error of a chain in which every profile failed. The harness
+// recognizes a 413 only as "status 413", so the other spellings that statusOf
+// accepts ("HTTP/1.1 413") are reported in that form too.
+func exhausted(last error) error {
+	if tooLarge(last) {
+		return fmt.Errorf("%w: status 413: %w", ErrExhausted, last)
+	}
+	return fmt.Errorf("%w: %w", ErrExhausted, last)
+}
 
 // tryNext reports whether the chain moves on after err. Once a profile has
 // answered 413 (last), a later failure of any kind only ends that attempt: the
