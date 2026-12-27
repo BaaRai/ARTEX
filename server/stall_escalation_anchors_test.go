@@ -83,18 +83,21 @@ func (r *hostStallsRows) Next(dest []driver.Value) error {
 }
 
 func TestHostStallsIsolatesAnchorOnlyIntents(t *testing.T) {
-	run := func(ended [][]driver.Value) (int, string) {
+	runFor := func(assetID int, ended [][]driver.Value) (int, string) {
 		t.Helper()
 		d := &db.DB{DB: sql.OpenDB(&hostStallsConnector{ended: ended})}
 		t.Cleanup(func() { _ = d.Close() })
 		e := &Engine{m: &Manager{assets: d.Assets()}}
 		tk := &Task{ID: "1", Goal: "https://a.example.test/ https://b.example.test/", Store: d.Exploration(1)}
-		intent := &db.Node{ID: 100, Payload: []byte(`{"summary":"probe","asset_ids":[1]}`)}
+		intent := &db.Node{ID: 100, Payload: []byte(`{"summary":"probe","asset_ids":[` + string(rune('0'+assetID)) + `]}`)}
 		n, host, err := e.hostStalls(context.Background(), tk, intent)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return n, host
+	}
+	run := func(ended [][]driver.Value) (int, string) {
+		return runFor(1, ended)
 	}
 
 	// Host B progress on an anchor-only intent must not reset Host A's stall count.
@@ -114,5 +117,21 @@ func TestHostStallsIsolatesAnchorOnlyIntents(t *testing.T) {
 	})
 	if n != 0 || host != "a.example.test" {
 		t.Fatalf("anchor-only stalls on host B: got (%d, %q), want (0, \"a.example.test\")", n, host)
+	}
+
+	// An intent whose summary names host A and carries an anchor on host B must
+	// stay attributed to host A (miss counted for A, gain does not reset B).
+	n, host = run([][]driver.Value{
+		{[]byte(`{"summary":"check https://a.example.test/"}`), false, "[2]"},
+	})
+	if n != 1 || host != "a.example.test" {
+		t.Fatalf("summary host A with anchor B miss: got (%d, %q), want (1, \"a.example.test\")", n, host)
+	}
+	n, host = runFor(2, [][]driver.Value{
+		{[]byte(`{"summary":"found on https://a.example.test/"}`), true, "[2]"},
+		{[]byte(`{"summary":"b miss","asset_ids":[2]}`), false, "[]"},
+	})
+	if n != 1 || host != "b.example.test" {
+		t.Fatalf("summary host A with anchor B gain: got (%d, %q), want (1, \"b.example.test\")", n, host)
 	}
 }
