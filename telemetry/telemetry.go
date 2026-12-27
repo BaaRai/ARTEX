@@ -98,7 +98,9 @@ func SetTracerProvider(tp trace.TracerProvider) (restore func()) {
 		next = &activeTracer{tracer: tp.Tracer(instrumentationName)}
 	}
 	prev := active.Swap(next)
-	return func() { active.Store(prev) }
+	// Only undo our own installation: if a newer provider has taken over
+	// since, restoring must not clobber it.
+	return func() { active.CompareAndSwap(next, prev) }
 }
 
 // Enabled reports whether ARTEX's spans are on.
