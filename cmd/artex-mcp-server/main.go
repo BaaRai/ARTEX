@@ -67,17 +67,39 @@ func newAPIClient(rawURL, token string) (*apiClient, error) {
 }
 
 func (c *apiClient) do(ctx context.Context, method, path string, body any) (string, error) {
+	out, truncated, err := c.doRaw(ctx, method, path, body)
+	if err != nil {
+		return "", err
+	}
+	if truncated {
+		out += "\n[response truncated at 512 KiB]"
+	}
+	return out, nil
+}
+
+func (c *apiClient) doComplete(ctx context.Context, method, path string, body any) (string, error) {
+	out, truncated, err := c.doRaw(ctx, method, path, body)
+	if err != nil {
+		return "", err
+	}
+	if truncated {
+		return "", fmt.Errorf("ARTEX API response exceeded %d KiB limit and was truncated", maxHTTPBodyBytes>>10)
+	}
+	return out, nil
+}
+
+func (c *apiClient) doRaw(ctx context.Context, method, path string, body any) (string, bool, error) {
 	var r io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
-			return "", fmt.Errorf("marshal request: %w", err)
+			return "", false, fmt.Errorf("marshal request: %w", err)
 		}
 		r = bytes.NewReader(b)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, r)
 	if err != nil {
-		return "", errors.New(config.Redact(err.Error()))
+		return "", false, errors.New(config.Redact(err.Error()))
 	}
 	req.Header.Set("Accept", "application/json")
 	if body != nil {
@@ -88,12 +110,12 @@ func (c *apiClient) do(ctx context.Context, method, path string, body any) (stri
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("request failed: %s", c.sanitizeErr(err.Error()))
+		return "", false, fmt.Errorf("request failed: %s", c.sanitizeErr(err.Error()))
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxHTTPBodyBytes+1))
 	if err != nil {
-		return "", fmt.Errorf("read response: %s", c.sanitizeErr(err.Error()))
+		return "", false, fmt.Errorf("read response: %s", c.sanitizeErr(err.Error()))
 	}
 	truncated := false
 	if len(raw) > maxHTTPBodyBytes {
@@ -101,20 +123,16 @@ func (c *apiClient) do(ctx context.Context, method, path string, body any) (stri
 		truncated = true
 	}
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-		return "", fmt.Errorf("ARTEX server returned redirect HTTP %d (redirects are refused to protect credentials)", resp.StatusCode)
+		return "", false, fmt.Errorf("ARTEX server returned redirect HTTP %d (redirects are refused to protect credentials)", resp.StatusCode)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		snippet := strings.TrimSpace(c.sanitizeErr(string(raw)))
 		if len(snippet) > 512 {
 			snippet = snippet[:512] + "..."
 		}
-		return "", fmt.Errorf("ARTEX API HTTP %d: %s", resp.StatusCode, snippet)
+		return "", false, fmt.Errorf("ARTEX API HTTP %d: %s", resp.StatusCode, snippet)
 	}
-	out := string(raw)
-	if truncated {
-		out += "\n[response truncated at 512 KiB]"
-	}
-	return out, nil
+	return string(raw), truncated, nil
 }
 
 func (c *apiClient) sanitizeErr(s string) string {
@@ -240,6 +258,20 @@ func newMCPServer(client *apiClient) *mcpServer {
 				Annotations: ro,
 			},
 			{
+				Name:        "artex_list_finding_retests",
+				Description: "List retest runs for a standalone vulnerability finding (GET /api/exploration/findings/{id}/retests), newest first, including status, verdict, notes, summary, evidence, error, and timestamps (created_at, started_at, finished_at; finding_id is a JSON integer and internal agent snapshots are omitted).",
+				InputSchema: obj(map[string]any{
+					"finding_id": str("numeric standalone finding ID"),
+				}, "finding_id"),
+				Annotations: ro,
+			},
+			{
+				Name:        "artex_list_active_retests",
+				Description: "List currently pending or running finding retests with an associated conversation across all findings (including detached/taskless findings) (GET /api/exploration/findings/retests/active), ordered by retest ID, with compact status fields (id, finding_id as a JSON string, conversation_id, status).",
+				InputSchema: obj(map[string]any{}),
+				Annotations: ro,
+			},
+			{
 				Name:        "artex_start_finding_retest",
 				Description: "Start an independent vulnerability retest session for a finding.",
 				InputSchema: obj(map[string]any{
@@ -259,6 +291,61 @@ func validateNumericID(raw, label string) (string, error) {
 		return "", fmt.Errorf("invalid %s: must be a positive integer", label)
 	}
 	return strconv.FormatInt(n, 10), nil
+}
+
+func decodeStrictObjectArgs(raw json.RawMessage, dst any, allowedKeys ...string) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	tok, err := dec.Token()
+	if err != nil {
+		return fmt.Errorf("invalid arguments: %w", err)
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok || delim != '{' {
+		return errors.New("invalid arguments: expected JSON object")
+	}
+	allowed := make(map[string]struct{}, len(allowedKeys))
+	for _, k := range allowedKeys {
+		allowed[k] = struct{}{}
+	}
+	seen := make(map[string]struct{}, len(allowedKeys))
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return fmt.Errorf("invalid arguments: %w", err)
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return errors.New("invalid arguments: expected object property name")
+		}
+		if _, ok := allowed[key]; !ok {
+			return fmt.Errorf("invalid arguments: unknown field %q", key)
+		}
+		if _, dup := seen[key]; dup {
+			return fmt.Errorf("invalid arguments: duplicate field %q", key)
+		}
+		seen[key] = struct{}{}
+		var val json.RawMessage
+		if err := dec.Decode(&val); err != nil {
+			return fmt.Errorf("invalid arguments: %w", err)
+		}
+	}
+	endTok, err := dec.Token()
+	if err != nil {
+		return fmt.Errorf("invalid arguments: %w", err)
+	}
+	if endDelim, ok := endTok.(json.Delim); !ok || endDelim != '}' {
+		return errors.New("invalid arguments: expected closing object brace")
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return errors.New("invalid arguments: unexpected trailing JSON")
+	}
+	if dst == nil {
+		return nil
+	}
+	if err := json.Unmarshal(raw, dst); err != nil {
+		return fmt.Errorf("invalid arguments: %w", err)
+	}
+	return nil
 }
 
 func (s *mcpServer) callTool(ctx context.Context, name string, rawArgs json.RawMessage) (string, error) {
@@ -380,6 +467,26 @@ func (s *mcpServer) callTool(ctx context.Context, name string, rawArgs json.RawM
 			return "", err
 		}
 		return s.client.do(ctx, http.MethodGet, "/api/report?task="+url.QueryEscape(id), nil)
+	case "artex_list_finding_retests":
+		var a struct {
+			FindingID *string `json:"finding_id"`
+		}
+		if err := decodeStrictObjectArgs(rawArgs, &a, "finding_id"); err != nil {
+			return "", err
+		}
+		if a.FindingID == nil {
+			return "", errors.New("invalid finding_id: must be a positive integer")
+		}
+		id, err := validateNumericID(*a.FindingID, "finding_id")
+		if err != nil {
+			return "", err
+		}
+		return s.client.doComplete(ctx, http.MethodGet, "/api/exploration/findings/"+id+"/retests", nil)
+	case "artex_list_active_retests":
+		if err := decodeStrictObjectArgs(rawArgs, nil); err != nil {
+			return "", err
+		}
+		return s.client.doComplete(ctx, http.MethodGet, "/api/exploration/findings/retests/active", nil)
 	case "artex_start_finding_retest":
 		var a struct {
 			FindingID string `json:"finding_id"`

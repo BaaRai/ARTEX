@@ -71,6 +71,16 @@ scripts/backup.sh                       # database dump only, 14 rotations
 scripts/backup.sh --with-data --keep 30 # also archive the data/ bind mount
 ```
 
+The script checks the compressed files in a private staging directory named
+`.artex-backup.lock` under the output directory. A second run targeting the same
+directory exits while this lock exists. After a hard stop, confirm that no
+backup is running before removing the leftover lock directory and its contents.
+
+With `--with-data`, the script publishes the data archive first and the database
+dump last. Select the dump first and use its timestamp to find the matching
+archive. Rotation keeps archives for retained dumps ahead of unpaired archives,
+including any left by a hard stop between the two renames.
+
 The dump runs inside the `postgres` compose service, so no host `psql` is needed. Restore into an empty database:
 
 ```bash
