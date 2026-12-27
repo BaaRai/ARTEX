@@ -73,6 +73,19 @@ func rsiLessonsPerCue() int {
 // code-owned: it is appended after the rendered prompt and cannot be removed
 // by editing the prompt in the UI. Usage is logged in both modes so a later
 // comparison can tell which tasks saw which lessons.
+const (
+	// rsiLessonInjectMax is how many lessons the final injection selection keeps
+	// after outcome ranking and cue diversification.
+	rsiLessonInjectMax = 8
+	// rsiLessonPoolMax is how deep a candidate pool is fetched BEFORE ranking and
+	// diversification. The DB query orders by scope then support, so fetching only
+	// the final count would let the support order pre-decide the selection: a
+	// high-outcome or distinct-cue lesson sitting past the top rsiLessonInjectMax
+	// could never be promoted by OrderLessonsByOutcome or kept by DiversifyLessons.
+	// A deeper pool gives both passes room to work; it is one bounded query.
+	rsiLessonPoolMax = 64
+)
+
 func (s *Server) wireTaskLessons(t *Task, wk *agent.Worker, pl *agent.Planner) {
 	mode := rsiLessonsMode()
 	if mode == "off" || t == nil {
@@ -82,7 +95,7 @@ func (s *Server) wireTaskLessons(t *Task, wk *agent.Worker, pl *agent.Planner) {
 	if err != nil {
 		return
 	}
-	lessons, err := s.m.PG().TaskLessonsForInjection(context.Background(), taskID, 8)
+	lessons, err := s.m.PG().TaskLessonsForInjection(context.Background(), taskID, rsiLessonPoolMax)
 	if err != nil {
 		log.Printf("[rsi] lesson selection failed for task %s: %v", t.ID, err)
 		return
@@ -105,6 +118,12 @@ func (s *Server) wireTaskLessons(t *Task, wk *agent.Worker, pl *agent.Planner) {
 	// repeating one. Applied after outcome ranking so the best lesson per cue is
 	// the one kept.
 	lessons = db.DiversifyLessons(lessons, rsiLessonsPerCue())
+	// Trim to the final injection count AFTER ranking and diversification, so the
+	// deep candidate pool only widened what the two passes could choose from, not
+	// how many lessons are injected/logged.
+	if len(lessons) > rsiLessonInjectMax {
+		lessons = lessons[:rsiLessonInjectMax]
+	}
 	if len(lessons) == 0 {
 		return
 	}
