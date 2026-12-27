@@ -691,10 +691,13 @@ var (
 	// -x stays the proxy.
 	mutatingMethodFlagRe = regexp.MustCompile(`(?:^|\s)(?:(?-i:-[0-46BGIJLMNORSVZafgijklnpqsv#]*X)|--request|--method)\s*=*\s*\\?["']?(?i:POST|PUT|PATCH|DELETE)\b`)
 	// A method override header changes what the server does with the request, so
-	// a GET carrying one is not read-only. Only a mutating override counts, and
-	// an override value that only exists at run time ($METHOD) is unknown, so
-	// it counts too.
-	mutatingMethodOverrideRe = regexp.MustCompile(`(?i)\b(?:x-http-method-override|x-method-override|x-http-method)\s*:\s*["']?(?:(?:POST|PUT|PATCH|DELETE)\b|\$[A-Za-z_{])`)
+	// a GET carrying one is not read-only. methodOverrideMutating below
+	// classifies the complete header value: a literal mutating method
+	// counts, a literal read-only method (GET, HEAD, OPTIONS) does not,
+	// and a value that only exists at run time is unknown, so it counts
+	// however the expansion is spelled ($METHOD, $1, $(printf POST),
+	// backticks, P"$M").
+	methodOverrideHeaderRe = regexp.MustCompile(`(?i)\b(?:x-http-method-override|x-method-override|x-http-method)["']?\s*:\s*`)
 	// A raw request line written into a command, for example through a pipe to
 	// nc, openssl s_client or a here-document, is a real request even though no
 	// HTTP client program appears in the command.
@@ -1459,8 +1462,15 @@ func commandMatchesMutatingHTTP(prog string, rest []callWord, shallow string, st
 	}
 	// A method override header or a raw request line mutates whatever program
 	// carries it: neither is a client flag, so the per-program checks below
-	// would read the command as read-only.
-	if mutatingMethodOverrideRe.MatchString(shallow) || mutatingRawRequestLineRe.MatchString(shallow) {
+	// would read the command as read-only. The override check reads a
+	// rendering that keeps command substitutions as an unknown-value
+	// placeholder: the shallow rendering removes them, which would
+	// leave an empty, read-only-looking override value behind.
+	overrideText := shallow
+	if stmt != nil {
+		overrideText = renderStmtSubst(stmt, substPlaceholder)
+	}
+	if methodOverrideMutating(overrideText) || mutatingRawRequestLineRe.MatchString(shallow) {
 		return true
 	}
 	// libwww-perl's POST/PUT/DELETE programs send a mutating method by name, and
@@ -1874,9 +1884,65 @@ func scriptPayloadMatchesMutatingHTTP(prog, payload string, depth int, budget *r
 	return false
 }
 
+// methodOverrideMutating reports whether text carries a method
+// override header whose complete value is a mutating method or needs
+// runtime expansion. The value is read as one token, so an expansion
+// anywhere in it ($(printf POST), `printf POST`, $1, P"$M") makes it
+// unknown and it fails closed, while a literal GET, HEAD or OPTIONS
+// stays read-only and prose after a literal value is not part of it.
+func methodOverrideMutating(text string) bool {
+	for _, loc := range methodOverrideHeaderRe.FindAllStringIndex(text, -1) {
+		value := overrideValueToken(text[loc[1]:])
+		if value == "" {
+			continue
+		}
+		if strings.ContainsAny(value, "$`") || strings.Contains(value, "{{") {
+			return true
+		}
+		if isMutatingHTTPMethod(strings.Trim(value, "\"'\\,;}])")) {
+			return true
+		}
+	}
+	return false
+}
+
+// overrideValueToken reads one header value from the text after the
+// colon. A quoted value runs to its closing quote. Otherwise the value
+// runs to the next separator, keeping spaces inside a command
+// substitution or backticks, so the complete value is classified
+// rather than its first word.
+func overrideValueToken(rest string) string {
+	if rest == "" {
+		return ""
+	}
+	if q := rest[0]; q == '"' || q == '\'' {
+		if end := strings.IndexByte(rest[1:], q); end >= 0 {
+			return rest[:end+2]
+		}
+	}
+	depth := 0
+	inBackticks := false
+	for i := 0; i < len(rest); i++ {
+		switch c := rest[i]; {
+		case c == '`':
+			inBackticks = !inBackticks
+		case !inBackticks && c == '(':
+			depth++
+		case !inBackticks && c == ')':
+			if depth > 0 {
+				depth--
+			}
+		case depth == 0 && !inBackticks &&
+			(c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == ';' || c == '&' || c == '|'):
+			return rest[:i]
+		}
+	}
+	return rest
+}
+
 func textMatchesMutatingHTTP(text string) bool {
 	return mutatingMethodFlagRe.MatchString(text) ||
-		mutatingMethodOverrideRe.MatchString(text) ||
+		methodOverrideMutating(text) ||
 		mutatingRawRequestLineRe.MatchString(text) ||
 		mutatingBodyFlagRe.MatchString(text) ||
 		curlShortBodyRe.MatchString(text) ||
@@ -4156,7 +4222,7 @@ func classifyHTTPActionOther(toolName string, input json.RawMessage, renderedTex
 		// program carries it, including one the walk does not read as an HTTP
 		// client (openssl s_client, nc, a here-string), so the command text is
 		// checked directly as well.
-		if mutatingRawRequestLineRe.MatchString(cmd) || mutatingMethodOverrideRe.MatchString(cmd) {
+		if mutatingRawRequestLineRe.MatchString(cmd) || methodOverrideMutating(cmd) {
 			astMut = true
 		}
 		if parsed {
@@ -4188,7 +4254,7 @@ func classifyHTTPActionOther(toolName string, input json.RawMessage, renderedTex
 		// the code is read decoded, as the script of python3 -c is.
 		code := declaredFields(innerInput).Code
 		return hosts, scriptPayloadMatchesMutatingHTTP("python", code, 0, budget) ||
-			mutatingRawRequestLineRe.MatchString(code) || mutatingMethodOverrideRe.MatchString(code), false
+			mutatingRawRequestLineRe.MatchString(code) || methodOverrideMutating(code), false
 	}
 	if renderedText != "" {
 		extractHostsFromText(renderedText, addHost)

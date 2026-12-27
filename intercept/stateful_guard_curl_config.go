@@ -2,7 +2,6 @@ package intercept
 
 import (
 	"path"
-	"regexp"
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
@@ -246,102 +245,115 @@ func curlConfigOrAbbreviatedOptionMutating(rest []callWord) bool {
 			continue
 		}
 		visited[i] = true
-		w := rest[i]
-		// The literal prefix still shows the option that was given:
-		// -K"$CFG", --config="$CFG" and --jso "$JSON" all reach here
-		// with the option in the prefix or as a literal word.
-		tok := wordPrefix(w)
-		if w.Literal && tok == "--" {
-			continue
-		}
-		next := []int{i + 1}
-		if strings.HasPrefix(tok, "--") {
-			name, val, hasVal := strings.Cut(tok[2:], "=")
-			consumed := false
-			switch {
-			case abbreviatedOption(name, "config", 4),
-				abbreviatedOption(name, "json", 2),
-				abbreviatedOption(name, "upload-file", 2):
-				return true
-			case abbreviatedOption(name, "request", 3):
-				// A method value that only exists at run time
-				// (--request $METHOD) is unknown, not read-only,
-				// exactly as --expand-request and wget --method
-				// already treat it.
-				value, known, took := optionValue(rest, i, val, hasVal)
-				if methodValueMutating(value, known) {
-					return true
-				}
-				consumed = took
-			case strings.HasPrefix(name, "expand-"):
-				switch strings.TrimPrefix(name, "expand-") {
-				case "config", "json", "upload-file",
-					"data", "data-ascii", "data-binary", "data-raw", "data-urlencode",
-					"form", "form-string":
-					return true
-				case "request":
-					value, known, took := optionValue(rest, i, val, hasVal)
-					if methodValueMutating(value, known) {
-						return true
-					}
-					consumed = took
-				}
-			}
-			switch {
-			case consumed:
-				next = []int{i + 2}
-			case !hasVal && longOptionTakesValue(curlOptions, name):
-				next = valueOptionNext(rest, i)
-			}
-		} else if strings.HasPrefix(tok, "-") && len(tok) >= 2 {
-			for j := 1; j < len(tok); j++ {
-				if tok[j] == 'K' {
-					return true
-				}
-				if tok[j] == 'X' {
-					// -X takes the method attached (-XPOST,
-					// -X$METHOD, -XP"$M") or as the next word
-					// (-X $METHOD). An attached expansion in a
-					// non-literal word (-X"$METHOD") is unknown
-					// either way: nonempty it is the method
-					// itself, empty the next word is.
-					if j+1 < len(tok) {
-						if methodValueMutating(tok[j+1:], w.Literal) {
-							return true
-						}
-					} else if !w.Literal {
-						return true
-					} else {
-						value, known, consumed := optionValue(rest, i, "", false)
-						if methodValueMutating(value, known) {
-							return true
-						}
-						if consumed {
-							next = []int{i + 2}
-						}
-					}
-					break
-				}
-				if curlOptions.shortArgs[tok[j]] || curlOptions.shortData[tok[j]] {
-					// A value-taking option ends the bundle.
-					// With no attached value it consumes the
-					// next word; an attached expansion
-					// (-o"$OUT") is the value when it is
-					// nonempty and consumes the next word
-					// when it is empty, so both continue.
-					if j == len(tok)-1 {
-						next = valueOptionNext(rest, i)
-					}
-					break
-				}
-				if strings.IndexByte(curlNoArgShorts, tok[j]) < 0 {
-					break
-				}
-			}
+		mutating, next := curlOptionStep(rest, i)
+		if mutating {
+			return true
 		}
 		stack = append(stack, next...)
 	}
 	return false
+}
+
+// curlOptionStep decides the word at position i in a curl argument list:
+// whether it is itself a mutating option, and the positions the scan
+// continues from when it is not. Like wgetOptionStep, the continuations
+// only move forward, so the text fallback can share one backward pass
+// over the steps for every curl word in a segment.
+func curlOptionStep(rest []callWord, i int) (bool, []int) {
+	w := rest[i]
+	// The literal prefix still shows the option that was given:
+	// -K"$CFG", --config="$CFG" and --jso "$JSON" all reach here
+	// with the option in the prefix or as a literal word.
+	tok := wordPrefix(w)
+	if w.Literal && tok == "--" {
+		return false, nil
+	}
+	next := []int{i + 1}
+	if strings.HasPrefix(tok, "--") {
+		name, val, hasVal := strings.Cut(tok[2:], "=")
+		consumed := false
+		switch {
+		case abbreviatedOption(name, "config", 4),
+			abbreviatedOption(name, "json", 2),
+			abbreviatedOption(name, "upload-file", 2):
+			return true, nil
+		case abbreviatedOption(name, "request", 3):
+			// A method value that only exists at run time
+			// (--request $METHOD) is unknown, not read-only,
+			// exactly as --expand-request and wget --method
+			// already treat it.
+			value, known, took := optionValue(rest, i, val, hasVal)
+			if methodValueMutating(value, known) {
+				return true, nil
+			}
+			consumed = took
+		case strings.HasPrefix(name, "expand-"):
+			switch strings.TrimPrefix(name, "expand-") {
+			case "config", "json", "upload-file",
+				"data", "data-ascii", "data-binary", "data-raw", "data-urlencode",
+				"form", "form-string":
+				return true, nil
+			case "request":
+				value, known, took := optionValue(rest, i, val, hasVal)
+				if methodValueMutating(value, known) {
+					return true, nil
+				}
+				consumed = took
+			}
+		}
+		switch {
+		case consumed:
+			next = []int{i + 2}
+		case !hasVal && longOptionTakesValue(curlOptions, name):
+			next = valueOptionNext(rest, i)
+		}
+	} else if strings.HasPrefix(tok, "-") && len(tok) >= 2 {
+		for j := 1; j < len(tok); j++ {
+			if tok[j] == 'K' {
+				return true, nil
+			}
+			if tok[j] == 'X' {
+				// -X takes the method attached (-XPOST,
+				// -X$METHOD, -XP"$M") or as the next word
+				// (-X $METHOD). An attached expansion in a
+				// non-literal word (-X"$METHOD") is unknown
+				// either way: nonempty it is the method
+				// itself, empty the next word is.
+				if j+1 < len(tok) {
+					if methodValueMutating(tok[j+1:], w.Literal) {
+						return true, nil
+					}
+				} else if !w.Literal {
+					return true, nil
+				} else {
+					value, known, consumed := optionValue(rest, i, "", false)
+					if methodValueMutating(value, known) {
+						return true, nil
+					}
+					if consumed {
+						next = []int{i + 2}
+					}
+				}
+				break
+			}
+			if curlOptions.shortArgs[tok[j]] || curlOptions.shortData[tok[j]] {
+				// A value-taking option ends the bundle.
+				// With no attached value it consumes the
+				// next word; an attached expansion
+				// (-o"$OUT") is the value when it is
+				// nonempty and consumes the next word
+				// when it is empty, so both continue.
+				if j == len(tok)-1 {
+					next = valueOptionNext(rest, i)
+				}
+				break
+			}
+			if strings.IndexByte(curlNoArgShorts, tok[j]) < 0 {
+				break
+			}
+		}
+	}
+	return false, next
 }
 
 // The wget short options that take no value and can precede -e in a bundle
@@ -477,35 +489,28 @@ func wgetrcCommandMutating(command string, known bool) bool {
 	return false
 }
 
-// The text forms are for the unparseable-command and script-payload
+// The text form is for the unparseable-command and script-payload
 // fallbacks, where no parsed argv exists and the guard fails closed on
-// the command text. They stay anchored to a curl or wget word so
-// --config in another program's text does not count.
-var curlConfigTextRe = regexp.MustCompile(`\bcurl(?:ie)?\b[^;&|]*\s(?:-[0-46BGIJLMNORSVZafgijklnpqsv#]*K|--(?:conf|confi|config|js|jso|up|upl|uplo|uploa|upload(?:-[\w-]*)?|expand-(?:data[\w-]*|form[\w-]*|json|upload-file|config))(?:[\s=@'"{\\]|$)|--expand-request\s*=?\s*\\?["']?(?i:POST|PUT|PATCH|DELETE)\b|(?:-[0-46BGIJLMNORSVZafgijklnpqsv#]*X\s*|--(?:req|requ|reque|reques|request|expand-request)\s*=?\s*)\\?["']?\$[A-Za-z_{])`)
-
-func configFileTextMutating(text string) bool {
-	return curlConfigTextRe.MatchString(text) || wgetConfigTextMutating(text)
-}
-
-// The wget text form tokenizes the text and runs the argv scanner over
-// the words after each wget word, instead of matching option spellings
-// in raw text. A regex cannot tell an option from option-like data:
-// wget --header="X-Note: -qe Post_Data=x" is read-only, a consumed
-// filename (wget -O -qe post_data=x) and an operand after -- are not
-// options, and an expanded execute value (wget -e"$COMMAND",
-// wget -e "$COMMAND", wget --execute="$COMMAND") is unknown and fails
-// closed, exactly as in the argv path. Tokenizing gives all of that,
-// plus the bundled -e behind no-value flags (-qe counts, -Oe is an
-// output filename) and the wgetrc key normalization, from the one
-// scanner.
+// the command text. It tokenizes the text and runs the argv scanners
+// over the words after each curl or wget word, instead of matching
+// option spellings in raw text. A regex cannot tell an option from
+// option-like data: curl -H "X-Note: -X $METHOD" and
+// wget --header="X-Note: -qe Post_Data=x" are read-only, a consumed
+// filename (curl -o -X, wget -O -qe post_data=x) and an operand after
+// -- are not options, and an expanded option value (curl -XP"$M",
+// curl --request=$1, wget -e"$COMMAND") is unknown and fails closed,
+// exactly as in the argv path. Tokenizing gives all of that, plus the
+// bundled short options behind no-value flags and the wgetrc key
+// normalization, from the same scanners the parsed path uses, so the
+// two paths cannot drift apart on which spellings count.
 //
-// Every wget word in a command segment is a candidate start, but the
-// segment is built and scanned once: wgetOptionStep continuations
-// only move forward, so one backward pass decides, for each position,
-// whether a mutating option is reachable from it under the same
-// option-value rules the argv scanner applies. Copying and rescanning
-// the suffix after each wget word would be quadratic on script text
-// such as print("wget wget ...").
+// Every curl or wget word in a command segment is a candidate start,
+// but the segment is built and scanned once per program: the option
+// step continuations only move forward, so one backward pass decides,
+// for each position, whether a mutating option is reachable from it
+// under the same option-value rules the argv scanner applies. Copying
+// and rescanning the suffix after each program word would be
+// quadratic on script text such as print("wget wget ...").
 //
 // Assignment values are read as command text of their own only to a
 // small depth (maxAssignmentNesting). A token such as a=a=...=wget
@@ -515,11 +520,11 @@ func configFileTextMutating(text string) bool {
 // sit far inside it.
 const maxAssignmentNesting = 8
 
-func wgetConfigTextMutating(text string) bool {
-	return wgetConfigTextMutatingDepth(text, 0)
+func configFileTextMutating(text string) bool {
+	return configTextMutatingDepth(text, 0)
 }
 
-func wgetConfigTextMutatingDepth(text string, depth int) bool {
+func configTextMutatingDepth(text string, depth int) bool {
 	if depth > maxAssignmentNesting {
 		return true
 	}
@@ -536,72 +541,94 @@ func wgetConfigTextMutatingDepth(text string, depth int) bool {
 		segment := tokens[start:end]
 		start = end
 		words := make([]callWord, len(segment))
-		var candidates []int
+		var curlCandidates, wgetCandidates []int
 		for i, tok := range segment {
 			words[i] = tok.word
 			// A command held in an assignment (CMD='wget -e ...')
 			// is one quoted value token; read its right-hand side
 			// as command text of its own.
-			if rhs, ok := assignmentTextValue(tok.full); ok && strings.Contains(rhs, "wget") && wgetConfigTextMutatingDepth(rhs, depth+1) {
+			if rhs, ok := assignmentTextValue(tok.full); ok &&
+				(strings.Contains(rhs, "wget") || strings.Contains(rhs, "curl")) &&
+				configTextMutatingDepth(rhs, depth+1) {
 				return true
 			}
-			prog := strings.TrimSuffix(path.Base(strings.TrimRight(tok.word.Value, ",:")), ".exe")
-			if prog == "wget" || prog == "wget2" {
-				candidates = append(candidates, i)
+			// A program word that starts with a substitution
+			// (`wget ...`) has an empty literal prefix; its full
+			// token text still names the program.
+			name := tok.word.Value
+			if name == "" {
+				name = tok.full
+			}
+			switch strings.TrimSuffix(path.Base(strings.TrimRight(name, ",:")), ".exe") {
+			case "curl", "curlie":
+				curlCandidates = append(curlCandidates, i)
+			case "wget", "wget2":
+				wgetCandidates = append(wgetCandidates, i)
 			}
 		}
-		if len(candidates) == 0 {
+		if segmentTextMutating(words, curlCandidates, curlOptionStep) ||
+			segmentTextMutating(words, wgetCandidates, wgetOptionStep) {
+			return true
+		}
+	}
+	return false
+}
+
+// segmentTextMutating reports whether the option scan starting after
+// any candidate program word in one command segment reaches a mutating
+// option, under the step rules of that program's argv scanner.
+func segmentTextMutating(words []callWord, candidates []int, step func([]callWord, int) (bool, []int)) bool {
+	if len(candidates) == 0 {
+		return false
+	}
+	// reachable[i] reports whether the scan starting at word i
+	// reaches a mutating option. The two extra slots cover a
+	// continuation past the last word (a value option at the
+	// end consuming a word that is not there).
+	reachable := make([]bool, len(words)+2)
+	steps := make([][2]int, len(words))
+	for i := len(words) - 1; i >= 0; i-- {
+		steps[i] = [2]int{-1, -1}
+		mutating, next := step(words, i)
+		if mutating {
+			reachable[i] = true
 			continue
 		}
-		// reachable[i] reports whether the scan starting at word i
-		// reaches a mutating option. The two extra slots cover a
-		// continuation past the last word (a value option at the
-		// end consuming a word that is not there).
-		reachable := make([]bool, len(words)+2)
-		steps := make([][2]int, len(words))
-		for i := len(words) - 1; i >= 0; i-- {
-			steps[i] = [2]int{-1, -1}
-			mutating, next := wgetOptionStep(words, i)
-			if mutating {
+		copy(steps[i][:], next)
+		for _, n := range next {
+			if reachable[n] {
 				reachable[i] = true
-				continue
-			}
-			copy(steps[i][:], next)
-			for _, n := range next {
-				if reachable[n] {
-					reachable[i] = true
-					break
-				}
+				break
 			}
 		}
-		// A wget word after an unconsumed -- is an operand of the
-		// first wget, not a new command, so it is not a candidate:
-		// in wget -- wget --config cfg the --config is an operand
-		// too. A -- consumed as an option value (wget -O -- wget
-		// --config cfg) ends nothing. Walk the positions the scan
-		// from the first candidate can reach as option positions;
-		// a later wget word is a candidate only when the scan
-		// reaches it, which a consumed -- allows and an unconsumed
-		// one does not. Adjacency alone decides nothing.
-		live := make([]bool, len(words)+2)
-		stack := []int{candidates[0] + 1}
-		for len(stack) > 0 {
-			i := stack[len(stack)-1]
-			stack = stack[:len(stack)-1]
-			if i >= len(words) || live[i] {
-				continue
-			}
-			live[i] = true
-			for _, n := range steps[i] {
-				if n >= 0 {
-					stack = append(stack, n)
-				}
+	}
+	// A program word after an unconsumed -- is an operand of the
+	// first program, not a new command, so it is not a candidate:
+	// in wget -- wget --config cfg the --config is an operand
+	// too. A -- consumed as an option value (wget -O -- wget
+	// --config cfg) ends nothing. Walk the positions the scan
+	// from the first candidate can reach as option positions;
+	// a later program word is a candidate only when the scan
+	// reaches it, which a consumed -- allows and an unconsumed
+	// one does not. Adjacency alone decides nothing.
+	live := make([]bool, len(words)+2)
+	stack := []int{candidates[0] + 1}
+	for len(stack) > 0 {
+		i := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if i >= len(words) || live[i] {
+			continue
+		}
+		live[i] = true
+		for _, n := range steps[i] {
+			if n >= 0 {
+				stack = append(stack, n)
 			}
 		}
-		for _, i := range candidates {
-			if (i == candidates[0] || live[i]) && reachable[i+1] {
-				return true
-			}
+	}
+	for _, i := range candidates {
+		if (i == candidates[0] || live[i]) && reachable[i+1] {
+			return true
 		}
 	}
 	return false
@@ -757,11 +784,26 @@ func tokenizeCommandText(text string) []commandTextToken {
 			case topSingleValue():
 				buf.WriteByte(c)
 				justClosed = false
+			case topValue():
+				// A substitution inside a quoted option value is
+				// part of that value, spaces included, so the
+				// value stays one token and is marked expanded:
+				// -H "X-Note: `echo hi` -X $METHOD" is header
+				// data, not a method option.
+				if literal {
+					literal, prefixLen = false, buf.Len()
+				}
+				buf.WriteByte(c)
+				justClosed = false
 			case len(frames) > 0 && frames[len(frames)-1].kind == "`":
 				frames = frames[:len(frames)-1]
 				justClosed = true
 			default:
-				if buf.Len() > 0 && literal {
+				// A substitution word is expanded even when it
+				// starts the token: curl -X `printf POST` has
+				// an unknown method, so the first word inside
+				// the backticks is a non-literal token.
+				if literal {
 					literal, prefixLen = false, buf.Len()
 				}
 				frames = append(frames, commandTextFrame{kind: "`"})
