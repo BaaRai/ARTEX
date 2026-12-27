@@ -262,6 +262,7 @@ const (
 	sandboxShellFloorDenyMsg         = "denied: input appears irreversibly destructive and is blocked by the safety floor"
 	sandboxShellUncheckableEditMsg   = "denied: interactive shell input contains terminal editing or control sequences that cannot be verified by the safety floor"
 	sandboxShellIndeterminateDenyMsg = "denied: pending interactive shell input cannot be determined safely; send ctrl+c to reset the line or close the session"
+	sandboxShellTrackerFullDenyMsg   = "denied: interactive shell safety tracker capacity is full with active sends; retry once in-flight sends complete or close unused sessions"
 )
 
 type sandboxShellSessionKey struct {
@@ -270,47 +271,81 @@ type sandboxShellSessionKey struct {
 }
 
 type sandboxShellLineState struct {
-	buf           []rune
-	cursor        int
-	indeterminate bool
+	continued          []rune
+	buf                []rune
+	cursor             int
+	hasPastedNewline   bool
+	editingEstablished bool
+	indeterminate      bool
 }
 
 func (s sandboxShellLineState) clone() sandboxShellLineState {
+	var continued []rune
+	if len(s.continued) > 0 {
+		continued = make([]rune, len(s.continued))
+		copy(continued, s.continued)
+	}
 	var buf []rune
 	if len(s.buf) > 0 {
 		buf = make([]rune, len(s.buf))
 		copy(buf, s.buf)
 	}
 	return sandboxShellLineState{
-		buf:           buf,
-		cursor:        s.cursor,
-		indeterminate: s.indeterminate,
+		continued:          continued,
+		buf:                buf,
+		cursor:             s.cursor,
+		hasPastedNewline:   s.hasPastedNewline,
+		editingEstablished: s.editingEstablished,
+		indeterminate:      s.indeterminate,
 	}
+}
+
+func (s *sandboxShellLineState) effectiveCommand() string {
+	if len(s.continued) == 0 {
+		return string(s.buf)
+	}
+	if len(s.buf) == 0 {
+		return string(s.continued)
+	}
+	return string(s.continued) + string(s.buf)
+}
+
+func (s *sandboxShellLineState) pendingLen() int {
+	return len(s.continued) + len(s.buf)
+}
+
+func (s *sandboxShellLineState) canEdit() bool {
+	return s.editingEstablished && !s.hasPastedNewline
 }
 
 func (s *sandboxShellLineState) submitLine() string {
 	if s.indeterminate {
 		return sandboxShellIndeterminateDenyMsg
 	}
-	if _, hit := sandboxShellFloor(string(s.buf)); hit {
+	if _, hit := sandboxShellFloor(s.effectiveCommand()); hit {
 		return sandboxShellFloorDenyMsg
 	}
-	// Preserve shell backslash line continuations (odd trailing '\') so
-	// commands split across `\<Enter>` lines stay joined for safety checks.
+	// Preserve shell backslash line continuations (odd trailing '\') outside
+	// the editable line buffer so commands split across `\<Enter>` lines stay
+	// joined for safety checks and cannot be cleared by current-line edits.
 	backslashes := 0
 	for i := len(s.buf) - 1; i >= 0 && s.buf[i] == '\\'; i-- {
 		backslashes++
 	}
 	if backslashes%2 == 1 {
-		s.buf = s.buf[:len(s.buf)-1]
-		s.cursor = len(s.buf)
-		if _, hit := sandboxShellFloor(string(s.buf)); hit {
+		s.continued = append(s.continued, s.buf[:len(s.buf)-1]...)
+		s.buf = nil
+		s.cursor = 0
+		s.hasPastedNewline = false
+		if _, hit := sandboxShellFloor(s.effectiveCommand()); hit {
 			return sandboxShellFloorDenyMsg
 		}
 		return ""
 	}
+	s.continued = nil
 	s.buf = nil
 	s.cursor = 0
+	s.hasPastedNewline = false
 	return ""
 }
 
@@ -318,7 +353,7 @@ func (s *sandboxShellLineState) insertRune(r rune) string {
 	if s.indeterminate {
 		return sandboxShellIndeterminateDenyMsg
 	}
-	if len(s.buf) >= sandboxShellMaxPendingRunes {
+	if s.pendingLen() >= sandboxShellMaxPendingRunes {
 		return sandboxShellIndeterminateDenyMsg
 	}
 	if s.cursor == len(s.buf) {
@@ -354,14 +389,18 @@ func (s *sandboxShellLineState) deleteChar() string {
 }
 
 func (s *sandboxShellLineState) resetInterrupt() {
+	s.continued = nil
 	s.buf = nil
 	s.cursor = 0
+	s.hasPastedNewline = false
 	s.indeterminate = false
 }
 
 type sandboxShellTrackedSession struct {
-	execMu sync.Mutex
-	state  sandboxShellLineState
+	execMu  sync.Mutex
+	state   sandboxShellLineState
+	refs    int
+	deleted bool
 }
 
 type sandboxShellSessionTracker struct {
@@ -369,77 +408,148 @@ type sandboxShellSessionTracker struct {
 	sessions map[sandboxShellSessionKey]*sandboxShellTrackedSession
 	order    []sandboxShellSessionKey
 	evicted  bool
+	maxCap   int
 }
 
 var sandboxShellInputTracker = &sandboxShellSessionTracker{
 	sessions: map[sandboxShellSessionKey]*sandboxShellTrackedSession{},
 }
 
-func (t *sandboxShellSessionTracker) ensureLocked(key sandboxShellSessionKey) *sandboxShellTrackedSession {
-	if sess, ok := t.sessions[key]; ok {
-		return sess
+func (t *sandboxShellSessionTracker) limit() int {
+	if t.maxCap > 0 {
+		return t.maxCap
 	}
-	if len(t.order) >= sandboxShellMaxTrackedSessions {
-		oldest := t.order[0]
-		t.order = t.order[1:]
-		delete(t.sessions, oldest)
-		t.evicted = true
-	}
-	sess := &sandboxShellTrackedSession{}
-	t.sessions[key] = sess
-	t.order = append(t.order, key)
-	return sess
+	return sandboxShellMaxTrackedSessions
 }
 
-func (t *sandboxShellSessionTracker) getOrCreate(taskID, sessionID string) *sandboxShellTrackedSession {
-	key := sandboxShellSessionKey{taskID: taskID, sessionID: sessionID}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if sess, ok := t.sessions[key]; ok {
-		return sess
+func (t *sandboxShellSessionTracker) removeLocked(key sandboxShellSessionKey) {
+	delete(t.sessions, key)
+	for i, k := range t.order {
+		if k == key {
+			t.order = append(t.order[:i], t.order[i+1:]...)
+			break
+		}
 	}
-	sess := t.ensureLocked(key)
+}
+
+func (t *sandboxShellSessionTracker) hasIdleEntryLocked() bool {
+	for _, k := range t.order {
+		if sess, ok := t.sessions[k]; ok && sess.refs == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (t *sandboxShellSessionTracker) evictOneIdleLocked() bool {
+	for i, k := range t.order {
+		sess, ok := t.sessions[k]
+		if !ok {
+			t.order = append(t.order[:i], t.order[i+1:]...)
+			return true
+		}
+		if sess.refs == 0 {
+			delete(t.sessions, k)
+			t.order = append(t.order[:i], t.order[i+1:]...)
+			t.evicted = true
+			return true
+		}
+	}
+	return false
+}
+
+func (t *sandboxShellSessionTracker) ensureLocked(key sandboxShellSessionKey) (*sandboxShellTrackedSession, bool) {
+	if sess, ok := t.sessions[key]; ok {
+		return sess, true
+	}
+	for len(t.sessions) >= t.limit() {
+		if !t.evictOneIdleLocked() {
+			return nil, false
+		}
+	}
+	sess := &sandboxShellTrackedSession{}
 	if t.evicted {
 		sess.state.indeterminate = true
 	}
-	return sess
+	t.sessions[key] = sess
+	t.order = append(t.order, key)
+	return sess, true
 }
 
-func (t *sandboxShellSessionTracker) snapshot(taskID, sessionID string) sandboxShellLineState {
+func (t *sandboxShellSessionTracker) acquire(taskID, sessionID string) (*sandboxShellTrackedSession, bool) {
+	key := sandboxShellSessionKey{taskID: taskID, sessionID: sessionID}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	sess, ok := t.ensureLocked(key)
+	if !ok {
+		return nil, false
+	}
+	sess.refs++
+	return sess, true
+}
+
+func (t *sandboxShellSessionTracker) release(taskID, sessionID string, sess *sandboxShellTrackedSession) {
+	key := sandboxShellSessionKey{taskID: taskID, sessionID: sessionID}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if sess.refs > 0 {
+		sess.refs--
+	}
+	if sess.refs == 0 && sess.deleted {
+		if cur, ok := t.sessions[key]; ok && cur == sess {
+			t.removeLocked(key)
+		}
+	}
+}
+
+func (t *sandboxShellSessionTracker) snapshotSession(sess *sandboxShellTrackedSession) sandboxShellLineState {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return sess.state.clone()
+}
+
+func (t *sandboxShellSessionTracker) commitSession(sess *sandboxShellTrackedSession, next sandboxShellLineState) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if sess.deleted {
+		return
+	}
+	sess.state = next.clone()
+}
+
+func (t *sandboxShellSessionTracker) markSessionIndeterminate(sess *sandboxShellTrackedSession) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	sess.state = sandboxShellLineState{indeterminate: true}
+}
+
+func (t *sandboxShellSessionTracker) snapshot(taskID, sessionID string) (sandboxShellLineState, bool) {
 	key := sandboxShellSessionKey{taskID: taskID, sessionID: sessionID}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if sess, ok := t.sessions[key]; ok {
-		return sess.state.clone()
+		return sess.state.clone(), true
+	}
+	if len(t.sessions) >= t.limit() && !t.hasIdleEntryLocked() {
+		return sandboxShellLineState{indeterminate: true}, false
 	}
 	if t.evicted {
-		return sandboxShellLineState{indeterminate: true}
+		return sandboxShellLineState{indeterminate: true}, true
 	}
-	return sandboxShellLineState{}
-}
-
-func (t *sandboxShellSessionTracker) commit(taskID, sessionID string, next sandboxShellLineState) {
-	key := sandboxShellSessionKey{taskID: taskID, sessionID: sessionID}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	sess := t.ensureLocked(key)
-	sess.state = next.clone()
+	return sandboxShellLineState{}, true
 }
 
 func (t *sandboxShellSessionTracker) reset(taskID, sessionID string) {
 	key := sandboxShellSessionKey{taskID: taskID, sessionID: sessionID}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	sess := t.ensureLocked(key)
+	sess, ok := t.ensureLocked(key)
+	if !ok {
+		t.evicted = true
+		return
+	}
+	sess.deleted = false
 	sess.state = sandboxShellLineState{}
-}
-
-func (t *sandboxShellSessionTracker) markIndeterminate(taskID, sessionID string) {
-	key := sandboxShellSessionKey{taskID: taskID, sessionID: sessionID}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	sess := t.ensureLocked(key)
-	sess.state = sandboxShellLineState{indeterminate: true}
 }
 
 func (t *sandboxShellSessionTracker) markUnknownIfUntracked(taskID, sessionID string) {
@@ -452,7 +562,11 @@ func (t *sandboxShellSessionTracker) markUnknownIfUntracked(taskID, sessionID st
 	if _, ok := t.sessions[key]; ok {
 		return
 	}
-	sess := t.ensureLocked(key)
+	sess, ok := t.ensureLocked(key)
+	if !ok {
+		t.evicted = true
+		return
+	}
 	sess.state = sandboxShellLineState{indeterminate: true}
 }
 
@@ -460,13 +574,16 @@ func (t *sandboxShellSessionTracker) delete(taskID, sessionID string) {
 	key := sandboxShellSessionKey{taskID: taskID, sessionID: sessionID}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	delete(t.sessions, key)
-	for i, k := range t.order {
-		if k == key {
-			t.order = append(t.order[:i], t.order[i+1:]...)
-			break
-		}
+	sess, ok := t.sessions[key]
+	if !ok {
+		return
 	}
+	if sess.refs == 0 {
+		t.removeLocked(key)
+		return
+	}
+	sess.deleted = true
+	sess.state = sandboxShellLineState{indeterminate: true}
 }
 
 type sandboxShellSendArgs struct {
@@ -533,39 +650,56 @@ func applySandboxShellEscape(s *sandboxShellLineState, rest []byte) (int, bool) 
 	}
 }
 
-func applySandboxShellBytes(s *sandboxShellLineState, data []byte, allowEditing bool) string {
+func applySandboxShellBytes(s *sandboxShellLineState, data []byte) string {
 	for i := 0; i < len(data); {
 		b := data[i]
 		if b < utf8.RuneSelf {
 			switch b {
 			case '\r', '\n':
+				// Reject `\<CR><LF>` because CRLF-aware programs treat it as a
+				// single continuation while Unix PTY ICRNL splits it into two
+				// newlines.
+				if b == '\r' && i+1 < len(data) && data[i+1] == '\n' {
+					backslashes := 0
+					for j := len(s.buf) - 1; j >= 0 && s.buf[j] == '\\'; j-- {
+						backslashes++
+					}
+					if backslashes%2 == 1 {
+						return sandboxShellUncheckableEditMsg
+					}
+				}
 				if msg := s.submitLine(); msg != "" {
 					return msg
 				}
 				i++
-			case 0x03: // Ctrl-C
-				if !allowEditing {
+			case 0x03: // Ctrl-C (raw byte; require explicit named ctrl+c unless editor/bindings are established)
+				if !s.canEdit() {
 					return sandboxShellUncheckableEditMsg
+				}
+				if !s.indeterminate {
+					if _, hit := sandboxShellFloor(s.effectiveCommand()); hit {
+						return sandboxShellFloorDenyMsg
+					}
 				}
 				s.resetInterrupt()
 				i++
-			case 0x01: // Ctrl-A (home)
-				if !allowEditing {
-					return sandboxShellUncheckableEditMsg
-				}
+			case 0x01: // Ctrl-A (home within current editable line)
 				if s.indeterminate {
 					return sandboxShellIndeterminateDenyMsg
+				}
+				if !s.canEdit() {
+					return sandboxShellUncheckableEditMsg
 				}
 				s.cursor = 0
 				i++
 			case 0x04: // Ctrl-D (EOF on empty line, forward-delete before EOL)
-				if !allowEditing {
-					return sandboxShellUncheckableEditMsg
-				}
 				if s.indeterminate {
 					return sandboxShellIndeterminateDenyMsg
 				}
-				if len(s.buf) == 0 {
+				if !s.canEdit() {
+					return sandboxShellUncheckableEditMsg
+				}
+				if s.pendingLen() == 0 {
 					// EOF on empty line.
 				} else if s.cursor < len(s.buf) {
 					s.deleteChar()
@@ -573,46 +707,49 @@ func applySandboxShellBytes(s *sandboxShellLineState, data []byte, allowEditing 
 					return sandboxShellUncheckableEditMsg
 				}
 				i++
-			case 0x05: // Ctrl-E (end)
-				if !allowEditing {
-					return sandboxShellUncheckableEditMsg
-				}
+			case 0x05: // Ctrl-E (end within current editable line)
 				if s.indeterminate {
 					return sandboxShellIndeterminateDenyMsg
+				}
+				if !s.canEdit() {
+					return sandboxShellUncheckableEditMsg
 				}
 				s.cursor = len(s.buf)
 				i++
 			case 0x08, 0x7f: // BS / DEL (backward-delete-char)
-				if !allowEditing {
+				if s.indeterminate {
+					return sandboxShellIndeterminateDenyMsg
+				}
+				if !s.canEdit() {
 					return sandboxShellUncheckableEditMsg
 				}
 				if msg := s.backspace(); msg != "" {
 					return msg
 				}
 				i++
-			case 0x0b: // Ctrl-K (kill to EOL)
-				if !allowEditing {
-					return sandboxShellUncheckableEditMsg
-				}
+			case 0x0b: // Ctrl-K (kill to EOL within current editable line)
 				if s.indeterminate {
 					return sandboxShellIndeterminateDenyMsg
+				}
+				if !s.canEdit() {
+					return sandboxShellUncheckableEditMsg
 				}
 				s.buf = s.buf[:s.cursor]
 				i++
 			case 0x0c: // Ctrl-L (redraw screen)
-				if !allowEditing {
-					return sandboxShellUncheckableEditMsg
-				}
 				if s.indeterminate {
 					return sandboxShellIndeterminateDenyMsg
+				}
+				if !s.canEdit() {
+					return sandboxShellUncheckableEditMsg
 				}
 				i++
-			case 0x15: // Ctrl-U (unambiguous line clear only at EOL)
-				if !allowEditing {
-					return sandboxShellUncheckableEditMsg
-				}
+			case 0x15: // Ctrl-U (clear current editable line only at EOL; leaves continued prefix intact)
 				if s.indeterminate {
 					return sandboxShellIndeterminateDenyMsg
+				}
+				if !s.canEdit() {
+					return sandboxShellUncheckableEditMsg
 				}
 				if s.cursor != len(s.buf) {
 					return sandboxShellUncheckableEditMsg
@@ -621,22 +758,22 @@ func applySandboxShellBytes(s *sandboxShellLineState, data []byte, allowEditing 
 				s.cursor = 0
 				i++
 			case 0x1a: // Ctrl-Z (suspend; allowed only on empty line)
-				if !allowEditing {
-					return sandboxShellUncheckableEditMsg
-				}
 				if s.indeterminate {
 					return sandboxShellIndeterminateDenyMsg
 				}
-				if len(s.buf) != 0 {
+				if !s.canEdit() {
+					return sandboxShellUncheckableEditMsg
+				}
+				if s.pendingLen() != 0 {
 					return sandboxShellUncheckableEditMsg
 				}
 				i++
 			case 0x1b: // ESC
-				if !allowEditing {
-					return sandboxShellUncheckableEditMsg
-				}
 				if s.indeterminate {
 					return sandboxShellIndeterminateDenyMsg
+				}
+				if !s.canEdit() {
+					return sandboxShellUncheckableEditMsg
 				}
 				consumed, ok := applySandboxShellEscape(s, data[i:])
 				if !ok {
@@ -671,19 +808,70 @@ func applySandboxShellBytes(s *sandboxShellLineState, data []byte, allowEditing 
 	return ""
 }
 
+// applySandboxShellPaste appends bracketed-paste bytes into the current buffer,
+// preserving literal CR/LF characters instead of treating them as submissions
+// because Readline retains pasted newlines inside the editable buffer.
+func applySandboxShellPaste(s *sandboxShellLineState, data []byte) string {
+	if s.indeterminate {
+		return sandboxShellIndeterminateDenyMsg
+	}
+	for i := 0; i < len(data); {
+		b := data[i]
+		if b < utf8.RuneSelf {
+			switch b {
+			case '\r', '\n':
+				if msg := s.insertRune(rune(b)); msg != "" {
+					return msg
+				}
+				s.hasPastedNewline = true
+				i++
+			default:
+				if b < 0x20 || b == 0x7f {
+					return sandboxShellUncheckableEditMsg
+				}
+				if msg := s.insertRune(rune(b)); msg != "" {
+					return msg
+				}
+				i++
+			}
+			continue
+		}
+		r, sz := utf8.DecodeRune(data[i:])
+		if r == utf8.RuneError && sz == 1 {
+			return sandboxShellUncheckableEditMsg
+		}
+		if r <= 0x9f {
+			return sandboxShellUncheckableEditMsg
+		}
+		if msg := s.insertRune(r); msg != "" {
+			return msg
+		}
+		i += sz
+	}
+	return ""
+}
+
 func applySandboxShellNamedKey(s *sandboxShellLineState, rawKey string) string {
 	switch strings.ToLower(strings.TrimSpace(rawKey)) {
 	case "enter", "return":
 		return s.submitLine()
 	case "ctrl+c":
+		if !s.indeterminate {
+			if _, hit := sandboxShellFloor(s.effectiveCommand()); hit {
+				return sandboxShellFloorDenyMsg
+			}
+		}
 		s.resetInterrupt()
 		return ""
 	case "ctrl+d":
 		if s.indeterminate {
 			return sandboxShellIndeterminateDenyMsg
 		}
-		if len(s.buf) == 0 {
+		if s.pendingLen() == 0 {
 			return ""
+		}
+		if !s.canEdit() {
+			return sandboxShellUncheckableEditMsg
 		}
 		if s.cursor < len(s.buf) {
 			s.deleteChar()
@@ -694,7 +882,7 @@ func applySandboxShellNamedKey(s *sandboxShellLineState, rawKey string) string {
 		if s.indeterminate {
 			return sandboxShellIndeterminateDenyMsg
 		}
-		if len(s.buf) != 0 {
+		if s.pendingLen() != 0 {
 			return sandboxShellUncheckableEditMsg
 		}
 		return ""
@@ -702,10 +890,16 @@ func applySandboxShellNamedKey(s *sandboxShellLineState, rawKey string) string {
 		if s.indeterminate {
 			return sandboxShellIndeterminateDenyMsg
 		}
+		if !s.canEdit() {
+			return sandboxShellUncheckableEditMsg
+		}
 		return ""
 	case "ctrl+a", "home":
 		if s.indeterminate {
 			return sandboxShellIndeterminateDenyMsg
+		}
+		if !s.canEdit() {
+			return sandboxShellUncheckableEditMsg
 		}
 		s.cursor = 0
 		return ""
@@ -713,11 +907,17 @@ func applySandboxShellNamedKey(s *sandboxShellLineState, rawKey string) string {
 		if s.indeterminate {
 			return sandboxShellIndeterminateDenyMsg
 		}
+		if !s.canEdit() {
+			return sandboxShellUncheckableEditMsg
+		}
 		s.cursor = len(s.buf)
 		return ""
 	case "ctrl+u":
 		if s.indeterminate {
 			return sandboxShellIndeterminateDenyMsg
+		}
+		if !s.canEdit() {
+			return sandboxShellUncheckableEditMsg
 		}
 		if s.cursor != len(s.buf) {
 			return sandboxShellUncheckableEditMsg
@@ -729,11 +929,17 @@ func applySandboxShellNamedKey(s *sandboxShellLineState, rawKey string) string {
 		if s.indeterminate {
 			return sandboxShellIndeterminateDenyMsg
 		}
+		if !s.canEdit() {
+			return sandboxShellUncheckableEditMsg
+		}
 		s.buf = s.buf[:s.cursor]
 		return ""
 	case "left":
 		if s.indeterminate {
 			return sandboxShellIndeterminateDenyMsg
+		}
+		if !s.canEdit() {
+			return sandboxShellUncheckableEditMsg
 		}
 		if s.cursor > 0 {
 			s.cursor--
@@ -743,13 +949,28 @@ func applySandboxShellNamedKey(s *sandboxShellLineState, rawKey string) string {
 		if s.indeterminate {
 			return sandboxShellIndeterminateDenyMsg
 		}
+		if !s.canEdit() {
+			return sandboxShellUncheckableEditMsg
+		}
 		if s.cursor < len(s.buf) {
 			s.cursor++
 		}
 		return ""
 	case "backspace":
+		if s.indeterminate {
+			return sandboxShellIndeterminateDenyMsg
+		}
+		if !s.canEdit() {
+			return sandboxShellUncheckableEditMsg
+		}
 		return s.backspace()
 	case "delete":
+		if s.indeterminate {
+			return sandboxShellIndeterminateDenyMsg
+		}
+		if !s.canEdit() {
+			return sandboxShellUncheckableEditMsg
+		}
 		return s.deleteChar()
 	case "space":
 		return s.insertRune(' ')
@@ -767,7 +988,7 @@ func applySandboxShellNamedKey(s *sandboxShellLineState, rawKey string) string {
 func evalSandboxShellSend(cur sandboxShellLineState, a sandboxShellSendArgs) (sandboxShellLineState, string) {
 	next := cur.clone()
 	if a.Text != "" {
-		if msg := applySandboxShellBytes(&next, []byte(a.Text), true); msg != "" {
+		if msg := applySandboxShellBytes(&next, []byte(a.Text)); msg != "" {
 			return cur, msg
 		}
 	}
@@ -786,7 +1007,7 @@ func evalSandboxShellSend(cur sandboxShellLineState, a sandboxShellSendArgs) (sa
 		if err != nil {
 			return cur, sandboxShellUncheckableEditMsg
 		}
-		if msg := applySandboxShellBytes(&next, hexRaw, true); msg != "" {
+		if msg := applySandboxShellBytes(&next, hexRaw); msg != "" {
 			return cur, msg
 		}
 	}
@@ -794,20 +1015,61 @@ func evalSandboxShellSend(cur sandboxShellLineState, a sandboxShellSendArgs) (sa
 		if _, hit := sandboxShellFloor(a.Paste); hit {
 			return cur, sandboxShellFloorDenyMsg
 		}
-		if msg := applySandboxShellBytes(&next, []byte(a.Paste), false); msg != "" {
+		if msg := applySandboxShellPaste(&next, []byte(a.Paste)); msg != "" {
 			return cur, msg
 		}
 	}
-	if _, hit := sandboxShellFloor(string(next.buf)); hit {
+	if _, hit := sandboxShellFloor(next.effectiveCommand()); hit {
 		return cur, sandboxShellFloorDenyMsg
 	}
 	return next, ""
+}
+
+// foldShellLineContinuations strips unescaped shell line continuations
+// (an odd number of '\' immediately followed by \r\n, \n, or \r) so the
+// safety floor still catches commands split across pasted or continued lines.
+func foldShellLineContinuations(text string) string {
+	if !strings.ContainsRune(text, '\\') || (!strings.ContainsRune(text, '\n') && !strings.ContainsRune(text, '\r')) {
+		return text
+	}
+	var b strings.Builder
+	b.Grow(len(text))
+	for i := 0; i < len(text); {
+		if text[i] == '\\' {
+			start := i
+			for i < len(text) && text[i] == '\\' {
+				i++
+			}
+			count := i - start
+			if count%2 == 1 && i < len(text) && (text[i] == '\n' || text[i] == '\r') {
+				b.WriteString(text[start : i-1])
+				if text[i] == '\r' && i+1 < len(text) && text[i+1] == '\n' {
+					i += 2
+				} else {
+					i++
+				}
+				continue
+			}
+			b.WriteString(text[start:i])
+			continue
+		}
+		b.WriteByte(text[i])
+		i++
+	}
+	return b.String()
 }
 
 func sandboxShellFloor(text string) (permission.Decision, bool) {
 	for _, re := range sandboxCatastrophicShell {
 		if re.MatchString(text) {
 			return permission.Denied(sandboxShellFloorDenyMsg), true
+		}
+	}
+	if folded := foldShellLineContinuations(text); folded != text {
+		for _, re := range sandboxCatastrophicShell {
+			if re.MatchString(folded) {
+				return permission.Denied(sandboxShellFloorDenyMsg), true
+			}
 		}
 	}
 	return permission.Decision{}, false
@@ -833,7 +1095,11 @@ func sandboxShellSendPermissions(ctx context.Context, input json.RawMessage, _ p
 	}
 	var cur sandboxShellLineState
 	if info, ok := SandboxRunInfoFromContext(ctx); ok && info.TaskID != "" && validSandboxSessionID(a.SessionID) {
-		cur = sandboxShellInputTracker.snapshot(info.TaskID, a.SessionID)
+		var trackable bool
+		cur, trackable = sandboxShellInputTracker.snapshot(info.TaskID, a.SessionID)
+		if !trackable {
+			return permission.Denied(sandboxShellTrackerFullDenyMsg)
+		}
 	}
 	if _, denyMsg := evalSandboxShellSend(cur, a); denyMsg != "" {
 		return permission.Denied(denyMsg)
@@ -1314,49 +1580,59 @@ func newSandboxShellSend() actool.CoreTool {
 			return nil
 		}
 
-		// Serialize check -> tmux send -> state commit per (task, session) so
-		// concurrent sends cannot interleave bytes ahead of the safety check.
-		sess := sandboxShellInputTracker.getOrCreate(info.TaskID, a.SessionID)
-		sess.execMu.Lock()
-		curState := sandboxShellInputTracker.snapshot(info.TaskID, a.SessionID)
-		nextState, denyMsg := evalSandboxShellSend(curState, sandboxShellSendArgs{
-			SessionID: a.SessionID,
-			Text:      a.Text,
-			Paste:     a.Paste,
-			Submit:    a.Submit,
-			Keys:      a.Keys,
-			Hex:       a.Hex,
-		})
-		if denyMsg != "" {
-			sess.execMu.Unlock()
-			return actool.Errorf(denyMsg), nil
+		// Pin the tracked session entry and serialize check -> tmux send -> state
+		// commit per (task, session) so eviction cannot split locks or state while
+		// a send is active.
+		sess, ok := sandboxShellInputTracker.acquire(info.TaskID, a.SessionID)
+		if !ok {
+			return actool.Errorf(sandboxShellTrackerFullDenyMsg), nil
 		}
+		sendDenyOrErr := func() string {
+			defer sandboxShellInputTracker.release(info.TaskID, a.SessionID, sess)
+			sess.execMu.Lock()
+			defer sess.execMu.Unlock()
 
-		var sendErr error
-		if a.Text != "" {
-			sendErr = sendTmuxHexChunks(ctx, sock, a.SessionID, bytesToTmuxHex([]byte(a.Text)), tc)
+			curState := sandboxShellInputTracker.snapshotSession(sess)
+			nextState, denyMsg := evalSandboxShellSend(curState, sandboxShellSendArgs{
+				SessionID: a.SessionID,
+				Text:      a.Text,
+				Paste:     a.Paste,
+				Submit:    a.Submit,
+				Keys:      a.Keys,
+				Hex:       a.Hex,
+			})
+			if denyMsg != "" {
+				return denyMsg
+			}
+
+			var sendErr error
+			if a.Text != "" {
+				sendErr = sendTmuxHexChunks(ctx, sock, a.SessionID, bytesToTmuxHex([]byte(a.Text)), tc)
+			}
+			if sendErr == nil && a.Submit {
+				sendErr = sendArgv([]string{"tmux", "-S", sock, "send-keys", "-t", exactPaneTarget(a.SessionID), "Enter"})
+			}
+			if sendErr == nil && len(tmuxKeys) > 0 {
+				argv := append([]string{"tmux", "-S", sock, "send-keys", "-t", exactPaneTarget(a.SessionID)}, tmuxKeys...)
+				sendErr = sendArgv(argv)
+			}
+			if sendErr == nil && len(hexBytes) > 0 {
+				sendErr = sendTmuxHexChunks(ctx, sock, a.SessionID, hexBytes, tc)
+			}
+			if sendErr == nil && a.Paste != "" {
+				bracketed := "\x1b[200~" + a.Paste + "\x1b[201~"
+				sendErr = sendTmuxHexChunks(ctx, sock, a.SessionID, bytesToTmuxHex([]byte(bracketed)), tc)
+			}
+			if sendErr != nil {
+				sandboxShellInputTracker.markSessionIndeterminate(sess)
+				return sendErr.Error()
+			}
+			sandboxShellInputTracker.commitSession(sess, nextState)
+			return ""
+		}()
+		if sendDenyOrErr != "" {
+			return actool.Errorf(sendDenyOrErr), nil
 		}
-		if sendErr == nil && a.Submit {
-			sendErr = sendArgv([]string{"tmux", "-S", sock, "send-keys", "-t", exactPaneTarget(a.SessionID), "Enter"})
-		}
-		if sendErr == nil && len(tmuxKeys) > 0 {
-			argv := append([]string{"tmux", "-S", sock, "send-keys", "-t", exactPaneTarget(a.SessionID)}, tmuxKeys...)
-			sendErr = sendArgv(argv)
-		}
-		if sendErr == nil && len(hexBytes) > 0 {
-			sendErr = sendTmuxHexChunks(ctx, sock, a.SessionID, hexBytes, tc)
-		}
-		if sendErr == nil && a.Paste != "" {
-			bracketed := "\x1b[200~" + a.Paste + "\x1b[201~"
-			sendErr = sendTmuxHexChunks(ctx, sock, a.SessionID, bytesToTmuxHex([]byte(bracketed)), tc)
-		}
-		if sendErr != nil {
-			sandboxShellInputTracker.markIndeterminate(info.TaskID, a.SessionID)
-			sess.execMu.Unlock()
-			return actool.Errorf(sendErr.Error()), nil
-		}
-		sandboxShellInputTracker.commit(info.TaskID, a.SessionID, nextState)
-		sess.execMu.Unlock()
 
 		wait := a.Wait == nil || *a.Wait
 		if !wait {

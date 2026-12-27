@@ -799,12 +799,15 @@ func TestSandboxShellEffectiveSessionInputSafetyFloor(t *testing.T) {
 		}
 		assertDenied(t, ctxA, `{"session_id":"`+sid+`","keys":["backspace","backspace","backspace","enter"],"wait":false}`)
 		assertDenied(t, ctxA, `{"session_id":"`+sid+`","keys":["left","left","left","ctrl+k","enter"],"wait":false}`)
-		// Clear with ctrl+u at EOL and verify ordinary editing works.
-		if res, err := sendTool.Call(ctxA, json.RawMessage(`{"session_id":"`+sid+`","keys":["ctrl+u"],"wait":false}`), tc); err != nil || res.IsError {
-			t.Fatalf("ctrl+u at EOL failed: err=%v res=%+v", err, res)
+		// Without established editor bindings, editing controls (ctrl+u, raw DEL)
+		// are rejected; ctrl+c clears the pending line for ordinary input.
+		assertDenied(t, ctxA, `{"session_id":"`+sid+`","keys":["ctrl+u"],"wait":false}`)
+		assertDenied(t, ctxA, `{"session_id":"`+sid+`","text":"echX\u007fo ok","submit":true,"wait":false}`)
+		if res, err := sendTool.Call(ctxA, json.RawMessage(`{"session_id":"`+sid+`","keys":["ctrl+c"],"wait":false}`), tc); err != nil || res.IsError {
+			t.Fatalf("ctrl+c failed: err=%v res=%+v", err, res)
 		}
-		if res, err := sendTool.Call(ctxA, json.RawMessage(`{"session_id":"`+sid+`","text":"echX\u007fo ok","submit":true,"wait":false}`), tc); err != nil || res.IsError {
-			t.Fatalf("harmless backspace edit failed: err=%v res=%+v", err, res)
+		if res, err := sendTool.Call(ctxA, json.RawMessage(`{"session_id":"`+sid+`","text":"echo ok","submit":true,"wait":false}`), tc); err != nil || res.IsError {
+			t.Fatalf("ordinary command after ctrl+c failed: err=%v res=%+v", err, res)
 		}
 	})
 
@@ -813,7 +816,98 @@ func TestSandboxShellEffectiveSessionInputSafetyFloor(t *testing.T) {
 		if res, err := sendTool.Call(ctxA, json.RawMessage(`{"session_id":"`+sid+`","text":"dd if=/dev/zero of=/dev/\\","submit":true,"wait":false}`), tc); err != nil || res.IsError {
 			t.Fatalf("continued line 1 failed: err=%v res=%+v", err, res)
 		}
+		assertDenied(t, ctxA, `{"session_id":"`+sid+`","keys":["ctrl+u"],"wait":false}`)
+		assertDenied(t, ctxA, `{"session_id":"`+sid+`","text":"\u0015","wait":false}`)
+		assertDenied(t, ctxA, `{"session_id":"`+sid+`","hex":["0x15"],"wait":false}`)
 		assertDenied(t, ctxA, `{"session_id":"`+sid+`","text":"sda","submit":true,"wait":false}`)
+	})
+
+	t.Run("noediting_readline_controls_denied_across_text_hex_and_keys", func(t *testing.T) {
+		// Open bash with Readline disabled (--noediting) and verify Ctrl-A/Ctrl-K
+		// and all other editing controls cannot erase a catastrophic command in
+		// text, hex, or named-key paths.
+		openRes, err := openTool.Call(ctxA, json.RawMessage(`{"command":"bash --noediting -i","mode":"hands-free"}`), tc)
+		if err != nil || openRes.IsError {
+			t.Fatalf("shell_open bash --noediting failed: err=%v res=%+v", err, openRes)
+		}
+		var opened struct {
+			SessionID string `json:"session_id"`
+		}
+		if err := json.Unmarshal([]byte(resultText(openRes)), &opened); err != nil {
+			t.Fatal(err)
+		}
+		sid := opened.SessionID
+		t.Cleanup(func() {
+			sandboxShellInputTracker.delete("floor-task-a", sid)
+		})
+
+		assertDenied(t, ctxA, `{"session_id":"`+sid+`","text":"dd if=/dev/zero of=/dev/sda;\u0001\u000b\r","wait":false}`)
+		assertDenied(t, ctxA, `{"session_id":"`+sid+`","text":"dd if=/dev/zero of=/dev/sda;","hex":["0x01","0x0b","0x0d"],"wait":false}`)
+		assertDenied(t, ctxA, `{"session_id":"`+sid+`","text":"dd if=/dev/zero of=/dev/sda;","keys":["ctrl+a","ctrl+k","enter"],"wait":false}`)
+		assertDenied(t, ctxA, `{"session_id":"`+sid+`","text":"dd if=/dev/zero of=/dev/sda;","keys":["ctrl+c"],"wait":false}`)
+		assertDenied(t, ctxA, `{"session_id":"`+sid+`","hex":["0x03"],"wait":false}`)
+
+		for _, key := range []string{"ctrl+a", "ctrl+e", "ctrl+k", "ctrl+u", "ctrl+l", "home", "end", "left", "right", "backspace", "delete"} {
+			assertDenied(t, ctxA, `{"session_id":"`+sid+`","keys":["`+key+`"],"wait":false}`)
+		}
+		for _, hx := range []string{"0x01", "0x04", "0x05", "0x08", "0x0b", "0x0c", "0x15", "0x1a", "0x7f"} {
+			assertDenied(t, ctxA, `{"session_id":"`+sid+`","hex":["`+hx+`"],"wait":false}`)
+		}
+
+		// Harmless non-editing text, safe hex ASCII, empty-line ctrl+d/ctrl+z, and enter still work.
+		for _, okRaw := range []string{
+			`{"session_id":"` + sid + `","keys":["ctrl+d"],"wait":false}`,
+			`{"session_id":"` + sid + `","keys":["ctrl+z"],"wait":false}`,
+			`{"session_id":"` + sid + `","hex":["0x69","0x64","0x0d"],"wait":false}`,
+			`{"session_id":"` + sid + `","text":"echo safe","submit":true,"wait":false}`,
+		} {
+			if res, err := sendTool.Call(ctxA, json.RawMessage(okRaw), tc); err != nil || res.IsError {
+				t.Fatalf("expected harmless send %s to succeed, got err=%v res=%+v", okRaw, err, res)
+			}
+		}
+	})
+
+	t.Run("bracketed_paste_preserves_newlines_and_blocks_post_paste_edits", func(t *testing.T) {
+		sid := openSession(ctxA)
+		// 1. Pasting text with trailing newline retains the literal newline in the tracker.
+		if res, err := sendTool.Call(ctxA, json.RawMessage(`{"session_id":"`+sid+`","paste":"dd if=/dev/zero of=/dev/\n","wait":false}`), tc); err != nil || res.IsError {
+			t.Fatalf("initial paste failed: err=%v res=%+v", err, res)
+		}
+		// 2. Trying to backspace over the pasted newline (or edit it via text/hex/keys) is denied.
+		assertDenied(t, ctxA, `{"session_id":"`+sid+`","keys":["backspace"],"wait":false}`)
+		assertDenied(t, ctxA, `{"session_id":"`+sid+`","text":"\u007fsda","submit":true,"wait":false}`)
+		assertDenied(t, ctxA, `{"session_id":"`+sid+`","hex":["0x7f","0x73","0x64","0x61","0x0d"],"wait":false}`)
+		assertDenied(t, ctxA, `{"session_id":"`+sid+`","keys":["ctrl+u"],"wait":false}`)
+		// 3. ctrl+c resets cleanly.
+		if res, err := sendTool.Call(ctxA, json.RawMessage(`{"session_id":"`+sid+`","keys":["ctrl+c"],"wait":false}`), tc); err != nil || res.IsError {
+			t.Fatalf("ctrl+c after paste failed: err=%v res=%+v", err, res)
+		}
+
+		// 4. Pasted backslash-newline continuation followed by completion is denied.
+		if res, err := sendTool.Call(ctxA, json.RawMessage(`{"session_id":"`+sid+`","paste":"dd if=/dev/zero of=/dev/\\\n","wait":false}`), tc); err != nil || res.IsError {
+			t.Fatalf("paste continuation prefix failed: err=%v res=%+v", err, res)
+		}
+		assertDenied(t, ctxA, `{"session_id":"`+sid+`","text":"sda","submit":true,"wait":false}`)
+		if res, err := sendTool.Call(ctxA, json.RawMessage(`{"session_id":"`+sid+`","keys":["ctrl+c"],"wait":false}`), tc); err != nil || res.IsError {
+			t.Fatalf("ctrl+c after continuation paste failed: err=%v res=%+v", err, res)
+		}
+
+		// 5. Pasted prefix ending in newline followed by catastrophic command is denied.
+		if res, err := sendTool.Call(ctxA, json.RawMessage(`{"session_id":"`+sid+`","paste":"x\n","wait":false}`), tc); err != nil || res.IsError {
+			t.Fatalf("paste x newline failed: err=%v res=%+v", err, res)
+		}
+		assertDenied(t, ctxA, `{"session_id":"`+sid+`","text":"rm -rf /","submit":true,"wait":false}`)
+		if res, err := sendTool.Call(ctxA, json.RawMessage(`{"session_id":"`+sid+`","keys":["ctrl+c"],"wait":false}`), tc); err != nil || res.IsError {
+			t.Fatalf("ctrl+c reset failed: err=%v res=%+v", err, res)
+		}
+
+		// 6. Harmless multi-line paste followed by submit works normally.
+		if res, err := sendTool.Call(ctxA, json.RawMessage(`{"session_id":"`+sid+`","paste":"echo one\necho two\n","wait":false}`), tc); err != nil || res.IsError {
+			t.Fatalf("harmless multiline paste failed: err=%v res=%+v", err, res)
+		}
+		if res, err := sendTool.Call(ctxA, json.RawMessage(`{"session_id":"`+sid+`","submit":true,"wait":false}`), tc); err != nil || res.IsError {
+			t.Fatalf("submit after harmless paste failed: err=%v res=%+v", err, res)
+		}
 	})
 
 	t.Run("uncheckable_editing_and_control_sequences_denied", func(t *testing.T) {
@@ -901,6 +995,302 @@ func TestSandboxShellEffectiveSessionInputSafetyFloor(t *testing.T) {
 			t.Fatalf("direct shell_open invoked runner despite safety floor")
 		}
 	})
+}
+
+func TestSandboxShellContinuationPrefixAndPasteStateInvariants(t *testing.T) {
+	// Even when editor bindings are explicitly established, accepted continuation
+	// text must stay outside the editable line buffer so cursor, deletion, and
+	// line-clear operations (including raw and named Ctrl-U) only affect the
+	// current editable line.
+	st := sandboxShellLineState{editingEstablished: true}
+	var deny string
+	st, deny = evalSandboxShellSend(st, sandboxShellSendArgs{
+		Text:   `dd if=/dev/zero of=/dev/\`,
+		Submit: true,
+	})
+	if deny != "" {
+		t.Fatalf("continuation line 1 denied unexpectedly: %s", deny)
+	}
+	if string(st.continued) != "dd if=/dev/zero of=/dev/" || len(st.buf) != 0 || st.cursor != 0 {
+		t.Fatalf("unexpected continuation state: continued=%q buf=%q cursor=%d", string(st.continued), string(st.buf), st.cursor)
+	}
+
+	// Named ctrl+u and raw Ctrl-U (0x15) must NOT clear st.continued.
+	st, deny = evalSandboxShellSend(st, sandboxShellSendArgs{Keys: []string{"ctrl+u"}})
+	if deny != "" {
+		t.Fatalf("named ctrl+u on empty editable line failed: %s", deny)
+	}
+	if string(st.continued) != "dd if=/dev/zero of=/dev/" {
+		t.Fatalf("named ctrl+u cleared retained continuation: %q", string(st.continued))
+	}
+	st, deny = evalSandboxShellSend(st, sandboxShellSendArgs{Text: "\x15"})
+	if deny != "" {
+		t.Fatalf("raw ctrl+u on empty editable line failed: %s", deny)
+	}
+	if string(st.continued) != "dd if=/dev/zero of=/dev/" {
+		t.Fatalf("raw ctrl+u cleared retained continuation: %q", string(st.continued))
+	}
+
+	// Editing text on the continuation line (backspace, left+delete, ctrl+a+ctrl+k,
+	// ctrl+u) must never cross into st.continued.
+	st, deny = evalSandboxShellSend(st, sandboxShellSendArgs{
+		Text: "foo",
+		Keys: []string{"backspace", "backspace", "backspace", "backspace"},
+	})
+	if deny != "" {
+		t.Fatalf("backspace on editable line failed: %s", deny)
+	}
+	if string(st.continued) != "dd if=/dev/zero of=/dev/" || len(st.buf) != 0 {
+		t.Fatalf("backspace modified continuation prefix: continued=%q buf=%q", string(st.continued), string(st.buf))
+	}
+	st, deny = evalSandboxShellSend(st, sandboxShellSendArgs{
+		Text: "bar",
+		Keys: []string{"ctrl+a", "ctrl+k"},
+	})
+	if deny != "" {
+		t.Fatalf("ctrl+a/ctrl+k on editable line failed: %s", deny)
+	}
+	if string(st.continued) != "dd if=/dev/zero of=/dev/" || len(st.buf) != 0 {
+		t.Fatalf("ctrl+a/ctrl+k modified continuation prefix: continued=%q buf=%q", string(st.continued), string(st.buf))
+	}
+
+	// Completing the retained continuation command must still be denied.
+	if _, deny = evalSandboxShellSend(st, sandboxShellSendArgs{Text: "sda", Submit: true}); deny == "" {
+		t.Fatal("expected retained continuation + 'sda' to be denied")
+	}
+
+	// Bracketed paste with literal newline must preserve the newline inside buf
+	// (not submit/clear) and reject subsequent edits even when editingEstablished
+	// is true because Readline and non-bracketed-paste programs diverge.
+	pasteSt := sandboxShellLineState{editingEstablished: true}
+	pasteSt, deny = evalSandboxShellSend(pasteSt, sandboxShellSendArgs{
+		Paste: "dd if=/dev/zero of=/dev/\n",
+	})
+	if deny != "" {
+		t.Fatalf("paste with newline denied unexpectedly: %s", deny)
+	}
+	if string(pasteSt.buf) != "dd if=/dev/zero of=/dev/\n" || !pasteSt.hasPastedNewline {
+		t.Fatalf("paste did not preserve literal newline: buf=%q hasPastedNewline=%v", string(pasteSt.buf), pasteSt.hasPastedNewline)
+	}
+	for _, editArgs := range []sandboxShellSendArgs{
+		{Keys: []string{"backspace"}},
+		{Text: "\x7f"},
+		{Hex: []string{"0x7f"}},
+		{Keys: []string{"ctrl+u"}},
+		{Keys: []string{"left", "delete"}},
+		{Keys: []string{"ctrl+a", "ctrl+k"}},
+	} {
+		if _, deny = evalSandboxShellSend(pasteSt, editArgs); deny == "" {
+			t.Fatalf("expected edit %+v after pasted newline to be denied", editArgs)
+		}
+	}
+}
+
+func TestSandboxShellTrackerPinsActiveSendsAndFailsClosedAtCapacity(t *testing.T) {
+	prevExec := CurrentSandboxExecutor()
+	t.Cleanup(func() { SetSandboxExecutor(prevExec) })
+
+	// Isolate the global tracker state with a tiny capacity for deterministic testing.
+	sandboxShellInputTracker.mu.Lock()
+	origSessions := sandboxShellInputTracker.sessions
+	origOrder := sandboxShellInputTracker.order
+	origEvicted := sandboxShellInputTracker.evicted
+	origMaxCap := sandboxShellInputTracker.maxCap
+	sandboxShellInputTracker.sessions = map[sandboxShellSessionKey]*sandboxShellTrackedSession{}
+	sandboxShellInputTracker.order = nil
+	sandboxShellInputTracker.evicted = false
+	sandboxShellInputTracker.maxCap = 2
+	sandboxShellInputTracker.mu.Unlock()
+	t.Cleanup(func() {
+		sandboxShellInputTracker.mu.Lock()
+		sandboxShellInputTracker.sessions = origSessions
+		sandboxShellInputTracker.order = origOrder
+		sandboxShellInputTracker.evicted = origEvicted
+		sandboxShellInputTracker.maxCap = origMaxCap
+		sandboxShellInputTracker.mu.Unlock()
+	})
+
+	var mu sync.Mutex
+	sessions := map[string]bool{"s1": true, "s2": true, "s3": true}
+	var orderLog []string
+	s1Block := make(chan struct{})
+	s1Entered := make(chan struct{})
+	s2Block := make(chan struct{})
+	s2Entered := make(chan struct{})
+	var s1BlockOnce, s2BlockOnce sync.Once
+
+	runner := &fakeShellRunner{
+		fn: func(_ string, req sandbox.ExecRequest) (sandbox.ExecResponse, error) {
+			if len(req.Argv) >= 6 && req.Argv[3] == "has-session" {
+				sid := strings.TrimPrefix(req.Argv[5], "=")
+				mu.Lock()
+				ok := sessions[sid]
+				mu.Unlock()
+				if ok {
+					return sandbox.ExecResponse{}, nil
+				}
+				return sandbox.ExecResponse{ExitCode: 1}, nil
+			}
+			if len(req.Argv) >= 4 && req.Argv[3] == "display-message" {
+				return sandbox.ExecResponse{Stdout: "0\t"}, nil
+			}
+			if len(req.Argv) >= 4 && req.Argv[3] == "capture-pane" {
+				return sandbox.ExecResponse{Stdout: "$ "}, nil
+			}
+			if len(req.Argv) >= 6 && req.Argv[3] == "send-keys" {
+				target := req.Argv[5]
+				if target == "=s1:" && slices.Contains(req.Argv, "72") { // 'r' from "rm -rf /"
+					s1BlockOnce.Do(func() {
+						mu.Lock()
+						orderLog = append(orderLog, "s1-rm-start")
+						mu.Unlock()
+						close(s1Entered)
+						<-s1Block
+						mu.Lock()
+						orderLog = append(orderLog, "s1-rm-end")
+						mu.Unlock()
+					})
+				} else if target == "=s1:" && slices.Contains(req.Argv, "C-c") {
+					mu.Lock()
+					orderLog = append(orderLog, "s1-ctrl-c")
+					mu.Unlock()
+				} else if target == "=s2:" && slices.Contains(req.Argv, "68") { // 'h' from "hi"
+					s2BlockOnce.Do(func() {
+						close(s2Entered)
+						<-s2Block
+					})
+				}
+				return sandbox.ExecResponse{}, nil
+			}
+			if len(req.Argv) >= 6 && req.Argv[3] == "kill-session" {
+				mu.Lock()
+				delete(sessions, strings.TrimPrefix(req.Argv[5], "="))
+				mu.Unlock()
+				return sandbox.ExecResponse{}, nil
+			}
+			return sandbox.ExecResponse{}, nil
+		},
+	}
+	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired, Runner: runner})
+
+	sendTool := findShellTool(t, "shell_send")
+	ctx := WithSandboxRunInfo(t.Context(), SandboxRunInfo{TaskID: "pin-task", TaskDir: "/data/tasks/pin"})
+	tc := &actool.ToolContext{WorkingDir: "/data/tasks/pin"}
+
+	// Seed s1 with prefix "x" so "xrm -rf /" passes evaluation while "rm -rf /"
+	// after a concurrent ctrl+c would have been catastrophic if s1 were evicted.
+	sandboxShellInputTracker.reset("pin-task", "s1")
+	if res, err := sendTool.Call(ctx, json.RawMessage(`{"session_id":"s1","text":"x","wait":false}`), tc); err != nil || res.IsError {
+		t.Fatalf("seed s1 failed: err=%v res=%+v", err, res)
+	}
+
+	// Start in-flight send #1 on s1 ("rm -rf /" with submit) and block inside tmux send-keys.
+	s1Done := make(chan actool.Result, 1)
+	go func() {
+		res, _ := sendTool.Call(ctx, json.RawMessage(`{"session_id":"s1","text":"rm -rf /","submit":true,"wait":false}`), tc)
+		s1Done <- res
+	}()
+	<-s1Entered
+
+	// Pin capacity slot #2 with an in-flight send on s2.
+	sandboxShellInputTracker.reset("pin-task", "s2")
+	s2Done := make(chan actool.Result, 1)
+	go func() {
+		res, _ := sendTool.Call(ctx, json.RawMessage(`{"session_id":"s2","text":"hi","submit":true,"wait":false}`), tc)
+		s2Done <- res
+	}()
+	<-s2Entered
+
+	// Capacity (2) is now completely occupied by active sends (refs > 0):
+	// s1 must NOT be evicted, and a send to a new session s3 must fail closed
+	// in both CheckPermissions (even under ModeBypass) and Call with zero send-keys.
+	s3In := json.RawMessage(`{"session_id":"s3","text":"echo ok","submit":true,"wait":false}`)
+	dec := sendTool.CheckPermissions(ctx, s3In, permission.Context{})
+	if dec.Behavior != permission.Deny {
+		t.Fatalf("CheckPermissions(s3) when tracker full = %v, want Deny", dec.Behavior)
+	}
+	eval := permission.Evaluate(ctx, permission.Request{
+		ToolName:     sendTool.Name(),
+		Input:        s3In,
+		ToolDecision: dec,
+		Ctx:          permission.Context{Mode: permission.ModeBypass},
+	})
+	if eval.Behavior != permission.Deny {
+		t.Fatalf("Evaluate ModeBypass(s3) when tracker full = %v, want Deny", eval.Behavior)
+	}
+	s3Res, err := sendTool.Call(ctx, s3In, tc)
+	if err != nil || !s3Res.IsError || !strings.Contains(resultText(s3Res), "capacity is full") {
+		t.Fatalf("Call(s3) when tracker full = err=%v res=%+v, want capacity-full error", err, s3Res)
+	}
+	for _, c := range runner.recorded() {
+		if len(c.Argv) >= 6 && c.Argv[3] == "send-keys" && c.Argv[5] == "=s3:" {
+			t.Fatalf("s3 transmitted send-keys despite tracker capacity failure")
+		}
+	}
+
+	// A concurrent ctrl+c on s1 must share the SAME pinned mutex and block until
+	// send #1 completes, never interleaving ahead of s1's in-flight send.
+	ctrlCDone := make(chan actool.Result, 1)
+	go func() {
+		res, _ := sendTool.Call(ctx, json.RawMessage(`{"session_id":"s1","keys":["ctrl+c"],"wait":false}`), tc)
+		ctrlCDone <- res
+	}()
+	// Wait briefly to confirm ctrl+c cannot overtake the pinned s1 send.
+	select {
+	case res := <-ctrlCDone:
+		t.Fatalf("concurrent ctrl+c overtook in-flight s1 send: %+v", res)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	// Unblock s1 and s2; verify strict ordering: s1-rm-start -> s1-rm-end -> s1-ctrl-c.
+	close(s1Block)
+	if res := <-s1Done; res.IsError {
+		t.Fatalf("s1 send failed: %+v", res)
+	}
+	if res := <-ctrlCDone; res.IsError {
+		t.Fatalf("s1 ctrl+c failed: %+v", res)
+	}
+	close(s2Block)
+	if res := <-s2Done; res.IsError {
+		t.Fatalf("s2 send failed: %+v", res)
+	}
+
+	mu.Lock()
+	gotOrder := slices.Clone(orderLog)
+	mu.Unlock()
+	wantOrder := []string{"s1-rm-start", "s1-rm-end", "s1-ctrl-c"}
+	if !slices.Equal(gotOrder, wantOrder) {
+		t.Fatalf("send order = %v, want %v", gotOrder, wantOrder)
+	}
+
+	// Once active sends finish (refs == 0), s3 can evict an idle entry; the evicted
+	// entry then fails closed (indeterminate) if revisited.
+	if res, err := sendTool.Call(ctx, json.RawMessage(`{"session_id":"s3","keys":["ctrl+c"],"wait":false}`), tc); err != nil || res.IsError {
+		t.Fatalf("s3 ctrl+c after idle eviction failed: err=%v res=%+v", err, res)
+	}
+	if res, err := sendTool.Call(ctx, json.RawMessage(`{"session_id":"s1","text":"echo after-evict","submit":true,"wait":false}`), tc); err != nil || !res.IsError {
+		t.Fatalf("evicted s1 should fail closed as indeterminate until ctrl+c, got err=%v res=%+v", err, res)
+	}
+
+	// Verify delete while pinned keeps entry alive until release, then cleans up.
+	sess, ok := sandboxShellInputTracker.acquire("pin-task", "s3")
+	if !ok {
+		t.Fatal("acquire s3 failed")
+	}
+	sandboxShellInputTracker.delete("pin-task", "s3")
+	sandboxShellInputTracker.mu.Lock()
+	_, stillPresent := sandboxShellInputTracker.sessions[sandboxShellSessionKey{taskID: "pin-task", sessionID: "s3"}]
+	sandboxShellInputTracker.mu.Unlock()
+	if !stillPresent {
+		t.Fatal("delete removed pinned session while refs > 0")
+	}
+	sandboxShellInputTracker.release("pin-task", "s3", sess)
+	sandboxShellInputTracker.mu.Lock()
+	_, stillPresentAfterRelease := sandboxShellInputTracker.sessions[sandboxShellSessionKey{taskID: "pin-task", sessionID: "s3"}]
+	sandboxShellInputTracker.mu.Unlock()
+	if stillPresentAfterRelease {
+		t.Fatal("deleted session was not cleaned up once refs reached 0")
+	}
 }
 
 type atomicBoolForTest struct {
