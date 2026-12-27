@@ -94,9 +94,17 @@ test("mock reassessment is tracked per task and is unknown for a missing task", 
 });
 
 test("mock reassessment plans belong to numeric task IDs, not reused route IDs", async () => {
-  const created = await mockHandle("POST", "/tasks", JSON.stringify({ description: "reassess archive fixture", goal: "x" }));
+  const created = await mockHandle(
+    "POST",
+    "/tasks",
+    JSON.stringify({ description: "reassess archive fixture", goal: "x" }),
+  );
   assert.equal(created.id, "t-new-1");
-  const plan = await mockHandle("POST", `/tasks/${created.id}/reassessment`, JSON.stringify({ reason: "before archive" }));
+  const plan = await mockHandle(
+    "POST",
+    `/tasks/${created.id}/reassessment`,
+    JSON.stringify({ reason: "before archive" }),
+  );
   assert.equal(plan.reason, "before archive");
 
   // Archiving removes the live task and releases the t-new-1 route ID. A new
