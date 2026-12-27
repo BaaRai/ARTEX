@@ -327,9 +327,17 @@ func archiveBodyHeaders(item ArchiveExchange) (http.Header, http.Header) {
 	_, _, respHeaders := parseStoredResponseHead(item.RespHead)
 	request := make(http.Header)
 	response := make(http.Header)
-	for _, name := range []string{"Content-Type", "Content-Encoding"} {
-		request.Set(name, findHeaderValue(reqHeaders, name))
-		response.Set(name, findHeaderValue(respHeaders, name))
+	request.Set("Content-Type", findHeaderValue(reqHeaders, "Content-Type"))
+	response.Set("Content-Type", findHeaderValue(respHeaders, "Content-Type"))
+	for _, hdr := range reqHeaders {
+		if strings.EqualFold(strings.TrimSpace(hdr.Name), "Content-Encoding") {
+			request.Add("Content-Encoding", hdr.Value)
+		}
+	}
+	for _, hdr := range respHeaders {
+		if strings.EqualFold(strings.TrimSpace(hdr.Name), "Content-Encoding") {
+			response.Add("Content-Encoding", hdr.Value)
+		}
 	}
 	request.Set("Content-Type", externalContentType(parsedHeaderMap(reqHeaders)))
 	// content_type is the exact response value selected at capture time. It can
