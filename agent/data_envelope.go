@@ -34,6 +34,11 @@ const (
 // neither open nor close a frame, whatever nonce it guesses.
 var dataMarkerNeutraliser = strings.NewReplacer(dataMarkerStem, "artex-data-marker-removed")
 
+// NeutraliseDataMarker applies that rewrite, which makes text longer, for a
+// caller that has to bound the text by its final size. A second pass changes
+// nothing.
+func NeutraliseDataMarker(text string) string { return dataMarkerNeutraliser.Replace(text) }
+
 var (
 	// smuggledRunesRe matches the Unicode tag characters, which carry text a
 	// reader does not see, and the bidirectional overrides, which show text in
