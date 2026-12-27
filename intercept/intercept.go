@@ -1185,9 +1185,11 @@ func (m *matchState) toolSubject() (string, string, bool) {
 // shellCommandSubjects extracts the shell command text(s) executed or typed by
 // Bash, Monitor, shell_open, and shell_send. For shell_send, text, submit,
 // printable keys, hex bytes, and paste are decoded and emitted both
-// individually and concatenated in send order; opaque is true when hex contains
-// control/escape bytes or invalid tokens, or keys contains line-editing or
-// navigation keys that can assemble a restricted command incrementally.
+// individually and concatenated in send order; opaque is true when text, paste,
+// or hex contains terminal control/escape bytes (including raw tab, which can
+// trigger Readline command completion) or invalid hex tokens, or keys contains
+// line-editing or navigation keys that can assemble a restricted command
+// incrementally.
 func shellCommandSubjects(toolName string, input []byte) (cmds []string, opaque bool) {
 	switch toolName {
 	case "Bash", "Monitor", "shell_open":
@@ -1268,7 +1270,9 @@ func shellCommandSubjects(toolName string, input []byte) (cmds []string, opaque 
 func hasTerminalControlBytes(s string) bool {
 	for i := 0; i < len(s); i++ {
 		b := s[i]
-		if (b < 0x20 && b != '\t' && b != '\n' && b != '\r') || b == 0x7f {
+		// Exclude only LF and CR; raw tabs (0x09) trigger Readline completion
+		// in interactive shells and must be treated as opaque like keys:["tab"].
+		if (b < 0x20 && b != '\n' && b != '\r') || b == 0x7f {
 			return true
 		}
 	}
@@ -1290,7 +1294,7 @@ func normalizeTerminalCR(s string) string {
 // backspace-applied view (for 0x08/0x7f) so built-in regex and argv deny rules
 // catch simple backspace obfuscation directly, and reports opaque=true when
 // any token is invalid, truncated, or encodes a non-printable ASCII terminal
-// control/escape byte (BS, DEL, ESC, etc.).
+// control/escape byte (TAB, BS, DEL, ESC, etc.).
 func decodeShellHexInspect(hexArgs []string) (decoded, edited string, opaque bool) {
 	if len(hexArgs) == 0 {
 		return "", "", false
@@ -1316,7 +1320,7 @@ func decodeShellHexInspect(hexArgs []string) (decoded, edited string, opaque boo
 			continue
 		}
 		b := byte(v)
-		if (b < 0x20 && b != '\t' && b != '\n' && b != '\r') || b == 0x7f {
+		if (b < 0x20 && b != '\n' && b != '\r') || b == 0x7f {
 			opaque = true
 		}
 		buf = append(buf, b)

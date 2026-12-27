@@ -3,7 +3,9 @@ package intercept
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestNormalizeTarget(t *testing.T) {
@@ -957,5 +959,122 @@ func TestExtractTargetsCompoundDockerExecAndEmbeddedNumericPaths(t *testing.T) {
 		`tar xf /tmp/artex-test-tmp-144289742/app-1.2.3.4.tgz`,
 	} {
 		wantTargets(t, "negative "+cmd, targetsOf("Bash", command(cmd)))
+	}
+}
+
+func TestProducerExpansionBudgetAndFailClosedTargetExtraction(t *testing.T) {
+	zero8787 := Target{TargetIP, "0.0.0.0", 8787}
+	loop := Target{TargetIP, "127.0.0.1", 0}
+
+	makePrintfBomb := func(litLen, operandCount int, tailOperands ...string) string {
+		var sb strings.Builder
+		sb.WriteString("printf '")
+		sb.WriteString(strings.Repeat("A", litLen))
+		sb.WriteString("%s'")
+		for i := 0; i < operandCount; i++ {
+			sb.WriteString(" x")
+		}
+		for _, op := range tailOperands {
+			sb.WriteByte(' ')
+			sb.WriteString(op)
+		}
+		return sb.String()
+	}
+
+	embeddedBytes := func(ctx *cmdScanContext) int {
+		total := 0
+		for _, s := range ctx.embeddedCmds {
+			total += len(s)
+		}
+		return total
+	}
+
+	// (a) Quadratic printf (N=2000 literal bytes + %s with 2000 operands -> ~4 MB
+	// unbounded) piped to cat followed by `; curl 0:8787/api/health` finishes
+	// quickly with bounded embedded bytes, marks the context budget-exhausted,
+	// and still extracts 0.0.0.0:8787.
+	quadCmd := makePrintfBomb(2000, 2000) + " | cat; curl 0:8787/api/health"
+	start := time.Now()
+	ctx := buildCommandScanContext(quadCmd)
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("quadratic printf buildCommandScanContext took %v, want fast bounded exit", elapsed)
+	}
+	if ctx == nil || !ctx.isBudgetExhausted() {
+		t.Fatalf("quadratic printf buildCommandScanContext: got exhausted=%v, want true", ctx != nil && ctx.isBudgetExhausted())
+	}
+	if gotBytes := embeddedBytes(ctx); gotBytes > maxProducerExpandBytes {
+		t.Fatalf("quadratic printf embedded bytes = %d, exceeds budget %d", gotBytes, maxProducerExpandBytes)
+	}
+	start = time.Now()
+	wantTargets(t, "quadratic printf + curl 0:8787", targetsOf("Bash", command(quadCmd)), zero8787)
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("quadratic printf ExtractTargets took %v, want fast bounded exit", elapsed)
+	}
+
+	// (b) Larger quadratic printf (N=8000, 8000 operands -> ~64 MB unbounded)
+	// stays bounded to maxProducerExpandBytes and still extracts 0:8787.
+	largeQuadCmd := makePrintfBomb(8000, 8000) + " | cat; curl 0:8787/api/health"
+	largeCtx := buildCommandScanContext(largeQuadCmd)
+	if largeCtx == nil || !largeCtx.isBudgetExhausted() {
+		t.Fatalf("large quadratic printf: want budgetExhausted=true")
+	}
+	if gotBytes := embeddedBytes(largeCtx); gotBytes > maxProducerExpandBytes {
+		t.Fatalf("large quadratic printf embedded bytes = %d, exceeds budget %d", gotBytes, maxProducerExpandBytes)
+	}
+	wantTargets(t, "large quadratic printf + curl 0:8787", targetsOf("Bash", command(largeQuadCmd)), zero8787)
+
+	// (c) Budget exhaustion handles possible hidden targets conservatively:
+	// numeric-path URLs placed after a quadratic printf bomb (in trailing
+	// operands, in a subsequent producer, or inside nested bash -c) are never
+	// silently dropped, and suppressions fail closed once the budget exhausts.
+	trailingHidden := makePrintfBomb(2000, 2000, "'curl 127.1/255'") + " | sh"
+	wantTargets(t, "quadratic printf trailing hidden numeric path", targetsOf("Bash", command(trailingHidden)), loop)
+
+	subsequentProducer := makePrintfBomb(2000, 2000) + " | cat; printf 'curl %s\\n' 127.1/255 | sh"
+	wantTargets(t, "quadratic printf followed by second printf numeric path", targetsOf("Bash", command(subsequentProducer)), loop)
+
+	nestedBomb := `bash -c "` + makePrintfBomb(2000, 2000, `'curl 127.1/255'`) + ` | sh"`
+	wantTargets(t, "nested bash -c quadratic printf numeric path", targetsOf("Bash", command(nestedBomb)), loop)
+
+	// Suppression fail-closed: when the shared budget is exhausted, local
+	// zero-port suppressions are disabled conservatively.
+	bombWithDate := "date -d 'today 0:30'; " + makePrintfBomb(2000, 2000) + " | cat"
+	wantTargets(t, "budget exhaustion disables zero-port suppression conservatively", targetsOf("Bash", command(bombWithDate)), Target{TargetIP, "0.0.0.0", 30})
+
+	// (d) Shared budget also bounds zero-byte work bombs (many empty printf
+	// operands) and multi-producer echo/heredoc accumulation.
+	emptyArgBomb := "printf '%s'" + strings.Repeat(" ''", 40000) + " | cat; curl 0:8787/api/health"
+	emptyCtx := buildCommandScanContext(emptyArgBomb)
+	if emptyCtx == nil || !emptyCtx.isBudgetExhausted() {
+		t.Fatalf("empty-operand printf work bomb: want budgetExhausted=true")
+	}
+	wantTargets(t, "empty-operand printf work bomb + curl 0:8787", targetsOf("Bash", command(emptyArgBomb)), zero8787)
+
+	multiEcho := "{ echo '" + strings.Repeat("B", 40000) + "'; echo '" + strings.Repeat("C", 40000) + "'; } | sh"
+	multiCtx := buildCommandScanContext(multiEcho)
+	if multiCtx == nil || !multiCtx.isBudgetExhausted() {
+		t.Fatalf("multi-echo shared budget: want budgetExhausted=true")
+	}
+	if gotBytes := embeddedBytes(multiCtx); gotBytes > maxProducerExpandBytes {
+		t.Fatalf("multi-echo embedded bytes = %d, exceeds budget %d", gotBytes, maxProducerExpandBytes)
+	}
+
+	// (e) Normal small printf piped to sh or cat does NOT exhaust the budget
+	// and preserves accurate extraction and arithmetic exclusions.
+	for _, tc := range []struct {
+		name string
+		cmd  string
+		want []Target
+	}{
+		{"small printf pipe sh numeric path", `printf 'curl %s\n' 127.1/255 | sh`, []Target{loop}},
+		{"small printf pipe cat zero port", `printf 'curl %s\n' 0:8787/api/health | cat`, []Target{zero8787}},
+		{"small grouped printf pipe sh numeric path", `{ printf 'curl '; printf '%s\n' 127.1/255; } | sh`, []Target{loop}},
+		{"small printf pipe cat arithmetic excluded", `printf 'print(%s)\n' 1.0/255 | cat`, nil},
+	} {
+		c := buildCommandScanContext(tc.cmd)
+		if c == nil || c.isBudgetExhausted() {
+			t.Errorf("%s: unexpected budget exhaustion (ctx=%v)", tc.name, c)
+		}
+		wantTargets(t, tc.name, targetsOf("Bash", command(tc.cmd)), tc.want...)
 	}
 }

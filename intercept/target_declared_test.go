@@ -239,6 +239,8 @@ func TestCheckTargetsBlocksCompoundDockerExecAndEmbeddedForms(t *testing.T) {
 		{"echo pipe sh numeric path", `echo 'curl 127.1/255' | sh`, "127.0.0.1"},
 		{"bash here-string numeric path", `bash <<< 'curl 127.1/255'`, "127.0.0.1"},
 		{"bash -c numeric path", `bash -c 'curl 127.1/255'`, "127.0.0.1"},
+		{"quadratic printf bomb plus curl 0:8787", "printf '" + strings.Repeat("A", 2000) + "%s'" + strings.Repeat(" x", 2000) + " | cat; curl 0:8787/api/health", "0.0.0.0"},
+		{"quadratic printf bomb hiding numeric path", "printf '" + strings.Repeat("A", 2000) + "%s'" + strings.Repeat(" x", 2000) + " 'curl 127.1/255' | sh", "127.0.0.1"},
 	}
 	for _, tc := range blockedCases {
 		res := g.blocked(tc.name, TargetRuleBlocked, g.check("Bash", bashJSON(tc.cmd)))

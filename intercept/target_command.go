@@ -214,6 +214,110 @@ func (l *targetList) scanCurlOrWget(command string) bool {
 	return true
 }
 
+const (
+	// maxProducerExpandBytes bounds the total bytes constructed across all
+	// producer and embedded-command expansions for a single target-extraction
+	// call (including recursive embedded scans), preventing quadratic printf
+	// format*operand allocation blowups.
+	maxProducerExpandBytes = 64 * 1024
+	// maxProducerExpandSteps bounds the total work units (AST word spans,
+	// format specifier steps, loop iterations, and writes) across producer and
+	// embedded-command expansion for a single call.
+	maxProducerExpandSteps = 128 * 1024
+)
+
+type producerBudget struct {
+	bytesLeft int
+	stepsLeft int
+	exhausted bool
+}
+
+func newProducerBudget() *producerBudget {
+	return &producerBudget{
+		bytesLeft: maxProducerExpandBytes,
+		stepsLeft: maxProducerExpandSteps,
+	}
+}
+
+func (b *producerBudget) isExhausted() bool {
+	return b != nil && b.exhausted
+}
+
+func (b *producerBudget) markExhausted() {
+	if b != nil {
+		b.exhausted = true
+	}
+}
+
+func (b *producerBudget) consumeSteps(n int) bool {
+	if b == nil {
+		return true
+	}
+	if b.exhausted {
+		return false
+	}
+	if n <= 0 {
+		return true
+	}
+	if n > b.stepsLeft {
+		b.stepsLeft = 0
+		b.exhausted = true
+		return false
+	}
+	b.stepsLeft -= n
+	return true
+}
+
+func writeBounded(sb *strings.Builder, s string, budget *producerBudget) bool {
+	if len(s) == 0 {
+		return !budget.isExhausted()
+	}
+	if budget == nil {
+		sb.WriteString(s)
+		return true
+	}
+	if budget.exhausted {
+		return false
+	}
+	if !budget.consumeSteps(1) {
+		return false
+	}
+	if len(s) > budget.bytesLeft {
+		if budget.bytesLeft > 0 {
+			sb.WriteString(s[:budget.bytesLeft])
+			budget.bytesLeft = 0
+		}
+		budget.exhausted = true
+		return false
+	}
+	sb.WriteString(s)
+	budget.bytesLeft -= len(s)
+	return true
+}
+
+func wordSpanLen(w *syntax.Word) int {
+	if w == nil {
+		return 1
+	}
+	pos, end := w.Pos(), w.End()
+	if pos.IsValid() && end.IsValid() && end.Offset() >= pos.Offset() {
+		if n := int(end.Offset() - pos.Offset()); n > 0 {
+			return n
+		}
+	}
+	return 1
+}
+
+func wordTextBounded(w *syntax.Word, printer *syntax.Printer, budget *producerBudget) (string, bool) {
+	if w == nil {
+		return "", !budget.isExhausted()
+	}
+	if !budget.consumeSteps(wordSpanLen(w)) {
+		return "", false
+	}
+	return wordText(w, printer), true
+}
+
 type byteSpan struct {
 	start int
 	end   int
@@ -224,15 +328,55 @@ type cmdScanContext struct {
 	suppressShortSlash []byteSpan
 	suppressZeroPort   []byteSpan
 	embeddedCmds       []string
+	budget             *producerBudget
+	budgetExhausted    bool
+}
+
+func (c *cmdScanContext) isBudgetExhausted() bool {
+	return c.budgetExhausted || (c.budget != nil && c.budget.exhausted)
 }
 
 func (c *cmdScanContext) addEmbedded(s string) {
-	if strings.TrimSpace(s) == "" || len(c.embeddedCmds) >= maxEmbeddedCmdScans {
+	if strings.TrimSpace(s) == "" {
 		return
 	}
-	if !slices.Contains(c.embeddedCmds, s) {
-		c.embeddedCmds = append(c.embeddedCmds, s)
+	if slices.Contains(c.embeddedCmds, s) {
+		return
 	}
+	if len(c.embeddedCmds) >= maxEmbeddedCmdScans {
+		c.budget.markExhausted()
+		c.budgetExhausted = true
+		return
+	}
+	c.embeddedCmds = append(c.embeddedCmds, s)
+}
+
+func (c *cmdScanContext) addEmbeddedText(s string) {
+	if strings.TrimSpace(s) == "" {
+		return
+	}
+	if c.budget != nil {
+		if c.budget.isExhausted() {
+			c.budgetExhausted = true
+			return
+		}
+		if !c.budget.consumeSteps(1) {
+			c.budgetExhausted = true
+			return
+		}
+		if len(s) > c.budget.bytesLeft {
+			if c.budget.bytesLeft > 0 {
+				prefix := s[:c.budget.bytesLeft]
+				c.budget.bytesLeft = 0
+				c.addEmbedded(prefix)
+			}
+			c.budget.markExhausted()
+			c.budgetExhausted = true
+			return
+		}
+		c.budget.bytesLeft -= len(s)
+	}
+	c.addEmbedded(s)
 }
 
 func inByteSpans(spans []byteSpan, start, end int) bool {
@@ -249,10 +393,16 @@ func (c *cmdScanContext) inURLClient(start, end int) bool {
 }
 
 func (c *cmdScanContext) suppressesShortSlash(start, end int) bool {
+	if c.isBudgetExhausted() {
+		return false
+	}
 	return inByteSpans(c.suppressShortSlash, start, end)
 }
 
 func (c *cmdScanContext) suppressesZeroPort(start, end int) bool {
+	if c.isBudgetExhausted() {
+		return false
+	}
 	return inByteSpans(c.suppressZeroPort, start, end)
 }
 
@@ -389,20 +539,31 @@ func hasFileOutputRedir(redirs []*syntax.Redirect) bool {
 	return false
 }
 
-func extractRedirTexts(redirs []*syntax.Redirect, printer *syntax.Printer) []string {
+func extractRedirTexts(redirs []*syntax.Redirect, printer *syntax.Printer, budget *producerBudget) []string {
 	var out []string
 	for _, r := range redirs {
+		if !budget.consumeSteps(1) {
+			return out
+		}
 		switch r.Op {
 		case syntax.WordHdoc:
 			if r.Word != nil {
-				if s := wordText(r.Word, printer); strings.TrimSpace(s) != "" {
-					out = append(out, s)
+				s, ok := wordTextBounded(r.Word, printer, budget)
+				if strings.TrimSpace(s) != "" {
+					var sb strings.Builder
+					writeBounded(&sb, s, budget)
+					if sb.Len() > 0 {
+						out = append(out, sb.String())
+					}
+				}
+				if !ok || budget.isExhausted() {
+					return out
 				}
 			}
 		case syntax.Hdoc, syntax.DashHdoc:
 			if r.Hdoc != nil {
-				s := wordText(r.Hdoc, printer)
-				if r.Op == syntax.DashHdoc {
+				s, ok := wordTextBounded(r.Hdoc, printer, budget)
+				if r.Op == syntax.DashHdoc && s != "" {
 					lines := strings.Split(s, "\n")
 					for i, line := range lines {
 						lines[i] = strings.TrimLeft(line, "\t")
@@ -410,7 +571,14 @@ func extractRedirTexts(redirs []*syntax.Redirect, printer *syntax.Printer) []str
 					s = strings.Join(lines, "\n")
 				}
 				if strings.TrimSpace(s) != "" {
-					out = append(out, s)
+					var sb strings.Builder
+					writeBounded(&sb, s, budget)
+					if sb.Len() > 0 {
+						out = append(out, sb.String())
+					}
+				}
+				if !ok || budget.isExhausted() {
+					return out
 				}
 			}
 		}
@@ -433,12 +601,18 @@ func markRedirURLSpans(redirs []*syntax.Redirect, ctx *cmdScanContext) {
 	}
 }
 
-func extractProducerText(st *syntax.Stmt, prog string, args []*syntax.Word, printer *syntax.Printer) string {
+func extractProducerText(st *syntax.Stmt, prog string, args []*syntax.Word, printer *syntax.Printer, budget *producerBudget) string {
+	if budget.isExhausted() {
+		return ""
+	}
 	switch prog {
 	case "echo":
 		newline, escapes := true, false
 		i := 0
 		for i < len(args) {
+			if !budget.consumeSteps(1) {
+				return ""
+			}
 			cw := callWordOf(args[i])
 			if !cw.Literal || len(cw.Value) <= 1 || cw.Value[0] != '-' || strings.Trim(cw.Value[1:], "neE") != "" {
 				break
@@ -455,87 +629,130 @@ func extractProducerText(st *syntax.Stmt, prog string, args []*syntax.Word, prin
 			}
 			i++
 		}
-		parts := make([]string, 0, len(args)-i)
-		for _, a := range args[i:] {
-			parts = append(parts, wordText(a, printer))
-		}
-		text := strings.Join(parts, " ")
-		if escapes {
-			text = unescapeANSIC(text)
+		var sb strings.Builder
+		for idx, a := range args[i:] {
+			if !budget.consumeSteps(1) {
+				return sb.String()
+			}
+			if idx > 0 && !writeBounded(&sb, " ", budget) {
+				return sb.String()
+			}
+			part, ok := wordTextBounded(a, printer, budget)
+			if escapes {
+				part = unescapeANSIC(part)
+			}
+			if !writeBounded(&sb, part, budget) || !ok {
+				return sb.String()
+			}
 		}
 		if newline {
-			text += "\n"
+			writeBounded(&sb, "\n", budget)
 		}
-		return text
+		return sb.String()
 	case "printf":
 		if len(args) > 0 && callWordOf(args[0]).Literal && callWordOf(args[0]).Value == "--" {
 			args = args[1:]
 		}
-		if len(args) == 0 {
+		if len(args) == 0 || !budget.consumeSteps(1) {
 			return ""
 		}
-		format := unescapeANSIC(wordText(args[0], printer))
+		rawFmt, ok := wordTextBounded(args[0], printer, budget)
+		if !ok {
+			return ""
+		}
+		format := unescapeANSIC(rawFmt)
 		if !strings.Contains(format, "%") {
-			return format
+			var sb strings.Builder
+			writeBounded(&sb, format, budget)
+			return sb.String()
 		}
-		vals := make([]string, 0, len(args)-1)
-		for _, a := range args[1:] {
-			vals = append(vals, wordText(a, printer))
-		}
+		operands := args[1:]
 		var sb strings.Builder
 		valIdx := 0
-		maxIters := max(1, len(vals))
+		maxIters := max(1, len(operands))
 		for iter := 0; iter < maxIters; iter++ {
+			if !budget.consumeSteps(1) {
+				break
+			}
 			consumed := false
-			for j := 0; j < len(format); j++ {
+			for j := 0; j < len(format); {
 				if format[j] != '%' || j+1 >= len(format) {
-					sb.WriteByte(format[j])
+					k := j + 1
+					for k < len(format) && format[k] != '%' {
+						k++
+					}
+					if !writeBounded(&sb, format[j:k], budget) {
+						return sb.String()
+					}
+					j = k
 					continue
+				}
+				if !budget.consumeSteps(1) {
+					return sb.String()
 				}
 				j++
 				switch format[j] {
 				case '%':
-					sb.WriteByte('%')
+					if !writeBounded(&sb, "%", budget) {
+						return sb.String()
+					}
 				case 's', 'b':
 					consumed = true
-					if valIdx < len(vals) {
-						v := vals[valIdx]
+					if valIdx < len(operands) {
+						v, vok := wordTextBounded(operands[valIdx], printer, budget)
+						if !vok {
+							return sb.String()
+						}
 						if format[j] == 'b' {
 							v = unescapeANSIC(v)
 						}
-						sb.WriteString(v)
+						if !writeBounded(&sb, v, budget) {
+							return sb.String()
+						}
 						valIdx++
 					}
 				default:
 					// Other format specifier: preserve literal fallback so
 					// remaining values stay inspectable.
-					sb.WriteByte('%')
-					sb.WriteByte(format[j])
+					if !writeBounded(&sb, format[j-1:j+1], budget) {
+						return sb.String()
+					}
 				}
+				j++
 			}
-			if !consumed || valIdx >= len(vals) {
+			if !consumed || valIdx >= len(operands) {
 				break
 			}
 		}
 		return sb.String()
 	case "cat":
 		if len(args) == 0 || (len(args) == 1 && callWordOf(args[0]).Literal && callWordOf(args[0]).Value == "-") {
-			if texts := extractRedirTexts(st.Redirs, printer); len(texts) > 0 {
-				return strings.Join(texts, "\n")
+			if texts := extractRedirTexts(st.Redirs, printer, budget); len(texts) > 0 {
+				if len(texts) == 1 {
+					return texts[0]
+				}
+				var sb strings.Builder
+				for idx, t := range texts {
+					if idx > 0 && !writeBounded(&sb, "\n", budget) {
+						return sb.String()
+					}
+					sb.WriteString(t)
+				}
+				return sb.String()
 			}
 		}
 	}
 	return ""
 }
 
-func extractShellFlagPayload(args []*syntax.Word, printer *syntax.Printer) (string, bool) {
+func extractShellFlagPayload(args []*syntax.Word, printer *syntax.Printer, budget *producerBudget) (string, bool) {
 	hasC := false
 	i := 0
 	for i < len(args) {
 		cw := callWordOf(args[i])
 		if !cw.Literal {
 			// Check non-literal --command="..." form.
-			if raw := wordText(args[i], printer); strings.HasPrefix(raw, "--command=") {
+			if raw, ok := wordTextBounded(args[i], printer, budget); ok && strings.HasPrefix(raw, "--command=") {
 				return raw[len("--command="):], true
 			}
 			break
@@ -559,7 +776,7 @@ func extractShellFlagPayload(args []*syntax.Word, printer *syntax.Printer) (stri
 			}
 			if name == "command" {
 				if i+1 < len(args) {
-					return wordText(args[i+1], printer), true
+					return wordTextBounded(args[i+1], printer, budget)
 				}
 				return "", false
 			}
@@ -604,16 +821,16 @@ func extractShellFlagPayload(args []*syntax.Word, printer *syntax.Printer) (stri
 		}
 	}
 	if hasC && i < len(args) {
-		return wordText(args[i], printer), true
+		return wordTextBounded(args[i], printer, budget)
 	}
 	return "", false
 }
 
-func extractRunnerFlagPayload(prog string, args []*syntax.Word, printer *syntax.Printer) (string, bool) {
+func extractRunnerFlagPayload(prog string, args []*syntax.Word, printer *syntax.Printer, budget *producerBudget) (string, bool) {
 	for i := 0; i < len(args); i++ {
 		cw := callWordOf(args[i])
 		if !cw.Literal {
-			if raw := wordText(args[i], printer); strings.HasPrefix(raw, "--command=") {
+			if raw, ok := wordTextBounded(args[i], printer, budget); ok && strings.HasPrefix(raw, "--command=") {
 				return raw[len("--command="):], true
 			}
 			continue
@@ -621,13 +838,13 @@ func extractRunnerFlagPayload(prog string, args []*syntax.Word, printer *syntax.
 		tok := cw.Value
 		if tok == "--" {
 			if prog == "sg" && i+2 < len(args) {
-				return wordText(args[i+2], printer), true
+				return wordTextBounded(args[i+2], printer, budget)
 			}
 			break
 		}
 		if tok == "-c" || tok == "--command" || tok == "--session-command" {
 			if i+1 < len(args) {
-				return wordText(args[i+1], printer), true
+				return wordTextBounded(args[i+1], printer, budget)
 			}
 			return "", false
 		}
@@ -644,7 +861,7 @@ func extractRunnerFlagPayload(prog string, args []*syntax.Word, printer *syntax.
 					return rest, true
 				}
 				if i+1 < len(args) {
-					return wordText(args[i+1], printer), true
+					return wordTextBounded(args[i+1], printer, budget)
 				}
 				return "", false
 			}
@@ -663,7 +880,7 @@ func extractRunnerFlagPayload(prog string, args []*syntax.Word, printer *syntax.
 			}
 			pos++
 			if pos == 2 {
-				return wordText(args[i], printer), true
+				return wordTextBounded(args[i], printer, budget)
 			}
 		}
 	}
@@ -1136,8 +1353,21 @@ func stmtConsumesURLsFromStdin(st *syntax.Stmt) bool {
 // ambiguous shorthand IPv4/path and 0:port disambiguation, plus embedded shell
 // command views. On partial/syntax-error parses, URL-client and embedded-view
 // detection still runs on recovered statements while all suppressions are
-// disabled so the scanner fails closed.
+// disabled so the scanner fails closed. Producer and embedded-command
+// expansion enforces a shared byte and work budget and marks the context
+// budget-exhausted (disabling suppressions and numeric-denominator skipping)
+// when exceeded.
 func buildCommandScanContext(command string) *cmdScanContext {
+	return buildCommandScanContextWithBudget(command, newProducerBudget())
+}
+
+func buildCommandScanContextWithBudget(command string, budget *producerBudget) *cmdScanContext {
+	if budget == nil {
+		budget = newProducerBudget()
+	}
+	if budget.isExhausted() {
+		return &cmdScanContext{budget: budget, budgetExhausted: true}
+	}
 	f, hasCmd, parseErr := parseBashString(command)
 	if !hasCmd || f == nil {
 		return nil
@@ -1162,7 +1392,7 @@ func buildCommandScanContext(command string) *cmdScanContext {
 			return true
 		})
 	}
-	ctx := &cmdScanContext{}
+	ctx := &cmdScanContext{budget: budget}
 	syntax.Walk(f, func(n syntax.Node) bool {
 		switch x := n.(type) {
 		case *syntax.BinaryCmd:
@@ -1200,9 +1430,10 @@ func buildCommandScanContext(command string) *cmdScanContext {
 	})
 
 	printer := syntax.NewPrinter()
+	producerOutputs := map[*syntax.Stmt]string{}
 	var inspectDetect func(st *syntax.Stmt, args []*syntax.Word, redirs []*syntax.Redirect, inExec, inFile bool, wrapDepth int)
 	inspectDetect = func(st *syntax.Stmt, args []*syntax.Word, redirs []*syntax.Redirect, inExec, inFile bool, wrapDepth int) {
-		if len(args) == 0 || wrapDepth > 4 {
+		if len(args) == 0 || wrapDepth > 4 || budget.isExhausted() {
 			return
 		}
 		cw0 := callWordOf(args[0])
@@ -1227,33 +1458,45 @@ func buildCommandScanContext(command string) *cmdScanContext {
 			if len(evalArgs) > 0 && callWordOf(evalArgs[0]).Literal && callWordOf(evalArgs[0]).Value == "--" {
 				evalArgs = evalArgs[1:]
 			}
-			parts := make([]string, 0, len(evalArgs))
-			for _, a := range evalArgs {
-				parts = append(parts, wordText(a, printer))
+			var sb strings.Builder
+			for idx, a := range evalArgs {
+				if !budget.consumeSteps(1) {
+					break
+				}
+				if idx > 0 && !writeBounded(&sb, " ", budget) {
+					break
+				}
+				part, ok := wordTextBounded(a, printer, budget)
+				if !writeBounded(&sb, part, budget) || !ok {
+					break
+				}
 			}
-			ctx.addEmbedded(strings.Join(parts, " "))
+			ctx.addEmbedded(sb.String())
 		case isShellWrapper(prog):
-			if payload, ok := extractShellFlagPayload(rest, printer); ok {
-				ctx.addEmbedded(payload)
+			if payload, ok := extractShellFlagPayload(rest, printer, budget); ok {
+				ctx.addEmbeddedText(payload)
 			}
-			for _, t := range extractRedirTexts(redirs, printer) {
+			for _, t := range extractRedirTexts(redirs, printer, budget) {
 				ctx.addEmbedded(t)
 			}
 		case prog == "su" || prog == "runuser" || prog == "script" || prog == "sg":
-			if payload, ok := extractRunnerFlagPayload(prog, rest, printer); ok {
-				ctx.addEmbedded(payload)
+			if payload, ok := extractRunnerFlagPayload(prog, rest, printer, budget); ok {
+				ctx.addEmbeddedText(payload)
 			}
 			if prog == "su" || prog == "sg" {
-				for _, t := range extractRedirTexts(redirs, printer) {
+				for _, t := range extractRedirTexts(redirs, printer, budget) {
 					ctx.addEmbedded(t)
 				}
 			}
 		case prog == "env":
 			for i := 0; i < len(rest); i++ {
+				if budget.isExhausted() {
+					break
+				}
 				cw := callWordOf(rest[i])
 				if !cw.Literal {
-					if raw := wordText(rest[i], printer); strings.HasPrefix(raw, "--split-string=") {
-						ctx.addEmbedded(raw[len("--split-string="):])
+					if raw, ok := wordTextBounded(rest[i], printer, budget); ok && strings.HasPrefix(raw, "--split-string=") {
+						ctx.addEmbeddedText(raw[len("--split-string="):])
 						break
 					}
 					continue
@@ -1264,21 +1507,26 @@ func buildCommandScanContext(command string) *cmdScanContext {
 				}
 				if tok == "-S" || tok == "--split-string" {
 					if i+1 < len(rest) {
-						ctx.addEmbedded(wordText(rest[i+1], printer))
+						if s, ok := wordTextBounded(rest[i+1], printer, budget); ok {
+							ctx.addEmbeddedText(s)
+						}
 					}
 					break
 				}
 				if after, ok := strings.CutPrefix(tok, "--split-string="); ok {
-					ctx.addEmbedded(after)
+					ctx.addEmbeddedText(after)
 					break
 				}
 				if strings.HasPrefix(tok, "-S") && len(tok) > 2 {
-					ctx.addEmbedded(tok[2:])
+					ctx.addEmbeddedText(tok[2:])
 					break
 				}
 			}
 		case prog == "flock":
 			for i := 0; i < len(rest); i++ {
+				if budget.isExhausted() {
+					break
+				}
 				cw := callWordOf(rest[i])
 				if !cw.Literal {
 					continue
@@ -1289,12 +1537,14 @@ func buildCommandScanContext(command string) *cmdScanContext {
 				}
 				if tok == "-c" || tok == "--command" {
 					if i+1 < len(rest) {
-						ctx.addEmbedded(wordText(rest[i+1], printer))
+						if s, ok := wordTextBounded(rest[i+1], printer, budget); ok {
+							ctx.addEmbeddedText(s)
+						}
 					}
 					break
 				}
 				if after, ok := strings.CutPrefix(tok, "--command="); ok {
-					ctx.addEmbedded(after)
+					ctx.addEmbeddedText(after)
 					break
 				}
 			}
@@ -1320,29 +1570,44 @@ func buildCommandScanContext(command string) *cmdScanContext {
 				break
 			}
 			if len(tArgs) >= 2 {
-				action := wordText(tArgs[0], printer)
-				if action != "-" && action != "" {
-					ctx.addEmbedded(action)
+				if action, ok := wordTextBounded(tArgs[0], printer, budget); ok && action != "-" && action != "" {
+					ctx.addEmbeddedText(action)
 				}
 			}
 		case prog == "alias":
 			for _, a := range rest {
-				s := wordText(a, printer)
+				if !budget.consumeSteps(1) {
+					break
+				}
+				s, ok := wordTextBounded(a, printer, budget)
+				if !ok {
+					break
+				}
 				if s == "--" || s == "-p" {
 					continue
 				}
 				if _, val, ok := strings.Cut(s, "="); ok {
-					ctx.addEmbedded(val)
+					ctx.addEmbeddedText(val)
 				}
 			}
 		case prog == "find":
 			for _, clause := range findExecClauses(rest) {
+				if budget.isExhausted() {
+					break
+				}
 				inspectDetect(nil, clause, nil, false, false, wrapDepth+1)
 			}
 			if inExec || inFile {
 				for i := 0; i < len(rest); i++ {
+					if !budget.consumeSteps(1) {
+						break
+					}
 					if cw := callWordOf(rest[i]); cw.Literal && cw.Value == "-printf" && i+1 < len(rest) {
-						ctx.addEmbedded(unescapeANSIC(wordText(rest[i+1], printer)))
+						if raw, ok := wordTextBounded(rest[i+1], printer, budget); ok {
+							var sb strings.Builder
+							writeBounded(&sb, unescapeANSIC(raw), budget)
+							ctx.addEmbedded(sb.String())
+						}
 						i++
 					}
 				}
@@ -1357,8 +1622,8 @@ func buildCommandScanContext(command string) *cmdScanContext {
 						end:   int(cArgs[len(cArgs)-1].End().Offset()),
 					})
 				} else if isShellWrapper(epBase) {
-					if payload, ok := extractShellFlagPayload(cArgs, printer); ok {
-						ctx.addEmbedded(payload)
+					if payload, ok := extractShellFlagPayload(cArgs, printer, budget); ok {
+						ctx.addEmbeddedText(payload)
 					}
 				}
 			}
@@ -1368,7 +1633,11 @@ func buildCommandScanContext(command string) *cmdScanContext {
 		case prog == "echo" || prog == "printf" || prog == "cat":
 			if inExec || ((prog == "echo" || prog == "printf") && inFile) {
 				if st != nil {
-					ctx.addEmbedded(extractProducerText(st, prog, rest, printer))
+					out := extractProducerText(st, prog, rest, printer, budget)
+					if _, exists := producerOutputs[st]; !exists {
+						producerOutputs[st] = out
+					}
+					ctx.addEmbedded(out)
 				}
 			}
 		case prog == "time":
@@ -1389,6 +1658,9 @@ func buildCommandScanContext(command string) *cmdScanContext {
 				inspectDetect(st, rest[j:], redirs, inExec, inFile, wrapDepth+1)
 			}
 		}
+		if budget.isExhausted() {
+			return
+		}
 		if _, ok := wrapperSpecs[prog]; ok {
 			callRest := make([]callWord, len(rest))
 			for i, a := range rest {
@@ -1397,6 +1669,9 @@ func buildCommandScanContext(command string) *cmdScanContext {
 			}
 			cands, _ := stripOneWrapperCandidates(prog, callRest)
 			for _, cand := range cands {
+				if budget.isExhausted() {
+					break
+				}
 				if len(cand) == 0 {
 					continue
 				}
@@ -1415,6 +1690,9 @@ func buildCommandScanContext(command string) *cmdScanContext {
 	}
 
 	syntax.Walk(f, func(n syntax.Node) bool {
+		if budget.isExhausted() {
+			return false
+		}
 		st, ok := n.(*syntax.Stmt)
 		if !ok {
 			return true
@@ -1436,8 +1714,8 @@ func buildCommandScanContext(command string) *cmdScanContext {
 			return true
 		}
 		inspectDetect(st, call.Args, st.Redirs, execOutput[st], fileOutput[st], 0)
-		if parseErr {
-			return true
+		if parseErr || budget.isExhausted() {
+			return !budget.isExhausted()
 		}
 		prog, argIdx, ok := unwrapSimpleLocalCall(call.Args)
 		if !ok || argIdx >= len(call.Args) {
@@ -1511,8 +1789,15 @@ func buildCommandScanContext(command string) *cmdScanContext {
 	// Concatenate multi-statement producer output within each compound
 	// execOutput root (e.g. `{ echo -n 'curl '; echo '127.1/255'; } | sh`).
 	for _, root := range execRoots {
-		var combined strings.Builder
-		count := 0
+		if budget.isExhausted() {
+			break
+		}
+		type producerStmt struct {
+			st    *syntax.Stmt
+			prog  string
+			pArgs []*syntax.Word
+		}
+		var producers []producerStmt
 		syntax.Walk(root, func(n syntax.Node) bool {
 			if n != root {
 				switch n.(type) {
@@ -1537,17 +1822,38 @@ func buildCommandScanContext(command string) *cmdScanContext {
 				if argIdx < len(call.Args) {
 					pArgs = call.Args[argIdx:]
 				}
-				if out := extractProducerText(st, prog, pArgs, printer); out != "" {
-					combined.WriteString(out)
-					count++
-				}
+				producers = append(producers, producerStmt{st: st, prog: prog, pArgs: pArgs})
 			}
 			return true
 		})
+		if len(producers) < 2 {
+			continue
+		}
+		var combined strings.Builder
+		count := 0
+		for _, p := range producers {
+			if !budget.consumeSteps(1) {
+				break
+			}
+			out, cached := producerOutputs[p.st]
+			if !cached {
+				out = extractProducerText(p.st, p.prog, p.pArgs, printer, budget)
+			}
+			if out != "" {
+				if !writeBounded(&combined, out, budget) {
+					break
+				}
+				count++
+			}
+			if budget.isExhausted() {
+				break
+			}
+		}
 		if count >= 2 {
 			ctx.addEmbedded(combined.String())
 		}
 	}
+	ctx.budgetExhausted = ctx.isBudgetExhausted()
 	return ctx
 }
 

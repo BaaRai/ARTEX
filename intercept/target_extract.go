@@ -192,6 +192,14 @@ type targetList struct {
 	seen          map[Target]bool
 	urls          []string // the URLs that name a target, as written
 	embeddedScans int
+	budget        *producerBudget
+}
+
+func (l *targetList) producerBudget() *producerBudget {
+	if l.budget == nil {
+		l.budget = newProducerBudget()
+	}
+	return l.budget
 }
 
 func (l *targetList) add(t Target) {
@@ -499,13 +507,14 @@ func (l *targetList) scanWithDepth(s string, depth int, fromCommand bool) {
 		var cmdCtx *cmdScanContext
 		cmdCtxBuilt := false
 		skippedNumericDenom := false
+		var skippedNumericTargets []Target
 		getCmdCtx := func() *cmdScanContext {
 			if !fromCommand {
 				return nil
 			}
 			if !cmdCtxBuilt {
 				cmdCtxBuilt = true
-				cmdCtx = buildCommandScanContext(s)
+				cmdCtx = buildCommandScanContextWithBudget(s, l.producerBudget())
 			}
 			return cmdCtx
 		}
@@ -546,6 +555,7 @@ func (l *targetList) scanWithDepth(s string, depth int, fromCommand bool) {
 				return false
 			}
 			isHex := strings.HasPrefix(host, "0x") || strings.HasPrefix(host, "0X")
+			isNumericDenomCandidate := false
 			if !hasPort && dots != 3 && hasPathSlash {
 				if !validShorterSlashPrefix(b, start) {
 					return false
@@ -554,9 +564,8 @@ func (l *targetList) scanWithDepth(s string, depth int, fromCommand bool) {
 					if ctx.suppressesShortSlash(start, end) {
 						return false
 					}
-					if !isHex && isNumericDenominator(b, end) && !ctx.inURLClient(start, end) {
-						skippedNumericDenom = true
-						return false
+					if !isHex && isNumericDenominator(b, end) && !ctx.inURLClient(start, end) && !ctx.isBudgetExhausted() {
+						isNumericDenomCandidate = true
 					}
 				} else if !isHex && isNumericDenominator(b, end) {
 					return false
@@ -592,6 +601,11 @@ func (l *targetList) scanWithDepth(s string, depth int, fromCommand bool) {
 					return false
 				}
 			}
+			if isNumericDenomCandidate {
+				skippedNumericDenom = true
+				skippedNumericTargets = append(skippedNumericTargets, t)
+				return false
+			}
 			l.add(t)
 			return true
 		}
@@ -619,23 +633,46 @@ func (l *targetList) scanWithDepth(s string, depth int, fromCommand bool) {
 		// outside an outer URL-client span, inspect embedded shell command
 		// views (bash -c, bash <<<, echo '...' | sh, eval, etc.) so embedded
 		// URL clients retain numeric URL paths while arithmetic like
-		// print(1.0/255) stays excluded.
-		if fromCommand && skippedNumericDenom && cmdCtx != nil && len(cmdCtx.embeddedCmds) > 0 && depth < maxEmbeddedCmdDepth {
-			for _, sub := range cmdCtx.embeddedCmds {
-				if sub == s || l.embeddedScans >= maxEmbeddedCmdScans {
-					continue
-				}
-				l.embeddedScans++
-				subList := targetList{embeddedScans: l.embeddedScans}
-				subList.scanWithDepth(sub, depth+1, true)
-				l.embeddedScans = subList.embeddedScans
-				for _, t := range subList.targets {
-					l.add(t)
-				}
-				for _, u := range subList.urls {
-					if !slices.Contains(l.urls, u) {
-						l.urls = append(l.urls, u)
+		// print(1.0/255) stays excluded. If expansion or scan budgets are
+		// exhausted (or nesting exceeds maxEmbeddedCmdDepth), fail closed by
+		// keeping the skipped numeric-path targets rather than silently
+		// dropping a possible embedded target.
+		if fromCommand && skippedNumericDenom && cmdCtx != nil {
+			failClosed := cmdCtx.isBudgetExhausted()
+			if len(cmdCtx.embeddedCmds) > 0 {
+				if depth >= maxEmbeddedCmdDepth {
+					failClosed = true
+				} else {
+					for _, sub := range cmdCtx.embeddedCmds {
+						if sub == s {
+							continue
+						}
+						if l.embeddedScans >= maxEmbeddedCmdScans {
+							failClosed = true
+							break
+						}
+						l.embeddedScans++
+						subList := targetList{embeddedScans: l.embeddedScans, budget: l.producerBudget()}
+						subList.scanWithDepth(sub, depth+1, true)
+						l.embeddedScans = subList.embeddedScans
+						for _, t := range subList.targets {
+							l.add(t)
+						}
+						for _, u := range subList.urls {
+							if !slices.Contains(l.urls, u) {
+								l.urls = append(l.urls, u)
+							}
+						}
+						if l.producerBudget().isExhausted() {
+							failClosed = true
+							break
+						}
 					}
+				}
+			}
+			if failClosed {
+				for _, t := range skippedNumericTargets {
+					l.add(t)
 				}
 			}
 		}

@@ -559,4 +559,44 @@ func TestShellSendHexAndCommandToolsMatchArgvAndDecodedRules(t *testing.T) {
 	if dec, ok := matchSingleArgvRule("deny", `["printf"]`, "shell_send", []byte(`{"session_id":"s1","text":"echo ok","keys":["ctrl+z"],"paste":"ls\n"}`)); ok {
 		t.Errorf("benign shell_send ctrl+z matched: %+v", dec)
 	}
+
+	// (h) Raw terminal tabs (\t / 0x09) in shell_send text, hex, and paste can
+	// invoke Readline command completion (e.g. "pri\t" -> "printf") and must be
+	// treated as opaque like keys:["tab"], while normal Bash source preserves
+	// standard tab-as-whitespace parsing.
+	tabText := []byte("{\"session_id\":\"s1\",\"text\":\"pri\\t PROBE\\n\"}")
+	if dec, ok := matchSingleArgvRule("deny", `["printf"]`, "shell_send", tabText); !ok || dec.Action != "ask" || dec.TimeoutAction != "deny" || !dec.HumanOnly {
+		t.Errorf("shell_send raw tab text deny rule: got (%+v, %v), want opaque human-only ask timing out to deny", dec, ok)
+	}
+	if dec, ok := matchSingleArgvRule("ask", `["printf"]`, "shell_send", tabText); !ok || dec.Action != "ask" {
+		t.Errorf("shell_send raw tab text ask rule: got (%+v, %v), want opaque ask", dec, ok)
+	}
+	if dec, ok := matchSingleArgvRule("deny", `["printf"]`, "shell_send", hexOf("pri\t PROBE\n")); !ok || dec.Action != "ask" || dec.TimeoutAction != "deny" || !dec.HumanOnly {
+		t.Errorf("shell_send raw tab hex deny rule: got (%+v, %v), want opaque human-only ask timing out to deny", dec, ok)
+	}
+	if dec, ok := matchSingleArgvRule("ask", `["printf"]`, "shell_send", hexOf("pri\t PROBE\n")); !ok || dec.Action != "ask" {
+		t.Errorf("shell_send raw tab hex ask rule: got (%+v, %v), want opaque ask", dec, ok)
+	}
+	if dec, ok := matchSingleArgvRule("deny", `["printf"]`, "shell_send", []byte(`{"session_id":"s1","hex":["09"]}`)); !ok || dec.Action != "ask" || dec.TimeoutAction != "deny" || !dec.HumanOnly {
+		t.Errorf("shell_send hex 09 deny rule: got (%+v, %v), want opaque human-only ask timing out to deny", dec, ok)
+	}
+	if dec, ok := matchSingleArgvRule("deny", `["printf"]`, "shell_send", []byte("{\"session_id\":\"s1\",\"paste\":\"pri\\t PROBE\\n\"}")); !ok || dec.Action != "ask" || dec.TimeoutAction != "deny" || !dec.HumanOnly {
+		t.Errorf("shell_send raw tab paste deny rule: got (%+v, %v), want opaque human-only ask timing out to deny", dec, ok)
+	}
+	// An explicit restricted command followed by a raw tab still denies directly.
+	if dec, ok := matchSingleArgvRule("deny", `["printf"]`, "shell_send", []byte("{\"session_id\":\"s1\",\"text\":\"printf\\tPROBE\\n\"}")); !ok || dec.Action != "deny" {
+		t.Errorf("shell_send explicit printf+tab deny rule: got (%+v, %v), want direct deny", dec, ok)
+	}
+	// Normal Bash, Monitor, and shell_open source continues to treat tabs as whitespace.
+	for _, tool := range []string{"Bash", "Monitor", "shell_open"} {
+		if dec, ok := matchSingleArgvRule("deny", `["printf"]`, tool, bashInput("echo\tok\n")); ok {
+			t.Errorf("%s benign command with tab matched deny rule: %+v", tool, dec)
+		}
+		if dec, ok := matchSingleArgvRule("ask", `["printf"]`, tool, bashInput("echo\tok\n")); ok {
+			t.Errorf("%s benign command with tab matched ask rule: %+v", tool, dec)
+		}
+		if dec, ok := matchSingleArgvRule("deny", `["printf"]`, tool, bashInput("printf\tPROBE\n")); !ok || dec.Action != "deny" {
+			t.Errorf("%s printf with tab: got (%+v, %v), want direct deny", tool, dec, ok)
+		}
+	}
 }
