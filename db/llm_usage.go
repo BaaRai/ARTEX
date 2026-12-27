@@ -38,21 +38,57 @@ func (d *DB) EnsureLLMUsageTable() error {
 	return d.execSchemaDDL(llmUsageRepairSQL)
 }
 
+func normalizeCacheFactor(f float64) float64 {
+	if math.IsNaN(f) || math.IsInf(f, 0) || f < 0 || f > 1 {
+		return 1.0
+	}
+	return f
+}
+
+// fullWeightTokensSQL computes one llm_usage row's budgeted tokens at the
+// default 1.0 cache factor, clamping input and output separately before
+// summing to match live metering in agent.BudgetTokens.
+const fullWeightTokensSQL = `GREATEST(u.input_tokens::bigint, 0) + GREATEST(u.output_tokens::bigint, 0)`
+
+// budgetedTokensSQL computes one llm_usage row's budgeted tokens using $2::numeric
+// as the cache_read weight in [0, 1]. Matches agent.BudgetTokens exact decimal
+// half-away-from-zero per-call rounding.
+const budgetedTokensSQL = `
+	GREATEST(u.input_tokens::bigint, 0)
+	- LEAST(GREATEST(u.cache_read::bigint, 0), GREATEST(u.input_tokens::bigint, 0))
+	+ ROUND(LEAST(GREATEST(u.cache_read::bigint, 0), GREATEST(u.input_tokens::bigint, 0))::numeric * $2::numeric)::bigint
+	+ GREATEST(u.output_tokens::bigint, 0)`
+
 // TaskLLMSpend is the token and turn total the in-memory task ledger would
-// already have counted. One row is one turn. The ledger sees planner and worker
-// completions, plus judge and compactor calls made on those contexts. Main-agent
-// chat, goal decomposition, and side questions write llm_usage rows for the same
-// task and never enter the ledger, so they are left out: counting them would
-// tighten the turn cap after a restart. Cache read and write are not added:
-// input_tokens already includes them. Every status counts, because a failed call
-// is metered too.
+// already have counted at the default 1.0 cache factor. One row is one turn.
+// The ledger sees planner and worker completions, plus judge and compactor
+// calls made on those contexts. Main-agent chat, goal decomposition, and side
+// questions write llm_usage rows for the same task and never enter the ledger,
+// so they are left out: counting them would tighten the turn cap after a
+// restart. Cache read and write are not added: input_tokens already includes
+// them. Every status counts, because a failed call is metered too.
 func (d *DB) TaskLLMSpend(taskID string) (tokens, turns int64, err error) {
+	return d.TaskLLMSpendWithCacheFactor(taskID, 1.0)
+}
+
+// TaskLLMSpendWithCacheFactor returns the task's budgeted tokens and turns
+// weighting prompt-cache read tokens by cacheFactor (normalized to [0, 1],
+// default 1.0) per call to match live metering in agent.BudgetLedger.
+func (d *DB) TaskLLMSpendWithCacheFactor(taskID string, cacheFactor float64) (tokens, turns int64, err error) {
 	if d == nil || taskID == "" {
 		return 0, 0, nil
 	}
-	err = d.QueryRow(`SELECT COALESCE(SUM(input_tokens + output_tokens), 0), COUNT(*)
-FROM llm_usage
-WHERE task_id=$1 AND worker IN ('planner', 'worker', 'judge', 'compactor')`, taskID).Scan(&tokens, &turns)
+	f := normalizeCacheFactor(cacheFactor)
+	if f == 1.0 {
+		err = d.QueryRow(`SELECT COALESCE(SUM(`+fullWeightTokensSQL+`), 0), COUNT(*)
+FROM llm_usage u
+WHERE u.task_id=$1 AND u.worker IN ('planner', 'worker', 'judge', 'compactor')`, taskID).Scan(&tokens, &turns)
+		return tokens, turns, err
+	}
+	factorStr := strconv.FormatFloat(f, 'f', -1, 64)
+	err = d.QueryRow(`SELECT COALESCE(SUM(`+budgetedTokensSQL+`), 0), COUNT(*)
+FROM llm_usage u
+WHERE u.task_id=$1 AND u.worker IN ('planner', 'worker', 'judge', 'compactor')`, taskID, factorStr).Scan(&tokens, &turns)
 	return tokens, turns, err
 }
 
@@ -99,16 +135,31 @@ func UsageCostMicros(inputTokens, outputTokens, cacheRead, cacheWrite int64, p *
 
 // TaskLLMSpendWithCost returns the task's spent tokens, turns, and cost (in
 // micro-units) from a single query over llm_usage across the same worker lanes
-// as TaskLLMSpend, so all three counters observe one consistent snapshot. Each
-// call's cost is rounded to the nearest micro-unit before summing to match live
-// per-call metering in UsageCostMicros. Rows whose profile has no prices or is
-// missing contribute 0 cost while still counting toward tokens and turns.
+// as TaskLLMSpend at the default 1.0 cache factor.
 func (d *DB) TaskLLMSpendWithCost(taskID string) (tokens, turns, costMicros int64, err error) {
+	return d.TaskLLMSpendWithCostAndCacheFactor(taskID, 1.0)
+}
+
+// TaskLLMSpendWithCostAndCacheFactor returns the task's budgeted tokens
+// (weighted by cacheFactor in [0, 1]), turns, and cost (in micro-units) from a
+// single query over llm_usage across the same worker lanes as TaskLLMSpend, so
+// all three counters observe one consistent snapshot. Each call's cost is
+// rounded to the nearest micro-unit before summing to match live per-call
+// metering in UsageCostMicros. Rows whose profile has no prices or is missing
+// contribute 0 cost while still counting toward tokens and turns.
+func (d *DB) TaskLLMSpendWithCostAndCacheFactor(taskID string, cacheFactor float64) (tokens, turns, costMicros int64, err error) {
 	if d == nil || taskID == "" {
 		return 0, 0, 0, nil
 	}
+	f := normalizeCacheFactor(cacheFactor)
+	tokenExpr := fullWeightTokensSQL
+	args := []any{taskID}
+	if f != 1.0 {
+		tokenExpr = budgetedTokensSQL
+		args = append(args, strconv.FormatFloat(f, 'f', -1, 64))
+	}
 	err = d.QueryRow(`
-SELECT COALESCE(SUM(u.input_tokens::bigint + u.output_tokens::bigint), 0),
+SELECT COALESCE(SUM(`+tokenExpr+`), 0),
        COUNT(*),
        COALESCE(SUM(ROUND(
            GREATEST(u.input_tokens::bigint - GREATEST(u.cache_read::bigint, 0) - GREATEST(u.cache_write::bigint, 0), 0)::numeric * GREATEST(COALESCE(p.price_input_per_m, 0), 0) +
@@ -127,7 +178,7 @@ LEFT JOIN (
     FROM llm_profiles
     ORDER BY name, id
 ) p ON p.name = u.profile_name
-WHERE u.task_id = $1 AND u.worker IN ('planner', 'worker', 'judge', 'compactor')`, taskID).Scan(&tokens, &turns, &costMicros)
+WHERE u.task_id = $1 AND u.worker IN ('planner', 'worker', 'judge', 'compactor')`, args...).Scan(&tokens, &turns, &costMicros)
 	return tokens, turns, costMicros, err
 }
 

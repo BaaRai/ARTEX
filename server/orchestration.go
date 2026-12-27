@@ -14,6 +14,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/report"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -61,10 +62,9 @@ func (s *Server) hostTools(ctx context.Context) ([]actool.CoreTool, map[string][
 	// name into a deferred entry only for agents it's actually bound to (so we don't
 	// advertise a tool the per-agent binding will drop from the callable set).
 	deferred := map[string][]string{}
-	rows, _ := s.m.pg.ListCustomTools()
-	for _, t := range rows {
-		if t.Deferred && t.Enabled {
-			deferred[t.Key] = t.Agents
+	for _, t := range custom {
+		if ct, ok := t.(*customTool); ok && ct.deferred && ct.enabled {
+			deferred[ct.Name()] = ct.agents
 		}
 	}
 	return tools, deferred
@@ -402,7 +402,7 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 			// Shared post-create flow: HTTP task creation (server.go createTask) reuses this same launchTask:
 			// seed + a visibly-in-background goal decomposition (round 0 / LLM steps / per-goal) + engine.Run.
 			// seed_first_intent defaults to false (the standard plan-then-execute flow); simple tasks may enable it to issue one work test directly.
-			s.launchTask(t, taskText(a.Description, a.Goal), a.SeedFirstIntent)
+			s.launchTask(t, taskText(a.Description, a.Goal), a.SeedFirstIntent, false)
 			return actool.Text(fmt.Sprintf("task created: %s", t.ID)), nil
 		})
 }
@@ -556,6 +556,9 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			if err := s.findingReportWritableByCaller(ctx, finding); err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
+			if err := report.UnsupportedClaim(a.Report); err != nil {
+				return actool.Errorf("report not saved: " + err.Error()), nil
+			}
 			n, err := s.m.pg.SetFindingReportVersionByNodeID(ctx, nodeID, a.Report, a.EvidenceVersion)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
@@ -565,13 +568,16 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			}
 			// The report is saved above; verification only decides the status. A
 			// downgrade is recorded and reported, never used to drop the report.
-			status, note := s.assessFindingVerification(ctx, findingID, poe, a.EvidenceQuotes)
-			if err := s.m.pg.SetFindingVerification(findingID, status, poe, note); err != nil {
+			status, note, startRetest, err := s.assessAndRecordReportVerification(ctx, findingID, poe, a.EvidenceQuotes)
+			if err != nil {
 				return actool.Errorf("report saved, but verification not recorded: " + err.Error()), nil
 			}
+			s.steerPocRepair(ctx, finding, status, note)
 			msg := fmt.Sprintf("finding %d report updated (%d chars)\nverification: %s", nodeID, len(a.Report), status)
 			if status == db.VerificationVerified {
 				msg += fmt.Sprintf(" (POE L%d)", poe)
+			} else if startRetest != nil {
+				msg += " - " + startRetest() + cleanRoomHeldNote
 			} else {
 				msg += " - " + note + "\nwarning: the report is saved but the finding is not verified. To reach verified, declare poe_level 3 or 4 and pass exact quotes copied from a bound proof/verification response body."
 			}
@@ -631,6 +637,7 @@ func (s *Server) seedOrchestrationTools() {
 	s.seedWorkerReadbackRebind()   // repairs an old migration's wrong removal: re-binds search_all_worker_traces/get_worker_trace/node_detail back onto worker (one-time)
 	s.seedTaskCredentialBindings() // save/list_task_credential onto worker + pentest (one-time, #3)
 	s.healListTaskCredentialsSchema()
+	s.healToolSchemaRequired()
 	s.seedAutoReportFindingBinding()
 	s.unbindGoalMetDefault()
 	s.reseedGoalsPrompt()             // goals prompt gains the "extract operation constraints" step → old DBs append a new default version (one-time)
@@ -1185,6 +1192,14 @@ func (s *Server) seedTaskCredentialBindings() {
 func (s *Server) healListTaskCredentialsSchema() {
 	if _, err := s.m.pg.Exec(`UPDATE tools SET schema = schema - 'required', updated_at=now() WHERE key='list_task_credentials' AND schema->'required' = '[""]'::jsonb`); err != nil {
 		log.Printf("[tools] heal list_task_credentials schema failed: %v", err)
+	}
+}
+
+// One malformed tool can invalidate a whole model request. Repair old rows
+// with the same required-name rule used for new writes.
+func (s *Server) healToolSchemaRequired() {
+	if err := s.m.pg.HealToolSchemaRequired(); err != nil {
+		log.Printf("[tools] heal tool schema required failed: %v", err)
 	}
 }
 

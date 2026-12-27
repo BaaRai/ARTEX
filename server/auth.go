@@ -728,20 +728,40 @@ func (s *Server) approver(r *http.Request) string {
 // while a bearer token is put there by the caller. The console sends the bearer
 // header on every API call; its artex_token cookie only tells the Next.js
 // route guard (web/src/proxy.ts) that a login happened.
-func extractToken(r *http.Request) string {
-	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
-		return strings.TrimPrefix(h, "Bearer ")
+func parseBearerToken(header string) string {
+	scheme, rest, ok := strings.Cut(strings.TrimSpace(header), " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") {
+		return ""
 	}
-	return ""
+	return strings.TrimSpace(rest)
+}
+
+func extractToken(r *http.Request) string {
+	return parseBearerToken(r.Header.Get("Authorization"))
 }
 
 // originMatchesRequest checks strictly whether the Origin header matches the
 // request's scheme and host:port, without trusting Sec-Fetch-Site. Used by
 // cors() before echoing Access-Control-Allow-Origin so a non-browser caller or
 // proxy cannot trigger reflection of an arbitrary Origin via Sec-Fetch-Site.
+func parseOriginHeader(raw string) (*url.URL, bool) {
+	o, err := url.Parse(raw)
+	if err != nil || o.Scheme == "" || o.Hostname() == "" {
+		return nil, false
+	}
+	if o.User != nil || o.Path != "" || o.RawQuery != "" || o.Fragment != "" {
+		return nil, false
+	}
+	return o, true
+}
+
 func originMatchesRequest(r *http.Request) bool {
-	o, err := url.Parse(r.Header.Get("Origin"))
-	if err != nil || o.Host == "" {
+	o, ok := parseOriginHeader(r.Header.Get("Origin"))
+	if !ok {
+		return false
+	}
+	target := url.URL{Host: r.Host}
+	if target.Hostname() == "" {
 		return false
 	}
 	scheme := "http"
@@ -762,7 +782,7 @@ func hostWithPort(host, scheme string) string {
 			port = "443"
 		}
 	}
-	return strings.ToLower(u.Hostname()) + ":" + port
+	return net.JoinHostPort(strings.ToLower(u.Hostname()), port)
 }
 
 // loopbackOrigin reports whether the Origin and the request target are both
@@ -771,8 +791,8 @@ func hostWithPort(host, scheme string) string {
 // cross-origin request that the strict same-origin policy refuses. Only cors()
 // uses this.
 func loopbackOrigin(r *http.Request) bool {
-	o, err := url.Parse(r.Header.Get("Origin"))
-	if err != nil || o.Host == "" {
+	o, ok := parseOriginHeader(r.Header.Get("Origin"))
+	if !ok {
 		return false
 	}
 	target := url.URL{Host: r.Host}

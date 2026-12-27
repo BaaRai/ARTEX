@@ -78,6 +78,10 @@ type DockerConfig struct {
 	// task broker refuse every other device serial. Empty refuses all ADB
 	// protocol traffic on the configured endpoints.
 	ADBSerial string
+	// EgressUpstreamProxy is the operator's proxy that the task egress proxies
+	// open every connection to a target through (EnvEgressUpstreamProxy, checked
+	// with ParseUpstreamProxy). Empty connects directly.
+	EgressUpstreamProxy string
 	// WorkerKVM hands /dev/kvm to the task worker so an Android emulator runs
 	// with hardware acceleration instead of TCG. Off by default: the device
 	// lets the agent create virtual machines, which widens the sandbox.
@@ -103,6 +107,23 @@ const labelCaptureCA = "artex.capture_ca"
 
 // captureCAFile is the recording CA inside a task's capture directory.
 const captureCAFile = "ca.pem"
+
+// captureWgetRCFile is a GNU wget config in the same read-only capture
+// directory. wget ignores SSL_CERT_FILE and CURL_CA_BUNDLE and reads its CA
+// file from WGETRC instead (see captureExecEnv).
+const captureWgetRCFile = "wgetrc"
+
+// captureWgetRCEnv is the environment variable GNU wget reads a config file from.
+const captureWgetRCEnv = "WGETRC"
+
+// captureWgetRCPath is that config inside the worker.
+const captureWgetRCPath = WorkerCaptureDir + "/" + captureWgetRCFile
+
+// captureWgetRCContent trusts the recording CA mounted in the worker and keeps
+// certificate checks on. ca_certificate replaces wget's default CA set; while
+// capture is chained every captured HTTP(S) connection is intercepted and
+// signed with the recording CA, so that is the trust anchor the worker needs.
+const captureWgetRCContent = "ca_certificate = " + WorkerCaptureDir + "/" + captureCAFile + "\ncheck_certificate = on\n"
 
 // captureEnvNames are the CA variables proxyEnv sets for local Bash; in the
 // worker they name the capture CA, or are dropped when capture is not chained.
@@ -212,6 +233,9 @@ type DockerBackend struct {
 	inventoryReady bool // protected by mu
 	runtimeChecked bool
 	runtimeGVisor  bool
+	// reclaiming holds one token while reclaimTaskNetworks runs: a mutex whose
+	// wait ends with the caller's context. A caller may hold its task's cleanupMu.
+	reclaiming chan struct{}
 	// hostRootMu guards cfg.HostWorkspaceRoot, cfg.HostAuditRoot and
 	// cfg.HostKeysRoot: tasks are set up concurrently and each setup may
 	// record a host root discovered from the runner's own mounts.
@@ -294,6 +318,8 @@ func NewDockerBackend(cfg DockerConfig) *DockerBackend {
 		cfg:   cfg,
 		http:  &http.Client{Transport: tr},
 		tasks: map[string]*taskContainers{},
+
+		reclaiming: make(chan struct{}, 1),
 	}
 }
 
@@ -527,9 +553,14 @@ func (b *DockerBackend) Recover(ctx context.Context) (int, error) {
 	}
 	n := len(b.tasks)
 	b.mu.Unlock()
+	var kept error
 	for _, id := range proxies {
 		if err := b.removeContainer(ctx, id); err != nil {
 			log.Printf("[runner] recover: %v", err)
+			// Started without the setting, it would keep connecting directly.
+			if b.cfg.EgressUpstreamProxy != "" {
+				kept = errors.Join(kept, err)
+			}
 		}
 	}
 	// A failed delete can leave just the network. Keep its immutable ID so
@@ -560,7 +591,7 @@ func (b *DockerBackend) Recover(ctx context.Context) (int, error) {
 		}
 	}
 	b.inventoryReady = true
-	return len(b.tasks), nil
+	return len(b.tasks), kept
 }
 
 const (
@@ -641,19 +672,40 @@ func (b *DockerBackend) ensureNetwork(ctx context.Context, name string, internal
 	if internal && taskID != "" && !b.isPodman(ctx) {
 		payload["Options"] = map[string]string{bridgeIPv4Mode: "isolated", bridgeIPv6Mode: "isolated", bridgeInhibitIPv4: "true"}
 	}
-	cresp, err := b.dockerDo(ctx, http.MethodPost, "/networks/create", payload)
-	if err != nil {
-		return err
+	created, err := b.createNetwork(ctx, name, payload)
+	if errors.Is(err, errAddressPoolsFull) {
+		// Task networks nothing uses may hold the ranges: free them, try once more.
+		n, rerr := b.reclaimTaskNetworks(ctx)
+		log.Printf("[runner] no address range left for network %s: removed %d unused task network(s), trying once more", name, n)
+		if rerr != nil {
+			log.Printf("[runner] reclaim task networks: %v", rerr)
+		}
+		created, err = b.createNetwork(ctx, name, payload)
 	}
-	defer cresp.Body.Close()
-	if cresp.StatusCode == http.StatusConflict {
+	if err == nil && !created {
 		return b.checkNetwork(ctx, name, internal, taskID)
 	}
-	if cresp.StatusCode >= 300 {
-		raw, _ := io.ReadAll(io.LimitReader(cresp.Body, 4096))
-		return fmt.Errorf("create network %s: HTTP %d: %s", name, cresp.StatusCode, string(raw))
+	return err
+}
+
+// createNetwork reports false without an error when the name is already taken.
+func (b *DockerBackend) createNetwork(ctx context.Context, name string, payload map[string]any) (bool, error) {
+	resp, err := b.dockerDo(ctx, http.MethodPost, "/networks/create", payload)
+	if err != nil {
+		return false, err
 	}
-	return nil
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusConflict {
+		return false, nil
+	}
+	if resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		if addressPoolsFull(string(raw)) {
+			return false, fmt.Errorf("create network %s: %w: HTTP %d: %s", name, errAddressPoolsFull, resp.StatusCode, string(raw))
+		}
+		return false, fmt.Errorf("create network %s: HTTP %d: %s", name, resp.StatusCode, string(raw))
+	}
+	return true, nil
 }
 
 // proxyNeverList is the ARTEX_NEVER_CIDRS of a task's proxy: neverCIDRs, the
@@ -1443,20 +1495,39 @@ func (b *DockerBackend) writeTaskResolverFile() error {
 	return err
 }
 
-// writeCaptureCA replaces the task's capture CA when it changed. The PEM was
-// validated (certificates only) by ValidateExecRequest.
+// writeCaptureCA replaces the task's capture CA when it changed and keeps the
+// wget config next to it. The PEM was validated (certificates only) by
+// ValidateExecRequest.
 func (b *DockerBackend) writeCaptureCA(taskID, pem string) error {
+	// The wget config is written even when ca.pem is unchanged: an upgraded
+	// runner must add it to a capture directory that already holds the same CA.
+	if err := b.writeCaptureFile(taskID, captureWgetRCFile, ".wgetrc-*", []byte(captureWgetRCContent)); err != nil {
+		return fmt.Errorf("write capture %s: %w", captureWgetRCFile, err)
+	}
 	return b.writeCaptureFile(taskID, captureCAFile, ".ca-*.pem", []byte(pem))
 }
 
 func (b *DockerBackend) writeCaptureFile(taskID, name, tmpPattern string, data []byte) error {
-	dir := b.localCaptureDir(taskID)
+	return writeCaptureFileIn(b.localCaptureDir(taskID), name, tmpPattern, data)
+}
+
+// writeCaptureFileIn atomically replaces dir/name with data (mode 0644) through
+// a hidden temp file in the same directory. When the file already holds the
+// same content nothing is written, so repeated calls leave the directory
+// unchanged and no temp files behind. Both backends share it for the capture
+// files (ca.pem, wgetrc and the Docker-only playwright config).
+func writeCaptureFileIn(dir, name, tmpPattern string, data []byte) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
 	path := filepath.Join(dir, name)
+	// Reuse the file only when it is a regular file (not a symlink) with the
+	// right mode; a matching file whose mode the worker cannot read is replaced
+	// through the temp-file path below, which also repairs the mode.
 	if cur, err := os.ReadFile(path); err == nil && string(cur) == string(data) {
-		return nil
+		if info, lerr := os.Lstat(path); lerr == nil && info.Mode().IsRegular() && info.Mode().Perm() == 0o644 {
+			return nil
+		}
 	}
 	tmp, err := os.CreateTemp(dir, tmpPattern)
 	if err != nil {
@@ -1487,7 +1558,7 @@ func captureExecEnv(env map[string]string, capture, chained, mounted bool, proxy
 	if !capture {
 		return env
 	}
-	out := make(map[string]string, len(env)+len(captureEnvNames)+4)
+	out := make(map[string]string, len(env)+len(captureEnvNames)+5)
 	for k, v := range env {
 		out[k] = v
 	}
@@ -1503,6 +1574,14 @@ func captureExecEnv(env map[string]string, capture, chained, mounted bool, proxy
 		out["HTTPS_PROXY"] = proxyURL
 		out["http_proxy"] = proxyURL
 		out["https_proxy"] = proxyURL
+	}
+	// GNU wget ignores the CA variables above; its trust anchor comes from
+	// WGETRC pointing at the config written next to the CA. Drop any value
+	// whenever capture is on but the proxy is not chained or the worker has no
+	// CA mount, the same way the CA variables are dropped.
+	delete(out, captureWgetRCEnv)
+	if chained && mounted {
+		out[captureWgetRCEnv] = captureWgetRCPath
 	}
 	return out
 }
@@ -1794,10 +1873,14 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 			}
 			denyJSON = string(raw)
 		}
+		proxyCIDRs := strings.Join(scopeCIDRs, ",")
+		if b.cfg.EgressUpstreamProxy != "" {
+			proxyCIDRs += "," + EgressNeedsUpstream
+		}
 		proxyEnv := []string{
 			"ARTEX_TASK_ID=" + taskID,
 			"ARTEX_SCOPE_DOMAINS=" + strings.Join(scopeDomains, ","),
-			"ARTEX_SCOPE_CIDRS=" + strings.Join(scopeCIDRs, ","),
+			"ARTEX_SCOPE_CIDRS=" + proxyCIDRs,
 			"ARTEX_DENY_RULES=" + denyJSON,
 			fmt.Sprintf("ARTEX_PROXY_PORT=%d", DefaultProxyPort),
 			fmt.Sprintf("ARTEX_SOCKS_PORT=%d", DefaultSocksPort),
@@ -1807,6 +1890,9 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 		}
 		if b.cfg.ADBSerial != "" {
 			proxyEnv = append(proxyEnv, EnvADBSerial+"="+b.cfg.ADBSerial)
+		}
+		if b.cfg.EgressUpstreamProxy != "" {
+			proxyEnv = append(proxyEnv, EnvEgressUpstreamProxy+"="+b.cfg.EgressUpstreamProxy)
 		}
 		if tc.capture {
 			proxyEnv = append(proxyEnv,
