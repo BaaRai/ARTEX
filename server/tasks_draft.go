@@ -140,6 +140,8 @@ func (s *Server) startTaskDraft(w http.ResponseWriter, r *http.Request) {
 	}
 	log.Printf("[task] started draft task #%s description=%q goal=%q", started.ID, started.Description, started.Goal)
 	s.seedInitialOperatorScope(started, started.Goal, len(started.CompanyIDs) > 0)
-	s.launchTask(started, started.Description+" "+started.Goal, false)
+	// A draft starts without the seed intent, and the goal decomposition follows
+	// the task mode the way a create does when the request says nothing.
+	s.launchTask(started, started.Description+" "+started.Goal, false, started.ctf())
 	writeJSON(w, http.StatusOK, taskDTO(started, s.resolvedTaskStatus(started)))
 }
