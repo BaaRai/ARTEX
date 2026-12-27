@@ -1682,8 +1682,7 @@ export interface InterceptPending {
   task_id?: string;
   agent_name: string;
   tool_name: string;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  tool_input: Record<string, any>;
+  tool_input: InterceptToolInput;
   status: "pending" | "allowed" | "denied" | "timeout";
   reason: string; // the rule's message or the model's verdict reason (model verdicts carry a [model] prefix)
   decided_at?: string;
@@ -1691,6 +1690,11 @@ export interface InterceptPending {
   // Deterministic risk score, computed by the server when a pending row is read.
   risk?: InterceptRisk;
 }
+
+export type InterceptToolInput = Record<string, unknown> & {
+  command?: string;
+  code?: string;
+};
 
 export interface InterceptRisk {
   score: number; // 0..100
