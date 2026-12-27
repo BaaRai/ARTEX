@@ -314,8 +314,11 @@ worker tetap terbatas pada intent yang diklaimnya.
   panggilan tool, bukan socket worker dalam sandbox, yang ditentukan oleh egress list sandbox. Setiap
   perubahan dicatat di riwayat aktivitas tugas beserta operator, alamat klien, dan pengaturan sebelum dan
   sesudahnya.
-- **Mode Turbo**: switch per tugas, nonaktif secara default, diatur saat pembuatan atau dari overview
-  tugas. Selama aktif, permintaan persetujuan tugas itu (persetujuan target dan intersepsi) diterima
+- **Mode Turbo**: switch per tugas, diatur saat pembuatan atau dari overview tugas. Secara default
+  aktif untuk tugas yang dibuat di web UI atau dengan `POST /api/tasks`; untuk meninjau permintaan
+  sendiri, nonaktifkan di formulir atau kirim `"turbo": false`. Pengecualiannya MCP server bawaan:
+  `artex_create_task` membiarkannya nonaktif kecuali panggilan mengirim `turbo: true`.
+  Selama aktif, permintaan persetujuan tugas itu (persetujuan target dan intersepsi) diterima
   otomatis alih-alih menunggu operator. Masing-masing melewati keputusan yang sama dengan klik operator
   dan dicatat dengan `decided_by: turbo`; persetujuan target mem-pin alamat untuk tugas, seperti klik,
   dan tidak membuat aturan atau pengecualian. Turbo bukan switch gerbang target: gerbang tetap aktif,
