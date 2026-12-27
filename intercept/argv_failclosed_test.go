@@ -501,4 +501,25 @@ func TestShellSendHexAndCommandToolsMatchArgvAndDecodedRules(t *testing.T) {
 	if dec, ok := matchSingleArgvRule("allow", `["whois"]`, "shell_send", []byte(`{"session_id":"s1","text":"whois example.com\n"}`)); ok {
 		t.Errorf("shell_send matched Bash-only allow rule: %+v", dec)
 	}
+
+	// (f) Terminal carriage returns (\r) submit commands in PTYs and must split
+	// statements for shell_send argv matching (both text and decoded hex) while
+	// leaving Bash source parsing unchanged.
+	crText, _ := json.Marshal(map[string]any{"session_id": "s1", "text": "echo ok\rprintf probe\r"})
+	if dec, ok := matchSingleArgvRule("deny", `["printf"]`, "shell_send", crText); !ok || dec.Action != "deny" {
+		t.Errorf("shell_send CR text printf: got (%+v, %v), want deny", dec, ok)
+	}
+	if dec, ok := matchSingleArgvRule("deny", `["printf"]`, "shell_send", hexOf("echo ok\rprintf probe\r")); !ok || dec.Action != "deny" {
+		t.Errorf("shell_send CR hex printf: got (%+v, %v), want deny", dec, ok)
+	}
+	crMixed, _ := json.Marshal(map[string]any{"session_id": "s1", "text": "echo ok", "hex": []string{"0x0d"}, "paste": "printf probe\r"})
+	if dec, ok := matchSingleArgvRule("deny", `["printf"]`, "shell_send", crMixed); !ok || dec.Action != "deny" {
+		t.Errorf("shell_send CR across text+hex+paste: got (%+v, %v), want deny", dec, ok)
+	}
+	if dec, ok := matchSingleArgvRule("deny", `["printf"]`, "shell_send", []byte("{\"session_id\":\"s1\",\"text\":\"echo ok\\r\"}")); ok {
+		t.Errorf("benign shell_send CR text matched: %+v", dec)
+	}
+	if dec, ok := matchSingleArgvRule("deny", `["printf"]`, "Bash", bashInput("echo ok\rprintf probe\r")); ok {
+		t.Errorf("Bash source parsing should not treat bare CR as statement separator: got %+v", dec)
+	}
 }

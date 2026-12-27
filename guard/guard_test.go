@@ -611,3 +611,48 @@ func TestPreToolUseRejectsCaseCollidingKeys(t *testing.T) {
 		}
 	}
 }
+
+func TestHasAmbiguousTopLevelJSONKeysUnicodeFoldingAndLinearTime(t *testing.T) {
+	// Unicode SimpleFold collisions (Kelvin sign U+212A <-> k/K, long s U+017F <-> s/S).
+	for _, raw := range []string{
+		`{"k":1,"\u212a":2}`,
+		`{"K":1,"\u212a":2}`,
+		`{"\u212a":1,"k":2}`,
+		`{"s":1,"\u017f":2}`,
+		`{"\u017f":1,"S":2}`,
+		`{"\u00e9":1,"\u00c9":2}`,
+	} {
+		if !hasAmbiguousTopLevelJSONKeys([]byte(raw)) {
+			t.Errorf("expected Unicode case-collision on %s", raw)
+		}
+	}
+	if hasAmbiguousTopLevelJSONKeys([]byte(`{"\u00e9":1,"\u00e8":2,"k":3,"s":4}`)) {
+		t.Error("distinct Unicode keys unexpectedly flagged as ambiguous")
+	}
+
+	// Many distinct non-ASCII keys must complete linearly, well under a second.
+	var sb strings.Builder
+	sb.WriteByte('{')
+	for i := 0; i < 4000; i++ {
+		if i > 0 {
+			sb.WriteByte(',')
+		}
+		sb.WriteString(`"k_`)
+		sb.WriteRune('é')
+		sb.WriteByte('_')
+		sb.WriteString(strings.Repeat("a", i%5))
+		sb.WriteString(string(rune('0' + (i/1000)%10)))
+		sb.WriteString(string(rune('0' + (i/100)%10)))
+		sb.WriteString(string(rune('0' + (i/10)%10)))
+		sb.WriteString(string(rune('0' + i%10)))
+		sb.WriteString(`":1`)
+	}
+	sb.WriteByte('}')
+	start := time.Now()
+	if hasAmbiguousTopLevelJSONKeys([]byte(sb.String())) {
+		t.Fatal("distinct non-ASCII keys unexpectedly reported as ambiguous")
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("hasAmbiguousTopLevelJSONKeys on 4000 non-ASCII keys took %v, want linear time", elapsed)
+	}
+}

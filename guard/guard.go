@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/norma/hook"
@@ -246,9 +247,7 @@ func hasAmbiguousTopLevelJSONKeys(raw []byte) bool {
 	if !ok || delim != '{' {
 		return false
 	}
-	asciiSeen := make(map[string]struct{}, 8)
-	var nonASCIISeen []string
-	var allSeen []string
+	seen := make(map[string]struct{}, 8)
 	for dec.More() {
 		kTok, err := dec.Token()
 		if err != nil {
@@ -258,26 +257,11 @@ func hasAmbiguousTopLevelJSONKeys(raw []byte) bool {
 		if !ok {
 			return false
 		}
-		if isASCIIString(key) {
-			low := strings.ToLower(key)
-			if _, dup := asciiSeen[low]; dup {
-				return true
-			}
-			for _, prev := range nonASCIISeen {
-				if strings.EqualFold(prev, key) {
-					return true
-				}
-			}
-			asciiSeen[low] = struct{}{}
-		} else {
-			for _, prev := range allSeen {
-				if strings.EqualFold(prev, key) {
-					return true
-				}
-			}
-			nonASCIISeen = append(nonASCIISeen, key)
+		folded := foldKey(key)
+		if _, dup := seen[folded]; dup {
+			return true
 		}
-		allSeen = append(allSeen, key)
+		seen[folded] = struct{}{}
 		var skip json.RawMessage
 		if err := dec.Decode(&skip); err != nil {
 			return false
@@ -286,13 +270,22 @@ func hasAmbiguousTopLevelJSONKeys(raw []byte) bool {
 	return false
 }
 
-func isASCIIString(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] >= 0x80 {
-			return false
+// foldKey returns the canonical case-folded form of s. Each rune maps to the
+// smallest member of its unicode.SimpleFold orbit, so keys are equal under
+// strings.EqualFold exactly when their folded forms are equal.
+func foldKey(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		m := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			if f < m {
+				m = f
+			}
 		}
+		b.WriteRune(m)
 	}
-	return true
+	return b.String()
 }
 
 func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string, decided *bool) hook.Result {

@@ -270,10 +270,17 @@ func (l *targetList) scan(s string) {
 	if filtered, ok := blankNonRoutingHeaderValues(s); ok {
 		s = filtered
 	}
-	l.scanWithDepth(s, 0)
+	l.scanWithDepth(s, 0, false)
 }
 
-func (l *targetList) scanWithDepth(s string, depth int) {
+func (l *targetList) scanWithCommandContext(s string) {
+	if filtered, ok := blankNonRoutingHeaderValues(s); ok {
+		s = filtered
+	}
+	l.scanWithDepth(s, 0, true)
+}
+
+func (l *targetList) scanWithDepth(s string, depth int, fromCommand bool) {
 	if s == "" {
 		return
 	}
@@ -482,6 +489,18 @@ func (l *targetList) scanWithDepth(s string, depth int) {
 	// (0:port, 0x0:port, 0.0:port, 00.00.00.00) are preserved because Linux
 	// connects 0.0.0.0 to local loopback.
 	if canIPv4Forms {
+		var cmdCtx *cmdScanContext
+		cmdCtxBuilt := false
+		getCmdCtx := func() *cmdScanContext {
+			if !fromCommand {
+				return nil
+			}
+			if !cmdCtxBuilt {
+				cmdCtxBuilt = true
+				cmdCtx = buildCommandScanContext(s)
+			}
+			return cmdCtx
+		}
 		checkIPv4Form := func(start, end int) bool {
 			host, port, hasPort := strings.Cut(string(b[start:end]), ":")
 			dots := strings.Count(host, ".")
@@ -497,10 +516,9 @@ func (l *targetList) scanWithDepth(s string, depth int) {
 						return false
 					}
 				case prev == '-':
-					// A name-version token (app-1.2.3.4) is not an address; a shell
-					// expansion (${x-127.1:8080}) is. A name that starts at shell
-					// punctuation is not a version prefix, which is the same guard
-					// the dotted-quad rule uses.
+					// A name-version token (app-1.2.3.4) or hyphenated path
+					// segment (/tmp/artex-test-tmp-144289742/) is not an
+					// address; a shell expansion (${x-127.1:8080}) is.
 					if hasVersionPrefix(b, start) {
 						return false
 					}
@@ -519,19 +537,40 @@ func (l *targetList) scanWithDepth(s string, depth int) {
 			if !hasPort && dots != 3 && !hasPathSlash {
 				return false
 			}
+			isHex := strings.HasPrefix(host, "0x") || strings.HasPrefix(host, "0X")
+			if !hasPort && dots != 3 && hasPathSlash {
+				if !validShorterSlashPrefix(b, start) {
+					return false
+				}
+				if ctx := getCmdCtx(); ctx != nil {
+					if ctx.suppressesShortSlash(start, end) {
+						return false
+					}
+					if !isHex && isNumericDenominator(b, end) && !ctx.inURLClient(start, end) {
+						return false
+					}
+				} else if !isHex && isNumericDenominator(b, end) {
+					return false
+				}
+			}
 			kind, addr, ok := normalizeHost(host, true)
 			if !ok || kind != TargetIP {
 				return false
 			}
 			if strings.HasPrefix(addr, "0.") {
-				isHex := strings.HasPrefix(host, "0x") || strings.HasPrefix(host, "0X")
 				inBracket := start > 0 && b[start-1] == '['
 				switch {
 				case dots == 3:
 					// Explicit 4-part quad (e.g. 00.00.00.00).
-				case hasPort && (dots > 0 || isHex || (host == "0" && !inBracket)):
-					// Explicit 0.0.0.0/8 host:port (0:8787, 0x0:8787, 0.0:8787),
-					// excluding slices ([0:3]) and port/time pairs (8080:80, 12:30).
+				case hasPort && (dots > 0 || isHex):
+					// Explicit 0.0.0.0/8 host:port (0x0:8787, 0.0:8787).
+				case hasPort && host == "0" && !inBracket:
+					// Explicit bare 0:port (curl 0:8787/api/health), excluding
+					// slices ([0:3]) and non-network timestamp/port-mapping
+					// operands (date -d 'today 0:30', docker run -p 0:80).
+					if ctx := getCmdCtx(); ctx != nil && ctx.suppressesZeroPort(start, end) {
+						return false
+					}
 				case hasPathSlash && isHex:
 					// Explicit hex 0x0/path.
 				default:
@@ -686,7 +725,7 @@ func (l *targetList) scanIntent(full, authority, rest string, depth int) bool {
 	}
 	if depth < 2 {
 		for _, fb := range fallbacks {
-			l.scanWithDepth(fb, depth+1)
+			l.scanWithDepth(fb, depth+1, false)
 		}
 	}
 	return authorityFound
@@ -829,7 +868,45 @@ func hasVersionPrefix(b []byte, start int) bool {
 	if !hasLetter {
 		return false
 	}
+	if sep == '-' && i >= 0 && b[i] == '/' {
+		return true
+	}
 	return versionBoundaryOK(b, i)
+}
+
+// validShorterSlashPrefix reports whether the byte preceding a shorter
+// slash-delimited IPv4 form (such as 127.1/api/health) is a plausible URL or
+// argument boundary rather than an arithmetic or grouping operator such as "(".
+func validShorterSlashPrefix(b []byte, start int) bool {
+	if start == 0 {
+		return true
+	}
+	switch b[start-1] {
+	case ' ', '\t', '\n', '\r', '\'', '"', '=', '@', ',', ';', '|', '{', '/', '-':
+		return true
+	}
+	return false
+}
+
+// isNumericDenominator reports whether the slice beginning at b[slash] ("/") is
+// a pure numeric denominator (e.g. "/255", "/255.0") with no further URL path,
+// query, or fragment delimiters, as in floating-point arithmetic (1.0/255).
+func isNumericDenominator(b []byte, slash int) bool {
+	p := slash + 1
+	hasDigit := false
+	for p < len(b) && ((b[p] >= '0' && b[p] <= '9') || b[p] == '.') {
+		if b[p] >= '0' && b[p] <= '9' {
+			hasDigit = true
+		}
+		p++
+	}
+	if !hasDigit || !endsToken(b, p) {
+		return false
+	}
+	if p < len(b) && (b[p] == '/' || b[p] == '?' || b[p] == '#') {
+		return false
+	}
+	return true
 }
 
 // versionBoundaryOK reports whether the name/version token starts at a plain

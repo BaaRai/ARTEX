@@ -783,13 +783,21 @@ func TestExtractTargetsZeroNetDevTCPAndBareIPv4Forms(t *testing.T) {
 		{"exec 3<>/dev/tcp/[::]/8787", []Target{{TargetIP, "::", 8787}}},
 		{"exec 3<>/dev/udp/::1/53", []Target{{TargetIP, "::1", 53}}},
 		{"curl 0:8787/api/health", []Target{{TargetIP, "0.0.0.0", 8787}}},
+		{"curl 0:8787", []Target{{TargetIP, "0.0.0.0", 8787}}},
 		{"curl 0x0:8787/api/health", []Target{{TargetIP, "0.0.0.0", 8787}}},
 		{"curl 0.0:8787/api/health", []Target{{TargetIP, "0.0.0.0", 8787}}},
 		{"curl 00.00.00.00:8787/api/health", []Target{{TargetIP, "0.0.0.0", 8787}}},
 		{"curl 0xa9fea9fe/latest/meta-data/", []Target{{TargetIP, "169.254.169.254", 0}}},
 		{"curl 2852039166/latest/meta-data/", []Target{{TargetIP, "169.254.169.254", 0}}},
 		{"curl 127.1/api/health", []Target{{TargetIP, "127.0.0.1", 0}}},
+		{"curl 127.1/255", []Target{{TargetIP, "127.0.0.1", 0}}},
 		{"curl 169.16689662/latest/meta-data/", []Target{{TargetIP, "169.254.169.254", 0}}},
+		{"cat $(curl 127.1/api/health)", []Target{{TargetIP, "127.0.0.1", 0}}},
+		{"echo 'curl 127.1/api/health' | sh", []Target{{TargetIP, "127.0.0.1", 0}}},
+		{"bash <<< 'curl 127.1/api/health'", []Target{{TargetIP, "127.0.0.1", 0}}},
+		{"bash <<< 'curl 0:8787/api/health'", []Target{{TargetIP, "0.0.0.0", 8787}}},
+		{"bash <(echo 'curl 127.1/api/health')", []Target{{TargetIP, "127.0.0.1", 0}}},
+		{"echo reached > '/tmp/artex-test-tmp-144289742/TestCustomCommandRenderedTargetGated/001/marker' && : http://198.51.100.7:8080/", []Target{{TargetIP, "198.51.100.7", 8080}}},
 		{"curl proxy:0x7f.0.0.1", []Target{{TargetIP, "127.0.0.1", 0}}},
 		{
 			"curl --resolve allowed.example:80:0177.0.0.1 https://allowed.example/",
@@ -804,15 +812,28 @@ func TestExtractTargetsZeroNetDevTCPAndBareIPv4Forms(t *testing.T) {
 		wantTargets(t, "Bash "+tc.cmd, targetsOf("Bash", command(tc.cmd)), tc.want...)
 	}
 
-	// Negative controls: port pairs, timestamps, slices, versions, and fractions must yield 0 targets.
+	// Negative controls: port pairs, timestamps, slices, versions, local paths,
+	// and arithmetic fractions must yield 0 targets.
 	for _, cmd := range []string{
 		"docker run -p 8080:80 img",
+		"docker run -p 0:80 img",
+		"docker run -p 0:80/tcp img",
+		"docker run --publish=0:80 img",
+		"kubectl port-forward svc/web 0:80",
+		"kubectl -n default port-forward svc/web 0:80",
+		"date -d 'today 0:30'",
 		"echo 12:30",
 		"python3 -c 'print(a[0:3], a[1:3])'",
+		"python3 -c 'print(1.0/255)'",
+		"python3 -c 'x = 1.0/255'",
+		"cat 1.2.3/README",
+		"tar xf /tmp/artex-test-tmp-144289742/app-1.2.3.4.tgz",
 		"echo 1.2.3",
 		"cat file.0x1",
 		"echo 0/1 1/2 2024/01/02",
 	} {
 		wantTargets(t, "negative "+cmd, targetsOf("Bash", command(cmd)))
 	}
+	// py_exec arithmetic expressions must not yield targets either.
+	wantTargets(t, "py_exec division", targetsOf("py_exec", map[string]string{"code": "print(1.0/255)\nx = 1.0/255"}))
 }

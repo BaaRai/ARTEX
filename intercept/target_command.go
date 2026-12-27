@@ -3,18 +3,20 @@ package intercept
 import (
 	"path"
 	"strings"
+
+	"mvdan.cc/sh/v3/syntax"
 )
 
 // scanCommand reads the targets a command line declares. A simple curl or wget
 // command skips the values of options that carry request body data: those words
 // are sent to the target and do not name a connection. Any other command line,
 // and every word not proven to be such a value, keeps the conservative
-// command-string scan.
+// command-string scan with Bash argument context for ambiguous shorthand forms.
 func (l *targetList) scanCommand(command string) {
 	if l.scanCurlOrWget(command) {
 		return
 	}
-	l.scan(command)
+	l.scanWithCommandContext(command)
 }
 
 // commandOptionSet describes which options of one program take a value and
@@ -207,6 +209,291 @@ func (l *targetList) scanCurlOrWget(command string) bool {
 		// An option is missing its required value; let the raw scan handle it.
 		return false
 	}
-	l.scan(string(filtered))
+	l.scanWithCommandContext(string(filtered))
 	return true
+}
+
+type byteSpan struct {
+	start int
+	end   int
+}
+
+type cmdScanContext struct {
+	urlClientSpans     []byteSpan
+	suppressShortSlash []byteSpan
+	suppressZeroPort   []byteSpan
+}
+
+func inByteSpans(spans []byteSpan, start, end int) bool {
+	for _, sp := range spans {
+		if start >= sp.start && end <= sp.end {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *cmdScanContext) inURLClient(start, end int) bool {
+	return inByteSpans(c.urlClientSpans, start, end)
+}
+
+func (c *cmdScanContext) suppressesShortSlash(start, end int) bool {
+	return inByteSpans(c.suppressShortSlash, start, end)
+}
+
+func (c *cmdScanContext) suppressesZeroPort(start, end int) bool {
+	return inByteSpans(c.suppressZeroPort, start, end)
+}
+
+// urlClientCommands are CLI tools that accept scheme-less URLs (including
+// shorter IPv4 forms with numeric paths such as "curl 127.1/255").
+var urlClientCommands = strSet(
+	"curl", "curl.exe", "wget", "wget.exe",
+	"http", "https", "xh", "curlie", "httpx",
+	"fetch", "lynx", "w3m", "links", "elinks",
+	"aria2c", "axel", "lwp-request",
+	"ffuf", "nuclei", "sqlmap", "nikto", "gobuster", "feroxbuster",
+	"dirsearch", "wfuzz", "dalfox", "katana", "gau", "arjun",
+	"ab", "wrk", "hey", "vegeta", "siege",
+)
+
+// nonNetworkLocalCommands are local file, text, date, archive, and math tools
+// whose literal arguments do not dial scheme-less shorter IPv4/path forms
+// (e.g. "cat 1.2.3/README") or bare "0:port" forms (e.g. "date -d 'today 0:30'").
+var nonNetworkLocalCommands = strSet(
+	"cat", "tac", "head", "tail", "less", "more", "nl", "od", "hexdump", "xxd", "strings",
+	"ls", "ll", "dir", "vdir", "tree", "stat", "file", "wc", "du", "df", "find", "fd", "locate",
+	"cp", "mv", "rm", "rmdir", "mkdir", "mktemp", "touch", "ln", "readlink", "realpath",
+	"basename", "dirname", "chmod", "chown", "chgrp", "umask", "install", "truncate", "shred", "dd",
+	"cd", "pwd", "pushd", "popd",
+	"echo", "printf", "grep", "egrep", "fgrep", "rg", "ag", "ack",
+	"sed", "awk", "gawk", "mawk", "nawk", "cut", "paste", "join", "sort", "uniq", "tr",
+	"fold", "fmt", "column", "comm", "diff", "cmp", "patch", "jq", "yq",
+	"base64", "base32", "md5sum", "sha1sum", "sha256sum", "sha512sum", "cksum", "sum",
+	"tee", "split", "csplit", "rev", "expand", "unexpand",
+	"tar", "gzip", "gunzip", "zcat", "zgrep", "bzip2", "bunzip2", "bzcat",
+	"xz", "unxz", "xzcat", "zstd", "unzstd", "zip", "unzip", "7z", "cpio", "ar",
+	"date", "cal", "sleep", "uptime", "uname", "id", "whoami", "ps", "kill", "pkill", "pgrep",
+	"bc", "dc", "expr", "seq", "factor", "true", "false", "test", "[",
+	"ffmpeg", "ffprobe", "vi", "vim", "nvim", "nano",
+)
+
+// buildCommandScanContext parses command as Bash and records byte spans for
+// ambiguous shorthand IPv4/path and 0:port disambiguation. Returns nil on parse
+// errors so the scanner fails closed.
+func buildCommandScanContext(command string) *cmdScanContext {
+	p := syntax.NewParser(syntax.Variant(syntax.LangBash))
+	f, err := p.Parse(strings.NewReader(command), "")
+	if err != nil || f == nil {
+		return nil
+	}
+	execOutput := map[*syntax.Stmt]bool{}
+	syntax.Walk(f, func(n syntax.Node) bool {
+		switch x := n.(type) {
+		case *syntax.BinaryCmd:
+			if (x.Op == syntax.Pipe || x.Op == syntax.PipeAll) && x.X != nil {
+				execOutput[x.X] = true
+			}
+		case *syntax.CmdSubst:
+			for _, s := range x.Stmts {
+				execOutput[s] = true
+			}
+		case *syntax.ProcSubst:
+			for _, s := range x.Stmts {
+				execOutput[s] = true
+			}
+		}
+		return true
+	})
+	ctx := &cmdScanContext{}
+	wordSpan := func(w *syntax.Word) byteSpan {
+		return byteSpan{start: int(w.Pos().Offset()), end: int(w.End().Offset())}
+	}
+	syntax.Walk(f, func(n syntax.Node) bool {
+		st, ok := n.(*syntax.Stmt)
+		if !ok {
+			return true
+		}
+		for _, r := range st.Redirs {
+			switch r.Op {
+			case syntax.RdrIn, syntax.RdrOut, syntax.AppOut, syntax.RdrInOut, syntax.ClbOut, syntax.RdrAll, syntax.AppAll:
+				if r.Word != nil && callWordOf(r.Word).Literal {
+					sp := wordSpan(r.Word)
+					ctx.suppressShortSlash = append(ctx.suppressShortSlash, sp)
+					ctx.suppressZeroPort = append(ctx.suppressZeroPort, sp)
+				}
+			}
+		}
+		call, ok := st.Cmd.(*syntax.CallExpr)
+		if !ok || len(call.Args) == 0 {
+			return true
+		}
+		prog, argIdx, ok := unwrapSimpleLocalCall(call.Args)
+		if !ok || argIdx >= len(call.Args) {
+			return true
+		}
+		args := call.Args[argIdx:]
+		if urlClientCommands[prog] {
+			sp := byteSpan{
+				start: int(args[0].Pos().Offset()),
+				end:   int(args[len(args)-1].End().Offset()),
+			}
+			ctx.urlClientSpans = append(ctx.urlClientSpans, sp)
+			return true
+		}
+		switch prog {
+		case "docker", "podman", "nerdctl":
+			for i := 0; i < len(args); i++ {
+				cw := callWordOf(args[i])
+				if !cw.Literal {
+					continue
+				}
+				tok := cw.Value
+				switch {
+				case tok == "-p" || tok == "--publish":
+					if i+1 < len(args) && callWordOf(args[i+1]).Literal {
+						sp := wordSpan(args[i+1])
+						ctx.suppressZeroPort = append(ctx.suppressZeroPort, sp)
+						ctx.suppressShortSlash = append(ctx.suppressShortSlash, sp)
+						i++
+					}
+				case (strings.HasPrefix(tok, "-p") && len(tok) > 2) || strings.HasPrefix(tok, "--publish="):
+					sp := wordSpan(args[i])
+					ctx.suppressZeroPort = append(ctx.suppressZeroPort, sp)
+					ctx.suppressShortSlash = append(ctx.suppressShortSlash, sp)
+				case tok == "-v" || tok == "--volume":
+					if i+1 < len(args) && callWordOf(args[i+1]).Literal {
+						ctx.suppressShortSlash = append(ctx.suppressShortSlash, wordSpan(args[i+1]))
+						i++
+					}
+				case (strings.HasPrefix(tok, "-v") && len(tok) > 2) || strings.HasPrefix(tok, "--volume="):
+					ctx.suppressShortSlash = append(ctx.suppressShortSlash, wordSpan(args[i]))
+				}
+			}
+			return true
+		case "kubectl":
+			subIdx := -1
+			for i := 0; i < len(args); i++ {
+				cw := callWordOf(args[i])
+				if !cw.Literal {
+					return true
+				}
+				tok := cw.Value
+				if tok == "-n" || tok == "--namespace" || tok == "--context" || tok == "--kubeconfig" || tok == "--cluster" || tok == "--user" || tok == "-s" || tok == "--server" {
+					i++
+					continue
+				}
+				if strings.HasPrefix(tok, "-") {
+					continue
+				}
+				if tok == "port-forward" {
+					subIdx = i
+				}
+				break
+			}
+			if subIdx >= 0 {
+				for _, a := range args[subIdx+1:] {
+					if callWordOf(a).Literal {
+						ctx.suppressZeroPort = append(ctx.suppressZeroPort, wordSpan(a))
+					}
+				}
+			}
+			return true
+		}
+		if nonNetworkLocalCommands[prog] {
+			if (prog == "echo" || prog == "printf") && execOutput[st] {
+				return true
+			}
+			for _, a := range args {
+				if callWordOf(a).Literal {
+					sp := wordSpan(a)
+					ctx.suppressShortSlash = append(ctx.suppressShortSlash, sp)
+					ctx.suppressZeroPort = append(ctx.suppressZeroPort, sp)
+				}
+			}
+		}
+		return true
+	})
+	return ctx
+}
+
+// unwrapSimpleLocalCall resolves the basename of the executed program after
+// simple transparent prefixes (sudo, env, command, exec, nice, nohup, time).
+// Returns ok=false if any prefix word is non-literal or ambiguous.
+func unwrapSimpleLocalCall(args []*syntax.Word) (prog string, argIdx int, ok bool) {
+	i := 0
+	for i < len(args) {
+		cw := callWordOf(args[i])
+		if !cw.Literal || cw.Value == "" {
+			return "", 0, false
+		}
+		base := path.Base(cw.Value)
+		switch base {
+		case "command", "exec", "nohup", "time":
+			i++
+			for i < len(args) {
+				next := callWordOf(args[i])
+				if !next.Literal {
+					return "", 0, false
+				}
+				if next.Value == "--" {
+					i++
+					break
+				}
+				if strings.HasPrefix(next.Value, "-") {
+					i++
+					continue
+				}
+				break
+			}
+		case "env":
+			i++
+			for i < len(args) {
+				next := callWordOf(args[i])
+				if !next.Literal {
+					return "", 0, false
+				}
+				if next.Value == "--" {
+					i++
+					break
+				}
+				if next.Value == "-S" || strings.HasPrefix(next.Value, "-S") || next.Value == "--split-string" || strings.HasPrefix(next.Value, "--split-string=") {
+					return "", 0, false
+				}
+				if next.Value == "-u" || next.Value == "--unset" || next.Value == "-C" || next.Value == "--chdir" {
+					i += 2
+					continue
+				}
+				if strings.HasPrefix(next.Value, "-") || next.AssignLike {
+					i++
+					continue
+				}
+				break
+			}
+		case "sudo":
+			i++
+			for i < len(args) {
+				next := callWordOf(args[i])
+				if !next.Literal {
+					return "", 0, false
+				}
+				if next.Value == "--" {
+					i++
+					break
+				}
+				if next.Value == "-u" || next.Value == "-g" || next.Value == "-C" || next.Value == "-D" || next.Value == "-h" || next.Value == "-p" || next.Value == "-R" || next.Value == "-r" || next.Value == "-t" || next.Value == "-U" {
+					i += 2
+					continue
+				}
+				if strings.HasPrefix(next.Value, "-") || next.AssignLike {
+					i++
+					continue
+				}
+				break
+			}
+		default:
+			return base, i + 1, true
+		}
+	}
+	return "", 0, false
 }

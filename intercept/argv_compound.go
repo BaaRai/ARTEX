@@ -304,6 +304,7 @@ func expandWordQuoteFree(w *syntax.Word, printer *syntax.Printer) (expanded []st
 		return []string{renderWordQuoteFree(w, printer)}, false
 	}
 	out := make([]string, 0, 4)
+	yielded := 0
 	for ew, err := range expand.BracesSeq(nil, cw) {
 		if err != nil {
 			break
@@ -311,7 +312,8 @@ func expandWordQuoteFree(w *syntax.Word, printer *syntax.Printer) (expanded []st
 		if s := renderWordQuoteFree(ew, printer); s != "" {
 			out = append(out, s)
 		}
-		if len(out) >= maxBracePerWord {
+		yielded++
+		if yielded >= maxBracePerWord {
 			break
 		}
 	}
@@ -3305,16 +3307,25 @@ func sshOptionMatches(w *argvWalk, opt string, depth int) bool {
 
 // sshMatchesArgv inspects ssh options for ProxyCommand, LocalCommand, and
 // RemoteCommand via -o and fails closed on non-literal -o values or custom -F
-// config files.
+// config files. OpenSSH continues parsing options after the destination until
+// "--" or the remote command begins.
 func sshMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
 	const sshShortNoArg = "46AaCfGgKkMNnqsTtVvXxYy"
-	const sshShortArg = "BbcDEeFIiJLlmOopQRSWw"
+	const sshShortArg = "BbcDEeFIiJLlmOoPpQRSWw"
+	seenDest := false
 	for i := 0; i < len(args); i++ {
 		if !args[i].Literal {
 			if args[i].word != nil && len(args[i].word.Parts) > 0 {
-				if lit, ok := args[i].word.Parts[0].(*syntax.Lit); ok {
-					if strings.HasPrefix(lit.Value, "-o") || strings.HasPrefix(lit.Value, "-F") {
-						w.possible = true
+				if lit, ok := args[i].word.Parts[0].(*syntax.Lit); ok && strings.HasPrefix(lit.Value, "-") && !strings.HasPrefix(lit.Value, "--") {
+					for j := 1; j < len(lit.Value); j++ {
+						ch := lit.Value[j]
+						if ch == 'o' || ch == 'F' {
+							w.possible = true
+							break
+						}
+						if strings.IndexByte(sshShortNoArg, ch) < 0 {
+							break
+						}
 					}
 				}
 			}
@@ -3325,6 +3336,10 @@ func sshMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
 			break
 		}
 		if !strings.HasPrefix(tok, "-") || tok == "-" {
+			if !seenDest {
+				seenDest = true
+				continue
+			}
 			break
 		}
 		flags := tok[1:]
@@ -3564,52 +3579,119 @@ func gdbMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
 	return false
 }
 
-// extractMakeShellExprs extracts the command body from every $(shell ...) and
-// ${shell ...} call inside a Makefile fragment.
-func extractMakeShellExprs(s string) []string {
-	var out []string
-	for i := 0; i < len(s); i++ {
-		if s[i] != '$' || i+1 >= len(s) {
-			continue
+const (
+	maxMakeShellExprs = 32
+	maxMakeShellBytes = 8192
+)
+
+// extractMakeShellExprs extracts command bodies from $(shell ...) and
+// ${shell ...} calls inside a Makefile fragment in a single linear pass,
+// bounded by maxExprs (nesting depth and emitted expression count) and
+// maxBytes (cumulative extracted body bytes after the first expression).
+// truncated is true when the budget is exhausted before scanning completes.
+func extractMakeShellExprs(s string, maxExprs, maxBytes int) (out []string, truncated bool) {
+	if maxExprs <= 0 || maxBytes <= 0 {
+		if strings.Contains(s, "$(shell") || strings.Contains(s, "${shell") {
+			return nil, true
 		}
-		openCh := s[i+1]
-		var closeCh byte
-		switch openCh {
-		case '(':
-			closeCh = ')'
-		case '{':
-			closeCh = '}'
-		default:
-			continue
-		}
-		rest := s[i+2:]
+		return nil, false
+	}
+	var parenStack []int
+	var braceStack []int
+	activeShells := 0
+	usedBytes := 0
+	allowFirstOversize := maxBytes == maxMakeShellBytes
+	isShellOpener := func(rest string) bool {
 		if len(rest) < len("shell")+1 || !strings.HasPrefix(rest, "shell") {
-			continue
+			return false
 		}
 		after := rest[len("shell")]
-		if after != ' ' && after != '\t' {
-			continue
+		return after == ' ' || after == '\t'
+	}
+	emit := func(start, end int) bool {
+		body := strings.TrimSpace(s[start:end])
+		if body == "" {
+			return true
 		}
-		depth := 1
-		j := i + 2 + len("shell")
-		start := j
-		for j < len(s) && depth > 0 {
-			switch s[j] {
-			case openCh:
-				depth++
-			case closeCh:
-				depth--
+		if len(out) >= maxExprs || (usedBytes+len(body) > maxBytes && !(allowFirstOversize && len(out) == 0)) {
+			truncated = true
+			return false
+		}
+		out = append(out, body)
+		usedBytes += len(body)
+		return true
+	}
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '$':
+			if i+1 >= len(s) {
+				continue
 			}
-			j++
-		}
-		if depth == 0 {
-			body := strings.TrimSpace(s[start : j-1])
-			if body != "" {
-				out = append(out, body)
+			switch s[i+1] {
+			case '(':
+				if isShellOpener(s[i+2:]) {
+					activeShells++
+					if activeShells > maxExprs {
+						return out, true
+					}
+					bodyStart := i + 2 + len("shell") + 1
+					parenStack = append(parenStack, bodyStart)
+					i = bodyStart - 1
+				} else {
+					if len(parenStack) > 0 {
+						parenStack = append(parenStack, -1)
+					}
+					i++
+				}
+			case '{':
+				if isShellOpener(s[i+2:]) {
+					activeShells++
+					if activeShells > maxExprs {
+						return out, true
+					}
+					bodyStart := i + 2 + len("shell") + 1
+					braceStack = append(braceStack, bodyStart)
+					i = bodyStart - 1
+				} else {
+					if len(braceStack) > 0 {
+						braceStack = append(braceStack, -1)
+					}
+					i++
+				}
+			}
+		case '(':
+			if len(parenStack) > 0 {
+				parenStack = append(parenStack, -1)
+			}
+		case ')':
+			if n := len(parenStack); n > 0 {
+				start := parenStack[n-1]
+				parenStack = parenStack[:n-1]
+				if start >= 0 {
+					activeShells--
+					if !emit(start, i) {
+						return out, true
+					}
+				}
+			}
+		case '{':
+			if len(braceStack) > 0 {
+				braceStack = append(braceStack, -1)
+			}
+		case '}':
+			if n := len(braceStack); n > 0 {
+				start := braceStack[n-1]
+				braceStack = braceStack[:n-1]
+				if start >= 0 {
+					activeShells--
+					if !emit(start, i) {
+						return out, true
+					}
+				}
 			}
 		}
 	}
-	return out
+	return out, false
 }
 
 // makeMatchesArgv inspects make/gmake --eval and variable assignments for
@@ -3617,6 +3699,8 @@ func extractMakeShellExprs(s string) []string {
 // (leaving standalone --version/-v/--help/-h unmatched).
 func makeMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
 	allInfo := len(args) > 0
+	remExprs := maxMakeShellExprs
+	remBytes := maxMakeShellBytes
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if !a.Literal {
@@ -3646,10 +3730,17 @@ func makeMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
 		default:
 			evalExpr = tok
 		}
-		for _, body := range extractMakeShellExprs(evalExpr) {
+		exprs, truncated := extractMakeShellExprs(evalExpr, remExprs, remBytes)
+		for _, body := range exprs {
+			remExprs--
+			remBytes -= len(body)
 			if nestedMatches(w, body, depth) {
 				return true
 			}
+		}
+		if truncated {
+			w.possible = true
+			return false
 		}
 	}
 	if allInfo {

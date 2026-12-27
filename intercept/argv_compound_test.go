@@ -2,7 +2,9 @@ package intercept
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/db"
 )
@@ -524,5 +526,19 @@ func TestBashDecodedBraceExpansionAndQuotedExpansionBuiltinDeny(t *testing.T) {
 		if dec, ok := ic.MatchBuiltin("Bash", in); ok {
 			t.Errorf("MatchBuiltin falsely hit benign %q: %+v", cmd, dec)
 		}
+	}
+
+	// Empty brace products must count toward maxBracePerWord so 20+ empty
+	// groups do not enumerate 2^20 empty expansions.
+	emptyBraces := "echo " + strings.Repeat("{,}", 24)
+	start := time.Now()
+	if dec, ok := ic.Match("Bash", bashInput(emptyBraces)); ok {
+		t.Errorf("Match falsely hit empty brace command: %+v", dec)
+	}
+	if r := ScoreRisk("Bash", bashInput(emptyBraces)); r.Level != "low" {
+		t.Errorf("ScoreRisk on empty brace command = %+v, want low", r)
+	}
+	if elapsed := time.Since(start); elapsed > 200*time.Millisecond {
+		t.Errorf("empty brace expansion took %v, want bounded work", elapsed)
 	}
 }

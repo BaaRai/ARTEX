@@ -1206,6 +1206,9 @@ func shellCommandSubjects(toolName string, input []byte) (cmds []string, opaque 
 			}
 		}
 		if f.Text != "" {
+			if hasTerminalControlBytes(f.Text) {
+				opaque = true
+			}
 			addPiece(f.Text)
 			combined.WriteString(f.Text)
 		}
@@ -1219,8 +1222,12 @@ func shellCommandSubjects(toolName string, input []byte) (cmds []string, opaque 
 					combined.WriteByte(' ')
 				case "enter", "return":
 					combined.WriteByte('\n')
-				case "ctrl+c", "ctrl+d", "ctrl+z", "ctrl+l", "pageup", "pagedown":
-					// Session interrupt/EOF/scroll keys do not edit command text.
+				case "ctrl+c", "ctrl+d", "ctrl+z":
+					if combined.Len() > 0 && combined.String()[combined.Len()-1] != '\n' {
+						combined.WriteByte('\n')
+					}
+				case "ctrl+l", "pageup", "pagedown":
+					// Screen redraw/scroll keys do not edit command text.
 				default:
 					opaque = true
 				}
@@ -1240,6 +1247,9 @@ func shellCommandSubjects(toolName string, input []byte) (cmds []string, opaque 
 			}
 		}
 		if f.Paste != "" {
+			if hasTerminalControlBytes(f.Paste) {
+				opaque = true
+			}
 			addPiece(f.Paste)
 			combined.WriteString(f.Paste)
 		}
@@ -1250,6 +1260,27 @@ func shellCommandSubjects(toolName string, input []byte) (cmds []string, opaque 
 	default:
 		return nil, false
 	}
+}
+
+func hasTerminalControlBytes(s string) bool {
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if (b < 0x20 && b != '\t' && b != '\n' && b != '\r') || b == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+// normalizeTerminalCR maps PTY carriage-return line submissions (\r\n and bare
+// \r) to \n so Bash AST parsing sees the same statement boundaries an
+// interactive terminal executes under ICRNL.
+func normalizeTerminalCR(s string) string {
+	if strings.IndexByte(s, '\r') < 0 {
+		return s
+	}
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	return strings.ReplaceAll(s, "\r", "\n")
 }
 
 // decodeShellHexInspect decodes shell_send hex tokens, also returning a
@@ -1288,7 +1319,7 @@ func decodeShellHexInspect(hexArgs []string) (decoded, edited string, opaque boo
 		buf = append(buf, b)
 		if b == 0x08 || b == 0x7f {
 			hasEdit = true
-			if len(editBuf) > 0 && editBuf[len(editBuf)-1] != '\n' {
+			if len(editBuf) > 0 && editBuf[len(editBuf)-1] != '\n' && editBuf[len(editBuf)-1] != '\r' {
 				editBuf = editBuf[:len(editBuf)-1]
 			}
 		} else {
@@ -1307,7 +1338,11 @@ func (m *matchState) shellASTs() ([]parsedShellCmd, bool) {
 		cmds, opaque := shellCommandSubjects(m.toolName, m.input)
 		m.shellOpaque = opaque
 		for _, cmd := range cmds {
-			f, hasCmd, parseErr := parseBashString(cmd)
+			parseSrc := cmd
+			if m.toolName == "shell_send" {
+				parseSrc = normalizeTerminalCR(parseSrc)
+			}
+			f, hasCmd, parseErr := parseBashString(parseSrc)
 			if hasCmd {
 				m.shellCmds = append(m.shellCmds, parsedShellCmd{raw: cmd, file: f, parseErr: parseErr})
 			}

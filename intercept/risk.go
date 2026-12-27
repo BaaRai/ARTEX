@@ -1,6 +1,7 @@
 package intercept
 
 import (
+	"bytes"
 	"encoding/json"
 	"path"
 	"regexp"
@@ -121,6 +122,58 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
+const opaqueTerminalDisplay = "[opaque terminal input]"
+
+// shellSendEffective renders shell_send fields in exact executor order
+// (text, submit Enter, keys, hex, paste) without inserting synthetic separators
+// between adjacent fields. opaque is true when terminal-editing/navigation
+// keys, non-printable control/escape bytes, or invalid hex tokens prevent
+// deriving a canonical command string.
+func shellSendEffective(f declaredInput) (rendered string, opaque bool) {
+	var buf strings.Builder
+	if f.Text != "" {
+		if hasTerminalControlBytes(f.Text) {
+			opaque = true
+		}
+		buf.WriteString(normalizeTerminalCR(f.Text))
+	}
+	if f.Submit {
+		buf.WriteByte('\n')
+	}
+	for _, k := range f.Keys {
+		switch strings.ToLower(strings.TrimSpace(k)) {
+		case "space":
+			buf.WriteByte(' ')
+		case "enter", "return":
+			buf.WriteByte('\n')
+		case "ctrl+c", "ctrl+d", "ctrl+z":
+			if buf.Len() > 0 && buf.String()[buf.Len()-1] != '\n' {
+				buf.WriteByte('\n')
+			}
+		case "ctrl+l", "pageup", "pagedown":
+			// Screen redraw/scroll does not alter the typed line.
+		default:
+			opaque = true
+		}
+	}
+	if len(f.Hex) > 0 {
+		decodedHex, _, hexOpaque := decodeShellHexInspect(f.Hex)
+		if hexOpaque {
+			opaque = true
+		}
+		if decodedHex != "" {
+			buf.WriteString(normalizeTerminalCR(decodedHex))
+		}
+	}
+	if f.Paste != "" {
+		if hasTerminalControlBytes(f.Paste) {
+			opaque = true
+		}
+		buf.WriteString(normalizeTerminalCR(f.Paste))
+	}
+	return buf.String(), opaque
+}
+
 // EffectiveCommand derives the canonical command or code string that a tool
 // call executes using Go struct decoding (case-insensitive key match, last
 // duplicate wins), matching how the tools themselves read their inputs.
@@ -138,13 +191,11 @@ func EffectiveCommand(tool string, input json.RawMessage) string {
 	case "py_exec":
 		return f.Code
 	case "shell_send":
-		parts := []string{}
-		for _, p := range []string{f.Text, decodeDeclaredHex(f.Hex), f.Paste} {
-			if p != "" {
-				parts = append(parts, p)
-			}
+		rendered, opaque := shellSendEffective(f)
+		if opaque {
+			return opaqueTerminalDisplay
 		}
-		return strings.Join(parts, "\n")
+		return rendered
 	}
 	return ""
 }
@@ -154,6 +205,12 @@ func EffectiveCommand(tool string, input json.RawMessage) string {
 // with Go struct semantics (declaredFields) so case-colliding or duplicate
 // keys are scored identically to what the tool actually executes.
 func ScoreRisk(tool string, input json.RawMessage) RiskReport {
+	if inner, innerInput, wrapped := UnwrapExtraTool(tool, input); wrapped {
+		tool, input = inner, innerInput
+		if len(bytes.TrimSpace(input)) == 0 {
+			input = json.RawMessage(`{}`)
+		}
+	}
 	if !isJSONObject(input) {
 		return riskReport(unknownBase, []string{"tool input is not a valid JSON object"})
 	}
@@ -162,15 +219,23 @@ func ScoreRisk(tool string, input json.RawMessage) RiskReport {
 	case "Bash", "shell_open", "Monitor":
 		return scoreShell(firstNonEmpty(f.Command, f.Text), true)
 	case "shell_send":
-		// Each of text, paste and hex is typed into the session, as the target
-		// gate reads them.
-		parts := []string{}
-		for _, p := range []string{f.Text, f.Paste, decodeDeclaredHex(f.Hex)} {
-			if p != "" {
-				parts = append(parts, p)
+		// Evaluate each typed field independently (preserving line starts for
+		// patterns such as tee) and in exact executor order without synthetic
+		// separators so split tokens (e.g. text "su" + hex "do id") are scored
+		// as the command the pane actually receives.
+		decodedHex, editedHex, _ := decodeShellHexInspect(f.Hex)
+		rendered, _ := shellSendEffective(f)
+		views := make([]string, 0, 6)
+		for _, p := range []string{f.Text, decodedHex, editedHex, f.Paste, rendered} {
+			if p == "" {
+				continue
+			}
+			views = append(views, p)
+			if norm := normalizeTerminalCR(p); norm != p {
+				views = append(views, norm)
 			}
 		}
-		return scoreShellViews(append(parts, strings.Join(parts, "\n")), true)
+		return scoreShellViews(views, true)
 	case "py_exec":
 		// A ">" in Python is a comparison, not a redirection.
 		return scoreShell(strings.ReplaceAll(f.Code, ">", "<"), false)

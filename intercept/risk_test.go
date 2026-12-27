@@ -191,3 +191,98 @@ func TestScoreRiskCaseCollidingKeysAndShellQuoting(t *testing.T) {
 		t.Errorf("py_exec shutil.rmtree: got %+v, want high (70)", r)
 	}
 }
+
+func TestEffectiveCommandAndScoreRiskShellSendAndExtraTool(t *testing.T) {
+	sig := func(i int) string { return shellSignals[i].reason }
+	const (
+		destructive = iota
+		privilege
+	)
+
+	// shell_send EffectiveCommand follows executor order (text, submit, keys,
+	// hex, paste) without injecting synthetic separators between adjacent fields.
+	effCases := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "text plus hex joins without separator",
+			input: `{"text":"su","hex":["64","6f","20","69","64","0a"]}`,
+			want:  "sudo id\n",
+		},
+		{
+			name:  "submit adds newline before paste",
+			input: `{"text":"echo ok","submit":true,"paste":"sudo id"}`,
+			want:  "echo ok\nsudo id",
+		},
+		{
+			name:  "keys space and enter preserved in order",
+			input: `{"text":"sudo","keys":["space"],"paste":"id"}`,
+			want:  "sudo id",
+		},
+		{
+			name:  "keys enter separates text and hex",
+			input: `{"text":"echo a","keys":["enter"],"hex":["69","64","0a"]}`,
+			want:  "echo a\nid\n",
+		},
+		{
+			name:  "carriage returns normalized to newlines",
+			input: `{"text":"echo ok\rprintf probe\r"}`,
+			want:  "echo ok\nprintf probe\n",
+		},
+		{
+			name:  "ctrl+c alone stays empty",
+			input: `{"keys":["ctrl+c"]}`,
+			want:  "",
+		},
+		{
+			name:  "backspace key marks opaque",
+			input: `{"text":"sux","keys":["backspace"],"paste":"do id"}`,
+			want:  opaqueTerminalDisplay,
+		},
+		{
+			name:  "arrow history recall marks opaque",
+			input: `{"keys":["up","enter"]}`,
+			want:  opaqueTerminalDisplay,
+		},
+		{
+			name:  "escape bytes in hex mark opaque",
+			input: `{"hex":["1b","5b","41","0d"]}`,
+			want:  opaqueTerminalDisplay,
+		},
+		{
+			name:  "backspace byte in hex marks opaque",
+			input: `{"hex":["72","6d","78","08","20","2d","72","66","20","2f"]}`,
+			want:  opaqueTerminalDisplay,
+		},
+	}
+	for _, tc := range effCases {
+		if got := EffectiveCommand("shell_send", json.RawMessage(tc.input)); got != tc.want {
+			t.Errorf("%s: EffectiveCommand = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+
+	// Split shell_send tokens across text + hex are scored as the executed command.
+	splitRM := json.RawMessage(`{"text":"rm -r","hex":["66","20","2f","73","72","76","0a"]}`)
+	if r := ScoreRisk("shell_send", splitRM); r.Score != 70 || r.Level != "high" || !slices.Equal(r.Reasons, []string{sig(destructive)}) {
+		t.Errorf("split shell_send rm -rf: got %+v, want high (70, destructive)", r)
+	}
+	splitSudo := json.RawMessage(`{"text":"su","hex":["64","6f","20","69","64","0a"]}`)
+	if r := ScoreRisk("shell_send", splitSudo); r.Score != 50 || r.Level != "medium" || !slices.Equal(r.Reasons, []string{sig(privilege)}) {
+		t.Errorf("split shell_send sudo: got %+v, want medium (50, privilege)", r)
+	}
+
+	// ScoreRisk unwraps ExecuteExtraTool just like EffectiveCommand does.
+	wrappedBash := json.RawMessage(`{"tool_name":"Bash","params":{"command":"rm -rf /srv"}}`)
+	if eff := EffectiveCommand("ExecuteExtraTool", wrappedBash); eff != "rm -rf /srv" {
+		t.Fatalf("wrapped EffectiveCommand = %q, want rm -rf /srv", eff)
+	}
+	if r := ScoreRisk("ExecuteExtraTool", wrappedBash); r.Score != 70 || r.Level != "high" || !slices.Equal(r.Reasons, []string{sig(destructive)}) {
+		t.Errorf("wrapped Bash ScoreRisk: got %+v, want high (70, destructive)", r)
+	}
+	wrappedMCP := json.RawMessage(`{"tool_name":"mcp__srv__tool"}`)
+	if r := ScoreRisk("ExecuteExtraTool", wrappedMCP); r.Score != 30 || r.Level != "medium" || !slices.Equal(r.Reasons, []string{"MCP tool: no specific rules"}) {
+		t.Errorf("wrapped MCP without params ScoreRisk: got %+v, want medium (30, MCP tool)", r)
+	}
+}
