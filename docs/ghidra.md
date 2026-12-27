@@ -14,12 +14,14 @@ are optional.
 | Native binary (ELF, PE, Mach-O, `.so`/`.dll`, firmware, native libs inside an APK/IPA) | Ghidra (`ghidra_*` sidecar tools), or REA with its Ghidra provider |
 | Web/JavaScript, Android app (APK), iOS app (IPA), HarmonyOS app (HAP), packaged desktop/Electron, WASM, JS bundles | REA (`rea` MCP server, `skills/rea`, `docs/MCP-CONTAINERS.md`) |
 
-Ghidra only analyzes a file uploaded to its sidecar. With the host setup REA
-reads the shared data mount; the container image in `docs/MCP-CONTAINERS.md`
-runs the same server inside the task container. The REA flow described here is
-read-only. Pick one path per task: for a native binary, Ghidra directly is
-usually faster; for an APK/IPA with native code, REA can hand the native part
-to its Ghidra provider while still covering the managed and JavaScript side.
+Ghidra only analyzes a file uploaded to its sidecar. The REA flow described
+here is read-only. With the host setup REA reads the shared data mount; the
+container image in `docs/MCP-CONTAINERS.md` runs the same server in a per-task,
+per-server MCP container, and that image does not include Ghidra — its Ghidra
+provider is optional and must be added separately. Pick one path per task: for
+a native binary, either Ghidra directly or REA with its Ghidra provider works;
+for an APK/IPA with native code, REA can cover the managed and JavaScript side
+and hand the native part to its Ghidra provider.
 If Ghidra is not configured, the `ghidra` skill points to `rea` when that skill
 is present; if REA is not configured, Ghidra still covers native binaries.
 
