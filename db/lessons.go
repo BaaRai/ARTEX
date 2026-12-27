@@ -335,9 +335,12 @@ func extractLessonsForTaskQ(ctx context.Context, q sqlExecQuerier, taskID int64)
 				return 0, err
 			}
 			// The reproduced-retest positive embeds the cue too; when the latest
-			// retest still reproduces, withdraw its stale-action rows while
-			// sparing the current one. When it no longer reproduces the existing
-			// negative/caution lifecycle below handles it, so leave it untouched.
+			// retest still reproduces, withdraw its stale-action rows (from a
+			// reclassification or rename) while sparing the current one. Retest
+			// outcomes are otherwise cumulative evidence — a later fixed retest
+			// does not erase that the finding once reproduced (see
+			// TestExtractLessonsRetractsAllRetests), only a disposition change
+			// does — so verdict flips are deliberately NOT reconciled here.
 			if retestID > 0 && verdict == "reproduced" {
 				if err := retractFindingRetestEvidenceQ(ctx, q, findingID, "positive", reproducedAction); err != nil {
 					return 0, err
