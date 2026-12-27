@@ -2089,6 +2089,7 @@
   "Search description / goal / ID": "Cari deskripsi / tujuan / ID",
   "Search everything (URL / method / type / status…)": "Cari semuanya (URL / metode / tipe / status…)",
   "Search failed: {error}. Please retype and try again.": "Pencarian gagal: {error}. Silakan ketik ulang dan coba lagi.",
+  "Search failed: {error}. Trying again…": "Pencarian gagal: {error}. Mencoba lagi…",
   "Search findings": "Cari temuan",
   "Search for a command to run...": "Cari perintah untuk dijalankan...",
   "Search models": "Cari model",
