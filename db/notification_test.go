@@ -521,6 +521,111 @@ func TestClaimSkipsDisabledChannel(t *testing.T) {
 	}
 }
 
+func TestDigestBatchDueIgnoresUnavailableDeliveries(t *testing.T) {
+	d := notifyTestDB(t)
+	ctx := t.Context()
+	ch := newTestChannel(t, d, notify.KindDingTalk, NotifyModeDigest, "{}")
+	enqueue := func(id int64) {
+		t.Helper()
+		addTestEvent(t, d, notify.EventFindingCreated, id, notify.Snapshot{Severity: "high"})
+		if _, _, err := d.FanOutPendingEvents(ctx, 100); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkDue := func(stage string, want bool) {
+		t.Helper()
+		if due, err := d.DigestBatchDue(ctx, ch.ID, 30*time.Minute); err != nil || due != want {
+			t.Errorf("%s: due=%v, want %v, err=%v", stage, due, want, err)
+		}
+	}
+
+	enqueue(6100)
+	if _, err := d.Exec("UPDATE notification_deliveries SET created_at=now()-interval '1 hour' WHERE channel_id=$1", ch.ID); err != nil {
+		t.Fatal(err)
+	}
+	batch, err := d.ClaimDigestBatch(ctx, ch.ID, 10, time.Hour)
+	if err != nil || len(batch) != 1 {
+		t.Fatalf("initial claim: got %d deliveries, err=%v", len(batch), err)
+	}
+	old := batch[0]
+	enqueue(6101)
+	checkDue("active lease", false)
+	if err := d.RescheduleDeliveries(ctx, []int64{old.ID}, old.NextAttemptAt, time.Hour, "busy"); err != nil {
+		t.Fatal(err)
+	}
+	checkDue("retry backoff", false)
+	if _, err := d.Exec("UPDATE notification_deliveries SET next_attempt_at=now()-interval '1 minute' WHERE id=$1", old.ID); err != nil {
+		t.Fatal(err)
+	}
+	checkDue("retry ready", true)
+
+	// The operator can switch modes between the due check and the claim.
+	ch.Mode = NotifyModeRealtime
+	if _, err := d.SaveNotificationChannel(ctx, ch); err != nil {
+		t.Fatal(err)
+	}
+	checkDue("realtime channel", false)
+	if rows, err := d.ClaimDigestBatch(ctx, ch.ID, 10, time.Minute); err != nil || len(rows) != 0 {
+		t.Fatalf("stale digest claim: got %d deliveries, err=%v", len(rows), err)
+	}
+	if rows, err := d.ClaimRealtimeDeliveries(ctx, ch.ID, 10, time.Minute); err != nil || len(rows) != 2 {
+		t.Fatalf("realtime claim: got %d deliveries, err=%v", len(rows), err)
+	}
+}
+
+func TestDigestAgePrecedesBatchLimit(t *testing.T) {
+	d := notifyTestDB(t)
+	ctx := t.Context()
+	ch := newTestChannel(t, d, notify.KindDingTalk, NotifyModeDigest, "{}")
+	for i := range 2 {
+		addTestEvent(t, d, notify.EventFindingCreated, int64(6120+i), notify.Snapshot{Severity: "high"})
+	}
+	if _, _, err := d.FanOutPendingEvents(ctx, 100); err != nil {
+		t.Fatal(err)
+	}
+	// Concurrent transactions can assign the larger ID to the older row.
+	var oldID int64
+	if err := d.QueryRow(`UPDATE notification_deliveries SET created_at=now()-interval '1 hour'
+WHERE id=(SELECT max(id) FROM notification_deliveries WHERE channel_id=$1) RETURNING id`, ch.ID).Scan(&oldID); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := d.ClaimDueDigestBatch(ctx, ch.ID, 1, time.Minute, 30*time.Minute)
+	if err != nil || len(rows) != 1 || rows[0].ID != oldID {
+		t.Fatalf("expected only due delivery %d, got %v, err=%v", oldID, rows, err)
+	}
+}
+
+func TestDigestRetiresExpiredFinalLeaseWithoutSendingFreshRows(t *testing.T) {
+	d := notifyTestDB(t)
+	ctx := t.Context()
+	ch := newTestChannel(t, d, notify.KindDingTalk, NotifyModeDigest, "{}")
+	old := addTestEvent(t, d, notify.EventFindingCreated, 6110, notify.Snapshot{Severity: "high"})
+	fresh := addTestEvent(t, d, notify.EventFindingCreated, 6111, notify.Snapshot{Severity: "high"})
+	if _, _, err := d.FanOutPendingEvents(ctx, 100); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`UPDATE notification_deliveries SET state=$1, attempts=$2,
+created_at=now()-interval '1 hour', next_attempt_at=now()-interval '1 minute'
+WHERE channel_id=$3 AND event_id=$4`, NotifyStateSending, MaxNotifyAttempts, ch.ID, old); err != nil {
+		t.Fatal(err)
+	}
+	const window = 30 * time.Minute
+	if due, err := d.DigestBatchDue(ctx, ch.ID, window); err != nil || !due {
+		t.Fatalf("expired final lease needs cleanup: due=%v, err=%v", due, err)
+	}
+	if rows, err := d.ClaimDueDigestBatch(ctx, ch.ID, 10, time.Minute, window); err != nil || len(rows) != 0 {
+		t.Fatalf("exhausted lease triggered a digest: got %d deliveries, err=%v", len(rows), err)
+	}
+	var state string
+	if err := d.QueryRow("SELECT state FROM notification_deliveries WHERE channel_id=$1 AND event_id=$2", ch.ID, old).Scan(&state); err != nil || state != NotifyStateFailed {
+		t.Fatalf("expired final lease: state=%q, err=%v", state, err)
+	}
+	rows, err := d.ClaimDigestBatch(ctx, ch.ID, 10, time.Minute)
+	if err != nil || len(rows) != 1 || rows[0].EventID != fresh || rows[0].Attempts != 1 {
+		t.Fatalf("fresh delivery should still be on its first attempt: rows=%v, err=%v", rows, err)
+	}
+}
+
 func TestDigestBatchDueAndStableBatchID(t *testing.T) {
 	d := notifyTestDB(t)
 	ctx := context.Background()
