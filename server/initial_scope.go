@@ -212,8 +212,8 @@ func parseInitialGoalTarget(goal string, appScopes map[string]bool, androidTask 
 		return "", "", "", false
 	}
 	mentions, _ := readHostMentions(goal)
-	m, excluded := mentions.at(best.start), mentions.excludedHosts()
-	if m.listed || excluded[m.host] || excluded[best.value] {
+	u, err := url.Parse(best.targetURL)
+	if err != nil || mentions.at(best.start).listed || mentions.exclusions().matches(seedTargetOf(u), nil, false) {
 		return "", "", "", false
 	}
 	return best.kind, best.value, best.targetURL, true

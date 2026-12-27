@@ -2409,7 +2409,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	s.seedInitialOperatorScope(t, req.Goal, len(req.CompanyIDs) > 0)
 	// Shared post-create flow (seed + seed intent + background goal decomposition + engine.Run), reusing the same launchTask as spawn_task.
 	// launchTask is async internally and never blocks the UI — goal decomposition visibly proceeds in the background.
-	s.launchTask(t, req.Description+" "+req.Goal, req.SeedFirstIntent != nil && *req.SeedFirstIntent)
+	s.launchTask(t, taskText(req.Description, req.Goal), req.SeedFirstIntent != nil && *req.SeedFirstIntent)
 	writeJSON(w, 201, taskDTO(t, s.resolvedTaskStatus(t)))
 }
 
@@ -2629,6 +2629,12 @@ func maskIPv4PrefixedHosts(text string) string {
 	return string(masked)
 }
 
+// taskText is the text of a task that its target is read from. The line break
+// ends a sentence or a list at the end of the description.
+func taskText(description, goal string) string {
+	return description + "\n" + goal
+}
+
 // parseTarget extracts a target (scheme, host, port) from free text, supporting
 // full URLs, IP[:port] and domain[:port]. ok=false when nothing parseable.
 func parseTarget(text string) (scheme, host string, port int, ok bool) {
@@ -2672,7 +2678,7 @@ var (
 	// a path, and each may have its own line with a bullet.
 	reListJoin = regexp.MustCompile(`(?i)^(?:/(?:[^\s,;]*[^\s,;.])?)?(?:[ \t]*,)?(?:\s*\n\s*[-*•]|\s*\b(?:and|or)\b|\s*&)?[ \t]*(?:\*\.)?$`)
 	// reLocatedAt matches the text between a name and the URL it is served from:
-	// "login.do at http://...", "acme.com staging, hosted on https://...".
+	// "login.do at http://...", "example.com staging, hosted on https://...".
 	reLocatedAt = regexp.MustCompile(`(?i)^(?:\s+\w+){0,2}(?:,\s+(?:hosted|served|running|deployed|available))?\s+(?:at|on)\s+$`)
 	// reProductName matches product names that look like a domain.
 	reProductName = regexp.MustCompile(`^(?:(?:asp|ado|vb)\.net|socket\.io)$`)
@@ -2703,6 +2709,13 @@ type hostMention struct {
 	listed     bool   // the text excludes it, or only a part of it
 	excluded   bool   // the text excludes the host
 	negated    bool   // its clause is negated, which may only limit an action
+
+	name        string     // host in canonical form, without port and "*."
+	port        int        // 0 when the text has none
+	wildcard    bool       // "*." stands before the name
+	others      bool       // "all other *.example.com": not the named ones
+	first, last netip.Addr // the addresses of a network or a range
+	page        *url.URL   // its path and query, if any
 }
 
 // hostMentions are the mentions of a text by position. Only the text between two
@@ -2719,35 +2732,39 @@ func (h hostMentions) at(start int) hostMention {
 	return h[i]
 }
 
-// excludedHosts returns the hosts that the text excludes. "*.example.com" does
-// not name example.com.
-func (h hostMentions) excludedHosts() map[string]bool {
-	out := map[string]bool{}
-	for _, m := range h {
-		if m.excluded && !strings.HasSuffix(m.intro, "*.") {
-			out[m.host] = true
-		}
-	}
-	return out
-}
-
 // readHostMentions also returns text with its URLs blanked, so that their parts
-// are not read as names.
-func readHostMentions(text string) (h hostMentions, masked string) {
+// are not read as names. It also finds the given hosts, spelled like
+// canonicalTargetHost, where they do not look like a domain or an IP.
+func readHostMentions(text string, hosts ...string) (h hostMentions, masked string) {
 	blank := []byte(text)
 	for _, loc := range reURL.FindAllStringIndex(text, -1) {
 		m := hostMention{start: loc[0], end: loc[0] + len(trimURLTail(text[loc[0]:loc[1]]))}
 		if u, err := url.Parse(text[m.start:m.end]); err == nil {
 			m.host, m.path = strings.ToLower(u.Host), strings.Trim(u.Path, "/") != ""
+			m.setHost(u.Hostname(), u.Port())
+			if m.path || u.RawQuery != "" {
+				m.page = u
+			}
 		}
 		h = append(h, m)
 		copy(blank[m.start:m.end], strings.Repeat(" ", m.end-m.start))
 	}
 	masked = string(blank)
 	for _, re := range []*regexp.Regexp{reIPPort, reDomain} {
-		for _, loc := range re.FindAllStringIndex(masked, -1) {
-			h = append(h, hostMention{start: loc[0], end: loc[1], host: strings.ToLower(text[loc[0]:loc[1]])})
+		for _, loc := range re.FindAllStringSubmatchIndex(masked, -1) {
+			m := hostMention{start: loc[0], end: loc[1], host: strings.ToLower(text[loc[0]:loc[1]])}
+			port := ""
+			if loc[4] >= 0 {
+				port = text[loc[4]:loc[5]]
+			}
+			m.setHost(text[loc[2]:loc[3]], port)
+			h = append(h, m)
 		}
+	}
+	h = append(h, ipv6Mentions(masked)...)
+	h = append(h, namedMentions(masked, hosts)...)
+	for i := range h {
+		h[i].extendNetwork(masked)
 	}
 	slices.SortFunc(h, func(a, b hostMention) int { return cmp.Or(a.start-b.start, b.end-a.end) })
 	end := 0
@@ -2761,6 +2778,15 @@ func readHostMentions(text string) (h hostMentions, masked string) {
 		m := &h[i]
 		gap, after := text[prev.end:m.start], text[m.end:]
 		m.intro = lastClause(gap)
+		m.wildcard = m.wildcard || strings.HasSuffix(gap, "*.")
+		m.others = reOtherHosts.MatchString(m.intro)
+		if m.page == nil {
+			suffix := extractURLPathSuffix(after)
+			if m.page = pageOf(suffix); m.page == nil {
+				after = after[len(suffix):] // "example.com/"
+			}
+		}
+		gap, after = trimQuotes(gap, after)
 		cue := reExcludedTarget.FindStringSubmatchIndex(gap)
 		m.listed = cue != nil && cue[2] < 0 || prev.listed && reListJoin.MatchString(gap)
 		m.negated = m.listed || reNegation.MatchString(m.intro) || prev.negated && m.intro == gap
@@ -2774,7 +2800,7 @@ func readHostMentions(text string) (h hostMentions, masked string) {
 	next := hostMention{start: len(text)}
 	for i := len(h) - 1; i >= 0; i-- {
 		m := &h[i]
-		gap := text[m.end:next.start]
+		gap, _ := trimQuotes(text[m.end:next.start], "")
 		if reExcludedBefore.MatchString(gap) || next.listed && reListJoin.MatchString(gap) {
 			m.listed, m.negated, m.excluded = true, true, m.excluded || !m.path
 		}
@@ -2783,11 +2809,18 @@ func readHostMentions(text string) (h hostMentions, masked string) {
 	return h, masked
 }
 
+// trimQuotes drops the quotes and brackets around the names on both sides of gap,
+// the text between them, and in front of after.
+func trimQuotes(gap, after string) (string, string) {
+	gap = strings.TrimRight(strings.TrimSuffix(gap, "*."), openingQuotes)
+	return strings.TrimLeft(gap, closingQuotes), strings.TrimLeft(after, closingQuotes)
+}
+
 // targetCandidates extracts the web/network targets of a free text, best first:
 // its URLs, or without any its IPs, then its domains (an IPv4-prefixed host such
-// as 10.0.0.1.nip.io before the first IP puts the domains first). A bare name
+// as 10.0.0.1.dns.example before the first IP puts the domains first). A bare name
 // before the first URL goes ahead of the URLs only when the text calls it the target ("Full pentest of
-// *.example.com. Resolve names with DoH at https://dns.google"), and then a URL
+// *.example.com. Resolve names with DoH at https://resolver.example.net"), and then a URL
 // on that name still goes first. Any other name before a URL (a path, a file, a
 // product) is not a candidate, and a host the text excludes ("do not test ...")
 // never is. One in a sentence that only restricts an
@@ -2798,9 +2831,9 @@ func targetCandidates(text string, appScopes map[string]bool, androidTask bool) 
 	text = strings.TrimSpace(text)
 	var urls, ips, domains []seedTarget
 	mentions, masked := readHostMentions(text)
-	excluded := mentions.excludedHosts()
+	excluded := mentions.exclusions()
 	skip := func(m hostMention, c seedTarget) bool {
-		return m.excluded || excluded[m.host] || excluded[c.host]
+		return m.excluded || excluded.matches(c, nil, false)
 	}
 	var restricted []seedTarget // first candidates from a negated sentence
 	var named, zoned *seedTarget
@@ -2817,7 +2850,7 @@ func targetCandidates(text string, appScopes map[string]bool, androidTask bool) 
 		if skip(m, c) {
 			continue
 		}
-		if m.listed { // only this page is excluded: not a URL to fetch
+		if m.listed || excluded.matches(c, u, false) { // only this page is excluded: not a URL to fetch
 			c.url = ""
 		}
 		firstURL = min(firstURL, loc[0])

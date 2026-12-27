@@ -32,8 +32,7 @@ func (s *Server) launchTask(t *Task, seedText string, seedFirstIntent bool) {
 		return
 	}
 	if target, ok := s.permittedSeedTarget(t, seedText); ok {
-		// Only a URL the text itself names is fetched, not one from an allow rule.
-		if s.seedRoot(t, target) && target.url != "" && strings.Contains(seedText, target.url) {
+		if s.seedRoot(t, target) && target.url != "" {
 			s.fingerprintTaskAsync(t, target.url)
 		}
 	}
@@ -48,7 +47,8 @@ func (s *Server) launchTask(t *Task, seedText string, seedFirstIntent bool) {
 
 // permittedSeedTarget picks the root target of a new task: the best target in
 // text that the global and task intercept rules permit, else one that an exact
-// task allow rule names. A target the rules refuse is never picked.
+// task allow rule names. A target that the rules refuse or the text excludes is
+// never picked.
 func (s *Server) permittedSeedTarget(t *Task, text string) (seedTarget, bool) {
 	candidates := s.seedCandidates(t, text)
 	var block, allow []db.AssetInterceptRule
@@ -64,32 +64,52 @@ func (s *Server) permittedSeedTarget(t *Task, text string) (seedTarget, bool) {
 		}
 		block = append(block, global...)
 	}
-	target, ok := firstPermittedTarget(candidates, block, allow)
+	target, ok := firstPermittedTarget(text, candidates, block, allow)
 	if !ok {
 		log.Printf("[seed] task %s: no permitted target host/IP in %q or the task allow rules; no site created (configure scope manually)", t.ID, text)
 	}
 	return target, ok
 }
 
-func firstPermittedTarget(candidates []seedTarget, block, allow []db.AssetInterceptRule) (seedTarget, bool) {
-	for _, c := range append(candidates, exactAllowTargets(allow)...) {
-		var domains, ips []string
-		if _, isIP := db.CanonicalInterceptIP(c.host); isIP {
-			ips = []string{c.host}
-		} else {
-			domains = []string{c.host}
+// firstPermittedTarget returns the first of candidates, the targets of text, that
+// the rules permit. Without one it takes a target that an allow rule names
+// exactly and text does not exclude; that one has no URL to fetch, because the
+// text does not offer it.
+func firstPermittedTarget(text string, candidates []seedTarget, block, allow []db.AssetInterceptRule) (seedTarget, bool) {
+	for _, c := range candidates {
+		if permittedTarget(c, block, allow) {
+			return c, true
 		}
-		// Block rules also see the root URL that would be stored; an allow rule
-		// has to match the URL as named.
-		named := cmp.Or(c.url, c.rootURL())
-		if _, _, denied := db.MatchAssetInterceptRules(block, domains, ips, []string{named, c.rootURL()}); denied {
-			continue
-		}
-		if db.EvaluateAssetGate(nil, allow, domains, ips, []string{named}).Allowed {
+	}
+	fromRules := exactAllowTargets(allow)
+	hosts := make([]string, len(fromRules))
+	for i, c := range fromRules {
+		hosts[i] = canonicalTargetHost(c.host)
+	}
+	mentions, _ := readHostMentions(text, hosts...)
+	for _, c := range fromRules {
+		if permittedTarget(c, block, allow) && !mentions.excludesRule(c, candidates) {
+			c.url = ""
 			return c, true
 		}
 	}
 	return seedTarget{}, false
+}
+
+func permittedTarget(c seedTarget, block, allow []db.AssetInterceptRule) bool {
+	var domains, ips []string
+	if _, isIP := db.CanonicalInterceptIP(c.host); isIP {
+		ips = []string{c.host}
+	} else {
+		domains = []string{c.host}
+	}
+	// Block rules also see the root URL that would be stored; an allow rule
+	// has to match the URL as named.
+	named := cmp.Or(c.url, c.rootURL())
+	if _, _, denied := db.MatchAssetInterceptRules(block, domains, ips, []string{named, c.rootURL()}); denied {
+		return false
+	}
+	return db.EvaluateAssetGate(nil, allow, domains, ips, []string{named}).Allowed
 }
 
 // exactAllowTargets returns the targets that enabled allow rules name exactly.
