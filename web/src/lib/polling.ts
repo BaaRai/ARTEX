@@ -1,3 +1,17 @@
+// Concurrent refreshes of the same resource share one request. Separate loaders
+// can refresh independently, even when one resource takes longer to respond.
+export function createNonOverlappingLoader(load: () => Promise<void>): () => Promise<void> {
+  let pending: Promise<void> | undefined;
+  return () => {
+    pending ??= Promise.resolve()
+      .then(load)
+      .finally(() => {
+        pending = undefined;
+      });
+    return pending;
+  };
+}
+
 // Background browser tabs must not keep downloading snapshots. A poll that
 // returns a promise completes before the next interval starts; focus refreshes
 // immediately, without creating a second request while one is still running.

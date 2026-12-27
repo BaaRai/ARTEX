@@ -49,7 +49,7 @@ import { useRecordHistory } from "@/hooks/use-record-history";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatBytes, formatShortDateTime } from "@/lib/format";
-import { setVisibleInterval } from "@/lib/polling";
+import { createNonOverlappingLoader, setVisibleInterval } from "@/lib/polling";
 import { useStoredSortPreference } from "@/lib/sort-preference";
 import { httpStatusTone } from "@/lib/status";
 import type { TrafficExchange } from "@/lib/types";
@@ -186,51 +186,45 @@ export default function TrafficPage() {
   // biome-ignore lint/correctness/useExhaustiveDependencies: reloadTick is an explicit manual-refetch trigger.
   React.useEffect(() => {
     let alive = true;
-    let loading = false;
-    const load = async () => {
-      if (loading) return;
-      loading = true;
+    const loadTraffic = createNonOverlappingLoader(async () => {
       dispatch({ type: "trafficLoadStarted", taskId: applied.taskId });
       try {
-        await Promise.all([
-          api
-            .traffic(page, size, applied.host, filters.method, applied.query, {
-              taskId: applied.taskId,
-              body: applied.body,
-              path: applied.path,
-              status: filters.status,
-              rewritten: filters.rewritten,
-              respMin: applied.respMin,
-              respMax: applied.respMax,
-              since,
-              until,
-              sort: sort.field,
-              order: sort.direction,
-              company: companyId,
-            })
-            .then((r) => {
-              if (alive) dispatch({ type: "trafficLoaded", traffic: r, taskId: applied.taskId });
-            })
-            .catch(() => {
-              if (alive) dispatch({ type: "trafficLoadFailed", taskId: applied.taskId });
-            }),
-          api
-            .trafficHosts()
-            .then((r) => {
-              if (alive) dispatch({ type: "hostsLoaded", hosts: r.hosts ?? [] });
-            })
-            .catch(() => {
-              // Keep the last successful host list during transient refresh failures.
-            }),
-        ]);
-      } finally {
-        loading = false;
+        const r = await api.traffic(page, size, applied.host, filters.method, applied.query, {
+          taskId: applied.taskId,
+          body: applied.body,
+          path: applied.path,
+          status: filters.status,
+          rewritten: filters.rewritten,
+          respMin: applied.respMin,
+          respMax: applied.respMax,
+          since,
+          until,
+          sort: sort.field,
+          order: sort.direction,
+          company: companyId,
+        });
+        if (alive) dispatch({ type: "trafficLoaded", traffic: r, taskId: applied.taskId });
+      } catch {
+        if (alive) dispatch({ type: "trafficLoadFailed", taskId: applied.taskId });
       }
+    });
+    const loadHosts = createNonOverlappingLoader(async () => {
+      try {
+        const r = await api.trafficHosts();
+        if (alive) dispatch({ type: "hostsLoaded", hosts: r.hosts ?? [] });
+      } catch {
+        // Keep the last successful host list during transient refresh failures.
+      }
+    });
+    const load = () => {
+      // The two endpoints refresh independently, sharing their own in-flight request.
+      void loadTraffic();
+      void loadHosts();
     };
-    void load();
+    load();
     const stopPolling = setVisibleInterval(() => {
       if (page !== 0) return; // only auto-refresh the newest page
-      return load();
+      load();
     }, 5000);
     return () => {
       alive = false;

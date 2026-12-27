@@ -119,3 +119,53 @@ test("a failed background refresh retries on the next interval", async () => {
   assert.equal(calls, 2);
   stop();
 });
+
+test("independent loaders share pending requests without blocking one another", async () => {
+  const { createNonOverlappingLoader } = moduleFor("polling");
+  let trafficCalls = 0;
+  let hostCalls = 0;
+  let finishTraffic;
+  let finishHosts;
+  const traffic = createNonOverlappingLoader(() => {
+    trafficCalls++;
+    return new Promise((resolve) => {
+      finishTraffic = resolve;
+    });
+  });
+  const hosts = createNonOverlappingLoader(() => {
+    hostCalls++;
+    return new Promise((resolve) => {
+      finishHosts = resolve;
+    });
+  });
+  const currentTraffic = traffic();
+  const currentHosts = hosts();
+  assert.equal(traffic(), currentTraffic);
+  assert.equal(hosts(), currentHosts);
+  await settle();
+  finishTraffic();
+  await currentTraffic;
+  const nextTraffic = traffic();
+  await settle();
+  assert.equal(trafficCalls, 2);
+  assert.equal(hosts(), currentHosts);
+  assert.equal(hostCalls, 1);
+  finishTraffic();
+  finishHosts();
+  await Promise.all([nextTraffic, currentHosts]);
+});
+
+test("a rejected load releases its own pending request", async () => {
+  const { createNonOverlappingLoader } = moduleFor("polling");
+  let calls = 0;
+  const load = createNonOverlappingLoader(() => {
+    calls++;
+    if (calls === 1) throw new Error("synchronous failure");
+    if (calls === 2) return Promise.reject(new Error("asynchronous failure"));
+    return Promise.resolve();
+  });
+  await assert.rejects(load(), /synchronous failure/);
+  await assert.rejects(load(), /asynchronous failure/);
+  await load();
+  assert.equal(calls, 3);
+});
