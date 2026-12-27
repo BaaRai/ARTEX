@@ -201,11 +201,11 @@ func readTerminatedSMTPResponse(r *bufio.Reader, expectCode int) error {
 		}
 		nextLine := strings.TrimSuffix(nextRaw, "\r\n")
 		code2, more, moreMsg, parseErr := parseSMTPCodeLine(nextLine, 0)
-		if parseErr != nil || code2 != code {
-			messageBuilder.WriteByte('\n')
-			messageBuilder.WriteString(nextLine)
-			continued = true
-			continue
+		if parseErr != nil {
+			return parseErr
+		}
+		if code2 != code {
+			return textproto.ProtocolError(fmt.Sprintf("SMTP reply code changed from %d to %d", code, code2))
 		}
 		continued = more
 		messageBuilder.WriteByte('\n')

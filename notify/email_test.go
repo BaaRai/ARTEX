@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/mail"
 	"net/smtp"
+	"net/textproto"
 	"strings"
 	"sync"
 	"testing"
@@ -397,6 +398,34 @@ func TestEmailSendPartialDataReplyNotAccepted(t *testing.T) {
 		kept, sendErr := (emailChannel{}).Send(context.Background(), emailCfg(t, f, nil), singleMsg())
 		if kept != 1 || sendErr != nil {
 			t.Fatalf("complete multiline 250 CRLF should succeed, got kept=%d err=%v", kept, sendErr)
+		}
+	})
+}
+
+func TestMultilineSMTPResponseCodes(t *testing.T) {
+	for _, tc := range []struct {
+		name, reply string
+		wantCode    int
+	}{
+		{"temporary error between successes", "250-queued\r\n451-try later\r\n250 done\r\n", 250},
+		{"different final code", "354-start\r\n250 done\r\n", 354},
+		{"missing intermediate code", "250-queued\r\ninvalid\r\n250 done\r\n", 250},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := readTerminatedSMTPResponse(bufio.NewReader(strings.NewReader(tc.reply)), tc.wantCode)
+			var protocolErr textproto.ProtocolError
+			if !errors.As(err, &protocolErr) {
+				t.Fatalf("want protocol error, got %v", err)
+			}
+		})
+	}
+
+	t.Run("consistent rejection preserves server error", func(t *testing.T) {
+		r := bufio.NewReader(strings.NewReader("451-busy\r\n451 try later\r\n"))
+		err := readTerminatedSMTPResponse(r, 250)
+		var reply *textproto.Error
+		if !errors.As(err, &reply) || reply.Code != 451 || reply.Msg != "busy\ntry later" {
+			t.Fatalf("want complete 451 reply, got %v", err)
 		}
 	})
 }
