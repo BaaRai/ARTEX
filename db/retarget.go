@@ -248,8 +248,8 @@ func (d *DB) RetargetTask(ctx context.Context, taskID int64, oldHost, newBaseURL
 		return nil, err
 	}
 	type goalUpd struct {
-		id      int64
-		payload string
+		id   int64
+		text string
 	}
 	var goalUpds []goalUpd
 	for rows.Next() {
@@ -263,16 +263,15 @@ func (d *DB) RetargetTask(ctx context.Context, taskID int64, oldHost, newBaseURL
 		if json.Unmarshal(raw, &p) == nil {
 			if txt, _ := p["text"].(string); txt != "" {
 				if updated, ok := retargetText(txt, oldH, newH, oldPort, newPort); ok {
-					p["text"] = updated
-					b, _ := json.Marshal(p)
-					goalUpds = append(goalUpds, goalUpd{id: id, payload: string(b)})
+					goalUpds = append(goalUpds, goalUpd{id: id, text: updated})
 				}
 			}
 		}
 	}
 	rows.Close()
 	for _, gu := range goalUpds {
-		if _, err := tx.ExecContext(ctx, `UPDATE exploration_nodes SET payload=$1 WHERE id=$2`, gu.payload, gu.id); err != nil {
+		// Only the text changes: a round trip through Go would round large integers.
+		if _, err := tx.ExecContext(ctx, `UPDATE exploration_nodes SET payload=jsonb_set(payload, '{text}', to_jsonb($1::text)) WHERE id=$2`, gu.text, gu.id); err != nil {
 			return nil, err
 		}
 		res.GoalsUpdated++

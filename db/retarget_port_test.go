@@ -24,7 +24,7 @@ func TestRetargetTaskFollowsThePort(t *testing.T) {
 		if _, err := d.Exec(`INSERT INTO task_constraints(exploration_id, kind, text) VALUES($1,'allow',$2)`, exp, text); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := d.Exec(`INSERT INTO exploration_nodes(exploration_id, kind, payload) VALUES($1,'goal',jsonb_build_object('text',$2::text))`, exp, text); err != nil {
+		if _, err := d.Exec(`INSERT INTO exploration_nodes(exploration_id, kind, payload) VALUES($1,'goal',jsonb_build_object('text',$2::text,'ref',9007199254740993))`, exp, text); err != nil {
 			t.Fatal(err)
 		}
 		res, err := d.RetargetTask(t.Context(), task.ID, c.oldHost, c.newURL)
@@ -34,15 +34,19 @@ func TestRetargetTaskFollowsThePort(t *testing.T) {
 		if !strings.Contains(res.UpdatedGoal, c.want) || strings.Contains(res.UpdatedGoal, "31001") {
 			t.Errorf("retarget to %s: goal = %q", c.newURL, res.UpdatedGoal)
 		}
-		var constraint, node string
+		var constraint, node, ref string
 		if err := d.QueryRow(`SELECT text FROM task_constraints WHERE exploration_id=$1`, exp).Scan(&constraint); err != nil {
 			t.Fatal(err)
 		}
-		if err := d.QueryRow(`SELECT payload->>'text' FROM exploration_nodes WHERE exploration_id=$1 AND kind='goal' ORDER BY id DESC LIMIT 1`, exp).Scan(&node); err != nil {
+		if err := d.QueryRow(`SELECT payload->>'text', payload->>'ref' FROM exploration_nodes WHERE exploration_id=$1 AND kind='goal' ORDER BY id DESC LIMIT 1`, exp).Scan(&node, &ref); err != nil {
 			t.Fatal(err)
 		}
 		if want := "stay on " + strings.TrimPrefix(c.want, "http://"); constraint != want || node != want {
 			t.Errorf("retarget to %s: constraint = %q, goal node = %q, want %q", c.newURL, constraint, node, want)
+		}
+		// 2^53+1: a float64 cannot hold it.
+		if ref != "9007199254740993" {
+			t.Errorf("retarget to %s: the goal node's ref became %s", c.newURL, ref)
 		}
 	}
 }
