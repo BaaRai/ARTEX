@@ -299,8 +299,24 @@ func (r *chatBridgeRunner) step(ctx context.Context, kind string) time.Duration 
 	st.status.LastUpdateAt = &now
 	r.mu.Unlock()
 
-	acc := chatbridge.Access{Chats: b.AllowedChats, Users: b.AllowedUsers}
 	for _, u := range updates {
+		// Re-read the bridge before dispatching each update: a member removed,
+		// a chat unlisted, a config rotation, or disabling the bridge must stop
+		// queued messages in the same batch from running with stale access.
+		fresh, err := r.pg.ChatBridgeByKind(ctx, kind)
+		if errors.Is(err, db.ErrChatBridgeNotFound) || (err == nil && !fresh.Enabled) {
+			r.setOff(kind)
+			log.Printf("%s bridge disabled during batch dispatch, stopping", tag)
+			return chatBridgeIdleWait
+		}
+		if err != nil {
+			return r.fail(kind, fmt.Errorf("reload configuration: %w", err))
+		}
+		if configSig(fresh.Config) != sig {
+			log.Printf("%s configuration changed during batch dispatch, stopping", tag)
+			return 0
+		}
+		acc := chatbridge.Access{Chats: fresh.AllowedChats, Users: fresh.AllowedUsers}
 		if u.CallbackID != "" {
 			r.handleCallback(ctx, tr, cfg, router, acc, kind, u)
 			continue
@@ -318,6 +334,28 @@ func (r *chatBridgeRunner) step(ctx context.Context, kind string) time.Duration 
 		}
 		if reply == "" {
 			continue
+		}
+		// Re-check before sending the reply in case the bridge was disabled,
+		// reconfigured, or the sender lost access while the command ran.
+		freshAfter, err := r.pg.ChatBridgeByKind(ctx, kind)
+		if errors.Is(err, db.ErrChatBridgeNotFound) || (err == nil && !freshAfter.Enabled) {
+			r.setOff(kind)
+			log.Printf("%s bridge disabled before sending reply, stopping", tag)
+			return chatBridgeIdleWait
+		}
+		if err != nil {
+			return r.fail(kind, fmt.Errorf("reload configuration: %w", err))
+		}
+		if configSig(freshAfter.Config) != sig {
+			log.Printf("%s configuration changed before sending reply, stopping", tag)
+			return 0
+		}
+		if decision == chatbridge.DecisionHandled {
+			reqCheck := chatbridge.Request{ChatID: u.ChatID, ChatType: u.ChatType, UserID: u.UserID}
+			if !stillAllowed(freshAfter, reqCheck) {
+				log.Printf("%s suppressed reply to chat %s (user %s): access revoked during dispatch", tag, u.ChatID, u.UserID)
+				continue
+			}
 		}
 		sendCtx, cancelSend := context.WithTimeout(ctx, chatBridgeSendWait)
 		if err := tr.Send(sendCtx, cfg, u.ChatID, reply); err != nil {

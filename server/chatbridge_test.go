@@ -21,6 +21,7 @@ type fakeBridgeTransport struct {
 	updates  []chatbridge.Update
 	offsets  []int64
 	sent     map[string][]string
+	onSend   func(chatID, text string)
 	pollErr  error
 	identity int
 	// buttons are the messages sent with buttons, edits the edited texts by
@@ -62,11 +63,15 @@ func (f *fakeBridgeTransport) Poll(_ context.Context, _ map[string]any, offset i
 }
 func (f *fakeBridgeTransport) Send(_ context.Context, _ map[string]any, chatID, text string) error {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	if f.sent == nil {
 		f.sent = map[string][]string{}
 	}
 	f.sent[chatID] = append(f.sent[chatID], text)
+	hook := f.onSend
+	f.mu.Unlock()
+	if hook != nil {
+		hook(chatID, text)
+	}
 	return nil
 }
 
@@ -376,4 +381,159 @@ func TestChatBridgeAPI(t *testing.T) {
 	if b, _ = pg.ChatBridgeByKind(ctx, chatbridge.KindTelegram); b.PollOffset != 0 {
 		t.Fatalf("cursor after token change = %d", b.PollOffset)
 	}
+}
+
+func TestChatBridgeStepRechecksAccessMidBatch(t *testing.T) {
+	pg := bridgeTestDB(t)
+	ctx := context.Background()
+
+	t.Run("member removed mid-batch gets no queued commands or free text run", func(t *testing.T) {
+		fake := &fakeBridgeTransport{}
+		r := newChatBridgeRunner(pg)
+		r.transport = func(kind string) (chatbridge.Transport, bool) { return fake, kind == fakeBridgeKind }
+		var ran []string
+		r.handlers = func(kind string) chatBridgeHandlerSet {
+			cmds := append(defaultChatBridgeCommands(kind), chatbridge.Command{
+				Name:    "pause",
+				Summary: "pause task",
+				Run: func(_ context.Context, req chatbridge.Request) string {
+					ran = append(ran, "pause:"+req.UserID)
+					return "paused"
+				},
+			})
+			return chatBridgeHandlerSet{
+				Commands: cmds,
+				Text: func(_ context.Context, req chatbridge.Request) string {
+					ran = append(ran, "text:"+req.UserID+":"+req.Args)
+					return "hint accepted"
+				},
+			}
+		}
+		cfg := json.RawMessage(`{"bot_token":"x"}`)
+		if _, err := pg.SaveChatBridge(ctx, &db.ChatBridge{
+			Kind: fakeBridgeKind, Enabled: true, Config: cfg,
+			AllowedChats: []string{"-100"}, AllowedUsers: []string{"7", "9"},
+		}, false); err != nil {
+			t.Fatal(err)
+		}
+		removed := false
+		fake.onSend = func(_, _ string) {
+			if removed {
+				return
+			}
+			removed = true
+			if _, err := pg.SaveChatBridge(ctx, &db.ChatBridge{
+				Kind: fakeBridgeKind, Enabled: true, Config: cfg,
+				AllowedChats: []string{"-100"}, AllowedUsers: []string{"7"},
+			}, false); err != nil {
+				t.Errorf("remove user 9 mid-batch: %v", err)
+			}
+		}
+		now := time.Now()
+		fake.updates = []chatbridge.Update{
+			{ID: 100, ChatType: "supergroup", ChatID: "-100", UserID: "9", Text: "/whoami", Date: now},
+			{ID: 101, ChatType: "supergroup", ChatID: "-100", UserID: "9", Text: "/pause", Date: now},
+			{ID: 102, ChatType: "supergroup", ChatID: "-100", UserID: "9", Text: "secret hint", Date: now},
+			{ID: 103, ChatType: "supergroup", ChatID: "-100", UserID: "7", Text: "/pause", Date: now},
+		}
+		if wait := r.step(ctx, fakeBridgeKind); wait != 0 {
+			t.Fatalf("step wait = %v, want 0", wait)
+		}
+		for _, call := range ran {
+			if strings.Contains(call, ":9") {
+				t.Fatalf("removed member 9 executed queued handler: %v", ran)
+			}
+		}
+		if len(ran) != 1 || ran[0] != "pause:7" {
+			t.Fatalf("still-allowed member 7 handlers = %v, want [pause:7]", ran)
+		}
+	})
+
+	t.Run("bridge disabled mid-batch stops remaining updates", func(t *testing.T) {
+		fake := &fakeBridgeTransport{}
+		r := newChatBridgeRunner(pg)
+		r.transport = func(kind string) (chatbridge.Transport, bool) { return fake, kind == fakeBridgeKind }
+		var ran []string
+		r.handlers = func(kind string) chatBridgeHandlerSet {
+			cmds := append(defaultChatBridgeCommands(kind), chatbridge.Command{
+				Name:    "pause",
+				Summary: "pause task",
+				Run: func(_ context.Context, req chatbridge.Request) string {
+					ran = append(ran, "pause:"+req.UserID)
+					return "paused"
+				},
+			})
+			return chatBridgeHandlerSet{Commands: cmds}
+		}
+		cfg := json.RawMessage(`{"bot_token":"x"}`)
+		if _, err := pg.SaveChatBridge(ctx, &db.ChatBridge{
+			Kind: fakeBridgeKind, Enabled: true, Config: cfg,
+			AllowedChats: []string{"-100"}, AllowedUsers: []string{"7", "9"},
+		}, false); err != nil {
+			t.Fatal(err)
+		}
+		disabled := false
+		fake.onSend = func(_, _ string) {
+			if disabled {
+				return
+			}
+			disabled = true
+			if _, err := pg.SaveChatBridge(ctx, &db.ChatBridge{
+				Kind: fakeBridgeKind, Enabled: false, Config: cfg,
+				AllowedChats: []string{"-100"}, AllowedUsers: []string{"7", "9"},
+			}, false); err != nil {
+				t.Errorf("disable bridge mid-batch: %v", err)
+			}
+		}
+		now := time.Now()
+		fake.updates = []chatbridge.Update{
+			{ID: 200, ChatType: "supergroup", ChatID: "-100", UserID: "9", Text: "/whoami", Date: now},
+			{ID: 201, ChatType: "supergroup", ChatID: "-100", UserID: "9", Text: "/pause", Date: now},
+		}
+		if wait := r.step(ctx, fakeBridgeKind); wait != chatBridgeIdleWait {
+			t.Fatalf("step wait after disable = %v, want %v", wait, chatBridgeIdleWait)
+		}
+		if len(ran) != 0 {
+			t.Fatalf("queued handler ran after bridge was disabled: %v", ran)
+		}
+		if len(fake.sent["-100"]) != 1 {
+			t.Fatalf("sent %d replies after disable, want 1: %q", len(fake.sent["-100"]), fake.sent["-100"])
+		}
+		if st := r.Status(fakeBridgeKind).State; st != "off" {
+			t.Fatalf("status after disable = %q, want off", st)
+		}
+	})
+
+	t.Run("member removed during command execution suppresses reply", func(t *testing.T) {
+		fake := &fakeBridgeTransport{}
+		r := newChatBridgeRunner(pg)
+		r.transport = func(kind string) (chatbridge.Transport, bool) { return fake, kind == fakeBridgeKind }
+		cfg := json.RawMessage(`{"bot_token":"x"}`)
+		if _, err := pg.SaveChatBridge(ctx, &db.ChatBridge{
+			Kind: fakeBridgeKind, Enabled: true, Config: cfg,
+			AllowedChats: []string{"-100"}, AllowedUsers: []string{"7", "9"},
+		}, false); err != nil {
+			t.Fatal(err)
+		}
+		r.handlers = func(kind string) chatBridgeHandlerSet {
+			return chatBridgeHandlerSet{Commands: []chatbridge.Command{{
+				Name:    "findings",
+				Summary: "show findings",
+				Run: func(ctx context.Context, _ chatbridge.Request) string {
+					_, _ = pg.SaveChatBridge(ctx, &db.ChatBridge{
+						Kind: fakeBridgeKind, Enabled: true, Config: cfg,
+						AllowedChats: []string{"-100"}, AllowedUsers: []string{"7"},
+					}, false)
+					return "SENSITIVE-FINDING-DATA"
+				},
+			}}}
+		}
+		fake.updates = []chatbridge.Update{
+			{ID: 300, ChatType: "supergroup", ChatID: "-100", UserID: "9", Text: "/findings", Date: time.Now()},
+		}
+		r.step(ctx, fakeBridgeKind)
+		if len(fake.sent["-100"]) != 0 {
+			t.Fatalf("reply sent after sender lost access during command execution: %q", fake.sent["-100"])
+		}
+	})
 }

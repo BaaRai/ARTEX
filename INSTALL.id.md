@@ -252,8 +252,8 @@ yang sudah ada.
 
 ### Image GHCR tidak bisa di-pull
 
-`ghcr.io/baarai/artex:0.7.1` bisa di-pull tanpa kredensial GHCR. Error `denied` berarti tag salah
-ketik atau mendahului publikasi pertama: set `ARTEX_IMAGE_TAG` ke tag yang sudah terbit (`0.7.1`
+`ghcr.io/baarai/artex:0.7.2` bisa di-pull tanpa kredensial GHCR. Error `denied` berarti tag salah
+ketik atau mendahului publikasi pertama: set `ARTEX_IMAGE_TAG` ke tag yang sudah terbit (`0.7.2`
 atau `latest`), atau gunakan build dari checkout di [Opsi 2](#opsi-2-docker-compose-manual).
 
 ## Update dan backup

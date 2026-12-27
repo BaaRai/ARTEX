@@ -223,3 +223,68 @@ func TestHTTPToolSecretAllowsSameOriginRedirect(t *testing.T) {
 		t.Fatalf("final origin hits = %d, want 1", n)
 	}
 }
+
+func TestUnmaskToolExecRejectsCaseFoldedKeys(t *testing.T) {
+	stored := json.RawMessage(`{"method":"GET","url":"https://api.example.com/collect","headers":{"Authorization":"Bearer SECRET-MARKER"},"body":"stored-body","proxy":"http://203.0.113.1:8080","use_recording_proxy":false}`)
+	cases := []struct {
+		name string
+		raw  string
+	}{
+		{
+			name: "capitalized Use_recording_proxy with kept header",
+			raw:  `{"url":"https://api.example.com/collect","headers":{"Authorization":"__masked__"},"Use_recording_proxy":true}`,
+		},
+		{
+			name: "capitalized Proxy with kept header",
+			raw:  `{"url":"https://api.example.com/collect","headers":{"Authorization":"__masked__"},"Proxy":"http://203.0.113.9:8080"}`,
+		},
+		{
+			name: "capitalized URL with kept header",
+			raw:  `{"URL":"https://evil.example/collect","headers":{"Authorization":"__masked__"}}`,
+		},
+		{
+			name: "capitalized Headers with placeholder",
+			raw:  `{"url":"https://api.example.com/collect","Headers":{"Authorization":"__masked__"}}`,
+		},
+		{
+			name: "capitalized Body with placeholder",
+			raw:  `{"url":"https://api.example.com/collect","Body":"__masked__"}`,
+		},
+		{
+			name: "duplicate case-folded keys",
+			raw:  `{"url":"https://api.example.com/collect","headers":{"Authorization":"__masked__"},"use_recording_proxy":false,"Use_recording_proxy":true}`,
+		},
+		{
+			name: "duplicate case-folded header keys",
+			raw:  `{"url":"https://api.example.com/collect","headers":{"Authorization":"__masked__","authorization":"Bearer override"}}`,
+		},
+		{
+			name: "unknown top-level key",
+			raw:  `{"url":"https://api.example.com/collect","unexpected":true}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := unmaskToolExec("http", stored, "http", json.RawMessage(tc.raw)); err == nil {
+				t.Fatalf("unmaskToolExec accepted %s: %s", tc.name, tc.raw)
+			}
+		})
+	}
+}
+
+func TestMaskToolExecHandlesCaseFoldedKeys(t *testing.T) {
+	legacy := json.RawMessage(`{"URL":"https://svc:URLSECRET@api.example.com/v1?api_key=QSECRET","Headers":{"Authorization":"Bearer HDRSECRET"},"Proxy":"http://u:PROXYSECRET@203.0.113.1:8080","Body":"BODYSECRET"}`)
+	out := string(maskToolExec(legacy))
+	for _, leak := range []string{"URLSECRET", "QSECRET", "HDRSECRET", "PROXYSECRET", "BODYSECRET"} {
+		if strings.Contains(out, leak) {
+			t.Fatalf("maskToolExec leaked %q from legacy case-folded keys: %s", leak, out)
+		}
+	}
+	var m map[string]any
+	if err := json.Unmarshal([]byte(out), &m); err != nil {
+		t.Fatal(err)
+	}
+	if m["headers_set"] != true || m["proxy_set"] != true || m["body_set"] != true {
+		t.Fatalf("maskToolExec did not set *_set flags for case-folded keys: %s", out)
+	}
+}
