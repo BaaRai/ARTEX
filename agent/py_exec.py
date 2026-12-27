@@ -386,7 +386,7 @@ def client(opt, code):
                         "i", fcntl.ioctl(read, termios.FIONREAD, b"\x00\x00\x00\x00")
                     )[0]
                 except (ImportError, OSError):
-                    drain_left = 65536
+                    break
                 if drain_left <= 0:
                     break
             timeout = left if conn in sources else 0
