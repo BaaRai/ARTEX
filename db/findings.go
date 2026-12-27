@@ -1152,14 +1152,19 @@ func (d *DB) PatchFinding(ctx context.Context, id int64, p FindingPatch) (from s
 		p.Severity = &normalized
 	}
 	inTx := d.withTx
-	if p.Status != nil {
-		// Only the status side effects need the evidence lock. A slow archive
-		// holds it, and must not block an edit of the other fields.
+	// A status change and a reclassification/rename both drive lesson
+	// extraction, which writes rsi_lesson_evidence and so must serialize on the
+	// evidence lock with the re-grounder and the other evidence writers. A
+	// report_state- or severity-only edit touches no lesson, so it keeps the
+	// plain tx and a slow traffic archive cannot block it.
+	if p.Status != nil || p.VulnClass != nil || p.Name != nil {
 		inTx = d.WithEvidenceTx
 	}
 	err = inTx(ctx, func(tx *sql.Tx) error {
 		var nodeID sql.NullInt64
-		err := tx.QueryRowContext(ctx, `SELECT status, node_id FROM findings WHERE id=$1 FOR UPDATE`, id).Scan(&from, &nodeID)
+		var curVulnClass, curName string
+		err := tx.QueryRowContext(ctx, `SELECT status, node_id, vulnclass, name FROM findings WHERE id=$1 FOR UPDATE`, id).
+			Scan(&from, &nodeID, &curVulnClass, &curName)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -1167,27 +1172,46 @@ func (d *DB) PatchFinding(ctx context.Context, id int64, p FindingPatch) (from s
 			return err
 		}
 		found = true
+		// A lesson's cue and action derive from the finding's vulnclass, name
+		// and summary. When vulnclass or name changes, the old classification's
+		// lesson must be re-extracted so it is withdrawn and one for the new
+		// value is written — even with no status change. Detect a real change
+		// (not a set-to-same-value no-op) so an idempotent patch causes no churn.
+		lessonTextChanged := false
 		for _, f := range []struct {
-			col string
-			val *string
-		}{{"report_state", p.ReportState}, {"severity", p.Severity}, {"name", p.Name}, {"vulnclass", p.VulnClass}} {
+			col    string
+			val    *string
+			cur    string
+			lesson bool
+		}{
+			{"report_state", p.ReportState, "", false},
+			{"severity", p.Severity, "", false},
+			{"name", p.Name, curName, true},
+			{"vulnclass", p.VulnClass, curVulnClass, true},
+		} {
 			if f.val == nil {
 				continue
+			}
+			if f.lesson && *f.val != f.cur {
+				lessonTextChanged = true
 			}
 			if err := setFindingColTx(ctx, tx, id, nodeID, f.col, *f.val); err != nil {
 				return err
 			}
 		}
-		if p.Status == nil {
-			return nil
+		reextract := lessonTextChanged
+		if p.Status != nil {
+			// Last, so the event snapshot and the lessons read the new values.
+			_, _, changed, ok, err := setFindingStatusTx(ctx, tx, id, *p.Status, d.decoyTrafficChecker())
+			if err != nil {
+				return err
+			}
+			notified = ok
+			if changed {
+				reextract = true
+			}
 		}
-		// Last, so the event snapshot and the lessons read the new values.
-		_, _, changed, ok, err := setFindingStatusTx(ctx, tx, id, *p.Status, d.decoyTrafficChecker())
-		if err != nil {
-			return err
-		}
-		notified = ok
-		if changed {
+		if reextract {
 			return syncLessonsForFindingTx(ctx, tx, id)
 		}
 		return nil

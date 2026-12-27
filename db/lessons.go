@@ -299,12 +299,18 @@ func extractLessonsForTaskQ(ctx context.Context, q sqlExecQuerier, taskID int64)
 
 		switch FindingDisposition(status) {
 		case DispositionConfirmed:
+			// The positive action embeds the cue and the label, so a
+			// reclassification (vulnclass xss->sqli) or a rename restamps it;
+			// hold the current action to spare it from the stale-evidence
+			// retraction below.
+			confirmedAction := lessonText("Confirmed "+cue+": "+label, lessonActionMax)
+			reproducedAction := lessonText("Reproduced "+cue+" on retest: "+label, lessonActionMax)
 			if write {
-				if err := add("positive", "Confirmed "+cue+": "+label, "finding", findingID, evidenceVersion, sourceDetail); err != nil {
+				if err := add("positive", confirmedAction, "finding", findingID, evidenceVersion, sourceDetail); err != nil {
 					return 0, err
 				}
 				if retestID > 0 && verdict == "reproduced" {
-					if err := add("positive", "Reproduced "+cue+" on retest: "+label, "retest", retestID, 0, "verdict=reproduced"); err != nil {
+					if err := add("positive", reproducedAction, "retest", retestID, 0, "verdict=reproduced"); err != nil {
 						return 0, err
 					}
 				}
@@ -315,6 +321,26 @@ func extractLessonsForTaskQ(ctx context.Context, q sqlExecQuerier, taskID int64)
 						"retest", retestID, 0, "verdict="+verdict); err != nil {
 						return 0, err
 					}
+				}
+			}
+			// Withdraw this finding's own positive evidence from any positive
+			// lesson carrying a different action. After a reclassification or
+			// rename the old "Confirmed xss" would otherwise stay live and
+			// injectable beside the new "Confirmed sqli"; the Confirmed branch
+			// previously retracted only negatives, so that stale positive was
+			// never cleaned up. The current action is spared so a steady-state
+			// repeat run does not retire and restore it, and when write is off
+			// (multi-company) this is a pure retract-only reconciliation.
+			if err := retractLessonEvidenceQ(ctx, q, "finding", findingID, "positive", confirmedAction); err != nil {
+				return 0, err
+			}
+			// The reproduced-retest positive embeds the cue too; when the latest
+			// retest still reproduces, withdraw its stale-action rows while
+			// sparing the current one. When it no longer reproduces the existing
+			// negative/caution lifecycle below handles it, so leave it untouched.
+			if retestID > 0 && verdict == "reproduced" {
+				if err := retractFindingRetestEvidenceQ(ctx, q, findingID, "positive", reproducedAction); err != nil {
+					return 0, err
 				}
 			}
 			if err := retractLessonEvidenceQ(ctx, q, "finding", findingID, "negative", ""); err != nil {
@@ -346,10 +372,10 @@ func extractLessonsForTaskQ(ctx context.Context, q sqlExecQuerier, taskID int64)
 			if err := retractLessonEvidenceQ(ctx, q, "finding", findingID, "positive", ""); err != nil {
 				return 0, err
 			}
-			if err := retractFindingRetestEvidenceQ(ctx, q, findingID, "positive"); err != nil {
+			if err := retractFindingRetestEvidenceQ(ctx, q, findingID, "positive", ""); err != nil {
 				return 0, err
 			}
-			if err := retractFindingRetestEvidenceQ(ctx, q, findingID, "caution"); err != nil {
+			if err := retractFindingRetestEvidenceQ(ctx, q, findingID, "caution", ""); err != nil {
 				return 0, err
 			}
 		}
@@ -438,8 +464,11 @@ func retractLessonEvidenceQ(ctx context.Context, q sqlExecQuerier, sourceKind st
 }
 
 // retractFindingRetestEvidenceQ withdraws every retest of this finding from
-// lessons of fromKind, not only the latest row.
-func retractFindingRetestEvidenceQ(ctx context.Context, q sqlExecQuerier, findingID int64, fromKind string) error {
+// lessons of fromKind, not only the latest row. A non-empty keepAction spares
+// lessons with that action (compared without case, as the dedupe key does), so
+// a re-extraction after a reclassification can withdraw the stale-action retest
+// lessons while keeping the current one.
+func retractFindingRetestEvidenceQ(ctx context.Context, q sqlExecQuerier, findingID int64, fromKind, keepAction string) error {
 	rows, err := q.QueryContext(ctx, `
 		UPDATE rsi_lesson_evidence e
 		SET withdrawn_at=now()
@@ -450,7 +479,8 @@ func retractFindingRetestEvidenceQ(ctx context.Context, q sqlExecQuerier, findin
 		  AND e.source_kind='retest'
 		  AND e.source_id=r.id
 		  AND r.finding_id=$2
-		RETURNING e.lesson_id`, fromKind, findingID)
+		  AND ($3 = '' OR lower(l.action) <> lower($3))
+		RETURNING e.lesson_id`, fromKind, findingID, keepAction)
 	if err != nil {
 		return err
 	}
