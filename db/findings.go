@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -111,14 +112,26 @@ const (
 	FindingRiskAccepted  = "risk_accepted"  // Risk accepted
 )
 
+var allFindingStatuses = []string{
+	FindingPending,
+	FindingInProgress,
+	FindingConfirmed,
+	FindingResolved,
+	FindingFixed,
+	FindingFalsePositive,
+	FindingIgnored,
+	FindingDuplicate,
+	FindingRiskAccepted,
+}
+
+// FindingStatuses returns a copy of all known finding triage states in canonical order.
+func FindingStatuses() []string {
+	return slices.Clone(allFindingStatuses)
+}
+
 // ValidFindingStatus reports whether s is a known triage state.
 func ValidFindingStatus(s string) bool {
-	switch s {
-	case FindingPending, FindingInProgress, FindingConfirmed, FindingResolved, FindingFixed,
-		FindingFalsePositive, FindingIgnored, FindingDuplicate, FindingRiskAccepted:
-		return true
-	}
-	return false
+	return slices.Contains(allFindingStatuses, s)
 }
 
 // Finding report stages (findings.report_state). A workflow stage after triage,
