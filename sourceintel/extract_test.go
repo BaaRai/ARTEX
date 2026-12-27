@@ -774,6 +774,7 @@ func register(r *gin.Engine, s *Server) {
 	r.POST("/comment", auth(s.execCmd /* private-block-note */, "commented-secret")) // private-line-note
 	r.GET("/comment-trap", wrap(/* ), " */ "private-value", execCmd))
 	r.GET("/unicode", 前置func(s.execCmd))
+	r.GET("/generic", typed[func(*gin.Context)](execCmd))
 	r.POST("/url", auth(s.execCmd, "https://internal.local/*not-a-comment*/"))
 	r.POST("/run", auth(func(c *gin.Context) { exec.Command("sh", "-c", c.Query("cmd")) }))
 	r.POST("/wrap", mw(func(c *gin.Context) { exec.Command(a, b) }))
@@ -794,6 +795,7 @@ func register(r *gin.Engine, s *Server) {
 		"/comment":      `auth(s.execCmd , "<redacted>")`,
 		"/comment-trap": `wrap( "<redacted>", execCmd)`,
 		"/unicode":      `前置func(s.execCmd)`,
+		"/generic":      `typed[func(*gin.Context)](execCmd)`,
 		"/url":          `auth(s.execCmd, "<redacted>")`,
 		"/run":          "inline",
 		"/wrap":         "inline",
