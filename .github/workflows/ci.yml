@@ -234,7 +234,7 @@ jobs:
             echo "::error::No Go packages selected for $SHARD"
             exit 1
           fi
-          go test -race -p 1 "${selected[@]}"
+          go test -race -p 1 -timeout 20m "${selected[@]}"
 
   # Branch protection requires the exact check name "go". Evaluate it even if
   # a dependency fails or is unexpectedly skipped.

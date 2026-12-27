@@ -175,6 +175,8 @@ Know these limits when you write rules or read the traffic:
   started a session of its own (`setsid`) survives it, in the sandbox too, where a
   timeout of Bash ends every process in the container.
 - Path approvals of the task are not available in `py_exec`; use Bash for them.
+- Code that does not compile is refused with line and column before anything runs, also with
+  `reset`; the session stays as it is.
 
 ### Android emulator (optional KVM)
 
