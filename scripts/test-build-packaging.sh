@@ -25,6 +25,78 @@ chmod +x "$output"
 GO
 chmod +x "$tmp/bin/go"
 
+check_rebuild() (
+  name=artex-fixture-linux-amd64
+  cp "packages/$name.zip" previous.zip
+  cp packages/SHA256SUMS previous.sums
+  # Users may have unpacked the previous archive alongside the ZIP.
+  mv "unpacked/$name" packages/
+  echo local > "packages/$name/config.json"
+  echo updated > skills/fixture.txt
+
+  mkdir failing-bin
+  REAL_ZIP=$(command -v zip)
+  export REAL_ZIP
+  cat > failing-bin/zip <<'ZIP'
+#!/usr/bin/env bash
+for arg in "$@"; do
+  case "$arg" in
+    *linux-amd64.zip) exec "$REAL_ZIP" "$@" ;;
+    *.zip) echo partial > "$arg"; echo 'forced zip failure' >&2; exit 1 ;;
+  esac
+done
+exit 2
+ZIP
+  chmod +x failing-bin/zip
+  # The first target finishes, but the second only writes a partial ZIP.
+  if PATH="$PWD/failing-bin:$PATH" ARTEX_TARGETS=linux/amd64,windows/amd64 bash build.sh --release > rebuild.log 2>&1; then
+    echo "expected packaging failure" >&2
+    exit 1
+  fi
+  grep -q 'forced zip failure' rebuild.log
+  cmp previous.zip "packages/$name.zip"
+  cmp previous.sums packages/SHA256SUMS
+  grep -qx local "packages/$name/config.json"
+  [ "$(find packages -mindepth 1 -maxdepth 1 | wc -l)" -eq 3 ]
+
+  printf '%s\n' '#!/bin/sh' 'echo incomplete' 'exit 1' > failing-bin/sha256sum
+  chmod +x failing-bin/sha256sum
+  if PATH="$PWD/failing-bin:$PATH" bash build.sh > rebuild.log 2>&1; then
+    echo "expected checksum failure" >&2
+    exit 1
+  fi
+  cmp previous.zip "packages/$name.zip"
+  cmp previous.sums packages/SHA256SUMS
+
+  if ARTEX_BUILD_VERSION=release/fixture bash build.sh > rebuild.log 2>&1; then
+    echo "accepted a nested package name" >&2
+    exit 1
+  fi
+  grep -q 'path separators' rebuild.log
+
+  cp previous.zip packages/older.zip
+  bash build.sh > rebuild.log 2>&1 || { cat rebuild.log >&2; exit 1; }
+  grep -qx local "packages/$name/config.json"
+  python3 - "$name" <<'PYZIP'
+import hashlib
+import pathlib
+import sys
+import zipfile
+
+name = sys.argv[1]
+packages = pathlib.Path("packages")
+assert sorted(p.name for p in packages.iterdir()) == ["SHA256SUMS", name, name + ".zip", "older.zip"]
+path = packages / f"{name}.zip"
+lines = (packages / "SHA256SUMS").read_text().splitlines()
+assert sorted(line.split() for line in lines) == sorted(
+    [hashlib.sha256(p.read_bytes()).hexdigest(), p.name] for p in packages.glob("*.zip")
+)
+with zipfile.ZipFile(path) as archive:
+    assert archive.read(f"{name}/skills/fixture.txt") == b"updated\n"
+    assert f"{name}/config.json" not in archive.namelist()
+PYZIP
+)
+
 run_case() (
   label="$1" goos="$2" custom_name="$3"
   fixture="$tmp/$label"
@@ -69,6 +141,7 @@ PY
       || { cat launcher.log >&2; return 1; }
     grep -Fq '[artex] exited normally' launcher.log
   fi
+  if [ "$label" = default-output ]; then check_rebuild; fi
   echo "ok: $label"
 )
 

@@ -180,12 +180,15 @@ package_binary() {
   goos="$2"
   goarch="$3"
   package_name="artex-${ARTEX_BUILD_VERSION}-${goos}-${goarch}"
-  package_root="${ARTEX_PACKAGE_DIR}/${package_name}"
+  case "$package_name" in
+    */*|*\\*) die "release package name must not contain path separators" ;;
+  esac
   archive="${ARTEX_PACKAGE_DIR}/${package_name}.zip"
 
   command -v zip >/dev/null 2>&1 || die "packaging requires zip"
-  rm -rf "$package_root" "$archive"
-  mkdir -p "$package_root"
+  [ ! -d "$archive" ] || die "archive path is a directory: $archive"
+  package_root="$package_stage/$package_name"
+  mkdir "$package_root"
   # ARTEX_OUTPUT controls the build path, but the launchers use a fixed name.
   local packaged_binary=artex
   if [ "$goos" = windows ]; then packaged_binary=artex.exe; fi
@@ -205,9 +208,8 @@ package_binary() {
   rm -rf "$package_root/wordlists/seclists" "$package_root/wordlists/upstream" "$package_root/wordlists/.cache"
   cp config.example.json "$package_root/"
   if [ -f README.md ]; then cp README.md "$package_root/"; fi
-  (cd "$ARTEX_PACKAGE_DIR" && zip -q -r -9 "$(basename "$archive")" "$(basename "$package_root")")
+  (cd "$package_stage" && zip -q -r -9 "$package_name.zip" "$package_name")
   rm -rf "$package_root"
-  ok "Release archive: $archive"
 }
 
 build_target() {
@@ -252,22 +254,40 @@ build_target() {
   ok "Build complete: $output"
 }
 
-write_checksums() {
-  [ "$ARTEX_PACKAGE" = "1" ] || return 0
-  checksum_file="$ARTEX_PACKAGE_DIR/SHA256SUMS"
+stage_checksums() (
   if command -v sha256sum >/dev/null 2>&1; then
-    (cd "$ARTEX_PACKAGE_DIR" && for archive in *.zip; do sha256sum "$archive"; done > "$(basename "$checksum_file")")
+    checksum=(sha256sum)
   elif command -v shasum >/dev/null 2>&1; then
-    (cd "$ARTEX_PACKAGE_DIR" && for archive in *.zip; do shasum -a 256 "$archive"; done > "$(basename "$checksum_file")")
+    checksum=(shasum -a 256)
   else
     warn "Neither sha256sum nor shasum detected; skipping SHA256SUMS"
     return 0
   fi
-  ok "Checksum file: $checksum_file"
-}
+
+  cd "$ARTEX_PACKAGE_DIR"
+  [ ! -d SHA256SUMS ] || die "checksum path is a directory: $ARTEX_PACKAGE_DIR/SHA256SUMS"
+  stage="${package_stage##*/}"
+  # Keep checksums for other versions and targets. Hash replacements only
+  # from staging so a failed checksum command leaves the old release intact.
+  {
+    for archive in *.zip; do
+      [ -f "$archive" ] || continue
+      [ ! -f "$stage/$archive" ] || continue
+      "${checksum[@]}" "$archive"
+    done
+    cd "$stage"
+    for archive in *.zip; do "${checksum[@]}" "$archive"; done
+  } > "$stage/SHA256SUMS"
+)
 
 mkdir -p "$ARTEX_OUTPUT_DIR"
-if [ "$ARTEX_PACKAGE" = "1" ]; then mkdir -p "$ARTEX_PACKAGE_DIR"; fi
+if [ "$ARTEX_PACKAGE" = "1" ]; then
+  mkdir -p "$ARTEX_PACKAGE_DIR"
+  # An unpacked release may already occupy the directory named after a target.
+  # Build privately on the destination filesystem until all targets succeed.
+  package_stage=$(mktemp -d "$ARTEX_PACKAGE_DIR/.artex-package.XXXXXXXX")
+  trap 'rm -rf -- "$package_stage"' EXIT
+fi
 
 old_ifs="$IFS"
 IFS=','
@@ -281,6 +301,14 @@ for target in "${targets[@]}"; do
 done
 
 if [ "$ARTEX_PACKAGE" = "1" ]; then
-  write_checksums
+  stage_checksums
+  for archive in "$package_stage"/*.zip; do
+    mv "$archive" "$ARTEX_PACKAGE_DIR/"
+    ok "Release archive: $ARTEX_PACKAGE_DIR/${archive##*/}"
+  done
+  if [ -f "$package_stage/SHA256SUMS" ]; then
+    mv "$package_stage/SHA256SUMS" "$ARTEX_PACKAGE_DIR/"
+    ok "Checksum file: $ARTEX_PACKAGE_DIR/SHA256SUMS"
+  fi
   info "Release packages generated in: $ARTEX_PACKAGE_DIR"
 fi
