@@ -93,8 +93,17 @@ ORDER BY kind, value`, taskID, companyID)
 // consults this set so it cannot demand an approval for a target whose
 // address space the operator already granted.
 func (d *DB) TaskEgressGrants(taskID int64) ([]ScopeEgress, error) {
+	return d.TaskEgressGrantsContext(context.Background(), taskID)
+}
+
+// TaskEgressGrantsContext is TaskEgressGrants honoring ctx cancellation and
+// deadlines.
+func (d *DB) TaskEgressGrantsContext(ctx context.Context, taskID int64) ([]ScopeEgress, error) {
 	if taskID <= 0 {
 		return nil, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	seenDom := map[string]bool{}
 	seenExact := map[string]bool{}
@@ -124,7 +133,7 @@ func (d *DB) TaskEgressGrants(taskID int64) ([]ScopeEgress, error) {
 			out = append(out, ScopeEgress{Kind: kind, Value: value})
 		}
 	}
-	rows, err := d.Query(`SELECT kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(value,''), COALESCE(company_id,0) FROM task_scope WHERE task_id=$1 AND approved_by_operator=true AND COALESCE(expanded,false)=false`, taskID)
+	rows, err := d.QueryContext(ctx, `SELECT kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(value,''), COALESCE(company_id,0) FROM task_scope WHERE task_id=$1 AND approved_by_operator=true AND COALESCE(expanded,false)=false`, taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -168,7 +177,7 @@ func (d *DB) TaskEgressGrants(taskID int64) ([]ScopeEgress, error) {
 	}
 	rows.Close()
 	for _, cid := range companyIDs {
-		entries, err := d.CompanyEgressForTask(taskID, cid)
+		entries, err := d.CompanyEgressForTaskContext(ctx, taskID, cid)
 		if err != nil {
 			return nil, err
 		}
