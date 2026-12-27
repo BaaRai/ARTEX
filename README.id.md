@@ -375,9 +375,16 @@ worker tetap terbatas pada intent yang diklaimnya.
   - Di halaman **Asset Sync**, buka tab **OASM** lalu masukkan URL MCP
     (`http://<host>:6276/api/mcp`) dan key. Jika OASM berjalan di mesin yang sama dengan container
     ARTEX, host-nya adalah `host.docker.internal`, bukan `localhost`. Di Linux,
-    `docker-compose.ghcr.yml` tidak mendefinisikan nama itu: tambahkan
-    `extra_hosts: ["host.docker.internal:host-gateway"]` ke service `artex` di
-    `docker-compose.override.yml`, lalu jalankan
+    `docker-compose.ghcr.yml` tidak mendefinisikan nama itu. Buat `docker-compose.override.yml`
+    di sebelahnya:
+
+    ```yaml
+    services:
+      artex:
+        extra_hosts: ["host.docker.internal:host-gateway"]
+    ```
+
+    lalu jalankan
     `docker compose -f docker-compose.ghcr.yml -f docker-compose.override.yml up -d`;
   - Pilih project atau target lalu sinkronkan. Repository dan host yang dinonaktifkan di OASM
     dilewati. Service tanpa respons HTTP disimpan sebagai `unknown`, karena OASM tidak menyimpan nama
