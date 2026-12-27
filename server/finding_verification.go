@@ -72,7 +72,10 @@ func normalizeEvidenceText(s string) string {
 // returned in place of a failed decode.
 func decodeEvidenceBody(respHead string, body io.Reader, limit int) (out []byte, truncated bool, err error) {
 	coding := ""
-	for line := range strings.SplitSeq(respHead, "\n") {
+	for _, line := range headLines(respHead) {
+		if line == "" {
+			break
+		}
 		name, value, ok := strings.Cut(line, ":")
 		if !ok || !strings.EqualFold(strings.TrimSpace(name), "Content-Encoding") {
 			continue
@@ -515,8 +518,10 @@ func headLines(head string) []string {
 	var out []string
 	for line := range strings.SplitSeq(head, "\n") {
 		text := normalizeEvidenceText(line)
-		if text != "" && len(out) > 0 && out[len(out)-1] != "" && (line[0] == ' ' || line[0] == '\t') {
-			out[len(out)-1] += " " + text
+		if len(out) > 0 && out[len(out)-1] != "" && len(line) > 0 && (line[0] == ' ' || line[0] == '\t') {
+			if text != "" {
+				out[len(out)-1] += " " + text
+			}
 			continue
 		}
 		out = append(out, text)

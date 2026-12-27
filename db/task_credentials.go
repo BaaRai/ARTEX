@@ -131,13 +131,13 @@ func credentialStoredSource(stored, incoming string) string {
 // credentialStoredNote is the note written when an update is allowed.
 // Filling an operator placeholder records the password only. The operator's
 // note stays, so an agent note is not later shown as something the operator wrote.
-// An operator write with a new note replaces it. An empty incoming note does not
-// clear the stored one.
+// An empty note preserves the stored note only when ownership stays the same.
+// A change of source must not attribute the previous source's note to the new one.
 func credentialStoredNote(storedSource, incomingSource, storedNote, incomingNote string) string {
 	if storedSource == TaskCredentialSourceUser && incomingSource != TaskCredentialSourceUser {
 		return storedNote
 	}
-	if incomingNote == "" {
+	if storedSource == incomingSource && incomingNote == "" {
 		return storedNote
 	}
 	return incomingNote

@@ -341,8 +341,8 @@ func TestFindExecChildren(t *testing.T) {
 		{`find . -exec \; -exec ls '\;' \;`, [][]string{{"ls", `'\;'`}}},
 		{`find . -name x`, nil},
 	} {
-		_, rest := unwrapSimpleCommand(wrapperWords(tc.cmd))
-		got := findExecChildren(rest)
+		readings, _ := unwrapReadings(wrapperWords(tc.cmd))
+		got := findExecChildren(readings[0].rest)
 		if len(got) != len(tc.want) {
 			t.Fatalf("findExecChildren(%q) = %v, want %v", tc.cmd, got, tc.want)
 		}

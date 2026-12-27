@@ -337,6 +337,63 @@ func TestCredentialStoredNoteStaysOperator(t *testing.T) {
 	}
 }
 
+func TestCredentialStoredNoteClearsWhenSourceChanges(t *testing.T) {
+	for _, from := range []string{TaskCredentialSourceTarget, TaskCredentialSourceAgent} {
+		for _, to := range []string{TaskCredentialSourceTarget, TaskCredentialSourceAgent, TaskCredentialSourceUser} {
+			if from == to {
+				continue
+			}
+			if got := credentialStoredNote(from, to, "old note", ""); got != "" {
+				t.Errorf("%s to %s kept the previous source's note %q", from, to, got)
+			}
+			if got := credentialStoredNote(from, to, "old note", "new note"); got != "new note" {
+				t.Errorf("%s to %s note = %q, want new note", from, to, got)
+			}
+		}
+	}
+}
+
+func TestTargetCredentialNoteClearedOnOperatorTakeover(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	task, err := d.CreateTask("credential note provenance", "test note provenance", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := d.DeleteTask(task.ID); err != nil {
+			t.Errorf("delete credential test task: %v", err)
+		}
+	}()
+	in := TaskCredentialInput{Domain: "example.test", Username: "user", Password: "test-secret", Source: TaskCredentialSourceTarget, Note: "observed note"}
+	initial, err := d.UpsertTaskCredential(task.ID, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.Note = ""
+	if same, err := d.UpsertTaskCredential(task.ID, in); err != nil || same.Note != initial.Note {
+		t.Fatalf("same-source update lost note: note=%q, err=%v", same.Note, err)
+	}
+	in.Source, in.Password = TaskCredentialSourceUser, ""
+	taken, err := d.UpsertTaskCredential(task.ID, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if taken.ID != initial.ID || taken.Source != TaskCredentialSourceUser || taken.SecretSource != TaskCredentialSourceUser || taken.Password != "" || taken.Note != "" {
+		t.Fatalf("operator takeover did not clear the previous provenance: source=%q, secret source=%q, note=%q", taken.Source, taken.SecretSource, taken.Note)
+	}
+	list, err := d.TaskCredentials(task.ID)
+	if err != nil || len(list) != 1 {
+		t.Fatalf("read persisted credential: count=%d err=%v", len(list), err)
+	}
+	if list[0].ID != initial.ID || list[0].Source != TaskCredentialSourceUser || list[0].SecretSource != TaskCredentialSourceUser || list[0].Note != "" || list[0].Password != "" {
+		t.Fatal("persisted credential retained previous provenance")
+	}
+}
+
 func TestCredentialStoredSourceStaysOperator(t *testing.T) {
 	if got := credentialStoredSource(TaskCredentialSourceUser, TaskCredentialSourceAgent); got != TaskCredentialSourceUser {
 		t.Fatalf("agent fill relabeled the operator row as %q", got)

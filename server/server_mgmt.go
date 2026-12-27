@@ -135,6 +135,12 @@ func (b *bodyLimitWriter) Flush() {
 	}
 }
 
+// FlushError lets http.ResponseController report a failed flush. Without it the
+// controller stops at Flush above, which has no error to return.
+func (b *bodyLimitWriter) FlushError() error {
+	return http.NewResponseController(b.ResponseWriter).Flush()
+}
+
 func (b *bodyLimitWriter) Unwrap() http.ResponseWriter { return b.ResponseWriter }
 
 // limitRequestBody caps a non-multipart body at decodeMaxBytes and passes the
