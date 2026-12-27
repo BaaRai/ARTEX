@@ -119,7 +119,12 @@ func (c emailChannel) Send(ctx context.Context, cfg map[string]any, m Message) (
 		}
 	}
 	if username != "" {
-		if err := client.Auth(emailAuth(client, username, password, host)); err != nil {
+		auth := emailAuth(client, username, password, host)
+		reader := client.Text.R
+		client.Text.R = bufio.NewReader(&smtpAuthReader{source: reader})
+		err := client.Auth(auth)
+		client.Text.R = reader
+		if err != nil {
 			return 0, smtpAuthError(err)
 		}
 	}
@@ -248,24 +253,69 @@ func isSMTPTransportInterrupt(err error) bool {
 	return errors.As(err, &ne)
 }
 
+// smtpAuthReader keeps net/smtp in charge of the AUTH exchange, but only
+// exposes complete lines. ReadLine would otherwise accept a partial 535 on
+// EOF or timeout. Return one line at a time so any read-ahead stays in source.
+type smtpAuthReader struct {
+	source  *bufio.Reader
+	pending string
+	code    int
+}
+
+func (r *smtpAuthReader) Read(p []byte) (int, error) {
+	if r.pending == "" {
+		line, err := r.source.ReadString('\n')
+		if err != nil {
+			return 0, err
+		}
+		if !strings.HasSuffix(line, "\r\n") {
+			return 0, textproto.ProtocolError("unterminated SMTP AUTH reply")
+		}
+		code, more, _, err := parseSMTPCodeLine(strings.TrimSuffix(line, "\r\n"), 0)
+		if err != nil {
+			return 0, err
+		}
+		if r.code != 0 && code != r.code {
+			return 0, textproto.ProtocolError("inconsistent SMTP AUTH reply codes")
+		}
+		r.code = 0
+		if more {
+			r.code = code
+		}
+		// net/textproto expects a space even when the reply has no text.
+		if len(line) == len("535\r\n") {
+			line = line[:3] + " \r\n"
+		}
+		r.pending = line
+	}
+	n := copy(p, r.pending)
+	r.pending = r.pending[n:]
+	return n, nil
+}
+
 // smtpAuthError distinguishes permanent credential/configuration rejections from
 // transient transport interruptions, timeouts, and 4xx temporary server errors.
 func smtpAuthError(err error) error {
+	failure := fmt.Errorf("SMTP authentication failed: %w", err)
+	var reply *textproto.Error
+	if errors.As(err, &reply) {
+		if reply.Code >= 500 && reply.Code < 600 {
+			return Permanent(failure)
+		}
+		return failure
+	}
 	// Both PLAIN and LOGIN refuse to send credentials over an unencrypted
 	// connection (unless the target is localhost). That is **correct** security
 	// behavior and must not be bypassed, but the reason needs to be spelled out
 	// — otherwise the user just sees "unencrypted connection" with no idea what
 	// to do.
-	if strings.Contains(err.Error(), "unencrypted connection") {
+	if err.Error() == "unencrypted connection" {
 		return Permanent(fmt.Errorf("refusing to send credentials: the connection is not encrypted. Enable TLS, or use port 465 (implicit TLS), or tick the \"Enable TLS\" checkbox (%w)", err))
 	}
-	if strings.Contains(err.Error(), "wrong host name") {
-		return Permanent(fmt.Errorf("SMTP authentication failed: %w", err))
+	if err.Error() == "wrong host name" {
+		return Permanent(failure)
 	}
-	if code := smtpReplyCode(err.Error()); code >= 500 && code < 600 {
-		return Permanent(fmt.Errorf("SMTP authentication failed: %w", err))
-	}
-	return fmt.Errorf("SMTP authentication failed: %w", err)
+	return failure
 }
 
 // emailAuth picks the mechanism for a username and password: PLAIN, or LOGIN

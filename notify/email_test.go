@@ -41,6 +41,8 @@ type fakeSMTP struct {
 	loginOnly bool
 	// authReply overrides the reply to AUTH when non-empty; use "<close>" to drop the connection mid-AUTH.
 	authReply string
+	// authRawReply writes an exact reply and closes the connection.
+	authRawReply string
 	// dataRawReply writes exact raw bytes (without appending CRLF) as the reply after DATA when non-empty.
 	dataRawReply string
 	// holdAfterDataRaw blocks after writing dataRawReply until released (for deadline-expiry tests).
@@ -143,6 +145,10 @@ func (f *fakeSMTP) serve() {
 		case f.loginOnly && strings.HasPrefix(line, "AUTH"):
 			w("504 5.7.4 Unrecognized authentication type")
 		case strings.HasPrefix(line, "AUTH"):
+			if f.authRawReply != "" {
+				_, _ = conn.Write([]byte(f.authRawReply))
+				return
+			}
 			if f.authReply == "<close>" {
 				return
 			}
@@ -431,6 +437,35 @@ func TestMultilineSMTPResponseCodes(t *testing.T) {
 }
 
 func TestEmailSendAuthInterruptAndTimeoutRetryable(t *testing.T) {
+	for _, tc := range []struct {
+		name, reply string
+		permanent   bool
+	}{
+		{"temporary encryption error", "454 4.7.0 unencrypted connection\r\n", false},
+		{"temporary host error", "454 4.7.0 wrong host name\r\n", false},
+		{"truncated rejection", "535 5.7.8 rejected", false},
+		{"bare LF rejection", "535 5.7.8 rejected\n", false},
+		{"truncated multiline rejection", "535-rejected\r\n535 details", false},
+		{"mixed reply codes", "535-rejected\r\n454-busy\r\n535 details\r\n", false},
+		{"complete multiline rejection", "535-rejected\r\n535 details\r\n", true},
+		{"complete code without text", "535\r\n", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			f := &fakeSMTP{ln: ln, advertiseAuth: true, authRawReply: tc.reply}
+			go f.serve()
+			cfg := emailCfg(t, f, map[string]any{"username": "artex", "password": "pw"})
+			kept, err := (emailChannel{}).Send(t.Context(), cfg, singleMsg())
+			if !f.sawCommand("AUTH PLAIN") || kept != 0 || err == nil || IsPermanent(err) != tc.permanent {
+				t.Fatalf("want permanent=%v, got kept=%d err=%v (permanent=%v)", tc.permanent, kept, err, IsPermanent(err))
+			}
+		})
+	}
+
 	for _, tc := range []struct {
 		mechanism, wantCommand string
 	}{
