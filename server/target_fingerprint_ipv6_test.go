@@ -8,8 +8,10 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Autumn-27/artex/db"
@@ -71,6 +73,89 @@ func TestFingerprintErrorLogDropsCredentials(t *testing.T) {
 		if got := buf.String(); strings.Contains(got, "pw") || strings.Count(got, want) != 3 {
 			t.Errorf("log for %q = %q, want %q three times", in, got, want)
 		}
+	}
+}
+
+// A secret in the query of the goal URL stays out of the log line, in the URL
+// and in the error that repeats it.
+func TestFingerprintErrorLogDropsQuerySecrets(t *testing.T) {
+	const secret = "s3cr3tValue0123456789"
+	for _, in := range []string{
+		"https://app.example.com/cb?access_token=" + secret,
+		"https://user:pw@app.example.com/cb?page=2&api_key=" + secret + "&lang=en",
+		"https://app.example.com/cb?password=" + secret + "#top",
+	} {
+		sink, _ := captureLogSink(t)
+		logFingerprintError("7", in, &url.Error{Op: "Get", URL: in, Err: fmt.Errorf("gated: the URL %s matches the rule %q", in, in)})
+		got := sinkText(sink)
+		if strings.Contains(got, secret) || strings.Contains(got, "user:pw") || strings.Count(got, "[REDACTED]") != 4 {
+			t.Errorf("log for %q = %q, want the secret redacted four times", in, got)
+		}
+		if strings.Count(got, "https://app.example.com/cb?") != 4 || !strings.Contains(got, "task 7 ") {
+			t.Errorf("log for %q = %q, want the task and the rest of the URL", in, got)
+		}
+	}
+}
+
+// The request carries the secret of the goal URL; the stored fact and the
+// activity do not.
+func TestFingerprintRecordDropsQuerySecrets(t *testing.T) {
+	g := newGateServer(t)
+	const secret = "s3cr3tValue0123456789"
+	var sent atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("access_token") == secret {
+			sent.Add(1)
+		}
+		switch r.URL.Path {
+		case "/start":
+			http.Redirect(w, r, "/home?"+r.URL.RawQuery, http.StatusFound)
+		case "/home":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"self": "http://%s%s"}`, r.Host, r.URL.RequestURI())
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	goal := srv.URL + "/start?page=2&access_token=" + secret
+	task := g.newTask(t, db.TaskCreateOptions{})
+	task.Goal = "Capture the flag on the console at " + goal
+
+	fp, factID, err := g.s.FingerprintTarget(t.Context(), task, goal)
+	if err != nil || fp == nil || factID == 0 {
+		t.Fatalf("fp=%+v fact=%d err=%v", fp, factID, err)
+	}
+	if sent.Load() != 2 || len(fp.Warnings) == 0 || len(fp.Redirects) != 1 || len(fp.Links) != 1 {
+		t.Fatalf("secret sent %d times, fp=%+v; want the page, its redirect, a warning and a link", sent.Load(), fp)
+	}
+	if want := srv.URL + "/start?page=2&access_token=[REDACTED]"; fp.URL != want {
+		t.Errorf("URL = %q, want %q", fp.URL, want)
+	}
+	node, err := task.Store.GetNode(factID)
+	if err != nil || node == nil {
+		t.Fatalf("fact: %+v, %v", node, err)
+	}
+	if strings.Contains(string(node.Payload), secret) {
+		t.Errorf("fact holds the secret: %s", node.Payload)
+	}
+	acts, _, err := task.Store.ActivityList(nil, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, a := range acts {
+		found = found || strings.HasPrefix(a.Summary, "Target fingerprint warning: ")
+		detail, err := task.Store.ActivityDetail(a.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(a.Summary+detail, secret) {
+			t.Errorf("activity holds the secret: %q %q", a.Summary, detail)
+		}
+	}
+	if !found {
+		t.Errorf("no fingerprint warning in %+v", acts)
 	}
 }
 

@@ -21,6 +21,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sandbox"
+	"github.com/Autumn-27/artex/sourceintel"
 	"github.com/Autumn-27/artex/traffic"
 	"golang.org/x/net/html"
 )
@@ -487,12 +488,19 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 			break
 		}
 	}
+	// The record is stored and shown to agents, so its URLs hold no secrets.
+	recordURL := redactURLSecrets(sanitizedURL)
+	for _, urls := range [][]string{redirects, links} {
+		for i := range urls {
+			urls[i] = redactURLSecrets(urls[i])
+		}
+	}
 	var warnings []string
 	if isJSON && fingerprintCTFConsoleRe.MatchString(goalLower) {
 		if len(probeExists) == 4 && !anyConsolePath { // none was left out
-			warnings = append(warnings, fmt.Sprintf("root %s returned JSON (%d) and /login, /signup, /app, /docs are all missing: possible secondary/service vhost; verify the main instance URL", sanitizedURL, resp.StatusCode))
+			warnings = append(warnings, fmt.Sprintf("root %s returned JSON (%d) and /login, /signup, /app, /docs are all missing: possible secondary/service vhost; verify the main instance URL", recordURL, resp.StatusCode))
 		} else if strings.Contains(goalLower, "console") {
-			warnings = append(warnings, fmt.Sprintf("root %s returned JSON (%d) while the task goal mentions console — verify whether the web console is on another host or path", sanitizedURL, resp.StatusCode))
+			warnings = append(warnings, fmt.Sprintf("root %s returned JSON (%d) while the task goal mentions console — verify whether the web console is on another host or path", recordURL, resp.StatusCode))
 		}
 	}
 	if canonicalHost != "" {
@@ -500,8 +508,8 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 	}
 
 	fp := &TargetFingerprint{
-		URL:           sanitizedURL,
-		FinalURL:      finalURL,
+		URL:           recordURL,
+		FinalURL:      redactURLSecrets(finalURL),
 		Status:        resp.StatusCode,
 		ContentType:   ct,
 		Title:         title,
@@ -520,7 +528,7 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 			probePaths["/login"], probePaths["/signup"], probePaths["/app"], probePaths["/docs"])
 	}
 	summary := fmt.Sprintf("Target fingerprint %s: HTTP %d (%s), title=%q, server=%q, %s",
-		sanitizedURL, fp.Status, fp.ContentType, fp.Title, fp.Server, probeDesc)
+		fp.URL, fp.Status, fp.ContentType, fp.Title, fp.Server, probeDesc)
 	if len(warnings) > 0 {
 		summary += "; WARNING: " + strings.Join(warnings, " | ")
 	}
@@ -768,10 +776,16 @@ func probeHeadThenGet(ctx context.Context, client *http.Client, target string, p
 	return respGet.StatusCode
 }
 
+// redactURLSecrets removes the userinfo of the URLs in s and redacts secrets
+// such as a token in a query.
+func redactURLSecrets(s string) string {
+	return sourceintel.RedactSecrets(urlUserinfoRe.ReplaceAllString(s, "$1"))
+}
+
 // logFingerprintError logs a failed fingerprint without the credentials of its
 // URLs: a target gate denial repeats the goal URL in the error.
 func logFingerprintError(taskID, goalURL string, err error) {
-	log.Print(urlUserinfoRe.ReplaceAllString(fmt.Sprintf("[fingerprint] task %s (%q): %v", taskID, goalURL, err), "$1"))
+	log.Print(redactURLSecrets(fmt.Sprintf("[fingerprint] task %s (%q): %v", taskID, goalURL, err)))
 }
 
 func (s *Server) fingerprintTaskAsync(t *Task, urlStr string) {
