@@ -1137,3 +1137,65 @@ func (p *EgressPolicy) CheckURL(ctx context.Context, rawURL string) error {
 	}
 	return nil
 }
+
+// CheckURLPinned validates rawURL together with the concrete IP address
+// already selected/dialed for that destination against the current policy,
+// without relying on a fresh DNS lookup that could return a different address.
+func (p *EgressPolicy) CheckURLPinned(ctx context.Context, rawURL string, pinned netip.Addr) error {
+	if p.Reload != nil {
+		current, err := p.current(ctx)
+		if err != nil {
+			return err
+		}
+		return current.CheckURLPinned(ctx, rawURL, pinned)
+	}
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return deniedf("empty URL")
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return fmt.Errorf("%w: %w", deniedf("invalid URL %q", rawURL), err)
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	switch scheme {
+	case "http", "https", "ws", "wss":
+	default:
+		return deniedf("scheme %q is not allowed in sandbox mode", scheme)
+	}
+	host := strings.TrimSpace(u.Hostname())
+	if host == "" {
+		return deniedf("URL %q has no host", rawURL)
+	}
+	if !pinned.IsValid() || pinned.Zone() != "" {
+		return deniedf("invalid pinned IP %q", pinned)
+	}
+	addr := pinned.Unmap()
+	if managementnet.Contains(addr) {
+		return errManagementNetwork
+	}
+	if r, hit := p.deniedAddr(addr); hit {
+		return deniedf("IP %s is %s", addr, denyReason(r))
+	}
+	if hostAddr, err := netip.ParseAddr(host); err == nil {
+		hostAddr = hostAddr.Unmap()
+		if addr != hostAddr {
+			return deniedf("pinned IP %s does not match URL host %s", addr, hostAddr)
+		}
+		if !p.ipInScopeCIDR(addr) {
+			return deniedf("IP %s is not in task scope CIDRs%s", addr, egressScopeHint)
+		}
+		return nil
+	}
+	if r, hit := p.deniedDomain(host); hit {
+		return deniedf("domain %q is %s", host, denyReason(r))
+	}
+	if !p.domainAllowed(host) {
+		return deniedf("domain %q is not in task scope%s", host, egressScopeHint)
+	}
+	allowedByScope := p.ipInScopeCIDR(addr)
+	if !allowedByScope && (needsScopeCIDR(addr) || p.inNever(addr)) {
+		return deniedf("%q pinned to disallowed/private/non-public address %s", host, addr)
+	}
+	return nil
+}

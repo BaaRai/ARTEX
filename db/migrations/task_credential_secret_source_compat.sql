@@ -1,4 +1,5 @@
--- Migration 0052: binaries that predate secret_source still write task
+-- depends-on: task_credential_target_source
+-- Migration: binaries that predate secret_source still write task
 -- credentials after this schema is installed. Their INSERT/UPDATE omits the
 -- column, so derive it from the writer they do send. This also repairs a
 -- source transition made by such a writer during the upgrade overlap.

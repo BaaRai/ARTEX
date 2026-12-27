@@ -8,11 +8,13 @@ import (
 // endedIntents lists the finished intents (done, exhausted, blocked) that say something
 // about the approach, with what they gained; StalledIntents has the rules. Parameters:
 // exploration, intent about to run, IntentBlockedLLMQuota, FactSubtypeAutoCheckpoint.
+// The nodes are joined by id only: with the exploration as a second condition PostgreSQL
+// reads every node of the task for each intent while its statistics do not know the task.
 const endedIntents = `WITH ended AS (
   SELECT id, completed_at AS ended_at, state='exhausted' AND COALESCE((
     SELECT n.payload->>'subtype'=$4 AND n.payload->>'checkpoint' LIKE 'Stopped: ` + StopTaskEnding + `%'
     FROM exploration_edges e
-    JOIN exploration_nodes n ON n.id=e.dst_id AND n.exploration_id=e.exploration_id
+    JOIN exploration_nodes n ON n.id=e.dst_id
     WHERE e.exploration_id=$1 AND e.src_id=i.id AND e.rel='yields' AND n.kind='fact' AND n.state='confirmed'
       AND n.payload->>'checkpoint'<>''
     ORDER BY n.id DESC LIMIT 1
@@ -21,7 +23,7 @@ const endedIntents = `WITH ended AS (
     AND state IN ('done','exhausted','blocked') AND COALESCE(blocked_reason,'')<>$3
   UNION ALL
   SELECT $2::bigint, max(n.created_at), false FROM exploration_edges e
-  JOIN exploration_nodes n ON n.id=e.dst_id AND n.exploration_id=e.exploration_id
+  JOIN exploration_nodes n ON n.id=e.dst_id
   WHERE e.exploration_id=$1 AND e.src_id=$2 AND e.rel='yields' AND n.kind='fact' AND n.state='confirmed'
     AND n.payload->>'subtype'=$4
     AND n.payload->>'checkpoint' NOT LIKE 'Stopped: ` + StopByPlanner + `%'
@@ -31,7 +33,7 @@ const endedIntents = `WITH ended AS (
 ), scored AS (
   SELECT id, ended_at, cut, EXISTS (
     SELECT 1 FROM exploration_edges e
-    JOIN exploration_nodes n ON n.id=e.dst_id AND n.exploration_id=e.exploration_id
+    JOIN exploration_nodes n ON n.id=e.dst_id
     WHERE e.exploration_id=$1 AND e.src_id=ended.id AND e.rel='yields' AND ` + intentGain + `
   ) AS gain FROM ended
 )
