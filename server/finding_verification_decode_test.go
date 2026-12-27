@@ -91,6 +91,32 @@ func TestDecodeEvidenceBodyGzipQuoteFound(t *testing.T) {
 	}
 }
 
+func TestDecodeEvidenceBodyFoldedContentEncoding(t *testing.T) {
+	body := []byte(strings.Repeat(decodeHTML, 20))
+	raw := gzipBody(t, body)
+
+	out, truncated, err := decodeEvidenceBody(
+		"HTTP/1.1 200 OK\r\nContent-Encoding:\r\n gzip\r\n",
+		bytes.NewReader(raw),
+		verificationReadCap,
+	)
+	if err != nil || truncated || !bytes.Equal(out, body) {
+		t.Fatalf("folded gzip: len=%d truncated=%v err=%v, want %d decoded bytes", len(out), truncated, err, len(body))
+	}
+
+	for name, head := range map[string]string{
+		"folded unknown": "HTTP/1.1 200 OK\r\nContent-Encoding:\r\n zstd\r\n",
+		"folded stacked": "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Encoding:\r\n br\r\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			out, _, err := decodeEvidenceBody(head, bytes.NewReader(raw), verificationReadCap)
+			if err == nil || !strings.Contains(err.Error(), "unsupported content-encoding") || out != nil {
+				t.Fatalf("head %q: out=%d bytes err=%v, want unsupported content-encoding", head, len(out), err)
+			}
+		})
+	}
+}
+
 func TestDecodeEvidenceBodyTruncatedGzipFails(t *testing.T) {
 	raw := gzipBody(t, []byte(strings.Repeat(decodeHTML, 50)))
 	for _, cut := range []int{5, len(raw) / 2, len(raw) - 1} {
