@@ -105,10 +105,10 @@ func (s *Server) wireTaskLessons(t *Task, wk *agent.Worker, pl *agent.Planner) {
 	// repeating one. Applied after outcome ranking so the best lesson per cue is
 	// the one kept.
 	lessons = db.DiversifyLessons(lessons, rsiLessonsPerCue())
-	block, ids := db.RenderLessons(lessons, 1800)
-	if block == "" {
+	if len(lessons) == 0 {
 		return
 	}
+	block, _ := db.RenderLessons(lessons, 1800)
 	// Lift experiment: in inject mode, deterministically hold a configured
 	// fraction of tasks out of injection — they are logged as shadow instead,
 	// so rsi/lift can later compare the injected and held-out arms' outcomes.
@@ -119,8 +119,10 @@ func (s *Server) wireTaskLessons(t *Task, wk *agent.Worker, pl *agent.Planner) {
 		effMode = "shadow"
 	}
 	if effMode == "inject" {
-		wk.SetLessonsBlock(block)
-		pl.SetLessonsBlock(block)
+		if block != "" {
+			wk.SetLessonsBlock(block)
+			pl.SetLessonsBlock(block)
+		}
 		// Structured path alongside the prose block (same inject gate): the planner
 		// reads the lessons' kind+cue in code to deprioritize candidate intents a
 		// prior lesson warns against and boost recommended ones. Built from the full
@@ -128,7 +130,21 @@ func (s *Server) wireTaskLessons(t *Task, wk *agent.Worker, pl *agent.Planner) {
 		// block for length still steers intent ranking.
 		pl.SetLessonSignal(agent.NewLessonSignal(lessons))
 	}
-	if err := s.m.PG().LogLessonUsage(context.Background(), taskID, ids, effMode); err != nil {
+	// Log every selected lesson that influenced the task — the full post-diversify
+	// selection, not only the lessons that fit the rendered prose block. The
+	// structured signal (SetLessonSignal) steers intent ranking from the FULL
+	// selection, so a lesson trimmed from the block for length still affects the
+	// task; logging only the rendered subset left those signal-only lessons out of
+	// rsi_lesson_usage entirely, so the outcome loop (LessonOutcomeScores →
+	// OrderLessonsByOutcome) could never score or retire them. Logging the full
+	// selection in both modes also keeps the inject and held-out (shadow) arms'
+	// usage sets comparable for the lift experiment, and records usage even when a
+	// non-empty selection renders to an empty block.
+	usageIDs := make([]int64, len(lessons))
+	for i, l := range lessons {
+		usageIDs[i] = l.ID
+	}
+	if err := s.m.PG().LogLessonUsage(context.Background(), taskID, usageIDs, effMode); err != nil {
 		log.Printf("[rsi] lesson usage log failed for task %s: %v", t.ID, err)
 	}
 }

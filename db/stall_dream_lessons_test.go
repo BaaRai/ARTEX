@@ -179,3 +179,95 @@ func TestDreamerProposalEmitsLessonCandidate(t *testing.T) {
 		t.Fatalf("dream lesson status=%q, want %q", status, "candidate")
 	}
 }
+
+// TestSpeculativeCandidatesHeldFromInjectionButHumanVisible encodes the
+// deliberate dream-provenance invariant. A lesson grounded on an OBSERVED
+// outcome (finding/retest) is auto-injectable; a purely speculative stall/dream
+// candidate — whose only live evidence is a stall or dream row — is held out of
+// injection yet stays visible to the ungated operator read. This is intentional:
+// speculative candidates must not steer the planner/worker until a real outcome
+// backs them, and their fixed cue means a finding/retest can never attach
+// observed evidence to the same lesson row. A future "promote on corroboration"
+// feature would add observed evidence via explicit provenance linkage, not by
+// loosening this gate — which this test guards against.
+func TestSpeculativeCandidatesHeldFromInjectionButHumanVisible(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { d.Close() })
+	stamp := time.Now().UnixNano()
+
+	task, err := d.CreateTask(fmt.Sprintf("spec-%d", stamp), "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.DeleteTask(task.ID) })
+
+	// Observed, injectable control: a finding-grounded caution lesson.
+	observedCue := fmt.Sprintf("observed-%d", stamp)
+	var findingID int64
+	if err := d.QueryRow(`INSERT INTO findings(task_id,vulnclass,name,summary,severity,status)
+		VALUES ($1,$2,'n','s','high','confirmed') RETURNING id`, task.ID, observedCue).Scan(&findingID); err != nil {
+		t.Fatalf("insert finding: %v", err)
+	}
+	var observedLesson int64
+	if err := d.QueryRow(`INSERT INTO rsi_lessons(dedupe_key,kind,cue,action,category_id,company_id)
+		VALUES ($1,'caution',$2,'act',NULL,NULL) RETURNING id`,
+		fmt.Sprintf("obs-k-%d", stamp), observedCue).Scan(&observedLesson); err != nil {
+		t.Fatalf("insert observed lesson: %v", err)
+	}
+	if _, err := d.Exec(`INSERT INTO rsi_lesson_evidence(lesson_id,source_kind,source_id,detail,grounded_evidence_version)
+		VALUES ($1,'finding',$2,'',0)`, observedLesson, findingID); err != nil {
+		t.Fatalf("insert finding evidence: %v", err)
+	}
+
+	// Speculative subject: a stall-only caution candidate (source_kind=stall).
+	stallCue := fmt.Sprintf("stall-%d", stamp)
+	var stallLesson int64
+	if err := d.QueryRow(`INSERT INTO rsi_lessons(dedupe_key,kind,cue,action,category_id,company_id)
+		VALUES ($1,'caution',$2,'act',NULL,NULL) RETURNING id`,
+		fmt.Sprintf("stall-k-%d", stamp), stallCue).Scan(&stallLesson); err != nil {
+		t.Fatalf("insert stall lesson: %v", err)
+	}
+	if _, err := d.Exec(`INSERT INTO rsi_lesson_evidence(lesson_id,source_kind,source_id,detail,grounded_evidence_version)
+		VALUES ($1,'stall',$2,'state=stalled',0)`, stallLesson, task.ExplorationID); err != nil {
+		t.Fatalf("insert stall evidence: %v", err)
+	}
+	t.Cleanup(func() {
+		cleanupExec(t, d, `DELETE FROM rsi_lessons WHERE id IN ($1,$2)`, observedLesson, stallLesson)
+	})
+
+	hasCue := func(ls []Lesson, cue string) bool {
+		for _, l := range ls {
+			if l.Cue == cue {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Injection (gated): observed lesson in, speculative held out.
+	inj, err := d.TaskLessonsForInjection(context.Background(), task.ID, 50)
+	if err != nil {
+		t.Fatalf("TaskLessonsForInjection: %v", err)
+	}
+	if !hasCue(inj, observedCue) {
+		t.Fatalf("observed finding-grounded lesson %q was not injectable; the gate rejects too much", observedCue)
+	}
+	if hasCue(inj, stallCue) {
+		t.Fatalf("speculative stall-only candidate %q was auto-injected; it must be held out", stallCue)
+	}
+
+	// Operator read (ungated): both visible to a human.
+	all, err := d.TaskLessons(context.Background(), task.ID, 50)
+	if err != nil {
+		t.Fatalf("TaskLessons: %v", err)
+	}
+	if !hasCue(all, observedCue) {
+		t.Fatalf("observed lesson %q missing from operator read", observedCue)
+	}
+	if !hasCue(all, stallCue) {
+		t.Fatalf("speculative candidate %q missing from operator read; it must stay human-visible", stallCue)
+	}
+}

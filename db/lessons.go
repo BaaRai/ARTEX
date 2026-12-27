@@ -573,11 +573,21 @@ func (d *DB) taskLessons(ctx context.Context, taskID int64, limit int, injectabl
 		                )
 		          )
 		      ))
-		  -- Dream-provenance gating: inject a lesson only once a real pentest
-		  -- outcome corroborates it. stall/dream candidates (planner stalls and
-		  -- Dreamer proposals) are recorded but held out of injection until a
-		  -- finding or retest also grounds the same lesson. Observed = finding or
-		  -- retest; speculative = stall or dream.
+		  -- Dream-provenance gating: a lesson is auto-injected only when it carries
+		  -- at least one OBSERVED (finding or retest) evidence row. Observed =
+		  -- finding or retest; speculative = stall or dream.
+		  --
+		  -- Purely speculative candidates (planner stalls and Dreamer proposals) are
+		  -- deliberately NEVER auto-injected: they are emitted under their own fixed
+		  -- cue ('planner stall' / 'dreamer proposal'), so their dedupe identity is
+		  -- disjoint from any finding/retest-extracted lesson (whose cue is the
+		  -- finding's vulnclass) and no observed evidence ever attaches to the same
+		  -- lesson row. They are still recorded and surfaced to humans through the
+		  -- UNGATED operator read (TaskLessons / GET /api/tasks/{id}/lessons), which
+		  -- does not apply this gate. Promoting a speculative candidate into
+		  -- injection on a corroborating outcome would require explicit provenance
+		  -- linkage (stall/dream -> the finding it predicted); that is a feature,
+		  -- not wired here, and must not be approximated by loosening this gate.
 		  AND (NOT $5::bool OR EXISTS (
 		        SELECT 1 FROM rsi_lesson_evidence e
 		        WHERE e.lesson_id=l.id AND e.withdrawn_at IS NULL
@@ -813,8 +823,11 @@ func syncLessonsForFindingsTx(ctx context.Context, tx *sql.Tx, findingIDs []int6
 // RenderLessons builds the prompt block. The text is data, not instructions:
 // lesson fields come from task evidence and can contain target-controlled
 // strings, so they are flattened to one line and length-capped here.
-// renderedIDs are the lessons that actually fit in the block; callers that log
-// usage should record these, not the full selection.
+// renderedIDs are the lessons that actually fit in the block. NOTE: a caller
+// that also applies the structured lesson signal (SetLessonSignal), which is
+// built from the full selection, must log usage for the FULL selection, not
+// just renderedIDs — a lesson trimmed from the prose block still steers intent
+// ranking through the signal and so must still be recorded as used.
 func RenderLessons(lessons []Lesson, maxChars int) (block string, renderedIDs []int64) {
 	if len(lessons) == 0 {
 		return "", nil
