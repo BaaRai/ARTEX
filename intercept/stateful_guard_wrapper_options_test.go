@@ -9,7 +9,7 @@ import (
 )
 
 // TestStatefulGuardWrapperOptions pins the mutation lease for HTTP clients
-// behind a command wrapper. unwrapSimpleCommand kept its own, shorter option
+// behind a command wrapper. The unwrapper kept its own, shorter option
 // lists, so a wrapper or option missing there hid the client and the request
 // was classified read-only.
 func TestStatefulGuardWrapperOptions(t *testing.T) {
@@ -58,6 +58,15 @@ func TestStatefulGuardWrapperOptions(t *testing.T) {
 		{"expanded_method_and_path", `http $METHOD https://target.lab.local/api/$ID`, true},
 		{"xargs_bare_eof", `xargs --eof curl -d a=1 https://target.lab.local/api`, true},
 		{"xargs_bare_max_lines", `xargs --max-lines curl -d a=1 https://target.lab.local/api`, true},
+		{"unknown_option_takes_value", `sudo --unknown val ` + post, true},
+		{"unknown_short_option_takes_value", `stdbuf -z 0 curl -d a=1 https://target.lab.local/api`, true},
+		{"unknown_option_before_shell", `sudo --unknown val sh -c '` + post + `'`, true},
+		{"unknown_option_after_assignment", `sudo A=1 --unknown val ` + post, true},
+		{"unknown_option_nested_wrappers", `sudo --unknown val nice --other val ` + post, true},
+		{"unknown_option_find_child", `find . -exec sudo --unknown val curl -d a=1 https://target.lab.local/api \;`, true},
+		{"unknown_option_python_argv", `python3 -c 'import subprocess; subprocess.run(["sudo", "--unknown", "val", "curl", "-X", "POST", "https://target.lab.local/api"])'`, true},
+		{"unknown_option_adb_shell", `adb shell sudo --unknown val ` + post, true},
+		{"too_many_readings", `sudo ` + strings.Repeat(`--unknown val `, 9) + post, true},
 		{"env_unset_named_S", `env -u S ` + post, true},
 
 		{"nested_shell", `sh -c 'sudo --user root ` + post + `'`, true},
@@ -76,6 +85,8 @@ func TestStatefulGuardWrapperOptions(t *testing.T) {
 
 		// Reads stay reads, and an option's value is not the command.
 		{"sudo_long_user_get", `sudo --user root curl https://target.lab.local/api`, false},
+		{"unknown_option_get", `sudo --unknown val curl https://target.lab.local/api`, false},
+		{"unknown_option_adb_shell_get", `adb shell sudo --unknown val curl https://target.lab.local/api`, false},
 		{"setsid_get", `setsid curl https://target.lab.local/api`, false},
 		{"env_split_string_get", `env -S "curl https://target.lab.local/api"`, false},
 		{"env_help_before_split_string", `env --help -S "` + post + `"`, false},
@@ -84,6 +95,7 @@ func TestStatefulGuardWrapperOptions(t *testing.T) {
 		{"env_split_string_expanded_query", `env -S 'http https://target.lab.local/api q==${TERM}'`, false},
 		{"expanded_url_with_header", `BASE=https://target.lab.local/api; http $BASE Accept:text/html`, false},
 		{"expanded_url_with_query", `BASE=https://target.lab.local/api; http $BASE q==1`, false},
+		{"expanded_url_with_slash_in_query_name", `BASE=https://target.lab.local/api; http $BASE filter/name==1`, false},
 		{"expanded_method_offline", `http --offline $METHOD https://preview.lab.local; http https://target.lab.local/api`, false},
 		{"env_split_string_echo", `env -S "echo ` + post + `"`, false},
 		{"sudo_echo", `sudo --user root echo ` + post, false},
@@ -130,6 +142,10 @@ func TestStatefulGuardSplitStringAssignments(t *testing.T) {
 		`env -S 'PREVIEW=https://preview.lab.local TARGET=https://target.lab.local/api ` + payload + `'`,
 		`env PREVIEW=https://preview.lab.local env -S 'TARGET=https://target.lab.local/api ` + payload + `'`,
 		`env TARGET=https://target.lab.local/api env -S 'PREVIEW=https://preview.lab.local ` + payload + `'`,
+		`env --argv0=https://target.lab.local/api -S 'sh -c "http --offline https://preview.lab.local; curl -X POST \$0"'`,
+		`env --argv0 https://target.lab.local/api -S 'sh -c "http --offline https://preview.lab.local; curl -X POST \$0"'`,
+		`env -S $'-i URL=https://target.lab.local/api sh -c "http --offline \\$URL; env -S \'http POST \\${URL}\'"'`,
+		`http --offline https://preview.lab.local; sudo --unknown val ` + `curl -X POST https://target.lab.local/api`,
 	} {
 		input, err := json.Marshal(map[string]string{"command": cmd})
 		if err != nil {
