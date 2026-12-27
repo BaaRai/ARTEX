@@ -1009,8 +1009,13 @@ func (r *branchSQLRows) Next(dest []driver.Value) error {
 }
 
 func TestBranchReportedTracksProofAttributionEdges(t *testing.T) {
+	if explorationGraphMutationLockClass == taskScopeTurboLockClass {
+		t.Fatalf("explorationGraphMutationLockClass collides with taskScopeTurboLockClass (%#x)", explorationGraphMutationLockClass)
+	}
+
 	t.Run("newly inserted edge records branch_reported_findings", func(t *testing.T) {
 		d, st := openBranchSQLDB(t, []branchSQLStep{
+			{match: "pg_advisory_xact_lock", affected: 1},
 			{match: "FOR NO KEY UPDATE OF i", cols: []string{"node_id"}, rows: [][]driver.Value{{int64(200)}}},
 			{match: "INSERT INTO exploration_edges", affected: 1},
 			{match: "branch_reported_findings", affected: 1},
@@ -1023,13 +1028,17 @@ func TestBranchReportedTracksProofAttributionEdges(t *testing.T) {
 		if st.pos != len(st.steps) {
 			t.Fatalf("executed %d steps, want %d", st.pos, len(st.steps))
 		}
-		if got := st.args[2]; !reflect.DeepEqual(got, []any{int64(1), int64(100), int64(200)}) {
+		if got := st.args[0]; !reflect.DeepEqual(got, []any{explorationGraphMutationLockClass, int64(1)}) {
+			t.Fatalf("advisory lock args = %v, want [%d 1]", got, explorationGraphMutationLockClass)
+		}
+		if got := st.args[3]; !reflect.DeepEqual(got, []any{int64(1), int64(100), int64(200)}) {
 			t.Fatalf("payload update args = %v, want [1 100 200]", got)
 		}
 	})
 
 	t.Run("existing creation edge refreshes timestamp without marking branch_reported_findings", func(t *testing.T) {
 		d, st := openBranchSQLDB(t, []branchSQLStep{
+			{match: "pg_advisory_xact_lock", affected: 1},
 			{match: "FOR NO KEY UPDATE OF i", cols: []string{"node_id"}, rows: [][]driver.Value{{int64(201)}}},
 			{match: "INSERT INTO exploration_edges", affected: 0},
 			{match: "UPDATE exploration_edges SET created_at=now()", affected: 1},
@@ -1049,8 +1058,26 @@ func TestBranchReportedTracksProofAttributionEdges(t *testing.T) {
 		}
 	})
 
-	t.Run("CancelIntent reads nodes and edges in one snapshot and preserves higher-ID re-reported finding", func(t *testing.T) {
+	t.Run("deleted finding after advisory lock returns false without writing edge or marker", func(t *testing.T) {
 		d, st := openBranchSQLDB(t, []branchSQLStep{
+			{match: "pg_advisory_xact_lock", affected: 1},
+			{match: "FOR NO KEY UPDATE OF i", cols: []string{"node_id"}},
+		})
+		ok, err := d.Exploration(1).BranchReported(t.Context(), 100, 57, "Impact check: ")
+		if err != nil || ok {
+			t.Fatalf("BranchReported = %v, %v; want false, nil", ok, err)
+		}
+		if st.pos != len(st.steps) {
+			t.Fatalf("executed %d steps, want %d", st.pos, len(st.steps))
+		}
+		if got := st.args[0]; !reflect.DeepEqual(got, []any{explorationGraphMutationLockClass, int64(1)}) {
+			t.Fatalf("advisory lock args = %v, want [%d 1]", got, explorationGraphMutationLockClass)
+		}
+	})
+
+	t.Run("CancelIntent locks exploration before snapshot and preserves higher-ID re-reported finding", func(t *testing.T) {
+		d, st := openBranchSQLDB(t, []branchSQLStep{
+			{match: "pg_advisory_xact_lock", affected: 1},
 			{match: "FOR UPDATE", cols: []string{"one"}, rows: [][]driver.Value{{int64(1)}}},
 			{
 				match: "UNION ALL",
@@ -1080,16 +1107,272 @@ func TestBranchReportedTracksProofAttributionEdges(t *testing.T) {
 		if cleanup.Intents != 1 || cleanup.Findings != 1 {
 			t.Fatalf("cleanup = %+v, want 1 intent and 1 finding", cleanup)
 		}
-		if !strings.Contains(st.queries[1], "branch_reported_findings") || !strings.Contains(st.queries[1], "FROM exploration_edges") {
-			t.Fatalf("expected single snapshot query reading both nodes and edges, got: %s", st.queries[1])
+		if got := st.args[0]; !reflect.DeepEqual(got, []any{explorationGraphMutationLockClass, int64(1)}) {
+			t.Fatalf("advisory lock args = %v, want [%d 1]", got, explorationGraphMutationLockClass)
 		}
-		if got := st.args[5]; !reflect.DeepEqual(got, []any{int64(201)}) {
+		if !strings.Contains(st.queries[2], "branch_reported_findings") || !strings.Contains(st.queries[2], "FROM exploration_edges") {
+			t.Fatalf("expected single snapshot query reading both nodes and edges, got: %s", st.queries[2])
+		}
+		if got := st.args[6]; !reflect.DeepEqual(got, []any{int64(201)}) {
 			t.Fatalf("deleted finding node_id = %v, want [201]", got)
 		}
-		deletedNodes := []int64{st.args[6][0].(int64), st.args[7][0].(int64)}
+		deletedNodes := []int64{st.args[7][0].(int64), st.args[8][0].(int64)}
 		slices.Sort(deletedNodes)
 		if !slices.Equal(deletedNodes, []int64{100, 201}) {
 			t.Fatalf("deleted exploration_nodes = %v, want [100 201]", deletedNodes)
+		}
+	})
+}
+
+func waitForExplorationGraphLock(t *testing.T, d *DB, explorationID int64, granted bool, within time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(within)
+	for time.Now().Before(deadline) {
+		var seen bool
+		err := d.QueryRow(`SELECT EXISTS (
+  SELECT 1 FROM pg_locks
+  WHERE locktype = 'advisory'
+    AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+    AND objsubid = 2
+    AND classid::int4 = $1::int4
+    AND objid::int4 = ($2::bigint % 2147483647)::int4
+    AND granted = $3
+)`, explorationGraphMutationLockClass, explorationID, granted).Scan(&seen)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if seen {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("exploration %d advisory lock granted=%v not observed within %v", explorationID, granted, within)
+}
+
+func branchHasReportedMarker(payload map[string]any, nodeID int64) bool {
+	raw, ok := payload["branch_reported_findings"].([]any)
+	if !ok {
+		return false
+	}
+	want := float64(nodeID)
+	for _, elem := range raw {
+		if v, ok := elem.(float64); ok && v == want {
+			return true
+		}
+	}
+	return false
+}
+
+// BranchReported(B, F) and CancelIntent(A) on the same exploration serialize on
+// lockExplorationGraphMutation so CancelIntent never deletes F after B committed
+// a yields edge and branch_reported_findings marker for it, nor leaves a stale
+// marker behind when F is deleted first.
+func TestBranchReportedAndCancelIntentConcurrency(t *testing.T) {
+	type cancelOutcome struct {
+		cleanup IntentCleanup
+		err     error
+	}
+	type reportOutcome struct {
+		ok  bool
+		err error
+	}
+
+	assertState := func(t *testing.T, l *tournamentLab, branchB int64, rec *RecordedFinding, reported bool, cleanup IntentCleanup) {
+		t.Helper()
+		var findingCount, edgeCount int
+		if err := l.d.QueryRow(`SELECT count(*) FROM findings WHERE id=$1`, rec.FindingID).Scan(&findingCount); err != nil {
+			t.Fatal(err)
+		}
+		if err := l.d.QueryRow(`SELECT count(*) FROM exploration_edges WHERE exploration_id=$1 AND src_id=$2 AND rel=$3 AND dst_id=$4`,
+			l.task.ExplorationID, branchB, RelYields, rec.NodeID).Scan(&edgeCount); err != nil {
+			t.Fatal(err)
+		}
+		node, err := l.s.GetNode(rec.NodeID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hasMarker := branchHasReportedMarker(l.keys(t, branchB), rec.NodeID)
+		if reported {
+			if cleanup.Intents != 1 || cleanup.Findings != 0 || findingCount != 1 || node == nil || edgeCount != 1 || !hasMarker {
+				t.Fatalf("BranchReported succeeded, want finding/edge/marker preserved: cleanup=%+v findingCount=%d node=%v edgeCount=%d hasMarker=%v",
+					cleanup, findingCount, node != nil, edgeCount, hasMarker)
+			}
+			return
+		}
+		if cleanup.Intents != 1 || cleanup.Findings != 1 || findingCount != 0 || node != nil || edgeCount != 0 || hasMarker {
+			t.Fatalf("CancelIntent won, want finding deleted and no edge/marker on B: cleanup=%+v findingCount=%d node=%v edgeCount=%d hasMarker=%v",
+				cleanup, findingCount, node != nil, edgeCount, hasMarker)
+		}
+	}
+
+	t.Run("CancelIntent blocks concurrent BranchReported until deletion commits", func(t *testing.T) {
+		l := newTournamentLab(t)
+		_, ids := l.open(t, 2)
+		branchA, branchB := ids[0], ids[1]
+		rec := l.finding(t, branchA, "", "")
+
+		holdTx, err := l.d.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := holdTx.Exec(`SELECT 1 FROM exploration_nodes WHERE id=$1 FOR UPDATE`, branchA); err != nil {
+			_ = holdTx.Rollback()
+			t.Fatal(err)
+		}
+
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		cancelDone := make(chan cancelOutcome, 1)
+		reportDone := make(chan reportOutcome, 1)
+
+		// Drain any started goroutines before t.Cleanup closes l.d, rolling back
+		// holdTx first (LIFO) if an assertion fails mid-test.
+		var wg sync.WaitGroup
+		defer wg.Wait()
+		defer holdTx.Rollback()
+
+		wg.Go(func() {
+			cleanup, err := l.s.CancelIntent(branchA)
+			cancelDone <- cancelOutcome{cleanup: cleanup, err: err}
+		})
+		waitForExplorationGraphLock(t, l.d, l.task.ExplorationID, true, 5*time.Second)
+
+		wg.Go(func() {
+			ok, err := l.s.BranchReported(ctx, branchB, rec.FindingID)
+			reportDone <- reportOutcome{ok: ok, err: err}
+		})
+		waitForExplorationGraphLock(t, l.d, l.task.ExplorationID, false, 5*time.Second)
+
+		select {
+		case res := <-reportDone:
+			t.Fatalf("BranchReported completed before CancelIntent released advisory lock: %+v", res)
+		default:
+		}
+
+		if err := holdTx.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+
+		cRes := <-cancelDone
+		rRes := <-reportDone
+
+		if cRes.err != nil {
+			t.Fatalf("CancelIntent error: %v", cRes.err)
+		}
+		if rRes.err != nil {
+			t.Fatalf("BranchReported error: %v", rRes.err)
+		}
+		if rRes.ok {
+			t.Fatalf("BranchReported returned true after CancelIntent deleted finding %d", rec.FindingID)
+		}
+		assertState(t, l, branchB, rec, false, cRes.cleanup)
+	})
+
+	t.Run("BranchReported blocks concurrent CancelIntent so finding is preserved", func(t *testing.T) {
+		l := newTournamentLab(t)
+		_, ids := l.open(t, 2)
+		branchA, branchB := ids[0], ids[1]
+		rec := l.finding(t, branchA, "", "")
+
+		holdTx, err := l.d.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := holdTx.Exec(`SELECT 1 FROM exploration_nodes WHERE id=$1 FOR UPDATE`, branchB); err != nil {
+			_ = holdTx.Rollback()
+			t.Fatal(err)
+		}
+
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		reportDone := make(chan reportOutcome, 1)
+		cancelDone := make(chan cancelOutcome, 1)
+
+		var wg sync.WaitGroup
+		defer wg.Wait()
+		defer holdTx.Rollback()
+
+		wg.Go(func() {
+			ok, err := l.s.BranchReported(ctx, branchB, rec.FindingID)
+			reportDone <- reportOutcome{ok: ok, err: err}
+		})
+		waitForExplorationGraphLock(t, l.d, l.task.ExplorationID, true, 5*time.Second)
+
+		wg.Go(func() {
+			cleanup, err := l.s.CancelIntent(branchA)
+			cancelDone <- cancelOutcome{cleanup: cleanup, err: err}
+		})
+		waitForExplorationGraphLock(t, l.d, l.task.ExplorationID, false, 5*time.Second)
+
+		select {
+		case res := <-cancelDone:
+			t.Fatalf("CancelIntent completed before BranchReported released advisory lock: %+v", res)
+		default:
+		}
+
+		if err := holdTx.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+
+		rRes := <-reportDone
+		cRes := <-cancelDone
+
+		if rRes.err != nil {
+			t.Fatalf("BranchReported error: %v", rRes.err)
+		}
+		if !rRes.ok {
+			t.Fatalf("BranchReported returned false despite holding advisory lock first")
+		}
+		if cRes.err != nil {
+			t.Fatalf("CancelIntent error: %v", cRes.err)
+		}
+		assertState(t, l, branchB, rec, true, cRes.cleanup)
+		// Cancelling B afterward still preserves the finding because B only re-reported it.
+		cleanupB, err := l.s.CancelIntent(branchB)
+		if err != nil {
+			t.Fatalf("CancelIntent(B) error: %v", err)
+		}
+		if cleanupB.Intents != 1 || cleanupB.Findings != 0 {
+			t.Fatalf("CancelIntent(B) cleanup = %+v, want 1 intent and 0 findings", cleanupB)
+		}
+		if node, err := l.s.GetNode(rec.NodeID); err != nil || node == nil {
+			t.Fatalf("finding node %d after CancelIntent(B) = %+v, %v; want preserved", rec.NodeID, node, err)
+		}
+	})
+
+	t.Run("unconstrained race leaves consistent state across rounds", func(t *testing.T) {
+		l := newTournamentLab(t)
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		for round := range 15 {
+			_, ids := l.open(t, 2)
+			branchA, branchB := ids[0], ids[1]
+			rec := l.finding(t, branchA, "", "")
+
+			var wg sync.WaitGroup
+			var cRes cancelOutcome
+			var rRes reportOutcome
+			start := make(chan struct{})
+			wg.Go(func() {
+				<-start
+				cleanup, err := l.s.CancelIntent(branchA)
+				cRes = cancelOutcome{cleanup: cleanup, err: err}
+			})
+			wg.Go(func() {
+				<-start
+				ok, err := l.s.BranchReported(ctx, branchB, rec.FindingID)
+				rRes = reportOutcome{ok: ok, err: err}
+			})
+			close(start)
+			wg.Wait()
+
+			if cRes.err != nil || rRes.err != nil {
+				t.Fatalf("round %d: cancelErr=%v reportErr=%v", round, cRes.err, rRes.err)
+			}
+			assertState(t, l, branchB, rec, rRes.ok, cRes.cleanup)
+			if err := l.s.SetIntentState(branchB, "done"); err != nil {
+				t.Fatal(err)
+			}
 		}
 	})
 }

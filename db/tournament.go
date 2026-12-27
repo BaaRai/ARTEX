@@ -173,6 +173,12 @@ func (s *ExplorationStore) BranchReported(ctx context.Context, intentID, finding
 		return false, err
 	}
 	defer tx.Rollback()
+	// Serialize with CancelIntent on the same exploration before taking any row
+	// locks so a concurrent cancellation cannot delete the finding after this
+	// call commits its yields edge and branch_reported_findings marker.
+	if err := lockExplorationGraphMutation(ctx, tx, s.expID); err != nil {
+		return false, err
+	}
 	var nodeID int64
 	err = tx.QueryRowContext(ctx, `SELECT f.node_id FROM exploration_nodes i
 JOIN findings f ON f.id=$3 JOIN exploration_nodes n ON n.id=f.node_id AND n.exploration_id=$1

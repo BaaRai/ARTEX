@@ -646,6 +646,21 @@ func (s *ExplorationStore) SoftDeleteIntent(id int64, reason string) (string, er
 	return summary, tx.Commit()
 }
 
+// explorationGraphMutationLockClass is the first key of the per-exploration
+// advisory lock that serializes CancelIntent and BranchReported on the same
+// exploration so a concurrent proof-attribution commit cannot interleave with
+// CancelIntent's graph snapshot and deletions. The two-int4 key space does not
+// overlap the bigint advisory locks or taskScopeTurboLockClass.
+const explorationGraphMutationLockClass = 0x4558474d
+
+// lockExplorationGraphMutation takes the per-exploration mutation lock until
+// tx ends. Callers must acquire it before taking any row locks so competing
+// transactions wait with no locks held and cannot deadlock through it.
+func lockExplorationGraphMutation(ctx context.Context, tx *sql.Tx, explorationID int64) error {
+	_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1::int4, ($2::bigint % 2147483647)::int4)`, explorationGraphMutationLockClass, explorationID)
+	return err
+}
+
 // CancelIntent physically deletes an intent plus all exclusively-owned
 // descendant nodes "supported only by that intent" — nodes reachable downward
 // from the intent along yields/derived_from whose every parent (the source of
@@ -667,6 +682,10 @@ func (s *ExplorationStore) CancelIntent(id int64) (IntentCleanup, error) {
 	}
 	defer tx.Rollback()
 
+	if err := lockExplorationGraphMutation(context.Background(), tx, s.expID); err != nil {
+		return out, err
+	}
+
 	// Lock the intent row to confirm it exists (idempotent: already deleted → not
 	// found). State is not checked — hard deletion is valid for any state; the
 	// caller stops a running worker first.
@@ -680,9 +699,10 @@ func (s *ExplorationStore) CancelIntent(id int64) (IntentCleanup, error) {
 
 	// Load the whole graph's nodes (to decide protected) and edges (to compute
 	// downward reachability + the parent sets) in one statement so both share a
-	// single PostgreSQL snapshot under READ COMMITTED; a concurrent
-	// BranchReported commit cannot expose a yields edge without its
-	// branch_reported_findings marker. The graph is small for real tasks.
+	// single PostgreSQL snapshot under READ COMMITTED; together with
+	// lockExplorationGraphMutation, a concurrent BranchReported commit cannot
+	// interleave with either the snapshot or the deletions that follow. The
+	// graph is small for real tasks.
 	kind := map[int64]string{}
 	protected := map[int64]bool{}
 	relation := map[int64]bool{}
