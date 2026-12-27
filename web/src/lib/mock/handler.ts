@@ -2365,7 +2365,20 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (path === "/traffic" && m === "DELETE") return { deleted: 0 };
   if (path === "/traffic/hosts" && m === "DELETE") return { deleted: (b.hosts as unknown[])?.length ?? 0 };
   if (path === "/traffic/hosts") return { hosts: D.trafficHosts };
-  if (path === "/traffic") return D.traffic;
+  if (path === "/traffic") {
+    const taskId = q.get("task_id");
+    if (!taskId) return D.traffic;
+    const exchanges = (D.traffic.exchanges ?? []).filter((exchange) => exchange.task_id === taskId);
+    const page = Math.max(0, Number(q.get("page")) || 0);
+    const size = Math.max(1, Number(q.get("size")) || 100);
+    return {
+      ...D.traffic,
+      total: exchanges.length,
+      page,
+      size,
+      exchanges: exchanges.slice(page * size, (page + 1) * size),
+    };
+  }
   if (path === "/traffic/exchange") return D.trafficStreamDetails[q.get("id") ?? ""] ?? D.trafficDetail;
   if (path === "/traffic/stream") {
     const direction = (q.get("direction") ?? "").trim().toLowerCase();
