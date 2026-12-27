@@ -3,6 +3,7 @@ package notify
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // The notification settings allow summaries of up to 4000 characters or no
@@ -24,6 +25,9 @@ func TestMarkdownTruncationKeepsLinks(t *testing.T) {
 			}
 			if len(got) > weComMarkdownLimit {
 				t.Fatalf("body is %d bytes, limit %d", len(got), weComMarkdownLimit)
+			}
+			if !utf8.ValidString(got) {
+				t.Error("the cut split a character")
 			}
 			if !strings.HasSuffix(got, "\n[View details]("+url+")\n") {
 				t.Fatalf("detail link lost, body ends with %q", got[max(0, len(got)-80):])
@@ -48,18 +52,19 @@ func TestMarkdownLinkDestinationsAreEncoded(t *testing.T) {
 				item := Item{Severity: "high", Name: "SQL injection", Summary: summary, DetailURL: tc.base + suffix}
 				single := Message{Limits: &Limits{SummaryRunes: 0, AssetsShown: 3}, Items: []Item{item}}
 				batch := Message{Batch: true, HomeURL: tc.base, Items: []Item{item, item}}
+				end := "\n"
 				if size == "cut" {
-					batch.Items = make([]Item, 200)
-					for i := range batch.Items {
-						batch.Items[i] = item
-					}
+					// Packing always keeps the first item, so a long one has to be cut.
+					item.Name = strings.Repeat("a", 5000)
+					batch.Items = []Item{item}
+					end = "…\n"
 				}
 				for _, c := range []struct {
 					m    Message
 					link string
 				}{
-					{single, "\n[View details](" + tc.want + suffix + ")\n"},
-					{batch, "\n[View all on the platform](" + tc.want + ")\n"},
+					{single, end + "[View details](" + tc.want + suffix + ")\n"},
+					{batch, end + "[View all on the platform](" + tc.want + ")\n"},
 				} {
 					got, _ := markdownBody(c.m, weComMarkdownLimit)
 					if len(got) > weComMarkdownLimit {
