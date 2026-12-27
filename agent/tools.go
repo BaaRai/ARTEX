@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Autumn-27/artex/cvss"
@@ -136,6 +137,9 @@ func compactIntents(ns []*db.Node, parentsOf, yieldsOf map[int64][]int64) []map[
 		if ys := yieldsOf[n.ID]; len(ys) > 0 {
 			m["yields"] = ys // downstream: which facts/findings this intent produced
 		}
+		if n.Origin == db.OriginTournament {
+			describeBranch(m, p)
+		}
 		out = append(out, m)
 	}
 	return out
@@ -187,6 +191,7 @@ type ToolSet struct {
 	GoalMet   bool
 	Reason    string
 	writes    WriteCounts
+	writesMu  sync.Mutex
 	// killWork, if set, terminates a running work by intent id (engine callback,
 	// wired by the planner). nil = the kill_work tool reports unavailable.
 	killWork func(intentID int64) error
@@ -277,7 +282,19 @@ func (w WriteCounts) String() string {
 // Writes reports what this run wrote back, split by node kind (so the engine can
 // tell "explored but persisted nothing" apart from a completed intent, and log an
 // honest breakdown instead of calling assets/findings "facts").
-func (t *ToolSet) Writes() WriteCounts { return t.writes }
+func (t *ToolSet) Writes() WriteCounts {
+	t.writesMu.Lock()
+	defer t.writesMu.Unlock()
+	return t.writes
+}
+
+// countWrite adds one to a field of t.writes. A cancelled run returns while its last
+// tool call may still be writing, so the count is locked.
+func (t *ToolSet) countWrite(field *int) {
+	t.writesMu.Lock()
+	defer t.writesMu.Unlock()
+	*field++
+}
 
 func NewToolSet(ts *db.ExplorationStore, worker string) *ToolSet {
 	return &ToolSet{ts: ts, worker: worker}
@@ -2137,11 +2154,15 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 				return actool.Errorf(err.Error()), nil
 			}
 		}
+		// A report that began is finished, also when a sibling branch wins meanwhile.
+		ctx, done := finishReport(ctx)
+		defer done()
 		// The cited exchanges are read before anything is recorded or granted
 		// (agent/impact_oracle.go).
 		impact := t.checkFindingImpact(ctx, db.RecordFindingInput{VulnClass: a.VulnClass, Name: a.Name}, refs)
+		repair := t.pocRepair(ctx, db.RecordFindingInput{VulnClass: a.VulnClass, Name: a.Name}, refs, impact)
 		if impact.refuse != "" {
-			return actool.Errorf(impactPrefix + impact.refuse + " The finding was NOT registered." + impactAdvice), nil
+			return actool.Errorf(impactPrefix + impact.refuse + " The finding was NOT registered." + impactAdvice + repair.refusal()), nil
 		}
 		if impact.doubt != "" {
 			a.Counterevidence = strings.TrimSpace(a.Counterevidence + "\n" + impactPrefix + impact.doubt)
@@ -2149,6 +2170,9 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		decoyDoubt := t.checkFindingDecoys(ctx, a.Name, refs)
 		if decoyDoubt != "" {
 			a.Counterevidence = strings.TrimSpace(a.Counterevidence + "\n" + decoyPrefix + decoyDoubt)
+		}
+		if pid(a.IntentID) <= 0 { // as for facts: a tournament is decided by what a branch yielded
+			a.IntentID = strconv.AppendInt(nil, t.runningIntent(), 10)
 		}
 		// Call it before anything wakes the planner, whose next round is computed
 		// from the grants. A duplicate proves the same powers as the finding it
@@ -2160,11 +2184,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			if n, err := t.ts.GetNode(node); err != nil || n == nil || n.Kind != db.KindFinding {
 				return nil
 			}
-			iid := pid(a.IntentID)
-			if iid <= 0 {
-				iid = t.runningIntent()
-			}
-			return t.grantCapabilities(a.Grants, node, iid, true, a.Summary, pidList(a.AssetIDs))
+			return t.grantCapabilities(a.Grants, node, pid(a.IntentID), true, a.Summary, pidList(a.AssetIDs))
 		}
 		// A bad CVSS vector must never lose a confirmed finding: validate
 		// here, drop an invalid or non-string vector, record the finding
@@ -2205,6 +2225,9 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			if impact.doubt != "" {
 				res["impact_check"] = impact.doubt
 			}
+			if repair != nil {
+				res["repair"] = repair
+			}
 			if decoyDoubt != "" {
 				res["decoy_check"] = decoyDoubt
 			}
@@ -2231,6 +2254,9 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			}
 			if impact.doubt != "" {
 				res["impact_check"] = impact.doubt
+			}
+			if repair != nil {
+				res["repair"] = repair
 			}
 			if decoyDoubt != "" {
 				res["decoy_check"] = decoyDoubt
@@ -2262,7 +2288,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		if t.notify != nil {
 			t.notify()
 		}
-		t.writes.Findings++
+		t.countWrite(&t.writes.Findings)
 		// Keep the first line's node-ID contract for existing reporter triggers.
 		for i := range recorded.Traffic.Bindings {
 			recorded.Traffic.Bindings[i].Snapshot.ReqHead = ""
@@ -2275,6 +2301,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			ImpactCheck    string `json:"impact_check,omitempty"`
 			DecoyCheck     string `json:"decoy_check,omitempty"`
 
+			Repair           *pocRepair       `json:"repair,omitempty"`
 			CapabilityGrants []map[string]any `json:"capability_grants,omitempty"`
 			CVSSError        string           `json:"cvss_error,omitempty"`
 		}{RecordedFinding: recorded, EvidenceStatus: "bound", CapabilityGrants: granted, CVSSError: cvssErrorWithOutcome(cvssErr, false)}
@@ -2297,6 +2324,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		}
 		result.ImpactCheck = impact.doubt
 		result.DecoyCheck = decoyDoubt
+		result.Repair = repair
 		raw, _ := json.Marshal(result)
 		return actool.Text(fmt.Sprintf("finding recorded: %d\n%s", recorded.NodeID, raw)), nil
 	})
@@ -2369,6 +2397,19 @@ func (t *ToolSet) bindDuplicateTrafficWithBound(ctx context.Context, res map[str
 	if t.notifyFinding != nil {
 		if intentID <= 0 {
 			intentID = t.ownerNode
+		}
+		if t.ts != nil && slices.ContainsFunc(refs, func(r db.TrafficRef) bool { return r.Role == "proof" || r.Role == "verification" }) {
+			var answered []string
+			if impactDoubt == "" && decoyDoubt == "" {
+				answered = FindingDoubts()
+			}
+			result, err := t.ts.BranchReported(ctx, intentID, findingID, answered...)
+			if err != nil {
+				slog.Warn("[tournament] report of a branch not noted", "intent_id", intentID, "finding_id", findingID, "err", err)
+			}
+			if result {
+				t.countWrite(&t.writes.Findings)
+			}
 		}
 		t.notifyFinding(intentID, summary)
 	}
@@ -2690,7 +2731,7 @@ func (t *ToolSet) recordOneFactWithAudit(it factItem, defaultIntent int64) (int6
 	if err != nil {
 		return 0, factNegationAudit{}, err
 	}
-	t.writes.Facts++
+	t.countWrite(&t.writes.Facts)
 	return id, negAudit, nil
 }
 

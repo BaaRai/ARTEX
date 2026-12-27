@@ -538,9 +538,10 @@ SELECT count(*) FROM reclaimed`, s.expID, IntentClaimTTL.Seconds()).Scan(&n)
 // back to 'open' so a worker re-claims it (graph writes it already produced stay).
 // The worker resumes from its prior LLM transcript instead of restarting from scratch.
 // done/open/running are left untouched. Returns whether a row changed. Used by "rerun".
+// It drops the stop mark of a tournament, so that a branch which lost runs again too.
 func (s *ExplorationStore) ReopenIntent(id int64) (bool, error) {
 	res, err := s.db.Exec(`UPDATE exploration_nodes
-SET state='open', completed_at=NULL, blocked_reason=NULL
+SET state='open', completed_at=NULL, blocked_reason=NULL, payload=payload-'branch_halt'
 WHERE id=$1 AND exploration_id=$2 AND kind='intent'
   AND state IN ('blocked','exhausted','stopped')`, id, s.expID)
 	if err != nil {
@@ -736,7 +737,8 @@ func (s *ExplorationStore) CancelIntent(id int64) (IntentCleanup, error) {
 		changed = false
 		for src := range del {
 			for _, dst := range downOf[src] {
-				if del[dst] || protected[dst] {
+				// A finding older than src was only reported again by it (BranchReported).
+				if del[dst] || protected[dst] || kind[dst] == KindFinding && dst < src {
 					continue
 				}
 				// A relation is a guess of Dreamer, so work opened from it is not
@@ -1320,13 +1322,15 @@ WITH RECURSIVE anc(id) AS (
 )`
 
 // FindingIntents maps each finding id to the intent that produced it (the
-// intent --yields--> finding edge; report_finding links it). Findings with no
+// intent --yields--> finding edge; report_finding links it; the last report counts, see
+// BranchReported). Findings with no
 // producing intent are absent. Precise (JOIN, no edge-scan limit).
 func (s *ExplorationStore) FindingIntents() (map[int64]int64, error) {
 	return queryIDMap(s.db, `SELECT e.dst_id, e.src_id
 FROM exploration_edges e
 JOIN exploration_nodes n ON n.id = e.dst_id AND n.exploration_id = e.exploration_id
-WHERE e.exploration_id=$1 AND e.rel=$2 AND n.kind='finding'`, s.expID, RelYields)
+WHERE e.exploration_id=$1 AND e.rel=$2 AND n.kind='finding'
+ORDER BY e.created_at, e.src_id`, s.expID, RelYields)
 }
 
 // FactOnlyIntent is one intent that yielded facts and no finding — the measurable

@@ -92,6 +92,10 @@ func escalationSetting(ctx context.Context, t *Task) (setting string, byName boo
 // task has one and the last intents on a host of intent led nowhere. In every other case
 // it returns ctx.
 func (s *Server) withStallEscalation(ctx context.Context, t *Task, intent *db.Node) context.Context {
+	if setting, branch := branchProfile(intent); setting != "" {
+		return s.escalate(ctx, t, setting, true, "worker", intent.ID,
+			fmt.Sprintf("the start of tournament branch %s, which has a profile of its own", branch))
+	}
 	setting, byName := escalationSetting(ctx, t)
 	if setting == "" {
 		return ctx

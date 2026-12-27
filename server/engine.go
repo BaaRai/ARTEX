@@ -234,6 +234,8 @@ type workExecution struct {
 	cancel context.CancelCauseFunc
 	done   chan error
 	action string // user action: pause | cancel
+
+	repairs *agent.PocRepairs // nil when repair contexts are off
 }
 
 // nextPlannerRound returns the next planner round number for a task (1-based).
@@ -1388,7 +1390,7 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 	}
 	e.touch(t.ID)
 	runTaskRoutine(rt, func(loopCtx context.Context) { e.plannerLoop(loopCtx, t) })
-	runTaskRoutine(rt, func(loopCtx context.Context) { e.claimSweepLoop(loopCtx, t) })
+	runTaskRoutine(rt, func(loopCtx context.Context) { e.claimSweepLoop(loopCtx, t, db.IntentClaimHeartbeatInterval) })
 	for i := range workers {
 		name := fmt.Sprintf("work#%d", i+1)
 		runTaskRoutine(rt, func(loopCtx context.Context) { e.workerLoop(loopCtx, t, name) })
@@ -1906,6 +1908,14 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			pctx = e.plannerEscalation(pctx, t, planner)
 		}
 		resets := t.planResets.Load()
+		if e.openTournament(pctx, t) {
+			emit = func(r db.Activity) {
+				e.emitActivity(t, r)
+				if r.Kind == "tool_result" && r.Tool == "prove_goal" {
+					e.settleTournaments(t) // a goal met with what a branch found ends the others at once
+				}
+			}
+		}
 		e.BeginLLMCall(t.ID)
 		met, reason, err := planner.Plan(pctx, taskIDInt, e.m.assets, t.Store, t.Goal, triggers, t.TargetGuard.Hooks(), emit)
 		e.EndLLMCall(t.ID)
@@ -2003,8 +2013,11 @@ func staleHeartbeat(tick, lastRoundEnd time.Time) bool {
 // heartbeat within db.IntentClaimTTL: the claiming worker crashed or its process
 // is gone) to the frontier, where the worker loops re-claim them. The startup
 // reset alone would miss a claim that was still live when this process started.
-func (e *Engine) claimSweepLoop(ctx context.Context, t *Task) {
-	ticker := time.NewTicker(db.IntentClaimHeartbeatInterval)
+//
+// It also settles the tournaments of the task: a proof can come from outside a branch,
+// when the reporter or an operator binds traffic later.
+func (e *Engine) claimSweepLoop(ctx context.Context, t *Task, interval time.Duration) {
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
 		select {
@@ -2016,6 +2029,9 @@ func (e *Engine) claimSweepLoop(ctx context.Context, t *Task) {
 			return
 		}
 		n, err := t.Store.ResetRunningIntents()
+		if e.tournamentBranches(ctx, t) > 0 {
+			e.settleTournaments(t)
+		}
 		e.decInflight(t.ID)
 		if err != nil {
 			log.Printf("[engine] task %s expired-claim sweep failed: %v", t.ID, err)
@@ -2305,6 +2321,12 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	}
 	e.registerWorkForTask(t.ID, intent.ID, workCancel)
 	stopHeartbeat := startClaimHeartbeat(t.Store, db.IntentClaimHeartbeatInterval, name, intent.ID, token, claimedAt, workCancel)
+	if intent.Origin == db.OriginTournament {
+		// Before the run: another branch may have won between the claim and the
+		// registration above, or before a restart. After it: the mark of a lost branch.
+		e.settleTournaments(t)
+		defer e.settleTournaments(t)
+	}
 	if e.stallEscalation != nil {
 		workCtx = e.stallEscalation(workCtx, t, intent)
 	}
@@ -2320,6 +2342,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	workCtx = intercept.WithTaskContext(workCtx, t.ID, label, taskEmit)
 	workCtx = intercept.WithTargetScope(workCtx, t.targetScope(intercept.DefaultTargetWaitBound))
 	workCtx = e.m.withJepaAdvisor(workCtx, t.ID)
+	workCtx = e.withPocRepairs(workCtx, iid)
 	workCtx = agent.WithTaskLifetime(e.withTaskSandbox(workCtx, t.ID), ectx)
 	if t.ctf() {
 		workCtx = agent.WithCTFMode(workCtx)
@@ -2334,6 +2357,12 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	workCtx, meter := e.budgetIntent(workCtx, t.ID, ledger)
 	workCtx, chargeHosts := e.meterHosts(workCtx, t.ID, intent.ID, meter)
 	notifyFinding := t.NotifyFinding
+	if intent.Origin == db.OriginTournament {
+		notifyFinding = func(intentID int64, summary string) {
+			e.settleTournaments(t)
+			t.NotifyFinding(intentID, summary)
+		}
+	}
 	if intent.Origin == "seed" {
 		var window time.Duration
 		if !hasChatMessage { // a reply of the operator ends the wait like a hint
@@ -2607,7 +2636,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	if killed {
 		if err := t.Store.SettleIntentClaim(intent.ID, token, "stopped"); err != nil {
 			log.Printf("[worker %s] task %s intent #%d failed to persist the planner stop: %v", name, t.ID, intent.ID, err)
-		} else {
+		} else if !errors.Is(workCause, agent.AbortSiblingWon) { // a checkpoint would offer the lost branch for continuation
 			e.checkpointUnfinished(t, worker, name, intent.ID, db.StopByPlanner+"; continue it only if its direction is still worth it")
 		}
 		log.Printf("[worker %s] task %s intent #%d killed (stopped)", name, t.ID, intent.ID)
