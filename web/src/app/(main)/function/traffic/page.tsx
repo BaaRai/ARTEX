@@ -186,42 +186,51 @@ export default function TrafficPage() {
   // biome-ignore lint/correctness/useExhaustiveDependencies: reloadTick is an explicit manual-refetch trigger.
   React.useEffect(() => {
     let alive = true;
-    const load = () => {
+    let loading = false;
+    const load = async () => {
+      if (loading) return;
+      loading = true;
       dispatch({ type: "trafficLoadStarted", taskId: applied.taskId });
-      api
-        .traffic(page, size, applied.host, filters.method, applied.query, {
-          taskId: applied.taskId,
-          body: applied.body,
-          path: applied.path,
-          status: filters.status,
-          rewritten: filters.rewritten,
-          respMin: applied.respMin,
-          respMax: applied.respMax,
-          since,
-          until,
-          sort: sort.field,
-          order: sort.direction,
-          company: companyId,
-        })
-        .then((r) => {
-          if (alive) dispatch({ type: "trafficLoaded", traffic: r, taskId: applied.taskId });
-        })
-        .catch(() => {
-          if (alive) dispatch({ type: "trafficLoadFailed", taskId: applied.taskId });
-        });
-      api
-        .trafficHosts()
-        .then((r) => {
-          if (alive) dispatch({ type: "hostsLoaded", hosts: r.hosts ?? [] });
-        })
-        .catch(() => {
-          // Keep the last successful host list during transient refresh failures.
-        });
+      try {
+        await Promise.all([
+          api
+            .traffic(page, size, applied.host, filters.method, applied.query, {
+              taskId: applied.taskId,
+              body: applied.body,
+              path: applied.path,
+              status: filters.status,
+              rewritten: filters.rewritten,
+              respMin: applied.respMin,
+              respMax: applied.respMax,
+              since,
+              until,
+              sort: sort.field,
+              order: sort.direction,
+              company: companyId,
+            })
+            .then((r) => {
+              if (alive) dispatch({ type: "trafficLoaded", traffic: r, taskId: applied.taskId });
+            })
+            .catch(() => {
+              if (alive) dispatch({ type: "trafficLoadFailed", taskId: applied.taskId });
+            }),
+          api
+            .trafficHosts()
+            .then((r) => {
+              if (alive) dispatch({ type: "hostsLoaded", hosts: r.hosts ?? [] });
+            })
+            .catch(() => {
+              // Keep the last successful host list during transient refresh failures.
+            }),
+        ]);
+      } finally {
+        loading = false;
+      }
     };
-    load();
+    void load();
     const stopPolling = setVisibleInterval(() => {
       if (page !== 0) return; // only auto-refresh the newest page
-      load();
+      return load();
     }, 5000);
     return () => {
       alive = false;
