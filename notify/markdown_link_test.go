@@ -73,3 +73,17 @@ func TestMarkdownLinkDestinationsAreEncoded(t *testing.T) {
 		}
 	}
 }
+
+func TestMarkdownOmitsOversizedLink(t *testing.T) {
+	// The URL fits on its own, but not once its parentheses are encoded.
+	url := "https://artex.example/" + strings.Repeat("(x)", 600)
+	for _, m := range []Message{singleMsg(), batchMsg(20)} {
+		m.Items[0].DetailURL, m.HomeURL = url, url
+		got, kept := markdownBody(m, weComMarkdownLimit)
+		m.Items[0].DetailURL, m.HomeURL = "", ""
+		want, count := markdownBody(m, weComMarkdownLimit)
+		if got != want || kept != count {
+			t.Errorf("batch=%t: oversized link changed the body or item count (%d, want %d)", m.Batch, kept, count)
+		}
+	}
+}

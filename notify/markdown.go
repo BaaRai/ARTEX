@@ -127,16 +127,13 @@ func markdownBody(m Message, maxBytes int) (string, int) {
 		// The backlink is built from the admin-configured public_base_url, is
 		// not untrusted content, and must be a clickable link, so it is not
 		// escaped like the text above.
-		footer := ""
-		if u := m.Items[0].DetailURL; u != "" {
-			footer = fmt.Sprintf("[View details](%s)\n", markdownURL(u))
-		}
+		footer := markdownFooter(m.Items[0].DetailURL, "View details", maxBytes)
 		return markdownFit(b.String(), footer, maxBytes), 1
 	}
 
-	footer := ""
-	if m.HomeURL != "" {
-		footer = fmt.Sprintf("\n[View all on the platform](%s)\n", markdownURL(m.HomeURL))
+	footer := markdownFooter(m.HomeURL, "View all on the platform", maxBytes)
+	if footer != "" {
+		footer = "\n" + footer
 	}
 	kept := packItemCount(m.Items, maxBytes, markdownReservedBytes, footer, byteSize, func(it Item, idx int) string {
 		var b strings.Builder
@@ -160,9 +157,23 @@ func markdownURL(u string) string {
 	return strings.NewReplacer(" ", "%20", "(", "%28", ")", "%29").Replace(u)
 }
 
+// markdownFooter renders the link footer or omits it if it would crowd out the
+// message header. Decided before packing so an omitted link does not displace
+// digest items. maxBytes<=0 means unlimited.
+func markdownFooter(u, label string, maxBytes int) string {
+	if u == "" {
+		return ""
+	}
+	footer := fmt.Sprintf("[%s](%s)\n", label, markdownURL(u))
+	// One more byte for the newline in front of the link.
+	if maxBytes > 0 && len(footer)+1 > maxBytes-markdownReservedBytes {
+		return ""
+	}
+	return footer
+}
+
 // markdownFit cuts body so that body+footer fits maxBytes, then appends footer,
-// so a long body never costs the message its link. A footer that would crowd out
-// the message header is omitted. maxBytes<=0 means unlimited.
+// so a long body never costs the message its link. maxBytes<=0 means unlimited.
 func markdownFit(body, footer string, maxBytes int) string {
 	if maxBytes <= 0 || len(body)+len(footer) <= maxBytes {
 		return body + footer
@@ -172,11 +183,7 @@ func markdownFit(body, footer string, maxBytes int) string {
 	}
 	// The cut can remove the newline that ends the body.
 	footer = "\n" + strings.TrimPrefix(footer, "\n")
-	budget := maxBytes - len(footer)
-	if budget < markdownReservedBytes {
-		return TruncateBytes(body, maxBytes)
-	}
-	return TruncateBytes(body, budget) + footer
+	return TruncateBytes(body, maxBytes-len(footer)) + footer
 }
 
 // markdownBatchIntro renders the opening of a digest message: time window, item
