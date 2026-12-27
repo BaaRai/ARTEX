@@ -108,3 +108,15 @@ test("new view: usage under a renamed or deleted profile counts toward the defau
   const rows = [{ profile_name: "gone", date: day, ...tokens(100, 20, 60) }];
   assert.deepEqual(dailyTokensNew(rows, profiles, { ...all, tab: 1 }), [bar(40, 60, 20)]);
 });
+
+test("old view: apply the UTC cutoff before grouping timestamps with offsets", () => {
+  const tasks = [
+    { created_at: "invalid", tokens: tokens(100, 20, 0) },
+    { created_at: "2026-03-04T00:15:00+05:30", tokens: tokens(100, 20, 0) },
+    { created_at: "2026-03-03T19:15:00-05:00", tokens: tokens(10, 2, 0) },
+  ];
+  const conversations = [{ created_at: "2026-03-05T01:00:00+05:30", ...tokens(5, 1, 0) }];
+  assert.deepEqual(dailyTokensOld(tasks, conversations, all), [
+    { date: "03-04", input: 15, output: 3, cacheRead: 0 },
+  ]);
+});
