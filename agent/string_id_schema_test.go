@@ -61,3 +61,19 @@ func TestGarbageIDIsAbsentNotMisread(t *testing.T) {
 		t.Errorf("pidList = %v, want [7 9]", got)
 	}
 }
+
+// TestDirectlyDecodedIDsStayIntegerOnly: a tool that unmarshals the id into an
+// int64 must keep the integer schema, or the string passes validation and fails
+// later with a message that says nothing about the type.
+func TestDirectlyDecodedIDsStayIntegerOnly(t *testing.T) {
+	ts := &ToolSet{}
+	schema := ts.getIntentContext().InputSchema()
+	for _, in := range []string{`{"intent_id":"12"}`, `{"before":"7"}`} {
+		if err := actool.ValidateInput(schema, json.RawMessage(in)); err == nil {
+			t.Errorf("%s was accepted, but this handler decodes the id into an int64", in)
+		}
+	}
+	if err := actool.ValidateInput(schema, json.RawMessage(`{"intent_id":12,"before":7}`)); err != nil {
+		t.Errorf("the numeric form was refused: %v", err)
+	}
+}

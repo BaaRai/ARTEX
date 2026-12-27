@@ -51,7 +51,14 @@ func (t *ToolSet) renderIntentReferences(ctx context.Context, id int64) string {
 	return "\n\n[Evidence explicitly handed to this intent; read without broadening your assigned work]:\n" + string(raw)
 }
 func (t *ToolSet) getIntentContext() actool.CoreTool {
-	return t.readExpTool("get_intent_context", "Read the same-task intent's explicitly linked source facts/checkpoints, independently of the large global graph window. Defaults to your assigned intent; use before/limit to page. Full evidence is available through node_detail.", obj(map[string]any{"intent_id": idp("optional intent ID, defaults to your assigned intent"), "before": idp("older reference ID cursor"), "limit": intp("default 16, maximum 50")}), func(ctx context.Context, raw json.RawMessage) (actool.Result, error) {
+	return t.readExpTool("get_intent_context", "Read the same-task intent's explicitly linked source facts/checkpoints, independently of the large global graph window. Defaults to your assigned intent; use before/limit to page. Full evidence is available through node_detail.", obj(map[string]any{
+		// These two are decoded straight into int64 below, so the schema keeps
+		// them integer-only: advertising a numeric string here would pass
+		// validation and then fail the decode with a generic message.
+		"intent_id": intp("optional intent ID, defaults to your assigned intent"),
+		"before":    intp("older reference ID cursor"),
+		"limit":     intp("default 16, maximum 50"),
+	}), func(ctx context.Context, raw json.RawMessage) (actool.Result, error) {
 		var a struct {
 			ID     int64 `json:"intent_id"`
 			Before int64
