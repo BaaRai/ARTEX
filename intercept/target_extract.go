@@ -124,6 +124,9 @@ func extractDeclared(toolName string, input []byte) targetList {
 	default:
 		out.scanStrings(input)
 	}
+	if out.budget != nil && out.budget.isExhausted() {
+		out.markIncomplete(out.budget.reason())
+	}
 	return out
 }
 
@@ -188,11 +191,19 @@ const (
 )
 
 type targetList struct {
-	targets       []Target
-	seen          map[Target]bool
-	urls          []string // the URLs that name a target, as written
-	embeddedScans int
-	budget        *producerBudget
+	targets          []Target
+	seen             map[Target]bool
+	urls             []string // the URLs that name a target, as written
+	embeddedScans    int
+	budget           *producerBudget
+	incompleteReason string
+}
+
+func (l *targetList) markIncomplete(reason string) {
+	if reason == "" || l.incompleteReason != "" {
+		return
+	}
+	l.incompleteReason = reason
 }
 
 func (l *targetList) producerBudget() *producerBudget {
@@ -506,7 +517,7 @@ func (l *targetList) scanWithDepth(s string, depth int, fromCommand bool) {
 	if canIPv4Forms {
 		var cmdCtx *cmdScanContext
 		cmdCtxBuilt := false
-		skippedNumericDenom := false
+		needEmbeddedScan := false
 		var skippedNumericTargets []Target
 		getCmdCtx := func() *cmdScanContext {
 			if !fromCommand {
@@ -564,8 +575,14 @@ func (l *targetList) scanWithDepth(s string, depth int, fromCommand bool) {
 					if ctx.suppressesShortSlash(start, end) {
 						return false
 					}
-					if !isHex && isNumericDenominator(b, end) && !ctx.inURLClient(start, end) && !ctx.isBudgetExhausted() {
-						isNumericDenomCandidate = true
+					if !isHex && isNumericDenominator(b, end) && !ctx.inURLClient(start, end) {
+						// Record the need for embedded scanning before raw-host
+						// validation rejects 0.0.0.0/8 fragments such as "1/255"
+						// in "printf 'curl 127.%s\n' 1/255 | sh".
+						needEmbeddedScan = true
+						if !ctx.isBudgetExhausted() {
+							isNumericDenomCandidate = true
+						}
 					}
 				} else if !isHex && isNumericDenominator(b, end) {
 					return false
@@ -602,7 +619,6 @@ func (l *targetList) scanWithDepth(s string, depth int, fromCommand bool) {
 				}
 			}
 			if isNumericDenomCandidate {
-				skippedNumericDenom = true
 				skippedNumericTargets = append(skippedNumericTargets, t)
 				return false
 			}
@@ -629,26 +645,45 @@ func (l *targetList) scanWithDepth(s string, depth int, fromCommand bool) {
 				pos = end
 			}
 		}
-		// When a shorter IPv4/numeric-path token (e.g. 127.1/255) was skipped
+		// Propagate producer/expansion budget exhaustion so callers fail closed
+		// instead of treating a truncated target scan as complete.
+		if cmdCtx != nil && cmdCtx.isBudgetExhausted() {
+			reason := cmdCtx.budget.reason()
+			if reason == "" {
+				reason = incompleteBudgetReason
+			}
+			l.markIncomplete(reason)
+		}
+		// When a shorter IPv4/numeric-path token (e.g. 127.1/255 or a suffix
+		// operand like 1/255 in "printf 'curl 127.%s\n' 1/255 | sh") appeared
 		// outside an outer URL-client span, inspect embedded shell command
 		// views (bash -c, bash <<<, echo '...' | sh, eval, etc.) so embedded
 		// URL clients retain numeric URL paths while arithmetic like
-		// print(1.0/255) stays excluded. If expansion or scan budgets are
-		// exhausted (or nesting exceeds maxEmbeddedCmdDepth), fail closed by
-		// keeping the skipped numeric-path targets rather than silently
-		// dropping a possible embedded target.
-		if fromCommand && skippedNumericDenom && cmdCtx != nil {
+		// print(1.0/255) or $((1/255)) stays excluded. If expansion or scan
+		// budgets are exhausted (or nesting exceeds maxEmbeddedCmdDepth), fail
+		// closed by retaining valid skipped numeric-path targets and marking
+		// the target scan incomplete.
+		if fromCommand && needEmbeddedScan && cmdCtx != nil {
 			failClosed := cmdCtx.isBudgetExhausted()
 			if len(cmdCtx.embeddedCmds) > 0 {
-				if depth >= maxEmbeddedCmdDepth {
+				hasUnscanned := false
+				for _, sub := range cmdCtx.embeddedCmds {
+					if sub != s {
+						hasUnscanned = true
+						break
+					}
+				}
+				if hasUnscanned && depth >= maxEmbeddedCmdDepth {
 					failClosed = true
-				} else {
+					l.markIncomplete(incompleteDepthReason)
+				} else if hasUnscanned {
 					for _, sub := range cmdCtx.embeddedCmds {
 						if sub == s {
 							continue
 						}
 						if l.embeddedScans >= maxEmbeddedCmdScans {
 							failClosed = true
+							l.markIncomplete(incompleteScanReason)
 							break
 						}
 						l.embeddedScans++
@@ -663,14 +698,22 @@ func (l *targetList) scanWithDepth(s string, depth int, fromCommand bool) {
 								l.urls = append(l.urls, u)
 							}
 						}
+						if subList.incompleteReason != "" {
+							failClosed = true
+							l.markIncomplete(subList.incompleteReason)
+						}
 						if l.producerBudget().isExhausted() {
 							failClosed = true
+							l.markIncomplete(l.producerBudget().reason())
 							break
 						}
 					}
 				}
 			}
 			if failClosed {
+				if l.incompleteReason == "" {
+					l.markIncomplete(incompleteBudgetReason)
+				}
 				for _, t := range skippedNumericTargets {
 					l.add(t)
 				}

@@ -1067,14 +1067,51 @@ func TestProducerExpansionBudgetAndFailClosedTargetExtraction(t *testing.T) {
 		want []Target
 	}{
 		{"small printf pipe sh numeric path", `printf 'curl %s\n' 127.1/255 | sh`, []Target{loop}},
+		{"small printf pipe sh split 127.%s with 1/255", `printf 'curl 127.%s\n' 1/255 | sh`, []Target{loop}},
+		{"small printf pipe sh split 127.%s with 0.1/255", `printf 'curl 127.%s\n' 0.1/255 | sh`, []Target{loop}},
+		{"small printf pipe sh split 10.%s with 192.1/255", `printf 'curl 10.%s\n' 192.1/255 | sh`, []Target{{TargetIP, "10.192.0.1", 0}}},
 		{"small printf pipe cat zero port", `printf 'curl %s\n' 0:8787/api/health | cat`, []Target{zero8787}},
 		{"small grouped printf pipe sh numeric path", `{ printf 'curl '; printf '%s\n' 127.1/255; } | sh`, []Target{loop}},
 		{"small printf pipe cat arithmetic excluded", `printf 'print(%s)\n' 1.0/255 | cat`, nil},
+		{"standalone shell arithmetic 1/255 excluded", `echo $((1/255))`, nil},
+		{"standalone awk arithmetic 1/255 excluded", `awk '{print 1/255}'`, nil},
+		{"standalone python arithmetic 1/255 excluded", `python3 -c 'print(1/255)'`, nil},
+		{"embedded shell arithmetic 1/255 excluded", `bash -c 'echo $((1/255))'`, nil},
+		{"printf pipe cat 1/255 excluded", `printf '%s\n' 1/255 | cat`, nil},
 	} {
 		c := buildCommandScanContext(tc.cmd)
 		if c == nil || c.isBudgetExhausted() {
 			t.Errorf("%s: unexpected budget exhaustion (ctx=%v)", tc.name, c)
 		}
-		wantTargets(t, tc.name, targetsOf("Bash", command(tc.cmd)), tc.want...)
+		raw, _ := json.Marshal(command(tc.cmd))
+		dec := extractDeclared("Bash", raw)
+		if dec.incompleteReason != "" {
+			t.Errorf("%s: unexpected incompleteReason=%q", tc.name, dec.incompleteReason)
+		}
+		wantTargets(t, tc.name, dec.targets, tc.want...)
+	}
+
+	// (f) Budget exhaustion propagates incompleteReason across single commands
+	// and across multi-field shell_send inputs sharing the budget.
+	splitBombCmd := makePrintfBomb(2000, 40) + " | cat; printf 'curl 10.%s\\n' 192.1/255 | sh"
+	rawSplitBomb, _ := json.Marshal(command(splitBombCmd))
+	decSplit := extractDeclared("Bash", rawSplitBomb)
+	if decSplit.incompleteReason == "" {
+		t.Fatalf("budget-exhausted split printf command: want non-empty incompleteReason, got empty (targets=%+v)", decSplit.targets)
+	}
+	zeroFragmentBombCmd := makePrintfBomb(2000, 40) + " | cat; printf 'curl 127.%s\\n' 1/255 | sh"
+	rawZeroFrag, _ := json.Marshal(command(zeroFragmentBombCmd))
+	decZeroFrag := extractDeclared("Bash", rawZeroFrag)
+	if decZeroFrag.incompleteReason == "" {
+		t.Fatalf("budget-exhausted 1/255 producer command: want non-empty incompleteReason, got empty")
+	}
+	multiFieldSend, _ := json.Marshal(map[string]any{
+		"session_id": "s1",
+		"text":       makePrintfBomb(2000, 40) + " | cat; echo 1/255\n",
+		"paste":      "printf 'curl 10.%s\\n' 192.1/255 | sh\n",
+	})
+	decMultiField := extractDeclared("shell_send", multiFieldSend)
+	if decMultiField.incompleteReason == "" {
+		t.Fatalf("budget-exhausted multi-field shell_send: want non-empty incompleteReason, got empty")
 	}
 }

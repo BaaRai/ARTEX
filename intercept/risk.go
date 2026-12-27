@@ -152,6 +152,9 @@ func shellSendEffective(f declaredInput) (rendered string, opaque bool) {
 			}
 		case "ctrl+l", "pageup", "pagedown":
 			// Screen redraw/scroll does not alter the typed line.
+		case "backspace", "bspace":
+			buf.WriteByte(0x08)
+			opaque = true
 		default:
 			// Editing, navigation, and ctrl+d (which leaves a nonempty
 			// Readline buffer intact rather than splitting commands) are opaque.
@@ -227,8 +230,9 @@ func ScoreRisk(tool string, input json.RawMessage) RiskReport {
 		// as the command the pane actually receives.
 		decodedHex, editedHex, _ := decodeShellHexInspect(f.Hex)
 		rendered, _ := shellSendEffective(f)
-		views := make([]string, 0, 6)
-		for _, p := range []string{f.Text, decodedHex, editedHex, f.Paste, rendered} {
+		editedRendered, _ := applyTerminalEdits(rendered)
+		views := make([]string, 0, 8)
+		for _, p := range []string{f.Text, decodedHex, editedHex, f.Paste, rendered, editedRendered} {
 			if p == "" {
 				continue
 			}

@@ -1185,11 +1185,12 @@ func (m *matchState) toolSubject() (string, string, bool) {
 // shellCommandSubjects extracts the shell command text(s) executed or typed by
 // Bash, Monitor, shell_open, and shell_send. For shell_send, text, submit,
 // printable keys, hex bytes, and paste are decoded and emitted both
-// individually and concatenated in send order; opaque is true when text, paste,
-// or hex contains terminal control/escape bytes (including raw tab, which can
-// trigger Readline command completion) or invalid hex tokens, or keys contains
-// line-editing or navigation keys that can assemble a restricted command
-// incrementally.
+// individually and concatenated in send order (with an additional terminal
+// backspace/DEL-edited view while retaining all raw views); opaque is true
+// when text, paste, or hex contains terminal control/escape bytes (including
+// raw tab, which can trigger Readline command completion) or invalid hex
+// tokens, or keys contains line-editing or navigation keys that can assemble a
+// restricted command incrementally.
 func shellCommandSubjects(toolName string, input []byte) (cmds []string, opaque bool) {
 	switch toolName {
 	case "Bash", "Monitor", "shell_open":
@@ -1212,6 +1213,9 @@ func shellCommandSubjects(toolName string, input []byte) (cmds []string, opaque 
 				opaque = true
 			}
 			addPiece(f.Text)
+			if edited, changed := applyTerminalEdits(f.Text); changed && edited != f.Text {
+				addPiece(edited)
+			}
 			combined.WriteString(f.Text)
 		}
 		if f.Submit {
@@ -1230,6 +1234,9 @@ func shellCommandSubjects(toolName string, input []byte) (cmds []string, opaque 
 					}
 				case "ctrl+l", "pageup", "pagedown":
 					// Screen redraw/scroll keys do not edit command text.
+				case "backspace", "bspace":
+					combined.WriteByte(0x08)
+					opaque = true
 				default:
 					// Line-editing, navigation, and EOF/delete keys (including
 					// ctrl+d, which leaves a nonempty Readline buffer intact
@@ -1256,10 +1263,16 @@ func shellCommandSubjects(toolName string, input []byte) (cmds []string, opaque 
 				opaque = true
 			}
 			addPiece(f.Paste)
+			if edited, changed := applyTerminalEdits(f.Paste); changed && edited != f.Paste {
+				addPiece(edited)
+			}
 			combined.WriteString(f.Paste)
 		}
-		if joined := combined.String(); strings.TrimSpace(joined) != "" && !slices.Contains(pieces, joined) {
-			pieces = append(pieces, joined)
+		if joined := combined.String(); strings.TrimSpace(joined) != "" {
+			addPiece(joined)
+			if edited, changed := applyTerminalEdits(joined); changed && edited != joined {
+				addPiece(edited)
+			}
 		}
 		return pieces, opaque
 	default:
@@ -1290,6 +1303,27 @@ func normalizeTerminalCR(s string) string {
 	return strings.ReplaceAll(s, "\r", "\n")
 }
 
+// applyTerminalEdits resolves ASCII backspace (0x08) and DEL (0x7f) edits on
+// the current line without deleting across CR/LF line breaks, matching
+// interactive terminal line editing.
+func applyTerminalEdits(s string) (string, bool) {
+	if strings.IndexByte(s, 0x08) < 0 && strings.IndexByte(s, 0x7f) < 0 {
+		return s, false
+	}
+	editBuf := make([]byte, 0, len(s))
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b == 0x08 || b == 0x7f {
+			if len(editBuf) > 0 && editBuf[len(editBuf)-1] != '\n' && editBuf[len(editBuf)-1] != '\r' {
+				editBuf = editBuf[:len(editBuf)-1]
+			}
+			continue
+		}
+		editBuf = append(editBuf, b)
+	}
+	return string(editBuf), true
+}
+
 // decodeShellHexInspect decodes shell_send hex tokens, also returning a
 // backspace-applied view (for 0x08/0x7f) so built-in regex and argv deny rules
 // catch simple backspace obfuscation directly, and reports opaque=true when
@@ -1305,8 +1339,6 @@ func decodeShellHexInspect(hexArgs []string) (decoded, edited string, opaque boo
 		opaque = true
 	}
 	buf := make([]byte, 0, limit)
-	editBuf := make([]byte, 0, limit)
-	hasEdit := false
 	for _, raw := range hexArgs[:limit] {
 		s := strings.TrimSpace(raw)
 		s = strings.TrimPrefix(strings.TrimPrefix(s, "0x"), "0X")
@@ -1324,19 +1356,12 @@ func decodeShellHexInspect(hexArgs []string) (decoded, edited string, opaque boo
 			opaque = true
 		}
 		buf = append(buf, b)
-		if b == 0x08 || b == 0x7f {
-			hasEdit = true
-			if len(editBuf) > 0 && editBuf[len(editBuf)-1] != '\n' && editBuf[len(editBuf)-1] != '\r' {
-				editBuf = editBuf[:len(editBuf)-1]
-			}
-		} else {
-			editBuf = append(editBuf, b)
-		}
 	}
-	if hasEdit {
-		return string(buf), string(editBuf), opaque
+	decoded = string(buf)
+	if ed, changed := applyTerminalEdits(decoded); changed {
+		return decoded, ed, opaque
 	}
-	return string(buf), "", opaque
+	return decoded, "", opaque
 }
 
 func (m *matchState) shellASTs() ([]parsedShellCmd, bool) {

@@ -466,8 +466,10 @@ func TestShellSendHexAndCommandToolsMatchArgvAndDecodedRules(t *testing.T) {
 		}
 	}
 
-	// (d) shell_send with backspace obfuscation in hex is directly denied after backspace resolution,
-	// while ANSI escape sequences or editing keys fail closed to ask (timeout deny).
+	// (d) shell_send with backspace obfuscation (in hex, text, paste, or via
+	// backspace keys across fields) is directly denied after backspace resolution,
+	// while ANSI escape sequences or non-resolving editing keys fail closed to
+	// ask (timeout deny).
 	bsHex := hexOf("nmax\x08p -V\n")
 	if dec, ok := matchSingleArgvRule("deny", `["nmap"]`, "shell_send", bsHex); !ok || dec.Action != "deny" {
 		t.Errorf("shell_send backspace hex nmap: got (%+v, %v), want deny", dec, ok)
@@ -481,8 +483,19 @@ func TestShellSendHexAndCommandToolsMatchArgvAndDecodedRules(t *testing.T) {
 		t.Errorf("shell_send ESC hex: got (%+v, %v), want ask timing out to deny", dec, ok)
 	}
 	bsKeys, _ := json.Marshal(map[string]any{"session_id": "s1", "text": "nmax", "keys": []string{"backspace"}, "paste": "p -V\n"})
-	if dec, ok := matchSingleArgvRule("deny", `["nmap"]`, "shell_send", bsKeys); !ok || dec.Action != "ask" || dec.TimeoutAction != "deny" {
-		t.Errorf("shell_send backspace keys: got (%+v, %v), want ask timing out to deny", dec, ok)
+	if dec, ok := matchSingleArgvRule("deny", `["nmap"]`, "shell_send", bsKeys); !ok || dec.Action != "deny" {
+		t.Errorf("shell_send backspace keys nmap: got (%+v, %v), want deny", dec, ok)
+	}
+	// Editing keys that cannot be resolved into the denied command in this call
+	// (e.g. cursor navigation or backspace against prior buffered input) still
+	// fail closed to ask timing out to deny.
+	leftKeys, _ := json.Marshal(map[string]any{"session_id": "s1", "text": "nmp", "keys": []string{"left"}, "paste": "a"})
+	if dec, ok := matchSingleArgvRule("deny", `["nmap"]`, "shell_send", leftKeys); !ok || dec.Action != "ask" || dec.TimeoutAction != "deny" {
+		t.Errorf("shell_send left keys: got (%+v, %v), want ask timing out to deny", dec, ok)
+	}
+	opaqueBSKeys, _ := json.Marshal(map[string]any{"session_id": "s1", "keys": []string{"backspace"}, "paste": "p -V\n"})
+	if dec, ok := matchSingleArgvRule("deny", `["nmap"]`, "shell_send", opaqueBSKeys); !ok || dec.Action != "ask" || dec.TimeoutAction != "deny" {
+		t.Errorf("shell_send leading backspace keys: got (%+v, %v), want ask timing out to deny", dec, ok)
 	}
 
 	// (e) Benign calls remain unmatched, and argv allow rules stay Bash-only.
@@ -598,5 +611,122 @@ func TestShellSendHexAndCommandToolsMatchArgvAndDecodedRules(t *testing.T) {
 		if dec, ok := matchSingleArgvRule("deny", `["printf"]`, tool, bashInput("printf\tPROBE\n")); !ok || dec.Action != "deny" {
 			t.Errorf("%s printf with tab: got (%+v, %v), want direct deny", tool, dec, ok)
 		}
+	}
+
+	// (i) Terminal backspace/DEL edits in shell_send text, paste, hex, and
+	// spanning multiple fields in send order are applied for text rules (both
+	// regex and string, deny and ask) while retaining raw views and never
+	// deleting across CR/LF line breaks or widening allow rules.
+	mustJSON := func(v map[string]any) []byte {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	hexTokens := func(s string) []string {
+		toks := make([]string, len(s))
+		for i := 0; i < len(s); i++ {
+			toks[i] = "0x" + strings.ToLower(string([]byte{
+				"0123456789abcdef"[s[i]>>4],
+				"0123456789abcdef"[s[i]&0x0f],
+			}))
+		}
+		return toks
+	}
+
+	regexIC := New(nil)
+	regexIC.SetRulesForTest([]db.InterceptRule{{
+		ID: 1, Name: "[built-in] deny rm -rf", Enabled: true, Priority: 100,
+		MatchTarget: "tool_input", MatchType: "regex", Action: "deny",
+		Pattern: `(?i)\brm\s+-rf\b`,
+	}})
+	stringIC := New(nil)
+	stringIC.SetRulesForTest([]db.InterceptRule{{
+		ID: 2, Name: "ask rm -rf", Enabled: true, Priority: 100,
+		MatchTarget: "tool_input", MatchType: "string", Action: "ask",
+		Pattern: "rm -rf",
+	}})
+
+	editCases := []struct {
+		name string
+		in   []byte
+	}{
+		{"text backspace 0x08", mustJSON(map[string]any{"session_id": "s1", "text": "rmm\x08 -rf /"})},
+		{"text DEL 0x7f", mustJSON(map[string]any{"session_id": "s1", "text": "rmm\x7f -rf /"})},
+		{"text backslash plus backspace", mustJSON(map[string]any{"session_id": "s1", "text": "r\\mm\x08 -rf /"})},
+		{"paste backspace 0x08", mustJSON(map[string]any{"session_id": "s1", "paste": "rmm\x08 -rf /"})},
+		{"paste DEL 0x7f", mustJSON(map[string]any{"session_id": "s1", "paste": "rmm\x7f -rf /"})},
+		{"hex backspace 0x08", mustJSON(map[string]any{"session_id": "s1", "hex": hexTokens("rmm\x08 -rf /")})},
+		{"hex DEL 0x7f", mustJSON(map[string]any{"session_id": "s1", "hex": hexTokens("rmm\x7f -rf /")})},
+		{"cross-field text + hex backspace", mustJSON(map[string]any{"session_id": "s1", "text": "rmm", "hex": hexTokens("\x08 -rf /")})},
+		{"cross-field text + hex DEL", mustJSON(map[string]any{"session_id": "s1", "text": "rmm", "hex": hexTokens("\x7f -rf /")})},
+		{"cross-field text + paste backspace", mustJSON(map[string]any{"session_id": "s1", "text": "rmm", "paste": "\x08 -rf /"})},
+		{"cross-field text + paste DEL", mustJSON(map[string]any{"session_id": "s1", "text": "rmm", "paste": "\x7f -rf /"})},
+		{"cross-field text + keys backspace + paste", mustJSON(map[string]any{"session_id": "s1", "text": "rmm", "keys": []string{"backspace"}, "paste": " -rf /"})},
+		{"cross-field text + keys BSpace + paste", mustJSON(map[string]any{"session_id": "s1", "text": "rmm", "keys": []string{"BSpace"}, "paste": " -rf /"})},
+		{"cross-field text + keys backspace + hex", mustJSON(map[string]any{"session_id": "s1", "text": "rmm", "keys": []string{"backspace"}, "hex": hexTokens(" -rf /")})},
+		{"cross-field hex + paste backspace", mustJSON(map[string]any{"session_id": "s1", "hex": hexTokens("rmm"), "paste": "\x08 -rf /"})},
+		{"cross-field multiple edits across keys+hex+paste", mustJSON(map[string]any{"session_id": "s1", "text": "rmmm", "keys": []string{"backspace"}, "hex": []string{"0x7f"}, "paste": " -rf /"})},
+		{"second line backspace does not eat newline", mustJSON(map[string]any{"session_id": "s1", "text": "echo ok\n\x08rmm\x08 -rf /"})},
+		{"second line after CR backspace", mustJSON(map[string]any{"session_id": "s1", "text": "echo ok\r\x08rmm\x08 -rf /"})},
+	}
+	for _, tc := range editCases {
+		if dec, ok := regexIC.Match("shell_send", tc.in); !ok || dec.Action != "deny" {
+			t.Errorf("Match regex deny on %s: got (%+v, %v), want deny", tc.name, dec, ok)
+		}
+		if dec, ok := regexIC.MatchBuiltin("shell_send", tc.in); !ok || dec.Action != "deny" {
+			t.Errorf("MatchBuiltin regex deny on %s: got (%+v, %v), want deny", tc.name, dec, ok)
+		}
+		if dec, ok := stringIC.Match("shell_send", tc.in); !ok || dec.Action != "ask" {
+			t.Errorf("Match string ask on %s: got (%+v, %v), want ask", tc.name, dec, ok)
+		}
+	}
+
+	// Raw views are retained: a deny rule matching pre-edit text still matches.
+	rawIC := New(nil)
+	rawIC.SetRulesForTest([]db.InterceptRule{{
+		ID: 3, Name: "deny raw rmm", Enabled: true, Priority: 100,
+		MatchTarget: "tool_input", MatchType: "regex", Action: "deny",
+		Pattern: `\brmm\b`,
+	}})
+	if dec, ok := rawIC.Match("shell_send", mustJSON(map[string]any{"session_id": "s1", "text": "rmm\x08 -rf /"})); !ok || dec.Action != "deny" {
+		t.Errorf("raw view dropped for text backspace: got (%+v, %v), want deny", dec, ok)
+	}
+	if dec, ok := rawIC.Match("shell_send", mustJSON(map[string]any{"session_id": "s1", "text": "rm", "paste": "m\x08 -rf /"})); !ok || dec.Action != "deny" {
+		t.Errorf("raw combined view dropped for cross-field edit: got (%+v, %v), want deny", dec, ok)
+	}
+
+	// Line-break boundaries (\n, \r, submit, enter key, ctrl+c) must NOT be
+	// crossed by backspace/DEL.
+	lineBreakCases := []struct {
+		name string
+		in   []byte
+	}{
+		{"LF before backspace in text", mustJSON(map[string]any{"session_id": "s1", "text": "rmm\n\x08 -rf /"})},
+		{"CR before backspace in text", mustJSON(map[string]any{"session_id": "s1", "text": "rmm\r\x08 -rf /"})},
+		{"CRLF before DEL in paste", mustJSON(map[string]any{"session_id": "s1", "paste": "rmm\r\n\x7f -rf /"})},
+		{"submit between text and paste backspace", mustJSON(map[string]any{"session_id": "s1", "text": "rmm", "submit": true, "paste": "\x08 -rf /"})},
+		{"enter key between text and hex backspace", mustJSON(map[string]any{"session_id": "s1", "text": "rmm", "keys": []string{"enter"}, "hex": hexTokens("\x08 -rf /")})},
+		{"ctrl+c between text and paste backspace", mustJSON(map[string]any{"session_id": "s1", "text": "rmm", "keys": []string{"ctrl+c"}, "paste": "\x08 -rf /"})},
+	}
+	for _, tc := range lineBreakCases {
+		if dec, ok := regexIC.Match("shell_send", tc.in); ok {
+			t.Errorf("backspace crossed line break on %s: got %+v, want no match", tc.name, dec)
+		}
+		if dec, ok := stringIC.Match("shell_send", tc.in); ok {
+			t.Errorf("string match crossed line break on %s: got %+v, want no match", tc.name, dec)
+		}
+	}
+
+	// Allow text rules must NOT be widened by terminal-edited views.
+	allowIC := New(nil)
+	allowIC.SetRulesForTest([]db.InterceptRule{{
+		ID: 4, Name: "allow echo ok", Enabled: true, Priority: 100,
+		MatchTarget: "tool_input", MatchType: "string", Action: "allow",
+		Pattern: "echo ok",
+	}})
+	if dec, ok := allowIC.Match("shell_send", mustJSON(map[string]any{"session_id": "s1", "text": "echoo\x08 ok"})); ok {
+		t.Errorf("allow text rule widened by terminal edit: got %+v, want no match", dec)
 	}
 }

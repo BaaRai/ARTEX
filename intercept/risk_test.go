@@ -296,6 +296,14 @@ func TestEffectiveCommandAndScoreRiskShellSendAndExtraTool(t *testing.T) {
 	if r := ScoreRisk("shell_send", ctrlDSudo); r.Score != 50 || r.Level != "medium" || !slices.Equal(r.Reasons, []string{sig(privilege)}) {
 		t.Errorf("shell_send ctrl+d joined sudo: got %+v, want medium (50, privilege)", r)
 	}
+	bsRMText := json.RawMessage(`{"text":"rmm\u0008 -rf /srv"}`)
+	if r := ScoreRisk("shell_send", bsRMText); r.Score != 70 || r.Level != "high" || !slices.Equal(r.Reasons, []string{sig(destructive)}) {
+		t.Errorf("shell_send backspace text rm -rf: got %+v, want high (70, destructive)", r)
+	}
+	bsSudoKeys := json.RawMessage(`{"text":"sux","keys":["backspace"],"paste":"do id"}`)
+	if r := ScoreRisk("shell_send", bsSudoKeys); r.Score != 50 || r.Level != "medium" || !slices.Equal(r.Reasons, []string{sig(privilege)}) {
+		t.Errorf("shell_send backspace keys sudo: got %+v, want medium (50, privilege)", r)
+	}
 
 	// ScoreRisk unwraps ExecuteExtraTool just like EffectiveCommand does.
 	wrappedBash := json.RawMessage(`{"tool_name":"Bash","params":{"command":"rm -rf /srv"}}`)

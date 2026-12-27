@@ -224,12 +224,18 @@ const (
 	// format specifier steps, loop iterations, and writes) across producer and
 	// embedded-command expansion for a single call.
 	maxProducerExpandSteps = 128 * 1024
+
+	incompleteBudgetReason = "command target extraction exceeded the expansion budget"
+	incompleteDepthReason  = "command target extraction exceeded the embedded command depth limit"
+	incompleteScanReason   = "command target extraction exceeded the embedded command scan limit"
+	incompleteWrapReason   = "command target extraction exceeded the wrapper inspection depth limit"
 )
 
 type producerBudget struct {
-	bytesLeft int
-	stepsLeft int
-	exhausted bool
+	bytesLeft        int
+	stepsLeft        int
+	exhausted        bool
+	incompleteReason string
 }
 
 func newProducerBudget() *producerBudget {
@@ -244,9 +250,30 @@ func (b *producerBudget) isExhausted() bool {
 }
 
 func (b *producerBudget) markExhausted() {
-	if b != nil {
-		b.exhausted = true
+	b.markExhaustedWithReason(incompleteBudgetReason)
+}
+
+func (b *producerBudget) markExhaustedWithReason(reason string) {
+	if b == nil {
+		return
 	}
+	b.exhausted = true
+	if b.incompleteReason == "" {
+		if reason == "" {
+			reason = incompleteBudgetReason
+		}
+		b.incompleteReason = reason
+	}
+}
+
+func (b *producerBudget) reason() string {
+	if b == nil || !b.exhausted {
+		return ""
+	}
+	if b.incompleteReason != "" {
+		return b.incompleteReason
+	}
+	return incompleteBudgetReason
 }
 
 func (b *producerBudget) consumeSteps(n int) bool {
@@ -261,7 +288,7 @@ func (b *producerBudget) consumeSteps(n int) bool {
 	}
 	if n > b.stepsLeft {
 		b.stepsLeft = 0
-		b.exhausted = true
+		b.markExhausted()
 		return false
 	}
 	b.stepsLeft -= n
@@ -287,7 +314,7 @@ func writeBounded(sb *strings.Builder, s string, budget *producerBudget) bool {
 			sb.WriteString(s[:budget.bytesLeft])
 			budget.bytesLeft = 0
 		}
-		budget.exhausted = true
+		budget.markExhausted()
 		return false
 	}
 	sb.WriteString(s)
@@ -344,7 +371,7 @@ func (c *cmdScanContext) addEmbedded(s string) {
 		return
 	}
 	if len(c.embeddedCmds) >= maxEmbeddedCmdScans {
-		c.budget.markExhausted()
+		c.budget.markExhaustedWithReason(incompleteScanReason)
 		c.budgetExhausted = true
 		return
 	}
@@ -1433,7 +1460,16 @@ func buildCommandScanContextWithBudget(command string, budget *producerBudget) *
 	producerOutputs := map[*syntax.Stmt]string{}
 	var inspectDetect func(st *syntax.Stmt, args []*syntax.Word, redirs []*syntax.Redirect, inExec, inFile bool, wrapDepth int)
 	inspectDetect = func(st *syntax.Stmt, args []*syntax.Word, redirs []*syntax.Redirect, inExec, inFile bool, wrapDepth int) {
-		if len(args) == 0 || wrapDepth > 4 || budget.isExhausted() {
+		if len(args) == 0 {
+			return
+		}
+		if wrapDepth > 4 {
+			budget.markExhaustedWithReason(incompleteWrapReason)
+			ctx.budgetExhausted = true
+			return
+		}
+		if budget.isExhausted() {
+			ctx.budgetExhausted = true
 			return
 		}
 		cw0 := callWordOf(args[0])
