@@ -259,6 +259,9 @@ func (d *DB) CreateTaskWithContext(ctx context.Context, description, goal string
 	if len(opts.SourceTaskIDs) > MaxTaskSourceCount {
 		return nil, fmt.Errorf("too many source tasks: got %d, maximum is %d", len(opts.SourceTaskIDs), MaxTaskSourceCount)
 	}
+	if err := ValidateTaskBudget(opts.BudgetTokens, opts.BudgetTurns); err != nil {
+		return nil, err
+	}
 	companyIDs, err := NormalizeTaskCompanyIDs(opts.CompanyIDs)
 	if err != nil {
 		return nil, err
@@ -292,12 +295,6 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 	}
 	if opts.TimeoutSeconds < 0 {
 		opts.TimeoutSeconds = 0
-	}
-	if opts.BudgetTokens < 0 {
-		opts.BudgetTokens = 0
-	}
-	if opts.BudgetTurns < 0 {
-		opts.BudgetTurns = 0
 	}
 	opts.PlanHeartbeatSeconds = NormalizePlanHeartbeat(opts.PlanHeartbeatSeconds)
 	taskMode, coverageProfile, coverageRiskClasses, err := NormalizeTaskModeAndCoverage(opts.TaskMode, opts.CoverageProfile, opts.CoverageRiskClasses)

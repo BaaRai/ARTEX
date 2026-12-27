@@ -2371,11 +2371,12 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	if req.TimeoutSeconds < 0 {
 		req.TimeoutSeconds = 0
 	}
-	// A negative budget is a client error, not a request to inherit the server
-	// cap: 0 is the only inheritance value. Fractions and out-of-range numbers
-	// already fail decoding into int64 above.
-	if req.BudgetTokens < 0 || req.BudgetTurns < 0 {
-		writeErr(w, 400, "budget_tokens and budget_turns must be 0 (server default) or a positive integer")
+	// 0 is the only value that inherits the server cap. Negative values and the
+	// ledger's unlimited sentinel are client errors; db.CreateTaskWithContext
+	// applies the same check. Fractions and values past int64 already fail
+	// decoding above.
+	if err := db.ValidateTaskBudget(req.BudgetTokens, req.BudgetTurns); err != nil {
+		writeErr(w, 400, err.Error())
 		return
 	}
 	if len(req.SourceTaskIDs) > db.MaxTaskSourceCount {
@@ -2465,7 +2466,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, "linked company not found or invalid")
 			return
 		}
-		if errors.Is(err, db.ErrTaskCredentialInvalid) || errors.Is(err, db.ErrTaskModeInvalid) || errors.Is(err, db.ErrCoverageProfileInvalid) {
+		if errors.Is(err, db.ErrTaskCredentialInvalid) || errors.Is(err, db.ErrTaskModeInvalid) || errors.Is(err, db.ErrCoverageProfileInvalid) || errors.Is(err, db.ErrTaskBudgetInvalid) {
 			writeErr(w, 400, err.Error())
 			return
 		}
