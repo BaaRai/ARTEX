@@ -383,6 +383,14 @@ type Traffic struct {
 	// loginFlows the login each proxied flow carries.
 	logins     atomic.Pointer[loginGuard]
 	loginFlows sync.Map // flowKey -> *loginAttempt
+	// policyStart captures the task's committed constraint policy snapshot at
+	// outbound request start; policyStarts remembers each recorded exchange's
+	// start provenance in a bounded FIFO ring for clean-room replay.
+	policyStart   atomic.Pointer[PolicyStartFunc]
+	policyStartMu sync.Mutex
+	policyStarts  map[string]db.ConstraintPolicySnapshot
+	policyRing    []string
+	policyRingPos int
 	// synced commits with synchronous=FULL. Deletes and archive imports use it: once
 	// they return, blobs, staged trees, the staging journal or the archive package
 	// are removed for good, so a power loss must not undo them.
@@ -1099,7 +1107,7 @@ func proxyCausedErr(err error) bool {
 // above maxInlineBody spill to the content-addressed blob store.
 func (t *Traffic) record(f *mproxy.Flow) {
 	attr := t.takeFlowAttribution(f)
-	t.recordViewsWithCall(flowRequestView(f.Request), flowResponseView(f.Response), nil, attr.taskID, attr.bashCallToken, t.takeFlowDurationMs(f))
+	t.recordViewsWithPolicy(flowRequestView(f.Request), flowResponseView(f.Response), nil, attr.taskID, attr.bashCallToken, t.takeFlowDurationMs(f), attr.policyStart)
 }
 
 // flowClientConn is the client connection of a flow, nil when unknown.
@@ -1158,8 +1166,15 @@ func (t *Traffic) recordViews(rq requestView, rs responseView, lines []rewrite.T
 }
 
 func (t *Traffic) recordViewsWithCall(rq requestView, rs responseView, lines []rewrite.TraceLine, taskID, callToken string, durationMs int64) {
+	t.recordViewsWithPolicy(rq, rs, lines, taskID, callToken, durationMs, db.ConstraintPolicySnapshot{})
+}
+
+func (t *Traffic) recordViewsWithPolicy(rq requestView, rs responseView, lines []rewrite.TraceLine, taskID, callToken string, durationMs int64, policyStart db.ConstraintPolicySnapshot) {
 	t.observeLimits(taskID, callToken, rq, rs)
 	job, id, causalGen := t.writeViews(rq, rs, lines, taskID, durationMs)
+	if id != "" {
+		t.recordPolicyStart(id, policyStart)
+	}
 	if job != nil {
 		t.ftsq.add(*job)
 	}
@@ -1851,9 +1866,13 @@ func (t *Traffic) decodedResponseFull(id string) (head string, body []byte, comp
 	}
 	_, _, headers := parseStoredResponseHead(respHead)
 	h := http.Header{}
-	h.Set("Content-Encoding", findHeaderValue(headers, "Content-Encoding"))
+	for _, hdr := range headers {
+		if strings.EqualFold(strings.TrimSpace(hdr.Name), "Content-Encoding") {
+			h.Add("Content-Encoding", hdr.Value)
+		}
+	}
 	ct := findHeaderValue(headers, "Content-Type")
-	if h.Get("Content-Encoding") == "" || isBinaryBody(ct, nil) {
+	if len(h.Values("Content-Encoding")) == 0 || isBinaryBody(ct, nil) {
 		return "", nil, false, false
 	}
 	var src io.Reader = bytes.NewReader(respBody)
@@ -2424,6 +2443,9 @@ func (t *Traffic) deleteWhere(tx *sql.Tx, where string, args ...any) (int64, err
 		// ex_fts is contentless and addressed by rowid, hence the rowid sub-select.
 		if _, err := tx.Exec(`DELETE FROM ex_fts WHERE rowid IN (SELECT rowid FROM exchanges WHERE `+where+`)`, args...); err != nil {
 			return 0, fmt.Errorf("delete full-text index: %w", err)
+		}
+		if _, err := tx.Exec(`DELETE FROM ex_fts_pending WHERE rowid IN (SELECT rowid FROM exchanges WHERE `+where+`)`, args...); err != nil {
+			return 0, fmt.Errorf("delete pending full-text index: %w", err)
 		}
 	}
 	if _, err := tx.Exec(`DELETE FROM exchange_bodies WHERE id IN (SELECT id FROM exchanges WHERE `+where+`)`, args...); err != nil {

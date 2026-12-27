@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Autumn-27/artex/cvss"
@@ -136,6 +137,9 @@ func compactIntents(ns []*db.Node, parentsOf, yieldsOf map[int64][]int64) []map[
 		if ys := yieldsOf[n.ID]; len(ys) > 0 {
 			m["yields"] = ys // downstream: which facts/findings this intent produced
 		}
+		if n.Origin == db.OriginTournament {
+			describeBranch(m, p)
+		}
 		out = append(out, m)
 	}
 	return out
@@ -187,6 +191,7 @@ type ToolSet struct {
 	GoalMet   bool
 	Reason    string
 	writes    WriteCounts
+	writesMu  sync.Mutex
 	// killWork, if set, terminates a running work by intent id (engine callback,
 	// wired by the planner). nil = the kill_work tool reports unavailable.
 	killWork func(intentID int64) error
@@ -277,7 +282,19 @@ func (w WriteCounts) String() string {
 // Writes reports what this run wrote back, split by node kind (so the engine can
 // tell "explored but persisted nothing" apart from a completed intent, and log an
 // honest breakdown instead of calling assets/findings "facts").
-func (t *ToolSet) Writes() WriteCounts { return t.writes }
+func (t *ToolSet) Writes() WriteCounts {
+	t.writesMu.Lock()
+	defer t.writesMu.Unlock()
+	return t.writes
+}
+
+// countWrite adds one to a field of t.writes. A cancelled run returns while its last
+// tool call may still be writing, so the count is locked.
+func (t *ToolSet) countWrite(field *int) {
+	t.writesMu.Lock()
+	defer t.writesMu.Unlock()
+	*field++
+}
 
 func NewToolSet(ts *db.ExplorationStore, worker string) *ToolSet {
 	return &ToolSet{ts: ts, worker: worker}
@@ -913,6 +930,21 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 	}
 	if leases := t.statefulLeaseOverview(); len(leases) > 0 {
 		out["mutation_leases"] = leases
+	}
+	// Main chat also requests the full overview, but has no planning round.
+	if planning && t.worker == "planner" && t.ts != nil {
+		waitCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		if active, err := t.ts.HasRunnableOrRunningIntentContext(waitCtx); err != nil {
+			out["wait_candidates_error"] = "Wait prerequisites could not be read; do not infer that none exist."
+		} else if !active {
+			if candidates, more, err := t.ts.PlanningWaitCandidates(waitCtx, time.Now(), 5); err != nil {
+				out["wait_candidates_error"] = "Wait prerequisites could not be read; do not infer that none exist."
+			} else {
+				out["wait_candidates"] = candidates
+				out["wait_candidates_has_more"] = more
+			}
+		}
 	}
 	return out
 }
@@ -1586,7 +1618,11 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	if gateWarn != "" {
 		payload["gate_constant_shadow_warning"] = gateWarn
 	}
-	id, err := t.ts.AddIntent(payload, priority, anchors, "planner")
+	origin := "planner"
+	if t.worker == "human" { // the chat of a person: not ranked with the planner's work
+		origin = t.worker
+	}
+	id, err := t.ts.AddIntent(payload, priority, anchors, origin)
 	if err != nil {
 		return 0, err
 	}
@@ -2137,11 +2173,15 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 				return actool.Errorf(err.Error()), nil
 			}
 		}
+		// A report that began is finished, also when a sibling branch wins meanwhile.
+		ctx, done := finishReport(ctx)
+		defer done()
 		// The cited exchanges are read before anything is recorded or granted
 		// (agent/impact_oracle.go).
 		impact := t.checkFindingImpact(ctx, db.RecordFindingInput{VulnClass: a.VulnClass, Name: a.Name}, refs)
+		repair := t.pocRepair(ctx, db.RecordFindingInput{VulnClass: a.VulnClass, Name: a.Name}, refs, impact)
 		if impact.refuse != "" {
-			return actool.Errorf(impactPrefix + impact.refuse + " The finding was NOT registered." + impactAdvice), nil
+			return actool.Errorf(impactPrefix + impact.refuse + " The finding was NOT registered." + impactAdvice + repair.refusal()), nil
 		}
 		if impact.doubt != "" {
 			a.Counterevidence = strings.TrimSpace(a.Counterevidence + "\n" + impactPrefix + impact.doubt)
@@ -2149,6 +2189,9 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		decoyDoubt := t.checkFindingDecoys(ctx, a.Name, refs)
 		if decoyDoubt != "" {
 			a.Counterevidence = strings.TrimSpace(a.Counterevidence + "\n" + decoyPrefix + decoyDoubt)
+		}
+		if pid(a.IntentID) <= 0 { // as for facts: a tournament is decided by what a branch yielded
+			a.IntentID = strconv.AppendInt(nil, t.runningIntent(), 10)
 		}
 		// Call it before anything wakes the planner, whose next round is computed
 		// from the grants. A duplicate proves the same powers as the finding it
@@ -2160,11 +2203,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			if n, err := t.ts.GetNode(node); err != nil || n == nil || n.Kind != db.KindFinding {
 				return nil
 			}
-			iid := pid(a.IntentID)
-			if iid <= 0 {
-				iid = t.runningIntent()
-			}
-			return t.grantCapabilities(a.Grants, node, iid, true, a.Summary, pidList(a.AssetIDs))
+			return t.grantCapabilities(a.Grants, node, pid(a.IntentID), true, a.Summary, pidList(a.AssetIDs))
 		}
 		// A bad CVSS vector must never lose a confirmed finding: validate
 		// here, drop an invalid or non-string vector, record the finding
@@ -2205,11 +2244,14 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			if impact.doubt != "" {
 				res["impact_check"] = impact.doubt
 			}
+			if repair != nil {
+				res["repair"] = repair
+			}
 			if decoyDoubt != "" {
 				res["decoy_check"] = decoyDoubt
 			}
 			bound := t.improveDuplicate(ctx, res, dup.FindingID, a.Evidence, refs, impact.doubt+decoyDoubt)
-			t.bindDuplicateTrafficWithBound(ctx, res, dup.FindingID, input.IntentID, a.Summary, refs, impact.doubt, decoyDoubt, bound)
+			t.bindDuplicateTrafficForFinding(ctx, res, dup.FindingID, input, refs, impact.doubt, decoyDoubt, bound)
 			raw, _ := json.Marshal(res)
 			return actool.Text(fmt.Sprintf("finding matched existing finding_id %d (node %d, fingerprint %s) — not registered again\n%s", dup.FindingID, dup.NodeID, dup.Fingerprint, raw)), nil
 		} else if ans, ok := t.triageDuplicate(ctx, input); ok && triageDuplicateHit(ans) {
@@ -2232,11 +2274,14 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			if impact.doubt != "" {
 				res["impact_check"] = impact.doubt
 			}
+			if repair != nil {
+				res["repair"] = repair
+			}
 			if decoyDoubt != "" {
 				res["decoy_check"] = decoyDoubt
 			}
 			bound := t.improveDuplicate(ctx, res, ans.DuplicateOf, a.Evidence, refs, impact.doubt+decoyDoubt)
-			t.bindDuplicateTrafficWithBound(ctx, res, ans.DuplicateOf, input.IntentID, a.Summary, refs, impact.doubt, decoyDoubt, bound)
+			t.bindDuplicateTrafficForFinding(ctx, res, ans.DuplicateOf, input, refs, impact.doubt, decoyDoubt, bound)
 			raw, _ := json.Marshal(res)
 			return actool.Text(fmt.Sprintf("finding matched to existing finding_id %d (node %d, triage confidence %.2f) — not registered again\n%s", ans.DuplicateOf, ans.DuplicateOfNode, ans.Confidence, raw)), nil
 		}
@@ -2262,7 +2307,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		if t.notify != nil {
 			t.notify()
 		}
-		t.writes.Findings++
+		t.countWrite(&t.writes.Findings)
 		// Keep the first line's node-ID contract for existing reporter triggers.
 		for i := range recorded.Traffic.Bindings {
 			recorded.Traffic.Bindings[i].Snapshot.ReqHead = ""
@@ -2275,6 +2320,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			ImpactCheck    string `json:"impact_check,omitempty"`
 			DecoyCheck     string `json:"decoy_check,omitempty"`
 
+			Repair           *pocRepair       `json:"repair,omitempty"`
 			CapabilityGrants []map[string]any `json:"capability_grants,omitempty"`
 			CVSSError        string           `json:"cvss_error,omitempty"`
 		}{RecordedFinding: recorded, EvidenceStatus: "bound", CapabilityGrants: granted, CVSSError: cvssErrorWithOutcome(cvssErr, false)}
@@ -2297,6 +2343,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		}
 		result.ImpactCheck = impact.doubt
 		result.DecoyCheck = decoyDoubt
+		result.Repair = repair
 		raw, _ := json.Marshal(result)
 		return actool.Text(fmt.Sprintf("finding recorded: %d\n%s", recorded.NodeID, raw)), nil
 	})
@@ -2313,6 +2360,10 @@ func (t *ToolSet) bindDuplicateTraffic(ctx context.Context, res map[string]any, 
 }
 
 func (t *ToolSet) bindDuplicateTrafficWithBound(ctx context.Context, res map[string]any, findingID, intentID int64, summary string, refs []db.TrafficRef, impactDoubt, decoyDoubt string, bound *db.FindingTraffic) {
+	t.bindDuplicateTrafficForFinding(ctx, res, findingID, db.RecordFindingInput{IntentID: intentID, Summary: summary}, refs, impactDoubt, decoyDoubt, bound)
+}
+
+func (t *ToolSet) bindDuplicateTrafficForFinding(ctx context.Context, res map[string]any, findingID int64, in db.RecordFindingInput, refs []db.TrafficRef, impactDoubt, decoyDoubt string, bound *db.FindingTraffic) {
 	if len(refs) == 0 {
 		return
 	}
@@ -2342,19 +2393,49 @@ func (t *ToolSet) bindDuplicateTrafficWithBound(ctx context.Context, res map[str
 	}
 	var unchanged []map[string]string
 	var unchangedNotes []string
+	committedRefs := make([]db.TrafficRef, 0, len(refs))
+	hasCommittedProof := false
 	for _, ref := range refs {
-		if existing, ok := existingRoleByTraffic[ref.TrafficID]; ok && existing != ref.Role {
+		tid := strings.TrimSpace(ref.TrafficID)
+		committedRole, ok := existingRoleByTraffic[tid]
+		if !ok {
+			continue
+		}
+		if committedRole != ref.Role {
 			unchanged = append(unchanged, map[string]string{
 				"traffic_id":     ref.TrafficID,
-				"existing_role":  existing,
+				"existing_role":  committedRole,
 				"requested_role": ref.Role,
 			})
-			unchangedNotes = append(unchangedNotes, fmt.Sprintf("%s is already bound with role %q (role was not changed to %q)", ref.TrafficID, existing, ref.Role))
+			unchangedNotes = append(unchangedNotes, fmt.Sprintf("%s is already bound with role %q (role was not changed to %q)", ref.TrafficID, committedRole, ref.Role))
+		}
+		committedRef := ref
+		committedRef.Role = committedRole
+		committedRefs = append(committedRefs, committedRef)
+		if (ref.Role == "proof" || ref.Role == "verification") && (committedRole == "proof" || committedRole == "verification") {
+			hasCommittedProof = true
 		}
 	}
 	if len(unchanged) > 0 {
 		res["unchanged_binding_roles"] = unchanged
 		res["traffic_refs_note"] = "Existing binding roles were not changed: " + strings.Join(unchangedNotes, "; ") + ". An operator must edit the existing binding role via PATCH /api/exploration/findings/{id}/traffic/{binding_id}."
+		if hasCommittedProof {
+			if impactDoubt == "" {
+				if v := t.checkFindingImpact(ctx, in, committedRefs); v.doubt != "" {
+					impactDoubt = v.doubt
+					res["impact_check"] = impactDoubt
+				} else if v.refuse != "" {
+					impactDoubt = v.refuse
+					res["impact_check"] = impactDoubt
+				}
+			}
+			if decoyDoubt == "" {
+				if d := t.checkFindingDecoys(ctx, in.Name, committedRefs); d != "" {
+					decoyDoubt = d
+					res["decoy_check"] = decoyDoubt
+				}
+			}
+		}
 	}
 	if impactDoubt != "" && t.ts != nil {
 		if err := t.ts.AppendFindingCounterevidenceForTask(ctx, t.taskID, findingID, impactPrefix+impactDoubt); err != nil {
@@ -2367,10 +2448,24 @@ func (t *ToolSet) bindDuplicateTrafficWithBound(ctx context.Context, res map[str
 		}
 	}
 	if t.notifyFinding != nil {
+		intentID := in.IntentID
 		if intentID <= 0 {
 			intentID = t.ownerNode
 		}
-		t.notifyFinding(intentID, summary)
+		if t.ts != nil && hasCommittedProof {
+			var answered []string
+			if impactDoubt == "" && decoyDoubt == "" {
+				answered = FindingDoubts()
+			}
+			result, err := t.ts.BranchReported(ctx, intentID, findingID, answered...)
+			if err != nil {
+				slog.Warn("[tournament] report of a branch not noted", "intent_id", intentID, "finding_id", findingID, "err", err)
+			}
+			if result {
+				t.countWrite(&t.writes.Findings)
+			}
+		}
+		t.notifyFinding(intentID, in.Summary)
 	}
 	if t.notify != nil {
 		t.notify()
@@ -2690,7 +2785,7 @@ func (t *ToolSet) recordOneFactWithAudit(it factItem, defaultIntent int64) (int6
 	if err != nil {
 		return 0, factNegationAudit{}, err
 	}
-	t.writes.Facts++
+	t.countWrite(&t.writes.Facts)
 	return id, negAudit, nil
 }
 

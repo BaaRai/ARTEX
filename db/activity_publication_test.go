@@ -47,7 +47,7 @@ func TestActivityPublicationFollowsCommits(t *testing.T) {
 		t.Fatalf("the second transaction overtook the first (%v)", err)
 	case <-time.After(300 * time.Millisecond):
 	}
-	if items, err := es.ActivityPublished(nil, 0, 10); err != nil || len(items) != 0 {
+	if items, err := es.ActivityPublished(t.Context(), nil, 0, 10); err != nil || len(items) != 0 {
 		t.Fatalf("published before the commit: %+v (%v)", items, err)
 	}
 	if err := first.Commit(); err != nil {
@@ -56,7 +56,7 @@ func TestActivityPublicationFollowsCommits(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	items, err := es.ActivityPublished(nil, 0, 10)
+	items, err := es.ActivityPublished(t.Context(), nil, 0, 10)
 	if err != nil || len(items) != 2 || items[0].ID != firstID || items[1].ID != secondID || items[0].PubSeq >= items[1].PubSeq {
 		t.Fatalf("published %+v (%v), want %d then %d", items, err, firstID, secondID)
 	}
@@ -91,7 +91,7 @@ func TestActivityPublicationKeepsOldCursors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	items, err := es.ActivityPublished(nil, old[1], 10)
+	items, err := es.ActivityPublished(t.Context(), nil, old[1], 10)
 	if err != nil || len(items) != 2 || items[0].ID != old[2] || items[1].ID != id {
 		t.Fatalf("published %+v (%v), want %d then %d", items, err, old[2], id)
 	}
@@ -127,7 +127,7 @@ func TestActivityPublicationAfterArchiveRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	want = append(want, add())
-	items, err := es.ActivityPublished(nil, cursor, 10)
+	items, err := es.ActivityPublished(t.Context(), nil, cursor, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
