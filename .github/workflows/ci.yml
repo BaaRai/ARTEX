@@ -429,6 +429,8 @@ jobs:
       - run: bash scripts/test-start-sh.sh
       - run: bash scripts/test-build-packaging.sh
       - run: bash scripts/test-docker-sock.sh
+      - run: shellcheck -S warning scripts/docker-memory-lab.sh scripts/test-docker-memory-lab.sh
+      - run: bash scripts/test-docker-memory-lab.sh
       - run: bash scripts/test-runner-token.sh
       - run: shellcheck -S warning scripts/test-backup-publication.sh
       - run: bash scripts/test-backup-publication.sh
