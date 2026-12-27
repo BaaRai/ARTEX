@@ -2735,8 +2735,10 @@ var (
 	// reExcludedBefore matches text that starts by excluding the name before it:
 	// " is out of scope", " (excluded)". Without a verb it has to stand on the same
 	// line: on the next one it is the heading of what follows. Group 1 is "is",
-	// group 2 the mark that ties it to the one name before it.
-	reExcludedBefore = regexp.MustCompile(`(?i)^(?:\s+(?:(is)|are)(?:\s+(?:both|all))?\s+(?:out[ -]of[ -]scope|excluded)\b|[ \t]*([(–-]*)[ \t]*(?:out[ -]of[ -]scope|excluded)[ \t]*(?:[).,;!\r\n]|$))`)
+	// group 2 the mark that ties it to the one name before it, group 3 the colon
+	// before a reason (" (out of scope: third party)"). A reason ends before the next
+	// name: "out of scope: b.example.com" speaks of that one.
+	reExcludedBefore = regexp.MustCompile(`(?i)^(?:\s+(?:(is)|are)(?:\s+(?:both|all))?\s+(?:out[ -]of[ -]scope|excluded)\b|[ \t]*([(–-]*)[ \t]*(?:out[ -]of[ -]scope|excluded)[ \t]*(?:[).,;!\r\n]|$|(:)[ \t]*[^\s)][^\r\n]*?[)\r\n]))`)
 	// reExclusionEnd matches what may follow an excluded name. Anything else limits
 	// a part or an action: "do not test example.com/admin", "... at night".
 	reExclusionEnd = regexp.MustCompile(`(?i)^(?:[,;:!)]|\.?\s*$|\.\s|\s*\n|\s+[&-]|\s+(?:and|or|but|then|test|use|target)\b)`)
@@ -2887,7 +2889,14 @@ func readHostMentions(text string, hosts ...string) (h hostMentions, masked stri
 		raw := text[m.end:next.start]
 		next = *m
 		gap, _ := trimQuotes(raw, "")
-		if cue := reExcludedBefore.FindStringSubmatchIndex(gap); cue != nil {
+		if i == len(h)-1 {
+			gap += "\n" // ends a reason at the end of the text
+		}
+		cue := reExcludedBefore.FindStringSubmatchIndex(gap)
+		if cue != nil && cue[6] >= 0 && reTestVerb.MatchString(m.intro) {
+			cue = nil // "Test a.example.com (out of scope: denial of service)"
+		}
+		if cue != nil {
 			back = cue[4] < 0 || cue[4] == cue[5]
 			plural = cue[2] < 0
 			lead := gap[:len(gap)-len(strings.TrimLeft(gap, " \t\r\n"))]

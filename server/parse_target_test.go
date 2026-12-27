@@ -563,6 +563,51 @@ func TestNarrowExclusionKeepsWideTarget(t *testing.T) {
 	}
 }
 
+// A reason after a colon belongs to the exclusion. An allow rule for the excluded
+// host does not make it the root.
+func TestExclusionWithReason(t *testing.T) {
+	allow := []db.AssetInterceptRule{{Enabled: true, Kind: "exact_domain", Pattern: "docs.example.org"}}
+	for _, mark := range []string{
+		" (out of scope: third party)", " - out of scope: managed by a vendor", " – out-of-scope: vendor", " (excluded: production)",
+		" excluded: production", " (out of scope:vendor)", " is out of scope: third party",
+	} {
+		for _, text := range []string{
+			"Scope:\n- docs.example.org%s\n- shop.example.com",
+			"Scope:\n- shop.example.com\n- docs.example.org%s",
+			"Scope:\r\n- docs.example.org%s\r\n- shop.example.com",
+			"Scope:\n- https://docs.example.org/%s\n- https://shop.example.com",
+			"Target: shop.example.com\ndocs.example.org%s",
+			"docs.example.org%s\nTest shop.example.com",
+		} {
+			text = fmt.Sprintf(text, mark)
+			candidates := targetCandidates(text, nil, false)
+			if len(candidates) == 0 || candidates[0].host != "shop.example.com" {
+				t.Errorf("%q gives %+v, want shop.example.com", text, candidates)
+			}
+			if got, ok := firstPermittedTarget(text, candidates, nil, allow); ok {
+				t.Errorf("%q with an allow rule for the excluded host gives %q", text, got.host)
+			}
+			if _, scope, _, ok := parseInitialGoalTarget(text, nil, false); ok && scope != "shop.example.com" {
+				t.Errorf("%q grants %q", text, scope)
+			}
+		}
+	}
+	// What is out of scope there is not the host in front of it.
+	for _, text := range []string{
+		"Target: shop.example.com (out of scope: denial of service)",
+		"Test shop.example.com - out of scope: social engineering\nReport in English",
+		"shop.example.com (out of scope: docs.example.org)",
+		"shop.example.com - out of scope: docs.example.org, mail.example.org",
+		"shop.example.com - out of scope:\n- docs.example.org",
+		"shop.example.com\nOut of scope: third parties",
+	} {
+		c := targetCandidates(text, nil, false)
+		if len(c) == 0 || slices.ContainsFunc(c, func(c seedTarget) bool { return c.host != "shop.example.com" }) {
+			t.Errorf("%q gives %+v, want only shop.example.com", text, c)
+		}
+	}
+}
+
 // An exclusion belongs to its own line or list: the target next to it stays the
 // target, and no excluded host becomes one. An allow rule for the target does
 // not change that.
