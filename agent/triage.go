@@ -275,11 +275,15 @@ func parseDuplicateAnswer(raw []byte, existingIDs map[int64]bool) (DuplicateAnsw
 	if !ok {
 		return DuplicateAnswer{}, fmt.Errorf("triage: answer has no duplicate_of")
 	}
+	// Trim before both uses: the probabilities map is keyed by the clean choice
+	// label, so looking it up with a whitespace-padded a.Choice would miss and
+	// silently drop the confidence to 0 — which then fails the suppression
+	// threshold and lets a real duplicate through.
+	choice := strings.TrimSpace(a.Choice)
 	conf := a.Confidence
 	if conf == 0 && a.Probabilities != nil {
-		conf = a.Probabilities[a.Choice] // some runtimes only fill probabilities
+		conf = a.Probabilities[choice] // some runtimes only fill probabilities
 	}
-	choice := strings.TrimSpace(a.Choice)
 	if choice == "" || choice == "none" {
 		return DuplicateAnswer{Confidence: conf}, nil
 	}

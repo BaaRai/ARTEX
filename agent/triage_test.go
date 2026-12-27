@@ -129,6 +129,31 @@ func TestParseDuplicateAnswer_FallsBackToProbability(t *testing.T) {
 	}
 }
 
+// TestParseDuplicateAnswer_ProbabilityLookupTrimsChoice is #12: the choice is
+// trimmed before the probabilities fallback, so a whitespace-padded choice still
+// reads its confidence instead of silently falling to 0 (which would fail the
+// suppression threshold and let a real duplicate through).
+func TestParseDuplicateAnswer_ProbabilityLookupTrimsChoice(t *testing.T) {
+	raw := []byte(`{"answers":{"duplicate_of":{"type":"choice","choice":" 98 ","probabilities":{"none":0.1,"98":0.8,"102":0.1}}}}`)
+	ans, err := parseDuplicateAnswer(raw, map[int64]bool{98: true, 102: true})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if ans.DuplicateOf != 98 || ans.Confidence != 0.8 {
+		t.Fatalf("answer = %+v, want 98 @0.8 (padded choice must still read its probability)", ans)
+	}
+	// Twin: an explicit confidence is used as-is, so the trim governs only the
+	// probabilities fallback, not the confidence field.
+	raw2 := []byte(`{"answers":{"duplicate_of":{"type":"choice","choice":" 98 ","confidence":0.42,"probabilities":{"98":0.8}}}}`)
+	ans2, err := parseDuplicateAnswer(raw2, map[int64]bool{98: true})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if ans2.DuplicateOf != 98 || ans2.Confidence != 0.42 {
+		t.Fatalf("answer2 = %+v, want 98 @0.42 (explicit confidence wins)", ans2)
+	}
+}
+
 func TestSystemOneClient_ErrorOnBadStatus(t *testing.T) {
 	srv, _ := newTriageServer(t, nil, http.StatusInternalServerError)
 	c := &SystemOneClient{BaseURL: srv.URL + "/v1", APIKey: "testkey", Model: "decider"}
