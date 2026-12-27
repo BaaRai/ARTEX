@@ -772,6 +772,8 @@ func register(r *gin.Engine, s *Server) {
 	r.POST("/raw", auth(s.handleV2, `+"`raw-api-key`"+`))
 	r.POST("/limit", rateLimit(s.execCmd, 8443, 3.14))
 	r.POST("/comment", auth(s.execCmd /* private-block-note */, "commented-secret")) // private-line-note
+	r.GET("/comment-trap", wrap(/* ), " */ "private-value", execCmd))
+	r.GET("/unicode", 前置func(s.execCmd))
 	r.POST("/url", auth(s.execCmd, "https://internal.local/*not-a-comment*/"))
 	r.POST("/run", auth(func(c *gin.Context) { exec.Command("sh", "-c", c.Query("cmd")) }))
 	r.POST("/wrap", mw(func(c *gin.Context) { exec.Command(a, b) }))
@@ -789,8 +791,10 @@ func register(r *gin.Engine, s *Server) {
 		"/exec":    `auth(s.execCmd, "<redacted>")`,
 		"/raw":     "auth(s.handleV2, `<redacted>`)",
 		"/limit":   `rateLimit(s.execCmd, <num>, <num>)`,
-		"/comment": `auth(s.execCmd , "<redacted>")`,
-		"/url":     `auth(s.execCmd, "<redacted>")`,
+		"/comment":      `auth(s.execCmd , "<redacted>")`,
+		"/comment-trap": `wrap( "<redacted>", execCmd)`,
+		"/unicode":      `前置func(s.execCmd)`,
+		"/url":          `auth(s.execCmd, "<redacted>")`,
 		"/run":     "inline",
 		"/wrap":    "inline",
 	}
@@ -810,6 +814,7 @@ func register(r *gin.Engine, s *Server) {
 		"3.14",
 		"private-block-note",
 		"private-line-note",
+		"private-value",
 		"commented-secret",
 		"internal.local",
 		"not-a-comment",

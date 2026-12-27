@@ -441,7 +441,7 @@ var (
 	rePHPActionRef = regexp.MustCompile(`["'](?:\w*\\)*(\w+)@(\w+)["']`)
 
 	reInlineHandler = regexp.MustCompile(`=>|\bfunction\b[^(]*\(`)
-	reGoInlineFunc  = regexp.MustCompile(`\bfunc\s*\(`)
+	reGoInlineFunc  = regexp.MustCompile(`(?:^|[^\p{L}\p{N}_])func\s*\(`)
 	// The object in front of the call that declares a route.
 	reRouteObject = regexp.MustCompile(`([\w$]+)\s*\.\s*\w+\s*\(\s*["'` + "`" + `]`)
 
@@ -768,6 +768,14 @@ func lastArgument(rest string) string {
 			}
 		case c == '"' || c == '\'' || c == '`':
 			quote = c
+		case c == '/' && i+1 < len(rest) && rest[i+1] == '/':
+			return strings.TrimSpace(rest[min(start, i):i])
+		case c == '/' && i+1 < len(rest) && rest[i+1] == '*':
+			if end := strings.Index(rest[i+2:], "*/"); end >= 0 {
+				i += end + 3
+			} else {
+				return strings.TrimSpace(rest[min(start, i):i])
+			}
 		case c == '(' || c == '[' || c == '{':
 			depth++
 		case c == ')' || c == ']' || c == '}':
