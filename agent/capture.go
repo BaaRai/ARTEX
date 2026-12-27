@@ -36,27 +36,39 @@ func captureRun(ctx context.Context, opts agentcore.Options, input string, emit 
 	return captureRunSession(ctx, s, input, emit)
 }
 
-// captureRunScoped is captureRun with a post-run scrub of the persisted
-// transcript. Used for the main-agent and chat sessions, whose tools can carry
-// plaintext credentials through their arguments or results.
+// captureRunScoped is captureRun with pre-write redaction of persisted
+// transcripts and a post-run scrub for older transcript files. Used for the
+// main-agent and chat sessions, whose tools can carry plaintext credentials.
 func captureRunScoped(ctx context.Context, opts agentcore.Options, input string, emit func(db.Activity)) (string, harness.TerminalReason, error) {
+	ctx, secrets := withRunSecrets(ctx)
+	ctx = withSecretTranscriptStore(ctx, opts.Transcript, secrets)
+	if opts.Provider != nil && opts.Transcript != nil {
+		opts.Provider = &secretModelProvider{inner: opts.Provider, secrets: secrets}
+	}
 	s := newSession(opts)
 	defer s.Close()
-	ctx, secrets := withRunSecrets(ctx)
+	if err := installSecretWriter(s, opts.Transcript, secrets); err != nil {
+		return "", "", err
+	}
 	text, reason, err := captureRunSession(ctx, s, input, emit)
 	if opts.Transcript != nil {
-		scrubTranscriptSecrets(opts.Transcript, opts.SessionID, secrets.all())
+		if scrubErr := scrubTranscriptSecrets(opts.Transcript, opts.SessionID, secrets.all()); scrubErr != nil {
+			return text, reason, fmt.Errorf("redact persisted Norma transcript: %w", scrubErr)
+		}
 	}
 	return text, reason, err
 }
 
-// captureRunSessionScoped is captureRunSession with a post-run scrub of the
-// session's transcript store.
+// captureRunSessionScoped is captureRunSession with pre-write redaction and a
+// post-run scrub of the session's transcript store.
 func captureRunSessionScoped(ctx context.Context, s *agentcore.Session, store *transcript.Store, sessionID, input string, emit func(db.Activity)) (string, harness.TerminalReason, error) {
 	ctx, secrets := withRunSecrets(ctx)
+	ctx = withSecretTranscriptStore(ctx, store, secrets)
 	text, reason, err := captureRunSession(ctx, s, input, emit)
 	if store != nil {
-		scrubTranscriptSecrets(store, sessionID, secrets.all())
+		if scrubErr := scrubTranscriptSecrets(store, sessionID, secrets.all()); scrubErr != nil {
+			return text, reason, fmt.Errorf("redact persisted Norma transcript: %w", scrubErr)
+		}
 	}
 	return text, reason, err
 }

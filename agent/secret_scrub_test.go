@@ -3,6 +3,8 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"os"
 	"strings"
 	"testing"
 
@@ -156,6 +158,60 @@ func TestScrubTranscriptMasksDecodedSensitiveKeysRoundTrip(t *testing.T) {
 	}
 	if input.Domain != "x.test" || input.Username != "alice" {
 		t.Fatalf("non-secret fields changed: %s", raw)
+	}
+}
+
+func TestScrubTranscriptPreservesStructuralDiscriminators(t *testing.T) {
+	line := `{"uuid":"u-struct","session_id":"s-struct","type":"message","usage":{"input_tokens":1234,"output_tokens":7},"message":{"role":"assistant","content":[{"type":"text","text":"the password is text"},{"type":"tool_use","id":"tool-1","name":"save_task_credential","input":{"domain":"x.test","password":"text"}}]}}`
+	got, ok := scrubTranscriptLine(line, []string{"text"})
+	if !ok {
+		t.Fatal("discriminator fixture was not scrubbed")
+	}
+	var rec transcript.Record
+	if err := json.Unmarshal([]byte(got), &rec); err != nil {
+		t.Fatalf("scrubbed line is invalid JSON: %v", err)
+	}
+	if rec.Type != "message" || rec.Message == nil || rec.Message.Role != llm.RoleAssistant || rec.Usage.InputTokens != 1234 {
+		t.Fatalf("record structural fields changed: %+v", rec)
+	}
+	blocks := rec.Message.Content
+	if len(blocks) != 2 || blocks[0].Type != llm.BlockText || blocks[1].Type != llm.BlockToolUse {
+		t.Fatalf("content block discriminators changed: %+v", blocks)
+	}
+	if blocks[1].Name != "save_task_credential" || blocks[1].ID != "tool-1" {
+		t.Fatalf("tool identity changed: %+v", blocks[1])
+	}
+	if strings.Contains(blocks[0].Text, "password is text") {
+		t.Fatalf("content secret was not scrubbed: %q", blocks[0].Text)
+	}
+	var input map[string]any
+	if err := json.Unmarshal(blocks[1].Input, &input); err != nil {
+		t.Fatalf("tool input invalid: %v", err)
+	}
+	if input["password"] != "[REDACTED]" || input["domain"] != "x.test" {
+		t.Fatalf("tool input not redacted correctly: %s", blocks[1].Input)
+	}
+}
+
+func TestScrubTranscriptWriteAndRenameFailuresAreReturned(t *testing.T) {
+	dir := t.TempDir()
+	store := transcript.NewStore(dir)
+	sessionID := "scrub-error"
+	path := store.MainPath(sessionID)
+	rec := transcript.Record{UUID: "u-error", SessionID: sessionID, Type: "message", Message: &llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock("secret-42")}}}
+	if err := store.Append(path, rec); err != nil {
+		t.Fatal(err)
+	}
+	oldWrite, oldRename := writeSecretTranscriptFile, renameSecretTranscriptFile
+	t.Cleanup(func() { writeSecretTranscriptFile, renameSecretTranscriptFile = oldWrite, oldRename })
+	writeSecretTranscriptFile = func(string, []byte, os.FileMode) error { return errors.New("write failed") }
+	if err := scrubTranscriptSecrets(store, sessionID, []string{"secret-42"}); err == nil || !strings.Contains(err.Error(), "write failed") {
+		t.Fatalf("write failure was swallowed: %v", err)
+	}
+	writeSecretTranscriptFile = oldWrite
+	renameSecretTranscriptFile = func(string, string) error { return errors.New("rename failed") }
+	if err := scrubTranscriptSecrets(store, sessionID, []string{"secret-42"}); err == nil || !strings.Contains(err.Error(), "rename failed") {
+		t.Fatalf("rename failure was swallowed: %v", err)
 	}
 }
 
