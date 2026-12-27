@@ -91,10 +91,7 @@ if [ "$MODE" != "enforce" ]; then
   log "WARNING: EGRESS_MODE=$MODE — outbound traffic is NOT blocked. Populate scope lists or set EGRESS_MODE=enforce."
 fi
 
-BRIDGE="$(discover_bridge)"
-if [ -n "$BRIDGE" ]; then
-  log "bridge interface: $BRIDGE"
-fi
+BRIDGE=""
 
 ensure_docker_user() {
   # DOCKER-USER exists whenever dockerd runs; create it only for standalone tests.
@@ -104,24 +101,40 @@ ensure_docker_user() {
   fi
 }
 
-bootstrap_deny() {
-  # enforce only: block the subnet's egress up-front so a partial setup fails closed.
+bootstrap_deny_subnet() {
+  # enforce only: install bridge-independent subnet deny before bridge discovery/validation
+  # so a failure anywhere in setup (including an invalid ARTEX_BRIDGE) fails closed.
   [ "$MODE" = enforce ] || return 0
-  $IPT -I DOCKER-USER 1 -s "$SUBNET" ! -d "$SUBNET" -m comment --comment "$BOOT_CMT" -j DROP
-  if [ -n "$BRIDGE" ]; then
-    $IPT -I DOCKER-USER 1 -i "$BRIDGE" ! -d "$SUBNET" -m comment --comment "$BOOT_CMT" -j DROP
-    $IPT -I INPUT 1 -i "$BRIDGE" ! -s "$SUBNET" -m comment --comment "$BOOT_CMT" -j DROP
+  if ! $IPT -C DOCKER-USER -s "$SUBNET" ! -d "$SUBNET" -m comment --comment "$BOOT_CMT" -j DROP 2>/dev/null; then
+    $IPT -I DOCKER-USER 1 -s "$SUBNET" ! -d "$SUBNET" -m comment --comment "$BOOT_CMT" -j DROP
   fi
-  if command -v "$IP6T" >/dev/null 2>&1; then
-    if [ -n "$SUBNET6" ]; then
+  if [ -n "$SUBNET6" ] && command -v "$IP6T" >/dev/null 2>&1; then
+    if ! $IP6T -C DOCKER-USER -s "$SUBNET6" -m comment --comment "$BOOT_CMT" -j DROP 2>/dev/null; then
       $IP6T -I DOCKER-USER 1 -s "$SUBNET6" -m comment --comment "$BOOT_CMT" -j DROP 2>/dev/null \
         || log "WARN: ip6tables unavailable; IPv6 egress NOT filtered"
-    elif [ -z "$BRIDGE" ]; then
-      log "WARN: ARTEX_SUBNET6 unset; IPv6 egress is NOT filtered (keep the ARTEX network IPv4-only)"
     fi
+  fi
+}
+
+bootstrap_deny_bridge() {
+  # enforce only: add bridge-scoped bootstrap deny rules once BRIDGE is known.
+  [ "$MODE" = enforce ] || return 0
+  if [ -n "$BRIDGE" ]; then
+    if ! $IPT -C DOCKER-USER -i "$BRIDGE" ! -d "$SUBNET" -m comment --comment "$BOOT_CMT" -j DROP 2>/dev/null; then
+      $IPT -I DOCKER-USER 1 -i "$BRIDGE" ! -d "$SUBNET" -m comment --comment "$BOOT_CMT" -j DROP
+    fi
+    if ! $IPT -C INPUT -i "$BRIDGE" ! -s "$SUBNET" -m comment --comment "$BOOT_CMT" -j DROP 2>/dev/null; then
+      $IPT -I INPUT 1 -i "$BRIDGE" ! -s "$SUBNET" -m comment --comment "$BOOT_CMT" -j DROP
+    fi
+  fi
+  if command -v "$IP6T" >/dev/null 2>&1; then
     if [ -n "$BRIDGE" ]; then
-      $IP6T -I DOCKER-USER 1 -i "$BRIDGE" -m comment --comment "$BOOT_CMT" -j DROP 2>/dev/null \
-        || log "WARN: ip6tables unavailable; IPv6 bridge egress NOT filtered"
+      if ! $IP6T -C DOCKER-USER -i "$BRIDGE" -m comment --comment "$BOOT_CMT" -j DROP 2>/dev/null; then
+        $IP6T -I DOCKER-USER 1 -i "$BRIDGE" -m comment --comment "$BOOT_CMT" -j DROP 2>/dev/null \
+          || log "WARN: ip6tables unavailable; IPv6 bridge egress NOT filtered"
+      fi
+    elif [ -z "$SUBNET6" ]; then
+      log "WARN: ARTEX_SUBNET6 unset; IPv6 egress is NOT filtered (keep the ARTEX network IPv4-only)"
     fi
   fi
 }
@@ -154,10 +167,9 @@ remove_bootstrap_deny() {
   return 0
 }
 
-cleanup_rules() {
-  # Leave any bootstrap deny untouched here: cleanup runs on stop (on_term), where removing it
-  # is correct, and on startup before setup, where re-adding happens in bootstrap_deny.
-  remove_bootstrap_deny
+cleanup_active_rules() {
+  # Remove active firewall/DNS/anti-spoofing rules while leaving any bootstrap deny
+  # intact so enforce startup never opens a fail-open window.
   # bridge-bound anti-spoofing and jump rules
   if [ -n "$BRIDGE" ]; then
     while $IPT -t raw -C PREROUTING -i "$BRIDGE" ! -s "$SUBNET" -m comment --comment "$SPOOF_CMT" -j DROP 2>/dev/null; do
@@ -221,6 +233,11 @@ cleanup_rules() {
       done
     fi
   fi
+}
+
+cleanup_rules() {
+  remove_bootstrap_deny
+  cleanup_active_rules
 }
 
 apply_rules() {
@@ -405,14 +422,39 @@ write_dnsmasq_conf() {
 on_term() { log "stopping"; [ -n "${DNSMASQ_PID:-}" ] && kill "$DNSMASQ_PID" 2>/dev/null || true; cleanup_rules; exit 0; }
 trap on_term TERM INT
 
-# Setup is fail-closed in enforce: install the blanket deny first, and keep it if anything below
-# throws. The ERR trap fires under `set -e` before the shell exits.
-on_setup_err() { local rc=$?; log "FATAL: setup failed (rc=$rc); fail-closed deny left in place, exiting for restart"; exit "$rc"; }
+# Setup is fail-closed in enforce: install the bridge-independent subnet deny before
+# fallible bridge discovery/validation, and keep it if anything below throws. The ERR
+# trap fires under `set -e` before the shell exits.
+on_setup_err() {
+  local rc=$?
+  if [ "$MODE" = enforce ]; then
+    log "FATAL: setup failed (rc=$rc); fail-closed deny left in place, exiting for restart"
+  else
+    log "FATAL: setup failed (rc=$rc); exiting for restart"
+  fi
+  exit "$rc"
+}
 trap on_setup_err ERR
 
-cleanup_rules
-ensure_docker_user
-bootstrap_deny
+if [ "$MODE" = enforce ]; then
+  ensure_docker_user
+  bootstrap_deny_subnet
+fi
+
+BRIDGE="$(discover_bridge)"
+if [ -n "$BRIDGE" ]; then
+  log "bridge interface: $BRIDGE"
+fi
+
+if [ "$MODE" = enforce ]; then
+  ensure_docker_user
+  bootstrap_deny_bridge
+  cleanup_active_rules
+else
+  cleanup_rules
+  ensure_docker_user
+fi
+
 apply_rules
 write_dnsmasq_conf
 dnsmasq --test -C "$CONF"

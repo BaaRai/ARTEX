@@ -376,7 +376,105 @@ if ! grep -q "artex-egress-bootstrap-deny" "$IP4_STATE"; then
   cat "$IP4_STATE"
   exit 1
 fi
-echo "PASS: bridge anti-spoofing installed, cleaned up on SIGTERM, and fails closed when bridge missing"
+
+# Verify invalid ARTEX_BRIDGE fails closed in enforce mode (ERR trap + subnet bootstrap deny installed
+# before fallible bridge discovery, retained across restarts without duplication, and cleaned up on recovery)
+reset_state
+rm -f "$TMP/started7c" "$TMP/started7c_recover"
+set +e
+run_guard DNSMASQ_STARTED_FILE="$TMP/started7c" \
+  EGRESS_MODE=enforce ARTEX_SUBNET=172.31.250.0/24 ARTEX_GATEWAY=172.31.250.1 \
+  ARTEX_SUBNET6=fd00:artex::/64 ARTEX_BRIDGE="bad/name" >"$TMP/t7_badbr.log" 2>&1
+rc=$?
+set -e
+if [ "$rc" -eq 0 ]; then
+  echo "FAIL: entrypoint exited 0 with invalid ARTEX_BRIDGE=bad/name in enforce mode"
+  cat "$TMP/t7_badbr.log"
+  exit 1
+fi
+if [ -f "$TMP/started7c" ]; then
+  echo "FAIL: dnsmasq started despite invalid ARTEX_BRIDGE=bad/name"
+  cat "$TMP/t7_badbr.log"
+  exit 1
+fi
+if ! grep -q "invalid bridge interface name: bad/name" "$TMP/t7_badbr.log"; then
+  echo "FAIL: missing invalid bridge interface name message in logs:"
+  cat "$TMP/t7_badbr.log"
+  exit 1
+fi
+if ! grep -q "FATAL: setup failed" "$TMP/t7_badbr.log"; then
+  echo "FAIL: ERR trap did not run on invalid ARTEX_BRIDGE=bad/name:"
+  cat "$TMP/t7_badbr.log"
+  exit 1
+fi
+if ! grep -Fxq -- "filter DOCKER-USER -s 172.31.250.0/24 ! -d 172.31.250.0/24 -m comment --comment artex-egress-bootstrap-deny -j DROP" "$IP4_STATE"; then
+  echo "FAIL: IPv4 subnet bootstrap-deny not installed/retained when ARTEX_BRIDGE=bad/name:"
+  cat "$IP4_STATE"
+  exit 1
+fi
+if ! grep -Fxq -- "DOCKER-USER -s fd00:artex::/64 -m comment --comment artex-egress-bootstrap-deny -j DROP" "$IP6_STATE"; then
+  echo "FAIL: IPv6 subnet bootstrap-deny not installed/retained when ARTEX_BRIDGE=bad/name:"
+  cat "$IP6_STATE"
+  exit 1
+fi
+if grep -q "bad/name" "$IP4_STATE" || grep -q "bad/name" "$IP6_STATE"; then
+  echo "FAIL: invalid bridge name leaked into iptables/ip6tables rules:"
+  cat "$IP4_STATE"
+  cat "$IP6_STATE"
+  exit 1
+fi
+# Repeated restart with invalid ARTEX_BRIDGE keeps exactly one IPv4 and one IPv6 bootstrap-deny rule
+set +e
+run_guard DNSMASQ_STARTED_FILE="$TMP/started7c" \
+  EGRESS_MODE=enforce ARTEX_SUBNET=172.31.250.0/24 ARTEX_GATEWAY=172.31.250.1 \
+  ARTEX_SUBNET6=fd00:artex::/64 ARTEX_BRIDGE="bad/name" >"$TMP/t7_badbr2.log" 2>&1
+rc=$?
+set -e
+if [ "$rc" -eq 0 ]; then
+  echo "FAIL: repeated invalid ARTEX_BRIDGE restart exited 0"
+  exit 1
+fi
+if [ "$(grep -c "artex-egress-bootstrap-deny" "$IP4_STATE")" -ne 1 ] || \
+   [ "$(grep -c "artex-egress-bootstrap-deny" "$IP6_STATE")" -ne 1 ]; then
+  echo "FAIL: repeated invalid ARTEX_BRIDGE restart duplicated bootstrap-deny rules:"
+  cat "$IP4_STATE"
+  cat "$IP6_STATE"
+  exit 1
+fi
+# Subsequent clean enforce startup removes the retained subnet bootstrap-deny
+set +e
+run_guard DNSMASQ_STARTED_FILE="$TMP/started7c_recover" \
+  EGRESS_MODE=enforce ARTEX_SUBNET=172.31.250.0/24 ARTEX_GATEWAY=172.31.250.1 \
+  ARTEX_SUBNET6=fd00:artex::/64 >"$TMP/t7_badbr_recover.log" 2>&1
+set -e
+test -f "$TMP/started7c_recover" || { echo "FAIL: recovery run did not start dnsmasq"; cat "$TMP/t7_badbr_recover.log"; exit 1; }
+if grep -q "artex-egress-bootstrap-deny" "$IP4_STATE" || grep -q "artex-egress-bootstrap-deny" "$IP6_STATE"; then
+  echo "FAIL: clean enforce recovery left stale bootstrap-deny behind:"
+  cat "$IP4_STATE"
+  cat "$IP6_STATE"
+  exit 1
+fi
+
+# Verify invalid ARTEX_BRIDGE in monitor mode exits non-zero without installing a bootstrap-deny
+reset_state
+rm -f "$TMP/started7d"
+set +e
+run_guard DNSMASQ_STARTED_FILE="$TMP/started7d" \
+  EGRESS_MODE=monitor ARTEX_SUBNET=172.31.250.0/24 ARTEX_GATEWAY=172.31.250.1 \
+  ARTEX_SUBNET6=fd00:artex::/64 ARTEX_BRIDGE="bad/name" >"$TMP/t7_badbr_mon.log" 2>&1
+rc=$?
+set -e
+if [ "$rc" -eq 0 ]; then
+  echo "FAIL: entrypoint exited 0 with invalid ARTEX_BRIDGE=bad/name in monitor mode"
+  exit 1
+fi
+if [ -f "$TMP/started7d" ] || grep -q "artex-egress-bootstrap-deny" "$IP4_STATE" || grep -q "artex-egress-bootstrap-deny" "$IP6_STATE"; then
+  echo "FAIL: monitor mode with invalid ARTEX_BRIDGE unexpectedly started dnsmasq or installed bootstrap-deny"
+  cat "$IP4_STATE"
+  cat "$IP6_STATE"
+  exit 1
+fi
+echo "PASS: bridge anti-spoofing installed, cleaned up on SIGTERM, and fails closed on missing or invalid bridge"
 
 # Test 8: DNS rebinding protection (stop-dns-rebind, EGRESS_REBIND_DOMAINS, artex_never ahead of artex_allow)
 # Also includes an invalid EGRESS_REBIND_DOMAINS entry to ensure warnings go to stderr, not dnsmasq.conf.
