@@ -169,7 +169,19 @@ func lessonExtractCompanyID(companyIDs []int64) int64 {
 // not gain a lesson, but a reversed disposition still withdraws evidence written
 // while it had one company. Returns the number of distinct lessons written.
 func (d *DB) ExtractLessonsForTask(ctx context.Context, taskID int64) (int, error) {
-	return extractLessonsForTaskQ(ctx, d.DB, taskID)
+	// Run inside WithEvidenceTx so this standalone extraction holds the same
+	// findingEvidenceLockKey every other evidence/lesson mutator takes. Without
+	// it this path (lesson rows → evidence rows) can interleave with the
+	// re-grounding sweep (evidence rows → lesson rows) in the inverse order and
+	// deadlock (40P01). Callers here (terminal-status extraction, the manual
+	// backfill endpoint) never already hold the lock, so there is no self-wait.
+	var n int
+	err := d.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
+		var e error
+		n, e = extractLessonsForTaskQ(ctx, tx, taskID)
+		return e
+	})
+	return n, err
 }
 
 // ExtractLessonsForTaskTx runs lesson extraction/retraction inside the caller's
