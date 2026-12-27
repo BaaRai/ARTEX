@@ -286,6 +286,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	if m != nil && m.pg != nil && m.traffic != nil {
 		m.pg.SetDecoyTrafficChecker(m.traffic.SuspectedDecoys)
 	}
+	if m != nil && m.pg != nil {
+		m.pg.SetPuctSignals(s.engine.taskPuctSignals)
+	}
 	s.engine.SetActivityHook(func(taskID string) { s.clearPausedSandboxSeen(taskID) })
 	s.engine.SetMirroredStopHook(s.cleanupMirroredStop, s.currentChatTurn)
 	if m != nil && m.stagnation != nil {
@@ -2305,6 +2308,9 @@ type createTaskReq struct {
 	// EscalationLLMProfileID: the LLM profile that takes over the task's workers, and single
 	// planning rounds, after repeated dead ends (stall escalation). Omitted = ARTEX_ESCALATION_LLM_PROFILE, 0 = off.
 	EscalationLLMProfileID *int64 `json:"escalation_llm_profile_id,omitempty"`
+	// HypothesisBranches: how many workers with different angles compete on a stuck
+	// objective, 2 or 3. Omitted = ARTEX_HYPOTHESIS_TOURNAMENT, 0 = off.
+	HypothesisBranches *int `json:"hypothesis_branches,omitempty"`
 	// BootstrapGraceSeconds: how long the seed intent works alone before its own writes
 	// wake the planner, 0 (default) to 600. It has no effect without seed_first_intent.
 	BootstrapGraceSeconds int      `json:"bootstrap_grace_seconds,omitempty"`
@@ -2348,6 +2354,10 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.BootstrapGraceSeconds < 0 || req.BootstrapGraceSeconds > db.MaxBootstrapGraceSeconds {
 		writeErr(w, 400, fmt.Sprintf("bootstrap_grace_seconds must be between 0 and %d", db.MaxBootstrapGraceSeconds))
+		return
+	}
+	if n := req.HypothesisBranches; n != nil && *n != 0 && (*n < db.MinBranches || *n > db.MaxBranches) {
+		writeErr(w, 400, fmt.Sprintf("hypothesis_branches must be 0 or between %d and %d", db.MinBranches, db.MaxBranches))
 		return
 	}
 	if err := goalGateCheck(req.Goal); err != nil {
@@ -2431,7 +2441,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		TargetGate:          req.TargetGate,
 		Turbo:               req.Turbo == nil || *req.Turbo,
 		TurboChangedBy:      s.approver(r), TurboClientIP: clientIP(r, s.trustedProxies),
-		Launch: db.TaskLaunchOptions{EscalationLLMProfileID: req.EscalationLLMProfileID, BootstrapGraceSeconds: req.BootstrapGraceSeconds},
+		Launch: db.TaskLaunchOptions{EscalationLLMProfileID: req.EscalationLLMProfileID, BootstrapGraceSeconds: req.BootstrapGraceSeconds, HypothesisBranches: req.HypothesisBranches},
 	}, finalizeTask)
 	if err != nil {
 		if errors.Is(err, db.ErrTaskCategoryInvalid) || errors.Is(err, db.ErrTaskCategoryNotFound) {

@@ -305,13 +305,15 @@ func (s *Server) startDreamer() {
 
 func (s *Server) dreamerTaskEligible(t *Task) bool {
 	l := t.lifecycleSnapshot()
-	if l.Paused || l.Queued || s.engine.IsPaused(t.ID) || s.engine.IsDeleting(t.ID) || s.engine.isSettling(t.ID) {
+	return !l.Paused && !l.Queued && s.dreamerEngineReady(t.ID, l.Status)
+}
+
+func (s *Server) dreamerEngineReady(id, status string) bool {
+	if s.engine.IsPaused(id) || s.engine.IsDeleting(id) || s.engine.isSettling(id) {
 		return false
 	}
-	if l.Status == "done" {
-		return true
-	}
-	return l.Status == "running" && s.engine.Started(t.ID)
+	// Ordinary active tasks keep status "created" even after startup.
+	return status == "done" || ((status == "created" || status == "running") && s.engine.Started(id))
 }
 
 func (s *Server) dreamerPassContext(parent context.Context, t *Task) context.Context {
@@ -419,10 +421,26 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 			return false
 		}
 		current, rev, err := s.m.pg.DreamerModel(ctx, claim.TaskID)
-		return err == nil && current != nil && *current == *profile && rev == revision && !s.engine.IsPaused(t.ID) && !s.engine.IsDeleting(t.ID) && !s.engine.isSettling(t.ID)
+		return err == nil && current != nil && *current == *profile && rev == revision && s.dreamerTaskEligible(t)
 	}
 	if !valid() {
 		return
+	}
+	// A status change invalidates the DB lease. Serialize the final commit
+	// with local settlement too, before it has persisted a terminal status.
+	// Timeout edits can hold this mutex while waiting for the task row, so
+	// never block on it with database locks held.
+	status := t.lifecycleSnapshot().Status
+	claim.LockPublication = func() func() {
+		mu := s.engine.taskTimeoutMu(t.ID)
+		if !mu.TryLock() {
+			return nil
+		}
+		if !s.dreamerEngineReady(t.ID, status) {
+			mu.Unlock()
+			return nil
+		}
+		return mu.Unlock
 	}
 	// Disable/model changes are checked during the request as well as at publish.
 	done := make(chan struct{})
