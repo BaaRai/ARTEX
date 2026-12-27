@@ -518,8 +518,10 @@ func headLines(head string) []string {
 	var out []string
 	for line := range strings.SplitSeq(head, "\n") {
 		text := normalizeEvidenceText(line)
-		if text != "" && len(out) > 0 && out[len(out)-1] != "" && (line[0] == ' ' || line[0] == '\t') {
-			out[len(out)-1] += " " + text
+		if len(out) > 0 && out[len(out)-1] != "" && len(line) > 0 && (line[0] == ' ' || line[0] == '\t') {
+			if text != "" {
+				out[len(out)-1] += " " + text
+			}
 			continue
 		}
 		out = append(out, text)
