@@ -37,6 +37,10 @@ const legacySSEProtocolVersion = "2024-11-05"
 // payload) the client will buffer. A remote MCP server is untrusted.
 const mcpMaxRPCBytes = 8 << 20
 
+// mcpCloseTimeout bounds the best-effort session DELETE in Close. It is a
+// variable so tests can shrink it.
+var mcpCloseTimeout = 5 * time.Second
+
 // ToolName mirrors mcp.ToolName so remote tools share the mcp__server__tool scheme.
 func ToolName(server, name string) string { return "mcp__" + server + "__" + name }
 
@@ -570,11 +574,17 @@ func (c *Client) Close() error {
 	}
 	c.mu.Lock()
 	sid := c.sessionID
+	c.sessionID = "" // claim it: a second Close must not re-send the DELETE
 	c.mu.Unlock()
 	if sid == "" {
 		return nil
 	}
-	req, err := http.NewRequest(http.MethodDelete, c.url, nil)
+	// Bound the DELETE separately: c.http.Timeout is the per-request tool
+	// timeout (120s by default, raisable to minutes), which would let a
+	// silent server stall shutdown for that long.
+	ctx, cancel := context.WithTimeout(context.Background(), mcpCloseTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.url, nil)
 	if err != nil {
 		return nil
 	}
