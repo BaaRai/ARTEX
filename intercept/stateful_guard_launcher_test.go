@@ -241,6 +241,11 @@ func TestClassifyHTTPActionTmuxSendKeysHex(t *testing.T) {
 		`find /dev/null -exec tmux send-keys -H ` + hexKeys("find /dev/null -exec http --offline https://preview.example.test \\;\r") + ` \;`,
 		`parallel tmux send-keys -H ` + hexKeys("parallel http --offline https://preview.example.test ::: a\r") + ` ::: a`,
 		`find /dev/null -exec http --offline https://preview.example.test \;`,
+		// A prefix assignment feeds the preview through the
+		// wrapper environment: the assignment literal is not a
+		// read either.
+		`URL=https://preview.example.test find /dev/null -exec http --offline $URL \;`,
+		`URL=https://preview.example.test parallel http --offline $URL ::: a`,
 	} {
 		hosts, mutating = ClassifyHTTPAction("Bash", json.RawMessage(`{}`), command, "")
 		if mutating || slices.Contains(hosts, "preview.example.test") {

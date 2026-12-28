@@ -129,6 +129,19 @@ func mutatingThroughExecWrapper(cmd string, budget *runnerExpansionBudget) bool 
 func execWrapperHTTPAction(cmd string, budget *runnerExpansionBudget) (hosts []string, mutating bool, excluded bool) {
 	for _, seg := range shellSegments(cmd) {
 		words := wrapperWords(seg)
+		// A prefix assignment is part of the rendered statement
+		// text but not of the argv: URL=https://host find ...
+		// runs find with URL in its environment, which the exec
+		// child then reads. Skip complete assignment words, a
+		// quoted value spread over several fragments included,
+		// so the wrapper program is the one classified.
+		for len(words) > 0 {
+			decoded, _, next := shellWordAt(words, 0)
+			if !hasAssignPrefix(decoded) || next >= len(words) {
+				break
+			}
+			words = words[next:]
+		}
 		if len(words) == 0 {
 			continue
 		}
