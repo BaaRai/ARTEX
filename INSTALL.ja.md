@@ -9,7 +9,7 @@ ARTEX はセルフホスト型です。サポートされているセットア�
 | 方法 | 必要なもの | 使用するケース |
 | --- | --- | --- |
 | ワンクリックスクリプト | Compose v2 付き Docker、または Go 1.26 と Node 22 | スクリプトに Docker またはローカルビルドを選択させたい場合 |
-| Docker Compose | Docker Engine 24+ または Docker Desktop、Compose v2、buildx | すべての手順を確認・制御したい場合 |
+| Docker Compose | Docker Engine 28+ または Docker Desktop、Compose v2、buildx | すべての手順を確認・制御したい場合 |
 | ビルド済みバイナリまたはソースビルド | Go 1.26、Node 22、既存の PostgreSQL、root で起動する Linux | Docker を実行できない、または単一バイナリを使いたい場合 |
 
 ## 要件
@@ -200,7 +200,7 @@ docker compose logs artex | grep -i "setup token"
 
 ### GHCR イメージをプルできない
 
-`ghcr.io/baarai/artex:0.7.1` は GHCR の認証情報なしでプルできます。`denied` エラーは、タグのスペルミスか、初回公開より前のタグであることを意味します。`ARTEX_IMAGE_TAG` を公開済みタグ（`0.7.1` または `latest`）に設定するか、[オプション 2](#オプション-2-docker-compose-手動セットアップ) のチェックアウトビルドを使用してください。
+`ghcr.io/baarai/artex:0.7.2` は GHCR の認証情報なしでプルできます。`denied` エラーは、タグのスペルミスか、初回公開より前のタグであることを意味します。`ARTEX_IMAGE_TAG` を公開済みタグ（`0.7.2` または `latest`）に設定するか、[オプション 2](#オプション-2-docker-compose-手動セットアップ) のチェックアウトビルドを使用してください。
 
 ## アップデートとバックアップ
 
