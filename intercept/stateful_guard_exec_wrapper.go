@@ -455,14 +455,28 @@ func childProgramMutatesHTTP(r wrappedCommand, words []callWord, budget *runnerE
 	}
 	if isShellWrapper(p) || p == "sh" || p == "bash" || p == "dash" || p == "zsh" || p == "ksh" {
 		// A shell child runs its -c payload: classify that, not the shell text.
+		// A shell the source wrote spends one nesting level, as on the
+		// direct path. The sh a runner supplied spends none: its
+		// payload is part of the runner statement, so it enters at
+		// depth 0 there and here alike, bounded by the runner
+		// nesting budget instead.
 		var payloads []string
+		payloadDepth := 1
 		if r.runnerShell {
+			payloadDepth = 0
 			if payload, payloadIdx, ok := extractShellDashCParts(p, rest); ok {
 				payloads = []string{shellPayloadWithArgs(payload, rest[payloadIdx+1:])}
 			}
-			if !budget.spend() {
-				return slices.ContainsFunc(payloads, textMatchesMutatingHTTP)
+			done, entered := budget.enter()
+			if !entered {
+				// The runner nesting bound is reached, so the
+				// payload stays unclassified. That is not a
+				// read-only verdict: a text pattern miss
+				// would miss an HTTPie body item, so the
+				// child counts as a possible mutation.
+				return true
 			}
+			defer done()
 		} else {
 			payloads = interpreterPayloads(p, words)
 			if payload, ok := extractShellDashCPayload(p, rest); ok {
@@ -470,8 +484,8 @@ func childProgramMutatesHTTP(r wrappedCommand, words []callWord, budget *runnerE
 			}
 		}
 		for _, payload := range payloads {
-			if _, mut, _, ok, _, _ := classifyShellCommandWithBudget(payload, 1, budget); ok {
-				if mut {
+			if _, mut, _, ok, incomplete, _, _ := classifyShellCommandWithBudget(payload, payloadDepth, budget); ok {
+				if mut || incomplete {
 					return true
 				}
 				// The parse is the verdict: a payload that
@@ -487,8 +501,8 @@ func childProgramMutatesHTTP(r wrappedCommand, words []callWord, budget *runnerE
 				// the runner runs, so a quoted POST still
 				// counts and a quoted echo still does not.
 				if inner, quoted := unquotedCommandText(payload); quoted {
-					if _, mut, _, ok, _, _ := classifyShellCommandWithBudget(inner, 1, budget); ok {
-						if mut {
+					if _, mut, _, ok, incomplete, _, _ := classifyShellCommandWithBudget(inner, payloadDepth, budget); ok {
+						if mut || incomplete {
 							return true
 						}
 					} else if textMatchesMutatingHTTP(inner) {
@@ -511,8 +525,8 @@ func childProgramMutatesHTTP(r wrappedCommand, words []callWord, budget *runnerE
 		text = append(text, w.Value)
 	}
 	child := strings.Join(text, " ")
-	if _, mut, _, ok, _, _ := classifyShellCommandWithBudget(child, 1, budget); ok {
-		return mut
+	if _, mut, _, ok, incomplete, _, _ := classifyShellCommandWithBudget(child, 1, budget); ok {
+		return mut || incomplete
 	}
 	return textMatchesMutatingHTTP(child)
 }
@@ -639,30 +653,59 @@ func inlinePayload(prog, attached string, args []callWord) string {
 		text, rest = args[0].Value, args[1:]
 	}
 	// The word splitter that feeds this does not join quoted text, so a program
-	// that opens a quote keeps taking words until the quote closes.
-	for len(rest) > 0 && openQuote(text) != 0 {
-		text += " " + rest[0].Value
-		rest = rest[1:]
+	// that opens a quote keeps taking words until the quote closes. The
+	// quote state is tracked as words arrive and the program is built
+	// once, so a long unclosed quote stays linear.
+	var quotes quoteScanner
+	quotes.scan(text)
+	if quotes.open != 0 && len(rest) > 0 {
+		var joined strings.Builder
+		joined.WriteString(text)
+		for len(rest) > 0 && quotes.open != 0 {
+			joined.WriteByte(' ')
+			joined.WriteString(rest[0].Value)
+			quotes.scan(rest[0].Value)
+			rest = rest[1:]
+		}
+		text = joined.String()
 	}
 	return shellPayloadWithArgs(text, rest)
 }
 
-// openQuote returns the quote character a word leaves open, or 0 when every
-// quote in it is closed.
-func openQuote(s string) byte {
-	var open byte
-	for i := 0; i < len(s); i++ {
-		c := s[i]
+// quoteScanner tracks the quote a shell text leaves open as it is fed
+// in fragments, the state the payload joins above and in
+// joinQuotedPayloadFragments need to know where a quoted command
+// line ends. It follows shell quoting: a backslash escapes the next
+// character everywhere except inside single quotes, where it is
+// literal, and inside an ANSI-C $'...' word, where it escapes
+// again. An escaped quote therefore neither opens nor closes a
+// quote, and a quote of the other kind inside one is plain text.
+type quoteScanner struct {
+	open  byte // the quote character left open, or 0 when none is
+	ansiC bool // the open single quote is an ANSI-C $'...' word
+}
+
+func (s *quoteScanner) scan(text string) {
+	for i := 0; i < len(text); i++ {
+		c := text[i]
 		switch {
-		case open == 0:
-			if c == '\'' || c == '"' {
-				open = c
+		case s.open == '\'' && !s.ansiC:
+			if c == '\'' {
+				s.open = 0
 			}
-		case c == open:
-			open = 0
+		case c == '\\':
+			i++ // the escaped character is plain text
+		case s.open != 0:
+			if c == s.open {
+				s.open, s.ansiC = 0, false
+			}
+		case c == '\'' || c == '"':
+			s.open = c
+		case c == '$' && i+1 < len(text) && (text[i+1] == '\'' || text[i+1] == '"'):
+			s.open, s.ansiC = text[i+1], text[i+1] == '\''
+			i++
 		}
 	}
-	return open
 }
 
 // outerShellUnescapes reports whether the program text arrived inside double

@@ -1549,15 +1549,19 @@ func readingMutatesHTTP(r wrappedCommand, shallow string, stmt *syntax.Stmt, dep
 		payloadDepth := depth + 1
 		if r.runnerShell {
 			payloadDepth = depth
-			if !budget.spend() {
-				// The expansion budget is spent, so the payload
-				// is read conservatively as text instead of
-				// being reparsed again.
-				return textMatchesMutatingHTTP(payload)
+			done, entered := budget.enter()
+			if !entered {
+				// The runner nesting bound is reached, so the
+				// payload stays unclassified. That is not a
+				// read-only verdict: a text pattern miss
+				// would miss an HTTPie body item, so the
+				// reading counts as a possible mutation.
+				return true
 			}
+			defer done()
 		}
-		if _, mutating, _, parsed, _, _ := classifyShellCommandWithBudget(payload, payloadDepth, budget); parsed {
-			return mutating
+		if _, mutating, _, parsed, incomplete, _, _ := classifyShellCommandWithBudget(payload, payloadDepth, budget); parsed {
+			return mutating || incomplete
 		}
 		return textMatchesMutatingHTTP(payload)
 	}
@@ -1803,7 +1807,7 @@ func scriptPayloadMatchesMutatingHTTP(prog, payload string, depth int, budget *r
 		return false
 	}
 	if prog == "pwsh" || prog == "powershell" {
-		if _, subMut, _, subOK, _, _ := classifyShellCommandWithBudget(payload, depth+1, budget); subOK && subMut {
+		if _, subMut, _, subOK, subIncomplete, _, _ := classifyShellCommandWithBudget(payload, depth+1, budget); subOK && (subMut || subIncomplete) {
 			return true
 		}
 	}
@@ -1813,8 +1817,8 @@ func scriptPayloadMatchesMutatingHTTP(prog, payload string, depth int, budget *r
 		if lit == "" {
 			continue
 		}
-		if _, subMut, _, subOK, _, _ := classifyShellCommandWithBudget(lit, depth+1, budget); subOK {
-			if subMut {
+		if _, subMut, _, subOK, subIncomplete, _, _ := classifyShellCommandWithBudget(lit, depth+1, budget); subOK {
+			if subMut || subIncomplete {
 				return true
 			}
 			continue
@@ -1937,12 +1941,18 @@ type wrappedCommand struct {
 	runnerShell bool
 }
 
-// maxRunnerExpansions bounds how many runner command lines one
-// classification expands. A runner payload spends no shell nesting
-// depth, so without a separate bound a long watch chain reparses the
-// remaining command at every level and the work grows quadratically
-// in its length. Once the budget is spent the payload is read as
-// text, which keeps mutation detection conservative.
+// maxRunnerExpansions bounds how deeply runner command lines nest
+// inside one another during one classification. A runner payload
+// spends no shell nesting depth, so without a separate bound a long
+// watch chain reparses the remaining command at every level and the
+// work grows quadratically in its length. The bound is on nesting,
+// not on the number of runner statements: a statement returns its
+// expansion when its payload is classified, so runner statements
+// side by side each expand on their own and only a chain nested
+// past the bound is left unclassified. That remainder is incomplete
+// classification, carried separately from a confirmed read: it
+// needs a baseline and a lease like a possible mutation, and it
+// records no baseline evidence.
 const maxRunnerExpansions = 8
 
 type runnerExpansionBudget struct {
@@ -1953,15 +1963,20 @@ func newRunnerExpansionBudget() *runnerExpansionBudget {
 	return &runnerExpansionBudget{left: maxRunnerExpansions}
 }
 
-func (b *runnerExpansionBudget) spend() bool {
+// enter takes one level of runner nesting for the classification of
+// one payload. The returned function gives it back and must run
+// when that classification returns, so sibling statements are not
+// charged for it. ok is false when the nesting bound is already
+// reached and the payload stays unclassified.
+func (b *runnerExpansionBudget) enter() (done func(), ok bool) {
 	if b == nil {
-		return true
+		return func() {}, true
 	}
 	if b.left <= 0 {
-		return false
+		return nil, false
 	}
 	b.left--
-	return true
+	return func() { b.left++ }, true
 }
 
 // unwrapReadings returns every command the words may run. There is more than one
@@ -2287,11 +2302,23 @@ func joinQuotedPayloadFragments(payload string, args []callWord, i int) (string,
 		!strings.HasPrefix(trimmed, "$'") && !strings.HasPrefix(trimmed, `$"`) {
 		return payload, i
 	}
-	for openQuote(payload) != 0 && i+1 < len(args) {
+	// Track the quote state as fragments arrive and accumulate them
+	// in a builder: rescanning and recopying the joined payload for
+	// every fragment made a long unclosed payload quadratic. The
+	// scan is escape-aware, so an escaped quote neither opens nor
+	// closes one and the words after it stay runner options, which
+	// keeps a repeated command option effective.
+	var joined strings.Builder
+	joined.WriteString(payload)
+	var quotes quoteScanner
+	quotes.scan(payload)
+	for quotes.open != 0 && i+1 < len(args) {
 		i++
-		payload += " " + args[i].Value
+		joined.WriteByte(' ')
+		joined.WriteString(args[i].Value)
+		quotes.scan(args[i].Value)
 	}
-	return payload, i
+	return joined.String(), i
 }
 
 // sgCommandPayload finds the command line of an sg invocation: sg [-] group
@@ -2891,20 +2918,23 @@ func androidRemoteReadings(words []callWord) (out []wrappedCommand, incomplete b
 // send no HTTP request (adb deeplinks, sqlmap direct database connections,
 // local-only HTTPie requests) are skipped for host collection, so they
 // record no baseline; hosts from real HTTP statements in the same compound
-// command are preserved. skippedOnlyVars and otherUseVars report how the
-// command reads variables, for a caller whose assignment feeds a nested
-// sh -c or eval payload.
-func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool, skippedNonHTTP bool, ok bool, skippedOnlyVars, otherUseVars map[string]bool) {
+// command are preserved. incomplete reports that a runner payload
+// nested past the expansion bound stayed unclassified, so the
+// result is not a confirmed read even when mutating is false.
+// skippedOnlyVars and otherUseVars report how the command reads
+// variables, for a caller whose assignment feeds a nested sh -c or
+// eval payload.
+func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool, skippedNonHTTP bool, ok bool, incomplete bool, skippedOnlyVars, otherUseVars map[string]bool) {
 	return classifyShellCommandWithBudget(cmd, depth, newRunnerExpansionBudget())
 }
 
-func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansionBudget) (hosts []string, mutating bool, skippedNonHTTP bool, ok bool, skippedOnlyVars, otherUseVars map[string]bool) {
+func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansionBudget) (hosts []string, mutating bool, skippedNonHTTP bool, ok bool, incomplete bool, skippedOnlyVars, otherUseVars map[string]bool) {
 	if depth > 3 || strings.TrimSpace(cmd) == "" {
-		return nil, false, false, false, nil, nil
+		return nil, false, false, false, false, nil, nil
 	}
 	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(cmd), "")
 	if err != nil {
-		return nil, false, false, false, nil, nil
+		return nil, false, false, false, false, nil, nil
 	}
 
 	var extraHosts []string
@@ -3243,13 +3273,13 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 			words[i] = callWordOf(a)
 			words[i].word = a
 		}
-		readings, incomplete := unwrapReadings(words)
+		readings, readingsIncomplete := unwrapReadings(words)
 		prog, rest, wrappers := readings[0].prog, readings[0].rest, readings[0].wrappers
 		refs := slices.Concat(callParamRefs(call, stmt), envParamRefs(wrappers...), envParamRefs(rest...))
 		// The first reading is classified below. When another one mutates, or
 		// some were left out, the statement counts as a mutation of every host
 		// it names.
-		if shallow := renderStmtShallow(stmt); incomplete || slices.ContainsFunc(readings[1:], func(r wrappedCommand) bool {
+		if shallow := renderStmtShallow(stmt); readingsIncomplete || slices.ContainsFunc(readings[1:], func(r wrappedCommand) bool {
 			return readingMutatesHTTP(r, shallow, stmt, depth, budget)
 		}) {
 			mutating = true
@@ -3286,25 +3316,41 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 			// spends no nesting depth. A shell the source wrote
 			// spends one level, as before.
 			payloadDepth := depth + 1
+			done := func() {}
 			expand := true
 			if readings[0].runnerShell {
 				payloadDepth = depth
-				expand = budget.spend()
+				done, expand = budget.enter()
+				if !expand {
+					// The runner nesting bound is reached,
+					// so this payload stays unclassified.
+					// Carry that as incomplete, separate
+					// from a confirmed read: the text
+					// check below may still prove a
+					// mutation, but a miss, an HTTPie
+					// body item for one, must not
+					// authorize the payload as a read or
+					// let its hosts record a baseline,
+					// offline preview hosts included.
+					incomplete = true
+				}
 			}
 			var subHosts []string
-			var subMut, subSkipped, subOK bool
+			var subMut, subSkipped, subOK, subIncomplete bool
 			var subSkippedOnly, subOther map[string]bool
 			if expand {
-				subHosts, subMut, subSkipped, subOK, subSkippedOnly, subOther = classifyShellCommandWithBudget(payload, payloadDepth, budget)
+				subHosts, subMut, subSkipped, subOK, subIncomplete, subSkippedOnly, subOther = classifyShellCommandWithBudget(payload, payloadDepth, budget)
+				done()
+				incomplete = incomplete || subIncomplete
 			}
 			if !subOK && textMatchesMutatingHTTP(shellPayloadWithArgs(payload, rest[payloadIdx+1:])) {
 				// The payload was not fully classified: the
-				// nesting depth or the runner expansion
-				// budget ran out, or it did not parse. That
-				// is not a read-only verdict, so the payload
-				// text is read conservatively. A payload
-				// that was fully classified keeps its
-				// verdict, so a printed request stays a read.
+				// nesting depth ran out, or it did not
+				// parse. That is not a read-only verdict,
+				// so the payload text is read
+				// conservatively. A payload that was fully
+				// classified keeps its verdict, so a
+				// printed request stays a read.
 				mutating = true
 			}
 			if subOK {
@@ -3370,7 +3416,8 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 		}
 
 		if payload, hasPayload := extractEvalPayload(prog, rest); hasPayload {
-			subHosts, subMut, subSkipped, subOK, subSkippedOnly, subOther := classifyShellCommandWithBudget(payload, depth+1, budget)
+			subHosts, subMut, subSkipped, subOK, subIncomplete, subSkippedOnly, subOther := classifyShellCommandWithBudget(payload, depth+1, budget)
+			incomplete = incomplete || subIncomplete
 			if subOK {
 				if subMut {
 					mutating = true
@@ -3441,7 +3488,7 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 	dropped := droppedHostSegments(segments, uses)
 	skippedOnlyVars, otherUseVars = shellUseSummary(segments, uses, dropped)
 	if !skippedNonHTTP {
-		return nil, mutating, false, true, skippedOnlyVars, otherUseVars
+		return nil, mutating, false, true, incomplete, skippedOnlyVars, otherUseVars
 	}
 
 	// Collect hosts only from non-skipped parts of the AST and any inner
@@ -3467,16 +3514,20 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 		}
 		extractHostsFromText(seg.text, addHost)
 	}
-	return hosts, mutating, true, true, skippedOnlyVars, otherUseVars
+	return hosts, mutating, true, true, incomplete, skippedOnlyVars, otherUseVars
 }
 
 // statefulAction is the host classification of one HTTP-ish tool call. A
 // mutating request only requires a baseline and mutation lease on the host it
 // actually mutates; read-only requests in the same race are not charged.
+// incomplete is a classification that ran out of runner nesting bound
+// before it could confirm a read: its hosts need a baseline and a lease
+// like a possible mutation, and completing it records no baseline.
 type statefulAction struct {
 	hosts         []string
 	mutationHosts []string
 	mutating      bool
+	incomplete    bool
 }
 
 func (a *statefulAction) addHost(host string) {
@@ -3988,9 +4039,9 @@ func classifyHTTPActionDetailed(toolName string, input json.RawMessage, rendered
 	if toolName == "RawHTTP" || toolName == "RaceHTTP" {
 		return classifyWireHTTPAction(toolName, input)
 	}
-	hosts, mutating := classifyHTTPActionOther(toolName, input, renderedText, explicitMethod)
-	action := statefulAction{hosts: hosts, mutating: mutating}
-	if mutating {
+	hosts, mutating, incomplete := classifyHTTPActionOther(toolName, input, renderedText, explicitMethod)
+	action := statefulAction{hosts: hosts, mutating: mutating, incomplete: incomplete}
+	if mutating || incomplete {
 		action.mutationHosts = append([]string(nil), hosts...)
 	}
 	return action, nil
@@ -4000,16 +4051,18 @@ func classifyHTTPActionDetailed(toolName string, input json.RawMessage, rendered
 // mutating HTTP request across WebFetch, Bash/shell tools, and custom tools
 // (including runScriptTool). RawHTTP/RaceHTTP are classified only from their
 // declared URL fields; invalid wire input returns no hosts and mutating=true
-// so legacy callers fail closed.
+// so legacy callers fail closed. A classification left incomplete by the
+// runner nesting bound also reports mutating=true: it is not a confirmed
+// read, and callers with only this verdict must fail closed on it.
 func ClassifyHTTPAction(toolName string, input json.RawMessage, renderedText string, explicitMethod string) (hosts []string, mutating bool) {
 	action, err := classifyHTTPActionDetailed(toolName, input, renderedText, explicitMethod)
 	if err != nil {
 		return nil, true
 	}
-	return action.hosts, action.mutating
+	return action.hosts, action.mutating || action.incomplete
 }
 
-func classifyHTTPActionOther(toolName string, input json.RawMessage, renderedText string, explicitMethod string) (hosts []string, mutating bool) {
+func classifyHTTPActionOther(toolName string, input json.RawMessage, renderedText string, explicitMethod string) (hosts []string, mutating bool, incomplete bool) {
 	seen := map[string]bool{}
 	addHost := func(h string) {
 		h = canonicalHost(h)
@@ -4029,7 +4082,7 @@ func classifyHTTPActionOther(toolName string, input json.RawMessage, renderedTex
 		if renderedText != "" {
 			extractHostsFromText(renderedText, addHost)
 		}
-		return hosts, isMutatingHTTPMethod(explicitMethod)
+		return hosts, isMutatingHTTPMethod(explicitMethod), false
 	}
 
 	if toolName == "WebFetch" {
@@ -4045,12 +4098,12 @@ func classifyHTTPActionOther(toolName string, input json.RawMessage, renderedTex
 			Method string `json:"method"`
 		}
 		_ = json.Unmarshal(input, &in)
-		return hosts, isMutatingHTTPMethod(in.Method)
+		return hosts, isMutatingHTTPMethod(in.Method), false
 	}
 
 	budget := newRunnerExpansionBudget()
 	if cmd, isShell := extractShellCommandText(toolName, input, renderedText); isShell {
-		astHosts, astMut, skippedNonHTTP, parsed, _, _ := classifyShellCommandWithBudget(cmd, 0, budget)
+		astHosts, astMut, skippedNonHTTP, parsed, astIncomplete, _, _ := classifyShellCommandWithBudget(cmd, 0, budget)
 		// A raw request line or a method override header mutates whatever
 		// program carries it, including one the walk does not read as an HTTP
 		// client (openssl s_client, nc, a here-string), so the command text is
@@ -4063,7 +4116,7 @@ func classifyHTTPActionOther(toolName string, input json.RawMessage, renderedTex
 				for _, h := range astHosts {
 					addHost(h)
 				}
-				return hosts, astMut
+				return hosts, astMut, astIncomplete
 			}
 			if len(input) > 0 {
 				for _, t := range ExtractTargets(toolName, input) {
@@ -4073,7 +4126,7 @@ func classifyHTTPActionOther(toolName string, input json.RawMessage, renderedTex
 			if renderedText != "" {
 				extractHostsFromText(renderedText, addHost)
 			}
-			return hosts, astMut
+			return hosts, astMut, astIncomplete
 		}
 	}
 
@@ -4087,7 +4140,7 @@ func classifyHTTPActionOther(toolName string, input json.RawMessage, renderedTex
 		// the code is read decoded, as the script of python3 -c is.
 		code := declaredFields(innerInput).Code
 		return hosts, scriptPayloadMatchesMutatingHTTP("python", code, 0, budget) ||
-			mutatingRawRequestLineRe.MatchString(code) || mutatingMethodOverrideRe.MatchString(code)
+			mutatingRawRequestLineRe.MatchString(code) || mutatingMethodOverrideRe.MatchString(code), false
 	}
 	if renderedText != "" {
 		extractHostsFromText(renderedText, addHost)
@@ -4096,8 +4149,11 @@ func classifyHTTPActionOther(toolName string, input json.RawMessage, renderedTex
 	if text == "" && len(input) > 0 {
 		text = string(input)
 	}
+	// The text and child paths report an unclassified runner payload
+	// as a possible mutation directly, so no incomplete verdict is
+	// left to carry here.
 	mutating = textMatchesMutatingHTTP(text) || mutatingThroughExecWrapper(text, budget)
-	return hosts, mutating
+	return hosts, mutating, false
 }
 
 // LeaseConflictError is the structured coordination error returned when a
@@ -4127,7 +4183,7 @@ func (e *LeaseConflictError) Error() string {
 
 // CheckStatefulTool enforces the pre-mutation baseline gate and per-(task, host)
 // mutation lease using the StatefulTargetGuard and StatefulActor on ctx. Only
-// hosts with a mutating request need a baseline or a lease.
+// hosts with a mutating or unclassified request need a baseline or a lease.
 func CheckStatefulTool(ctx context.Context, toolName string, input json.RawMessage, renderedText string, explicitMethod string) error {
 	g, actor, ok := activeStatefulActor(ctx)
 	if !ok {
@@ -4183,7 +4239,9 @@ func requireStatefulBaselines(g *StatefulTargetGuard, actor StatefulActor, toolN
 }
 
 // RecordStatefulReadOnly records a baseline snapshot for each host touched by a
-// completed non-mutating HTTP call, and refreshes the holder's heartbeat.
+// completed non-mutating HTTP call, and refreshes the holder's heartbeat. An
+// incomplete classification records nothing: its hosts were not inspected,
+// so they are not baseline evidence.
 func RecordStatefulReadOnly(ctx context.Context, toolName string, input json.RawMessage, renderedText string, explicitMethod string) {
 	g, actor, ok := activeStatefulActor(ctx)
 	if !ok {
@@ -4191,7 +4249,7 @@ func RecordStatefulReadOnly(ctx context.Context, toolName string, input json.Raw
 	}
 	g.Heartbeat(actor.TaskID, actor.IntentID)
 	action, err := classifyHTTPActionDetailed(toolName, input, renderedText, explicitMethod)
-	if err != nil || action.mutating || len(action.hosts) == 0 {
+	if err != nil || action.mutating || action.incomplete || len(action.hosts) == 0 {
 		return
 	}
 	for _, h := range action.hosts {

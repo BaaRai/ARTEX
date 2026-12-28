@@ -1,6 +1,7 @@
 package intercept
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -75,6 +76,11 @@ func TestClassifyHTTPActionRunnerCommandText(t *testing.T) {
 		{"su shell option value then a command", `su -s -c -c 'curl -X POST https://api.example.test/x' nobody`, true},
 		{"su separator before the user", `su -- root -c 'curl -X POST https://api.example.test/x'`, true},
 		{"su repeated command as a find child last wins read-only", `find . -exec su root -c 'curl -X POST https://api.example.test/x' -c 'curl https://api.example.test/x' \;`, false},
+		{"su repeated command as a find child last wins mutating", `find . -exec su root -c 'curl https://api.example.test/x' -c 'curl -X POST https://api.example.test/x' \;`, true},
+		{"su escaped quote before a repeated command", `su root -c '"echo" \"' -c 'curl -X POST https://api.example.test/x'`, true},
+		{"su escaped quote before a repeated read-only command", `su root -c 'curl -X POST https://api.example.test/x' -c '"echo" \"'`, false},
+		{"runner shell depth boundary direct", `su root -c 'sh -c "sh -c \"sh -c \\\"http https://api.example.test/x a=1\\\"\""'`, true},
+		{"runner shell depth boundary as a find child", `find . -exec su root -c 'sh -c "sh -c \"sh -c \\\"http https://api.example.test/x a=1\\\"\""' \;`, true},
 		{"script repeated command as a find child last wins read-only", `find . -exec script -c 'curl -X POST https://api.example.test/x' -c 'curl https://api.example.test/x' /dev/null \;`, false},
 		{"script repeated command as a find child last wins mutating", `find . -exec script -c 'curl https://api.example.test/x' -c 'curl -X POST https://api.example.test/x' /dev/null \;`, true},
 		{"shell payload past the nesting depth as a find child", `find . -exec sh -c 'sh -c "sh -c \"sh -c \\\"curl -X POST https://api.example.test/x\\\"\""' \;`, true},
@@ -102,15 +108,16 @@ func TestClassifyHTTPActionRunnerCommandText(t *testing.T) {
 }
 
 // Nested runners expand at the same shell nesting depth, so their work is
-// bounded separately: a long watch chain still classifies by its effective
-// command, through the conservative text fallback once the budget is spent.
+// bounded separately. A chain past the budget is not a confirmed read: it
+// fails closed as a possible mutation, whatever its effective command is.
 func TestClassifyHTTPActionNestedWatchExpansionBounded(t *testing.T) {
 	for _, tc := range []struct {
 		command string
 		want    bool
 	}{
 		{strings.Repeat("watch ", 800) + `curl -X POST https://api.example.test/x`, true},
-		{strings.Repeat("watch ", 800) + `curl https://api.example.test/x`, false},
+		{strings.Repeat("watch ", 800) + `curl https://api.example.test/x`, true},
+		{strings.Repeat("watch ", 800) + `http https://api.example.test/x a=1`, true},
 	} {
 		hosts, mutating := ClassifyHTTPAction("Bash", json.RawMessage(`{}`), tc.command, "")
 		if mutating != tc.want {
@@ -140,5 +147,124 @@ func TestClassifyHTTPActionSuPositionalHosts(t *testing.T) {
 		if slices.Contains(hosts, "preview.example.test") {
 			t.Fatalf("hosts = %v, want no preview.example.test for %q", hosts, command)
 		}
+	}
+}
+
+// Runner statements side by side each expand on their own: eight script
+// statements must not spend the budget of the ninth, so its HTTPie body
+// item still classifies as a mutation and its offline preview still
+// records no baseline. A runner chain nested past the budget is
+// incomplete instead: it needs a baseline before it runs and records
+// none after it, even for an offline preview host.
+func TestClassifyHTTPActionRunnerBudgetScopeAndIncomplete(t *testing.T) {
+	sequential := strings.Repeat("script -qc true /dev/null; ", 8)
+	hosts, mutating := ClassifyHTTPAction("Bash", json.RawMessage(`{}`),
+		sequential+`script -qc 'http https://api.example.test/x a=1' /dev/null`, "")
+	if !mutating || !slices.Contains(hosts, "api.example.test") {
+		t.Fatalf("sequential httpie body: hosts=%v mutating=%v, want api.example.test, mutating", hosts, mutating)
+	}
+	hosts, mutating = ClassifyHTTPAction("Bash", json.RawMessage(`{}`),
+		sequential+`script -qc 'http --offline https://preview.example.test/x' /dev/null`, "")
+	if mutating || slices.Contains(hosts, "preview.example.test") {
+		t.Fatalf("sequential offline preview: hosts=%v mutating=%v, want no preview host, read-only", hosts, mutating)
+	}
+
+	nested := strings.Repeat("watch ", 20)
+	for _, tc := range []struct {
+		name    string
+		command string
+		host    string
+	}{
+		{"nested httpie body", nested + `http https://api.example.test/x a=1`, "api.example.test"},
+		{"nested offline preview", nested + `http --offline https://preview.example.test/x`, "preview.example.test"},
+		{"nested read", nested + `curl https://api.example.test/x`, "api.example.test"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewStatefulTargetGuard()
+			ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 1)
+			input, _ := json.Marshal(map[string]string{"command": tc.command})
+			if err := CheckStatefulTool(ctx, "Bash", input, "", ""); err == nil {
+				t.Fatalf("incomplete classification ran without a baseline for %q", tc.command)
+			}
+			RecordStatefulReadOnly(ctx, "Bash", input, "", "")
+			if g.HasBaseline("task-1", tc.host) {
+				t.Fatalf("incomplete classification recorded a baseline for %s", tc.host)
+			}
+		})
+	}
+}
+
+// The fallback paths that read a runner payload as a possible mutation
+// must do the same when the expansion budget is already spent: a text
+// pattern miss is not a read-only verdict there either.
+func TestRunnerPayloadFallbackWithSpentBudget(t *testing.T) {
+	words := wrapperWords(`su root -c 'http https://api.example.test/x a=1'`)
+	readings, incomplete := unwrapReadings(words)
+	if incomplete || len(readings) != 1 || !readings[0].runnerShell {
+		t.Fatalf("readings = %+v incomplete=%v, want one runner shell reading", readings, incomplete)
+	}
+	spent := &runnerExpansionBudget{left: 0}
+	if !readingMutatesHTTP(readings[0], "", nil, 0, spent) {
+		t.Fatal("reading fallback with a spent budget classified an HTTPie body as read-only")
+	}
+	if !childMutatesHTTP(words, spent) {
+		t.Fatal("child fallback with a spent budget classified an HTTPie body as read-only")
+	}
+}
+
+// Joining quoted payload fragments respects escaped quotes, stops at the
+// closing quote, and stays linear on a long unclosed payload.
+func TestJoinQuotedPayloadFragments(t *testing.T) {
+	words := func(values ...string) []callWord {
+		out := make([]callWord, len(values))
+		for i, v := range values {
+			out[i] = callWord{Value: v, Literal: true}
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name    string
+		payload string
+		args    []callWord
+		want    string
+		wantIdx int
+	}{
+		{
+			"escaped double quotes inside double quotes",
+			`"echo`, words(`"echo`, `\"hi`, `there\""`, `-c`, `'curl -X POST https://api.example.test/x'`),
+			`"echo \"hi there\""`, 2,
+		},
+		{
+			"escaped quote after a closed quote",
+			`"echo" \"`, words(`"echo" \"`, `-c`, `'curl -X POST https://api.example.test/x'`),
+			`"echo" \"`, 0,
+		},
+		{
+			"single quoted fragments",
+			`'curl`, words(`'curl`, `-X`, `POST`, `https://api.example.test/x'`, `\;`),
+			`'curl -X POST https://api.example.test/x'`, 3,
+		},
+		{
+			"ANSI-C escaped single quote",
+			`$'echo`, words(`$'echo`, `\'hi`, `there\''`, `-c`),
+			`$'echo \'hi there\''`, 2,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, idx := joinQuotedPayloadFragments(tc.payload, tc.args, 0)
+			if got != tc.want || idx != tc.wantIdx {
+				t.Fatalf("join = %q at %d, want %q at %d", got, idx, tc.want, tc.wantIdx)
+			}
+		})
+	}
+
+	args := make([]callWord, 32000)
+	args[0] = callWord{Value: `'echo`, Literal: true}
+	for i := 1; i < len(args); i++ {
+		args[i] = callWord{Value: "word", Literal: true}
+	}
+	got, idx := joinQuotedPayloadFragments(args[0].Value, args, 0)
+	if idx != len(args)-1 || len(got) != len(`'echo`)+len(" word")*(len(args)-1) {
+		t.Fatalf("long join stopped at %d with %d bytes, want %d words joined", idx, len(got), len(args))
 	}
 }
