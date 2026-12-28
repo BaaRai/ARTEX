@@ -77,3 +77,14 @@ func TestWrappedCredentialToolReplacesCaseInsensitiveParamsAlias(t *testing.T) {
 		t.Fatalf("wrapper params not redacted under lowercase field: %s", got)
 	}
 }
+
+func TestWrappedCredentialToolRemovesOtherParamsAliasesWhenSelectedIsRedacted(t *testing.T) {
+	in := []byte(`{"tool_name":"save_task_credential","PARAMS":{"password":"s3cret-value"},"params":{"password":"[REDACTED]"}}`)
+	got := string(ToolInput("ExecuteExtraTool", in))
+	if strings.Contains(got, "s3cret-value") || strings.Contains(got, "PARAMS") {
+		t.Fatalf("unselected wrapper alias leaked plaintext: %s", got)
+	}
+	if !strings.Contains(got, `"params":{"password":"[REDACTED]"}`) {
+		t.Fatalf("already-redacted selected params were not preserved: %s", got)
+	}
+}

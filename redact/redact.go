@@ -163,11 +163,11 @@ func ToolInput(name string, input []byte) []byte {
 	inner, innerInput := InnerTool(name, input)
 	if name == "ExecuteExtraTool" && inner != name {
 		redacted := ToolInput(inner, innerInput)
-		if string(redacted) == string(innerInput) {
-			return input
-		}
 		var wrapper map[string]json.RawMessage
 		if json.Unmarshal(input, &wrapper) != nil {
+			if string(redacted) == string(innerInput) {
+				return input
+			}
 			return []byte(JSONSecretFields(string(input)))
 		}
 		// InnerTool decodes the params field case-insensitively, so remove every
