@@ -1,0 +1,40 @@
+# Docker Desktop companion to docker-compose.desktop.yml.
+#
+# Why: on Docker Desktop the desktop overlay swaps the panel's ./data bind for
+# the artex_data named volume, but artex-runner keeps the base file's host
+# binds (./data/tasks, ./data/egress-audit). Those point at a different, empty
+# folder on the host. Two things then break: the runner writes each task's
+# capture CA (ca.pem) and audit files into the host folder while the worker
+# mounts /etc/artex-capture from the volume (so TLS through the recording proxy
+# fails with curl error 60/77), and the workspace paths diverge (worker
+# /workspace is the host folder, not the panel's task tree).
+#
+# Fix: put the runner on the same artex_data volume as the panel, and point the
+# host-root overrides at that volume's path inside the Docker Desktop VM.
+#
+# Layer it last, after docker-compose.desktop.yml:
+#   COMPOSE_FILE='docker-compose.yml;docker-compose.desktop.yml;docker-compose.desktop-data.yml'
+# (use docker-compose.ghcr.yml first instead of docker-compose.yml for the
+# prebuilt image).
+#
+# The path below is Docker Desktop's named-volume path for the default project
+# name "artex" (volume artex_data -> /var/lib/docker/volumes/artex_data/_data).
+# If you set COMPOSE_PROJECT_NAME, set ARTEX_HOST_WORKSPACE_ROOT and
+# ARTEX_HOST_AUDIT_ROOT in .env to /var/lib/docker/volumes/<project>_data/_data/tasks
+# and /var/lib/docker/volumes/<project>_data/_data/egress-audit instead.
+
+services:
+  artex-runner:
+    environment:
+      ARTEX_HOST_WORKSPACE_ROOT: ${ARTEX_HOST_WORKSPACE_ROOT:-/var/lib/docker/volumes/artex_data/_data/tasks}
+      ARTEX_HOST_AUDIT_ROOT: ${ARTEX_HOST_AUDIT_ROOT:-/var/lib/docker/volumes/artex_data/_data/egress-audit}
+    volumes: !override
+      - ${ARTEX_DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock
+      - artex_data:/app/data
+      - artex_skills:/app/skills:ro
+
+volumes:
+  artex_data:
+    external: true
+  artex_skills:
+    external: true
