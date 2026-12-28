@@ -679,16 +679,20 @@ type Decision struct {
 	ModelInput       json.RawMessage
 	ModelInputDigest string
 	ModelFallback    bool
-	RuleName         string
-	ConfigDigest     string
-	ProfileID        int64
-	Action           string // "allow" | "deny" | "ask"
-	Message          string
-	RuleID           int64
-	TimeoutEnabled   bool
-	TimeoutSeconds   int
-	TimeoutAction    string           // "deny" | "allow"
-	JudgeAnswers     []db.JudgeAnswer // closed-mode judge answers, stored in the audit
+	// FromJudge reports that the LLM fallback judge produced this decision,
+	// as opposed to a stored rule: the guard uses it to pick the typed block
+	// code instead of matching the message text.
+	FromJudge      bool
+	RuleName       string
+	ConfigDigest   string
+	ProfileID      int64
+	Action         string // "allow" | "deny" | "ask"
+	Message        string
+	RuleID         int64
+	TimeoutEnabled bool
+	TimeoutSeconds int
+	TimeoutAction  string           // "deny" | "allow"
+	JudgeAnswers   []db.JudgeAnswer // closed-mode judge answers, stored in the audit
 	// HumanOnly marks an ask Turbo never accepts: a deny rule matches or may
 	// match the command (the ask stands for it, or outranks it), or the ask is
 	// the built-in approval of a persistent change. Only an operator decides
@@ -1089,6 +1093,7 @@ func judgeWith(ctx context.Context, cfg JudgeConfig, rv Reviewer, cp Completer, 
 	out.ProfileID = cfg.ProfileID
 	configJSON, _ := json.Marshal(cfg)
 	out.ConfigDigest = digestInput(configJSON)
+	out.FromJudge = true
 	out.Message = JudgeReason(out.Action, out.Message)
 	if out.Action == "ask" {
 		out.TimeoutEnabled = true

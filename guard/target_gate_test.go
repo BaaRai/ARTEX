@@ -574,7 +574,7 @@ func TestGateOffLeavesEveryBranchUnchanged(t *testing.T) {
 			}
 			g.decide(row.id, allowed)
 			r := g.result(ch)
-			if r.block == allowed || (r.block && r.msg != codedSystemBlock("manual approval not granted (user rejected or approval timed out)", causeApprovalPending)) {
+			if r.block == allowed || (r.block && r.msg != codedSystemBlock("manual approval not granted (user rejected or approval timed out)", causePlatformBlock)) {
 				t.Fatalf("%s: ask decided %v: %+v", name, allowed, r)
 			}
 		}
@@ -802,7 +802,7 @@ func TestAskAndUnpinnedTargetCreateOneRequest(t *testing.T) {
 		t.Fatalf("the ask was not offered to the target request: %+v", gate.asks)
 	}
 	g.decide(row.id, false)
-	if r := g.result(ch); !r.block || r.msg != codedSystemBlock("manual approval not granted (user rejected or approval timed out)", causeApprovalPending) {
+	if r := g.result(ch); !r.block || r.msg != codedSystemBlock("manual approval not granted (user rejected or approval timed out)", causePlatformBlock) {
 		t.Fatalf("classic ask denied: %+v", r)
 	}
 	// Merged by the request: no classic ask.
@@ -836,7 +836,7 @@ func TestAskAloneIsUnchanged(t *testing.T) {
 			}
 			g.decide(row.id, allowed)
 			r := g.result(ch)
-			if r.block == allowed || (r.block && r.msg != codedSystemBlock("manual approval not granted (user rejected or approval timed out)", causeApprovalPending)) {
+			if r.block == allowed || (r.block && r.msg != codedSystemBlock("manual approval not granted (user rejected or approval timed out)", causePlatformBlock)) {
 				t.Fatalf("%s decided %v: %+v", name, allowed, r)
 			}
 		}

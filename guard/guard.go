@@ -365,10 +365,10 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string, d
 	if dec.Action == "deny" {
 		// Note: a deny hit does not block for approval; it directly logs a denied entry (visible on the history / task interception pages).
 		g.interceptor.Log(ctx, intercept.ConvIDFromContext(ctx), dec, d.tool, d.input, "denied")
+		// The decision origin is explicit: a judge deny is platform control,
+		// not an operator rule, so it carries the platform code.
 		cause := causeRuleBlocked
-		if strings.HasPrefix(dec.Message, "[model]") {
-			// The LLM fallback judge decided: that is platform control, not an
-			// operator rule, so it carries the platform code.
+		if dec.FromJudge {
 			cause = causePlatformBlock
 		}
 		return g.block(ev.ToolName, systemBlockMessage(dec.Message), cmd, cause)
@@ -408,7 +408,8 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string, d
 	if ask != nil {
 		convID := intercept.ConvIDFromContext(ctx)
 		if !g.interceptor.HandleAsk(ctx, convID, dec, d.tool, d.input) {
-			return g.block(ev.ToolName, systemBlockMessage("manual approval not granted (user rejected or approval timed out)"), cmd, causeApprovalPending)
+			// Terminal: the approval was rejected or timed out, no wait is left.
+			return g.block(ev.ToolName, systemBlockMessage("manual approval not granted (user rejected or approval timed out)"), cmd, causePlatformBlock)
 		}
 	}
 	return hook.Result{}
@@ -605,9 +606,8 @@ func (g *Guard) Attributions() map[string]int {
 type blockCause string
 
 const (
-	causePlatformBlock   blockCause = "[PLATFORM_BLOCK]"
-	causeRuleBlocked     blockCause = "TARGET_RULE_BLOCKED:"
-	causeApprovalPending blockCause = "[APPROVAL_PENDING]"
+	causePlatformBlock blockCause = "[PLATFORM_BLOCK]"
+	causeRuleBlocked   blockCause = "TARGET_RULE_BLOCKED:"
 )
 
 func (g *Guard) block(tool, reason, cmd string, cause blockCause) hook.Result {
