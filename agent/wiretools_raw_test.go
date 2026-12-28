@@ -220,7 +220,6 @@ func TestRecordingWireURLUsesRawTargetPath(t *testing.T) {
 }
 
 func TestRawHTTPToolNotifiesTransportFailureWithRawTarget(t *testing.T) {
-	t.Parallel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -247,7 +246,6 @@ func TestRawHTTPToolNotifiesTransportFailureWithRawTarget(t *testing.T) {
 }
 
 func TestRawHTTPToolNotifiesTransportFailure(t *testing.T) {
-	t.Parallel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
