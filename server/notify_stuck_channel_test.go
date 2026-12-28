@@ -153,3 +153,32 @@ func TestNotifyRunWaitsForRunningRounds(t *testing.T) {
 		}
 	})
 }
+
+// With notifications off a step does nothing at all: the event stays pending. It
+// returns before it lists the channels, so this global step sends nothing.
+func TestNotifyStepRespectsMasterSwitch(t *testing.T) {
+	f := newNotifyFixture(t)
+	hook := newFakeWebhook(t)
+	id := f.createChannel(t, map[string]any{
+		"name": "off", "kind": notify.KindDingTalk, "config": map[string]any{"webhook": hook.URL},
+	})
+	f.record(t, "while off", "high")
+	if err := f.pg.SetBool(settingNotifyEnabled, false); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.pg.SetBool(settingNotifyEnabled, true) })
+
+	f.n.step(t.Context())
+	f.n.rounds.Wait()
+
+	var pending, deliveries int
+	if err := f.pg.QueryRow(`SELECT count(*) FROM notification_events WHERE id > $1 AND NOT fanned_out`, f.cleanupMark).Scan(&pending); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.pg.QueryRow(`SELECT count(*) FROM notification_deliveries WHERE channel_id=$1`, id).Scan(&deliveries); err != nil {
+		t.Fatal(err)
+	}
+	if pending != 1 || deliveries != 0 || hook.count() != 0 {
+		t.Errorf("pending events=%d deliveries=%d messages=%d, want 1, 0, 0", pending, deliveries, hook.count())
+	}
+}
