@@ -61,7 +61,47 @@ func NewRunnerServer(token, version string, backend Backend) (*RunnerServer, err
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/kill", rs.withAuth(rs.handleKill))
 	rs.mux.HandleFunc("DELETE /v1/tasks/{id}", rs.withAuth(rs.handleDelete))
 	rs.mux.HandleFunc("DELETE /v1/tasks/{id}/idle", rs.withAuth(rs.handleDeleteIdle))
+	rs.mux.HandleFunc("PUT /v1/egress-upstream-proxy", rs.withAuth(rs.handleEgressUpstream))
 	return rs, nil
+}
+
+// egressUpstreamSetter is implemented by the Docker backend. The Kubernetes
+// backend does not: a task pod has no egress proxy to send through.
+type egressUpstreamSetter interface {
+	SetEgressUpstreamProxy(ctx context.Context, raw string) error
+	RestoreStartupEgressUpstream(ctx context.Context) error
+}
+
+// handleEgressUpstream replaces the proxy task egress uses, or restores the
+// value the runner started with. The answer never includes the proxy URL.
+func (rs *RunnerServer) handleEgressUpstream(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Proxy          string `json:"proxy"`
+		RestoreStartup bool   `json:"restore_startup"`
+	}
+	dec := json.NewDecoder(io.LimitReader(r.Body, 4096))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		writeRunnerErr(w, http.StatusBadRequest, "invalid egress upstream request")
+		return
+	}
+	setter, ok := rs.backend.(egressUpstreamSetter)
+	if !ok {
+		writeRunnerErr(w, http.StatusConflict, "this runner backend cannot change the egress upstream proxy")
+		return
+	}
+	var err error
+	if req.RestoreStartup {
+		err = setter.RestoreStartupEgressUpstream(r.Context())
+	} else {
+		err = setter.SetEgressUpstreamProxy(r.Context(), req.Proxy)
+	}
+	if err != nil {
+		log.Printf("[runner] egress upstream proxy was not applied")
+		writeRunnerErr(w, http.StatusBadRequest, "the egress upstream proxy was not applied")
+		return
+	}
+	writeRunnerJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 // Handler returns the HTTP handler for artex-runner.
