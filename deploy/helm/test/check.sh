@@ -60,10 +60,15 @@ render() { "$HELM" template rel "$CHART" -n artex "$@"; }
 # without mutating parent-shell variables inside subshells.
 JOBDIR=$(mktemp -d)
 cleanup_jobs() {
-	local pid
+	local pid pgid
 	while IFS= read -r pid; do
 		if [ -n "$pid" ]; then
-			kill "$pid" 2>/dev/null || true
+			pgid=$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ' || true)
+			if [ "$pgid" = "$pid" ]; then
+				kill -TERM -- "-$pid" 2>/dev/null || true
+			else
+				kill -TERM "$pid" 2>/dev/null || true
+			fi
 		fi
 	done < <(jobs -pr 2>/dev/null || true)
 	wait 2>/dev/null || true
@@ -82,13 +87,17 @@ task_fail() {
 	local fails_file=$1
 	shift
 	echo "FAIL: $*"
-	printf '1\n' >>"$fails_file"
+	if ! printf '1\n' >>"$fails_file"; then
+		echo "FAIL: failed to record failure in $fails_file" >&2
+		return 1
+	fi
 }
 task_lint() {
 	local fails=$1 set=$2
 	local f="$VALUES/$set.yaml"
-	"$HELM" lint --strict "$CHART" -f "$f" >"$OUT/lint-$set.log" 2>&1 \
-		|| task_fail "$fails" "helm lint $set: $(tail -5 "$OUT/lint-$set.log")"
+	if ! "$HELM" lint --strict "$CHART" -f "$f" >"$OUT/lint-$set.log" 2>&1; then
+		task_fail "$fails" "helm lint $set: $(tail -5 "$OUT/lint-$set.log")" || return 1
+	fi
 	return 0
 }
 task_render() {
@@ -96,19 +105,20 @@ task_render() {
 	local f="$VALUES/$set.yaml"
 	local r="$OUT/$set-$v.yaml"
 	if ! render -f "$f" --kube-version "$v" >"$r" 2>"$r.err"; then
-		task_fail "$fails" "render $set $v: $(cat "$r.err")"
+		task_fail "$fails" "render $set $v: $(cat "$r.err")" || return 1
 		return 0
 	fi
 	: >"$JOBDIR/rendered-$set-$v.ok" || return 1
-	render -f "$f" --kube-version "$v" | cmp -s - "$r" \
-		|| task_fail "$fails" "render $set $v: output differs between two runs"
+	if ! render -f "$f" --kube-version "$v" | cmp -s - "$r"; then
+		task_fail "$fails" "render $set $v: output differs between two runs" || return 1
+	fi
 	return 0
 }
 task_kubeconform_version() {
 	local fails=$1 v=$2
 	local cache="$OUT/kc-cache/$v"
 	mkdir -p "$cache" || return 1
-	local set r ok try
+	local set r ok try fail_rc=0
 	for set in "${SETS[@]}"; do
 		[ -f "$JOBDIR/rendered-$set-$v.ok" ] || continue
 		r="$OUT/$set-$v.yaml"
@@ -127,12 +137,12 @@ task_kubeconform_version() {
 		done
 		{
 			if [ "$ok" != 1 ]; then
-				task_fail "$fails" "kubeconform $set $v: $(grep -v '^Summary' "$r.kc" | head -5)"
+				task_fail "$fails" "kubeconform $set $v: $(grep -v '^Summary' "$r.kc" | head -5)" || fail_rc=1
 			fi
 			echo "$set $v: $(tail -1 "$r.kc")"
-		} >"$JOBDIR/kc-$set-$v.out"
+		} >"$JOBDIR/kc-$set-$v.out" || fail_rc=1
 	done
-	return 0
+	return "$fail_rc"
 }
 task_build_chartcheck() {
 	go build -C "$ROOT/deploy/helm/test/chartcheck" -o "$OUT/chartcheck" .
@@ -141,11 +151,11 @@ task_refuse() {
 	local fails=$1 name=$2 want=$3
 	shift 3
 	if render "$@" >/dev/null 2>"$OUT/refuse-$name.err"; then
-		task_fail "$fails" "$name: rendered"
+		task_fail "$fails" "$name: rendered" || return 1
 	elif grep -qF -- "$want" "$OUT/refuse-$name.err"; then
 		echo "refused: $name"
 	else
-		task_fail "$fails" "$name: refused for another reason: $(head -c 300 "$OUT/refuse-$name.err")"
+		task_fail "$fails" "$name: refused for another reason: $(head -c 300 "$OUT/refuse-$name.err")" || return 1
 	fi
 	return 0
 }
@@ -160,18 +170,13 @@ task_chartcheck() {
 	if "$OUT/chartcheck" check "${flag[@]}" "$OUT/${set%+svcout}-1.31.0.yaml" "$VALUES/${set%+svcout}.yaml" "$OUT/req/$set-requests.json" >"$OUT/check-$set.log" 2>&1; then
 		echo "$set: $(tail -1 "$OUT/check-$set.log")"
 	else
-		task_fail "$fails" "chartcheck $set: $(grep -E '^FAIL|^panic' "$OUT/check-$set.log" | head -20; tail -1 "$OUT/check-$set.log")"
+		task_fail "$fails" "chartcheck $set: $(grep -E '^FAIL|^panic' "$OUT/check-$set.log" | head -20; tail -1 "$OUT/check-$set.log")" || return 1
 	fi
 	return 0
 }
-_pool_exec() {
-	local id=$1 fn=$2
+_pool_dispatch() {
+	local fn=$1 fails_file=$2
 	shift 2
-	local out="$JOBDIR/$id.out"
-	local rc_file="$JOBDIR/$id.rc"
-	local fails_file="$JOBDIR/$id.fails"
-	local rc=0
-	: >"$fails_file"
 	case "$fn" in
 		lint) task_lint "$fails_file" "$@" ;;
 		render) task_render "$fails_file" "$@" ;;
@@ -180,23 +185,60 @@ _pool_exec() {
 		refuse) task_refuse "$fails_file" "$@" ;;
 		env) task_chartcheck_env "$@" ;;
 		check) task_chartcheck "$fails_file" "$@" ;;
-		*) echo "unknown task: $fn" >&2; false ;;
-	esac >"$out" 2>&1 || rc=$?
+		*) echo "unknown task: $fn" >&2; return 1 ;;
+	esac
+}
+_pool_worker_cleanup() {
+	local sig_rc=$1
+	local worker_pid=$BASHPID
+	local pgid jpid
+	trap '' TERM INT
+	pgid=$(ps -o pgid= -p "$worker_pid" 2>/dev/null | tr -d ' ' || true)
+	if [ "$pgid" = "$worker_pid" ]; then
+		kill -TERM -- "-$worker_pid" 2>/dev/null || true
+	fi
+	if command -v pkill >/dev/null 2>&1; then
+		pkill -TERM -P "$worker_pid" 2>/dev/null || true
+	fi
+	while IFS= read -r jpid; do
+		if [ -n "$jpid" ]; then
+			if command -v pkill >/dev/null 2>&1; then
+				pkill -TERM -P "$jpid" 2>/dev/null || true
+			fi
+			kill -TERM "$jpid" 2>/dev/null || true
+		fi
+	done < <(jobs -p 2>/dev/null || true)
+	wait 2>/dev/null || true
+	exit "$sig_rc"
+}
+_pool_exec() {
+	local id=$1 fn=$2
+	shift 2
+	local out="$JOBDIR/$id.out"
+	local rc_file="$JOBDIR/$id.rc"
+	local fails_file="$JOBDIR/$id.fails"
+	local rc=0 child
+	set +m
+	trap - EXIT
+	trap '_pool_worker_cleanup 130' INT
+	trap '_pool_worker_cleanup 143' TERM
+	: >"$fails_file"
+	_pool_dispatch "$fn" "$fails_file" "$@" >"$out" 2>&1 &
+	child=$!
+	wait "$child" || rc=$?
 	printf '%d\n' "$rc" >"$rc_file"
 }
 pool_run() {
 	local id=$1
 	shift
 	POOL_IDS+=("$id")
-	if [ "$HELM_CHECK_JOBS" -eq 1 ]; then
-		_pool_exec "$id" "$@"
-		return 0
-	fi
 	while [ "$pool_running" -ge "$HELM_CHECK_JOBS" ]; do
 		wait -n || true
 		pool_running=$((pool_running - 1))
 	done
-	_pool_exec "$id" "$@" &
+	set -m
+	_pool_exec "$id" "$@" </dev/null &
+	set +m
 	pool_running=$((pool_running + 1))
 }
 pool_wait_all() {
