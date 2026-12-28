@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/Autumn-27/artex/cvss"
 	"github.com/Autumn-27/artex/db"
@@ -1530,6 +1532,279 @@ type intentItem struct {
 	WaitForLease bool              `json:"wait_for_lease,omitempty"`
 }
 
+const (
+	intentAssetHintLimit      = 10
+	intentAssetHintFetchLimit = 20
+	intentAssetHintLabelMax   = 80
+	intentAssetHintByteCap    = 1024
+)
+
+type invalidIntentAssetIDsError struct {
+	msg string
+}
+
+func (e *invalidIntentAssetIDsError) Error() string {
+	if e == nil {
+		return ""
+	}
+	return e.msg
+}
+
+func isIntentAssetAnchorError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var missing *db.MissingAnchorAssetsError
+	if errors.As(err, &missing) {
+		return true
+	}
+	var invalid *invalidIntentAssetIDsError
+	return errors.As(err, &invalid)
+}
+
+func sanitizeAssetHintText(s string, maxRunes int) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	lastSpace := false
+	for _, r := range s {
+		if unicode.IsControl(r) || unicode.IsSpace(r) {
+			if b.Len() > 0 && !lastSpace {
+				b.WriteByte(' ')
+				lastSpace = true
+			}
+			continue
+		}
+		b.WriteRune(r)
+		lastSpace = false
+	}
+	out := strings.TrimSpace(b.String())
+	if maxRunes <= 0 {
+		return out
+	}
+	runes := []rune(out)
+	if len(runes) <= maxRunes {
+		return out
+	}
+	if maxRunes <= 3 {
+		return string(runes[:maxRunes])
+	}
+	return string(runes[:maxRunes-3]) + "..."
+}
+
+func sanitizeIntentAssetToken(raw json.RawMessage) string {
+	s := strings.TrimSpace(string(raw))
+	var unquoted string
+	if json.Unmarshal(raw, &unquoted) == nil {
+		s = unquoted
+	}
+	return sanitizeAssetHintText(s, 64)
+}
+
+// parseIntentAssetIDs parses positive integer asset IDs (JSON numbers or
+// integer strings), preserving first-seen order without duplicates. Unlike
+// pidList it rejects hostnames, wildcards, zeros, negatives, floats, and nulls
+// with an actionable error instead of silently dropping them.
+func parseIntentAssetIDs(raw []json.RawMessage) ([]int64, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	ids := make([]int64, 0, len(raw))
+	seen := make(map[int64]bool, len(raw))
+	for i, value := range raw {
+		id := pid(value)
+		if id <= 0 {
+			got := sanitizeIntentAssetToken(value)
+			if got != "" {
+				return nil, &invalidIntentAssetIDsError{
+					msg: fmt.Sprintf("asset_ids[%d] must be a positive integer asset ID, not a hostname, wildcard, or non-integer (got %q); use existing integer asset IDs from list_assets or omit asset_ids for initial recon", i, got),
+				}
+			}
+			return nil, &invalidIntentAssetIDsError{
+				msg: fmt.Sprintf("asset_ids[%d] must be a positive integer asset ID; use existing integer asset IDs from list_assets or omit asset_ids for initial recon", i),
+			}
+		}
+		if !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
+}
+
+func firstNonEmptyAssetField(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func compactAssetLabel(a *db.Asset) string {
+	if a == nil {
+		return ""
+	}
+	var raw string
+	switch a.Type {
+	case "root_domain", "subdomain":
+		raw = firstNonEmptyAssetField(a.Domain, a.RootDomain)
+	case "ip":
+		raw = a.IP
+	case "app":
+		raw = firstNonEmptyAssetField(a.AppName, a.BundleID)
+	case "service":
+		raw = a.URL
+		if raw == "" {
+			host := firstNonEmptyAssetField(a.Domain, a.IP)
+			if host != "" && a.Port != nil && *a.Port > 0 {
+				raw = net.JoinHostPort(host, strconv.Itoa(*a.Port))
+			} else {
+				raw = firstNonEmptyAssetField(host, a.ServiceName)
+			}
+		}
+	case "endpoint":
+		raw = firstNonEmptyAssetField(a.URL, a.Domain)
+	default:
+		raw = firstNonEmptyAssetField(a.URL, a.Domain, a.IP, a.AppName, a.RootDomain, a.ServiceName)
+	}
+	return sanitizeAssetHintText(raw, intentAssetHintLabelMax)
+}
+
+func formatValidTaskAssetsHint(assets []*db.Asset, hasMore bool) string {
+	const emptyHint = "this task currently has no registered assets; omit asset_ids for initial recon or register assets first via insert_assets"
+	if len(assets) == 0 {
+		return emptyHint
+	}
+	sorted := make([]*db.Asset, 0, len(assets))
+	for _, a := range assets {
+		if a != nil && a.ID > 0 {
+			sorted = append(sorted, a)
+		}
+	}
+	if len(sorted) == 0 {
+		return emptyHint
+	}
+	slices.SortFunc(sorted, func(a, b *db.Asset) int {
+		if a.ID < b.ID {
+			return -1
+		}
+		if a.ID > b.ID {
+			return 1
+		}
+		return 0
+	})
+	if len(sorted) > intentAssetHintLimit {
+		sorted = sorted[:intentAssetHintLimit]
+		hasMore = true
+	}
+
+	const (
+		prefixExact = "valid assets in this task: ["
+		prefixMore  = "valid assets in this task (showing %d; use list_assets to search others): ["
+	)
+	maxBodyBytes := intentAssetHintByteCap - len(fmt.Sprintf(prefixMore, intentAssetHintLimit)) - 1
+	entries := make([]string, 0, len(sorted))
+	bodyBytes := 0
+	for _, a := range sorted {
+		typ := sanitizeAssetHintText(a.Type, 24)
+		label := compactAssetLabel(a)
+		var entry string
+		switch {
+		case typ != "" && label != "":
+			entry = fmt.Sprintf("#%d %s %s", a.ID, typ, label)
+		case typ != "":
+			entry = fmt.Sprintf("#%d %s", a.ID, typ)
+		case label != "":
+			entry = fmt.Sprintf("#%d %s", a.ID, label)
+		default:
+			entry = fmt.Sprintf("#%d", a.ID)
+		}
+		addBytes := len(entry)
+		if len(entries) > 0 {
+			addBytes += 2 // ", "
+		}
+		if len(entries) > 0 && bodyBytes+addBytes > maxBodyBytes {
+			hasMore = true
+			break
+		}
+		entries = append(entries, entry)
+		bodyBytes += addBytes
+	}
+	if hasMore {
+		return fmt.Sprintf(prefixMore, len(entries)) + strings.Join(entries, ", ") + "]"
+	}
+	return prefixExact + strings.Join(entries, ", ") + "]"
+}
+
+// validTaskAssetsHint queries bounded, non-intercepted assets in this task's
+// scope so add_intent can give the planner real IDs to recover from fabricated
+// or invalid asset_ids. It strictly requires t.taskID > 0 so it never reads
+// global unscoped assets across tasks.
+func (t *ToolSet) validTaskAssetsHint() string {
+	if t.as == nil || t.taskID <= 0 {
+		return ""
+	}
+	assets, err := t.as.QueryDSLInScope("", "", t.taskID, intentAssetHintFetchLimit, 0)
+	if err != nil {
+		return ""
+	}
+	if len(assets) == 0 {
+		scopes, scopeErr := t.as.ListTaskScopeWithSources(t.taskID)
+		if scopeErr != nil {
+			return ""
+		}
+		hasApprovedScope := false
+		for _, sc := range scopes {
+			if sc.ApprovedByOperator {
+				hasApprovedScope = true
+				break
+			}
+		}
+		if !hasApprovedScope {
+			assets, err = t.as.QueryByTask(t.taskID, "", intentAssetHintFetchLimit, 0)
+			if err != nil {
+				return ""
+			}
+		}
+	}
+	fetchedFull := len(assets) >= intentAssetHintFetchLimit
+	if len(assets) > 0 {
+		ids := make([]int64, 0, len(assets))
+		for _, a := range assets {
+			if a != nil && a.ID > 0 {
+				ids = append(ids, a.ID)
+			}
+		}
+		hits, err := t.as.CheckAssetsIntercept(t.taskID, ids)
+		if err != nil {
+			return ""
+		}
+		if len(hits) > 0 {
+			blocked := make(map[int64]bool, len(hits))
+			for _, h := range hits {
+				if h.Asset != nil {
+					blocked[h.Asset.ID] = true
+				}
+			}
+			filtered := assets[:0]
+			for _, a := range assets {
+				if a != nil && a.ID > 0 && !blocked[a.ID] {
+					filtered = append(filtered, a)
+				}
+			}
+			assets = filtered
+		}
+	}
+	if len(assets) == 0 && fetchedFull {
+		return "use list_assets to search valid assets in this task"
+	}
+	hasMore := fetchedFull || len(assets) > intentAssetHintLimit
+	if len(assets) > intentAssetHintLimit {
+		assets = assets[:intentAssetHintLimit]
+	}
+	return formatValidTaskAssetsHint(assets, hasMore)
+}
+
 // addOneIntent creates one intent node, links its upstream lineage, and returns the id.
 // Constraint: an intent may anchor only on confirmed knowledge — every parent_id must
 // be an existing fact/finding node (cannot attach to other intents/goals/hints). Leave
@@ -1539,6 +1814,10 @@ type intentItem struct {
 func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	if strings.TrimSpace(it.Summary) == "" {
 		return 0, fmt.Errorf("summary must not be empty")
+	}
+	anchors, err := parseIntentAssetIDs(it.AssetIDs)
+	if err != nil {
+		return 0, err
 	}
 	reopenHypothesis, err := t.checkClosedHypothesis(it)
 	if err != nil {
@@ -1573,7 +1852,6 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	if priority == 0 {
 		priority = 5
 	}
-	anchors := pidList(it.AssetIDs)
 	// Asset interception: if the assets bound to an intent hit the system's asset
 	// interception rules, the intent is forbidden from being dispatched.
 	if t.as != nil && len(anchors) > 0 {
@@ -1653,7 +1931,7 @@ const addIntentToolDescription = "Generate [exploration directions] into the fro
 const addIntentNotBeforeDescription = "Optional RFC3339 timestamp with timezone; the intent is not dispatched before it is due. Use this for future time/window waits (checkpoints, service-hours gates, rate windows) instead of sleeping or polling inside a worker intent. Reuse an existing matching future intent; call report_planning_wait citing it (and other real prerequisites) only when no ready or running work remains."
 
 func (t *ToolSet) addIntent() actool.CoreTool {
-	return t.writeExpTool("add_intent", addIntentToolDescription,
+	return t.writeExpToolRaw("add_intent", addIntentToolDescription,
 		obj(map[string]any{
 			"intents":        map[string]any{"type": "array", "description": "[Prefer this] array of exploration directions to add, processed in order. Each element has the same fields as the top-level ones below (summary/asset_ids/parent_ids/priority). The returned ids match this array in length and order.", "items": map[string]any{"type": "object"}},
 			"summary":        str("[single] one sentence describing this exploration direction: what to do + why. Just write the direction clearly; asset ids are not required."),
@@ -1673,7 +1951,15 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 				Intents    []intentItem `json:"intents"`
 				intentItem              // single mode: top-level summary/asset_ids/parent_ids/priority
 			}
-			_ = json.Unmarshal(in, &a)
+			if err := json.Unmarshal(in, &a); err != nil {
+				msg := "invalid add_intent input: " + err.Error()
+				if strings.Contains(err.Error(), "asset_ids") {
+					if hint := t.validTaskAssetsHint(); hint != "" {
+						msg += "; " + hint
+					}
+				}
+				return actool.Errorf(msg), nil
+			}
 			batch := len(a.Intents) > 0
 			items := a.Intents
 			if !batch {
@@ -1683,10 +1969,14 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 			ids := make([]int64, len(items))
 			errs := map[string]string{}
 			createdAny := false
+			assetAnchorErr := false
 			for i, it := range items {
 				id, err := t.addOneIntent(it)
 				if err != nil {
 					errs[strconv.Itoa(i)] = err.Error()
+					if isIntentAssetAnchorError(err) {
+						assetAnchorErr = true
+					}
 					continue
 				}
 				ids[i] = id
@@ -1707,8 +1997,16 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 				t.ts.WakeWorkers()
 			}
 
+			var assetHint string
+			if assetAnchorErr {
+				assetHint = t.validTaskAssetsHint()
+			}
+
 			if !batch { // single: keep the original return
 				if e, bad := errs["0"]; bad {
+					if assetHint != "" {
+						return actool.Errorf(e + "; " + assetHint), nil
+					}
 					return actool.Errorf(e), nil
 				}
 				return actool.Text(fmt.Sprintf("intent created: %d", ids[0])), nil
@@ -1716,6 +2014,11 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 			out := map[string]any{"ids": ids}
 			if len(errs) > 0 {
 				out["errors"] = errs
+			}
+			if assetHint != "" {
+				// JSON keys marshal alphabetically, so "available_task_assets" sorts
+				// ahead of "errors" and "ids" and survives truncated failure previews.
+				out["available_task_assets"] = assetHint
 			}
 			return jsonResult(out)
 		})
