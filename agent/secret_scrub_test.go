@@ -215,6 +215,40 @@ func TestScrubTranscriptWriteAndRenameFailuresAreReturned(t *testing.T) {
 	}
 }
 
+func TestRedactTranscriptMessagePreservesToolResultContentAndStructure(t *testing.T) {
+	rs := &runSecrets{set: map[string]struct{}{"secret-value": {}}}
+	rs.list = []string{"secret-value"}
+	msg := llm.Message{Role: llm.RoleUser, Content: []llm.ContentBlock{{
+		Type:      llm.BlockToolResult,
+		ToolUseID: "tool-1",
+		IsError:   false,
+		Content: []llm.ContentBlock{
+			llm.TextBlock("public before secret-value after"),
+			{Type: llm.BlockThinking, Thinking: "keep secret-value out of thinking", Signature: "sig-1"},
+		},
+	}}}
+	got := redactTranscriptMessage(msg, rs)
+	if got.Role != msg.Role {
+		t.Fatalf("role changed: %+v", got)
+	}
+	block := got.Content[0]
+	if block.Type != llm.BlockToolResult || block.ToolUseID != "tool-1" || block.IsError {
+		t.Fatalf("tool result structural fields changed: %+v", block)
+	}
+	if len(block.Content) != 2 {
+		t.Fatalf("tool result children were dropped: %+v", block.Content)
+	}
+	if block.Content[0].Type != llm.BlockText || !strings.Contains(block.Content[0].Text, "public before") || !strings.Contains(block.Content[0].Text, "after") {
+		t.Fatalf("public tool-result text was not preserved: %+v", block.Content[0])
+	}
+	if strings.Contains(block.Content[0].Text, "secret-value") {
+		t.Fatalf("secret leaked in tool-result text: %q", block.Content[0].Text)
+	}
+	if block.Content[1].Signature != "sig-1" || block.Content[1].Type != llm.BlockThinking {
+		t.Fatalf("thinking structural fields changed: %+v", block.Content[1])
+	}
+}
+
 func TestWithTaskCredentialSecretsLoaderPreservesParentLoader(t *testing.T) {
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()

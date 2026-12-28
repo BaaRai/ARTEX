@@ -11,6 +11,8 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: "deps(docker)"
     ignore:
@@ -30,6 +32,8 @@ updates:
     directory: "/egress-guard"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: "deps(docker)"
     ignore:
@@ -42,6 +46,8 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: "deps(actions)"
 
@@ -51,19 +57,23 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 5
     commit-message:
       prefix: "deps(go)"
 
-  # The web console and the REA sandbox helper both ship a package-lock.json;
-  # CI installs the web one with npm ci, the sandbox one is installed by
-  # Dockerfile.mcp-rea. Keep both proposed weekly.
+  # The web console, the REA sandbox helper, and the api-recon skill scripts all
+  # ship a package-lock.json; keep all three proposed weekly.
   - package-ecosystem: "npm"
     directories:
       - "/web"
       - "/sandbox/rea"
+      - "/skills/api-recon/scripts"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 5
     commit-message:
       prefix: "deps(npm)"

@@ -12,7 +12,10 @@ import (
 
 	"github.com/Autumn-27/artex/redact"
 	"github.com/Autumn-27/norma/agentcore"
+	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
+	"github.com/Autumn-27/norma/permission"
+	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Autumn-27/norma/transcript"
 )
 
@@ -100,8 +103,9 @@ func redactTranscriptBlock(b llm.ContentBlock, secrets *runSecrets) llm.ContentB
 		b.Input = json.RawMessage(scrubTranscriptText(string(b.Input), secrets))
 	case llm.BlockToolResult:
 		if b.Content != nil {
-			b.Content = make([]llm.ContentBlock, len(b.Content))
-			for i, child := range b.Content {
+			children := b.Content
+			b.Content = make([]llm.ContentBlock, len(children))
+			for i, child := range children {
 				b.Content[i] = redactTranscriptBlock(child, secrets)
 			}
 		}
@@ -134,57 +138,85 @@ type secretModelProvider struct {
 }
 
 func (p *secretModelProvider) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
-	return func(yield func(llm.StreamEvent, error) bool) {
-		type pendingInput struct {
-			id, name string
-			buf      strings.Builder
-		}
-		pending := map[int]*pendingInput{}
-		flush := func(index int) bool {
-			pendingCall := pending[index]
-			if pendingCall == nil {
-				return true
-			}
-			delete(pending, index)
-			input := redact.ToolInput(pendingCall.name, []byte(pendingCall.buf.String()))
-			input = []byte(scrubTranscriptText(string(input), p.secrets))
-			return yield(llm.StreamEvent{Type: llm.SEToolInputJSON, Text: string(input)}, nil)
-		}
-		for ev, err := range p.inner.Stream(ctx, req) {
-			switch ev.Type {
-			case llm.SETextDelta, llm.SEThinkingDelta:
-				ev.Text = scrubTranscriptText(ev.Text, p.secrets)
-			case llm.SEToolUseStart:
-				pending[ev.ToolIndex] = &pendingInput{id: ev.ToolID, name: ev.ToolName}
-			case llm.SEToolInputJSON:
-				if p := pending[ev.ToolIndex]; p != nil {
-					p.buf.WriteString(ev.Text)
-					continue
-				}
-			default:
-				if err != nil || ev.Type != llm.SEToolUseSignature {
-					for i := range pending {
-						if !flush(i) {
-							return
-						}
-					}
-				}
-			}
-			if !yield(ev, err) {
-				return
-			}
-		}
-		for i := range pending {
-			if !flush(i) {
-				return
-			}
-		}
-	}
+	return p.inner.Stream(ctx, req)
 }
 
 func (p *secretModelProvider) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
 	m, stop, usage, err := p.inner.Complete(ctx, req)
 	return redactTranscriptMessage(m, p.secrets), stop, usage, err
+}
+
+// secretTranscriptTool wraps every tool whose result may be persisted. It
+// redacts sensitive content at the result boundary, before Norma constructs the
+// tool_result message and writes it to the transcript.
+type secretTranscriptTool struct {
+	inner   actool.CoreTool
+	secrets *runSecrets
+}
+
+func (t *secretTranscriptTool) Name() string                       { return t.inner.Name() }
+func (t *secretTranscriptTool) Description() string                { return t.inner.Description() }
+func (t *secretTranscriptTool) Prompt() string                     { return t.inner.Prompt() }
+func (t *secretTranscriptTool) InputSchema() map[string]any        { return t.inner.InputSchema() }
+func (t *secretTranscriptTool) IsReadOnly(in json.RawMessage) bool { return t.inner.IsReadOnly(in) }
+func (t *secretTranscriptTool) IsConcurrencySafe(in json.RawMessage) bool {
+	return t.inner.IsConcurrencySafe(in)
+}
+func (t *secretTranscriptTool) CheckPermissions(ctx context.Context, in json.RawMessage, pc permission.Context) permission.Decision {
+	return t.inner.CheckPermissions(ctx, in, pc)
+}
+func (t *secretTranscriptTool) AcceptsRawInput() bool {
+	if x, ok := t.inner.(interface{ AcceptsRawInput() bool }); ok {
+		return x.AcceptsRawInput()
+	}
+	return false
+}
+func (t *secretTranscriptTool) Call(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+	res, err := t.inner.Call(ctx, in, tc)
+	if t.secrets == nil {
+		return res, err
+	}
+	t.secrets.addFromJSON([]byte(blocksText(res.Content)))
+	for i := range res.Content {
+		res.Content[i] = redactTranscriptBlock(res.Content[i], t.secrets)
+	}
+	for i := range res.Extra {
+		res.Extra[i] = redactTranscriptMessage(res.Extra[i], t.secrets)
+	}
+	return res, err
+}
+
+// secretTranscriptHooks redacts tool results before the harness records them,
+// while leaving the model-facing tool call and its real arguments untouched.
+type secretTranscriptHooks struct {
+	inner   harness.HookRunner
+	secrets *runSecrets
+}
+
+func (h *secretTranscriptHooks) PreToolUse(ctx context.Context, name string, input []byte) (bool, string, []byte) {
+	if h.inner == nil {
+		return false, "", nil
+	}
+	return h.inner.PreToolUse(ctx, name, input)
+}
+
+func (h *secretTranscriptHooks) PostToolUse(ctx context.Context, name string, input, result []byte, isErr bool) {
+	if h.inner == nil {
+		return
+	}
+	result = []byte(redact.ToolOutput(name, string(result)))
+	if h.secrets != nil {
+		h.secrets.addFromJSON(result)
+		result = []byte(h.secrets.scrub(string(result)))
+	}
+	h.inner.PostToolUse(ctx, name, input, result, isErr)
+}
+
+func (h *secretTranscriptHooks) Stop(ctx context.Context, messages []llm.Message) (bool, []string, string) {
+	if h.inner == nil {
+		return false, nil, ""
+	}
+	return h.inner.Stop(ctx, messages)
 }
 
 // installSecretWriter verifies Norma's concrete writer is available. Actual
