@@ -19,7 +19,8 @@ func (byteReader) Read(p []byte) (int, error) {
 }
 
 func TestIdleStopNeverResurrectsTimer(t *testing.T) {
-	const after = 5 * time.Millisecond
+	const after = 25 * time.Millisecond
+	checked := 0
 	for i := range 50 {
 		var expired atomic.Bool
 		start := time.Now()
@@ -37,21 +38,26 @@ func TestIdleStopNeverResurrectsTimer(t *testing.T) {
 				for active.Load() {
 					_, _ = r.Read(buf)
 					reads.Add(1)
+					runtime.Gosched()
 				}
 			}()
 		}
-		for reads.Load() < 50 {
+		for reads.Load() < 20 {
 			runtime.Gosched()
 		}
 		idle.Stop()
 		beforeDeadline := time.Since(start) < after/2
 		active.Store(false)
 		wg.Wait()
-		if beforeDeadline && !expired.Load() {
-			time.Sleep(3 * after)
+		if beforeDeadline {
+			checked++
+			time.Sleep(2 * after)
 			if expired.Load() {
 				t.Fatalf("iteration %d: idle timer fired after Stop returned", i)
 			}
 		}
+	}
+	if checked == 0 {
+		t.Fatal("no iteration completed Stop before half the idle deadline")
 	}
 }
