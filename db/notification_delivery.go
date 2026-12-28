@@ -445,8 +445,13 @@ JOIN notification_events e ON e.id = d.event_id`+where, args...).Scan(&total); e
 // truncateNotifyError truncates an error message to the length the column accepts.
 // Channel response bodies can be very long (especially when a generic webhook hits a
 // self-hosted service); not truncating would bloat the history list payload.
+//
+// It also cleans text PostgreSQL refuses (NUL, invalid UTF-8), such as a response
+// body in another encoding: a result that cannot be stored leaves the delivery
+// unfinished, and it is sent again.
 func truncateNotifyError(msg string) string {
 	const max = 500
+	msg = utf8Clean(msg)
 	if len(msg) <= max {
 		return msg
 	}

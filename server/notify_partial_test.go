@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -83,5 +85,41 @@ func TestNotifyEmailWithRejectedRecipient(t *testing.T) {
 	r := f.request("POST", fmt.Sprintf("/api/notify/channels/%d/test", chID), "")
 	if r.Code != 502 || !strings.Contains(r.Body.String(), "gone@example.com") {
 		t.Fatalf("channel test must name the rejected recipient: %d %s", r.Code, r.Body)
+	}
+}
+
+// Error text PostgreSQL refuses must not keep the result from being recorded:
+// the delivery would be sent again.
+func TestNotifyRecordsUnstorableErrorText(t *testing.T) {
+	f := newNotifyFixture(t)
+	port, accepted := smtpRejecting(t, "gone\x00@example.com")
+	gbk := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte("\xb4\xed\xce\xf3")) // "error" in GBK
+	}))
+	defer gbk.Close()
+	mail := f.createChannel(t, map[string]any{
+		"name": "NUL in an address", "kind": notify.KindEmail,
+		"config": map[string]any{
+			"host": "127.0.0.1", "port": port, "from": "artex@example.com",
+			"to": []string{"gone\x00@example.com", "team@example.com"},
+		},
+	})
+	hook := f.createChannel(t, map[string]any{
+		"name": "GBK reply", "kind": notify.KindWebhook, "config": map[string]any{"url": gbk.URL},
+	})
+	f.record(t, "SQL injection", "high")
+	for id, want := range map[int64]string{mail: db.NotifyStateSent, hook: db.NotifyStateFailed} {
+		f.deliver(t, id, "")
+		var state, text string
+		if err := f.pg.QueryRow(`SELECT state, last_error FROM notification_deliveries WHERE channel_id=$1`, id).Scan(&state, &text); err != nil {
+			t.Fatal(err)
+		}
+		if state != want || text == "" {
+			t.Errorf("channel %d: state=%s error=%q, want %s with an error", id, state, text, want)
+		}
+	}
+	if len(accepted) != 1 {
+		t.Errorf("%d emails sent, want 1", len(accepted))
 	}
 }
