@@ -21,6 +21,76 @@ const BOOLEAN_TEST_FLAGS = new Set([
 ]);
 
 /**
+ * Detect shell syntax outside quotes (or command substitution inside double
+ * quotes) that cannot be safely decomposed into direct `node` / `node --test`
+ * invocations without changing shell semantics.
+ *
+ * Supported syntax is limited to simple commands and `&&` chains with single
+ * or double quotes. Pipelines (`|`), logical OR (`||`), separators (`;`,
+ * newlines), redirections (`>`, `<`), backgrounding (single `&`), subshells
+ * (`(`, `)`), and command substitutions (`` ` ``, `$(`) are routed to the
+ * shell fallback path.
+ *
+ * @param {string} command
+ * @returns {boolean}
+ */
+export function hasUnsupportedShellSyntax(command) {
+  let quote = "";
+
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i];
+    if (quote === "'") {
+      if (ch === "'") quote = "";
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === "\\" && i + 1 < command.length) {
+        i++;
+        continue;
+      }
+      if (ch === '"') {
+        quote = "";
+        continue;
+      }
+      if (ch === "`" || (ch === "$" && command[i + 1] === "(")) {
+        return true;
+      }
+      continue;
+    }
+    if (ch === "\\" && i + 1 < command.length) {
+      i++;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (ch === "&") {
+      if (command[i + 1] === "&" && command[i + 2] !== "&") {
+        i++;
+        continue;
+      }
+      return true;
+    }
+    if (
+      ch === "|" ||
+      ch === ";" ||
+      ch === ">" ||
+      ch === "<" ||
+      ch === "`" ||
+      ch === "(" ||
+      ch === ")" ||
+      ch === "\n" ||
+      ch === "\r"
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
  * Split a shell command string on unquoted `&&` operators.
  *
  * @param {string} command
@@ -64,6 +134,10 @@ export function splitChainedCommands(command) {
       continue;
     }
     current += ch;
+  }
+
+  if (quote) {
+    throw new Error(`Unterminated quote in test command: ${command}`);
   }
 
   const trimmed = current.trim();
@@ -122,6 +196,10 @@ export function tokenizeCommand(segment) {
       continue;
     }
     current += ch;
+  }
+
+  if (quote) {
+    throw new Error(`Unterminated quote in test command: ${segment}`);
   }
 
   if (inToken) tokens.push(current);
@@ -192,45 +270,78 @@ export function parseTestScripts(scripts) {
   const extraCommands = [];
   const extraKeys = new Set();
 
+  const addExtraCommand = (script, rawCommand) => {
+    const trimmed = rawCommand.trim();
+    if (!trimmed || extraKeys.has(trimmed)) return;
+    extraKeys.add(trimmed);
+    extraCommands.push({ script, command: trimmed });
+  };
+
   for (const [name, command] of Object.entries(scripts ?? {})) {
     if (!name.startsWith("test:") || typeof command !== "string") continue;
     discoveredScripts.push(name);
 
-    for (const segment of splitChainedCommands(command)) {
+    if (hasUnsupportedShellSyntax(command)) {
+      addExtraCommand(name, command);
+      continue;
+    }
+
+    const segments = splitChainedCommands(command);
+    const parsedSegments = [];
+    let seenTestSegment = false;
+    let routeWholeScriptToFallback = false;
+
+    for (const segment of segments) {
       const tokens = tokenizeCommand(segment);
       if (tokens.length === 0) continue;
 
       const parsedTest = parseNodeTestSubcommand(tokens);
       if (parsedTest) {
-        for (const specifier of parsedTest.imports) {
+        seenTestSegment = true;
+        parsedSegments.push({ kind: "test", parsedTest });
+        continue;
+      }
+
+      if (seenTestSegment) {
+        routeWholeScriptToFallback = true;
+        continue;
+      }
+
+      if (tokens[0] === "node" && tokens.length > 1 && !tokens.includes("--test")) {
+        parsedSegments.push({ kind: "validator", args: tokens.slice(1) });
+        continue;
+      }
+
+      routeWholeScriptToFallback = true;
+    }
+
+    if (routeWholeScriptToFallback) {
+      addExtraCommand(name, command);
+      continue;
+    }
+
+    for (const entry of parsedSegments) {
+      if (entry.kind === "test") {
+        for (const specifier of entry.parsedTest.imports) {
           if (!importSet.has(specifier)) {
             importSet.add(specifier);
             imports.push(specifier);
           }
         }
-        for (const target of parsedTest.targets) {
+        for (const target of entry.parsedTest.targets) {
           if (!targetSet.has(target)) {
             targetSet.add(target);
             testTargets.push(target);
           }
         }
-        suites.push({ script: name, imports: parsedTest.imports, targets: parsedTest.targets });
+        suites.push({ script: name, imports: entry.parsedTest.imports, targets: entry.parsedTest.targets });
         continue;
       }
 
-      if (tokens[0] === "node" && tokens.length > 1 && !tokens.includes("--test")) {
-        const args = tokens.slice(1);
-        const key = JSON.stringify(args);
-        if (!validatorKeys.has(key)) {
-          validatorKeys.add(key);
-          validators.push({ script: name, args });
-        }
-        continue;
-      }
-
-      if (!extraKeys.has(segment)) {
-        extraKeys.add(segment);
-        extraCommands.push({ script: name, command: segment });
+      const key = JSON.stringify(entry.args);
+      if (!validatorKeys.has(key)) {
+        validatorKeys.add(key);
+        validators.push({ script: name, args: entry.args });
       }
     }
   }

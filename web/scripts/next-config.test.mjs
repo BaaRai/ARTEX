@@ -1,6 +1,7 @@
 import { createNextConfig, parseBuildCpus } from "../next.config.mjs";
 import {
   buildNodeTestArgs,
+  hasUnsupportedShellSyntax,
   parseCliArgs,
   parseTestScripts,
   runTests,
@@ -18,6 +19,17 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const WEB_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const NEXT_CONFIG_URL = pathToFileURL(path.join(WEB_DIR, "next.config.mjs")).href;
 const RUN_TESTS_PATH = path.join(WEB_DIR, "scripts/run-tests.mjs");
+const GLOBSTAR_DIR_PLACEHOLDER = "__GLOBSTAR_DIR__";
+
+function globToRegExp(pattern) {
+  return new RegExp(
+    `^${pattern
+      .replace(/[.+?^${}()|[\]\\]/g, "\\$&")
+      .replace(/\*\*\//g, GLOBSTAR_DIR_PLACEHOLDER)
+      .replace(/\*/g, "[^/]*")
+      .replaceAll(GLOBSTAR_DIR_PLACEHOLDER, "(?:.*/)?")}$`,
+  );
+}
 
 test("parseBuildCpus accepts valid positive integers in 1..64 and ignores invalid inputs", () => {
   assert.equal(parseBuildCpus(undefined), undefined);
@@ -161,12 +173,7 @@ test("parseTestScripts discovers every test:* script in web/package.json with ze
       assert.ok(existsSync(path.join(WEB_DIR, target)), `missing test target: ${target}`);
       continue;
     }
-    const regex = new RegExp(
-      `^${target
-        .replace(/[.+?^${}()|[\]\\]/g, "\\$&")
-        .replace(/\*\*\//g, "(?:.*/)?")
-        .replace(/\*/g, "[^/]*")}$`,
-    );
+    const regex = globToRegExp(target);
     const matches = allSrcFiles.filter((file) => regex.test(file));
     assert.ok(matches.length > 0, `glob matched no files: ${target}`);
   }
@@ -216,6 +223,74 @@ test("parseTestScripts deduplicates repeated validators/targets and keeps non-st
   assert.deepEqual(plan.testTargets, ["a.test.mjs", "b.test.mjs"]);
   assert.deepEqual(plan.extraCommands, [
     { script: "test:custom", command: "node --experimental-strip-types --test c.test.mjs" },
+  ]);
+});
+
+test("globToRegExp preserves globstar depth for nested and direct paths", () => {
+  const regex = globToRegExp("src/**/_state/*.test.mjs");
+  assert.equal(regex.test("src/x/y/_state/a.test.mjs"), true);
+  assert.equal(regex.test("src/_state/a.test.mjs"), true);
+  assert.equal(regex.test("src/x/y/_state/nested/a.test.mjs"), false);
+  assert.equal(regex.test("src/x/other/a.test.mjs"), false);
+});
+
+test("tokenizeCommand, splitChainedCommands, and parseTestScripts reject unterminated quotes", () => {
+  for (const bad of ['node --test "a.test.mjs', "node --test 'a.test.mjs", 'node --test "a.test.mjs\\"']) {
+    assert.throws(() => tokenizeCommand(bad), /Unterminated quote in test command/);
+    assert.throws(() => splitChainedCommands(bad), /Unterminated quote in test command/);
+    assert.throws(() => parseTestScripts({ "test:bad": bad }), /Unterminated quote in test command/);
+  }
+});
+
+test("parseTestScripts routes unsupported shell syntax intact to extraCommands", () => {
+  const unsupportedScripts = {
+    "test:pipe": "node --test ok.test.mjs | false",
+    "test:or": "node --test ok.test.mjs || node fallback.mjs",
+    "test:semi": "node --test ok.test.mjs; node after.mjs",
+    "test:redir-out": "node --test ok.test.mjs > result.txt",
+    "test:redir-in": "node --test ok.test.mjs < input.txt",
+    "test:backtick": "node --test `echo ok.test.mjs`",
+    "test:cmdsub": "node --test $(echo ok.test.mjs)",
+    "test:quoted-cmdsub": 'node --test "$(echo ok.test.mjs)"',
+    "test:background": "node --test ok.test.mjs &",
+    "test:subshell": "(node --test ok.test.mjs)",
+  };
+
+  for (const command of Object.values(unsupportedScripts)) {
+    assert.equal(hasUnsupportedShellSyntax(command), true, `expected unsupported shell syntax: ${command}`);
+  }
+
+  const plan = parseTestScripts(unsupportedScripts);
+  assert.deepEqual(plan.testTargets, []);
+  assert.deepEqual(plan.validators, []);
+  assert.deepEqual(plan.suites, []);
+  assert.deepEqual(
+    plan.extraCommands,
+    Object.entries(unsupportedScripts).map(([script, command]) => ({ script, command })),
+  );
+
+  for (const supported of [
+    'node --test "src/app/(main)/system/notify/_components/*.test.mjs"',
+    'node scripts/check-i18n.mjs && node --test "a && b.test.mjs"',
+    'node --test "a | b.test.mjs"',
+    "node --test 'a > b; $(c) `d`.test.mjs'",
+  ]) {
+    assert.equal(hasUnsupportedShellSyntax(supported), false, `expected supported syntax: ${supported}`);
+  }
+});
+
+test("parseTestScripts routes chains with post-test commands intact to extraCommands", () => {
+  const plan = parseTestScripts({
+    "test:post": "node --test mark.test.mjs && node clean.mjs",
+    "test:pre-and-post": "node setup.mjs && node --test mark.test.mjs && node clean.mjs",
+    "test:pre-only": "node setup.mjs && node --test ok.test.mjs",
+  });
+
+  assert.deepEqual(plan.validators, [{ script: "test:pre-only", args: ["setup.mjs"] }]);
+  assert.deepEqual(plan.testTargets, ["ok.test.mjs"]);
+  assert.deepEqual(plan.extraCommands, [
+    { script: "test:post", command: "node --test mark.test.mjs && node clean.mjs" },
+    { script: "test:pre-and-post", command: "node setup.mjs && node --test mark.test.mjs && node clean.mjs" },
   ]);
 });
 
@@ -272,6 +347,82 @@ test("runTests exits zero on passing suites and non-zero when a validator or tes
     });
     assert.equal(badCli.status, 2);
     assert.match(badCli.stderr, /Invalid concurrency value/);
+
+    writeFileSync(
+      path.join(tmpDir, "package.json"),
+      JSON.stringify({
+        scripts: { "test:pipe-false": "node --test ok.test.mjs | false" },
+      }),
+      "utf8",
+    );
+    const pipeFalseExit = runTests([], runOpts);
+    if (process.platform === "win32") {
+      assert.notEqual(pipeFalseExit, 0);
+    } else {
+      assert.equal(pipeFalseExit, 1);
+    }
+
+    writeFileSync(path.join(tmpDir, "fail-pipe.mjs"), "process.exit(1);\n", "utf8");
+    writeFileSync(
+      path.join(tmpDir, "package.json"),
+      JSON.stringify({
+        scripts: { "test:pipe-node": "node --test ok.test.mjs | node fail-pipe.mjs" },
+      }),
+      "utf8",
+    );
+    assert.equal(runTests([], runOpts), 1);
+
+    writeFileSync(
+      path.join(tmpDir, "package.json"),
+      JSON.stringify({
+        scripts: { "test:redirect": "node --test ok.test.mjs > result.txt" },
+      }),
+      "utf8",
+    );
+    assert.equal(runTests([], runOpts), 0);
+    assert.equal(existsSync(path.join(tmpDir, "result.txt")), true);
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("runTests preserves execution order for post-test commands in && chains", () => {
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), "artex-run-tests-post-"));
+  const cleanEnv = { ...process.env };
+  delete cleanEnv.NODE_TEST_CONTEXT;
+  const runOpts = { webDir: tmpDir, env: cleanEnv, stdio: "pipe" };
+  try {
+    writeFileSync(
+      path.join(tmpDir, "mark.test.mjs"),
+      [
+        'import { writeFileSync } from "node:fs";',
+        'import { test } from "node:test";',
+        'test("mark", () => { writeFileSync("marker.txt", "created", "utf8"); });',
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    writeFileSync(
+      path.join(tmpDir, "clean.mjs"),
+      [
+        'import assert from "node:assert/strict";',
+        'import { existsSync, unlinkSync } from "node:fs";',
+        'assert.equal(existsSync("marker.txt"), true, "marker.txt must exist before clean.mjs runs");',
+        'unlinkSync("marker.txt");',
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    writeFileSync(
+      path.join(tmpDir, "package.json"),
+      JSON.stringify({
+        scripts: { "test:ordered": "node --test mark.test.mjs && node clean.mjs" },
+      }),
+      "utf8",
+    );
+
+    assert.equal(runTests([], runOpts), 0);
+    assert.equal(existsSync(path.join(tmpDir, "marker.txt")), false);
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }
