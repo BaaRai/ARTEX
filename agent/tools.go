@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -615,22 +617,76 @@ func (t *ToolSet) overviewTaskFields(ctx context.Context) map[string]any {
 	return out
 }
 
-func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[string]any {
-	out := t.overviewTaskFields(ctx)
-	if ready, err := t.ts.CountReadyIntents(); err == nil {
-		out["frontier_ready"] = ready
+const overviewEdgesCap = 5000
+
+var subtypeFieldBytes = []byte(`"subtype"`)
+
+// overviewGraphData bundles the single-fetch graph state needed to render an
+// exploration overview without scanning exploration_edges twice or issuing
+// redundant Nodes/ActiveDigests/DigestMembers queries.
+type overviewGraphData struct {
+	edges      []db.Edge
+	hidden     func(int64) bool
+	coldNodes  []*db.Node
+	coldCovers map[int64][]int64
+}
+
+func capOverviewEdges(edges []db.Edge) []db.Edge {
+	if len(edges) > overviewEdgesCap {
+		return edges[:overviewEdgesCap]
 	}
-	if planning {
-		t.planningFocusOverview(ctx, out)
+	return edges
+}
+
+// loadOverviewGraph queries CoveredMembers first so explorations without active
+// digests skip the full Nodes+Edges cold-graph scan altogether, and explorations
+// with active digests share a single exploration_edges scan between lineage maps
+// and §6 render-time hot-set revival.
+func loadOverviewGraph(ts *db.ExplorationStore) overviewGraphData {
+	covered, coveredErr := ts.CoveredMembers()
+	if coveredErr != nil || len(covered) == 0 {
+		edges, _ := ts.Edges(overviewEdgesCap)
+		return overviewGraphData{
+			edges:  edges,
+			hidden: func(int64) bool { return false },
+		}
 	}
-	// lineage from the exploration edges: an intent's parents (what it
-	// derived_from — possibly several facts combined) and its yields (the
-	// facts/findings it produced). factFrom maps a fact → the intent that
-	// produced it. This is the relationship layer the flat lists lacked.
-	edges, _ := t.ts.Edges(5000)
-	parentsOf := map[int64][]int64{}
-	yieldsOf := map[int64][]int64{}
-	factFrom := map[int64]int64{}
+	edges, edgesErr := ts.Edges(allColdGraphRows)
+	if edgesErr != nil {
+		return overviewGraphData{
+			hidden: func(id int64) bool { _, c := covered[id]; return c },
+		}
+	}
+	nodes, nodesErr := ts.Nodes(allColdGraphRows)
+	if nodesErr != nil {
+		return overviewGraphData{
+			edges:  capOverviewEdges(edges),
+			hidden: func(id int64) bool { _, c := covered[id]; return c },
+		}
+	}
+	cg := buildColdGraph(nodes, edges)
+	hotAtRender := cg.hotSet()
+	return overviewGraphData{
+		edges:      capOverviewEdges(edges),
+		hidden:     func(id int64) bool { _, c := covered[id]; return c && !hotAtRender[id] },
+		coldNodes:  nodesSortedByID(nodes),
+		coldCovers: cg.covers,
+	}
+}
+
+func buildOverviewLineage(edges []db.Edge) (parentsOf, yieldsOf map[int64][]int64, factFrom map[int64]int64) {
+	parentEdges, yieldEdges := 0, 0
+	for _, e := range edges {
+		switch e.Rel {
+		case db.RelDerivedFrom, db.RelSpawns:
+			parentEdges++
+		case db.RelYields:
+			yieldEdges++
+		}
+	}
+	parentsOf = make(map[int64][]int64, parentEdges)
+	yieldsOf = make(map[int64][]int64, yieldEdges/2)
+	factFrom = make(map[int64]int64, yieldEdges)
 	for _, e := range edges {
 		switch e.Rel {
 		case db.RelDerivedFrom, db.RelSpawns: // upstream: derived_from (fact/finding/intent→intent) or spawns (origin fact→goal, legacy begin→intent)
@@ -640,25 +696,326 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 			factFrom[e.To] = e.From
 		}
 	}
-	// cold-digest §6: members folded into an active digest are shown via cold_digests
-	// (below), not the flat recent_* lists. `covered` maps member id → its digest id.
-	// §6 render-time revival check: a covered member that has become hot again (a new
-	// intent derived from it) must reappear this round — so `hidden` folds a member out
-	// only when it is covered AND still cold.
-	covered, _ := t.ts.CoveredMembers()
-	// Render-time hot set (ancestor of a live intent / fact under a live intent).
-	// §6 revival check: a covered member that revived (now hot) must NOT stay folded
-	// — hidden() only folds a member out when it is covered AND still cold. Computed
-	// every round (cheap for real graph sizes); nil map degrades safely.
-	var hotAtRender map[int64]bool
-	if cg, _, err := loadColdGraph(t.ts); err == nil {
-		hotAtRender = cg.hotSet()
+	return parentsOf, yieldsOf, factFrom
+}
+
+// coldDigestsFromGraph renders cold_digests + cold_digests_more directly from
+// the already-loaded full-graph nodes and active-digest covers map, avoiding
+// ActiveDigests() and N+1 DigestMembers() queries while matching coldDigestsRecent.
+func coldDigestsFromGraph(nodes []*db.Node, covers map[int64][]int64, cap int) (shown []map[string]any, moreIDs []int64) {
+	type dg struct {
+		id        int64
+		entry     map[string]any
+		freshness int64
 	}
-	hidden := func(id int64) bool { _, c := covered[id]; return c && !hotAtRender[id] }
-	const openIntentsCap = 30
-	fr, frErr := t.ts.Frontier(openIntentsCap) // priority DESC, id ASC: top N by priority; real total is in frontier_open
+	var items []dg
+	for _, d := range nodes {
+		if d.Kind != db.KindDigest || d.State != db.StateDigestActive {
+			continue
+		}
+		var p struct {
+			Body string `json:"body"`
+		}
+		_ = json.Unmarshal(d.Payload, &p)
+		ms := covers[d.ID]
+		var fresh int64
+		if len(ms) > 0 {
+			fresh = ms[0]
+			for _, m := range ms[1:] {
+				if m > fresh {
+					fresh = m
+				}
+			}
+		}
+		items = append(items, dg{
+			id:        d.ID,
+			entry:     map[string]any{"id": d.ID, "body": p.Body, "member_count": len(ms)},
+			freshness: fresh,
+		})
+	}
+	if len(items) == 0 {
+		return nil, nil
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].freshness > items[j].freshness })
+	for i, it := range items {
+		if i < cap {
+			shown = append(shown, it.entry)
+		} else {
+			moreIDs = append(moreIDs, it.id)
+		}
+	}
+	return shown, moreIDs
+}
+
+func nodesSortedByID(nodes []*db.Node) []*db.Node {
+	if slices.IsSortedFunc(nodes, func(a, b *db.Node) int { return cmp.Compare(a.ID, b.ID) }) {
+		return nodes
+	}
+	out := slices.Clone(nodes)
+	slices.SortFunc(out, func(a, b *db.Node) int { return cmp.Compare(a.ID, b.ID) })
+	return out
+}
+
+func selectFrontier(openIntents []*db.Node, limit int) []*db.Node {
+	if len(openIntents) == 0 || limit <= 0 {
+		return nil
+	}
+	fr := slices.Clone(openIntents)
+	slices.SortFunc(fr, func(a, b *db.Node) int {
+		if a.Priority != b.Priority {
+			return cmp.Compare(b.Priority, a.Priority)
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+	if len(fr) > limit {
+		fr = fr[:limit]
+	}
+	return fr
+}
+
+// filterProvenNodes filters out held capabilities whose proving findings were
+// all rejected, invoking keep only on nodes that can be capabilities so
+// ordinary facts incur zero extra json.Unmarshal overhead.
+func filterProvenNodes(nodes []*db.Node, keep func(*db.Node) bool) []*db.Node {
+	var kept []*db.Node
+	for i, n := range nodes {
+		if n != nil && n.Kind == db.KindFact && bytes.Contains(n.Payload, subtypeFieldBytes) && !keep(n) {
+			if kept == nil {
+				kept = make([]*db.Node, 0, len(nodes)-1)
+				kept = append(kept, nodes[:i]...)
+			}
+			continue
+		}
+		if kept != nil {
+			kept = append(kept, n)
+		}
+	}
+	if kept == nil {
+		return nodes
+	}
+	return kept
+}
+
+type overviewFactLedgers struct {
+	heldCap    []map[string]any
+	reqCap     []map[string]any
+	closedCap  []map[string]any
+	gateConsts []map[string]any
+	openHyp    []map[string]any
+	closedHyp  []map[string]any
+}
+
+func (l *overviewFactLedgers) appendCapability(n *db.Node, p capabilityPayload) {
+	m := map[string]any{
+		"id":       n.ID,
+		"holder":   p.Holder,
+		"verb":     p.Verb,
+		"object":   p.Object,
+		"verified": p.Verified,
+	}
+	if p.Precondition != "" {
+		m["precondition"] = p.Precondition
+	}
+	switch p.Status {
+	case "required":
+		l.reqCap = append(l.reqCap, m)
+	case "closed":
+		m["close_reason"] = p.CloseReason
+		l.closedCap = append(l.closedCap, m)
+	default:
+		l.heldCap = append(l.heldCap, m)
+	}
+}
+
+func (l *overviewFactLedgers) appendGateConstant(n *db.Node, gp gateConstantPayload) {
+	l.gateConsts = append(l.gateConsts, map[string]any{
+		"id":           n.ID,
+		"host":         gp.Host,
+		"path":         gp.Path,
+		"status":       gp.Status,
+		"length":       gp.Length,
+		"body_hash":    gp.BodyHash,
+		"sample_count": gp.SampleCount,
+		"summary":      gp.Summary,
+	})
+}
+
+func (l *overviewFactLedgers) appendHypothesis(n *db.Node, p hypothesisPayload) {
+	m := map[string]any{
+		"id":         n.ID,
+		"hypothesis": p.Hypothesis,
+	}
+	if p.Direction != "" {
+		m["direction"] = p.Direction
+	}
+	if p.Status == "closed" {
+		m["close_reason"] = p.CloseReason
+		l.closedHyp = append(l.closedHyp, m)
+	} else {
+		l.openHyp = append(l.openHyp, m)
+	}
+}
+
+func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[string]any {
+	out := t.overviewTaskFields(ctx)
+	if ready, err := t.ts.CountReadyIntents(); err == nil {
+		out["frontier_ready"] = ready
+	}
+	if planning {
+		t.planningFocusOverview(ctx, out)
+	}
+	// lineage from the exploration edges + cold-digest §6 render-time revival
+	// check: load edges ONCE (skipping the full cold-graph scan completely when
+	// no active digests cover any members).
+	og := loadOverviewGraph(t.ts)
+	parentsOf, yieldsOf, factFrom := buildOverviewLineage(og.edges)
+	hidden := og.hidden
+
+	const (
+		openIntentsCap = 30
+		allIntentsCap  = 300
+		runningCap     = 200
+		pausedCap      = 100
+		openAllCap     = 200
+		kindPageCap    = 1000
+	)
+	var (
+		fr            []*db.Node
+		frErr         error
+		all           []*db.Node
+		allErr        error
+		running       []*db.Node
+		runningTotal  int
+		runningErr    error
+		paused        []*db.Node
+		pausedTotal   int
+		pausedErr     error
+		doneTotal     int
+		doneTotalErr  error
+		fo            int
+		foErr         error
+		openAll       []*db.Node
+		openTotal     int
+		openErr       error
+		openLoaded    bool
+		vulnNodes     []*db.Node
+		vulnTruncated bool
+		vulnErr       error
+		factNodes     []*db.Node
+		factTruncated bool
+		factErr       error
+		ledgers       overviewFactLedgers
+		ledgersReady  bool
+		allCapNodes   []*db.Node // populated in id-DESC when og.coldNodes != nil
+	)
+	keepFact := t.newProofKeeper()
+
+	if og.coldNodes != nil {
+		// Full node snapshot already loaded for §6 hot-set revival: derive all
+		// kind-partitioned slices, counts, and subtype ledgers in one reverse
+		// (id-DESC) pass instead of issuing 13+ redundant SQL queries.
+		var allOpen []*db.Node
+		var totalVulns, totalFacts int
+		for i := len(og.coldNodes) - 1; i >= 0; i-- {
+			n := og.coldNodes[i]
+			switch n.Kind {
+			case db.KindIntent:
+				if len(all) < allIntentsCap {
+					all = append(all, n)
+				}
+				switch n.State {
+				case "open":
+					allOpen = append(allOpen, n)
+					openTotal++
+					if len(openAll) < openAllCap {
+						openAll = append(openAll, n)
+					}
+				case "running":
+					runningTotal++
+					if len(running) < runningCap {
+						running = append(running, n)
+					}
+				case "paused":
+					pausedTotal++
+					if len(paused) < pausedCap {
+						paused = append(paused, n)
+					}
+				case "done", "blocked", "exhausted":
+					doneTotal++
+				}
+			case db.KindFinding:
+				totalVulns++
+				if len(vulnNodes) < kindPageCap {
+					vulnNodes = append(vulnNodes, n)
+				}
+			case db.KindFact:
+				totalFacts++
+				if len(factNodes) < kindPageCap {
+					factNodes = append(factNodes, n)
+				}
+				if bytes.Contains(n.Payload, subtypeFieldBytes) {
+					if hp, ok := isHypothesisNode(n); ok {
+						ledgers.appendHypothesis(n, hp)
+					} else if cp, ok := isCapabilityNode(n); ok {
+						if keepFact(n) {
+							allCapNodes = append(allCapNodes, n)
+							ledgers.appendCapability(n, cp)
+						}
+					} else if gp, ok := isGateConstantNode(n); ok {
+						ledgers.appendGateConstant(n, gp)
+					}
+				}
+			}
+		}
+		fr = selectFrontier(allOpen, openIntentsCap)
+		fo = openTotal
+		openLoaded = true
+		vulnTruncated = totalVulns > kindPageCap
+		factTruncated = totalFacts > kindPageCap
+		ledgersReady = true
+	} else {
+		all, allErr = t.ts.ListByKind(db.KindIntent, allIntentsCap)
+		if allErr == nil && len(all) < allIntentsCap {
+			// Fewer than 300 intents exist in this exploration, so `all` already
+			// holds every intent in id-DESC order.
+			var allOpen []*db.Node
+			for _, n := range all {
+				switch n.State {
+				case "open":
+					allOpen = append(allOpen, n)
+					openTotal++
+					if len(openAll) < openAllCap {
+						openAll = append(openAll, n)
+					}
+				case "running":
+					runningTotal++
+					if len(running) < runningCap {
+						running = append(running, n)
+					}
+				case "paused":
+					pausedTotal++
+					if len(paused) < pausedCap {
+						paused = append(paused, n)
+					}
+				case "done", "blocked", "exhausted":
+					doneTotal++
+				}
+			}
+			fr = selectFrontier(allOpen, openIntentsCap)
+			fo = openTotal
+			openLoaded = true
+		} else {
+			fr, frErr = t.ts.Frontier(openIntentsCap) // priority DESC, id ASC: top N by priority; real total is in frontier_open
+			running, runningTotal, runningErr = t.ts.NodesPage(db.NodeFilter{Kinds: []string{db.KindIntent}, States: []string{"running"}}, 1, runningCap)
+			paused, pausedTotal, pausedErr = t.ts.NodesPage(db.NodeFilter{Kinds: []string{db.KindIntent}, States: []string{"paused"}}, 1, pausedCap)
+			doneTotal, doneTotalErr = t.ts.CountFinishedIntents()
+			fo, foErr = t.ts.CountOpenIntents()
+		}
+		vulnNodes, vulnTruncated, vulnErr = t.ts.ListByKindPage(db.KindFinding, 0, kindPageCap)
+		factNodes, factTruncated, factErr = t.ts.ListByKindPage(db.KindFact, 0, kindPageCap) // newest first
+	}
+
 	out["open_intents"] = compactIntents(fr, parentsOf, yieldsOf)
-	all, allErr := t.ts.ListByKind(db.KindIntent, 300)
 	var runningFallback, recentDone []*db.Node
 	for _, n := range all {
 		switch n.State {
@@ -671,8 +1028,6 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 			recentDone = append(recentDone, n) // newest first (all is id-DESC); folded ones are dropped, output truncated to the latest N
 		}
 	}
-	// Filter running intents in SQL so an older active worker is never hidden by >300 newer terminal intents.
-	running, runningTotal, runningErr := t.ts.NodesPage(db.NodeFilter{Kinds: []string{db.KindIntent}, States: []string{"running"}}, 1, 200)
 	if runningErr != nil {
 		running = runningFallback
 	}
@@ -680,7 +1035,6 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 	// Paused work used to disappear from open/running/recent_done altogether,
 	// making the planner unable to cite the human hold and prone to redispatch.
 	// Filter in SQL, so an old paused intent is not hidden by newer terminal work.
-	paused, pausedTotal, pausedErr := t.ts.NodesPage(db.NodeFilter{Kinds: []string{db.KindIntent}, States: []string{"paused"}}, 1, 100)
 	if pausedErr != nil {
 		out["paused_intents_error"] = "Paused work could not be read; do not infer that the queue is empty."
 	} else {
@@ -693,11 +1047,10 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 	// view. Side by side the two keys are self-describing: "you're seeing N of total", so
 	// the planner doesn't mistake "not shown" for "never dispatched" when deduping, with
 	// no extra explanation needed in the prompt.
-	if dt, err := t.ts.CountFinishedIntents(); err == nil {
-		out["done_intents_total"] = dt
+	if doneTotalErr == nil {
+		out["done_intents_total"] = doneTotal
 	}
 	// frontier_open: the real total of open intents (open_intents is just the top-N-by-priority truncated view).
-	fo, foErr := t.ts.CountOpenIntents()
 	if foErr == nil {
 		out["frontier_open"] = fo
 	} else {
@@ -707,14 +1060,12 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 	// now distinct node kinds. recent_facts surfaces fact summaries (esp.
 	// negative results) so the planner sees them in one call; full content
 	// via node_detail(id).
-	vulnNodes, vulnTruncated, vulnErr := t.ts.ListByKindPage(db.KindFinding, 0, 1000)
-	factNodes, factTruncated, factErr := t.ts.ListByKindPage(db.KindFact, 0, 1000) // newest first
 	// findings_total is what goal judgment reads. A false_positive, duplicate,
 	// or ignored triage label is not an open finding, so it does not count.
 	// finding_list still shows those rows, with status, so the planner can see them.
 	out["findings_total"] = countActionableFindings(vulnNodes)
 	out["facts"] = len(factNodes) // number of exploration facts/conclusions (including negative conclusions)
-	factNodes = t.provenOnly(factNodes)
+	factNodes = filterProvenNodes(factNodes, keepFact)
 	var olderRecorded []*db.Node // behind the window of factNodes
 	if factTruncated {
 		olderRecorded = t.olderRecordedFacts(factNodes)
@@ -723,9 +1074,11 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 	// behind planning=true so workers never receive pivot/close directives in
 	// renderWorkerGraphOverview.
 	if planning {
-		// Fetch authoritative open intents in SQL so active work is never masked by
-		// openIntentsCap (30) or by >300 finished intents in ListByKind.
-		openAll, openTotal, openErr := t.ts.NodesPage(db.NodeFilter{Kinds: []string{db.KindIntent}, States: []string{"open"}}, 1, 200)
+		// Fetch authoritative open intents in SQL when not already captured from
+		// the full node set or a complete <300-intent page.
+		if !openLoaded {
+			openAll, openTotal, openErr = t.ts.NodesPage(db.NodeFilter{Kinds: []string{db.KindIntent}, States: []string{"open"}}, 1, openAllCap)
+		}
 		activeIntents := make([]*db.Node, 0, len(openAll)+len(running)+len(paused))
 		seenActive := make(map[int64]bool, len(openAll)+len(running)+len(paused))
 		addActive := func(nodes []*db.Node) {
@@ -758,7 +1111,22 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 		chainFacts := factNodes
 		history := chainHistory{intents: all, yieldsOf: yieldsOf}
 		if factTruncated {
-			chainFacts = t.withClosingFacts(slices.Concat(t.withOlderCapabilities(factNodes), olderRecorded), history)
+			var withOlderCaps []*db.Node
+			if og.coldNodes != nil {
+				if len(factNodes) == 0 {
+					withOlderCaps = allCapNodes
+				} else {
+					oldest := factNodes[len(factNodes)-1].ID
+					if i := slices.IndexFunc(allCapNodes, func(n *db.Node) bool { return n.ID < oldest }); i >= 0 {
+						withOlderCaps = slices.Concat(factNodes, allCapNodes[i:])
+					} else {
+						withOlderCaps = factNodes
+					}
+				}
+			} else {
+				withOlderCaps = t.withOlderCapabilities(factNodes)
+			}
+			chainFacts = t.withClosingFacts(slices.Concat(withOlderCaps, olderRecorded), history)
 		}
 		chains, allChains := selectUnlockedChains(chainFacts, vulnNodes, activeIntents, credsMeta, history, func(room int) []UnlockedChain {
 			return variantSweeps(chainFacts, vulnNodes, activeIntents, history, room,
@@ -829,33 +1197,57 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 	// cold_digests and aren't repeated here. Most places are for facts tied to recorded
 	// work (authSelect). Each entry {id, summary, origin?, source?, from_intent?,
 	// confidence?}; details like evidence via node_detail(id). The others via list_facts.
-	eligible := make([]*db.Node, 0, len(factNodes))
+	type eligibleFact struct {
+		node *db.Node
+		auth bool
+	}
+	collectLedgersInLoop := !ledgersReady && factErr == nil && !factTruncated
+	factScan := factNodes
+	if len(olderRecorded) > 0 {
+		factScan = slices.Concat(factNodes, olderRecorded)
+	}
+	eligible := make([]eligibleFact, 0, len(factScan))
 	unverified := 0
-	for _, n := range slices.Concat(factNodes, olderRecorded) {
-		if _, isHyp := isHypothesisNode(n); isHyp {
-			continue
-		}
-		if _, isCap := isCapabilityNode(n); isCap {
-			continue
-		}
-		if _, isGate := isGateConstantNode(n); isGate {
-			continue // gate_constants has it; a target can cause any number of them
+	for _, n := range factScan {
+		if n != nil && n.Kind == db.KindFact && bytes.Contains(n.Payload, subtypeFieldBytes) {
+			if hp, isHyp := isHypothesisNode(n); isHyp {
+				if collectLedgersInLoop {
+					ledgers.appendHypothesis(n, hp)
+				}
+				continue
+			}
+			if cp, isCap := isCapabilityNode(n); isCap {
+				if collectLedgersInLoop {
+					ledgers.appendCapability(n, cp)
+				}
+				continue
+			}
+			if gp, isGate := isGateConstantNode(n); isGate {
+				if collectLedgersInLoop {
+					ledgers.appendGateConstant(n, gp)
+				}
+				continue // gate_constants has it; a target can cause any number of them
+			}
 		}
 		if hidden(n.ID) {
 			continue // folded into a digest and still cold — see cold_digests
 		}
-		eligible = append(eligible, n)
-		if !authenticatedFact(n) {
+		auth := authenticatedFact(n)
+		eligible = append(eligible, eligibleFact{node: n, auth: auth})
+		if !auth {
 			unverified++
 		}
+	}
+	if collectLedgersInLoop {
+		ledgersReady = true
 	}
 	if left := unverified - recentUnverifiedFactsCap; left > 0 {
 		out["recent_facts_unverified_left_out"] = left
 	}
 	recentFacts := make([]map[string]any, 0, recentFactsCap)
-	for _, n := range authSelect(eligible, authenticatedFact, recentFactsCap, recentUnverifiedFactsCap) {
-		m := compactFact(n) // summary capped at factSummaryMax (#124, F3)
-		if from := factFrom[n.ID]; from > 0 {
+	for _, ef := range authSelect(eligible, func(e eligibleFact) bool { return e.auth }, recentFactsCap, recentUnverifiedFactsCap) {
+		m := compactFact(ef.node) // summary capped at factSummaryMax (#124, F3)
+		if from := factFrom[ef.node.ID]; from > 0 {
 			m["from_intent"] = from // which intent produced this fact
 		}
 		recentFacts = append(recentFacts, m)
@@ -876,7 +1268,14 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 	// capped at N; truncated older digests are given as bare ids (still expandable via
 	// expand_digest) so the cold region's only exit doesn't grow without bound.
 	const coldDigestsCap = 15
-	if cds, more := coldDigestsRecent(t.ts, coldDigestsCap); len(cds) > 0 {
+	var cds []map[string]any
+	var more []int64
+	if og.coldNodes != nil {
+		cds, more = coldDigestsFromGraph(og.coldNodes, og.coldCovers, coldDigestsCap)
+	} else {
+		cds, more = coldDigestsRecent(t.ts, coldDigestsCap)
+	}
+	if len(cds) > 0 {
 		out["cold_digests"] = cds // [{id, body, member_count}] — read body directly (§6.1)
 		if len(more) > 0 {
 			out["cold_digests_more"] = more // ids of truncated older digests; expand with expand_digest(id)
@@ -885,14 +1284,23 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 	// Direct source tasks are a live, read-only blackboard view. Keep their
 	// summaries in a separate field so their intents never enter this task's
 	// frontier or get mistaken for locally claimable work.
-	heldCap, reqCap, closedCap := t.capabilityOverview()
-	putLedger(out, "capabilities_held", heldCap)
-	putLedger(out, "capabilities_required", reqCap)
-	putLedger(out, "capabilities_closed", closedCap)
-	putLedger(out, "gate_constants", t.gateConstantOverview())
-	openHyp, closedHyp := t.hypothesisOverview()
-	putLedger(out, "open_hypotheses", openHyp)
-	putLedger(out, "closed_hypotheses", closedHyp)
+	if ledgersReady {
+		putLedger(out, "capabilities_held", ledgers.heldCap)
+		putLedger(out, "capabilities_required", ledgers.reqCap)
+		putLedger(out, "capabilities_closed", ledgers.closedCap)
+		putLedger(out, "gate_constants", ledgers.gateConsts)
+		putLedger(out, "open_hypotheses", ledgers.openHyp)
+		putLedger(out, "closed_hypotheses", ledgers.closedHyp)
+	} else {
+		heldCap, reqCap, closedCap := t.capabilityOverview()
+		putLedger(out, "capabilities_held", heldCap)
+		putLedger(out, "capabilities_required", reqCap)
+		putLedger(out, "capabilities_closed", closedCap)
+		putLedger(out, "gate_constants", t.gateConstantOverview())
+		openHyp, closedHyp := t.hypothesisOverview()
+		putLedger(out, "open_hypotheses", openHyp)
+		putLedger(out, "closed_hypotheses", closedHyp)
+	}
 	out["related_tasks"] = t.relatedTaskOverviews()
 	// coverage: a rough reference for asset test coverage — among the assets inside
 	// the scope (task_scope), the share touched by facts + by_type (total/tested per
@@ -1050,6 +1458,48 @@ func recentTerminalIntents(store *db.ExplorationStore, limit int) []*db.Node {
 	return out
 }
 
+func recentTerminalIntentsFromFirstPage(store *db.ExplorationStore, firstPage []*db.Node, firstErr error, limit int) []*db.Node {
+	if limit <= 0 {
+		return []*db.Node{}
+	}
+	if firstErr != nil {
+		return recentTerminalIntents(store, limit)
+	}
+	const batch = 300
+	out := make([]*db.Node, 0, limit)
+	for _, intent := range firstPage {
+		if inheritedIntentSummaryState(intent.State) {
+			out = append(out, intent)
+			if len(out) >= limit {
+				return out
+			}
+		}
+	}
+	if len(firstPage) < batch {
+		return out
+	}
+	cursor := firstPage[len(firstPage)-1].ID
+	for len(out) < limit {
+		page, more, err := store.ListByKindPage(db.KindIntent, cursor, batch)
+		if err != nil || len(page) == 0 {
+			break
+		}
+		for _, intent := range page {
+			if inheritedIntentSummaryState(intent.State) {
+				out = append(out, intent)
+				if len(out) >= limit {
+					break
+				}
+			}
+		}
+		if !more {
+			break
+		}
+		cursor = page[len(page)-1].ID
+	}
+	return out
+}
+
 // relatedTaskOverviews distills persistent blackboard state from direct source
 // tasks. It intentionally reads each source's local store methods, never its own
 // related sources, so inheritance is one level only.
@@ -1068,7 +1518,9 @@ func (t *ToolSet) relatedTaskOverviews() []map[string]any {
 		ts := source.Store
 		// §2 cross-task: render the source task's OWN folded view — fold out the
 		// members it has already folded, and surface its cold_digests read-only.
-		hidden := hiddenMembersFor(ts)
+		// Load edges once and reuse the cold-graph snapshot when active digests exist.
+		og := loadOverviewGraph(ts)
+		hidden := og.hidden
 		budget := overviewTextBudget{remaining: perSourceTextBudget}
 		item := map[string]any{
 			"source_task_id": source.Task.TaskID,
@@ -1079,23 +1531,60 @@ func (t *ToolSet) relatedTaskOverviews() []map[string]any {
 				"status":      source.Task.Status,
 			},
 		}
-		stats, statsErr := ts.Stats()
+		parentsOf, yieldsOf, factFrom := buildOverviewLineage(og.edges)
 
-		edges, _ := ts.Edges(5000)
-		parentsOf := map[int64][]int64{}
-		yieldsOf := map[int64][]int64{}
-		factFrom := map[int64]int64{}
-		for _, edge := range edges {
-			switch edge.Rel {
-			case db.RelDerivedFrom, db.RelSpawns:
-				parentsOf[edge.To] = append(parentsOf[edge.To], edge.From)
-			case db.RelYields:
-				yieldsOf[edge.From] = append(yieldsOf[edge.From], edge.To)
-				factFrom[edge.To] = edge.From
+		var (
+			stats         map[string]int
+			statsErr      error
+			goals         []*db.Node
+			hints         []*db.Node
+			facts         []*db.Node
+			findings      []*db.Node
+			intentNodes   []*db.Node
+			recentDoneRaw []*db.Node
+		)
+		if og.coldNodes != nil {
+			stats = make(map[string]int)
+			for i := len(og.coldNodes) - 1; i >= 0; i-- {
+				n := og.coldNodes[i]
+				stats[n.Kind]++
+				switch n.Kind {
+				case db.KindGoal:
+					if len(goals) < relatedOverviewMaxGoalsPerSource {
+						goals = append(goals, n)
+					}
+				case db.KindHint:
+					if len(hints) < relatedOverviewMaxHintsPerSource {
+						hints = append(hints, n)
+					}
+				case db.KindFact:
+					if len(facts) < relatedOverviewMaxFactsPerSource {
+						facts = append(facts, n)
+					}
+				case db.KindFinding:
+					if len(findings) < relatedOverviewMaxFindingsPerTask {
+						findings = append(findings, n)
+					}
+				case db.KindIntent:
+					if len(intentNodes) < 300 {
+						intentNodes = append(intentNodes, n)
+					}
+					if len(recentDoneRaw) < relatedOverviewMaxIntentsPerTask && inheritedIntentSummaryState(n.State) {
+						recentDoneRaw = append(recentDoneRaw, n)
+					}
+				}
 			}
+		} else {
+			stats, statsErr = ts.Stats()
+			goals, _ = ts.ListByKind(db.KindGoal, relatedOverviewMaxGoalsPerSource)
+			hints, _ = ts.ListByKind(db.KindHint, relatedOverviewMaxHintsPerSource)
+			facts, _ = ts.ListByKind(db.KindFact, relatedOverviewMaxFactsPerSource)
+			findings, _ = ts.ListByKind(db.KindFinding, relatedOverviewMaxFindingsPerTask)
+			var intentErr error
+			intentNodes, intentErr = ts.ListByKind(db.KindIntent, 300)
+			recentDoneRaw = recentTerminalIntentsFromFirstPage(ts, intentNodes, intentErr, relatedOverviewMaxIntentsPerTask)
 		}
 
-		goals, _ := ts.ListByKind(db.KindGoal, relatedOverviewMaxGoalsPerSource)
 		goalSummary := make([]map[string]any, 0, len(goals))
 		for _, goal := range goals {
 			var payload map[string]any
@@ -1106,7 +1595,6 @@ func (t *ToolSet) relatedTaskOverviews() []map[string]any {
 		}
 		item["goals"] = goalSummary
 
-		hints, _ := ts.ListByKind(db.KindHint, relatedOverviewMaxHintsPerSource)
 		hintSummary := make([]map[string]any, 0, len(hints))
 		for _, hint := range hints {
 			var payload map[string]any
@@ -1117,9 +1605,6 @@ func (t *ToolSet) relatedTaskOverviews() []map[string]any {
 		}
 		item["hints"] = hintSummary
 
-		facts, _ := ts.ListByKind(db.KindFact, relatedOverviewMaxFactsPerSource)
-		findings, _ := ts.ListByKind(db.KindFinding, relatedOverviewMaxFindingsPerTask)
-		intentNodes, _ := ts.ListByKind(db.KindIntent, 300)
 		terminalIntent := make(map[int64]bool, len(intentNodes))
 		for _, intent := range intentNodes {
 			terminalIntent[intent.ID] = inheritedIntentSummaryState(intent.State)
@@ -1146,7 +1631,7 @@ func (t *ToolSet) relatedTaskOverviews() []map[string]any {
 			if hidden(fact.ID) {
 				continue // folded into this source's cold_digests — shown there (§2/§6.2)
 			}
-			if !keepFact(fact) {
+			if bytes.Contains(fact.Payload, subtypeFieldBytes) && !keepFact(fact) {
 				continue // held capability whose proving findings are all false_positive
 			}
 			m := inheritedMap(compactNode(fact), source.Task.TaskID)
@@ -1158,7 +1643,6 @@ func (t *ToolSet) relatedTaskOverviews() []map[string]any {
 		}
 		item["recent_facts"] = recentFacts
 
-		recentDoneRaw := recentTerminalIntents(ts, relatedOverviewMaxIntentsPerTask)
 		recentDone := recentDoneRaw[:0] // in-place filter: drop this source's folded intents (§2)
 		for _, intent := range recentDoneRaw {
 			if hidden(intent.ID) {
@@ -1197,7 +1681,14 @@ func (t *ToolSet) relatedTaskOverviews() []map[string]any {
 		// §2 cross-task: the source task's folded cold region, read-only, newest-member
 		// first & capped like the current task's. Members (and overflow digests) are
 		// resolvable via expand_digest(id)/node_detail(id), which search source tasks.
-		if cds, more := coldDigestsRecent(ts, relatedOverviewMaxDigestsPerSource); len(cds) > 0 {
+		var cds []map[string]any
+		var more []int64
+		if og.coldNodes != nil {
+			cds, more = coldDigestsFromGraph(og.coldNodes, og.coldCovers, relatedOverviewMaxDigestsPerSource)
+		} else {
+			cds, more = coldDigestsRecent(ts, relatedOverviewMaxDigestsPerSource)
+		}
+		if len(cds) > 0 {
 			for _, cd := range cds {
 				cd["inherited"] = true
 				cd["source_task_id"] = source.Task.TaskID
