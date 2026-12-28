@@ -1970,15 +1970,67 @@ func tableBodyOptionMutating(opts commandOptionSet, bodyShorts string, rest []ca
 // context: the hosts its command names, whether it mutates, and the
 // variables it reads through a real request (otherVars) or only through a
 // skipped, printed one (skippedVars). A printed request names no host, so
-// it records no baseline and requires none.
+// it records no baseline and requires none. The non-HTTP exclusions of
+// classifyShellCommand apply here too: a local-only HTTPie request, a
+// sqlmap direct database connection, an adb deeplink and a direct Android
+// command name no HTTP host, while an adb shell HTTP client keeps its
+// hosts and mutation.
 func convertedReadingAction(r wrappedCommand, depth int, budget *runnerExpansionBudget) (hosts []string, mutating bool, otherVars, skippedVars map[string]bool) {
-	if payload, ok := extractShellDashCPayload(r.prog, r.rest); ok {
+	if payload, payloadIdx, ok := extractShellDashCParts(r.prog, r.rest); ok {
+		// The words after the payload are the $0 name and the
+		// positional arguments supplied to the nested shell. A
+		// host supplied that way never appears in the payload
+		// text, so it is collected from the supplied word the
+		// payload reads through a real request, and dropped
+		// when only a printed request reads it.
+		supplied := r.rest[payloadIdx+1:]
 		subHosts, subMut, _, parsed, subIncomplete, subSkippedOnly, subOther := classifyShellCommandWithBudget(payload, depth+1, budget)
-		if parsed {
-			return subHosts, subMut || subIncomplete, subOther, subSkippedOnly
+		if !parsed {
+			extractHostsFromText(r.text, func(h string) { hosts = append(hosts, h) })
+			return hosts, textMatchesMutatingHTTP(r.text), nil, nil
 		}
-		extractHostsFromText(payload, func(h string) { hosts = append(hosts, h) })
-		return hosts, textMatchesMutatingHTTP(payload), nil, nil
+		subMut = subMut || subIncomplete
+		hosts = subHosts
+		otherVars = map[string]bool{}
+		skippedVars = map[string]bool{}
+		addSupplied := func(name string, target map[string]bool, collect bool) bool {
+			var words []callWord
+			switch {
+			case name == "@" || name == "*":
+				if len(supplied) > 1 {
+					words = supplied[1:]
+				}
+			case isPositionalName(name):
+				if n, err := strconv.Atoi(name); err == nil && n < len(supplied) {
+					words = supplied[n : n+1]
+				}
+			default:
+				return false
+			}
+			for _, w := range words {
+				if collect {
+					extractHostsFromText(commandWordText(w), func(h string) { hosts = append(hosts, h) })
+				}
+				for _, ref := range envParamRefs(w) {
+					target[ref] = true
+				}
+				for _, ref := range collectParamRefs(w.word) {
+					target[ref] = true
+				}
+			}
+			return true
+		}
+		for name := range subOther {
+			if !addSupplied(name, otherVars, true) {
+				otherVars[name] = true
+			}
+		}
+		for name := range subSkippedOnly {
+			if !addSupplied(name, skippedVars, false) {
+				skippedVars[name] = true
+			}
+		}
+		return hosts, subMut, otherVars, skippedVars
 	}
 	vars := map[string]bool{}
 	for _, name := range envParamRefs(r.rest...) {
@@ -1989,32 +2041,62 @@ func convertedReadingAction(r wrappedCommand, depth int, budget *runnerExpansion
 			vars[name] = true
 		}
 	}
-	if r.prog == "echo" || r.prog == "printf" {
+	if r.prog == "echo" || r.prog == "printf" || isCommandTextProg(r.prog) || isDirectAndroidCommand(r.prog, r.rest) {
+		// Printed text, a command-text invocation with no
+		// explicit command (its destination is not a host),
+		// and a direct Android command send no HTTP request.
 		return nil, false, nil, vars
 	}
+	if r.prog == "adb" {
+		isShell, remote := adbShellRemoteWords(r.rest)
+		if !isShell {
+			return nil, false, nil, vars
+		}
+		subHosts, subMut, httpClient := adbShellHTTPAction(remote, depth+1, budget)
+		if !httpClient {
+			return nil, false, nil, vars
+		}
+		return subHosts, subMut, vars, nil
+	}
+	mutating = commandMatchesMutatingHTTP(r.prog, r.rest, r.text, nil, depth, budget)
+	if (strings.EqualFold(r.prog, "sqlmap") || strings.EqualFold(r.prog, "sqlmap.py")) &&
+		sqlmapDirectMode(r.rest) && !mutating {
+		return nil, false, nil, vars
+	}
+	if httpieClientProgs[strings.ToLower(r.prog)] {
+		if mut, localOnly := httpieArgsMutating(strings.ToLower(r.prog), r.rest); localOnly && !mut {
+			return nil, false, nil, vars
+		}
+	}
 	extractHostsFromText(r.text, func(h string) { hosts = append(hosts, h) })
-	return hosts, commandMatchesMutatingHTTP(r.prog, r.rest, r.text, nil, depth, budget), vars, nil
+	return hosts, mutating, vars, nil
 }
 
 // clientMutatesHTTP reports whether words, a command line found in a script,
-// may run an HTTP client that sends a mutating request.
+// may run an HTTP client that sends a mutating request. A converted reading
+// carries its own command text, so that text is classified as the shell
+// command it runs: an ssh, gdb or make payload is a sh reading, not an HTTP
+// client, and an HTTP-client-only check would miss its POST. When the text
+// does not parse, the conservative text check decides.
 func clientMutatesHTTP(words []callWord, text string, depth int, budget *runnerExpansionBudget) bool {
 	readings, incomplete := unwrapReadings(words)
 	return incomplete || slices.ContainsFunc(readings, func(r wrappedCommand) bool {
+		if r.commandText && r.text != "" {
+			// A converted command is judged as the shell text
+			// it is, in its own context.
+			if _, mut, _, parsed, incomplete, _, _ := classifyShellCommandWithBudget(r.text, depth+1, budget); parsed {
+				return mut || incomplete
+			}
+			return textMatchesMutatingHTTP(r.text)
+		}
 		// The flag checks read the unwrapped client's own words,
 		// joined without quoting: a wrapper option value in the
 		// group text is not a client flag, while a concatenated
 		// fragment ("curl " + "-X POST ") still spells its flags
 		// out across the join. The override and raw-request
-		// checks keep the whole group text, except for a
-		// command-text reading, which is judged by its own
-		// converted text alone.
+		// checks keep the whole group text.
 		flagText := joinClientFlagWords(r.prog, r.rest)
-		readingText := text
-		if r.commandText && r.text != "" {
-			readingText = r.text
-		}
-		return httpClientProgs[strings.ToLower(r.prog)] && commandMatchesMutatingHTTPTexts(r.prog, r.rest, readingText, flagText, readingText, nil, depth, budget)
+		return httpClientProgs[strings.ToLower(r.prog)] && commandMatchesMutatingHTTPTexts(r.prog, r.rest, text, flagText, text, nil, depth, budget)
 	})
 }
 
@@ -2287,7 +2369,7 @@ func scriptPayloadMatchesMutatingHTTP(prog, payload string, depth int, budget *r
 		if len(fields) > 0 {
 			words := make([]callWord, len(fields))
 			for i, f := range fields {
-				words[i] = callWord{Value: f, Literal: true, AssignLike: hasAssignPrefix(f)}
+				words[i] = callWord{Value: f, Literal: true, AssignLike: hasAssignPrefix(f), rendered: true, raw: true}
 			}
 			if clientMutatesHTTP(words, lit, depth+1, budget) {
 				return true
@@ -2302,7 +2384,7 @@ func scriptPayloadMatchesMutatingHTTP(prog, payload string, depth int, budget *r
 			continue
 		}
 		firstTok := canonicalWrapperProg(strings.ToLower(path.Base(first)))
-		if !httpClientProgs[firstTok] && !isCommandWrapperName(firstTok) {
+		if !httpClientProgs[firstTok] && !isCommandWrapperName(firstTok) && !isCommandTextProg(firstTok) {
 			continue
 		}
 		group := []callWord{{Value: first, Literal: true}}
@@ -4455,6 +4537,62 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 		}
 		return true
 	})
+	// printedFeedsHTTP marks echo and printf statements whose output a
+	// later pipeline stage sends as a request: echo URL | xargs curl
+	// -X POST and printf 'url=%s\n' URL | curl -X POST -K - name the
+	// mutated host only in the printed text. Standalone printed text,
+	// and printed text piped to a non-HTTP consumer, names no host.
+	printedFeedsHTTP := map[*syntax.Stmt]bool{}
+	stageConsumesPrinted := func(stmt *syntax.Stmt) bool {
+		consumes := false
+		syntax.Walk(stmt, func(n syntax.Node) bool {
+			call, ok := n.(*syntax.CallExpr)
+			if !ok || len(call.Args) == 0 {
+				return true
+			}
+			words := make([]callWord, len(call.Args))
+			for i, a := range call.Args {
+				words[i] = callWordOf(a)
+				words[i].word = a
+			}
+			readings, _ := unwrapReadings(words)
+			for _, r := range readings {
+				prog := strings.ToLower(r.prog)
+				if httpClientProgs[prog] || isScriptInterpreter(prog) ||
+					isShellWrapper(prog) || prog == "adb" ||
+					(r.commandText && r.text != "") {
+					consumes = true
+				}
+			}
+			return true
+		})
+		return consumes
+	}
+	var pipelineStages func(stmt *syntax.Stmt, stages *[]*syntax.Stmt)
+	pipelineStages = func(stmt *syntax.Stmt, stages *[]*syntax.Stmt) {
+		if bin, ok := stmt.Cmd.(*syntax.BinaryCmd); ok &&
+			(bin.Op == syntax.Pipe || bin.Op == syntax.PipeAll) {
+			pipelineStages(bin.X, stages)
+			pipelineStages(bin.Y, stages)
+			return
+		}
+		*stages = append(*stages, stmt)
+	}
+	syntax.Walk(f, func(n syntax.Node) bool {
+		bin, ok := n.(*syntax.BinaryCmd)
+		if !ok || (bin.Op != syntax.Pipe && bin.Op != syntax.PipeAll) {
+			return true
+		}
+		var stages []*syntax.Stmt
+		pipelineStages(&syntax.Stmt{Cmd: bin}, &stages)
+		for i, stage := range stages {
+			if !slices.ContainsFunc(stages[i+1:], stageConsumesPrinted) {
+				continue
+			}
+			printedFeedsHTTP[stage] = true
+		}
+		return true
+	})
 	// addSegment records a non-assignment segment, or a temporary
 	// value supplied to one statement when assignVar is set (a
 	// prefix assignment, an env wrapper assignment, or a nested
@@ -4887,6 +5025,14 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 			// assigns instead of printing, so it stays a segment
 			// for a later request that reads the variable. A
 			// nested command substitution still walks below.
+			// Printed output that a later pipeline stage sends
+			// as a request is request text, not unused print:
+			// its host is the host that stage mutates or reads.
+			if printedFeedsHTTP[stmt] {
+				addSegment(shallow, "")
+				addUses(refs, false, -1)
+				return true
+			}
 			skippedNonHTTP = true
 			addUses(refs, true, -1)
 			return true

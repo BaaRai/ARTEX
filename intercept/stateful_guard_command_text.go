@@ -83,13 +83,16 @@ func commandWordText(w callWord) string {
 }
 
 // quotedWordText reads the value starting at rest[i] and returns its text and
-// the index after it. On the direct path the value is one literal word. In a
-// find or parallel child the words arrive split on spaces with their quotes
-// kept, so a quoted value spreads over several words: they are rejoined and
-// the outer quotes removed, which is the text the program receives.
+// the index after it. On the direct path the value is one decoded argument,
+// whose quote characters are literal text the program receives, so it is
+// returned as it stands. In a find or parallel child the words arrive split
+// on spaces with their quotes kept, so a quoted value spreads over several
+// raw words: they are rejoined and the outer quotes removed, which is the
+// text the program receives. Only raw words rejoin: an unmatched quote in a
+// decoded argument must not consume the arguments after it.
 func quotedWordText(rest []callWord, i int) (string, int) {
 	text := commandWordText(rest[i])
-	if len(text) < 2 || (text[0] != '\'' && text[0] != '"') {
+	if !rest[i].raw || len(text) < 2 || (text[0] != '\'' && text[0] != '"') {
 		return text, i + 1
 	}
 	joined, next := quotedJoinFrom(rest, i)
@@ -99,12 +102,12 @@ func quotedWordText(rest []callWord, i int) (string, int) {
 	return text, i + 1
 }
 
-// quotedJoinFrom rejoins the words from rest[i] while a quote opened in them
-// is still unclosed, returning the joined text and the index after it.
+// quotedJoinFrom rejoins the raw words from rest[i] while a quote opened in
+// them is still unclosed, returning the joined text and the index after it.
 func quotedJoinFrom(rest []callWord, i int) (string, int) {
 	joined := commandWordText(rest[i])
 	for j := i; j+1 < len(rest); j++ {
-		if strings.Count(joined, "'")%2 == 0 && strings.Count(joined, "\"")%2 == 0 {
+		if !unclosedQuote(joined) {
 			return joined, j + 1
 		}
 		joined += " " + commandWordText(rest[j+1])
@@ -113,15 +116,32 @@ func quotedJoinFrom(rest []callWord, i int) (string, int) {
 }
 
 // unclosedQuote reports whether s opens a quote it does not close, the shape
-// a quoted value takes after the child word splitter.
+// a quoted value takes after the child word splitter. A quote inside the
+// other kind is literal text, so "O'Brien.mk" is closed, and a backslash
+// escapes the next character outside single quotes.
 func unclosedQuote(s string) bool {
-	return strings.Count(s, "'")%2 == 1 || strings.Count(s, "\"")%2 == 1
+	var quote byte
+	for i := 0; i < len(s); i++ {
+		switch {
+		case s[i] == '\\' && quote != '\'':
+			i++
+		case quote != 0 && s[i] == quote:
+			quote = 0
+		case quote == 0 && (s[i] == '\'' || s[i] == '"'):
+			quote = s[i]
+		}
+	}
+	return quote != 0
 }
 
 // attachedOptionText returns the value of an option whose value is attached
 // to the option word itself (--eval=..., -E...), rejoining a quoted value
-// that the child word splitter spread over several words.
+// that the child word splitter spread over several raw words. A decoded
+// argument keeps its exact value, quote characters included.
 func attachedOptionText(rest []callWord, i, prefixLen int) (string, int) {
+	if !rest[i].raw {
+		return commandWordText(rest[i])[prefixLen:], i + 1
+	}
 	joined, next := quotedJoinFrom(rest, i)
 	val := joined[prefixLen:]
 	if len(val) >= 2 && (val[0] == '\'' || val[0] == '"') && val[len(val)-1] == val[0] {
@@ -152,7 +172,7 @@ func sshCommandPayloads(rest []callWord) []string {
 			return append(payloads, joinRemoteWords(rest[i:]))
 		}
 		tok := rest[i].Value
-		if strings.HasPrefix(tok, "-") && unclosedQuote(tok) {
+		if rest[i].raw && strings.HasPrefix(tok, "-") && unclosedQuote(tok) {
 			joined, next := quotedJoinFrom(rest, i)
 			tok, i = joined, next-1
 		}
@@ -185,15 +205,21 @@ func sshCommandPayloads(rest []callWord) []string {
 					val = flags[j+1:]
 				} else if i+1 < len(rest) {
 					// A separate value the child splitter spread
-					// over several words, such as
+					// over several raw words, such as
 					// ProxyCommand='curl -X POST URL', rejoins
-					// the way the attached form does.
-					joined, next := quotedJoinFrom(rest, i+1)
-					val = joined
-					if len(val) >= 2 && (val[0] == '\'' || val[0] == '"') && val[len(val)-1] == val[0] {
-						val = val[1 : len(val)-1]
+					// the way the attached form does. A decoded
+					// value is the one argument ssh receives,
+					// quote characters included.
+					if rest[i+1].raw {
+						joined, next := quotedJoinFrom(rest, i+1)
+						val = joined
+						if len(val) >= 2 && (val[0] == '\'' || val[0] == '"') && val[len(val)-1] == val[0] {
+							val = val[1 : len(val)-1]
+						}
+						i = next - 2
+					} else {
+						val = commandWordText(rest[i+1])
 					}
-					i = next - 2
 					consumedNext = true
 				}
 				if payload, ok := sshOptionCommandPayload(val); ok {
@@ -259,7 +285,7 @@ func gdbCommandReadings(rest []callWord) (payloads []string, readings [][]callWo
 			continue
 		}
 		tok := rest[i].Value
-		if unclosedQuote(tok) {
+		if rest[i].raw && unclosedQuote(tok) {
 			joined, next := quotedJoinFrom(rest, i)
 			tok, i = joined, next-1
 		}
@@ -288,7 +314,7 @@ func gdbCommandReadings(rest []callWord) (payloads []string, readings [][]callWo
 			return payloads, readings
 		case "ex", "iex", "eval-command", "init-eval-command":
 			if hasEq {
-				if len(eqVal) >= 2 && (eqVal[0] == '\'' || eqVal[0] == '"') && eqVal[len(eqVal)-1] == eqVal[0] {
+				if rest[i].raw && len(eqVal) >= 2 && (eqVal[0] == '\'' || eqVal[0] == '"') && eqVal[len(eqVal)-1] == eqVal[0] {
 					eqVal = eqVal[1 : len(eqVal)-1]
 				}
 				payloads = append(payloads, gdbShellPayloads(eqVal)...)
@@ -404,7 +430,7 @@ func makeCommandPayloads(rest []callWord) (payloads []string, truncated bool) {
 			// The operand of -f, -C and their kin is a file or
 			// directory name, even when it spells an assignment.
 			pendingOperand = false
-			if rest[i].Literal && unclosedQuote(rest[i].Value) {
+			if rest[i].raw && rest[i].Literal && unclosedQuote(rest[i].Value) {
 				_, next := quotedJoinFrom(rest, i)
 				i = next - 1
 			}
@@ -414,9 +440,11 @@ func makeCommandPayloads(rest []callWord) (payloads []string, truncated bool) {
 			continue
 		}
 		tok := rest[i].Value
-		if len(tok) > 0 && (tok[0] == '\'' || tok[0] == '"') {
+		if rest[i].raw && len(tok) > 0 && (tok[0] == '\'' || tok[0] == '"') {
 			// A quoted assignment in a child: rejoin it and read
-			// the assignment make receives.
+			// the assignment make receives. A decoded argument
+			// that starts with a quote carries that quote to
+			// make, so it is not an assignment.
 			val, next := quotedWordText(rest, i)
 			addAssignment(val)
 			i = next - 1
@@ -541,7 +569,10 @@ func makeAssignment(text string) (value string, shell, ok bool) {
 		c := text[i]
 		isLetter := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
 		isDigit := c >= '0' && c <= '9'
-		if i == 0 && !isLetter {
+		// GNU Make permits digit-led variable names, so 1!=...
+		// runs its value as shell text. A leading dash or dot
+		// stays an option or a target, not an assignment.
+		if i == 0 && !isLetter && !isDigit {
 			return "", false, false
 		}
 		if !isLetter && !isDigit && c != '-' && c != '.' {
@@ -562,12 +593,21 @@ func makeAssignment(text string) (value string, shell, ok bool) {
 }
 
 // makeEvalAssignment is makeAssignment for one --eval line, where an
-// assignment may carry an export, override or private prefix.
+// assignment may carry export, override, private or unexport prefixes.
+// GNU Make accepts them stacked, as in export override X!=..., so they
+// are stripped until none matches.
 func makeEvalAssignment(line string) (value string, shell, ok bool) {
 	trimmed := strings.TrimSpace(line)
-	for _, prefix := range []string{"export ", "override ", "private ", "unexport "} {
-		if rest, found := strings.CutPrefix(trimmed, prefix); found {
-			trimmed = strings.TrimSpace(rest)
+	for {
+		stripped := false
+		for _, prefix := range []string{"export ", "override ", "private ", "unexport "} {
+			if rest, found := strings.CutPrefix(trimmed, prefix); found {
+				trimmed = strings.TrimSpace(rest)
+				stripped = true
+				break
+			}
+		}
+		if !stripped {
 			break
 		}
 	}

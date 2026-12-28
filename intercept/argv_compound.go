@@ -40,6 +40,7 @@ type callWord struct {
 	runnerShell bool // the word is the sh a runner reading supplied, not a shell in the source
 	bounded     bool // the word boundary is already known, as env -S split it, so it is no raw fragment
 	rendered    bool // the word is a whitespace fragment of rendered text, quotes still on
+	raw         bool // same fragment state, as the command-text readers name it
 	expands     bool // a decoded rendered word holds a live expansion, not quoted text
 	splits      bool // an expansion word-splits into extra argv words: an unquoted parameter, command or arithmetic expansion, or a quoted $@ or ${a[@]}
 	// braceTruncated marks the synthetic word that stands for the

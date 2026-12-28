@@ -124,6 +124,32 @@ func TestClassifyHTTPActionCommandTextMutations(t *testing.T) {
 		{name: "ssh_proxy_separate_parallel_child", command: `parallel ssh -o ProxyCommand='curl -X POST https://target.lab.local/api' jump.lab.local ::: x`, wantMut: true, wantHosts: target},
 		{name: "ssh_proxy_quoted_whole_find_exec_child", command: `find . -exec ssh -o 'ProxyCommand=curl -X POST https://target.lab.local/api' jump.lab.local \;`, wantMut: true, wantHosts: target},
 		{name: "make_eval_quoted_hash_recipe_post", command: `make --eval='x: ; echo "# note" ; curl -X POST https://target.lab.local/api' x`, wantMut: true, wantHosts: target},
+
+		// Second review round: decoded argument boundaries, digit-led
+		// and stacked-modifier make assignments, shell positional hosts
+		// in a converted inferior, non-HTTP exclusions and adb in a
+		// converted inferior, and printed output feeding an HTTP
+		// pipeline consumer.
+		{name: "ssh_option_apostrophe_keeps_remote_post", command: `ssh -o "ProxyCommand=nc %h %p # proxy's note" jump.lab.local 'curl -X POST https://target.lab.local/api'`, wantMut: true, wantHosts: target},
+		{name: "ssh_attached_option_apostrophe_keeps_remote_post", command: `ssh -o"ProxyCommand=nc %h %p # proxy's note" jump.lab.local 'curl -X POST https://target.lab.local/api'`, wantMut: true, wantHosts: target},
+		{name: "make_file_apostrophe_keeps_assignment_post", command: `make -f "O'Brien.mk" 'X:=$(shell curl -X POST https://target.lab.local/api)' all`, wantMut: true, wantHosts: target},
+		{name: "gdb_program_apostrophe_keeps_escape_post", command: `gdb "it's.prog" -ex 'shell curl -X POST https://target.lab.local/api'`, wantMut: true, wantHosts: target},
+		{name: "make_digit_led_bang_assignment_post", command: `make '1!=curl -X POST https://target.lab.local/api' all`, wantMut: true, wantHosts: target},
+		{name: "make_eval_digit_led_bang_assignment_post", command: `make --eval='1!=curl -X POST https://target.lab.local/api' all`, wantMut: true, wantHosts: target},
+		{name: "make_eval_stacked_modifiers_bang_post", command: `make --eval='export override X!=curl -X POST https://target.lab.local/api' all`, wantMut: true, wantHosts: target},
+		{name: "gdb_args_shell_positional_host_post", command: `gdb --args sh -c 'curl -X POST "$1"' sh https://target.lab.local/api`, wantMut: true, wantHosts: target},
+		{name: "gdb_args_shell_positional_host_get", command: `gdb --args sh -c 'curl -s "$1"' sh https://target.lab.local/api`, wantMut: false, wantHosts: target},
+		{name: "gdb_args_shell_printed_positional_stays_read", command: `gdb --args sh -c 'echo "$1"' sh https://target.lab.local/api`, wantMut: false, wantHosts: noHosts},
+		{name: "gdb_args_httpie_offline_stays_read", command: `gdb --args http --offline https://target.lab.local/api`, wantMut: false, wantHosts: noHosts},
+		{name: "gdb_args_sqlmap_direct_stays_read", command: `gdb --args sqlmap -d mysql://user:pass@target.lab.local/db`, wantMut: false, wantHosts: noHosts},
+		{name: "gdb_args_adb_shell_post", command: `gdb --args adb shell curl -X POST https://target.lab.local/api`, wantMut: true, wantHosts: target},
+		{name: "gdb_args_adb_deeplink_stays_read", command: `gdb --args adb shell am start -a android.intent.action.VIEW -d https://target.lab.local/api`, wantMut: false, wantHosts: noHosts},
+		{name: "gdb_args_ssh_no_command_stays_read", command: `gdb --args ssh jump.lab.local`, wantMut: false, wantHosts: noHosts},
+		{name: "echo_pipe_xargs_curl_post", command: `echo https://target.lab.local/api | xargs curl -X POST`, wantMut: true, wantHosts: target},
+		{name: "printf_pipe_curl_config_post", command: `printf 'url=%s\n' https://target.lab.local/api | curl -X POST -K -`, wantMut: true, wantHosts: target},
+		{name: "echo_pipe_cat_stays_read", command: `echo https://target.lab.local/api | cat`, wantMut: false, wantHosts: noHosts},
+		{name: "echo_pipe_xargs_curl_get", command: `echo https://target.lab.local/api | xargs curl -s`, wantMut: false, wantHosts: target},
+		{name: "make_file_apostrophe_find_exec_child", command: `find . -exec make -f "O'Brien.mk" 'X:=$(shell curl -X POST https://target.lab.local/api)' all \;`, wantMut: true, wantHosts: target},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -177,5 +203,20 @@ func TestCommandTextReadingsMakeTruncation(t *testing.T) {
 				t.Fatalf("unwrapReadings(make %q): incomplete = false, want true", tc.arg)
 			}
 		})
+	}
+}
+
+// TestScriptLiteralConvertedCommandTextMutates pins the script-literal
+// fallback: a literal that does not parse as shell still converts an ssh
+// command text, and its POST counts.
+func TestScriptLiteralConvertedCommandTextMutates(t *testing.T) {
+	payloads := []string{
+		`import subprocess; subprocess.run("ssh jump.lab.local \"sh -c 'curl -X POST https://target.lab.local/api'\" (", shell=True)`,
+		`import subprocess; subprocess.run(["ssh", "jump.lab.local", "curl -X POST https://target.lab.local/api"])`,
+	}
+	for _, payload := range payloads {
+		if !scriptPayloadMatchesMutatingHTTP("python3", payload, 0) {
+			t.Fatalf("scriptPayloadMatchesMutatingHTTP(python3, %q) = false, want true", payload)
+		}
 	}
 }
