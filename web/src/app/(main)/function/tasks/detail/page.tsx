@@ -51,7 +51,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { ApiError, api } from "@/lib/api";
-import { POLL, refreshQueries, writeQueryData } from "@/lib/query/client";
+import { OPENED_RECORD, POLL, refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import { useFreshRead } from "@/lib/query/use-fresh-read";
 import type { InterceptPendingSummary, LLMProfile, Stats, Task } from "@/lib/types";
@@ -310,14 +310,14 @@ function TaskDetailInner() {
     }).data ?? NO_PENDING_INTERCEPTS;
   const interceptPendingCount = pendingSummary.total;
 
-  const taskQuery = useQuery({ queryKey: queryKeys.task(id), queryFn: () => api.task(id), ...poll });
+  const taskQuery = useQuery({ queryKey: queryKeys.task(id), queryFn: () => api.task(id), ...poll, ...OPENED_RECORD });
   const taskFresh = useFreshRead(queryKeys.task(id));
   const statsQuery = useQuery({ queryKey: queryKeys.stats(id), queryFn: () => api.stats(id), ...poll });
   const loaded = !taskQuery.isPending;
   const taskMissing = taskQuery.error instanceof ApiError && taskQuery.error.status === 404;
   const stats = statsQuery.isError ? undefined : statsQuery.data;
   const task = taskQuery.data && !taskMissing ? withActiveTask(taskQuery.data, stats) : null;
-  const paused = taskQuery.data ? taskQuery.data.status === "paused" || !!taskQuery.data.paused : false;
+  const paused = task ? task.status === "paused" || !!task.paused : false;
 
   const reloadTask = (taskId = id) => {
     void refreshQueries(queryClient, { queryKey: queryKeys.task(taskId) });
@@ -337,7 +337,7 @@ function TaskDetailInner() {
   };
 
   async function togglePause() {
-    if (task && ["done", "failed", "timeout"].includes(task.status)) return;
+    if (!taskFresh || (task && ["done", "failed", "timeout"].includes(task.status))) return;
     const next = !paused;
     try {
       applyControl(await api.controlTask(id, next ? "pause" : "resume"));
@@ -361,7 +361,7 @@ function TaskDetailInner() {
   const resumingPlanning = resumePlanning.isPending;
 
   async function extendTaskTimeout(seconds: number) {
-    if (!task || ["done", "failed", "timeout"].includes(task.status)) return;
+    if (!taskFresh || !task || ["done", "failed", "timeout"].includes(task.status)) return;
     try {
       await api.extendTask(id, seconds);
       toast.success(t("Task extended by +{minutes}m", { minutes: Math.round(seconds / 60) }));
@@ -382,7 +382,7 @@ function TaskDetailInner() {
   const archiving = archive.isPending || archive.isSuccess;
 
   function archiveTask() {
-    if (!task || archiving) return;
+    if (!taskFresh || !task || archiving) return;
     archive.mutate(task.id);
   }
 
@@ -442,7 +442,7 @@ function TaskDetailInner() {
     <Button
       size="icon-sm"
       variant="ghost"
-      disabled={!canArchive || archiving}
+      disabled={!taskFresh || !canArchive || archiving}
       aria-label={canArchive ? t("Archive task") : archiveDisabledReason}
     >
       {archiving ? <Spinner /> : <ArchiveIcon />}
@@ -551,12 +551,12 @@ function TaskDetailInner() {
             size="sm"
             variant="outline"
             onClick={() => void extendTaskTimeout(900)}
-            disabled={terminal}
+            disabled={terminal || !taskFresh}
             title={t("Extend task timeout by 15 minutes")}
           >
             {t("+15m")}
           </Button>
-          <Button size="sm" variant={controlVariant} onClick={togglePause} disabled={terminal}>
+          <Button size="sm" variant={controlVariant} onClick={togglePause} disabled={terminal || !taskFresh}>
             {controlIcon}
             {controlLabel}
           </Button>
