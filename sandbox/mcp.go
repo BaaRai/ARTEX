@@ -84,6 +84,8 @@ type MCPRequest struct {
 	// Capture carries the recording proxy CA/token while traffic capture is on,
 	// matching ExecRequest, so a task's MCP browser trusts the MITM CA.
 	Capture *ExecCapture `json:"capture,omitempty"`
+	// WorkerMemoryProfile selects the task's worker memory profile; empty is standard.
+	WorkerMemoryProfile WorkerMemoryProfile `json:"worker_memory_profile,omitempty"`
 }
 
 type MCPTool struct {
@@ -104,8 +106,13 @@ type MCPRunner interface {
 }
 
 func (c *Client) MCP(ctx context.Context, taskID string, req MCPRequest) (MCPResponse, error) {
+	profile, err := NormalizeWorkerMemoryProfile(string(req.WorkerMemoryProfile))
+	if err != nil {
+		return MCPResponse{}, err
+	}
+	req.WorkerMemoryProfile = WireWorkerMemoryProfile(profile)
 	var out MCPResponse
-	err := c.doJSON(ctx, http.MethodPost, "/v1/tasks/"+url.PathEscape(taskID)+"/mcp", req, &out)
+	err = c.doJSON(ctx, http.MethodPost, "/v1/tasks/"+url.PathEscape(taskID)+"/mcp", req, &out)
 	return out, err
 }
 
@@ -127,6 +134,12 @@ func (rs *RunnerServer) handleMCP(w http.ResponseWriter, r *http.Request) {
 		writeRunnerErr(w, 400, "invalid MCP scope")
 		return
 	}
+	profile, err := NormalizeWorkerMemoryProfile(string(req.WorkerMemoryProfile))
+	if err != nil {
+		writeRunnerErr(w, 400, "invalid MCP worker memory profile")
+		return
+	}
+	req.WorkerMemoryProfile = profile
 	req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, req.Capture = scope.ScopeDomains, scope.ScopeCIDRs, scope.DenyRules, scope.Capture
 	b, ok := rs.backend.(MCPRunner)
 	if !ok {
