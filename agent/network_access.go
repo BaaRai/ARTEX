@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/netip"
 	"strconv"
 	"strings"
@@ -21,6 +22,31 @@ type NetworkAccessRuleReader func(context.Context) ([]db.AssetInterceptRule, err
 
 type networkScopeStore interface {
 	AddAgentScope(int64, string, string, string, string) (db.TaskScope, error)
+}
+
+type placeholderDomainChecker interface {
+	ShouldRejectPlaceholderDomain(taskID int64, raw string) (bool, error)
+}
+
+func hasNonExampleEgressScope(domains, cidrs []string) bool {
+	for _, c := range cidrs {
+		if strings.TrimSpace(c) != "" {
+			return true
+		}
+	}
+	for _, d := range domains {
+		d = strings.TrimSpace(d)
+		if strings.HasPrefix(d, "=") {
+			d = strings.TrimPrefix(d, "=")
+			if d == "" || strings.Contains(d, "=") || strings.HasPrefix(d, "*.") || strings.HasPrefix(d, ".") {
+				continue
+			}
+		}
+		if d != "" && !db.IsPlaceholderExampleDomain(d) {
+			return true
+		}
+	}
+	return false
 }
 
 func (t *ToolSet) networkAccess() actool.CoreTool {
@@ -127,6 +153,24 @@ func declareNetworkAccess(ctx context.Context, taskID int64, store networkScopeS
 		result["status"] = "platform_proxy"
 		result["next_action"] = "this is the task's own egress proxy, which every command already goes through; it is not a target and needs no approval"
 		return jsonResult(result)
+	}
+	if len(domains) > 0 && db.IsPlaceholderExampleDomain(target.Host) {
+		reject := false
+		if checker, ok := store.(placeholderDomainChecker); ok {
+			var checkErr error
+			reject, checkErr = checker.ShouldRejectPlaceholderDomain(taskID, target.Host)
+			if checkErr != nil {
+				slog.Warn("[network_access] task scope unavailable for placeholder domain check", "task_id", taskID, "err", checkErr)
+				return actool.Errorf("NETWORK_POLICY_UNAVAILABLE: cannot read task scope; no access was granted"), nil
+			}
+		} else {
+			reject = hasNonExampleEgressScope(info.ScopeDomains, info.ScopeCIDRs)
+		}
+		if reject {
+			result["status"] = "denied"
+			result["next_action"] = "this host uses an RFC 2606 placeholder example domain not in this task's declared scope; do not request approval for prompt or documentation example domains — substitute the actual target host from the task"
+			return jsonResult(result)
+		}
 	}
 	if store == nil {
 		return actool.Errorf("NETWORK_POLICY_UNAVAILABLE: cannot persist an approval request; no access was granted"), nil

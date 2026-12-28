@@ -11,6 +11,8 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: "deps(docker)"
     ignore:
@@ -30,6 +32,8 @@ updates:
     directory: "/egress-guard"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: "deps(docker)"
     ignore:
@@ -42,5 +46,34 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: "deps(actions)"
+
+  # Go modules: govulncheck in CI reports reachable vulnerabilities, but
+  # nothing proposes the version bumps that fix them.
+  - package-ecosystem: "gomod"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "deps(go)"
+
+  # The web console, the REA sandbox helper, and the api-recon skill scripts all
+  # ship a package-lock.json; keep all three proposed weekly.
+  - package-ecosystem: "npm"
+    directories:
+      - "/web"
+      - "/sandbox/rea"
+      - "/skills/api-recon/scripts"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "deps(npm)"

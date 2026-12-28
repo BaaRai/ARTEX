@@ -45,7 +45,7 @@ type AccessAnswer struct {
 // NewAccessAnswer decodes the raw body of a response.
 func NewAccessAnswer(status int, headers []HARHeader, body []byte, complete bool) AccessAnswer {
 	a := AccessAnswer{Status: status, Headers: headers}
-	plain, err := identityResponseBody(bytes.NewReader(accessDechunk(headers, body)), findHeaderValue(headers, "Content-Encoding"))
+	plain, err := identityResponseBody(bytes.NewReader(accessDechunk(headers, body)), contentEncodingHeader(headers))
 	a.Body, a.Whole = plain, complete && err == nil
 	return a
 }
@@ -71,6 +71,7 @@ type AccessExchange struct {
 	Headers         []HARHeader
 	Body            []byte
 	Answer          AccessAnswer
+	DurationMs      int64 // 0 when the exchange was not timed
 }
 
 // AccessExchange reads a complete exchange of the task. Any other id, one of
@@ -86,7 +87,7 @@ func (t *Traffic) AccessExchange(ctx context.Context, taskID int64, id string) (
 	}
 	var x AccessExchange
 	err = t.ReadEvidence(ctx, []string{id}, func(e EvidenceExchange) error {
-		x = AccessExchange{ID: id, Method: strings.ToUpper(e.Method), URL: e.URL}
+		x = AccessExchange{ID: id, Method: strings.ToUpper(e.Method), URL: e.URL, DurationMs: e.DurationMs}
 		_, x.Headers = parseStoredRequestHead(e.ReqHead)
 		var err error
 		if x.Body, err = io.ReadAll(io.LimitReader(e.Request, identityBodyLimit+1)); err != nil {

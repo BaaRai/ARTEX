@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Autumn-27/artex/internal/dataenvelope"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
@@ -470,26 +471,26 @@ func (c *Client) wrap(rt remoteTool) actool.CoreTool {
 			}
 			raw, err := c.call(ctx, "tools/call", map[string]any{"name": rt.Name, "arguments": args})
 			if err != nil {
-				return actool.Errorf("Error: " + err.Error()), nil
+				return actool.Errorf(actool.Capture(tc, "Error: "+sanitizeMCPToolOutput(err.Error()))), nil
 			}
 			var res struct {
-				Content []struct {
-					Type string `json:"type"`
-					Text string `json:"text"`
-				} `json:"content"`
-				IsError bool `json:"isError"`
+				Content []contentBlock `json:"content"`
+				IsError bool           `json:"isError"`
 			}
 			if err := json.Unmarshal(raw, &res); err != nil {
-				return actool.Errorf("Error: bad MCP response: " + err.Error()), nil
+				return actool.Errorf(actool.Capture(tc, "Error: bad MCP response: "+sanitizeMCPToolOutput(err.Error()))), nil
 			}
-			var b strings.Builder
+			var b contentWriter
 			for _, blk := range res.Content {
-				b.WriteString(blk.Text)
+				b.add(blk)
 				if b.Len() > mcpMaxRPCBytes {
 					break
 				}
 			}
-			text := b.String()
+			// Sanitize BEFORE Capture so both the inline result returned to the model
+			// and any spilled output file on disk have forged data-envelope markers
+			// and smuggled Unicode/chat-template controls neutralized.
+			text := sanitizeMCPToolOutput(b.String())
 			// Consistent with built-in/custom tools: oversized output goes through Capture —
 			// truncated at the session's MaxOutputChars (default 30000), and when
 			// ToolOutputDir is configured the full output spills to disk leaving only the
@@ -497,6 +498,44 @@ func (c *Client) wrap(rt remoteTool) actool.CoreTool {
 			return actool.Result{Content: []llm.ContentBlock{llm.TextBlock(actool.Capture(tc, text))}, IsError: res.IsError}, nil
 		},
 	})
+}
+
+// sanitizeMCPToolOutput neutralizes forged ARTEX_DATA boundary markers
+// (including confusable and invisible-rune variants), strips smuggled Unicode
+// tag/bidi runes, and breaks chat-template control tokens in remote MCP tool
+// output before it reaches the agent or spills to disk.
+func sanitizeMCPToolOutput(s string) string {
+	return dataenvelope.SanitizeUntrustedText(s)
+}
+
+// contentBlock is one block of a tools/call result. An embedded resource, such
+// as a file a server returns, carries its text one level down.
+type contentBlock struct {
+	Text     string `json:"text"`
+	Resource struct {
+		Text string `json:"text"`
+	} `json:"resource"`
+}
+
+// contentWriter joins the blocks of a result. Text blocks are concatenated as
+// they come; a resource is kept on its own lines.
+type contentWriter struct {
+	strings.Builder
+	afterResource bool
+}
+
+func (w *contentWriter) add(blk contentBlock) {
+	for i, s := range []string{blk.Text, blk.Resource.Text} {
+		if s == "" {
+			continue
+		}
+		resource := i == 1
+		if w.Len() > 0 && (resource || w.afterResource) {
+			w.WriteByte('\n')
+		}
+		w.WriteString(s)
+		w.afterResource = resource
+	}
 }
 
 // Call invokes one tool and returns the concatenated text of its content blocks
@@ -509,18 +548,15 @@ func (c *Client) Call(ctx context.Context, tool string, args any) (string, error
 		return "", err
 	}
 	var res struct {
-		Content []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		} `json:"content"`
-		IsError bool `json:"isError"`
+		Content []contentBlock `json:"content"`
+		IsError bool           `json:"isError"`
 	}
 	if err := json.Unmarshal(raw, &res); err != nil {
 		return "", fmt.Errorf("bad MCP response: %w", err)
 	}
-	var text strings.Builder
+	var text contentWriter
 	for _, blk := range res.Content {
-		text.WriteString(blk.Text)
+		text.add(blk)
 	}
 	if res.IsError {
 		return text.String(), fmt.Errorf("mcp tool %q error: %s", tool, text.String())

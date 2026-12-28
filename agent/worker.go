@@ -301,7 +301,10 @@ func proxyEnvForTask(proxyAddr, caCert string, taskID int64) []string {
 }
 
 // proxyEnvForTaskID is proxyEnvForTask for any valid capture task identifier
-// (numeric task IDs and retest session owners such as "retest-<convID>").
+// (numeric task IDs and retest session owners such as "retest-<convID>"). When
+// no task ID is present and proxyAddr matches the registered recording proxy,
+// it uses the authenticated internal panel proxy URL instead of the legacy
+// unsigned pace marker.
 func proxyEnvForTaskID(proxyAddr, caCert, taskID string) []string {
 	if proxyAddr == "" {
 		return nil
@@ -313,6 +316,8 @@ func proxyEnvForTaskID(proxyAddr, caCert, taskID string) []string {
 		}
 		if marked != "" && marked != proxyAddr {
 			proxyAddr = marked
+		} else if panel := RecordingProxyPanelURLFor(proxyAddr); panel != "" && panel != proxyAddr {
+			proxyAddr = panel
 		} else {
 			proxyAddr = egress.MarkProxyURL(proxyAddr)
 		}
@@ -715,8 +720,10 @@ func renderWorkerGraphOverview(data map[string]any, env dataEnvelope) string {
 
 // writeIntentAutoScope records the intent's target assets as auto scope when
 // coverage is on. coverageEnabled is fail-open: a failed flag read is true, so
-// an outage still writes, including when the stored flag is off.
-func writeIntentAutoScope(as *db.AssetStore, taskID int64, assets []*db.Asset, coverageEnabled bool) {
+// an outage still writes, including when the stored flag is off. A row this
+// inserts carries a reason that names the target asset and intentID, the intent
+// that targets it (#1583).
+func writeIntentAutoScope(as *db.AssetStore, taskID, intentID int64, assets []*db.Asset, coverageEnabled bool) {
 	if as == nil || !coverageEnabled {
 		return
 	}
@@ -725,7 +732,8 @@ func writeIntentAutoScope(as *db.AssetStore, taskID int64, assets []*db.Asset, c
 		if a == nil {
 			continue
 		}
-		_ = as.AddAutoScope(taskID, a.Type, notSandboxProxy(taskID, a.Domain), notSandboxProxy(taskID, a.URL), notSandboxProxy(taskID, a.IP))
+		_ = as.AddAutoScopeWithReason(taskID, a.Type, notSandboxProxy(taskID, a.Domain), notSandboxProxy(taskID, a.URL), notSandboxProxy(taskID, a.IP),
+			intentTargetScopeReason(a.Type, a.ID, intentID))
 		if a.ID > 0 {
 			frontierAssetIDs = append(frontierAssetIDs, a.ID)
 		}
@@ -869,6 +877,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// carry target-influenced fields (PageTitle, Description, etc.) and go into
 	// the launch user message inside workerEnv's data envelope (#124).
 	dynamicTail += renderIntentTask(intent)
+	dynamicTail += branchAngle(intent)
 	if as != nil {
 		if ids := intentAssetIDs(intent); len(ids) > 0 {
 			if assets, err := as.GetByIDs(ids); err == nil && len(assets) > 0 {
@@ -889,7 +898,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 				// When the asset-coverage feature is off, the test scope (denominator) is no
 				// longer accumulated. A failed flag read is treated as on, so an outage
 				// still writes, including for a task whose stored flag is off.
-				writeIntentAutoScope(as, taskID, assets, coverageEnabled)
+				writeIntentAutoScope(as, taskID, intent.ID, assets, coverageEnabled)
 			}
 		}
 	}

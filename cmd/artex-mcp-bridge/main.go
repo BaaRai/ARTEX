@@ -139,7 +139,7 @@ func serve(name, encoded string) error {
 
 func bridgeHandler(name string, descriptors []sandbox.MCPTool, lookup map[string]actool.CoreTool, probe func(context.Context) error) http.Handler {
 	gate := make(chan struct{}, 1)
-	busy := sandbox.MCPResponse{Error: "MCP server busy: timed out waiting for an earlier call; session kept"}
+	busy := sandbox.MCPResponse{Error: "MCP bridge busy: timed out waiting for session slot"}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/rpc" {
 			http.NotFound(w, r)

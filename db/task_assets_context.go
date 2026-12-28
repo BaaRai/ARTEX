@@ -190,6 +190,12 @@ scope_matches AS (
   WHERE ts.kind='subdomain'
   UNION
   SELECT a.id, a.company_id
+  FROM scope_rows ts JOIN assets a
+    ON ` + normAssetDomain + ` <> ''
+   AND ` + normAssetDomain + ` = rtrim(lower(btrim(ts.domain)), '.')
+  WHERE ts.kind='exact_host'
+  UNION
+  SELECT a.id, a.company_id
   FROM scope_rows ts JOIN assets a ON (ts.net >>= try_inet(a.ip) OR ts.net >>= try_inet(a.domain))
   WHERE ts.kind IN ('ip','cidr') AND ` + ipScopeAssetBelongsToContext + `
   UNION
@@ -296,7 +302,7 @@ scope_rows AS (
 context_assets AS (
   SELECT DISTINCT a.id
   FROM assets a
-  WHERE EXISTS (SELECT 1 FROM context_tasks ctx WHERE ctx.task_id=ANY(a.task_ids))
+  WHERE a.task_ids && ARRAY(SELECT task_id FROM context_tasks)
   UNION
   SELECT ea.asset_id
   FROM exploration_anchors ea

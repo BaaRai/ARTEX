@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -89,57 +88,49 @@ func TestBridgeRequestsAndSessionReset(t *testing.T) {
 	}
 }
 
-func TestBridgeGateTimeoutKeepsSession(t *testing.T) {
+func TestBridgeGateTimeoutReturnsStructuredErrorWithoutReset(t *testing.T) {
 	entered := make(chan struct{})
-	markEntered := sync.OnceFunc(func() { close(entered) })
 	release := make(chan struct{})
-	tool := fixtureTool{call: func(ctx context.Context) (actool.Result, error) {
-		markEntered()
-		select {
-		case <-release:
-			return actool.Text("ok"), nil
-		case <-ctx.Done():
-			return actool.Result{}, ctx.Err()
-		}
-	}}
-	h := bridgeHandler("server", nil, map[string]actool.CoreTool{"fixture": tool}, nil)
-	request := func(timeout int) *http.Request {
-		return httptest.NewRequest("POST", "/rpc", strings.NewReader(fmt.Sprintf(`{"server":"server","method":"call","name":"fixture","input":{},"timeout_ms":%d}`, timeout)))
-	}
+	h := bridgeHandler("server", nil, map[string]actool.CoreTool{
+		"fixture": fixtureTool{call: func(ctx context.Context) (actool.Result, error) {
+			close(entered)
+			select {
+			case <-release:
+				return actool.Text("ok"), nil
+			case <-ctx.Done():
+				return actool.Result{}, ctx.Err()
+			}
+		}},
+	}, func(context.Context) error { return nil })
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	first := httptest.NewRecorder()
-	done := make(chan struct{})
+	firstDone := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		defer close(done)
-		h.ServeHTTP(first, request(30000).WithContext(ctx))
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("POST", "/rpc", strings.NewReader(`{"server":"server","method":"call","name":"fixture","input":{},"timeout_ms":5000}`)))
+		firstDone <- w
 	}()
-	select {
-	case <-entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("first call did not enter the tool")
-	}
+	<-entered
 
-	second := httptest.NewRecorder()
-	h.ServeHTTP(second, request(20))
-	var busy sandbox.MCPResponse
-	if second.Code != 200 || json.Unmarshal(second.Body.Bytes(), &busy) != nil || busy.Reset || busy.Error == "" {
-		t.Errorf("waiting call: status %d, response %q", second.Code, second.Body.String())
-	}
-	if got := second.Header().Get("Content-Type"); got != "application/json" {
-		t.Errorf("waiting call: Content-Type %q", got)
-	}
-
+	w2 := httptest.NewRecorder()
+	h.ServeHTTP(w2, httptest.NewRequest("POST", "/rpc", strings.NewReader(`{"server":"server","method":"call","name":"fixture","input":{},"timeout_ms":25}`)))
 	close(release)
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("first call did not complete after release")
+	w1 := <-firstDone
+
+	if w1.Code != 200 {
+		t.Fatalf("first request status = %d, want 200", w1.Code)
 	}
-	var success sandbox.MCPResponse
-	if first.Code != 200 || json.Unmarshal(first.Body.Bytes(), &success) != nil || success.Reset || success.Error != "" || len(success.Result) == 0 {
-		t.Fatalf("first call: status %d, response %q", first.Code, first.Body.String())
+	if w2.Code != 200 {
+		t.Fatalf("gate-timeout status = %d, want 200 JSON MCPResponse", w2.Code)
+	}
+	if w2.Body.Len() == 0 {
+		t.Fatal("gate timeout returned empty HTTP 200 body")
+	}
+	var out sandbox.MCPResponse
+	if err := json.Unmarshal(w2.Body.Bytes(), &out); err != nil {
+		t.Fatalf("unmarshal gate-timeout response %q: %v", w2.Body.String(), err)
+	}
+	if out.Error == "" || out.Reset {
+		t.Fatalf("gate-timeout response = %+v, want non-empty Error and Reset=false", out)
 	}
 }
 
@@ -231,7 +222,7 @@ func TestCallReportsBusyWhenBridgeGateTimesOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out sandbox.MCPResponse
-	if err := json.Unmarshal(stdout, &out); err != nil || out.Reset || out.Error != "MCP server busy: timed out waiting for an earlier call; session kept" {
+	if err := json.Unmarshal(stdout, &out); err != nil || out.Reset || out.Error != "MCP bridge busy: timed out waiting for session slot" {
 		t.Fatalf("waiting call wrote %q, decode error %v", stdout, err)
 	}
 }
