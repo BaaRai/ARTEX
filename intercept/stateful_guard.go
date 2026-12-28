@@ -1684,7 +1684,9 @@ func commandMatchesMutatingHTTPTexts(prog string, rest []callWord, shallow, flag
 }
 
 // readingMutatesHTTP reports whether one reading of a statement behind a wrapper
-// sends a mutating request, itself or through adb shell, sh -c or eval.
+// sends a mutating request, itself or through adb shell, sh -c or eval. A
+// converted reading is judged by its own command text, not the wrapper
+// statement, so a printed request in another reading cannot charge it.
 func readingMutatesHTTP(r wrappedCommand, shallow string, stmt *syntax.Stmt, depth int, budget *runnerExpansionBudget) bool {
 	_, mutating := readingHTTPAction(r, shallow, stmt, depth, budget)
 	return mutating
@@ -1703,8 +1705,13 @@ func readingHTTPAction(r wrappedCommand, shallow string, stmt *syntax.Stmt, dept
 		// option values in the statement text are not the
 		// child's flags, so the flag checks read the rendered
 		// reading. The override and raw-request checks keep
-		// the whole statement.
+		// the whole statement. A command-text reading is
+		// judged in its own context instead: the statement is
+		// not its syntax, so it supplies neither.
 		shallow = r.text
+		if r.commandText {
+			rawText, stmt = r.text, nil
+		}
 	}
 	if r.prog == "adb" {
 		isShell, remote := adbShellRemoteWords(r.rest)
@@ -1959,6 +1966,36 @@ func tableBodyOptionMutating(opts commandOptionSet, bodyShorts string, rest []ca
 	return false
 }
 
+// convertedReadingAction classifies one converted reading in its own
+// context: the hosts its command names, whether it mutates, and the
+// variables it reads through a real request (otherVars) or only through a
+// skipped, printed one (skippedVars). A printed request names no host, so
+// it records no baseline and requires none.
+func convertedReadingAction(r wrappedCommand, depth int, budget *runnerExpansionBudget) (hosts []string, mutating bool, otherVars, skippedVars map[string]bool) {
+	if payload, ok := extractShellDashCPayload(r.prog, r.rest); ok {
+		subHosts, subMut, _, parsed, subIncomplete, subSkippedOnly, subOther := classifyShellCommandWithBudget(payload, depth+1, budget)
+		if parsed {
+			return subHosts, subMut || subIncomplete, subOther, subSkippedOnly
+		}
+		extractHostsFromText(payload, func(h string) { hosts = append(hosts, h) })
+		return hosts, textMatchesMutatingHTTP(payload), nil, nil
+	}
+	vars := map[string]bool{}
+	for _, name := range envParamRefs(r.rest...) {
+		vars[name] = true
+	}
+	for _, w := range r.rest {
+		for _, name := range collectParamRefs(w.word) {
+			vars[name] = true
+		}
+	}
+	if r.prog == "echo" || r.prog == "printf" {
+		return nil, false, nil, vars
+	}
+	extractHostsFromText(r.text, func(h string) { hosts = append(hosts, h) })
+	return hosts, commandMatchesMutatingHTTP(r.prog, r.rest, r.text, nil, depth, budget), vars, nil
+}
+
 // clientMutatesHTTP reports whether words, a command line found in a script,
 // may run an HTTP client that sends a mutating request.
 func clientMutatesHTTP(words []callWord, text string, depth int, budget *runnerExpansionBudget) bool {
@@ -1969,9 +2006,15 @@ func clientMutatesHTTP(words []callWord, text string, depth int, budget *runnerE
 		// group text is not a client flag, while a concatenated
 		// fragment ("curl " + "-X POST ") still spells its flags
 		// out across the join. The override and raw-request
-		// checks keep the whole group text.
+		// checks keep the whole group text, except for a
+		// command-text reading, which is judged by its own
+		// converted text alone.
 		flagText := joinClientFlagWords(r.prog, r.rest)
-		return httpClientProgs[strings.ToLower(r.prog)] && commandMatchesMutatingHTTPTexts(r.prog, r.rest, text, flagText, text, nil, depth, budget)
+		readingText := text
+		if r.commandText && r.text != "" {
+			readingText = r.text
+		}
+		return httpClientProgs[strings.ToLower(r.prog)] && commandMatchesMutatingHTTPTexts(r.prog, r.rest, readingText, flagText, readingText, nil, depth, budget)
 	})
 }
 
@@ -3007,6 +3050,10 @@ func extractShellCommandText(toolName string, input json.RawMessage, renderedTex
 // wrappedCommand is one reading of a command line that starts with wrappers: the
 // program, its arguments, and the words in front of it, which are the wrappers
 // with their options and assignments, those from an env -S string included.
+// text is the reading's own command text when it was converted from a
+// program that carries its command as text (ssh, gdb, make), and
+// commandText marks such a reading, including one whose invocation carried
+// no explicit command and so has no host of its own.
 type wrappedCommand struct {
 	prog           string
 	rest, wrappers []callWord
@@ -3022,8 +3069,13 @@ type wrappedCommand struct {
 	// still holds their own options, whose values (a setenv note, a
 	// session name, the loader's --argv0 value) are not the child's
 	// flags, so flag checks read this instead. Host attribution
-	// keeps the statement text.
+	// keeps the statement text. A command-text reading carries its
+	// converted command text here instead, as the struct comment
+	// above describes.
 	text string
+	// commandText marks a reading converted from ssh, gdb or make,
+	// including one whose invocation carried no explicit command.
+	commandText bool
 	// progExpands reports that the program word holds a live
 	// expansion, as opposed to quoted text that merely spells one.
 	// An env -S ${NAME} the env process expands counts too: the
@@ -3070,14 +3122,16 @@ func (b *runnerExpansionBudget) enter() (done func(), ok bool) {
 }
 
 // queuedReading is one command line waiting to be unwrapped, with
-// whether a launcher supplied it. A queued launcher reading (the
-// second subcommand of a chained tmux sequence) must keep that mark:
+// whether a launcher supplied it and the command text it was
+// converted from, if any. A queued launcher reading (the second
+// subcommand of a chained tmux sequence) must keep that mark:
 // dequeued without it, its rendered text stays empty and its flag
 // checks read the whole statement, where a launcher option value
 // such as a window name can look like the child's flags.
 type queuedReading struct {
 	words    []callWord
 	launcher bool
+	text     string
 }
 
 // unwrapReadings returns every command the words may run. There is more than one
@@ -3126,9 +3180,11 @@ func braceTruncatedDropped(before []callWord, after ...[]callWord) bool {
 }
 
 // unwrapWrapperWords returns the first reading of words, and the command lines
-// the other readings start from. truncated reports that more were left out.
+// the other readings start from. truncated reports that more were left out,
+// including command text extraction that ran out of budget before producing
+// any reading.
 func unwrapWrapperWords(queued queuedReading) (cmd wrappedCommand, others []queuedReading, truncated bool) {
-	words := queued.words
+	words, text := queued.words, queued.text
 	// Rendered text arrives as whitespace fragments with quote syntax
 	// still on; regroup it into the argv the shell passes before any
 	// dispatch, so a quoted tmux payload is one argument again.
@@ -3146,9 +3202,16 @@ func unwrapWrapperWords(queued queuedReading) (cmd wrappedCommand, others []queu
 		cmd.wrappers = prefix
 		cmd.runnerShell = len(words) > 0 && words[0].runnerShell
 		cmd.progExpands = len(words) > 0 && (words[0].expands || words[0].envExpands)
-		if launcher || len(prefix) > 0 {
+		// A converted command text is the reading's own context
+		// and wins over a wrapper or launcher rendering of the
+		// same reading: the payload text is what the program
+		// runs, quotes and all, where the rendering re-quotes
+		// its words.
+		cmd.text = text
+		if cmd.text == "" && (launcher || len(prefix) > 0) {
 			cmd.text = renderReadingText(cmd.prog, cmd.rest)
 		}
+		cmd.commandText = cmd.commandText || text != ""
 	}()
 	for len(words) > 0 {
 		if words[0].braceTruncated {
@@ -3204,7 +3267,7 @@ func unwrapWrapperWords(queued queuedReading) (cmd wrappedCommand, others []queu
 			truncated = truncated || more || braceTruncatedDropped(rest, next...)
 			words = next[0]
 			for _, other := range next[1:] {
-				others = append(others, queuedReading{words: other})
+				others = append(others, queuedReading{words: other, launcher: launcher, text: text})
 			}
 			continue
 		} else if braceTruncatedCount(rest) > 0 {
@@ -3243,10 +3306,10 @@ func unwrapWrapperWords(queued queuedReading) (cmd wrappedCommand, others []queu
 					// Carry the assignments into the
 					// queued reading as an env prefix,
 					// so its wrappers name them too.
-					others = append(others, queuedReading{launcher: true, words: slices.Concat(
+					others = append(others, queuedReading{launcher: true, text: text, words: slices.Concat(
 						[]callWord{{Value: "env", Literal: true}}, other.env, other.words)})
 				} else {
-					others = append(others, queuedReading{words: other.words, launcher: true})
+					others = append(others, queuedReading{words: other.words, launcher: true, text: text})
 				}
 			}
 			continue
@@ -3257,16 +3320,24 @@ func unwrapWrapperWords(queued queuedReading) (cmd wrappedCommand, others []queu
 			// the command it runs.
 			truncated = true
 		}
-		if next, ok := commandTextReadings(prog, rest); ok {
+		if next, cut, ok := commandTextReadings(prog, rest); ok || cut {
 			// ssh, gdb and make carry their command as text:
 			// the reading is that command, and several explicit
-			// commands contribute one reading each.
-			words = next[0]
-			others = append(others, next[1:]...)
-			continue
+			// commands contribute one reading each. Truncation
+			// counts even when extraction produced no reading,
+			// so a discarded body cannot classify read-only.
+			truncated = truncated || cut
+			if ok {
+				words, text = next[0].words, next[0].text
+				for _, other := range next[1:] {
+					other.launcher = other.launcher || launcher
+					others = append(others, other)
+				}
+				continue
+			}
 		}
 		if !isCommandWrapperName(prog) {
-			return wrappedCommand{prog: prog, rest: rest}, others, truncated
+			return wrappedCommand{prog: prog, rest: rest, commandText: isCommandTextProg(prog)}, others, truncated
 		}
 		// A brace group in the wrapper's arguments expands
 		// before the wrapper runs: sudo {-u,root,curl} passes
@@ -3328,7 +3399,7 @@ func unwrapWrapperWords(queued queuedReading) (cmd wrappedCommand, others []queu
 		}
 		words = candidates[0]
 		for _, candidate := range candidates[1:] {
-			others = append(others, queuedReading{words: candidate, launcher: launcher})
+			others = append(others, queuedReading{words: candidate, launcher: launcher, text: text})
 		}
 	}
 	return wrappedCommand{}, others, truncated
@@ -4210,7 +4281,15 @@ func adbShellHTTPAction(remoteWords []callWord, depth int, budget *runnerExpansi
 				}
 				httpClient = true
 				rendered := renderStmtShallow(stmt)
-				if keptWords, _, stdinDataOnly, filtered := filterHTTPClientHostWords(prog, rest); filtered && len(readings) == 1 && !incomplete {
+				if r.commandText && r.text != "" {
+					// The converted command names its own host
+					// and flags; the adb statement around it is
+					// not its syntax.
+					extractHostsFromText(r.text, func(h string) { outHosts = append(outHosts, h) })
+					if commandMatchesMutatingHTTPTexts(prog, rest, r.text, r.text, r.text, nil, depth, budget) {
+						mutating = true
+					}
+				} else if keptWords, _, stdinDataOnly, filtered := filterHTTPClientHostWords(prog, rest); filtered && len(readings) == 1 && !incomplete {
 					parts := make([]string, 0, len(call.Assigns)+len(r.wrappers)+len(keptWords)+1)
 					for _, a := range call.Assigns {
 						if s := renderAssignSegment(a); s != "" {
@@ -4243,12 +4322,14 @@ func adbShellHTTPAction(remoteWords []callWord, depth int, budget *runnerExpansi
 				} else {
 					extractHostsFromText(rendered, func(h string) { outHosts = append(outHosts, h) })
 				}
-				flagText := rendered
-				if r.text != "" {
-					flagText = r.text
-				}
-				if commandMatchesMutatingHTTPTexts(prog, rest, rendered, flagText, rendered, stmt, depth, budget) {
-					mutating = true
+				if !(r.commandText && r.text != "") {
+					flagText := rendered
+					if r.text != "" {
+						flagText = r.text
+					}
+					if commandMatchesMutatingHTTPTexts(prog, rest, rendered, flagText, rendered, stmt, depth, budget) {
+						mutating = true
+					}
 				}
 			}
 		}
@@ -4310,7 +4391,8 @@ func androidRemoteReadings(words []callWord) (out []wrappedCommand, incomplete b
 // invocations are not misclassified as HTTP mutations, while compound commands
 // and nested HTTP invocations remain strictly classified. Statements that
 // send no HTTP request (adb deeplinks, sqlmap direct database connections,
-// local-only HTTPie requests) are skipped for host collection, so they
+// local-only HTTPie requests, printed text, and ssh, gdb or make invocations
+// judged by the commands they run) are skipped for host collection, so they
 // record no baseline; hosts from real HTTP statements in the same compound
 // command are preserved. incomplete reports that a runner payload
 // nested past the expansion bound stayed unclassified, so the
@@ -4672,6 +4754,105 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 		readings, readingsIncomplete := unwrapReadings(words)
 		prog, rest, wrappers := readings[0].prog, readings[0].rest, readings[0].wrappers
 		refs := slices.Concat(callParamRefs(call, stmt), envParamRefs(wrappers...), envParamRefs(rest...))
+		shallow := renderStmtShallow(stmt)
+		if slices.ContainsFunc(readings, func(r wrappedCommand) bool { return r.commandText }) {
+			// ssh, gdb and make readings are judged in their own
+			// context, not by the wrapper statement: hosts come
+			// from the commands they run, so the ssh destination
+			// and a printed request in one reading are not
+			// charged to another, and an invocation with no
+			// explicit command names no host at all. Marking the
+			// statement skipped makes this host list the one the
+			// caller uses, instead of rescanning the whole
+			// rendered command. Readings left out stay
+			// conservative: a mutation of every host named.
+			skippedNonHTTP = true
+			otherVars := map[string]bool{}
+			skippedVars := map[string]bool{}
+			for _, r := range readings {
+				if r.text != "" {
+					rHosts, rMut, rOther, rSkipped := convertedReadingAction(r, depth, budget)
+					extraHosts = append(extraHosts, rHosts...)
+					mutating = mutating || rMut
+					for name := range rOther {
+						otherVars[name] = true
+					}
+					for name := range rSkipped {
+						skippedVars[name] = true
+					}
+					continue
+				}
+				if r.commandText {
+					continue
+				}
+				// An alternative wrapper interpretation of the
+				// same words, judged by its own command line.
+				altText := joinRemoteWords(slices.Concat([]callWord{{Value: r.prog, Literal: true}}, r.rest))
+				if readingMutatesHTTP(r, altText, nil, depth, budget) {
+					mutating = true
+					addSegment(shallow, "")
+					addUses(refs, false, -1)
+				} else if httpClientProgs[strings.ToLower(r.prog)] || isScriptInterpreter(strings.ToLower(r.prog)) {
+					extractHostsFromText(altText, func(h string) { extraHosts = append(extraHosts, h) })
+				}
+			}
+			if readingsIncomplete {
+				mutating = true
+				addSegment(shallow, "")
+				addUses(refs, false, -1)
+			}
+			// A value supplied to the statement counts only when
+			// a converted command actually reads it through a
+			// real request: segment those prefix and wrapper
+			// assignments, and record every other variable the
+			// statement expands (the ssh destination, an option
+			// operand) as a skipped use, so an assignment feeding
+			// only those drops its host.
+			localNames := map[string]bool{}
+			for _, a := range call.Assigns {
+				if a.Name != nil {
+					localNames[a.Name.Value] = true
+					if otherVars[a.Name.Value] {
+						idx := addSegment(renderAssignSegment(a), a.Name.Value)
+						addUses(collectParamRefs(assignValueWords(a)...), false, idx)
+					}
+				}
+			}
+			seenWrapper := map[string]bool{}
+			var supplied []callWord
+			for _, r := range readings {
+				for _, w := range r.wrappers {
+					key := w.Value + "\x00" + strconv.FormatBool(w.AssignLike)
+					if seenWrapper[key] {
+						continue
+					}
+					seenWrapper[key] = true
+					if w.AssignLike {
+						if m := shellAssignNameRe.FindStringSubmatch(w.Value); m != nil {
+							localNames[m[1]] = true
+							if otherVars[m[1]] {
+								supplied = append(supplied, w)
+							}
+						}
+					}
+				}
+			}
+			addWrapperWords(supplied, true)
+			for name := range otherVars {
+				uses = append(uses, shellVarUse{name: name, pos: pos, segment: -1, local: localNames[name]})
+			}
+			for name := range skippedVars {
+				if !otherVars[name] {
+					uses = append(uses, shellVarUse{name: name, pos: pos, skipped: true, segment: -1, local: localNames[name]})
+				}
+			}
+			for _, name := range refs {
+				if !otherVars[name] {
+					addUses([]string{name}, true, -1)
+				}
+			}
+			return true
+		}
 		// The first reading is classified below. When another one mutates, or
 		// some were left out, the statement counts as a mutation of every host
 		// it names. Every reading is classified, not just until the
@@ -4696,6 +4877,19 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 			hasLiveHTTP = true
 			addSegment(stmtShallow, "")
 			addUses(refs, false, -1)
+		}
+
+		if prog == "echo" || (prog == "printf" && !slices.ContainsFunc(rest, func(w callWord) bool {
+			return w.Literal && strings.HasPrefix(w.Value, "-v")
+		})) {
+			// Printed text sends no request: it names no host,
+			// records no baseline and requires none. printf -v
+			// assigns instead of printing, so it stays a segment
+			// for a later request that reads the variable. A
+			// nested command substitution still walks below.
+			skippedNonHTTP = true
+			addUses(refs, true, -1)
+			return true
 		}
 
 		if prog == "adb" {
@@ -4889,11 +5083,12 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 		}
 
 		shallow := renderStmtShallow(stmt)
-		// Flag checks read the selected reading when a wrapper or
-		// launcher supplied it: their option values in the
-		// statement text are not the child's flags. The statement
-		// text stays the host segment below, and the override and
-		// raw-request checks still read it whole.
+		// Flag checks read the selected reading when a wrapper, a
+		// launcher or a command-text program supplied it: their
+		// option values in the statement text are not the child's
+		// flags. The statement text stays the host segment below,
+		// and the override and raw-request checks still read it
+		// whole for wrapper and launcher readings.
 		mutationText := shallow
 		if readings[0].text != "" {
 			mutationText = readings[0].text

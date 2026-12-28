@@ -2,6 +2,7 @@ package intercept
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -14,6 +15,12 @@ import (
 // completion could be recorded as the read-only baseline for the host.
 func TestClassifyHTTPActionCommandTextMutations(t *testing.T) {
 	target := []string{"target.lab.local"}
+	noHosts := []string{}
+	// 32 read-only $(shell ...) bodies fill the extraction budget, so the
+	// mutating 33rd body is discarded and the reading is incomplete.
+	truncatedMake := `make --eval='x:=` + strings.Repeat(`$(shell curl -s https://target.lab.local/api)`, 32) +
+		`$(shell curl -X POST https://target.lab.local/api)' all`
+	nestedMake := `make --eval='x:=` + strings.Repeat(`$(shell `, 33) + `' all`
 	cases := []struct {
 		name      string
 		command   string
@@ -32,10 +39,10 @@ func TestClassifyHTTPActionCommandTextMutations(t *testing.T) {
 		{name: "ssh_inside_shell", command: `sh -c "ssh jump.lab.local 'curl -X POST https://target.lab.local/api'"`, wantMut: true, wantHosts: target},
 		{name: "ssh_find_exec_child", command: `find . -exec ssh jump.lab.local 'curl -X POST https://target.lab.local/api' \;`, wantMut: true, wantHosts: target},
 		{name: "ssh_get_stays_read", command: `ssh jump.lab.local 'curl -s https://target.lab.local/api'`, wantMut: false, wantHosts: target},
-		{name: "ssh_no_command_stays_read", command: `ssh jump.lab.local`, wantMut: false},
-		{name: "ssh_version_stays_read", command: `ssh -V`, wantMut: false},
-		{name: "ssh_printed_remote_stays_read", command: `ssh jump.lab.local 'echo curl -X POST https://target.lab.local/api'`, wantMut: false},
-		{name: "ssh_printed_locally_stays_read", command: `echo "ssh jump.lab.local 'curl -X POST https://target.lab.local/api'"`, wantMut: false},
+		{name: "ssh_no_command_stays_read", command: `ssh jump.lab.local`, wantMut: false, wantHosts: noHosts},
+		{name: "ssh_version_stays_read", command: `ssh -V`, wantMut: false, wantHosts: noHosts},
+		{name: "ssh_printed_remote_stays_read", command: `ssh jump.lab.local 'echo curl -X POST https://target.lab.local/api'`, wantMut: false, wantHosts: noHosts},
+		{name: "ssh_printed_locally_stays_read", command: `echo "ssh jump.lab.local 'curl -X POST https://target.lab.local/api'"`, wantMut: false, wantHosts: noHosts},
 
 		// gdb: shell escapes run locally, --args names the inferior.
 		{name: "gdb_ex_shell_post", command: `gdb -batch -ex 'shell curl -X POST https://target.lab.local/api' ./prog`, wantMut: true, wantHosts: target},
@@ -46,10 +53,10 @@ func TestClassifyHTTPActionCommandTextMutations(t *testing.T) {
 		{name: "gdb_pipe_shell_post", command: `gdb -batch -ex 'pipe echo hi | curl -X POST https://target.lab.local/api'`, wantMut: true, wantHosts: target},
 		{name: "gdb_args_post", command: `gdb --args curl -X POST https://target.lab.local/api`, wantMut: true, wantHosts: target},
 		{name: "gdb_ex_shell_get_stays_read", command: `gdb -batch -ex 'shell curl -s https://target.lab.local/api'`, wantMut: false, wantHosts: target},
-		{name: "gdb_version_stays_read", command: `gdb --version`, wantMut: false},
-		{name: "gdb_ex_print_stays_read", command: `gdb -batch -ex 'print 1' ./prog`, wantMut: false},
-		{name: "gdb_printed_shell_stays_read", command: `gdb -batch -ex 'shell echo curl -X POST https://target.lab.local/api'`, wantMut: false},
-		{name: "gdb_printed_locally_stays_read", command: `echo "gdb -ex 'shell curl -X POST https://target.lab.local/api'"`, wantMut: false},
+		{name: "gdb_version_stays_read", command: `gdb --version`, wantMut: false, wantHosts: noHosts},
+		{name: "gdb_ex_print_stays_read", command: `gdb -batch -ex 'print 1' ./prog`, wantMut: false, wantHosts: noHosts},
+		{name: "gdb_printed_shell_stays_read", command: `gdb -batch -ex 'shell echo curl -X POST https://target.lab.local/api'`, wantMut: false, wantHosts: noHosts},
+		{name: "gdb_printed_locally_stays_read", command: `echo "gdb -ex 'shell curl -X POST https://target.lab.local/api'"`, wantMut: false, wantHosts: noHosts},
 
 		// make: $(shell ...) runs while the makefile is read, and an
 		// --eval recipe is explicit command text. A plain target runs
@@ -59,10 +66,10 @@ func TestClassifyHTTPActionCommandTextMutations(t *testing.T) {
 		{name: "make_eval_attached_shell_post", command: `make '-Ex:=$(shell curl -X POST https://target.lab.local/api)' all`, wantMut: true, wantHosts: target},
 		{name: "gdb_find_exec_child", command: `find . -exec gdb -batch -ex 'shell curl -X POST https://target.lab.local/api' \;`, wantMut: true, wantHosts: target},
 		{name: "make_find_exec_child", command: `find . -exec make --eval='x:=$(shell curl -X POST https://target.lab.local/api)' all \;`, wantMut: true, wantHosts: target},
-		{name: "ssh_proxy_command_none_stays_read", command: `ssh -o ProxyCommand=none jump.lab.local`, wantMut: false},
+		{name: "ssh_proxy_command_none_stays_read", command: `ssh -o ProxyCommand=none jump.lab.local`, wantMut: false, wantHosts: noHosts},
 		{name: "gdb_args_get_stays_read", command: `gdb --args curl -s https://target.lab.local/api`, wantMut: false, wantHosts: target},
-		{name: "gdb_script_file_stays_read", command: `gdb -batch -x commands.gdb ./prog`, wantMut: false},
-		{name: "make_target_shell_text_stays_read", command: `make '$(shell curl -X POST https://target.lab.local/api)'`, wantMut: false},
+		{name: "gdb_script_file_stays_read", command: `gdb -batch -x commands.gdb ./prog`, wantMut: false, wantHosts: noHosts},
+		{name: "make_target_shell_text_stays_read", command: `make '$(shell curl -X POST https://target.lab.local/api)'`, wantMut: false, wantHosts: noHosts},
 		{name: "ssh_proxy_find_exec_child", command: `find . -exec ssh -oProxyCommand='curl -X POST https://target.lab.local/api' jump.lab.local \;`, wantMut: true, wantHosts: target},
 		{name: "gdb_eval_eq_find_exec_child", command: `find . -exec gdb --eval-command='shell curl -X POST https://target.lab.local/api' \;`, wantMut: true, wantHosts: target},
 		{name: "make_assignment_find_exec_child", command: `find . -exec make 'X=$(shell curl -X POST https://target.lab.local/api)' all \;`, wantMut: true, wantHosts: target},
@@ -70,10 +77,53 @@ func TestClassifyHTTPActionCommandTextMutations(t *testing.T) {
 		{name: "make_eval_recipe_post", command: `make --eval='x: ; curl -X POST https://target.lab.local/api' x`, wantMut: true, wantHosts: target},
 		{name: "make_eval_tab_recipe_post", command: "make --eval='x:\n\tcurl -X POST https://target.lab.local/api' x", wantMut: true, wantHosts: target},
 		{name: "make_eval_shell_get_stays_read", command: `make --eval='x:=$(shell curl -s https://target.lab.local/api)' all`, wantMut: false, wantHosts: target},
-		{name: "make_target_stays_read", command: `make all`, wantMut: false},
-		{name: "make_version_stays_read", command: `make --version`, wantMut: false},
-		{name: "make_printed_shell_stays_read", command: `make 'X=$(shell echo curl -X POST https://target.lab.local/api)' all`, wantMut: false},
-		{name: "make_printed_locally_stays_read", command: `echo 'make --eval=x:=$(shell curl -X POST https://target.lab.local/api)'`, wantMut: false},
+		{name: "make_target_stays_read", command: `make all`, wantMut: false, wantHosts: noHosts},
+		{name: "make_version_stays_read", command: `make --version`, wantMut: false, wantHosts: noHosts},
+		{name: "make_printed_shell_stays_read", command: `make 'X=$(shell echo curl -X POST https://target.lab.local/api)' all`, wantMut: false, wantHosts: noHosts},
+		{name: "make_printed_locally_stays_read", command: `echo 'make --eval=x:=$(shell curl -X POST https://target.lab.local/api)'`, wantMut: false, wantHosts: noHosts},
+
+		// Review round: a separate -o value the child splitter spread over
+		// several words, gdb options after the positional program, make
+		// extraction truncation, make option operands and assignment
+		// operators, make comments and simply expanded assignments, and
+		// each reading judged in its own context so a printed request or
+		// the ssh transport host is not charged to another reading.
+		{name: "ssh_proxy_separate_find_exec_child", command: `find . -exec ssh -o ProxyCommand='curl -X POST https://target.lab.local/api' jump.lab.local \;`, wantMut: true, wantHosts: target},
+		{name: "ssh_plain_option_find_exec_child_stays_read", command: `find . -exec ssh -o Compression=yes jump.lab.local \;`, wantMut: false, wantHosts: noHosts},
+		{name: "gdb_options_after_positional", command: `gdb ./prog -ex 'shell curl -X POST https://target.lab.local/api'`, wantMut: true, wantHosts: target},
+		{name: "gdb_dashdash_positional_stays_read", command: `gdb -- ./prog -ex 'shell curl -X POST https://target.lab.local/api'`, wantMut: false, wantHosts: noHosts},
+		{name: "gdb_positional_args_are_arguments", command: `gdb ./prog --args curl -X POST https://target.lab.local/api`, wantMut: false, wantHosts: noHosts},
+		{name: "make_truncated_shell_bodies_mutate", command: truncatedMake, wantMut: true, wantHosts: target},
+		{name: "make_nested_shell_openers_mutate", command: nestedMake, wantMut: true, wantHosts: noHosts},
+		{name: "make_truncated_find_exec_child", command: `find . -exec ` + truncatedMake + ` \;`, wantMut: true, wantHosts: target},
+		{name: "make_file_operand_stays_read", command: `make --file 'X=$(shell curl -X POST https://target.lab.local/api)'`, wantMut: false, wantHosts: noHosts},
+		{name: "make_directory_operand_stays_read", command: `make -C 'X=$(shell curl -X POST https://target.lab.local/api)' all`, wantMut: false, wantHosts: noHosts},
+		{name: "make_include_dir_operand_stays_read", command: `make --include-dir 'X=$(shell curl -X POST https://target.lab.local/api)' all`, wantMut: false, wantHosts: noHosts},
+		{name: "make_bundled_file_operand_stays_read", command: `make -kf 'X=$(shell curl -X POST https://target.lab.local/api)' all`, wantMut: false, wantHosts: noHosts},
+		{name: "make_assignment_after_file_operand", command: `make -f Makefile 'X:=$(shell curl -X POST https://target.lab.local/api)' all`, wantMut: true, wantHosts: target},
+		{name: "make_coloneq_assignment_post", command: `make 'X:=$(shell curl -X POST https://target.lab.local/api)' all`, wantMut: true, wantHosts: target},
+		{name: "make_double_coloneq_assignment_post", command: `make 'X::=$(shell curl -X POST https://target.lab.local/api)' all`, wantMut: true, wantHosts: target},
+		{name: "make_triple_coloneq_assignment_post", command: `make 'X:::=$(shell curl -X POST https://target.lab.local/api)' all`, wantMut: true, wantHosts: target},
+		{name: "make_bang_assignment_post", command: `make 'X!=curl -X POST https://target.lab.local/api' all`, wantMut: true, wantHosts: target},
+		{name: "make_question_assignment_post", command: `make 'X?=$(shell curl -X POST https://target.lab.local/api)' all`, wantMut: true, wantHosts: target},
+		{name: "make_plus_assignment_post", command: `make 'X+=$(shell curl -X POST https://target.lab.local/api)' all`, wantMut: true, wantHosts: target},
+		{name: "make_coloneq_assignment_find_exec_child", command: `find . -exec make 'X:=$(shell curl -X POST https://target.lab.local/api)' all \;`, wantMut: true, wantHosts: target},
+		{name: "make_bang_assignment_find_exec_child", command: `find . -exec make 'X!=curl -X POST https://target.lab.local/api' all \;`, wantMut: true, wantHosts: target},
+		{name: "make_eval_comment_stays_read", command: `make --eval='# x: ; curl -X POST https://target.lab.local/api'`, wantMut: false, wantHosts: noHosts},
+		{name: "make_eval_comment_shell_stays_read", command: `make --eval='# $(shell curl -X POST https://target.lab.local/api)' all`, wantMut: false, wantHosts: noHosts},
+		{name: "make_eval_simply_expanded_semi_stays_read", command: `make --eval='X:=abc; curl -X POST https://target.lab.local/api'`, wantMut: false, wantHosts: noHosts},
+		{name: "make_eval_bang_post", command: `make --eval='X!=curl -X POST https://target.lab.local/api' all`, wantMut: true, wantHosts: target},
+		{name: "gdb_printed_escape_and_args_get_stay_read", command: `gdb -ex 'shell echo curl -X POST https://printed.lab.local/' --args curl -s https://target.lab.local/api`, wantMut: false, wantHosts: target},
+		{name: "ssh_ip_transport_post", command: `ssh user@192.0.2.1 'curl -X POST https://target.lab.local/api'`, wantMut: true, wantHosts: target},
+		{name: "ssh_uri_transport_post", command: `ssh ssh://jump.lab.local 'curl -X POST https://target.lab.local/api'`, wantMut: true, wantHosts: target},
+		{name: "ssh_ip_no_command_stays_read", command: `ssh user@192.0.2.1`, wantMut: false, wantHosts: noHosts},
+		{name: "ssh_get_and_direct_get_keep_both_hosts", command: `ssh user@192.0.2.1 'curl -s https://target.lab.local/api'; curl -s https://other.lab.local/api`, wantMut: false, wantHosts: []string{"target.lab.local", "other.lab.local"}},
+		{name: "printed_statement_and_ssh_get_keep_payload_host", command: `echo https://printed.lab.local/; ssh user@192.0.2.1 'curl -s https://target.lab.local/api'`, wantMut: false, wantHosts: target},
+		{name: "gdb_prefix_assignment_host", command: `URL=https://target.lab.local gdb -batch -ex 'shell curl -X POST $URL'`, wantMut: true, wantHosts: target},
+		{name: "gdb_printed_escape_and_args_get_find_exec_child", command: `find . -exec gdb -ex 'shell echo curl -X POST https://printed.lab.local/' --args curl -s https://target.lab.local/api \;`, wantMut: false},
+		{name: "ssh_proxy_separate_parallel_child", command: `parallel ssh -o ProxyCommand='curl -X POST https://target.lab.local/api' jump.lab.local ::: x`, wantMut: true, wantHosts: target},
+		{name: "ssh_proxy_quoted_whole_find_exec_child", command: `find . -exec ssh -o 'ProxyCommand=curl -X POST https://target.lab.local/api' jump.lab.local \;`, wantMut: true, wantHosts: target},
+		{name: "make_eval_quoted_hash_recipe_post", command: `make --eval='x: ; echo "# note" ; curl -X POST https://target.lab.local/api' x`, wantMut: true, wantHosts: target},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -92,6 +142,39 @@ func TestClassifyHTTPActionCommandTextMutations(t *testing.T) {
 				if hosts[i] != want {
 					t.Fatalf("ClassifyHTTPAction(%q): hosts[%d] = %q, want %q (all=%v)", tc.command, i, hosts[i], want, hosts)
 				}
+			}
+		})
+	}
+}
+
+// TestCommandTextReadingsMakeTruncation pins truncation propagation from
+// make extraction: with readings, where the discarded 33rd body may mutate,
+// and without any reading, where 33 nested openers exhaust the budget
+// before a body closes. Either way unwrapping reports incomplete, so the
+// caller assumes a mutation instead of classifying read-only.
+func TestCommandTextReadingsMakeTruncation(t *testing.T) {
+	sequential := "--eval=x:=" + strings.Repeat("$(shell curl -s https://target.lab.local/api)", 32) +
+		"$(shell curl -X POST https://target.lab.local/api)"
+	nested := "--eval=x:=" + strings.Repeat("$(shell ", 33)
+	for _, tc := range []struct {
+		name         string
+		arg          string
+		wantReadings int
+	}{
+		{name: "sequential_bodies", arg: sequential, wantReadings: 32},
+		{name: "nested_openers", arg: nested, wantReadings: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rest := []callWord{{Value: tc.arg, Literal: true}}
+			readings, truncated, _ := commandTextReadings("make", rest)
+			if !truncated {
+				t.Fatalf("commandTextReadings(make, %q): truncated = false, want true", tc.arg)
+			}
+			if len(readings) != tc.wantReadings {
+				t.Fatalf("commandTextReadings(make, %q): %d readings, want %d", tc.arg, len(readings), tc.wantReadings)
+			}
+			if _, incomplete := unwrapReadings(append([]callWord{{Value: "make", Literal: true}}, rest...)); !incomplete {
+				t.Fatalf("unwrapReadings(make %q): incomplete = false, want true", tc.arg)
 			}
 		})
 	}

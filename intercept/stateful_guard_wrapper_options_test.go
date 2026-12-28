@@ -111,7 +111,13 @@ func TestStatefulGuardWrapperOptions(t *testing.T) {
 			if mutating != tc.wantMut {
 				t.Errorf("ClassifyHTTPAction(%q) mutating = %v, want %v", tc.command, mutating, tc.wantMut)
 			}
-			if len(hosts) != 1 || hosts[0] != "target.lab.local" {
+			// Printed text names no host: it records no baseline
+			// and requires none.
+			if tc.name == "env_split_string_echo" || tc.name == "sudo_echo" {
+				if len(hosts) != 0 {
+					t.Errorf("ClassifyHTTPAction(%q) hosts = %v, want none", tc.command, hosts)
+				}
+			} else if len(hosts) != 1 || hosts[0] != "target.lab.local" {
 				t.Errorf("ClassifyHTTPAction(%q) hosts = %v, want [target.lab.local]", tc.command, hosts)
 			}
 			g := NewStatefulTargetGuard()

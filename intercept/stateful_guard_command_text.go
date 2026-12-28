@@ -16,27 +16,46 @@ import "strings"
 // elsewhere in the guard: an ssh config file, a gdb -x script, a make target
 // whose recipes live in a makefile, and a gdb inferior named by a plain
 // positional argument are not read. Each explicit command is one reading, so
-// a read-only first command does not hide a mutating second one. ok is false
-// when the invocation carries no explicit command, and the program then
-// classifies as itself.
-func commandTextReadings(prog string, rest []callWord) (readings [][]callWord, ok bool) {
+// a read-only first command does not hide a mutating second one. Each reading
+// carries its own command text, so classification and host collection judge
+// that command, not the wrapper statement around it: a printed request in
+// one reading is not charged to another, and the ssh destination is not a
+// host the guard baselines. ok is false when the invocation carries no
+// explicit command, and the program then classifies as itself, with no host
+// of its own. truncated reports that extraction left command text unread, so
+// the caller must assume a mutation even when no reading was produced.
+func commandTextReadings(prog string, rest []callWord) (readings []queuedReading, truncated, ok bool) {
 	var payloads []string
 	switch prog {
 	case "ssh":
 		payloads = sshCommandPayloads(rest)
 	case "gdb":
-		payloads, readings = gdbCommandReadings(rest)
+		var inferior [][]callWord
+		payloads, inferior = gdbCommandReadings(rest)
+		for _, words := range inferior {
+			readings = append(readings, queuedReading{words: words, text: joinRemoteWords(words)})
+		}
 	case "make", "gmake":
-		payloads = makeCommandPayloads(rest)
+		payloads, truncated = makeCommandPayloads(rest)
 	default:
-		return nil, false
+		return nil, false, false
 	}
 	for _, payload := range payloads {
 		if strings.TrimSpace(payload) != "" {
-			readings = append(readings, shellTextReading(payload))
+			readings = append(readings, queuedReading{words: shellTextReading(payload), text: payload})
 		}
 	}
-	return readings, len(readings) > 0
+	return readings, truncated, len(readings) > 0
+}
+
+// isCommandTextProg reports whether prog carries its command as text, so an
+// invocation with no explicit command still has no host of its own.
+func isCommandTextProg(prog string) bool {
+	switch prog {
+	case "ssh", "gdb", "make", "gmake":
+		return true
+	}
+	return false
 }
 
 // shellTextReading is the sh -c reading of one command text. The text runs
@@ -164,9 +183,17 @@ func sshCommandPayloads(rest []callWord) []string {
 				var val string
 				if j+1 < len(flags) {
 					val = flags[j+1:]
-					j = len(flags)
 				} else if i+1 < len(rest) {
-					val, _ = quotedWordText(rest, i+1)
+					// A separate value the child splitter spread
+					// over several words, such as
+					// ProxyCommand='curl -X POST URL', rejoins
+					// the way the attached form does.
+					joined, next := quotedJoinFrom(rest, i+1)
+					val = joined
+					if len(val) >= 2 && (val[0] == '\'' || val[0] == '"') && val[len(val)-1] == val[0] {
+						val = val[1 : len(val)-1]
+					}
+					i = next - 2
 					consumedNext = true
 				}
 				if payload, ok := sshOptionCommandPayload(val); ok {
@@ -223,9 +250,11 @@ func sshOptionCommandPayload(opt string) (string, bool) {
 // options both apply). A -x script file and python or source directives are
 // opaque and stay reads.
 func gdbCommandReadings(rest []callWord) (payloads []string, readings [][]callWord) {
+	seenPositional := false
 	i := 0
 	for i < len(rest) {
 		if !rest[i].Literal {
+			seenPositional = true
 			i++
 			continue
 		}
@@ -235,11 +264,15 @@ func gdbCommandReadings(rest []callWord) (payloads []string, readings [][]callWo
 			tok, i = joined, next-1
 		}
 		if tok == "--" {
-			i++
 			break
 		}
 		if !strings.HasPrefix(tok, "-") || tok == "-" {
-			break
+			// GDB keeps parsing options after the positional
+			// program, so a later -ex still runs. The program
+			// itself stays opaque.
+			seenPositional = true
+			i++
+			continue
 		}
 		opt := strings.TrimPrefix(strings.TrimPrefix(tok, "-"), "-")
 		name, eqVal, hasEq := strings.Cut(opt, "=")
@@ -247,7 +280,9 @@ func gdbCommandReadings(rest []callWord) (payloads []string, readings [][]callWo
 		case "v", "version", "h", "help", "configuration":
 			return nil, nil
 		case "args":
-			if i+1 < len(rest) {
+			// After a positional program, --args names that
+			// program's arguments, not a command of its own.
+			if !seenPositional && i+1 < len(rest) {
 				readings = append(readings, rest[i+1:])
 			}
 			return payloads, readings
@@ -321,23 +356,60 @@ func gdbShellPayloads(expr string) []string {
 // makeCommandPayloads returns the command texts a make invocation runs from
 // its own arguments: $(shell ...) bodies in --eval fragments and in
 // command-line variable assignments, which make expands while reading the
-// makefile, and the recipes an --eval fragment defines. A target name or an
-// option value carrying $(shell ...) is literal text to make and does not
-// run, so only those two shapes are read. Recipes from a makefile stay
-// opaque, as does a plain target.
-func makeCommandPayloads(rest []callWord) []string {
-	var payloads []string
+// makefile, the shell text of a != assignment, and the recipes an --eval
+// fragment defines. A target name or an option operand carrying $(shell ...)
+// is literal text to make and does not run, so only those shapes are read,
+// and option operands are consumed before assignment syntax is checked.
+// Recipes from a makefile stay opaque, as does a plain target. truncated
+// reports that the $(shell ...) extraction budget ran out, so a body make
+// runs was left unread.
+func makeCommandPayloads(rest []callWord) (payloads []string, truncated bool) {
 	remExprs := maxMakeShellExprs
 	remBytes := maxMakeShellBytes
 	addShellBodies := func(text string) {
-		exprs, _ := extractMakeShellExprs(text, remExprs, remBytes)
+		exprs, cut := extractMakeShellExprs(text, remExprs, remBytes)
+		truncated = truncated || cut
 		for _, body := range exprs {
 			remExprs--
 			remBytes -= len(body)
 			payloads = append(payloads, body)
 		}
 	}
+	addAssignment := func(text string) {
+		if value, shell, ok := makeAssignment(text); ok {
+			if shell {
+				payloads = append(payloads, value)
+			} else {
+				addShellBodies(value)
+			}
+		}
+	}
+	addEval := func(fragment string) {
+		// A comment runs nothing: strip it before looking for
+		// $(shell ...) bodies, != assignments or recipes, so
+		// comment text cannot classify as a command.
+		clean := stripMakeComments(fragment)
+		addShellBodies(clean)
+		for line := range strings.SplitSeq(clean, "\n") {
+			if value, shell, ok := makeEvalAssignment(line); ok && shell {
+				payloads = append(payloads, value)
+			}
+		}
+		payloads = append(payloads, makeEvalRecipes(clean)...)
+	}
+	endOpts := false
+	pendingOperand := false
 	for i := 0; i < len(rest); i++ {
+		if pendingOperand {
+			// The operand of -f, -C and their kin is a file or
+			// directory name, even when it spells an assignment.
+			pendingOperand = false
+			if rest[i].Literal && unclosedQuote(rest[i].Value) {
+				_, next := quotedJoinFrom(rest, i)
+				i = next - 1
+			}
+			continue
+		}
 		if !rest[i].Literal {
 			continue
 		}
@@ -346,41 +418,192 @@ func makeCommandPayloads(rest []callWord) []string {
 			// A quoted assignment in a child: rejoin it and read
 			// the assignment make receives.
 			val, next := quotedWordText(rest, i)
-			if hasAssignPrefix(val) {
-				addShellBodies(val)
-			}
+			addAssignment(val)
 			i = next - 1
 			continue
 		}
+		if endOpts {
+			addAssignment(tok)
+			continue
+		}
 		switch {
+		case tok == "--":
+			endOpts = true
 		case tok == "--eval" || tok == "-E":
 			if i+1 < len(rest) {
 				val, next := quotedWordText(rest, i+1)
-				addShellBodies(val)
-				payloads = append(payloads, makeEvalRecipes(val)...)
+				addEval(val)
 				i = next - 1
 			}
 		case strings.HasPrefix(tok, "--eval="):
 			val, next := attachedOptionText(rest, i, len("--eval="))
-			addShellBodies(val)
-			payloads = append(payloads, makeEvalRecipes(val)...)
+			addEval(val)
 			i = next - 1
 		case strings.HasPrefix(tok, "-E") && len(tok) > 2:
 			val, next := attachedOptionText(rest, i, len("-E"))
-			addShellBodies(val)
-			payloads = append(payloads, makeEvalRecipes(val)...)
+			addEval(val)
 			i = next - 1
-		case hasAssignPrefix(tok):
-			addShellBodies(tok)
+		case makeBundledEval(tok) != "":
+			// A bundle such as -kE...: the eval text is what
+			// follows the E, rejoined when the child splitter
+			// spread a quoted value over several words.
+			prefix := len(tok) - len(makeBundledEval(tok))
+			val, next := attachedOptionText(rest, i, prefix)
+			addEval(val)
+			i = next - 1
+		case makeBundledEvalSeparate(tok):
+			if i+1 < len(rest) {
+				val, next := quotedWordText(rest, i+1)
+				addEval(val)
+				i = next - 1
+			}
+		case makeOptionConsumesNext(tok):
+			pendingOperand = true
+		default:
+			addAssignment(tok)
 		}
 	}
-	return payloads
+	return payloads, truncated
+}
+
+// makeOptionConsumesNext reports whether tok is a make option whose operand
+// is the next word: -f/--file/--makefile, -C/--directory,
+// -I/--include-dir, -o/--old-file/--assume-old and
+// -W/--what-if/--new-file/--assume-new. An attached operand (-fFILE,
+// --file=FILE) and the optional operands of -j, -l and -O consume nothing.
+// A bundled short option consumes the next word only when the operand
+// letter is last, as in -kf FILE.
+func makeOptionConsumesNext(tok string) bool {
+	if name, ok := strings.CutPrefix(tok, "--"); ok {
+		if strings.Contains(name, "=") {
+			return false
+		}
+		switch name {
+		case "file", "makefile", "directory", "include-dir",
+			"old-file", "assume-old", "what-if", "new-file", "assume-new":
+			return true
+		}
+		return false
+	}
+	if len(tok) < 2 || tok[0] != '-' {
+		return false
+	}
+	for j := 1; j < len(tok); j++ {
+		if strings.IndexByte("CfIoW", tok[j]) >= 0 {
+			return j == len(tok)-1
+		}
+		if tok[j] == 'E' {
+			return false
+		}
+	}
+	return false
+}
+
+// makeBundledEval returns the eval text attached after the E of a bundled
+// short option such as -kE..., or "" when tok carries none. An operand
+// letter before the E takes the rest of the word as its own operand, so
+// -fE... is a makefile name, not eval text.
+func makeBundledEval(tok string) string {
+	if len(tok) < 3 || tok[0] != '-' || tok[1] == '-' {
+		return ""
+	}
+	for j := 1; j < len(tok); j++ {
+		if strings.IndexByte("CfIoW", tok[j]) >= 0 {
+			return ""
+		}
+		if tok[j] == 'E' {
+			return tok[j+1:]
+		}
+	}
+	return ""
+}
+
+// makeBundledEvalSeparate reports whether tok is a bundle ending in E, such
+// as -kE, whose eval text is the next word.
+func makeBundledEvalSeparate(tok string) bool {
+	if len(tok) < 3 || tok[0] != '-' || tok[1] == '-' || tok[len(tok)-1] != 'E' {
+		return false
+	}
+	return strings.IndexAny(tok[1:len(tok)-1], "CfIoW") < 0
+}
+
+// makeAssignment parses a make variable assignment, returning its value and
+// whether make runs that value as shell text directly (the != operator).
+// The other operators, :=, ::=, :::=, ?=, += and =, expand $(shell ...)
+// bodies in the value, immediately for the simply expanded forms and
+// conservatively for the lazy ones, as the plain = form already did. This
+// is make-specific: the shared hasAssignPrefix knows only NAME= and stays
+// as it is for shell words.
+func makeAssignment(text string) (value string, shell, ok bool) {
+	text = strings.TrimSpace(text)
+	i := 0
+	for i < len(text) {
+		c := text[i]
+		isLetter := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+		isDigit := c >= '0' && c <= '9'
+		if i == 0 && !isLetter {
+			return "", false, false
+		}
+		if !isLetter && !isDigit && c != '-' && c != '.' {
+			break
+		}
+		i++
+	}
+	if i == 0 {
+		return "", false, false
+	}
+	rest := strings.TrimLeft(text[i:], " \t")
+	for _, op := range []string{":::=", "::=", ":=", "!=", "?=", "+=", "="} {
+		if value, found := strings.CutPrefix(rest, op); found {
+			return strings.TrimSpace(value), op == "!=", true
+		}
+	}
+	return "", false, false
+}
+
+// makeEvalAssignment is makeAssignment for one --eval line, where an
+// assignment may carry an export, override or private prefix.
+func makeEvalAssignment(line string) (value string, shell, ok bool) {
+	trimmed := strings.TrimSpace(line)
+	for _, prefix := range []string{"export ", "override ", "private ", "unexport "} {
+		if rest, found := strings.CutPrefix(trimmed, prefix); found {
+			trimmed = strings.TrimSpace(rest)
+			break
+		}
+	}
+	return makeAssignment(trimmed)
+}
+
+// stripMakeComments removes make comments, an unescaped # outside quotes
+// to the end of its line, from an --eval fragment. Make expands no
+// $(shell ...) and defines no recipe inside a comment. A quoted # in a
+// recipe is shell text, and what follows it still runs, so it stays.
+func stripMakeComments(fragment string) string {
+	lines := strings.Split(fragment, "\n")
+	for i, line := range lines {
+		var quote byte
+		for j := 0; j < len(line); j++ {
+			switch {
+			case line[j] == '\\':
+				j++
+			case quote != 0 && line[j] == quote:
+				quote = 0
+			case quote == 0 && (line[j] == '\'' || line[j] == '"'):
+				quote = line[j]
+			case quote == 0 && line[j] == '#':
+				lines[i] = line[:j]
+				j = len(line)
+			}
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 // makeEvalRecipes returns the recipe texts an --eval fragment defines: the
 // command after the semicolon of a rule line, and tab-indented recipe lines.
 // A variable assignment line is not a rule, so a semicolon in its value is
-// literal text and contributes nothing.
+// literal text and contributes nothing, and a comment line defines nothing.
+// The caller strips comments first.
 func makeEvalRecipes(fragment string) []string {
 	var recipes []string
 	for line := range strings.SplitSeq(fragment, "\n") {
@@ -391,16 +614,18 @@ func makeEvalRecipes(fragment string) []string {
 			continue
 		}
 		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if _, _, isAssign := makeEvalAssignment(trimmed); isAssign {
+			continue
+		}
 		semi := strings.IndexByte(trimmed, ';')
 		if semi < 0 {
 			continue
 		}
 		head := trimmed[:semi]
-		colon := strings.IndexByte(head, ':')
-		if colon < 0 {
-			continue
-		}
-		if eq := strings.IndexByte(head, '='); eq >= 0 && eq < colon {
+		if !strings.Contains(head, ":") {
 			continue
 		}
 		if recipe := strings.TrimLeft(strings.TrimSpace(trimmed[semi+1:]), "@-+"); recipe != "" {
