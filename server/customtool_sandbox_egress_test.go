@@ -309,3 +309,54 @@ func TestSandboxPanelToolsBlockRunnerNeverCIDRs(t *testing.T) {
 		t.Fatalf("sandboxCheckBrowserInput denied non-never RFC1918 URL: %v", err)
 	}
 }
+
+// TestSandboxPanelToolsFailClosedUntilRunnerHealthDiscovered verifies that
+// panel tools fail closed while a health-capable runner's initial Health lookup
+// fails, and immediately enforce discovered NeverCIDRs once the runner recovers.
+func TestSandboxPanelToolsFailClosedUntilRunnerHealthDiscovered(t *testing.T) {
+	prev := agent.CurrentSandboxExecutor()
+	t.Cleanup(func() { agent.SetSandboxExecutor(prev) })
+
+	stub := &stubSandboxClient{
+		healthEr: sandbox.ErrRunnerUnavailable,
+	}
+	agent.SetSandboxExecutor(&agent.SandboxExecutor{
+		Mode:   sandbox.ModeRequired,
+		Runner: stub,
+	})
+
+	ctx := sandboxCtx(nil, []string{"172.16.0.0/12"})
+
+	// While initial discovery fails, both runner subnet and normal RFC1918
+	// targets must fail closed in custom HTTP tools and shared browser guards.
+	res := runHTTPSpec(t, ctx, map[string]any{"method": "GET", "url": "http://172.20.0.10/"})
+	if !res.IsError || !strings.Contains(res.Flatten(), "egress denied") {
+		t.Fatalf("runHTTPTool allowed destination before runner discovery: isError=%v text=%q", res.IsError, res.Flatten())
+	}
+	for _, blocked := range []string{"http://172.18.0.5:8789/v1/health", "http://172.20.0.10/"} {
+		in, _ := json.Marshal(map[string]any{"url": blocked})
+		if err := sandboxCheckBrowserInput(ctx, "browser_navigate", in); err == nil {
+			t.Fatalf("sandboxCheckBrowserInput allowed %s before runner discovery", blocked)
+		}
+	}
+
+	// Runner recovers: 172.18.0.5 remains blocked by discovered NeverCIDRs and
+	// 172.20.0.10 is allowed immediately without waiting for backoff.
+	stub.mu.Lock()
+	stub.healthEr = nil
+	stub.health = sandbox.HealthResponse{
+		OK:         true,
+		Docker:     true,
+		NeverCIDRs: []string{"172.18.0.0/16"},
+	}
+	stub.mu.Unlock()
+
+	runnerIn, _ := json.Marshal(map[string]any{"url": "http://172.18.0.5:8789/v1/health"})
+	if err := sandboxCheckBrowserInput(ctx, "browser_navigate", runnerIn); err == nil {
+		t.Fatal("sandboxCheckBrowserInput allowed runner subnet after recovery")
+	}
+	allowedIn, _ := json.Marshal(map[string]any{"url": "http://172.20.0.10/"})
+	if err := sandboxCheckBrowserInput(ctx, "browser_navigate", allowedIn); err != nil {
+		t.Fatalf("sandboxCheckBrowserInput denied 172.20.0.10 after recovery: %v", err)
+	}
+}

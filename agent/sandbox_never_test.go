@@ -434,3 +434,374 @@ func TestSandboxExecutorNeverCIDRsCallerCancelDoesNotAbortSharedDiscovery(t *tes
 		t.Fatalf("Health called %d times, want 1", got)
 	}
 }
+
+type nonHealthStubRunner struct{}
+
+func (r *nonHealthStubRunner) Exec(context.Context, string, sandbox.ExecRequest) (sandbox.ExecResponse, error) {
+	return sandbox.ExecResponse{}, nil
+}
+
+func (r *nonHealthStubRunner) CancelExec(context.Context, string, string) error { return nil }
+
+// TestSandboxEgressPolicyFailsClosedUntilRunnerNeverCIDRsDiscovered verifies
+// that when a health-capable runner fails or times out on initial discovery
+// under RFC1918 scope 172.16.0.0/12, policies fail closed across every check,
+// and immediately recover (without a 5-second lockout) even on policies
+// constructed without an external Reload callback.
+func TestSandboxEgressPolicyFailsClosedUntilRunnerNeverCIDRsDiscovered(t *testing.T) {
+	assertAllBlocked := func(t *testing.T, pol *sandbox.EgressPolicy, ctx context.Context, ips []string) {
+		t.Helper()
+		for _, ip := range ips {
+			addr := netip.MustParseAddr(ip)
+			if _, err := pol.ResolveAndCheck(ctx, ip); err == nil || !errors.Is(err, sandbox.ErrEgressDenied) {
+				t.Errorf("ResolveAndCheck(%q) = %v, want ErrEgressDenied", ip, err)
+			}
+			if err := pol.CheckURL(ctx, "http://"+ip+"/"); err == nil || !errors.Is(err, sandbox.ErrEgressDenied) {
+				t.Errorf("CheckURL(%q) = %v, want ErrEgressDenied", ip, err)
+			}
+			if err := pol.CheckURLPinned(ctx, "http://"+ip+"/", addr); err == nil || !errors.Is(err, sandbox.ErrEgressDenied) {
+				t.Errorf("CheckURLPinned(%q) = %v, want ErrEgressDenied", ip, err)
+			}
+			if pol.HostInScope(ip) {
+				t.Errorf("HostInScope(%q) = true, want false while fail-closed", ip)
+			}
+		}
+		if pol.AllowsDomain("target.lab.internal") {
+			t.Error("AllowsDomain(target.lab.internal) = true, want false while fail-closed")
+		}
+	}
+
+	t.Run("initial Health error fails closed and recovers immediately without external Reload", func(t *testing.T) {
+		prev := CurrentSandboxExecutor()
+		t.Cleanup(func() { SetSandboxExecutor(prev) })
+
+		runner := &healthStubRunner{
+			err: errors.New("runner health unavailable"),
+		}
+		ex := &SandboxExecutor{
+			Mode:   sandbox.ModeRequired,
+			Runner: runner,
+		}
+		SetSandboxExecutor(ex)
+
+		// Static SandboxRunInfo (no RefreshScope/ResolveScope/ResolveDeny).
+		ctx := WithSandboxRunInfo(context.Background(), SandboxRunInfo{
+			TaskID:       "fail-closed-init-err",
+			ScopeDomains: []string{"lab.internal"},
+			ScopeCIDRs:   []string{"172.16.0.0/12"},
+		})
+		pol := SandboxEgressPolicy(ctx)
+
+		// While initial discovery fails, BOTH runner subnet IP and normal
+		// in-scope IP must be denied (fail closed).
+		assertAllBlocked(t, pol, ctx, []string{"172.28.0.9", "172.20.0.10"})
+
+		// Runner recovers immediately: NO 5-second lockout, and the already-
+		// constructed policy (without external Reload) immediately discovers
+		// 172.28.0.0/16, blocks 172.28.0.9, and allows 172.20.0.10.
+		runner.setHealth(sandbox.HealthResponse{
+			OK:         true,
+			Docker:     true,
+			NeverCIDRs: []string{"172.28.0.0/16"},
+		}, nil)
+
+		if _, err := pol.ResolveAndCheck(ctx, "172.28.0.9"); err == nil {
+			t.Fatal("172.28.0.9 allowed after runner recovery")
+		}
+		if err := pol.CheckURL(ctx, "http://172.28.0.9/"); err == nil {
+			t.Fatal("CheckURL(172.28.0.9) allowed after runner recovery")
+		}
+		if err := pol.CheckURLPinned(ctx, "http://172.28.0.9/", netip.MustParseAddr("172.28.0.9")); err == nil {
+			t.Fatal("CheckURLPinned(172.28.0.9) allowed after runner recovery")
+		}
+		if pol.HostInScope("172.28.0.9") {
+			t.Fatal("HostInScope(172.28.0.9) = true after runner recovery")
+		}
+
+		if _, err := pol.ResolveAndCheck(ctx, "172.20.0.10"); err != nil {
+			t.Fatalf("ResolveAndCheck(172.20.0.10) after recovery = %v, want allowed", err)
+		}
+		if err := pol.CheckURL(ctx, "http://172.20.0.10/"); err != nil {
+			t.Fatalf("CheckURL(172.20.0.10) after recovery = %v, want allowed", err)
+		}
+		if err := pol.CheckURLPinned(ctx, "http://172.20.0.10/", netip.MustParseAddr("172.20.0.10")); err != nil {
+			t.Fatalf("CheckURLPinned(172.20.0.10) after recovery = %v, want allowed", err)
+		}
+		if !pol.HostInScope("172.20.0.10") {
+			t.Fatal("HostInScope(172.20.0.10) = false after runner recovery, want true")
+		}
+		if !pol.AllowsDomain("target.lab.internal") {
+			t.Fatal("AllowsDomain(target.lab.internal) = false after runner recovery, want true")
+		}
+	})
+
+	t.Run("initial Health timeout fails closed and recovers immediately", func(t *testing.T) {
+		prev := CurrentSandboxExecutor()
+		t.Cleanup(func() { SetSandboxExecutor(prev) })
+		prevTimeout := sandboxNeverHealthTimeout
+		sandboxNeverHealthTimeout = 30 * time.Millisecond
+		t.Cleanup(func() { sandboxNeverHealthTimeout = prevTimeout })
+
+		gate := make(chan struct{})
+		runner := &healthStubRunner{
+			resp: sandbox.HealthResponse{
+				OK:         true,
+				Docker:     true,
+				NeverCIDRs: []string{"172.28.0.0/16"},
+			},
+			gate: gate,
+		}
+		SetSandboxExecutor(&SandboxExecutor{
+			Mode:   sandbox.ModeRequired,
+			Runner: runner,
+		})
+
+		ctx := WithSandboxRunInfo(context.Background(), SandboxRunInfo{
+			TaskID:     "fail-closed-timeout",
+			ScopeCIDRs: []string{"172.16.0.0/12"},
+		})
+		pol := SandboxEgressPolicy(ctx)
+		if _, err := pol.ResolveAndCheck(ctx, "172.28.0.9"); err == nil {
+			t.Fatal("172.28.0.9 allowed after initial Health timeout")
+		}
+		if _, err := pol.ResolveAndCheck(ctx, "172.20.0.10"); err == nil {
+			t.Fatal("172.20.0.10 allowed after initial Health timeout, want fail-closed")
+		}
+
+		// Unblock gate so Health responds immediately on next check.
+		close(gate)
+		if _, err := pol.ResolveAndCheck(ctx, "172.28.0.9"); err == nil {
+			t.Fatal("172.28.0.9 allowed after Health recovered from timeout")
+		}
+		if _, err := pol.ResolveAndCheck(ctx, "172.20.0.10"); err != nil {
+			t.Fatalf("172.20.0.10 denied after Health recovered from timeout: %v", err)
+		}
+	})
+
+	t.Run("subsequent transient Health error retains last-known-good prefixes", func(t *testing.T) {
+		prev := CurrentSandboxExecutor()
+		t.Cleanup(func() { SetSandboxExecutor(prev) })
+
+		runner := &healthStubRunner{
+			resp: sandbox.HealthResponse{
+				OK:         true,
+				Docker:     true,
+				NeverCIDRs: []string{"172.28.0.0/16"},
+			},
+		}
+		ex := &SandboxExecutor{
+			Mode:   sandbox.ModeRequired,
+			Runner: runner,
+		}
+		SetSandboxExecutor(ex)
+
+		ctx := WithSandboxRunInfo(context.Background(), SandboxRunInfo{
+			TaskID:     "transient-error",
+			ScopeCIDRs: []string{"172.16.0.0/12"},
+		})
+		pol := SandboxEgressPolicy(ctx)
+		if _, err := pol.ResolveAndCheck(ctx, "172.28.0.9"); err == nil {
+			t.Fatal("172.28.0.9 allowed on initial discovery")
+		}
+		if _, err := pol.ResolveAndCheck(ctx, "172.20.0.10"); err != nil {
+			t.Fatalf("172.20.0.10 denied on initial discovery: %v", err)
+		}
+
+		// Expire TTL and make Health fail transiently.
+		ex.neverMu.Lock()
+		ex.neverFetched = time.Now().Add(-2 * sandboxNeverCacheTTL)
+		ex.neverMu.Unlock()
+		runner.setHealth(sandbox.HealthResponse{}, errors.New("transient runner outage"))
+
+		if _, err := pol.ResolveAndCheck(ctx, "172.28.0.9"); err == nil {
+			t.Fatal("last-known-good 172.28.0.0/16 dropped on transient Health error")
+		}
+		if _, err := pol.ResolveAndCheck(ctx, "172.20.0.10"); err != nil {
+			t.Fatalf("172.20.0.10 failed closed despite prior discovery: %v", err)
+		}
+		if pol.HostInScope("172.28.0.9") {
+			t.Fatal("HostInScope(172.28.0.9) = true after transient error")
+		}
+		if !pol.HostInScope("172.20.0.10") {
+			t.Fatal("HostInScope(172.20.0.10) = false after transient error")
+		}
+		// Backoff should prevent hammering Health on immediate repeat checks.
+		callsAfterTransient := runner.healthCalls.Load()
+		if _, err := pol.ResolveAndCheck(ctx, "172.20.0.10"); err != nil {
+			t.Fatalf("repeat check during transient backoff failed: %v", err)
+		}
+		if got := runner.healthCalls.Load(); got != callsAfterTransient {
+			t.Fatalf("Health called %d times during transient backoff, want %d", got, callsAfterTransient)
+		}
+	})
+
+	t.Run("successful Health returning empty NeverCIDRs marks discovered", func(t *testing.T) {
+		prev := CurrentSandboxExecutor()
+		t.Cleanup(func() { SetSandboxExecutor(prev) })
+
+		runner := &healthStubRunner{
+			resp: sandbox.HealthResponse{
+				OK:         true,
+				Docker:     true,
+				NeverCIDRs: []string{},
+			},
+		}
+		SetSandboxExecutor(&SandboxExecutor{
+			Mode:   sandbox.ModeRequired,
+			Runner: runner,
+		})
+
+		ctx := WithSandboxRunInfo(context.Background(), SandboxRunInfo{
+			TaskID:     "empty-never",
+			ScopeCIDRs: []string{"172.16.0.0/12"},
+		})
+		pol := SandboxEgressPolicy(ctx)
+		if _, err := pol.ResolveAndCheck(ctx, "172.20.0.10"); err != nil {
+			t.Fatalf("172.20.0.10 denied after successful empty NeverCIDRs: %v", err)
+		}
+		if err := pol.CheckURL(ctx, "http://172.20.0.10/"); err != nil {
+			t.Fatalf("CheckURL(172.20.0.10) denied after successful empty NeverCIDRs: %v", err)
+		}
+		if !pol.HostInScope("172.20.0.10") {
+			t.Fatal("HostInScope(172.20.0.10) = false after successful empty NeverCIDRs")
+		}
+		// Static hard denies still apply.
+		if _, err := pol.ResolveAndCheck(ctx, "169.254.169.254"); err == nil {
+			t.Fatal("169.254.169.254 allowed after empty NeverCIDRs")
+		}
+	})
+
+	t.Run("no health-capable runner preserves static-only behavior", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			runner SandboxRunner
+		}{
+			{name: "nil runner", runner: nil},
+			{name: "non-health stub runner", runner: &nonHealthStubRunner{}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				prev := CurrentSandboxExecutor()
+				t.Cleanup(func() { SetSandboxExecutor(prev) })
+
+				SetSandboxExecutor(&SandboxExecutor{
+					Mode:   sandbox.ModeRequired,
+					Runner: tc.runner,
+				})
+				ctx := WithSandboxRunInfo(context.Background(), SandboxRunInfo{
+					TaskID:     "static-only",
+					ScopeCIDRs: []string{"172.16.0.0/12"},
+				})
+				pol := SandboxEgressPolicy(ctx)
+				if _, err := pol.ResolveAndCheck(ctx, "172.20.0.10"); err != nil {
+					t.Fatalf("ResolveAndCheck(172.20.0.10) = %v, want allowed", err)
+				}
+				if err := pol.CheckURL(ctx, "http://172.20.0.10/"); err != nil {
+					t.Fatalf("CheckURL(172.20.0.10) = %v, want allowed", err)
+				}
+				if !pol.HostInScope("172.20.0.10") {
+					t.Fatal("HostInScope(172.20.0.10) = false, want true")
+				}
+				if _, err := pol.ResolveAndCheck(ctx, "169.254.169.254"); err == nil {
+					t.Fatal("169.254.169.254 allowed, want denied")
+				}
+			})
+		}
+	})
+
+	t.Run("cancelled first caller fails closed while detached discovery completes for others", func(t *testing.T) {
+		prev := CurrentSandboxExecutor()
+		t.Cleanup(func() { SetSandboxExecutor(prev) })
+
+		gate := make(chan struct{})
+		runner := &healthStubRunner{
+			resp: sandbox.HealthResponse{
+				OK:         true,
+				Docker:     true,
+				NeverCIDRs: []string{"172.28.0.0/16"},
+			},
+			gate: gate,
+		}
+		SetSandboxExecutor(&SandboxExecutor{
+			Mode:   sandbox.ModeRequired,
+			Runner: runner,
+		})
+
+		baseCtx := WithSandboxRunInfo(context.Background(), SandboxRunInfo{
+			TaskID:     "cancel-detached",
+			ScopeCIDRs: []string{"172.16.0.0/12"},
+		})
+
+		ctx1, cancel1 := context.WithCancel(baseCtx)
+		defer cancel1()
+
+		pol1Ch := make(chan *sandbox.EgressPolicy, 1)
+		go func() {
+			pol1Ch <- SandboxEgressPolicy(ctx1)
+		}()
+
+		// Wait until Caller 1 has started the singleflight Health call.
+		deadline := time.Now().Add(2 * time.Second)
+		for runner.healthCalls.Load() == 0 && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond)
+		}
+		if runner.healthCalls.Load() != 1 {
+			t.Fatalf("healthCalls = %d, want 1", runner.healthCalls.Load())
+		}
+
+		// Launch uncancelled Caller 2 joining the in-flight Health probe.
+		pol2Ch := make(chan *sandbox.EgressPolicy, 1)
+		go func() {
+			pol2Ch <- SandboxEgressPolicy(baseCtx)
+		}()
+
+		// Cancel Caller 1 before Health returns: Caller 1 must return promptly
+		// and fail closed without cancelling the detached Health probe.
+		cancel1()
+		var pol1 *sandbox.EgressPolicy
+		select {
+		case pol1 = <-pol1Ch:
+		case <-time.After(500 * time.Millisecond):
+			close(gate)
+			t.Fatal("Caller 1 did not return promptly after cancellation")
+		}
+		for _, ip := range []string{"172.28.0.9", "172.20.0.10"} {
+			if _, err := pol1.ResolveAndCheck(ctx1, ip); err == nil || !errors.Is(err, sandbox.ErrEgressDenied) {
+				t.Errorf("Caller 1 ResolveAndCheck(%q) = %v, want ErrEgressDenied", ip, err)
+			}
+			if err := pol1.CheckURL(ctx1, "http://"+ip+"/"); err == nil || !errors.Is(err, sandbox.ErrEgressDenied) {
+				t.Errorf("Caller 1 CheckURL(%q) = %v, want ErrEgressDenied", ip, err)
+			}
+			if err := pol1.CheckURLPinned(ctx1, "http://"+ip+"/", netip.MustParseAddr(ip)); err == nil || !errors.Is(err, sandbox.ErrEgressDenied) {
+				t.Errorf("Caller 1 CheckURLPinned(%q) = %v, want ErrEgressDenied", ip, err)
+			}
+		}
+
+		// Release gate: detached Health completes for Caller 2 and Caller 3.
+		close(gate)
+		var pol2 *sandbox.EgressPolicy
+		select {
+		case pol2 = <-pol2Ch:
+		case <-time.After(2 * time.Second):
+			t.Fatal("Caller 2 did not receive policy after Health completed")
+		}
+		pol3 := SandboxEgressPolicy(baseCtx)
+
+		for idx, pol := range []*sandbox.EgressPolicy{pol2, pol3} {
+			if _, err := pol.ResolveAndCheck(baseCtx, "172.28.0.9"); err == nil {
+				t.Errorf("Caller %d allowed 172.28.0.9 despite discovered NeverCIDRs", idx+2)
+			}
+			if _, err := pol.ResolveAndCheck(baseCtx, "172.20.0.10"); err != nil {
+				t.Errorf("Caller %d denied 172.20.0.10: %v", idx+2, err)
+			}
+			if pol.HostInScope("172.28.0.9") {
+				t.Errorf("Caller %d HostInScope(172.28.0.9) = true, want false", idx+2)
+			}
+			if !pol.HostInScope("172.20.0.10") {
+				t.Errorf("Caller %d HostInScope(172.20.0.10) = false, want true", idx+2)
+			}
+		}
+		if got := runner.healthCalls.Load(); got != 1 {
+			t.Fatalf("detached singleflight called Health %d times, want 1", got)
+		}
+	})
+}

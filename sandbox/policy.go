@@ -178,6 +178,27 @@ type EgressPolicy struct {
 	// upstream, when set, opens every connection to a target instead of Dialer
 	// (UseUpstreamProxy).
 	upstream *upstreamProxy
+
+	// failClosedErr, when non-nil, causes every policy check to refuse the
+	// destination before allow/scope matching (for example while runner
+	// infrastructure NeverCIDRs have not yet been discovered).
+	failClosedErr error
+}
+
+// SetFailClosed puts the policy into fail-closed mode, refusing every
+// destination with an ErrEgressDenied error carrying reason. Passing an empty
+// reason clears fail-closed mode. When Reload is set, the policy returned by
+// Reload controls whether fail-closed mode remains active.
+func (p *EgressPolicy) SetFailClosed(reason string) {
+	if p == nil {
+		return
+	}
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		p.failClosedErr = nil
+		return
+	}
+	p.failClosedErr = deniedf("%s", reason)
 }
 
 // IsNeverAllowedIP checks the common runner hard denies without resolving a name.
@@ -259,6 +280,16 @@ func ipv4PrefixIsDefaultDeniedOrNever(v4 netip.Prefix) bool {
 
 // HostInScope checks a declaration without DNS. Runtime address checks still apply.
 func (p *EgressPolicy) HostInScope(host string) bool {
+	if p.Reload != nil {
+		current, err := p.current(context.Background())
+		if err != nil {
+			return false
+		}
+		return current.HostInScope(host)
+	}
+	if p.failClosedErr != nil {
+		return false
+	}
 	if addr, err := netip.ParseAddr(host); err == nil {
 		if _, hit := p.deniedAddr(addr); hit {
 			return false
@@ -661,6 +692,9 @@ func denyReason(r DenyRule) string {
 }
 
 func (p *EgressPolicy) domainAllowed(host string) bool {
+	if p.failClosedErr != nil {
+		return false
+	}
 	h := toLowerFast(strings.TrimSuffix(strings.TrimSpace(host), "."))
 	if h == "" {
 		return false
@@ -706,6 +740,9 @@ func (p *EgressPolicy) scopeCovers(h string) bool {
 func (p *EgressPolicy) AllowsDomain(host string) bool {
 	current, err := p.current(context.Background())
 	if err != nil {
+		return false
+	}
+	if current.failClosedErr != nil {
 		return false
 	}
 	if _, hit := current.deniedDomain(host); hit {
@@ -784,6 +821,9 @@ func (p *EgressPolicy) inNever(addr netip.Addr) bool {
 // (such as 0.0.0.0/0 or ::/0) never implicitly open loopback or local host
 // interface addresses.
 func (p *EgressPolicy) ipInScopeCIDR(addr netip.Addr) bool {
+	if p.failClosedErr != nil {
+		return false
+	}
 	if !addr.IsValid() || addr.Zone() != "" {
 		return false
 	}
@@ -988,6 +1028,9 @@ func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.
 		}
 		return current.ResolveAndCheck(ctx, host)
 	}
+	if p.failClosedErr != nil {
+		return netip.Addr{}, p.failClosedErr
+	}
 	h := strings.TrimSpace(host)
 	h = strings.TrimPrefix(strings.TrimSuffix(h, "]"), "[")
 	if h == "" {
@@ -1101,6 +1144,9 @@ func (p *EgressPolicy) checkTarget(ctx context.Context, host string, port int, p
 		}
 		return current.checkTarget(ctx, host, port, protocol)
 	}
+	if p.failClosedErr != nil {
+		return netip.Addr{}, p.failClosedErr
+	}
 	if strings.HasSuffix(protocol, "socks5") {
 		h := strings.TrimSpace(host)
 		h = strings.TrimPrefix(strings.TrimSuffix(h, "]"), "[")
@@ -1198,6 +1244,9 @@ func (p *EgressPolicy) CheckURL(ctx context.Context, rawURL string) error {
 		}
 		return current.CheckURL(ctx, rawURL)
 	}
+	if p.failClosedErr != nil {
+		return p.failClosedErr
+	}
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" {
 		return deniedf("empty URL")
@@ -1277,6 +1326,9 @@ func (p *EgressPolicy) CheckURLPinned(ctx context.Context, rawURL string, pinned
 			return err
 		}
 		return current.CheckURLPinned(ctx, rawURL, pinned)
+	}
+	if p.failClosedErr != nil {
+		return p.failClosedErr
 	}
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" {

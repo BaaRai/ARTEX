@@ -628,3 +628,95 @@ func TestDenyDomainPerLabelIDNAFallback(t *testing.T) {
 		}
 	})
 }
+
+func TestEgressPolicySetFailClosed(t *testing.T) {
+	ctx := context.Background()
+	pol, err := NewEgressPolicy("fail-closed", []string{"app.example"}, []string{"172.16.0.0/12"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol.Resolver = fixedResolver(map[string]string{
+		"app.example": "172.20.0.10",
+	})
+	pol.ADBEndpoints = []netip.AddrPort{netip.MustParseAddrPort("172.20.0.10:5555")}
+	pol.ADBSerial = "emulator-5554"
+
+	pol.SetFailClosed("runner infrastructure never-list unavailable")
+
+	if pol.HostInScope("172.20.0.10") || pol.HostInScope("app.example") {
+		t.Fatal("HostInScope returned true while fail-closed")
+	}
+	if pol.AllowsDomain("app.example") {
+		t.Fatal("AllowsDomain returned true while fail-closed")
+	}
+	for name, check := range map[string]func() error{
+		"ResolveAndCheck IP": func() error {
+			_, err := pol.ResolveAndCheck(ctx, "172.20.0.10")
+			return err
+		},
+		"ResolveAndCheck domain": func() error {
+			_, err := pol.ResolveAndCheck(ctx, "app.example")
+			return err
+		},
+		"Check SOCKS5 ADB": func() error {
+			_, err := pol.Check(ctx, "172.20.0.10", 5555, "socks5")
+			return err
+		},
+		"CheckURL IP": func() error {
+			return pol.CheckURL(ctx, "http://172.20.0.10/")
+		},
+		"CheckURL domain": func() error {
+			return pol.CheckURL(ctx, "http://app.example/")
+		},
+		"CheckURLPinned": func() error {
+			return pol.CheckURLPinned(ctx, "http://172.20.0.10/", netip.MustParseAddr("172.20.0.10"))
+		},
+	} {
+		err := check()
+		if err == nil || !errors.Is(err, ErrEgressDenied) {
+			t.Errorf("%s: err = %v, want ErrEgressDenied", name, err)
+		}
+	}
+
+	// Reload returning a healthy policy clears fail-closed mode across all checks
+	// including HostInScope and AllowsDomain.
+	recovered := false
+	pol.Reload = func(context.Context) (*EgressPolicy, error) {
+		fresh, err := NewEgressPolicy("fail-closed", []string{"app.example"}, []string{"172.16.0.0/12"}, nil)
+		if err != nil {
+			return nil, err
+		}
+		if !recovered {
+			fresh.SetFailClosed("still undiscovered")
+		} else {
+			fresh.Never = []netip.Prefix{netip.MustParsePrefix("172.28.0.0/16")}
+		}
+		return fresh, nil
+	}
+	if pol.HostInScope("172.20.0.10") {
+		t.Fatal("HostInScope allowed IP while Reload still failed closed")
+	}
+	recovered = true
+	if !pol.HostInScope("172.20.0.10") || pol.HostInScope("172.28.0.9") {
+		t.Fatal("HostInScope did not reflect recovered Reload policy")
+	}
+	if !pol.AllowsDomain("app.example") {
+		t.Fatal("AllowsDomain did not reflect recovered Reload policy")
+	}
+	if _, err := pol.ResolveAndCheck(ctx, "172.20.0.10"); err != nil {
+		t.Fatalf("ResolveAndCheck(172.20.0.10) after recovery = %v, want allowed", err)
+	}
+	if _, err := pol.ResolveAndCheck(ctx, "172.28.0.9"); err == nil {
+		t.Fatal("ResolveAndCheck(172.28.0.9) allowed despite recovered Never prefix")
+	}
+
+	// Direct SetFailClosed("") clears fail-closed mode when Reload is nil.
+	pol.Reload = nil
+	pol.SetFailClosed("")
+	if !pol.HostInScope("172.20.0.10") {
+		t.Fatal("HostInScope remained blocked after SetFailClosed(\"\")")
+	}
+	if _, err := pol.ResolveAndCheck(ctx, "172.20.0.10"); err != nil {
+		t.Fatalf("ResolveAndCheck after clearing fail-closed = %v, want allowed", err)
+	}
+}

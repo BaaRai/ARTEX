@@ -40,10 +40,16 @@ type sandboxHealthRunner interface {
 }
 
 const (
-	sandboxNeverCacheTTL      = time.Minute
-	sandboxNeverRetryBackoff  = 5 * time.Second
-	sandboxNeverHealthTimeout = time.Second
+	sandboxNeverCacheTTL     = time.Minute
+	sandboxNeverRetryBackoff = 5 * time.Second
 )
+
+// sandboxNeverHealthTimeout bounds each detached runner Health probe used to
+// discover infrastructure NeverCIDRs. Var so unit tests can exercise timeouts
+// without waiting a full second.
+var sandboxNeverHealthTimeout = time.Second
+
+const sandboxNeverUndiscoveredReason = "runner infrastructure never-list unavailable; failing closed until runner health discovery succeeds"
 
 // SandboxExecutor wires the panel's sandbox mode and runner client into agent tools.
 type SandboxExecutor struct {
@@ -64,12 +70,15 @@ type SandboxExecutor struct {
 	// panel before the first runner health check completes.
 	NeverCIDRs []string
 
-	neverMu       sync.Mutex
-	neverCached   []netip.Prefix
-	neverFetched  time.Time
-	neverHasValue bool
-	neverFetching bool
-	neverWait     chan struct{}
+	neverMu         sync.Mutex
+	neverCached     []netip.Prefix
+	neverFetched    time.Time
+	neverHasValue   bool
+	neverDiscovered bool
+	neverLastFailed bool
+	neverVersion    uint64
+	neverFetching   bool
+	neverWait       chan struct{}
 }
 
 // UpdateNeverCIDRs replaces the cached runner infrastructure hard-deny prefixes
@@ -88,6 +97,9 @@ func (ex *SandboxExecutor) UpdateNeverCIDRs(cidrs []string) {
 	ex.neverCached = parsed
 	ex.neverFetched = time.Now()
 	ex.neverHasValue = true
+	ex.neverDiscovered = true
+	ex.neverLastFailed = false
+	ex.neverVersion++
 	ex.neverMu.Unlock()
 }
 
@@ -95,12 +107,29 @@ func (ex *SandboxExecutor) UpdateNeverCIDRs(cidrs []string) {
 // merged with runner-reported HealthResponse.NeverCIDRs (lazily fetched and
 // cached in required mode).
 func (ex *SandboxExecutor) NeverPrefixes(ctx context.Context) []netip.Prefix {
+	prefixes, _ := ex.neverPrefixesState(ctx)
+	return prefixes
+}
+
+func (ex *SandboxExecutor) hasHealthRunner() bool {
+	if ex == nil || ex.Mode != sandbox.ModeRequired {
+		return false
+	}
+	_, ok := ex.Runner.(sandboxHealthRunner)
+	return ok
+}
+
+// neverPrefixesState returns the effective infrastructure hard-deny prefixes on
+// ex together with whether runner discovery has completed (always true when no
+// health-capable runner is attached or sandbox mode is not required).
+func (ex *SandboxExecutor) neverPrefixesState(ctx context.Context) ([]netip.Prefix, bool) {
 	if ex == nil {
-		return nil
+		return nil, true
 	}
 	var cached []netip.Prefix
+	ready := true
 	if ex.Mode == sandbox.ModeRequired {
-		cached = ex.refreshNeverPrefixes(ctx)
+		cached, ready = ex.refreshNeverPrefixes(ctx)
 	} else {
 		ex.neverMu.Lock()
 		cached = slices.Clone(ex.neverCached)
@@ -110,31 +139,47 @@ func (ex *SandboxExecutor) NeverPrefixes(ctx context.Context) []netip.Prefix {
 	for _, pfx := range cached {
 		out = appendUniquePrefix(out, pfx)
 	}
-	return out
+	return out, ready
 }
 
-func (ex *SandboxExecutor) refreshNeverPrefixes(ctx context.Context) []netip.Prefix {
+func (ex *SandboxExecutor) refreshNeverPrefixes(ctx context.Context) ([]netip.Prefix, bool) {
 	hr, hasHealth := ex.Runner.(sandboxHealthRunner)
-
 	ex.neverMu.Lock()
-	now := time.Now()
-	fresh := false
-	if ex.neverHasValue {
-		fresh = !ex.neverFetched.IsZero() && now.Sub(ex.neverFetched) < sandboxNeverCacheTTL
-	} else {
-		fresh = !ex.neverFetched.IsZero() && now.Sub(ex.neverFetched) < sandboxNeverRetryBackoff
-	}
-	if fresh || !hasHealth || (ctx != nil && ctx.Err() != nil) {
+	if !hasHealth {
 		out := slices.Clone(ex.neverCached)
 		ex.neverMu.Unlock()
-		return out
+		return out, true
 	}
-	wait := ex.neverWait
-	if !ex.neverFetching {
+	now := time.Now()
+	fresh := false
+	if ex.neverDiscovered && !ex.neverFetched.IsZero() {
+		ttl := sandboxNeverRetryBackoff
+		if ex.neverHasValue && !ex.neverLastFailed {
+			ttl = sandboxNeverCacheTTL
+		}
+		fresh = now.Sub(ex.neverFetched) < ttl
+	}
+	if fresh {
+		out := slices.Clone(ex.neverCached)
+		ex.neverMu.Unlock()
+		return out, true
+	}
+	if ctx != nil && ctx.Err() != nil {
+		out := slices.Clone(ex.neverCached)
+		discovered := ex.neverDiscovered
+		ex.neverMu.Unlock()
+		return out, discovered
+	}
+	var wait chan struct{}
+	if ex.neverFetching {
+		wait = ex.neverWait
+	} else {
 		wait = make(chan struct{})
 		ex.neverFetching = true
 		ex.neverWait = wait
-		go ex.fetchNeverPrefixes(hr, wait)
+		startVersion := ex.neverVersion
+		timeout := sandboxNeverHealthTimeout
+		go ex.fetchNeverPrefixes(hr, wait, startVersion, timeout)
 	}
 	ex.neverMu.Unlock()
 
@@ -142,6 +187,11 @@ func (ex *SandboxExecutor) refreshNeverPrefixes(ctx context.Context) []netip.Pre
 		select {
 		case <-wait:
 		case <-ctx.Done():
+			ex.neverMu.Lock()
+			out := slices.Clone(ex.neverCached)
+			discovered := ex.neverDiscovered
+			ex.neverMu.Unlock()
+			return out, discovered
 		}
 	} else {
 		<-wait
@@ -149,34 +199,56 @@ func (ex *SandboxExecutor) refreshNeverPrefixes(ctx context.Context) []netip.Pre
 
 	ex.neverMu.Lock()
 	out := slices.Clone(ex.neverCached)
+	discovered := ex.neverDiscovered
 	ex.neverMu.Unlock()
-	return out
+	return out, discovered
 }
 
-func (ex *SandboxExecutor) fetchNeverPrefixes(hr sandboxHealthRunner, wait chan struct{}) {
-	var parsed []netip.Prefix
+func (ex *SandboxExecutor) fetchNeverPrefixes(hr sandboxHealthRunner, wait chan struct{}, startVersion uint64, timeout time.Duration) {
+	completed := false
 	defer func() {
-		ex.neverMu.Lock()
-		if len(parsed) > 0 {
-			ex.neverCached = parsed
-			ex.neverHasValue = true
+		if !completed {
+			ex.neverMu.Lock()
+			ex.neverFetching = false
+			ex.neverWait = nil
+			ex.neverMu.Unlock()
 		}
-		ex.neverFetched = time.Now()
-		ex.neverFetching = false
-		ex.neverWait = nil
-		ex.neverMu.Unlock()
 		close(wait)
 	}()
 
 	// Detach shared discovery from the initiating caller's cancellation so a
-	// cancelling caller only aborts its own wait and cannot poison the retry
-	// backoff cache or starve concurrent/subsequent callers.
-	hctx, cancel := context.WithTimeout(context.Background(), sandboxNeverHealthTimeout)
+	// cancelling caller only aborts its own wait and cannot starve concurrent
+	// or subsequent callers.
+	hctx, cancel := context.WithTimeout(context.Background(), timeout)
 	h, err := hr.Health(hctx)
 	cancel()
+
+	var parsed []netip.Prefix
 	if err == nil && len(h.NeverCIDRs) > 0 {
 		parsed = parseNeverPrefixes(h.NeverCIDRs)
 	}
+
+	ex.neverMu.Lock()
+	if ex.neverVersion == startVersion {
+		if err == nil {
+			ex.neverDiscovered = true
+			ex.neverLastFailed = false
+			if len(parsed) > 0 {
+				ex.neverCached = parsed
+				ex.neverHasValue = true
+			}
+			ex.neverFetched = time.Now()
+		} else {
+			ex.neverLastFailed = true
+			if ex.neverDiscovered {
+				ex.neverFetched = time.Now()
+			}
+		}
+	}
+	ex.neverFetching = false
+	ex.neverWait = nil
+	completed = true
+	ex.neverMu.Unlock()
 }
 
 var activeSandboxExecutor atomic.Pointer[SandboxExecutor]
@@ -753,23 +825,29 @@ func appendUniquePrefix(dst []netip.Prefix, pfx netip.Prefix) []netip.Prefix {
 	return append(dst, pfx)
 }
 
-func sandboxNeverPrefixes(ctx context.Context, info SandboxRunInfo) []netip.Prefix {
+func sandboxNeverPrefixes(ctx context.Context, info SandboxRunInfo) ([]netip.Prefix, bool) {
 	out := panelCommonNeverPrefixes()
+	ready := true
 	if ex := activeSandboxExecutor.Load(); ex != nil {
-		for _, pfx := range ex.NeverPrefixes(ctx) {
+		prefixes, ok := ex.neverPrefixesState(ctx)
+		if !ok {
+			ready = false
+		}
+		for _, pfx := range prefixes {
 			out = appendUniquePrefix(out, pfx)
 		}
 	}
 	for _, pfx := range parseNeverPrefixes(info.NeverCIDRs) {
 		out = appendUniquePrefix(out, pfx)
 	}
-	return out
+	return out, ready
 }
 
 // SandboxEgressPolicy is the task's sandbox.EgressPolicy for ctx, the one
 // WebFetch enforces in ARTEX_SANDBOX=required mode: the scope domains and CIDRs
 // of the run, or, when they do not parse or the run carries none, a policy that
-// allows nothing.
+// allows nothing. When a health-capable runner is attached in required mode,
+// checks fail closed until runner NeverCIDRs discovery succeeds at least once.
 func SandboxEgressPolicy(ctx context.Context) *sandbox.EgressPolicy {
 	info, _ := SandboxRunInfoFromContext(ctx)
 	pol, err := sandbox.NewEgressPolicy(info.TaskID, info.ScopeDomains, info.ScopeCIDRs, nil)
@@ -781,23 +859,45 @@ func SandboxEgressPolicy(ctx context.Context) *sandbox.EgressPolicy {
 		// rule set is picked up without a new run.
 		pol, _ = sandbox.NewEgressPolicy(info.TaskID, nil, nil, nil)
 	}
-	pol.Never = sandboxNeverPrefixes(ctx, info)
-	if info.RefreshScope != nil || info.ResolveScope != nil || info.ResolveDeny != nil {
-		pol.Reload = func(ctx context.Context) (*sandbox.EgressPolicy, error) {
-			fresh, err := CurrentSandboxRunInfo(context.WithValue(ctx, sandboxCtxKey{}, info))
-			if err != nil {
-				return nil, err
+	never, ready := sandboxNeverPrefixes(ctx, info)
+	pol.Never = never
+	if !ready {
+		pol.SetFailClosed(sandboxNeverUndiscoveredReason)
+	}
+	dynamicScope := info.RefreshScope != nil || info.ResolveScope != nil || info.ResolveDeny != nil
+	ex := activeSandboxExecutor.Load()
+	if dynamicScope || ex.hasHealthRunner() {
+		pol.Reload = func(reloadCtx context.Context) (*sandbox.EgressPolicy, error) {
+			if reloadCtx == nil {
+				reloadCtx = context.Background()
+			}
+			fresh := info
+			if dynamicScope {
+				var err error
+				fresh, err = CurrentSandboxRunInfo(context.WithValue(reloadCtx, sandboxCtxKey{}, info))
+				if err != nil {
+					return nil, err
+				}
 			}
 			current, err := sandbox.NewEgressPolicy(fresh.TaskID, fresh.ScopeDomains, fresh.ScopeCIDRs, nil)
 			if err != nil {
-				return nil, err
+				if dynamicScope {
+					return nil, err
+				}
+				current, _ = sandbox.NewEgressPolicy(fresh.TaskID, nil, nil, nil)
+			} else if err := current.SetDeny(fresh.DenyRules); err != nil {
+				// A refresh must carry the block rules too: without this a policy
+				// rebuilt mid-task would silently drop every block rule it had.
+				if dynamicScope {
+					return nil, fmt.Errorf("refresh deny rules: %w", err)
+				}
+				current, _ = sandbox.NewEgressPolicy(fresh.TaskID, nil, nil, nil)
 			}
-			// A refresh must carry the block rules too: without this a policy
-			// rebuilt mid-task would silently drop every block rule it had.
-			if err := current.SetDeny(fresh.DenyRules); err != nil {
-				return nil, fmt.Errorf("refresh deny rules: %w", err)
+			never, ready := sandboxNeverPrefixes(reloadCtx, fresh)
+			current.Never = never
+			if !ready {
+				current.SetFailClosed(sandboxNeverUndiscoveredReason)
 			}
-			current.Never = sandboxNeverPrefixes(ctx, fresh)
 			return current, nil
 		}
 	}
