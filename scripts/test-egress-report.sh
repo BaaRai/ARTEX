@@ -35,6 +35,19 @@ if [ "${KLOG##*/}" = broken.log ] && [ -z "$probe" ]; then echo "Failed to itera
 EOS
 chmod +x "$tmp/bin/journalctl"
 
+# The real grep, except that with GREP_FAILS set the search for flagged lines
+# prints what it found and then exits 2, as grep does on a read or write error.
+cat > "$tmp/bin/grep" <<EOS
+#!/usr/bin/env bash
+if [ -n "\${GREP_FAILS:-}" ] && [[ "\$*" == *ARTEX-EGRESS* ]]; then
+  "$(command -v grep)" "\$@"
+  echo "grep: write error" >&2
+  exit 2
+fi
+exec "$(command -v grep)" "\$@"
+EOS
+chmod +x "$tmp/bin/grep"
+
 fail=0
 run() {
   code=0
@@ -69,6 +82,10 @@ run missing.log
 expect "unreadable log" 0 'cannot read kernel log' '(none)'
 run broken.log
 expect "a read that fails part way stops the report" 1 'Bad message' '(none)'
+GREP_FAILS=1 run quiet.log
+expect "a failed search stops the report" 1 'grep: write error' '(none)'
+GREP_FAILS=1 run flagged.log
+expect "a failed search with flagged lines stops the report" 1 'grep: write error' 'Resolved names'
 run quiet.log nonsense
 expect "invalid since" 1 'Failed to parse timestamp: nonsense' '(none)'
 run missing.log nonsense
