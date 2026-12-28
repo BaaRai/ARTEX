@@ -9,7 +9,7 @@ ARTEX はセルフホスト型です。サポートされているセットア�
 | 方法 | 必要なもの | 使用するケース |
 | --- | --- | --- |
 | ワンクリックスクリプト | Compose v2 付き Docker、または Go 1.26 と Node 22 | スクリプトに Docker またはローカルビルドを選択させたい場合 |
-| Docker Compose | Docker Engine 24+ または Docker Desktop、Compose v2、buildx | すべての手順を確認・制御したい場合 |
+| Docker Compose | Docker Engine 28+ または Docker Desktop、Compose v2、buildx | すべての手順を確認・制御したい場合 |
 | ビルド済みバイナリまたはソースビルド | Go 1.26、Node 22、既存の PostgreSQL、root で起動する Linux | Docker を実行できない、または単一バイナリを使いたい場合 |
 
 ## 要件
