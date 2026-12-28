@@ -697,7 +697,7 @@ func extractProducerText(st *syntax.Stmt, prog string, args []*syntax.Word, prin
 		var sb strings.Builder
 		valIdx := 0
 		maxIters := max(1, len(operands))
-		for iter := 0; iter < maxIters; iter++ {
+		for range maxIters {
 			if !budget.consumeSteps(1) {
 				break
 			}
@@ -854,7 +854,7 @@ func extractShellFlagPayload(args []*syntax.Word, printer *syntax.Printer, budge
 }
 
 func extractRunnerFlagPayload(prog string, args []*syntax.Word, printer *syntax.Printer, budget *producerBudget) (string, bool) {
-	for i := 0; i < len(args); i++ {
+	for i := range args {
 		cw := callWordOf(args[i])
 		if !cw.Literal {
 			if raw, ok := wordTextBounded(args[i], printer, budget); ok && strings.HasPrefix(raw, "--command=") {
@@ -897,7 +897,7 @@ func extractRunnerFlagPayload(prog string, args []*syntax.Word, printer *syntax.
 	if prog == "sg" {
 		// "sg [-] group command" runs command via /bin/sh -c.
 		pos := 0
-		for i := 0; i < len(args); i++ {
+		for i := range args {
 			cw := callWordOf(args[i])
 			if i == 0 && cw.Literal && cw.Value == "-" {
 				continue
@@ -1525,7 +1525,7 @@ func buildCommandScanContextWithBudget(command string, budget *producerBudget) *
 				}
 			}
 		case prog == "env":
-			for i := 0; i < len(rest); i++ {
+			for i := range rest {
 				if budget.isExhausted() {
 					break
 				}
@@ -1559,7 +1559,7 @@ func buildCommandScanContextWithBudget(command string, budget *producerBudget) *
 				}
 			}
 		case prog == "flock":
-			for i := 0; i < len(rest); i++ {
+			for i := range rest {
 				if budget.isExhausted() {
 					break
 				}

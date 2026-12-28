@@ -2,9 +2,10 @@ package agent
 
 import (
 	"encoding/json"
-	"github.com/Autumn-27/artex/db"
 	"strings"
 	"testing"
+
+	"github.com/Autumn-27/artex/db"
 )
 
 func TestIntentContextSurvivesLargeGraphAndPaginates(t *testing.T) {

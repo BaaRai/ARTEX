@@ -3,7 +3,6 @@ package mcphttp
 import (
 	"crypto/tls"
 	"fmt"
-	"github.com/Autumn-27/artex/internal/managementnet"
 	"net"
 	"net/http"
 	"net/netip"
@@ -12,6 +11,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/Autumn-27/artex/internal/managementnet"
 )
 
 // Remote MCP endpoints are configured by the operator, and persistence tools

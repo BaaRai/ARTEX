@@ -231,12 +231,7 @@ func TestSharedBrowserArgsHardening(t *testing.T) {
 
 func TestSharedBrowserArgsProxyBypassListLoopback(t *testing.T) {
 	has := func(args []string, want string) bool {
-		for _, a := range args {
-			if a == want {
-				return true
-			}
-		}
-		return false
+		return slices.Contains(args, want)
 	}
 	for _, headed := range []bool{false, true} {
 		withProxy := sharedBrowserArgs("/data/browser-profiles/task-7", "http://127.0.0.1:9999", "", "linux", headed)

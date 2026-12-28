@@ -244,7 +244,7 @@ func saveRootChatUpload(root *os.Root, relDir, name string, hdr *multipart.FileH
 	defer src.Close()
 	var out *os.File
 	var finalName string
-	for attempt := 0; attempt < 16; attempt++ {
+	for range 16 {
 		_, finalName, err = uniqueRootUploadPath(uploadsRoot, ".", name)
 		if err != nil {
 			return "", err

@@ -673,7 +673,7 @@ func TestApprovalMessageOversizedWithholdsAllow(t *testing.T) {
 	// Build a resolved IP list large enough to exceed Telegram's 4,000 UTF-16
 	// code-unit limit on its own.
 	manyIPs := make([]string, 0, 160)
-	for i := 0; i < 160; i++ {
+	for i := range 160 {
 		manyIPs = append(manyIPs, "2001:db8:abcd:ef01:2345:6789:0123:"+strconv.FormatInt(int64(0x1000+i), 16))
 	}
 

@@ -633,7 +633,7 @@ func TestHasAmbiguousTopLevelJSONKeysUnicodeFoldingAndLinearTime(t *testing.T) {
 	// Many distinct non-ASCII keys must complete linearly, well under a second.
 	var sb strings.Builder
 	sb.WriteByte('{')
-	for i := 0; i < 4000; i++ {
+	for i := range 4000 {
 		if i > 0 {
 			sb.WriteByte(',')
 		}

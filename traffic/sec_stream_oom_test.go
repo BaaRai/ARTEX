@@ -35,7 +35,7 @@ func TestSSEStreamBudgetStopsUnboundedBuffer(t *testing.T) {
 		fl, _ := w.(http.Flusher)
 		chunk := append([]byte("data: "), bytes.Repeat([]byte("A"), 16*1024)...)
 		chunk = append(chunk, '\n') // single newline: never "\n\n"
-		for i := 0; i < 1024; i++ {
+		for range 1024 {
 			n, err := w.Write(chunk)
 			written.Add(int64(n))
 			if err != nil {
@@ -84,7 +84,7 @@ func TestSSEStreamTotalBudgetStopsInfiniteEvents(t *testing.T) {
 		fl, _ := w.(http.Flusher)
 		ev := append([]byte("data: "), bytes.Repeat([]byte("B"), 4*1024)...)
 		ev = append(ev, '\n', '\n')
-		for i := 0; i < 512; i++ {
+		for range 512 {
 			if _, err := w.Write(ev); err != nil {
 				return
 			}
@@ -202,7 +202,7 @@ func TestWebSocketStreamBudgetClosesOversizedStream(t *testing.T) {
 			}
 			defer c.Close()
 			chunk := bytes.Repeat([]byte("M"), 8*1024)
-			for i := 0; i < 64; i++ {
+			for range 64 {
 				if err := c.WriteMessage(websocket.TextMessage, chunk); err != nil {
 					return
 				}

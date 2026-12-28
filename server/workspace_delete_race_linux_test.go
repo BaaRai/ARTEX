@@ -57,18 +57,16 @@ func TestWsDeleteRenameExchangeRacePreservesDeniedFiles(t *testing.T) {
 	var stop atomic.Bool
 	var swaps atomic.Int64
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		for !stop.Load() {
 			if err := unix.Renameat2(unix.AT_FDCWD, dirPath, unix.AT_FDCWD, linkPath, unix.RENAME_EXCHANGE); err == nil {
 				swaps.Add(1)
 			}
 		}
-	}()
+	})
 
 	targetQuery := "/api/workspace/delete?path=" + url.QueryEscape("tasks/7/main/x/traffic/_ca/mitmproxy-ca.pem")
-	for i := 0; i < 200; i++ {
+	for i := range 200 {
 		if f, err := realCaRoot.OpenFile("mitmproxy-ca.pem", os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644); err == nil {
 			_, _ = f.WriteString("TASK_MIRROR")
 			_ = f.Close()

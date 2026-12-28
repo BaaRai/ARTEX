@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -235,10 +236,8 @@ func IsNeverAllowedPrefix(pfx netip.Prefix) bool {
 	if pfx.Overlaps(managementnet.LocalUseNAT64Prefix) {
 		return true
 	}
-	for _, neverPfx := range neverPrefixes {
-		if pfx.Overlaps(neverPfx) {
-			return true
-		}
+	if slices.ContainsFunc(neverPrefixes, pfx.Overlaps) {
+		return true
 	}
 	if pfx.Overlaps(nat64WKP) {
 		if pfx.Bits() < 96 {

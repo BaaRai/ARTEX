@@ -382,7 +382,7 @@ func TestCheckTargetsBudgetExhaustionFailsClosed(t *testing.T) {
 	// Embedded command depth cap exhaustion must also fail closed instead of
 	// allowing through a pinned raw operand.
 	deepCmd := normalCmd
-	for d := 0; d < maxEmbeddedCmdDepth+1; d++ {
+	for range maxEmbeddedCmdDepth + 1 {
 		deepCmd = fmt.Sprintf("bash -c %q", deepCmd)
 	}
 	g.blocked("embedded depth exceeded", TargetGateUnavailable, g.check("Bash", mustJSON(map[string]string{"command": deepCmd})))

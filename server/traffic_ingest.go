@@ -196,15 +196,15 @@ func headersCarrySessionToken(headers map[string]string, tokens []string) bool {
 			return true
 		}
 		if strings.EqualFold(k, "authorization") || strings.EqualFold(k, "proxy-authorization") {
-			for _, part := range strings.Split(v, ",") {
+			for part := range strings.SplitSeq(v, ",") {
 				if tok := extractIngestBearerToken(part); constantTimeTokenMatch(tok, tokens) {
 					return true
 				}
 			}
 		}
 		if strings.EqualFold(k, "cookie") || strings.EqualFold(k, "set-cookie") {
-			for _, line := range strings.Split(v, "\n") {
-				for _, pair := range strings.Split(line, ";") {
+			for line := range strings.SplitSeq(v, "\n") {
+				for pair := range strings.SplitSeq(line, ";") {
 					if _, val, ok := strings.Cut(pair, "="); ok {
 						cleaned := strings.Trim(strings.TrimSpace(val), "\"")
 						if constantTimeTokenMatch(cleaned, tokens) {

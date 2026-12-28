@@ -130,11 +130,11 @@ func TestTruncateUTF16(t *testing.T) {
 		{"😀", 1, "…"},
 	}
 	for _, c := range cases {
-		if got := truncateUTF16(c.in, c.n); got != c.want {
-			t.Errorf("truncateUTF16(%q, %d) = %q, want %q", c.in, c.n, got, c.want)
+		if got := TruncateUTF16(c.in, c.n); got != c.want {
+			t.Errorf("TruncateUTF16(%q, %d) = %q, want %q", c.in, c.n, got, c.want)
 		}
-		if got := truncateUTF16(c.in, c.n); utf16Len(got) > c.n {
-			t.Errorf("truncateUTF16(%q, %d) is %d units", c.in, c.n, utf16Len(got))
+		if got := TruncateUTF16(c.in, c.n); UTF16Len(got) > c.n {
+			t.Errorf("TruncateUTF16(%q, %d) is %d units", c.in, c.n, UTF16Len(got))
 		}
 	}
 }
@@ -182,7 +182,7 @@ func TestTelegramSendIsPlainTextAndTruncated(t *testing.T) {
 		t.Fatal("replies must be sent as plain text")
 	}
 	text, _ := body["text"].(string)
-	if n := utf16Len(text); n != telegramTextLimit || !strings.HasSuffix(text, "…") {
+	if n := UTF16Len(text); n != telegramTextLimit || !strings.HasSuffix(text, "…") {
 		t.Fatalf("text has %d UTF-16 units, suffix %q", n, text[max(0, len(text)-3):])
 	}
 
@@ -191,7 +191,7 @@ func TestTelegramSendIsPlainTextAndTruncated(t *testing.T) {
 		t.Fatal(err)
 	}
 	text, _ = f.body(t, "sendMessage")["text"].(string)
-	if n := utf16Len(text); n > telegramTextLimit || !strings.HasSuffix(text, "…") {
+	if n := UTF16Len(text); n > telegramTextLimit || !strings.HasSuffix(text, "…") {
 		t.Fatalf("emoji text has %d UTF-16 units, over the limit %d", n, telegramTextLimit)
 	}
 	if body["chat_id"] != "100" {
@@ -353,7 +353,7 @@ func TestTelegramButtonsEditAndCallbacks(t *testing.T) {
 	}
 	b := f.body(t, "answerCallbackQuery")
 	toast, ok := b["text"].(string)
-	if b["callback_query_id"] != "cb-9" || !ok || utf16Len(toast) > telegramToastLimit {
+	if b["callback_query_id"] != "cb-9" || !ok || UTF16Len(toast) > telegramToastLimit {
 		t.Fatalf("answerCallbackQuery body = %v", b)
 	}
 

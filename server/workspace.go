@@ -123,8 +123,8 @@ func openRootRealDir(root *os.Root, relDir string, create bool, perm os.FileMode
 		}
 		return cur, nil
 	}
-	parts := strings.Split(filepath.ToSlash(clean), "/")
-	for _, part := range parts {
+	parts := strings.SplitSeq(filepath.ToSlash(clean), "/")
+	for part := range parts {
 		if part == "" || part == "." {
 			continue
 		}

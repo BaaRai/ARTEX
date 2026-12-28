@@ -229,7 +229,7 @@ func (t telegramTransport) sendMessage(ctx context.Context, cfg map[string]any, 
 	}
 	body := map[string]any{
 		"chat_id": chatID,
-		"text":    truncateUTF16(text, telegramTextLimit),
+		"text":    TruncateUTF16(text, telegramTextLimit),
 		// Plain text on purpose: no parse_mode, so agent output can never be
 		// rejected for a stray markup character or render as a link.
 		"link_preview_options": map[string]any{"is_disabled": true},
@@ -261,7 +261,7 @@ func (t telegramTransport) EditText(ctx context.Context, cfg map[string]any, cha
 	body := map[string]any{
 		"chat_id":              chatID,
 		"message_id":           id,
-		"text":                 truncateUTF16(text, telegramTextLimit),
+		"text":                 TruncateUTF16(text, telegramTextLimit),
 		"link_preview_options": map[string]any{"is_disabled": true},
 	}
 	err = t.call(ctx, cfg, "editMessageText", body, nil)
@@ -274,7 +274,7 @@ func (t telegramTransport) EditText(ctx context.Context, cfg map[string]any, cha
 func (t telegramTransport) AnswerCallback(ctx context.Context, cfg map[string]any, callbackID, text string) error {
 	body := map[string]any{"callback_query_id": callbackID}
 	if text != "" {
-		body["text"] = truncateUTF16(text, telegramToastLimit)
+		body["text"] = TruncateUTF16(text, telegramToastLimit)
 	}
 	return t.call(ctx, cfg, "answerCallbackQuery", body, nil)
 }
@@ -369,26 +369,15 @@ func cfgString(cfg map[string]any, key string) string {
 	return strings.TrimSpace(s)
 }
 
-// TruncateUTF16 cuts s to at most n UTF-16 code units, marking the cut with an
-// ellipsis. The cut never splits a rune.
-func TruncateUTF16(s string, n int) string {
-	return truncateUTF16(s, n)
-}
-
-// UTF16Len returns the length of s in UTF-16 code units.
-func UTF16Len(s string) int {
-	return utf16Len(s)
-}
-
-// truncateUTF16 cuts s to at most n UTF-16 code units, marking the cut.
+// TruncateUTF16 cuts s to at most n UTF-16 code units, marking the cut.
 // Telegram counts the message limit in UTF-16 units, so a character outside
 // the Basic Multilingual Plane (most emoji) counts twice. The cut never
 // splits a character.
-func truncateUTF16(s string, n int) string {
+func TruncateUTF16(s string, n int) string {
 	if n <= 0 {
 		return ""
 	}
-	if utf16Len(s) <= n {
+	if UTF16Len(s) <= n {
 		return s
 	}
 	used := 0
@@ -403,7 +392,8 @@ func truncateUTF16(s string, n int) string {
 	return s
 }
 
-func utf16Len(s string) int {
+// UTF16Len returns the length of s in UTF-16 code units.
+func UTF16Len(s string) int {
 	n := 0
 	for _, r := range s {
 		n += utf16.RuneLen(r)

@@ -1,7 +1,9 @@
 package agent
 
-import "strings"
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // The operator-handoff discipline must stay in the executor agents' default
 // seeds: environmental failures stop the retry loop and become one

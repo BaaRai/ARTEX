@@ -3,10 +3,11 @@ package agent
 import (
 	"context"
 	"errors"
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/norma/llm"
 	"testing"
 	"time"
+
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/norma/llm"
 )
 
 // A provider failure on unchanged input is retried after 30 s, 5 min and

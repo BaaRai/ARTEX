@@ -1,7 +1,9 @@
 package agent
 
-import "strings"
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // The adversarial gate (disprove axes, evidence-cited eliminations, anti-merge,
 // zero-findings-valid) must stay in the executor agents' default seeds, and the
