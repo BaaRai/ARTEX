@@ -263,23 +263,592 @@ func sandboxShellHasCatastrophicRmDepth(text string, evalDepth int) bool {
 	return sandboxShellScanForRm(text, evalDepth, 0, nil)
 }
 
+type compoundHereStrings struct {
+	closePos    int
+	hereStrings []string
+}
+
+type compoundFrameKind uint8
+
+const (
+	compoundParen compoundFrameKind = iota
+	compoundNonSubshellParen
+	compoundBrace
+	compoundIf
+	compoundLoop
+	compoundCase
+)
+
+type compoundFrame struct {
+	kind            compoundFrameKind
+	openPos         int
+	inCaseBody      bool
+	caseInSeen      bool
+	expectForVar    bool
+	expectForInOrDo bool
+}
+
+// indexCompoundHereStrings maps the opening byte offset of compound shell
+// commands (`(...)`, `{ ...; }`, `if ... fi`, `for/while/until/select ... done`,
+// `case ... esac`) to any trailing `<<<` here-strings attached to their closing
+// token, in a single O(N) pass. When text contains no `<<<`, it returns nil
+// immediately without allocating.
+func indexCompoundHereStrings(text string) map[int]compoundHereStrings {
+	if !strings.Contains(text, "<<<") {
+		return nil
+	}
+	var out map[int]compoundHereStrings
+	pos := 0
+	scanCompoundHereStrings(text, &pos, 0, 0, &out)
+	return out
+}
+
+func scanCompoundHereStrings(text string, pos *int, stop byte, depth int, out *map[int]compoundHereStrings) {
+	if depth >= sandboxShellRmLexMaxDepth {
+		return
+	}
+	var stack []compoundFrame
+	atCmdStart := true
+	skipNextWord := false
+	expectFuncName := false
+	afterFuncName := false
+
+	record := func(openPos, closePos int, hs []string) {
+		if len(hs) == 0 {
+			return
+		}
+		if *out == nil {
+			*out = make(map[int]compoundHereStrings)
+		}
+		(*out)[openPos] = compoundHereStrings{
+			closePos:    closePos,
+			hereStrings: hs,
+		}
+	}
+
+	for *pos < len(text) {
+		c := text[*pos]
+		if c == ' ' || c == '\t' {
+			*pos++
+			continue
+		}
+		if c == ')' {
+			if len(stack) > 0 {
+				top := &stack[len(stack)-1]
+				if top.kind == compoundCase && top.caseInSeen && !top.inCaseBody {
+					top.inCaseBody = true
+					atCmdStart = true
+					skipNextWord = false
+					*pos++
+					continue
+				}
+				if top.kind == compoundParen {
+					frame := *top
+					stack = stack[:len(stack)-1]
+					*pos++
+					closePos := *pos
+					hs := scanTrailingHereStrings(text, pos, depth, out)
+					record(frame.openPos, closePos, hs)
+					atCmdStart = false
+					skipNextWord = false
+					continue
+				}
+				if top.kind == compoundNonSubshellParen {
+					stack = stack[:len(stack)-1]
+					*pos++
+					atCmdStart = true
+					continue
+				}
+			}
+			if stop == ')' {
+				*pos++
+				return
+			}
+			*pos++
+			atCmdStart = false
+			continue
+		}
+		switch c {
+		case ';':
+			if len(stack) > 0 {
+				top := &stack[len(stack)-1]
+				if top.kind == compoundCase && top.inCaseBody && *pos+1 < len(text) && (text[*pos+1] == ';' || text[*pos+1] == '&') {
+					next := text[*pos+1]
+					*pos += 2
+					if next == ';' && *pos < len(text) && text[*pos] == '&' {
+						*pos++
+					}
+					top.inCaseBody = false
+					atCmdStart = true
+					skipNextWord = false
+					continue
+				}
+			}
+			*pos++
+			atCmdStart = true
+			skipNextWord = false
+			continue
+		case '\n', '\r', '|':
+			*pos++
+			atCmdStart = true
+			skipNextWord = false
+			continue
+		case '&':
+			if *pos+1 < len(text) && text[*pos+1] == '>' {
+				*pos += 2
+				if *pos < len(text) && text[*pos] == '>' {
+					*pos++
+				}
+				skipNextWord = true
+				continue
+			}
+			*pos++
+			if *pos < len(text) && text[*pos] == '&' {
+				*pos++
+			}
+			atCmdStart = true
+			skipNextWord = false
+			continue
+		case '(':
+			if len(stack) > 0 {
+				top := &stack[len(stack)-1]
+				if top.kind == compoundCase && top.caseInSeen && !top.inCaseBody {
+					*pos++
+					continue
+				}
+			}
+			if atCmdStart {
+				stack = append(stack, compoundFrame{kind: compoundParen, openPos: *pos})
+				*pos++
+				atCmdStart = true
+				skipNextWord = false
+				continue
+			}
+			stack = append(stack, compoundFrame{kind: compoundNonSubshellParen, openPos: *pos})
+			afterFuncName = false
+			*pos++
+			continue
+		case '<', '>':
+			if *pos+1 < len(text) && text[*pos+1] == '(' {
+				*pos += 2
+				scanCompoundHereStrings(text, pos, ')', depth+1, out)
+				atCmdStart = false
+				continue
+			}
+			*pos++
+			if *pos < len(text) {
+				switch text[*pos] {
+				case '<':
+					if c == '<' {
+						*pos++
+						if *pos < len(text) && (text[*pos] == '<' || text[*pos] == '-') {
+							*pos++
+						}
+					}
+				case '>', '&', '|':
+					*pos++
+				}
+			}
+			skipNextWord = true
+			continue
+		}
+
+		wordStart := *pos
+		scanCompoundWord(text, pos, depth, out)
+		if *pos == wordStart {
+			*pos++
+			continue
+		}
+		rawWord := text[wordStart:*pos]
+		if skipNextWord {
+			skipNextWord = false
+			continue
+		}
+		if *pos < len(text) && (text[*pos] == '<' || text[*pos] == '>') && isAllASCIIDigits(rawWord) {
+			continue
+		}
+
+		if expectFuncName {
+			expectFuncName = false
+			afterFuncName = true
+			atCmdStart = false
+			continue
+		}
+		if afterFuncName {
+			afterFuncName = false
+			if rawWord == "{" {
+				stack = append(stack, compoundFrame{kind: compoundBrace, openPos: wordStart})
+				atCmdStart = true
+				continue
+			}
+		}
+
+		if len(stack) > 0 {
+			top := &stack[len(stack)-1]
+			if top.kind == compoundCase {
+				if !top.caseInSeen && rawWord == "in" {
+					top.caseInSeen = true
+					atCmdStart = false
+					continue
+				}
+				if rawWord == "esac" && (atCmdStart || !top.inCaseBody) {
+					frame := *top
+					stack = stack[:len(stack)-1]
+					closePos := *pos
+					hs := scanTrailingHereStrings(text, pos, depth, out)
+					record(frame.openPos, closePos, hs)
+					atCmdStart = false
+					continue
+				}
+			} else if top.kind == compoundLoop {
+				if top.expectForVar {
+					top.expectForVar = false
+					top.expectForInOrDo = true
+					atCmdStart = false
+					continue
+				}
+				if top.expectForInOrDo {
+					top.expectForInOrDo = false
+					if rawWord == "do" {
+						atCmdStart = true
+						continue
+					}
+					atCmdStart = false
+					continue
+				}
+			}
+		}
+
+		if atCmdStart {
+			switch rawWord {
+			case "{":
+				stack = append(stack, compoundFrame{kind: compoundBrace, openPos: wordStart})
+				continue
+			case "if":
+				stack = append(stack, compoundFrame{kind: compoundIf, openPos: wordStart})
+				continue
+			case "while", "until":
+				stack = append(stack, compoundFrame{kind: compoundLoop, openPos: wordStart})
+				continue
+			case "for", "select":
+				stack = append(stack, compoundFrame{kind: compoundLoop, openPos: wordStart, expectForVar: true})
+				atCmdStart = false
+				continue
+			case "case":
+				stack = append(stack, compoundFrame{kind: compoundCase, openPos: wordStart})
+				atCmdStart = false
+				continue
+			case "function":
+				expectFuncName = true
+				atCmdStart = false
+				continue
+			case "!", "then", "elif", "else", "do", "coproc", "time":
+				continue
+			case "}":
+				if len(stack) > 0 && stack[len(stack)-1].kind == compoundBrace {
+					frame := stack[len(stack)-1]
+					stack = stack[:len(stack)-1]
+					closePos := *pos
+					hs := scanTrailingHereStrings(text, pos, depth, out)
+					record(frame.openPos, closePos, hs)
+				}
+				atCmdStart = false
+				continue
+			case "fi":
+				if len(stack) > 0 && stack[len(stack)-1].kind == compoundIf {
+					frame := stack[len(stack)-1]
+					stack = stack[:len(stack)-1]
+					closePos := *pos
+					hs := scanTrailingHereStrings(text, pos, depth, out)
+					record(frame.openPos, closePos, hs)
+				}
+				atCmdStart = false
+				continue
+			case "done":
+				if len(stack) > 0 && stack[len(stack)-1].kind == compoundLoop {
+					frame := stack[len(stack)-1]
+					stack = stack[:len(stack)-1]
+					closePos := *pos
+					hs := scanTrailingHereStrings(text, pos, depth, out)
+					record(frame.openPos, closePos, hs)
+				}
+				atCmdStart = false
+				continue
+			}
+			atCmdStart = false
+		}
+	}
+}
+
+func scanTrailingHereStrings(text string, pos *int, depth int, out *map[int]compoundHereStrings) []string {
+	var hs []string
+	for {
+		saved := *pos
+		for *pos < len(text) && (text[*pos] == ' ' || text[*pos] == '\t') {
+			*pos++
+		}
+		if *pos >= len(text) {
+			return hs
+		}
+		fdEnd := *pos
+		for fdEnd < len(text) && text[fdEnd] >= '0' && text[fdEnd] <= '9' {
+			fdEnd++
+		}
+		redirStart := *pos
+		if fdEnd > *pos && fdEnd < len(text) && (text[fdEnd] == '<' || text[fdEnd] == '>') {
+			redirStart = fdEnd
+		}
+		c := text[redirStart]
+		isHereString := false
+		if c == '&' && redirStart == *pos && redirStart+1 < len(text) && text[redirStart+1] == '>' {
+			*pos = redirStart + 2
+			if *pos < len(text) && text[*pos] == '>' {
+				*pos++
+			}
+		} else if c == '<' || c == '>' {
+			if redirStart+1 < len(text) && text[redirStart+1] == '(' {
+				*pos = saved
+				return hs
+			}
+			*pos = redirStart + 1
+			if *pos < len(text) {
+				switch text[*pos] {
+				case '<':
+					if c == '<' {
+						*pos++
+						if *pos < len(text) && (text[*pos] == '<' || text[*pos] == '-') {
+							if text[*pos] == '<' {
+								isHereString = true
+							}
+							*pos++
+						}
+					}
+				case '>', '&', '|':
+					*pos++
+				}
+			}
+		} else {
+			*pos = saved
+			return hs
+		}
+		for *pos < len(text) && (text[*pos] == ' ' || text[*pos] == '\t') {
+			*pos++
+		}
+		wordStart := *pos
+		scanCompoundWord(text, pos, depth, out)
+		if *pos == wordStart {
+			if *pos+1 < len(text) && (text[*pos] == '<' || text[*pos] == '>') && text[*pos+1] == '(' {
+				*pos += 2
+				scanCompoundHereStrings(text, pos, ')', depth+1, out)
+				continue
+			}
+			return hs
+		}
+		if isHereString {
+			hs = append(hs, text[wordStart:*pos])
+		}
+	}
+}
+
+func scanCompoundWord(text string, pos *int, depth int, out *map[int]compoundHereStrings) {
+	prevExtglobPrefix := false
+	for *pos < len(text) {
+		ch := text[*pos]
+		if ch == ' ' || ch == '\t' || ch == ';' || ch == '&' || ch == '|' ||
+			ch == '\n' || ch == '\r' || ch == '<' || ch == '>' || ch == ')' {
+			break
+		}
+		if ch == '(' {
+			if prevExtglobPrefix {
+				scanCompoundDelimited(text, pos, '(', ')', false, depth+1, out)
+				prevExtglobPrefix = false
+				continue
+			}
+			break
+		}
+		prevExtglobPrefix = false
+		if ch == '?' || ch == '*' || ch == '+' || ch == '@' || ch == '!' {
+			prevExtglobPrefix = true
+			*pos++
+			continue
+		}
+		if scanCompoundWordQuoteOrSubst(text, pos, false, depth, out) {
+			continue
+		}
+		*pos++
+	}
+}
+
+func scanCompoundWordQuoteOrSubst(text string, pos *int, inDoubleQuote bool, depth int, out *map[int]compoundHereStrings) bool {
+	switch text[*pos] {
+	case '\\':
+		*pos++
+		if *pos < len(text) {
+			if text[*pos] == '\r' && *pos+1 < len(text) && text[*pos+1] == '\n' {
+				*pos += 2
+			} else {
+				*pos++
+			}
+		}
+		return true
+	case '\'':
+		if inDoubleQuote {
+			return false
+		}
+		*pos++
+		for *pos < len(text) && text[*pos] != '\'' {
+			*pos++
+		}
+		if *pos < len(text) {
+			*pos++
+		}
+		return true
+	case '"':
+		scanCompoundDoubleQuoted(text, pos, depth+1, out)
+		return true
+	case '`':
+		*pos++
+		for *pos < len(text) {
+			if text[*pos] == '\\' && *pos+1 < len(text) {
+				*pos += 2
+				continue
+			}
+			if text[*pos] == '`' {
+				*pos++
+				break
+			}
+			*pos++
+		}
+		return true
+	case '$':
+		if *pos+1 >= len(text) {
+			return false
+		}
+		switch text[*pos+1] {
+		case '\'':
+			if inDoubleQuote {
+				return false
+			}
+			*pos += 2
+			for *pos < len(text) {
+				if text[*pos] == '\\' && *pos+1 < len(text) {
+					*pos += 2
+					continue
+				}
+				if text[*pos] == '\'' {
+					*pos++
+					break
+				}
+				*pos++
+			}
+			return true
+		case '"':
+			if inDoubleQuote {
+				return false
+			}
+			*pos++
+			scanCompoundDoubleQuoted(text, pos, depth+1, out)
+			return true
+		case '(':
+			*pos += 2
+			scanCompoundHereStrings(text, pos, ')', depth+1, out)
+			return true
+		case '{':
+			*pos += 2
+			scanCompoundDelimited(text, pos, '{', '}', inDoubleQuote, depth+1, out)
+			return true
+		}
+	}
+	return false
+}
+
+func scanCompoundDelimited(text string, pos *int, openCh, closeCh byte, inDoubleQuote bool, depth int, out *map[int]compoundHereStrings) {
+	if depth >= sandboxShellRmLexMaxDepth {
+		return
+	}
+	if openCh == '(' {
+		*pos++
+	}
+	d := 1
+	for *pos < len(text) && d > 0 {
+		ch := text[*pos]
+		if ch == closeCh {
+			d--
+			*pos++
+			continue
+		}
+		if ch == openCh && openCh == '(' {
+			d++
+			*pos++
+			continue
+		}
+		if scanCompoundWordQuoteOrSubst(text, pos, inDoubleQuote, depth, out) {
+			continue
+		}
+		*pos++
+	}
+}
+
+func scanCompoundDoubleQuoted(text string, pos *int, depth int, out *map[int]compoundHereStrings) {
+	if depth >= sandboxShellRmLexMaxDepth {
+		return
+	}
+	*pos++
+	for *pos < len(text) {
+		if text[*pos] == '"' {
+			*pos++
+			return
+		}
+		if scanCompoundWordQuoteOrSubst(text, pos, true, depth, out) {
+			continue
+		}
+		*pos++
+	}
+}
+
 func sandboxShellScanForRm(text string, evalDepth, lexDepth int, inheritedHereStrings []string) bool {
 	if text == "" {
 		return false
 	}
+	compoundHS := indexCompoundHereStrings(text)
 	pos := 0
-	return scanShellCommandsForRm(text, &pos, 0, evalDepth, lexDepth, inheritedHereStrings)
+	return scanShellCommandsForRm(text, &pos, 0, evalDepth, lexDepth, inheritedHereStrings, compoundHS)
 }
 
 // scanShellCommandsForRm scans simple shell commands in a single O(N) pass,
 // advancing *pos monotonically. When stop is ')', it returns at the matching
 // closing parenthesis of a command/process substitution.
-func scanShellCommandsForRm(text string, pos *int, stop byte, evalDepth, lexDepth int, inheritedHereStrings []string) bool {
+func scanShellCommandsForRm(text string, pos *int, stop byte, evalDepth, lexDepth int, inheritedHereStrings []string, compoundHS map[int]compoundHereStrings) bool {
 	var words []string
 	var hereStrings []string
+	var activeCompound []compoundHereStrings
+	cachedScopeHS := inheritedHereStrings
+	scopeDirty := false
 	skipNextWord := false
 	nextWordIsHereString := false
 	parenDepth := 0
+
+	scopeHS := func() []string {
+		if !scopeDirty {
+			return cachedScopeHS
+		}
+		scopeDirty = false
+		if len(activeCompound) == 0 {
+			cachedScopeHS = inheritedHereStrings
+			return cachedScopeHS
+		}
+		total := len(inheritedHereStrings)
+		for _, ac := range activeCompound {
+			total += len(ac.hereStrings)
+		}
+		out := make([]string, 0, total)
+		out = append(out, inheritedHereStrings...)
+		for _, ac := range activeCompound {
+			out = append(out, ac.hereStrings...)
+		}
+		cachedScopeHS = out
+		return cachedScopeHS
+	}
 
 	flush := func() bool {
 		if len(words) == 0 {
@@ -288,14 +857,15 @@ func scanShellCommandsForRm(text string, pos *int, stop byte, evalDepth, lexDept
 			nextWordIsHereString = false
 			return false
 		}
+		scope := scopeHS()
 		effectiveHS := hereStrings
-		if len(inheritedHereStrings) > 0 {
+		if len(scope) > 0 {
 			if len(hereStrings) == 0 {
-				effectiveHS = inheritedHereStrings
+				effectiveHS = scope
 			} else {
-				effectiveHS = make([]string, 0, len(hereStrings)+len(inheritedHereStrings))
+				effectiveHS = make([]string, 0, len(hereStrings)+len(scope))
 				effectiveHS = append(effectiveHS, hereStrings...)
-				effectiveHS = append(effectiveHS, inheritedHereStrings...)
+				effectiveHS = append(effectiveHS, scope...)
 			}
 		}
 		hit := evalShellSimpleCommandForRm(words, effectiveHS, evalDepth, lexDepth)
@@ -307,6 +877,10 @@ func scanShellCommandsForRm(text string, pos *int, stop byte, evalDepth, lexDept
 	}
 
 	for *pos < len(text) {
+		for len(activeCompound) > 0 && *pos >= activeCompound[len(activeCompound)-1].closePos {
+			activeCompound = activeCompound[:len(activeCompound)-1]
+			scopeDirty = true
+		}
 		c := text[*pos]
 		if c == ' ' || c == '\t' {
 			*pos++
@@ -350,8 +924,13 @@ func scanShellCommandsForRm(text string, pos *int, stop byte, evalDepth, lexDept
 			}
 			continue
 		case '(':
+			openPos := *pos
 			if flush() {
 				return true
+			}
+			if ch, ok := compoundHS[openPos]; ok {
+				activeCompound = append(activeCompound, ch)
+				scopeDirty = true
 			}
 			if stop == ')' {
 				parenDepth++
@@ -370,7 +949,7 @@ func scanShellCommandsForRm(text string, pos *int, stop byte, evalDepth, lexDept
 				if lexDepth >= sandboxShellRmLexMaxDepth {
 					return true
 				}
-				if scanShellCommandsForRm(text, pos, ')', evalDepth, lexDepth+1, nil) {
+				if scanShellCommandsForRm(text, pos, ')', evalDepth, lexDepth+1, scopeHS(), compoundHS) {
 					return true
 				}
 				continue
@@ -401,6 +980,7 @@ func scanShellCommandsForRm(text string, pos *int, stop byte, evalDepth, lexDept
 		// Scan a single shell word while recursively inspecting embedded
 		// command substitutions $(...) and `...`.
 		wordStart := *pos
+		wordInherited := scopeHS()
 		prevExtglobPrefix := false
 		for *pos < len(text) {
 			ch := text[*pos]
@@ -413,7 +993,7 @@ func scanShellCommandsForRm(text string, pos *int, stop byte, evalDepth, lexDept
 					if lexDepth >= sandboxShellRmLexMaxDepth {
 						return true
 					}
-					if scanShellDelimitedForRm(text, pos, '(', ')', false, evalDepth, lexDepth+1) {
+					if scanShellDelimitedForRm(text, pos, '(', ')', false, evalDepth, lexDepth+1, wordInherited, compoundHS) {
 						return true
 					}
 					prevExtglobPrefix = false
@@ -427,7 +1007,7 @@ func scanShellCommandsForRm(text string, pos *int, stop byte, evalDepth, lexDept
 				*pos++
 				continue
 			}
-			if hit, consumed := scanShellWordQuoteOrSubst(text, pos, false, evalDepth, lexDepth); hit {
+			if hit, consumed := scanShellWordQuoteOrSubst(text, pos, false, evalDepth, lexDepth, wordInherited, compoundHS); hit {
 				return true
 			} else if consumed {
 				continue
@@ -453,6 +1033,10 @@ func scanShellCommandsForRm(text string, pos *int, stop byte, evalDepth, lexDept
 		if *pos < len(text) && (text[*pos] == '<' || text[*pos] == '>') && isAllASCIIDigits(rawWord) {
 			continue
 		}
+		if ch, ok := compoundHS[wordStart]; ok {
+			activeCompound = append(activeCompound, ch)
+			scopeDirty = true
+		}
 		words = append(words, rawWord)
 	}
 	return flush()
@@ -461,7 +1045,7 @@ func scanShellCommandsForRm(text string, pos *int, stop byte, evalDepth, lexDept
 // scanShellWordQuoteOrSubst advances *pos past one quoted segment, escape, or
 // substitution starting at text[*pos], returning hit=true if any nested command
 // substitution contains a catastrophic `rm`.
-func scanShellWordQuoteOrSubst(text string, pos *int, inDoubleQuote bool, evalDepth, lexDepth int) (hit bool, consumed bool) {
+func scanShellWordQuoteOrSubst(text string, pos *int, inDoubleQuote bool, evalDepth, lexDepth int, inheritedHereStrings []string, compoundHS map[int]compoundHereStrings) (hit bool, consumed bool) {
 	switch text[*pos] {
 	case '\\':
 		*pos++
@@ -489,9 +1073,9 @@ func scanShellWordQuoteOrSubst(text string, pos *int, inDoubleQuote bool, evalDe
 		if lexDepth >= sandboxShellRmLexMaxDepth {
 			return true, true
 		}
-		return scanShellDoubleQuotedForRm(text, pos, evalDepth, lexDepth+1), true
+		return scanShellDoubleQuotedForRm(text, pos, evalDepth, lexDepth+1, inheritedHereStrings, compoundHS), true
 	case '`':
-		return scanShellBacktickForRm(text, pos, inDoubleQuote, evalDepth, lexDepth+1), true
+		return scanShellBacktickForRm(text, pos, inDoubleQuote, evalDepth, lexDepth+1, inheritedHereStrings), true
 	case '$':
 		if *pos+1 >= len(text) {
 			return false, false
@@ -522,19 +1106,19 @@ func scanShellWordQuoteOrSubst(text string, pos *int, inDoubleQuote bool, evalDe
 			if lexDepth >= sandboxShellRmLexMaxDepth {
 				return true, true
 			}
-			return scanShellDoubleQuotedForRm(text, pos, evalDepth, lexDepth+1), true
+			return scanShellDoubleQuotedForRm(text, pos, evalDepth, lexDepth+1, inheritedHereStrings, compoundHS), true
 		case '(':
 			*pos += 2
 			if lexDepth >= sandboxShellRmLexMaxDepth {
 				return true, true
 			}
-			return scanShellCommandsForRm(text, pos, ')', evalDepth, lexDepth+1, nil), true
+			return scanShellCommandsForRm(text, pos, ')', evalDepth, lexDepth+1, inheritedHereStrings, compoundHS), true
 		case '{':
 			*pos += 2
 			if lexDepth >= sandboxShellRmLexMaxDepth {
 				return true, true
 			}
-			return scanShellDelimitedForRm(text, pos, '{', '}', inDoubleQuote, evalDepth, lexDepth+1), true
+			return scanShellDelimitedForRm(text, pos, '{', '}', inDoubleQuote, evalDepth, lexDepth+1, inheritedHereStrings, compoundHS), true
 		}
 	}
 	return false, false
@@ -542,7 +1126,7 @@ func scanShellWordQuoteOrSubst(text string, pos *int, inDoubleQuote bool, evalDe
 
 // scanShellDelimitedForRm scans a balanced openCh/closeCh group (extglob `(...)`
 // or parameter expansion `${...}`) while inspecting nested command substitutions.
-func scanShellDelimitedForRm(text string, pos *int, openCh, closeCh byte, inDoubleQuote bool, evalDepth, lexDepth int) bool {
+func scanShellDelimitedForRm(text string, pos *int, openCh, closeCh byte, inDoubleQuote bool, evalDepth, lexDepth int, inheritedHereStrings []string, compoundHS map[int]compoundHereStrings) bool {
 	if openCh == '(' {
 		*pos++ // skip opening '('
 	}
@@ -559,7 +1143,7 @@ func scanShellDelimitedForRm(text string, pos *int, openCh, closeCh byte, inDoub
 			*pos++
 			continue
 		}
-		if hit, consumed := scanShellWordQuoteOrSubst(text, pos, inDoubleQuote, evalDepth, lexDepth); hit {
+		if hit, consumed := scanShellWordQuoteOrSubst(text, pos, inDoubleQuote, evalDepth, lexDepth, inheritedHereStrings, compoundHS); hit {
 			return true
 		} else if consumed {
 			continue
@@ -569,14 +1153,14 @@ func scanShellDelimitedForRm(text string, pos *int, openCh, closeCh byte, inDoub
 	return false
 }
 
-func scanShellDoubleQuotedForRm(text string, pos *int, evalDepth, lexDepth int) bool {
+func scanShellDoubleQuotedForRm(text string, pos *int, evalDepth, lexDepth int, inheritedHereStrings []string, compoundHS map[int]compoundHereStrings) bool {
 	*pos++ // skip opening '"'
 	for *pos < len(text) {
 		if text[*pos] == '"' {
 			*pos++
 			return false
 		}
-		if hit, consumed := scanShellWordQuoteOrSubst(text, pos, true, evalDepth, lexDepth); hit {
+		if hit, consumed := scanShellWordQuoteOrSubst(text, pos, true, evalDepth, lexDepth, inheritedHereStrings, compoundHS); hit {
 			return true
 		} else if consumed {
 			continue
@@ -586,7 +1170,7 @@ func scanShellDoubleQuotedForRm(text string, pos *int, evalDepth, lexDepth int) 
 	return false
 }
 
-func scanShellBacktickForRm(text string, pos *int, inDoubleQuote bool, evalDepth, lexDepth int) bool {
+func scanShellBacktickForRm(text string, pos *int, inDoubleQuote bool, evalDepth, lexDepth int, inheritedHereStrings []string) bool {
 	if lexDepth >= sandboxShellRmLexMaxDepth || evalDepth >= sandboxShellRmEvalMaxDepth {
 		return true
 	}
@@ -631,8 +1215,7 @@ func scanShellBacktickForRm(text string, pos *int, inDoubleQuote bool, evalDepth
 	if hasEsc {
 		body = b.String()
 	}
-	subPos := 0
-	return scanShellCommandsForRm(body, &subPos, 0, evalDepth+1, lexDepth+1, nil)
+	return sandboxShellScanForRm(body, evalDepth+1, lexDepth+1, inheritedHereStrings)
 }
 
 func isAllASCIIDigits(s string) bool {
@@ -670,8 +1253,39 @@ func isShellEnvAssignment(raw string) bool {
 	return true
 }
 
+func evalHereStringsForRm(hereStrings []string, evalDepth, lexDepth int) bool {
+	for _, rawHS := range hereStrings {
+		if evalDepth >= sandboxShellRmEvalMaxDepth {
+			return true
+		}
+		if sandboxShellScanForRm(unquoteShellWord(rawHS), evalDepth+1, lexDepth, nil) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasDoubleDashCommand(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		if unquoteShellWord(args[i]) == "--" {
+			return i+1 < len(args)
+		}
+	}
+	return false
+}
+
 func evalShellSimpleCommandForRm(words, hereStrings []string, evalDepth, lexDepth int) bool {
 	for i := 0; i < len(words); {
+		switch words[i] {
+		case "for", "select":
+			if i+2 < len(words) && words[i+2] == "do" {
+				i += 3
+				continue
+			}
+			return false
+		case "case", "fi", "done", "esac":
+			return false
+		}
 		w := unquoteShellWord(words[i])
 		switch w {
 		case "{", "}", "!", "if", "then", "elif", "else", "do", "while", "until", "coproc":
@@ -685,7 +1299,8 @@ func evalShellSimpleCommandForRm(words, hereStrings []string, evalDepth, lexDept
 		if w == "" || strings.HasSuffix(w, "/") {
 			return false
 		}
-		switch path.Base(path.Clean(w)) {
+		base := path.Base(path.Clean(w))
+		switch base {
 		case "rm":
 			return hasCatastrophicRmArgs(words[i+1:])
 		case "eval":
@@ -714,12 +1329,16 @@ func evalShellSimpleCommandForRm(words, hereStrings []string, evalDepth, lexDept
 				}
 				return sandboxShellScanForRm(script, evalDepth+1, lexDepth, hereStrings)
 			}
-			for _, rawHS := range hereStrings {
-				if evalDepth >= sandboxShellRmEvalMaxDepth {
-					return true
+			return evalHereStringsForRm(hereStrings, evalDepth, lexDepth)
+		case "source", ".":
+			if len(hereStrings) > 0 && i+1 < len(words) {
+				target := unquoteShellWord(words[i+1])
+				if target == "--" && i+2 < len(words) {
+					target = unquoteShellWord(words[i+2])
 				}
-				if sandboxShellScanForRm(unquoteShellWord(rawHS), evalDepth+1, lexDepth, nil) {
-					return true
+				switch path.Clean(target) {
+				case "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0":
+					return evalHereStringsForRm(hereStrings, evalDepth, lexDepth)
 				}
 			}
 			return false
@@ -764,17 +1383,21 @@ func evalShellSimpleCommandForRm(words, hereStrings []string, evalDepth, lexDept
 		case "xargs":
 			i = unwrapShellWrapperFlags(words, i+1, shellXargsFlagsWithArg)
 		case "find":
-			return evalFindExecForRm(words[i+1:], evalDepth, lexDepth)
+			return evalFindExecForRm(words[i+1:], hereStrings, evalDepth, lexDepth)
 		case "su", "runuser", "script":
 			if script, ok := extractCommandFlagScript(words[i+1:]); ok {
 				if evalDepth >= sandboxShellRmEvalMaxDepth {
 					return true
 				}
-				if sandboxShellScanForRm(script, evalDepth+1, lexDepth, hereStrings) {
-					return true
-				}
+				return sandboxShellScanForRm(script, evalDepth+1, lexDepth, hereStrings)
 			}
-			return evalTrailingLauncherArgsForRm(words[i+1:], evalDepth, lexDepth)
+			if evalTrailingLauncherArgsForRm(words[i+1:], hereStrings, evalDepth, lexDepth) {
+				return true
+			}
+			if len(hereStrings) > 0 && (base != "runuser" || !hasDoubleDashCommand(words[i+1:])) {
+				return evalHereStringsForRm(hereStrings, evalDepth, lexDepth)
+			}
+			return false
 		case "watch":
 			next := unwrapShellWrapperFlags(words, i+1, shellWatchFlagsWithArg)
 			if next >= len(words) {
@@ -796,8 +1419,11 @@ func evalShellSimpleCommandForRm(words, hereStrings []string, evalDepth, lexDept
 			return sandboxShellScanForRm(b.String(), evalDepth+1, lexDepth, hereStrings)
 		case "ssh":
 			next := unwrapShellWrapperFlags(words, i+1, shellSshFlagsWithArg)
-			if next+1 >= len(words) {
+			if next >= len(words) {
 				return false
+			}
+			if next+1 >= len(words) {
+				return evalHereStringsForRm(hereStrings, evalDepth, lexDepth)
 			}
 			if evalDepth >= sandboxShellRmEvalMaxDepth {
 				return true
@@ -813,10 +1439,10 @@ func evalShellSimpleCommandForRm(words, hereStrings []string, evalDepth, lexDept
 				b.WriteString(unquoteShellWord(words[k]))
 			}
 			return sandboxShellScanForRm(b.String(), evalDepth+1, lexDepth, hereStrings)
-		case "echo", "printf", ":", "true", "false":
+		case "echo", "printf", ":", "true", "false", "cat", "grep", "egrep", "fgrep", "head", "tail", "wc", "tr", "cut", "uniq", "tee", "test", "[":
 			return false
 		default:
-			return evalTrailingLauncherArgsForRm(words[i+1:], evalDepth, lexDepth)
+			return evalTrailingLauncherArgsForRm(words[i+1:], hereStrings, evalDepth, lexDepth)
 		}
 	}
 	return false
@@ -994,7 +1620,7 @@ func evalEnvCommandForRm(args, hereStrings []string, evalDepth, lexDepth int) bo
 	return evalShellSimpleCommandForRm(args[next:], hereStrings, evalDepth, lexDepth)
 }
 
-func evalFindExecForRm(args []string, evalDepth, lexDepth int) bool {
+func evalFindExecForRm(args, hereStrings []string, evalDepth, lexDepth int) bool {
 	for k := 0; k < len(args); k++ {
 		switch unquoteShellWord(args[k]) {
 		case "-exec", "-execdir", "-ok", "-okdir":
@@ -1011,7 +1637,7 @@ func evalFindExecForRm(args []string, evalDepth, lexDepth int) bool {
 				if evalDepth >= sandboxShellRmEvalMaxDepth {
 					return true
 				}
-				if evalShellSimpleCommandForRm(args[start:end], nil, evalDepth+1, lexDepth) {
+				if evalShellSimpleCommandForRm(args[start:end], hereStrings, evalDepth+1, lexDepth) {
 					return true
 				}
 			}
@@ -1021,16 +1647,18 @@ func evalFindExecForRm(args []string, evalDepth, lexDepth int) bool {
 	return false
 }
 
-func evalTrailingLauncherArgsForRm(args []string, evalDepth, lexDepth int) bool {
+func evalTrailingLauncherArgsForRm(args, hereStrings []string, evalDepth, lexDepth int) bool {
 	skipRmUntil := -1
 	checkedFind := false
+	checkedHereStrings := false
 	nestedEvals := 0
 	for k := 0; k < len(args); k++ {
 		w := unquoteShellWord(args[k])
 		if w == "" || strings.HasSuffix(w, "/") {
 			continue
 		}
-		switch path.Base(path.Clean(w)) {
+		base := path.Base(path.Clean(w))
+		switch base {
 		case "rm":
 			if k < skipRmUntil {
 				continue
@@ -1061,7 +1689,7 @@ func evalTrailingLauncherArgsForRm(args []string, evalDepth, lexDepth int) bool 
 					}
 					b.WriteString(unquoteShellWord(args[m]))
 				}
-				if sandboxShellScanForRm(b.String(), evalDepth+1, lexDepth, nil) {
+				if sandboxShellScanForRm(b.String(), evalDepth+1, lexDepth, hereStrings) {
 					return true
 				}
 			}
@@ -1071,7 +1699,35 @@ func evalTrailingLauncherArgsForRm(args []string, evalDepth, lexDepth int) bool 
 					return true
 				}
 				nestedEvals++
-				if sandboxShellScanForRm(script, evalDepth+1, lexDepth, nil) {
+				if sandboxShellScanForRm(script, evalDepth+1, lexDepth, hereStrings) {
+					return true
+				}
+			} else if len(hereStrings) > 0 && !checkedHereStrings {
+				checkedHereStrings = true
+				if evalDepth+nestedEvals >= sandboxShellRmEvalMaxDepth {
+					return true
+				}
+				nestedEvals++
+				if evalHereStringsForRm(hereStrings, evalDepth, lexDepth) {
+					return true
+				}
+			}
+		case "su", "runuser", "script":
+			if script, ok := extractCommandFlagScript(args[k+1:]); ok {
+				if evalDepth+nestedEvals >= sandboxShellRmEvalMaxDepth {
+					return true
+				}
+				nestedEvals++
+				if sandboxShellScanForRm(script, evalDepth+1, lexDepth, hereStrings) {
+					return true
+				}
+			} else if len(hereStrings) > 0 && !checkedHereStrings && (base != "runuser" || !hasDoubleDashCommand(args[k+1:])) {
+				checkedHereStrings = true
+				if evalDepth+nestedEvals >= sandboxShellRmEvalMaxDepth {
+					return true
+				}
+				nestedEvals++
+				if evalHereStringsForRm(hereStrings, evalDepth, lexDepth) {
 					return true
 				}
 			}
@@ -1082,7 +1738,7 @@ func evalTrailingLauncherArgsForRm(args []string, evalDepth, lexDepth int) bool 
 					return true
 				}
 				nestedEvals++
-				if evalEnvSplitForRm(splitScript, args[next:], nil, evalDepth+1, lexDepth) {
+				if evalEnvSplitForRm(splitScript, args[next:], hereStrings, evalDepth+1, lexDepth) {
 					return true
 				}
 			}
@@ -1092,7 +1748,7 @@ func evalTrailingLauncherArgsForRm(args []string, evalDepth, lexDepth int) bool 
 		case "find":
 			if !checkedFind {
 				checkedFind = true
-				if evalFindExecForRm(args[k+1:], evalDepth, lexDepth) {
+				if evalFindExecForRm(args[k+1:], hereStrings, evalDepth, lexDepth) {
 					return true
 				}
 			}

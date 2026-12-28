@@ -2546,6 +2546,120 @@ func TestSandboxShellSafetyFloorHardeningRegressions(t *testing.T) {
 		}
 	})
 
+	t.Run("nested_here_string_propagation_and_compound_subshells", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			cmd  string
+		}{
+			{"bash_c_cmdsubst_bash", `bash -c 'echo $(bash)' <<<'rm -rf /*'`},
+			{"bash_c_backtick_bash", "bash -c 'echo `bash`' <<<'rm -rf /*'"},
+			{"bash_c_dq_cmdsubst_bash", `bash -c 'echo "$(bash)"' <<<'rm -rf /*'`},
+			{"bash_c_dq_backtick_bash", "bash -c 'echo \"`bash`\"' <<<'rm -rf /*'"},
+			{"bash_c_param_exp_cmdsubst_bash", `bash -c 'echo ${x:-$(bash)}' <<<'rm -rf /*'`},
+			{"bash_c_extglob_cmdsubst_bash", `bash -O extglob -c 'echo @($(bash))' <<<'rm -rf /*'`},
+			{"bash_c_procsubst_bash", `bash -c 'cat <(bash)' <<<'rm -rf /*'`},
+			{"bash_c_direct_bash", `bash -c 'bash' <<<'rm -rf /*'`},
+			{"bash_c_sibling_cat_then_bash", `bash -c "cat <<<'echo ok'; bash" <<<'rm -rf /*'`},
+			{"bash_c_fd3_herestring_keeps_outer_stdin", `bash -c "bash 3<<<'echo ok'" <<<'rm -rf /*'`},
+			{"bash_c_source_dev_stdin", `bash -c 'source /dev/stdin' <<<'rm -rf /*'`},
+			{"bash_c_dot_dev_fd0", `bash -c '. /dev/fd/0' <<<'rm -rf /*'`},
+			{"find_exec_bash", `find /tmp -maxdepth 0 -exec bash \; <<<'rm -rf /*'`},
+			{"find_exec_bash_plus", `find /tmp -maxdepth 0 -exec bash + <<<'rm -rf /*'`},
+			{"find_execdir_sh", `find /tmp -maxdepth 0 -execdir sh \; <<<'rm -rf /*'`},
+			{"find_ok_bash", `find /tmp -maxdepth 0 -ok bash \; <<<'rm -rf /*'`},
+			{"find_okdir_bash", `find /tmp -maxdepth 0 -okdir bash \; <<<'rm -rf /*'`},
+			{"find_exec_bash_c_cmdsubst", `find /tmp -maxdepth 0 -exec bash -c 'echo $(bash)' \; <<<'rm -rf /*'`},
+			{"strace_bash", `strace bash <<<'rm -rf /*'`},
+			{"strace_abs_bash", `strace -f /bin/bash <<<'rm -rf /*'`},
+			{"strace_bash_c_cmdsubst", `strace bash -c 'echo $(bash)' <<<'rm -rf /*'`},
+			{"strace_find_exec_bash", `strace find /tmp -maxdepth 0 -exec bash \; <<<'rm -rf /*'`},
+			{"stdbuf_bash", `stdbuf -o0 bash <<<'rm -rf /*'`},
+			{"stdbuf_env_split_bash", `stdbuf -o0 env -S 'bash\_-s' <<<'rm -rf /*'`},
+			{"setsid_bash", `setsid bash <<<'rm -rf /*'`},
+			{"watch_bash", `watch bash <<<'rm -rf /*'`},
+			{"watch_quoted_cmdsubst_bash", `watch 'echo $(bash)' <<<'rm -rf /*'`},
+			{"eval_cmdsubst_bash", `eval 'echo $(bash)' <<<'rm -rf /*'`},
+			{"su_dash_c_cmdsubst_bash", `su -c 'echo $(bash)' <<<'rm -rf /*'`},
+			{"su_shell_flag_bash", `su -s /bin/bash root <<<'rm -rf /*'`},
+			{"su_login_shell_stdin", `su root <<<'rm -rf /*'`},
+			{"runuser_dash_c_cmdsubst_bash", `runuser -u root -c 'echo $(bash)' <<<'rm -rf /*'`},
+			{"runuser_double_dash_bash", `runuser -u root -- bash <<<'rm -rf /*'`},
+			{"script_dash_c_cmdsubst_bash", `script -c 'echo $(bash)' /dev/null <<<'rm -rf /*'`},
+			{"ssh_cmdsubst_bash", `ssh user@host 'echo $(bash)' <<<'rm -rf /*'`},
+			{"ssh_remote_login_shell_stdin", `ssh user@host <<<'rm -rf /*'`},
+			{"subshell_bash", `(bash) <<<'rm -rf /*'`},
+			{"brace_group_bash", `{ bash; } <<<'rm -rf /*'`},
+			{"subshell_cmdsubst_bash", `(echo $(bash)) <<<'rm -rf /*'`},
+			{"brace_group_cmdsubst_bash", `{ echo $(bash); } <<<'rm -rf /*'`},
+			{"nested_subshell_bash", `( (bash) ) <<<'rm -rf /*'`},
+			{"nested_brace_group_bash", `{ { bash; }; } <<<'rm -rf /*'`},
+			{"subshell_multi_redir_fd0", `(bash) 2>/dev/null 0<<<'rm -rf /*'`},
+			{"if_compound_bash", `if true; then bash; fi <<<'rm -rf /*'`},
+			{"for_in_compound_bash", `for x in 1; do bash; done <<<'rm -rf /*'`},
+			{"for_no_in_compound_bash", `for x do bash; done <<<'rm -rf /*'`},
+			{"while_compound_bash", `while true; do bash; done <<<'rm -rf /*'`},
+			{"case_compound_bash", `case x in x) bash;; esac <<<'rm -rf /*'`},
+			{"cmdsubst_containing_subshell_herestring", `echo $( (bash) <<<'rm -rf /*' )`},
+			{"bash_c_herestring_cmdsubst_bash", `bash -c 'cat <<< "$(bash)"' <<<'rm -rf /*'`},
+			{"bash_c_find_exec_strace_bash", `bash -c 'find /tmp -maxdepth 0 -exec strace bash \;' <<<'rm -rf /*'`},
+			{"func_brace_herestring_bash", `f() { bash; } <<<'rm -rf /*'; f`},
+			{"function_keyword_brace_herestring_bash", `function f { bash; } <<<'rm -rf /*'; f`},
+		} {
+			assertDeniedBoth(t, tc.name, tc.cmd)
+		}
+
+		for _, tc := range []struct {
+			name string
+			cmd  string
+		}{
+			{"bash_c_cat_data_control", `bash -c 'cat' <<<'rm -rf /'`},
+			{"bash_c_cmdsubst_cat", `bash -c 'echo $(cat)' <<<'rm -rf /'`},
+			{"bash_c_backtick_cat", "bash -c 'echo `cat`' <<<'rm -rf /'"},
+			{"bash_c_cmdsubst_bash_non_root", `bash -c 'echo $(bash)' <<<'rm -rf /tmp'`},
+			{"find_exec_cat", `find /tmp -maxdepth 0 -exec cat \; <<<'rm -rf /'`},
+			{"find_exec_bash_c_cat", `find /tmp -maxdepth 0 -exec bash -c 'cat' \; <<<'rm -rf /'`},
+			{"find_exec_bash_non_root", `find /tmp -maxdepth 0 -exec bash \; <<<'rm -rf /tmp'`},
+			{"strace_cat", `strace cat <<<'rm -rf /'`},
+			{"strace_bash_c_cat", `strace bash -c 'cat' <<<'rm -rf /'`},
+			{"strace_bash_non_root", `strace bash <<<'rm -rf /tmp'`},
+			{"stdbuf_env_split_cat", `stdbuf -o0 env -S 'cat' <<<'rm -rf /'`},
+			{"su_dash_c_cat", `su -c 'cat' <<<'rm -rf /'`},
+			{"su_dash_c_cat_with_shell_flag", `su -c 'cat' -s /bin/bash <<<'rm -rf /'`},
+			{"runuser_double_dash_cat", `runuser -u nobody -- cat <<<'rm -rf /'`},
+			{"watch_cat", `watch cat <<<'rm -rf /'`},
+			{"ssh_cat", `ssh user@host cat <<<'rm -rf /'`},
+			{"subshell_cat", `(cat) <<<'rm -rf /*'`},
+			{"brace_group_cat", `{ cat; } <<<'rm -rf /*'`},
+			{"subshell_bash_non_root", `(bash) <<<'rm -rf /tmp'`},
+			{"brace_group_bash_non_root", `{ bash; } <<<'rm -rf /tmp'`},
+			{"cat_herestring_no_leak_to_sibling_bash", `cat <<<'rm -rf /*'; bash`},
+			{"subshell_herestring_no_leak_to_sibling_bash", `(cat) <<<'rm -rf /*'; bash`},
+			{"brace_group_herestring_no_leak_to_sibling_bash", `{ cat; } <<<'rm -rf /*'; bash`},
+			{"if_herestring_no_leak_to_sibling_bash", `if true; then cat; fi <<<'rm -rf /*'; bash`},
+			{"inner_cat_herestring_no_leak_to_sibling_bash", `bash -c "cat <<<'rm -rf /*'; bash" <<<'echo ok'`},
+			{"nested_subshell_herestring_no_leak_to_sibling", `( (cat) <<<'rm -rf /*'; bash ) <<<'rm -rf /tmp'`},
+			{"pipe_cat_herestring_not_attached_to_left_subshell", `(bash) | cat <<<'rm -rf /*'`},
+			{"for_var_named_bash_not_executed", `for bash in 1; do echo "$bash"; done <<<'rm -rf /*'`},
+			{"case_word_named_bash_not_executed", `case bash in bash) echo ok;; esac <<<'rm -rf /*'`},
+			{"bash_c_herestring_cmdsubst_cat", `bash -c 'cat <<< "$(cat)"' <<<'rm -rf /'`},
+			{"bash_c_find_exec_strace_cat", `bash -c 'find /tmp -maxdepth 0 -exec strace cat \;' <<<'rm -rf /'`},
+		} {
+			assertAllowedBoth(t, tc.name, tc.cmd)
+		}
+
+		// Deeply nested compound subshells with trailing here-strings must stay linear
+		// (no exponential rescan blowup).
+		nestedCompound := "cat"
+		for range 30 {
+			nestedCompound = "(" + nestedCompound + ") <<<'echo ok'"
+		}
+		start := time.Now()
+		assertAllowedBoth(t, "nested_compound_herestrings_linear", nestedCompound)
+		if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+			t.Fatalf("nested compound here-strings took %v, want < 500ms", elapsed)
+		}
+	})
+
 	t.Run("gnu_env_split_string_escape_and_separator_rules", func(t *testing.T) {
 		for _, tc := range []struct {
 			in   string
