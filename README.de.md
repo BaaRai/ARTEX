@@ -18,7 +18,7 @@ und jeder Fund bleibt an die Assets und den HTTP-Datenverkehr gebunden, die ihn 
 [![Go](https://img.shields.io/github/go-mod/go-version/BaaRai/ARTEX?color=6b34db)](go.mod)
 [![Discord](https://img.shields.io/badge/Discord-join%20the%20server-5865F2?logo=discord&logoColor=white)](https://discord.gg/VKyvMTcgXh)
 
-[Schnellstart](#schnellstart) · [Installationsanleitung](INSTALL.md) · [Screenshots](#screenshots) · [Funktionsweise](#funktionsweise) · [Installation](#installation) · [Konfiguration](#konfiguration) · [Sicherheit](SECURITY.md)
+[Schnellstart](#schnellstart) · [Installationsanleitung](INSTALL.de.md) · [Screenshots](#screenshots) · [Funktionsweise](#funktionsweise) · [Installation](#installation) · [Konfiguration](#konfiguration) · [Sicherheit](SECURITY.de.md)
 
 [![Join us on Discord](https://img.shields.io/badge/JOIN%20US%20ON-DISCORD-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/VKyvMTcgXh) [![Follow me on X](web/public/x-badge-big.svg)](https://x.com/racem_m3lm)
 
