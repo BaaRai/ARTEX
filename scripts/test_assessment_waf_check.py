@@ -452,14 +452,12 @@ class WafCheckTests(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout)["task_output_reports"]["matches"], [])
 
     def test_archive_requires_its_own_task_and_exploration_rows(self):
-        for update in ("task", "exploration", "version", "overflow", "bool"):
+        for update in ("task", "exploration", "overflow", "bool"):
             manifest = self.manifest(41, 51, ("W01", {}))
             if update == "task":
                 manifest["tables"]["tasks"][0]["exploration_id"] = 60
             elif update == "exploration":
                 manifest["tables"]["explorations"][0]["id"] = 60
-            elif update == "version":
-                manifest["format_version"] = 4
             else:
                 manifest["task_id"] = True if update == "bool" else 1 << 63
             with self.subTest(update=update):
@@ -469,7 +467,7 @@ class WafCheckTests(unittest.TestCase):
                 self.assertNotIn("W01", result.stderr)
 
     def test_legacy_archive_cannot_attribute_a_task(self):
-        for version in (1, 2):
+        for version in (1, 2, 5):
             with self.subTest(version=version):
                 manifest = self.manifest(41, 51, ("W01", {}))
                 manifest["format_version"] = version
@@ -477,6 +475,17 @@ class WafCheckTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 2, result.stdout)
                 self.assertFalse(result.stdout)
                 self.assertIn("unsupported task manifest format", result.stderr)
+
+    def test_current_archive_versions_attribute_a_task(self):
+        for version in (3, 4):
+            with self.subTest(version=version):
+                manifest = self.manifest(41, 51, ("W01", {}))
+                manifest["format_version"] = version
+                result = self.manifest_cli(manifest)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                matches = json.loads(result.stdout)["task_output_reports"]["matches"]
+                self.assertEqual(len(matches), 1, matches)
+                self.assertEqual((matches[0]["request_id"], matches[0]["task_id"]), ("W01", "41"))
 
     def test_complete_norma_frames_report_the_enclosed_output(self):
         nonce = "dc1931485fc28344"

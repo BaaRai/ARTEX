@@ -34,6 +34,23 @@ func TestTraceExactCorrelationAndSnapshot(t *testing.T) {
 	}
 }
 
+func TestTraceProjectedInputPreservesCorrelation(t *testing.T) {
+	ctx, trace := WithTrace(context.Background(), "fixture", nil)
+	raw := []byte(`{"password":"synthetic-private-value"}`)
+	projected := `{"password":"[redacted]"}`
+	trace.StartProjected("first", "Fixture", raw, projected)
+	call := WithCall(ctx, "Fixture", raw)
+	if a := auditFor(call, Decision{Action: "ask"}, nil, "pending"); a.Correlation != "exact" || a.ToolUseID != "first" {
+		t.Fatal("projected input broke original call correlation")
+	}
+	trace.Start("next", "Fixture", []byte(`{}`))
+	call = WithCall(ctx, "Fixture", []byte(`{}`))
+	a := auditFor(call, Decision{Action: "ask"}, nil, "pending")
+	if len(a.Context) != 1 || a.Context[0].Text != projected {
+		t.Fatal("trace context did not retain the safe projection")
+	}
+}
+
 // A rule allow is logged for auditability but must not carry the replay
 // snapshot: with the fallback judge on those rows are emitted per tool call, and
 // keeping 24×8KiB of context plus a 32KiB prompt each would put hundreds of MB

@@ -74,6 +74,12 @@ func (t *Trace) Append(e db.InterceptContextEntry) {
 }
 
 func (t *Trace) Start(id, tool string, input []byte) {
+	t.StartProjected(id, tool, input, string(input))
+}
+
+// StartProjected records a safe display projection while retaining the original
+// input digest used to correlate the execution event.
+func (t *Trace) StartProjected(id, tool string, input []byte, projection string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.calls[id] = &tracedCall{key: tool + ":" + digestInput(input), audit: db.InterceptAudit{
@@ -81,7 +87,7 @@ func (t *Trace) Start(id, tool string, input []byte) {
 		UserMessage: t.user, UserTruncated: t.userCut, CapturedAt: time.Now().UTC(),
 		Context: append([]db.InterceptContextEntry{}, t.entries...), ContextTruncated: t.cut,
 	}}
-	t.append(db.InterceptContextEntry{Kind: "tool_use", Tool: tool, ToolUseID: id, Text: string(input)})
+	t.append(db.InterceptContextEntry{Kind: "tool_use", Tool: tool, ToolUseID: id, Text: projection})
 }
 
 // WithCall claims the event before model review starts, so subsequent tools

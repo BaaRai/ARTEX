@@ -412,6 +412,11 @@ type Interceptor struct {
 	// dial is the base dialer of PinnedDialer: every connection it lets through
 	// is opened here. See SetBaseDialer.
 	dial func(ctx context.Context, network, addr string) (net.Conn, error)
+	// artifactShell keeps the pending input and working directory of interactive
+	// shell sessions so a path assembled across shell_send calls is still checked.
+	artifactShellMu        sync.Mutex
+	artifactShell          map[string]artifactShellState
+	artifactShellUncertain map[string]string
 	// targetDecided is told about human decisions on a task's target requests
 	// (nil = nobody). See SetTargetDecided.
 	targetDecided func(TargetDecision)

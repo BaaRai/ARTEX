@@ -67,7 +67,7 @@ func TestAgentCannotOverwriteOperatorCredential(t *testing.T) {
 	if err != nil {
 		t.Fatalf("agent fill empty-password placeholder: %v", err)
 	}
-	if filled.ID != placeholder.ID || filled.Password != "AgentGenerated!789" || filled.Source != "agent" || filled.Note != "register on target" {
+	if filled.ID != placeholder.ID || filled.Password != "AgentGenerated!789" || filled.Source != TaskCredentialSourceUser || filled.SecretSource != TaskCredentialSourceAgent || filled.Note != "register on target" {
 		t.Fatalf("unexpected filled placeholder: %+v", filled)
 	}
 
