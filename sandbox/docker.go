@@ -238,8 +238,8 @@ type DockerBackend struct {
 	// panel proxy restores it, so an env-only install keeps that route.
 	startupUpstream string
 	// egressRemovalPending is set when an upstream change was stored but at
-	// least one task proxy could not be removed. A later apply of the same
-	// value retries that removal instead of reporting success.
+	// least one task proxy still uses another upstream. A later apply of the
+	// same value retries only those proxies. Protected by mu.
 	egressRemovalPending bool
 	http                 *http.Client
 	mu                   sync.Mutex
@@ -801,10 +801,14 @@ func (b *DockerBackend) SetEgressUpstreamProxy(ctx context.Context, raw string) 
 	}
 	b.mu.Unlock()
 
+	want := upstreamFingerprint(raw)
 	var kept error
 	for _, tc := range tasks {
 		tc.cleanupMu.Lock()
-		if tc.proxyID != "" {
+		// A proxy already created for this upstream stays. A retry must not
+		// drop a replacement that another task rebuilt after its old proxy
+		// was removed.
+		if tc.proxyID != "" && tc.proxyUpstream != want {
 			if err := b.removeContainer(ctx, ProxyName(tc.taskID)); err != nil {
 				kept = errors.Join(kept, errors.New("a task egress proxy could not be replaced"))
 			} else {

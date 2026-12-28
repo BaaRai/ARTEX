@@ -93,6 +93,41 @@ func TestEgressUpstreamRetryRemovesProxyLeftBehind(t *testing.T) {
 	}
 }
 
+func TestEgressUpstreamRetryLeavesReplacedProxyAlone(t *testing.T) {
+	f := &fakeDocker{deleteCode: map[string]int{"artex-egress-t1": http.StatusInternalServerError}}
+	b := newFakeDockerBackend(t, f)
+	seedTask(b, "t1", "worker-1", "proxy-1", "artex-task-t1")
+	t2 := seedTask(b, "t2", "worker-2", "proxy-2", "artex-task-t2")
+
+	const next = "socks5://proxy.example:1080"
+	if err := b.SetEgressUpstreamProxy(context.Background(), next); err == nil {
+		t.Fatal("the first apply succeeded even though one proxy could not be removed")
+	}
+	// The task whose old proxy was removed has already rebuilt one for the new upstream.
+	t2.cleanupMu.Lock()
+	t2.proxyID = "proxy-2b"
+	t2.proxyUpstream = upstreamFingerprint(next)
+	t2.cleanupMu.Unlock()
+
+	f.mu.Lock()
+	f.deleteCode["artex-egress-t1"] = 0
+	before := len(f.calls)
+	f.mu.Unlock()
+	if err := b.SetEgressUpstreamProxy(context.Background(), next); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, call := range f.calls[before:] {
+		if call == "DELETE /containers/artex-egress-t2" {
+			t.Fatal("the retry removed a proxy that already used the new upstream")
+		}
+	}
+	if t2.proxyID != "proxy-2b" {
+		t.Fatalf("replacement proxy = %q", t2.proxyID)
+	}
+}
+
 func TestEgressUpstreamRefusedWhenBackendCannotChangeIt(t *testing.T) {
 	rs, err := NewRunnerServer("tok-egress", "test", newFakeBackend())
 	if err != nil {

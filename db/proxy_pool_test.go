@@ -387,6 +387,41 @@ func TestProxyPoolActivateIfCurrent(t *testing.T) {
 	if act, _ := d.ActiveProxyPoolEntry(); act == nil || act.ID != b.ID {
 		t.Fatal("the checked candidate was not activated")
 	}
+
+	if _, err := d.ActivateProxyPoolEntry(a.ID, anyAddress); err != nil {
+		t.Fatal(err)
+	}
+	active, err = d.GetProxyPoolEntry(a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	off := false
+	if _, err := d.UpdateProxyPoolEntry(b.ID, ProxyPoolEdit{Enabled: &off}); err != nil {
+		t.Fatal(err)
+	}
+	cand, err = d.GetProxyPoolEntry(b.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard = ProxyPoolActivationGuard{
+		Address: cand.Address, Version: cand.UpdatedAt,
+		ActiveID: active.ID, ActiveAddress: active.Address, ActiveVersion: active.UpdatedAt,
+	}
+	if _, err := d.ActivateProxyPoolEntryIfCurrent(b.ID, guard, anyAddress); !errors.Is(err, ErrProxyPoolMoved) {
+		t.Fatalf("guarded activation of a disabled candidate: %v", err)
+	}
+	if _, err := d.ActivateProxyPoolEntry(b.ID, anyAddress); !errors.Is(err, ErrProxyPoolDisabled) {
+		t.Fatalf("manual activation of a disabled candidate: %v", err)
+	}
+	if err := d.DeleteProxyPoolEntry(b.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.ActivateProxyPoolEntryIfCurrent(b.ID, guard, anyAddress); !errors.Is(err, ErrProxyPoolMoved) {
+		t.Fatalf("guarded activation of a deleted candidate: %v", err)
+	}
+	if _, err := d.ActivateProxyPoolEntry(b.ID, anyAddress); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("manual activation of a deleted candidate: %v", err)
+	}
 }
 
 // A new address clears the entry's last check; the active entry's new

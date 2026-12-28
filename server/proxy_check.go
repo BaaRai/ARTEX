@@ -538,7 +538,15 @@ func (s *Server) proxyPoolCheck(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, "a check of this entry is already running")
 		return
 	}
-	defer s.releaseProxyCheck(id, done) // deferred: released on a panic too
+	released := false
+	release := func() {
+		if released {
+			return
+		}
+		released = true
+		s.releaseProxyCheck(id, done)
+	}
+	defer release() // released on a panic too
 	e, err := pg.GetProxyPoolEntry(id)
 	if err != nil {
 		proxyPoolWriteErr(w, err)
@@ -595,8 +603,14 @@ func (s *Server) proxyPoolCheck(w http.ResponseWriter, r *http.Request) {
 	}
 	// Neither the address nor an error: only the outcome.
 	log.Printf("[proxy-pool] checked entry %d: ok=%t mode=%s", id, res.OK, res.Mode)
+	// Finish failover before answering. The settings page refreshes when this
+	// request ends, and that refresh has to see the entry failover activated.
+	// The check lock is released first: failover checks this same entry again.
+	// s.ctx, not the request, keeps a client disconnect from cancelling the
+	// switch, and server shutdown still stops it.
+	release()
 	if !res.OK && stored.Active {
-		go s.failoverProxyPool(context.WithoutCancel(s.ctx))
+		s.failoverProxyPool(s.ctx)
 	}
 	out := proxyPoolEntryDTO(stored)
 	out.Check = &res

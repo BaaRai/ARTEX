@@ -438,9 +438,18 @@ func (d *DB) activateProxyPoolEntry(id int64, check func(address string) error, 
 	err = d.proxyPoolTx(func(tx *sql.Tx) error {
 		e, err := scanProxyPoolEntry(tx.QueryRow(`SELECT `+proxyPoolCols+` FROM proxy_pool WHERE id=$1`, id))
 		if err != nil {
+			// A guarded failover treats a deleted candidate as a moved row, so
+			// the next candidate can still be tried. A manual activation keeps
+			// sql.ErrNoRows.
+			if guard != nil && errors.Is(err, sql.ErrNoRows) {
+				return ErrProxyPoolMoved
+			}
 			return err
 		}
 		if !e.Enabled {
+			if guard != nil {
+				return ErrProxyPoolMoved
+			}
 			return ErrProxyPoolDisabled
 		}
 		if guard != nil {
