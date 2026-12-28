@@ -141,7 +141,7 @@ WHERE contype='c' AND conrelid IN ('users'::regclass, 'user_identities'::regclas
 }
 
 func TestUsersStore(t *testing.T) {
-	_, d := openScratch(t, "users_store")
+	d := openScratchMigratedDB(t, "users_store")
 
 	email := "alice@example.com"
 	alice, err := d.CreateUser(NewUser{Username: " Alice ", DisplayName: "Alice", Email: &email, PasswordHash: "h1"})
