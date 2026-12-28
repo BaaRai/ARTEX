@@ -260,29 +260,49 @@ func sandboxShellHasCatastrophicRm(text string) bool {
 }
 
 func sandboxShellHasCatastrophicRmDepth(text string, evalDepth int) bool {
+	return sandboxShellScanForRm(text, evalDepth, 0, nil)
+}
+
+func sandboxShellScanForRm(text string, evalDepth, lexDepth int, inheritedHereStrings []string) bool {
 	if text == "" {
 		return false
 	}
 	pos := 0
-	return scanShellCommandsForRm(text, &pos, 0, evalDepth, 0)
+	return scanShellCommandsForRm(text, &pos, 0, evalDepth, lexDepth, inheritedHereStrings)
 }
 
 // scanShellCommandsForRm scans simple shell commands in a single O(N) pass,
 // advancing *pos monotonically. When stop is ')', it returns at the matching
 // closing parenthesis of a command/process substitution.
-func scanShellCommandsForRm(text string, pos *int, stop byte, evalDepth, lexDepth int) bool {
+func scanShellCommandsForRm(text string, pos *int, stop byte, evalDepth, lexDepth int, inheritedHereStrings []string) bool {
 	var words []string
+	var hereStrings []string
 	skipNextWord := false
+	nextWordIsHereString := false
 	parenDepth := 0
 
 	flush := func() bool {
 		if len(words) == 0 {
+			hereStrings = hereStrings[:0]
 			skipNextWord = false
+			nextWordIsHereString = false
 			return false
 		}
-		hit := evalShellSimpleCommandForRm(words, evalDepth)
+		effectiveHS := hereStrings
+		if len(inheritedHereStrings) > 0 {
+			if len(hereStrings) == 0 {
+				effectiveHS = inheritedHereStrings
+			} else {
+				effectiveHS = make([]string, 0, len(hereStrings)+len(inheritedHereStrings))
+				effectiveHS = append(effectiveHS, hereStrings...)
+				effectiveHS = append(effectiveHS, inheritedHereStrings...)
+			}
+		}
+		hit := evalShellSimpleCommandForRm(words, effectiveHS, evalDepth, lexDepth)
 		words = words[:0]
+		hereStrings = hereStrings[:0]
 		skipNextWord = false
+		nextWordIsHereString = false
 		return hit
 	}
 
@@ -318,6 +338,7 @@ func scanShellCommandsForRm(text string, pos *int, stop byte, evalDepth, lexDept
 					*pos++
 				}
 				skipNextWord = true
+				nextWordIsHereString = false
 				continue
 			}
 			if flush() {
@@ -349,11 +370,12 @@ func scanShellCommandsForRm(text string, pos *int, stop byte, evalDepth, lexDept
 				if lexDepth >= sandboxShellRmLexMaxDepth {
 					return true
 				}
-				if scanShellCommandsForRm(text, pos, ')', evalDepth, lexDepth+1) {
+				if scanShellCommandsForRm(text, pos, ')', evalDepth, lexDepth+1, nil) {
 					return true
 				}
 				continue
 			}
+			isHereString := false
 			*pos++
 			if *pos < len(text) {
 				switch text[*pos] {
@@ -361,6 +383,9 @@ func scanShellCommandsForRm(text string, pos *int, stop byte, evalDepth, lexDept
 					if c == '<' {
 						*pos++
 						if *pos < len(text) && (text[*pos] == '<' || text[*pos] == '-') {
+							if text[*pos] == '<' {
+								isHereString = true
+							}
 							*pos++
 						}
 					}
@@ -369,6 +394,7 @@ func scanShellCommandsForRm(text string, pos *int, stop byte, evalDepth, lexDept
 				}
 			}
 			skipNextWord = true
+			nextWordIsHereString = isHereString
 			continue
 		}
 
@@ -415,12 +441,16 @@ func scanShellCommandsForRm(text string, pos *int, stop byte, evalDepth, lexDept
 		}
 
 		rawWord := text[wordStart:*pos]
-		// Do not record an fd number immediately preceding `<` or `>` (e.g. `2>/dev/null`).
-		if *pos < len(text) && (text[*pos] == '<' || text[*pos] == '>') && isAllASCIIDigits(rawWord) {
+		if skipNextWord {
+			if nextWordIsHereString {
+				hereStrings = append(hereStrings, rawWord)
+				nextWordIsHereString = false
+			}
+			skipNextWord = false
 			continue
 		}
-		if skipNextWord {
-			skipNextWord = false
+		// Do not record an fd number immediately preceding `<` or `>` (e.g. `2>/dev/null`).
+		if *pos < len(text) && (text[*pos] == '<' || text[*pos] == '>') && isAllASCIIDigits(rawWord) {
 			continue
 		}
 		words = append(words, rawWord)
@@ -498,7 +528,7 @@ func scanShellWordQuoteOrSubst(text string, pos *int, inDoubleQuote bool, evalDe
 			if lexDepth >= sandboxShellRmLexMaxDepth {
 				return true, true
 			}
-			return scanShellCommandsForRm(text, pos, ')', evalDepth, lexDepth+1), true
+			return scanShellCommandsForRm(text, pos, ')', evalDepth, lexDepth+1, nil), true
 		case '{':
 			*pos += 2
 			if lexDepth >= sandboxShellRmLexMaxDepth {
@@ -602,7 +632,7 @@ func scanShellBacktickForRm(text string, pos *int, inDoubleQuote bool, evalDepth
 		body = b.String()
 	}
 	subPos := 0
-	return scanShellCommandsForRm(body, &subPos, 0, evalDepth+1, lexDepth+1)
+	return scanShellCommandsForRm(body, &subPos, 0, evalDepth+1, lexDepth+1, nil)
 }
 
 func isAllASCIIDigits(s string) bool {
@@ -640,7 +670,7 @@ func isShellEnvAssignment(raw string) bool {
 	return true
 }
 
-func evalShellSimpleCommandForRm(words []string, evalDepth int) bool {
+func evalShellSimpleCommandForRm(words, hereStrings []string, evalDepth, lexDepth int) bool {
 	for i := 0; i < len(words); {
 		w := unquoteShellWord(words[i])
 		switch w {
@@ -676,13 +706,21 @@ func evalShellSimpleCommandForRm(words []string, evalDepth int) bool {
 				}
 				b.WriteString(unquoteShellWord(words[k]))
 			}
-			return sandboxShellHasCatastrophicRmDepth(b.String(), evalDepth+1)
+			return sandboxShellScanForRm(b.String(), evalDepth+1, lexDepth, hereStrings)
 		case "sh", "bash", "dash", "zsh", "ash", "ksh", "mksh":
 			if script, ok := extractShellDashCScript(words[i+1:]); ok {
 				if evalDepth >= sandboxShellRmEvalMaxDepth {
 					return true
 				}
-				return sandboxShellHasCatastrophicRmDepth(script, evalDepth+1)
+				return sandboxShellScanForRm(script, evalDepth+1, lexDepth, hereStrings)
+			}
+			for _, rawHS := range hereStrings {
+				if evalDepth >= sandboxShellRmEvalMaxDepth {
+					return true
+				}
+				if sandboxShellScanForRm(unquoteShellWord(rawHS), evalDepth+1, lexDepth, nil) {
+					return true
+				}
 			}
 			return false
 		case "command":
@@ -716,22 +754,7 @@ func evalShellSimpleCommandForRm(words []string, evalDepth int) bool {
 		case "sudo":
 			i = unwrapShellWrapperFlags(words, i+1, shellSudoFlagsWithArg)
 		case "env":
-			next, splitScript := unwrapEnvFlags(words, i+1)
-			if splitScript != "" {
-				if evalDepth >= sandboxShellRmEvalMaxDepth {
-					return true
-				}
-				var b strings.Builder
-				b.WriteString(splitScript)
-				for k := next; k < len(words); k++ {
-					b.WriteByte(' ')
-					b.WriteString(words[k])
-				}
-				if sandboxShellHasCatastrophicRmDepth(b.String(), evalDepth+1) {
-					return true
-				}
-			}
-			i = next
+			return evalEnvCommandForRm(words[i+1:], hereStrings, evalDepth, lexDepth)
 		case "timeout":
 			next := unwrapShellWrapperFlags(words, i+1, shellTimeoutFlagsWithArg)
 			if next < len(words) {
@@ -741,17 +764,17 @@ func evalShellSimpleCommandForRm(words []string, evalDepth int) bool {
 		case "xargs":
 			i = unwrapShellWrapperFlags(words, i+1, shellXargsFlagsWithArg)
 		case "find":
-			return evalFindExecForRm(words[i+1:], evalDepth)
+			return evalFindExecForRm(words[i+1:], evalDepth, lexDepth)
 		case "su", "runuser", "script":
 			if script, ok := extractCommandFlagScript(words[i+1:]); ok {
 				if evalDepth >= sandboxShellRmEvalMaxDepth {
 					return true
 				}
-				if sandboxShellHasCatastrophicRmDepth(script, evalDepth+1) {
+				if sandboxShellScanForRm(script, evalDepth+1, lexDepth, hereStrings) {
 					return true
 				}
 			}
-			return evalTrailingLauncherArgsForRm(words[i+1:], evalDepth)
+			return evalTrailingLauncherArgsForRm(words[i+1:], evalDepth, lexDepth)
 		case "watch":
 			next := unwrapShellWrapperFlags(words, i+1, shellWatchFlagsWithArg)
 			if next >= len(words) {
@@ -760,7 +783,7 @@ func evalShellSimpleCommandForRm(words []string, evalDepth int) bool {
 			if evalDepth >= sandboxShellRmEvalMaxDepth {
 				return true
 			}
-			if evalShellSimpleCommandForRm(words[next:], evalDepth+1) {
+			if evalShellSimpleCommandForRm(words[next:], hereStrings, evalDepth+1, lexDepth) {
 				return true
 			}
 			var b strings.Builder
@@ -770,7 +793,7 @@ func evalShellSimpleCommandForRm(words []string, evalDepth int) bool {
 				}
 				b.WriteString(unquoteShellWord(words[k]))
 			}
-			return sandboxShellHasCatastrophicRmDepth(b.String(), evalDepth+1)
+			return sandboxShellScanForRm(b.String(), evalDepth+1, lexDepth, hereStrings)
 		case "ssh":
 			next := unwrapShellWrapperFlags(words, i+1, shellSshFlagsWithArg)
 			if next+1 >= len(words) {
@@ -779,7 +802,7 @@ func evalShellSimpleCommandForRm(words []string, evalDepth int) bool {
 			if evalDepth >= sandboxShellRmEvalMaxDepth {
 				return true
 			}
-			if evalShellSimpleCommandForRm(words[next+1:], evalDepth+1) {
+			if evalShellSimpleCommandForRm(words[next+1:], hereStrings, evalDepth+1, lexDepth) {
 				return true
 			}
 			var b strings.Builder
@@ -789,17 +812,189 @@ func evalShellSimpleCommandForRm(words []string, evalDepth int) bool {
 				}
 				b.WriteString(unquoteShellWord(words[k]))
 			}
-			return sandboxShellHasCatastrophicRmDepth(b.String(), evalDepth+1)
+			return sandboxShellScanForRm(b.String(), evalDepth+1, lexDepth, hereStrings)
 		case "echo", "printf", ":", "true", "false":
 			return false
 		default:
-			return evalTrailingLauncherArgsForRm(words[i+1:], evalDepth)
+			return evalTrailingLauncherArgsForRm(words[i+1:], evalDepth, lexDepth)
 		}
 	}
 	return false
 }
 
-func evalFindExecForRm(args []string, evalDepth int) bool {
+func isEnvArgAssignment(w string) bool {
+	return strings.IndexByte(w, '=') > 0
+}
+
+func shellQuoteLiteral(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// splitEnvSplitString splits a GNU coreutils `env -S` / `--split-string`
+// argument into argv tokens following GNU `env` escape, quoting, comment,
+// and `\_` separator rules.
+func splitEnvSplitString(s string) ([]string, bool) {
+	var out []string
+	var cur strings.Builder
+	inSingle := false
+	inDouble := false
+	inWord := false
+
+	flushWord := func() {
+		if inWord {
+			out = append(out, cur.String())
+			cur.Reset()
+			inWord = false
+		}
+	}
+
+	for i := 0; i < len(s); {
+		c := s[i]
+		if inSingle {
+			if c == '\'' {
+				inSingle = false
+				i++
+				continue
+			}
+			if c == '\\' && i+1 < len(s) && (s[i+1] == '\'' || s[i+1] == '\\') {
+				cur.WriteByte(s[i+1])
+				i += 2
+				continue
+			}
+			cur.WriteByte(c)
+			i++
+			continue
+		}
+		if inDouble {
+			if c == '"' {
+				inDouble = false
+				i++
+				continue
+			}
+			if c == '\\' {
+				if i+1 >= len(s) {
+					return nil, false
+				}
+				switch s[i+1] {
+				case '_':
+					cur.WriteByte(' ')
+				case 't':
+					cur.WriteByte('\t')
+				case 'n':
+					cur.WriteByte('\n')
+				case 'r':
+					cur.WriteByte('\r')
+				case 'f':
+					cur.WriteByte('\f')
+				case 'v':
+					cur.WriteByte('\v')
+				case '#', '$', '\'', '"', '\\':
+					cur.WriteByte(s[i+1])
+				default:
+					return nil, false
+				}
+				i += 2
+				continue
+			}
+			cur.WriteByte(c)
+			i++
+			continue
+		}
+
+		switch c {
+		case ' ', '\t', '\n', '\r', '\f', '\v':
+			flushWord()
+			i++
+		case '#':
+			if !inWord {
+				return out, true
+			}
+			cur.WriteByte('#')
+			i++
+		case '\'':
+			inSingle = true
+			inWord = true
+			i++
+		case '"':
+			inDouble = true
+			inWord = true
+			i++
+		case '\\':
+			if i+1 >= len(s) {
+				return nil, false
+			}
+			switch s[i+1] {
+			case '_':
+				flushWord()
+			case 'c':
+				flushWord()
+				return out, true
+			case 't':
+				inWord = true
+				cur.WriteByte('\t')
+			case 'n':
+				inWord = true
+				cur.WriteByte('\n')
+			case 'r':
+				inWord = true
+				cur.WriteByte('\r')
+			case 'f':
+				inWord = true
+				cur.WriteByte('\f')
+			case 'v':
+				inWord = true
+				cur.WriteByte('\v')
+			case '#', '$', '\'', '"', '\\':
+				inWord = true
+				cur.WriteByte(s[i+1])
+			default:
+				return nil, false
+			}
+			i += 2
+		default:
+			inWord = true
+			cur.WriteByte(c)
+			i++
+		}
+	}
+	if inSingle || inDouble {
+		return nil, false
+	}
+	flushWord()
+	return out, true
+}
+
+func evalEnvSplitForRm(splitScript string, trailing, hereStrings []string, evalDepth, lexDepth int) bool {
+	tokens, ok := splitEnvSplitString(splitScript)
+	if !ok {
+		return false
+	}
+	combined := make([]string, 0, len(tokens)+len(trailing))
+	for _, tok := range tokens {
+		combined = append(combined, shellQuoteLiteral(tok))
+	}
+	combined = append(combined, trailing...)
+	return evalEnvCommandForRm(combined, hereStrings, evalDepth, lexDepth)
+}
+
+func evalEnvCommandForRm(args, hereStrings []string, evalDepth, lexDepth int) bool {
+	next, splitScript, hasSplit := unwrapEnvFlags(args, 0)
+	if hasSplit {
+		if evalDepth >= sandboxShellRmEvalMaxDepth {
+			return true
+		}
+		return evalEnvSplitForRm(splitScript, args[next:], hereStrings, evalDepth+1, lexDepth)
+	}
+	for next < len(args) && isEnvArgAssignment(unquoteShellWord(args[next])) {
+		next++
+	}
+	if next >= len(args) {
+		return false
+	}
+	return evalShellSimpleCommandForRm(args[next:], hereStrings, evalDepth, lexDepth)
+}
+
+func evalFindExecForRm(args []string, evalDepth, lexDepth int) bool {
 	for k := 0; k < len(args); k++ {
 		switch unquoteShellWord(args[k]) {
 		case "-exec", "-execdir", "-ok", "-okdir":
@@ -816,7 +1011,7 @@ func evalFindExecForRm(args []string, evalDepth int) bool {
 				if evalDepth >= sandboxShellRmEvalMaxDepth {
 					return true
 				}
-				if evalShellSimpleCommandForRm(args[start:end], evalDepth+1) {
+				if evalShellSimpleCommandForRm(args[start:end], nil, evalDepth+1, lexDepth) {
 					return true
 				}
 			}
@@ -826,7 +1021,7 @@ func evalFindExecForRm(args []string, evalDepth int) bool {
 	return false
 }
 
-func evalTrailingLauncherArgsForRm(args []string, evalDepth int) bool {
+func evalTrailingLauncherArgsForRm(args []string, evalDepth, lexDepth int) bool {
 	skipRmUntil := -1
 	checkedFind := false
 	nestedEvals := 0
@@ -866,7 +1061,7 @@ func evalTrailingLauncherArgsForRm(args []string, evalDepth int) bool {
 					}
 					b.WriteString(unquoteShellWord(args[m]))
 				}
-				if sandboxShellHasCatastrophicRmDepth(b.String(), evalDepth+1) {
+				if sandboxShellScanForRm(b.String(), evalDepth+1, lexDepth, nil) {
 					return true
 				}
 			}
@@ -876,24 +1071,18 @@ func evalTrailingLauncherArgsForRm(args []string, evalDepth int) bool {
 					return true
 				}
 				nestedEvals++
-				if sandboxShellHasCatastrophicRmDepth(script, evalDepth+1) {
+				if sandboxShellScanForRm(script, evalDepth+1, lexDepth, nil) {
 					return true
 				}
 			}
 		case "env":
-			next, splitScript := unwrapEnvFlags(args, k+1)
-			if splitScript != "" {
+			next, splitScript, hasSplit := unwrapEnvFlags(args, k+1)
+			if hasSplit {
 				if evalDepth+nestedEvals >= sandboxShellRmEvalMaxDepth {
 					return true
 				}
 				nestedEvals++
-				var b strings.Builder
-				b.WriteString(splitScript)
-				for m := next; m < len(args); m++ {
-					b.WriteByte(' ')
-					b.WriteString(args[m])
-				}
-				if sandboxShellHasCatastrophicRmDepth(b.String(), evalDepth+1) {
+				if evalEnvSplitForRm(splitScript, args[next:], nil, evalDepth+1, lexDepth) {
 					return true
 				}
 			}
@@ -903,7 +1092,7 @@ func evalTrailingLauncherArgsForRm(args []string, evalDepth int) bool {
 		case "find":
 			if !checkedFind {
 				checkedFind = true
-				if evalFindExecForRm(args[k+1:], evalDepth) {
+				if evalFindExecForRm(args[k+1:], evalDepth, lexDepth) {
 					return true
 				}
 			}
@@ -981,7 +1170,7 @@ var (
 		"--max-procs": true, "--max-chars": true,
 	}
 	shellEnvFlagsWithArg = map[string]bool{
-		"-u": true, "--unset": true, "-C": true, "--chdir": true, "-P": true,
+		"-a": true, "--argv0": true, "-u": true, "--unset": true, "-C": true, "--chdir": true, "-P": true,
 	}
 )
 
@@ -1034,32 +1223,30 @@ func unwrapCommandFlags(words []string, start int) (int, bool) {
 	return i, true
 }
 
-func unwrapEnvFlags(words []string, start int) (int, string) {
+func unwrapEnvFlags(words []string, start int) (int, string, bool) {
 	i := start
-	var splitScript string
 	for i < len(words) {
 		w := unquoteShellWord(words[i])
 		if w == "--" {
-			return i + 1, splitScript
+			return i + 1, "", false
 		}
 		if w == "-" {
 			i++
 			continue
 		}
 		if len(w) <= 1 || w[0] != '-' {
-			return i, splitScript
+			return i, "", false
 		}
 		i++
 		if w == "-S" || w == "--split-string" {
 			if i < len(words) {
-				splitScript = unquoteShellWord(words[i])
-				i++
+				splitScript := unquoteShellWord(words[i])
+				return i + 1, splitScript, true
 			}
 			continue
 		}
 		if strings.HasPrefix(w, "--split-string=") {
-			splitScript = strings.TrimPrefix(w, "--split-string=")
-			continue
+			return i, strings.TrimPrefix(w, "--split-string="), true
 		}
 		if shellEnvFlagsWithArg[w] {
 			if i < len(words) {
@@ -1071,10 +1258,11 @@ func unwrapEnvFlags(words []string, start int) (int, string) {
 			for j := 1; j < len(w); j++ {
 				if w[j] == 'S' {
 					if j < len(w)-1 {
-						splitScript = w[j+1:]
-					} else if i < len(words) {
-						splitScript = unquoteShellWord(words[i])
-						i++
+						return i, w[j+1:], true
+					}
+					if i < len(words) {
+						splitScript := unquoteShellWord(words[i])
+						return i + 1, splitScript, true
 					}
 					break
 				}
@@ -1087,7 +1275,7 @@ func unwrapEnvFlags(words []string, start int) (int, string) {
 			}
 		}
 	}
-	return i, splitScript
+	return i, "", false
 }
 
 func extractShellDashCScript(args []string) (string, bool) {
@@ -1110,11 +1298,11 @@ func extractShellDashCScript(args []string) (string, bool) {
 			continue
 		}
 		for j := 1; j < len(w); j++ {
-			if w[j] == 'o' {
-				if j == len(w)-1 && i < len(args) {
+			if w[j] == 'o' || w[j] == 'O' {
+				if i < len(args) {
 					i++
 				}
-				break
+				continue
 			}
 			if w[0] == '-' && w[j] == 'c' {
 				hasC = true
@@ -3544,7 +3732,31 @@ func sandboxShellSendPermissions(ctx context.Context, input json.RawMessage, _ p
 	}
 	b.Write(hexBytes)
 	b.WriteString(a.Paste)
-	return permission.AskUser("send to interactive shell session " + a.SessionID + ": " + strconv.Quote(b.String()))
+	return permission.AskUser(formatSandboxShellSendPrompt(a.SessionID, b.String(), cur))
+}
+
+func formatSandboxShellSendPrompt(sessionID, payload string, cur sandboxShellLineState) string {
+	msg := "send to interactive shell session " + sessionID + ": " + strconv.Quote(payload)
+	var parts []string
+	commentsCont := string(cur.trackComments.continued)
+	noCommentsCont := string(cur.trackNoComments.continued)
+	if commentsCont != "" {
+		parts = append(parts, "continued "+strconv.Quote(commentsCont))
+	}
+	if noCommentsCont != "" && noCommentsCont != commentsCont {
+		if commentsCont != "" {
+			parts = append(parts, "continued (no-comments) "+strconv.Quote(noCommentsCont))
+		} else {
+			parts = append(parts, "continued "+strconv.Quote(noCommentsCont))
+		}
+	}
+	if len(cur.buf) > 0 {
+		parts = append(parts, "pending line "+strconv.Quote(string(cur.buf)))
+	}
+	if len(parts) == 0 {
+		return msg
+	}
+	return msg + " (" + strings.Join(parts, "; ") + ")"
 }
 
 func sandboxShellTool(name, desc string, schema map[string]any, readOnly bool, run func(context.Context, json.RawMessage, *actool.ToolContext) (actool.Result, error)) actool.CoreTool {
