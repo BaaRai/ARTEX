@@ -161,6 +161,9 @@ func (rs *RunnerServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 		Version:         rs.version,
 		LandlockABI:     landlock.ABI(),
 	}
+	if reporter, ok := rs.backend.(interface{ MemorySnapshot() *DockerMemorySnapshot }); dockerOK && ok {
+		resp.Memory = reporter.MemorySnapshot()
+	}
 	// Older panels render the full 409 body as a task error.
 	if dockerOK || r.URL.Query().Get("details") == "1" {
 		resp.LandlockPaths = landlockManifest()

@@ -199,6 +199,10 @@ func buildBackend() (sandbox.Backend, error) {
 		if len(adbEndpoints) > 0 && adbSerial == "" {
 			log.Printf("[runner] %s is not set; ADB protocol traffic on configured endpoints will be refused", sandbox.EnvADBSerial)
 		}
+		observeDockerMemory := envBool(sandbox.EnvDockerMemoryObserve)
+		if observeDockerMemory {
+			log.Print("[runner] Docker memory observation enabled")
+		}
 		captureUpstream := strings.TrimSpace(os.Getenv(sandbox.EnvCaptureUpstream))
 		allowUnisolatedPodman := envBool(sandbox.EnvAllowUnisolatedPodmanBridge)
 		if allowUnisolatedPodman {
@@ -229,6 +233,7 @@ func buildBackend() (sandbox.Backend, error) {
 			ADBAllowEndpoints: adbEndpoints,
 			ADBSerial:         adbSerial,
 
+			ObserveDockerMemory:         observeDockerMemory,
 			EgressUpstreamProxy:         upstreamProxy,
 			AllowUnisolatedPodmanBridge: allowUnisolatedPodman,
 		}), nil
@@ -293,6 +298,9 @@ func main() {
 	rs, err := sandbox.NewRunnerServer(token, version, backend)
 	if err != nil {
 		log.Fatalf("[runner] init failed: %v", err)
+	}
+	if docker, ok := backend.(*sandbox.DockerBackend); ok {
+		docker.StartMemoryObservation(ctx)
 	}
 	srv := &http.Server{
 		Addr:              addr,

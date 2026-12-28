@@ -74,6 +74,8 @@ services:
       # or runtime cannot enforce it; "required" fails such an exec closed;
       # "off" skips the policy. See docs/SANDBOX.md.
       ARTEX_LANDLOCK: ${ARTEX_LANDLOCK:-enforce}
+      # Read-only Docker memory observation for /v1/health (default off).
+      ARTEX_DOCKER_MEMORY_OBSERVE: ${ARTEX_DOCKER_MEMORY_OBSERVE:-false}
       ARTEX_EGRESS_NET: ${ARTEX_EGRESS_NET:-egress-net}
       ARTEX_TASK_DNS: ${ARTEX_TASK_DNS:-}
       ARTEX_EGRESS_UPSTREAM_PROXY: ${ARTEX_EGRESS_UPSTREAM_PROXY:-}

@@ -15,6 +15,10 @@ const (
 	ModeRequired = "required"
 	ModeOff      = "off"
 
+	// EnvDockerMemoryObserve enables the read-only configured-memory health
+	// snapshot on the Docker backend. Default false.
+	EnvDockerMemoryObserve = "ARTEX_DOCKER_MEMORY_OBSERVE"
+
 	EnvSandboxMode   = "ARTEX_SANDBOX"
 	EnvRunnerURL     = "ARTEX_RUNNER_URL"
 	EnvRunnerToken   = "ARTEX_RUNNER_TOKEN"
@@ -304,6 +308,9 @@ const (
 
 // HealthResponse is the response body for GET /v1/health.
 type HealthResponse struct {
+	// Memory is the optional read-only Docker memory observation. It is
+	// omitted unless ARTEX_DOCKER_MEMORY_OBSERVE is enabled.
+	Memory *DockerMemorySnapshot `json:"memory,omitempty"`
 	// Configured mode only. An empty value means the backend did not report it.
 	LandlockMode string `json:"landlock_mode"`
 
