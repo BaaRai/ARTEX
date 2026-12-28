@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"unicode/utf8"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/norma/llm"
 )
@@ -91,13 +92,28 @@ func (p *Pool) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[
 			emitted := false
 			var held []llm.StreamEvent // message_start events not yet passed on
 			var failed error
+			var refused string // provider-level refusal stop reason seen before any output
 			for ev, err := range m.Prov.Stream(ctx, req) {
+				if refused != "" {
+					// Drain the refused turn so the recorder sees message_stop and
+					// records the attempt under this profile before the chain moves on.
+					continue
+				}
 				if err != nil && !emitted && tryNext(ctx, lastErr, err) {
 					failed = err
 					break // safe window: nothing reached the caller yet
 				}
 				if err == nil && !emitted && ev.Type == llm.SEMessageStart {
 					held = append(held, ev)
+					continue
+				}
+				// A provider refusal on a successful HTTP 200 response is the same
+				// situation as a content-policy 400 error: another model may accept
+				// the prompt. Only switch profiles in the safe window, before any
+				// output has reached the caller.
+				if err == nil && !emitted && ev.Type == llm.SEMessageDelta &&
+					agent.IsRefusalStop(ev.StopReason) && i+1 < len(order) {
+					refused = ev.StopReason
 					continue
 				}
 				emitted = true
@@ -113,6 +129,14 @@ func (p *Pool) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[
 				if err != nil {
 					return // terminal error already handed to the caller
 				}
+			}
+			if refused != "" {
+				// The provider is healthy, it just declined: no breaker penalty.
+				// Its attempt is already recorded by the member's llmrec wrapper.
+				n := order[i+1]
+				slog.Warn("[llmpool] LLM failover", "from_profile", m.Name, "from_model", m.Model,
+					"to_profile", n.Name, "to_model", n.Model, "reason", refusalReason(refused))
+				continue
 			}
 			if failed == nil {
 				for _, h := range held {
@@ -176,6 +200,15 @@ func (p *Pool) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Mes
 			err = llmpolicy.MarkThinkingCompatibilityRetried(err)
 		}
 		if err == nil {
+			// A provider refusal on a successful call should be retried on the
+			// next profile just like a content-policy 400 error, without
+			// penalizing this profile's breaker.
+			if agent.IsRefusalStop(sr) && i+1 < len(order) {
+				n := order[i+1]
+				slog.Warn("[llmpool] LLM failover", "from_profile", m.Name, "from_model", m.Model,
+					"to_profile", n.Name, "to_model", n.Model, "reason", refusalReason(sr))
+				continue
+			}
 			p.health.RecordCall(ctx, m.ID, false, false, nil) // Pass
 			return msg, sr, total, nil
 		}
@@ -375,6 +408,12 @@ func isHardFailure(err error) bool {
 		return true
 	}
 	return false
+}
+
+// refusalReason describes a provider-level refusal for the failover log without
+// quoting any request text.
+func refusalReason(stopReason string) string {
+	return fmt.Sprintf("provider refused (stop_reason=%s)", stopReason)
 }
 
 // logReason is trimErr for the logs of the chain, without the provider's text when
