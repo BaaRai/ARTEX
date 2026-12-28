@@ -481,9 +481,7 @@ func Open(dir, addr string) (*Traffic, error) {
 		return nil, err
 	}
 	t := &Traffic{dir: dir, addr: addr, db: db, closed: make(chan struct{}), snaps: newSnapTable(), captureToken: rand.Text(), taskAuthKey: []byte(rand.Text())}
-	if os.Getenv("ARTEX_RECORDING_PROXY_REQUIRE_AUTH") == "1" {
-		t.requireAuth.Store(true)
-	}
+	t.requireAuth.Store(recordingProxyRequireAuthDefault())
 	var seqSeed [2]byte
 	if _, rerr := rand.Read(seqSeed[:]); rerr == nil {
 		t.seq.Store(int64(binary.BigEndian.Uint16(seqSeed[:]) % 10000))

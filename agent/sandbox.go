@@ -998,12 +998,12 @@ func RecordingProxyPanelURLFor(proxyURL string) string {
 // already carrying internal recording-proxy userinfo (artex-task, artex-panel,
 // artex-pace). Arbitrary third-party userinfo is still rejected.
 func recordingProxyHopFor(proxy string) string {
-	if hop := SandboxProxyHop(proxy); hop != "" {
-		return hop
-	}
 	reg := recordingProxy.Load()
 	if reg == nil || reg.hop == "" || reg.pin == nil {
 		return ""
+	}
+	if hop := proxyHostPort(proxy); hop == reg.hop {
+		return hop
 	}
 	raw := strings.TrimSpace(proxy)
 	if raw == "" {
@@ -1119,20 +1119,14 @@ func recordingProxyTaskID(ctx context.Context, policy *sandbox.EgressPolicy) str
 
 // SandboxProxyHop returns the host:port the sandbox dialer opens as a proxy
 // hop for a tool whose transport uses proxy: proxy's own address when it is
-// the registered recording proxy, "" for any other proxy or none. The target
-// URL and every redirect hop are checked against the task egress policy before
-// the request is sent (sandboxScopeWebFetchTool, sandboxRedirectCheck), as
-// they are behind any proxy, and the connection the proxy opens for them is
+// the registered recording proxy (unsigned or carrying internal recording-proxy
+// userinfo), "" for any other proxy, third-party credentials, or none. The
+// target URL and every redirect hop are checked against the task egress policy
+// before the request is sent (sandboxScopeWebFetchTool, sandboxRedirectCheck),
+// as they are behind any proxy, and the connection the proxy opens for them is
 // checked and pinned by the same policy.
 func SandboxProxyHop(proxy string) string {
-	reg := recordingProxy.Load()
-	if reg == nil || reg.hop == "" || reg.pin == nil {
-		return ""
-	}
-	if hop := proxyHostPort(proxy); hop == reg.hop {
-		return hop
-	}
-	return ""
+	return recordingProxyHopFor(proxy)
 }
 
 // dialRecordingProxyHop opens the recording proxy for a panel tool and pins

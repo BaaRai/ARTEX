@@ -1,9 +1,14 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
+	"net/netip"
+	"net/url"
+	"strings"
 
 	"github.com/Autumn-27/artex/db"
 	actool "github.com/Autumn-27/norma/tool"
@@ -91,9 +96,19 @@ func taskCredentialSaveResult(c db.TaskCredential, err error) (actool.Result, er
 func (t *ToolSet) listTaskCredentials() actool.CoreTool {
 	return writeTool(
 		"list_task_credentials",
-		"List this task's test accounts: user-declared accounts (e.g. program-provided aliases; a user-declared entry with an empty password means: register an account on that domain with a strong password, then record it via save_task_credential) plus accounts recorded by earlier runs. Check this BEFORE registering a new account, and use matching entries for authenticated testing. Recovered entries report their source and whether a secret is stored; their password is omitted.",
-		obj(map[string]any{}),
-		func(_ context.Context, _ json.RawMessage) (actool.Result, error) {
+		"List task credential metadata. Pass domain to restrict results to that domain; without a domain, only metadata is returned. NEVER send credentials to an unrelated domain. Target-supplied passwords are omitted.",
+		obj(map[string]any{
+			"domain": str("optional: filter accounts to a specific domain or host (recommended — request only the domain you are actively testing)"),
+		}),
+		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+			var a struct {
+				Domain string `json:"domain"`
+			}
+			if len(bytes.TrimSpace(in)) > 0 {
+				if err := json.Unmarshal(in, &a); err != nil {
+					return actool.Errorf("invalid input: " + err.Error()), nil
+				}
+			}
 			if t.ts == nil {
 				return actool.Errorf("list_task_credentials is not enabled: task store is not initialized"), nil
 			}
@@ -106,12 +121,16 @@ func (t *ToolSet) listTaskCredentials() actool.CoreTool {
 				}
 				t.taskID = taskID
 			}
-			list, err := t.ts.TaskCredentialProjections(taskID, true)
+			domainFilter := strings.TrimSpace(a.Domain)
+			list, err := t.ts.TaskCredentialProjections(taskID, domainFilter != "")
 			if err != nil {
 				return actool.Errorf("list_task_credentials failed: " + err.Error()), nil
 			}
 			rows := make([]map[string]any, 0, len(list))
 			for _, c := range list {
+				if domainFilter != "" && !credDomainMatches(c.Domain, domainFilter) {
+					continue
+				}
 				row := map[string]any{
 					"id": c.ID, "domain": c.Domain, "username": c.Username,
 					"has_password": c.HasPassword, "source": c.Source, "note": c.Note,
@@ -131,8 +150,83 @@ func (t *ToolSet) listTaskCredentials() actool.CoreTool {
 		})
 }
 
-// taskCredentialOverview renders metadata for the worker's graph overview.
-// Secret values are omitted; the has_password field describes availability.
+// parseCredDomain extracts normalized lowercase host (with canonical IP
+// literals) and optional port from a credential domain or filter value (bare
+// host, host:port, [ipv6]:port, or URL). HTTP/HTTPS URLs without an explicit
+// port resolve to their scheme default ("80"/"443"), while bare-host inputs
+// leave port empty so they continue to act as port wildcards.
+func parseCredDomain(raw string) (host, port string) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", ""
+	}
+	var defaultPort string
+	if strings.Contains(s, "://") {
+		if u, err := url.Parse(s); err == nil && u.Host != "" {
+			switch strings.ToLower(u.Scheme) {
+			case "http":
+				defaultPort = "80"
+			case "https":
+				defaultPort = "443"
+			}
+			s = u.Host
+		}
+	}
+	if i := strings.IndexAny(s, "/?#"); i >= 0 {
+		s = s[:i]
+	}
+	if _, after, ok := strings.Cut(s, "@"); ok {
+		s = after
+	}
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "", ""
+	}
+	canonicalHost := func(h string) string {
+		h = strings.TrimPrefix(strings.TrimSuffix(strings.TrimSpace(h), "]"), "[")
+		h = strings.TrimSuffix(strings.ToLower(h), ".")
+		if addr, err := netip.ParseAddr(h); err == nil {
+			return addr.Unmap().String()
+		}
+		return h
+	}
+	if h, p, err := net.SplitHostPort(s); err == nil {
+		host = canonicalHost(h)
+		port = strings.TrimSpace(p)
+		if port == "" {
+			port = defaultPort
+		}
+		return host, port
+	}
+	return canonicalHost(s), defaultPort
+}
+
+// credDomainMatches reports whether a credential stored for entryDomain applies
+// to the requested target filter. Exact host matches (without conflicting ports)
+// always match; a non-IP multi-label parent domain (e.g. target.example.com)
+// also matches its subdomains (e.g. app.target.example.com), while unrelated
+// domains and sibling/parent scopes never match.
+func credDomainMatches(entryDomain, filter string) bool {
+	eh, ep := parseCredDomain(entryDomain)
+	fh, fp := parseCredDomain(filter)
+	if eh == "" || fh == "" {
+		return false
+	}
+	if ep != "" && fp != "" && ep != fp {
+		return false
+	}
+	if eh == fh {
+		return true
+	}
+	_, eIP := netip.ParseAddr(eh)
+	_, fIP := netip.ParseAddr(fh)
+	if eIP != nil && fIP != nil && strings.Contains(eh, ".") {
+		return strings.HasSuffix(fh, "."+eh)
+	}
+	return false
+}
+
+// taskCredentialOverview renders non-secret credential metadata.
 func (t *ToolSet) taskCredentialOverview() []map[string]any {
 	if t.ts == nil || t.taskID <= 0 {
 		return nil

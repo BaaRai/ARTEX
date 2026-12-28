@@ -71,6 +71,10 @@ func TestTargetCredentialProjectionDoesNotPersistStoredSecret(t *testing.T) {
 	if err != nil || listing.IsError || strings.Contains(listing.Flatten(), secret) || !strings.Contains(listing.Flatten(), `"has_password":true`) {
 		t.Fatal("credential list did not keep the target secret private")
 	}
+	filtered, err := ts.listTaskCredentials().Call(context.Background(), json.RawMessage(`{"domain":"example.test"}`), nil)
+	if err != nil || filtered.IsError || strings.Contains(filtered.Flatten(), secret) || !strings.Contains(filtered.Flatten(), `"has_password":true`) {
+		t.Fatal("filtered credential list exposed the target secret")
+	}
 	// Exercise a metadata read through the actual recorder. The retained record
 	// must include the tool event, but never the previously stored target value.
 	tx := transcript.NewStore(t.TempDir())
