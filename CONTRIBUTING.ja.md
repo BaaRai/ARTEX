@@ -34,6 +34,12 @@ Biome と静的ビルドを実行するには `--full` を追加してくださ�
 
 メインの CI ジョブとリリースビルドは、`go.mod` の Go バージョンを使用します。ビルド前に、CI と `scripts/verify.sh --go-only` は `go mod tidy -diff` を実行して古いモジュールファイルを報告し、`go mod verify` を実行してダウンロード済みのモジュールキャッシュに変更がないか確認します。最初のチェックで差分が出た場合は、プロジェクトの Go バージョンで `go mod tidy` を実行し、`go.mod` と `go.sum` の変更を一緒にレビューしてください。既存の Windows チェックアウトで `go.sum` の全行が変更済みとして表示される場合は、LF 改行で保存してからチェックをやり直してください。
 
+Git Bash や WSL では、`scripts/verify.sh` は `PATH` 上に `go` が見つからなければ `go.exe` を、`gofmt` が見つからなければ `gofmt.exe` を探します。`GO_CMD` と `GOFMT_CMD` で、使用する実行ファイルの名前またはパスを個別に指定できます。引数は含めないでください。たとえば、Windows 版を明示的に選ぶには、次のように実行します。
+
+```bash
+GO_CMD=go.exe GOFMT_CMD=gofmt.exe bash scripts/verify.sh --go-only
+```
+
 ## Docker イメージピンの更新
 
 Dockerfile と `docker-compose.yml` の PostgreSQL サービスは、読みやすいタグの後ろにダイジェストを指定しています。アップストリームのセキュリティ更新がないか定期的にこれらのピンを確認してください。ピンを更新するときは `docker buildx imagetools inspect <image>:<tag>` を実行し、トップレベルのインデックスダイジェストを使用してください。更新を提案する前に、インデックスに `linux/amd64` と `linux/arm64` が含まれていることを確認してください。レビュアーが変更を検証できるよう、PR に旧ダイジェストと新ダイジェストを記録してください。

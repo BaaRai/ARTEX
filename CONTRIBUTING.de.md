@@ -50,6 +50,16 @@ des Projekts aus und prüfe die Änderungen an `go.mod` und `go.sum` gemeinsam.
 Falls in einem bestehenden Windows-Checkout jede Zeile von `go.sum` als geändert
 erscheint, speichere die Datei mit LF-Zeilenenden und wiederhole die Prüfung.
 
+Wenn `go` oder `gofmt` in Git Bash oder WSL nicht im `PATH` zu finden ist,
+versucht `scripts/verify.sh` es für das fehlende Programm mit `go.exe` bzw.
+`gofmt.exe`. Mit `GO_CMD` und `GOFMT_CMD` kannst du beide Programme unabhängig
+voneinander auswählen. Gib jeweils den Programmnamen oder Pfad ohne Argumente
+an. So wählst du ausdrücklich die Windows-Programme aus:
+
+```bash
+GO_CMD=go.exe GOFMT_CMD=gofmt.exe bash scripts/verify.sh --go-only
+```
+
 ## Festgelegte Versionen von Docker-Images aktualisieren
 
 Im Dockerfile und beim PostgreSQL-Dienst in `docker-compose.yml` steht hinter
