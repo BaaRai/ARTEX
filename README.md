@@ -1031,6 +1031,15 @@ known to be HTTPS: directly over TLS, or via `X-Forwarded-Proto: https` from a t
 same list above enables it, so with nginx in front, the 443 server answers with HSTS after you set
 `ARTEX_TRUSTED_PROXIES`.
 
+**External HTTP Basic Auth (`nginx` `auth_basic`) does not combine with ARTEX**: the API and the
+SSE stream authenticate with `Authorization: Bearer <token>`, and a browser sends only one
+`Authorization` header per request. Applied to `/api/`, `auth_basic` requires `Authorization: Basic`,
+but the frontend's explicit `Bearer` header replaces it, nginx answers `401`, and the console reads
+that as a dead session and bounces to `/login` in a loop. To add an outer layer, scope `auth_basic`
+to page and static paths only (`location / { ... }`) and leave `/api/` to the session token plus the
+IP allowlist, or use an IP allowlist, a VPN, or mutual-TLS client certificates instead of HTTP
+Basic Auth.
+
 **Embedding the console**: set `ARTEX_FRAME_ANCESTORS` to a comma-separated list of HTTPS parent
 origins (for example `https://console.example.com`) to let a control plane show the console in an
 iframe. When the list is non-empty the CSP `frame-ancestors` carries those origins and
