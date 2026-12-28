@@ -4098,13 +4098,16 @@ func sshOptionMatches(w *argvWalk, opt string, depth int) bool {
 	return false
 }
 
+const (
+	sshShortNoArg = "46AaCfGgKkMNnqsTtVvXxYy"
+	sshShortArg   = "BbcDEeFIiJLlmOoPpQRSWw"
+)
+
 // sshMatchesArgv inspects ssh options for ProxyCommand, LocalCommand, and
 // RemoteCommand via -o and fails closed on non-literal -o values or custom -F
 // config files. OpenSSH continues parsing options after the destination until
 // "--" or the remote command begins.
 func sshMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
-	const sshShortNoArg = "46AaCfGgKkMNnqsTtVvXxYy"
-	const sshShortArg = "BbcDEeFIiJLlmOoPpQRSWw"
 	seenDest := false
 	for i := 0; i < len(args); i++ {
 		if !args[i].Literal {
@@ -4256,22 +4259,25 @@ func gdbEvalMatches(w *argvWalk, expr string, depth int) bool {
 	return false
 }
 
+var (
+	gdbLongNoArg = strSet(
+		"q", "n", "f", "quiet", "silent", "batch", "batch-silent", "tui",
+		"fullname", "write", "readnow", "readnever", "return-child-result",
+		"statistics", "nw", "noasync", "nx", "nh",
+	)
+	gdbLongArg = strSet(
+		"p", "c", "s", "e", "d", "b", "l", "i",
+		"pid", "core", "symbols", "exec", "se", "directory", "cd", "baud",
+		"tty", "interpreter", "data-directory",
+	)
+)
+
 // gdbMatchesArgv unwraps gdb --args/-args <cmd...> (GNU gdb uses
 // getopt_long_only, so single- and double-dash long options both apply),
 // inspects -ex/-iex/--eval-command for shell escapes, checks any loaded
 // positional executable, and fails closed on -x/--command script files or
 // non-literal eval arguments while leaving --version/--help unmatched.
 func gdbMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
-	gdbLongNoArg := strSet(
-		"q", "n", "f", "quiet", "silent", "batch", "batch-silent", "tui",
-		"fullname", "write", "readnow", "readnever", "return-child-result",
-		"statistics", "nw", "noasync", "nx", "nh",
-	)
-	gdbLongArg := strSet(
-		"p", "c", "s", "e", "d", "b", "l", "i",
-		"pid", "core", "symbols", "exec", "se", "directory", "cd", "baud",
-		"tty", "interpreter", "data-directory",
-	)
 	hasArgsFlag := false
 	i := 0
 	for i < len(args) {
