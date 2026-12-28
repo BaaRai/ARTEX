@@ -114,7 +114,7 @@ func TestSourceMapDirectiveAtTheEndOfALongScript(t *testing.T) {
 		{"the last directive counts", "", early + script(size, false, mapDirective+"chunk.js.map\n"+end), "app.3f9c.js.map"},
 		{"the start is used when the end has none", "", early + script(size, false, ""), "vendor.js.map"},
 		{"no directive", "", script(size, false, ""), ""},
-		{"unknown encoding", "zstd", script(size, false, end), ""},
+		{"unknown encoding", "compress", script(size, false, end), ""},
 		{"decompression bomb", "gzip", script(signalJSDecodeMax+size, false, end), ""},
 		{"longest script that is decoded", "gzip", script(signalJSDecodeMax, false, end), "app.3f9c.js.map"},
 		{"identity named", "identity", script(size, false, end), "app.3f9c.js.map"},

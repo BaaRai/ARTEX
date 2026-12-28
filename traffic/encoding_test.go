@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/andybalholm/brotli"
+	"github.com/klauspost/compress/zstd"
 )
 
 const compressedPage = "<html><body>Welcome admin. root:x:0:0:root:/root:/bin/bash</body></html>"
@@ -70,18 +71,24 @@ func TestCompressedResponseIsSearchable(t *testing.T) {
 }
 
 func TestCompressedBodyIndexEncodings(t *testing.T) {
-	var br, zl bytes.Buffer
+	var br, zl, zs bytes.Buffer
 	bw := brotli.NewWriter(&br)
 	io.WriteString(bw, compressedPage)
 	bw.Close()
 	zw := zlib.NewWriter(&zl)
 	io.WriteString(zw, compressedPage)
 	zw.Close()
+	zsw, err := zstd.NewWriter(&zs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.WriteString(zsw, compressedPage)
+	zsw.Close()
 
 	for _, tc := range []struct {
 		enc  string
 		body []byte
-	}{{"br", br.Bytes()}, {"deflate", zl.Bytes()}} {
+	}{{"br", br.Bytes()}, {"deflate", zl.Bytes()}, {"zstd", zs.Bytes()}} {
 		t.Run(tc.enc, func(t *testing.T) {
 			tr, _ := openTraffic(t)
 			f := newFlow("api.example.com", "GET", "/"+tc.enc, nil, tc.body)
@@ -91,6 +98,13 @@ func TestCompressedBodyIndexEncodings(t *testing.T) {
 			hits, err := tr.query("api.example.com", "", "root:x:0", 0, 10)
 			if err != nil || len(hits) != 1 {
 				t.Fatalf("body search for text of a %s response: %d rows, err=%v; want 1", tc.enc, len(hits), err)
+			}
+			got, err := identityResponseBody(bytes.NewReader(tc.body), tc.enc)
+			if err != nil || string(got) != compressedPage {
+				t.Fatalf("identityResponseBody of a %s response = %q, %v", tc.enc, got, err)
+			}
+			if got := decodeSignalReaderPrefix(bytes.NewReader(tc.body), tc.enc, 1<<20); string(got) != compressedPage {
+				t.Fatalf("decodeSignalReaderPrefix of a %s response = %q", tc.enc, got)
 			}
 		})
 	}
