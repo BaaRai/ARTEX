@@ -55,7 +55,7 @@
     "geist": "^1.7.2",
     "lucide-react": "^1.22.0",
     "next": "^16.5.3",
-    "radix-ui": "^1.6.0",
+    "radix-ui": "^1.9.1",
     "react": "^19.2.7",
     "react-dom": "^19.2.7",
     "react-is": "^19.2.7",
