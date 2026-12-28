@@ -38,6 +38,10 @@ const legacySSEProtocolVersion = "2024-11-05"
 // payload) the client will buffer. A remote MCP server is untrusted.
 const mcpMaxRPCBytes = 8 << 20
 
+// closeTimeout bounds the request that ends a session. It is a courtesy to the server, so a
+// stalled one must not hold the caller for the whole client timeout. A variable for tests.
+var closeTimeout = 5 * time.Second
+
 // ToolName mirrors mcp.ToolName so remote tools share the mcp__server__tool scheme.
 func ToolName(server, name string) string { return "mcp__" + server + "__" + name }
 
@@ -62,6 +66,56 @@ type rpcError struct {
 
 func (e *rpcError) Error() string { return fmt.Sprintf("mcp rpc error %d: %s", e.Code, e.Message) }
 
+// HTTPError is the answer of a server that refused a request. Body is text of the server and can
+// repeat what the request carried, a key included.
+type HTTPError struct {
+	StatusCode int
+	Body       string
+}
+
+func (e *HTTPError) Error() string { return fmt.Sprintf("mcp http %d: %s", e.StatusCode, e.Body) }
+
+// hiddenSecret replaces a secret in what a server answers.
+const hiddenSecret = "[redacted]"
+
+// HideSecrets removes values from every later result and error of the client, for a server that
+// can repeat the key it was sent. The body of an HTTP error is left out entirely: it is cut to a
+// limit, which can leave a part of a value. Call it before the client is shared.
+func (c *Client) HideSecrets(values ...string) {
+	c.secrets = append(c.secrets, values...)
+}
+
+func (c *Client) hide(text string) string {
+	for _, secret := range c.secrets {
+		text = strings.ReplaceAll(text, secret, hiddenSecret)
+	}
+	return text
+}
+
+// hiddenError keeps the type of an error whose text had a secret removed.
+type hiddenError struct {
+	text string
+	err  error
+}
+
+func (e *hiddenError) Error() string { return e.text }
+func (e *hiddenError) Unwrap() error { return e.err }
+
+func (c *Client) hideInError(err error) error {
+	if text := c.hide(err.Error()); text != err.Error() {
+		return &hiddenError{text: text, err: err}
+	}
+	return err
+}
+
+// errorBody is the start of the body of a refused request, as errors show it.
+func (c *Client) errorBody(r io.Reader) string {
+	if len(c.secrets) > 0 {
+		return "(answer not shown, it can contain a secret)"
+	}
+	return readSnippet(r)
+}
+
 // Client is a connection to one remote MCP server. New uses Streamable HTTP;
 // NewSSE uses the legacy GET /sse + POST /message transport.
 type Client struct {
@@ -69,6 +123,7 @@ type Client struct {
 	url     string
 	headers map[string]string
 	http    *http.Client
+	secrets []string // see HideSecrets
 
 	mu        sync.Mutex
 	nextID    int
@@ -210,6 +265,7 @@ func New(ctx context.Context, server, url string, headers map[string]string, ins
 		renewing: make(chan struct{}, 1),
 	}
 	if err := c.initialize(ctx); err != nil {
+		_ = c.Close() // the server can have opened a session before the failure
 		return nil, err
 	}
 	return c, nil
@@ -586,7 +642,9 @@ func (c *Client) Close() error {
 	if sid == "" {
 		return nil
 	}
-	req, err := http.NewRequest(http.MethodDelete, c.url, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.url, nil)
 	if err != nil {
 		return nil
 	}
@@ -607,13 +665,16 @@ func (c *Client) call(ctx context.Context, method string, params any) (json.RawM
 	c.mu.Unlock()
 	resp, err := c.roundTrip(ctx, rpcRequest{JSONRPC: "2.0", ID: id, Method: method, Params: params}, true)
 	if err != nil {
-		return nil, err
+		return nil, c.hideInError(err)
 	}
 	if resp == nil {
 		return nil, fmt.Errorf("mcp: empty response for %s", method)
 	}
 	if resp.Error != nil {
-		return nil, resp.Error
+		return nil, c.hideInError(resp.Error)
+	}
+	if len(c.secrets) > 0 {
+		return json.RawMessage(c.hide(string(resp.Result))), nil
 	}
 	return resp.Result, nil
 }
@@ -662,7 +723,7 @@ func (c *Client) renewSession(ctx context.Context, expired string) error {
 	if renewed {
 		return nil
 	}
-	fresh := &Client{server: c.server, url: c.url, headers: c.headers, http: c.http}
+	fresh := &Client{server: c.server, url: c.url, headers: c.headers, http: c.http, secrets: c.secrets}
 	if err := fresh.initialize(ctx); err != nil {
 		if fresh.sessionID != "" {
 			cleanupTimeout := 5 * time.Second
@@ -753,7 +814,7 @@ func (c *Client) post(ctx context.Context, body rpcRequest, expectResp bool) (_ 
 		if resp.StatusCode == http.StatusNotFound {
 			expired = sid
 		}
-		return nil, expired, fmt.Errorf("mcp http %d: %s", resp.StatusCode, readSnippet(resp.Body))
+		return nil, expired, &HTTPError{StatusCode: resp.StatusCode, Body: c.errorBody(resp.Body)}
 	}
 	if !expectResp {
 		return nil, "", nil // notification — no JSON-RPC body to parse
@@ -837,7 +898,7 @@ func (c *Client) legacyRoundTrip(ctx context.Context, body rpcRequest, expectRes
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("mcp sse http %d: %s", resp.StatusCode, readSnippet(resp.Body))
+		return nil, fmt.Errorf("mcp sse http %d: %s", resp.StatusCode, c.errorBody(resp.Body))
 	}
 	if !expectResp {
 		return nil, nil

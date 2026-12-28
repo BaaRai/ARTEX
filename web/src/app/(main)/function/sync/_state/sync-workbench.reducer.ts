@@ -1,4 +1,3 @@
-import type { api } from "@/lib/api";
 import {
   createPagination,
   isPaginationAction,
@@ -16,11 +15,11 @@ import {
 } from "@/lib/reducers/request";
 import { isSelectionAction, type SelectionAction, selectionReducer } from "@/lib/reducers/selection";
 import { setSlice } from "@/lib/reducers/slice";
-import type { SSProject, SSTask } from "@/lib/types";
+import type { AssetSyncResult, SSProject, SSTask } from "@/lib/types";
 
 export type Dimension = "project" | "task";
 
-export type SyncResultData = Awaited<ReturnType<typeof api.ssSync>>;
+export type SyncResultData = AssetSyncResult;
 
 /** The upstream list endpoints take a fixed page size of 50. */
 export const SYNC_PAGE_SIZE = 50;

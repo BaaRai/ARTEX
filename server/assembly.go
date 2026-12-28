@@ -204,6 +204,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 					cl, err = connectMCP(ctx, dial, priv)
 				}
 				if err != nil {
+					err = shownMCPError(m, err)
 					logMCPFailure(m.Name, "connect", err)
 					_ = pg.UpdateMCPHealth(m.ID, false, "connect: "+err.Error())
 					continue

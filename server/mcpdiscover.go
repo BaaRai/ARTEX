@@ -34,12 +34,22 @@ func connectMCP(ctx context.Context, m *db.MCPServer, priv ExecPrivilege) (mcpCl
 			return nil, fmt.Errorf("http transport is missing a URL")
 		}
 		// env map doubles as HTTP headers (e.g. Authorization).
-		return mcphttp.New(ctx, m.Name, m.URL, jsonStrMap(m.Env), m.Insecure, m.TimeoutSeconds)
+		cl, err := mcphttp.New(ctx, m.Name, m.URL, jsonStrMap(m.Env), m.Insecure, m.TimeoutSeconds)
+		if err != nil {
+			return nil, err
+		}
+		cl.HideSecrets(oasmSecrets(m)...)
+		return cl, nil
 	case "sse":
 		if m.URL == "" {
 			return nil, fmt.Errorf("sse transport is missing a URL")
 		}
-		return mcphttp.NewSSE(ctx, m.Name, m.URL, jsonStrMap(m.Env), m.Insecure)
+		cl, err := mcphttp.NewSSE(ctx, m.Name, m.URL, jsonStrMap(m.Env), m.Insecure)
+		if err != nil {
+			return nil, err
+		}
+		cl.HideSecrets(oasmSecrets(m)...)
+		return cl, nil
 	default:
 		return nil, fmt.Errorf("unknown transport %q", m.Transport)
 	}
@@ -81,6 +91,16 @@ func connectLocalStdioMCP(ctx context.Context, m *db.MCPServer, priv ExecPrivile
 	return mcp.NewStdioClient(ctx, m.Name, command, withExecKeep(priv, jsonStrMap(m.Env)), args...)
 }
 
+// shownMCPError returns err in the form that may be stored, logged and returned for the server m.
+// OASM can repeat its API key in an error, so its errors become local messages (oasmErrorText).
+// The errors of every other server stay as they are, and so does the one for a missing URL.
+func shownMCPError(m *db.MCPServer, err error) error {
+	if !isOASM(m) || (m.Transport != "stdio" && m.URL == "") {
+		return err
+	}
+	return oasmLocalError(oasmErrorText(err))
+}
+
 // discoverAndCacheMCP connects to one MCP, lists its tools, and persists the tool
 // names to mcp_tools_cache so the UI shows them without a live connection.
 func (s *Server) discoverAndCacheMCP(ctx context.Context, m *db.MCPServer) error {
@@ -89,12 +109,14 @@ func (s *Server) discoverAndCacheMCP(ctx context.Context, m *db.MCPServer) error
 	}
 	cl, err := connectMCP(ctx, m, s.execPriv)
 	if err != nil {
+		err = shownMCPError(m, err)
 		_ = s.m.pg.UpdateMCPHealth(m.ID, false, err.Error())
 		return err
 	}
 	defer cl.Close()
 	ts, err := cl.Tools(ctx)
 	if err != nil {
+		err = shownMCPError(m, err)
 		_ = s.m.pg.UpdateMCPHealth(m.ID, false, err.Error())
 		return err
 	}

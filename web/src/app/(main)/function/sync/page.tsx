@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { AlertCircleIcon, CheckCircle2Icon, DownloadIcon, PlugZapIcon, RefreshCwIcon, SearchIcon } from "lucide-react";
+import { DownloadIcon, PlugZapIcon, RefreshCwIcon, SearchIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
@@ -15,18 +15,11 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
-import type { SSProject, SSTask } from "@/lib/types";
+import type { AssetSyncStatus, SSProject, SSTask } from "@/lib/types";
 
+import { OASMPanel } from "./_components/oasm-panel";
+import { StatusBadge, SyncResult } from "./_components/sync-shared";
 import { type Dimension, initialSyncWorkbenchState, syncWorkbenchReducer } from "./_state/sync-workbench.reducer";
-
-type SSStatus = {
-  exists: boolean;
-  configured: boolean;
-  enabled: boolean;
-  reachable: boolean;
-  url?: string;
-  tools: string[];
-};
 
 const ASSET_TYPES: { key: string; label: string }[] = [
   { key: "subdomain", label: t("Subdomain") },
@@ -44,9 +37,14 @@ export default function AssetSyncPage() {
       <Tabs defaultValue="scopesentry">
         <TabsList>
           <TabsTrigger value="scopesentry">ScopeSentry</TabsTrigger>
+          <TabsTrigger value="oasm">OASM</TabsTrigger>
         </TabsList>
-        <TabsContent value="scopesentry" className="mt-4">
+        {/* Both stay mounted: a tab switch must not drop a running sync or its result. */}
+        <TabsContent value="scopesentry" forceMount className="mt-4 data-[state=inactive]:hidden">
           <ScopeSentryPanel />
+        </TabsContent>
+        <TabsContent value="oasm" forceMount className="mt-4 data-[state=inactive]:hidden">
+          <OASMPanel />
         </TabsContent>
       </Tabs>
     </div>
@@ -54,7 +52,7 @@ export default function AssetSyncPage() {
 }
 
 function ScopeSentryPanel() {
-  const [status, setStatus] = React.useState<SSStatus | null>(null);
+  const [status, setStatus] = React.useState<AssetSyncStatus | null>(null);
   const [loadingStatus, setLoadingStatus] = React.useState(true);
 
   const loadStatus = React.useCallback(() => {
@@ -95,7 +93,7 @@ function DataSourceCard({
   loading,
   onChanged,
 }: {
-  status: SSStatus | null;
+  status: AssetSyncStatus | null;
   loading: boolean;
   onChanged: () => void;
 }) {
@@ -197,24 +195,6 @@ function DataSourceCard({
         )}
       </CardContent>
     </Card>
-  );
-}
-
-function StatusBadge({ status, loading }: { status: SSStatus | null; loading: boolean }) {
-  if (loading || !status) return <Badge variant="secondary">{t("Checking…")}</Badge>;
-  if (!status.exists) return <Badge variant="destructive">{t("Not created")}</Badge>;
-  if (!status.configured) return <Badge variant="outline">{t("Not configured")}</Badge>;
-  if (!status.enabled) return <Badge variant="outline">{t("Not enabled")}</Badge>;
-  if (status.reachable)
-    return (
-      <Badge className="bg-emerald-600 hover:bg-emerald-600">
-        <CheckCircle2Icon className="me-1 size-3" /> {t("Connected")}
-      </Badge>
-    );
-  return (
-    <Badge variant="destructive">
-      <AlertCircleIcon className="me-1 size-3" /> {t("Unreachable")}
-    </Badge>
   );
 }
 
@@ -458,41 +438,5 @@ function SyncWorkbench() {
         {result && <SyncResult result={result} />}
       </CardContent>
     </Card>
-  );
-}
-
-function SyncResult({ result }: { result: Awaited<ReturnType<typeof api.ssSync>> }) {
-  const synced = result.synced ?? {};
-  const labels: Record<string, string> = { subdomain: t("Subdomain"), service: t("Service"), app: t("App"), ip: "IP" };
-  return (
-    <div className="space-y-2 rounded-md border bg-muted/40 p-3 text-sm">
-      <div className="flex flex-wrap gap-3">
-        {Object.entries(synced).map(([k, v]) => (
-          <Badge key={k} variant="secondary">
-            {labels[k] ?? k}: {v}
-          </Badge>
-        ))}
-      </div>
-      {result.companies && result.companies.length > 0 && (
-        <p className="text-muted-foreground">
-          {t("Companies created/updated: {names}", { names: result.companies.join(", ") })}
-        </p>
-      )}
-      {result.warnings && result.warnings.length > 0 && (
-        <ul className="list-inside list-disc text-amber-600 dark:text-amber-500">
-          {result.warnings.map((wm) => (
-            <li key={wm}>{wm}</li>
-          ))}
-        </ul>
-      )}
-      {result.errors && result.errors.length > 0 && (
-        <ul className="list-inside list-disc text-destructive">
-          {result.errors.slice(0, 20).map((em) => (
-            <li key={em}>{em}</li>
-          ))}
-          {result.errors.length > 20 && <li>{t("… {count} errors in total", { count: result.errors.length })}</li>}
-        </ul>
-      )}
-    </div>
   );
 }

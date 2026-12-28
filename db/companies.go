@@ -49,6 +49,10 @@ type CompanyStore struct{ db *DB }
 var (
 	ErrCompanyNameConflict = errors.New("company name already exists")
 	ErrCompanyNotFound     = errors.New("company not found")
+	// ErrCompanyNotImported refuses an import into a company that the import does not manage.
+	ErrCompanyNotImported = errors.New("the company is not managed by this import")
+	// ErrImportWithoutScope refuses an import that has no valid scope rule.
+	ErrImportWithoutScope = errors.New("the import has no valid scope rule")
 )
 
 const (
@@ -339,10 +343,99 @@ func (s *CompanyStore) AddScopeInputs(companyID int64, inputs []ScopeInput, reas
 	return added, skipped, invalid, validationErrors
 }
 
+// ImportCompany creates a company with unapproved rules from another inventory, or extends
+// one that an earlier import created. The name is chosen there and can match a company of the
+// operator, and saving a company approves the rules shown with it. So an existing company is
+// left unchanged (ErrCompanyNotImported) unless all of its rules, at least one, are
+// unapproved and have this origin. The check runs under the lock of the insertion.
+//
+// origin is stored as the reason of the rules. It must identify the imported record by an id,
+// not by its name: a record that was renamed there extends the company it created, which keeps
+// its name. Without a valid rule nothing is stored (ErrImportWithoutScope): a company without
+// rules has no origin. Only domains, addresses and networks are valid, since a line that is
+// none of them is a mistake in an inventory and not a keyword.
+//
+// It returns the name of the company it created, extended or refused, and the invalid lines.
+func (s *CompanyStore) ImportCompany(name string, lines []string, origin string) (company string, problems []string, err error) {
+	inputs := make([]ScopeInput, 0, len(lines))
+	for _, line := range lines {
+		rule, err := ParseAutoScopeLine(line)
+		if err == nil && (rule.Kind == "keyword" || rule.Kind == "icp") {
+			err = errors.New("not a domain, an address or a network")
+		}
+		if err == nil {
+			err = ValidateCompanyScopeInputBounds([]ScopeInput{{Value: line}})
+		}
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("%s: %v", line, err))
+			continue
+		}
+		inputs = append(inputs, ScopeInput{Kind: rule.Kind, Value: line})
+	}
+	if len(inputs) == 0 {
+		return name, problems, ErrImportWithoutScope
+	}
+	found, err := s.companyByOrigin(origin)
+	if err != nil {
+		return name, problems, err
+	}
+	if found == nil {
+		_, _, _, _, _, err = s.CreateCompanyWithScope(name, "", inputs, origin, false)
+		if !errors.Is(err, ErrCompanyNameConflict) {
+			return name, problems, err
+		}
+		if found, err = s.GetCompanyByName(name); err != nil {
+			return name, problems, err
+		}
+		if found == nil { // deleted since the conflict
+			return name, problems, ErrCompanyNotFound
+		}
+	}
+	_, _, _, _, err = s.addScopeInputs(found.ID, inputs, origin, false, func(tx *sql.Tx) error {
+		var imported bool
+		if err := tx.QueryRow(`
+SELECT COALESCE(bool_and(NOT approved_by_operator AND reason IS NOT DISTINCT FROM $2), FALSE)
+FROM company_scope WHERE company_id = $1`,
+			found.ID, origin).Scan(&imported); err != nil {
+			return err
+		}
+		if !imported {
+			return ErrCompanyNotImported
+		}
+		return nil
+	})
+	return found.Name, problems, err
+}
+
+// companyByOrigin returns the company that has a rule of an import, or nil. One that has no
+// other rules comes first: that is the company the import created.
+func (s *CompanyStore) companyByOrigin(origin string) (*Company, error) {
+	c := &Company{}
+	err := s.db.QueryRow(`
+SELECT c.id, c.name
+FROM company_scope cs JOIN companies c ON c.id = cs.company_id
+GROUP BY c.id, c.name
+HAVING bool_or(cs.reason = $1)
+ORDER BY bool_and(NOT cs.approved_by_operator AND cs.reason IS NOT DISTINCT FROM $1) DESC, c.id
+LIMIT 1`, origin).Scan(&c.ID, &c.Name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return c, err
+}
+
 // AddScopeInputsChecked inserts structured scope rules while keeping input
 // validation separate from storage and transaction errors. approved records
 // whether an operator entered the rules (see insertScopeRulesTx).
 func (s *CompanyStore) AddScopeInputsChecked(companyID int64, inputs []ScopeInput, reason string, approved bool) (
+	added, skipped, invalid int, validationErrors []string, err error,
+) {
+	return s.addScopeInputs(companyID, inputs, reason, approved, nil)
+}
+
+// addScopeInputs implements AddScopeInputsChecked. A non-nil guard runs under the scope lock
+// before the insertion; its error leaves the scope unchanged.
+func (s *CompanyStore) addScopeInputs(companyID int64, inputs []ScopeInput, reason string, approved bool, guard func(*sql.Tx) error) (
 	added, skipped, invalid int, validationErrors []string, err error,
 ) {
 	if err := ValidateCompanyScopeInputBounds(inputs); err != nil {
@@ -362,6 +455,11 @@ func (s *CompanyStore) AddScopeInputsChecked(companyID int64, inputs []ScopeInpu
 	}
 	if err := ensureCompanyExistsTx(tx, companyID); err != nil {
 		return 0, 0, invalid, errors, err
+	}
+	if guard != nil {
+		if err := guard(tx); err != nil {
+			return 0, 0, invalid, errors, err
+		}
 	}
 	if len(rules) == 0 {
 		if err := tx.Commit(); err != nil {
