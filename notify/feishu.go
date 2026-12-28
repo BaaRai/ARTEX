@@ -145,14 +145,16 @@ func feishuCard(m Message) (map[string]any, int) {
 	// TruncateBytes plays in markdownBody. With the summary or asset limit set to
 	// 0 an item has no other bound, and an oversized card loses the whole message.
 	budget := feishuMaxCardBytes - markdownReservedBytes
+	headerTitle := map[string]any{"tag": "plain_text", "content": markdownTitle(m)}
 	card := map[string]any{
 		"config": map[string]any{"wide_screen_mode": true},
-		"header": map[string]any{"title": map[string]any{"tag": "plain_text", "content": markdownTitle(m)}},
+		"header": map[string]any{"title": headerTitle},
 	}
 	if len(m.Items) > 0 {
 		card["header"].(map[string]any)["template"] = feishuSeverityTemplate(m.Items[0].Severity)
 	}
 	elements := []any{}
+	var shrinkTargets []map[string]any
 	kept := 0
 	if m.Batch {
 		// digest assembles the elements of a digest card around the lines of its
@@ -176,7 +178,8 @@ func feishuCard(m Message) (map[string]any, int) {
 		// intro) and with the platform link.
 		//
 		// The first item is always kept: otherwise one oversized item would jam
-		// the whole batch in place. Its text is truncated to budget.
+		// the whole batch in place. Its text is truncated to budget, then shrunk
+		// against the serialized JSON size below.
 		var lines []any
 		used := 0
 		for i, it := range m.Items {
@@ -190,17 +193,74 @@ func feishuCard(m Message) (map[string]any, int) {
 		}
 		kept = len(lines)
 		elements = digest(kept, lines)
+		for _, el := range lines {
+			shrinkTargets = append(shrinkTargets, el.(map[string]any)["text"].(map[string]any))
+		}
 	} else if len(m.Items) > 0 {
 		kept = 1
 		it := m.Items[0]
-		elements = append(elements, feishuMarkdownDiv(TruncateBytes(feishuItemLines(it, lim), budget)))
+		div := feishuMarkdownDiv(TruncateBytes(feishuItemLines(it, lim), budget))
+		elements = append(elements, div)
+		shrinkTargets = append(shrinkTargets, div["text"].(map[string]any), headerTitle)
 		if it.DetailURL != "" {
 			elements = append(elements, feishuButton("View details", it.DetailURL))
 		}
 	}
 
 	card["elements"] = elements
+	feishuShrinkCard(card, shrinkTargets)
 	return card, kept
+}
+
+// feishuTruncateBytes differs from TruncateBytes only for max<=0, returning ""
+// instead of treating non-positive budgets as unlimited.
+func feishuTruncateBytes(s string, max int) string {
+	if max <= 0 {
+		return ""
+	}
+	return TruncateBytes(s, max)
+}
+
+// feishuShrinkCard enforces feishuMaxCardBytes on the serialized JSON body
+// (including the signed request envelope). Raw-byte truncation alone is not
+// enough because encoding/json escapes '<', '>', and '&' as six-byte sequences
+// (\u003c, \u003e, \u0026) and leaves header titles unbounded.
+func feishuShrinkCard(card map[string]any, targets []map[string]any) {
+	for feishuEnvelopeBytes+feishuJSONSize(card) > feishuMaxCardBytes {
+		var largest map[string]any
+		maxJSON := 0
+		for _, field := range targets {
+			if n := feishuJSONSize(field["content"]); n > maxJSON {
+				largest, maxJSON = field, n
+			}
+		}
+		if largest == nil || maxJSON <= 2 {
+			return
+		}
+		orig := largest["content"].(string)
+		largest["content"] = ""
+		if feishuEnvelopeBytes+feishuJSONSize(card) <= feishuMaxCardBytes {
+			// Binary-search the longest valid UTF-8 prefix that keeps the
+			// serialized card within feishuMaxCardBytes.
+			lo, hi := 0, len(orig)
+			for lo < hi {
+				mid := (lo + hi + 1) / 2
+				largest["content"] = feishuTruncateBytes(orig, mid)
+				if feishuEnvelopeBytes+feishuJSONSize(card) <= feishuMaxCardBytes {
+					lo = mid
+				} else {
+					hi = mid - 1
+				}
+			}
+			largest["content"] = feishuTruncateBytes(orig, lo)
+			return
+		}
+		next := feishuTruncateBytes(orig, len(orig)/2)
+		if next == orig {
+			return
+		}
+		largest["content"] = next
+	}
 }
 
 // feishuJSONSize returns the number of bytes v takes in the request body.
