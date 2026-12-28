@@ -168,12 +168,15 @@ func (n *Notifier) step(ctx context.Context) {
 		log.Printf("[notify] failed to read channels: %v", err)
 		return
 	}
-	baseURL := n.publicBaseURL()
+	n.startChannels(ctx, channels, n.publicBaseURL())
+}
+
+// startChannels starts a delivery round for each enabled channel.
+func (n *Notifier) startChannels(ctx context.Context, channels []*db.NotificationChannel, baseURL string) {
 	for _, ch := range channels {
-		if !ch.IsEnabled() {
-			continue
+		if ch.IsEnabled() {
+			n.startChannel(ctx, ch, baseURL)
 		}
-		n.startChannel(ctx, ch, baseURL)
 	}
 }
 

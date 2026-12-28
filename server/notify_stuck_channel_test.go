@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Autumn-27/artex/db"
@@ -35,7 +36,6 @@ func TestNotifyStuckChannelDoesNotDelayOthers(t *testing.T) {
 	})
 	healthy := newFakeWebhook(t)
 
-	// Channels are visited by id, so the stuck one comes first.
 	stuckID := f.createChannel(t, map[string]any{
 		"name": "stuck", "kind": notify.KindDingTalk, "config": map[string]any{"webhook": stuck.URL},
 	})
@@ -43,12 +43,18 @@ func TestNotifyStuckChannelDoesNotDelayOthers(t *testing.T) {
 		"name": "healthy", "kind": notify.KindDingTalk, "config": map[string]any{"webhook": healthy.URL},
 	})
 
+	// Only the two channels of this test: a global step could send to real ones,
+	// see notify_api_test.go.
 	step := func() {
 		t.Helper()
+		if _, _, err := f.pg.FanOutPendingEvents(ctx, 500); err != nil {
+			t.Fatal(err)
+		}
+		channels := []*db.NotificationChannel{f.channel(t, stuckID), f.channel(t, healthyID)}
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			f.n.step(ctx)
+			f.n.startChannels(ctx, channels, "")
 		}()
 		select {
 		case <-done:
@@ -125,25 +131,25 @@ func TestNotifyStuckChannelDoesNotDelayOthers(t *testing.T) {
 // Run returns only after the rounds it started, so nothing sends or writes to the
 // database after it.
 func TestNotifyRunWaitsForRunningRounds(t *testing.T) {
-	n := &Notifier{pg: &db.DB{}, running: map[int64]bool{}}
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	release := make(chan struct{})
-	n.rounds.Go(func() { <-release })
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		n.Run(ctx)
-	}()
-	select {
-	case <-done:
-		t.Error("Run returned while a round was running")
-	case <-time.After(100 * time.Millisecond):
-	}
-	close(release)
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("Run did not return after the round finished")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		n := &Notifier{pg: &db.DB{}, running: map[int64]bool{}}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		release := make(chan struct{})
+		n.rounds.Go(func() { <-release })
+		returned := false
+		go func() {
+			n.Run(ctx)
+			returned = true
+		}()
+		synctest.Wait()
+		if returned {
+			t.Error("Run returned while a round was running")
+		}
+		close(release)
+		synctest.Wait()
+		if !returned {
+			t.Error("Run did not return after the round finished")
+		}
+	})
 }
