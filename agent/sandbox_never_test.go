@@ -3,7 +3,12 @@ package agent
 import (
 	"context"
 	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -804,4 +809,271 @@ func TestSandboxEgressPolicyFailsClosedUntilRunnerNeverCIDRsDiscovered(t *testin
 			t.Fatalf("detached singleflight called Health %d times, want 1", got)
 		}
 	})
+
+	t.Run("HTTP 200 Health with NeverCIDRsUnavailable fails closed and recovers immediately", func(t *testing.T) {
+		prev := CurrentSandboxExecutor()
+		t.Cleanup(func() { SetSandboxExecutor(prev) })
+
+		runner := &healthStubRunner{
+			resp: sandbox.HealthResponse{
+				OK:                    true,
+				Docker:                true,
+				NeverCIDRsUnavailable: true,
+			},
+		}
+		ex := &SandboxExecutor{
+			Mode:   sandbox.ModeRequired,
+			Runner: runner,
+		}
+		SetSandboxExecutor(ex)
+
+		ctx := WithSandboxRunInfo(context.Background(), SandboxRunInfo{
+			TaskID:       "never-unavailable-stub",
+			ScopeDomains: []string{"lab.internal"},
+			ScopeCIDRs:   []string{"172.16.0.0/12"},
+		})
+		pol := SandboxEgressPolicy(ctx)
+
+		// Even though Health returned err == nil, NeverCIDRsUnavailable must keep
+		// egress fail-closed and leave neverDiscovered false (no 5s backoff).
+		assertAllBlocked(t, pol, ctx, []string{"172.28.0.9", "172.20.0.10"})
+
+		// Immediate recovery with valid NeverCIDRs opens non-never targets on the
+		// very next check without waiting for backoff.
+		runner.setHealth(sandbox.HealthResponse{
+			OK:         true,
+			Docker:     true,
+			NeverCIDRs: []string{"172.28.0.0/16"},
+		}, nil)
+		if _, err := pol.ResolveAndCheck(ctx, "172.28.0.9"); err == nil {
+			t.Fatal("172.28.0.9 allowed after NeverCIDRs recovery")
+		}
+		if _, err := pol.ResolveAndCheck(ctx, "172.20.0.10"); err != nil {
+			t.Fatalf("172.20.0.10 denied after NeverCIDRs recovery: %v", err)
+		}
+
+		// Subsequent NeverCIDRsUnavailable after TTL expiry retains last-known-good
+		// prefixes and applies retry backoff.
+		ex.neverMu.Lock()
+		ex.neverFetched = time.Now().Add(-2 * sandboxNeverCacheTTL)
+		ex.neverMu.Unlock()
+		runner.setHealth(sandbox.HealthResponse{
+			OK:                    true,
+			Docker:                true,
+			NeverCIDRsUnavailable: true,
+		}, nil)
+
+		if _, err := pol.ResolveAndCheck(ctx, "172.28.0.9"); err == nil {
+			t.Fatal("last-known-good 172.28.0.0/16 dropped on NeverCIDRsUnavailable")
+		}
+		if _, err := pol.ResolveAndCheck(ctx, "172.20.0.10"); err != nil {
+			t.Fatalf("172.20.0.10 failed closed despite prior discovery: %v", err)
+		}
+		callsAfterUnavailable := runner.healthCalls.Load()
+		if _, err := pol.ResolveAndCheck(ctx, "172.20.0.10"); err != nil {
+			t.Fatalf("repeat check during backoff failed: %v", err)
+		}
+		if got := runner.healthCalls.Load(); got != callsAfterUnavailable {
+			t.Fatalf("Health called %d times during backoff, want %d", got, callsAfterUnavailable)
+		}
+	})
+}
+
+// TestSandboxEgressPolicyDockerBackendNeverCIDRsDiscoveryFailureAndRecovery
+// exercises the full in-process DockerBackend -> RunnerServer (/v1/health) ->
+// sandbox.Client -> SandboxExecutor -> SandboxEgressPolicy path when Docker
+// /_ping succeeds but /networks fails with HTTP 500, recovers with the runner
+// infrastructure subnet, fails again, or legitimately returns an empty list.
+func TestSandboxEgressPolicyDockerBackendNeverCIDRsDiscoveryFailureAndRecovery(t *testing.T) {
+	prev := CurrentSandboxExecutor()
+	t.Cleanup(func() { SetSandboxExecutor(prev) })
+
+	var (
+		netMu       sync.Mutex
+		netStatus   = http.StatusInternalServerError
+		netBody     = `{"message":"network listing unavailable"}`
+		netRequests atomic.Int32
+	)
+	setNetworks := func(status int, body string) {
+		netMu.Lock()
+		netStatus = status
+		netBody = body
+		netMu.Unlock()
+	}
+
+	// Keep the Unix socket path short so sun_path stays well below 108 bytes.
+	sockDir, err := os.MkdirTemp("", "artex-dkr-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sockPath := filepath.Join(sockDir, "d.sock")
+
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatalf("listen unix %s: %v", sockPath, err)
+	}
+	dockerSrv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/_ping":
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte("OK"))
+			case "/networks":
+				netRequests.Add(1)
+				netMu.Lock()
+				status := netStatus
+				body := netBody
+				netMu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte(body))
+			default:
+				http.NotFound(w, r)
+			}
+		}),
+	}
+	go func() { _ = dockerSrv.Serve(ln) }()
+	t.Cleanup(func() {
+		_ = dockerSrv.Close()
+		_ = ln.Close()
+	})
+
+	const token = "tok-docker-never-e2e"
+	backend := sandbox.NewDockerBackend(sandbox.DockerConfig{
+		SocketPath: sockPath,
+		EgressNet:  sandbox.DefaultEgressNet,
+	})
+	rs, err := sandbox.NewRunnerServer(token, "test", backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runnerHTTP := httptest.NewServer(rs.Handler())
+	t.Cleanup(runnerHTTP.Close)
+
+	client := sandbox.NewClient(runnerHTTP.URL, token)
+	ex := &SandboxExecutor{
+		Mode:   sandbox.ModeRequired,
+		Runner: client,
+	}
+	SetSandboxExecutor(ex)
+
+	ctx := WithSandboxRunInfo(context.Background(), SandboxRunInfo{
+		TaskID:     "docker-never-e2e",
+		ScopeCIDRs: []string{"172.16.0.0/12"},
+	})
+
+	// Phase 1: /_ping 200 + /networks 500 -> HTTP 200 health with
+	// NeverCIDRsUnavailable=true -> egress policy fails closed under 172.16.0.0/12.
+	h1, err := client.Health(ctx)
+	if err != nil {
+		t.Fatalf("Phase 1 client.Health() error = %v, want HTTP 200", err)
+	}
+	if !h1.OK || !h1.Docker || !h1.NeverCIDRsUnavailable || len(h1.NeverCIDRs) != 0 {
+		t.Fatalf("Phase 1 Health = %+v, want OK=true Docker=true NeverCIDRsUnavailable=true NeverCIDRs=nil", h1)
+	}
+
+	pol := SandboxEgressPolicy(ctx)
+	for _, ip := range []string{"172.28.0.9", "172.20.0.10"} {
+		addr := netip.MustParseAddr(ip)
+		if _, err := pol.ResolveAndCheck(ctx, ip); err == nil || !errors.Is(err, sandbox.ErrEgressDenied) {
+			t.Fatalf("Phase 1 ResolveAndCheck(%q) = %v, want ErrEgressDenied", ip, err)
+		}
+		if err := pol.CheckURL(ctx, "http://"+ip+"/"); err == nil || !errors.Is(err, sandbox.ErrEgressDenied) {
+			t.Fatalf("Phase 1 CheckURL(%q) = %v, want ErrEgressDenied", ip, err)
+		}
+		if err := pol.CheckURLPinned(ctx, "http://"+ip+"/", addr); err == nil || !errors.Is(err, sandbox.ErrEgressDenied) {
+			t.Fatalf("Phase 1 CheckURLPinned(%q) = %v, want ErrEgressDenied", ip, err)
+		}
+		if pol.HostInScope(ip) {
+			t.Fatalf("Phase 1 HostInScope(%q) = true, want false while fail-closed", ip)
+		}
+	}
+
+	// Phase 2: /networks immediately recovers with egress-net 172.28.0.0/16 ->
+	// without waiting 5s, the SAME policy immediately discovers 172.28.0.0/16,
+	// denies 172.28.0.9, and allows 172.20.0.10.
+	setNetworks(http.StatusOK, `[{"Name":"egress-net","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.28.0.0/16","Gateway":"172.28.0.1"}]}}]`)
+
+	if _, err := pol.ResolveAndCheck(ctx, "172.28.0.9"); err == nil || !errors.Is(err, sandbox.ErrEgressDenied) {
+		t.Fatalf("Phase 2 ResolveAndCheck(172.28.0.9) = %v, want ErrEgressDenied", err)
+	}
+	if err := pol.CheckURL(ctx, "http://172.28.0.9/"); err == nil || !errors.Is(err, sandbox.ErrEgressDenied) {
+		t.Fatalf("Phase 2 CheckURL(172.28.0.9) = %v, want ErrEgressDenied", err)
+	}
+	if pol.HostInScope("172.28.0.9") {
+		t.Fatal("Phase 2 HostInScope(172.28.0.9) = true, want false")
+	}
+	if _, err := pol.ResolveAndCheck(ctx, "172.20.0.10"); err != nil {
+		t.Fatalf("Phase 2 ResolveAndCheck(172.20.0.10) = %v, want allowed", err)
+	}
+	if err := pol.CheckURL(ctx, "http://172.20.0.10/"); err != nil {
+		t.Fatalf("Phase 2 CheckURL(172.20.0.10) = %v, want allowed", err)
+	}
+	if !pol.HostInScope("172.20.0.10") {
+		t.Fatal("Phase 2 HostInScope(172.20.0.10) = false, want true")
+	}
+
+	// Phase 3: Expire cache and break /networks again (HTTP 500) -> last-known-good
+	// 172.28.0.0/16 is retained (still denies 172.28.0.9, allows 172.20.0.10) and
+	// retry backoff prevents hammering /networks on immediate follow-up checks.
+	ex.neverMu.Lock()
+	ex.neverFetched = time.Now().Add(-2 * sandboxNeverCacheTTL)
+	ex.neverMu.Unlock()
+	setNetworks(http.StatusInternalServerError, `{"message":"transient docker network error"}`)
+	reqsBeforePhase3 := netRequests.Load()
+
+	if _, err := pol.ResolveAndCheck(ctx, "172.28.0.9"); err == nil || !errors.Is(err, sandbox.ErrEgressDenied) {
+		t.Fatalf("Phase 3 ResolveAndCheck(172.28.0.9) = %v, want ErrEgressDenied (last-known-good)", err)
+	}
+	if _, err := pol.ResolveAndCheck(ctx, "172.20.0.10"); err != nil {
+		t.Fatalf("Phase 3 ResolveAndCheck(172.20.0.10) = %v, want allowed", err)
+	}
+	if pol.HostInScope("172.28.0.9") {
+		t.Fatal("Phase 3 HostInScope(172.28.0.9) = true, want false")
+	}
+	if !pol.HostInScope("172.20.0.10") {
+		t.Fatal("Phase 3 HostInScope(172.20.0.10) = false, want true")
+	}
+	reqsAfterPhase3Refresh := netRequests.Load()
+	if reqsAfterPhase3Refresh != reqsBeforePhase3+1 {
+		t.Fatalf("Phase 3 /networks calls = %d, want %d (single refresh on TTL expiry)", reqsAfterPhase3Refresh-reqsBeforePhase3, 1)
+	}
+	if _, err := pol.ResolveAndCheck(ctx, "172.20.0.10"); err != nil {
+		t.Fatalf("Phase 3 repeat check during backoff failed: %v", err)
+	}
+	if got := netRequests.Load(); got != reqsAfterPhase3Refresh {
+		t.Fatalf("Phase 3 /networks called %d times during retry backoff, want %d", got, reqsAfterPhase3Refresh)
+	}
+
+	// Phase 4: Fresh executor where /_ping 200 + /networks 200 [] ->
+	// NeverCIDRsUnavailable=false, marks discovered, allows 172.20.0.10, and
+	// enforces common hard-deny CIDRs.
+	setNetworks(http.StatusOK, `[]`)
+	freshEx := &SandboxExecutor{
+		Mode:   sandbox.ModeRequired,
+		Runner: client,
+	}
+	SetSandboxExecutor(freshEx)
+
+	h4, err := client.Health(ctx)
+	if err != nil {
+		t.Fatalf("Phase 4 client.Health() error = %v, want nil", err)
+	}
+	if !h4.OK || !h4.Docker || h4.NeverCIDRsUnavailable {
+		t.Fatalf("Phase 4 Health = %+v, want OK=true Docker=true NeverCIDRsUnavailable=false", h4)
+	}
+
+	polFresh := SandboxEgressPolicy(ctx)
+	if _, err := polFresh.ResolveAndCheck(ctx, "172.20.0.10"); err != nil {
+		t.Fatalf("Phase 4 ResolveAndCheck(172.20.0.10) = %v, want allowed", err)
+	}
+	if !polFresh.HostInScope("172.20.0.10") {
+		t.Fatal("Phase 4 HostInScope(172.20.0.10) = false, want true")
+	}
+	for _, blocked := range []string{"127.0.0.1", "169.254.169.254"} {
+		if _, err := polFresh.ResolveAndCheck(ctx, blocked); err == nil {
+			t.Fatalf("Phase 4 ResolveAndCheck(%q) allowed, want denied by common never CIDRs", blocked)
+		}
+	}
 }

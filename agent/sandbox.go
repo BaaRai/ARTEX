@@ -224,13 +224,14 @@ func (ex *SandboxExecutor) fetchNeverPrefixes(hr sandboxHealthRunner, wait chan 
 	cancel()
 
 	var parsed []netip.Prefix
-	if err == nil && len(h.NeverCIDRs) > 0 {
+	discoveryOK := err == nil && !h.NeverCIDRsUnavailable
+	if discoveryOK && len(h.NeverCIDRs) > 0 {
 		parsed = parseNeverPrefixes(h.NeverCIDRs)
 	}
 
 	ex.neverMu.Lock()
 	if ex.neverVersion == startVersion {
-		if err == nil {
+		if discoveryOK {
 			ex.neverDiscovered = true
 			ex.neverLastFailed = false
 			if len(parsed) > 0 {

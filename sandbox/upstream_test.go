@@ -895,6 +895,9 @@ func TestHealthReportsUpstreamProxyConfiguredWithoutLeakingURL(t *testing.T) {
 			if got.EgressUpstreamProxyConfigured != tc.wantField {
 				t.Fatalf("EgressUpstreamProxyConfigured = %v, want %v (body=%s)", got.EgressUpstreamProxyConfigured, tc.wantField, raw)
 			}
+			if got.NeverCIDRsUnavailable {
+				t.Fatalf("NeverCIDRsUnavailable = true on healthy /networks, want false (body=%s)", raw)
+			}
 			if !slices.Contains(got.NeverCIDRs, "172.18.0.0/16") || !slices.Contains(got.NeverCIDRs, "64:ff9b:1::/48") {
 				t.Fatalf("NeverCIDRs missing infrastructure/hard-deny prefixes: %v", got.NeverCIDRs)
 			}
@@ -1047,8 +1050,11 @@ func TestHealthBoundsStalledNeverCIDRsLookup(t *testing.T) {
 	if !got.OK || !got.Docker {
 		t.Fatalf("health response = %+v, want OK=true Docker=true", got)
 	}
+	if !got.NeverCIDRsUnavailable {
+		t.Fatalf("expected NeverCIDRsUnavailable=true on stalled /networks, got %+v", got)
+	}
 	if len(got.NeverCIDRs) != 0 {
-		t.Fatalf("expected empty best-effort NeverCIDRs on stalled /networks, got %v", got.NeverCIDRs)
+		t.Fatalf("expected empty NeverCIDRs on stalled /networks, got %v", got.NeverCIDRs)
 	}
 }
 

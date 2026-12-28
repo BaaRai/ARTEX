@@ -328,6 +328,11 @@ type HealthResponse struct {
 	// (common hard-deny list plus backend cluster/bridge subnets and gateways)
 	// so panel-side egress policies can enforce the same floor.
 	NeverCIDRs []string `json:"never_cidrs,omitempty"`
+	// NeverCIDRsUnavailable reports that this runner failed to discover
+	// infrastructure hard-deny CIDRs (for example, Docker network listing
+	// errored or timed out), distinguishing discovery failure from a
+	// successful empty NeverCIDRs list.
+	NeverCIDRsUnavailable bool `json:"never_cidrs_unavailable,omitempty"`
 }
 
 // PolicyPath is one row of the admin-visible filesystem manifest.

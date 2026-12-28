@@ -173,11 +173,17 @@ func (rs *RunnerServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 	}
 	if dockerOK {
 		if reporter, ok := rs.backend.(interface {
-			InfrastructureNeverCIDRs(context.Context) []string
+			InfrastructureNeverCIDRs(context.Context) ([]string, error)
 		}); ok {
 			neverCtx, cancel := healthMetadataContext(r.Context(), healthNeverCIDRsTimeout)
-			resp.NeverCIDRs = reporter.InfrastructureNeverCIDRs(neverCtx)
+			cidrs, err := reporter.InfrastructureNeverCIDRs(neverCtx)
 			cancel()
+			if err != nil {
+				resp.NeverCIDRs = nil
+				resp.NeverCIDRsUnavailable = true
+			} else {
+				resp.NeverCIDRs = cidrs
+			}
 		}
 	}
 	if !dockerOK {

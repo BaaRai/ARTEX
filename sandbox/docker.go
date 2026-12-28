@@ -752,18 +752,17 @@ func (b *DockerBackend) EgressUpstreamProxyConfigured() bool {
 }
 
 // InfrastructureNeverCIDRs returns the common hard-deny CIDRs plus the Docker
-// egress/capture network subnets and bridge gateways for runner health. It is
-// best-effort so health checks do not fail when network listing is unavailable.
-func (b *DockerBackend) InfrastructureNeverCIDRs(ctx context.Context) []string {
+// egress/capture network subnets and bridge gateways for runner health.
+func (b *DockerBackend) InfrastructureNeverCIDRs(ctx context.Context) ([]string, error) {
 	prefixes, err := b.collectDockerNeverPrefixes(ctx, "", false, false)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	out := make([]string, len(prefixes))
 	for i, p := range prefixes {
 		out[i] = p.String()
 	}
-	return out
+	return out, nil
 }
 
 // proxyNeverList is the ARTEX_NEVER_CIDRS of a task's proxy: neverCIDRs, the
