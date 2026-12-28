@@ -28,6 +28,7 @@ export const queryKeys = {
     page: number,
     size: number,
     q?: {
+      taskId?: string;
       host: string;
       method: string;
       q: string;

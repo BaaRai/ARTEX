@@ -51,6 +51,7 @@ import { useRecordHistory } from "@/hooks/use-record-history";
 import { t } from "@/i18n";
 import { ApiError, api } from "@/lib/api";
 import { formatBytes, formatShortDateTime } from "@/lib/format";
+import { loadWithDeadline } from "@/lib/polling";
 import { OPENED_RECORD, POLL, refreshQueries } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import { useLastData } from "@/lib/query/use-last-data";
@@ -63,7 +64,7 @@ import { useActiveCompanyID } from "@/stores/company/company-store";
 import { ReplayPanel } from "./_components/replay-panel";
 import { StreamMessagesPanel } from "./_components/stream-messages";
 import { TamperHooksPanel } from "./_components/tamper-hooks-panel";
-import { createTrafficPageState, trafficPageReducer } from "./_state/traffic-page.reducer";
+import { createTrafficPageState, normalizeTrafficTaskId, trafficPageReducer } from "./_state/traffic-page.reducer";
 
 function MethodBadge({ method }: { method: string }) {
   return <Badge className="shrink-0 font-mono">{method}</Badge>;
@@ -90,6 +91,7 @@ function requestWithHost(raw: string, exchange: TrafficExchange): string {
 // single page, which would only ever list the methods on that page.
 const METHODS = ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"];
 const PAGE_SIZES = [25, 50, 100, 200];
+const TRAFFIC_READ_TIMEOUT_MS = 30_000;
 
 // Server-sortable columns. The list is sent to the backend verbatim as `sort`,
 // which whitelists these same names, so keep them in sync with traffic.Page.
@@ -118,6 +120,7 @@ export default function TrafficPage() {
   const since = applied.since ? new Date(applied.since).toISOString() : "";
   const until = applied.until ? new Date(applied.until).toISOString() : "";
   const listQuery = {
+    taskId: applied.taskId,
     host: applied.host,
     method: filters.method,
     q: applied.query,
@@ -137,18 +140,27 @@ export default function TrafficPage() {
   const poll = page === 0 ? { refetchInterval: 5000, ...POLL } : {};
   const trafficQuery = useQuery({
     queryKey: queryKeys.traffic(page, size, listQuery),
-    queryFn: () => {
+    queryFn: ({ signal }) => {
       const { host, method, q, ...opts } = listQuery;
-      return api.traffic(page, size, host, method, q, opts);
+      return loadWithDeadline(
+        (deadline) => api.traffic(page, size, host, method, q, { ...opts, signal: deadline }),
+        TRAFFIC_READ_TIMEOUT_MS,
+        signal,
+      );
     },
     placeholderData: (previous, previousQuery) =>
-      previousQuery?.queryKey[3]?.company === companyId ? previous : undefined,
+      previousQuery?.queryKey[3]?.company === companyId && previousQuery.queryKey[3]?.taskId === applied.taskId
+        ? previous
+        : undefined,
     ...poll,
   });
-  const traffic = useLastData(trafficQuery.data, String(companyId)) ?? null;
+  const traffic = useLastData(trafficQuery.data, `${companyId}:${applied.taskId}`) ?? null;
+  const loadFailed = trafficQuery.isError && !traffic;
+  const listMessage = loadFailed ? t("Failed to load") : t("Loading…");
   const hostsQuery = useQuery({
     queryKey: queryKeys.trafficHosts(),
-    queryFn: api.trafficHosts,
+    queryFn: ({ signal }) =>
+      loadWithDeadline((deadline) => api.trafficHosts(deadline), TRAFFIC_READ_TIMEOUT_MS, signal),
     select: (r) => r.hosts ?? [],
     ...poll,
   });
@@ -201,6 +213,7 @@ export default function TrafficPage() {
   }, [
     filters.input.host,
     filters.input.query,
+    filters.input.taskId,
     filters.input.body,
     filters.input.path,
     filters.input.respMin,
@@ -209,8 +222,20 @@ export default function TrafficPage() {
     filters.input.until,
   ]);
 
+  const taskIdInput = normalizeTrafficTaskId(filters.input.taskId);
+  const taskIdInvalid = taskIdInput === null;
+  const taskFilterReady = taskIdInput === applied.taskId;
   const hasAdvancedFilter =
-    Boolean(applied.body || applied.path || applied.respMin || applied.respMax || applied.since || applied.until) ||
+    Boolean(
+      filters.input.taskId ||
+        applied.taskId ||
+        applied.body ||
+        applied.path ||
+        applied.respMin ||
+        applied.respMax ||
+        applied.since ||
+        applied.until,
+    ) ||
     filters.status !== "all" ||
     filters.rewritten !== "all";
 
@@ -365,6 +390,7 @@ export default function TrafficPage() {
         host: applied.host,
         method: filters.method,
         q: applied.query,
+        taskId: applied.taskId,
         body: applied.body,
         path: applied.path,
         status: filters.status,
@@ -405,27 +431,35 @@ export default function TrafficPage() {
           <p className="text-muted-foreground text-sm">{t("Global recording proxy · all HTTP traffic")}</p>
         </div>
         <div className="flex min-w-0 flex-wrap items-center justify-end gap-4 text-sm">
-          {traffic && (
-            <span
-              className={cn(
-                "inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs font-medium",
-                traffic.enabled
-                  ? "border-emerald-500/20 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
-                  : "border-transparent bg-muted text-muted-foreground",
-              )}
-            >
-              <RadioTowerIcon className="size-3.5" />
-              {traffic.enabled ? t("Recording") : t("Disabled")}
-            </span>
-          )}
+          <span
+            role="status"
+            className={cn(
+              "inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs font-medium",
+              traffic?.enabled
+                ? "border-emerald-500/20 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                : "border-transparent bg-muted text-muted-foreground",
+            )}
+          >
+            {traffic !== null ? (
+              <>
+                <RadioTowerIcon className="size-3.5" />
+                {traffic.enabled ? t("Recording") : t("Disabled")}
+              </>
+            ) : (
+              <>
+                {!loadFailed && <Loader2Icon className="size-3.5 animate-spin" />}
+                {listMessage}
+              </>
+            )}
+          </span>
           {traffic?.proxy && (
             <span title={traffic.proxy} className="max-w-full truncate font-mono text-xs text-muted-foreground">
               {traffic.proxy}
             </span>
           )}
-          {traffic && (
+          {traffic?.count !== undefined && (
             <span className="whitespace-nowrap text-xs text-muted-foreground tabular-nums">
-              {t("{count} records", { count: traffic.count ?? 0 })}
+              {t("{count} records", { count: traffic.count })}
             </span>
           )}
           <input
@@ -449,7 +483,7 @@ export default function TrafficPage() {
             variant="outline"
             size="sm"
             className="h-8"
-            disabled={harExporting || !traffic?.count}
+            disabled={harExporting || !traffic?.count || !taskFilterReady}
             onClick={() => harExport.mutate()}
           >
             {harExporting ? <Loader2Icon className="size-3.5 animate-spin" /> : <DownloadIcon className="size-3.5" />}
@@ -695,27 +729,31 @@ export default function TrafficPage() {
             </Select>
 
             <div className="ms-auto flex items-center gap-2 text-xs text-muted-foreground">
-              <span className="tabular-nums">
-                {rangeStart}–{rangeEnd} / {total}
-              </span>
+              {traffic !== null && (
+                <span className="tabular-nums">
+                  {rangeStart}–{rangeEnd} / {total}
+                </span>
+              )}
               <Button
                 variant="outline"
                 size="icon"
                 className="size-8"
-                disabled={page <= 0}
+                disabled={traffic === null || page <= 0}
                 onClick={() => dispatch({ type: "previousPageRequested" })}
                 aria-label={t("Previous page")}
               >
                 <ChevronLeftIcon />
               </Button>
-              <span className="tabular-nums">
-                {page + 1} / {pageCount}
-              </span>
+              {traffic !== null && (
+                <span className="tabular-nums">
+                  {page + 1} / {pageCount}
+                </span>
+              )}
               <Button
                 variant="outline"
                 size="icon"
                 className="size-8"
-                disabled={page + 1 >= pageCount}
+                disabled={traffic === null || page + 1 >= pageCount}
                 onClick={() => dispatch({ type: "nextPageRequested", pageCount })}
                 aria-label={t("Next page")}
               >
@@ -727,6 +765,23 @@ export default function TrafficPage() {
           {/* Advanced filters (issue #177): narrow 660k+ exchanges down to the one packet. */}
           <div className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/30 px-2 py-1.5">
             <span className="ps-1 text-xs font-medium text-muted-foreground">{t("Advanced filters")}</span>
+            <div className="flex flex-wrap items-center gap-2">
+              <Input
+                inputMode="numeric"
+                placeholder={t("Task ID")}
+                aria-label={t("Task ID")}
+                aria-invalid={taskIdInvalid}
+                aria-describedby={taskIdInvalid ? "traffic-task-filter-error" : undefined}
+                value={filters.input.taskId}
+                onChange={(e) => dispatch({ type: "filterInputChanged", field: "taskId", value: e.target.value })}
+                className="h-8 w-36"
+              />
+              {taskIdInvalid && (
+                <span id="traffic-task-filter-error" role="alert" className="text-xs text-destructive">
+                  {t("Invalid task ID")}
+                </span>
+              )}
+            </div>
             <div className="relative w-56">
               <Input
                 placeholder={t("Response content (body keyword, ≥3 chars)")}
@@ -891,6 +946,7 @@ export default function TrafficPage() {
                         className="w-36"
                       />
                       <TableHead className="w-44">host</TableHead>
+                      <TableHead className="w-24">{t("Task ID")}</TableHead>
                       <TableHead className="w-20">{t("Method")}</TableHead>
                       <TableHead>URL</TableHead>
                       <SortableHead
@@ -934,6 +990,7 @@ export default function TrafficPage() {
                           {formatShortDateTime(e.ts)}
                         </TableCell>
                         <TableCell className="font-mono text-xs">{e.host}</TableCell>
+                        <TableCell className="font-mono text-xs tabular-nums">{e.task_id || "—"}</TableCell>
                         <TableCell>
                           <MethodBadge method={e.method} />
                         </TableCell>
@@ -963,8 +1020,8 @@ export default function TrafficPage() {
                     ))}
                     {exchanges.length === 0 && !trafficQuery.isError && (
                       <TableRow>
-                        <TableCell colSpan={8} className="py-12 text-center text-sm text-muted-foreground">
-                          {traffic === null ? t("Loading…") : t("No matching traffic.")}
+                        <TableCell colSpan={9} className="py-12 text-center text-sm text-muted-foreground">
+                          {traffic === null ? listMessage : t("No matching traffic.")}
                         </TableCell>
                       </TableRow>
                     )}
@@ -1137,6 +1194,15 @@ export default function TrafficPage() {
                       )}
                     </>
                   )}
+                  {(deleteMode === "filter" || deleteMode === "selected") &&
+                    (filters.input.taskId || applied.taskId) && (
+                      <>
+                        <br />
+                        {t(
+                          "Deletion includes matching traffic from every task and unassigned traffic, regardless of the task filter.",
+                        )}
+                      </>
+                    )}
                 </AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>

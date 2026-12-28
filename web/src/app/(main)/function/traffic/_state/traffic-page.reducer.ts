@@ -19,6 +19,7 @@ export type DeleteMode = "filter" | "selected" | "all";
 export type TextFilters = {
   host: string;
   query: string;
+  taskId: string;
   /** Response-body content (issue #177). */
   body: string;
   path: string;
@@ -94,6 +95,7 @@ export type TrafficPageAction =
 const emptyTextFilters: TextFilters = {
   host: "",
   query: "",
+  taskId: "",
   body: "",
   path: "",
   respMin: "",
@@ -102,6 +104,16 @@ const emptyTextFilters: TextFilters = {
   until: "",
 };
 const TEXT_FILTER_FIELDS = Object.keys(emptyTextFilters) as (keyof TextFilters)[];
+
+/** Match the server's non-negative int64 task IDs without rounding them as JS numbers. */
+export function normalizeTrafficTaskId(input: string): string | null {
+  const trimmed = input.trim();
+  if (!trimmed) return "";
+  if (!/^\d+$/.test(trimmed)) return null;
+  const id = trimmed.replace(/^0+(?=\d)/, "");
+  const max = "9223372036854775807";
+  return id.length > max.length || (id.length === max.length && id > max) ? null : id;
+}
 
 /** Built per mount so every page gets its own selection Set. */
 export function createTrafficPageState(): TrafficPageState {
@@ -125,7 +137,8 @@ export function createTrafficPageState(): TrafficPageState {
 
 // Every applied filter change sends the user back to the first page.
 function withFilters(state: TrafficPageState, filters: TrafficFilters): TrafficPageState {
-  return { ...state, filters, pagination: toFirstPage(state.pagination) };
+  const next = { ...state, filters, pagination: toFirstPage(state.pagination) };
+  return filters.applied.taskId === state.filters.applied.taskId ? next : { ...next, selection: new Set() };
 }
 
 function withPage(state: TrafficPageState, page: number): TrafficPageState {
@@ -151,6 +164,9 @@ export function trafficPageReducer(state: TrafficPageState, action: TrafficPageA
       const { input, applied } = state.filters;
       const next = { ...applied };
       for (const field of TEXT_FILTER_FIELDS) next[field] = input[field].trim();
+      // Keep the last applied scope (or no scope) while input is invalid. The UI
+      // flags it and prevents export until it is corrected or cleared.
+      next.taskId = normalizeTrafficTaskId(input.taskId) ?? applied.taskId;
       if (TEXT_FILTER_FIELDS.every((field) => next[field] === applied[field])) return state;
       return withFilters(state, { ...state.filters, applied: next });
     }
@@ -167,13 +183,21 @@ export function trafficPageReducer(state: TrafficPageState, action: TrafficPageA
       const { input, applied, status, rewritten } = state.filters;
       const filters: TrafficFilters = {
         ...state.filters,
-        input: { ...input, body: "", path: "", respMin: "", respMax: "", since: "", until: "" },
-        applied: { ...applied, body: "", path: "", respMin: "", respMax: "", since: "", until: "" },
+        input: { ...input, taskId: "", body: "", path: "", respMin: "", respMax: "", since: "", until: "" },
+        applied: { ...applied, taskId: "", body: "", path: "", respMin: "", respMax: "", since: "", until: "" },
         status: "all",
         rewritten: "all",
       };
       const appliedChanged =
-        Boolean(applied.body || applied.path || applied.respMin || applied.respMax || applied.since || applied.until) ||
+        Boolean(
+          applied.taskId ||
+            applied.body ||
+            applied.path ||
+            applied.respMin ||
+            applied.respMax ||
+            applied.since ||
+            applied.until,
+        ) ||
         status !== "all" ||
         rewritten !== "all";
       return appliedChanged ? withFilters(state, filters) : { ...state, filters };
