@@ -1639,10 +1639,15 @@ func argvBodyOptionMutating(prog string, rest []callWord) bool {
 		// sqlmap -d is a database connection, not a body.
 		return false
 	}
-	// The remaining clients have no option table here. A body option
-	// is read only where the previous word cannot be an option
-	// taking this word as its value, so a header value in the
-	// separate form (-H '-da b', --header '-da b') stays a value.
+	// The remaining clients have no option table here. The next word
+	// is skipped only after an option known to take a value for this
+	// client, so a header value in the separate form (-H '-da b',
+	// --header '-da b', -header '-da b') stays a value, while a
+	// boolean flag before the body option (grpcurl -v -d'a b',
+	// ffuf -s, wfuzz -c, --plaintext) does not hide it. An unknown
+	// option does not skip either: its value may be misread as a body
+	// option, which fails closed, where skipping could hide a real
+	// body behind a boolean flag.
 	for i := 0; i < len(rest); i++ {
 		tok := wordPrefix(rest[i])
 		if rest[i].Literal && tok == "--" {
@@ -1653,8 +1658,8 @@ func argvBodyOptionMutating(prog string, rest []callWord) bool {
 			if longBodyOptionName(name) && (hasVal || rest[i].Literal || strings.HasSuffix(tok, "=")) {
 				return true
 			}
-			if !hasVal {
-				i++ // the next word may be this option's value
+			if !hasVal && longValueOptionName(name) {
+				i++ // the next word is this option's value
 			}
 			continue
 		}
@@ -1664,9 +1669,59 @@ func argvBodyOptionMutating(prog string, rest []callWord) bool {
 				return true
 			}
 			if len(tok) == 2 {
-				i++ // a lone short option may take the next word
+				if strings.IndexByte(shortValueOptions[prog], tok[1]) >= 0 {
+					i++ // the next word is this option's value
+				}
+			} else if name, _, hasVal := strings.Cut(tok[1:], "="); !hasVal && longValueOptionName(name) {
+				// The Go flag style these clients also accept:
+				// -header takes the next word as its value.
+				i++
 			}
 		}
+	}
+	return false
+}
+
+// shortValueOptions lists, per client without an option table, the
+// lone short options that take the next word as their value. The
+// letter meanings differ per client (-s is silent in ffuf but a delay
+// in wfuzz, -c is colour in wfuzz but a config file in curl, which
+// has its own table), so the sets cannot be merged. Boolean flags
+// such as -v are absent on purpose: the word after them is read as an
+// option in its own right.
+var shortValueOptions = map[string]string{
+	"grpcurl":     "dH",
+	"ffuf":        "bdeHoptuwxX",
+	"wfuzz":       "bdefHopRstz",
+	"hurl":        "Hjoux",
+	"fetch":       "BbfioSTw",
+	"lwp-request": "Cmop",
+}
+
+// longValueOptionName reports whether a long option name (spelled with
+// one dash or two) takes the next word as its value for the clients
+// without an option table. Unlike short letters, a long name means
+// the same thing across these clients (a header, a cookie, a proxy),
+// so one set serves all of them. Boolean names such as verbose,
+// plaintext and insecure are absent on purpose.
+func longValueOptionName(name string) bool {
+	switch name {
+	case "header", "rpc-header", "reflect-header", "cookie", "user",
+		"url", "wordlist", "method", "proxy", "replay-proxy", "output",
+		"format", "authority", "cacert", "cert", "key", "servername",
+		"user-agent", "import-path", "proto", "protoset",
+		"connect-timeout", "max-time", "max-msg-sz", "timeout",
+		"threads", "delay", "rate", "extensions", "encoder", "payload",
+		"recursion-depth", "config", "request", "request-proto",
+		"input-cmd", "input-shell", "debug-log", "maxtime",
+		"maxtime-job", "file", "size", "wait", "credentials", "jobs",
+		"max-redirs", "retry", "variable", "file-root",
+		// ffuf and wfuzz filter and autocalibration options, spelled
+		// with one dash by ffuf and two by wfuzz.
+		"acc", "ach", "acs", "fc", "fs", "fw", "fl", "fr", "fmode",
+		"mc", "ms", "mw", "ml", "mr", "mmode", "od", "of",
+		"hc", "hs", "hw", "hl", "hr", "sc", "ss", "sw", "sl", "sh":
+		return true
 	}
 	return false
 }
@@ -3605,9 +3660,13 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 		stmtShallow := renderStmtShallow(stmt)
 		for _, r := range readings[1:] {
 			hosts, mut := readingHTTPAction(r, stmtShallow, stmt, depth, budget)
+			// Hosts are kept whether or not the reading mutates: a
+			// read-only secondary reading decodes a destination the
+			// statement text never names, and dropping it would
+			// leave the completed read with no baseline to record.
+			extraHosts = append(extraHosts, hosts...)
 			if mut {
 				secondaryMutating = true
-				extraHosts = append(extraHosts, hosts...)
 			}
 		}
 		if secondaryMutating {

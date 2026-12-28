@@ -107,6 +107,16 @@ func TestClassifyHTTPActionTmuxBwrapCommand(t *testing.T) {
 		{"tmux argv attached expanded body value", `tmux new-window curl -d"$BODY" https://api.example.test/x`, true},
 		{"bwrap long expanded body value", `bwrap --ro-bind / / curl --data="$BODY" https://api.example.test/x`, true},
 		{"bwrap header value is not a body flag", `bwrap --ro-bind / / curl -H '-da b' https://api.example.test/x`, false},
+		{"bwrap grpcurl verbose then attached body", `bwrap --ro-bind / / grpcurl -v -d'a b' api.example.test:443 pkg.Svc/Method`, true},
+		{"bwrap grpcurl header value is not a body flag", `bwrap --ro-bind / / grpcurl -H '-da b' api.example.test:443 pkg.Svc/Method`, false},
+		{"bwrap grpcurl single dash header value is not a body flag", `bwrap --ro-bind / / grpcurl -header '-da b' api.example.test:443 pkg.Svc/Method`, false},
+		{"bwrap grpcurl plaintext then attached body", `bwrap --ro-bind / / grpcurl --plaintext -d'a b' api.example.test:443 pkg.Svc/Method`, true},
+		{"bwrap grpcurl long header value is not a body flag", `bwrap --ro-bind / / grpcurl --header '-da b' api.example.test:443 pkg.Svc/Method`, false},
+		{"bwrap ffuf silent then attached body", `bwrap --ro-bind / / ffuf -s -d'a b' -u https://api.example.test/FUZZ`, true},
+		{"bwrap wfuzz color then attached body", `bwrap --ro-bind / / wfuzz -c -d'a b' https://api.example.test/FUZZ`, true},
+		{"bwrap hurl verbose then attached form", `bwrap --ro-bind / / hurl -v --form='a b' https://api.example.test/x`, true},
+		{"bwrap attached expanded body value as a find child", `find . -exec bwrap --ro-bind / / curl -d"$BODY" https://api.example.test/x \;`, true},
+		{"bwrap attached expanded body value as a parallel child", `parallel bwrap --ro-bind / / curl -d"$BODY" https://api.example.test/x ::: a`, true},
 		{"tmux send-keys backspace edits the line", `tmux send-keys 'curl -X POST https://api.example.test/xY' BSpace Enter`, true},
 		{"tmux send-keys backspace cannot cross a submission", `tmux send-keys 'curl -X POST https://api.example.test/x' Enter BSpace BSpace 'echo ok' Enter`, true},
 		{"tmux send-keys line kill cannot cross a submission", `tmux send-keys 'curl -X POST https://api.example.test/x' Enter 'echo ok' C-u Enter`, true},
@@ -188,6 +198,14 @@ func TestClassifyHTTPActionTmuxSendKeysHex(t *testing.T) {
 		if !mutating || !slices.Contains(hosts, "a.test") {
 			t.Fatalf("hosts = %v, mutating = %v, want a.test and true for %q", hosts, mutating, command)
 		}
+	}
+	// A read-only secondary reading still decodes a destination the
+	// statement text never names: the host must be retained so the
+	// completed read can establish its baseline.
+	hosts, mutating = ClassifyHTTPAction("Bash", json.RawMessage(`{}`),
+		`tmux run-shell 'echo ok' \; send-keys -H `+hexKeys("curl https://a.test\r"), "")
+	if mutating || !slices.Contains(hosts, "a.test") {
+		t.Fatalf("hosts = %v, mutating = %v, want a.test and false for a read-only secondary reading", hosts, mutating)
 	}
 	// tmux reads each -H argument as one hexadecimal number and skips
 	// a value above 0xff, so a whole command spelled as one argument
