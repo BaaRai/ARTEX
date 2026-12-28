@@ -40,7 +40,6 @@ type legacyRecord struct {
 	ClientID     string   `json:"client_id,omitempty"`
 	Subject      string   `json:"subject,omitempty"`
 	Email        string   `json:"email,omitempty"`
-	IDToken      string   `json:"id_token,omitempty"`
 	AccessToken  string   `json:"access_token,omitempty"`
 	RefreshToken string   `json:"refresh_token,omitempty"`
 	Scopes       []string `json:"scopes,omitempty"`
@@ -148,7 +147,6 @@ func newManager(store *db.DB, callbackURL, connID, legacyDir string) (*Manager, 
 			m.data.ClientID = legacy.ClientID
 			m.data.Subject = legacy.Subject
 			m.data.Email = legacy.Email
-			m.data.IDToken = legacy.IDToken
 			m.data.AccessToken = legacy.AccessToken
 			m.data.RefreshToken = legacy.RefreshToken
 			m.data.Scopes = legacy.Scopes
@@ -389,7 +387,6 @@ func (m *Manager) Callback(ctx context.Context, values url.Values) error {
 	}
 	m.data.Subject = claims.Subject
 	m.data.Email = claims.Email
-	m.data.IDToken = t.IDToken
 	m.data.AccessToken = t.AccessToken
 	m.data.RefreshToken = t.RefreshToken
 	m.data.ExpiresAt = time.Now().Add(time.Duration(t.ExpiresIn) * time.Second).Unix()
@@ -439,9 +436,6 @@ func (m *Manager) Token(ctx context.Context) (string, error) {
 	}
 	m.data.AccessToken = t.AccessToken
 	m.data.RefreshToken = t.RefreshToken
-	if t.IDToken != "" {
-		m.data.IDToken = t.IDToken
-	}
 	m.data.ExpiresAt = time.Now().Add(time.Duration(t.ExpiresIn) * time.Second).Unix()
 	if err := m.saveLocked(ctx); err != nil {
 		if !errors.Is(err, db.ErrChatGPTConnectionStale) {
@@ -472,7 +466,6 @@ func (m *Manager) Disconnect(ctx context.Context) error {
 	}
 	m.data.AccessToken = ""
 	m.data.RefreshToken = ""
-	m.data.IDToken = ""
 	m.data.ExpiresAt = 0
 	m.data.Scopes = nil
 	if err := m.saveLocked(ctx); err != nil {
@@ -487,7 +480,6 @@ func (m *Manager) Disconnect(ctx context.Context) error {
 		}
 		m.data.AccessToken = ""
 		m.data.RefreshToken = ""
-		m.data.IDToken = ""
 		m.data.ExpiresAt = 0
 		m.data.Scopes = nil
 		if err := m.saveLocked(ctx); err != nil {

@@ -38,7 +38,6 @@ type ChatGPTConnection struct {
 	ClientID     string
 	Subject      string
 	Email        string
-	IDToken      string
 	AccessToken  string
 	RefreshToken string
 	Scopes       []string
@@ -75,9 +74,9 @@ func (d *DB) ChatGPTConnectionContext(ctx context.Context, id string) (*ChatGPTC
 	var c ChatGPTConnection
 	var scopes string
 	err := d.QueryRowContext(ctx, `
-		SELECT id, host_id, client_id, subject, email, id_token, access_token, refresh_token, scopes, expires_at, version, legacy_migrated
+		SELECT id, host_id, client_id, subject, email, access_token, refresh_token, scopes, expires_at, version, legacy_migrated
 		FROM chatgpt_connections WHERE id = $1`, id).
-		Scan(&c.ID, &c.HostID, &c.ClientID, &c.Subject, &c.Email, &c.IDToken, &c.AccessToken, &c.RefreshToken, &scopes, &c.ExpiresAt, &c.Version, &c.LegacyMigrated)
+		Scan(&c.ID, &c.HostID, &c.ClientID, &c.Subject, &c.Email, &c.AccessToken, &c.RefreshToken, &scopes, &c.ExpiresAt, &c.Version, &c.LegacyMigrated)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -120,14 +119,13 @@ func (d *DB) SaveChatGPTConnectionContext(ctx context.Context, c *ChatGPTConnect
 	}
 	var newVersion int
 	err = d.QueryRowContext(ctx, `
-		INSERT INTO chatgpt_connections (id, host_id, client_id, subject, email, id_token, access_token, refresh_token, scopes, expires_at, legacy_migrated, version, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 1, now())
+		INSERT INTO chatgpt_connections (id, host_id, client_id, subject, email, access_token, refresh_token, scopes, expires_at, legacy_migrated, version, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 1, now())
 		ON CONFLICT (id) DO UPDATE SET
 			host_id = EXCLUDED.host_id,
 			client_id = EXCLUDED.client_id,
 			subject = EXCLUDED.subject,
 			email = EXCLUDED.email,
-			id_token = EXCLUDED.id_token,
 			access_token = EXCLUDED.access_token,
 			refresh_token = EXCLUDED.refresh_token,
 			scopes = EXCLUDED.scopes,
@@ -135,9 +133,9 @@ func (d *DB) SaveChatGPTConnectionContext(ctx context.Context, c *ChatGPTConnect
 			legacy_migrated = EXCLUDED.legacy_migrated,
 			version = chatgpt_connections.version + 1,
 			updated_at = now()
-		WHERE chatgpt_connections.version = $12
+		WHERE chatgpt_connections.version = $11
 		RETURNING version`,
-		id, c.HostID, c.ClientID, c.Subject, c.Email, c.IDToken, access, refresh, strings.Join(c.Scopes, " "), c.ExpiresAt, c.LegacyMigrated, c.Version).
+		id, c.HostID, c.ClientID, c.Subject, c.Email, access, refresh, strings.Join(c.Scopes, " "), c.ExpiresAt, c.LegacyMigrated, c.Version).
 		Scan(&newVersion)
 	if err == sql.ErrNoRows {
 		return ErrChatGPTConnectionStale

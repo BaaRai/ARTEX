@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -72,6 +73,20 @@ func testJWT(t *testing.T, key *rsa.PrivateKey, audience, nonce string) string {
 	return s + "." + base64.RawURLEncoding.EncodeToString(sig)
 }
 
+func assertIDTokenNotStored(t *testing.T, d *db.DB, connID, idToken string) {
+	t.Helper()
+	if idToken == "" {
+		t.Fatal("no ID token was issued")
+	}
+	var row string
+	if err := d.QueryRow(`SELECT row_to_json(c)::text FROM chatgpt_connections c WHERE id = $1`, connID).Scan(&row); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(row, idToken) {
+		t.Fatal("ID token stored in chatgpt_connections")
+	}
+}
+
 func TestSignInRefreshModelsAndDisconnect(t *testing.T) {
 	d := chatgptTestDB(t)
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -79,7 +94,7 @@ func TestSignInRefreshModelsAndDisconnect(t *testing.T) {
 		t.Fatal(err)
 	}
 	exp := big.NewInt(int64(key.PublicKey.E)).Bytes()
-	var nonce string
+	var nonce, issuedIDToken string
 	var tokenCalls, revocations atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -97,7 +112,8 @@ func TestSignInRefreshModelsAndDisconnect(t *testing.T) {
 			if n == 2 && (r.Form.Get("grant_type") != "refresh_token" || r.Form.Get("refresh_token") != "refresh-1") {
 				t.Errorf("bad refresh")
 			}
-			json.NewEncoder(w).Encode(map[string]any{"access_token": fmt.Sprintf("access-%d", n), "refresh_token": fmt.Sprintf("refresh-%d", n), "id_token": testJWT(t, key, "oaiapp_test", nonce), "expires_in": 3600, "scope": "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"})
+			issuedIDToken = testJWT(t, key, "oaiapp_test", nonce)
+			json.NewEncoder(w).Encode(map[string]any{"access_token": fmt.Sprintf("access-%d", n), "refresh_token": fmt.Sprintf("refresh-%d", n), "id_token": issuedIDToken, "expires_in": 3600, "scope": "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"})
 		case "/models":
 			if r.Header.Get("Authorization") != "Bearer access-2" {
 				t.Errorf("model request missing refreshed token")
@@ -156,6 +172,7 @@ func TestSignInRefreshModelsAndDisconnect(t *testing.T) {
 	if stored == nil || stored.ClientID != "oaiapp_test" || stored.AccessToken == "" {
 		t.Fatal("registration not saved")
 	}
+	assertIDTokenNotStored(t, d, m.connID, issuedIDToken)
 	// Token() now reloads from the database before deciding whether to refresh
 	// (so a cross-replica sign-in or refresh is picked up); mutating m.data
 	// alone would be overwritten by that reload, so the near-expiry has to be
@@ -168,6 +185,7 @@ func TestSignInRefreshModelsAndDisconnect(t *testing.T) {
 	if err != nil || tok != "access-2" {
 		t.Fatalf("refresh: %q %v", tok, err)
 	}
+	assertIDTokenNotStored(t, d, m.connID, issuedIDToken)
 	models, err := m.Models(context.Background())
 	if err != nil || len(models) != 1 || models[0].DisplayName != "Model A" {
 		t.Fatalf("models %+v %v", models, err)

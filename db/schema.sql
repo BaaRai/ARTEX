@@ -1808,7 +1808,6 @@ CREATE TABLE IF NOT EXISTS chatgpt_connections (
     client_id     TEXT NOT NULL DEFAULT '',
     subject       TEXT NOT NULL DEFAULT '',
     email         TEXT NOT NULL DEFAULT '',
-    id_token      TEXT NOT NULL DEFAULT '',
     access_token  TEXT NOT NULL DEFAULT '',
     refresh_token TEXT NOT NULL DEFAULT '',
     scopes        TEXT NOT NULL DEFAULT '',
