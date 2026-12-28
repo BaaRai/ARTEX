@@ -317,6 +317,19 @@ VALUES ($1,$2,$3,$4) ON CONFLICT (exploration_id, src_id, rel, dst_id) DO NOTHIN
 	return id, tx.Commit()
 }
 
+// MissingAnchorAssetsError reports that one or more requested anchor asset IDs
+// do not exist in the assets table.
+type MissingAnchorAssetsError struct {
+	Missing []int64
+}
+
+func (e *MissingAnchorAssetsError) Error() string {
+	if e == nil {
+		return ""
+	}
+	return fmt.Sprintf("asset IDs do not exist: %v; use existing IDs or register the assets first", e.Missing)
+}
+
 func checkAnchorAssets(tx *sql.Tx, ids []int64) error {
 	return checkAnchorAssetsContext(context.Background(), tx, ids)
 }
@@ -344,7 +357,7 @@ func checkAnchorAssetsContext(ctx context.Context, tx *sql.Tx, ids []int64) erro
 		return closeErr
 	}
 	if missing := missingAnchorAssetIDs(ids, found); len(missing) != 0 {
-		return fmt.Errorf("asset IDs do not exist: %v; use existing IDs or register the assets first", missing)
+		return &MissingAnchorAssetsError{Missing: missing}
 	}
 	return nil
 }
