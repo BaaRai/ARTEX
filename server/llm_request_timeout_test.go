@@ -590,7 +590,7 @@ func TestConfigFromProfileRequestTimeout(t *testing.T) {
 		{db.MaxLLMRequestTimeoutSeconds, 24 * time.Hour, 24 * time.Hour},
 	}
 	for _, tc := range cases {
-		cfg, ok := configFromProfile(&db.LLMProfile{
+		cfg, ok := (&Server{}).configFromProfile(&db.LLMProfile{
 			Name: "p", Format: "openai", Model: "m", BaseURL: "http://127.0.0.1:1/v1", APIKey: "k",
 			RequestTimeoutSeconds: tc.seconds,
 		})

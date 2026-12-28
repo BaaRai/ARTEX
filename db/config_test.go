@@ -62,6 +62,51 @@ func TestPoolProfilesOrder(t *testing.T) {
 	}
 }
 
+func TestChatGPTSubscriptionProfileIsKeylessAndPoolEligible(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { d.Close() })
+
+	p := &LLMProfile{
+		Name:   "t-chatgpt-subscription-" + fmt.Sprint(time.Now().UnixNano()),
+		Format: "chatgpt-subscription", Model: "gpt-5.2", APIKey: "synthetic-key-must-not-persist",
+		BaseURL: "https://example.invalid/v1", Proxy: "http://example.invalid:8080",
+		SessionHeaderKey: "X-Test-Session", ExtraBody: `{"temperature":0.7}`,
+	}
+	p.SessionHeaderMode = "custom"
+	p.SessionRecoveryMode = "auto"
+	p.PromptCacheKeyMode = "session"
+	id, err := d.SaveProfile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { deleteTestProfile(t, d, id) })
+
+	got, err := d.ProfileByID(id)
+	if err != nil || got == nil {
+		t.Fatalf("read subscription profile: %+v, %v", got, err)
+	}
+	if got.APIKey != "" || got.APIKeyHint != "" || got.BaseURL != "https://api.openai.com/v1" ||
+		got.Proxy != "" || !got.Streaming || got.MaxTokens != 0 || got.ExtraBody != "{}" ||
+		got.SessionHeaderKey != "" || got.SessionHeaderMode != "off" ||
+		got.SessionRecoveryMode != "off" || got.PromptCacheKeyMode != "off" {
+		t.Fatalf("subscription profile not normalized: %+v", got)
+	}
+
+	chain, err := d.PoolProfiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, member := range chain {
+		if member.ID == id {
+			return
+		}
+	}
+	t.Fatal("keyless subscription profile absent from failover chain")
+}
+
 // deleteTestProfile removes a profile a test created and reports a failed delete
 // instead of silently leaving the row for the next run.
 func deleteTestProfile(t *testing.T, d *DB, id int64) {

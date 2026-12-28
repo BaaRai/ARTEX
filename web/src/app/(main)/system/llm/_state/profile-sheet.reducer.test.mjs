@@ -111,7 +111,7 @@ test("compatible catalog presets offer an optional official base URL only when b
   }
   const deepseek = reduce([pick]);
   assert.equal(suggestedBaseUrlFor(deepseek.form), "https://api.deepseek.com/v1");
-  for (const format of ["ollama", "bedrock-gateway", "anthropic", "openai-responses"]) {
+  for (const format of ["ollama", "bedrock-gateway", "anthropic", "openai-responses", "chatgpt-subscription"]) {
     const switched = reduce([{ type: "formFieldChanged", patch: { format } }], deepseek);
     assert.equal(suggestedBaseUrlFor(switched.form), undefined);
   }

@@ -32,7 +32,13 @@ export function profileAffinityModes(
 
 // LLM profile formats. The default in the create form is "anthropic"; "ollama" is the
 // keyless local-server format (base URL defaults to http://127.0.0.1:11434/v1).
-export type ProfileFormat = "anthropic" | "openai" | "openai-responses" | "ollama" | "bedrock-gateway";
+export type ProfileFormat =
+  | "anthropic"
+  | "openai"
+  | "openai-responses"
+  | "ollama"
+  | "bedrock-gateway"
+  | "chatgpt-subscription";
 
 export type ProfileForm = {
   name: string;
@@ -79,6 +85,8 @@ export type ProfileForm = {
   clearCustomHeaders: boolean;
   /** Retry override for this profile; all 0 = follow the global. */
   retry: LLMRetryOverride;
+  /** Which Sign-in-with-ChatGPT connection this profile uses; format="chatgpt-subscription" only. */
+  chatgptConnectionId: string;
 };
 
 export type ModelPicker = {

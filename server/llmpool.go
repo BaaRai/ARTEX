@@ -254,7 +254,7 @@ func (h *healthSync) loop(ctx context.Context) {
 // provider cache so every agent pointing at the same profile shares one provider
 // (hence one rate limiter). Returns nil when the profile can't be built.
 func (s *Server) poolMember(p *db.LLMProfile, rank int, retry db.LLMRetryPolicy, next map[int64]*provEntry) *llmpool.Member {
-	want, ok := configFromProfile(p)
+	want, ok := s.configFromProfile(p)
 	if !ok {
 		return nil
 	}

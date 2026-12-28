@@ -42,6 +42,10 @@ type Config struct {
 	BaseURL string
 	APIKey  string
 	Model   string
+	// ChatGPTTokenSource supplies an OAuth access token for an explicitly
+	// authorized ChatGPT Subscription profile. It is a stable pointer-backed
+	// interface so Config remains comparable in server profile caches.
+	ChatGPTTokenSource ChatGPTTokenSource
 	// Proxy routes all LLM requests through the given proxy URL (http/https/socks5,
 	// optionally with user:pass@ credentials). Empty means direct — it does NOT
 	// fall back to the standard *_PROXY environment variables.
@@ -162,6 +166,13 @@ const (
 // OpenAI's public endpoint).
 const FormatOllama llm.Format = "ollama"
 const FormatBedrockGateway llm.Format = "bedrock-gateway"
+const FormatChatGPTSubscription llm.Format = "chatgpt-subscription"
+
+// ChatGPTTokenSource is implemented by the server's protected OAuth store.
+// A token is read on each request and never persisted as a profile API key.
+type ChatGPTTokenSource interface {
+	AccessToken(context.Context) (string, error)
+}
 
 // DefaultOllamaBaseURL is the base of Ollama's OpenAI-compatible endpoint the
 // provider appends /chat/completions to. Must never end up empty: with an
@@ -193,7 +204,9 @@ func normalizeOllamaBaseURL(raw string) string {
 
 // NeedsAPIKey reports whether this provider format requires an API key to be
 // usable. Ollama (local server) is keyless; every cloud format needs one.
-func (c Config) NeedsAPIKey() bool { return c.Format != FormatOllama }
+func (c Config) NeedsAPIKey() bool {
+	return c.Format != FormatOllama && c.Format != FormatChatGPTSubscription
+}
 
 // CompactionWindow returns the model context window in TOKENS for compaction
 // thresholds, resolved from the user-configured size (ContextWindowK). 0/unset →
@@ -289,6 +302,10 @@ func FromEnv() (Config, bool) {
 		if c.Model == "" {
 			c.Model = defaultOpenAIResponsesModel
 		}
+	case "chatgpt-subscription":
+		// This format needs a validated per-profile OAuth session. A name in
+		// the environment cannot supply that session.
+		return Config{}, false
 	case "ollama":
 		c.Format = FormatOllama
 		// Deliberately NOT inheriting OPENAI_API_KEY: a local Ollama ignores the
@@ -347,6 +364,15 @@ func ConfigFrom(provider, model, baseURL, apiKey, proxy string) Config {
 		if c.Model == "" {
 			c.Model = defaultOpenAIResponsesModel
 		}
+	case "chatgpt-subscription":
+		c.Format = FormatChatGPTSubscription
+		c.BaseURL = "https://api.openai.com/v1"
+		c.APIKey = ""
+		c.Proxy = ""
+		c.Stream = true
+		if c.Model == "" {
+			c.Model = defaultOpenAIResponsesModel
+		}
 	case "ollama":
 		c.Format = FormatOllama
 		// Ollama's OpenAI-compatible endpoint lives at /v1 and the provider
@@ -390,6 +416,8 @@ func (c Config) Provider() string {
 		return "openai"
 	case llm.FormatOpenAIResponses:
 		return "openai-responses"
+	case FormatChatGPTSubscription:
+		return "chatgpt-subscription"
 	case FormatOllama:
 		return "ollama"
 	case FormatBedrockGateway:
@@ -420,11 +448,17 @@ func sameOriginRedirect(req *http.Request, via []*http.Request) error {
 // limiter lives on the single provider instance — so planner + all workers +
 // main agent (which share this provider) are bounded by one shared rate limit.
 func (c Config) NewProvider() (llm.Provider, error) {
+	subscription := c.Format == FormatChatGPTSubscription
 	sessionHeader := c.SessionHeaderKey
 	if c.Options != (llmpolicy.Options{}) {
 		sessionHeader = "" // Affinity owns the header only after explicit opt-in.
 	}
-	client, err := c.quotaAwareHTTPClient(sessionHeader)
+	clientConfig := c
+	if subscription {
+		// A plan grant must not inherit route hints from an old profile.
+		clientConfig.Proxy, sessionHeader = "", ""
+	}
+	client, err := clientConfig.quotaAwareHTTPClient(sessionHeader)
 	if err != nil {
 		return nil, err
 	}
@@ -440,6 +474,18 @@ func (c Config) NewProvider() (llm.Provider, error) {
 	wireFormat := c.Format
 	baseURL := c.BaseURL
 	apiKey := c.APIKey
+	if subscription {
+		if c.ChatGPTTokenSource == nil {
+			return nil, errors.New("ChatGPT Subscription is not connected")
+		}
+		wireFormat = llm.FormatOpenAIResponses
+		baseURL = "https://api.openai.com/v1"
+		// Norma requires a non-empty key at construction. The transport
+		// replaces this value before a request reaches the network.
+		apiKey = "chatgpt-subscription-placeholder"
+		client.Transport = chatgptSubscriptionTransport{base: client.Transport, source: c.ChatGPTTokenSource}
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	}
 	// Ollama speaks OpenAI's Chat Completions on the wire. Bundle the keyless
 	// defaults here so an Ollama config can never leak toward the SDK's env-
 	// driven fallbacks: BaseURL to OpenAI's public endpoint, APIKey to
@@ -474,6 +520,9 @@ func (c Config) NewProvider() (llm.Provider, error) {
 	if err != nil {
 		return nil, err
 	}
+	if subscription && len(extraBody) > 0 {
+		return nil, errors.New("ChatGPT Subscription does not support extra request arguments")
+	}
 	if len(extraBody) > 0 {
 		if wireFormat != llm.FormatOpenAIResponses {
 			return nil, errors.New("extra arguments require the OpenAI Responses format")
@@ -504,6 +553,9 @@ func (c Config) NewProvider() (llm.Provider, error) {
 	lc.EmptyResponseInterval = c.Retry.EmptyInterval
 	if c.RatePerSecond > 0 || c.RatePerMinute > 0 {
 		lc.RateLimit = &llm.RateLimit{PerSecond: c.RatePerSecond, PerMinute: c.RatePerMinute}
+	}
+	if subscription {
+		return llm.NewProvider(lc)
 	}
 	if c.Options == (llmpolicy.Options{}) {
 		return llm.NewProvider(lc)

@@ -29,8 +29,15 @@ func (s *Server) resolutionFromProfile(p *db.LLMProfile, source string) taskLLMR
 		Model:     p.Model,
 		Source:    source,
 	}
-	// Ollama profiles are keyless by design; the other formats need a key.
-	if p.APIKey == "" && p.Format != "ollama" {
+	if p.Format == "chatgpt-subscription" {
+		m := s.chatgptConnection(p.ChatGPTConnectionID)
+		if m == nil || !m.Status().Sharing {
+			result.Reason = "Connect ChatGPT and allow plan usage"
+			return result
+		}
+	}
+	// Ollama and ChatGPT Subscription profiles do not store an API key.
+	if p.APIKey == "" && p.Format != "ollama" && p.Format != "chatgpt-subscription" {
 		result.Reason = "LLM profile has no API Key set"
 		return result
 	}
