@@ -273,6 +273,39 @@ func TestClassifyHTTPActionCommandTextMutations(t *testing.T) {
 		{name: "symlink_dotdot_invalidate_possible_post", command: `echo 'url=https://target.lab.local/api' > req.cfg; : > a/../req.cfg; curl -X POST -K req.cfg`, wantMut: true, wantHosts: target},
 		{name: "symlink_dotdot_invalidate_possible_get_stays_excluded", command: `echo https://target.lab.local/api > urls.txt; : > a/../urls.txt; wget -i urls.txt`, wantMut: false, wantHosts: noHosts},
 		{name: "symlink_dotdot_write_possible_post", command: `echo 'url=https://target.lab.local/api' > req.cfg; echo '' > a/../req.cfg; curl -X POST -K req.cfg`, wantMut: true, wantHosts: target},
+
+		// Sixth review round: make names may carry parentheses,
+		// an append does not supersede an alias record, and an
+		// uncertain path may name a file in another directory.
+		{name: "make_paren_bang_assignment_post", command: `make 'a(b)!=curl -X POST https://target.lab.local/api' all`, wantMut: true, wantHosts: target},
+		{name: "make_eval_paren_bang_assignment_post", command: `make --eval='a(b)!=curl -X POST https://target.lab.local/api' all`, wantMut: true, wantHosts: target},
+		{name: "make_unbalanced_open_bang_assignment_post", command: `make 'a(b!=curl -X POST https://target.lab.local/api' all`, wantMut: true, wantHosts: target},
+		{name: "make_unbalanced_close_bang_assignment_post", command: `make 'a)b!=curl -X POST https://target.lab.local/api' all`, wantMut: true, wantHosts: target},
+		{name: "make_eval_unbalanced_open_bang_post", command: `make --eval='a(b!=curl -X POST https://target.lab.local/api' all`, wantMut: true, wantHosts: target},
+		{name: "make_computed_name_bang_assignment_post", command: `make 'X=a' '$(X)!=curl -X POST https://target.lab.local/api' all`, wantMut: true, wantHosts: target},
+		{name: "make_shell_in_name_assignment_post", command: `make '$(shell curl -X POST https://target.lab.local/api)=x' all`, wantMut: true, wantHosts: target},
+		{name: "make_paren_shell_value_post", command: `make 'a(b)=$(shell curl -X POST https://target.lab.local/api)' all`, wantMut: true, wantHosts: target},
+		{name: "make_eval_target_specific_paren_bang_post", command: `make --eval='all: a(b)!=curl -X POST https://target.lab.local/api' all`, wantMut: true, wantHosts: target},
+		{name: "make_eval_target_specific_bang_post", command: `make --eval='all: X!=curl -X POST https://target.lab.local/api' all`, wantMut: true, wantHosts: target},
+		{name: "make_eval_target_specific_shell_value_post", command: `make --eval='all: X:=$(shell curl -X POST https://target.lab.local/api)' all`, wantMut: true, wantHosts: target},
+		{name: "make_eval_double_colon_target_specific_bang_post", command: `make --eval='all:: X!=curl -X POST https://target.lab.local/api' all`, wantMut: true, wantHosts: target},
+		{name: "make_eval_multi_target_specific_bang_post", command: `make --eval='all other: X!=curl -X POST https://target.lab.local/api' all`, wantMut: true, wantHosts: target},
+		{name: "make_paren_target_stays_read", command: `make 'a(b)'`, wantMut: false, wantHosts: noHosts},
+		{name: "make_paren_printed_bang_stays_read", command: `make 'a(b)!=echo curl -X POST https://target.lab.local/api' all`, wantMut: false, wantHosts: noHosts},
+		{name: "make_eval_paren_comment_stays_read", command: `make --eval='# a(b)!=curl -X POST https://target.lab.local/api' all`, wantMut: false, wantHosts: noHosts},
+		{name: "make_paren_file_operand_stays_read", command: `make -f 'a(b)!=curl -X POST https://target.lab.local/api' all`, wantMut: false, wantHosts: noHosts},
+		{name: "make_eval_target_specific_printed_stays_read", command: `make --eval='all: X!=echo curl -X POST https://target.lab.local/api' all`, wantMut: false, wantHosts: noHosts},
+		{name: "alias_write_then_exact_append_post", command: `DIR=.; echo '' > req.cfg; echo 'url=https://target.lab.local/api' > $DIR/req.cfg; echo '' >> req.cfg; curl -X POST -K req.cfg`, wantMut: true, wantHosts: target},
+		{name: "alias_write_then_conditional_exact_truncate_post", command: `echo 'url=https://target.lab.local/api' > $DIR/req.cfg; true && echo '' > req.cfg; curl -X POST -K req.cfg`, wantMut: true, wantHosts: target},
+		{name: "alias_write_then_exact_append_then_truncate_stays_excluded", command: `DIR=.; echo 'url=https://target.lab.local/api' > $DIR/req.cfg; echo '' >> req.cfg; echo '' > req.cfg; curl -X POST -K req.cfg`, wantMut: true, wantHosts: noHosts},
+		{name: "symlink_dotdot_producer_other_dir_post", command: `echo 'url=https://target.lab.local/api' > a/../req.cfg; curl -X POST -K other/req.cfg`, wantMut: true, wantHosts: target},
+		{name: "symlink_dotdot_consumer_other_dir_producer_post", command: `echo 'url=https://target.lab.local/api' > other/req.cfg; curl -X POST -K a/../req.cfg`, wantMut: true, wantHosts: target},
+		{name: "symlink_dotdot_append_producer_other_dir_post", command: `echo 'url=https://target.lab.local/api' >> a/../req.cfg; curl -X POST -K other/req.cfg`, wantMut: true, wantHosts: target},
+		{name: "symlink_dotdot_producer_then_exact_truncate_other_dir_post", command: `echo 'url=https://target.lab.local/api' > a/../req.cfg; echo '' > req.cfg; curl -X POST -K other/req.cfg`, wantMut: true, wantHosts: target},
+		{name: "symlink_dotdot_producer_then_exact_truncate_exact_stays_excluded", command: `echo 'url=https://target.lab.local/api' > a/../req.cfg; echo '' > req.cfg; curl -X POST -K req.cfg`, wantMut: true, wantHosts: noHosts},
+		{name: "symlink_dotdot_invalidate_other_dir_possible_post", command: `echo 'url=https://target.lab.local/api' > other/req.cfg; : > a/../req.cfg; curl -X POST -K other/req.cfg`, wantMut: true, wantHosts: target},
+		{name: "exact_other_dir_stays_excluded", command: `echo 'url=https://target.lab.local/api' > other/req.cfg; curl -X POST -K sub/req.cfg`, wantMut: true, wantHosts: noHosts},
+		{name: "symlink_dotdot_producer_other_dir_get_stays_excluded", command: `echo https://target.lab.local/api > a/../urls.txt; wget -i other/urls.txt`, wantMut: false, wantHosts: noHosts},
 		{name: "gdb_cd_unknown_dir_config_post", command: `echo 'url=https://target.lab.local/api' > sub/req.cfg; gdb --cd=$DIR --args curl -X POST -K req.cfg`, wantMut: true, wantHosts: target},
 		{name: "make_directory_eq_write_outer_consumer_post", command: `make --directory=sub --eval='x: ; echo url=https://target.lab.local/api > req.cfg' x; curl -X POST -K sub/req.cfg`, wantMut: true, wantHosts: target},
 		{name: "variable_config_reassigned_other_after_write_post", command: `CFG='url=https://target.lab.local/api'; echo "$CFG" > req.cfg; CFG='url=https://other.lab.local/api'; curl -X POST -K req.cfg`, wantMut: true, wantHosts: target},
@@ -341,7 +374,7 @@ func TestScriptLiteralConvertedCommandTextMutates(t *testing.T) {
 		`import subprocess; subprocess.run(["ssh", "jump.lab.local", "curl -X POST https://target.lab.local/api"])`,
 	}
 	for _, payload := range payloads {
-		if !scriptPayloadMatchesMutatingHTTP("python3", payload, 0) {
+		if !scriptPayloadMatchesMutatingHTTP("python3", payload, 0, newRunnerExpansionBudget()) {
 			t.Fatalf("scriptPayloadMatchesMutatingHTTP(python3, %q) = false, want true", payload)
 		}
 	}
@@ -355,7 +388,7 @@ func TestScriptLiteralConvertedCommandTextMutates(t *testing.T) {
 func TestClassifyShellCommandLongPipelineStaysFast(t *testing.T) {
 	cmd := "echo hi" + strings.Repeat(" | cat", 512)
 	start := time.Now()
-	hosts, mutating, _, ok, _, _ := classifyShellCommand(cmd, 0)
+	hosts, mutating, _, ok, _, _, _ := classifyShellCommand(cmd, 0)
 	if !ok || mutating || len(hosts) != 0 {
 		t.Fatalf("classifyShellCommand(long pipeline) = hosts %v, mutating %v, ok %v; want no hosts, read-only, ok", hosts, mutating, ok)
 	}
@@ -365,7 +398,7 @@ func TestClassifyShellCommandLongPipelineStaysFast(t *testing.T) {
 	// The printed host still reaches a consumer at the end of a long
 	// pipeline.
 	cmd = "echo https://target.lab.local/api" + strings.Repeat(" | cat", 64) + " | xargs curl -X POST"
-	hosts, mutating, _, ok, _, _ = classifyShellCommand(cmd, 0)
+	hosts, mutating, _, ok, _, _, _ = classifyShellCommand(cmd, 0)
 	if !ok || !mutating || len(hosts) != 1 || hosts[0] != "target.lab.local" {
 		t.Fatalf("classifyShellCommand(long pipeline to curl) = hosts %v, mutating %v, ok %v; want [target.lab.local], mutating, ok", hosts, mutating, ok)
 	}

@@ -40,7 +40,23 @@ type printedFileRecord struct {
 	vars         map[string]printedVarRef
 	possibleVars map[string]printedVarRef
 	seq          int
+	// truncSeq is the write sequence of the last guaranteed exact
+	// truncation of this file, or 0 when no write is known to have
+	// truncated it. Only that truncation supersedes an earlier
+	// alias or uncertain write: an append, a conditional write or
+	// a write through a path a symlink could redirect leaves the
+	// earlier contents in place wherever they landed, so those
+	// records stay until a guaranteed exact truncation.
+	truncSeq int
+	// uncertain marks a record written through a path a symlink
+	// could redirect (a/../req.cfg): the file it landed in may
+	// be in any directory, so it is keyed apart from the exact
+	// record and matches a consumer of the same base name in any
+	// directory, as possible contents only.
+	uncertain bool
 }
+
+const printedUncertainPrefix = "\x00uncertain/"
 
 // printedVarRef is one variable dependency of a printed file: the
 // write sequence that added it, and the classification depth whose
@@ -203,20 +219,26 @@ func printedKeyUnresolved(key string) bool {
 // directory is not known, so /work/req.cfg may be the req.cfg a
 // consumer names), records with the same base name are possible
 // contents. Two literal relative names in different directories are
-// different files and never match, and a name that is wholly a
-// variable may be any printed file, as may a record written through
-// a wholly variable name for any consumer.
-func printedMayMatch(key string, unresolved bool, k string) bool {
+// different files and never match, unless either side is uncertain:
+// a write through a/../req.cfg may have landed in any directory a
+// symlink in a points into, and a consumer through a/../req.cfg may
+// read from any of them, so an uncertain side matches the same base
+// name across directories. A name that is wholly a variable may be
+// any printed file, as may a record written through a wholly
+// variable name for any consumer.
+func printedMayMatch(key string, unresolved, uncertain bool, k string, rec printedFileRecord) bool {
 	base, kBase := path.Base(key), path.Base(k)
 	switch {
 	case strings.Contains(base, "$"), strings.Contains(kBase, "$"):
 		return true
 	case kBase != base:
 		return false
+	case uncertain || rec.uncertain:
+		return true
 	case unresolved || printedKeyUnresolved(k):
 		return true
 	default:
-		return path.IsAbs(k) != path.IsAbs(key)
+		return path.IsAbs(strings.TrimPrefix(k, printedUncertainPrefix)) != path.IsAbs(key)
 	}
 }
 
@@ -224,11 +246,17 @@ func printedMayMatch(key string, unresolved bool, k string) bool {
 // write order. An exact key match is the file itself, but it does
 // not exclude a later write through a name that may alias it
 // ($DIR/req.cfg after req.cfg): that write may have replaced the
-// exact contents, so both records count. An alias write the exact
-// write superseded does not count: if it named this file, the exact
-// truncation replaced it, and if it named another, the consumer
-// does not read it. A consumer through a path a symlink could
-// redirect charges every record as possible contents only.
+// exact contents, so both records count. An alias or uncertain
+// write a guaranteed exact truncation superseded does not count
+// for that exact consumer: if it named this file, the truncation
+// replaced it, and if it named another, the consumer does not read
+// it. An append or a conditional write supersedes nothing, so the
+// earlier alias record counts however late the exact record was
+// last written. A consumer through a path a symlink could redirect
+// may read a file in another directory, so no exact truncation
+// supersedes a record for it, and it charges every record as
+// possible contents only, as does a record written through such a
+// path wherever it is consumed.
 func (s *printedFileState) lookup(name string) []printedFileRecord {
 	key, unresolved, uncertain := s.resolvePrintedPath(name)
 	exact, hasExact := s.files[key]
@@ -237,17 +265,17 @@ func (s *printedFileState) lookup(name string) []printedFileRecord {
 		out = append(out, exact)
 	}
 	for k, rec := range s.files {
-		if k == key || !printedMayMatch(key, unresolved, k) {
+		if k == key || !printedMayMatch(key, unresolved, uncertain, k, rec) {
 			continue
 		}
-		if hasExact && rec.seq <= exact.seq {
+		if hasExact && !uncertain && rec.seq <= exact.truncSeq {
 			continue
 		}
 		out = append(out, rec)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].seq < out[j].seq })
-	if uncertain {
-		for i := range out {
+	for i := range out {
+		if uncertain || out[i].uncertain {
 			out[i] = markPossibleRecord(out[i])
 		}
 	}
@@ -331,38 +359,43 @@ func mergePrintedRecord(old printedFileRecord, hosts, possibleHosts, vars, possi
 // that may not run (a conditional branch, a nested shell behind &&),
 // merges with the possible earlier contents instead of replacing
 // them: the shell may leave the earlier request in place, and its
-// destination still needs a baseline. A truncating write through a
-// path a symlink could redirect may have truncated another file, so
-// the earlier contents and the new ones are both only possible for
-// this key. Only a guaranteed truncating write through an equivalent
-// path replaces.
+// destination still needs a baseline, and neither supersedes an
+// earlier alias or uncertain record. A write through a path a
+// symlink could redirect may have landed in another directory, so
+// it is keyed apart from the exact record as possible contents a
+// consumer of the same base name in any directory may read; a
+// guaranteed truncation through such a path may also have emptied
+// any of those files, so their earlier contents demote to possible.
+// Only a guaranteed truncating write through an equivalent path
+// replaces the exact record and supersedes earlier alias and
+// uncertain records for that exact consumer.
 func (s *printedFileState) write(name string, hosts, possibleHosts, vars, possibleVars []string, externalVars, possibleExternalVars []printedVarUse, appendOnly, conditional bool) {
-	key, _, uncertain := s.resolvePrintedPath(name)
+	key, unresolved, uncertain := s.resolvePrintedPath(name)
 	seq := s.nextSeq()
-	switch {
-	case appendOnly || conditional:
-		if uncertain && !appendOnly {
-			// A conditional truncation through an uncertain
-			// path may have replaced another file or none.
-			possibleHosts = append(possibleHosts, hosts...)
-			possibleVars = append(possibleVars, vars...)
-			possibleExternalVars = append(possibleExternalVars, externalVars...)
-			hosts, vars, externalVars = nil, nil, nil
+	if uncertain {
+		if !appendOnly && !conditional {
+			s.markPossibleMatching(key, unresolved, true)
 		}
-		rec := mergePrintedRecord(s.files[key], hosts, possibleHosts, vars, possibleVars,
-			externalVars, possibleExternalVars, seq)
-		rec.seq = seq
-		s.files[key] = rec
-	case uncertain:
-		rec := mergePrintedRecord(markPossibleRecord(s.files[key]), nil,
+		ukey := printedUncertainPrefix + key
+		rec := mergePrintedRecord(s.files[ukey], nil,
 			append(possibleHosts, hosts...), nil, append(possibleVars, vars...),
 			nil, append(possibleExternalVars, externalVars...), seq)
+		rec.seq = seq
+		rec.uncertain = true
+		s.files[ukey] = rec
+		return
+	}
+	switch {
+	case appendOnly || conditional:
+		rec := mergePrintedRecord(s.files[key], hosts, possibleHosts, vars, possibleVars,
+			externalVars, possibleExternalVars, seq)
 		rec.seq = seq
 		s.files[key] = rec
 	default:
 		rec := mergePrintedRecord(printedFileRecord{}, hosts, possibleHosts, vars, possibleVars,
 			externalVars, possibleExternalVars, seq)
 		rec.seq = seq
+		rec.truncSeq = seq
 		s.files[key] = rec
 	}
 }
@@ -373,18 +406,23 @@ func (s *printedFileState) write(name string, hosts, possibleHosts, vars, possib
 // evidence. A conditional truncation may not run, so it keeps the
 // earlier contents. A truncation through an unresolved name may miss
 // the recorded file, and one through a path a symlink could redirect
-// may truncate another file, so both retain the earlier contents as
-// possible contents instead of deleting them.
+// may truncate a file in another directory, so both retain the
+// earlier contents as possible contents instead of deleting them. A
+// guaranteed exact truncation leaves an empty record carrying its
+// truncSeq, so an earlier alias or uncertain write stays superseded
+// for that exact consumer while still counting for a consumer in
+// another directory the uncertain write may have landed in.
 func (s *printedFileState) invalidate(name string, conditional bool) {
 	if conditional {
 		return
 	}
 	key, unresolved, uncertain := s.resolvePrintedPath(name)
 	if unresolved || uncertain {
-		s.markPossibleMatching(key, unresolved)
+		s.markPossibleMatching(key, unresolved, uncertain)
 		return
 	}
-	delete(s.files, key)
+	seq := s.nextSeq()
+	s.files[key] = printedFileRecord{seq: seq, truncSeq: seq}
 }
 
 // outputOverwrite records a named output file (curl -o, wget -O) an
@@ -395,15 +433,17 @@ func (s *printedFileState) invalidate(name string, conditional bool) {
 // does not credit. A conditional invocation may not run at all,
 // which leaves the same uncertainty.
 func (s *printedFileState) outputOverwrite(name string) {
-	key, unresolved, _ := s.resolvePrintedPath(name)
-	s.markPossibleMatching(key, unresolved)
+	key, unresolved, uncertain := s.resolvePrintedPath(name)
+	s.markPossibleMatching(key, unresolved, uncertain)
 }
 
 // markPossibleMatching demotes the record keyed key, and every record
-// that may alias it, to possible contents.
-func (s *printedFileState) markPossibleMatching(key string, unresolved bool) {
+// that may alias it, to possible contents. An uncertain key may name
+// a file in any directory, so it demotes every record with the same
+// base name.
+func (s *printedFileState) markPossibleMatching(key string, unresolved, uncertain bool) {
 	for k, rec := range s.files {
-		if k == key || printedMayMatch(key, unresolved, k) {
+		if k == key || printedMayMatch(key, unresolved, uncertain, k, rec) {
 			s.files[k] = markPossibleRecord(rec)
 		}
 	}

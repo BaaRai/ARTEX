@@ -547,7 +547,11 @@ func makeCommandPayloads(rest []callWord) (payloads []string, truncated bool, di
 		}
 	}
 	addAssignment := func(text string) {
-		if value, shell, ok := makeAssignment(text); ok {
+		if name, value, shell, ok := makeAssignment(text); ok {
+			// A computed name expands while make reads the
+			// assignment, so a $(shell ...) in the name runs
+			// whatever the operator does with the value.
+			addShellBodies(name)
 			if shell {
 				payloads = append(payloads, value)
 			} else {
@@ -562,7 +566,7 @@ func makeCommandPayloads(rest []callWord) (payloads []string, truncated bool, di
 		clean := stripMakeComments(fragment)
 		addShellBodies(clean)
 		for line := range strings.SplitSeq(clean, "\n") {
-			if value, shell, ok := makeEvalAssignment(line); ok && shell {
+			if _, value, shell, ok := makeEvalAssignment(line); ok && shell {
 				payloads = append(payloads, value)
 			}
 		}
@@ -761,32 +765,36 @@ func makeBundledEvalSeparate(tok string) bool {
 	return strings.IndexAny(tok[1:len(tok)-1], "CfIoW") < 0
 }
 
-// makeAssignment parses a make variable assignment, returning its value and
-// whether make runs that value as shell text directly (the != operator).
-// The other operators, :=, ::=, :::=, ?=, += and =, expand $(shell ...)
-// bodies in the value, immediately for the simply expanded forms and
-// conservatively for the lazy ones, as the plain = form already did. This
-// is make-specific: the shared hasAssignPrefix knows only NAME= and stays
-// as it is for shell words.
-func makeAssignment(text string) (value string, shell, ok bool) {
+// makeAssignment parses a make variable assignment, returning its name,
+// its value and whether make runs that value as shell text directly (the
+// != operator). The other operators, :=, ::=, :::=, ?=, += and =, expand
+// $(shell ...) bodies in the value, immediately for the simply expanded
+// forms and conservatively for the lazy ones, as the plain = form already
+// did. This is make-specific: the shared hasAssignPrefix knows only NAME=
+// and stays as it is for shell words.
+func makeAssignment(text string) (name, value string, shell, ok bool) {
 	text = strings.TrimSpace(text)
 	// GNU make variable names may carry almost any punctuation
-	// (a+b!=... runs its value as shell text, as do digit-led,
-	// dot-led and dash-led names), so the assignment boundary is
-	// the first = and the operator character before it, not the
-	// end of an identifier-shaped name. A name may not contain
-	// whitespace, a comment marker, a rule colon or a semicolon:
-	// text carrying those before the = is a rule, a recipe or a
-	// target, not an assignment. Punctuation that is not part of
-	// the operator stays in the name, so a+b=... assigns a+b and
-	// a?b!=... assigns a?b through the shell operator.
-	eq := strings.IndexByte(text, '=')
+	// (a+b!=... and a(b)!=... run their values as shell text, as
+	// do digit-led, dot-led and dash-led names, and an unbalanced
+	// parenthesis is still a name), so the assignment boundary is
+	// an = outside any $(...) or ${...} reference and outside a
+	// balanced parenthesis in the name, not the end of an
+	// identifier-shaped name. A name may not contain whitespace, a
+	// comment marker, a rule colon or a semicolon outside a
+	// reference: text carrying those before the = is a rule, a
+	// recipe or a target, not an assignment. Inside a reference
+	// they are part of the computed name, which make expands
+	// while reading the assignment. Punctuation that is not part
+	// of the operator stays in the name, so a+b=... assigns a+b
+	// and a?b!=... assigns a?b through the shell operator.
+	eq := makeAssignmentEq(text)
 	if eq < 0 {
-		return "", false, false
+		return "", "", false, false
 	}
 	head := strings.TrimRight(text[:eq], " \t")
 	op := "="
-	name := head
+	name = head
 	for _, suffix := range []string{":::", "::", ":", "!", "?", "+"} {
 		if strings.HasSuffix(head, suffix) {
 			op = suffix + "="
@@ -794,18 +802,95 @@ func makeAssignment(text string) (value string, shell, ok bool) {
 			break
 		}
 	}
-	if name == "" || strings.ContainsAny(name, " \t#;:()") {
-		return "", false, false
+	if name == "" || !makeNameValid(name) {
+		return "", "", false, false
 	}
-	return strings.TrimSpace(text[eq+1:]), op == "!=", true
+	return name, strings.TrimSpace(text[eq+1:]), op == "!=", true
+}
+
+// makeAssignmentEq returns the index of the = that ends a make assignment
+// head, or -1. An = inside a $(...) or ${...} reference, or inside a
+// balanced parenthesis in the name (a(b=c)!=...), is part of the name.
+// An unbalanced opening parenthesis never closes, so the first = outside
+// a reference is the boundary there (a(b!=...).
+func makeAssignmentEq(text string) int {
+	refDepth, plainDepth := 0, 0
+	firstRefFree := -1
+	for i := 0; i < len(text); i++ {
+		switch {
+		case text[i] == '$' && i+1 < len(text) && (text[i+1] == '(' || text[i+1] == '{'):
+			refDepth++
+			i++
+		case refDepth > 0 && (text[i] == '(' || text[i] == '{'):
+			refDepth++
+		case refDepth > 0 && (text[i] == ')' || text[i] == '}'):
+			refDepth--
+		case text[i] == '(' || text[i] == '{':
+			plainDepth++
+		case text[i] == ')' || text[i] == '}':
+			if plainDepth > 0 {
+				plainDepth--
+			}
+		case text[i] == '=' && refDepth == 0:
+			if plainDepth == 0 {
+				return i
+			}
+			if firstRefFree < 0 {
+				firstRefFree = i
+			}
+		}
+	}
+	return firstRefFree
+}
+
+// makeNameValid reports whether name can be a make variable name: no
+// whitespace, comment marker, rule colon or semicolon outside a
+// $(...) or ${...} reference. Parentheses, balanced or not, are
+// ordinary name characters.
+func makeNameValid(name string) bool {
+	refDepth := 0
+	for i := 0; i < len(name); i++ {
+		switch {
+		case name[i] == '$' && i+1 < len(name) && (name[i+1] == '(' || name[i+1] == '{'):
+			refDepth++
+			i++
+		case refDepth > 0 && (name[i] == '(' || name[i] == '{'):
+			refDepth++
+		case refDepth > 0 && (name[i] == ')' || name[i] == '}'):
+			refDepth--
+		case refDepth == 0 && strings.IndexByte(" \t#;:", name[i]) >= 0:
+			return false
+		}
+	}
+	return true
 }
 
 // makeEvalAssignment is makeAssignment for one --eval line, where an
-// assignment may carry export, override, private or unexport prefixes.
-// GNU Make accepts them stacked, as in export override X!=..., so they
-// are stripped until none matches.
-func makeEvalAssignment(line string) (value string, shell, ok bool) {
-	trimmed := strings.TrimSpace(line)
+// assignment may carry export, override, private or unexport prefixes,
+// and may be target-specific (all: X!=..., %.o: a(b)!=...), which make
+// expands when the target is built. GNU Make accepts the prefixes
+// stacked, as in export override X!=..., so they are stripped until
+// none matches.
+func makeEvalAssignment(line string) (name, value string, shell, ok bool) {
+	trimmed := stripMakeModifiers(strings.TrimSpace(line))
+	if name, value, shell, ok = makeAssignment(trimmed); ok {
+		return name, value, shell, true
+	}
+	// Target-specific assignment: a target list, a colon (or a
+	// double colon) and then the assignment. A rule line whose
+	// text after the colon is a prerequisite or a recipe is not
+	// an assignment and stays one.
+	colon := makeTargetColon(trimmed)
+	if colon < 0 {
+		return "", "", false, false
+	}
+	rest := strings.TrimSpace(trimmed[colon:])
+	rest = strings.TrimPrefix(rest, "::")
+	rest = strings.TrimSpace(strings.TrimPrefix(rest, ":"))
+	return makeAssignment(stripMakeModifiers(rest))
+}
+
+func stripMakeModifiers(trimmed string) string {
 	for {
 		stripped := false
 		for _, prefix := range []string{"export ", "override ", "private ", "unexport "} {
@@ -816,10 +901,43 @@ func makeEvalAssignment(line string) (value string, shell, ok bool) {
 			}
 		}
 		if !stripped {
-			break
+			return trimmed
 		}
 	}
-	return makeAssignment(trimmed)
+}
+
+// makeTargetColon returns the index of the colon that separates a target
+// list from a target-specific assignment, or -1. A colon inside a
+// reference or a balanced parenthesis in a target name, and the colon
+// of a := assignment, do not count. A semicolon before the colon makes
+// the line a recipe, not a target-specific assignment.
+func makeTargetColon(text string) int {
+	refDepth, plainDepth := 0, 0
+	for i := 0; i < len(text); i++ {
+		switch {
+		case text[i] == '$' && i+1 < len(text) && (text[i+1] == '(' || text[i+1] == '{'):
+			refDepth++
+			i++
+		case refDepth > 0 && (text[i] == '(' || text[i] == '{'):
+			refDepth++
+		case refDepth > 0 && (text[i] == ')' || text[i] == '}'):
+			refDepth--
+		case text[i] == '(' || text[i] == '{':
+			plainDepth++
+		case text[i] == ')' || text[i] == '}':
+			if plainDepth > 0 {
+				plainDepth--
+			}
+		case refDepth == 0 && plainDepth == 0 && text[i] == ';':
+			return -1
+		case refDepth == 0 && plainDepth == 0 && text[i] == ':':
+			if i+1 < len(text) && text[i+1] == '=' {
+				return -1
+			}
+			return i
+		}
+	}
+	return -1
 }
 
 // stripMakeComments removes make comments, an unescaped # outside quotes
@@ -865,7 +983,7 @@ func makeEvalRecipes(fragment string) []string {
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
-		if _, _, isAssign := makeEvalAssignment(trimmed); isAssign {
+		if _, _, _, isAssign := makeEvalAssignment(trimmed); isAssign {
 			continue
 		}
 		semi := strings.IndexByte(trimmed, ';')
