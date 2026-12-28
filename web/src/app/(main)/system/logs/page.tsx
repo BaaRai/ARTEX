@@ -216,11 +216,12 @@ export default function LogsPage() {
             variant={paused ? "default" : "outline"}
             className="h-8"
             aria-pressed={paused}
+            aria-label={t("Pause")}
             onClick={() => dispatch({ type: "pauseToggled" })}
           >
             {paused ? t("Paused") : t("Pause")}
           </Button>
-          <Button size="sm" variant="outline" className="h-8" onClick={clearLogs}>
+          <Button size="sm" variant="outline" className="h-8" aria-label={t("Clear logs")} onClick={clearLogs}>
             {t("Clear")}
           </Button>
           <span className="ms-auto text-xs text-muted-foreground">
