@@ -1179,8 +1179,6 @@ export default function ChatPage() {
   const queryClient = useQueryClient();
   const agents = useQuery({ queryKey: queryKeys.agents(), queryFn: api.agents }).data ?? [];
   const profiles = useQuery({ queryKey: queryKeys.llmProfiles(), queryFn: api.llmProfiles }).data ?? [];
-  useReadState(queryKeys.agents());
-  useReadState(queryKeys.llmProfiles());
   // One list poll supplies runtime state for all sidebar rows, including the
   // unselected ones.
   const conversationsQuery = useQuery({
@@ -1214,9 +1212,12 @@ export default function ChatPage() {
     [setSelectedId],
   );
 
+  const startedRef = React.useRef<Conversation[]>([]);
   const conversationListed = React.useCallback(
     (id: number) =>
-      (queryClient.getQueryData<Conversation[]>(queryKeys.conversations()) ?? []).some((c) => c.id === id),
+      (queryClient.getQueryData<Conversation[]>(queryKeys.conversations()) ?? startedRef.current).some(
+        (c) => c.id === id,
+      ),
     [queryClient],
   );
 
@@ -1286,6 +1287,7 @@ export default function ChatPage() {
   }, [selectedId]);
 
   const [started, setStarted] = React.useState<Conversation[]>([]);
+  startedRef.current = started;
   const selected = React.useMemo(() => {
     const items = conversationsQuery.data ?? started;
     return items.find((c) => c.id === selectedId) ?? null;

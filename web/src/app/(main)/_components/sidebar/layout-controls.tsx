@@ -54,7 +54,7 @@ export function LayoutControls({
   const restoreFocus = useRef(false);
   const profileButton = useRef<ComponentRef<typeof PopoverAnchor>>(null);
   const health = useQuery({ queryKey: queryKeys.health(), queryFn: api.health, enabled: open, select: versionOf });
-  const version = health.isSuccess && !health.isFetching ? health.data : "";
+  const version = health.data ?? "";
   const themeMode = usePreferencesStore((s) => s.themeMode);
   const resolvedThemeMode = usePreferencesStore((s) => s.resolvedThemeMode);
   const setThemeMode = usePreferencesStore((s) => s.setThemeMode);
