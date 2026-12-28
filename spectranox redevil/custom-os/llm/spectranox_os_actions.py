@@ -58,7 +58,7 @@ import urllib.parse
 import urllib.request
 import webbrowser
 import zipfile
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
@@ -148,7 +148,50 @@ def _why_not(exc: BaseException) -> str:
         return "no connection"
     if isinstance(exc, ValueError):
         return "the answer could not be read"
-    return "it did not work"
+    return "an unexpected problem"         # read after "... did not work (", so not "it did not work"
+
+
+MSG_TOOK_TOO_LONG = "That took too long and was stopped. Try again."
+MSG_PROGRAM_MISSING = "The program needed for this is not installed on this computer."
+MSG_NEEDED_NOT_FOUND = "A program or file needed for this was not found on this computer."
+MSG_NO_RIGHTS = "That needs rights you do not have here. Run it with sudo, or ask the owner of this computer."
+MSG_HELPER_FAILED = "That did not work because of a problem on this computer. Try again."
+_PROGRAM_FOLDERS = ("/usr/bin/", "/bin/", "/usr/sbin/", "/sbin/", "/usr/local/bin/", "/usr/local/sbin/")
+
+
+def _helper_failure_sentence(exc: BaseException) -> tuple[str, str]:
+    """(code, sentence) for a helper program that could not be run, or ran too long."""
+    if isinstance(exc, (subprocess.TimeoutExpired, TimeoutError)):
+        return "too_long", MSG_TOOK_TOO_LONG
+    if isinstance(exc, FileNotFoundError):
+        # "Not installed" only when what is missing is a program; a missing file is not one.
+        name = str(getattr(exc, "filename", "") or "")
+        is_program = bool(name) and (os.sep not in name and "/" not in name or name.startswith(_PROGRAM_FOLDERS))
+        return ("program_missing", MSG_PROGRAM_MISSING) if is_program else ("not_found", MSG_NEEDED_NOT_FOUND)
+    if isinstance(exc, PermissionError):
+        return "no_rights", MSG_NO_RIGHTS
+    return "helper_failed", MSG_HELPER_FAILED
+
+
+def _plain_failures(what: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """For the actions of this library that start helper programs: a helper that is missing,
+    may not be run or takes too long ends as {"ok": False, "error": <one plain sentence>}, with
+    the system's own text in the detail log. Without this the exception left the library, and it
+    was up to each caller to keep it off the screen (docs/ERROR-MESSAGES.md: the text is made
+    plain where the fault happens). Other errors pass through unchanged."""
+    def wrap(fn: Callable[..., Any]) -> Callable[..., Any]:
+        def guarded(*args: Any, **kwargs: Any) -> Any:
+            try:
+                return fn(*args, **kwargs)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                code, sentence = _helper_failure_sentence(exc)
+                _detail(code, f"{what}: {_exc_text(exc)}")
+                return {"ok": False, "code": code, "error": sentence}
+        guarded.__name__ = getattr(fn, "__name__", "guarded")
+        guarded.__qualname__ = getattr(fn, "__qualname__", guarded.__name__)
+        guarded.__wrapped__ = fn          # type: ignore[attr-defined]
+        return guarded
+    return wrap
 
 
 def _file_problem(exc: BaseException, path: Any, done: str = "changed") -> str:
@@ -242,19 +285,22 @@ TERMINAL_THEME_PRESETS: dict[str, dict[str, str]] = {
     "white": {"fg": "#111827", "bg": "#ffffff", "bold": "#000000", "cursor": "#111827"},
 }
 
+# Each pattern with the reason the user (and the AI model) is told: one plain sentence that
+# completes "That command is not run." No shorthand of programmers or of security people here
+# (docs/ERROR-MESSAGES.md). What is matched is unchanged.
 HARD_BLOCKED_COMMAND_PATTERNS: list[tuple[re.Pattern[str], str]] = [
-    (re.compile(r"\brm\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\s+(?:/|/\*|~|\$HOME)(?:\s|$|;|&&|\|)"), "Catastrophic recursive root/home deletion"),
-    (re.compile(r"\brm\s+-[a-zA-Z]*f[a-zA-Z]*r[a-zA-Z]*\s+(?:/|/\*|~|\$HOME)(?:\s|$|;|&&|\|)"), "Catastrophic recursive root/home deletion"),
-    (re.compile(r"\brm\s+.*--no-preserve-root", re.IGNORECASE), "Catastrophic root deletion (--no-preserve-root) blocked"),
-    (re.compile(r"\bmkfs(?:\.[a-z0-9]+)?\b", re.IGNORECASE), "Disk formatting command blocked"),
-    (re.compile(r"\bdd\b.*\bof=/dev/", re.IGNORECASE), "Raw block device overwrite blocked"),
-    (re.compile(r"\b(?:wipefs|shred)\b.*(?:/dev/)", re.IGNORECASE), "Disk wipe command blocked"),
-    (re.compile(r":\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;"), "Fork bomb blocked"),
-    (re.compile(r"\b(?:curl|wget)\b[^|]*\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b", re.IGNORECASE), "Remote pipe-to-shell RCE blocked"),
-    (re.compile(r"/etc/(?:shadow|gshadow|sudoers)\b", re.IGNORECASE), "Sensitive auth/sudoers file modification blocked"),
-    (re.compile(r"\bchmod\s+-R\s+777\s+/(?:\s|$)", re.IGNORECASE), "Recursive root chmod 777 blocked"),
-    (re.compile(r"\b(?:msfconsole|metasploit|sqlmap|hydra|hashcat|john|aircrack-ng|wifite|bettercap|responder)\b", re.IGNORECASE), "Offensive security binary blocked in system command tool"),
-    (re.compile(r"(?:169\.254\.169\.254|100\.100\.100\.200|fd00:ec2::254|metadata\.google\.internal|metadata\.azure\.internal)", re.IGNORECASE), "Cloud instance metadata SSRF endpoint blocked"),
+    (re.compile(r"\brm\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\s+(?:/|/\*|~|\$HOME)(?:\s|$|;|&&|\|)"), "It would delete the whole system or your whole home folder."),
+    (re.compile(r"\brm\s+-[a-zA-Z]*f[a-zA-Z]*r[a-zA-Z]*\s+(?:/|/\*|~|\$HOME)(?:\s|$|;|&&|\|)"), "It would delete the whole system or your whole home folder."),
+    (re.compile(r"\brm\s+.*--no-preserve-root", re.IGNORECASE), "It would delete the whole system."),
+    (re.compile(r"\bmkfs(?:\.[a-z0-9]+)?\b", re.IGNORECASE), "It would erase a disk by formatting it."),
+    (re.compile(r"\bdd\b.*\bof=/dev/", re.IGNORECASE), "It would overwrite a whole disk."),
+    (re.compile(r"\b(?:wipefs|shred)\b.*(?:/dev/)", re.IGNORECASE), "It would wipe a disk."),
+    (re.compile(r":\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;"), "It would start copies of itself without end, until this computer stops answering."),
+    (re.compile(r"\b(?:curl|wget)\b[^|]*\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b", re.IGNORECASE), "It would download a program and run it at once, before anybody could look at it."),
+    (re.compile(r"/etc/(?:shadow|gshadow|sudoers)\b", re.IGNORECASE), "It touches the password and administrator files of the system."),
+    (re.compile(r"\bchmod\s+-R\s+777\s+/(?:\s|$)", re.IGNORECASE), "It would let everybody change every file of the system."),
+    (re.compile(r"\b(?:msfconsole|metasploit|sqlmap|hydra|hashcat|john|aircrack-ng|wifite|bettercap|responder)\b", re.IGNORECASE), "It starts a security tool, and those are not run this way. Ask for the tool by its name instead."),
+    (re.compile(r"(?:169\.254\.169\.254|100\.100\.100\.200|fd00:ec2::254|metadata\.google\.internal|metadata\.azure\.internal)", re.IGNORECASE), "It asks for the secret settings address of a cloud server."),
 ]
 
 SENSITIVE_WRITE_PATH_PATTERNS: list[str] = [
@@ -555,9 +601,9 @@ def _load_sibling(name: str):
         if os.path.isfile(path):
             spec = importlib.util.spec_from_file_location(name, path)
             mod = importlib.util.module_from_spec(spec)
-            sys.modules[name] = mod
             try:
                 spec.loader.exec_module(mod)
+                sys.modules[name] = mod
             except BaseException:
                 sys.modules.pop(name, None)
                 raise
@@ -607,10 +653,10 @@ def _vendor_scope_check(text_or_targets: Any, tool: str | None = None) -> tuple[
 def validate_public_http_url(url: str) -> tuple[bool, str]:
     parsed = urllib.parse.urlparse((url or "").strip())
     if parsed.scheme not in ("http", "https"):
-        return False, f"Disallowed URL scheme '{parsed.scheme}'"
+        return False, f"Addresses that start with '{parsed.scheme}' are not opened. Use http or https."
     host = (parsed.hostname or "").strip().lower()
     if not host:
-        return False, "Missing URL hostname"
+        return False, "The web address has no site name in it."
     ok_scope, scope_reason = _vendor_scope_check([host])
     if not ok_scope:
         return False, scope_reason
@@ -621,15 +667,15 @@ def validate_public_http_url(url: str) -> tuple[bool, str]:
     if _eng and host in {h.strip().lower() for h in _eng.split(",") if h.strip()}:
         return True, "ok (authorized engagement target)"
     if host in ("localhost", "localhost.localdomain") or host.endswith(".local") or host.endswith(".internal"):
-        return False, f"Blocked local/internal host '{host}'"
+        return False, f"'{host}' is this computer or a part of its own network, and such addresses are not opened."
     try:
         infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM)
         for info in infos:
             ip = ipaddress.ip_address(info[4][0])
             if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
-                return False, f"Blocked private/non-public IP '{ip}' for host '{host}'"
+                return False, f"'{host}' leads to an address inside a private network ({ip}), and such addresses are not opened."
     except ValueError:
-        return False, f"Invalid IP/host '{host}'"
+        return False, f"'{host}' is not a site name or address that can be used."
     except socket.gaierror as exc:
         _detail("name_not_found", f"looking up {host}: {_exc_text(exc)}")
         return False, f"The name '{host}' was not found. Check the spelling and the internet connection."
@@ -757,7 +803,7 @@ def find_local_files(
     scanned = 0
     max_scan = 8000
 
-    log_fn("FILES", f"Searching local PC (kind={kl}, query={query!r}) across {len(roots)} folder(s)...")
+    log_fn("FILES", f"Searching {len(roots)} folder(s) on this computer for {kl} files matching '{query}'...")
     for root in roots:
         if scanned >= max_scan:
             break
@@ -1097,7 +1143,7 @@ def apply_wallpaper_file(
         except Exception:
             pass
         ok = bool(ctypes.windll.user32.SystemParametersInfoW(20, 0, abs_path, 3))  # type: ignore[attr-defined]
-        log_fn("WALLPAPER", f"Applied Windows desktop wallpaper -> {abs_path} (ok={ok})")
+        log_fn("WALLPAPER", (f"The desktop picture is now {abs_path}." if ok else f"The desktop picture could not be set to {abs_path}."))
         return {"ok": ok, "backend": "windows_spi", "path": abs_path, "style": style_key}
 
     # Linux / Spectranox OS (XFCE4 primary + GNOME/KDE/feh fallbacks + optional LightDM)
@@ -1156,11 +1202,11 @@ def apply_wallpaper_file(
                         run_as_desktop_user(["xfdesktop", "--reload"], timeout=6)
                     except Exception:
                         pass
-                log_fn("WALLPAPER", f"Updated {len(updated_props)} XFCE desktop monitor/workspace property(s) live!")
+                log_fn("WALLPAPER", f"The picture was set on {len(updated_props)} screen and workspace setting(s) of the running desktop.")
             else:
                 xml_p = _write_xfce_desktop_xml_fallback(info["home"], abs_path, style_int, monitors)
                 updated_props.append(str(xml_p))
-                log_fn("WALLPAPER", f"XFCE session daemon offline — persisted wallpaper config to {xml_p}")
+                log_fn("WALLPAPER", f"The desktop is not running right now, so the picture was saved for its next start in {xml_p}")
 
         elif shutil.which("gsettings"):
             backend = "gnome"
@@ -1193,7 +1239,7 @@ def apply_wallpaper_file(
                     txt = txt.rstrip() + f"\nbackground={abs_path}\n"
                 ldm.write_text(txt, encoding="utf-8", newline="\n")
                 lightdm_updated = True
-                log_fn("WALLPAPER", f"Updated LightDM lockscreen/greeter background -> {abs_path}")
+                log_fn("WALLPAPER", f"The sign-in screen now shows the same picture: {abs_path}")
             except Exception as exc:
                 _detail("login_screen", f"the login screen's settings file {ldm} could not be changed: {_exc_text(exc)}")
                 log_fn("WALLPAPER", MSG_NOT_ON_LOGIN_SCREEN)
@@ -1306,7 +1352,8 @@ def set_wallpaper_workflow(
     if cand_path_str:
         fp = expand_user_path(cand_path_str)
         if _matches_any_glob(str(fp), list(blocked_patterns or []) + SENSITIVE_WRITE_PATH_PATTERNS):
-            return {"ok": False, "error": f"Blocked sensitive path: {cand_path_str}"}
+            return {"ok": False, "error": (f"Not done: '{cand_path_str}' is protected by the system or by your "
+                                           "safety settings.")}
         if not fp.is_file():
             return {"ok": False, "error": f"Local wallpaper file not found: {fp}"}
         ext, w, h = probe_image_file(fp)
@@ -1321,7 +1368,7 @@ def set_wallpaper_workflow(
 
     # Step 1: Search local PC first (skipped when the user asked for a fresh/new one)
     if src_mode != "internet" and not avoid_previous:
-        log_fn("WALLPAPER", f"Step 1/3 — Checking local PC for images matching '{q}'...")
+        log_fn("WALLPAPER", f"Step 1 of 3: looking on this computer for pictures matching '{q}'...")
         local_res = find_local_files(q, kind="image", limit=8, blocked_patterns=blocked_patterns, log_fn=log_fn)
         best_local = next((m for m in local_res.get("matches") or [] if m.get("score", 0) >= 65), None)
         if best_local:
@@ -1349,7 +1396,7 @@ def set_wallpaper_workflow(
             "error": MSG_DOWNLOADS_OFF,
         }
 
-    log_fn("WALLPAPER", f"Step 2/3 — Connecting to internet to browse & download HD wallpaper for '{q}'...")
+    log_fn("WALLPAPER", f"Step 2 of 3: looking on the internet for a large picture of '{q}' and downloading it...")
     candidates = search_internet_images(q, for_wallpaper=True, limit=15, log_fn=log_fn)
     if not candidates:
         return {
@@ -1407,9 +1454,13 @@ def set_wallpaper_workflow(
         }
 
     # Step 3: Apply downloaded wallpaper immediately
-    log_fn("WALLPAPER", f"Step 3/3 — Applying downloaded wallpaper ({downloaded['width']}x{downloaded['height']}) -> {downloaded['path']}")
+    log_fn("WALLPAPER", f"Step 3 of 3: setting the downloaded picture ({downloaded['width']} by {downloaded['height']}) as the desktop picture: {downloaded['path']}")
     applied = apply_wallpaper_file(Path(downloaded["path"]), style=style, target=target, log_fn=log_fn)
-    if avoid_previous:
+    # Remember EVERY applied internet wallpaper for this subject (not only "fresh" ones), so that a
+    # later "new / latest one" can skip what was already shown. Recording only on avoid_previous runs
+    # meant the first normal "wallpaper of X" was never noted, so the next "new wallpaper of X" re-fetched
+    # and re-applied the very same image.
+    if applied.get("ok"):
         _remember_wallpaper(q, downloaded.get("path", ""), downloaded.get("url", ""))
     return {
         **applied,
@@ -1464,7 +1515,7 @@ def web_search_and_download(
 
     q = (query or "").strip()
     if not q:
-        return {"ok": False, "error": "Provide a search `query` or a direct `url` to download."}
+        return {"ok": False, "error": "Say what to search for, or give the web address of the file to download."}
 
     wanted = max(1, min(int(count or 3), 8))
     candidates = search_internet_images(q, for_wallpaper=("wallpaper" in q.lower()), limit=wanted * 4, log_fn=log_fn)
@@ -1651,6 +1702,18 @@ def _pick_theme(asked: str, installed: list[str]) -> str:
     return re.sub(r"^(?:(?i:kali)(?![A-Za-z0-9])|Kali(?=[A-Z])|KALI(?=[A-Z]))", "Spectranox", asked)
 
 
+MSG_ADMIN_ONLY = "Only an administrator can change this."
+
+
+def _os_admin() -> bool:
+    """Is this computer's user an administrator of the OS? The guard decides; no answer is "no"."""
+    try:
+        return _load_sibling("spectranox_guard").os_admin_here() is True
+    except Exception:
+        return False
+
+
+@_plain_failures("changing the desktop")
 def customize_desktop(
     setting: str,
     value: str = "",
@@ -1685,7 +1748,11 @@ def customize_desktop(
             except Exception as exc:
                 _detail("setting_failed", f"the Windows theme setting could not be changed: {_exc_text(exc)}")
                 return {"ok": False, "platform": "windows", "error": "That setting could not be changed on this computer."}
-        return {"ok": False, "platform": "windows", "error": f"Desktop setting '{s}' is designed for Spectranox OS (XFCE4 Linux)."}
+        return {"ok": False, "platform": "windows", "error": f"The desktop setting '{s}' can only be changed on the Spectranox OS desktop."}
+
+    # Where the panel is and how it looks is for administrators of the OS.
+    if s.startswith(("panel_", "taskbar_")) and not _os_admin():
+        return {"ok": False, "code": "admin_only", "setting": s, "error": MSG_ADMIN_ONLY}
 
     applied: list[str] = []
 
@@ -1801,7 +1868,7 @@ def customize_desktop(
             "right": ("p=3;x=0;y=0", "1"),
         }
         if pos not in pos_map:
-            return {"ok": False, "error": "Choose panel_position: top, bottom, left, or right."}
+            return {"ok": False, "error": "Say where the panel should be: top, bottom, left or right."}
         p_str, mode_str = pos_map[pos]
         _xfconf_set("xfce4-panel", "/panels/panel-1/position-locked", "bool", "false")
         _xfconf_set("xfce4-panel", "/panels/panel-1/mode", "uint", mode_str)
@@ -1859,7 +1926,7 @@ def customize_desktop(
             if shutil.which(cmd[0]):
                 run_as_desktop_user(cmd, timeout=5)
                 return {"ok": True, "setting": "lock_screen", "command": cmd[0]}
-        return {"ok": False, "error": "No screen locker utility found."}
+        return {"ok": False, "error": "No program that can lock the screen was found on this computer."}
 
     if s == "reset_defaults":
         _xfconf_set("xsettings", "/Net/ThemeName", "string", "Spectranox-Dark")
@@ -1874,13 +1941,14 @@ def customize_desktop(
             apply_wallpaper_file(Path(DEFAULT_SPECTRANOX_WALLPAPER), log_fn=log_fn)
         return {"ok": True, "setting": "reset_defaults", "message": "Restored Spectranox OS factory dark theme, hacker-green terminal, fonts, DPI & 4K wallpaper."}
 
-    return {"ok": False, "error": f"Unsupported desktop setting '{setting}'."}
+    return {"ok": False, "error": f"'{setting}' is not a desktop setting Spectranox AI can change."}
 
 
 # ---------------------------------------------------------------------------
 # 5. System Configuration (Audio, Display, Network, Hostname, Timezone, Services)
 # ---------------------------------------------------------------------------
 
+@_plain_failures("changing a system setting")
 def configure_system(
     setting: str,
     value: str = "",
@@ -1910,7 +1978,7 @@ def configure_system(
         return out
 
     if os.name == "nt":
-        return {"ok": False, "platform": "windows", "error": f"System setting '{s}' is tailored for Spectranox OS Linux (use `run_system_command` for Windows tweaks)."}
+        return {"ok": False, "platform": "windows", "error": f"The system setting '{s}' can only be changed on Spectranox OS, not on Windows."}
 
     # Volume & Mute
     if s in ("volume", "audio", "sound"):
@@ -1924,7 +1992,7 @@ def configure_system(
         elif re.fullmatch(r"\d+", vl):
             spec = f"{max(0, min(150, int(vl)))}%"
         else:
-            return {"ok": False, "error": f"Invalid volume value: {value!r}"}
+            return {"ok": False, "error": f"'{value}' is not a volume. Give a number from 0 to 150, a step such as +10 or -10, or say up or down."}
 
         if shutil.which("pactl"):
             p = run_as_desktop_user(["pactl", "set-sink-volume", "@DEFAULT_SINK@", spec], timeout=5)
@@ -1938,7 +2006,7 @@ def configure_system(
         if shutil.which("amixer"):
             p = run_as_desktop_user(["amixer", "sset", "Master", spec], timeout=5)
             return {"ok": p.returncode == 0, "setting": "volume", "value": spec, "backend": "amixer", "stderr": (p.stderr or "")[:300]}
-        return {"ok": False, "error": "No audio control utility (pactl/wpctl/amixer) found."}
+        return {"ok": False, "error": "No program that can change the sound volume was found on this computer."}
 
     if s == "mute":
         vl = val.lower()
@@ -1949,7 +2017,7 @@ def configure_system(
         if shutil.which("wpctl"):
             p = run_as_desktop_user(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", state], timeout=5)
             return {"ok": p.returncode == 0, "setting": "mute", "state": state, "backend": "wpctl"}
-        return {"ok": False, "error": "No audio control utility found."}
+        return {"ok": False, "error": "No program that can change the sound volume was found on this computer."}
 
     # Brightness & Night Light & Resolution
     if s == "brightness":
@@ -1968,12 +2036,12 @@ def configure_system(
             for mon in monitors:
                 run_as_desktop_user(["xrandr", "--output", mon, "--brightness", lvl], timeout=5)
             return {"ok": True, "setting": "brightness", "value": f"{pct}%", "monitors": monitors, "backend": "xrandr"}
-        return {"ok": False, "error": "No display brightness backend available."}
+        return {"ok": False, "error": "The screen brightness cannot be changed from here on this computer."}
 
     if s in ("night_light", "warm_screen", "blue_light"):
         monitors = _detect_linux_monitors()
         if not (shutil.which("xrandr") and monitors):
-            return {"ok": False, "error": "xrandr or active display monitor not available."}
+            return {"ok": False, "error": "No screen that is switched on was found, or the program that sets screens is not installed."}
         on = val.lower() not in ("off", "false", "0", "disable")
         gamma = "1.0:0.88:0.72" if on else "1.0:1.0:1.0"
         for mon in monitors:
@@ -1982,38 +2050,38 @@ def configure_system(
 
     if s in ("resolution", "display_resolution"):
         if not shutil.which("xrandr"):
-            return {"ok": False, "error": "xrandr is not installed."}
+            return {"ok": False, "error": "The program that sets the screen size is not installed on this computer."}
         monitors = _detect_linux_monitors()
         if not val or val.lower() == "list":
             p = run_as_desktop_user(["xrandr", "--query"], timeout=5)
             return {"ok": True, "setting": "resolution", "monitors": monitors, "modes": (p.stdout or "")[:2500]}
         if not re.fullmatch(r"\d{3,4}x\d{3,4}", val.lower()):
-            return {"ok": False, "error": f"Invalid resolution format '{val}' (expected e.g. 1920x1080)."}
+            return {"ok": False, "error": f"'{val}' is not a screen size. Write it as width x height, for example 1920x1080."}
         mon = ex.get("monitor") or (monitors[0] if monitors else "")
         if not mon:
-            return {"ok": False, "error": "No connected display monitor detected."}
+            return {"ok": False, "error": "No connected screen was found."}
         p = run_as_desktop_user(["xrandr", "--output", mon, "--mode", val.lower()], timeout=6)
         return {"ok": p.returncode == 0, "setting": "resolution", "monitor": mon, "resolution": val.lower(), "stderr": (p.stderr or "")[:300]}
 
     # Wi-Fi & DNS
     if s == "wifi_list":
         if not shutil.which("nmcli"):
-            return {"ok": False, "error": "nmcli (NetworkManager) is not installed."}
+            return {"ok": False, "error": "The network program of this system is not installed, so Wi-Fi networks cannot be listed."}
         p = subprocess.run(["nmcli", "-f", "SSID,SIGNAL,SECURITY,IN-USE", "device", "wifi", "list"], capture_output=True, text=True, timeout=12, check=False)
         return {"ok": p.returncode == 0, "setting": "wifi_list", "output": (p.stdout or p.stderr or "")[:3000]}
 
     if s == "wifi_toggle":
         if not shutil.which("nmcli"):
-            return {"ok": False, "error": "nmcli is not installed."}
+            return {"ok": False, "error": "The network program of this system is not installed, so Wi-Fi cannot be switched on or off."}
         st = "off" if val.lower() in ("off", "false", "0", "disable") else "on"
         p = subprocess.run(["nmcli", "radio", "wifi", st], capture_output=True, text=True, timeout=8, check=False)
         return {"ok": p.returncode == 0, "setting": "wifi_toggle", "state": st}
 
     if s == "wifi_connect":
         if not shutil.which("nmcli"):
-            return {"ok": False, "error": "nmcli is not installed."}
+            return {"ok": False, "error": "The network program of this system is not installed, so a Wi-Fi network cannot be joined."}
         if not val:
-            return {"ok": False, "error": "Specify Wi-Fi SSID to connect."}
+            return {"ok": False, "error": "Say the name of the Wi-Fi network to join."}
         cmd = ["nmcli", "device", "wifi", "connect", val]
         if ex.get("password"):
             cmd.extend(["password", str(ex["password"])])
@@ -2022,11 +2090,11 @@ def configure_system(
 
     if s == "dns":
         if not shutil.which("nmcli"):
-            return {"ok": False, "error": "nmcli is not installed."}
+            return {"ok": False, "error": "The network program of this system is not installed, so the name servers cannot be changed."}
         active = subprocess.run(["nmcli", "-t", "-f", "NAME", "connection", "show", "--active"], capture_output=True, text=True, timeout=5, check=False)
         conn = next((ln.strip() for ln in (active.stdout or "").splitlines() if ln.strip() and ln.strip() != "lo"), "")
         if not conn:
-            return {"ok": False, "error": "No active NetworkManager connection found."}
+            return {"ok": False, "error": "This computer is not connected to a network right now, so the name servers cannot be changed."}
         if val.lower() in ("auto", "dhcp", "reset"):
             subprocess.run(["nmcli", "con", "mod", conn, "ipv4.ignore-auto-dns", "no", "ipv4.dns", ""], check=False, timeout=6)
         else:
@@ -2040,13 +2108,13 @@ def configure_system(
     # Hostname & Timezone
     if s == "hostname":
         if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9-]{0,62}", val):
-            return {"ok": False, "error": f"Invalid RFC 1123 hostname '{val}'."}
+            return {"ok": False, "error": f"'{val}' cannot be used as a computer name. Use letters, digits and hyphens only."}
         p = subprocess.run(["hostnamectl", "set-hostname", val], capture_output=True, text=True, timeout=8, check=False)
         return {"ok": p.returncode == 0, "setting": "hostname", "hostname": val, "stderr": (p.stderr or "")[:300]}
 
     if s == "timezone":
         if not re.fullmatch(r"[A-Za-z0-9_+/.-]{2,64}", val):
-            return {"ok": False, "error": f"Invalid timezone '{val}' (e.g. Asia/Kolkata, UTC)."}
+            return {"ok": False, "error": f"'{val}' is not a time zone. Write it like Asia/Kolkata or UTC."}
         p = subprocess.run(["timedatectl", "set-timezone", val], capture_output=True, text=True, timeout=8, check=False)
         return {"ok": p.returncode == 0, "setting": "timezone", "timezone": val, "stderr": (p.stderr or "")[:300]}
 
@@ -2055,19 +2123,19 @@ def configure_system(
         svc = val.strip()
         act = str(ex.get("service_action") or ex.get("action") or "status").strip().lower()
         if act not in ("status", "start", "stop", "restart", "reload", "enable", "disable"):
-            return {"ok": False, "error": f"Invalid service action '{act}'."}
+            return {"ok": False, "error": f"'{act}' is not something that can be done with a service of the system."}
         if not re.fullmatch(r"[a-zA-Z0-9@._:-]{1,64}", svc):
-            return {"ok": False, "error": f"Invalid service name '{svc}'."}
+            return {"ok": False, "error": f"'{svc}' cannot be the name of a service of the system."}
         protected = {"dbus", "dbus-broker", "systemd-journald", "systemd-udevd", "lightdm", "display-manager", "ssh", "sshd"}
         if act in ("stop", "disable") and svc.removesuffix(".service") in protected:
-            return {"ok": False, "error": f"Refusing to {act} critical OS service '{svc}' automatically."}
+            return {"ok": False, "error": f"Not done: the system needs the service '{svc}' to work, so Spectranox AI does not {act} it."}
         p = subprocess.run(["systemctl", act, svc, "--no-pager"], capture_output=True, text=True, timeout=15, check=False)
         return {"ok": p.returncode == 0, "setting": "service", "service": svc, "action": act, "output": (p.stdout or p.stderr or "")[:2000]}
 
     # Default Browser
     if s == "default_browser":
         if not shutil.which("xdg-settings"):
-            return {"ok": False, "error": "xdg-settings not installed."}
+            return {"ok": False, "error": "The program that sets the standard browser is not installed on this computer."}
         desktop_file = val if val.endswith(".desktop") else f"{val}.desktop"
         p = run_as_desktop_user(["xdg-settings", "set", "default-web-browser", desktop_file], timeout=6)
         return {"ok": p.returncode == 0, "setting": "default_browser", "desktop_file": desktop_file, "stderr": (p.stderr or "")[:300]}
@@ -2077,14 +2145,14 @@ def configure_system(
         keys = str(ex.get("keys") or val).strip()
         cmd = str(ex.get("command") or "").strip()
         if not keys or not cmd:
-            return {"ok": False, "error": "Specify both `keys` (e.g. '<Primary><Alt>t') and `command` (e.g. 'xfce4-terminal')."}
+            return {"ok": False, "error": "Say both the keys to press (for example Ctrl+Alt+T) and the program they should start."}
         prop = f"/commands/custom/{keys}"
         ok = _xfconf_set("xfce4-keyboard-shortcuts", prop, "string", cmd)
         return {"ok": ok, "setting": "shortcut", "keys": keys, "command": cmd}
 
     return {
         "ok": False,
-        "error": f"Unsupported system setting '{setting}'.",
+        "error": f"'{setting}' is not a system setting Spectranox AI can change.",
         "hint": "For arbitrary CLI/developer tools (git, ssh, python, env, bash), use `run_system_command` instead.",
     }
 
@@ -2106,18 +2174,20 @@ def manage_local_files(
     act = (action or "").strip().lower()
     allowed_actions = {"mkdir", "copy", "move", "rename", "write_text", "append_text", "create_shortcut", "extract", "compress", "list_dir", "delete"}
     if act not in allowed_actions:
-        return {"ok": False, "error": f"Unsupported file action '{act}'. Allowed: {', '.join(sorted(allowed_actions))}"}
+        # The names of the actions are for the AI model (a hint is never shown to the user).
+        return {"ok": False, "error": f"'{act}' is not something that can be done with files here.",
+                "hint": "Valid actions: " + ", ".join(sorted(allowed_actions))}
 
     blk_pats = list(blocked_patterns or []) + SENSITIVE_WRITE_PATH_PATTERNS
     src = expand_user_path(path)
     if _matches_any_glob(str(src), blk_pats):
-        return {"ok": False, "error": f"Blocked sensitive path: {path}"}
+        return {"ok": False, "error": f"Not done: '{path}' is protected by the system or by your safety settings."}
 
     dst: Path | None = None
     if dest.strip():
         dst = expand_user_path(dest)
         if _matches_any_glob(str(dst), blk_pats):
-            return {"ok": False, "error": f"Blocked sensitive destination path: {dest}"}
+            return {"ok": False, "error": f"Not done: '{dest}' is protected by the system or by your safety settings."}
 
     log_fn("FILE-OP", f"Executing safe file operation: {act} on {src}" + (f" -> {dst}" if dst else ""))
     try:
@@ -2131,7 +2201,7 @@ def manage_local_files(
                 _chown_to_desktop_user(src.parent)
                 return {
                     "ok": False,
-                    "error": f"Refusing mkdir on file-like path '{path}' (extension '{src.suffix}').",
+                    "error": f"Not done: '{path}' ends like a file name ('{src.suffix}'), so no folder with that name was made.",
                     "hint": f"Use `manage_files` with action='write_text', path='{path}', and content='...' instead (parent directories are created automatically).",
                 }
             src.mkdir(parents=True, exist_ok=True)
@@ -2140,7 +2210,7 @@ def manage_local_files(
 
         if act == "copy":
             if not src.exists() or dst is None:
-                return {"ok": False, "error": "Both existing `path` and `dest` are required for copy."}
+                return {"ok": False, "error": "To copy, say which file or folder to copy (it must be there) and where to put it."}
             dst.parent.mkdir(parents=True, exist_ok=True)
             if src.is_dir():
                 shutil.copytree(src, dst, dirs_exist_ok=True)
@@ -2151,7 +2221,7 @@ def manage_local_files(
 
         if act in ("move", "rename"):
             if not src.exists() or dst is None:
-                return {"ok": False, "error": f"Both existing `path` and `dest` are required for {act}."}
+                return {"ok": False, "error": "To move or rename, say which file or folder (it must be there) and its new place or name."}
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(src), str(dst))
             _chown_to_desktop_user(dst)
@@ -2173,7 +2243,7 @@ def manage_local_files(
             exec_cmd = str(ex.get("exec") or ex.get("command") or "").strip()
             icon = str(ex.get("icon") or "spectranox-shield")
             if not exec_cmd:
-                return {"ok": False, "error": "`exec` command is required for create_shortcut."}
+                return {"ok": False, "error": "Say which program the shortcut should start."}
             target_file = src if src.suffix == ".desktop" else src.with_suffix(".desktop")
             target_file.parent.mkdir(parents=True, exist_ok=True)
             body = (
@@ -2216,7 +2286,7 @@ def manage_local_files(
                                        f"outside the chosen folder ({member.name}).")
                     tf.extractall(out_resolved)
             else:
-                return {"ok": False, "error": f"Unsupported archive format: {src.name}"}
+                return {"ok": False, "error": f"'{src.name}' is not a kind of packed file that can be unpacked here."}
             _chown_to_desktop_user(out_dir)
             return {"ok": True, "action": "extract", "archive": str(src), "dest": str(out_dir)}
 
@@ -2255,7 +2325,7 @@ def manage_local_files(
             in_home = str(resolved).startswith(str(home_resolved) + os.sep)
             in_tmp = str(resolved).startswith("/tmp/") or str(resolved).startswith(str(Path(os.environ.get("TEMP", "/tmp")).resolve()) + os.sep)
             if not (in_home or in_tmp) or resolved == home_resolved:
-                return {"ok": False, "error": f"Refusing delete outside user home or /tmp: {resolved}"}
+                return {"ok": False, "error": f"Not deleted: '{resolved}' is not in your home folder or in the folder for temporary files."}
             if not resolved.exists():
                 return {"ok": False, "error": f"Path not found: {resolved}"}
             if resolved.is_dir():
@@ -2264,7 +2334,12 @@ def manage_local_files(
                 resolved.unlink()
             return {"ok": True, "action": "delete", "path": str(resolved)}
     except Exception as exc:
-        return {"ok": False, "action": act, "error": _file_problem(exc, path, "changed")}
+        # What was being done, in the word that is true for it: a folder that was only listed
+        # "could not be read", not "changed".
+        done = {"list_dir": "read", "mkdir": "created", "copy": "copied", "move": "moved", "rename": "renamed",
+                "write_text": "written", "append_text": "written", "extract": "unpacked", "compress": "packed",
+                "delete": "deleted"}.get(act, "changed")
+        return {"ok": False, "action": act, "error": _file_problem(exc, path, done)}
 
     return {"ok": False, "error": "That file action is not one Spectranox AI can do."}
 
@@ -2273,6 +2348,7 @@ def manage_local_files(
 # 7. Software & Package Manager (`manage_packages`)
 # ---------------------------------------------------------------------------
 
+@_plain_failures("installing or removing programs")
 def manage_os_packages(
     action: str,
     package: str = "",
@@ -2311,21 +2387,22 @@ def manage_os_packages(
     if act not in ("search", "install", "remove", "update", "list_installed"):
         return {
             "ok": False,
-            "error": f"Invalid package action '{act}'. Choose search|install|remove|update|list_installed.",
+            "error": f"'{act}' is not something that can be done with packages. The choices are: search, install, remove, update, or list what is installed.",
             "hint": "To configure or run CLI tools (git, ssh, python, bash, env), use `run_system_command` instead.",
         }
 
     if act in ("install", "remove"):
         if not pkg or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.+_-]{0,63}", pkg):
-            return {"ok": False, "error": f"Invalid package name '{pkg}'."}
+            return {"ok": False, "error": f"'{pkg}' cannot be the name of a package."}
         blk = {str(b).lower() for b in (blocked_apps or [])}
         if pkg.lower() in blk:
-            return {"ok": False, "error": f"Package '{pkg}' is blocked by applications.blocked_apps."}
+            return {"ok": False, "error": (f"The program '{pkg}' is on the list of blocked programs in your safety "
+                                           f"settings. To change it, type: /guardrails unblock-app {pkg}")}
 
     log_fn("PKG", f"Package manager action: {act} {pkg}".strip())
     if os.name == "nt":
         if not shutil.which("winget"):
-            return {"ok": False, "error": "winget is not available on this Windows host."}
+            return {"ok": False, "error": "The package program of Windows is not on this computer."}
         cmd_map = {
             "search": ["winget", "search", "--accept-source-agreements", pkg],
             "install": ["winget", "install", "--accept-source-agreements", "--accept-package-agreements", pkg],
@@ -2368,7 +2445,7 @@ def manage_os_packages(
         p = subprocess.run(["apt-get", "remove", "-y", "--", pkg], capture_output=True, text=True, env=env, timeout=180, check=False)
         return {"ok": p.returncode == 0, "action": "remove", "package": pkg, "output": (p.stdout or p.stderr or "")[-3000:]}
 
-    return {"ok": False, "error": "Unhandled package action"}
+    return {"ok": False, "error": "That package step is not one Spectranox AI can do."}
 
 
 # ---------------------------------------------------------------------------
@@ -2378,9 +2455,9 @@ def manage_os_packages(
 def check_command_safety(command: str, extra_blocked_patterns: list[str] | None = None) -> tuple[bool, str]:
     cmd = (command or "").strip()
     if not cmd:
-        return False, "Empty command"
+        return False, "No command was given."
     if len(cmd) > 1200:
-        return False, "Command exceeds max length (1200 chars)"
+        return False, "It is longer than 1,200 characters, the most one command may have."
     for pat, label in HARD_BLOCKED_COMMAND_PATTERNS:
         if pat.search(cmd):
             return False, label
@@ -2405,11 +2482,11 @@ def run_guarded_system_command(
 ) -> dict[str, Any]:
     ok_safe, reason = check_command_safety(command, extra_blocked_patterns=extra_blocked_patterns)
     if not ok_safe:
-        return {"ok": False, "blocked": True, "command": command, "error": f"Command blocked by safety policy: {reason}"}
+        return {"ok": False, "blocked": True, "command": command, "error": f"That command is not run. {reason}"}
     ok_scope, scope_reason = _vendor_scope_check(command)
     if not ok_scope:
         return {"ok": False, "blocked": True, "command": command,
-                "error": f"Command blocked by the license scope policy: {scope_reason}"}
+                "error": f"That command is not run: {scope_reason}."}
 
     log_fn("SYS-CMD", f"Executing guarded OS command ({description or 'custom tweak'}): {command}")
     try:
@@ -2506,6 +2583,13 @@ def run_guarded_system_command(
                         f"Working directory is ~, and the script exists at {discovered_tilde}. "
                         f"Emit ONLY a `run_system_command` JSON tool call with command `{suggested_cmd}`."
                     )
+                elif "permission denied" in err_l and "no such file" not in err_l and "not found" not in err_l:
+                    # A fault of rights, not a missing file: the model must not be told "not found".
+                    res_cmd["hint"] = (
+                        "Command failed because the rights for it are missing (permission denied), not because something was "
+                        "not found. Do NOT retry it unchanged. Tell the user that it needs more rights, or use a file or "
+                        "folder the user may use."
+                    )
                 else:
                     res_cmd["hint"] = (
                         "Command failed because the file or command was not found from ~. "
@@ -2530,7 +2614,7 @@ def launch_as_desktop_user_detached(argv: list[str]) -> tuple[bool, str]:
     (never as root under `sudo spectranox`, preserving DISPLAY/XAUTHORITY/PULSE_SERVER).
     """
     if not argv:
-        return False, "Empty command argv"
+        return False, "No program to start was given."
     info = get_desktop_user_info()
     env = dict(info["env"])
     cmd = list(argv)
@@ -2563,6 +2647,10 @@ def launch_as_desktop_user_detached(argv: list[str]) -> tuple[bool, str]:
         return True, " ".join(argv)
     except Exception as exc:
         _detail("not_started", f"{' '.join(str(a) for a in argv)} could not be started: {_exc_text(exc)}")
+        if isinstance(exc, PermissionError):
+            return False, "That program could not be started: you do not have the rights for it."
+        if isinstance(exc, (subprocess.TimeoutExpired, TimeoutError)):
+            return False, "That program took too long to start and was stopped. Try again."
         return False, MSG_NOT_STARTED
 
 
@@ -2629,7 +2717,7 @@ def get_runtime_environment_summary() -> dict[str, Any]:
 def _normalize_public_url(raw_url: str, blocked_domains: list[str] | None = None) -> tuple[bool, str]:
     u = (raw_url or "").strip().strip("\"'<>")
     if not u:
-        return False, "Empty URL"
+        return False, "No web address was given."
     if not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", u):
         u = "https://" + u
     ok, reason = validate_public_http_url(u)
@@ -2639,7 +2727,7 @@ def _normalize_public_url(raw_url: str, blocked_domains: list[str] | None = None
     if blocked_domains:
         hit = _matches_any_glob(host, blocked_domains)
         if hit:
-            return False, f"Domain '{host}' matched blocked_domains ('{hit}')"
+            return False, f"The site '{host}' is on the list of blocked sites in your safety settings."
     return True, u
 
 
@@ -2856,7 +2944,7 @@ def fetch_public_page_text(url: str, blocked_domains: list[str] | None = None, m
             final_url = resp.geturl()
             ok_fin, fin_err = _normalize_public_url(final_url, blocked_domains=blocked_domains)
             if not ok_fin:
-                return {"ok": False, "error": f"Redirect blocked: {fin_err}"}
+                return {"ok": False, "error": f"The page sent the browser on to another address, and that one is not opened. {fin_err}"}
             status = getattr(resp, "status", 200)
             raw = resp.read(2_000_000).decode("utf-8", errors="ignore")
     except Exception as exc:
@@ -2922,7 +3010,7 @@ def _run_playwright_steps(
         if isinstance(st, dict) and str(st.get("op") or "").lower() == "goto":
             ok_s, err_s = _normalize_public_url(str(st.get("url") or ""), blocked_domains=blocked_domains)
             if not ok_s:
-                return {"ok": False, "error": f"Step goto blocked: {err_s}"}
+                return {"ok": False, "error": f"One step asks to open an address that is not opened. {err_s}"}
 
     chromium_path = shutil.which("chromium") or shutil.which("chromium-browser") or shutil.which("google-chrome") or ""
     chromedriver_path = shutil.which("chromedriver") or ""
@@ -3032,7 +3120,7 @@ try:
                 el.send_keys(text)
                 results.append({"step": idx, "op": "fill", "selector": used, "ok": True})
             else:
-                results.append({"step": idx, "op": "fill", "selector": sel, "error": "no matching input field found on page"})
+                results.append({"step": idx, "op": "fill", "selector": sel, "error": "no field to type into was found on the page"})
         elif op in ("click", "submit", "press_button"):
             sel = str(st.get("selector") or "")
             txt = str(st.get("text") or "")
@@ -3099,7 +3187,7 @@ try:
             drv.save_screenshot(str(spath))
             results.append({"step": idx, "op": op, "path": str(spath)})
         else:
-            results.append({"step": idx, "op": op, "error": "unknown op; supported: goto, fill/type, click/submit, press, scroll, extract_text, extract_links, extract_cookies, extract_forms, wait, screenshot"})
+            results.append({"step": idx, "op": op, "error": "that kind of step is not known; the kinds are: goto, fill/type, click/submit, press, scroll, extract_text, extract_links, extract_cookies, extract_forms, wait, screenshot"})
 
     out["url"] = drv.current_url
     out["title"] = drv.title
@@ -3224,9 +3312,9 @@ def web_browser_action(
                 ok_l, msg = True, norm_or_err
                 verify_info: dict[str, Any] = {}
             elif not argv:
-                return {"ok": False, "error": "No desktop web browser installed."}
+                return {"ok": False, "error": "No web browser is installed on this computer."}
             else:
-                log_fn("WEB", f"Opening `{top['title']}` in {bname} (autoplay enabled) -> {norm_or_err}")
+                log_fn("WEB", f"Opening `{top['title']}` in {bname}, where it starts playing: {norm_or_err}")
                 ok_l, msg = launch_as_desktop_user_detached(argv)
                 verify_info = _verify_youtube_playback_linux(bname, wait_secs=4.5) if ok_l else {}
                 # Recover cleanly if a just-closed Chromium/Firefox process swallowed the IPC launch
@@ -3254,7 +3342,7 @@ def web_browser_action(
             webbrowser.open(fallback_url)
             ok_l, msg = True, fallback_url
         elif not argv:
-            return {"ok": False, "error": "No desktop web browser installed."}
+            return {"ok": False, "error": "No web browser is installed on this computer."}
         else:
             ok_l, msg = launch_as_desktop_user_detached(argv)
         return {"ok": ok_l, "action": "play_youtube", "query": q, "browser": bname, "url": fallback_url, "note": "Opened YouTube search results page.", "error": "" if ok_l else msg}
@@ -3262,7 +3350,7 @@ def web_browser_action(
     if act == "search_web":
         q = (query or "").strip()
         if not q:
-            return {"ok": False, "error": "`query` is required for search_web."}
+            return {"ok": False, "error": "Say what to search for."}
         site_l = (site or "").strip().lower()
         site_urls = {
             "youtube": f"https://www.youtube.com/results?search_query={urllib.parse.quote_plus(q)}",
@@ -3304,14 +3392,14 @@ def web_browser_action(
     if act == "fetch_page":
         target_u = (url or "").strip()
         if not target_u:
-            return {"ok": False, "error": "`url` is required for fetch_page."}
+            return {"ok": False, "error": "Say which web page to read."}
         log_fn("WEB", f"Fetching public webpage text: {target_u}")
         return fetch_public_page_text(target_u, blocked_domains=blocked_domains)
 
     if act == "automate_page":
         target_u = (url or "").strip()
         if not target_u:
-            return {"ok": False, "error": "`url` is required for automate_page."}
+            return {"ok": False, "error": "Say which web page to work on."}
         log_fn("WEB", f"Running Playwright browser automation on {target_u} ({len(steps or [])} step(s))...")
         return _run_playwright_steps(
             target_u,
@@ -3323,7 +3411,7 @@ def web_browser_action(
     # Default: open_url
     target_u = (url or query or "").strip()
     if not target_u:
-        return {"ok": False, "error": "`url` is required for open_url."}
+        return {"ok": False, "error": "Say which web page to open."}
     # Resolve common service names if the model omitted `.com` (still validated as public HTTPS URL)
     known_web_services = {
         "youtube": "https://www.youtube.com",
@@ -3380,7 +3468,7 @@ def web_browser_action(
         ok_l, msg = True, norm_or_err
         win_ok = None
     elif not argv:
-        return {"ok": False, "error": "No desktop web browser installed."}
+        return {"ok": False, "error": "No web browser is installed on this computer."}
     else:
         log_fn("WEB", f"Opening {norm_or_err} in {bname}...")
         ok_l, msg = launch_as_desktop_user_detached(argv)
@@ -3409,7 +3497,7 @@ def web_browser_action(
         "browser": bname,
         "url": norm_or_err,
         "window_detected": win_ok,
-        "note": "Browser is already launched with the requested URL; no separate open_app call is needed." if ok_l else "",
+        "note": "The browser is open with the page that was asked for. Nothing else has to be opened." if ok_l else "",
         "error": "" if ok_l else msg,
     }
 
@@ -3519,6 +3607,7 @@ def _normalize_xdotool_key(keys: str) -> str:
     return "+".join(mapped)
 
 
+@_plain_failures("controlling the desktop")
 def desktop_control_action(
     action: str,
     *,
@@ -3543,12 +3632,12 @@ def desktop_control_action(
     if act == "notify":
         msg = (text or target or "").strip()
         if not msg:
-            return {"ok": False, "error": "`text` is required for notify."}
+            return {"ok": False, "error": "Say what the notice should say."}
         if os.name != "nt" and shutil.which("notify-send"):
             urg = urgency if urgency in ("low", "normal", "critical") else "normal"
             proc = run_as_desktop_user(["notify-send", "-u", urg, title or "Spectranox AI", msg], timeout=6)
             return {"ok": proc.returncode == 0, "action": "notify", "title": title, "text": msg, "stderr": (proc.stderr or "").strip()}
-        return {"ok": True, "action": "notify", "title": title, "text": msg, "note": "Printed notification (notify-send unavailable on host)."}
+        return {"ok": True, "action": "notify", "title": title, "text": msg, "note": "The notice was printed here, because this computer has no program that shows notices on the desktop."}
 
     if act == "screenshot":
         out_path = expand_user_path(path) if path.strip() else (
@@ -3572,14 +3661,14 @@ def desktop_control_action(
                 if proc.returncode == 0 and out_path.exists():
                     _chown_to_desktop_user(out_path)
                     return {"ok": True, "action": "screenshot", "path": str(out_path), "size_bytes": out_path.stat().st_size, "backend": "scrot"}
-            return {"ok": False, "error": "No Linux screenshot tool (xfce4-screenshooter/scrot) installed."}
-        return {"ok": False, "error": "Desktop screenshot tool targets Linux XFCE4 sessions."}
+            return {"ok": False, "error": "No program that takes a picture of the screen is installed on this computer."}
+        return {"ok": False, "error": "A picture of the screen can only be taken on the Spectranox OS desktop."}
 
     if act == "clipboard_get":
         if os.name != "nt" and shutil.which("xclip"):
             proc = run_as_desktop_user(["xclip", "-selection", "clipboard", "-o"], timeout=5)
             return {"ok": proc.returncode == 0, "action": "clipboard_get", "text": (proc.stdout or "")[:4000]}
-        return {"ok": False, "error": "xclip is not available."}
+        return {"ok": False, "error": "The program that reads and fills the clipboard is not installed on this computer."}
 
     if act == "clipboard_set":
         if os.name != "nt" and shutil.which("xclip"):
@@ -3591,10 +3680,10 @@ def desktop_control_action(
                 cmd = ["sudo", "-u", info["user"], "env", *keep, *cmd]
             proc = subprocess.run(cmd, input=text, text=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, timeout=5, check=False)
             return {"ok": proc.returncode == 0, "action": "clipboard_set", "chars": len(text)}
-        return {"ok": False, "error": "xclip is not available."}
+        return {"ok": False, "error": "The program that reads and fills the clipboard is not installed on this computer."}
 
     if os.name == "nt" or not shutil.which("xdotool"):
-        return {"ok": False, "error": f"X11 desktop control (`xdotool`) unavailable for action '{act}'."}
+        return {"ok": False, "error": "Windows, keys and the mouse cannot be controlled here: the program for it is not installed, or no desktop is running."}
 
     if act == "list_windows":
         wins = _list_x11_windows()
@@ -3608,7 +3697,7 @@ def desktop_control_action(
             all_wins = _list_x11_windows(include_minimized=True)
             win = _match_window_in_list(target, all_wins)
         if not win:
-            return {"ok": False, "action": act, "error": f"No visible window matching '{target}'.", "open_windows": _list_x11_windows()[:12]}
+            return {"ok": False, "action": act, "error": f"No open window matching '{target}' was found.", "open_windows": _list_x11_windows()[:12]}
         wid = win["id"]
         if act == "focus_window":
             run_as_desktop_user(["xdotool", "windowmap", wid], timeout=4)
@@ -3656,7 +3745,7 @@ def desktop_control_action(
     if act in ("send_keys", "hotkey"):
         k_norm = _normalize_xdotool_key(keys or text)
         if not k_norm:
-            return {"ok": False, "error": "`keys` is required for send_keys."}
+            return {"ok": False, "error": "Say which keys to press."}
         if target.strip():
             win = _find_x11_window(target)
             if win:
@@ -3666,7 +3755,7 @@ def desktop_control_action(
 
     if act == "type_text":
         if not text:
-            return {"ok": False, "error": "`text` is required for type_text."}
+            return {"ok": False, "error": "Say which text to type."}
         if target.strip():
             win = _find_x11_window(target)
             if win:
@@ -3676,7 +3765,7 @@ def desktop_control_action(
 
     if act == "click":
         if x is None or y is None:
-            return {"ok": False, "error": "`x` and `y` coordinates are required for click."}
+            return {"ok": False, "error": "Say where on the screen to click (how far from the left and from the top)."}
         btn_map = {"left": "1", "middle": "2", "right": "3", "double": "1"}
         btn = btn_map.get(button.lower(), "1")
         args = ["xdotool", "mousemove", "--sync", str(int(x)), str(int(y)), "click"]
@@ -3687,7 +3776,7 @@ def desktop_control_action(
         p = run_as_desktop_user(args, timeout=6)
         return {"ok": p.returncode == 0, "action": "click", "x": int(x), "y": int(y), "button": button}
 
-    return {"ok": False, "error": f"Unsupported desktop_control action '{act}'."}
+    return {"ok": False, "error": f"'{act}' is not something that can be done with windows, keys or the mouse here."}
 
 
 # ---------------------------------------------------------------------------
@@ -3743,6 +3832,7 @@ def _call_mpris_dbus_method(method: str) -> tuple[bool, list[str]]:
     return bool(controlled), controlled
 
 
+@_plain_failures("controlling playback")
 def control_media_action(
     action: str,
     *,
@@ -3812,15 +3902,227 @@ def control_media_action(
             }
             p = run_as_desktop_user(["xdotool", "key", "--clearmodifiers", key_map[act]], timeout=5)
             return {"ok": p.returncode == 0, "action": act, "backend": "xdotool", "key": key_map[act]}
-        return {"ok": False, "error": f"No media control backend available for '{act}'."}
+        return {"ok": False, "error": f"'{act}' could not be done: no program that controls music and video players was found on this computer."}
 
-    return {"ok": False, "error": f"Unsupported media action '{act}'."}
+    return {"ok": False, "error": f"'{act}' is not something that can be done with music or video here."}
 
 
 # ---------------------------------------------------------------------------
 # 12. Guarded Task & Reminder Automation Scheduler (`schedule_automation`)
 # ---------------------------------------------------------------------------
 
+_WEEKDAYS = {
+    "monday": 0, "mon": 0, "tuesday": 1, "tue": 1, "tues": 1, "wednesday": 2, "wed": 2,
+    "thursday": 3, "thu": 3, "thur": 3, "thurs": 3, "friday": 4, "fri": 4,
+    "saturday": 5, "sat": 5, "sunday": 6, "sun": 6,
+}
+
+
+def _parse_time_of_day(s: str) -> tuple[int, int] | None:
+    """'5pm' / '5:30pm' / '17:00' / 'noon' / 'midnight' -> (hour, minute)."""
+    s = (s or "").strip().lower()
+    if s in ("noon", "midday", "12 noon"):
+        return (12, 0)
+    if s == "midnight":
+        return (0, 0)
+    m = re.match(r"^(\d{1,2})(?::(\d{2}))?\s*(a\.?m\.?|p\.?m\.?|o'?clock)?$", s)
+    if not m:
+        return None
+    hour = int(m.group(1))
+    minute = int(m.group(2) or 0)
+    ap = (m.group(3) or "").replace(".", "").replace("'", "")
+    if ap == "pm" and hour != 12:
+        hour += 12
+    elif ap == "am" and hour == 12:
+        hour = 0
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        return None
+    return (hour, minute)
+
+
+def _finish_when(now: datetime, target: datetime) -> dict[str, Any]:
+    """Build the one-shot result for a resolved target time. Cron is minute-granular,
+    so round UP to the next whole minute — a job must never fire before the moment the
+    user asked for — and bump forward if the moment is already here."""
+    if target.second or target.microsecond:
+        target = (target + timedelta(seconds=60 - target.second)).replace(second=0, microsecond=0)
+    else:
+        target = target.replace(microsecond=0)
+    delta = (target - now).total_seconds()
+    if delta < 1:
+        target = (now + timedelta(seconds=60)).replace(second=0, microsecond=0)
+        delta = (target - now).total_seconds()
+    return {
+        "ok": True,
+        "epoch": int(target.timestamp()),
+        "when_human": target.strftime("%a %d %b %Y at %H:%M"),
+        "cron": f"{target.minute} {target.hour} {target.day} {target.month} *",
+        "seconds_until": int(delta),
+    }
+
+
+def parse_schedule_time(text: str, now: datetime | None = None) -> dict[str, Any]:
+    """Turn a plain-English or absolute time into a single run time.
+
+    Understands things like: 'in 2 hours', 'in 30 min', '5pm', '5:30pm today',
+    'tomorrow 9am', 'tonight', 'monday 8am', '17:00', '2026-12-24 17:00'.
+    Returns {ok, epoch, when_human, cron (5-field for that exact date), seconds_until}
+    or {ok: False, error}. A bare clock time already past today rolls to tomorrow;
+    an explicit 'today' time that has passed is refused.
+    """
+    now = now or datetime.now()
+    raw = (text or "").strip().lower()
+    if not raw:
+        return {"ok": False, "error": "No time was given for the scheduled task."}
+
+    t = re.sub(r"^(?:at|on|by|run(?:\s+it)?|fire|trigger|do\s+it)\s+", "", raw).strip()
+    t = re.sub(r"\s+", " ", t)
+
+    # Relative: "in 2 hours", "2h", "90 seconds", "in 30 min"
+    m = re.match(
+        r"^(?:in\s+)?(\d+(?:\.\d+)?)\s*"
+        r"(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d)$",
+        t,
+    )
+    if m:
+        num = float(m.group(1))
+        unit = m.group(2)[0]
+        mult = {"s": 1, "m": 60, "h": 3600, "d": 86400}[unit]
+        if num * mult > 366 * 86400:
+            return {"ok": False, "error": "That is too far ahead to schedule."}
+        return _finish_when(now, now + timedelta(seconds=num * mult))
+
+    # ISO-ish absolute: 2026-12-24 17:00 / 2026-12-24T17:00[:00]
+    iso = re.match(r"^(\d{4})-(\d{1,2})-(\d{1,2})[ t]+(\d{1,2}):(\d{2})(?::\d{2})?$", t)
+    if iso:
+        try:
+            target = datetime(int(iso.group(1)), int(iso.group(2)), int(iso.group(3)),
+                              int(iso.group(4)), int(iso.group(5)))
+        except ValueError:
+            return {"ok": False, "error": "That date or time is not valid."}
+        if (target - now).total_seconds() < 0:
+            return {"ok": False, "error": "That time has already passed."}
+        return _finish_when(now, target)
+
+    # Day qualifier (may come before OR after the clock time: "5pm today" or "today 5pm")
+    # + optional time. We pull the day word out from anywhere, then read the rest as a time.
+    day_offset: int | None = None
+    explicit_today = False
+    default_tod: tuple[int, int] | None = None
+    rest = t
+
+    def _strip(phrase: str) -> bool:
+        nonlocal rest
+        new = re.sub(rf"\b{re.escape(phrase)}\b", " ", rest)
+        if new != rest:
+            rest = re.sub(r"\s+", " ", new).strip()
+            return True
+        return False
+
+    if _strip("tomorrow"):
+        day_offset = 1
+    elif _strip("tonight"):
+        day_offset, explicit_today, default_tod = 0, True, (20, 0)
+    elif _strip("this evening"):
+        day_offset, explicit_today, default_tod = 0, True, (18, 0)
+    elif _strip("this afternoon"):
+        day_offset, explicit_today, default_tod = 0, True, (15, 0)
+    elif _strip("this morning") or _strip("morning"):
+        day_offset, explicit_today, default_tod = 0, True, (9, 0)
+    elif _strip("today"):
+        day_offset, explicit_today = 0, True
+    else:
+        for name, idx in _WEEKDAYS.items():
+            if _strip(name):
+                ahead = (idx - now.weekday()) % 7
+                day_offset = ahead or 7  # a named day that is "today" means next week's
+                break
+
+    rest = re.sub(r"^(?:at|@|around|by)\s+", "", rest).strip()
+    tod = _parse_time_of_day(rest) if rest else None
+    if tod is None and default_tod is not None:
+        tod = default_tod
+
+    if day_offset is not None:
+        if tod is None:
+            return {"ok": False, "error": f"No clock time was given (for example '{text.strip()} 5pm')."}
+        day = (now + timedelta(days=day_offset)).replace(
+            hour=tod[0], minute=tod[1], second=0, microsecond=0)
+        if explicit_today and (day - now).total_seconds() < 0:
+            return {"ok": False, "error": "That time has already passed today."}
+        return _finish_when(now, day)
+
+    # Bare clock time, no day word: today if still ahead, else tomorrow
+    tod = _parse_time_of_day(t)
+    if tod is not None:
+        target = now.replace(hour=tod[0], minute=tod[1], second=0, microsecond=0)
+        if (target - now).total_seconds() < 30:
+            target = target + timedelta(days=1)
+        return _finish_when(now, target)
+
+    return {"ok": False, "error": f"The time '{text.strip()}' was not understood. Try '5pm today', 'tomorrow 9am' or 'in 2 hours'."}
+
+
+def build_oneshot_job(job_name: str, commands: "str | list[str]", friendly: str, cron: str,
+                      script_dir: str, results_dir: str = "") -> dict[str, Any]:
+    """Return the self-removing script body and the two crontab lines for a one-shot
+    timed job that runs ONE OR MORE commands in order, saving each one's output to its
+    own results file. Pure (no filesystem/crontab touch) so it can be tested anywhere.
+
+    `commands` may be a single string or a list (e.g. ["nmap ...", "zaproxy ...", ...]):
+    the tools run one after another, each with stdout+stderr captured, so a batch like
+    "run nmap, ZAP and Burp at 5pm" fires as one job and keeps every tool's results.
+    """
+    cmd_list = [c.strip() for c in ([commands] if isinstance(commands, str) else list(commands)) if str(c).strip()]
+    tag_line = f"# SPECTRANOX_AUTO:{job_name}"
+    once_marker = f"SPECTRANOX_ONCE:{job_name}"
+    script_path = str(Path(script_dir) / f"{job_name}.sh").replace("\\", "/")
+    res_dir = (results_dir or str(Path(script_dir) / "results" / job_name)).replace("\\", "/")
+    q_friendly = shlex.quote(friendly or "Your scheduled task is done.")
+    q_marker = shlex.quote(once_marker)
+    q_tag = shlex.quote(tag_line)
+    q_script = shlex.quote(script_path)
+    q_res = shlex.quote(res_dir)
+
+    lines = [
+        "#!/bin/bash",
+        "# Spectranox one-shot scheduled task. Runs the tool(s) once, saves each result,",
+        "# tells you, then removes itself.",
+        f"mkdir -p {q_res}",
+        f"SPX_SUMMARY={shlex.quote(res_dir + '/summary.txt')}",
+        ": > \"$SPX_SUMMARY\"",
+    ]
+    result_files: list[str] = []
+    for idx, cmd in enumerate(cmd_list, start=1):
+        slug = _slugify(os.path.basename((cmd.split() or ["step"])[0])) or "step"
+        rel = f"{idx:02d}-{slug}.log"
+        logf = f"{res_dir}/{rel}"
+        result_files.append(logf)
+        q_log = shlex.quote(logf)
+        # A command can contain any quotes/specials; it runs verbatim inside `{ ... ; }`,
+        # but every value we echo into the summary is shlex-quoted so it can't break the line.
+        header = shlex.quote(f"=== [{idx}] {slug}: {cmd}")
+        lines += [
+            f"printf '%s\\n' {header} | tee -a \"$SPX_SUMMARY\"",
+            f"{{ {cmd} ; }} > {q_log} 2>&1 ; SPX_RC=$?",
+            f"printf '    [%s] %s  exit=%s  results=%s\\n' {shlex.quote(str(idx))} "
+            f"{shlex.quote(slug)} \"$SPX_RC\" {q_log} | tee -a \"$SPX_SUMMARY\"",
+        ]
+    lines += [
+        f"command -v notify-send >/dev/null 2>&1 && DISPLAY=\"${{DISPLAY:-:0}}\" DBUS_SESSION_BUS_ADDRESS=\"${{DBUS_SESSION_BUS_ADDRESS:-unix:path=/run/user/$(id -u)/bus}}\" notify-send 'Spectranox' {q_friendly} || true",
+        f"crontab -l 2>/dev/null | grep -vF {q_marker} | grep -vF {q_tag} | crontab - 2>/dev/null || true",
+        f"rm -f {q_script}",
+    ]
+    script = "\n".join(lines) + "\n"
+    entry_line = f"{cron} /bin/bash {script_path} # {once_marker}"
+    return {
+        "script_path": script_path, "script": script, "tag_line": tag_line,
+        "entry_line": entry_line, "results_dir": res_dir, "result_files": result_files,
+        "commands": cmd_list,
+    }
+
+
+@_plain_failures("scheduling a task")
 def schedule_automation_action(
     action: str,
     *,
@@ -3829,11 +4131,100 @@ def schedule_automation_action(
     command: str = "",
     message: str = "",
     delay_seconds: int = 0,
+    at: str = "",
+    commands: list[str] | None = None,
     extra_blocked_patterns: list[str] | None = None,
     log_fn: Callable[[str, str], None] = _noop_log,
 ) -> dict[str, Any]:
-    """Schedules one-shot desktop reminders or guarded user-level crontab automations."""
+    """Schedules timed one-shot tasks/reminders or guarded user-level crontab automations."""
     act = (action or "list").strip().lower().replace("-", "_")
+
+    # One-shot: run ANY command, or show a reminder, ONCE at a plain-English or
+    # absolute clock time ("scan example.com at 5pm today"). Self-removes after firing.
+    if act == "at":
+        # One job may carry several tools: "run nmap, ZAP and Burp at 5pm". Accept a list
+        # in `commands`, or a single `command`, and keep each tool's results.
+        cmd_list = [str(c).strip() for c in (commands or []) if str(c).strip()]
+        if not cmd_list and (command or "").strip():
+            cmd_list = [command.strip()]
+        when = parse_schedule_time(at) if (at or "").strip() else None
+        if when is None and delay_seconds:
+            when = _finish_when(datetime.now(), datetime.now() + timedelta(seconds=max(1, int(delay_seconds))))
+        if when is None:
+            return {"ok": False, "error": "Say when to run it, for example '5pm today', 'tomorrow 9am' or 'in 2 hours'."}
+        if not when.get("ok"):
+            return {"ok": False, "error": when.get("error") or "That time was not understood."}
+        if os.name == "nt" or not shutil.which("crontab"):
+            # Off the OS we can still show what WOULD be scheduled (used by tests/dev).
+            return {"ok": False, "action": "at", "when_human": when["when_human"],
+                    "seconds_until": when["seconds_until"], "cron": when["cron"],
+                    "commands": cmd_list, "error": "Timed tasks can only run on Spectranox OS."}
+        if not cmd_list:
+            cmd_list = ["true"]  # bare timed reminder
+        for c in cmd_list:
+            ok_safe, reason = check_command_safety(c, extra_blocked_patterns=extra_blocked_patterns)
+            if not ok_safe:
+                return {"ok": False, "blocked": True, "error": f"That scheduled task is not saved. {reason}"}
+        first_tok = (cmd_list[0].split() or ["task"])[0]
+        job_name = _slugify(name or first_tok or "task")
+        if len(cmd_list) > 1:
+            friendly = (message or "").strip() or f"Your scheduled {len(cmd_list)} tools are done. Results are saved."
+        else:
+            friendly = (message or "").strip() or (
+                f"Your scheduled task is done: {cmd_list[0][:80]}" if cmd_list[0] != "true"
+                else "This is your Spectranox reminder.")
+        info = get_desktop_user_info()
+        home = Path(info["home"])
+        script_dir = home / ".spectranox" / "scheduled"
+        built = build_oneshot_job(job_name, cmd_list, friendly, when["cron"], str(script_dir))
+        # Write the self-removing script as the desktop user, then add the crontab lines.
+        env = dict(info["env"])
+        try:
+            mk = ["mkdir", "-p", built["script_path"].rsplit("/", 1)[0]]
+            wr_input = built["script"]
+            if info["needs_drop"] and shutil.which("sudo"):
+                subprocess.run(["sudo", "-u", info["user"], *mk], env=env, timeout=6, check=False)
+                subprocess.run(["sudo", "-u", info["user"], "tee", built["script_path"]],
+                               input=wr_input, text=True, capture_output=True, env=env, timeout=6, check=False)
+                subprocess.run(["sudo", "-u", info["user"], "chmod", "+x", built["script_path"]], env=env, timeout=6, check=False)
+            else:
+                Path(built["script_path"]).parent.mkdir(parents=True, exist_ok=True)
+                Path(built["script_path"]).write_text(wr_input, encoding="utf-8")
+                os.chmod(built["script_path"], 0o755)
+        except Exception as exc:  # noqa: BLE001
+            _detail("schedule_save", f"the scheduled task could not be saved: {_exc_text(exc)}")
+            return {"ok": False, "error": "The scheduled task could not be saved. Please try again."}
+        cur = run_as_desktop_user(["crontab", "-l"], timeout=6)
+        lines = [ln for ln in (cur.stdout or "").splitlines()] if cur.returncode == 0 else []
+        tag_prefix = "# SPECTRANOX_AUTO:"
+        kept: list[str] = []
+        skip_next = False
+        for ln in lines:
+            if skip_next:
+                skip_next = False
+                continue
+            if ln.strip() == built["tag_line"]:
+                skip_next = True
+                continue
+            kept.append(ln)
+        kept.append(built["tag_line"])
+        kept.append(built["entry_line"])
+        cmd = ["crontab", "-"]
+        if info["needs_drop"] and shutil.which("sudo"):
+            cmd = ["sudo", "-u", info["user"], "crontab", "-"]
+        proc = subprocess.run(cmd, input="\n".join(kept) + "\n", text=True, capture_output=True, env=env, timeout=8, check=False)
+        shown_cmds = [c for c in cmd_list if c != "true"]
+        return {
+            "ok": proc.returncode == 0,
+            "action": "at",
+            "name": job_name,
+            "command": shown_cmds[0] if len(shown_cmds) == 1 else "",
+            "commands": shown_cmds,
+            "results_dir": built["results_dir"],
+            "when_human": when["when_human"],
+            "seconds_until": when["seconds_until"],
+            "stderr": (proc.stderr or "").strip(),
+        }
 
     if act == "remind":
         secs = max(1, min(int(delay_seconds or 60), 86400))
@@ -3842,10 +4233,10 @@ def schedule_automation_action(
             sh_cmd = f"sleep {secs}; notify-send 'Spectranox Reminder' {shlex.quote(msg)}"
             ok_l, detail = launch_as_desktop_user_detached(["bash", "-lc", sh_cmd])
             return {"ok": ok_l, "action": "remind", "delay_seconds": secs, "message": msg, "error": "" if ok_l else detail}
-        return {"ok": False, "error": "Desktop reminders require Linux XFCE4 session."}
+        return {"ok": False, "error": "Reminders only work on the Spectranox OS desktop."}
 
     if os.name == "nt" or not shutil.which("crontab"):
-        return {"ok": False, "error": "User crontab is only available on Linux Spectranox OS."}
+        return {"ok": False, "error": "Repeating jobs can only be set up on Spectranox OS."}
 
     tag_prefix = "# SPECTRANOX_AUTO:"
     cur = run_as_desktop_user(["crontab", "-l"], timeout=6)
@@ -3865,7 +4256,7 @@ def schedule_automation_action(
         if len(sched.split()) != 5:
             return {
                 "ok": False,
-                "error": f"Cron schedule must have 5 fields (e.g. '0 8 * * *'), got: {sched!r}",
+                "error": f"The times for the job must be five values: minute, hour, day of the month, month and day of the week (for example '0 8 * * *' for every day at 8:00). This was given: '{sched}'",
                 "hint": (
                     "For a one-shot delayed reminder/timer, emit `schedule_automation` with action='remind', delay_seconds=<int>, message='<text>'. "
                     "For a recurring cron job, emit `schedule_automation` with action='add_cron', name='<slug>', schedule='<min> <hr> <dom> <mon> <dow>' (5 fields, e.g. '0 8 * * *' for daily 8am), and command='<shell cmd>'."
@@ -3898,7 +4289,7 @@ def schedule_automation_action(
     if act == "remove":
         job_name = _slugify(name)
         if not job_name:
-            return {"ok": False, "error": "`name` is required to remove a scheduled automation."}
+            return {"ok": False, "error": "Say the name of the job to remove."}
         existing_names = [
             ln[len(tag_prefix):].strip()
             for ln in lines
@@ -3924,7 +4315,7 @@ def schedule_automation_action(
         if not removed:
             return {
                 "ok": False,
-                "error": f"No Spectranox scheduled job named '{job_name}' found.",
+                "error": f"No job named '{job_name}' was found.",
                 "available_jobs": existing_names,
             }
         info = get_desktop_user_info()
@@ -3935,4 +4326,4 @@ def schedule_automation_action(
         proc = subprocess.run(cmd, input=("\n".join(new_lines) + "\n") if new_lines else "", text=True, capture_output=True, env=env, timeout=8, check=False)
         return {"ok": proc.returncode == 0, "action": "remove", "name": target_name}
 
-    return {"ok": False, "error": f"Unsupported schedule_automation action '{act}'."}
+    return {"ok": False, "error": f"'{act}' is not something that can be done with reminders and repeating jobs."}

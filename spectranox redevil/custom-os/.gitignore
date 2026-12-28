@@ -1,0 +1,7 @@
+# Isolated-dev snapshot of the LIVE, untracked Spectranox OS source (llm/ and the Admin
+# Center), copied into this worktree so the red-team-policy work can be built and tested in
+# isolation without touching the shared main checkout other sessions are editing.
+# See REDTEAM-BRANCH-README.md. Everything here is ignored; only the files this branch
+# actually changes are force-added, so the branch diff shows just the red-team work.
+/llm/
+/live-build/

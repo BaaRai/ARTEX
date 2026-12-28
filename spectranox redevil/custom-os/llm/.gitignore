@@ -1,0 +1,33 @@
+# Side-session worktree: keep only the files this session edits tracked.
+# The rest is a local snapshot of the live working tree, needed to run tests.
+*
+!.gitignore
+!spectranox-cli.py
+!spectranox_os_actions.py
+!spectranox_defaults.py
+!spectranox_kali_tools.py
+!spectranox_macros.py
+!conftest.py
+!test_volume_brightness_route.py
+!test_desktop_settings_actions.py
+!test_tool_browsing.py
+!test_defense_knowledge.py
+!test_defense_lookup.py
+!test_open_app_repair.py
+!test_macros.py
+!test_fast_os_routing.py
+!SESSION_DELIVERABLES.md
+!build-defense-knowledge.py
+!spectranox-defense.py
+!eval-os-automation.py
+!AUTOMATION_EVAL.md
+!AI_AUTOMATION_PERSONA_MAP.md
+# generated defensive knowledge base (from MITRE ATT&CK + CAPEC)
+!defense-knowledge/
+!defense-knowledge/**
+# track only this session's own SOP inside workflows-default/ (re-include the dir first)
+!workflows-default/
+workflows-default/*
+!workflows-default/local-computer-security-hardening-audit-sop.md
+!workflows-default/phishing-and-suspicious-message-triage-sop.md
+!workflows-default/account-security-passwords-mfa-recovery-sop.md
