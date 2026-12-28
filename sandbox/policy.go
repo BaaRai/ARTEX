@@ -183,30 +183,39 @@ type EgressPolicy struct {
 // IsNeverAllowedIP checks the common runner hard denies without resolving a name.
 // Runner-specific networks are checked by the runtime proxy.
 func IsNeverAllowedIP(addr netip.Addr) bool {
-	addr = addr.Unmap()
-	for _, prefix := range neverCIDRs {
-		if netip.MustParsePrefix(prefix).Contains(addr) {
+	addr = addr.Unmap().WithZone("")
+	if !addr.IsValid() {
+		return false
+	}
+	if managementnet.IsLocalUseNAT64(addr) {
+		return true
+	}
+	for _, pfx := range neverPrefixes {
+		if pfx.Contains(addr) {
 			return true
 		}
 	}
-	if nat64WKP.Contains(addr) {
-		b := addr.As16()
-		return isDefaultDeniedAddr(netip.AddrFrom4([4]byte(b[12:])))
+	if v4, ok := managementnet.TranslatedIPv4(addr); ok && addr.Is6() {
+		return isDefaultDeniedAddr(v4) || IsNeverAllowedIP(v4)
 	}
 	return false
 }
 
 // IsNeverAllowedPrefix reports whether pfx overlaps any common runner hard-deny
-// prefix (loopback, link-local, metadata, management overlays, or NAT64 forms
-// of default-denied IPv4 ranges). Automatic scope promotion refuses any prefix
-// that matches here so Turbo mode can never widen egress into hard-denied space.
+// prefix (loopback, link-local, metadata, management overlays, RFC 8215
+// local-use NAT64, or NAT64/6to4 forms of default-denied IPv4 ranges).
+// Automatic scope promotion refuses any prefix that matches here so Turbo mode
+// can never widen egress into hard-denied space.
 func IsNeverAllowedPrefix(pfx netip.Prefix) bool {
 	if !pfx.IsValid() {
 		return true
 	}
-	pfx = unmapDenyPrefix(pfx).Masked()
-	for _, raw := range neverCIDRs {
-		if pfx.Overlaps(netip.MustParsePrefix(raw)) {
+	pfx = unmapDenyPrefix(netip.PrefixFrom(pfx.Addr().WithZone(""), pfx.Bits())).Masked()
+	if pfx.Overlaps(managementnet.LocalUseNAT64Prefix) {
+		return true
+	}
+	for _, neverPfx := range neverPrefixes {
+		if pfx.Overlaps(neverPfx) {
 			return true
 		}
 	}
@@ -216,10 +225,33 @@ func IsNeverAllowedPrefix(pfx netip.Prefix) bool {
 		}
 		b := pfx.Addr().As16()
 		v4 := netip.PrefixFrom(netip.AddrFrom4([4]byte(b[12:])), pfx.Bits()-96).Masked()
-		for _, d := range defaultDeniedPrefixes {
-			if d.Addr().Is4() && v4.Overlaps(d) {
-				return true
-			}
+		if ipv4PrefixIsDefaultDeniedOrNever(v4) {
+			return true
+		}
+	}
+	if pfx.Overlaps(sixToFourBase) {
+		if pfx.Bits() < 16 {
+			return true
+		}
+		b := pfx.Addr().As16()
+		v4Bits := min(pfx.Bits()-16, 32)
+		v4 := netip.PrefixFrom(netip.AddrFrom4([4]byte(b[2:6])), v4Bits).Masked()
+		if ipv4PrefixIsDefaultDeniedOrNever(v4) {
+			return true
+		}
+	}
+	return false
+}
+
+func ipv4PrefixIsDefaultDeniedOrNever(v4 netip.Prefix) bool {
+	for _, d := range defaultDeniedPrefixes {
+		if d.Addr().Is4() && v4.Overlaps(d) {
+			return true
+		}
+	}
+	for _, n := range neverPrefixes {
+		if n.Addr().Is4() && v4.Overlaps(n) {
+			return true
 		}
 	}
 	return false
@@ -527,19 +559,19 @@ func (p *EgressPolicy) deniedDomain(host string) (DenyRule, bool) {
 	return DenyRule{}, false
 }
 
-// deniedAddr returns the first block rule matching an address. A NAT64 address
-// (64:ff9b::a.b.c.d) is also matched through the IPv4 address it carries: a
-// NAT64 gateway reaches that host, so a rule written as an IPv4 literal or CIDR
-// must still win. The reverse does not hold — an IPv4 target is not reachable
-// through the NAT64 prefix — so only the mapped form is decoded.
+// deniedAddr returns the first block rule matching an address. IPv4-translating
+// IPv6 forms (NAT64 64:ff9b::/96 and 6to4 2002::/16) are also matched through
+// the IPv4 address they carry: a gateway or relay reaches that host, so a rule
+// written as an IPv4 literal or CIDR must still win. The reverse does not hold
+// — an IPv4 target is not reachable through those transition prefixes — so only
+// the mapped form is decoded.
 func (p *EgressPolicy) deniedAddr(addr netip.Addr) (DenyRule, bool) {
 	addr = addr.Unmap().WithZone("")
 	if r, hit := p.deniedAddrExact(addr); hit {
 		return r, true
 	}
-	if nat64WKP.Contains(addr) {
-		b := addr.As16()
-		if r, hit := p.deniedAddrExact(netip.AddrFrom4([4]byte(b[12:]))); hit {
+	if v4, ok := managementnet.TranslatedIPv4(addr); ok && addr.Is6() {
+		if r, hit := p.deniedAddrExact(v4); hit {
 			return r, true
 		}
 	}
@@ -652,14 +684,27 @@ func (p *EgressPolicy) current(ctx context.Context) (*EgressPolicy, error) {
 	return &current, nil
 }
 
+var (
+	ipv4Unspecified = netip.MustParsePrefix("0.0.0.0/8")
+	ipv4Loopback    = netip.MustParsePrefix("127.0.0.0/8")
+	ipv6Loopback    = netip.MustParsePrefix("::1/128")
+)
+
 func (p *EgressPolicy) inNever(addr netip.Addr) bool {
 	// Apply to panel tools too, without a runner-supplied Never list. Scope and
-	// service-specific endpoint allowances cannot open management networks or
-	// cloud metadata.
-	if managementnet.Contains(addr) || managementnet.IsMetadata(addr) {
+	// service-specific endpoint allowances cannot open management networks,
+	// cloud metadata, RFC 8215 local-use NAT64, unspecified addresses, or
+	// link-local addresses.
+	if managementnet.Contains(addr) || managementnet.IsMetadata(addr) || managementnet.IsLocalUseNAT64(addr) {
 		return true
 	}
-	addr = addr.Unmap()
+	addr = addr.Unmap().WithZone("")
+	if !addr.IsValid() {
+		return true
+	}
+	if ipv4Unspecified.Contains(addr) || addr.IsUnspecified() || addr.IsLinkLocalUnicast() {
+		return true
+	}
 	for _, pfx := range p.Never {
 		if pfx.Contains(addr) {
 			return true
@@ -668,28 +713,48 @@ func (p *EgressPolicy) inNever(addr netip.Addr) bool {
 	return false
 }
 
-// ipInScopeCIDR reports whether a scope CIDR opens addr. A NAT64 gateway
-// connects 64:ff9b::a.b.c.d (nat64WKP) to a.b.c.d, so no scope opens such an
-// address when a.b.c.d is in Never or default-denied. RFC 6052 does not allow
-// that prefix for non-global IPv4, and the Kubernetes backend's never-list
-// holds the same forms.
+// ipInScopeCIDR reports whether a scope CIDR opens addr. NAT64 (64:ff9b::/96)
+// and 6to4 (2002::/16) reach the IPv4 address they carry, so no scope opens
+// such an address when that IPv4 address is in Never or default-denied, and no
+// scope ever opens RFC 8215 local-use NAT64 (64:ff9b:1::/48). Broad scopes
+// (such as 0.0.0.0/0 or ::/0) never implicitly open loopback or local host
+// interface addresses.
 func (p *EgressPolicy) ipInScopeCIDR(addr netip.Addr) bool {
+	if !addr.IsValid() || addr.Zone() != "" {
+		return false
+	}
 	addr = addr.Unmap()
 	if p.inNever(addr) {
 		return false
 	}
-	if nat64WKP.Contains(addr) {
-		b := addr.As16()
-		if v4 := netip.AddrFrom4([4]byte(b[12:])); p.inNever(v4) || needsScopeCIDR(v4) {
+	if v4, ok := managementnet.TranslatedIPv4(addr); ok && addr.Is6() {
+		if p.inNever(v4) || needsScopeCIDR(v4) {
 			return false
 		}
 	}
+	loopback := addr.IsLoopback()
+	localIface := !loopback && isLocalInterface(addr)
 	for _, pfx := range p.CIDRs {
-		if pfx.Contains(addr) {
-			return true
+		if !pfx.Contains(addr) {
+			continue
 		}
+		if loopback && !isExplicitLoopbackScope(pfx) {
+			continue
+		}
+		if localIface && pfx.Bits() < 8 {
+			continue
+		}
+		return true
 	}
 	return false
+}
+
+func isExplicitLoopbackScope(pfx netip.Prefix) bool {
+	pfx = pfx.Masked()
+	if pfx.Addr().Is4() {
+		return ipv4Loopback.Contains(pfx.Addr()) && pfx.Bits() >= ipv4Loopback.Bits()
+	}
+	return pfx == ipv6Loopback
 }
 
 func isDefaultDeniedAddr(addr netip.Addr) bool {
