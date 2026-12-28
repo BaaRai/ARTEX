@@ -391,6 +391,7 @@ function SyncWorkbench({ source, confirmed, sync }: { source: string; confirmed:
           <TableCell onClick={(e) => e.stopPropagation()}>
             <Checkbox
               checked={selected.has(p.id)}
+              aria-label={p.name}
               onCheckedChange={() => dispatch({ type: "selection/toggled", id: p.id })}
             />
           </TableCell>
@@ -409,6 +410,7 @@ function SyncWorkbench({ source, confirmed, sync }: { source: string; confirmed:
         <TableCell onClick={(e) => e.stopPropagation()}>
           <Checkbox
             checked={selected.has(t.name)}
+            aria-label={t.name}
             onCheckedChange={() => dispatch({ type: "selection/toggled", id: t.name })}
           />
         </TableCell>
@@ -449,6 +451,7 @@ function SyncWorkbench({ source, confirmed, sync }: { source: string; confirmed:
             <label key={t.key} htmlFor={`at-${t.key}`} className="flex items-center gap-1.5 text-sm">
               <Checkbox
                 id={`at-${t.key}`}
+                aria-label={t.label}
                 checked={!!assetTypes[t.key]}
                 onCheckedChange={(c) => dispatch({ type: "assetTypeToggled", key: t.key, checked: !!c })}
               />
@@ -459,6 +462,7 @@ function SyncWorkbench({ source, confirmed, sync }: { source: string; confirmed:
             <label htmlFor="create-company" className="flex items-center gap-1.5 text-sm">
               <Checkbox
                 id="create-company"
+                aria-label={t("Create a company per project and write its asset scope")}
                 checked={createCompany}
                 onCheckedChange={(c) => dispatch({ type: "createCompanyChanged", checked: !!c })}
               />
@@ -473,6 +477,7 @@ function SyncWorkbench({ source, confirmed, sync }: { source: string; confirmed:
             <SearchIcon className="absolute top-1/2 start-2 size-4 -translate-y-1/2 text-muted-foreground" />
             <Input
               className="ps-8"
+              aria-label={dimension === "project" ? t("Search project names") : t("Search task names")}
               placeholder={dimension === "project" ? t("Search project names") : t("Search task names")}
               value={search}
               onChange={(e) => dispatch({ type: "searchChanged", search: e.target.value })}
@@ -484,7 +489,14 @@ function SyncWorkbench({ source, confirmed, sync }: { source: string; confirmed:
               }}
             />
           </div>
-          <Button variant="outline" size="sm" onClick={load} disabled={loading}>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={load}
+            disabled={loading}
+            aria-label={t("Refresh")}
+            title={t("Refresh")}
+          >
             <RefreshCwIcon className={loading ? "size-4 animate-spin" : "size-4"} />
           </Button>
           <div className="flex-1" />
@@ -501,7 +513,15 @@ function SyncWorkbench({ source, confirmed, sync }: { source: string; confirmed:
               <TableRow>
                 <TableHead className="w-10">
                   <Checkbox
-                    checked={rows.length > 0 && selected.size === rows.length}
+                    checked={(() => {
+                      const selectedOnPage = rows.filter((r) => selected.has(idOf(r))).length;
+                      return rows.length > 0 && selectedOnPage === rows.length
+                        ? true
+                        : selectedOnPage > 0
+                          ? "indeterminate"
+                          : false;
+                    })()}
+                    aria-label={t("Select all")}
                     onCheckedChange={() => dispatch({ type: "allRowsToggled", ids: rows.map(idOf) })}
                   />
                 </TableHead>

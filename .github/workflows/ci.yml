@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  schedule:
+    # Daily advisory Go-toolchain drift check on main (go-stable only).
+    - cron: '17 4 * * *'
 
 # Supersede older commits of the same PR. Each push and manual run gets its own group.
 concurrency:
@@ -22,13 +25,16 @@ permissions:
 jobs:
   # Which areas a pull request, or a push to main, changes. Each job below runs
   # only for its area; a manual run, and any failure of this job, run every job.
+  # Scheduled runs execute only the advisory go-stable job and skip this job.
   changes:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     permissions:
       contents: read
       pull-requests: read
     outputs:
       go: ${{ steps.filter.outputs.go }}
+      go_mod: ${{ steps.filter.outputs.go_mod }}
       web: ${{ steps.filter.outputs.web }}
       python: ${{ steps.filter.outputs.python }}
       shell: ${{ steps.filter.outputs.shell }}
@@ -54,6 +60,10 @@ jobs:
               - '!scripts/benchmark/**'
               - '!scripts/posture_check*'
               - '!*.md'
+            go_mod:
+              - 'go.mod'
+              - 'go.sum'
+              - '.github/workflows/ci.yml'
             web:
               - 'web/**'
               - 'extension/**'
@@ -88,7 +98,7 @@ jobs:
 
   go-checks:
     needs: changes
-    if: &run-go ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.go != 'false') }}
+    if: &run-go ${{ !cancelled() && github.event_name != 'schedule' && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.go != 'false') }}
     runs-on: ubuntu-latest
     env: &go-env
       ARTEX_PG_DSN: postgres://artex:testpass@localhost:5432/artextest?sslmode=disable
@@ -154,11 +164,21 @@ jobs:
       - name: cross-compile the release targets
         # release.yml builds darwin and windows binaries. A Linux-only build left
         # a Linux-only syscall in a //go:build unix file, which broke the v0.7.1
-        # release after the tag was pushed.
+        # release after the tag was pushed. Run all three targets concurrently on
+        # the 4-vCPU runner and fail if any target fails.
+        shell: bash
         run: |
-          GOOS=darwin  GOARCH=arm64 go build ./...
-          GOOS=darwin  GOARCH=amd64 go build ./...
-          GOOS=windows GOARCH=amd64 go build ./...
+          pids=()
+          GOOS=darwin  GOARCH=arm64 go build ./... & pids+=("$!")
+          GOOS=darwin  GOARCH=amd64 go build ./... & pids+=("$!")
+          GOOS=windows GOARCH=amd64 go build ./... & pids+=("$!")
+          status=0
+          for pid in "${pids[@]}"; do
+            if ! wait "$pid"; then
+              status=1
+            fi
+          done
+          exit "$status"
       - run: go vet ./...
       - name: root permission migration regressions
         # These tests otherwise skip under the ordinary non-root Go test job.
@@ -201,9 +221,9 @@ jobs:
       fail-fast: false
       matrix:
         shard: [server, traffic-db, other]
-    # Each runner gets a fresh local PostgreSQL instance. Packages on the same
-    # runner still run serially so that one suite cannot clear another suite's
-    # data.
+    # Each runner gets a fresh local PostgreSQL instance, and every PG-using
+    # package isolates its own database via db.SuffixTestDatabase (#80), so
+    # packages within a shard can safely run in parallel.
     env: *go-env
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -234,13 +254,29 @@ jobs:
             echo "::error::No Go packages selected for $SHARD"
             exit 1
           fi
-          go test -race -p 1 -timeout 20m "${selected[@]}"
+          case "$SHARD" in
+            server) parallel=1 ;;
+            traffic-db) parallel=2 ;;
+            other) parallel=4 ;;
+            *)
+              echo "::error::Unknown Go test shard: $SHARD"
+              exit 1
+              ;;
+          esac
+          # -race automatically enables -d=checkptr=1 across every package,
+          # which spent ~42% of ./traffic CPU time checking pointer arithmetic
+          # inside third-party C-to-Go transpiled modernc.org/sqlite/lib.
+          # Scoped strictly to that single dependency so 100% of ARTEX's own
+          # packages retain full -race and -d=checkptr=1 coverage.
+          go test -race -p "$parallel" \
+            -gcflags='modernc.org/sqlite/lib=-d=checkptr=0' \
+            -timeout 20m "${selected[@]}"
 
   # Branch protection requires the exact check name "go". Evaluate it even if
   # a dependency fails or is unexpectedly skipped.
   go:
     needs: [changes, go-checks, go-test]
-    if: ${{ always() && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.go != 'false') }}
+    if: ${{ always() && github.event_name != 'schedule' && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.go != 'false') }}
     runs-on: ubuntu-latest
     permissions: {}
     steps:
@@ -263,9 +299,12 @@ jobs:
   # change to this repository, and it must not block an unrelated merge the
   # day it lands. Once the pinned floor is raised, drop continue-on-error and
   # this becomes a required check.
+  #
+  # Runs on main pushes (when Go files change), the daily schedule, manual
+  # workflow_dispatch, and PRs that touch go.mod, go.sum, or this workflow.
   go-stable:
     needs: changes
-    if: *run-go
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (needs.changes.result != 'success' || needs.changes.outputs.go != 'false')) || (github.event_name == 'pull_request' && (needs.changes.result != 'success' || needs.changes.outputs.go_mod == 'true'))) }}
     runs-on: ubuntu-latest
     continue-on-error: true
     env: *go-env
@@ -279,13 +318,14 @@ jobs:
         run: go version
       - run: go build ./...
       - run: go vet ./...
-      # Same -p 1 reason as the pinned job: packages share the one postgres
-      # service, so parallel package runs delete each other's rows.
-      - run: go test -p 1 ./...
+      # Every PG-using package isolates its own database via
+      # db.SuffixTestDatabase (#80), so packages can safely run in parallel;
+      # cap at -p 2 because go-stable runs all packages unsharded on 4 vCPUs.
+      - run: go test -p 2 ./...
 
   govulncheck:
     needs: changes
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.go == 'true') }}
+    if: ${{ !cancelled() && github.event_name != 'schedule' && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.go == 'true') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -299,7 +339,7 @@ jobs:
 
   shell:
     needs: changes
-    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.shell == 'true') }}
+    if: ${{ !cancelled() && github.event_name != 'schedule' && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.shell == 'true') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -334,7 +374,7 @@ jobs:
   # sandbox/kube.go makes. The k3d end-to-end test (e2e-k3d.sh) is run by hand.
   helm:
     needs: changes
-    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.helm == 'true') }}
+    if: ${{ !cancelled() && github.event_name != 'schedule' && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.helm == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -389,7 +429,7 @@ jobs:
   # Dockerfile.jepa installs.
   jepa:
     needs: changes
-    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.jepa == 'true') }}
+    if: ${{ !cancelled() && github.event_name != 'schedule' && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.jepa == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -434,7 +474,7 @@ jobs:
 
   web:
     needs: changes
-    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.web == 'true') }}
+    if: ${{ !cancelled() && github.event_name != 'schedule' && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.web == 'true') }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -482,7 +522,7 @@ jobs:
 
   python:
     needs: changes
-    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.python == 'true') }}
+    if: ${{ !cancelled() && github.event_name != 'schedule' && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.python == 'true') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
