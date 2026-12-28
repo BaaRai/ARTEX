@@ -10,5 +10,6 @@ export function useSyncedText(saved: string, { version = saved, locked = false }
     setText: (text: string) => setState((current) => ({ ...current, text, edited: true })),
     conflict: changed,
     reset,
+    overwrote: (base: string) => setState((current) => ({ ...current, version: base })),
   };
 }

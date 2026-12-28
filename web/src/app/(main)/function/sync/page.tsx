@@ -132,7 +132,13 @@ function DataSourceCard({
   const [apiKey, setApiKey] = React.useState("");
 
   const savedUrl = status?.url ?? "";
-  const { text: url, setText: setUrl, conflict, reset: resetUrl } = useSyncedText(savedUrl, { locked: apiKey !== "" });
+  const {
+    text: url,
+    setText: setUrl,
+    conflict,
+    reset: resetUrl,
+    overwrote,
+  } = useSyncedText(savedUrl, { locked: apiKey !== "" });
   const urlConflict = conflict && savedUrl !== "";
   const keyMissing = urlConflict && !apiKey.trim();
 
@@ -146,8 +152,9 @@ function DataSourceCard({
   });
 
   const saveMutation = useMutation({
-    mutationFn: () => api.ssDatasource({ url: url.trim(), api_key: apiKey.trim() }),
-    onSuccess: (r) => {
+    mutationFn: (_base: string) => api.ssDatasource({ url: url.trim(), api_key: apiKey.trim() }),
+    onSuccess: (r, base) => {
+      overwrote(base);
       toast.success(r.enabled ? t("Data source saved and enabled") : t("Saved (enable conditions not yet met)"));
       setApiKey("");
       onChanged();
@@ -168,7 +175,7 @@ function DataSourceCard({
     if (!ready || keyMissing) return;
     if (!url.trim()) return toast.error(t("Please enter the MCP URL"));
     if (url !== url.trim()) setUrl(url.trim());
-    saveMutation.mutate();
+    saveMutation.mutate(savedUrl);
   };
 
   return (
