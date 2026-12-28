@@ -220,6 +220,10 @@ func (tc *taskContainers) proxyAddrKnown() bool {
 // while a worker or proxy keeps running.
 const cleanupTimeout = 30 * time.Second
 
+// defaultExecDeadlineGrace is added on top of req.TimeoutMS for the HTTP exec
+// start stream and inspect wait (5s SIGKILL grace + slack).
+const defaultExecDeadlineGrace = 12 * time.Second
+
 // cleanupContext detaches from ctx cancellation and applies a fresh bound.
 func cleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	if ctx == nil {
@@ -251,6 +255,15 @@ type DockerBackend struct {
 	// engineKnown/podman record which engine answered /_ping.
 	engineKnown atomic.Bool
 	podman      atomic.Bool
+	// execDeadlineGrace overrides defaultExecDeadlineGrace in unit tests when > 0.
+	execDeadlineGrace time.Duration
+}
+
+func (b *DockerBackend) execGrace() time.Duration {
+	if b.execDeadlineGrace > 0 {
+		return b.execDeadlineGrace
+	}
+	return defaultExecDeadlineGrace
 }
 
 // hostRoot reads one of the host roots hostRootMu guards.
@@ -2628,7 +2641,7 @@ func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req 
 	}
 
 	// Give the HTTP start stream a small buffer over timeout_ms (5s SIGKILL grace + 5s slack).
-	execCtx, cancel := context.WithTimeout(ctx, time.Duration(req.TimeoutMS)*time.Millisecond+12*time.Second)
+	execCtx, cancel := context.WithTimeout(ctx, time.Duration(req.TimeoutMS)*time.Millisecond+b.execGrace())
 	defer cancel()
 	interrupted := func(err error, res ExecResponse) (ExecResponse, error) {
 		// Only our execution deadline is a tool timeout. Check before cleanup,
