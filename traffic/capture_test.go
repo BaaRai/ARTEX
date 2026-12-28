@@ -199,9 +199,9 @@ func TestCaptureChainedConnectionUsesDirectLeg(t *testing.T) {
 		t.Fatalf("direct leg saw %q, want the refused target last", got)
 	}
 
-	// Unmarked: the direct leg is not used.
+	// Unchained panel client: the direct leg is not used.
 	before := len(leg.targets())
-	plainClient := proxyClient(t, tr, proxyURL)
+	plainClient := proxyClient(t, tr, tr.PanelProxyURL())
 	resp, err = plainClient.Get(plain.URL + "/direct")
 	if err != nil {
 		t.Fatal(err)
@@ -469,8 +469,8 @@ func TestAdmitRejectsUnauthenticatedClients(t *testing.T) {
 		}
 	})
 
-	t.Run("strict_auth_rejects_unmarked_and_allows_authenticated_clients", func(t *testing.T) {
-		t.Setenv("ARTEX_RECORDING_PROXY_REQUIRE_AUTH", "1")
+	t.Run("default_auth_rejects_unmarked_and_allows_authenticated_clients", func(t *testing.T) {
+		t.Setenv("ARTEX_RECORDING_PROXY_REQUIRE_AUTH", "")
 		plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			_, _ = io.WriteString(w, "plain-ok "+r.URL.Path)
 		}))
@@ -500,7 +500,7 @@ func TestAdmitRejectsUnauthenticatedClients(t *testing.T) {
 
 		tr, _, proxyURL := startProxy(t)
 		if !tr.RequireAuth() {
-			t.Fatal("ARTEX_RECORDING_PROXY_REQUIRE_AUTH=1 did not enable RequireAuth")
+			t.Fatal("default Open did not enable RequireAuth")
 		}
 		proxyHost := strings.TrimPrefix(proxyURL, "http://")
 
@@ -534,7 +534,8 @@ func TestAdmitRejectsUnauthenticatedClients(t *testing.T) {
 			t.Fatalf("unmarked plain HTTP status = %d, want 407", resp.StatusCode)
 		}
 
-		// (b) Unmarked CONNECT to TLS target and raw TCP echo server return 407 without dialing echo.
+		// (b) Unmarked CONNECT to TLS target and raw TCP echo server return 407
+		// without dialing echo and before CONNECT tunnel slot acquisition.
 		tlsAddr := strings.TrimPrefix(secure.URL, "https://")
 		if st := rawStatus(http.MethodConnect, fmt.Sprintf("CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", tlsAddr, tlsAddr)); st != http.StatusProxyAuthRequired {
 			t.Fatalf("unmarked TLS CONNECT status = %d, want 407", st)
@@ -545,6 +546,22 @@ func TestAdmitRejectsUnauthenticatedClients(t *testing.T) {
 		}
 		if hits := echoHits.Load(); hits != 0 {
 			t.Fatalf("unmarked CONNECT dialed echo server %d time(s), want 0", hits)
+		}
+		// Even with all tunnel slots saturated, unauthenticated CONNECT gets 407 (not 503).
+		var fill []func()
+		for range maxClientTunnels {
+			release, ok := tr.tunnels.Acquire(maxClientTunnels)
+			if !ok {
+				t.Fatal("failed to saturate tunnel slots")
+			}
+			fill = append(fill, release)
+		}
+		stFull := rawStatus(http.MethodConnect, fmt.Sprintf("CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", echoAddr, echoAddr))
+		for _, release := range fill {
+			release()
+		}
+		if stFull != http.StatusProxyAuthRequired {
+			t.Fatalf("unmarked CONNECT with full tunnel table = %d, want 407 before tunnel slot acquisition", stFull)
 		}
 
 		// (c) Arbitrary Basic credentials, forged panel credentials, and legacy unsigned pace marker return 407.
@@ -581,9 +598,14 @@ func TestAdmitRejectsUnauthenticatedClients(t *testing.T) {
 			r.Body.Close()
 		}
 
-		// 3. TaskProxyURL (unpaced & paced)
+		// 3. TaskProxyURL (unpaced & paced), including upgrading from PanelProxyURL
 		for _, paced := range []bool{false, true} {
-			tc := proxyClient(t, tr, tr.TaskProxyURL(proxyURL, "42", paced))
+			fromBare := tr.TaskProxyURL(proxyURL, "42", paced)
+			fromPanel := tr.TaskProxyURL(tr.PanelProxyURL(), "42", paced)
+			if fromPanel != fromBare {
+				t.Fatalf("TaskProxyURL(PanelProxyURL, paced=%v) = %q, want %q", paced, fromPanel, fromBare)
+			}
+			tc := proxyClient(t, tr, fromBare)
 			tc.Transport.(*http.Transport).DisableKeepAlives = true
 			if r, gerr := tc.Get(plain.URL + "/task"); gerr != nil || r.StatusCode != 200 {
 				t.Fatalf("TaskProxyURL(paced=%v) failed: resp=%v err=%v", paced, r, gerr)
@@ -591,11 +613,18 @@ func TestAdmitRejectsUnauthenticatedClients(t *testing.T) {
 				r.Body.Close()
 			}
 		}
+		if thirdParty := "http://user:pass@127.0.0.1:8788"; tr.TaskProxyURL(thirdParty, "42", false) != thirdParty {
+			t.Fatalf("TaskProxyURL modified third-party credentials")
+		}
 
-		// 4. BashCallProxyURL
+		// 4. BashCallProxyURL (including upgrading from PanelProxyURL)
 		call := tr.BashLoopGuard().BeginBashCall("42", func() {})
 		defer call.Finish()
-		bc := proxyClient(t, tr, tr.BashCallProxyURL(proxyURL, "42", call.Token()))
+		bashFromBare := tr.BashCallProxyURL(proxyURL, "42", call.Token())
+		if bashFromPanel := tr.BashCallProxyURL(tr.PanelProxyURL(), "42", call.Token()); bashFromPanel != bashFromBare {
+			t.Fatalf("BashCallProxyURL(PanelProxyURL) = %q, want %q", bashFromPanel, bashFromBare)
+		}
+		bc := proxyClient(t, tr, bashFromBare)
 		bc.Transport.(*http.Transport).DisableKeepAlives = true
 		if r, gerr := bc.Get(plain.URL + "/bash"); gerr != nil || r.StatusCode != 200 {
 			t.Fatalf("BashCallProxyURL failed: resp=%v err=%v", r, gerr)
@@ -616,6 +645,64 @@ func TestAdmitRejectsUnauthenticatedClients(t *testing.T) {
 		res, err := tr.Replay(t.Context(), ReplayRequest{Method: http.MethodGet, URL: plain.URL + "/replay"})
 		if err != nil || res.Status != 200 {
 			t.Fatalf("Replay failed under RequireAuth: status=%d err=%v", res.Status, err)
+		}
+	})
+
+	t.Run("explicit_opt_out_env_allows_unmarked_loopback_only", func(t *testing.T) {
+		for _, tc := range []struct {
+			env  string
+			want bool
+		}{
+			{"", true},
+			{"1", true},
+			{"true", true},
+			{"unexpected", true},
+			{"0", false},
+			{"false", false},
+			{" FALSE ", false},
+			{"off", false},
+			{"no", false},
+		} {
+			t.Setenv("ARTEX_RECORDING_PROXY_REQUIRE_AUTH", tc.env)
+			if got := recordingProxyRequireAuthDefault(); got != tc.want {
+				t.Errorf("recordingProxyRequireAuthDefault(%q) = %v, want %v", tc.env, got, tc.want)
+			}
+		}
+
+		t.Setenv("ARTEX_RECORDING_PROXY_REQUIRE_AUTH", "0")
+		plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.WriteString(w, "optout-ok")
+		}))
+		defer plain.Close()
+
+		tr, _, proxyURL := startProxy(t)
+		if tr.RequireAuth() {
+			t.Fatal("ARTEX_RECORDING_PROXY_REQUIRE_AUTH=0 kept RequireAuth enabled")
+		}
+
+		unmarked := proxyClient(t, tr, proxyURL)
+		unmarked.Transport.(*http.Transport).DisableKeepAlives = true
+		resp, err := unmarked.Get(plain.URL + "/unmarked")
+		if err != nil {
+			t.Fatalf("opt-out unmarked GET error: %v", err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("opt-out unmarked GET status = %d, want 200", resp.StatusCode)
+		}
+
+		// Unknown/forged credentials are still rejected even with opt-out.
+		u, _ := url.Parse(proxyURL)
+		u.User = url.UserPassword("attacker", "secret")
+		badClient := proxyClient(t, tr, u.String())
+		badClient.Transport.(*http.Transport).DisableKeepAlives = true
+		badResp, err := badClient.Get(plain.URL + "/bad")
+		if err != nil {
+			t.Fatalf("opt-out arbitrary creds error: %v", err)
+		}
+		badResp.Body.Close()
+		if badResp.StatusCode != http.StatusProxyAuthRequired {
+			t.Fatalf("opt-out arbitrary creds status = %d, want 407", badResp.StatusCode)
 		}
 	})
 }

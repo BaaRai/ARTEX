@@ -737,6 +737,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 			// made by the task egress policy.
 			agent.SetSandboxRecordingProxy(tr.ProxyAddr(), tr.PinUpstream)
 			agent.SetRecordingProxyTaskURL(tr.TaskProxyURL)
+			agent.SetRecordingProxyPanelURL(tr.PanelProxyURL)
 			go func() {
 				log.Printf("[traffic] recording proxy on %s (set HTTP_PROXY=%s + trust _ca CA)", proxyAddr, tr.ProxyAddr())
 				if err := tr.Start(); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -776,7 +777,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	if v, ok, _ := pg.GetSetting(settingWebSearchProxy); ok {
 		m.webSearchProxy = v
 	}
-	m.enrich = enrich.New(m.assets, m.ProxyAddr, 4)
+	m.enrich = enrich.New(m.assets, m.PanelProxyAddr, 4)
 	// Panel-side asset probes are agent-triggered: while the sandbox is required,
 	// they leave through the task's sandbox egress policy, as WebFetch and custom
 	// HTTP tools do, instead of the recording proxy that has no destination check.
@@ -1193,6 +1194,20 @@ func (m *Manager) ProxyAddr() string {
 	return m.globalProxy
 }
 
+// PanelProxyAddr returns the proxy URL for internal loopback panel callers
+// (such as asset enrichment and standalone chat agents): the authenticated
+// recording proxy URL while capture is on, otherwise the configured global
+// egress proxy (or ""). Never persist or return this URL in API responses or
+// prompts because it carries internal loopback authentication credentials.
+func (m *Manager) PanelProxyAddr() string {
+	if m.traffic != nil && m.TrafficEnabled() {
+		return m.traffic.PanelProxyURL()
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.globalProxy
+}
+
 // toolUsesProxy reports whether a custom tool's own configuration sends its
 // traffic through a proxy. That call cannot enforce an approved IP, so the
 // target gate treats its pins as name-only. A recording-proxy tool is also
@@ -1378,6 +1393,9 @@ func (m *Manager) Close() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.traffic != nil {
+		if agent.SandboxProxyHop(m.traffic.ProxyAddr()) != "" {
+			agent.SetSandboxRecordingProxy("", nil)
+		}
 		m.traffic.Close()
 	}
 	return m.pg.Close()
