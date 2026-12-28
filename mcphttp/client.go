@@ -41,6 +41,9 @@ const mcpMaxRPCBytes = 8 << 20
 // mcpMaxToolPages is the most tools/list pages the client requests.
 const mcpMaxToolPages = 100
 
+// mcpDefaultTimeout bounds a request when the server has no timeout of its own.
+const mcpDefaultTimeout = 120 * time.Second
+
 // mcpCloseTimeout bounds the best-effort session DELETE in Close. It is a
 // variable so tests can shrink it.
 var mcpCloseTimeout = 5 * time.Second
@@ -202,7 +205,7 @@ func New(ctx context.Context, server, url string, headers map[string]string, ins
 	if err != nil {
 		return nil, err
 	}
-	timeout := 120 * time.Second
+	timeout := mcpDefaultTimeout
 	if timeoutSeconds > 0 {
 		timeout = time.Duration(timeoutSeconds) * time.Second
 	}
@@ -442,6 +445,13 @@ func (c *Client) Tools(ctx context.Context) ([]actool.CoreTool, error) {
 	params := map[string]any{}
 	names, cursors := map[string]bool{}, map[string]bool{}
 	size := 0
+	// One time limit for all pages, or a slow server could multiply it.
+	timeout := mcpDefaultTimeout
+	if c.http.Timeout > 0 {
+		timeout = c.http.Timeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	for range mcpMaxToolPages {
 		raw, err := c.call(ctx, "tools/list", params)
 		if err != nil {

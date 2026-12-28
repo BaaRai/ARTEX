@@ -3,15 +3,18 @@ package mcphttp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // listTools runs Tools against a server that answers tools/list with page(cursor)
 // and returns the tool names, joined.
-func listTools(t *testing.T, page func(cursor string) string) (string, error) {
+func listTools(t *testing.T, page func(cursor string) string, timeout ...time.Duration) (string, error) {
 	t.Helper()
 	srv := newLocalMCPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -36,6 +39,9 @@ func listTools(t *testing.T, page func(cursor string) string) (string, error) {
 	c, err := New(context.Background(), "s", srv.URL, nil, false, 5)
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, d := range timeout {
+		c.http.Timeout = d
 	}
 	tools, err := c.Tools(context.Background())
 	var names []string
@@ -64,18 +70,33 @@ func TestToolsStopsOnEndlessPages(t *testing.T) {
 		t.Errorf("server that ignores the cursor: tools %q, err %v; want a", got, err)
 	}
 	n := 0
-	if _, err = listTools(t, func(string) string {
+	got, err = listTools(t, func(string) string {
 		n++
 		return fmt.Sprintf(`{"tools":[{"name":"t%d"}],"nextCursor":"c%d"}`, n, n)
-	}); err == nil || n != mcpMaxToolPages {
-		t.Errorf("endless new cursors: err %v after %d pages, want an error after %d", err, n, mcpMaxToolPages)
+	})
+	if err == nil || got != "" || n != mcpMaxToolPages {
+		t.Errorf("endless new cursors: tools %q, err %v after %d pages, want only an error after %d", got, err, n, mcpMaxToolPages)
 	}
 	n = 0
 	big := strings.Repeat("x", mcpMaxRPCBytes/2)
-	if _, err = listTools(t, func(string) string {
+	got, err = listTools(t, func(string) string {
 		n++
 		return fmt.Sprintf(`{"tools":[{"name":"t%d","description":%q}],"nextCursor":"c%d"}`, n, big, n)
-	}); err == nil || n != 2 {
-		t.Errorf("large pages: err %v after %d pages, want an error after 2", err, n)
+	})
+	if err == nil || got != "" || n != 2 {
+		t.Errorf("large pages: tools %q, err %v after %d pages, want only an error after 2", got, err, n)
+	}
+}
+
+// Each page is fast enough, but all of them share the time limit of one request.
+func TestToolsPagesShareOneTimeLimit(t *testing.T) {
+	var n atomic.Int32
+	got, err := listTools(t, func(string) string {
+		time.Sleep(50 * time.Millisecond)
+		i := n.Add(1)
+		return fmt.Sprintf(`{"tools":[{"name":"t%d"}],"nextCursor":"c%d"}`, i, i)
+	}, 500*time.Millisecond)
+	if !errors.Is(err, context.DeadlineExceeded) || got != "" || n.Load() >= mcpMaxToolPages {
+		t.Errorf("tools %q, err %v after %d pages, want a timeout before %d", got, err, n.Load(), mcpMaxToolPages)
 	}
 }
