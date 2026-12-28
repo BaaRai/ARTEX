@@ -538,8 +538,9 @@ function RiskThresholdCard() {
             </p>
           </div>
           <div className="flex shrink-0 items-end gap-2">
-            <Field label={t("Minimum risk score (0-100)")}>
+            <Field label={t("Minimum risk score (0-100)")} htmlFor="risk-threshold-input">
               <Input
+                id="risk-threshold-input"
                 type="number"
                 min={0}
                 max={100}
