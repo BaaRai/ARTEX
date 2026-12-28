@@ -16,6 +16,33 @@ The recording toggle applies when each call starts. Turning it off leaves
 existing rows in place, and calls already in flight can still finish recording.
 For context telemetry details, see [LLM context size telemetry](context-telemetry.md).
 
+### Recording privacy mode
+
+Set `ARTEX_LLM_RECORD_PRIVACY=1` in the ARTEX server environment (or `.env`
+for the supplied Compose deployment) and restart the server to enable this
+optional mode. It applies to newly started calls when **Recording** is on;
+the existing recording toggle remains off by default.
+
+- The normalized request and response retain message and tool identities,
+  non-secret content, status and usage. Explicit structured credential fields
+  are masked, including JSON-encoded objects inside message text. Known
+  credentials from the same record are also masked in textual echoes; short
+  values are matched only when an entire text value equals the credential.
+- Raw provider request/response bodies and provider error details are omitted
+  in this mode. Fragmented streaming content and opaque error bodies cannot be
+  reliably scrubbed. The response retains captured HTTP attempt status codes,
+  byte counts, truncation and attempt-limit markers, and both normalized bodies identify the
+  `structured-credentials` privacy mode. These records are not raw wire copies.
+- This is a structured-field protection, not a guarantee of de-identification
+  of arbitrary free text. Unknown secrets in free text or malformed structured content, and earlier records,
+  are outside its coverage. Activity, transcripts, diagnostic logs and OpenTelemetry are
+  separate stores, unaffected by this setting.
+
+When the environment setting is off or unset, enabled LLM recording retains
+its existing full-debug behavior. No provider request, reply, or live tool
+execution is changed by the recording privacy mode.
+
+
 ## Transcripts, activity, diagnostics, and trace exports
 
 - Task and chat transcripts live under `<data-dir>/transcripts`. They can

@@ -266,6 +266,7 @@ type recordedCall struct {
 	r              *Recorder
 	req            llm.CompletionRequest
 	recordBodies   bool
+	privateRecord  bool
 	collectContext bool
 	start          time.Time
 	session        string
@@ -313,6 +314,7 @@ func (r *Recorder) beginCall(ctx context.Context, req llm.CompletionRequest) (co
 	// (tool schemas are dropped, tool_use blocks never reach this layer, and the
 	// SSE framing is already decoded). See capture.go.
 	if c.recordBodies {
+		c.privateRecord = privacyRecordingEnabled()
 		c.reqBody = r.serializeRequest(req)
 		ctx, c.capt = NewCapture(ctx)
 	}
@@ -332,7 +334,7 @@ func (c *recordedCall) finish(ctx context.Context, usage llm.Usage, stopReason, 
 	}
 	// Heavy trace row — only when body recording is on.
 	if c.recordBodies {
-		c.r.record(c.req, c.session, c.taskID, c.worker, c.reqBody, c.capt, c.start, text, thinking, usage, stopReason, err)
+		c.r.record(c.req, c.session, c.taskID, c.worker, c.reqBody, c.capt, c.privateRecord, c.start, text, thinking, usage, stopReason, err)
 	}
 }
 
@@ -385,7 +387,7 @@ func (r *Recorder) recordUsage(ctx context.Context, taskID string, expID int64, 
 // record persists one LLM call to PostgreSQL before the provider stream returns.
 // Keeping the write inside the owning task operation means task deletion can
 // drain calls and then remove records without a late async insert recreating one.
-func (r *Recorder) record(req llm.CompletionRequest, session, taskID, worker, reqBody string, capt *Capture, start time.Time, text, thinking string, usage llm.Usage, stopReason string, streamErr error) {
+func (r *Recorder) record(req llm.CompletionRequest, session, taskID, worker, reqBody string, capt *Capture, privateRecord bool, start time.Time, text, thinking string, usage llm.Usage, stopReason string, streamErr error) {
 	latency := int(time.Since(start).Milliseconds())
 	status := "ok"
 	errMsg := ""
@@ -431,11 +433,13 @@ func (r *Recorder) record(req llm.CompletionRequest, session, taskID, worker, re
 		Error:        errMsg,
 		RequestBody:  reqBody,
 		ResponseBody: string(respBody),
-		// Raw wire bodies; empty when the transport did not fill the Capture
-		// (e.g. a provider dialing through a client without the capture hook, or
-		// a call that failed before any HTTP request went out).
-		RawRequest:  capt.RawRequest(),
-		RawResponse: capt.RawResponse(),
+	}
+	if privateRecord {
+		projectPrivateRecord(rec, capt)
+	} else {
+		// Empty when the transport did not fill the capture.
+		rec.RawRequest = capt.RawRequest()
+		rec.RawResponse = capt.RawResponse()
 	}
 
 	if err := r.pg.InsertLLMRecord(rec); err != nil {

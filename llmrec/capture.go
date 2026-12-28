@@ -154,6 +154,37 @@ func (c *Capture) Attempts() []Attempt {
 	return out
 }
 
+// privacyWireSummary contains no request or response content. Byte counts are
+// captured sizes, which can be partial when a capture limit was reached.
+type privacyWireSummary struct {
+	RequestBytes        int                     `json:"request_bytes"`
+	AttemptLimitReached bool                    `json:"attempt_limit_reached"`
+	Attempts            []privacyAttemptSummary `json:"attempts"`
+}
+
+type privacyAttemptSummary struct {
+	Status        int  `json:"status"`
+	CapturedBytes int  `json:"captured_bytes"`
+	Truncated     bool `json:"truncated"`
+}
+
+func (c *Capture) privacySummary() privacyWireSummary {
+	out := privacyWireSummary{Attempts: []privacyAttemptSummary{}}
+	if c == nil {
+		return out
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out.RequestBytes = len(c.request)
+	out.AttemptLimitReached = len(c.attempts) == maxCaptureAttempts
+	for _, attempt := range c.attempts {
+		out.Attempts = append(out.Attempts, privacyAttemptSummary{
+			Status: attempt.status, CapturedBytes: attempt.body.Len(), Truncated: attempt.full,
+		})
+	}
+	return out
+}
+
 // teeBody mirrors reads into a Capture attempt, guarded by the Capture's mutex
 // so a snapshot taken mid-stream never races the writer.
 type teeBody struct {
