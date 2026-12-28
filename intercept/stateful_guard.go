@@ -1450,7 +1450,7 @@ func shellUseSummary(segments []hostTextSegment, uses []shellVarUse, dropped []b
 // a mutating HTTP request. Method/body CLI flags are only applied to HTTP client
 // programs; script interpreters are checked for mutating HTTP API calls and
 // embedded HTTP client invocations inside script payload arguments only.
-func commandMatchesMutatingHTTP(prog string, rest []callWord, shallow string, stmt *syntax.Stmt, depth int) bool {
+func commandMatchesMutatingHTTP(prog string, rest []callWord, shallow string, stmt *syntax.Stmt, depth int, budget *runnerExpansionBudget) bool {
 	p := strings.ToLower(strings.TrimSpace(prog))
 	if p == "" {
 		return textMatchesMutatingHTTP(shallow)
@@ -1506,7 +1506,7 @@ func commandMatchesMutatingHTTP(prog string, rest []callWord, shallow string, st
 	}
 	if isScriptInterpreter(p) {
 		for _, payload := range extractScriptPayloads(p, rest, stmt) {
-			if scriptPayloadMatchesMutatingHTTP(p, payload, depth) {
+			if scriptPayloadMatchesMutatingHTTP(p, payload, depth, budget) {
 				return true
 			}
 		}
@@ -1521,39 +1521,61 @@ func commandMatchesMutatingHTTP(prog string, rest []callWord, shallow string, st
 			shallow = renderStmtSubst(stmt, substPlaceholder)
 		}
 	}
-	return mutatingThroughExecWrapper(shallow)
+	return mutatingThroughExecWrapper(shallow, budget)
 }
 
 // readingMutatesHTTP reports whether one reading of a statement behind a wrapper
 // sends a mutating request, itself or through adb shell, sh -c or eval.
-func readingMutatesHTTP(r wrappedCommand, shallow string, stmt *syntax.Stmt, depth int) bool {
+func readingMutatesHTTP(r wrappedCommand, shallow string, stmt *syntax.Stmt, depth int, budget *runnerExpansionBudget) bool {
 	if r.prog == "adb" {
 		isShell, remote := adbShellRemoteWords(r.rest)
 		if !isShell {
 			return false
 		}
-		_, mutating, _ := adbShellHTTPAction(remote, depth+1)
+		_, mutating, _ := adbShellHTTPAction(remote, depth+1, budget)
 		return mutating
 	}
-	payload, ok := extractShellDashCPayload(r.prog, r.rest)
+	payload, payloadIdx, ok := extractShellDashCParts(r.prog, r.rest)
+	if ok && r.runnerShell {
+		// Only the effective runner payload counts, with the shell
+		// arguments it references: an overridden command option in
+		// the original words is not part of this reading.
+		payload = shellPayloadWithArgs(payload, r.rest[payloadIdx+1:])
+	}
 	if !ok {
 		payload, ok = extractEvalPayload(r.prog, r.rest)
 	}
 	if ok {
-		if _, mutating, _, parsed, _, _ := classifyShellCommand(payload, depth+1); parsed {
-			return mutating
+		payloadDepth := depth + 1
+		if r.runnerShell {
+			payloadDepth = depth
+			done, entered := budget.enter()
+			if !entered {
+				// The runner nesting bound is reached, so the
+				// payload stays unclassified. That is not a
+				// read-only verdict: a text pattern miss
+				// would miss an HTTPie body item, so the
+				// reading counts as a possible mutation.
+				return true
+			}
+			defer done()
 		}
-		return textMatchesMutatingHTTP(payload)
+		if _, mutating, _, parsed, incomplete, _, _ := classifyShellCommandWithBudget(payload, payloadDepth, budget); parsed {
+			return mutating || incomplete
+		}
+		// A nonempty payload that did not classify is not a
+		// read-only verdict either, for the same reason.
+		return strings.TrimSpace(payload) != ""
 	}
-	return commandMatchesMutatingHTTP(r.prog, r.rest, shallow, stmt, depth)
+	return commandMatchesMutatingHTTP(r.prog, r.rest, shallow, stmt, depth, budget)
 }
 
 // clientMutatesHTTP reports whether words, a command line found in a script,
 // may run an HTTP client that sends a mutating request.
-func clientMutatesHTTP(words []callWord, text string, depth int) bool {
+func clientMutatesHTTP(words []callWord, text string, depth int, budget *runnerExpansionBudget) bool {
 	readings, incomplete := unwrapReadings(words)
 	return incomplete || slices.ContainsFunc(readings, func(r wrappedCommand) bool {
-		return httpClientProgs[strings.ToLower(r.prog)] && commandMatchesMutatingHTTP(r.prog, r.rest, text, nil, depth)
+		return httpClientProgs[strings.ToLower(r.prog)] && commandMatchesMutatingHTTP(r.prog, r.rest, text, nil, depth, budget)
 	})
 }
 
@@ -1764,9 +1786,10 @@ func extractScriptLiterals(s string) []scriptLiteralSpan {
 }
 
 // isCommandWrapperName reports whether prog runs the rest of its own argv as a
-// command, so unwrapReadings can step past it. The runners in wrapperSpecs
-// that take the command as text (su, runuser and script, with -c) or after
-// their own template syntax (parallel, see parallelChild) are not among them.
+// command, so unwrapReadings can step past it. The runners that take the
+// command as text (su, runuser, script and sg, and watch without -x) are
+// stepped past by runnerCommandReadings instead, and parallel keeps its
+// child after its own template syntax (see parallelChild).
 func isCommandWrapperName(prog string) bool {
 	switch prog {
 	case "time", "busybox":
@@ -1778,7 +1801,7 @@ func isCommandWrapperName(prog string) bool {
 	return ok
 }
 
-func scriptPayloadMatchesMutatingHTTP(prog, payload string, depth int) bool {
+func scriptPayloadMatchesMutatingHTTP(prog, payload string, depth int, budget *runnerExpansionBudget) bool {
 	if mutatingScriptCallRe.MatchString(payload) || oneLinerNamesMutatingCall(payload) || scriptPositionalMethodMutating(payload) || curlShortBodyRe.MatchString(payload) || configFileTextMutating(payload) {
 		return true
 	}
@@ -1786,7 +1809,7 @@ func scriptPayloadMatchesMutatingHTTP(prog, payload string, depth int) bool {
 		return false
 	}
 	if prog == "pwsh" || prog == "powershell" {
-		if _, subMut, _, subOK, _, _ := classifyShellCommand(payload, depth+1); subOK && subMut {
+		if _, subMut, _, subOK, subIncomplete, _, _ := classifyShellCommandWithBudget(payload, depth+1, budget); subOK && (subMut || subIncomplete) {
 			return true
 		}
 	}
@@ -1796,8 +1819,8 @@ func scriptPayloadMatchesMutatingHTTP(prog, payload string, depth int) bool {
 		if lit == "" {
 			continue
 		}
-		if _, subMut, _, subOK, _, _ := classifyShellCommand(lit, depth+1); subOK {
-			if subMut {
+		if _, subMut, _, subOK, subIncomplete, _, _ := classifyShellCommandWithBudget(lit, depth+1, budget); subOK {
+			if subMut || subIncomplete {
 				return true
 			}
 			continue
@@ -1809,7 +1832,7 @@ func scriptPayloadMatchesMutatingHTTP(prog, payload string, depth int) bool {
 			for i, f := range fields {
 				words[i] = callWord{Value: f, Literal: true, AssignLike: hasAssignPrefix(f)}
 			}
-			if clientMutatesHTTP(words, lit, depth+1) {
+			if clientMutatesHTTP(words, lit, depth+1, budget) {
 				return true
 			}
 		}
@@ -1842,7 +1865,7 @@ func scriptPayloadMatchesMutatingHTTP(prog, payload string, depth int) bool {
 		if len(group) < 2 {
 			continue
 		}
-		if clientMutatesHTTP(group, strings.Join(rawParts, " "), depth+1) {
+		if clientMutatesHTTP(group, strings.Join(rawParts, " "), depth+1, budget) {
 			return true
 		}
 	}
@@ -1911,6 +1934,51 @@ func extractShellCommandText(toolName string, input json.RawMessage, renderedTex
 type wrappedCommand struct {
 	prog           string
 	rest, wrappers []callWord
+	// runnerShell reports that prog is the sh a runner reading supplied
+	// for its command text, not a shell the source wrote. Its payload
+	// is part of the same statement, so classifying it spends no
+	// nesting depth: a watch at the depth boundary still reads as the
+	// command it runs, where the synthetic sh spent the last level
+	// and the payload was left unclassified.
+	runnerShell bool
+}
+
+// maxRunnerExpansions bounds how deeply runner command lines nest
+// inside one another during one classification. A runner payload
+// spends no shell nesting depth, so without a separate bound a long
+// watch chain reparses the remaining command at every level and the
+// work grows quadratically in its length. The bound is on nesting,
+// not on the number of runner statements: a statement returns its
+// expansion when its payload is classified, so runner statements
+// side by side each expand on their own and only a chain nested
+// past the bound is left unclassified. That remainder is incomplete
+// classification, carried separately from a confirmed read: it
+// needs a baseline and a lease like a possible mutation, and it
+// records no baseline evidence.
+const maxRunnerExpansions = 8
+
+type runnerExpansionBudget struct {
+	left int
+}
+
+func newRunnerExpansionBudget() *runnerExpansionBudget {
+	return &runnerExpansionBudget{left: maxRunnerExpansions}
+}
+
+// enter takes one level of runner nesting for the classification of
+// one payload. The returned function gives it back and must run
+// when that classification returns, so sibling statements are not
+// charged for it. ok is false when the nesting bound is already
+// reached and the payload stays unclassified.
+func (b *runnerExpansionBudget) enter() (done func(), ok bool) {
+	if b == nil {
+		return func() {}, true
+	}
+	if b.left <= 0 {
+		return nil, false
+	}
+	b.left--
+	return func() { b.left++ }, true
 }
 
 // unwrapReadings returns every command the words may run. There is more than one
@@ -1934,8 +2002,16 @@ func unwrapReadings(words []callWord) (readings []wrappedCommand, incomplete boo
 // unwrapWrapperWords returns the first reading of words, and the command lines
 // the other readings start from. truncated reports that more were left out.
 func unwrapWrapperWords(words []callWord) (cmd wrappedCommand, others [][]callWord, truncated bool) {
-	all := words
-	defer func() { cmd.wrappers = all[:len(all)-len(words)] }()
+	// wrappers is tracked separately from words: a direct runner
+	// reading is an unchanged suffix of the words, so advancing
+	// through a long runner chain copies nothing, and the stripped
+	// runner words do not become wrappers. An ordinary wrapper
+	// contributes the words it strips, once each.
+	var wrappers []callWord
+	defer func() {
+		cmd.wrappers = wrappers
+		cmd.runnerShell = len(words) > 0 && words[0].runnerShell
+	}()
 	for len(words) > 0 {
 		if !words[0].Literal {
 			if words[0].word != nil && len(words[0].word.Parts) == 1 {
@@ -1951,6 +2027,15 @@ func unwrapWrapperWords(words []callWord) (cmd wrappedCommand, others [][]callWo
 		}
 		prog := path.Base(words[0].Value)
 		rest := words[1:]
+		if next, more, ok := runnerCommandReadings(prog, rest); ok {
+			// The runner takes its command as text, or watch joins its
+			// arguments into one, so the reading is the shell command
+			// line it runs, in the shape the sh -c handling expects.
+			truncated = truncated || more
+			words = next[0]
+			others = append(others, next[1:]...)
+			continue
+		}
 		if !isCommandWrapperName(prog) {
 			return wrappedCommand{prog: prog, rest: rest}, others, truncated
 		}
@@ -1964,17 +2049,18 @@ func unwrapWrapperWords(words []callWord) (cmd wrappedCommand, others [][]callWo
 				}
 				i++
 			}
+			wrappers = append(wrappers, words[:len(words)-len(rest[i:])]...)
 			words = rest[i:]
 			continue
 		case "busybox":
 			if len(rest) == 0 || (rest[0].Literal && strings.HasPrefix(rest[0].Value, "-")) {
 				return wrappedCommand{prog: prog, rest: rest}, others, truncated
 			}
+			wrappers = append(wrappers, words[0])
 			words = rest
 			continue
 		case "env":
 			if split, ok := envSplitStringWords(rest); ok {
-				all = slices.Concat(all[:len(all)-len(words)], split)
 				words = split
 				continue
 			}
@@ -1984,10 +2070,303 @@ func unwrapWrapperWords(words []callWord) (cmd wrappedCommand, others [][]callWo
 		if len(candidates) == 0 {
 			return wrappedCommand{prog: prog, rest: rest}, others, truncated
 		}
+		wrappers = append(wrappers, words[:len(words)-len(candidates[0])]...)
 		words = candidates[0]
 		others = append(others, candidates[1:]...)
 	}
 	return wrappedCommand{}, others, truncated
+}
+
+// runnerCommandReadings returns the command lines a runner that takes its
+// command as text may run: su, runuser and script with -c or --command, sg
+// with its command after the group name, and watch without -x, which joins
+// its remaining arguments with spaces and runs them through sh -c, so a
+// quoted or compound command is one shell command line rather than an argv.
+// runuser -u USER without -c runs its command directly, as a wrapper. The
+// argv deny and ask rules already unwrap all of these (runnerMatchesArgv,
+// sgMatchesArgv and the watch case in callMatchesArgv); without the same
+// step here a mutating request behind one was classified read-only. ok is
+// false when the runner runs no fixed command: an interactive su, a script
+// typescript with no -c, or a command built at run time.
+func runnerCommandReadings(prog string, rest []callWord) (next [][]callWord, truncated, ok bool) {
+	switch prog {
+	case "su", "runuser", "script":
+		payload, shellArgs, direct, found, hasUser, blocked := runnerCommandPayload(prog, rest)
+		if found {
+			next = [][]callWord{shellCommandWords(payload, shellArgs...)}
+			if len(direct) > 0 {
+				next = append(next, direct)
+			}
+			return next, false, true
+		}
+		if len(direct) > 0 {
+			return [][]callWord{direct}, false, true
+		}
+		if prog == "runuser" && hasUser && !blocked {
+			candidates, more := stripOneWrapperCandidates(prog, rest)
+			candidates = slices.DeleteFunc(candidates, func(c []callWord) bool { return len(c) == 0 })
+			if len(candidates) > 0 {
+				return candidates, more, true
+			}
+		}
+	case "sg":
+		if payload, found := sgCommandPayload(rest); found {
+			return [][]callWord{shellCommandWords(payload)}, false, true
+		}
+	case "watch":
+		candidates, more := wrappedCandidates(prog, rest)
+		for _, candidate := range candidates {
+			if len(candidate) == 0 {
+				continue
+			}
+			if watchUsesExec(rest[:len(rest)-len(candidate)]) {
+				next = append(next, candidate)
+				continue
+			}
+			payload, _ := evalPayload(candidate)
+			next = append(next, shellCommandWords(payload))
+		}
+		if len(next) > 0 {
+			return next, more, true
+		}
+	}
+	return nil, false, false
+}
+
+// shellCommandWords is the word slice for sh -c payload, the shape
+// extractShellDashCParts reads. Args are the positional arguments the
+// runner passes to the shell after the payload, kept alongside it so a
+// target the payload reads as $1 is collected like a direct sh -c one.
+func shellCommandWords(payload string, args ...callWord) []callWord {
+	words := []callWord{
+		{Value: "sh", Literal: true, runnerShell: true},
+		{Value: "-c", Literal: true},
+		{Value: payload, Literal: true},
+	}
+	return append(words, args...)
+}
+
+// runnerCommandPayload finds the effective -c or --command command line
+// of a su, runuser or script invocation, with the positional arguments
+// the shell receives after it. The option may follow the user name, and
+// a repeated command option replaces the earlier one, so every word is
+// scanned and the last command line wins, in separated, attached and
+// long forms alike. A value-taking option consumes its value, so a
+// shell or timing file named like the flag is not read as one. The
+// positional words are the user name and then the shell arguments, in
+// order wherever the options sit among them; script's positional word
+// is its typescript file, not a shell argument. A -- ends the runner
+// options: runuser then runs the rest directly and script reads it as
+// the typescript, while su still passes the words after the user name
+// to the shell, where a leading -c is the shell command, alone or in
+// a flag bundle such as -lc. hasUser reports a runuser user option,
+// which is what lets runuser run a command directly instead. direct
+// is that direct reading when a command word follows the user option
+// and a command option follows the command word: with non-permuting
+// option parsing (POSIXLY_CORRECT) runuser stops at the command word
+// and the later -c belongs to the command, while the default
+// permuting parse takes it as the runner command, so both readings
+// are returned and neither is assumed. blocked reports a command
+// option whose effective payload is built at run time or missing, so
+// the caller does not fall back to reading the invocation as a
+// direct command beyond the direct reading above.
+func runnerCommandPayload(prog string, args []callWord) (payload string, shellArgs, direct []callWord, found, hasUser, blocked bool) {
+	spec := wrapperSpecs[prog]
+	var positionals []callWord
+	commandSeen := false
+	firstDirect := -1
+	i := 0
+	setPayload := func(word *callWord) {
+		commandSeen = true
+		if firstDirect >= 0 && direct == nil {
+			direct = args[firstDirect:]
+		}
+		if word != nil && word.Literal {
+			payload, found, blocked = word.Value, true, false
+			payload, i = joinQuotedPayloadFragments(payload, args, i)
+		} else {
+			payload, found, blocked = "", false, true
+		}
+	}
+scan:
+	for ; i < len(args); i++ {
+		if !args[i].Literal {
+			if prog == "runuser" && hasUser && firstDirect < 0 {
+				firstDirect = i
+			}
+			positionals = append(positionals, args[i])
+			continue
+		}
+		tok := args[i].Value
+		switch {
+		case tok == "--":
+			if prog == "su" {
+				positionals = append(positionals, args[i+1:]...)
+			}
+			break scan
+		case tok == "-":
+			// A login shell flag, not the user name.
+		case strings.HasPrefix(tok, "--"):
+			name, val, hasVal := strings.Cut(tok[2:], "=")
+			switch {
+			case name == "command" || name == "session-command":
+				if hasVal {
+					setPayload(&callWord{Value: val, Literal: true})
+				} else if i+1 < len(args) {
+					i++
+					setPayload(&args[i])
+				} else {
+					setPayload(nil)
+				}
+			default:
+				hasUser = hasUser || name == "user"
+				if !hasVal && spec.longArg[name] {
+					i++
+				}
+			}
+		case strings.HasPrefix(tok, "-"):
+			for j := 1; j < len(tok); j++ {
+				ch := tok[j]
+				if ch == 'c' {
+					if j+1 < len(tok) {
+						setPayload(&callWord{Value: tok[j+1:], Literal: true})
+					} else if i+1 < len(args) {
+						i++
+						setPayload(&args[i])
+					} else {
+						setPayload(nil)
+					}
+					break
+				}
+				if strings.IndexByte(spec.shortArg, ch) >= 0 {
+					hasUser = hasUser || ch == 'u'
+					if j+1 == len(tok) {
+						i++
+					}
+					break
+				}
+			}
+		default:
+			if prog == "runuser" && hasUser && firstDirect < 0 {
+				firstDirect = i
+			}
+			positionals = append(positionals, args[i])
+		}
+	}
+	if prog == "su" && !commandSeen && len(positionals) >= 2 &&
+		positionals[1].Literal && shellFlagBundleHasC(positionals[1].Value) {
+		// The -c reached the shell itself, past a --: su -- root -c
+		// command, or in a bundle such as su -- root -lc command.
+		// The words after the payload are its arguments.
+		commandSeen = true
+		if len(positionals) >= 3 && positionals[2].Literal {
+			payload, found, blocked = positionals[2].Value, true, false
+			var consumed int
+			payload, consumed = joinQuotedPayloadFragments(payload, positionals, 2)
+			shellArgs = positionals[consumed+1:]
+		} else {
+			payload, found, blocked = "", false, true
+		}
+		return payload, shellArgs, nil, found, hasUser, blocked
+	}
+	if !found {
+		return "", nil, direct, false, hasUser, blocked
+	}
+	switch prog {
+	case "runuser":
+		if hasUser {
+			shellArgs = positionals
+		} else if len(positionals) > 0 {
+			shellArgs = positionals[1:]
+		}
+	case "su":
+		if len(positionals) > 0 {
+			shellArgs = positionals[1:]
+		}
+	}
+	return payload, shellArgs, direct, true, hasUser, false
+}
+
+// shellFlagBundleHasC reports whether a shell flag word carries -c,
+// alone or in a short-option bundle such as -lc, the rule
+// extractShellDashCParts applies to a shell the source wrote.
+func shellFlagBundleHasC(tok string) bool {
+	return strings.HasPrefix(tok, "-") && !strings.HasPrefix(tok, "--") &&
+		strings.ContainsRune(tok[1:], 'c')
+}
+
+// joinQuotedPayloadFragments rejoins a quoted command line that the
+// word splitter spread over several words, as a find -exec child
+// arrives: the payload word at args[i] opens a quote that only a
+// later word closes, and the words between are part of the payload,
+// not runner options or positional arguments. It returns the joined
+// payload and the index of its last fragment. A payload that does not
+// start with a quote is already one word and is returned unchanged,
+// so a command line with an unmatched quote inside it keeps the
+// shell arguments that follow it. A word the shell parser already
+// bounded is likewise one argument, however its decoded text reads,
+// and so is a word env -S already split and decoded: only raw,
+// whitespace-split words (a find -exec child) can be fragments of one
+// quoted payload. For an attached command option args[i] is the
+// option word itself, which carries the same parsed boundary.
+func joinQuotedPayloadFragments(payload string, args []callWord, i int) (string, int) {
+	if i >= 0 && i < len(args) && (args[i].word != nil || args[i].bounded) {
+		return payload, i
+	}
+	trimmed := strings.TrimSpace(payload)
+	if !strings.HasPrefix(trimmed, "'") && !strings.HasPrefix(trimmed, `"`) &&
+		!strings.HasPrefix(trimmed, "$'") && !strings.HasPrefix(trimmed, `$"`) {
+		return payload, i
+	}
+	// Track the quote state as fragments arrive and accumulate them
+	// in a builder: rescanning and recopying the joined payload for
+	// every fragment made a long unclosed payload quadratic. The
+	// scan is escape-aware, so an escaped quote neither opens nor
+	// closes one and the words after it stay runner options, which
+	// keeps a repeated command option effective.
+	var joined strings.Builder
+	joined.WriteString(payload)
+	var quotes quoteScanner
+	quotes.scan(payload)
+	for quotes.open != 0 && i+1 < len(args) {
+		i++
+		joined.WriteByte(' ')
+		joined.WriteString(args[i].Value)
+		quotes.scan(args[i].Value)
+	}
+	return joined.String(), i
+}
+
+// sgCommandPayload finds the command line of an sg invocation: sg [-] group
+// [-c] command, which sg runs through sh -c with or without the flag. Words
+// after the first command word are joined the way the shell receives them.
+func sgCommandPayload(args []callWord) (string, bool) {
+	i := 0
+	if i < len(args) && args[i].Literal && args[i].Value == "-" {
+		i++
+	}
+	if i >= len(args) {
+		return "", false
+	}
+	i++ // group name, fixed or built at run time
+	if i >= len(args) || !args[i].Literal {
+		return "", false
+	}
+	if tok := args[i].Value; tok == "-c" {
+		if i+1 < len(args) && args[i+1].Literal {
+			payload, _ := joinQuotedPayloadFragments(args[i+1].Value, args, i+1)
+			return payload, true
+		}
+		return "", false
+	} else if strings.HasPrefix(tok, "-c") {
+		payload, _ := joinQuotedPayloadFragments(tok[2:], args, i)
+		return payload, true
+	}
+	payload, opaque := evalPayload(args[i:])
+	if opaque && len(args[i:]) == 1 {
+		return "", false
+	}
+	return payload, true
 }
 
 // wrappedCandidates is stripOneWrapperCandidates for a wrapper that also reads
@@ -2079,7 +2458,7 @@ func splitStringWords(text string) []callWord {
 		if inWord {
 			v := sb.String()
 			literal := !expands || strings.ContainsAny(v, " \t\n")
-			words = append(words, callWord{Value: v, Literal: literal, AssignLike: hasAssignPrefix(v), envExpands: expands})
+			words = append(words, callWord{Value: v, Literal: literal, AssignLike: hasAssignPrefix(v), envExpands: expands, bounded: true})
 		}
 		sb.Reset()
 		inWord, expands = false, false
@@ -2417,13 +2796,21 @@ func joinRemoteWords(words []callWord) string {
 // host comes from a variable and no host is collected here. A local-only
 // HTTPie request (--offline, xh --curl/--curl-long) sends nothing, so it contributes
 // neither a host nor a mutation.
-func adbShellHTTPAction(remoteWords []callWord, depth int) (hosts []string, mutating bool, httpClient bool) {
-	if len(remoteWords) == 0 || depth > 3 {
+func adbShellHTTPAction(remoteWords []callWord, depth int, budget *runnerExpansionBudget) (hosts []string, mutating bool, httpClient bool) {
+	if len(remoteWords) == 0 {
 		return nil, false, false
 	}
 	remoteCmd := joinRemoteWords(remoteWords)
 	if strings.TrimSpace(remoteCmd) == "" {
 		return nil, false, false
+	}
+	if depth > 3 {
+		// The nesting depth ran out with command text still
+		// unclassified. That is not a read-only verdict, so it
+		// fails closed as a possible mutation of the hosts named.
+		var out []string
+		extractHostsFromText(remoteCmd, func(h string) { out = append(out, h) })
+		return out, true, true
 	}
 	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(remoteCmd), "")
 	if err != nil {
@@ -2459,19 +2846,30 @@ func adbShellHTTPAction(remoteWords []callWord, depth int) (hosts []string, muta
 		}
 		for _, r := range readings {
 			prog, rest := r.prog, r.rest
-			if payload, ok := extractShellDashCPayload(prog, rest); ok {
-				subHosts, subMut, subClient := adbShellHTTPAction([]callWord{{Value: payload, Literal: true}}, depth+1)
-				outHosts = append(outHosts, subHosts...)
-				if subMut {
-					mutating = true
-				}
-				if subClient {
-					httpClient = true
-				}
-				continue
+			payload, ok := extractShellDashCPayload(prog, rest)
+			if !ok {
+				payload, ok = extractEvalPayload(prog, rest)
 			}
-			if payload, ok := extractEvalPayload(prog, rest); ok {
-				subHosts, subMut, subClient := adbShellHTTPAction([]callWord{{Value: payload, Literal: true}}, depth+1)
+			if ok {
+				// A runner-supplied shell is part of the same
+				// statement, so it spends no nesting depth and
+				// charges the shared runner budget instead, as
+				// in readingMutatesHTTP. Past that budget the
+				// payload stays unclassified and fails closed.
+				payloadDepth := depth + 1
+				done := func() {}
+				if r.runnerShell {
+					payloadDepth = depth
+					var entered bool
+					done, entered = budget.enter()
+					if !entered {
+						mutating, httpClient = true, true
+						extractHostsFromText(payload, func(h string) { outHosts = append(outHosts, h) })
+						continue
+					}
+				}
+				subHosts, subMut, subClient := adbShellHTTPAction([]callWord{{Value: payload, Literal: true}}, payloadDepth, budget)
+				done()
 				outHosts = append(outHosts, subHosts...)
 				if subMut {
 					mutating = true
@@ -2490,7 +2888,7 @@ func adbShellHTTPAction(remoteWords []callWord, depth int) (hosts []string, muta
 				httpClient = true
 				rendered := renderStmtShallow(stmt)
 				extractHostsFromText(rendered, func(h string) { outHosts = append(outHosts, h) })
-				if commandMatchesMutatingHTTP(prog, rest, rendered, stmt, depth) {
+				if commandMatchesMutatingHTTP(prog, rest, rendered, stmt, depth, budget) {
 					mutating = true
 				}
 			}
@@ -2555,16 +2953,23 @@ func androidRemoteReadings(words []callWord) (out []wrappedCommand, incomplete b
 // send no HTTP request (adb deeplinks, sqlmap direct database connections,
 // local-only HTTPie requests) are skipped for host collection, so they
 // record no baseline; hosts from real HTTP statements in the same compound
-// command are preserved. skippedOnlyVars and otherUseVars report how the
-// command reads variables, for a caller whose assignment feeds a nested
-// sh -c or eval payload.
-func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool, skippedNonHTTP bool, ok bool, skippedOnlyVars, otherUseVars map[string]bool) {
+// command are preserved. incomplete reports that a runner payload
+// nested past the expansion bound stayed unclassified, so the
+// result is not a confirmed read even when mutating is false.
+// skippedOnlyVars and otherUseVars report how the command reads
+// variables, for a caller whose assignment feeds a nested sh -c or
+// eval payload.
+func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool, skippedNonHTTP bool, ok bool, incomplete bool, skippedOnlyVars, otherUseVars map[string]bool) {
+	return classifyShellCommandWithBudget(cmd, depth, newRunnerExpansionBudget())
+}
+
+func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansionBudget) (hosts []string, mutating bool, skippedNonHTTP bool, ok bool, incomplete bool, skippedOnlyVars, otherUseVars map[string]bool) {
 	if depth > 3 || strings.TrimSpace(cmd) == "" {
-		return nil, false, false, false, nil, nil
+		return nil, false, false, false, false, nil, nil
 	}
 	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(cmd), "")
 	if err != nil {
-		return nil, false, false, false, nil, nil
+		return nil, false, false, false, false, nil, nil
 	}
 
 	var extraHosts []string
@@ -2903,14 +3308,14 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 			words[i] = callWordOf(a)
 			words[i].word = a
 		}
-		readings, incomplete := unwrapReadings(words)
+		readings, readingsIncomplete := unwrapReadings(words)
 		prog, rest, wrappers := readings[0].prog, readings[0].rest, readings[0].wrappers
 		refs := slices.Concat(callParamRefs(call, stmt), envParamRefs(wrappers...), envParamRefs(rest...))
 		// The first reading is classified below. When another one mutates, or
 		// some were left out, the statement counts as a mutation of every host
 		// it names.
-		if shallow := renderStmtShallow(stmt); incomplete || slices.ContainsFunc(readings[1:], func(r wrappedCommand) bool {
-			return readingMutatesHTTP(r, shallow, stmt, depth)
+		if shallow := renderStmtShallow(stmt); readingsIncomplete || slices.ContainsFunc(readings[1:], func(r wrappedCommand) bool {
+			return readingMutatesHTTP(r, shallow, stmt, depth, budget)
 		}) {
 			mutating = true
 			addSegment(shallow, "")
@@ -2921,7 +3326,7 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 			skippedNonHTTP = true
 			httpClient := false
 			if isShell, remote := adbShellRemoteWords(rest); isShell {
-				subHosts, subMut, subClient := adbShellHTTPAction(remote, depth+1)
+				subHosts, subMut, subClient := adbShellHTTPAction(remote, depth+1, budget)
 				extraHosts = append(extraHosts, subHosts...)
 				if subMut {
 					mutating = true
@@ -2941,7 +3346,58 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 		}
 
 		if payload, payloadIdx, hasPayload := extractShellDashCParts(prog, rest); hasPayload {
-			subHosts, subMut, subSkipped, subOK, subSkippedOnly, subOther := classifyShellCommand(payload, depth+1)
+			// A runner reading supplies this sh for its command
+			// text, so the payload is part of this statement and
+			// spends no nesting depth. A shell the source wrote
+			// spends one level, as before.
+			payloadDepth := depth + 1
+			done := func() {}
+			expand := true
+			if readings[0].runnerShell {
+				payloadDepth = depth
+				done, expand = budget.enter()
+				if !expand {
+					// The runner nesting bound is reached,
+					// so this payload stays unclassified.
+					// Carry that as incomplete, separate
+					// from a confirmed read: the text
+					// check below may still prove a
+					// mutation, but a miss, an HTTPie
+					// body item for one, must not
+					// authorize the payload as a read or
+					// let its hosts record a baseline,
+					// offline preview hosts included.
+					incomplete = true
+				}
+			}
+			var subHosts []string
+			var subMut, subSkipped, subOK, subIncomplete bool
+			var subSkippedOnly, subOther map[string]bool
+			if expand {
+				subHosts, subMut, subSkipped, subOK, subIncomplete, subSkippedOnly, subOther = classifyShellCommandWithBudget(payload, payloadDepth, budget)
+				done()
+				// A nonempty payload that could not be
+				// classified at all, because it did not
+				// parse or the nesting depth ran out, is
+				// incomplete, not read-only: the text
+				// check below misses an implicit HTTPie
+				// body item, and a payload that resembles
+				// echo was never confirmed as printed
+				// text. An empty payload runs nothing and
+				// keeps its verdict, as does one that
+				// classified successfully.
+				incomplete = incomplete || subIncomplete || (!subOK && strings.TrimSpace(payload) != "")
+			}
+			if !subOK && textMatchesMutatingHTTP(shellPayloadWithArgs(payload, rest[payloadIdx+1:])) {
+				// The payload was not fully classified: the
+				// nesting depth ran out, or it did not
+				// parse. That is not a read-only verdict,
+				// so the payload text is read
+				// conservatively. A payload that was fully
+				// classified keeps its verdict, so a
+				// printed request stays a read.
+				mutating = true
+			}
 			if subOK {
 				if subMut {
 					mutating = true
@@ -3005,7 +3461,8 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 		}
 
 		if payload, hasPayload := extractEvalPayload(prog, rest); hasPayload {
-			subHosts, subMut, subSkipped, subOK, subSkippedOnly, subOther := classifyShellCommand(payload, depth+1)
+			subHosts, subMut, subSkipped, subOK, subIncomplete, subSkippedOnly, subOther := classifyShellCommandWithBudget(payload, depth+1, budget)
+			incomplete = incomplete || subIncomplete || (!subOK && strings.TrimSpace(payload) != "")
 			if subOK {
 				if subMut {
 					mutating = true
@@ -3043,7 +3500,7 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 		// Bash call; that assignment is filtered by its uses below.
 		if (strings.EqualFold(prog, "sqlmap") || strings.EqualFold(prog, "sqlmap.py")) &&
 			sqlmapDirectMode(rest) &&
-			!commandMatchesMutatingHTTP(prog, rest, shallow, stmt, depth) {
+			!commandMatchesMutatingHTTP(prog, rest, shallow, stmt, depth, budget) {
 			skippedNonHTTP = true
 			addUses(refs, true, -1)
 			return true
@@ -3067,7 +3524,7 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 			addSegment(shallow, "")
 			addUses(refs, false, -1)
 		}
-		if commandMatchesMutatingHTTP(prog, rest, shallow, stmt, depth) {
+		if commandMatchesMutatingHTTP(prog, rest, shallow, stmt, depth, budget) {
 			mutating = true
 		}
 		return true
@@ -3076,7 +3533,7 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 	dropped := droppedHostSegments(segments, uses)
 	skippedOnlyVars, otherUseVars = shellUseSummary(segments, uses, dropped)
 	if !skippedNonHTTP {
-		return nil, mutating, false, true, skippedOnlyVars, otherUseVars
+		return nil, mutating, false, true, incomplete, skippedOnlyVars, otherUseVars
 	}
 
 	// Collect hosts only from non-skipped parts of the AST and any inner
@@ -3102,16 +3559,21 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 		}
 		extractHostsFromText(seg.text, addHost)
 	}
-	return hosts, mutating, true, true, skippedOnlyVars, otherUseVars
+	return hosts, mutating, true, true, incomplete, skippedOnlyVars, otherUseVars
 }
 
 // statefulAction is the host classification of one HTTP-ish tool call. A
 // mutating request only requires a baseline and mutation lease on the host it
 // actually mutates; read-only requests in the same race are not charged.
+// incomplete is a classification that could not confirm a read, because
+// it ran out of runner nesting bound or a nested payload did not parse
+// or ran out of shell nesting depth: its hosts need a baseline and a
+// lease like a possible mutation, and completing it records no baseline.
 type statefulAction struct {
 	hosts         []string
 	mutationHosts []string
 	mutating      bool
+	incomplete    bool
 }
 
 func (a *statefulAction) addHost(host string) {
@@ -3623,9 +4085,9 @@ func classifyHTTPActionDetailed(toolName string, input json.RawMessage, rendered
 	if toolName == "RawHTTP" || toolName == "RaceHTTP" {
 		return classifyWireHTTPAction(toolName, input)
 	}
-	hosts, mutating := classifyHTTPActionOther(toolName, input, renderedText, explicitMethod)
-	action := statefulAction{hosts: hosts, mutating: mutating}
-	if mutating {
+	hosts, mutating, incomplete := classifyHTTPActionOther(toolName, input, renderedText, explicitMethod)
+	action := statefulAction{hosts: hosts, mutating: mutating, incomplete: incomplete}
+	if mutating || incomplete {
 		action.mutationHosts = append([]string(nil), hosts...)
 	}
 	return action, nil
@@ -3635,16 +4097,18 @@ func classifyHTTPActionDetailed(toolName string, input json.RawMessage, rendered
 // mutating HTTP request across WebFetch, Bash/shell tools, and custom tools
 // (including runScriptTool). RawHTTP/RaceHTTP are classified only from their
 // declared URL fields; invalid wire input returns no hosts and mutating=true
-// so legacy callers fail closed.
+// so legacy callers fail closed. A classification left incomplete by the
+// runner nesting bound also reports mutating=true: it is not a confirmed
+// read, and callers with only this verdict must fail closed on it.
 func ClassifyHTTPAction(toolName string, input json.RawMessage, renderedText string, explicitMethod string) (hosts []string, mutating bool) {
 	action, err := classifyHTTPActionDetailed(toolName, input, renderedText, explicitMethod)
 	if err != nil {
 		return nil, true
 	}
-	return action.hosts, action.mutating
+	return action.hosts, action.mutating || action.incomplete
 }
 
-func classifyHTTPActionOther(toolName string, input json.RawMessage, renderedText string, explicitMethod string) (hosts []string, mutating bool) {
+func classifyHTTPActionOther(toolName string, input json.RawMessage, renderedText string, explicitMethod string) (hosts []string, mutating bool, incomplete bool) {
 	seen := map[string]bool{}
 	addHost := func(h string) {
 		h = canonicalHost(h)
@@ -3664,7 +4128,7 @@ func classifyHTTPActionOther(toolName string, input json.RawMessage, renderedTex
 		if renderedText != "" {
 			extractHostsFromText(renderedText, addHost)
 		}
-		return hosts, isMutatingHTTPMethod(explicitMethod)
+		return hosts, isMutatingHTTPMethod(explicitMethod), false
 	}
 
 	if toolName == "WebFetch" {
@@ -3680,11 +4144,12 @@ func classifyHTTPActionOther(toolName string, input json.RawMessage, renderedTex
 			Method string `json:"method"`
 		}
 		_ = json.Unmarshal(input, &in)
-		return hosts, isMutatingHTTPMethod(in.Method)
+		return hosts, isMutatingHTTPMethod(in.Method), false
 	}
 
+	budget := newRunnerExpansionBudget()
 	if cmd, isShell := extractShellCommandText(toolName, input, renderedText); isShell {
-		astHosts, astMut, skippedNonHTTP, parsed, _, _ := classifyShellCommand(cmd, 0)
+		astHosts, astMut, skippedNonHTTP, parsed, astIncomplete, _, _ := classifyShellCommandWithBudget(cmd, 0, budget)
 		// A raw request line or a method override header mutates whatever
 		// program carries it, including one the walk does not read as an HTTP
 		// client (openssl s_client, nc, a here-string), so the command text is
@@ -3697,7 +4162,7 @@ func classifyHTTPActionOther(toolName string, input json.RawMessage, renderedTex
 				for _, h := range astHosts {
 					addHost(h)
 				}
-				return hosts, astMut
+				return hosts, astMut, astIncomplete
 			}
 			if len(input) > 0 {
 				for _, t := range ExtractTargets(toolName, input) {
@@ -3707,7 +4172,7 @@ func classifyHTTPActionOther(toolName string, input json.RawMessage, renderedTex
 			if renderedText != "" {
 				extractHostsFromText(renderedText, addHost)
 			}
-			return hosts, astMut
+			return hosts, astMut, astIncomplete
 		}
 	}
 
@@ -3720,8 +4185,8 @@ func classifyHTTPActionOther(toolName string, input json.RawMessage, renderedTex
 		// The JSON text escapes the quotes that the patterns for scripts need, so
 		// the code is read decoded, as the script of python3 -c is.
 		code := declaredFields(innerInput).Code
-		return hosts, scriptPayloadMatchesMutatingHTTP("python", code, 0) ||
-			mutatingRawRequestLineRe.MatchString(code) || mutatingMethodOverrideRe.MatchString(code)
+		return hosts, scriptPayloadMatchesMutatingHTTP("python", code, 0, budget) ||
+			mutatingRawRequestLineRe.MatchString(code) || mutatingMethodOverrideRe.MatchString(code), false
 	}
 	if renderedText != "" {
 		extractHostsFromText(renderedText, addHost)
@@ -3730,8 +4195,11 @@ func classifyHTTPActionOther(toolName string, input json.RawMessage, renderedTex
 	if text == "" && len(input) > 0 {
 		text = string(input)
 	}
-	mutating = textMatchesMutatingHTTP(text) || mutatingThroughExecWrapper(text)
-	return hosts, mutating
+	// The text and child paths report an unclassified runner payload
+	// as a possible mutation directly, so no incomplete verdict is
+	// left to carry here.
+	mutating = textMatchesMutatingHTTP(text) || mutatingThroughExecWrapper(text, budget)
+	return hosts, mutating, false
 }
 
 // LeaseConflictError is the structured coordination error returned when a
@@ -3761,7 +4229,7 @@ func (e *LeaseConflictError) Error() string {
 
 // CheckStatefulTool enforces the pre-mutation baseline gate and per-(task, host)
 // mutation lease using the StatefulTargetGuard and StatefulActor on ctx. Only
-// hosts with a mutating request need a baseline or a lease.
+// hosts with a mutating or unclassified request need a baseline or a lease.
 func CheckStatefulTool(ctx context.Context, toolName string, input json.RawMessage, renderedText string, explicitMethod string) error {
 	g, actor, ok := activeStatefulActor(ctx)
 	if !ok {
@@ -3817,7 +4285,9 @@ func requireStatefulBaselines(g *StatefulTargetGuard, actor StatefulActor, toolN
 }
 
 // RecordStatefulReadOnly records a baseline snapshot for each host touched by a
-// completed non-mutating HTTP call, and refreshes the holder's heartbeat.
+// completed non-mutating HTTP call, and refreshes the holder's heartbeat. An
+// incomplete classification records nothing: its hosts were not inspected,
+// so they are not baseline evidence.
 func RecordStatefulReadOnly(ctx context.Context, toolName string, input json.RawMessage, renderedText string, explicitMethod string) {
 	g, actor, ok := activeStatefulActor(ctx)
 	if !ok {
@@ -3825,7 +4295,7 @@ func RecordStatefulReadOnly(ctx context.Context, toolName string, input json.Raw
 	}
 	g.Heartbeat(actor.TaskID, actor.IntentID)
 	action, err := classifyHTTPActionDetailed(toolName, input, renderedText, explicitMethod)
-	if err != nil || action.mutating || len(action.hosts) == 0 {
+	if err != nil || action.mutating || action.incomplete || len(action.hosts) == 0 {
 		return
 	}
 	for _, h := range action.hosts {

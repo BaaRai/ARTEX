@@ -1,6 +1,6 @@
 # ARTEX のインストール
 
-[English](INSTALL.md) · [Bahasa Indonesia](INSTALL.id.md) · [日本語](INSTALL.ja.md) · [Русский](INSTALL.ru.md)
+[English](INSTALL.md) · [Bahasa Indonesia](INSTALL.id.md) · [Deutsch](INSTALL.de.md) · [日本語](INSTALL.ja.md) · [Русский](INSTALL.ru.md)
 
 > このドキュメントは [INSTALL.md](INSTALL.md) の日本語訳です。内容に相違がある場合は英語版が公式の参照元となります。
 
@@ -15,7 +15,7 @@ ARTEX はセルフホスト型です。サポートされているセットア�
 ## 要件
 
 - Compose v2 プラグインおよび buildx プラグイン付きの Docker Engine。Docker Desktop には両方が含まれています。buildx が不足している場合、チェックアウトからのビルドは `failed to parse platform` で停止します。
-- Rootless Podman は、その API ソケットが Unix ソケットとして到達可能な場合にコンテナエンジンとして動作します。ランナーはコンテナ内で常に `/var/run/docker.sock` に接続し、Compose はホスト側を `ARTEX_DOCKER_SOCK` からマウントします。`install.sh` と `update.sh` は rootless Podman ソケット（`podman info`）を解決・検証し、`.env` に書き込みます。その他のエンジンパスでは `ARTEX_DOCKER_SOCK` を手動で設定してください。rootless Podman 環境でのタスクネットワーク、cgroup 制限、ポート公開はまだ検証されていないため（#742）、スクリプトは完全サポートとは主張せず警告を表示します。
+- Rootless Podman は、その API ソケットが Unix ソケットとして到達可能な場合にコンテナエンジンとして動作します。ランナーはコンテナ内で常に `/var/run/docker.sock` に接続し、Compose はホスト側を `ARTEX_DOCKER_SOCK` からマウントします。`install.sh` と `update.sh` は rootless Podman ソケット（`podman info`）を解決・検証し、`.env` に書き込みます。その他のエンジンパスでは `ARTEX_DOCKER_SOCK` を手動で設定してください。rootless Podman 環境でのタスクネットワーク、cgroup 制限、ポート公開、ワークスペースの所有権はまだ検証されていないため（#799、#742 のフォローアップ）、スクリプトは完全サポートとは主張せず警告を表示します。
 - PostgreSQL 16 は Compose ファイルによって起動されます。ローカルバイナリまたはスタンドアロンコンテナには既存のデータベースが必要です。
 - 探索用の Anthropic 互換または OpenAI 互換の API キー。`.env` に設定するか、後で **System → LLM** で設定できます。
 - ホスト上でポート 8787（コンソール）と 8788（記録用プロキシ）が空いていること。

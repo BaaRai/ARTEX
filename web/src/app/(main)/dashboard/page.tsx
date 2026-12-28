@@ -141,8 +141,8 @@ export default function DashboardPage() {
     useQuery({ queryKey: queryKeys.interceptPending(), queryFn: api.interceptPending, ...fast }).data ?? [];
   const activity =
     useQuery({
-      queryKey: queryKeys.activity(undefined, { limit: 30 }),
-      queryFn: () => api.activity(undefined, { limit: 30 }),
+      queryKey: queryKeys.activity(undefined, { latest: true, limit: 30 }),
+      queryFn: () => api.activity(undefined, { latest: true, limit: 30 }),
       select: (r) => r.items,
       ...fast,
     }).data ?? [];
