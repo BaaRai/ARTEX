@@ -34,6 +34,10 @@ endings for Biome and a POSIX shell for the static build. To reproduce a
 clean CI install, run `(cd web && npm ci)` first. The verifier reuses an
 existing `web/node_modules` unless the lockfile is newer.
 
+On memory-constrained hosts (< 4 GiB RAM), cap build workers with
+`NEXT_BUILD_CPUS=1 npm run build:static` in `web/`; for fast local parallel
+execution of all web unit test suites, run `node scripts/run-tests.mjs` in `web/`.
+
 For each new `test:*` script, add a matching `npm run test:…` step to the
 `web` job in `.github/workflows/ci.yml`. Run `bash scripts/test-verify.sh`
 to check that the local and CI commands agree without installing dependencies.
