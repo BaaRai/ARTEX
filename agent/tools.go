@@ -601,13 +601,13 @@ func (t *ToolSet) overviewTaskFields(ctx context.Context) map[string]any {
 			out["task"] = task
 		}
 	}
-	// Task credentials (#3): test accounts for this target, user-declared (e.g. a
-	// program alias) plus accounts recorded by earlier runs. Surfaced every round so
-	// authenticated testing reuses them instead of re-registering, and so accounts
-	// this run registers get saved back (see save_task_credential).
+	// Task credentials (#3): test account metadata for this target (no plaintext
+	// passwords in prompt overviews). Surfaced every round so authenticated testing
+	// fetches matching passwords on demand via list_task_credentials(domain=...)
+	// instead of re-registering, and so accounts this run registers get saved back.
 	if creds := t.taskCredentialOverview(); creds != nil {
 		out["task_credentials"] = creds
-		out["task_credentials_note"] = "test accounts for this task; use the matching entry for authenticated testing instead of registering a new account; entries with an empty password mean you must register that account first (strong unique password) and record it via save_task_credential; ALWAYS record accounts you register via save_task_credential"
+		out["task_credentials_note"] = "test accounts for this task (metadata only; passwords are withheld from the overview); when testing an endpoint on a listed domain, call list_task_credentials(domain=...) to retrieve the password for that matching domain only — NEVER send credentials to a different or unrelated domain; entries with has_password=false mean you must register that account first (strong unique password) and record it via save_task_credential; ALWAYS record accounts you register via save_task_credential"
 	}
 	return out
 }
@@ -930,6 +930,21 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 	}
 	if leases := t.statefulLeaseOverview(); len(leases) > 0 {
 		out["mutation_leases"] = leases
+	}
+	// Main chat also requests the full overview, but has no planning round.
+	if planning && t.worker == "planner" && t.ts != nil {
+		waitCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		if active, err := t.ts.HasRunnableOrRunningIntentContext(waitCtx); err != nil {
+			out["wait_candidates_error"] = "Wait prerequisites could not be read; do not infer that none exist."
+		} else if !active {
+			if candidates, more, err := t.ts.PlanningWaitCandidates(waitCtx, time.Now(), 5); err != nil {
+				out["wait_candidates_error"] = "Wait prerequisites could not be read; do not infer that none exist."
+			} else {
+				out["wait_candidates"] = candidates
+				out["wait_candidates_has_more"] = more
+			}
+		}
 	}
 	return out
 }

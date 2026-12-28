@@ -2,6 +2,7 @@ package intercept
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -114,26 +115,27 @@ func mutatingThroughExecWrapper(cmd string) bool {
 		if len(words) == 0 {
 			continue
 		}
-		prog, rest := unwrapSimpleCommand(words)
-		switch strings.ToLower(wrapperProgramBase(prog)) {
-		case "find":
-			for _, child := range findExecChildren(rest) {
-				if childMutatesHTTP(child) {
-					return true
-				}
+		readings, incomplete := unwrapReadings(words)
+		if incomplete {
+			return true
+		}
+		for _, r := range readings {
+			var children [][]callWord
+			switch strings.ToLower(wrapperProgramBase(r.prog)) {
+			case "find":
+				children = findExecChildren(r.rest)
+			case "parallel":
+				children = parallelChildren(r.rest)
 			}
-		case "parallel":
-			for _, child := range parallelChildren(rest) {
-				if childMutatesHTTP(child) {
-					return true
-				}
+			if slices.ContainsFunc(children, childMutatesHTTP) {
+				return true
 			}
 		}
 	}
 	return false
 }
 
-// wrapperWords reads a segment as literal words, the shape unwrapSimpleCommand
+// wrapperWords reads a segment as literal words, the shape unwrapReadings
 // and the child scanners take.
 func wrapperWords(seg string) []callWord {
 	fields := strings.Fields(seg)
@@ -142,7 +144,7 @@ func wrapperWords(seg string) []callWord {
 	}
 	words := make([]callWord, len(fields))
 	for i, f := range fields {
-		words[i] = callWord{Value: f, Literal: true}
+		words[i] = callWord{Value: f, Literal: true, AssignLike: hasAssignPrefix(f)}
 	}
 	return words
 }
@@ -409,16 +411,29 @@ func dropSubstPlaceholders(words []callWord) []callWord {
 // `-exec echo curl -d …` stays a read: the words are arguments to echo, not a
 // request.
 func childMutatesHTTP(words []callWord) bool {
-	prog, _ := unwrapSimpleCommand(words)
-	words = dropSubstPlaceholders(words)
-	name, expands, _ := shellWordAt([]callWord{{Value: prog}}, 0)
-	name = strings.ReplaceAll(name, substPlaceholder, "")
-	if expands && (name == "" || name[0] == '$') {
-		// The program is only known when it runs: judge the text, as the direct
-		// path does.
-		return textMatchesMutatingHTTP(joinPayloadWords(words, -1))
+	readings, incomplete := unwrapReadings(words)
+	if incomplete {
+		return true
 	}
-	prog, _ = unwrapSimpleCommand(words)
+	words = dropSubstPlaceholders(words)
+	for _, r := range readings {
+		name, expands, _ := shellWordAt([]callWord{{Value: r.prog}}, 0)
+		name = strings.ReplaceAll(name, substPlaceholder, "")
+		if expands && (name == "" || name[0] == '$') && textMatchesMutatingHTTP(joinPayloadWords(words, -1)) {
+			// The program is only known when it runs: judge the text, as the
+			// direct path does.
+			return true
+		}
+	}
+	readings, incomplete = unwrapReadings(words)
+	return incomplete || slices.ContainsFunc(readings, func(r wrappedCommand) bool {
+		return childProgramMutatesHTTP(r.prog, words)
+	})
+}
+
+// childProgramMutatesHTTP is childMutatesHTTP for one reading of words, in which
+// prog is the program.
+func childProgramMutatesHTTP(prog string, words []callWord) bool {
 	p := strings.ToLower(wrapperProgramBase(prog))
 	if isScriptInterpreter(p) {
 		// An interpreter child is read like one on the direct path: only its
