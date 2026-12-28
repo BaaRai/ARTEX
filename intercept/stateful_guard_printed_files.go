@@ -243,26 +243,36 @@ func printedMayMatch(key string, unresolved, uncertain bool, k string, rec print
 }
 
 // lookup returns the records a consumer of name may be reading, in
-// write order. An exact key match is the file itself, but it does
+// write order. An exact key match is the file itself, and only that
+// established match keeps its certain contents: a record matched
+// only because a directory on either side is indeterminate (a
+// variable directory, an unknown cwd, an absolute name against a
+// relative one) may name a different file, so its copy stays
+// possible until read recording, where a mutating consumer charges
+// it and a read-only one does not credit it. An exact match does
 // not exclude a later write through a name that may alias it
 // ($DIR/req.cfg after req.cfg): that write may have replaced the
-// exact contents, so both records count. An alias or uncertain
-// write a guaranteed exact truncation superseded does not count
-// for that exact consumer: if it named this file, the truncation
-// replaced it, and if it named another, the consumer does not read
-// it. An append or a conditional write supersedes nothing, so the
-// earlier alias record counts however late the exact record was
-// last written. A consumer through a path a symlink could redirect
-// may read a file in another directory, so no exact truncation
-// supersedes a record for it, and it charges every record as
-// possible contents only, as does a record written through such a
-// path wherever it is consumed.
+// exact contents, so both records count, the alias as possible. An
+// alias or uncertain write a guaranteed exact truncation superseded
+// does not count for that exact consumer: if it named this file,
+// the truncation replaced it, and if it named another, the consumer
+// does not read it. An append or a conditional write supersedes
+// nothing, so the earlier alias record counts however late the
+// exact record was last written. A consumer through a path a
+// symlink could redirect may read a file in another directory, so
+// no exact truncation supersedes a record for it, and it charges
+// every record as possible contents only, as does a record written
+// through such a path wherever it is consumed.
 func (s *printedFileState) lookup(name string) []printedFileRecord {
 	key, unresolved, uncertain := s.resolvePrintedPath(name)
 	exact, hasExact := s.files[key]
-	var out []printedFileRecord
+	type match struct {
+		rec   printedFileRecord
+		exact bool
+	}
+	var matches []match
 	if hasExact {
-		out = append(out, exact)
+		matches = append(matches, match{rec: exact, exact: true})
 	}
 	for k, rec := range s.files {
 		if k == key || !printedMayMatch(key, unresolved, uncertain, k, rec) {
@@ -271,23 +281,35 @@ func (s *printedFileState) lookup(name string) []printedFileRecord {
 		if hasExact && !uncertain && rec.seq <= exact.truncSeq {
 			continue
 		}
-		out = append(out, rec)
+		matches = append(matches, match{rec: rec})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].seq < out[j].seq })
-	for i := range out {
-		if uncertain || out[i].uncertain {
-			out[i] = markPossibleRecord(out[i])
+	sort.Slice(matches, func(i, j int) bool { return matches[i].rec.seq < matches[j].rec.seq })
+	out := make([]printedFileRecord, 0, len(matches))
+	for _, m := range matches {
+		if uncertain || m.rec.uncertain || !m.exact {
+			m.rec = markPossibleRecord(m.rec)
 		}
+		out = append(out, m.rec)
 	}
 	return out
 }
 
-// markPossibleRecord demotes a record's certain contents to possible
-// contents, for a write or invalidation that may not have replaced
-// the file a consumer later reads.
+// markPossibleRecord demotes a copy of a record's certain contents
+// to possible contents, for a write or invalidation that may not
+// have replaced the file a consumer later reads, or a match that
+// is only possible. The stored record is left untouched, so an
+// established consumer of the same file still reads it as certain.
 func markPossibleRecord(rec printedFileRecord) printedFileRecord {
-	rec.possibleHosts = appendUniqueStrings(rec.possibleHosts, rec.hosts...)
+	rec.possibleHosts = appendUniqueStrings(
+		append([]string(nil), rec.possibleHosts...), rec.hosts...)
 	rec.hosts = nil
+	if len(rec.possibleVars) > 0 {
+		copied := make(map[string]printedVarRef, len(rec.possibleVars))
+		for v, ref := range rec.possibleVars {
+			copied[v] = ref
+		}
+		rec.possibleVars = copied
+	}
 	if len(rec.vars) > 0 && rec.possibleVars == nil {
 		rec.possibleVars = map[string]printedVarRef{}
 	}

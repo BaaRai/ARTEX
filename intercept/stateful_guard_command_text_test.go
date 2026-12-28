@@ -306,6 +306,20 @@ func TestClassifyHTTPActionCommandTextMutations(t *testing.T) {
 		{name: "symlink_dotdot_invalidate_other_dir_possible_post", command: `echo 'url=https://target.lab.local/api' > other/req.cfg; : > a/../req.cfg; curl -X POST -K other/req.cfg`, wantMut: true, wantHosts: target},
 		{name: "exact_other_dir_stays_excluded", command: `echo 'url=https://target.lab.local/api' > other/req.cfg; curl -X POST -K sub/req.cfg`, wantMut: true, wantHosts: noHosts},
 		{name: "symlink_dotdot_producer_other_dir_get_stays_excluded", command: `echo https://target.lab.local/api > a/../urls.txt; wget -i other/urls.txt`, wantMut: false, wantHosts: noHosts},
+
+		// An indeterminate directory is a possible match only: a
+		// mutating consumer still charges it, a read-only one does
+		// not credit it as an established read.
+		{name: "indeterminate_consumer_dir_post", command: `echo 'url=https://target.lab.local/api' > req.cfg; curl -X POST -K $DIR/req.cfg`, wantMut: true, wantHosts: target},
+		{name: "indeterminate_consumer_dir_get_stays_excluded", command: `echo https://target.lab.local/api > urls.txt; wget -i $DIR/urls.txt`, wantMut: false, wantHosts: noHosts},
+		{name: "indeterminate_producer_dir_post", command: `echo 'url=https://target.lab.local/api' > $DIR/req.cfg; curl -X POST -K req.cfg`, wantMut: true, wantHosts: target},
+		{name: "indeterminate_producer_dir_get_stays_excluded", command: `echo https://target.lab.local/api > $DIR/urls.txt; wget -i urls.txt`, wantMut: false, wantHosts: noHosts},
+		{name: "alias_beside_exact_get_stays_excluded", command: `echo '' > urls.txt; echo https://target.lab.local/api > $DIR/urls.txt; wget -i urls.txt`, wantMut: false, wantHosts: noHosts},
+		{name: "absolute_producer_relative_consumer_post", command: `echo 'url=https://target.lab.local/api' > /work/req.cfg; curl -X POST -K req.cfg`, wantMut: true, wantHosts: target},
+		{name: "absolute_producer_relative_consumer_get_stays_excluded", command: `echo https://target.lab.local/api > /work/urls.txt; wget -i urls.txt`, wantMut: false, wantHosts: noHosts},
+		{name: "relative_producer_absolute_consumer_post", command: `echo 'url=https://target.lab.local/api' > req.cfg; curl -X POST -K /work/req.cfg`, wantMut: true, wantHosts: target},
+		{name: "relative_producer_absolute_consumer_get_stays_excluded", command: `echo https://target.lab.local/api > urls.txt; wget -i /work/urls.txt`, wantMut: false, wantHosts: noHosts},
+		{name: "same_indeterminate_dir_get_credits", command: `echo https://target.lab.local/api > $DIR/urls.txt; wget -i $DIR/urls.txt`, wantMut: false, wantHosts: target},
 		{name: "gdb_cd_unknown_dir_config_post", command: `echo 'url=https://target.lab.local/api' > sub/req.cfg; gdb --cd=$DIR --args curl -X POST -K req.cfg`, wantMut: true, wantHosts: target},
 		{name: "make_directory_eq_write_outer_consumer_post", command: `make --directory=sub --eval='x: ; echo url=https://target.lab.local/api > req.cfg' x; curl -X POST -K sub/req.cfg`, wantMut: true, wantHosts: target},
 		{name: "variable_config_reassigned_other_after_write_post", command: `CFG='url=https://target.lab.local/api'; echo "$CFG" > req.cfg; CFG='url=https://other.lab.local/api'; curl -X POST -K req.cfg`, wantMut: true, wantHosts: target},
