@@ -191,8 +191,11 @@ func TestOpenTournament(t *testing.T) {
 		}
 	}
 	installBanLink := func(m *Manager, t *testing.T) {
-		link := &stagnationLink{m: m, tracker: traffic.NewStagnationTracker(1000), health: traffic.NewTargetHealthTracker(),
-			wake: make(chan struct{}, 1), sem: make(chan struct{}, 4), done: make(chan struct{}), auditStop: make(chan struct{})}
+		link := &stagnationLink{
+			m: m, tracker: traffic.NewStagnationTracker(1000), health: traffic.NewTargetHealthTracker(),
+			wake: make(chan struct{}, 1), sem: make(chan struct{}, 4), done: make(chan struct{}),
+			auditCursors: make(map[string]*egressAuditCursor), auditStop: make(chan struct{}),
+		}
 		m.stagnation = link
 		go link.run()
 		t.Cleanup(link.stop)

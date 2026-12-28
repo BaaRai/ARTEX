@@ -115,55 +115,47 @@ func (ex *SandboxExecutor) NeverPrefixes(ctx context.Context) []netip.Prefix {
 
 func (ex *SandboxExecutor) refreshNeverPrefixes(ctx context.Context) []netip.Prefix {
 	hr, hasHealth := ex.Runner.(sandboxHealthRunner)
-	for {
-		ex.neverMu.Lock()
-		now := time.Now()
-		fresh := false
-		if ex.neverHasValue {
-			fresh = !ex.neverFetched.IsZero() && now.Sub(ex.neverFetched) < sandboxNeverCacheTTL
-		} else {
-			fresh = !ex.neverFetched.IsZero() && now.Sub(ex.neverFetched) < sandboxNeverRetryBackoff
-		}
-		if fresh || !hasHealth || (ctx != nil && ctx.Err() != nil) {
-			out := slices.Clone(ex.neverCached)
-			ex.neverMu.Unlock()
-			return out
-		}
-		if ex.neverFetching {
-			wait := ex.neverWait
-			ex.neverMu.Unlock()
-			if ctx != nil {
-				select {
-				case <-wait:
-				case <-ctx.Done():
-					ex.neverMu.Lock()
-					out := slices.Clone(ex.neverCached)
-					ex.neverMu.Unlock()
-					return out
-				}
-			} else {
-				<-wait
-			}
-			continue
-		}
-		wait := make(chan struct{})
+
+	ex.neverMu.Lock()
+	now := time.Now()
+	fresh := false
+	if ex.neverHasValue {
+		fresh = !ex.neverFetched.IsZero() && now.Sub(ex.neverFetched) < sandboxNeverCacheTTL
+	} else {
+		fresh = !ex.neverFetched.IsZero() && now.Sub(ex.neverFetched) < sandboxNeverRetryBackoff
+	}
+	if fresh || !hasHealth || (ctx != nil && ctx.Err() != nil) {
+		out := slices.Clone(ex.neverCached)
+		ex.neverMu.Unlock()
+		return out
+	}
+	wait := ex.neverWait
+	if !ex.neverFetching {
+		wait = make(chan struct{})
 		ex.neverFetching = true
 		ex.neverWait = wait
-		ex.neverMu.Unlock()
+		go ex.fetchNeverPrefixes(hr, wait)
+	}
+	ex.neverMu.Unlock()
 
-		parent := ctx
-		if parent == nil {
-			parent = context.Background()
+	if ctx != nil {
+		select {
+		case <-wait:
+		case <-ctx.Done():
 		}
-		hctx, cancel := context.WithTimeout(parent, sandboxNeverHealthTimeout)
-		h, err := hr.Health(hctx)
-		cancel()
+	} else {
+		<-wait
+	}
 
-		var parsed []netip.Prefix
-		if err == nil && len(h.NeverCIDRs) > 0 {
-			parsed = parseNeverPrefixes(h.NeverCIDRs)
-		}
+	ex.neverMu.Lock()
+	out := slices.Clone(ex.neverCached)
+	ex.neverMu.Unlock()
+	return out
+}
 
+func (ex *SandboxExecutor) fetchNeverPrefixes(hr sandboxHealthRunner, wait chan struct{}) {
+	var parsed []netip.Prefix
+	defer func() {
 		ex.neverMu.Lock()
 		if len(parsed) > 0 {
 			ex.neverCached = parsed
@@ -172,10 +164,18 @@ func (ex *SandboxExecutor) refreshNeverPrefixes(ctx context.Context) []netip.Pre
 		ex.neverFetched = time.Now()
 		ex.neverFetching = false
 		ex.neverWait = nil
-		out := slices.Clone(ex.neverCached)
 		ex.neverMu.Unlock()
 		close(wait)
-		return out
+	}()
+
+	// Detach shared discovery from the initiating caller's cancellation so a
+	// cancelling caller only aborts its own wait and cannot poison the retry
+	// backoff cache or starve concurrent/subsequent callers.
+	hctx, cancel := context.WithTimeout(context.Background(), sandboxNeverHealthTimeout)
+	h, err := hr.Health(hctx)
+	cancel()
+	if err == nil && len(h.NeverCIDRs) > 0 {
+		parsed = parseNeverPrefixes(h.NeverCIDRs)
 	}
 }
 

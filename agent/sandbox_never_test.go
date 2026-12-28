@@ -14,11 +14,15 @@ import (
 )
 
 type healthStubRunner struct {
-	mu          sync.Mutex
-	healthCalls atomic.Int32
-	resp        sandbox.HealthResponse
-	err         error
-	gate        chan struct{}
+	mu           sync.Mutex
+	healthCalls  atomic.Int32
+	resp         sandbox.HealthResponse
+	err          error
+	gate         chan struct{}
+	started      chan struct{}
+	startedOnce  sync.Once
+	lastDeadline bool
+	lastCtxErr   error
 }
 
 func (r *healthStubRunner) Exec(context.Context, string, sandbox.ExecRequest) (sandbox.ExecResponse, error) {
@@ -29,15 +33,26 @@ func (r *healthStubRunner) CancelExec(context.Context, string, string) error { r
 
 func (r *healthStubRunner) Health(ctx context.Context) (sandbox.HealthResponse, error) {
 	r.healthCalls.Add(1)
+	_, hasDeadline := ctx.Deadline()
+	r.mu.Lock()
+	r.lastDeadline = hasDeadline
+	r.mu.Unlock()
+	if r.started != nil {
+		r.startedOnce.Do(func() { close(r.started) })
+	}
 	if r.gate != nil {
 		select {
 		case <-r.gate:
 		case <-ctx.Done():
+			r.mu.Lock()
+			r.lastCtxErr = ctx.Err()
+			r.mu.Unlock()
 			return sandbox.HealthResponse{}, ctx.Err()
 		}
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.lastCtxErr = ctx.Err()
 	return r.resp, r.err
 }
 
@@ -288,5 +303,134 @@ func TestSandboxExecutorNeverCIDRsCachingAndFallback(t *testing.T) {
 		if !found {
 			t.Errorf("NeverPrefixes() = %v, missing %s", got, want)
 		}
+	}
+}
+
+// TestSandboxExecutorNeverCIDRsCallerCancelDoesNotAbortSharedDiscovery verifies
+// that when the initiating caller cancels its context before runner Health
+// completes, only that caller's wait is aborted: the shared discovery continues
+// with its own timeout, unblocks uncancelled waiters with the discovered
+// NeverCIDRs, and populates the cache for subsequent callers without poisoning
+// the retry backoff window.
+func TestSandboxExecutorNeverCIDRsCallerCancelDoesNotAbortSharedDiscovery(t *testing.T) {
+	prev := CurrentSandboxExecutor()
+	t.Cleanup(func() { SetSandboxExecutor(prev) })
+
+	started := make(chan struct{})
+	gate := make(chan struct{})
+	runner := &healthStubRunner{
+		resp: sandbox.HealthResponse{
+			OK:         true,
+			Docker:     true,
+			NeverCIDRs: []string{"172.28.0.0/16"},
+		},
+		started: started,
+		gate:    gate,
+	}
+	ex := &SandboxExecutor{
+		Mode:       sandbox.ModeRequired,
+		Runner:     runner,
+		NeverCIDRs: []string{"172.27.0.0/16"},
+	}
+	SetSandboxExecutor(ex)
+
+	info := SandboxRunInfo{
+		TaskID:     "cancel-detach-test",
+		ScopeCIDRs: []string{"172.16.0.0/12"},
+	}
+
+	ctx1, cancel1 := context.WithCancel(WithSandboxRunInfo(context.Background(), info))
+	defer cancel1()
+	caller1Done := make(chan []netip.Prefix, 1)
+	go func() {
+		caller1Done <- ex.NeverPrefixes(ctx1)
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for Caller 1 to start Health discovery")
+	}
+
+	// Start uncancelled Caller 2 while the shared discovery is in flight.
+	ctx2 := WithSandboxRunInfo(context.Background(), info)
+	caller2Entered := make(chan struct{})
+	caller2Done := make(chan *sandbox.EgressPolicy, 1)
+	go func() {
+		close(caller2Entered)
+		caller2Done <- SandboxEgressPolicy(ctx2)
+	}()
+	<-caller2Entered
+	// Give Caller 2 a brief moment to enter refreshNeverPrefixes and wait on the
+	// shared channel before Caller 1 cancels.
+	time.Sleep(15 * time.Millisecond)
+
+	// Cancel Caller 1 while Health is still gated.
+	cancel1()
+
+	select {
+	case got1 := <-caller1Done:
+		staticPfx := netip.MustParsePrefix("172.27.0.0/16")
+		found := false
+		for _, p := range got1 {
+			if p == staticPfx {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("cancelled Caller 1 = %v, want static prefix %s", got1, staticPfx)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("cancelled Caller 1 did not return promptly while Health was blocked")
+	}
+
+	// Shared Health discovery must still be waiting on gate (not aborted by
+	// Caller 1's cancellation), so Caller 2 must still be waiting.
+	select {
+	case pol := <-caller2Done:
+		t.Fatalf("Caller 2 returned prematurely before Health gate closed (Never=%v)", pol.Never)
+	case <-time.After(25 * time.Millisecond):
+	}
+
+	// Release Health and verify Caller 2 receives the discovered runner prefixes.
+	close(gate)
+
+	var pol2 *sandbox.EgressPolicy
+	select {
+	case pol2 = <-caller2Done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for uncancelled Caller 2 after releasing Health gate")
+	}
+	if _, err := pol2.ResolveAndCheck(ctx2, "172.28.0.9"); err == nil {
+		t.Fatal("Caller 2 allowed runner NeverCIDR 172.28.0.9 after Caller 1 cancelled")
+	}
+	if _, err := pol2.ResolveAndCheck(ctx2, "172.27.0.9"); err == nil {
+		t.Fatal("Caller 2 allowed static NeverCIDR 172.27.0.9")
+	}
+	if _, err := pol2.ResolveAndCheck(ctx2, "172.20.0.9"); err != nil {
+		t.Fatalf("Caller 2 denied in-scope non-never IP: %v", err)
+	}
+
+	runner.mu.Lock()
+	hasDeadline := runner.lastDeadline
+	lastCtxErr := runner.lastCtxErr
+	runner.mu.Unlock()
+	if !hasDeadline {
+		t.Error("shared Health call context had no timeout deadline")
+	}
+	if lastCtxErr != nil {
+		t.Errorf("shared Health call context err = %v, want nil", lastCtxErr)
+	}
+
+	// Subsequent Caller 3 must hit the populated cache without issuing another
+	// Health request (no empty backoff cache poisoning).
+	ctx3 := WithSandboxRunInfo(context.Background(), info)
+	pol3 := SandboxEgressPolicy(ctx3)
+	if _, err := pol3.ResolveAndCheck(ctx3, "172.28.0.9"); err == nil {
+		t.Fatal("subsequent Caller 3 allowed runner NeverCIDR 172.28.0.9")
+	}
+	if got := runner.healthCalls.Load(); got != 1 {
+		t.Fatalf("Health called %d times, want 1", got)
 	}
 }
