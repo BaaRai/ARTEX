@@ -422,6 +422,60 @@ func TestProxyPoolActivateIfCurrent(t *testing.T) {
 	if _, err := d.ActivateProxyPoolEntry(b.ID, anyAddress); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("manual activation of a deleted candidate: %v", err)
 	}
+
+	c, err := d.CreateProxyPoolEntry("t-pp-cur-c", "http://cur-c.example:8080", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.ActivateProxyPoolEntry(a.ID, anyAddress); err != nil {
+		t.Fatal(err)
+	}
+	active, err = d.GetProxyPoolEntry(a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cand, err = d.GetProxyPoolEntry(c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard = ProxyPoolActivationGuard{
+		Address: cand.Address, Version: cand.UpdatedAt,
+		ActiveID: active.ID, ActiveAddress: active.Address, ActiveVersion: active.UpdatedAt,
+	}
+	renamed := "t-pp-cur-a-edited"
+	if _, err := d.UpdateProxyPoolEntry(a.ID, ProxyPoolEdit{Label: &renamed}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.ActivateProxyPoolEntryIfCurrent(c.ID, guard, anyAddress); !errors.Is(err, ErrProxyPoolMoved) {
+		t.Fatalf("activation after the active row changed: %v", err)
+	}
+	if act, _ := d.ActiveProxyPoolEntry(); act == nil || act.ID != a.ID {
+		t.Fatal("a stale active version changed the active entry")
+	}
+
+	if _, err := d.ActivateProxyPoolEntry(c.ID, anyAddress); err != nil {
+		t.Fatal(err)
+	}
+	active, err = d.GetProxyPoolEntry(a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cand, err = d.GetProxyPoolEntry(c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// c is active now. The guard still names a, so the active id differs
+	// while the candidate row itself is unchanged.
+	guard = ProxyPoolActivationGuard{
+		Address: cand.Address, Version: cand.UpdatedAt,
+		ActiveID: active.ID, ActiveAddress: active.Address, ActiveVersion: active.UpdatedAt,
+	}
+	if _, err := d.ActivateProxyPoolEntryIfCurrent(c.ID, guard, anyAddress); !errors.Is(err, ErrProxyPoolMoved) {
+		t.Fatalf("activation after the active id changed: %v", err)
+	}
+	if act, _ := d.ActiveProxyPoolEntry(); act == nil || act.ID != c.ID {
+		t.Fatal("a stale active id changed the active entry")
+	}
 }
 
 // A new address clears the entry's last check; the active entry's new

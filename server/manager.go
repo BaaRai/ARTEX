@@ -1325,6 +1325,10 @@ type globalProxyApply struct {
 // connections and tunnels keep their proxy, new ones take this one), then
 // the browser MCP. The caller holds globalProxyMu.
 func (m *Manager) applyGlobalProxy(raw string) globalProxyApply {
+	return m.applyGlobalProxyContext(context.Background(), raw)
+}
+
+func (m *Manager) applyGlobalProxyContext(ctx context.Context, raw string) globalProxyApply {
 	st := globalProxyApply{Saved: true, Recorder: applySkipped, Agents: applySkipped, Sandbox: applySkipped}
 	m.mu.Lock()
 	m.globalProxy = raw
@@ -1336,7 +1340,7 @@ func (m *Manager) applyGlobalProxy(raw string) globalProxyApply {
 		}
 	}
 	st.BrowserSync = browserSyncResult(m.syncBrowserMCPProxy())
-	st.Sandbox = m.applySandboxProxy(raw)
+	st.Sandbox = m.applySandboxProxyContext(ctx, raw)
 	return st
 }
 
@@ -1358,13 +1362,23 @@ func (m *Manager) setSandboxEgress(sink sandboxEgress) {
 // an env-only install back to a direct connection. The returned step never
 // includes the proxy URL.
 func (m *Manager) applySandboxProxy(raw string) string {
+	return m.applySandboxProxyContext(context.Background(), raw)
+}
+
+// applySandboxProxyContext is applySandboxProxy, and the runner call stops
+// when ctx ends. Failover passes the server context so shutdown does not
+// wait out the runner timeout.
+func (m *Manager) applySandboxProxyContext(parent context.Context, raw string) string {
 	m.mu.RLock()
 	sink := m.sandboxEgress
 	m.mu.RUnlock()
 	if sink == nil {
 		return applySkipped
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	defer cancel()
 	var err error
 	if strings.TrimSpace(raw) == "" {
@@ -1391,21 +1405,21 @@ func (m *Manager) applySandboxProxy(raw string) string {
 // saves its address as the global proxy; then it is applied. Callers rebuild
 // agents afterwards, as for SetGlobalProxy.
 func (m *Manager) ActivateProxyPoolEntry(id int64) (pgdb.ProxyPoolEntry, globalProxyApply, error) {
-	return m.activateProxyPoolEntry(id, nil)
+	return m.activateProxyPoolEntry(context.Background(), id, nil)
 }
 
 // ActivateCheckedProxyPoolEntry activates a candidate only while that
 // candidate and the entry that failed its check are still the rows that
 // were checked. A manual choice made during the probes wins.
-func (m *Manager) ActivateCheckedProxyPoolEntry(next, failed pgdb.ProxyPoolEntry) (pgdb.ProxyPoolEntry, globalProxyApply, error) {
+func (m *Manager) ActivateCheckedProxyPoolEntry(ctx context.Context, next, failed pgdb.ProxyPoolEntry) (pgdb.ProxyPoolEntry, globalProxyApply, error) {
 	guard := pgdb.ProxyPoolActivationGuard{
 		Address: next.Address, Version: next.UpdatedAt,
 		ActiveID: failed.ID, ActiveAddress: failed.Address, ActiveVersion: failed.UpdatedAt,
 	}
-	return m.activateProxyPoolEntry(next.ID, &guard)
+	return m.activateProxyPoolEntry(ctx, next.ID, &guard)
 }
 
-func (m *Manager) activateProxyPoolEntry(id int64, guard *pgdb.ProxyPoolActivationGuard) (pgdb.ProxyPoolEntry, globalProxyApply, error) {
+func (m *Manager) activateProxyPoolEntry(ctx context.Context, id int64, guard *pgdb.ProxyPoolActivationGuard) (pgdb.ProxyPoolEntry, globalProxyApply, error) {
 	m.globalProxyMu.Lock()
 	defer m.globalProxyMu.Unlock()
 	check := func(addr string) error {
@@ -1423,6 +1437,9 @@ func (m *Manager) activateProxyPoolEntry(id int64, guard *pgdb.ProxyPoolActivati
 	}
 	if err != nil {
 		return e, globalProxyApply{}, err
+	}
+	if guard != nil {
+		return e, m.applyGlobalProxyContext(ctx, e.Address), nil
 	}
 	return e, m.applyGlobalProxy(e.Address), nil
 }

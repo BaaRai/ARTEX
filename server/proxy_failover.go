@@ -98,10 +98,13 @@ func (s *Server) failoverProxyPool(ctx context.Context) {
 		if !recorded || !ok {
 			continue
 		}
-		_, applied, err := s.m.ActivateCheckedProxyPoolEntry(checked, checkedActive)
+		_, applied, err := s.m.ActivateCheckedProxyPoolEntry(ctx, checked, checkedActive)
 		if errors.Is(err, db.ErrProxyPoolMoved) {
 			current, curErr := s.m.pg.ActiveProxyPoolEntry()
-			if curErr != nil || current == nil || current.ID != checkedActive.ID || current.Address != checkedActive.Address {
+			// A new version of the same active row is not a reason to keep
+			// probing: that entry may have just passed a manual check. The
+			// next cycle checks it again.
+			if curErr != nil || current == nil || current.ID != checkedActive.ID || current.Address != checkedActive.Address || !current.UpdatedAt.Equal(checkedActive.UpdatedAt) {
 				log.Printf("[proxy-pool] failover stopped because the active proxy changed")
 				return
 			}

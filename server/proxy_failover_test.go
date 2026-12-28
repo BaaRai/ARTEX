@@ -13,13 +13,19 @@ type fakeSandboxEgress struct {
 	err      error
 }
 
-func (f *fakeSandboxEgress) SetEgressUpstreamProxy(_ context.Context, proxy string) error {
+func (f *fakeSandboxEgress) SetEgressUpstreamProxy(ctx context.Context, proxy string) error {
 	f.set = proxy
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	return f.err
 }
 
-func (f *fakeSandboxEgress) RestoreStartupEgressUpstream(context.Context) error {
+func (f *fakeSandboxEgress) RestoreStartupEgressUpstream(ctx context.Context) error {
 	f.restored++
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	return f.err
 }
 
@@ -62,6 +68,17 @@ func TestProxyFailoverPlanSkipsDisabledAndKeepsOrder(t *testing.T) {
 	}
 	if len(next) != 2 || next[0].ID != 5 || next[1].ID != 1 {
 		t.Fatalf("candidates = %+v", next)
+	}
+}
+
+func TestApplySandboxProxyStopsWhenTheServerContextEnds(t *testing.T) {
+	sink := &fakeSandboxEgress{}
+	m := &Manager{}
+	m.setSandboxEgress(sink)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if got := m.applySandboxProxyContext(ctx, "socks5://proxy.example:1080"); got != applyFailed {
+		t.Fatalf("cancelled apply: %s", got)
 	}
 }
 

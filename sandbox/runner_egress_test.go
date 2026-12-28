@@ -107,6 +107,7 @@ func TestEgressUpstreamRetryLeavesReplacedProxyAlone(t *testing.T) {
 	t2.cleanupMu.Lock()
 	t2.proxyID = "proxy-2b"
 	t2.proxyUpstream = upstreamFingerprint(next)
+	t2.proxyUpstreamKnown = true
 	t2.cleanupMu.Unlock()
 
 	f.mu.Lock()
@@ -125,6 +126,46 @@ func TestEgressUpstreamRetryLeavesReplacedProxyAlone(t *testing.T) {
 	}
 	if t2.proxyID != "proxy-2b" {
 		t.Fatalf("replacement proxy = %q", t2.proxyID)
+	}
+}
+
+func TestEgressUpstreamSwitchRemovesProxyBuiltForTheOldUpstream(t *testing.T) {
+	f := &fakeDocker{}
+	b := newFakeDockerBackend(t, f)
+	t1 := seedTask(b, "t1", "worker-1", "proxy-1", "artex-task-t1")
+	t1.proxyUpstream = upstreamFingerprint("socks5://old.example:1080")
+	t1.proxyUpstreamKnown = true
+
+	if err := b.SetEgressUpstreamProxy(context.Background(), "socks5://new.example:1080"); err != nil {
+		t.Fatalf("switch: %v", err)
+	}
+	if !f.seen("DELETE /containers/artex-egress-t1") {
+		t.Fatal("the switch left the proxy built for the old upstream")
+	}
+	if t1.proxyID != "" {
+		t.Fatalf("old proxy still tracked: %q", t1.proxyID)
+	}
+}
+
+func TestEgressUpstreamRestoreRemovesRecoveredProxyWithUnknownRoute(t *testing.T) {
+	f := &fakeDocker{deleteCode: map[string]int{"artex-egress-t1": http.StatusInternalServerError}}
+	b := newFakeDockerBackend(t, f)
+	// Recover records the proxy and does not learn its upstream. An empty
+	// fingerprint here means unknown, not known direct egress.
+	seedTask(b, "t1", "worker-1", "proxy-1", "artex-task-t1")
+
+	if err := b.SetEgressUpstreamProxy(context.Background(), "socks5://proxy.example:1080"); err == nil {
+		t.Fatal("apply succeeded even though the recovered proxy could not be removed")
+	}
+	f.mu.Lock()
+	f.deleteCode["artex-egress-t1"] = 0
+	f.calls = nil
+	f.mu.Unlock()
+	if err := b.RestoreStartupEgressUpstream(context.Background()); err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	if !f.seen("DELETE /containers/artex-egress-t1") {
+		t.Fatal("restore left a recovered proxy whose upstream is unknown")
 	}
 }
 
