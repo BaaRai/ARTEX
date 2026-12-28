@@ -5,8 +5,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 // Every image the repository's Dockerfiles build from must be pinned by
@@ -361,5 +364,188 @@ func TestFridaPinnedInWorkerAndReaImages(t *testing.T) {
 		if !strings.Contains(workerText, needle) {
 			t.Errorf("Dockerfile.worker missing %q", needle)
 		}
+	}
+}
+
+// go.mod (and the Helm chartcheck module) must stay aligned with the Go
+// toolchain image pinned across every Go-building Dockerfile so CI, local
+// builds, and container builds compile with the same Go patch release.
+func TestGoModVersionMatchesDockerfiles(t *testing.T) {
+	goDirectiveRe := regexp.MustCompile(`(?m)^go\s+(\d+\.\d+\.\d+)\s*$`)
+	parseGoVersion := func(relPath string) string {
+		raw, err := os.ReadFile(filepath.Join("..", relPath))
+		if err != nil {
+			t.Fatalf("read %s: %v", relPath, err)
+		}
+		text := strings.ReplaceAll(string(raw), "\r\n", "\n")
+		m := goDirectiveRe.FindStringSubmatch(text)
+		if len(m) != 2 {
+			t.Fatalf("%s: missing exact 'go X.Y.Z' directive", relPath)
+		}
+		return m[1]
+	}
+
+	wantVer := parseGoVersion("go.mod")
+	if chartVer := parseGoVersion(filepath.Join("deploy", "helm", "test", "chartcheck", "go.mod")); chartVer != wantVer {
+		t.Errorf("deploy/helm/test/chartcheck/go.mod has go %s, want %s (matching go.mod)", chartVer, wantVer)
+	}
+
+	wantImageRe := regexp.MustCompile(`^golang:` + regexp.QuoteMeta(wantVer) + `-bookworm@sha256:[0-9a-f]{64}$`)
+	dockerfiles := []string{
+		"Dockerfile",
+		"Dockerfile.runner",
+		"Dockerfile.worker",
+		"Dockerfile.egress-proxy",
+		"Dockerfile.mcp-rea",
+	}
+	for _, name := range dockerfiles {
+		raw, err := os.ReadFile(filepath.Join("..", name))
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		text := strings.ReplaceAll(string(raw), "\r\n", "\n")
+		found := 0
+		for i, line := range strings.Split(text, "\n") {
+			fields := strings.Fields(line)
+			if len(fields) == 0 || !strings.EqualFold(fields[0], "FROM") {
+				continue
+			}
+			args := fields[1:]
+			for len(args) > 0 && strings.HasPrefix(args[0], "--") {
+				args = args[1:]
+			}
+			if len(args) == 0 || !strings.HasPrefix(args[0], "golang:") {
+				continue
+			}
+			found++
+			if !wantImageRe.MatchString(args[0]) {
+				t.Errorf("%s:%d: FROM %s does not match golang:%s-bookworm@sha256:<digest> from go.mod", name, i+1, args[0], wantVer)
+			}
+		}
+		if found == 0 {
+			t.Errorf("%s: no FROM golang:... stage found", name)
+		}
+	}
+}
+
+// Release tag pushes must verify that docker-compose.ghcr.yml defaults match
+// the pushed version tag (while allowing workflow_dispatch dry runs), and
+// docker-compose.ghcr.yml must pin a concrete semver default rather than latest.
+func TestReleaseWorkflowVerifiesGHCRComposeTagPin(t *testing.T) {
+	rawWorkflow, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "release.yml"))
+	if err != nil {
+		t.Fatalf("read release.yml: %v", err)
+	}
+	wfText := strings.ReplaceAll(string(rawWorkflow), "\r\n", "\n")
+	var wf struct {
+		Jobs map[string]struct {
+			Needs any `yaml:"needs"`
+			Steps []struct {
+				Name string `yaml:"name"`
+				If   string `yaml:"if"`
+				Run  string `yaml:"run"`
+			} `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal([]byte(wfText), &wf); err != nil {
+		t.Fatalf("parse release.yml: %v", err)
+	}
+
+	foundCheck := false
+	for _, job := range wf.Jobs {
+		for _, step := range job.Steps {
+			if !strings.Contains(step.Run, "docker-compose.ghcr.yml") || !strings.Contains(step.Run, "ARTEX_IMAGE_TAG:-") {
+				continue
+			}
+			foundCheck = true
+			if !strings.Contains(step.If, "github.event_name == 'push'") || !strings.Contains(step.If, "refs/tags/v") {
+				t.Errorf("release.yml tag-pin step %q must gate on tag pushes so workflow_dispatch dry runs pass; got if=%q", step.Name, step.If)
+			}
+			if !strings.Contains(step.Run, "GITHUB_REF_NAME#v") {
+				t.Errorf("release.yml tag-pin step %q must strip leading 'v' from GITHUB_REF_NAME", step.Name)
+			}
+		}
+	}
+	if !foundCheck {
+		t.Error("release.yml is missing a step that verifies docker-compose.ghcr.yml ARTEX_IMAGE_TAG defaults match the release tag")
+	}
+
+	rawCompose, err := os.ReadFile(filepath.Join("..", "docker-compose.ghcr.yml"))
+	if err != nil {
+		t.Fatalf("read docker-compose.ghcr.yml: %v", err)
+	}
+	composeText := strings.ReplaceAll(string(rawCompose), "\r\n", "\n")
+	tagDefaultRe := regexp.MustCompile(`ARTEX_IMAGE_TAG:-([^}]+)`)
+	semverRe := regexp.MustCompile(`^\d+\.\d+\.\d+$`)
+	matches := tagDefaultRe.FindAllStringSubmatch(composeText, -1)
+	if len(matches) < 6 {
+		t.Fatalf("docker-compose.ghcr.yml has %d ARTEX_IMAGE_TAG defaults, want at least 6", len(matches))
+	}
+	pinned := ""
+	for _, m := range matches {
+		ver := m[1]
+		if ver == "latest" || !semverRe.MatchString(ver) {
+			t.Errorf("docker-compose.ghcr.yml pins ARTEX_IMAGE_TAG:-%s, want a concrete X.Y.Z semver default", ver)
+			continue
+		}
+		if pinned == "" {
+			pinned = ver
+		} else if ver != pinned {
+			t.Errorf("docker-compose.ghcr.yml has mixed ARTEX_IMAGE_TAG defaults: %q vs %q", pinned, ver)
+		}
+	}
+	for i, line := range strings.Split(composeText, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "#") || !strings.Contains(trimmed, "ghcr.io/baarai/artex") {
+			continue
+		}
+		if strings.Contains(trimmed, ":latest") {
+			t.Errorf("docker-compose.ghcr.yml:%d uses floating :latest tag: %s", i+1, trimmed)
+		}
+		if pinned != "" && !strings.Contains(trimmed, "ARTEX_IMAGE_TAG:-"+pinned) {
+			t.Errorf("docker-compose.ghcr.yml:%d does not pin ARTEX_IMAGE_TAG:-%s: %s", i+1, pinned, trimmed)
+		}
+	}
+}
+
+// Every Dependabot ecosystem must define a cooldown window of at least 7 days
+// to absorb newly published supply-chain compromises, and the npm updater must
+// cover /skills/api-recon/scripts alongside the other lockfiles.
+func TestDependabotConfigDefinesCooldown(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", ".github", "dependabot.yml"))
+	if err != nil {
+		t.Fatalf("read dependabot.yml: %v", err)
+	}
+	var cfg struct {
+		Version int `yaml:"version"`
+		Updates []struct {
+			PackageEcosystem string   `yaml:"package-ecosystem"`
+			Directory        string   `yaml:"directory"`
+			Directories      []string `yaml:"directories"`
+			Cooldown         *struct {
+				DefaultDays int `yaml:"default-days"`
+			} `yaml:"cooldown"`
+		} `yaml:"updates"`
+	}
+	if err := yaml.Unmarshal(raw, &cfg); err != nil {
+		t.Fatalf("parse dependabot.yml: %v", err)
+	}
+	if len(cfg.Updates) == 0 {
+		t.Fatal("dependabot.yml has no updates entries")
+	}
+
+	coveredApiRecon := false
+	for i, u := range cfg.Updates {
+		if u.Cooldown == nil {
+			t.Errorf("dependabot.yml updates[%d] (%s) is missing cooldown", i, u.PackageEcosystem)
+		} else if u.Cooldown.DefaultDays < 7 {
+			t.Errorf("dependabot.yml updates[%d] (%s) cooldown.default-days = %d, want >= 7", i, u.PackageEcosystem, u.Cooldown.DefaultDays)
+		}
+		if u.PackageEcosystem == "npm" && (u.Directory == "/skills/api-recon/scripts" || slices.Contains(u.Directories, "/skills/api-recon/scripts")) {
+			coveredApiRecon = true
+		}
+	}
+	if !coveredApiRecon {
+		t.Error("dependabot.yml npm updates do not cover /skills/api-recon/scripts")
 	}
 }

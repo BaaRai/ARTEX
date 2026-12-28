@@ -208,6 +208,9 @@ func (l *stagnationLink) markStartupTask(id string) {
 	}
 	l.auditMu.Lock()
 	defer l.auditMu.Unlock()
+	if l.auditCursors == nil {
+		l.auditCursors = make(map[string]*egressAuditCursor)
+	}
 	if _, ok := l.auditCursors[id]; ok {
 		return
 	}
@@ -344,6 +347,9 @@ func (l *stagnationLink) scanEgressAudit() {
 	tasks := l.m.List()
 	l.auditMu.Lock()
 	defer l.auditMu.Unlock()
+	if l.auditCursors == nil {
+		l.auditCursors = make(map[string]*egressAuditCursor)
+	}
 	for _, t := range tasks {
 		if t == nil || t.ID == "" || pgdb.IsTerminal(t.lifecycleSnapshot().Status) {
 			continue

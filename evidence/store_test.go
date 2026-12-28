@@ -480,7 +480,7 @@ func startRewriteProxy(t *testing.T, dir string) (*traffic.Traffic, string) {
 	go func() { _ = tr.Start() }()
 	t.Cleanup(func() { _ = tr.Close() })
 	testnet.WaitListening(t, addr)
-	return tr, "http://" + addr
+	return tr, tr.PanelProxyURL()
 }
 
 func TestEvidenceBindingRewrittenExchange(t *testing.T) {
