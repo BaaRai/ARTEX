@@ -15,14 +15,16 @@ func IsQuotaExhaustedMessage(message string) bool {
 	// Parse the same explicit status forms as the compatibility check (status
 	// 503, "status_code":503, HTTP/1.1 503, ...).
 	status402 := false
-	for _, m := range explicitHTTPStatus.FindAllStringSubmatch(message, -1) {
+	for i, m := range explicitHTTPStatus.FindAllStringSubmatch(message, -1) {
 		if len(m) < 2 {
 			continue
 		}
 		if m[1] == "401" || m[1] == "403" || strings.HasPrefix(m[1], "5") {
 			return false
 		}
-		if m[1] == "402" {
+		// Only let the first explicit status assert 402, matching HTTPStatus,
+		// so a 429 body citing "HTTP 402" stays classified as a rate limit.
+		if i == 0 && m[1] == "402" {
 			status402 = true
 		}
 	}
