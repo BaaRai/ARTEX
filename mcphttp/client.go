@@ -161,7 +161,7 @@ func redirectPolicy(base *url.URL) func(*http.Request, []*http.Request) error {
 			return errors.New("mcp: stopped after 10 redirects")
 		}
 		if !sameOrigin(base, req.URL) {
-			return fmt.Errorf("mcp: refusing a redirect to another origin: %s", req.URL.Redacted())
+			return errors.New("mcp: refusing a redirect to another origin")
 		}
 		return nil
 	}

@@ -3,6 +3,7 @@ package mcphttp
 import (
 	"bufio"
 	"context"
+	"net/http"
 	"net/url"
 	"strings"
 	"testing"
@@ -75,5 +76,25 @@ func TestSSECrossOriginErrorDoesNotEchoEndpoint(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "secret-value") || strings.Contains(err.Error(), "other.example.com") {
 		t.Fatalf("error %q echoes the advertised endpoint", err)
+	}
+}
+
+// The cross-origin redirect refusal must not echo the target: Redacted()
+// strips only the password, so a query token would still leak.
+func TestRedirectRefusalDoesNotEchoTarget(t *testing.T) {
+	base, err := url.Parse("https://mcp.example.com/message")
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := url.Parse("https://other.example.com/message?session=secret-value")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = redirectPolicy(base)(&http.Request{URL: target}, nil)
+	if err == nil {
+		t.Fatal("redirectPolicy accepted a cross-origin redirect")
+	}
+	if strings.Contains(err.Error(), "secret-value") || strings.Contains(err.Error(), "other.example.com") {
+		t.Fatalf("error %q echoes the redirect target", err)
 	}
 }
