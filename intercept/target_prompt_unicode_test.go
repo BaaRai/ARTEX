@@ -19,3 +19,12 @@ func TestQueryParameterLocationNonASCIIBeforeHost(t *testing.T) {
 		t.Errorf("parameter = %q, want none", got)
 	}
 }
+
+// strings.ToLower maps U+0130 to "i", so this host must still match.
+func TestQueryParameterLocationDottedCapitalI(t *testing.T) {
+	target := TargetRequest{Host: "i.test", Kind: TargetDomain}
+	command := "curl 'http://i.test/' 'http://a.test/?next=http://\u0130.test'"
+	if got := queryParameterLocation(command, target); got != "next" {
+		t.Errorf("parameter = %q, want %q", got, "next")
+	}
+}
