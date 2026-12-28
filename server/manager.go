@@ -1024,7 +1024,7 @@ func (m *Manager) saveSettings(ctx context.Context, u settingsUpdate) (browserSy
 			return st.BrowserSync, errors.New("the global proxy was saved but the recording proxy did not take it")
 		}
 		if st.Sandbox == applyFailed {
-			return st.BrowserSync, errors.New("the global proxy was saved but the sandbox runner did not take it")
+			return st.BrowserSync, errGlobalProxySavedSandboxNotApplied
 		}
 		return st.BrowserSync, nil
 	}
@@ -1302,6 +1302,11 @@ func (m *Manager) SetGlobalProxy(raw string) error {
 	_, err := m.saveSettings(context.Background(), settingsUpdate{globalProxy: &raw})
 	return err
 }
+
+// errGlobalProxySavedSandboxNotApplied means the settings write committed and
+// the runner did not take the proxy. Callers that still have independent work,
+// such as rebuilding agents, finish that work and then report this failure.
+var errGlobalProxySavedSandboxNotApplied = errors.New("the global proxy was saved but the sandbox runner did not take it")
 
 // Apply outcomes of one step of a global proxy change.
 const (

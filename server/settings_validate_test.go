@@ -543,3 +543,57 @@ func TestSettingsPayloadSandboxUpstreamProxy(t *testing.T) {
 		}
 	})
 }
+
+// A sandbox apply failure happens after the settings commit. The request still
+// finishes the other updates, and only then reports that the runner did not
+// take the proxy.
+func TestPutSettingsSandboxFailureStillAppliesTheOtherFields(t *testing.T) {
+	s, _, request := trafficEvidenceServer(t)
+	pg := s.m.PG()
+	proxy, stored, err := pg.GetSetting(settingGlobalProxy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := s.triageMinConfidence()
+	triageRaw, triageStored, err := pg.GetSetting(settingTriageMinConfidence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		s.m.setSandboxEgress(nil)
+		if err := s.m.SetGlobalProxy(proxy); err != nil {
+			t.Errorf("restore the global proxy: %v", err)
+		}
+		if !stored {
+			if _, err := pg.Exec(`DELETE FROM settings WHERE key=$1`, settingGlobalProxy); err != nil {
+				t.Errorf("remove the global proxy setting: %v", err)
+			}
+		}
+		if triageStored {
+			if _, err := pg.Exec(`UPDATE settings SET value=$1 WHERE key=$2`, triageRaw, settingTriageMinConfidence); err != nil {
+				t.Errorf("restore the triage threshold: %v", err)
+			}
+		} else if _, err := pg.Exec(`DELETE FROM settings WHERE key=$1`, settingTriageMinConfidence); err != nil {
+			t.Errorf("remove the triage threshold: %v", err)
+		}
+		s.applyTriageThreshold()
+	})
+
+	sink := &fakeSandboxEgress{err: errors.New("runner unavailable")}
+	s.m.setSandboxEgress(sink)
+	next := 0.41
+	if before == next {
+		next = 0.42
+	}
+	body := `{"global_proxy":"socks5://proxy.example:1080","triage_min_confidence":` + strconv.FormatFloat(next, 'f', 2, 64) + `}`
+	w := request("PUT", "/api/settings", body)
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("PUT /api/settings: HTTP %d %s", w.Code, w.Body.String())
+	}
+	if got := s.m.GlobalProxy(); got != "socks5://proxy.example:1080" {
+		t.Fatalf("global proxy = %q, want the committed address", got)
+	}
+	if got := s.triageMinConfidence(); got != next {
+		t.Fatalf("triage threshold = %v, want %v after the committed save", got, next)
+	}
+}

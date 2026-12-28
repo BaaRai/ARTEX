@@ -5298,7 +5298,10 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		update.noise = &noise
 	}
 	browserSync, err := s.m.saveSettings(r.Context(), update)
-	if err != nil {
+	// A sandbox apply failure is already committed. Finish the other settings
+	// updates, including the agent rebuild, and report the runner failure after.
+	sandboxNotApplied := errors.Is(err, errGlobalProxySavedSandboxNotApplied)
+	if err != nil && !sandboxNotApplied {
 		if req.ProxyCheckURL != nil || req.GlobalProxy != nil {
 			// The error is logged, not returned: it can be about a secret setting.
 			log.Printf("[settings] settings not saved or applied: %v", err)
@@ -5337,6 +5340,11 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	// failed, so it is reported in the answer instead of failing the request.
 	if req.TrafficCapture != nil {
 		out["browser_sync"] = browserSync
+	}
+	if sandboxNotApplied {
+		log.Printf("[settings] settings not saved or applied: %v", err)
+		writeErr(w, 500, "the settings could not be saved or applied")
+		return
 	}
 	writeJSON(w, 200, out)
 }
