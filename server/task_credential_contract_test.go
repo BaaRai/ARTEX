@@ -72,6 +72,15 @@ func TestUpgradeCredentialToolContract(t *testing.T) {
 	if err != nil || !changed || desc != list.Desc || string(schema) != string(raw) {
 		t.Fatalf("list description: %q changed=%v schema changed=%v err=%v", desc, changed, string(schema) != string(raw), err)
 	}
+	desc, schema, changed, err = upgradeCredentialToolContract(upstreamListTaskCredentialsDescription, raw, oldListTaskCredentialsDescription, list.Desc, list.Schema, false)
+	if err != nil || !changed || desc != list.Desc || string(schema) != string(raw) {
+		t.Fatalf("upstream list default was not upgraded without changing its schema: changed=%v err=%v", changed, err)
+	}
+	desc, schema, changed, err = upgradeCredentialToolContract(upstreamSaveTaskCredentialDescription, raw, oldSaveTaskCredentialDescription, save.Desc, save.Schema, true)
+	if err != nil || !changed || desc != save.Desc {
+		t.Fatalf("upstream save default was not upgraded: changed=%v err=%v", changed, err)
+	}
+	assertRecoveredAdded(t, schema, "operator rewrote this")
 	desc, _, changed, err = upgradeCredentialToolContract("operator list", raw, oldListTaskCredentialsDescription, list.Desc, list.Schema, false)
 	if err != nil || changed || desc != "operator list" {
 		t.Fatalf("operator list description overwritten: %q changed=%v", desc, changed)
