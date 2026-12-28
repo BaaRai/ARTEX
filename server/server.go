@@ -5019,7 +5019,7 @@ func (s *Server) settingsPayloadContext(ctx context.Context) map[string]any {
 		"agent_traffic_binding":            boolSettingOrFailClosed(s.m.pg, settingAgentTrafficBinding, defaultAgentTrafficBinding),
 		"triage_profile_id":                s.triageProfileID(),
 		"triage_min_confidence":            s.triageMinConfidence(),
-		"intercept_risk_threshold":       s.interceptRiskThreshold(),
+		"intercept_risk_threshold":         s.interceptRiskThreshold(),
 		"llm_record":                       s.m.LLMRecordEnabled(),
 		"web_search_enabled":               on,
 		"web_search_backend":               backend,
