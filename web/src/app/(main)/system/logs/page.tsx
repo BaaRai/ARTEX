@@ -191,6 +191,7 @@ export default function LogsPage() {
       <div className="flex flex-1 flex-col gap-3">
         <div className="flex flex-wrap items-center gap-2">
           <Input
+            aria-label={t("Filter (text / tag)…")}
             placeholder={t("Filter (text / tag)…")}
             value={q}
             onChange={(e) => dispatch({ type: "queryChanged", q: e.target.value })}
@@ -203,6 +204,7 @@ export default function LogsPage() {
                 size="sm"
                 variant={level === lv ? "default" : "outline"}
                 className="h-8"
+                aria-pressed={level === lv}
                 onClick={() => dispatch({ type: "levelChanged", level: lv })}
               >
                 {lv === "all" ? t("All") : t(lv)}
@@ -213,6 +215,7 @@ export default function LogsPage() {
             size="sm"
             variant={paused ? "default" : "outline"}
             className="h-8"
+            aria-pressed={paused}
             onClick={() => dispatch({ type: "pauseToggled" })}
           >
             {paused ? t("Paused") : t("Pause")}
