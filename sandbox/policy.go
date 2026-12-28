@@ -171,7 +171,7 @@ type EgressPolicy struct {
 	// denyDomains, denyIPs and denyCIDRs are block rules layered over the
 	// allowlists: a match denies even when the same host or address is allowed.
 	// They can only narrow egress, never widen it.
-	denyDomains []DenyRule
+	denyDomains []denyDomainRule
 	denyIPs     []netip.Addr
 	denyCIDRs   []netip.Prefix
 
@@ -457,12 +457,19 @@ func unmapDenyPrefix(pfx netip.Prefix) netip.Prefix {
 	return pfx
 }
 
+// denyDomainRule pairs a validated domain DenyRule with its per-label IDNA
+// canonical form used as a fallback when whole-name IDNA refuses a sibling label.
+type denyDomainRule struct {
+	rule            DenyRule
+	patternPerLabel string
+}
+
 // SetDeny parses and stores block rules on top of the allowlists. An unknown
 // kind or an invalid pattern is an error: callers must fail closed rather than
 // silently drop a rule. The new set replaces the old one only after every rule
 // validates, so a bad rule cannot leave the policy half-applied.
 func (p *EgressPolicy) SetDeny(rules []DenyRule) error {
-	domains := make([]DenyRule, 0, len(rules))
+	domains := make([]denyDomainRule, 0, len(rules))
 	var ips []netip.Addr
 	var cidrs []netip.Prefix
 	for _, r := range rules {
@@ -476,7 +483,11 @@ func (p *EgressPolicy) SetDeny(rules []DenyRule) error {
 		case "cidr":
 			cidrs = append(cidrs, parsed.prefix)
 		default:
-			domains = append(domains, DenyRule{Kind: parsed.kind, Pattern: parsed.pattern})
+			rule := DenyRule{Kind: parsed.kind, Pattern: parsed.pattern}
+			domains = append(domains, denyDomainRule{
+				rule:            rule,
+				patternPerLabel: canonicalDenyDomainPerLabel(parsed.pattern, parsed.kind),
+			})
 		}
 	}
 	p.denyDomains = domains
@@ -484,6 +495,9 @@ func (p *EgressPolicy) SetDeny(rules []DenyRule) error {
 	p.denyCIDRs = cidrs
 	return nil
 }
+
+// idnaDotReplacer normalizes Unicode IDNA label separators to ASCII ".".
+var idnaDotReplacer = strings.NewReplacer("\u3002", ".", "\uff0e", ".", "\uff61", ".")
 
 // canonicalDenyDomain normalizes one side of a domain comparison the same way
 // db.CanonicalInterceptDomain does: trim, lower-case, drop one trailing dot,
@@ -504,6 +518,42 @@ func canonicalDenyDomain(pattern, kind string) string {
 		return ""
 	}
 	return idnaASCII(d)
+}
+
+// canonicalDenyDomainPerLabel canonicalizes each DNS label independently
+// through idna.Lookup.ToASCII after normalizing Unicode IDNA label separators,
+// keeping only labels refused by IDNA (such as an underscore, leading hyphen,
+// or invalid punycode label) lower-cased as written. Block-rule matching uses
+// this as a fallback alongside whole-name canonicalDenyDomain so an IDN or
+// ASCII block rule still matches hosts carrying a refused sibling label;
+// allowlists keep whole-name matching only.
+func canonicalDenyDomainPerLabel(pattern, kind string) string {
+	d := strings.TrimSpace(pattern)
+	if d == "" {
+		return ""
+	}
+	d = idnaDotReplacer.Replace(strings.ToLower(d))
+	if kind == "domain_suffix" {
+		if rest, ok := strings.CutPrefix(d, "*."); ok {
+			d = rest
+		} else {
+			d = strings.TrimPrefix(d, ".")
+		}
+	}
+	d = strings.TrimSuffix(d, ".")
+	if d == "" {
+		return ""
+	}
+	labels := strings.Split(d, ".")
+	for i, l := range labels {
+		if l == "" {
+			continue
+		}
+		if ascii, err := idna.Lookup.ToASCII(l); err == nil && ascii != "" {
+			labels[i] = strings.TrimSuffix(strings.ToLower(ascii), ".")
+		}
+	}
+	return strings.Join(labels, ".")
 }
 
 // idnaASCII maps a lower-cased name to IDNA ASCII. A name IDNA cannot map is
@@ -534,26 +584,40 @@ func ScopeDomainASCII(d string) string {
 	return ascii
 }
 
-// deniedDomain returns the first block rule matching a host name.
+func matchDenyDomain(kind, pattern, host string) bool {
+	if pattern == "" || host == "" {
+		return false
+	}
+	switch kind {
+	case "exact_domain":
+		return host == pattern
+	case "domain_suffix":
+		return host == pattern || strings.HasSuffix(host, "."+pattern)
+	case "fuzzy_domain":
+		return strings.Contains(host, pattern)
+	default:
+		return false
+	}
+}
+
+// deniedDomain returns the first block rule matching a host name. Whole-name
+// IDNA canonicalization is checked first, with per-label IDNA canonicalization
+// as a fallback so a single IDNA-refused label cannot evade a domain deny rule.
 func (p *EgressPolicy) deniedDomain(host string) (DenyRule, bool) {
-	h := canonicalDenyDomain(host, "exact_domain")
-	if h == "" {
+	if len(p.denyDomains) == 0 {
 		return DenyRule{}, false
 	}
-	for _, r := range p.denyDomains {
-		switch r.Kind {
-		case "exact_domain":
-			if h == r.Pattern {
-				return r, true
-			}
-		case "domain_suffix":
-			if h == r.Pattern || strings.HasSuffix(h, "."+r.Pattern) {
-				return r, true
-			}
-		case "fuzzy_domain":
-			if strings.Contains(h, r.Pattern) {
-				return r, true
-			}
+	h := canonicalDenyDomain(host, "exact_domain")
+	hPL := canonicalDenyDomainPerLabel(host, "exact_domain")
+	if h == "" && hPL == "" {
+		return DenyRule{}, false
+	}
+	for _, d := range p.denyDomains {
+		if matchDenyDomain(d.rule.Kind, d.rule.Pattern, h) {
+			return d.rule, true
+		}
+		if (hPL != h || d.patternPerLabel != d.rule.Pattern) && matchDenyDomain(d.rule.Kind, d.patternPerLabel, hPL) {
+			return d.rule, true
 		}
 	}
 	return DenyRule{}, false
