@@ -198,8 +198,18 @@ func (s *AssetStore) upsertTaskScope(ts TaskScope) error {
 // Rule: scope granularity follows the asset's own type. taskID<=0 → no-op.
 // The asset comes from target-derived content, so the row counts toward coverage and
 // list_untested_assets only under a declared domain or IP root (declaredScopeFilter).
+// The row is stored without a reason; the agent write paths call AddAutoScopeWithReason.
 func (s *AssetStore) AddAutoScope(taskID int64, assetType, domain, rawURL, ip string) error {
-	if taskID <= 0 {
+	return s.AddAutoScopeWithReason(taskID, assetType, domain, rawURL, ip, "")
+}
+
+// AddAutoScopeWithReason is AddAutoScope with the row's origin stored as its reason.
+// source='auto' says only that the row was derived from an asset registered through
+// insert_assets or targeted by an intent. It does not say how that asset was found,
+// so the reason is the row's only record of what produced it (#1583). A row that
+// already exists keeps the reason of its first writer.
+func (s *AssetStore) AddAutoScopeWithReason(taskID int64, assetType, domain, rawURL, ip, reason string) error {
+	if s == nil || taskID <= 0 {
 		return nil
 	}
 	if s.tx == nil && s.db != nil {
@@ -210,7 +220,7 @@ func (s *AssetStore) AddAutoScope(taskID int64, assetType, domain, rawURL, ip st
 		}
 		defer tx.Rollback() //nolint:errcheck
 		scoped := &AssetStore{db: s.db, company: s.company, tx: tx}
-		if err := scoped.AddAutoScope(taskID, assetType, domain, rawURL, ip); err != nil {
+		if err := scoped.AddAutoScopeWithReason(taskID, assetType, domain, rawURL, ip, reason); err != nil {
 			return err
 		}
 		return tx.Commit()
@@ -246,6 +256,7 @@ func (s *AssetStore) AddAutoScope(taskID int64, assetType, domain, rawURL, ip st
 		return nil
 	}
 	ts.Source = "auto"
+	ts.Reason = strings.TrimSpace(reason)
 	promote, err := s.shouldTurboPromote(taskID, ts)
 	if err != nil {
 		return err

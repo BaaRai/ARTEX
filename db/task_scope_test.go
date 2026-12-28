@@ -202,3 +202,107 @@ func TestOperatorApprovalPromotesLegacyHostCIDRRow(t *testing.T) {
 		cleanupErr(t, "task", d.DeleteTask(task.ID))
 	}
 }
+
+// TestAddAutoScopeWithReason: an auto row stores the trimmed reason of its first
+// writer on both the plain path and the Turbo promotion path (within operator
+// scope), preserves the first writer's reason across later calls (including
+// leaving an empty reason from AddAutoScope empty), and keeps out-of-scope Turbo
+// rows unapproved while still recording their first-writer reason. Needs
+// PostgreSQL (ARTEX_PG_DSN); skipped without it.
+func TestAddAutoScopeWithReason(t *testing.T) {
+	d, err := Open(scratchDSN(t, "auto_scope_reason"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	as := d.Assets()
+
+	on := true
+	plain, err := d.CreateTaskWithOptions("auto scope reason", "goal", TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turbo, err := d.CreateTaskWithOptions("auto scope reason turbo", "goal", TaskCreateOptions{TargetGate: &on, Turbo: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// On current main, Turbo promotes auto rows only when they fall inside the
+	// operator's approved scope.
+	if _, err := as.AddOperatorScope(turbo.ID, "root_domain", "example.test", "operator root"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := as.AddOperatorScope(turbo.ID, "cidr", "198.51.100.0/24", "operator cidr"); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		taskID   int64
+		approved bool
+	}{{plain.ID, false}, {turbo.ID, true}} {
+		if err := as.AddAutoScopeWithReason(tc.taskID, "subdomain", "first.example.test", "", "", "  first writer  "); err != nil {
+			t.Fatal(err)
+		}
+		if err := as.AddAutoScopeWithReason(tc.taskID, "subdomain", "first.example.test", "", "", "second writer"); err != nil {
+			t.Fatal(err)
+		}
+		if err := as.AddAutoScope(tc.taskID, "subdomain", "bare.example.test", "", ""); err != nil {
+			t.Fatal(err)
+		}
+		// A later writer does not fill a reason the row was stored without.
+		if err := as.AddAutoScopeWithReason(tc.taskID, "subdomain", "bare.example.test", "", "", "late writer"); err != nil {
+			t.Fatal(err)
+		}
+		if err := as.AddAutoScopeWithReason(tc.taskID, "ip", "", "", "198.51.100.42", "ip asset #9 registered via insert_assets by worker intent #3"); err != nil {
+			t.Fatal(err)
+		}
+		if err := as.AddAutoScopeWithReason(tc.taskID, "ip", "", "", "198.51.100.42", "second ip writer"); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := as.ListTaskScope(tc.taskID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gotDom := map[string]TaskScope{}
+		gotNet := map[string]TaskScope{}
+		for _, r := range rows {
+			if r.Domain != "" {
+				gotDom[r.Domain] = r
+			}
+			if r.Net != "" {
+				gotNet[r.Net] = r
+			}
+		}
+		if r := gotDom["first.example.test"]; r.Source != "auto" || r.Reason != "first writer" || r.ApprovedByOperator != tc.approved {
+			t.Fatalf("task %d first.example.test = %+v, want source auto, reason %q, approved %v", tc.taskID, r, "first writer", tc.approved)
+		}
+		if r := gotDom["bare.example.test"]; r.Source != "auto" || r.Reason != "" || r.ApprovedByOperator != tc.approved {
+			t.Fatalf("task %d bare.example.test = %+v, want source auto, no reason, approved %v", tc.taskID, r, tc.approved)
+		}
+		if r := gotNet["198.51.100.42/32"]; r.Source != "auto" || r.Reason != "ip asset #9 registered via insert_assets by worker intent #3" || r.ApprovedByOperator != tc.approved {
+			t.Fatalf("task %d 198.51.100.42/32 = %+v, want source auto, first ip reason, approved %v", tc.taskID, r, tc.approved)
+		}
+	}
+
+	// Out-of-operator-scope auto row on a Turbo task stays pending (unapproved)
+	// while still recording its first writer's reason.
+	if err := as.AddAutoScopeWithReason(turbo.ID, "subdomain", "outside.other.test", "", "", "subdomain asset #44 registered via insert_assets by worker intent #8"); err != nil {
+		t.Fatal(err)
+	}
+	if err := as.AddAutoScopeWithReason(turbo.ID, "subdomain", "outside.other.test", "", "", "later writer"); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := as.ListTaskScope(turbo.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var outsideRow *TaskScope
+	for i := range rows {
+		if rows[i].Domain == "outside.other.test" {
+			outsideRow = &rows[i]
+			break
+		}
+	}
+	if outsideRow == nil || outsideRow.Source != "auto" || outsideRow.ApprovedByOperator || outsideRow.Reason != "subdomain asset #44 registered via insert_assets by worker intent #8" {
+		t.Fatalf("outside.other.test = %+v, want unapproved auto row with first reason", outsideRow)
+	}
+}
