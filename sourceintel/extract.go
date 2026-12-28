@@ -437,9 +437,8 @@ var (
 	rePHPRoute = regexp.MustCompile(`\bRoute::(get|post|put|delete|patch|any)\s*\(\s*["']([^"']+)["']([^;\n]*)`)
 	// Route::match(['get', 'post'], '/path', ...): the methods come first.
 	rePHPMatchRoute = regexp.MustCompile(`\bRoute::match\s*\(\s*(\[[^\]]*\]|array\s*\([^)]*\)|["'][^"']*["'])\s*,\s*["']([^"']+)["']([^;\n]*)`)
-	// Comments and keys in the methods array are not methods.
-	rePHPNotMethod  = regexp.MustCompile(`/\*.*?\*/|["']\w+["']\s*=>`)
-	rePHPQuotedWord = regexp.MustCompile(`["'](\w+)["']`)
+	// A comment, or a quoted string with the => that makes it an array key.
+	rePHPMethodToken = regexp.MustCompile(`/\*.*?(?:\*/|$)|["']([^"']*)["'](\s*=>)?`)
 	// [UserController::class, 'show']
 	rePHPAction = regexp.MustCompile(`\[\s*(?:\w*\\)*(\w+)::class\s*,\s*["'](\w+)["']\s*\]`)
 	// 'UserController@show'
@@ -1279,8 +1278,10 @@ func extractPHPRoutes(relPath string, lines []string) []SourceRoute {
 		if m != nil {
 			methods = []string{m[1]}
 		} else if m = rePHPMatchRoute.FindStringSubmatch(line); m != nil {
-			for _, w := range rePHPQuotedWord.FindAllStringSubmatch(rePHPNotMethod.ReplaceAllString(m[1], ""), -1) {
-				methods = append(methods, w[1])
+			for _, w := range rePHPMethodToken.FindAllStringSubmatch(m[1], -1) {
+				if w[1] != "" && w[2] == "" {
+					methods = append(methods, w[1])
+				}
 			}
 			if len(methods) == 0 { // a constant or a variable
 				methods = []string{"any"}

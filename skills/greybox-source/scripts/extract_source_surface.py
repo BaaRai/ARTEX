@@ -147,9 +147,8 @@ RE_PHP_MATCH_ROUTE = re.compile(
     r"\bRoute::match\s*\(\s*(\[[^\]]*\]|array\s*\([^)]*\)|[\"'][^\"']*[\"'])\s*,"
     r"\s*[\"']([^\"']+)[\"']([^;\n]*)"
 )
-# Comments and keys in the methods array are not methods.
-RE_PHP_NOT_METHOD = re.compile(r"/\*.*?\*/|[\"']\w+[\"']\s*=>")
-RE_PHP_QUOTED_WORD = re.compile(r"[\"'](\w+)[\"']")
+# A comment, or a quoted string with the => that makes it an array key.
+RE_PHP_METHOD_TOKEN = re.compile(r"/\*.*?(?:\*/|$)|[\"']([^\"']*)[\"'](\s*=>)?")
 
 # Param and auth patterns
 RE_PARAM_BRACES = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)(?:[:?][^}]*)?\}")
@@ -938,8 +937,8 @@ def extract_routes(lang: str, rel_path: str, lines: list[str]) -> list[dict[str,
             else:
                 m = RE_PHP_MATCH_ROUTE.search(line)
                 if m:  # no literal method: a constant or a variable
-                    literal = RE_PHP_NOT_METHOD.sub("", m.group(1))
-                    methods = RE_PHP_QUOTED_WORD.findall(literal) or ["any"]
+                    tokens = RE_PHP_METHOD_TOKEN.findall(m.group(1))
+                    methods = [word for word, key in tokens if word and not key] or ["any"]
             if m:
                 rpath = normalize_route_path(m.group(2))
                 handler = last_handler_arg(m.group(3) or "")
