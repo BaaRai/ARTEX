@@ -601,6 +601,20 @@ WHERE id=$2 AND exploration_id=$3 AND kind='intent' AND state=$4`, state, id, s.
 	return n == 1, err
 }
 
+// StopActiveIntent stops one intent only while it is still open, running or
+// paused, so a caller working from an earlier read cannot overwrite a result
+// saved meanwhile. It reports whether the intent was stopped.
+func (s *ExplorationStore) StopActiveIntent(id int64) (bool, error) {
+	res, err := s.db.Exec(`UPDATE exploration_nodes
+SET state='stopped', blocked_reason=NULL, content_version=content_version+1, completed_at=now()
+WHERE id=$1 AND exploration_id=$2 AND kind='intent' AND state IN ('open','running','paused')`, id, s.expID)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
 // IntentCleanup summarizes the blackboard records removed when a user cancels
 // one worker intent. Global assets and traffic are deliberately not part of this
 // operation; exploration anchors disappear only because their owning nodes do.
@@ -1503,6 +1517,18 @@ func (s *ExplorationStore) HasActiveIntent() (bool, error) {
 	err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM exploration_nodes
 WHERE exploration_id=$1 AND kind='intent' AND state IN ('open','running','paused'))`, s.expID).Scan(&exists)
 	return exists, err
+}
+
+// ActiveIntents returns every intent that HasActiveIntent counts, newest first.
+// It has no limit, so a caller that acts on each of them does not miss old ones.
+func (s *ExplorationStore) ActiveIntents() ([]*Node, error) {
+	rows, err := s.db.Query(`SELECT `+nodeCols+` FROM exploration_nodes
+WHERE exploration_id=$1 AND kind='intent' AND state IN ('open','running','paused') ORDER BY id DESC`, s.expID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanNodes(rows)
 }
 
 // HasOpenGoal reports whether this exploration still has any goal in state 'open'.
