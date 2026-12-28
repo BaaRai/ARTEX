@@ -76,6 +76,9 @@ type Client struct {
 	mu        sync.Mutex
 	nextID    int
 	sessionID string
+	// closed is set by Close; a session renewal that finishes after
+	// Close must not install (and leak) a fresh session.
+	closed bool
 	// initialized is set once initialize succeeds. Until then the
 	// MCP-Protocol-Version header is omitted: the spec requires it on requests
 	// after initialization, and the offered version already travels in the
@@ -575,6 +578,7 @@ func (c *Client) Close() error {
 	c.mu.Lock()
 	sid := c.sessionID
 	c.sessionID = "" // claim it: a second Close must not re-send the DELETE
+	c.closed = true
 	c.mu.Unlock()
 	if sid == "" {
 		return nil
@@ -655,8 +659,12 @@ func (c *Client) renewSession(ctx context.Context, expired string) error {
 		return ctx.Err()
 	}
 	c.mu.Lock()
+	closed := c.closed
 	renewed := c.sessionID != expired
 	c.mu.Unlock()
+	if closed {
+		return errors.New("mcp: client is closed")
+	}
 	if renewed {
 		return nil
 	}
@@ -682,6 +690,13 @@ func (c *Client) renewSession(ctx context.Context, expired string) error {
 		return err
 	}
 	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		cctx, cancel := context.WithTimeout(context.Background(), mcpCloseTimeout)
+		defer cancel()
+		fresh.closeSession(cctx)
+		return errors.New("mcp: client is closed")
+	}
 	c.sessionID, c.protocol = fresh.sessionID, fresh.protocol
 	c.mu.Unlock()
 	return nil
