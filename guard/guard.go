@@ -106,7 +106,7 @@ func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 	intercept.TouchStatefulHeartbeat(ctx)
 	cmd := toolAuditCommand(ev)
 	if hasAmbiguousToolInput(ev.ToolName, ev.Input) {
-		return g.block(ev.ToolName, systemBlockMessage("tool input contains duplicate or case-colliding JSON keys"), cmd)
+		return g.block(ev.ToolName, systemBlockMessage("tool input contains duplicate or case-colliding JSON keys"), cmd, causePlatformBlock)
 	}
 	var decided bool
 	res := g.applyIntercept(ctx, ev, cmd, &decided)
