@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"unicode/utf8"
 )
 
 // A tournament puts two or three workers on one stuck objective, each with an angle of
@@ -173,6 +174,7 @@ func (s *ExplorationStore) BranchReported(ctx context.Context, intentID, finding
 		return false, err
 	}
 	defer tx.Rollback()
+
 	// Serialize with CancelIntent on the same exploration before taking any row
 	// locks so a concurrent cancellation cannot delete the finding after this
 	// call commits its yields edge and branch_reported_findings marker.
@@ -230,7 +232,7 @@ WHERE exploration_id=$1 AND src_id=$2 AND rel='yields' AND dst_id=$3`, s.expID, 
 	}
 	for _, r := range remarks {
 		if _, err := tx.ExecContext(ctx, `UPDATE findings SET counterevidence=replace(counterevidence,$2,$3)
-WHERE id=$1 AND strpos(counterevidence,$2)>0`, findingID, r, "Before the last proof, "+strings.ToLower(r[:1])+r[1:]); err != nil {
+WHERE id=$1 AND strpos(counterevidence,$2)>0`, findingID, r, "Before the last proof, "+lowercaseFirst(r)); err != nil {
 			return false, err
 		}
 	}
@@ -244,24 +246,11 @@ WHERE id=$1 AND strpos(counterevidence,$2)>0`, findingID, r, "Before the last pr
 type TournamentResult struct {
 	Objective, Winner int64
 	Branch            string
-	Stopped           int // branches that the decision stopped, those still running included
+	Stopped           int
 }
 
 // SettleTournaments decides the open groups in which a branch has shown its objective,
-// and finishes what earlier decisions left. A branch wins when it yielded
-//
-//   - a finding that stands, with traffic bound as proof or verification and without one
-//     of the remarks (the checks of report_finding write them) in its counterevidence.
-//     An older finding is yielded only as BranchReported says. Or
-//   - a new node that proves a goal which is met.
-//
-// The first proof wins. When several branches reported the same finding, the last report
-// does: a group without a decision lacked the proof until then. The other branches of the
-// group are stopped, also a blocked one, which would else be reopened with the others; one
-// that runs is marked instead, and its id is returned until its run has ended, so that the
-// caller can cancel it. The rows are locked first, so of two callers the second one sees
-// the decision of the first. The wait for them is shorter than the one after which
-// PostgreSQL ends one side of a deadlock, so this side gives up and not the other writer.
+// and finishes what earlier decisions left.
 func (s *ExplorationStore) SettleTournaments(ctx context.Context, remarks []string) (decided []TournamentResult, halted []int64, err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -329,6 +318,7 @@ RETURNING won.objective::bigint, won.id, won.branch, i.payload ? 'branch_halt' O
 	if err := rows.Err(); err != nil {
 		return nil, nil, err
 	}
+
 	// The run of a marked branch ended. After a restart, a pause or a failure it is open,
 	// paused or blocked and must not go on. Without the mark an operator can run it again.
 	if _, err := tx.ExecContext(ctx, `UPDATE exploration_nodes i SET
@@ -356,4 +346,14 @@ WHERE `+branch+` AND i.payload ? 'branch_halt' AND i.state<>'running'`, s.expID)
 		return nil, nil, err
 	}
 	return decided, halted, tx.Commit()
+}
+
+// lowercaseFirst lowercases the first Unicode code point in a string.
+func lowercaseFirst(s string) string {
+	if s == "" {
+		return s
+	}
+
+	first, size := utf8.DecodeRuneInString(s)
+	return strings.ToLower(string(first)) + s[size:]
 }
