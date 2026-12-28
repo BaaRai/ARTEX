@@ -2479,6 +2479,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		TargetGate:          req.TargetGate,
 		Turbo:               req.Turbo == nil || *req.Turbo,
 		TurboChangedBy:      s.approver(r), TurboClientIP: clientIP(r, s.trustedProxies),
+		Draft: draft,
 		Launch: db.TaskLaunchOptions{EscalationLLMProfileID: req.EscalationLLMProfileID, BootstrapGraceSeconds: req.BootstrapGraceSeconds, HypothesisBranches: req.HypothesisBranches},
 	}, finalizeTask)
 	if err != nil {
@@ -2501,6 +2502,14 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	// The description is final now: promotion already ran before the task was
 	// published, so the launch text and the task row carry the same paths.
 	req.Description = t.Description
+	// A draft is saved and nothing more. Scope seeding, intent seeding, goal
+	// decomposition and the engine run all belong to POST /api/tasks/{id}/start,
+	// the only path that makes a draft runnable (issue #1590); running any of
+	// them here would launch a task the operator only meant to save.
+	if draft {
+		writeJSON(w, 201, taskDTO(t, s.resolvedTaskStatus(t)))
+		return
+	}
 	// Seed exact-host operator scope from the operator-typed Goal before launchTask
 	// starts workers, when no company or manual scope was supplied.
 	s.seedInitialOperatorScope(t, req.Goal, len(req.CompanyIDs) > 0)
