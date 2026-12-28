@@ -13,11 +13,12 @@
 #
 # The default checks gofmt, Go modules, build, vet, tests, web type-check and web
 # unit tests, shellcheck and the shell/python checks. It does not need Docker.
-# Set ARTEX_GO_TEST_P (default: 2) to control `go test -p` package parallelism.
+# Set ARTEX_GO_TEST_P to control `go test -p` package parallelism (default: 2
+# when ARTEX_PG_DSN is set, 1 otherwise).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-usage() { sed -n '2,16p' scripts/verify.sh | sed 's/^# \?//'; }
+usage() { sed -n '2,17p' scripts/verify.sh | sed 's/^# \?//'; }
 
 FULL=0
 SECURITY=0
@@ -75,7 +76,17 @@ want_go() { [ "$WEB_ONLY" -eq 0 ]; }
 want_web() { [ "$GO_ONLY" -eq 0 ]; }
 
 if want_go; then
-  GO_TEST_P=${ARTEX_GO_TEST_P:-2}
+  if [ -n "${ARTEX_GO_TEST_P:-}" ]; then
+    GO_TEST_P=$ARTEX_GO_TEST_P
+  elif [ -n "${ARTEX_PG_DSN:-}" ]; then
+    # Every PG-using package calls db.SuffixTestDatabase when ARTEX_PG_DSN is
+    # set, isolating per-package databases so parallel package runs are safe.
+    # Without ARTEX_PG_DSN, a config-file or ARTEX_PG_* DSN is not suffixed, so
+    # default to serial (-p 1) to avoid cross-package database contention.
+    GO_TEST_P=2
+  else
+    GO_TEST_P=1
+  fi
   case "$GO_TEST_P" in
     ''|*[!0-9]*|0*)
       printf 'ARTEX_GO_TEST_P must be a positive integer, got: %s\n' "$GO_TEST_P" >&2
@@ -117,7 +128,7 @@ if want_go; then
   fi
 
   if [ -z "${ARTEX_PG_DSN:-}" ]; then
-    printf 'note: ARTEX_PG_DSN is unset; PostgreSQL-dependent tests will skip themselves\n'
+    printf 'note: ARTEX_PG_DSN is unset; PostgreSQL-dependent tests will skip unless a DSN is configured via ARTEX_PG_* or config.json\n'
   fi
 
   existing_go_files() {

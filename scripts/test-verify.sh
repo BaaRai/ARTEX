@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Exercise the real verifier against stub commands in a disposable checkout.
 set -euo pipefail
+unset ARTEX_PG_DSN ARTEX_GO_TEST_P
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -70,7 +71,7 @@ verify_without_go_overrides() {
         ;;
     esac
   done
-  PATH="$tmp/bin:$hostbin${hostpath:+:$hostpath}" env -u GO_CMD -u GOFMT_CMD -u ARTEX_GO_TEST_P \
+  PATH="$tmp/bin:$hostbin${hostpath:+:$hostpath}" env -u GO_CMD -u GOFMT_CMD -u ARTEX_GO_TEST_P -u ARTEX_PG_DSN \
     bash scripts/verify.sh "$@" > log 2>&1 || status=$?
   if [ "$status" -ne "$expected" ]; then
     cat log >&2
@@ -137,15 +138,31 @@ mv bin/go bin/go.default
 verify_without_go_overrides 0 --go-only
 mv bin/go.default bin/go
 grep -Fxq 'env GOVERSION' go-exe-steps
+grep -Fxq 'test -p 1 ./...' go-exe-steps
 
 printf '#!/usr/bin/env bash\nexit 0\n' > bin/gofmt
 chmod +x bin/gofmt
 : > go-default-steps
-ARTEX_GO_TEST_P='' verify 0 --go-only
-grep -Fxq 'test -p 2 ./...' go-default-steps
+unset ARTEX_PG_DSN
+ARTEX_GO_TEST_P='' verify 0 --go-only --full
+grep -Fxq 'test -p 1 ./...' go-default-steps
+grep -Fq 'test -race -p 1 -gcflags=modernc.org/sqlite/lib=-d=checkptr=0 ' go-default-steps
 
 : > go-default-steps
+ARTEX_GO_TEST_P='' ARTEX_PG_DSN='postgres://artex:testpass@localhost:5432/artextest?sslmode=disable' \
+  verify 0 --go-only --full
+grep -Fxq 'test -p 2 ./...' go-default-steps
+grep -Fq 'test -race -p 2 -gcflags=modernc.org/sqlite/lib=-d=checkptr=0 ' go-default-steps
+
+: > go-default-steps
+unset ARTEX_PG_DSN
 ARTEX_GO_TEST_P=4 verify 0 --go-only --full
+grep -Fxq 'test -p 4 ./...' go-default-steps
+grep -Fq 'test -race -p 4 -gcflags=modernc.org/sqlite/lib=-d=checkptr=0 ' go-default-steps
+
+: > go-default-steps
+ARTEX_GO_TEST_P=4 ARTEX_PG_DSN='postgres://artex:testpass@localhost:5432/artextest?sslmode=disable' \
+  verify 0 --go-only --full
 grep -Fxq 'test -p 4 ./...' go-default-steps
 grep -Fq 'test -race -p 4 -gcflags=modernc.org/sqlite/lib=-d=checkptr=0 ' go-default-steps
 
