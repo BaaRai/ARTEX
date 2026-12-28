@@ -1563,7 +1563,9 @@ func readingMutatesHTTP(r wrappedCommand, shallow string, stmt *syntax.Stmt, dep
 		if _, mutating, _, parsed, incomplete, _, _ := classifyShellCommandWithBudget(payload, payloadDepth, budget); parsed {
 			return mutating || incomplete
 		}
-		return textMatchesMutatingHTTP(payload)
+		// A nonempty payload that did not classify is not a
+		// read-only verdict either, for the same reason.
+		return strings.TrimSpace(payload) != ""
 	}
 	return commandMatchesMutatingHTTP(r.prog, r.rest, shallow, stmt, depth, budget)
 }
@@ -2000,9 +2002,14 @@ func unwrapReadings(words []callWord) (readings []wrappedCommand, incomplete boo
 // unwrapWrapperWords returns the first reading of words, and the command lines
 // the other readings start from. truncated reports that more were left out.
 func unwrapWrapperWords(words []callWord) (cmd wrappedCommand, others [][]callWord, truncated bool) {
-	all := words
+	// wrappers is tracked separately from words: a direct runner
+	// reading is an unchanged suffix of the words, so advancing
+	// through a long runner chain copies nothing, and the stripped
+	// runner words do not become wrappers. An ordinary wrapper
+	// contributes the words it strips, once each.
+	var wrappers []callWord
 	defer func() {
-		cmd.wrappers = all[:len(all)-len(words)]
+		cmd.wrappers = wrappers
 		cmd.runnerShell = len(words) > 0 && words[0].runnerShell
 	}()
 	for len(words) > 0 {
@@ -2025,7 +2032,6 @@ func unwrapWrapperWords(words []callWord) (cmd wrappedCommand, others [][]callWo
 			// arguments into one, so the reading is the shell command
 			// line it runs, in the shape the sh -c handling expects.
 			truncated = truncated || more
-			all = slices.Concat(all[:len(all)-len(words)], next[0])
 			words = next[0]
 			others = append(others, next[1:]...)
 			continue
@@ -2043,17 +2049,18 @@ func unwrapWrapperWords(words []callWord) (cmd wrappedCommand, others [][]callWo
 				}
 				i++
 			}
+			wrappers = append(wrappers, words[:len(words)-len(rest[i:])]...)
 			words = rest[i:]
 			continue
 		case "busybox":
 			if len(rest) == 0 || (rest[0].Literal && strings.HasPrefix(rest[0].Value, "-")) {
 				return wrappedCommand{prog: prog, rest: rest}, others, truncated
 			}
+			wrappers = append(wrappers, words[0])
 			words = rest
 			continue
 		case "env":
 			if split, ok := envSplitStringWords(rest); ok {
-				all = slices.Concat(all[:len(all)-len(words)], split)
 				words = split
 				continue
 			}
@@ -2063,6 +2070,7 @@ func unwrapWrapperWords(words []callWord) (cmd wrappedCommand, others [][]callWo
 		if len(candidates) == 0 {
 			return wrappedCommand{prog: prog, rest: rest}, others, truncated
 		}
+		wrappers = append(wrappers, words[:len(words)-len(candidates[0])]...)
 		words = candidates[0]
 		others = append(others, candidates[1:]...)
 	}
@@ -2295,8 +2303,16 @@ func shellFlagBundleHasC(tok string) bool {
 // payload and the index of its last fragment. A payload that does not
 // start with a quote is already one word and is returned unchanged,
 // so a command line with an unmatched quote inside it keeps the
-// shell arguments that follow it.
+// shell arguments that follow it. A word the shell parser already
+// bounded is likewise one argument, however its decoded text reads:
+// only raw, whitespace-split words (a find -exec child, an env -S
+// string) can be fragments of one quoted payload. For an attached
+// command option args[i] is the option word itself, which carries
+// the same parsed boundary.
 func joinQuotedPayloadFragments(payload string, args []callWord, i int) (string, int) {
+	if i >= 0 && i < len(args) && args[i].word != nil {
+		return payload, i
+	}
 	trimmed := strings.TrimSpace(payload)
 	if !strings.HasPrefix(trimmed, "'") && !strings.HasPrefix(trimmed, `"`) &&
 		!strings.HasPrefix(trimmed, "$'") && !strings.HasPrefix(trimmed, `$"`) {
@@ -3341,7 +3357,17 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 			if expand {
 				subHosts, subMut, subSkipped, subOK, subIncomplete, subSkippedOnly, subOther = classifyShellCommandWithBudget(payload, payloadDepth, budget)
 				done()
-				incomplete = incomplete || subIncomplete
+				// A nonempty payload that could not be
+				// classified at all, because it did not
+				// parse or the nesting depth ran out, is
+				// incomplete, not read-only: the text
+				// check below misses an implicit HTTPie
+				// body item, and a payload that resembles
+				// echo was never confirmed as printed
+				// text. An empty payload runs nothing and
+				// keeps its verdict, as does one that
+				// classified successfully.
+				incomplete = incomplete || subIncomplete || (!subOK && strings.TrimSpace(payload) != "")
 			}
 			if !subOK && textMatchesMutatingHTTP(shellPayloadWithArgs(payload, rest[payloadIdx+1:])) {
 				// The payload was not fully classified: the
@@ -3417,7 +3443,7 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 
 		if payload, hasPayload := extractEvalPayload(prog, rest); hasPayload {
 			subHosts, subMut, subSkipped, subOK, subIncomplete, subSkippedOnly, subOther := classifyShellCommandWithBudget(payload, depth+1, budget)
-			incomplete = incomplete || subIncomplete
+			incomplete = incomplete || subIncomplete || (!subOK && strings.TrimSpace(payload) != "")
 			if subOK {
 				if subMut {
 					mutating = true
@@ -3520,9 +3546,10 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 // statefulAction is the host classification of one HTTP-ish tool call. A
 // mutating request only requires a baseline and mutation lease on the host it
 // actually mutates; read-only requests in the same race are not charged.
-// incomplete is a classification that ran out of runner nesting bound
-// before it could confirm a read: its hosts need a baseline and a lease
-// like a possible mutation, and completing it records no baseline.
+// incomplete is a classification that could not confirm a read, because
+// it ran out of runner nesting bound or a nested payload did not parse
+// or ran out of shell nesting depth: its hosts need a baseline and a
+// lease like a possible mutation, and completing it records no baseline.
 type statefulAction struct {
 	hosts         []string
 	mutationHosts []string

@@ -3,9 +3,13 @@ package intercept
 import (
 	"context"
 	"encoding/json"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+
+	"mvdan.cc/sh/v3/syntax"
 )
 
 // su, runuser, script and sg run a shell command line given as text, and
@@ -93,6 +97,18 @@ func TestClassifyHTTPActionRunnerCommandText(t *testing.T) {
 		{"su separator before a read-only login command bundle", `su -- root -lc 'curl https://api.example.test/x'`, false},
 		{"su separator login bundle as a find child", `find . -exec su -- root -lc 'curl -X POST https://api.example.test/x' \;`, true},
 		{"ANSI-C escaped spaces shell payload as a find child", `find . -exec sh -c $'curl\x20-X\x20POST\x20https://api.example.test/x' \;`, true},
+		{"su parsed payload boundary repeated separated command", `su root -c "$'echo \'" -c 'http https://api.example.test/x a=1'`, true},
+		{"su parsed payload boundary repeated attached command", `su root -c"'echo \'" -c 'http https://api.example.test/x a=1'`, true},
+		{"su parsed payload boundary repeated long command", `su root --command="'echo \'" -c 'http https://api.example.test/x a=1'`, true},
+		{"su parsed payload boundary repeated read-only command", `su root -c "$'echo \'" -c 'curl https://api.example.test/x'`, false},
+		{"watch payload with a later unmatched quote", "watch http https://api.example.test/x a=1 $'\\n' \"'\"", true},
+		{"watch printed text", `watch echo hello`, false},
+		{"watch printed URL", `watch echo https://api.example.test/x`, false},
+		{"empty shell payload", `sh -c ''`, false},
+		{"empty su payload", `su root -c ''`, false},
+		{"empty watch payload", `watch ''`, false},
+		{"watch payload with a later unmatched quote as a find child", "find . -exec watch http https://api.example.test/x a=1 $'\\n' \"'\" \\;", true},
+		{"shell payload with a later unmatched quote as a find child", `find . -exec sh -c 'http https://api.example.test/x a=1; "' \;`, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -212,6 +228,90 @@ func TestRunnerPayloadFallbackWithSpentBudget(t *testing.T) {
 	}
 }
 
+// A nested payload that cannot be classified, because the shell nesting
+// depth ran out, is incomplete rather than read-only: the text fallback
+// misses an HTTPie body item, and a payload that merely resembles echo
+// cannot be confirmed as printed text either.
+func TestClassifyHTTPActionNestedShellDepthExhausted(t *testing.T) {
+	nest := func(payload string, levels int) string {
+		for range levels {
+			payload = "sh -c " + strconv.Quote(payload)
+		}
+		return payload
+	}
+	for _, tc := range []struct {
+		name    string
+		command string
+		want    bool
+	}{
+		{"su with four explicit shells", "su root -c " + strconv.Quote(nest(`http https://api.example.test/x a=1`, 4)), true},
+		{"direct four explicit shells", nest(`http https://api.example.test/x a=1`, 4), true},
+		{"exhausted printed URL", nest(`echo https://api.example.test/x`, 4), true},
+		{"classified printed URL", nest(`echo https://api.example.test/x`, 3), false},
+		{"classified httpie body", nest(`http https://api.example.test/x a=1`, 3), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hosts, mutating := ClassifyHTTPAction("Bash", json.RawMessage(`{}`), tc.command, "")
+			if mutating != tc.want {
+				t.Fatalf("mutating = %v, want %v for %q", mutating, tc.want, tc.command)
+			}
+			if tc.want && !slices.Contains(hosts, "api.example.test") {
+				t.Fatalf("hosts = %v, want api.example.test for %q", hosts, tc.command)
+			}
+		})
+	}
+}
+
+// Direct runner chains advance through the words they already have instead
+// of copying the remaining command at every level. The stripped runner
+// words are not wrappers, while an ordinary wrapper in front of a runner
+// still is, for direct and shell-text readings alike.
+func TestUnwrapDirectRunnerChain(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		command      string
+		wantProg     string
+		wantWrappers []string
+		wantRunner   bool
+	}{
+		{"direct chain", strings.Repeat("watch -x ", 20) + `curl -X POST https://api.example.test/x`, "curl", nil, false},
+		{"shell text", `watch 'curl -X POST https://api.example.test/x'`, "sh", nil, true},
+		{"wrapper before direct runner", `timeout 5 watch -x curl -X POST https://api.example.test/x`, "curl", []string{"timeout", "5"}, false},
+		{"wrapper before shell-text runner", `timeout 5 watch 'curl -X POST https://api.example.test/x'`, "sh", []string{"timeout", "5"}, true},
+		{"wrapper inside direct runner", `watch -x timeout 5 curl -X POST https://api.example.test/x`, "curl", []string{"timeout", "5"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			readings, incomplete := unwrapReadings(wrapperWords(tc.command))
+			if incomplete || len(readings) != 1 {
+				t.Fatalf("readings = %+v incomplete=%v, want one reading", readings, incomplete)
+			}
+			r := readings[0]
+			var wrappers []string
+			for _, w := range r.wrappers {
+				wrappers = append(wrappers, w.Value)
+			}
+			if r.prog != tc.wantProg || !slices.Equal(wrappers, tc.wantWrappers) || r.runnerShell != tc.wantRunner {
+				t.Fatalf("reading = prog %q wrappers %v runnerShell %v, want prog %q wrappers %v runnerShell %v",
+					r.prog, wrappers, r.runnerShell, tc.wantProg, tc.wantWrappers, tc.wantRunner)
+			}
+		})
+	}
+
+	words := wrapperWords(strings.Repeat("watch -x ", 1600) + `curl -X POST https://api.example.test/x`)
+	unwrapReadings(words)
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	readings, incomplete := unwrapReadings(words)
+	runtime.ReadMemStats(&after)
+	if incomplete || len(readings) != 1 || readings[0].prog != "curl" || len(readings[0].wrappers) != 0 {
+		t.Fatalf("long direct chain reading = %+v incomplete=%v, want curl with no wrappers", readings, incomplete)
+	}
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 4<<20 {
+		t.Fatalf("long direct chain allocated %d bytes, want linear work under %d", allocated, 4<<20)
+	}
+}
+
 // Joining quoted payload fragments respects escaped quotes, stops at the
 // closing quote, and stays linear on a long unclosed payload.
 func TestJoinQuotedPayloadFragments(t *testing.T) {
@@ -256,6 +356,16 @@ func TestJoinQuotedPayloadFragments(t *testing.T) {
 				t.Fatalf("join = %q at %d, want %q at %d", got, idx, tc.want, tc.wantIdx)
 			}
 		})
+	}
+
+	// A payload word the shell parser already bounded is returned
+	// unchanged, even when its decoded text opens a quote: the words
+	// after it are runner options, not payload fragments. The raw
+	// fragment cases above keep joining.
+	parsed := words(`'echo`, `-c`, `'http https://api.example.test/x a=1'`)
+	parsed[0].word = &syntax.Word{}
+	if got, idx := joinQuotedPayloadFragments(parsed[0].Value, parsed, 0); got != parsed[0].Value || idx != 0 {
+		t.Fatalf("parsed-boundary join = %q at %d, want %q at 0", got, idx, parsed[0].Value)
 	}
 
 	args := make([]callWord, 32000)

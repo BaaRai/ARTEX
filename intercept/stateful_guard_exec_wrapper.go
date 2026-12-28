@@ -483,6 +483,15 @@ func childProgramMutatesHTTP(r wrappedCommand, words []callWord, budget *runnerE
 				payloads = append(payloads, payload)
 			}
 		}
+		// The payloads are readings of one child command, and one
+		// reading can be a fragment of a quoted payload that does
+		// not parse on its own. A reading that classified keeps
+		// its verdict over such a fragment. When no reading
+		// classified, a nonempty payload is not a read-only
+		// verdict: it did not parse, or the nesting depth ran
+		// out, and the text patterns miss an implicit HTTPie
+		// body item.
+		classified, unclassified := false, false
 		for _, payload := range payloads {
 			if _, mut, _, ok, incomplete, _, _ := classifyShellCommandWithBudget(payload, payloadDepth, budget); ok {
 				if mut || incomplete {
@@ -505,17 +514,22 @@ func childProgramMutatesHTTP(r wrappedCommand, words []callWord, budget *runnerE
 						if mut || incomplete {
 							return true
 						}
-					} else if textMatchesMutatingHTTP(inner) {
-						return true
+						classified = true
+					} else if strings.TrimSpace(inner) != "" {
+						unclassified = true
+					} else {
+						classified = true
 					}
+				} else {
+					classified = true
 				}
 				continue
 			}
-			if textMatchesMutatingHTTP(payload) {
-				return true
+			if strings.TrimSpace(payload) != "" {
+				unclassified = true
 			}
 		}
-		return false
+		return unclassified && !classified
 	}
 	if !httpClientProgs[p] && p != "post" && p != "put" && p != "delete" {
 		return false
