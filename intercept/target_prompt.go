@@ -270,21 +270,23 @@ func isHostTokenByte(b byte) bool {
 }
 
 func queryParameterLocation(command string, t TargetRequest) string {
-	needle := strings.ToLower(t.Host)
-	lower := strings.ToLower(command)
-	for from := 0; ; {
-		i := strings.Index(lower[from:], needle)
-		if i < 0 {
-			return ""
-		}
-		i += from
-		start := strings.LastIndexAny(command[:i], " \t\r\n\"'") + 1
-		prefix := command[start:i]
+	if t.Host == "" {
+		return ""
+	}
+	// Search the command itself: lowercasing can change the byte length of
+	// non-ASCII text, so an offset in a lowered copy must not slice command.
+	hostRE, err := regexp.Compile("(?i)" + regexp.QuoteMeta(t.Host))
+	if err != nil {
+		return ""
+	}
+	for _, loc := range hostRE.FindAllStringIndex(command, -1) {
+		start := strings.LastIndexAny(command[:loc[0]], " \t\r\n\"'") + 1
+		prefix := command[start:loc[0]]
 		if m := queryNameRE.FindStringSubmatch(prefix); len(m) == 2 {
 			return m[1]
 		}
-		from = i + len(needle)
 	}
+	return ""
 }
 
 type shellConnection struct {
