@@ -218,16 +218,18 @@ export const emptyForm = (kind: string): ChannelForm => ({
   onStatusChange: false,
 });
 
-// parseKV parses a "KEY=VALUE per line" textarea.
-export function parseKV(text: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const line of text.split("\n")) {
+// Report only the line number because webhook headers can contain credentials.
+export function parseKV(text: string): { headers: Record<string, string> } | { invalidLine: number } {
+  const headers: Record<string, string> = Object.create(null);
+  for (const [index, line] of text.split("\n").entries()) {
     const ln = line.trim();
     if (!ln) continue;
     const i = ln.indexOf("=");
-    if (i > 0) out[ln.slice(0, i).trim()] = ln.slice(i + 1).trim();
+    const name = ln.slice(0, i).trim();
+    if (i <= 0 || !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name)) return { invalidLine: index + 1 };
+    headers[name] = ln.slice(i + 1).trim();
   }
-  return out;
+  return { headers };
 }
 // parseIDs parses a comma/whitespace-separated id list, or returns null when an entry is not an id.
 // Dropping that entry instead could leave the list empty, which the backend reads as "no restriction".

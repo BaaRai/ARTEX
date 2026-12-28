@@ -1036,9 +1036,11 @@ RETURNING id`,
 
 // linkHostAssets ensures a service/endpoint's host is also registered as its own
 // root_domain and (when it's a real subdomain, not the apex or an IP) subdomain
-// asset — so those asset types stay populated and can anchor task scope. Best-effort.
+// asset — so those asset types stay populated and can anchor task scope. An IP
+// address is neither: it belongs to the ip assets. Best-effort.
 func (s *AssetStore) linkHostAssets(domain, rootDomain string, taskID int64) {
-	if rootDomain != "" {
+	// RootDomain returns an IP literal unchanged, so rootDomain can be an address.
+	if rootDomain != "" && net.ParseIP(rootDomain) == nil {
 		_, _ = s.UpsertRootDomain(UpsertRootDomainReq{Domain: rootDomain, TaskID: taskID})
 	}
 	if domain != "" && domain != rootDomain && net.ParseIP(domain) == nil {
