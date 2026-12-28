@@ -48,7 +48,7 @@ func (s *Server) RetargetTask(ctx context.Context, taskID, oldHost, newBaseURL s
 
 	// Kill running or open intents still targeting oldHost.
 	staleCount, failedCount := 0, 0
-	var staleErr error
+	var staleErr, stopErr error
 	if t.Store != nil {
 		intents, err := t.Store.ActiveIntents()
 		if err != nil {
@@ -62,21 +62,24 @@ func (s *Server) RetargetTask(ctx context.Context, taskID, oldHost, newBaseURL s
 			if !db.MentionsHost(p.Summary, res.OldHost) {
 				continue
 			}
-			if in.State == "running" && s.engine != nil {
-				_ = s.engine.KillWork(in.ID)
+			stopped, err := t.Store.StopActiveIntent(in.ID)
+			if s.engine != nil && (stopped || err != nil) {
+				_ = s.engine.KillWork(in.ID) // no-op unless a worker is running it
 			}
-			if err := t.Store.SetNodeState(in.ID, "stopped"); err != nil {
+			if err != nil {
 				if failedCount == 0 {
-					staleErr = fmt.Errorf("stop intent %d: %w", in.ID, err)
+					stopErr = fmt.Errorf("stop intent %d: %w", in.ID, err)
 				}
 				failedCount++
-				continue
 			}
-			staleCount++
+			if stopped {
+				staleCount++
+			}
 		}
 		if failedCount > 1 {
-			staleErr = fmt.Errorf("%w (and %d more)", staleErr, failedCount-1)
+			stopErr = fmt.Errorf("%w (and %d more)", stopErr, failedCount-1)
 		}
+		staleErr = errors.Join(staleErr, stopErr)
 	}
 	s.seed(t, newBaseURL)
 	if s.engine != nil {
