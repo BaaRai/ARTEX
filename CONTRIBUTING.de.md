@@ -6,7 +6,7 @@
 
 - **Feedback geben.** Schau in den [offenen Issues](https://github.com/BaaRai/ARTEX/issues) nach, ob jemand das Problem oder den Vorschlag schon beschrieben hat. Ergänze neue Informationen dort. Erkläre bei einer neuen Idee, was du erreichen wolltest und was dir dabei helfen würde.
 - **Ein Problem melden.** Beschreibe kurz, wie sich das Problem reproduzieren lässt und in welcher Umgebung es auftritt. Bei Problemen mit der Benutzeroberfläche helfen ein bereinigter Screenshot und die Browserversion. Entferne vor dem Veröffentlichen Zugangsdaten, private URLs und vertrauliche Aufgabendaten.
-- **Eine Sicherheitslücke melden.** Eröffne dafür kein öffentliches Issue. Folge den Hinweisen in [SECURITY.md](SECURITY.md), um die Lücke vertraulich zu melden.
+- **Eine Sicherheitslücke melden.** Eröffne dafür kein öffentliches Issue. Folge den Hinweisen in [SECURITY.de.md](SECURITY.de.md), um die Lücke vertraulich zu melden.
 - **Eine kleine Änderung einreichen.** Für den Einstieg eignen sich eine Korrektur in der Dokumentation oder eine gezielte Verbesserung der Benutzeroberfläche. Prüfe, ob sich [offene Pull Requests](https://github.com/BaaRai/ARTEX/pulls) mit deiner Änderung überschneiden. Verlinke im Pull Request (PR) das zugehörige Issue, damit die Diskussion leicht zu finden ist.
 
 ## Pull Requests
@@ -66,4 +66,4 @@ Digest an, damit sich die Änderung nachvollziehen lässt.
 
 ## Sicherheit
 
-- Eröffne für eine Sicherheitslücke in ARTEX selbst kein öffentliches Issue. Folge der [Anleitung zur vertraulichen Meldung](SECURITY.md#reporting-a-vulnerability).
+- Eröffne für eine Sicherheitslücke in ARTEX selbst kein öffentliches Issue. Folge der [Anleitung zur vertraulichen Meldung](SECURITY.de.md#meldung-einer-sicherheitslücke).
