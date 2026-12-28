@@ -249,7 +249,11 @@ alike; a scan with no usable proxy says so and exits 1. It takes `-sT -Pn -n
 --unprivileged` and single IP address or host name targets, refuses raw SYN,
 UDP, ICMP and other raw-packet modes, and is bounded to 1024 connections per
 run, 16 in flight (1 at `-T0` to `-T2`), 10 seconds per connection and 5
-minutes per run. Version detection (`-sV`), default scripts (`-sC`) and other
+minutes per run. A run that reaches the 5 minutes names the ports it has no
+answer for as `NOT SCANNED`, in the form of a `-p` list for the next run. So does
+a run that the timeout of its call ends first: a Bash call without `timeout_ms`
+stops after 2 minutes.
+Version detection (`-sV`), default scripts (`-sC`) and other
 script options (`--script`) are not supported and are refused with the list of
 supported options; OS detection (`-O`) and `-A` are refused as raw-packet
 modes. Results of the stock `/usr/bin/nmap` in the worker, `filtered` or
