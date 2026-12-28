@@ -122,7 +122,7 @@ func (s *Server) targetProbeDialPinned(ctx context.Context, ev traffic.TargetHea
 	// every Check instead of reusing a startup snapshot.
 	info := taskSandboxRunInfo(s.m.pg, s.m.dir, taskID)
 	pctx := agent.WithSandboxRunInfo(ctx, info)
-	pol := agent.SandboxEgressPolicy(pctx)
+	pol := agent.SandboxTargetEgressPolicy(pctx)
 	if pol == nil {
 		return nil, "", false
 	}

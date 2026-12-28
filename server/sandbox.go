@@ -138,6 +138,16 @@ func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo 
 		}
 		return fresh.DenyRules, nil
 	}
+	info.RefreshReferenceHosts = func(ctx context.Context) ([]string, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		fresh, err := taskSandboxRunInfoCheckedContext(ctx, pg, dataDir, taskID)
+		if err != nil {
+			return nil, err
+		}
+		return fresh.ReferenceHosts, nil
+	}
 	info.NetworkAccessRules = func(ctx context.Context) ([]db.AssetInterceptRule, error) {
 		if pg == nil {
 			return nil, errors.New("no database")
@@ -366,11 +376,21 @@ func taskSandboxRunInfoCheckedContext(ctx context.Context, pg *db.DB, dataDir, t
 		log.Printf("[sandbox] task %s: read global block rules: %v", taskID, err)
 		errs = append(errs, fmt.Errorf("asset_intercept_rules: %w", err))
 	}
+	// The operator's global reference hosts are kept apart from ScopeDomains:
+	// they are combined with the task scope only when an egress policy is built
+	// and only for tasks that have egress of their own. A read or parse error
+	// fails closed with the rest of the task's grants.
+	if refs, refErr := loadReferenceHosts(pg); refErr != nil {
+		errs = append(errs, fmt.Errorf("reference_hosts: %w", refErr))
+	} else {
+		info.ReferenceHosts = refs
+	}
 	if len(errs) != 0 {
 		// The initial caller can use this value without consulting the error.
 		// Never expose partial grants if reading or validating the policy failed.
 		info.ScopeDomains = nil
 		info.ScopeCIDRs = nil
+		info.ReferenceHosts = nil
 	}
 	if ignoredDenyKinds > 0 {
 		log.Printf("[sandbox] task %s: %d block rule(s) have no network-layer equivalent; target gate still enforces them", taskID, ignoredDenyKinds)

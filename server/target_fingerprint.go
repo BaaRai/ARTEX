@@ -501,7 +501,7 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 				reqCtx = agent.WithSandboxRunInfo(reqCtx, info)
 			}
 		}
-		sandboxPolicy = agent.SandboxEgressPolicy(reqCtx)
+		sandboxPolicy = agent.SandboxTargetEgressPolicy(reqCtx)
 		if sandboxPolicy == nil {
 			return nil, 0, fmt.Errorf("sandbox target_fingerprint blocked: missing task egress policy")
 		}

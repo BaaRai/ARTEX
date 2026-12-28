@@ -34,6 +34,7 @@ func (s *Server) taskEgressDenials(taskID int64) []agent.EgressDeniedHost {
 	// approved now when that scope covers it, whichever of the two opened it.
 	// A read error marks nothing approved.
 	var grants []db.ScopeEgress
+	var references []string
 	if info, err := taskSandboxRunInfoChecked(s.m.pg, s.m.dir, id); err == nil {
 		for _, d := range info.ScopeDomains {
 			if host, ok := strings.CutPrefix(d, "="); ok && host != "" {
@@ -45,13 +46,23 @@ func (s *Server) taskEgressDenials(taskID int64) []agent.EgressDeniedHost {
 		for _, c := range info.ScopeCIDRs {
 			grants = append(grants, db.ScopeEgress{Kind: "cidr", Value: c})
 		}
+		if _, applied, _, refErr := sandbox.EgressScopeWithReferenceHosts(info.ScopeDomains, info.ScopeCIDRs, info.ReferenceHosts); refErr == nil {
+			references = applied
+		}
 	}
-	return egressDenials(entries, grants)
+	return egressDenialsWithReferences(entries, grants, references)
 }
 
-// egressDenials reduces the audit entries (oldest first) to the hosts whose
-// last decision is a deny or a resolve_failed and marks the ones the grants cover.
+// egressDenials reduces the audit entries without reference hosts.
 func egressDenials(entries []sandbox.EgressLogEntry, grants []db.ScopeEgress) []agent.EgressDeniedHost {
+	return egressDenialsWithReferences(entries, grants, nil)
+}
+
+// egressDenialsWithReferences reduces the audit entries (oldest first) to the
+// hosts whose last decision is a deny or a resolve_failed and marks the ones the
+// task scope grants cover (Approved) or the operator reference_hosts list opens
+// for this task (Reference, when no scope grant covers the host).
+func egressDenialsWithReferences(entries []sandbox.EgressLogEntry, grants []db.ScopeEgress, references []string) []agent.EgressDeniedHost {
 	type last struct {
 		decision, ts string
 	}
@@ -67,11 +78,13 @@ func egressDenials(entries []sandbox.EgressLogEntry, grants []db.ScopeEgress) []
 	}
 	var out []agent.EgressDeniedHost
 	for h, l := range latest {
+		approved := egressGranted(h, grants)
+		reference := !approved && len(references) > 0 && sandbox.ReferenceHostMatches(references, h)
 		switch l.decision {
 		case "deny":
-			out = append(out, agent.EgressDeniedHost{Host: h, LastDeny: l.ts, Approved: egressGranted(h, grants)})
+			out = append(out, agent.EgressDeniedHost{Host: h, LastDeny: l.ts, Approved: approved, Reference: reference})
 		case sandbox.EgressDecisionResolveFailed:
-			out = append(out, agent.EgressDeniedHost{Host: h, LastDeny: l.ts, Approved: egressGranted(h, grants), Unresolved: true})
+			out = append(out, agent.EgressDeniedHost{Host: h, LastDeny: l.ts, Approved: approved, Reference: reference, Unresolved: true})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {

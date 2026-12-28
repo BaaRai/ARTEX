@@ -37,7 +37,9 @@ var egressGuardDomainRE = regexp.MustCompile(`^[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?(
 //
 // With no taskIDs, every task that is not in a terminal state is exported.
 // Any read or parse error fails the whole export: a partial list must not
-// replace the one the overlay already has.
+// replace the one the overlay already has. The global reference_hosts setting
+// is not exported: it is kept apart from task scope, and the overlay only
+// matches suffixes rather than exact host names.
 func ExportEgressGuardScope(pg *db.DB, taskIDs []int64) (EgressGuardScope, error) {
 	var out EgressGuardScope
 	if pg == nil {

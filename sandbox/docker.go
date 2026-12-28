@@ -2239,7 +2239,11 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 	// that takes cleanupMu next bumps the epoch past the snapshot, so the
 	// rechecks below fence this launch instead of comparing post-Kill
 	// state with itself.
-	tc, admitted, err := b.ensureTaskCaptureAdmitted(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, state)
+	effectiveDomains, _, _, err := EgressScopeWithReferenceHosts(req.ScopeDomains, req.ScopeCIDRs, req.ReferenceHosts)
+	if err != nil {
+		return ExecResponse{}, fmt.Errorf("%w: reference_hosts: %v", ErrBadRequest, err)
+	}
+	tc, admitted, err := b.ensureTaskCaptureAdmitted(ctx, taskID, effectiveDomains, req.ScopeCIDRs, req.DenyRules, state)
 	if err != nil {
 		return ExecResponse{}, err
 	}

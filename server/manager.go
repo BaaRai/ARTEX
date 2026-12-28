@@ -795,7 +795,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 		if !agent.SandboxRequired() {
 			return nil
 		}
-		return agent.SandboxEgressPolicy(ctx)
+		return agent.SandboxTargetEgressPolicy(ctx)
 	})
 	// Reconcile the seeded browser MCP with the persisted capture state, so a
 	// restart with capture already on keeps Playwright routed through the proxy.

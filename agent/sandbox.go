@@ -282,6 +282,15 @@ type SandboxRunInfo struct {
 	TaskDir      string // panel host path for /app/data/tasks/<id>
 	ScopeDomains []string
 	ScopeCIDRs   []string
+	// ReferenceHosts are the operator's exact reference hosts from the global
+	// reference_hosts setting. They are kept apart from ScopeDomains and
+	// combined with it only when an egress policy is built or a host's status
+	// is reported (network_access, the planner's refused-host list).
+	ReferenceHosts []string
+	// RefreshReferenceHosts, when non-nil, refreshes ReferenceHosts on each
+	// sandbox execution or policy check so a setting change applies without a
+	// restart. An error clears the run's grants (fail closed).
+	RefreshReferenceHosts func(context.Context) ([]string, error)
 	// ResolveScope, when non-nil, refreshes ScopeDomains and ScopeCIDRs on each
 	// sandbox execution or policy check so operator scope approvals and
 	// revocations apply immediately inside an already-running intent or round.
@@ -350,6 +359,13 @@ func CurrentSandboxRunInfo(ctx context.Context) (SandboxRunInfo, error) {
 			return SandboxRunInfo{}, fmt.Errorf("NETWORK_POLICY_UNAVAILABLE: cannot read block rules: %w", err)
 		}
 		info.DenyRules = deny
+	}
+	if info.RefreshReferenceHosts != nil {
+		refs, err := info.RefreshReferenceHosts(ctx)
+		if err != nil {
+			return SandboxRunInfo{}, fmt.Errorf("NETWORK_POLICY_UNAVAILABLE: cannot read reference hosts: %w", err)
+		}
+		info.ReferenceHosts = refs
 	}
 	return info, nil
 }
@@ -424,15 +440,16 @@ func execInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 		capCfg.CallToken = meta.callToken
 	}
 	req := sandbox.ExecRequest{
-		Argv:         argv,
-		ExecID:       meta.execID,
-		Workdir:      containerWorkdir(info.TaskDir, workingDir),
-		TimeoutMS:    timeoutMS,
-		Env:          sandbox.FilterPanelEnv(env),
-		ScopeDomains: info.ScopeDomains,
-		ScopeCIDRs:   info.ScopeCIDRs,
-		DenyRules:    info.DenyRules,
-		Capture:      capCfg,
+		Argv:           argv,
+		ExecID:         meta.execID,
+		Workdir:        containerWorkdir(info.TaskDir, workingDir),
+		TimeoutMS:      timeoutMS,
+		Env:            sandbox.FilterPanelEnv(env),
+		ScopeDomains:   info.ScopeDomains,
+		ScopeCIDRs:     info.ScopeCIDRs,
+		ReferenceHosts: info.ReferenceHosts,
+		DenyRules:      info.DenyRules,
+		Capture:        capCfg,
 	}
 	if info.PinPathGrants != nil {
 		grants, release, err := info.PinPathGrants(ctx)
@@ -846,26 +863,52 @@ func sandboxNeverPrefixes(ctx context.Context, info SandboxRunInfo) ([]netip.Pre
 
 // SandboxEgressPolicy is the task's sandbox.EgressPolicy for ctx, the one
 // WebFetch enforces in ARTEX_SANDBOX=required mode: the scope domains and CIDRs
-// of the run, or, when they do not parse or the run carries none, a policy that
-// allows nothing. When a health-capable runner is attached in required mode,
-// checks fail closed until runner NeverCIDRs discovery succeeds at least once.
+// of the run plus the operator's exact reference hosts (only when this task has
+// egress of its own), or, when they do not parse or the run carries none, a
+// policy that allows nothing. When a health-capable runner is attached in
+// required mode, checks fail closed until runner NeverCIDRs discovery succeeds
+// at least once.
 func SandboxEgressPolicy(ctx context.Context) *sandbox.EgressPolicy {
+	return sandboxEgressPolicy(ctx, true)
+}
+
+// SandboxTargetEgressPolicy is SandboxEgressPolicy without reference_hosts.
+// Panel code that acts on targets by itself (asset enrichment, target
+// fingerprint and target-health probes) must leave reference hosts out: they
+// are look-up sources, not targets.
+func SandboxTargetEgressPolicy(ctx context.Context) *sandbox.EgressPolicy {
+	return sandboxEgressPolicy(ctx, false)
+}
+
+func sandboxEgressPolicy(ctx context.Context, includeReferences bool) *sandbox.EgressPolicy {
 	info, _ := SandboxRunInfoFromContext(ctx)
-	pol, err := sandbox.NewEgressPolicy(info.TaskID, info.ScopeDomains, info.ScopeCIDRs, nil)
-	if err != nil {
+	effectiveDomains := func(fresh SandboxRunInfo) ([]string, error) {
+		if !includeReferences {
+			return fresh.ScopeDomains, nil
+		}
+		domains, _, _, err := sandbox.EgressScopeWithReferenceHosts(fresh.ScopeDomains, fresh.ScopeCIDRs, fresh.ReferenceHosts)
+		return domains, err
+	}
+	domains, refErr := effectiveDomains(info)
+	var pol *sandbox.EgressPolicy
+	if refErr != nil {
 		pol, _ = sandbox.NewEgressPolicy(info.TaskID, nil, nil, nil)
-	} else if err := pol.SetDeny(info.DenyRules); err != nil {
+	} else if built, err := sandbox.NewEgressPolicy(info.TaskID, domains, info.ScopeCIDRs, nil); err != nil {
+		pol, _ = sandbox.NewEgressPolicy(info.TaskID, nil, nil, nil)
+	} else if err := built.SetDeny(info.DenyRules); err != nil {
 		// A block rule that cannot be parsed must not widen egress: an empty
 		// policy allows nothing. Reload stays wired, so a corrected scope or
 		// rule set is picked up without a new run.
 		pol, _ = sandbox.NewEgressPolicy(info.TaskID, nil, nil, nil)
+	} else {
+		pol = built
 	}
 	never, ready := sandboxNeverPrefixes(ctx, info)
 	pol.Never = never
 	if !ready {
 		pol.SetFailClosed(sandboxNeverUndiscoveredReason)
 	}
-	dynamicScope := info.RefreshScope != nil || info.ResolveScope != nil || info.ResolveDeny != nil
+	dynamicScope := info.RefreshScope != nil || info.ResolveScope != nil || info.ResolveDeny != nil || info.RefreshReferenceHosts != nil
 	ex := activeSandboxExecutor.Load()
 	if dynamicScope || ex.hasHealthRunner() {
 		pol.Reload = func(reloadCtx context.Context) (*sandbox.EgressPolicy, error) {
@@ -880,7 +923,15 @@ func SandboxEgressPolicy(ctx context.Context) *sandbox.EgressPolicy {
 					return nil, err
 				}
 			}
-			current, err := sandbox.NewEgressPolicy(fresh.TaskID, fresh.ScopeDomains, fresh.ScopeCIDRs, nil)
+			freshDomains, refErr := effectiveDomains(fresh)
+			if refErr != nil {
+				if dynamicScope {
+					return nil, refErr
+				}
+				current, _ := sandbox.NewEgressPolicy(fresh.TaskID, nil, nil, nil)
+				return current, nil
+			}
+			current, err := sandbox.NewEgressPolicy(fresh.TaskID, freshDomains, fresh.ScopeCIDRs, nil)
 			if err != nil {
 				if dynamicScope {
 					return nil, err

@@ -47,6 +47,16 @@ func (s *Server) retestSandboxContext(ctx context.Context, r *db.FindingRetest) 
 			fresh := taskSandboxRunInfo(pg, dir, srcTaskID)
 			return fresh.ScopeDomains, fresh.ScopeCIDRs
 		}
+		info.RefreshReferenceHosts = func(ctx context.Context) ([]string, error) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			fresh, err := taskSandboxRunInfoCheckedContext(ctx, pg, dir, srcTaskID)
+			if err != nil {
+				return nil, err
+			}
+			return fresh.ReferenceHosts, nil
+		}
 	}
 	info.TaskID = "retest-" + strconv.FormatInt(*r.ConversationID, 10)
 	info.TaskDir = filepath.Join(s.m.dir, "tasks", info.TaskID)

@@ -5063,6 +5063,10 @@ func (s *Server) settingsPayloadContext(ctx context.Context) map[string]any {
 		"notify_assets_max_shown":  limits.AssetsShown,
 		// Effective target noise profile (off by default): the stored setting, else ARTEX_NOISE_PROFILE.
 		"noise_profile": egress.CurrentProfile().Name,
+		// Operator reference hosts: exact host names sandbox egress may reach for
+		// look-ups (not targets), only for tasks that already have egress of their
+		// own. Empty by default; no built-in hosts.
+		"reference_hosts": settingsReferenceHosts(s.m.pg),
 	}
 }
 
@@ -5146,6 +5150,12 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		notifySettingsPatch
 		// Target noise profile: off|quiet|balanced|aggressive; null = unchanged. Applies to the next request, no agent rebuild.
 		NoiseProfile *string `json:"noise_profile"`
+		// Operator reference hosts: exact host names sandbox egress may reach for
+		// look-ups (not targets), only for tasks that already have egress of their
+		// own. null = unchanged; [] = clear; a list replaces the stored value.
+		// Validated on write (exact host names, at most 50). Applies on the next
+		// sandbox exec / policy check, no agent rebuild.
+		ReferenceHosts *[]string `json:"reference_hosts"`
 	}
 	raw, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -5251,6 +5261,17 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		req.GlobalProxy = &v
 	}
+	// Reference hosts are validated before anything is written. An invalid entry
+	// or an over-cap list rejects the whole settings update.
+	var referenceHostsValue string
+	if req.ReferenceHosts != nil {
+		encoded, err := encodeReferenceHosts(*req.ReferenceHosts)
+		if err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		referenceHostsValue = encoded
+	}
 	// Nothing is written or applied before this point. All rows are saved in
 	// one transaction, and the running state follows only once it is committed.
 	if values == nil {
@@ -5270,6 +5291,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.PythonInterp != nil {
 		values[settingPythonInterp] = strings.TrimSpace(*req.PythonInterp)
+	}
+	if req.ReferenceHosts != nil {
+		values[settingReferenceHosts] = referenceHostsValue
 	}
 	if req.ProxyCheckURL != nil {
 		// Read per check, so no rebuild: it only changes what the next check fetches.

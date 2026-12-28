@@ -221,7 +221,11 @@ type ExecRequest struct {
 	Env          map[string]string `json:"env,omitempty"`
 	ScopeDomains []string          `json:"scope_domains,omitempty"`
 	ScopeCIDRs   []string          `json:"scope_cidrs,omitempty"`
-	DenyRules    []DenyRule        `json:"deny_rules,omitempty"`
+	// ReferenceHosts are the operator's global reference hosts, kept apart from
+	// ScopeDomains. Backends combine them with the task scope only when building
+	// the egress proxy policy, and only when the task already has egress.
+	ReferenceHosts []string   `json:"reference_hosts,omitempty"`
+	DenyRules      []DenyRule `json:"deny_rules,omitempty"`
 	// Capture is set while traffic capture is on. A runner configured with a
 	// capture upstream then records the task's proxied HTTP(S) traffic and the
 	// worker trusts the recording CA; otherwise it only drops the panel's CA
