@@ -22,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/traffic"
 )
 
@@ -148,16 +149,18 @@ type sharedBrowser struct {
 	proxyMu  sync.Mutex // serializes task-proxy ownership with launch/Stop
 	castMu   sync.Mutex // serializes refreshScreencast
 
-	mu            sync.Mutex
-	cmd           *exec.Cmd
-	conn          *cdpConn
-	cdpProxy      *cdpProxy
-	profileScope  string // isolated per-task / per-session scope
-	proxy         string
-	caSPKI        string // SHA-256 base64 SPKI pin of ARTEX's recording CA
-	taskProxy     *traffic.BrowserProxy
-	taskProxyTask string
-	lastErr       string
+	mu                sync.Mutex
+	cmd               *exec.Cmd
+	conn              *cdpConn
+	cdpProxy          *cdpProxy
+	profileScope      string // isolated per-task / per-session scope
+	proxy             string
+	caSPKI            string // SHA-256 base64 SPKI pin of ARTEX's recording CA
+	taskProxy         *traffic.BrowserProxy
+	taskProxyTask     string
+	taskProxyCA       string
+	taskProxyUpstream string
+	lastErr           string
 
 	pages    map[string]*sbPage
 	sessions map[string]string // target id → flatten session id
@@ -349,7 +352,13 @@ func sharedBrowserArgs(profileDir, proxy, caSPKI, goos string, headed bool) []st
 		args = append(args, "--no-sandbox")
 	}
 	if proxy != "" {
-		args = append(args, "--proxy-server="+proxy)
+		// Remove Chromium's implicit loopback/link-local proxy bypass rules
+		// (localhost, 127.0.0.0/8, [::1], 169.254.0.0/16, [fe80::]/10, 0.0.0.0, [::])
+		// so loopback and metadata requests cannot skip BrowserProxy policy checks.
+		args = append(args,
+			"--proxy-server="+proxy,
+			"--proxy-bypass-list=<-loopback>",
+		)
 	}
 	if caSPKI != "" {
 		// Pin only ARTEX's recording-proxy CA public key; never disable TLS verification globally.
@@ -419,8 +428,18 @@ func (b *sharedBrowser) Ensure(ctx context.Context, scope, proxy, caCertPath, ho
 // browser is single-profile at a time; changing task switches the Chromium
 // process to the new task-scoped proxy and closes the previous listener after
 // the new browser is up. A factory error fails closed rather than falling back
-// to an unscoped capture route.
+// to an unscoped capture route; in ARTEX_SANDBOX=required mode, a task-scoped
+// policy proxy is mandatory and missing taskID, factory, or proxy fails closed.
 func (b *sharedBrowser) EnsureTask(ctx context.Context, scope, proxy, caCertPath, holder, taskID string) error {
+	taskID = strings.TrimSpace(taskID)
+	if agent.SandboxRequired() {
+		if taskID == "" || taskID == "0" {
+			return errors.New("task browser proxy: ARTEX_SANDBOX=required requires a task-scoped browser proxy")
+		}
+		if b.cfg.TaskProxy == nil {
+			return errors.New("task browser proxy: ARTEX_SANDBOX=required requires a task proxy factory")
+		}
+	}
 	if taskID == "" || b.cfg.TaskProxy == nil {
 		return b.Ensure(ctx, scope, proxy, caCertPath, holder)
 	}
@@ -430,25 +449,46 @@ func (b *sharedBrowser) EnsureTask(ctx context.Context, scope, proxy, caCertPath
 	b.proxyMu.Lock()
 	defer b.proxyMu.Unlock()
 	b.mu.Lock()
-	existing, existingTask := b.taskProxy, b.taskProxyTask
+	existing, existingTask, existingCA, existingUpstream := b.taskProxy, b.taskProxyTask, b.taskProxyCA, b.taskProxyUpstream
 	b.mu.Unlock()
-	if existing != nil && existingTask == taskID {
-		return b.Ensure(ctx, scope, existing.URL(), caCertPath, holder)
+	if existing != nil && existingTask == taskID && existingCA == caCertPath && existingUpstream == proxy {
+		ensureCA := caCertPath
+		if !existing.Recording() {
+			ensureCA = ""
+		}
+		return b.Ensure(ctx, scope, existing.URL(), ensureCA, holder)
 	}
 	tp, err := b.cfg.TaskProxy(taskID)
 	if err != nil {
 		return fmt.Errorf("task browser proxy: %w", err)
 	}
 	if tp == nil {
-		return b.Ensure(ctx, scope, proxy, caCertPath, holder)
+		if agent.SandboxRequired() {
+			return errors.New("task browser proxy: ARTEX_SANDBOX=required refuses to launch shared browser without a task policy proxy")
+		}
+		if err := b.Ensure(ctx, scope, proxy, caCertPath, holder); err != nil {
+			return err
+		}
+		b.mu.Lock()
+		old := b.taskProxy
+		b.taskProxy, b.taskProxyTask, b.taskProxyCA, b.taskProxyUpstream = nil, "", "", ""
+		b.mu.Unlock()
+		if old != nil {
+			_ = old.Close()
+		}
+		return nil
 	}
-	if err := b.Ensure(ctx, scope, tp.URL(), caCertPath, holder); err != nil {
+	ensureCA := caCertPath
+	if !tp.Recording() {
+		ensureCA = ""
+	}
+	if err := b.Ensure(ctx, scope, tp.URL(), ensureCA, holder); err != nil {
 		_ = tp.Close()
 		return err
 	}
 	b.mu.Lock()
 	old := b.taskProxy
-	b.taskProxy, b.taskProxyTask = tp, taskID
+	b.taskProxy, b.taskProxyTask, b.taskProxyCA, b.taskProxyUpstream = tp, taskID, caCertPath, proxy
 	b.mu.Unlock()
 	if old != nil {
 		_ = old.Close()
@@ -568,14 +608,38 @@ func (b *sharedBrowser) launch(ctx context.Context, scope, proxy, caSPKI string)
 	return nil
 }
 
+// isBrowserStderrNoise reports Chromium stderr lines that are expected in a
+// headless container with no D-Bus daemon. Chromium emits roughly twenty
+// dbus/bus.cc and dbus/object_proxy.cc errors on every launch before any real
+// startup message, so counting them against the diagnostic line budget below
+// hides the lines that explain a failed launch. Only the structured Chromium
+// header is inspected, so page console output that merely contains the marker
+// is still logged.
+func isBrowserStderrNoise(line string) bool {
+	if !strings.HasPrefix(line, "[") {
+		return false
+	}
+	end := strings.IndexByte(line, ']')
+	if end < 0 {
+		return false
+	}
+	header := line[1:end]
+	parts := strings.SplitN(header, ":", 4)
+	return len(parts) == 4 && strings.HasPrefix(parts[3], "ERROR:dbus/")
+}
+
 func drainBrowserLog(r interface{ Read([]byte) (int, error) }) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64<<10), 1<<20)
 	n := 0
 	for sc.Scan() {
+		line := sc.Text()
+		if isBrowserStderrNoise(line) {
+			continue
+		}
 		// Chromium is chatty on stderr; keep the first lines for diagnosis only.
 		if n < 20 {
-			log.Printf("[browser] %s", sc.Text())
+			log.Printf("[browser] %s", line)
 			n++
 		}
 	}
@@ -668,7 +732,7 @@ func (b *sharedBrowser) Stop() {
 	b.stopLocked()
 	b.mu.Lock()
 	tp := b.taskProxy
-	b.taskProxy, b.taskProxyTask = nil, ""
+	b.taskProxy, b.taskProxyTask, b.taskProxyCA, b.taskProxyUpstream = nil, "", "", ""
 	b.mu.Unlock()
 	if tp != nil {
 		_ = tp.Close()

@@ -36,7 +36,7 @@ func TestAdversarialReplayNonceHeaderDuplicatesStripped(t *testing.T) {
 	}))
 	t.Cleanup(target.Close)
 
-	tr, _, proxyURL := startProxy(t)
+	tr, _, _ := startProxy(t)
 	tr.SetRewriteRules(rules(t, nil, nil,
 		rewrite.Rule{ID: 1, Phase: rewrite.PhaseRequest, Actions: []rewrite.Action{
 			{Type: rewrite.ActionSetHeader, Name: "X-Rule", Value: "applied"},
@@ -49,7 +49,7 @@ func TestAdversarialReplayNonceHeaderDuplicatesStripped(t *testing.T) {
 	h := http.Header{}
 	h[replayNonceHeader] = []string{"aaaa", "bbbb"}
 	h["x-artex-replay-nonce"] = []string{"cccc"}
-	resp, _ := sendThrough(t, tr, proxyURL, http.MethodGet, target.URL+"/dup", "", h)
+	resp, _ := sendThrough(t, tr, tr.PanelProxyURL(), http.MethodGet, target.URL+"/dup", "", h)
 
 	mu.Lock()
 	got := append([]string{}, seen...)
@@ -108,6 +108,11 @@ func TestAdversarialReplayNonceRegistrySingleUse(t *testing.T) {
 	h3 := http.Header{replayNonceHeader: {}}
 	if got, present := takeReplayNonce(h3); !present || got != "" || len(h3) != 0 {
 		t.Fatalf("empty values = (%q, %v, %d), want (\"\", true, 0)", got, present, len(h3))
+	}
+
+	h4 := http.Header{strings.ReplaceAll(replayNonceHeader, "-", "_"): {n}}
+	if got, present := takeReplayNonce(h4); !present || got != n || len(h4) != 0 {
+		t.Fatalf("underscores = (%q, %v, %d), want (%q, true, 0)", got, present, len(h4), n)
 	}
 }
 
@@ -190,7 +195,7 @@ func TestAdversarialReplayConcurrentBypassAndApply(t *testing.T) {
 	}))
 	t.Cleanup(target.Close)
 
-	tr, _, pxy := startProxy(t)
+	tr, _, _ := startProxy(t)
 	tr.SetRewriteRules(rules(t, nil, nil,
 		rewrite.Rule{ID: 1, Phase: rewrite.PhaseRequest, Actions: []rewrite.Action{
 			{Type: rewrite.ActionSetHeader, Name: "X-Rule", Value: "applied"},
@@ -230,7 +235,7 @@ func TestAdversarialReplayConcurrentBypassAndApply(t *testing.T) {
 	}
 
 	// A plain request after the bypass is still rewritten: the marker is per flow.
-	resp, _ := sendThrough(t, tr, pxy, http.MethodGet, target.URL+"/after", "", nil)
+	resp, _ := sendThrough(t, tr, tr.PanelProxyURL(), http.MethodGet, target.URL+"/after", "", nil)
 	if resp.Header.Get("X-Seen-Rule") != "applied" {
 		t.Fatalf("normal request after a bypass was not rewritten: %v", resp.Header)
 	}

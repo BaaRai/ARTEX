@@ -45,7 +45,7 @@ type AccessAnswer struct {
 // NewAccessAnswer decodes the raw body of a response.
 func NewAccessAnswer(status int, headers []HARHeader, body []byte, complete bool) AccessAnswer {
 	a := AccessAnswer{Status: status, Headers: headers}
-	plain, err := identityResponseBody(bytes.NewReader(accessDechunk(headers, body)), findHeaderValue(headers, "Content-Encoding"))
+	plain, err := identityResponseBody(bytes.NewReader(accessDechunk(headers, body)), contentEncodingHeader(headers))
 	a.Body, a.Whole = plain, complete && err == nil
 	return a
 }
@@ -71,6 +71,7 @@ type AccessExchange struct {
 	Headers         []HARHeader
 	Body            []byte
 	Answer          AccessAnswer
+	DurationMs      int64 // 0 when the exchange was not timed
 }
 
 // AccessExchange reads a complete exchange of the task. Any other id, one of
@@ -86,7 +87,7 @@ func (t *Traffic) AccessExchange(ctx context.Context, taskID int64, id string) (
 	}
 	var x AccessExchange
 	err = t.ReadEvidence(ctx, []string{id}, func(e EvidenceExchange) error {
-		x = AccessExchange{ID: id, Method: strings.ToUpper(e.Method), URL: e.URL}
+		x = AccessExchange{ID: id, Method: strings.ToUpper(e.Method), URL: e.URL, DurationMs: e.DurationMs}
 		_, x.Headers = parseStoredRequestHead(e.ReqHead)
 		var err error
 		if x.Body, err = io.ReadAll(io.LimitReader(e.Request, identityBodyLimit+1)); err != nil {
@@ -136,7 +137,7 @@ func AccessRoute(rawURL string) (route string, object bool) {
 
 var (
 	accessCredentialHeaderRe = regexp.MustCompile(`(?i)auth|token|session|cookie|key|secret|credential|jwt|csrf|xsrf|signature|user|account|principal|identity|role`)
-	accessCredentialParamRe  = regexp.MustCompile(`(?i)token|secret|passw|pwd|csrf|xsrf|jwt|session|credential|signature|api[_-]?key|access[_-]?key|oauth|authoriz|auth(?:$|[^o])|^(?:sig|sid|key|pass)$`)
+	accessCredentialParamRe  = regexp.MustCompile(`(?i)token|secret|passw|passphrase|passcode|pwd|csrf|xsrf|jwt|session|credential|signature|api[_-]?key|access[_-]?key|oauth|authoriz|auth(?:$|[^o])|verification[_-]?code|pin[_-]?code|kennwort|senha|contrase|(?:^|[_-])(?:pass|pin|otp|totp)(?:$|[_-])|^(?:sig|sid|key)$`)
 	accessPrivateFieldRe     = regexp.MustCompile(`(?i)e-?mail|phone|mobile|address|birth|ssn|iban|passport|salary|balance|card|passw|secret|token|api_?key`)
 	accessDeniedRe           = regexp.MustCompile(`(?i)access (?:is )?denied|forbidden|not authori[sz]ed|unauthori[sz]ed|permission denied|insufficient (?:permission|privilege|scope|right)|not allowed|(?:login|log in|sign in|authentication) (?:is )?required|please (?:log|sign) ?in|must (?:be logged|log|sign) in|not logged in|not authenticated|invalid (?:token|session)|(?:session|token) (?:has )?expired`)
 	accessPasswordInputRe    = regexp.MustCompile(`(?i)<input[^>]+type\s*=\s*["']?password`)
