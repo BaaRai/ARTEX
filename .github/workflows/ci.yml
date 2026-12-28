@@ -471,6 +471,7 @@ jobs:
       - run: npm run test:coverage-frontier
       - run: npm run test:task-egress-view
       - run: npm run test:activity-merge
+      - run: npm run test:program-scope
       - run: npm run test:chat-mentions
       - run: npm run test:program-scope
       - run: npm run test:format

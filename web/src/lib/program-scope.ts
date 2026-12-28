@@ -80,6 +80,15 @@ export const PROGRAM_SCOPE_PATHS = {
   program: (id: number) => `/program-scopes/${id}`,
 } as const;
 
+// programScopeSelectionApplies reports whether a saved-program selection still
+// belongs to the options on screen. A program is saved under one company, so
+// after a company switch the previous id names a program this page must not act
+// on: the delete button would otherwise send another company's program id.
+export function programScopeSelectionApplies(programIDs: number[], selected: number): boolean {
+  if (selected <= 0) return false;
+  return programIDs.includes(selected);
+}
+
 export const MAX_PROGRAM_SCOPE_LINES = 500;
 export const MAX_PROGRAM_SCOPE_LINE_LENGTH = 1024;
 // The server caps each pasted box (db/program_scope.go: MaxProgramScopeTextBytes).

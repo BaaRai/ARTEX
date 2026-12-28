@@ -22,6 +22,7 @@ import {
   programScopeEntryKindLabel,
   programScopeIssueText,
   programScopeLineCount,
+  programScopeSelectionApplies,
   programScopeSummary,
   programScopeWarningText,
 } from "@/lib/program-scope";
@@ -127,6 +128,19 @@ export function ProgramScopeEditor({
     };
   }, [companyID]);
 
+  // A saved program belongs to one company. Switching company drops the
+  // selection at once, before the new option list arrives: the delete button
+  // would otherwise send the previous company's program id, and the select would
+  // show a program the new company does not have.
+  const lastCompany = React.useRef(companyID);
+  React.useEffect(() => {
+    if (lastCompany.current === companyID) return;
+    lastCompany.current = companyID;
+    if (latest.current.savedProgramID !== 0) {
+      onChange({ ...latest.current, savedProgramID: 0 });
+    }
+  }, [companyID, onChange]);
+
   const summary = programScopeSummary(preview);
 
   function patch(next: Partial<ProgramScopeValue>) {
@@ -158,6 +172,14 @@ export function ProgramScopeEditor({
   }
 
   async function removeProgram(id: number) {
+    // The list is the current company's. An id outside it is another company's
+    // program, and the delete request would reach it from here.
+    if (!programScopeSelectionApplies(programs.map((p) => p.id), id)) {
+      if (latest.current.savedProgramID === id) {
+        onChange({ ...latest.current, savedProgramID: 0 });
+      }
+      return;
+    }
     setBusy(true);
     try {
       await http(PROGRAM_SCOPE_PATHS.program(id), { method: "DELETE" });
