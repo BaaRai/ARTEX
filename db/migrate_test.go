@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"net"
 	"net/url"
 	"os"
 	"reflect"
@@ -98,8 +99,52 @@ type scratchTemplateState struct {
 	inited   bool
 	adminDSN string
 	tmplName string
-	skipErr  error
 	initErr  error
+}
+
+type scratchTemplateOps struct {
+	openAdmin    func(adminDSN string) (*sql.DB, error)
+	pingAdmin    func(admin *sql.DB) error
+	closeAdmin   func(admin *sql.DB) error
+	dropDB       func(admin *sql.DB, name string) error
+	initTemplate func(admin *sql.DB, tmplDSN, tmplName string) error
+	cloneDB      func(admin *sql.DB, name, tmplName string) error
+}
+
+var defaultScratchTemplateOps = scratchTemplateOps{
+	openAdmin: func(adminDSN string) (*sql.DB, error) {
+		admin, err := sql.Open("pgx", adminDSN)
+		if err != nil {
+			return nil, err
+		}
+		admin.SetMaxOpenConns(1)
+		admin.SetMaxIdleConns(1)
+		return admin, nil
+	},
+	pingAdmin: func(admin *sql.DB) error {
+		return admin.Ping()
+	},
+	closeAdmin: func(admin *sql.DB) error {
+		return admin.Close()
+	},
+	dropDB: func(admin *sql.DB, name string) error {
+		_, err := admin.Exec(dropDatabaseSQL(name))
+		return err
+	},
+	initTemplate: func(admin *sql.DB, tmplDSN, tmplName string) error {
+		tmplDB, err := Open(tmplDSN)
+		if err != nil {
+			return fmt.Errorf("init template %s: %w", tmplName, err)
+		}
+		if err := tmplDB.Close(); err != nil {
+			return fmt.Errorf("close template %s: %w", tmplName, err)
+		}
+		if err := waitForNoActiveConnections(admin, tmplName); err != nil {
+			return fmt.Errorf("drain template %s sessions: %w", tmplName, err)
+		}
+		return nil
+	},
+	cloneDB: createDatabaseFromTemplate,
 }
 
 var scratchTemplate scratchTemplateState
@@ -114,7 +159,6 @@ func cleanupScratchTemplate() {
 	scratchTemplate.adminDSN = ""
 	scratchTemplate.tmplName = ""
 	scratchTemplate.inited = false
-	scratchTemplate.skipErr = nil
 	scratchTemplate.initErr = nil
 	scratchTemplate.mu.Unlock()
 	if adminDSN == "" || tmplName == "" {
@@ -176,86 +220,72 @@ func createDatabaseFromTemplate(admin *sql.DB, name, tmplName string) error {
 }
 
 func cloneScratchMigratedDB(baseURL *url.URL, name string) (*sql.DB, error) {
+	return scratchTemplate.clone(baseURL, name, defaultScratchTemplateOps)
+}
+
+func (s *scratchTemplateState) clone(baseURL *url.URL, name string, ops scratchTemplateOps) (*sql.DB, error) {
 	adminURL := *baseURL
 	adminURL.Path = "/postgres"
 	adminDSN := withConnectTimeout(adminURL.String(), StartupConnectTimeout())
 
-	scratchTemplate.mu.Lock()
-	defer scratchTemplate.mu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
-	if scratchTemplate.inited {
-		if scratchTemplate.skipErr != nil {
-			return nil, &scratchSkipError{err: scratchTemplate.skipErr}
-		}
-		if scratchTemplate.initErr != nil {
-			return nil, scratchTemplate.initErr
-		}
+	if s.inited && s.initErr != nil {
+		return nil, s.initErr
 	}
 
-	admin, err := sql.Open("pgx", adminDSN)
+	admin, err := ops.openAdmin(adminDSN)
 	if err != nil {
-		if !scratchTemplate.inited {
-			scratchTemplate.skipErr = err
-			scratchTemplate.inited = true
-		}
+		// Leave template initialization pending so a later test retries if
+		// PostgreSQL becomes available, matching scratchDSN.
 		return nil, &scratchSkipError{err: err}
 	}
-	admin.SetMaxOpenConns(1)
-	admin.SetMaxIdleConns(1)
-	if err := admin.Ping(); err != nil {
-		_ = admin.Close()
-		if !scratchTemplate.inited {
-			scratchTemplate.skipErr = err
-			scratchTemplate.inited = true
-		}
+	if err := ops.pingAdmin(admin); err != nil {
+		_ = ops.closeAdmin(admin)
+		// Availability failures must not poison subsequent tests in this run.
 		return nil, &scratchSkipError{err: err}
 	}
 
-	if !scratchTemplate.inited {
+	if !s.inited {
 		baseName := strings.TrimPrefix(baseURL.Path, "/")
 		tmplName := scratchTemplateName(baseName, os.Getpid())
-		if _, err := admin.Exec(dropDatabaseSQL(tmplName)); err != nil {
-			_ = admin.Close()
-			scratchTemplate.initErr = fmt.Errorf("drop stale template %s: %w", tmplName, err)
-			scratchTemplate.inited = true
-			return nil, scratchTemplate.initErr
+		if err := ops.dropDB(admin, tmplName); err != nil {
+			_ = ops.closeAdmin(admin)
+			s.initErr = fmt.Errorf("drop stale template %s: %w", tmplName, err)
+			s.inited = true
+			return nil, s.initErr
 		}
 		// Record template coordinates before Open so TestMain cleanup still
 		// drops a partially initialized template DB if Open fails mid-way.
-		scratchTemplate.adminDSN = adminDSN
-		scratchTemplate.tmplName = tmplName
+		s.adminDSN = adminDSN
+		s.tmplName = tmplName
 		failInit := func(err error) (*sql.DB, error) {
-			if _, dropErr := admin.Exec(dropDatabaseSQL(tmplName)); dropErr == nil {
-				scratchTemplate.tmplName = ""
+			if dropErr := ops.dropDB(admin, tmplName); dropErr == nil {
+				s.adminDSN = ""
+				s.tmplName = ""
 			}
-			_ = admin.Close()
-			scratchTemplate.initErr = err
-			scratchTemplate.inited = true
+			_ = ops.closeAdmin(admin)
+			s.initErr = err
+			s.inited = true
 			return nil, err
 		}
 
 		tmplURL := *baseURL
 		tmplURL.Path = "/" + tmplName
-		tmplDB, err := Open(tmplURL.String())
-		if err != nil {
-			return failInit(fmt.Errorf("init template %s: %w", tmplName, err))
+		if err := ops.initTemplate(admin, tmplURL.String(), tmplName); err != nil {
+			return failInit(err)
 		}
-		if err := tmplDB.Close(); err != nil {
-			return failInit(fmt.Errorf("close template %s: %w", tmplName, err))
-		}
-		if err := waitForNoActiveConnections(admin, tmplName); err != nil {
-			return failInit(fmt.Errorf("drain template %s sessions: %w", tmplName, err))
-		}
-		scratchTemplate.inited = true
+		s.inited = true
 	}
 
-	if _, err := admin.Exec(dropDatabaseSQL(name)); err != nil {
-		_ = admin.Close()
+	if err := ops.dropDB(admin, name); err != nil {
+		_ = ops.closeAdmin(admin)
 		return nil, fmt.Errorf("drop leftover %s: %w", name, err)
 	}
-	if err := createDatabaseFromTemplate(admin, name, scratchTemplate.tmplName); err != nil {
-		_ = admin.Close()
-		return nil, fmt.Errorf("create %s from template %s: %w", name, scratchTemplate.tmplName, err)
+	if err := ops.cloneDB(admin, name, s.tmplName); err != nil {
+		_ = ops.closeAdmin(admin)
+		return nil, fmt.Errorf("create %s from template %s: %w", name, s.tmplName, err)
 	}
 	return admin, nil
 }
@@ -1070,6 +1100,245 @@ func TestScratchTemplateSQLAndNaming(t *testing.T) {
 	if got := createDatabaseFromTemplateSQL(`dst-1`, `src"tmpl`); got != `CREATE DATABASE "dst-1" TEMPLATE "src""tmpl"` {
 		t.Fatalf("createDatabaseFromTemplateSQL = %q", got)
 	}
+}
+
+func TestScratchTemplateAvailabilityFailuresRetry(t *testing.T) {
+	baseURL, err := url.Parse("postgres://postgres@127.0.0.1:5432/artex_test?sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("open_error_stays_pending_and_recovers", func(t *testing.T) {
+		var state scratchTemplateState
+		errOpen := errors.New("driver open unavailable")
+		var openCalls, pingCalls, closeCalls, initCalls, cloneCalls int
+
+		ops := scratchTemplateOps{
+			openAdmin: func(string) (*sql.DB, error) {
+				openCalls++
+				if openCalls == 1 {
+					return nil, errOpen
+				}
+				return nil, nil
+			},
+			pingAdmin: func(*sql.DB) error {
+				pingCalls++
+				return nil
+			},
+			closeAdmin: func(*sql.DB) error {
+				closeCalls++
+				return nil
+			},
+			dropDB: func(*sql.DB, string) error { return nil },
+			initTemplate: func(*sql.DB, string, string) error {
+				initCalls++
+				return nil
+			},
+			cloneDB: func(*sql.DB, string, string) error {
+				cloneCalls++
+				return nil
+			},
+		}
+
+		_, err := state.clone(baseURL, "db1", ops)
+		var skipErr *scratchSkipError
+		if !errors.As(err, &skipErr) || !errors.Is(err, errOpen) {
+			t.Fatalf("first clone err = %v, want *scratchSkipError wrapping %v", err, errOpen)
+		}
+		if state.inited || state.initErr != nil || state.tmplName != "" {
+			t.Fatalf("availability open error mutated template state: inited=%v initErr=%v tmplName=%q", state.inited, state.initErr, state.tmplName)
+		}
+		if pingCalls != 0 || closeCalls != 0 || initCalls != 0 {
+			t.Fatalf("unexpected calls after open error: ping=%d close=%d init=%d", pingCalls, closeCalls, initCalls)
+		}
+
+		if _, err := state.clone(baseURL, "db2", ops); err != nil {
+			t.Fatalf("retry after open error failed: %v", err)
+		}
+		if !state.inited || openCalls != 2 || pingCalls != 1 || initCalls != 1 || cloneCalls != 1 {
+			t.Fatalf("post-recovery state: inited=%v open=%d ping=%d init=%d clone=%d", state.inited, openCalls, pingCalls, initCalls, cloneCalls)
+		}
+
+		if _, err := state.clone(baseURL, "db3", ops); err != nil {
+			t.Fatalf("third clone failed: %v", err)
+		}
+		if initCalls != 1 || cloneCalls != 2 {
+			t.Fatalf("template should initialize once: init=%d clone=%d", initCalls, cloneCalls)
+		}
+	})
+
+	t.Run("ping_error_stays_pending_closes_admin_and_recovers", func(t *testing.T) {
+		var state scratchTemplateState
+		errPing := errors.New("connection refused")
+		var openCalls, pingCalls, closeCalls, initCalls, cloneCalls int
+		failPing := true
+
+		ops := scratchTemplateOps{
+			openAdmin: func(string) (*sql.DB, error) {
+				openCalls++
+				return nil, nil
+			},
+			pingAdmin: func(*sql.DB) error {
+				pingCalls++
+				if failPing {
+					return errPing
+				}
+				return nil
+			},
+			closeAdmin: func(*sql.DB) error {
+				closeCalls++
+				return nil
+			},
+			dropDB: func(*sql.DB, string) error { return nil },
+			initTemplate: func(*sql.DB, string, string) error {
+				initCalls++
+				return nil
+			},
+			cloneDB: func(*sql.DB, string, string) error {
+				cloneCalls++
+				return nil
+			},
+		}
+
+		_, err := state.clone(baseURL, "db1", ops)
+		var skipErr *scratchSkipError
+		if !errors.As(err, &skipErr) || !errors.Is(err, errPing) {
+			t.Fatalf("first clone err = %v, want *scratchSkipError wrapping %v", err, errPing)
+		}
+		if closeCalls != 1 {
+			t.Fatalf("admin close calls = %d, want 1", closeCalls)
+		}
+		if state.inited || state.initErr != nil || state.tmplName != "" {
+			t.Fatalf("ping error cached state: inited=%v initErr=%v tmplName=%q", state.inited, state.initErr, state.tmplName)
+		}
+		if initCalls != 0 {
+			t.Fatalf("initTemplate called %d times on ping error, want 0", initCalls)
+		}
+
+		failPing = false
+		if _, err := state.clone(baseURL, "db2", ops); err != nil {
+			t.Fatalf("retry after ping recovery failed: %v", err)
+		}
+		if !state.inited || openCalls != 2 || pingCalls != 2 || closeCalls != 1 || initCalls != 1 || cloneCalls != 1 {
+			t.Fatalf("post-recovery state: inited=%v open=%d ping=%d close=%d init=%d clone=%d", state.inited, openCalls, pingCalls, closeCalls, initCalls, cloneCalls)
+		}
+
+		// A later transient ping failure after template creation still skips
+		// cleanly without leaking admin or discarding the initialized template.
+		failPing = true
+		savedTmpl := state.tmplName
+		_, err = state.clone(baseURL, "db3", ops)
+		if !errors.As(err, &skipErr) || !errors.Is(err, errPing) {
+			t.Fatalf("post-init transient ping err = %v, want *scratchSkipError wrapping %v", err, errPing)
+		}
+		if closeCalls != 2 || !state.inited || state.tmplName != savedTmpl {
+			t.Fatalf("post-init transient ping state: close=%d inited=%v tmpl=%q (want %q)", closeCalls, state.inited, state.tmplName, savedTmpl)
+		}
+
+		failPing = false
+		if _, err := state.clone(baseURL, "db4", ops); err != nil {
+			t.Fatalf("clone after second recovery failed: %v", err)
+		}
+		if initCalls != 1 || cloneCalls != 2 {
+			t.Fatalf("second recovery unexpectedly re-initialized template: init=%d clone=%d", initCalls, cloneCalls)
+		}
+	})
+
+	t.Run("init_failure_closes_admin_and_cleans_partial_template", func(t *testing.T) {
+		var state scratchTemplateState
+		errInit := errors.New("migration syntax error")
+		var openCalls, pingCalls, closeCalls, dropCalls int
+
+		ops := scratchTemplateOps{
+			openAdmin: func(string) (*sql.DB, error) {
+				openCalls++
+				return nil, nil
+			},
+			pingAdmin: func(*sql.DB) error {
+				pingCalls++
+				return nil
+			},
+			closeAdmin: func(*sql.DB) error {
+				closeCalls++
+				return nil
+			},
+			dropDB: func(*sql.DB, string) error {
+				dropCalls++
+				return nil
+			},
+			initTemplate: func(*sql.DB, string, string) error {
+				return errInit
+			},
+			cloneDB: func(*sql.DB, string, string) error {
+				t.Fatal("cloneDB should not run after initTemplate failure")
+				return nil
+			},
+		}
+
+		_, err := state.clone(baseURL, "db1", ops)
+		var skipErr *scratchSkipError
+		if errors.As(err, &skipErr) || !errors.Is(err, errInit) {
+			t.Fatalf("init failure err = %v, want non-skip error wrapping %v", err, errInit)
+		}
+		if closeCalls != 1 || dropCalls != 2 || !state.inited || state.tmplName != "" || state.adminDSN != "" {
+			t.Fatalf("init failure state: close=%d drop=%d inited=%v tmpl=%q adminDSN=%q", closeCalls, dropCalls, state.inited, state.tmplName, state.adminDSN)
+		}
+
+		_, err = state.clone(baseURL, "db2", ops)
+		if !errors.Is(err, errInit) || openCalls != 1 || pingCalls != 1 {
+			t.Fatalf("subsequent call after init failure: err=%v open=%d ping=%d", err, openCalls, pingCalls)
+		}
+	})
+
+	t.Run("real_pgx_unreachable_endpoint_retries_each_call", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				conn, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				_ = conn.Close()
+			}
+		}()
+		t.Cleanup(func() {
+			_ = ln.Close()
+			wg.Wait()
+		})
+
+		unreachableURL, err := url.Parse("postgres://postgres@" + ln.Addr().String() + "/artex_test?sslmode=disable&connect_timeout=1")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var state scratchTemplateState
+		var pingCalls int
+		ops := defaultScratchTemplateOps
+		ops.pingAdmin = func(admin *sql.DB) error {
+			pingCalls++
+			return defaultScratchTemplateOps.pingAdmin(admin)
+		}
+
+		for attempt := 1; attempt <= 2; attempt++ {
+			_, err := state.clone(unreachableURL, fmt.Sprintf("retry_%d", attempt), ops)
+			var skipErr *scratchSkipError
+			if !errors.As(err, &skipErr) {
+				t.Fatalf("attempt %d: err = %v, want *scratchSkipError", attempt, err)
+			}
+			if state.inited {
+				t.Fatalf("attempt %d: state.inited = true after unreachable PG, want false", attempt)
+			}
+			if pingCalls != attempt {
+				t.Fatalf("attempt %d: pingCalls = %d, want %d", attempt, pingCalls, attempt)
+			}
+		}
+	})
 }
 
 func TestOpenScratchMigratedDBIsolation(t *testing.T) {
