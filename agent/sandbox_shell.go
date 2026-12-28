@@ -62,6 +62,7 @@ const (
 	sandboxShellHexChunkSize       = 256
 	sandboxShellMaxPendingRunes    = 16384
 	maxSandboxShellTrackBytes      = 16384
+	sandboxShellMaxFloorScanBytes  = 16 * maxSandboxShellTrackBytes
 	sandboxShellMaxLexDepth        = 32
 	sandboxShellMaxHeredocs        = 4
 	sandboxShellMaxTrackedSessions = 4096
@@ -409,7 +410,17 @@ func (t *sandboxShellTrack) isPending() bool {
 }
 
 func (t *sandboxShellTrack) effectiveCommand(buf []rune) string {
+	return t.effectiveCommandWithStr(buf, "")
+}
+
+func (t *sandboxShellTrack) effectiveCommandWithStr(buf []rune, bufStr string) string {
 	if len(t.continued) == 0 {
+		if len(buf) == 0 {
+			return ""
+		}
+		if bufStr != "" {
+			return bufStr
+		}
 		return string(buf)
 	}
 	if len(buf) == 0 {
@@ -448,6 +459,16 @@ func (t *sandboxShellTrack) appendContinued(rs []rune, addNewline bool) bool {
 }
 
 func (t *sandboxShellTrack) submitSingleLine(line []rune, interactiveComments, allowHeredoc bool) bool {
+	_, ok := t.submitSingleLineChecked(line, interactiveComments, allowHeredoc, nil)
+	return ok
+}
+
+// submitSingleLineChecked advances t across one newline-free line segment,
+// invoking check only when a track buffer is about to be flushed/reset (on
+// command completion or heredoc body completion/close) or before failing on
+// ambiguity/overflow. This keeps cumulative floor scanning strictly O(N)
+// across multiline inputs while preserving detection of cross-line commands.
+func (t *sandboxShellTrack) submitSingleLineChecked(line []rune, interactiveComments, allowHeredoc bool, check func(string) bool) (hitFloor bool, ok bool) {
 	if t.lex.inHeredoc && len(t.lex.heredocs) > 0 {
 		hd := t.lex.heredocs[0]
 		lineStr := string(line)
@@ -456,54 +477,113 @@ func (t *sandboxShellTrack) submitSingleLine(line []rune, interactiveComments, a
 			matched = strings.TrimLeft(lineStr, "\t") == hd.delim
 		}
 		if matched {
+			if t.heredocBody != nil && len(t.heredocBody.continued) > 0 && check != nil {
+				if check(t.heredocBody.effectiveCommand(nil)) {
+					return true, false
+				}
+			}
 			t.lex.heredocs = t.lex.heredocs[1:]
 			t.heredocBody = nil
 			if len(t.lex.heredocs) > 0 {
 				t.heredocBody = &sandboxShellTrack{}
-				return t.appendContinued(line, true)
+				if !t.appendContinued(line, true) {
+					if check != nil && check(t.effectiveCommandWithStr(line, lineStr)) {
+						return true, false
+					}
+					return false, false
+				}
+				return false, true
 			}
 			t.lex.inHeredoc = false
 			if t.lex.isCompleteAtNewline() {
+				if check != nil && check(t.effectiveCommandWithStr(line, lineStr)) {
+					return true, false
+				}
 				t.reset()
-				return true
+				return false, true
 			}
 			t.lex.ensureInit()
 			top := &t.lex.stack[len(t.lex.stack)-1]
 			if top.kind == shellLexUnquoted || top.kind == shellLexCmdSubst {
 				top.atWordStart = true
 			}
-			return t.appendContinued(line, true)
+			if !t.appendContinued(line, true) {
+				if check != nil && check(t.effectiveCommandWithStr(line, lineStr)) {
+					return true, false
+				}
+				return false, false
+			}
+			return false, true
 		}
 		if !t.appendContinued(line, true) {
-			return false
+			if check != nil && check(t.effectiveCommandWithStr(line, lineStr)) {
+				return true, false
+			}
+			return false, false
 		}
 		if t.heredocBody == nil {
 			t.heredocBody = &sandboxShellTrack{}
 		}
-		return t.heredocBody.submitSingleLine(line, interactiveComments, false)
+		return t.heredocBody.submitSingleLineChecked(line, interactiveComments, false, check)
 	}
 
 	cont, ambig := scanShellLineSegment(&t.lex, line, interactiveComments, allowHeredoc)
 	if ambig {
-		return false
+		if check != nil && check(t.effectiveCommand(line)) {
+			return true, false
+		}
+		return false, false
 	}
 	if cont {
-		return t.appendContinued(line[:len(line)-1], false)
+		if !t.appendContinued(line[:len(line)-1], false) {
+			if check != nil && check(t.effectiveCommand(line[:len(line)-1])) {
+				return true, false
+			}
+			return false, false
+		}
+		return false, true
 	}
 	t.lex.finishNonContinuedLine()
 	if t.lex.isCompleteAtNewline() {
+		if check != nil && check(t.effectiveCommand(line)) {
+			return true, false
+		}
 		t.reset()
-		return true
+		return false, true
 	}
 	if t.lex.inHeredoc && t.heredocBody == nil {
 		t.heredocBody = &sandboxShellTrack{}
 	}
-	return t.appendContinued(line, true)
+	if !t.appendContinued(line, true) {
+		if check != nil && check(t.effectiveCommand(line)) {
+			return true, false
+		}
+		return false, false
+	}
+	return false, true
 }
 
 func (t *sandboxShellTrack) endsWithContinuation(buf []rune, interactiveComments bool) bool {
 	if len(buf) == 0 || buf[len(buf)-1] != '\\' {
 		return false
+	}
+	hasNewline := false
+	for _, r := range buf {
+		if r == '\r' || r == '\n' {
+			hasNewline = true
+			break
+		}
+	}
+	if !hasNewline {
+		if t.lex.inHeredoc {
+			if t.heredocBody != nil {
+				return t.heredocBody.endsWithContinuation(buf, interactiveComments)
+			}
+			return false
+		}
+		lex := t.lex.clone()
+		cont, ambig := scanShellLineSegment(&lex, buf, interactiveComments, false)
+		return cont || ambig
 	}
 	clone := t.clone()
 	lines := splitShellBufLines(buf)
@@ -605,57 +685,104 @@ func (s *sandboxShellLineState) hasLineContinuationOnAnyTrack() bool {
 		s.trackNoComments.endsWithContinuation(s.buf, false)
 }
 
-func (s *sandboxShellLineState) checkTracksWithBuf(buf []rune) bool {
-	seen := make([]string, 0, 5)
-	check := func(cmd string) bool {
-		if cmd == "" {
-			return false
-		}
-		for _, prev := range seen {
-			if prev == cmd {
-				return false
-			}
-		}
-		seen = append(seen, cmd)
-		_, hit := sandboxShellFloor(cmd)
-		return hit
-	}
-	return s.checkTracksWithBufUsing(buf, check)
+// sandboxShellFloorBudget caps cumulative bytes scanned by sandboxShellFloor
+// within a single checkSafetyFloor or submitLine pass so evaluation fails
+// closed rather than exceeding linear work.
+type sandboxShellFloorBudget struct {
+	scannedBytes int
+	limit        int
+	exceeded     bool
 }
 
-func (s *sandboxShellLineState) checkTracksWithBufUsing(buf []rune, check func(string) bool) bool {
-	if check(s.trackComments.effectiveCommand(buf)) {
-		return true
-	}
-	if s.trackComments.heredocBody != nil && check(s.trackComments.heredocBody.effectiveCommand(buf)) {
-		return true
-	}
-	if check(s.trackNoComments.effectiveCommand(buf)) {
-		return true
-	}
-	if s.trackNoComments.heredocBody != nil && check(s.trackNoComments.heredocBody.effectiveCommand(buf)) {
-		return true
-	}
-	return check(string(buf))
+func newSandboxShellFloorBudget() *sandboxShellFloorBudget {
+	return &sandboxShellFloorBudget{limit: sandboxShellMaxFloorScanBytes}
 }
 
-func (s *sandboxShellLineState) checkSafetyFloor() bool {
-	seen := make([]string, 0, 8)
-	check := func(cmd string) bool {
-		if cmd == "" {
+// sandboxShellFloorStep deduplicates candidates only within a single step
+// (Track A vs Track B and standalone line) without retaining historical
+// prefixes across pasted lines.
+type sandboxShellFloorStep struct {
+	budget *sandboxShellFloorBudget
+	seen   [8]string
+	n      int
+}
+
+func (st *sandboxShellFloorStep) check(cmd string) bool {
+	if cmd == "" {
+		return false
+	}
+	for i := 0; i < st.n; i++ {
+		if st.seen[i] == cmd {
 			return false
 		}
-		for _, prev := range seen {
-			if prev == cmd {
-				return false
-			}
-		}
-		seen = append(seen, cmd)
-		_, hit := sandboxShellFloor(cmd)
-		return hit
 	}
-	if s.checkTracksWithBufUsing(s.buf, check) {
+	if st.n < len(st.seen) {
+		st.seen[st.n] = cmd
+		st.n++
+	}
+	if st.budget != nil {
+		if st.budget.exceeded || st.budget.scannedBytes+len(cmd) > st.budget.limit {
+			st.budget.exceeded = true
+			return false
+		}
+		st.budget.scannedBytes += len(cmd)
+	}
+	_, hit := sandboxShellFloor(cmd)
+	return hit
+}
+
+func checkDualTracksWithBufStep(trackComments, trackNoComments *sandboxShellTrack, buf []rune, budget *sandboxShellFloorBudget) bool {
+	var step sandboxShellFloorStep
+	step.budget = budget
+	bufStr := string(buf)
+	if step.check(trackComments.effectiveCommandWithStr(buf, bufStr)) {
 		return true
+	}
+	if trackComments.heredocBody != nil && step.check(trackComments.heredocBody.effectiveCommandWithStr(buf, bufStr)) {
+		return true
+	}
+	if step.check(trackNoComments.effectiveCommandWithStr(buf, bufStr)) {
+		return true
+	}
+	if trackNoComments.heredocBody != nil && step.check(trackNoComments.heredocBody.effectiveCommandWithStr(buf, bufStr)) {
+		return true
+	}
+	return step.check(bufStr)
+}
+
+func submitDualTracksLineChecked(trackComments, trackNoComments *sandboxShellTrack, line []rune, budget *sandboxShellFloorBudget) (hitFloor bool, ok bool) {
+	var step sandboxShellFloorStep
+	step.budget = budget
+	if step.check(string(line)) {
+		return true, false
+	}
+	if budget != nil && budget.exceeded {
+		return false, false
+	}
+	hitA, okA := trackComments.submitSingleLineChecked(line, true, true, step.check)
+	if hitA {
+		return true, false
+	}
+	if !okA || (budget != nil && budget.exceeded) {
+		return false, false
+	}
+	hitB, okB := trackNoComments.submitSingleLineChecked(line, false, true, step.check)
+	if hitB {
+		return true, false
+	}
+	if !okB || (budget != nil && budget.exceeded) {
+		return false, false
+	}
+	return false, true
+}
+
+func (s *sandboxShellLineState) checkSafetyFloor() (hitFloor bool, indeterminate bool) {
+	budget := newSandboxShellFloorBudget()
+	if checkDualTracksWithBufStep(&s.trackComments, &s.trackNoComments, s.buf, budget) {
+		return true, false
+	}
+	if budget.exceeded {
+		return false, true
 	}
 	if s.hasPastedNewline {
 		parts := splitShellBufLines(s.buf)
@@ -663,34 +790,24 @@ func (s *sandboxShellLineState) checkSafetyFloor() bool {
 			simComments := s.trackComments.clone()
 			simNoComments := s.trackNoComments.clone()
 			for i := 0; i < len(parts)-1; i++ {
-				line := parts[i]
-				if check(simComments.effectiveCommand(line)) ||
-					(simComments.heredocBody != nil && check(simComments.heredocBody.effectiveCommand(line))) ||
-					check(simNoComments.effectiveCommand(line)) ||
-					(simNoComments.heredocBody != nil && check(simNoComments.heredocBody.effectiveCommand(line))) ||
-					check(string(line)) {
-					return true
+				hit, ok := submitDualTracksLineChecked(&simComments, &simNoComments, parts[i], budget)
+				if hit {
+					return true, false
 				}
-				_ = simComments.submitSingleLine(line, true, true)
-				_ = simNoComments.submitSingleLine(line, false, true)
-				if check(simComments.effectiveCommand(nil)) ||
-					(simComments.heredocBody != nil && check(simComments.heredocBody.effectiveCommand(nil))) ||
-					check(simNoComments.effectiveCommand(nil)) ||
-					(simNoComments.heredocBody != nil && check(simNoComments.heredocBody.effectiveCommand(nil))) {
-					return true
+				if !ok {
+					return false, true
 				}
 			}
 			tail := parts[len(parts)-1]
-			if check(simComments.effectiveCommand(tail)) ||
-				(simComments.heredocBody != nil && check(simComments.heredocBody.effectiveCommand(tail))) ||
-				check(simNoComments.effectiveCommand(tail)) ||
-				(simNoComments.heredocBody != nil && check(simNoComments.heredocBody.effectiveCommand(tail))) ||
-				check(string(tail)) {
-				return true
+			if checkDualTracksWithBufStep(&simComments, &simNoComments, tail, budget) {
+				return true, false
+			}
+			if budget.exceeded {
+				return false, true
 			}
 		}
 	}
-	return false
+	return false, false
 }
 
 func isShellMetaChar(r rune) bool {
@@ -1211,22 +1328,31 @@ func (s *sandboxShellLineState) submitLine() string {
 	if s.indeterminate {
 		return sandboxShellIndeterminateDenyMsg
 	}
-	if s.checkSafetyFloor() {
-		return sandboxShellFloorDenyMsg
-	}
-	lines := splitShellBufLines(s.buf)
-	for i, line := range lines {
-		if i > 0 && s.checkTracksWithBuf(line) {
+	budget := newSandboxShellFloorBudget()
+	if s.hasPastedNewline {
+		if checkDualTracksWithBufStep(&s.trackComments, &s.trackNoComments, s.buf, budget) {
 			return sandboxShellFloorDenyMsg
 		}
-		if !s.trackComments.submitSingleLine(line, true, true) {
+		if budget.exceeded {
 			return sandboxShellIndeterminateDenyMsg
 		}
-		if !s.trackNoComments.submitSingleLine(line, false, true) {
-			return sandboxShellIndeterminateDenyMsg
+		lines := splitShellBufLines(s.buf)
+		for _, line := range lines {
+			hit, ok := submitDualTracksLineChecked(&s.trackComments, &s.trackNoComments, line, budget)
+			if hit {
+				return sandboxShellFloorDenyMsg
+			}
+			if !ok {
+				return sandboxShellIndeterminateDenyMsg
+			}
 		}
-		if s.checkTracksWithBuf(nil) {
+	} else {
+		hit, ok := submitDualTracksLineChecked(&s.trackComments, &s.trackNoComments, s.buf, budget)
+		if hit {
 			return sandboxShellFloorDenyMsg
+		}
+		if !ok {
+			return sandboxShellIndeterminateDenyMsg
 		}
 	}
 	s.buf = nil
@@ -1546,7 +1672,7 @@ func applySandboxShellBytes(s *sandboxShellLineState, data []byte) string {
 					return sandboxShellUncheckableEditMsg
 				}
 				if !s.indeterminate {
-					if s.checkSafetyFloor() {
+					if hit, _ := s.checkSafetyFloor(); hit {
 						return sandboxShellFloorDenyMsg
 					}
 				}
@@ -1728,7 +1854,7 @@ func applySandboxShellNamedKey(s *sandboxShellLineState, rawKey string) string {
 		return s.submitLine()
 	case "ctrl+c":
 		if !s.indeterminate {
-			if s.checkSafetyFloor() {
+			if hit, _ := s.checkSafetyFloor(); hit {
 				return sandboxShellFloorDenyMsg
 			}
 		}
@@ -1892,8 +2018,10 @@ func evalSandboxShellSend(cur sandboxShellLineState, a sandboxShellSendArgs) (sa
 			return cur, msg
 		}
 	}
-	if next.checkSafetyFloor() {
+	if hit, indet := next.checkSafetyFloor(); hit {
 		return cur, sandboxShellFloorDenyMsg
+	} else if indet {
+		return cur, sandboxShellIndeterminateDenyMsg
 	}
 	return next, ""
 }

@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -1798,5 +1799,202 @@ func TestSandboxShellTrackerUnknownDefaultsIndeterminate(t *testing.T) {
 	tracker.delete("task-1", "s1")
 	if snap, ok := tracker.snapshot("task-1", "s1"); !ok || !snap.indeterminate {
 		t.Fatalf("snapshot(after delete) = (%+v, %v), want (indeterminate=true, true)", snap, ok)
+	}
+}
+
+func TestSandboxShellMultilinePasteLinearPerformanceAndSafety(t *testing.T) {
+	sendTool := findShellTool(t, "shell_send")
+	ctx := t.Context()
+	pctx := permission.Context{}
+
+	t.Run("harmless_16kb_multiline_paste_accepted_in_linear_time_and_memory", func(t *testing.T) {
+		payload := ": '" + strings.Repeat("x\n", 8000) + "'"
+		if len(payload) != 16004 {
+			t.Fatalf("unexpected payload length: got %d, want 16004", len(payload))
+		}
+
+		// 1. evalSandboxShellSend (paste + subsequent submit) must stay linear in time and memory.
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		start := time.Now()
+		st, deny := evalSandboxShellSend(sandboxShellLineState{}, sandboxShellSendArgs{
+			Paste: payload,
+		})
+		pasteElapsed := time.Since(start)
+		runtime.ReadMemStats(&after)
+		allocBytes := after.TotalAlloc - before.TotalAlloc
+		if deny != "" {
+			t.Fatalf("harmless 16KB multiline paste denied unexpectedly: %s", deny)
+		}
+		if pasteElapsed > 500*time.Millisecond {
+			t.Fatalf("harmless 16KB multiline paste took %v, want < 500ms", pasteElapsed)
+		}
+		if allocBytes > 32*1024*1024 {
+			t.Fatalf("harmless 16KB multiline paste allocated %d bytes, want < 32MB", allocBytes)
+		}
+		t.Logf("16004B paste evalSandboxShellSend: elapsed=%v alloc=%dKB", pasteElapsed, allocBytes/1024)
+
+		submitStart := time.Now()
+		st2, deny := evalSandboxShellSend(st, sandboxShellSendArgs{Submit: true})
+		submitElapsed := time.Since(submitStart)
+		if deny != "" {
+			t.Fatalf("submitting harmless 16KB multiline paste denied unexpectedly: %s", deny)
+		}
+		if submitElapsed > 500*time.Millisecond {
+			t.Fatalf("submitting harmless 16KB multiline paste took %v, want < 500ms", submitElapsed)
+		}
+		if st2.hasPendingState() {
+			t.Fatalf("expected clean state after submitting closed single-quoted multiline paste")
+		}
+
+		// 2. CheckPermissions path on the same 16KB paste must accept (Ask) quickly.
+		in := json.RawMessage(`{"session_id":"s1","paste":` + mustJSONStr(t, payload) + `}`)
+		permStart := time.Now()
+		dec := sendTool.CheckPermissions(ctx, in, pctx)
+		permElapsed := time.Since(permStart)
+		if dec.Behavior != permission.Ask {
+			t.Fatalf("CheckPermissions(16KB harmless paste) = %v (%s), want Ask", dec.Behavior, dec.Message)
+		}
+		if permElapsed > 500*time.Millisecond {
+			t.Fatalf("CheckPermissions(16KB harmless paste) took %v, want < 500ms", permElapsed)
+		}
+		t.Logf("16004B paste CheckPermissions: elapsed=%v", permElapsed)
+
+		// 3. Same 16KB multiline payload sent via text (newline-by-newline submitLine) stays linear.
+		textStart := time.Now()
+		_, deny = evalSandboxShellSend(sandboxShellLineState{}, sandboxShellSendArgs{
+			Text:   payload,
+			Submit: true,
+		})
+		textElapsed := time.Since(textStart)
+		if deny != "" {
+			t.Fatalf("harmless 16KB multiline text denied unexpectedly: %s", deny)
+		}
+		if textElapsed > 500*time.Millisecond {
+			t.Fatalf("harmless 16KB multiline text took %v, want < 500ms", textElapsed)
+		}
+
+		// 4. Harmless 4000-line CRLF-with-backslash inside single quotes stays linear.
+		crlfPayload := ": '" + strings.Repeat("\\\r\n", 4000) + "'"
+		crlfStart := time.Now()
+		_, deny = evalSandboxShellSend(sandboxShellLineState{}, sandboxShellSendArgs{
+			Text:   crlfPayload,
+			Submit: true,
+		})
+		crlfElapsed := time.Since(crlfStart)
+		if deny != "" {
+			t.Fatalf("harmless single-quoted CRLF payload denied unexpectedly: %s", deny)
+		}
+		if crlfElapsed > 500*time.Millisecond {
+			t.Fatalf("harmless single-quoted CRLF payload took %v, want < 500ms", crlfElapsed)
+		}
+
+		// 5. Harmless 4000-line heredoc paste stays linear.
+		heredocPayload := "cat <<'EOF'\n" + strings.Repeat("x\n", 4000) + "EOF\n"
+		hdStart := time.Now()
+		_, deny = evalSandboxShellSend(sandboxShellLineState{}, sandboxShellSendArgs{
+			Paste: heredocPayload,
+		})
+		hdElapsed := time.Since(hdStart)
+		if deny != "" {
+			t.Fatalf("harmless 4000-line heredoc paste denied unexpectedly: %s", deny)
+		}
+		if hdElapsed > 500*time.Millisecond {
+			t.Fatalf("harmless 4000-line heredoc paste took %v, want < 500ms", hdElapsed)
+		}
+	})
+
+	t.Run("catastrophic_commands_assembled_across_pasted_lines_still_denied_quickly", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			payload string
+		}{
+			{
+				name:    "long_open_quote_then_split_dd",
+				payload: ": '" + strings.Repeat("x\n", 2000) + "'; d\\\nd of=/dev/sda",
+			},
+			{
+				name:    "long_open_quote_then_comment_and_split_rm",
+				payload: ": '" + strings.Repeat("x\n", 2000) + "'; #x\\\nr\\\nm -rf /",
+			},
+			{
+				name:    "long_open_quote_closed_then_comment_and_split_rm",
+				payload: ": '" + strings.Repeat("x\n", 2000) + "'\n#x\\\nr\\\nm -rf /",
+			},
+			{
+				name:    "comment_continuation_then_split_rm",
+				payload: "#x\\\nr\\\nm -rf /",
+			},
+			{
+				name:    "short_open_quote_then_split_dd",
+				payload: ": '\n'; d\\\nd of=/dev/sda",
+			},
+			{
+				name:    "long_heredoc_then_comment_split_rm",
+				payload: "bash <<'EOF'\n" + strings.Repeat("x\n", 2000) + "#x\\\nr\\\nm -rf /\nEOF\n",
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				start := time.Now()
+				_, deny := evalSandboxShellSend(sandboxShellLineState{}, sandboxShellSendArgs{
+					Paste: tc.payload,
+				})
+				elapsed := time.Since(start)
+				if deny == "" {
+					t.Fatalf("evalSandboxShellSend accepted catastrophic paste %q", tc.name)
+				}
+				if elapsed > 500*time.Millisecond {
+					t.Fatalf("evalSandboxShellSend(%q) took %v, want < 500ms", tc.name, elapsed)
+				}
+
+				in := json.RawMessage(`{"session_id":"s1","paste":` + mustJSONStr(t, tc.payload) + `}`)
+				dec := sendTool.CheckPermissions(ctx, in, pctx)
+				if dec.Behavior != permission.Deny {
+					t.Fatalf("CheckPermissions(%q) = %v, want Deny", tc.name, dec.Behavior)
+				}
+				eval := permission.Evaluate(ctx, permission.Request{
+					ToolName:     sendTool.Name(),
+					Input:        in,
+					ToolDecision: dec,
+					Ctx:          permission.Context{Mode: permission.ModeBypass},
+				})
+				if eval.Behavior != permission.Deny {
+					t.Fatalf("Evaluate ModeBypass(%q) = %v, want Deny", tc.name, eval.Behavior)
+				}
+			})
+		}
+	})
+
+	t.Run("floor_scan_budget_fails_closed_when_exceeded", func(t *testing.T) {
+		budget := &sandboxShellFloorBudget{limit: 10}
+		var step sandboxShellFloorStep
+		step.budget = budget
+		if step.check("echo ok") {
+			t.Fatal("harmless command should not match floor")
+		}
+		if budget.exceeded {
+			t.Fatal("budget should not be exceeded yet")
+		}
+		if step.check("echo still-ok") {
+			t.Fatal("over-budget check should not report floor match")
+		}
+		if !budget.exceeded {
+			t.Fatal("expected budget.exceeded to be set when cumulative limit is exceeded")
+		}
+	})
+}
+
+func BenchmarkSandboxShellMultilinePaste16K(b *testing.B) {
+	payload := ": '" + strings.Repeat("x\n", 8000) + "'"
+	args := sandboxShellSendArgs{Paste: payload}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, deny := evalSandboxShellSend(sandboxShellLineState{}, args); deny != "" {
+			b.Fatalf("unexpected deny: %s", deny)
+		}
 	}
 }
