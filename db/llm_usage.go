@@ -280,6 +280,8 @@ func (d *DB) UsageByProfile() ([]ProfileUsage, error) {
 	return readArchiveDashboard(d, usageByProfile)
 }
 
+// COUNT(DISTINCT task_id) would sort the whole ledger, so usageByProfile groups
+// by task first.
 func usageByProfile(tx *sql.Tx) ([]ProfileUsage, error) {
 	live, err := queryList(tx, func(rows *sql.Rows) (profileUsageBucket, error) {
 		var p profileUsageBucket
@@ -287,13 +289,17 @@ func usageByProfile(tx *sql.Tx) ([]ProfileUsage, error) {
 			&p.CacheReadTokens, &p.CacheWriteTokens, &p.FreshInputTokens)
 		return p, err
 	}, `
-SELECT COALESCE(profile_name,'') AS profile_name, COUNT(*) AS calls,
-       COUNT(DISTINCT task_id) AS tasks,
-       COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0),
-       COALESCE(SUM(cache_read),0), COALESCE(SUM(cache_write),0), `+freshInputSumSQL+`
-FROM llm_usage
+SELECT COALESCE(profile_name,'') AS profile_name, SUM(calls), COUNT(task_id) AS tasks,
+       SUM(input), SUM(output), SUM(cache_read), SUM(cache_write), SUM(fresh)
+FROM (
+  SELECT profile_name, task_id, COUNT(*) AS calls,
+         SUM(input_tokens) AS input, SUM(output_tokens) AS output,
+         SUM(cache_read) AS cache_read, SUM(cache_write) AS cache_write, `+freshInputSumSQL+` AS fresh
+  FROM llm_usage
+  GROUP BY profile_name, task_id
+) per_task
 GROUP BY profile_name
-ORDER BY SUM(input_tokens) + SUM(output_tokens) DESC`)
+ORDER BY SUM(input) + SUM(output) DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -384,12 +390,14 @@ func usageDaily(tx *sql.Tx, days int) ([]ProfileDayUsage, error) {
 		err := rows.Scan(&p.ProfileName, &p.Date, &p.InputTokens, &p.OutputTokens, &p.CacheReadTokens)
 		return p, err
 	}, `
-SELECT COALESCE(profile_name,'') AS profile_name,
-       to_char(ts AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,
-       COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0), COALESCE(SUM(cache_read),0)
-FROM llm_usage
-WHERE ts >= $1
-GROUP BY profile_name, day
+SELECT COALESCE(profile_name,'') AS profile_name, to_char(day, 'YYYY-MM-DD'), input, output, cache_read
+FROM (
+  SELECT profile_name, (ts AT TIME ZONE 'UTC')::date AS day,
+         SUM(input_tokens) AS input, SUM(output_tokens) AS output, SUM(cache_read) AS cache_read
+  FROM llm_usage
+  WHERE ts >= $1
+  GROUP BY profile_name, day
+) per_day
 ORDER BY day`, start)
 	if err != nil {
 		return nil, err
