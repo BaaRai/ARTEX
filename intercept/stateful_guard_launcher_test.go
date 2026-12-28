@@ -57,6 +57,8 @@ func TestClassifyHTTPActionTmuxBwrapCommand(t *testing.T) {
 		{"tmux new-session without a command", `tmux new-session -d`, false},
 		{"tmux send-keys without enter", `tmux send-keys 'curl -X POST https://api.example.test/x'`, false},
 		{"tmux printed payload", `tmux run-shell 'echo curl -X POST https://api.example.test/x'`, false},
+		{"quoted printed payload with an unclosed quote as a find child", `find . -exec sh -c "'echo \"curl -X POST https://api.example.test/x'" \;`, false},
+		{"quoted client payload with an unclosed quote as a find child", `find . -exec sh -c "'curl -X POST https://api.example.test/x \"y'" \;`, true},
 		{"tmux mentioned as text", `echo 'tmux run-shell curl -X POST https://api.example.test/x'`, false},
 		{"tmux opaque payload", `tmux run-shell "$CMD"`, false},
 		{"bwrap read-only command", `bwrap --ro-bind / / --dev /dev curl https://api.example.test/x`, false},
@@ -230,6 +232,25 @@ func TestClassifyHTTPActionTmuxSendKeysHex(t *testing.T) {
 		`find /dev/null -exec tmux send-keys -H `+hexKeys("http --offline https://preview.example.test\r")+` \;`, "")
 	if mutating || slices.Contains(hosts, "preview.example.test") {
 		t.Fatalf("hosts = %v, mutating = %v, want no preview.example.test and false for a decoded offline preview", hosts, mutating)
+	}
+	// The same exclusion holds when the decoded payload itself runs
+	// the preview through another exec wrapper, outer find or
+	// parallel alike: the raw payload scan must not put the preview
+	// host back. A genuine read beside the preview keeps its host.
+	for _, command := range []string{
+		`find /dev/null -exec tmux send-keys -H ` + hexKeys("find /dev/null -exec http --offline https://preview.example.test \\;\r") + ` \;`,
+		`parallel tmux send-keys -H ` + hexKeys("parallel http --offline https://preview.example.test ::: a\r") + ` ::: a`,
+		`find /dev/null -exec http --offline https://preview.example.test \;`,
+	} {
+		hosts, mutating = ClassifyHTTPAction("Bash", json.RawMessage(`{}`), command, "")
+		if mutating || slices.Contains(hosts, "preview.example.test") {
+			t.Fatalf("hosts = %v, mutating = %v, want no preview.example.test and false for %q", hosts, mutating, command)
+		}
+	}
+	hosts, mutating = ClassifyHTTPAction("Bash", json.RawMessage(`{}`),
+		`find /dev/null -exec tmux send-keys -H `+hexKeys("find /dev/null -exec http --offline https://preview.example.test \\;; curl https://a.test\r")+` \;`, "")
+	if mutating || slices.Contains(hosts, "preview.example.test") || !slices.Contains(hosts, "a.test") {
+		t.Fatalf("hosts = %v, mutating = %v, want a.test without preview.example.test and false beside a nested preview", hosts, mutating)
 	}
 	// tmux reads each -H argument as one hexadecimal number and skips
 	// a value above 0xff, so a whole command spelled as one argument
