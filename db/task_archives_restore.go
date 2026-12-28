@@ -358,6 +358,12 @@ FROM task_archives a WHERE a.id=$1 AND a.task_id=s.task_id AND a.aggregate_stats
 	if err != nil {
 		return nil, err
 	}
+	// Clear parent IDs whose parent is neither in this snapshot nor live.
+	// A parent deleted after archive would otherwise fail the FK on insert.
+	remappedTables["findings"], err = clearMissingArchivedParents(tx, remappedTables["findings"])
+	if err != nil {
+		return nil, err
+	}
 	// Insert graph rows in foreign-key order. The archived stub has no graph rows,
 	// so an ID conflict signals external corruption and must stop the restore.
 	for _, table := range []string{"exploration_nodes", "exploration_edges", "exploration_anchors", "task_constraints", "activity"} {
@@ -1011,16 +1017,15 @@ func restoreInterceptRows(tx *sql.Tx, raw json.RawMessage) ([]string, error) {
 	return warnings, err
 }
 
-// lockArchivedReference reports whether an intercept_pending foreign key
-// parent (an intercept rule or a conversation) still exists, and holds it
-// for the rest of the restore transaction. FOR KEY SHARE keeps the parent
-// from being deleted between this check and the restore INSERT, which would
-// otherwise fail the whole restore with SQLSTATE 23503, while still allowing
-// concurrent shared access and non-key updates. Only sql.ErrNoRows means the
-// parent is gone; any other error is a genuine query failure and propagates
-// instead of being mistaken for a deleted parent.
+// lockArchivedReference reports whether a foreign-key parent still exists and
+// holds it for the rest of the restore transaction. FOR KEY SHARE keeps the
+// parent from being deleted between this check and the restore INSERT, which
+// would otherwise fail the whole restore with SQLSTATE 23503, while still
+// allowing concurrent shared access and non-key updates. Only sql.ErrNoRows
+// means the parent is gone; any other error is a genuine query failure and
+// propagates instead of being mistaken for a deleted parent.
 func lockArchivedReference(tx *sql.Tx, table string, id int64) (bool, error) {
-	if table != "intercept_rules" && table != "conversations" {
+	if table != "intercept_rules" && table != "conversations" && table != "findings" {
 		return false, fmt.Errorf("unsupported archived reference table %q", table)
 	}
 	var lockedID int64
@@ -1032,6 +1037,45 @@ func lockArchivedReference(tx *sql.Tx, table string, id int64) (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+func clearMissingArchivedParents(tx *sql.Tx, raw json.RawMessage) (json.RawMessage, error) {
+	rows, err := decodeArchiveRows(raw)
+	if err != nil || len(rows) == 0 {
+		return raw, err
+	}
+	snapshotIDs := make(map[int64]bool, len(rows))
+	for _, row := range rows {
+		if id, ok := jsonInt64(row["id"]); ok && id > 0 {
+			snapshotIDs[id] = true
+		}
+	}
+	changed := false
+	for _, row := range rows {
+		parentID, ok := jsonInt64(row["parent_finding_id"])
+		if !ok || parentID <= 0 {
+			continue
+		}
+		if snapshotIDs[parentID] {
+			continue
+		}
+		live, err := lockArchivedReference(tx, "findings", parentID)
+		if err != nil {
+			return nil, err
+		}
+		if !live {
+			row["parent_finding_id"] = nil
+			changed = true
+		}
+	}
+	if !changed {
+		return raw, nil
+	}
+	out, err := json.Marshal(rows)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func liveTaskExists(tx *sql.Tx, id int64) bool {
