@@ -1693,7 +1693,7 @@ var shortValueOptions = map[string]string{
 	"grpcurl":     "dH",
 	"ffuf":        "bdeHoptuwxX",
 	"wfuzz":       "bdefHopRstz",
-	"hurl":        "Hjoux",
+	"hurl":        "AEHbcjmoux",
 	"fetch":       "BbfioSTw",
 	"lwp-request": "Cmop",
 }
@@ -3874,10 +3874,11 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 			// destination the statement text never names
 			// (send-keys hexadecimal bytes); collect it from
 			// the child classification, on the same rendered
-			// text commandMatchesMutatingHTTP reads.
-			if hosts, mut := execWrapperHTTPAction(renderStmtSubst(stmt, substPlaceholder), budget); mut {
-				extraHosts = append(extraHosts, hosts...)
-			}
+			// text commandMatchesMutatingHTTP reads. A
+			// read-only child keeps its host too, so the
+			// completed read can record its baseline.
+			hosts, _ := execWrapperHTTPAction(renderStmtSubst(stmt, substPlaceholder), budget)
+			extraHosts = append(extraHosts, hosts...)
 		}
 		// A direct database connection sends no HTTP request, so like an adb
 		// deeplink it is skipped for host collection: it needs no mutation

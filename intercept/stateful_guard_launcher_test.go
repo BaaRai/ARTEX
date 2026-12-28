@@ -115,6 +115,11 @@ func TestClassifyHTTPActionTmuxBwrapCommand(t *testing.T) {
 		{"bwrap ffuf silent then attached body", `bwrap --ro-bind / / ffuf -s -d'a b' -u https://api.example.test/FUZZ`, true},
 		{"bwrap wfuzz color then attached body", `bwrap --ro-bind / / wfuzz -c -d'a b' https://api.example.test/FUZZ`, true},
 		{"bwrap hurl verbose then attached form", `bwrap --ro-bind / / hurl -v --form='a b' https://api.example.test/x`, true},
+		{"bwrap hurl user-agent value is not a body flag", `bwrap --ro-bind / / hurl -A '-da b' https://api.example.test/x`, false},
+		{"bwrap hurl cert value is not a body flag", `bwrap --ro-bind / / hurl -E '-da b' https://api.example.test/x`, false},
+		{"bwrap hurl cookie value is not a body flag", `bwrap --ro-bind / / hurl -b '-da b' https://api.example.test/x`, false},
+		{"bwrap hurl cookie-jar value is not a body flag", `bwrap --ro-bind / / hurl -c '-da b' https://api.example.test/x`, false},
+		{"bwrap hurl max-time value is not a body flag", `bwrap --ro-bind / / hurl -m '-da b' https://api.example.test/x`, false},
 		{"bwrap attached expanded body value as a find child", `find . -exec bwrap --ro-bind / / curl -d"$BODY" https://api.example.test/x \;`, true},
 		{"bwrap attached expanded body value as a parallel child", `parallel bwrap --ro-bind / / curl -d"$BODY" https://api.example.test/x ::: a`, true},
 		{"tmux send-keys backspace edits the line", `tmux send-keys 'curl -X POST https://api.example.test/xY' BSpace Enter`, true},
@@ -206,6 +211,25 @@ func TestClassifyHTTPActionTmuxSendKeysHex(t *testing.T) {
 		`tmux run-shell 'echo ok' \; send-keys -H `+hexKeys("curl https://a.test\r"), "")
 	if mutating || !slices.Contains(hosts, "a.test") {
 		t.Fatalf("hosts = %v, mutating = %v, want a.test and false for a read-only secondary reading", hosts, mutating)
+	}
+	// The same holds when the read-only send-keys reading is a find or
+	// parallel child: dropping its decoded host would leave the
+	// completed read with no baseline to record.
+	for _, command := range []string{
+		`find /dev/null -exec tmux send-keys -H ` + hexKeys("curl https://a.test\r") + ` \;`,
+		`parallel tmux send-keys -H ` + hexKeys("curl https://a.test\r") + ` ::: a`,
+	} {
+		hosts, mutating = ClassifyHTTPAction("Bash", json.RawMessage(`{}`), command, "")
+		if mutating || !slices.Contains(hosts, "a.test") {
+			t.Fatalf("hosts = %v, mutating = %v, want a.test and false for %q", hosts, mutating, command)
+		}
+	}
+	// A decoded offline preview is not a read: its host stays out, so
+	// completing it records no baseline.
+	hosts, mutating = ClassifyHTTPAction("Bash", json.RawMessage(`{}`),
+		`find /dev/null -exec tmux send-keys -H `+hexKeys("http --offline https://preview.example.test\r")+` \;`, "")
+	if mutating || slices.Contains(hosts, "preview.example.test") {
+		t.Fatalf("hosts = %v, mutating = %v, want no preview.example.test and false for a decoded offline preview", hosts, mutating)
 	}
 	// tmux reads each -H argument as one hexadecimal number and skips
 	// a value above 0xff, so a whole command spelled as one argument
