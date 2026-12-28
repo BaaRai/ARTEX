@@ -2371,7 +2371,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     const limit = Math.max(1, Number(q.get("limit") ?? 300));
     const items =
       q.get("latest") === "1"
-        ? mockActivity.slice(-limit)
+        ? [...mockActivity].sort((a, b) => a.seq - b.seq).slice(-limit)
         : mockActivity.filter((item) => item.seq > since).slice(0, limit);
     return { items, cursor: items.length ? items[items.length - 1].seq : since };
   }
