@@ -134,6 +134,17 @@ import { queryKeys } from "@/lib/query/keys";
 import { useFreshRead, useReadState } from "@/lib/query/use-fresh-read";
 import { useLastData } from "@/lib/query/use-last-data";
 import { type SortDirection, useStoredSortPreference } from "@/lib/sort-preference";
+import {
+  excerptKey,
+  GOAL_HOVER_DELAY_MS,
+  isCurrentSearch,
+  type LoadedGoal,
+  loadFullGoal,
+  matchesTaskSearch,
+  NO_TASK_SEARCH,
+  shownGoal,
+  startTaskSearch,
+} from "@/lib/task-list";
 import type {
   ArchiveBatchItem,
   Company,
@@ -393,8 +404,36 @@ export default function TasksPage() {
     );
   }, [categoryFilter, filtersHydrated, statusFilter]);
 
+  // The list has only excerpts of long goals, so the server searches the goals.
+  // Until its answer is here, the rows of the previous search stay.
+  const [search, setSearch] = React.useState(NO_TASK_SEARCH);
+  // Changes only with the full goals behind the excerpts, so that a poll with new
+  // activity does not cancel a search that takes longer than POLL_MS.
+  const excerpts = React.useMemo(() => excerptKey(tasks), [tasks]);
+  const [searchRetry, setSearchRetry] = React.useState(0);
+  const searchFailedRef = React.useRef(false);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: searchRetry repeats a failed search.
+  React.useEffect(() => {
+    searchFailedRef.current = false;
+    return startTaskSearch(query, excerpts, api.searchTaskGoals, (result) => {
+      searchFailedRef.current = result.error !== undefined;
+      setSearch(result);
+    });
+  }, [query, excerpts, searchRetry]);
+  // While rowsStale, the rows are not the answer to the search field: nothing may
+  // change a task through them. A selection needs the complete answer as well.
+  React.useEffect(() => {
+    if (!tasksQuery.dataUpdatedAt || !searchFailedRef.current) return;
+    searchFailedRef.current = false;
+    setSearchRetry((n) => n + 1);
+  }, [tasksQuery.dataUpdatedAt]);
+  const rowsStale = !isCurrentSearch(search, query, excerpts);
+  const selectionLocked = rowsStale || search.error !== undefined;
+  let searchNote = "";
+  if (rowsStale) searchNote = t("Searching…");
+  else if (search.error !== undefined) searchNote = t("Search failed: {error}. Trying again…", { error: search.error });
+
   const filtered = React.useMemo(() => {
-    const q = query.trim().toLowerCase();
     return tasks.filter((t) => {
       if (statusFilter !== "all" && t.status !== statusFilter) return false;
       if (categoryFilter === UNCATEGORIZED_VALUE && t.category_id != null) return false;
@@ -404,16 +443,9 @@ export default function TasksPage() {
         String(t.category_id) !== categoryFilter
       )
         return false;
-      if (!q) return true;
-      return (
-        (t.name ?? "").toLowerCase().includes(q) ||
-        (t.category_name ?? "").toLowerCase().includes(q) ||
-        t.description.toLowerCase().includes(q) ||
-        t.goal.toLowerCase().includes(q) ||
-        t.id.toLowerCase().includes(q)
-      );
+      return matchesTaskSearch(t, search);
     });
-  }, [tasks, query, statusFilter, categoryFilter]);
+  }, [tasks, search, statusFilter, categoryFilter]);
 
   const sortNowSec = sortField === "duration" ? nowSec : 0;
   const ordered = React.useMemo(() => {
@@ -864,6 +896,9 @@ export default function TasksPage() {
               <span className="text-muted-foreground text-xs tabular-nums">
                 {t("{shown}/{total} tasks", { shown: filtered.length, total: tasks.length })}
               </span>
+              <span role="status" className="text-muted-foreground text-xs">
+                {searchNote}
+              </span>
               {selectedTasks.length > 0 && (
                 <>
                   <span className="text-xs tabular-nums">{t("{count} selected", { count: selectedTasks.length })}</span>
@@ -874,7 +909,7 @@ export default function TasksPage() {
                     <Button
                       size="sm"
                       variant="outline"
-                      disabled={batchControlling !== null}
+                      disabled={selectionLocked || batchControlling !== null}
                       onClick={() => controlSelectedTasks("pause", pausableTaskIDs)}
                     >
                       {batchControlling === "pause" ? (
@@ -889,7 +924,7 @@ export default function TasksPage() {
                     <Button
                       size="sm"
                       variant="outline"
-                      disabled={batchControlling !== null}
+                      disabled={selectionLocked || batchControlling !== null}
                       onClick={() => controlSelectedTasks("resume", resumableTaskIDs)}
                     >
                       {batchControlling === "resume" ? (
@@ -905,7 +940,7 @@ export default function TasksPage() {
                       count={archivableTaskIDs.length}
                       onConfirm={archiveSelectedTasks}
                       trigger={
-                        <Button size="sm" variant="outline">
+                        <Button size="sm" variant="outline" disabled={selectionLocked}>
                           <ArchiveIcon data-icon="inline-start" />
                           {t("Archive {count}", { count: archivableTaskIDs.length })}
                         </Button>
@@ -917,9 +952,14 @@ export default function TasksPage() {
                     readError={categoriesError}
                     count={selectedTasks.length}
                     moving={movingCategory}
+                    disabled={selectionLocked}
                     onMove={moveSelectedTasksCategory}
                   />
-                  <BulkDeleteTasksDialog ids={selectedTasks.map((task) => task.id)} onDelete={deleteTasks} />
+                  <BulkDeleteTasksDialog
+                    ids={selectedTasks.map((task) => task.id)}
+                    disabled={selectionLocked}
+                    onDelete={deleteTasks}
+                  />
                 </>
               )}
               <ConcurrencySettingsDialog />
@@ -955,7 +995,7 @@ export default function TasksPage() {
                 </div>
               ) : filtered.length === 0 ? (
                 <div className="mx-4 flex items-center justify-center rounded-lg border border-dashed py-20 text-muted-foreground text-sm lg:mx-6">
-                  {t("No matching tasks.")}
+                  {searchNote || t("No matching tasks.")}
                 </div>
               ) : (
                 <Table className="**:data-[slot='table-cell']:px-4 **:data-[slot='table-head']:px-4">
@@ -964,6 +1004,7 @@ export default function TasksPage() {
                       <TableHead className="w-10">
                         <Checkbox
                           checked={headerChecked}
+                          disabled={selectionLocked}
                           onCheckedChange={(checked) => toggleSelectedPage(checked === true)}
                           aria-label={t("Select all tasks on this page")}
                         />
@@ -1026,7 +1067,9 @@ export default function TasksPage() {
                         onRename={renameTask}
                         onTogglePinned={toggleTaskPinned}
                         onArchive={queueTaskArchive}
+                        stale={rowsStale}
                         selected={selectedIds.has(task.id)}
+                        selectionLocked={selectionLocked}
                         onSelectedChange={toggleSelected}
                       />
                     ))}
@@ -1205,6 +1248,38 @@ function ConcurrencySettingsDialog() {
   );
 }
 
+// GoalCell shows the start of the goal and has all of it as tooltip and for copying.
+// The full text of a long goal is loaded when the pointer rests on the cell; until
+// then, and if that fails, the text ends in "…".
+function GoalCell({ task }: { task: Task }) {
+  const [loaded, setLoaded] = React.useState<LoadedGoal>();
+  const timer = React.useRef<ReturnType<typeof setTimeout>>(undefined);
+  const stop = () => clearTimeout(timer.current);
+  React.useEffect(() => () => clearTimeout(timer.current), []);
+  const loadSoon = () => {
+    if (!task.goal_truncated) return;
+    stop();
+    timer.current = setTimeout(() => {
+      loadFullGoal(task, api.task)
+        .then((goal) => setLoaded({ hash: task.goal_hash, goal }))
+        .catch(() => {
+          // The excerpt stays; the next hover tries again.
+        });
+    }, GOAL_HOVER_DELAY_MS);
+  };
+  const goal = shownGoal(task, loaded);
+  return (
+    <TableCell
+      className="max-w-40 truncate text-muted-foreground"
+      title={goal}
+      onMouseEnter={loadSoon}
+      onMouseLeave={stop}
+    >
+      {goal}
+    </TableCell>
+  );
+}
+
 // TaskRow renders one row of the task table. Memoized so the per-second duration tick and
 // the POLL_MS list refresh only re-render the rows whose data actually moved — a table page
 // is 20 rows × (StatusBadge + Link + a Radix AlertDialog tree), far too heavy to rebuild
@@ -1217,7 +1292,9 @@ const TaskRow = React.memo(function TaskRow({
   onRename,
   onTogglePinned,
   onArchive,
+  stale,
   selected,
+  selectionLocked,
   onSelectedChange,
 }: {
   task: Task;
@@ -1227,7 +1304,10 @@ const TaskRow = React.memo(function TaskRow({
   onRename: (task: Task, name: string) => Promise<void>;
   onTogglePinned: (task: Task) => Promise<void>;
   onArchive: (task: Task) => Promise<void>;
+  /** The row is left from an older search: no action on the task. */
+  stale: boolean;
   selected: boolean;
+  selectionLocked: boolean;
   onSelectedChange: (id: string, checked: boolean) => void;
 }) {
   return (
@@ -1235,6 +1315,7 @@ const TaskRow = React.memo(function TaskRow({
       <TableCell>
         <Checkbox
           checked={selected}
+          disabled={selectionLocked}
           onCheckedChange={(checked) => onSelectedChange(task.id, checked === true)}
           aria-label={t("Select task {id}", { id: task.id })}
         />
@@ -1258,9 +1339,7 @@ const TaskRow = React.memo(function TaskRow({
           {task.description}
         </Link>
       </TableCell>
-      <TableCell className="max-w-40 truncate text-muted-foreground" title={task.goal}>
-        {task.goal}
-      </TableCell>
+      <GoalCell task={task} />
       <TableCell>
         <StatusBadge domain="task" value={task.status} dot />
       </TableCell>
@@ -1348,10 +1427,10 @@ const TaskRow = React.memo(function TaskRow({
               <EyeIcon />
             </Link>
           </Button>
-          <TaskControlButton task={task} onControl={onControl} />
-          <TaskPinAction task={task} onTogglePinned={onTogglePinned} />
-          <TaskArchiveAction task={task} onArchive={onArchive} />
-          <DeleteTaskDialog task={task} onDelete={onDelete} />
+          <TaskControlButton task={task} disabled={stale} onControl={onControl} />
+          <TaskPinAction task={task} disabled={stale} onTogglePinned={onTogglePinned} />
+          <TaskArchiveAction task={task} disabled={stale} onArchive={onArchive} />
+          <DeleteTaskDialog task={task} disabled={stale} onDelete={onDelete} />
         </div>
       </TableCell>
     </TableRow>
@@ -1458,7 +1537,15 @@ function taskPinIcon(pinning: boolean, pinned: boolean) {
   return <PinIcon />;
 }
 
-function TaskPinAction({ task, onTogglePinned }: { task: Task; onTogglePinned: (task: Task) => Promise<void> }) {
+function TaskPinAction({
+  task,
+  disabled,
+  onTogglePinned,
+}: {
+  task: Task;
+  disabled: boolean;
+  onTogglePinned: (task: Task) => Promise<void>;
+}) {
   const [pinning, setPinning] = React.useState(false);
   const pinned = taskIsPinned(task);
 
@@ -1467,7 +1554,7 @@ function TaskPinAction({ task, onTogglePinned }: { task: Task; onTogglePinned: (
       type="button"
       variant="ghost"
       size="icon"
-      disabled={pinning}
+      disabled={disabled || pinning}
       aria-label={pinned ? t("Unpin task #{id}", { id: task.id }) : t("Pin task #{id}", { id: task.id })}
       title={pinned ? t("Unpin") : t("Pin")}
       onClick={async () => {
@@ -1495,9 +1582,11 @@ function taskControlIcon(pending: boolean, action: "pause" | "resume" | null) {
 // so every row's action column keeps a consistent width and buttons don't jump around with status.
 function TaskControlButton({
   task,
+  disabled,
   onControl,
 }: {
   task: Task;
+  disabled: boolean;
   onControl: (id: string, action: "pause" | "resume") => Promise<void>;
 }) {
   const [pending, setPending] = React.useState(false);
@@ -1509,7 +1598,7 @@ function TaskControlButton({
       variant="ghost"
       aria-label={label}
       title={action ? label : t("Cannot pause or resume in this state")}
-      disabled={!action || pending}
+      disabled={disabled || !action || pending}
       onClick={async () => {
         if (!action) return;
         setPending(true);
@@ -1583,13 +1672,21 @@ function ArchiveConfirmDialog({
   );
 }
 
-function TaskArchiveAction({ task, onArchive }: { task: Task; onArchive: (task: Task) => Promise<void> }) {
+function TaskArchiveAction({
+  task,
+  disabled,
+  onArchive,
+}: {
+  task: Task;
+  disabled: boolean;
+  onArchive: (task: Task) => Promise<void>;
+}) {
   const reason = archiveBlockReason(task);
   const trigger = (
     <Button
       size="icon"
       variant="ghost"
-      disabled={Boolean(reason)}
+      disabled={disabled || Boolean(reason)}
       aria-label={t("Archive task #{id}", { id: task.id })}
     >
       <ArchiveIcon />
@@ -2433,9 +2530,11 @@ function DeleteOptionFields({
 
 function DeleteTaskDialog({
   task,
+  disabled,
   onDelete,
 }: {
   task: Task;
+  disabled: boolean;
   onDelete: (id: string, options: DeleteTaskOptions) => Promise<void>;
 }) {
   const [open, setOpen] = React.useState(false);
@@ -2461,7 +2560,7 @@ function DeleteTaskDialog({
   return (
     <AlertDialog open={open} onOpenChange={handleOpenChange}>
       <AlertDialogTrigger asChild>
-        <Button size="icon" variant="outline" aria-label={t("Delete task")}>
+        <Button size="icon" variant="outline" disabled={disabled} aria-label={t("Delete task")}>
           <Trash2Icon className="text-destructive" />
         </Button>
       </AlertDialogTrigger>
@@ -2510,12 +2609,14 @@ function MoveTasksCategoryDialog({
   readError,
   count,
   moving,
+  disabled,
   onMove,
 }: {
   categories: TaskCategory[];
   readError: React.ReactNode;
   count: number;
   moving: boolean;
+  disabled: boolean;
   onMove: (categoryID?: number) => Promise<void>;
 }) {
   const [open, setOpen] = React.useState(false);
@@ -2530,7 +2631,7 @@ function MoveTasksCategoryDialog({
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogTrigger asChild>
-        <Button size="sm" variant="outline">
+        <Button size="sm" variant="outline" disabled={disabled}>
           <FolderInputIcon data-icon="inline-start" /> {t("Change category")}
         </Button>
       </DialogTrigger>
@@ -2588,9 +2689,11 @@ function MoveTasksCategoryDialog({
 
 function BulkDeleteTasksDialog({
   ids,
+  disabled,
   onDelete,
 }: {
   ids: string[];
+  disabled: boolean;
   onDelete: (ids: string[], options: DeleteTaskOptions, onProgress: (done: number) => void) => Promise<void>;
 }) {
   const [open, setOpen] = React.useState(false);
@@ -2621,7 +2724,7 @@ function BulkDeleteTasksDialog({
   return (
     <AlertDialog open={open} onOpenChange={handleOpenChange}>
       <AlertDialogTrigger asChild>
-        <Button size="sm" variant="outline">
+        <Button size="sm" variant="outline" disabled={disabled}>
           <Trash2Icon className="text-destructive" /> {t("Delete selected {count}", { count: ids.length })}
         </Button>
       </AlertDialogTrigger>

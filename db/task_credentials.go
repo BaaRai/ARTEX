@@ -38,7 +38,10 @@ type TaskCredentialInput struct {
 	Note     string
 }
 
-var ErrTaskCredentialInvalid = errors.New("credential domain and username are required")
+var (
+	ErrTaskCredentialInvalid   = errors.New("credential domain and username are required")
+	ErrTaskCredentialProtected = errors.New("cannot overwrite operator-provided credential")
+)
 
 func (in TaskCredentialInput) normalize() (TaskCredentialInput, error) {
 	in.Domain = strings.TrimSpace(in.Domain)
@@ -100,7 +103,7 @@ func upsertTaskCredential(ctx context.Context, q sqlExecQuerier, taskID int64, i
 		return TaskCredential{}, err
 	}
 	var c TaskCredential
-	err = q.QueryRowContext(ctx, `
+	query := `
 		INSERT INTO task_credentials (task_id, domain, username, password, source, note)
 		VALUES ($1, $2, $3, $4, $5, $6)
 		ON CONFLICT (task_id, domain, username) DO UPDATE
@@ -108,11 +111,33 @@ func upsertTaskCredential(ctx context.Context, q sqlExecQuerier, taskID int64, i
 		    source   = EXCLUDED.source,
 		    note     = CASE WHEN EXCLUDED.note = '' THEN task_credentials.note ELSE EXCLUDED.note END,
 		    updated_at = now()
-		RETURNING id, task_id, domain, username, password, source, note, created_at, updated_at`,
+		RETURNING id, task_id, domain, username, password, source, note, created_at, updated_at`
+	if in.Source == "agent" {
+		// An agent may fill an empty-password operator placeholder or update an
+		// agent-recorded account, but must never overwrite a populated
+		// operator-provided credential.
+		query = `
+		INSERT INTO task_credentials (task_id, domain, username, password, source, note)
+		VALUES ($1, $2, $3, $4, $5, $6)
+		ON CONFLICT (task_id, domain, username) DO UPDATE
+		SET password = EXCLUDED.password,
+		    source   = EXCLUDED.source,
+		    note     = CASE WHEN EXCLUDED.note = '' THEN task_credentials.note ELSE EXCLUDED.note END,
+		    updated_at = now()
+		WHERE task_credentials.source <> 'user' OR task_credentials.password = ''
+		RETURNING id, task_id, domain, username, password, source, note, created_at, updated_at`
+	}
+	err = q.QueryRowContext(ctx, query,
 		taskID, in.Domain, in.Username, pass, in.Source, in.Note).
 		Scan(&c.ID, &c.TaskID, &c.Domain, &c.Username, &c.Password, &c.Source, &c.Note, &c.CreatedAt, &c.UpdatedAt)
+	if err != nil {
+		if in.Source == "agent" && errors.Is(err, sql.ErrNoRows) {
+			return TaskCredential{}, ErrTaskCredentialProtected
+		}
+		return TaskCredential{}, err
+	}
 	c.Password = in.Password
-	return c, err
+	return c, nil
 }
 
 // TaskCredentials lists a task's credentials, oldest first (the user-declared

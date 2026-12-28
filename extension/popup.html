@@ -8,6 +8,8 @@
     h1 { font-size: 14px; margin: 0 0 10px; }
     label { display: block; margin: 8px 0 2px; color: #444; }
     input { width: 100%; box-sizing: border-box; padding: 5px; }
+    label.check { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
+    label.check input { width: auto; }
     button { margin-top: 10px; padding: 6px 12px; cursor: pointer; }
     #start { background: #1d4ed8; color: #fff; border: 0; border-radius: 4px; }
     #stop { background: #eee; border: 1px solid #ccc; border-radius: 4px; }
@@ -23,6 +25,9 @@
   <input id="serverUrl" placeholder="http://localhost:8787" />
   <label for="token">Token</label>
   <input id="token" type="password" placeholder="ARTEX JWT (localStorage artex_token)" />
+  <label for="allowedHosts">Allowed hosts (optional; defaults to active tab host)</label>
+  <input id="allowedHosts" placeholder="e.g. app.example.com, *.api.example.com" />
+  <label class="check"><input id="redactHeaders" type="checkbox" /> Redact Authorization / Cookie / Set-Cookie</label>
 
   <button id="save">Save settings</button>
   <button id="start">Start capture</button>
@@ -33,10 +38,11 @@
   <div id="error" role="alert"></div>
 
   <p class="muted">
-    Start on the tab you are browsing, log in and use the app normally;
-    captured text requests/responses land in your local ARTEX traffic store
-    (Traffic page) as evidence. Stop when done. Binary bodies (images, fonts)
-    are skipped.
+    Capture is scoped to the active tab's host by default (or the allowed hosts
+    above). Requests to other hosts, the configured ARTEX server origin, or
+    requests carrying the extension token are never captured. Remote ARTEX URLs
+    require https:// (plain http:// is allowed for loopback only). Binary bodies
+    (images, fonts) are skipped.
   </p>
 
   <script src="popup.js"></script>
