@@ -472,7 +472,7 @@ func (l *targetList) scanWithDepth(s string, depth int, fromCommand bool) {
 					// A host that is not a name ($HOST, a glob) is what the shell or the
 					// client will make of it, which the gate cannot read.
 					if t, ok := NormalizeTarget(scheme + host); ok && (t.Kind != TargetDomain || extractableURLHostname(t.Host)) && !appSchemeLabel(scheme, t) {
-						if l.payload && !l.netArg && namespaceHosts[t.Host] && namespaceDeclaration(s, m[0]) {							// target nor a URL-rule candidate; skip this reading and
+						if l.payload && !l.netArg && namespaceHosts[t.Host] && namespaceDeclaration(s, m[0]) { // target nor a URL-rule candidate; skip this reading and
 							// keep the others of the same authority. A namespace
 							// host without a declaration marker is gated like any
 							// other host.
