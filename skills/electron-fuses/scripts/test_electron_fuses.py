@@ -432,10 +432,12 @@ class TestElectronFuses(unittest.TestCase):
             self.assertTrue(rs["signing"]["signed"])
             self.assertTrue(rs["signing"]["has_authenticode"])
             self.assertEqual(rs["signing"]["signature_count"], 1)
+            self.assertIsNone(rt["signing"]["signed"])
             self.assertIn("error", rt["signing"])
-            checks = ef.evaluate_checks([ru, rs], [])
+            checks = ef.evaluate_checks([ru, rs, rt], [])
             self.assertEqual([c["id"] for c in checks if c["target"] == u], ["signing.unsigned"])
             self.assertEqual([c["id"] for c in checks if c["target"] == s], [])
+            self.assertEqual([c["id"] for c in checks if c["target"] == tr], ["signing.parse_error"])
 
     def test_macho_fat64_entitlements_and_helper_weaker(self):
         ent_xml = (
@@ -457,7 +459,14 @@ class TestElectronFuses(unittest.TestCase):
             main_p = os.path.join(app, "Contents", "MacOS", "Demo")
             fw_p = os.path.join(app, "Contents", "Frameworks", "Electron Framework.framework", "Electron Framework")
             hlp_p = os.path.join(app, "Contents", "Frameworks", "Demo Helper.app", "Contents", "MacOS", "Demo Helper")
-            for p, data in ((main_p, main_bin), (fw_p, main_bin), (hlp_p, weak_helper)):
+            plist_p = os.path.join(app, "Contents", "Info.plist")
+            plist_xml = (
+                b'<?xml version="1.0" encoding="UTF-8"?>'
+                b'<plist version="1.0"><dict>'
+                b'<key>CFBundleExecutable</key><string>Demo</string>'
+                b'</dict></plist>'
+            )
+            for p, data in ((main_p, main_bin), (fw_p, main_bin), (hlp_p, weak_helper), (plist_p, plist_xml)):
                 os.makedirs(os.path.dirname(p), exist_ok=True)
                 with open(p, "wb") as fh:
                     fh.write(data)
@@ -490,6 +499,119 @@ class TestElectronFuses(unittest.TestCase):
                     fh.write(data)
                 rep = ef.scan_binary(p)
                 self.assertIn("signing", rep)
+
+    def test_pe_non_pkcs7_cert_entry_warns_unsigned(self):
+        raw = bytearray(self._build_pe64(signed=True))
+        pe_off = struct.unpack_from("<I", raw, 0x3C)[0]
+        cert_off = struct.unpack_from("<I", raw, pe_off + 24 + 112 + 4 * 8)[0]
+        struct.pack_into("<H", raw, cert_off + 6, 1)  # WIN_CERT_TYPE_X509 != PKCS#7
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "non_pkcs7.exe")
+            with open(p, "wb") as fh:
+                fh.write(raw)
+            rep = ef.scan_binary(p)
+            self.assertIs(rep["signing"]["signed"], False)
+            self.assertIs(rep["signing"]["has_authenticode"], False)
+            self.assertEqual(rep["signing"]["signature_count"], 1)
+            checks = ef.evaluate_checks([rep], [])
+            self.assertEqual([c["id"] for c in checks], ["signing.unsigned"])
+            self.assertIn("no PKCS#7", checks[0]["detail"])
+
+    def test_macho_empty_superblob_and_partial_fat64_slice_error(self):
+        # Empty SuperBlob (length=0, count=0) must not be marked signed.
+        bad_sb = struct.pack(">III", ef.CSMAGIC_EMBEDDED_SIGNATURE, 0, 0)
+        hdr = struct.pack(">IIIIIIII", 0xFEEDFACF, 0x01000007, 3, 2, 1, 16, 0, 0)
+        lc = struct.pack(">IIII", ef.LC_CODE_SIGNATURE, 16, 48, len(bad_sb))
+        empty_sb_bin = hdr + lc + bad_sb
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "empty_sb")
+            with open(p, "wb") as fh:
+                fh.write(empty_sb_bin)
+            rep = ef.scan_binary(p)
+            self.assertIsNone(rep["signing"]["signed"])
+            self.assertIn("error", rep["signing"])
+            self.assertEqual([c["id"] for c in ef.evaluate_checks([rep], [])], ["signing.parse_error"])
+
+            # FAT64 with one valid CS_ADHOC slice + one slice with invalid cmdsize.
+            adhoc = self._build_macho64(signed=True, flags=0x0002)
+            bad_slice = struct.pack(">IIIIIIII", 0xFEEDFACF, 0x01000007, 3, 2, 1, 4, 0, 0) + struct.pack(">II", ef.LC_CODE_SIGNATURE, 4)
+            mixed = self._build_fat64([adhoc, bad_slice])
+            mp = os.path.join(td, "mixed_bad")
+            with open(mp, "wb") as fh:
+                fh.write(mixed)
+            mrep = ef.scan_binary(mp)
+            self.assertIsNone(mrep["signing"]["signed"])
+            self.assertTrue(mrep["signing"]["adhoc"])
+            self.assertIn("error", mrep["signing"])
+            ids = {c["id"] for c in ef.evaluate_checks([mrep], [])}
+            self.assertIn("signing.parse_error", ids)
+            self.assertIn("signing.adhoc", ids)
+
+            # Reversed FAT64 magic must not be classified as Mach-O.
+            rev = os.path.join(td, "rev_fat64")
+            with open(rev, "wb") as fh:
+                fh.write(b"\xbf\xba\xfe\xca\x00\x00\x00\x01" + b"\x00" * 32)
+            rrep = ef.scan_binary(rev)
+            self.assertEqual(rrep["format"], "unknown")
+
+    def test_bundle_cfbundleexecutable_symlink_guard_and_listdir_error(self):
+        from unittest import mock
+        main_bin = self._build_macho64(signed=True, flags=0x10000)
+        helper_bin = self._build_macho64(signed=True, flags=0x0002)
+        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as ext_td:
+            ext_bin = os.path.join(ext_td, "Outside")
+            with open(ext_bin, "wb") as fh:
+                fh.write(helper_bin)
+
+            app = os.path.join(td, "Demo.app")
+            macos = os.path.join(app, "Contents", "MacOS")
+            os.makedirs(macos, exist_ok=True)
+            with open(os.path.join(macos, "AAA.txt"), "wb") as fh:
+                fh.write(b"not a macho")
+            with open(os.path.join(macos, "Demo"), "wb") as fh:
+                fh.write(main_bin)
+            fw_p = os.path.join(app, "Contents", "Frameworks", "Electron Framework.framework", "Electron Framework")
+            os.makedirs(os.path.dirname(fw_p), exist_ok=True)
+            with open(fw_p, "wb") as fh:
+                fh.write(main_bin)
+            with open(os.path.join(app, "Contents", "Info.plist"), "wb") as fh:
+                fh.write(
+                    b'<?xml version="1.0" encoding="UTF-8"?>'
+                    b'<plist version="1.0"><dict>'
+                    b'<key>CFBundleExecutable</key><string>Demo</string>'
+                    b'</dict></plist>'
+                )
+            hlp_dir = os.path.join(app, "Contents", "Frameworks", "Demo Helper.app")
+            os.makedirs(hlp_dir, exist_ok=True)
+            # Symlink intermediate Contents dir to an outside directory.
+            ext_contents = os.path.join(ext_td, "Contents")
+            os.makedirs(os.path.join(ext_contents, "MacOS"), exist_ok=True)
+            with open(os.path.join(ext_contents, "MacOS", "Evil"), "wb") as fh:
+                fh.write(helper_bin)
+            try:
+                os.symlink(ext_contents, os.path.join(hlp_dir, "Contents"))
+                symlink_created = True
+            except (OSError, NotImplementedError):
+                symlink_created = False
+
+            rep = ef.scan_target(app)
+            self.assertEqual(len(rep["bundle_signing"]), 1)
+            self.assertTrue(rep["bundle_signing"][0]["main_path"].endswith("Demo"))
+            if symlink_created:
+                self.assertEqual(rep["bundle_signing"][0]["helpers"], [])
+
+            # PermissionError in os.listdir must not crash scan_target.
+            real_listdir = os.listdir
+            def deny_frameworks(path):
+                if path.endswith(os.path.join("Contents", "Frameworks")):
+                    raise PermissionError("denied")
+                return real_listdir(path)
+            with mock.patch.object(ef.os, "listdir", side_effect=deny_frameworks):
+                rep2 = ef.scan_target(app)
+            self.assertEqual(len(rep2["binaries"]), 1)
+            self.assertEqual(len(rep2["bundle_signing"]), 1)
+            self.assertEqual(rep2["bundle_signing"][0]["helpers"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

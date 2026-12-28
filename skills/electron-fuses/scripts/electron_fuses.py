@@ -174,7 +174,6 @@ def _detect_binary_format(head: bytes, path: str) -> str:
         b"\xca\xfe\xba\xbe",
         b"\xbe\xba\xfe\xca",
         b"\xca\xfe\xba\xbf",
-        b"\xbf\xba\xfe\xca",
     ):
         return "macho"
     norm = path.replace("\\", "/")
@@ -264,6 +263,7 @@ def _parse_pe_signature(fh: Any, file_size: int) -> dict[str, Any]:
     if cert_off == 0 or cert_size == 0:
         return out
     if cert_off > file_size or cert_size > file_size - cert_off:
+        out["signed"] = None
         out["error"] = "PE security directory extends past EOF"
         return out
 
@@ -288,7 +288,7 @@ def _parse_pe_signature(fh: Any, file_size: int) -> dict[str, Any]:
             break
         pos += step
 
-    out["signed"] = count > 0
+    out["signed"] = None if ("error" in out and not has_pkcs7) else has_pkcs7
     out["signature_count"] = count
     out["has_authenticode"] = has_pkcs7
     return out
@@ -296,7 +296,7 @@ def _parse_pe_signature(fh: Any, file_size: int) -> dict[str, Any]:
 
 def _parse_macho_superblob(fh: Any, sig_off: int, sig_size: int, file_size: int) -> dict[str, Any]:
     info: dict[str, Any] = {
-        "signed": False,
+        "signed": None,
         "adhoc": False,
         "hardened_runtime": False,
         "signing_id": "",
@@ -308,7 +308,13 @@ def _parse_macho_superblob(fh: Any, sig_off: int, sig_size: int, file_size: int)
         info["error"] = "truncated LC_CODE_SIGNATURE SuperBlob"
         return info
     magic, length, count = struct.unpack(">III", sb_hdr)
-    if magic != CSMAGIC_EMBEDDED_SIGNATURE or length > sig_size or count > MAX_SUPERBLOB_SLOTS:
+    if (
+        magic != CSMAGIC_EMBEDDED_SIGNATURE
+        or length < 12
+        or length > sig_size
+        or count > MAX_SUPERBLOB_SLOTS
+        or 12 + count * 8 > length
+    ):
         info["error"] = "invalid LC_CODE_SIGNATURE SuperBlob"
         return info
     idx_bytes = _read_at(fh, sig_off + 12, count * 8, file_size)
@@ -316,7 +322,7 @@ def _parse_macho_superblob(fh: Any, sig_off: int, sig_size: int, file_size: int)
         info["error"] = "truncated SuperBlob index"
         return info
 
-    info["signed"] = True
+    found_cd = False
     ents: set[str] = set()
     for i in range(count):
         _blob_type, blob_rel = struct.unpack_from(">II", idx_bytes, i * 8)
@@ -333,6 +339,7 @@ def _parse_macho_superblob(fh: Any, sig_off: int, sig_size: int, file_size: int)
             cd = _read_at(fh, blob_off, min(b_len, 4096), file_size)
             if cd is None:
                 continue
+            found_cd = True
             version, flags, _hash_off, ident_off = struct.unpack_from(">IIII", cd, 8)
             if flags & CS_ADHOC:
                 info["adhoc"] = True
@@ -361,6 +368,11 @@ def _parse_macho_superblob(fh: Any, sig_off: int, sig_size: int, file_size: int)
                     if parsed.get(key) is True:
                         ents.add(key)
     info["injection_entitlements"] = sorted(ents)
+    if found_cd:
+        info["signed"] = True
+    else:
+        info["signed"] = None
+        info["error"] = "LC_CODE_SIGNATURE SuperBlob contains no usable CodeDirectory"
     return info
 
 
@@ -397,10 +409,10 @@ def _parse_macho_slice(fh: Any, slice_off: int, slice_size: int, file_size: int)
         if cmd == LC_CODE_SIGNATURE and cmdsize >= 16:
             ld = _read_at(fh, pos + 8, 8, file_size)
             if ld is None:
-                return {"signed": False, "error": "truncated LC_CODE_SIGNATURE"}
+                return {"signed": None, "error": "truncated LC_CODE_SIGNATURE"}
             dataoff, datasize = struct.unpack(f"{endian}II", ld)
             if dataoff > slice_size or datasize > slice_size - dataoff:
-                return {"signed": False, "error": "LC_CODE_SIGNATURE extends past slice"}
+                return {"signed": None, "error": "LC_CODE_SIGNATURE extends past slice"}
             return _parse_macho_superblob(fh, slice_off + dataoff, datasize, file_size)
         pos += cmdsize
     return {
@@ -442,23 +454,20 @@ def _parse_macho_signature(fh: Any, file_size: int) -> dict[str, Any]:
 
     slice_results = [_parse_macho_slice(fh, off, sz, file_size) for off, sz in slices]
     signed_vals = [r.get("signed") for r in slice_results]
-    if any(v is None for v in signed_vals) and not any(v is False for v in signed_vals):
-        first_err = next((r.get("error", "") for r in slice_results if r.get("error")), "")
-        return {
-            "format": "macho",
-            "signed": None,
-            "slice_count": len(slice_results),
-            "error": first_err,
-        }
-    all_signed = all(v is True for v in signed_vals)
+    if any(v is None for v in signed_vals):
+        agg_signed: bool | None = None
+    elif all(v is True for v in signed_vals):
+        agg_signed = True
+    else:
+        agg_signed = False
     any_adhoc = any(r.get("adhoc") is True for r in slice_results)
-    all_hardened = all_signed and all(r.get("hardened_runtime") is True for r in slice_results)
+    all_hardened = agg_signed is True and all(r.get("hardened_runtime") is True for r in slice_results)
     ents = sorted({e for r in slice_results for e in r.get("injection_entitlements", [])})
     signing_id = next((r.get("signing_id", "") for r in slice_results if r.get("signing_id")), "")
     team_id = next((r.get("team_id", "") for r in slice_results if r.get("team_id")), "")
     res: dict[str, Any] = {
         "format": "macho",
-        "signed": all_signed,
+        "signed": agg_signed,
         "adhoc": any_adhoc,
         "hardened_runtime": all_hardened,
         "slice_count": len(slice_results),
@@ -491,41 +500,116 @@ def inspect_signature_path(path: str) -> dict[str, Any]:
         fh.close()
 
 
+def _is_within_root(root_real: str, candidate: str) -> bool:
+    try:
+        return os.path.commonpath([root_real, os.path.realpath(candidate)]) == root_real
+    except ValueError:
+        return False
+
+
+def _safe_bundle_dir(root_real: str, *parts: str) -> str | None:
+    cur = root_real
+    for part in parts:
+        if not part or part in (".", "..") or os.sep in part or (os.altsep and os.altsep in part):
+            return None
+        cur = os.path.join(cur, part)
+        try:
+            st = os.lstat(cur)
+        except OSError:
+            return None
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+            return None
+    return cur if _is_within_root(root_real, cur) else None
+
+
+def _safe_bundle_file(root_real: str, parent: str, name: str) -> str | None:
+    if not name or name in (".", "..") or os.sep in name or (os.altsep and os.altsep in name):
+        return None
+    fp = os.path.join(parent, name)
+    try:
+        st = os.lstat(fp)
+    except OSError:
+        return None
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        return None
+    return fp if _is_within_root(root_real, fp) else None
+
+
+def _read_bundle_executable(root_real: str, macos_dir: str) -> str | None:
+    contents_dir = _safe_bundle_dir(root_real, "Contents")
+    if contents_dir is None:
+        return None
+    plist_path = _safe_bundle_file(root_real, contents_dir, "Info.plist")
+    if plist_path is None:
+        return None
+    try:
+        fh, st = _open_regular_file(plist_path)
+        try:
+            if st.st_size > 1 << 20:
+                return None
+            raw = fh.read(1 << 20)
+        finally:
+            fh.close()
+    except (OSError, ValueError):
+        return None
+    if not raw.startswith(b"bplist") and b"<!ENTITY" in raw.upper():
+        return None
+    try:
+        info = plistlib.loads(raw)
+    except Exception:
+        return None
+    if not isinstance(info, dict):
+        return None
+    exe_name = info.get("CFBundleExecutable")
+    if not isinstance(exe_name, str):
+        return None
+    exe_name = exe_name.strip()
+    fp = _safe_bundle_file(root_real, macos_dir, exe_name)
+    if fp is None:
+        return None
+    try:
+        fh, _ = _open_regular_file(fp)
+        try:
+            head = fh.read(8)
+        finally:
+            fh.close()
+    except (OSError, ValueError):
+        return None
+    return fp if _detect_binary_format(head, fp) == "macho" else None
+
+
 def _discover_bundle_signing_targets(app_root: str) -> tuple[list[str], list[str]]:
     """Return (main_executables, helper_executables) inside a macOS .app bundle."""
     mains: list[str] = []
     helpers: list[str] = []
     root_real = os.path.realpath(app_root)
-    macos_dir = os.path.join(root_real, "Contents", "MacOS")
-    if os.path.isdir(macos_dir) and not os.path.islink(macos_dir):
-        for fname in sorted(os.listdir(macos_dir)):
-            fp = os.path.join(macos_dir, fname)
-            if os.path.islink(fp):
-                continue
-            try:
-                st = os.lstat(fp)
-            except OSError:
-                continue
-            if stat.S_ISREG(st.st_mode) and len(mains) < 4:
-                mains.append(fp)
+    macos_dir = _safe_bundle_dir(root_real, "Contents", "MacOS")
+    if macos_dir is not None:
+        main_exe = _read_bundle_executable(root_real, macos_dir)
+        if main_exe is not None:
+            mains.append(main_exe)
 
-    fw_dir = os.path.join(root_real, "Contents", "Frameworks")
-    if os.path.isdir(fw_dir) and not os.path.islink(fw_dir):
-        for entry in sorted(os.listdir(fw_dir)):
+    fw_dir = _safe_bundle_dir(root_real, "Contents", "Frameworks")
+    if fw_dir is not None:
+        try:
+            fw_entries = sorted(os.listdir(fw_dir))
+        except OSError:
+            fw_entries = []
+        for entry in fw_entries:
             if not entry.endswith(".app"):
                 continue
-            h_macos = os.path.join(fw_dir, entry, "Contents", "MacOS")
-            if os.path.islink(os.path.join(fw_dir, entry)) or not os.path.isdir(h_macos) or os.path.islink(h_macos):
+            h_macos = _safe_bundle_dir(root_real, "Contents", "Frameworks", entry, "Contents", "MacOS")
+            if h_macos is None:
                 continue
-            for fname in sorted(os.listdir(h_macos)):
-                fp = os.path.join(h_macos, fname)
-                if os.path.islink(fp):
+            try:
+                helper_files = sorted(os.listdir(h_macos))
+            except OSError:
+                continue
+            for fname in helper_files:
+                fp = _safe_bundle_file(root_real, h_macos, fname)
+                if fp is None:
                     continue
-                try:
-                    st = os.lstat(fp)
-                except OSError:
-                    continue
-                if stat.S_ISREG(st.st_mode) and len(helpers) < MAX_BUNDLE_SIGN_BINARIES:
+                if len(helpers) < MAX_BUNDLE_SIGN_BINARIES:
                     helpers.append(fp)
     return mains, helpers
 
@@ -857,7 +941,6 @@ def _is_candidate_binary(path: str, size: int) -> bool:
         b"\xca\xfe\xba\xbe",
         b"\xbe\xba\xfe\xca",
         b"\xca\xfe\xba\xbf",
-        b"\xbf\xba\xfe\xca",
     )
 
 
@@ -976,18 +1059,42 @@ def _append_cve_check(checks: list[dict[str, str]], rep: dict[str, Any]) -> None
 def _append_signing_checks(checks: list[dict[str, str]], target: str, sig: dict[str, Any]) -> None:
     fmt = sig.get("format")
     signed = sig.get("signed")
+    err = sig.get("error")
     if fmt == "pe":
-        if signed is False:
+        if signed is None and err:
+            checks.append(
+                {
+                    "id": "signing.parse_error",
+                    "status": "WARN",
+                    "target": target,
+                    "detail": f"Could not parse PE security directory: {err}.",
+                }
+            )
+        elif signed is False:
+            detail = (
+                "PE security directory contains no PKCS#7 Authenticode entry (header presence check only)."
+                if sig.get("signature_count", 0) > 0
+                else "PE executable has no Authenticode WIN_CERTIFICATE table (header presence check only)."
+            )
             checks.append(
                 {
                     "id": "signing.unsigned",
                     "status": "WARN",
                     "target": target,
-                    "detail": "PE executable has no Authenticode WIN_CERTIFICATE table (header presence check only).",
+                    "detail": detail,
                 }
             )
     elif fmt == "macho":
-        if signed is False:
+        if signed is None and err:
+            checks.append(
+                {
+                    "id": "signing.parse_error",
+                    "status": "WARN",
+                    "target": target,
+                    "detail": f"Could not fully parse Mach-O LC_CODE_SIGNATURE: {err}.",
+                }
+            )
+        elif signed is False:
             checks.append(
                 {
                     "id": "signing.unsigned",
@@ -996,8 +1103,6 @@ def _append_signing_checks(checks: list[dict[str, str]], target: str, sig: dict[
                     "detail": "Mach-O binary lacks LC_CODE_SIGNATURE (header presence check only).",
                 }
             )
-            return
-        if signed is not True:
             return
         if sig.get("adhoc"):
             checks.append(
@@ -1008,7 +1113,7 @@ def _append_signing_checks(checks: list[dict[str, str]], target: str, sig: dict[
                     "detail": "Mach-O binary uses an ad-hoc code signature (CS_ADHOC).",
                 }
             )
-        elif not sig.get("hardened_runtime"):
+        elif signed is True and not sig.get("hardened_runtime"):
             checks.append(
                 {
                     "id": "signing.no_hardened_runtime",
