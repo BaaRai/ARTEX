@@ -165,7 +165,12 @@ func (rs *RunnerServer) handleMCP(w http.ResponseWriter, r *http.Request) {
 		writeRunnerErr(w, 400, "invalid MCP request")
 		return
 	}
-	_, req.captureSet = fields["capture"]
+	// The decoder matches field names in any letter case; do the same here.
+	for name := range fields {
+		if strings.EqualFold(name, "capture") {
+			req.captureSet = true
+		}
+	}
 	scope := ExecRequest{Argv: []string{"true"}, ScopeDomains: req.ScopeDomains, ScopeCIDRs: req.ScopeCIDRs, DenyRules: req.DenyRules, Capture: req.Capture}
 	if err := ValidateExecRequest(&scope); err != nil {
 		writeRunnerErr(w, 400, "invalid MCP scope")
