@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CheckIcon,
   ChevronLeftIcon,
@@ -121,7 +121,12 @@ export default function LLMRecordsPage() {
   const listQuery = useQuery({
     queryKey: queryKeys.llmRecords(listParams),
     queryFn: () => api.llmRecords(listParams),
-    placeholderData: keepPreviousData,
+    placeholderData: (previous, previousQuery) => {
+      const q = previousQuery?.queryKey[1];
+      return q?.model === listParams.model && q?.session === listParams.session && q?.task === listParams.task
+        ? previous
+        : undefined;
+    },
   });
   useQueryErrorToast(listQuery, (message) => t("Load failed: {error}", { error: message }));
   const records = (!listQuery.isError && listQuery.data?.records) || [];
