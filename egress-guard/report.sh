@@ -31,7 +31,7 @@ else
   shopt -s lastpipe
   rows=0
   journalctl -k --since "$SINCE" -q --no-pager \
-    | { grep -oE 'ARTEX-EGRESS-[a-z]+ .*DST=[0-9.]+.*PROTO=[A-Z]+( .*DPT=[0-9]+)?' || true; } \
+    | { grep -oE 'ARTEX-EGRESS-[a-z]+ .*DST=[0-9.]+.*PROTO=[A-Z]+( .*DPT=[0-9]+)?' || [ "$?" -eq 1 ]; } \
     | sed -E 's/^ARTEX-EGRESS-([a-z]+) .*DST=([0-9.]+).*PROTO=([A-Z]+)( .*DPT=([0-9]+))?.*/\1 \2 \3 \5/' \
     | sort | uniq -c | sort -rn \
     | while read -r cnt mode ip proto port; do
