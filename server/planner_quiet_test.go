@@ -183,6 +183,7 @@ func TestPlannerQuietModeToggleMidRun(t *testing.T) {
 // successor run with a fresh exec context, the old planner round must
 // not cancel the successor. Cancelling the still-current context works.
 func TestCancelExecIfCurrentSparesSuccessorRun(t *testing.T) {
+	t.Parallel()
 	e := NewEngine(nil)
 	parent := context.Background()
 	oldCtx := e.execContextFor(parent, "7")
