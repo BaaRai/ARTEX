@@ -429,6 +429,9 @@ and at most 32768 MiB, for example `6144` for 6 GiB. An invalid heavy limit
 prevents runner startup. Authenticated `GET /v1/health` reports the configured
 limits for new workers in `worker_memory_profiles`.
 
+On Kubernetes, configure the [worker limit and scheduling request](../deploy/helm/artex/README.md#optional-heavy-workers)
+in Helm so the runner and admission policy agree.
+
 Standard commands keep using `POST /v1/tasks/{id}/exec` without a profile.
 Clients requesting a heavy worker must send `"worker_memory_profile":"heavy"`
 to `POST /v1/tasks/{id}/exec-heavy`. Older runners lack this route, so they
