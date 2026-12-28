@@ -23,9 +23,8 @@ import (
 
 // emailDialTimeout / emailSessionTimeout bound connection setup and the whole
 // SMTP session respectively. net/smtp has no timeout mechanism of its own;
-// without these two, a stuck peer would hang the delivery goroutine forever —
-// and since the dispatcher is a single goroutine processing serially, that
-// stalls the entire notification system.
+// without these two, a stuck peer would hang the channel's delivery goroutine
+// forever, and the channel would never send again.
 const (
 	emailDialTimeout    = 10 * time.Second
 	emailSessionTimeout = 45 * time.Second
