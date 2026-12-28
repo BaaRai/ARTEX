@@ -2,9 +2,12 @@ package traffic
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"strconv"
 	"strings"
 	"testing"
@@ -434,6 +437,63 @@ func TestHARImportValidationDuplicatesAndPartialErrors(t *testing.T) {
 	}
 	if capRes.Imported != 1 || capRes.Skipped != 1 || !capRes.Truncated || len(capRes.Errors) != 1 {
 		t.Fatalf("byte-capped ImportHAR = %+v, want imported=1 skipped=1 truncated=true", capRes)
+	}
+}
+
+// The recorder stores a WebSocket handshake under a ws:// or wss:// URL, so an
+// export of captured traffic holds such entries and an import must take them.
+func TestHARImportWebSocketExchanges(t *testing.T) {
+	src, err := Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	dst, err := Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dst.Close()
+
+	raw := `{"log":{"version":"1.2","entries":[
+		{"startedDateTime":"2026-05-01T12:00:00Z",
+		 "request":{"method":"GET","url":"wss://ws.example/socket?room=1","headers":[]},
+		 "response":{"status":101,"headers":[],"content":{}}},
+		{"startedDateTime":"2026-05-01T12:00:01Z",
+		 "request":{"method":"GET","url":"ws://ws.example/plain","headers":[]},
+		 "response":{"status":101,"headers":[],"content":{}}}
+	]}}`
+	res, err := src.ImportHAR([]byte(raw), HARImportOptions{})
+	if err != nil || res.Imported != 2 || res.Failed != 0 {
+		t.Fatalf("ImportHAR = %+v err=%v, want imported=2", res, err)
+	}
+
+	doc, _, err := src.ExportHAR(PageQuery{Order: "asc", RespMin: -1, RespMax: -1}, HARExportOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exported, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err = dst.ImportHAR(exported, HARImportOptions{})
+	if err != nil || res.Imported != 2 || res.Failed != 0 {
+		t.Fatalf("re-import = %+v err=%v, want imported=2", res, err)
+	}
+	var url string
+	if err := dst.DB().QueryRow(`SELECT url FROM exchanges WHERE host='ws.example' ORDER BY ts LIMIT 1`).Scan(&url); err != nil {
+		t.Fatal(err)
+	}
+	if url != "wss://ws.example/socket?room=1" {
+		t.Fatalf("url = %q", url)
+	}
+
+	other := `{"log":{"version":"1.2","entries":[
+		{"startedDateTime":"2026-05-01T12:00:02Z",
+		 "request":{"method":"GET","url":"ftp://ws.example/file","headers":[]},
+		 "response":{"status":200,"headers":[],"content":{}}}
+	]}}`
+	if res, err = src.ImportHAR([]byte(other), HARImportOptions{}); err != nil || res.Imported != 0 || res.Failed != 1 {
+		t.Fatalf("ftp ImportHAR = %+v err=%v, want failed=1", res, err)
 	}
 }
 
@@ -896,6 +956,188 @@ func TestRedactURLUserinfoUnparseablePassword(t *testing.T) {
 	for _, tc := range cases {
 		if got := redactURLUserinfo(tc.in); got != tc.want {
 			t.Fatalf("redactURLUserinfo(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+// A capture keeps a compressed body as it crossed the wire, and the export
+// carries those bytes, so the import must index the decoded text as the
+// recorder does.
+func TestHARRoundTripKeepsCompressedBodySearchable(t *testing.T) {
+	var gz bytes.Buffer
+	zw := gzip.NewWriter(&gz)
+	if _, err := io.WriteString(zw, compressedPage); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	src, _ := openTraffic(t)
+	f := newFlow("api.example.com", "GET", "/passwd", nil, gz.Bytes())
+	f.Response.Header.Set("Content-Type", "text/html")
+	f.Response.Header.Set("Content-Encoding", "gzip")
+	src.record(f)
+	search := PageQuery{Body: "root:x:0", RespMin: -1, RespMax: -1}
+	if _, total, err := src.Page(search, 0, 10); err != nil || total != 1 {
+		t.Fatalf("body search before export: total=%d err=%v, want 1", total, err)
+	}
+
+	doc, _, err := src.ExportHAR(PageQuery{RespMin: -1, RespMax: -1}, HARExportOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst, _ := openTraffic(t)
+	if res, err := dst.ImportHAR(raw, HARImportOptions{}); err != nil || res.Imported != 1 {
+		t.Fatalf("ImportHAR = %+v, %v; want 1 imported", res, err)
+	}
+	if _, total, err := dst.Page(search, 0, 10); err != nil || total != 1 {
+		t.Fatalf("body search after import: total=%d err=%v, want 1", total, err)
+	}
+}
+
+// Browsers export the decoded text and keep the Content-Encoding header.
+func TestHARImportIndexesTextUnderContentEncoding(t *testing.T) {
+	for _, enc := range []string{"gzip", "deflate", "br"} {
+		t.Run(enc, func(t *testing.T) {
+			raw, err := json.Marshal(HAR{Log: &HARLog{Version: HARVersion, Entries: []HAREntry{{
+				StartedDateTime: "2026-05-01T10:00:00Z",
+				Request:         HARRequest{Method: "GET", URL: "https://api.example.com/passwd"},
+				Response: HARResponse{
+					Status:  200,
+					Headers: []HARHeader{{Name: "Content-Type", Value: "text/html"}, {Name: "Content-Encoding", Value: enc}},
+					Content: HARContent{MimeType: "text/html", Text: compressedPage},
+				},
+			}}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			tr, _ := openTraffic(t)
+			if res, err := tr.ImportHAR(raw, HARImportOptions{}); err != nil || res.Imported != 1 {
+				t.Fatalf("ImportHAR = %+v, %v; want 1 imported", res, err)
+			}
+			if _, total, err := tr.Page(PageQuery{Body: "root:x:0", RespMin: -1, RespMax: -1}, 0, 10); err != nil || total != 1 {
+				t.Fatalf("body search: total=%d err=%v, want 1", total, err)
+			}
+		})
+	}
+}
+
+func harWithResponseBody(t *testing.T, headers []HARHeader, content HARContent) []byte {
+	t.Helper()
+	raw, err := json.Marshal(HAR{Log: &HARLog{Version: HARVersion, Entries: []HAREntry{{
+		StartedDateTime: "2026-05-01T10:00:00Z",
+		Request:         HARRequest{Method: "GET", URL: "https://api.example.com/body"},
+		Response:        HARResponse{Status: 200, Headers: headers, Content: content},
+	}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func importedBodyHits(t *testing.T, raw []byte, text string) int {
+	t.Helper()
+	tr, _ := openTraffic(t)
+	if res, err := tr.ImportHAR(raw, HARImportOptions{}); err != nil || res.Imported != 1 {
+		t.Fatalf("ImportHAR = %+v, %v; want 1 imported", res, err)
+	}
+	_, total, err := tr.Page(PageQuery{Body: text, RespMin: -1, RespMax: -1}, 0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return total
+}
+
+// A short raw deflate stream can be valid UTF-8, which the export writes as
+// text, not base64.
+func TestIndexHARBodySkipsStackedEncodings(t *testing.T) {
+	body, err := hex.DecodeString("730c0e7477c48201")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stacked := []HARHeader{{Name: "Content-Encoding", Value: "deflate"}, {Name: "Content-Encoding", Value: "gzip"}}
+	if text, ok := indexHARBody(stacked, "text/plain", body); ok {
+		t.Fatalf("stacked encodings were decoded: %q", text)
+	}
+	single := []HARHeader{{Name: "Content-Encoding", Value: "deflate"}}
+	if text, ok := indexHARBody(single, "text/plain", body); !ok || !strings.Contains(text, "ASQG") {
+		t.Fatalf("single deflate was not decoded: %q %v", text, ok)
+	}
+}
+
+func TestHARRoundTripKeepsTextLikeDeflateSearchable(t *testing.T) {
+	body, err := hex.DecodeString("730c0e7477c48201")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, enc := encodeHARBody(body); enc != "" {
+		t.Fatalf("export encoding = %q, want text", enc)
+	}
+	src, _ := openTraffic(t)
+	f := newFlow("api.example.com", "GET", "/body", nil, body)
+	f.Response.Header.Set("Content-Type", "text/plain")
+	f.Response.Header.Set("Content-Encoding", "deflate")
+	src.record(f)
+	doc, _, err := src.ExportHAR(PageQuery{RespMin: -1, RespMax: -1}, HARExportOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := importedBodyHits(t, raw, "ASQGASQGASQG"); n != 1 {
+		t.Errorf("body search after import: %d hits, want 1", n)
+	}
+}
+
+// Plain text can start with a complete raw deflate stream: the first bytes of
+// this one inflate to other text.
+func TestHARImportKeepsTextThatInflates(t *testing.T) {
+	const text = "[]byte(`{\"command\":\"cat"
+	headers := []HARHeader{{Name: "Content-Encoding", Value: "deflate"}}
+	if _, ok := indexBody(harHeadersToHTTP(headers), []byte(text)); !ok {
+		t.Fatal("the text does not inflate")
+	}
+	raw := harWithResponseBody(t, headers, HARContent{MimeType: "text/plain", Text: text})
+	if n := importedBodyHits(t, raw, "command"); n != 1 {
+		t.Errorf("body search: %d hits, want 1", n)
+	}
+}
+
+func TestHARImportBinaryMimeTypeWithoutHeader(t *testing.T) {
+	var gz bytes.Buffer
+	zw := gzip.NewWriter(&gz)
+	if _, err := io.WriteString(zw, "%PDF-1.4 marker-in-pdf"); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	body := base64.StdEncoding.EncodeToString(gz.Bytes())
+	headers := []HARHeader{{Name: "Content-Encoding", Value: "gzip"}}
+	for mime, want := range map[string]int{"application/pdf": 0, "text/plain": 1} {
+		raw := harWithResponseBody(t, headers, HARContent{MimeType: mime, Text: body, Encoding: "base64"})
+		if n := importedBodyHits(t, raw, "marker-in-pdf"); n != want {
+			t.Errorf("response %s: %d hits, want %d", mime, n, want)
+		}
+
+		raw, err := json.Marshal(HAR{Log: &HARLog{Version: HARVersion, Entries: []HAREntry{{
+			StartedDateTime: "2026-05-01T10:00:00Z",
+			Request: HARRequest{Method: "POST", URL: "https://api.example.com/body", Headers: headers,
+				PostData: &HARPostData{MimeType: mime, Text: body, Encoding: "base64"}},
+			Response: HARResponse{Status: 200},
+		}}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := importedBodyHits(t, raw, "marker-in-pdf"); n != want {
+			t.Errorf("request %s: %d hits, want %d", mime, n, want)
 		}
 	}
 }

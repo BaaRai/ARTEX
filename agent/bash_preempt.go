@@ -13,20 +13,22 @@ import (
 
 // BashLoopSession is the per-call handle the worker receives when a Bash tool
 // call starts. CallToken is the per-call attribution token for sandbox mode,
-// ProxyURL rewrites recording-proxy URLs for local Bash mode, and Finish
-// unregisters the call and returns the proxy's preemption digest, or "" when
-// the call was not preempted.
+// ProxyURL rewrites recording-proxy URLs for local Bash mode, Command (optional)
+// reads the text of the command before it runs, and Finish unregisters the call
+// and returns what the proxy has to say about it, or "".
 type BashLoopSession struct {
 	CallToken string
 	ProxyURL  func(rawURL string) string
+	Command   func(command string)
 	Finish    func() string
 }
 
 // BashLoopHooks connects a Bash tool call to the recording proxy's active-call
-// tracker. Begin receives the task id and a cancel callback for the command's
-// own execution; invoking it never cancels the worker's work context.
+// tracker. Begin receives the task id, the intent the call belongs to (0 outside
+// of a worker) and a cancel callback for the command's own execution; invoking it
+// never cancels the worker's work context.
 type BashLoopHooks struct {
-	Begin func(taskID string, cancel func()) BashLoopSession
+	Begin func(taskID string, intentID int64, cancel func()) BashLoopSession
 }
 
 type bashLoopHooksKey struct{}
@@ -104,6 +106,9 @@ func isBashProxyEnvVar(name string) bool {
 func bashLoopTaskID(ctx context.Context) string {
 	if info, ok := SandboxRunInfoFromContext(ctx); ok && strings.TrimSpace(info.TaskID) != "" {
 		return strings.TrimSpace(info.TaskID)
+	}
+	if id := TrafficTaskIDFrom(ctx); id != "" {
+		return id
 	}
 	if ri := RunInfoFrom(ctx); ri.TaskID > 0 {
 		return strconv.FormatInt(ri.TaskID, 10)

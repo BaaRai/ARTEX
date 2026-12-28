@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/Autumn-27/artex/landlock"
 )
@@ -59,26 +60,41 @@ func NewRunnerServer(token, version string, backend Backend) (*RunnerServer, err
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/exec/{exec_id}/cancel", rs.withAuth(rs.handleCancelExec))
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/kill", rs.withAuth(rs.handleKill))
 	rs.mux.HandleFunc("DELETE /v1/tasks/{id}", rs.withAuth(rs.handleDelete))
+	rs.mux.HandleFunc("DELETE /v1/tasks/{id}/idle", rs.withAuth(rs.handleDeleteIdle))
 	return rs, nil
 }
 
 // Handler returns the HTTP handler for artex-runner.
 func (rs *RunnerServer) Handler() http.Handler { return rs.mux }
 
+func parseBearerToken(header string) string {
+	scheme, rest, ok := strings.Cut(strings.TrimSpace(header), " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") {
+		return ""
+	}
+	return strings.TrimSpace(rest)
+}
+
 func (rs *RunnerServer) withAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		auth := r.Header.Get("Authorization")
-		if !strings.HasPrefix(auth, "Bearer ") {
+		got := parseBearerToken(r.Header.Get("Authorization"))
+		if got == "" {
 			writeRunnerErr(w, http.StatusUnauthorized, "missing bearer token")
 			return
 		}
-		got := strings.TrimPrefix(auth, "Bearer ")
 		if subtle.ConstantTimeCompare([]byte(got), []byte(rs.token)) != 1 {
 			writeRunnerErr(w, http.StatusUnauthorized, "invalid bearer token")
 			return
 		}
 		next(w, r)
 	}
+}
+
+// Advertise generations only for backends that check them under the same
+// lifecycle lock used for deletion.
+type idleReaper interface {
+	taskInventory() ([]string, map[string]string, bool)
+	deleteTask(ctx context.Context, taskID, generation string) error
 }
 
 type taskIDLister interface {
@@ -96,23 +112,54 @@ func landlockManifest() []PolicyPath {
 	return out
 }
 
+// healthNeverCIDRsTimeout bounds the best-effort infrastructure CIDR lookup
+// during GET /v1/health so a stalled Docker /networks call cannot exhaust the
+// caller's health deadline.
+const healthNeverCIDRsTimeout = 500 * time.Millisecond
+
+func healthMetadataContext(parent context.Context, maxWait time.Duration) (context.Context, context.CancelFunc) {
+	timeout := maxWait
+	if deadline, ok := parent.Deadline(); ok {
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			return context.WithTimeout(parent, 0)
+		}
+		if half := rem / 2; half < timeout {
+			timeout = half
+		}
+	}
+	return context.WithTimeout(parent, timeout)
+}
+
 func (rs *RunnerServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 	dockerOK := rs.backend != nil && rs.backend.Ping(r.Context()) == nil
 	workers := 0
 	var taskIDs []string
-	if rs.backend != nil {
+	var generations map[string]string
+	var inventoryStatus string
+	if b, ok := rs.backend.(idleReaper); ok {
+		var recovered bool
+		taskIDs, generations, recovered = b.taskInventory()
+		inventoryStatus = InventoryIncomplete
+		if recovered {
+			inventoryStatus = InventoryComplete
+		}
+		workers = len(taskIDs)
+	} else if rs.backend != nil {
 		workers = rs.backend.WorkerCount()
 		if lister, ok := rs.backend.(taskIDLister); ok {
 			taskIDs = lister.TaskIDs()
 		}
 	}
 	resp := HealthResponse{
-		OK:          dockerOK,
-		Docker:      dockerOK,
-		Workers:     workers,
-		TaskIDs:     taskIDs,
-		Version:     rs.version,
-		LandlockABI: landlock.ABI(),
+		OK:              dockerOK,
+		Docker:          dockerOK,
+		Workers:         workers,
+		TaskIDs:         taskIDs,
+		TaskGenerations: generations,
+		InventoryStatus: inventoryStatus,
+		Version:         rs.version,
+		LandlockABI:     landlock.ABI(),
 	}
 	// Older panels render the full 409 body as a task error.
 	if dockerOK || r.URL.Query().Get("details") == "1" {
@@ -120,6 +167,24 @@ func (rs *RunnerServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 	}
 	if reporter, ok := rs.backend.(interface{ LandlockMode() string }); ok {
 		resp.LandlockMode = reporter.LandlockMode()
+	}
+	if reporter, ok := rs.backend.(interface{ EgressUpstreamProxyConfigured() bool }); ok {
+		resp.EgressUpstreamProxyConfigured = reporter.EgressUpstreamProxyConfigured()
+	}
+	if dockerOK {
+		if reporter, ok := rs.backend.(interface {
+			InfrastructureNeverCIDRs(context.Context) ([]string, error)
+		}); ok {
+			neverCtx, cancel := healthMetadataContext(r.Context(), healthNeverCIDRsTimeout)
+			cidrs, err := reporter.InfrastructureNeverCIDRs(neverCtx)
+			cancel()
+			if err != nil {
+				resp.NeverCIDRs = nil
+				resp.NeverCIDRsUnavailable = true
+			} else {
+				resp.NeverCIDRs = cidrs
+			}
+		}
 	}
 	if !dockerOK {
 		writeRunnerJSON(w, http.StatusConflict, resp)
@@ -187,6 +252,22 @@ func (rs *RunnerServer) handleKill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeRunnerJSON(w, http.StatusOK, KillResponse{Killed: true})
+}
+
+// A distinct route prevents an older runner from ignoring the precondition
+// and falling back to an unconditional task delete.
+func (rs *RunnerServer) handleDeleteIdle(w http.ResponseWriter, r *http.Request) {
+	id, generation := r.PathValue("id"), r.URL.Query().Get("generation")
+	b, ok := rs.backend.(idleReaper)
+	if !ok || generation == "" || ValidateTaskID(id) != nil {
+		writeRunnerErr(w, http.StatusBadRequest, "idle cleanup requires a task and generation")
+		return
+	}
+	if err := b.deleteTask(r.Context(), id, generation); err != nil {
+		rs.writeBackendErr(w, err)
+		return
+	}
+	writeRunnerJSON(w, http.StatusOK, DeleteResponse{Deleted: true})
 }
 
 func (rs *RunnerServer) handleDelete(w http.ResponseWriter, r *http.Request) {

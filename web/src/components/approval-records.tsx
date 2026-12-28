@@ -38,6 +38,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import { approvalArgumentsPreview, approvalCommand, approvalReason, approvalTitle } from "@/lib/approval-presentation";
 import { formatShortDateTime } from "@/lib/format";
 import { setVisibleInterval } from "@/lib/polling";
 import type {
@@ -166,7 +167,7 @@ function RiskBadge({ risk }: { risk?: InterceptRisk }) {
 }
 
 function MatchCell({ row, showReason = true }: { row: InterceptApprovalRow; showReason?: boolean }) {
-  const reason = row.reason?.replace(/^\[model\]\s*/, "");
+  const reason = approvalReason(row.reason).replace(/^\[model\]\s*/, "");
   return (
     <div className="flex min-w-0 flex-col gap-1">
       {source(row) === "model" ? (
@@ -542,7 +543,7 @@ export function ApprovalDetail({
   if (row.status === "pending") execution = t("Not started");
   if (audit && audit.correlation !== "exact" && audit.effective_action === "allow")
     execution = t("No linked execution result");
-  const command = typeof row.tool_input?.command === "string" ? row.tool_input.command : undefined;
+  const command = approvalCommand(row, detail);
   let initialLabel = source(row) === "model" ? t("Model initial decision") : t("Rule initial decision");
   if (audit?.model_fallback) initialLabel = t("Model error fallback");
 
@@ -580,7 +581,7 @@ export function ApprovalDetail({
             <MatchCell row={current} showReason={false} />
           </div>
           <p className="whitespace-pre-wrap break-words text-sm leading-7 [overflow-wrap:anywhere]">
-            {current.reason?.replace(/^\[model\]\s*/, "") || t("No approval reason recorded")}
+            {approvalReason(current.reason)?.replace(/^\[model\]\s*/, "") || t("No approval reason recorded")}
           </p>
           {audit?.decision_reason ? <p className="text-sm">{audit.decision_reason}</p> : null}
           {audit?.effective_action ? (
@@ -925,7 +926,10 @@ function ApprovalTable({
                 <TableCell className="hidden text-muted-foreground sm:table-cell">{row.id}</TableCell>
                 <TableCell>
                   <div className="flex min-w-0 flex-col items-start gap-1">
-                    <code className="block max-w-full truncate text-xs">{row.tool_name}</code>
+                    <span className="block max-w-full truncate text-xs" title={approvalTitle(row)}>
+                      {approvalTitle(row)}
+                    </span>
+                    <code className="block max-w-full truncate text-muted-foreground text-[11px]">{row.tool_name}</code>
                     <RiskBadge risk={row.risk} />
                   </div>
                 </TableCell>
@@ -943,7 +947,7 @@ function ApprovalTable({
                   <MatchCell row={row} />
                 </TableCell>
                 <TableCell className="hidden xl:table-cell">
-                  <code className="block truncate text-muted-foreground text-xs">{JSON.stringify(row.tool_input)}</code>
+                  <code className="block truncate text-muted-foreground text-xs">{approvalArgumentsPreview(row)}</code>
                 </TableCell>
                 <TableCell>
                   <StatusBadge status={row.status} />

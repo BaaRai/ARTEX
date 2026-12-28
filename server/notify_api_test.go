@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -394,6 +395,69 @@ func TestNotifyChannelAPICreateValidation(t *testing.T) {
 	}
 }
 
+var invalidNotifyFilterIDs = []struct {
+	name    string
+	filter  map[string]any
+	wantSub string
+}{
+	{"task ids", map[string]any{"task_ids": []int64{0, -1}}, "task_ids"},
+	{"asset ids", map[string]any{"asset_ids": []int64{0, -3}}, "asset_ids"},
+}
+
+func TestNotifyChannelAPICreateRejectsInvalidFilterIDs(t *testing.T) {
+	f := newNotifyFixture(t)
+	for _, tc := range invalidNotifyFilterIDs {
+		t.Run(tc.name, func(t *testing.T) {
+			name := fmt.Sprintf("invalid filter %s %d", tc.name, time.Now().UnixNano())
+			t.Cleanup(func() { f.pg.Exec(`DELETE FROM notification_channels WHERE name=$1`, name) })
+			raw, _ := json.Marshal(map[string]any{
+				"name": name, "kind": notify.KindDingTalk,
+				"config": map[string]any{"webhook": "https://e.com/h"},
+				"filter": tc.filter,
+			})
+			r := f.request("POST", "/api/notify/channels", string(raw))
+			if r.Code != 400 {
+				t.Errorf("expected 400, got %d: %s", r.Code, r.Body)
+			}
+			if !strings.Contains(r.Body.String(), tc.wantSub) {
+				t.Errorf("error message should mention %q, got %s", tc.wantSub, r.Body)
+			}
+			var count int
+			if err := f.pg.QueryRow(`SELECT count(*) FROM notification_channels WHERE name=$1`, name).Scan(&count); err != nil {
+				t.Fatal(err)
+			}
+			if count != 0 {
+				t.Errorf("a rejected request must not create a channel, found %d", count)
+			}
+		})
+	}
+}
+
+func TestNotifyChannelAPIUpdateRejectsInvalidFilterIDs(t *testing.T) {
+	f := newNotifyFixture(t)
+	id := f.createChannel(t, map[string]any{
+		"name": "valid filter", "kind": notify.KindDingTalk,
+		"config": map[string]any{"webhook": "https://e.com/h"},
+		"filter": map[string]any{"task_ids": []int64{7}, "asset_ids": []int64{9}},
+	})
+	for _, tc := range invalidNotifyFilterIDs {
+		t.Run(tc.name, func(t *testing.T) {
+			before := f.channel(t, id)
+			raw, _ := json.Marshal(map[string]any{"name": "renamed by " + tc.name, "filter": tc.filter})
+			r := f.request("PATCH", fmt.Sprintf("/api/notify/channels/%d", id), string(raw))
+			if r.Code != 400 {
+				t.Errorf("expected 400, got %d: %s", r.Code, r.Body)
+			}
+			if !strings.Contains(r.Body.String(), tc.wantSub) {
+				t.Errorf("error message should mention %q, got %s", tc.wantSub, r.Body)
+			}
+			if after := f.channel(t, id); !reflect.DeepEqual(before, after) {
+				t.Errorf("a rejected request must not change the channel:\nbefore %+v\nafter  %+v", before, after)
+			}
+		})
+	}
+}
+
 func TestNotifyFilterBlocksBelowThreshold(t *testing.T) {
 	f := newNotifyFixture(t)
 	hook := newFakeWebhook(t)
@@ -417,6 +481,53 @@ func TestNotifyFilterBlocksBelowThreshold(t *testing.T) {
 	f.n.stepRealtime(context.Background(), f.channel(t, chID), 50, "")
 	if hook.count() != 0 {
 		t.Fatal("filtered vulnerabilities should not send messages")
+	}
+}
+
+func TestNotifyDigestWaitsForClaimableOldDelivery(t *testing.T) {
+	f := newNotifyFixture(t)
+	hook := newFakeWebhook(t)
+	chID := f.createChannel(t, map[string]any{
+		"name": "digest eligibility", "kind": notify.KindDingTalk, "mode": db.NotifyModeDigest,
+		"config": map[string]any{"webhook": hook.URL},
+	})
+	ch := f.channel(t, chID)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	enqueue := func(title string) {
+		t.Helper()
+		f.record(t, title, "high")
+		if _, _, err := f.pg.FanOutPendingEvents(ctx, 500); err != nil {
+			t.Fatal(err)
+		}
+	}
+	enqueue("old delivery")
+	f.agePendingBatch(t, chID)
+	enqueue("fresh delivery")
+
+	// Another dispatcher has locked the only old row but hasn't committed
+	// its lease yet. The due check can see it, the claim must skip it.
+	tx, err := f.pg.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	var id int64
+	if err := tx.QueryRow("SELECT id FROM notification_deliveries WHERE channel_id=$1 ORDER BY id LIMIT 1 FOR UPDATE", chID).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if used := f.n.stepDigest(ctx, ch, 50, ""); used != 0 || hook.count() != 0 {
+		t.Fatal("a locked delivery triggered an early digest")
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if used := f.n.stepDigest(ctx, ch, 50, ""); used != 1 || hook.count() != 1 {
+		t.Fatal("expected one digest after the old delivery was unlocked")
+	}
+	body := markdownText(t, hook.last(t))
+	if !strings.Contains(body, "old delivery") || !strings.Contains(body, "fresh delivery") {
+		t.Fatalf("expected both deliveries in one digest, got %s", body)
 	}
 }
 

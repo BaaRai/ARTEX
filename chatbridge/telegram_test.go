@@ -125,6 +125,9 @@ func TestTruncateUTF16(t *testing.T) {
 		// An emoji is two UTF-16 units and is never split.
 		{"ab😀cd", 5, "ab😀…"},
 		{"ab😀cd", 4, "ab…"},
+		{"hello", 0, ""},
+		{"hello", 1, "…"},
+		{"😀", 1, "…"},
 	}
 	for _, c := range cases {
 		if got := truncateUTF16(c.in, c.n); got != c.want {
@@ -366,5 +369,37 @@ func TestTelegramButtonsEditAndCallbacks(t *testing.T) {
 	}
 	if au, _ := f.body(t, "getUpdates")["allowed_updates"].([]any); len(au) != 2 || au[1] != "callback_query" {
 		t.Fatalf("allowed_updates = %v", f.body(t, "getUpdates")["allowed_updates"])
+	}
+}
+
+func TestPrepareConfigUpdateBlankDestinationUnchanged(t *testing.T) {
+	masked := MaskConfig(KindTelegram, map[string]any{"bot_token": testToken})["bot_token"]
+	cases := []struct {
+		name     string
+		stored   map[string]any
+		incoming map[string]any
+	}{
+		{
+			name:     "empty stored vs nil incoming",
+			stored:   map[string]any{"bot_token": testToken, "base_url": ""},
+			incoming: map[string]any{"bot_token": masked, "base_url": nil},
+		},
+		{
+			name:     "absent stored vs whitespace incoming",
+			stored:   map[string]any{"bot_token": testToken},
+			incoming: map[string]any{"bot_token": masked, "base_url": "   "},
+		},
+		{
+			name:     "whitespace stored vs empty incoming",
+			stored:   map[string]any{"bot_token": testToken, "base_url": "   "},
+			incoming: map[string]any{"bot_token": masked, "base_url": ""},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := PrepareConfigUpdate(KindTelegram, tc.stored, tc.incoming); err != nil {
+				t.Fatalf("unexpected error for equivalent blank base_url: %v", err)
+			}
+		})
 	}
 }

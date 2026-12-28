@@ -81,7 +81,7 @@ func TestBashToolPreemptionUsesCancelExecPreservesPartialOutputAndDigest(t *test
 	baseCtx := context.Background()
 	ctx := WithSandboxRunInfo(baseCtx, SandboxRunInfo{TaskID: "77", TaskDir: "/data/tasks/77"})
 	ctx = WithBashLoopHooks(ctx, BashLoopHooks{
-		Begin: func(taskID string, cancel func()) BashLoopSession {
+		Begin: func(taskID string, _ int64, cancel func()) BashLoopSession {
 			call := guard.BeginBashCall(taskID, cancel)
 			if callToken.Load() == nil {
 				callToken.Store(call.Token())
@@ -163,7 +163,7 @@ func TestBashToolPreemptionFallsBackCleanlyWhenCancelExecFails(t *testing.T) {
 	var callToken atomic.Value
 	ctx := WithSandboxRunInfo(context.Background(), SandboxRunInfo{TaskID: "78", TaskDir: "/data/tasks/78"})
 	ctx = WithBashLoopHooks(ctx, BashLoopHooks{
-		Begin: func(taskID string, cancel func()) BashLoopSession {
+		Begin: func(taskID string, _ int64, cancel func()) BashLoopSession {
 			call := guard.BeginBashCall(taskID, cancel)
 			callToken.Store(call.Token())
 			return BashLoopSession{CallToken: call.Token(), Finish: call.Finish}
@@ -258,7 +258,7 @@ func TestLocalBashConcurrentCallsStayIsolatedAndPanicUnregisters(t *testing.T) {
 	activeTokens := []string{}
 	ctx := WithRunInfo(context.Background(), RunInfo{TaskID: 55})
 	ctx = WithBashLoopHooks(ctx, BashLoopHooks{
-		Begin: func(taskID string, cancel func()) BashLoopSession {
+		Begin: func(taskID string, _ int64, cancel func()) BashLoopSession {
 			call := guard.BeginBashCall(taskID, cancel)
 			tok := call.Token()
 			muTok.Lock()
@@ -357,5 +357,26 @@ func TestLocalBashConcurrentCallsStayIsolatedAndPanicUnregisters(t *testing.T) {
 	loopURL := &url.URL{Scheme: "http", Host: "target.test", Path: "/api/loop"}
 	if resp := guard.PreemptResponse("55", panicTok, "GET", loopURL); resp != nil {
 		t.Fatalf("panicked call leaked active registration: %+v", resp)
+	}
+}
+
+// The text of the command reaches the proxy before the command runs, and what
+// the proxy says is added to the result.
+func TestBashToolShowsTheCommandToTheProxy(t *testing.T) {
+	var seen []string
+	tool := &sandboxBashTool{CoreTool: &fakeLocalBashCoreTool{
+		callFn: func(context.Context, json.RawMessage, *actool.ToolContext) (actool.Result, error) {
+			seen = append(seen, "run")
+			return actool.Text("output"), nil
+		},
+	}}
+	ctx := WithBashLoopHooks(WithRunInfo(t.Context(), RunInfo{TaskID: 55, IntentID: 3}), BashLoopHooks{
+		Begin: func(string, int64, func()) BashLoopSession {
+			return BashLoopSession{Command: func(c string) { seen = append(seen, c) }, Finish: func() string { return "a hint" }}
+		},
+	})
+	res, err := tool.Call(ctx, []byte(`{"command":"xargs -P 5"}`), &actool.ToolContext{})
+	if err != nil || strings.Join(seen, "|") != "xargs -P 5|run" || !strings.Contains(res.Flatten(), "output") || !strings.Contains(res.Flatten(), "a hint") {
+		t.Fatalf("%v %q %s", err, seen, res.Flatten())
 	}
 }

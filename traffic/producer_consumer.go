@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -28,6 +27,7 @@ const (
 	pcMaxIDsPerRow  = 24
 	pcMaxTrackedIDs = 4000
 	pcMaxJSONDepth  = 6
+	pcMaxListItems  = 20
 )
 
 // ObjectFlowCandidate describes a Producer -> Consumer (P-API -> C-API) object
@@ -240,31 +240,12 @@ func (t *Traffic) ObjectFlowForTasks(ctx context.Context, host string, limit int
 }
 
 func (t *Traffic) objectFlow(ctx context.Context, host string, limit int, taskIDs []int64) (ObjectFlowReport, error) {
-	if strings.TrimSpace(host) == "" {
-		return ObjectFlowReport{}, errors.New("host is required: pass a bare host, host:port, or URL")
-	}
-	if t == nil || t.db == nil {
-		return ObjectFlowReport{}, errors.New("traffic store is not initialized")
-	}
-	hostName, port, err := normalizeSearchHost(host)
+	hostName, port, limit, err := t.reportHost(host, limit, pcDefaultLimit, pcMaxLimit)
 	if err != nil {
 		return ObjectFlowReport{}, err
 	}
-	if limit <= 0 {
-		limit = pcDefaultLimit
-	}
-	if limit > pcMaxLimit {
-		limit = pcMaxLimit
-	}
 
-	// Match exact host and subdomains for bare DNS hosts; constrain exact
-	// host and authority-anchored port when a port is given (matching Signals).
-	includeSub := net.ParseIP(hostName) == nil && port == ""
-	whereSQL, whereArgs := buildSignalWhere(hostName, port, includeSub)
-	if cond, taskArgs := taskFilterSQL("e.task_id", taskIDs); cond != "" {
-		whereSQL += cond
-		whereArgs = append(whereArgs, taskArgs...)
-	}
+	whereSQL, whereArgs := hostTaskWhere(hostName, port, taskIDs)
 	displayHost := hostName
 	if port != "" {
 		displayHost = net.JoinHostPort(hostName, port)
@@ -275,12 +256,7 @@ COALESCE(b.req_head, ''), substr(b.req_body, 1, ?), COALESCE(b.resp_head, ''), s
 FROM exchanges e
 LEFT JOIN exchange_bodies b ON b.id = e.id
 WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
-	args := make([]any, 0, 2+len(whereArgs)+1)
-	args = append(args, pcBodyReadCap, pcBodyReadCap)
-	args = append(args, whereArgs...)
-	args = append(args, pcScanLimit+1)
-
-	rows, err := t.db.QueryContext(ctx, q, args...)
+	rows, err := t.db.QueryContext(ctx, q, bodyScanArgs(pcBodyReadCap, whereArgs, pcScanLimit+1)...)
 	if err != nil {
 		return ObjectFlowReport{}, err
 	}
@@ -306,10 +282,7 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 		if err := rows.Scan(&r.id, &r.method, &tmpl, &r.rawURL, &r.status, &r.ctype, &r.reqHead, &r.reqBody, &r.respHead, &r.respBody); err != nil {
 			return ObjectFlowReport{}, err
 		}
-		r.method = strings.ToUpper(strings.TrimSpace(r.method))
-		if r.method == "" {
-			r.method = "GET"
-		}
+		r.method = canonicalMethod(r.method)
 		tmpl = strings.TrimSpace(tmpl)
 		if tmpl == "" {
 			if u, perr := url.Parse(r.rawURL); perr == nil {
@@ -356,104 +329,28 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 			seenInRow++
 		}
 
-		// Check Location header (common for 201 Created POST producers).
-		_, _, respHeaders := parseStoredResponseHead(r.respHead)
-		if loc := findHeaderValue(respHeaders, "Location"); loc != "" {
-			if u, perr := url.Parse(loc); perr == nil {
-				for _, seg := range strings.Split(strings.Trim(u.Path, "/"), "/") {
-					if val, kind, ok := pcClassifyIDValue(seg, true); ok {
-						recordProd(val, kind, "header.Location")
-					}
-				}
-			}
-		}
-
 		// Decode compressed response if needed, bounded to pcBodyReadCap.
+		_, _, respHeaders := parseStoredResponseHead(r.respHead)
 		body := r.respBody
 		if enc := findHeaderValue(respHeaders, "Content-Encoding"); enc != "" && !strings.EqualFold(enc, "identity") {
 			if dec, derr := identityResponseBody(bytes.NewReader(body), enc); derr == nil {
 				body = dec
 			}
 		}
-		if parsed, ok := identityJSON(body); ok {
-			pcWalkJSONIDs(parsed, "", 0, recordProd)
-		}
+		pcWalkResponseIDs(respHeaders, body, pcMaxListItems, recordProd)
 	}
 
 	// Pass 2: collect consumer observations where any request uses a tracked object ID.
 	var consumed []pcConsumed
 	for _, r := range snaps {
-		u, perr := url.Parse(r.rawURL)
-		if perr == nil {
-			// Path segments.
-			for _, seg := range strings.Split(strings.Trim(u.Path, "/"), "/") {
-				if val, _, ok := pcClassifyIDValue(seg, true); ok {
-					if _, tracked := producedByVal[val]; tracked {
-						consumed = append(consumed, pcConsumed{
-							idVal: val, route: r.route, location: "path",
-							actor: r.actor, status: r.status, sampleID: r.id,
-						})
-					}
-				}
-			}
-			// Query params.
-			qvals := u.Query()
-			qkeys := make([]string, 0, len(qvals))
-			for k := range qvals {
-				qkeys = append(qkeys, k)
-			}
-			slices.Sort(qkeys)
-			for _, k := range qkeys {
-				if pcIsSecretKey(k) {
-					continue
-				}
-				for _, v := range qvals[k] {
-					if val, _, ok := pcClassifyIDValue(v, pcIsIDKey(k)); ok {
-						if _, tracked := producedByVal[val]; tracked {
-							consumed = append(consumed, pcConsumed{
-								idVal: val, route: r.route, location: "query:" + k,
-								actor: r.actor, status: r.status, sampleID: r.id,
-							})
-						}
-					}
-				}
-			}
-		}
-
-		// Request body (JSON or urlencoded form).
-		if len(r.reqBody) > 0 {
-			if parsed, ok := identityJSON(r.reqBody); ok {
-				pcWalkJSONIDs(parsed, "", 0, func(val, _ string, field string) {
-					if _, tracked := producedByVal[val]; tracked {
-						consumed = append(consumed, pcConsumed{
-							idVal: val, route: r.route, location: "body:" + field,
-							actor: r.actor, status: r.status, sampleID: r.id,
-						})
-					}
+		pcWalkRequestIDs(r.rawURL, r.reqBody, func(val, _, location string) {
+			if _, tracked := producedByVal[val]; tracked {
+				consumed = append(consumed, pcConsumed{
+					idVal: val, route: r.route, location: location,
+					actor: r.actor, status: r.status, sampleID: r.id,
 				})
-			} else if form, ferr := url.ParseQuery(string(r.reqBody)); ferr == nil && len(form) > 0 {
-				fkeys := make([]string, 0, len(form))
-				for k := range form {
-					fkeys = append(fkeys, k)
-				}
-				slices.Sort(fkeys)
-				for _, k := range fkeys {
-					if pcIsSecretKey(k) {
-						continue
-					}
-					for _, v := range form[k] {
-						if val, _, ok := pcClassifyIDValue(v, pcIsIDKey(k)); ok {
-							if _, tracked := producedByVal[val]; tracked {
-								consumed = append(consumed, pcConsumed{
-									idVal: val, route: r.route, location: "body:" + k,
-									actor: r.actor, status: r.status, sampleID: r.id,
-								})
-							}
-						}
-					}
-				}
 			}
-		}
+		})
 	}
 
 	allActors := sortedStrings(actorSet)
@@ -542,7 +439,7 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 			nextStep = "verify resource ownership and run diff_identity between producer-actor and cross-actor consumer exchanges"
 		case len(untested) > 0 && a.sameActor2xx:
 			kind = "cross_actor_untested"
-			nextStep = "replay consumer route with an object ID from producer_sample_id using an untested actor session, then verify with diff_identity"
+			nextStep = "replay consumer route with an object ID from producer_sample_id using an untested actor session (AuthMatrix), then verify with diff_identity"
 		default:
 			kind = "producer_consumer_same_actor"
 			nextStep = "register or authenticate a second actor and test consumer route with producer_sample_id's object identifier"
@@ -623,7 +520,64 @@ func pcMutates(route string) bool {
 	return true
 }
 
-func pcWalkJSONIDs(v any, prefix string, depth int, emit func(val, kind, field string)) {
+// pcWalkResponseIDs emits the object IDs that a response gives: those in its
+// Location header (common for 201 Created POST producers) and in its JSON body, of
+// whose lists it reads the first maxItems.
+func pcWalkResponseIDs(respHeaders []HARHeader, body []byte, maxItems int, emit func(val, kind, field string)) {
+	if loc := findHeaderValue(respHeaders, "Location"); loc != "" {
+		if u, perr := url.Parse(loc); perr == nil {
+			for _, seg := range strings.Split(strings.Trim(u.Path, "/"), "/") {
+				if val, kind, ok := pcClassifyIDValue(seg, true); ok {
+					emit(val, kind, "header.Location")
+				}
+			}
+		}
+	}
+	if parsed, ok := identityJSON(body); ok {
+		pcWalkJSONIDs(parsed, "", 0, maxItems, emit)
+	}
+}
+
+// pcWalkRequestIDs emits the object IDs that a request names, with where it names
+// them: path, query:<name> or body:<name>.
+func pcWalkRequestIDs(rawURL string, reqBody []byte, emit func(val, kind, location string)) {
+	values := func(where string, params url.Values) {
+		keys := make([]string, 0, len(params))
+		for k := range params {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			if pcIsSecretKey(k) {
+				continue
+			}
+			for _, v := range params[k] {
+				if val, kind, ok := pcClassifyIDValue(v, pcIsIDKey(k)); ok {
+					emit(val, kind, where+k)
+				}
+			}
+		}
+	}
+	if u, perr := url.Parse(rawURL); perr == nil {
+		for _, seg := range strings.Split(strings.Trim(u.Path, "/"), "/") {
+			if val, kind, ok := pcClassifyIDValue(seg, true); ok {
+				emit(val, kind, "path")
+			}
+		}
+		values("query:", u.Query())
+	}
+	if len(reqBody) == 0 {
+		return
+	}
+	// Request body (JSON or urlencoded form).
+	if parsed, ok := identityJSON(reqBody); ok {
+		pcWalkJSONIDs(parsed, "", 0, pcMaxListItems, func(val, kind, field string) { emit(val, kind, "body:"+field) })
+	} else if form, ferr := url.ParseQuery(string(reqBody)); ferr == nil {
+		values("body:", form)
+	}
+}
+
+func pcWalkJSONIDs(v any, prefix string, depth, maxItems int, emit func(val, kind, field string)) {
 	if depth > pcMaxJSONDepth || v == nil {
 		return
 	}
@@ -653,13 +607,13 @@ func pcWalkJSONIDs(v any, prefix string, depth int, emit func(val, kind, field s
 					emit(val, kind, path)
 				}
 			default:
-				pcWalkJSONIDs(child, path, depth+1, emit)
+				pcWalkJSONIDs(child, path, depth+1, maxItems, emit)
 			}
 		}
 	case []any:
-		lim := min(len(node), 20)
+		lim := min(len(node), maxItems)
 		for i := range lim {
-			pcWalkJSONIDs(node[i], prefix, depth+1, emit)
+			pcWalkJSONIDs(node[i], prefix, depth+1, maxItems, emit)
 		}
 	}
 }

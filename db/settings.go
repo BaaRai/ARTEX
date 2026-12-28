@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Settings is a tiny key-value store for global app config the UI toggles at
@@ -58,6 +59,26 @@ func (d *DB) SetSetting(key, value string) error {
 // SetSettingsAtomic upserts a group of settings in one statement. Omitted
 // keys are left untouched. Sort keys so concurrent updates lock rows in order.
 func (d *DB) SetSettingsAtomic(ctx context.Context, values map[string]string) error {
+	return upsertSettings(ctx, d, values)
+}
+
+// SaveSettings upserts values as SetSettingsAtomic does. When globalProxy is
+// not nil it also sets it by hand (SetManualGlobalProxy), in one transaction.
+func (d *DB) SaveSettings(ctx context.Context, values map[string]string, globalProxy *string) error {
+	if globalProxy == nil {
+		return d.SetSettingsAtomic(ctx, values)
+	}
+	return d.proxyPoolTx(func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE proxy_pool SET active=false WHERE active`); err != nil {
+			return err
+		}
+		all := map[string]string{GlobalProxySetting: *globalProxy}
+		maps.Copy(all, values)
+		return upsertSettings(ctx, tx, all)
+	})
+}
+
+func upsertSettings(ctx context.Context, q sqlExecQuerier, values map[string]string) error {
 	if len(values) == 0 {
 		return nil
 	}
@@ -76,7 +97,7 @@ func (d *DB) SetSettingsAtomic(ctx context.Context, values map[string]string) er
 		args = append(args, key, value)
 	}
 	query.WriteString(updateSettings)
-	_, err := d.ExecContext(ctx, query.String(), args...)
+	_, err := q.ExecContext(ctx, query.String(), args...)
 	return err
 }
 
@@ -104,11 +125,11 @@ ON CONFLICT (key) DO NOTHING`, key, value)
 }
 
 // RotatePassword stores hash as the password of the local user userID,
-// increments the monotonic password version and revokes every session of the
-// user, in one transaction. A failure leaves all of it unchanged. The
-// returned version is the value new sessions must carry. ErrUserInvalid: no
-// such local user.
-func (d *DB) RotatePassword(userID int64, hash, versionKey string) (int64, error) {
+// increments the monotonic password version, revokes every session of the
+// user, and records legacyKey="1" to refuse no-jti tokens, all in one
+// transaction. A failure leaves all of it unchanged. The returned version is
+// the value new sessions must carry. ErrUserInvalid: no such local user.
+func (d *DB) RotatePassword(userID int64, hash, versionKey, legacyKey string) (int64, error) {
 	tx, err := d.Begin()
 	if err != nil {
 		return 0, err
@@ -130,6 +151,9 @@ func (d *DB) RotatePassword(userID int64, hash, versionKey string) (int64, error
 	if err := revokeSessionsOf(tx, userID); err != nil {
 		return 0, err
 	}
+	if err := refuseLegacyTokens(tx, legacyKey); err != nil {
+		return 0, err
+	}
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
@@ -138,14 +162,15 @@ func (d *DB) RotatePassword(userID int64, hash, versionKey string) (int64, error
 
 // InsertPassword sets the password of the local user username (any letter
 // case) only when it has none, and in the same transaction increments the
-// password version and revokes the user's sessions. The version is 1 on a new
+// password version, revokes the user's sessions, and records legacyKey="1" so
+// fresh installs permanently refuse no-jti tokens. The version is 1 on a new
 // install, or the stored version plus one when a version row is left from an
 // earlier password (its hash was removed, for example by hand to run the
 // first-time setup again). The version never goes back, so a token bound to an
 // earlier password, which may have no session row to revoke, is not accepted
 // again. inserted is false when the user already has a password; nothing is
 // written then. ErrUserInvalid: no such local user.
-func (d *DB) InsertPassword(username, hash, versionKey string) (version int64, inserted bool, err error) {
+func (d *DB) InsertPassword(username, hash, versionKey, legacyKey string) (version int64, inserted bool, err error) {
 	tx, err := d.Begin()
 	if err != nil {
 		return 0, false, err
@@ -175,6 +200,9 @@ WHERE lower(username)=lower($1) AND source='local' FOR UPDATE`, username).Scan(&
 	if err := revokeSessionsOf(tx, id); err != nil {
 		return 0, false, err
 	}
+	if err := refuseLegacyTokens(tx, legacyKey); err != nil {
+		return 0, false, err
+	}
 	if err := tx.Commit(); err != nil {
 		return 0, false, err
 	}
@@ -193,10 +221,14 @@ WHERE lower(username)=lower($1) AND source='local' FOR UPDATE`, username).Scan(&
 // earlier release's first-time setup sets it back to 1, so the new value can
 // be one a token from before the rollback still carries; legacyKey makes the
 // server refuse every token without a session row instead. A first move onto
-// a user without a hash changes none of it, so the upgrade signs no one out.
+// a user without a hash changes none of it, so the upgrade signs no one out;
+// when cutoffKey is non-empty, it records an immutable Unix timestamp cutoff
+// in the same transaction (unless legacyKey is already "1" or cutoffKey already
+// exists), so startup recovery after transient read errors retains the
+// pre-upgrade migration window.
 // moved is false when the setting is absent, or empty (it is deleted then).
 // ErrUserInvalid: no such local user; the setting is kept.
-func (d *DB) MovePasswordSetting(hashKey, versionKey, legacyKey, username string) (moved bool, err error) {
+func (d *DB) MovePasswordSetting(hashKey, versionKey, legacyKey, cutoffKey, username string) (moved bool, err error) {
 	tx, err := d.Begin()
 	if err != nil {
 		return false, err
@@ -231,13 +263,52 @@ WHERE lower(username)=lower($1) AND source='local' FOR UPDATE`, username, hash).
 			if err := revokeSessionsOf(tx, id); err != nil {
 				return false, err
 			}
-			if _, err := tx.Exec(`INSERT INTO settings(key, value) VALUES ($1, '1')
-ON CONFLICT (key) DO UPDATE SET value = '1', updated_at = now()`, legacyKey); err != nil {
+			if err := refuseLegacyTokens(tx, legacyKey); err != nil {
+				return false, err
+			}
+		} else {
+			if err := recordLegacyCutoff(tx, cutoffKey, legacyKey); err != nil {
 				return false, err
 			}
 		}
 	}
 	return hash != "", tx.Commit()
+}
+
+// recordLegacyCutoff persists cutoffKey with the current UTC Unix timestamp
+// inside tx when cutoffKey is non-empty, unless cutoffKey already exists or
+// legacyKey is already set to "1".
+func recordLegacyCutoff(tx *sql.Tx, cutoffKey, legacyKey string) error {
+	if cutoffKey == "" {
+		return nil
+	}
+	cutoffUnix := strconv.FormatInt(time.Now().UTC().Unix(), 10)
+	if legacyKey != "" {
+		if _, err := tx.Exec(`INSERT INTO settings(key, value)
+SELECT $1, $2
+WHERE NOT EXISTS (SELECT 1 FROM settings WHERE key=$3 AND value='1')
+ON CONFLICT (key) DO NOTHING`, cutoffKey, cutoffUnix, legacyKey); err != nil {
+			return fmt.Errorf("record legacy cutoff: %w", err)
+		}
+		return nil
+	}
+	if _, err := tx.Exec(`INSERT INTO settings(key, value) VALUES ($1, $2)
+ON CONFLICT (key) DO NOTHING`, cutoffKey, cutoffUnix); err != nil {
+		return fmt.Errorf("record legacy cutoff: %w", err)
+	}
+	return nil
+}
+
+// refuseLegacyTokens records legacyKey="1" inside tx when legacyKey is non-empty.
+func refuseLegacyTokens(tx *sql.Tx, legacyKey string) error {
+	if legacyKey == "" {
+		return nil
+	}
+	if _, err := tx.Exec(`INSERT INTO settings(key, value) VALUES ($1, '1')
+ON CONFLICT (key) DO UPDATE SET value = '1', updated_at = now()`, legacyKey); err != nil {
+		return fmt.Errorf("refuse legacy tokens: %w", err)
+	}
+	return nil
 }
 
 // bumpPasswordVersion increments the password version in tx, starting at 1,

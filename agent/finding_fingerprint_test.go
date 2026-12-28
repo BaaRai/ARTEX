@@ -168,6 +168,75 @@ func TestReportFindingFingerprintDedupWithoutTriageClientAndComplementsTriage(t 
 	}
 }
 
+func TestFindingFingerprintHostIgnoresDefaultPortAndTrailingDot(t *testing.T) {
+	base := db.RecordFindingInput{
+		VulnClass: "SQLi",
+		Summary:   "GET https://app.example.test/api/v1/products/search?q=1 is injectable",
+	}
+	want := FindingFingerprint(base)
+	if want == "" {
+		t.Fatal("base finding must yield a fingerprint")
+	}
+	for _, summary := range []string{
+		"GET https://app.example.test:443/api/v1/products/search?q=1 is injectable",
+		"GET https://app.example.test.:443/api/v1/products/search?q=1 is injectable",
+		"GET https://app.example.test./api/v1/products/search?q=1 is injectable",
+	} {
+		in := base
+		in.Summary = summary
+		if got := FindingFingerprint(in); got != want {
+			t.Errorf("FindingFingerprint(%q) = %q, want %q", summary, got, want)
+		}
+	}
+
+	plain := db.RecordFindingInput{VulnClass: "XSS", Summary: "GET http://app.example.test/search?q=1 reflects q"}
+	explicit := plain
+	explicit.Summary = "GET http://app.example.test:80/search?q=1 reflects q"
+	if a, b := FindingFingerprint(plain), FindingFingerprint(explicit); a == "" || a != b {
+		t.Errorf("http with and without :80 must match: %q vs %q", a, b)
+	}
+}
+
+func TestFindingFingerprintHostKeepsOtherPortsDistinct(t *testing.T) {
+	base := db.RecordFindingInput{
+		VulnClass: "SQLi",
+		Summary:   "GET https://app.example.test/api/v1/products/search?q=1 is injectable",
+	}
+	want := FindingFingerprint(base)
+	for _, summary := range []string{
+		"GET https://app.example.test:8443/api/v1/products/search?q=1 is injectable",
+		"GET http://app.example.test:443/api/v1/products/search?q=1 is injectable",
+		"GET https://app.example.test:80/api/v1/products/search?q=1 is injectable",
+	} {
+		in := base
+		in.Summary = summary
+		if got := FindingFingerprint(in); got == "" || got == want {
+			t.Errorf("FindingFingerprint(%q) = %q, want a different non-empty fingerprint than %q", summary, got, want)
+		}
+	}
+}
+
+func TestFindingFingerprintHostAndPathComeFromOneURL(t *testing.T) {
+	real := db.RecordFindingInput{VulnClass: "IDOR", Summary: "GET https://example.com/admin leaks users"}
+	mixed := db.RecordFindingInput{VulnClass: "IDOR", Summary: "GET https://./admin leaks users, see https://example.com/other"}
+	if a, b := FindingFingerprint(real), FindingFingerprint(mixed); a == b {
+		t.Errorf("a URL with no usable host must not borrow the host of a later URL: both got %q", a)
+	}
+}
+
+func TestFindingFingerprintHostIgnoresZeroPaddedDefaultPort(t *testing.T) {
+	base := db.RecordFindingInput{
+		VulnClass: "SQLi",
+		Summary:   "GET https://app.example.test/api/v1/products/search?q=1 is injectable",
+	}
+	want := FindingFingerprint(base)
+	in := base
+	in.Summary = "GET https://app.example.test:0443/api/v1/products/search?q=1 is injectable"
+	if got := FindingFingerprint(in); got != want {
+		t.Errorf("FindingFingerprint(%q) = %q, want %q", in.Summary, got, want)
+	}
+}
+
 func TestFindingFingerprintBracketedIPv6URLs(t *testing.T) {
 	base := db.RecordFindingInput{
 		VulnClass: "SQLi",
@@ -205,6 +274,64 @@ func TestFindingFingerprintBracketedIPv6URLs(t *testing.T) {
 	}
 	if got, _ := canonicalFindingAssetKey(nil, "https://[fe80::1%25%65th0]:8080/status"); got != "host:[fe80::1%eth0]:8080" {
 		t.Fatalf("percent-encoded IPv6 zone-ID URL must preserve host and port: got %q", got)
+	}
+}
+
+func TestFindingFingerprintIPv6HostKeepsBrackets(t *testing.T) {
+	for _, tc := range []struct {
+		corpus string
+		want   string
+	}{
+		{"https://[2001:db8::1]/x", "host:[2001:db8::1]"},
+		{"https://[2001:db8::1]:443/x", "host:[2001:db8::1]"},
+		{"https://[2001:db8::1]:0443/x", "host:[2001:db8::1]"},
+		{"http://[2001:db8::1]:80/x", "host:[2001:db8::1]"},
+		{"https://[2001:db8::1]:8443/x", "host:[2001:db8::1]:8443"},
+		{"http://[2001:db8::1]:443/x", "host:[2001:db8::1]:443"},
+		{"https://[::ffff:192.0.2.1]:443/login", "host:[::ffff:192.0.2.1]"},
+	} {
+		if got, _ := canonicalFindingAssetKey(nil, tc.corpus); got != tc.want {
+			t.Errorf("canonicalFindingAssetKey(%q) = %q, want %q", tc.corpus, got, tc.want)
+		}
+	}
+}
+
+func TestFindingFingerprintIPv6IgnoresDefaultPort(t *testing.T) {
+	base := db.RecordFindingInput{VulnClass: "SQLi", Summary: "GET https://[2001:db8::1]/x?q=1 is injectable"}
+	want := FindingFingerprint(base)
+	if want == "" {
+		t.Fatal("base finding must yield a fingerprint")
+	}
+	explicit := base
+	explicit.Summary = "GET https://[2001:db8::1]:443/x?q=1 is injectable"
+	if got := FindingFingerprint(explicit); got != want {
+		t.Errorf("FindingFingerprint(%q) = %q, want %q", explicit.Summary, got, want)
+	}
+	other := base
+	other.Summary = "GET https://[2001:db8::1]:8443/x?q=1 is injectable"
+	if got := FindingFingerprint(other); got == "" || got == want {
+		t.Errorf("FindingFingerprint(%q) = %q, want a different non-empty fingerprint than %q", other.Summary, got, want)
+	}
+}
+
+func TestFindingFingerprintDefaultPortIsTheSameHostForThePath(t *testing.T) {
+	in := db.RecordFindingInput{VulnClass: "xss", Summary: "https://target.lab.local:443/ and https://target.lab.local/admin/users"}
+	plain := db.RecordFindingInput{VulnClass: "xss", Summary: "https://target.lab.local/admin/users"}
+	if got, want := FindingFingerprint(in), FindingFingerprint(plain); got == "" || got != want {
+		t.Errorf("FindingFingerprint(%q) = %q, want %q", in.Summary, got, want)
+	}
+}
+
+func TestFindingFingerprintIPv6ZoneKeepsTrailingDot(t *testing.T) {
+	for corpus, want := range map[string]string{
+		"https://[fe80::1%25eth0.]/x":      "host:[fe80::1%eth0.]",
+		"https://[fe80::1%25eth0.]:443/x":  "host:[fe80::1%eth0.]",
+		"https://[fe80::1%25eth0.]:8443/x": "host:[fe80::1%eth0.]:8443",
+		"https://[fe80::1%25eth0]/x":       "host:[fe80::1%eth0]",
+	} {
+		if got, _ := canonicalFindingAssetKey(nil, corpus); got != want {
+			t.Errorf("canonicalFindingAssetKey(%q) = %q, want %q", corpus, got, want)
+		}
 	}
 }
 
@@ -402,5 +529,80 @@ func TestDuplicateReportBindsItsTrafficToTheExistingFinding(t *testing.T) {
 	}
 	if got := len(findingNodes(t, ts)); got != 1 {
 		t.Fatalf("expected still 1 finding, got %d", got)
+	}
+}
+
+// Two findings behind the same login must not share a fingerprint just because
+// both proofs of concept start by signing in.
+func TestFindingFingerprintSeveralPathsAreAmbiguous(t *testing.T) {
+	login := "curl -X POST https://shop.test/api/login -d 'u=a&p=b'\n"
+	for _, tc := range []struct{ name, summary, evidence string }{
+		{"IDOR reads any order", "GET /api/orders/{id} has no owner check", login + "curl https://shop.test/api/orders/2"},
+		{"IDOR reads invoices", "any invoice is readable", login + "curl https://shop.test/api/invoices/9"},
+		{"IDOR reads tickets", "any ticket is readable", "POST /api/login\nGET /api/tickets/9"},
+		{"Path traversal", "the download route reads files", "/download then /etc/passwd"},
+	} {
+		got := FindingFingerprint(db.RecordFindingInput{
+			VulnClass: "IDOR", AssetIDs: []int64{7}, Name: tc.name, Summary: tc.summary, Evidence: tc.evidence,
+		})
+		if got != "" {
+			t.Errorf("%s: fingerprint = %q, want none for several paths", tc.name, got)
+		}
+	}
+	repeated := FindingFingerprint(db.RecordFindingInput{
+		VulnClass: "IDOR", AssetIDs: []int64{7}, Name: "IDOR",
+		Evidence: "curl https://shop.test/api/orders?id=1\ncurl https://shop.test/api/orders?id=2",
+	})
+	if repeated == "" {
+		t.Error("one path requested twice must still have a fingerprint")
+	}
+}
+
+func TestFindingFingerprintParamsComeFromFirstRequest(t *testing.T) {
+	fp := func(evidence string) string {
+		return FindingFingerprint(db.RecordFindingInput{
+			VulnClass: "IDOR", AssetIDs: []int64{7}, Name: "IDOR", Evidence: evidence,
+		})
+	}
+	split := fp("GET /api/orders?id=1\nGET /api/orders?fmt=json")
+	if one := fp("GET /api/orders?id=1&fmt=json"); split == "" || split == one {
+		t.Errorf("two requests with one parameter each match one request with both: %q", split)
+	}
+	if first := fp("GET /api/orders?id=1"); split != first {
+		t.Errorf("fingerprint = %q, want the one of the first request %q", split, first)
+	}
+	root, page := fp("GET /?id=1"), fp("GET /?page=1")
+	if root == "" || page == "" || root == page {
+		t.Errorf("root request fingerprints = %q and %q, want one per parameter", root, page)
+	}
+	if got := fp("GET /? HTTP/1.1\nGET /?id=1 HTTP/1.1"); got != "" {
+		t.Errorf("a later root request supplied the parameters: %q", got)
+	}
+	for _, evidence := range []string{
+		"/api/orders is affected\nGET /?id=1\nGET /api/session",
+		"GET /?id=1\n/api/orders is affected",
+		"GET / HTTP/1.1\nPOST /api/orders HTTP/1.1",
+	} {
+		if got := fp(evidence); got != "" {
+			t.Errorf("%q: fingerprint = %q, want none for a root request and another path", evidence, got)
+		}
+	}
+}
+
+func TestFindingFingerprintEscapedPaths(t *testing.T) {
+	fp := func(evidence string) string {
+		return FindingFingerprint(db.RecordFindingInput{
+			VulnClass: "IDOR", AssetIDs: []int64{7}, Name: "IDOR", Evidence: evidence,
+		})
+	}
+	const target, request = "https://shop.test/files/report%20name.txt?id=1", "GET /files/report%20name.txt?id=1"
+	if both := fp(target + "\n" + request); both == "" || both != fp(target) || both != fp(request) {
+		t.Errorf("URL and request line of one path: fingerprint = %q, want the one of each alone", both)
+	}
+	if slash := fp("GET /a%2Fb"); slash == "" || slash == fp("GET /a/b") {
+		t.Errorf("an escaped slash matches a path separator: %q", slash)
+	}
+	if got := fp("https://shop.test/orders/{id}\nGET /orders/{id}"); got == "" {
+		t.Error("a path template must match itself in a URL and in a request line")
 	}
 }
