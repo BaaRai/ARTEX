@@ -9,7 +9,9 @@ on:
     # Daily advisory Go-toolchain drift check on main (go-stable only).
     - cron: '17 4 * * *'
 
-# Supersede older commits of the same PR. Each push and manual run gets its own group.
+# Supersede older commits of the same PR at workflow level. Push runs on
+# main cancel per-area at the job level so a docs-only push never cancels
+# an in-flight Go/web/helm run whose paths-filter would skip it.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -99,6 +101,9 @@ jobs:
   go-checks:
     needs: changes
     if: &run-go ${{ !cancelled() && github.event_name != 'schedule' && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.go != 'false') }}
+    concurrency:
+      group: ${{ github.workflow }}-go-checks-${{ github.event_name == 'push' && github.ref || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
     env: &go-env
       ARTEX_PG_DSN: postgres://artex:testpass@localhost:5432/artextest?sslmode=disable
@@ -164,31 +169,14 @@ jobs:
       - name: cross-compile the release targets
         # release.yml builds darwin and windows binaries. A Linux-only build left
         # a Linux-only syscall in a //go:build unix file, which broke the v0.7.1
-        # release after the tag was pushed. Run all three targets concurrently on
-        # the 4-vCPU runner and fail if any target fails.
-        shell: bash
+        # release after the tag was pushed. Keep sequential: each `go build ./...`
+        # already saturates the 4-vCPU runner; running all 3 concurrently thrashed
+        # CPU/cache (201s vs ~51s).
         run: |
-          pids=()
-          GOOS=darwin  GOARCH=arm64 go build ./... & pids+=("$!")
-          GOOS=darwin  GOARCH=amd64 go build ./... & pids+=("$!")
-          GOOS=windows GOARCH=amd64 go build ./... & pids+=("$!")
-          status=0
-          for pid in "${pids[@]}"; do
-            if ! wait "$pid"; then
-              status=1
-            fi
-          done
-          exit "$status"
+          GOOS=darwin  GOARCH=arm64 go build ./...
+          GOOS=darwin  GOARCH=amd64 go build ./...
+          GOOS=windows GOARCH=amd64 go build ./...
       - run: go vet ./...
-      - name: root permission migration regressions
-        # These tests otherwise skip under the ordinary non-root Go test job.
-        run: |
-          root_test_dir=$(mktemp -d)
-          chmod 755 "$root_test_dir"
-          trap 'sudo rm -rf "$root_test_dir"' EXIT
-          go test -race -c -o "$root_test_dir/server.test" ./server
-          sudo env -u ARTEX_PG_DSN "$root_test_dir/server.test" -test.v \
-            -test.run 'Test(PermissionMigration|RunDir|ShareTask|ShareRun|ShareWith|TaskArchiveRestoreRunDirOwnership|PrepareExecPrivilege|IsolationSelf|LockDown|OpenJepaDir)'
       - name: online index scripts
         # Apply and roll back scripts/sql on a database built here from
         # db/schema.sql and db/migrations. The job-level artextest database
@@ -216,6 +204,9 @@ jobs:
   go-test:
     needs: changes
     if: *run-go
+    concurrency:
+      group: ${{ github.workflow }}-go-test-${{ matrix.shard }}-${{ github.event_name == 'push' && github.ref || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -271,6 +262,20 @@ jobs:
           go test -race -p "$parallel" \
             -gcflags='modernc.org/sqlite/lib=-d=checkptr=0' \
             -timeout 20m "${selected[@]}"
+      - name: root permission migration regressions
+        # These tests otherwise skip under the ordinary non-root Go test job.
+        # Run here right after `go test -race` on the server shard with matching
+        # `-gcflags` so `go test -race -c ./server` reuses the warm `-race`
+        # build cache instead of compiling ./server cold in go-checks.
+        if: matrix.shard == 'server'
+        run: |
+          root_test_dir=$(mktemp -d)
+          chmod 755 "$root_test_dir"
+          trap 'sudo rm -rf "$root_test_dir"' EXIT
+          go test -race -gcflags='modernc.org/sqlite/lib=-d=checkptr=0' \
+            -c -o "$root_test_dir/server.test" ./server
+          sudo env -u ARTEX_PG_DSN "$root_test_dir/server.test" -test.v \
+            -test.run 'Test(PermissionMigration|RunDir|ShareTask|ShareRun|ShareWith|TaskArchiveRestoreRunDirOwnership|PrepareExecPrivilege|IsolationSelf|LockDown|OpenJepaDir)'
 
   # Branch protection requires the exact check name "go". Evaluate it even if
   # a dependency fails or is unexpectedly skipped.
@@ -305,6 +310,9 @@ jobs:
   go-stable:
     needs: changes
     if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (needs.changes.result != 'success' || needs.changes.outputs.go != 'false')) || (github.event_name == 'pull_request' && (needs.changes.result != 'success' || needs.changes.outputs.go_mod == 'true'))) }}
+    concurrency:
+      group: ${{ github.workflow }}-go-stable-${{ github.event_name == 'push' && github.ref || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
     continue-on-error: true
     env: *go-env
@@ -326,6 +334,9 @@ jobs:
   govulncheck:
     needs: changes
     if: ${{ !cancelled() && github.event_name != 'schedule' && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.go == 'true') }}
+    concurrency:
+      group: ${{ github.workflow }}-govulncheck-${{ github.event_name == 'push' && github.ref || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -340,6 +351,9 @@ jobs:
   shell:
     needs: changes
     if: ${{ !cancelled() && github.event_name != 'schedule' && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.shell == 'true') }}
+    concurrency:
+      group: ${{ github.workflow }}-shell-${{ github.event_name == 'push' && github.ref || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -375,6 +389,9 @@ jobs:
   helm:
     needs: changes
     if: ${{ !cancelled() && github.event_name != 'schedule' && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.helm == 'true') }}
+    concurrency:
+      group: ${{ github.workflow }}-helm-${{ github.event_name == 'push' && github.ref || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -430,6 +447,9 @@ jobs:
   jepa:
     needs: changes
     if: ${{ !cancelled() && github.event_name != 'schedule' && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.jepa == 'true') }}
+    concurrency:
+      group: ${{ github.workflow }}-jepa-${{ github.event_name == 'push' && github.ref || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -475,6 +495,9 @@ jobs:
   web:
     needs: changes
     if: ${{ !cancelled() && github.event_name != 'schedule' && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.web == 'true') }}
+    concurrency:
+      group: ${{ github.workflow }}-web-${{ github.event_name == 'push' && github.ref || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -492,37 +515,15 @@ jobs:
       - run: npm ci
       - run: npx biome ci .
       - run: npx tsc --noEmit
-      - run: npm run test:polling
-      - run: npm run test:replay
-      - run: npm run test:upload
-      - run: npm run test:traffic-stream
-      - run: npm run test:sse
-      - run: npm run test:auth
-      - run: npm run test:tamper-hooks
-      - run: npm run test:i18n
-      - run: npm run test:theme-colors
-      - run: npm run test:progress
-      - run: npm run test:navigation
-      - run: npm run test:chat-filter
-      - run: npm run test:bash
-      - run: npm run test:openai-compatible
-      - run: npm run test:reducers
-      - run: npm run test:scope-approval
-      - run: npm run test:coverage-frontier
-      - run: npm run test:task-egress-view
-      - run: npm run test:activity-merge
-      - run: npm run test:chat-mentions
-      - run: npm run test:format
-      - run: npm run test:http-href
-      - run: npm run test:markdown
-      - run: npm run test:scroll-to-bottom
-      - run: npm run test:query
-      - run: npm run test:rtl
+      - run: node scripts/run-tests.mjs
       - run: npm run build:static
 
   python:
     needs: changes
     if: ${{ !cancelled() && github.event_name != 'schedule' && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.python == 'true') }}
+    concurrency:
+      group: ${{ github.workflow }}-python-${{ github.event_name == 'push' && github.ref || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
