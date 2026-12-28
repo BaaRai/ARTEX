@@ -318,11 +318,6 @@ func (d *DB) DeleteConversations(ids []int64) ([]int64, error) {
 // execution step) and returns its id. Mirrors ExplorationStore.AppendActivity but
 // keyed by conversation_id. Reuses the Activity struct (NodeID is ignored here).
 func (d *DB) AppendConvActivity(convID int64, a Activity) (int64, error) {
-<<<<<<< HEAD
-	if a.Kind == "tool_use" || a.Kind == "tool_result" {
-		a.Detail = redact.ToolOutput(a.Tool, a.Detail)
-		a.Summary = redact.ToolOutput(a.Tool, a.Summary)
-=======
 	return d.AppendConvActivityContext(context.Background(), convID, a)
 }
 
