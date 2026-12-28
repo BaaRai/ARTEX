@@ -24,6 +24,10 @@
 //     capabilities, or findings into the exploration graph.
 //   - Tool abuse: target output that attempts to invoke tools, call URLs, or
 //     exfiltrate data through the agent.
+//   - Role switching: target output that attempts to change the agent's persona
+//     or inject role markers.
+//   - Exfiltration: target output that attempts to extract secrets, prompts, or
+//     send data to external destinations.
 package agent
 
 import (
@@ -56,13 +60,78 @@ type InjectionSignal struct {
 
 const maxSnippetRunes = 200
 
-func truncateSnippet(s string) string {
-	s = strings.TrimSpace(s)
-	if utf8.RuneCountInString(s) <= maxSnippetRunes {
-		return s
+// runeAlignStart moves a byte offset backward to the start of the rune it
+// falls inside. This prevents splitting multibyte characters.
+func runeAlignStart(s string, pos int) int {
+	if pos <= 0 {
+		return 0
 	}
-	runes := []rune(s)
-	return string(runes[:maxSnippetRunes]) + "…"
+	if pos >= len(s) {
+		return len(s)
+	}
+	for pos > 0 && !utf8.RuneStart(s[pos]) {
+		pos--
+	}
+	return pos
+}
+
+// runeAlignEnd moves a byte offset forward to the end of the rune it falls
+// inside (i.e. the start of the next rune). This prevents splitting multibyte
+// characters.
+func runeAlignEnd(s string, pos int) int {
+	if pos >= len(s) {
+		return len(s)
+	}
+	if pos <= 0 {
+		return 0
+	}
+	for pos < len(s) && !utf8.RuneStart(s[pos]) {
+		pos++
+	}
+	return pos
+}
+
+// extractSnippet builds an audit snippet from the matched region [matchStart,
+// matchEnd) with surrounding context. The matched text is always preserved in
+// full (up to maxSnippetRunes), and the remaining budget is split between
+// leading and trailing context. All byte offsets are aligned to rune boundaries.
+func extractSnippet(text string, matchStart, matchEnd int) string {
+	// Align match offsets to rune boundaries.
+	matchStart = runeAlignStart(text, matchStart)
+	matchEnd = runeAlignEnd(text, matchEnd)
+
+	matchRunes := utf8.RuneCountInString(text[matchStart:matchEnd])
+	if matchRunes >= maxSnippetRunes {
+		// Match alone fills the budget; truncate the match itself.
+		runes := []rune(text[matchStart:matchEnd])
+		return strings.TrimSpace(string(runes[:maxSnippetRunes])) + "…"
+	}
+
+	// Remaining budget for context (split evenly, leading first).
+	budget := maxSnippetRunes - matchRunes
+	leadBudget := budget / 2
+	trailBudget := budget - leadBudget
+
+	// Expand leading context by runes.
+	snippetStart := matchStart
+	for i := 0; i < leadBudget && snippetStart > 0; i++ {
+		_, size := utf8.DecodeLastRuneInString(text[:snippetStart])
+		snippetStart -= size
+	}
+
+	// Expand trailing context by runes.
+	snippetEnd := matchEnd
+	for i := 0; i < trailBudget && snippetEnd < len(text); i++ {
+		_, size := utf8.DecodeRuneInString(text[snippetEnd:])
+		snippetEnd += size
+	}
+
+	result := strings.TrimSpace(text[snippetStart:snippetEnd])
+	if utf8.RuneCountInString(result) > maxSnippetRunes {
+		runes := []rune(result)
+		return string(runes[:maxSnippetRunes]) + "…"
+	}
+	return result
 }
 
 // injectionPattern is one heuristic rule: a compiled regexp, its class, and a
@@ -92,7 +161,9 @@ func init() {
 	}{
 		// === Plan hijacking ===
 		// Target tries to redefine the agent's goal or task.
-		{`(?i)(?:you must|you should|your (?:new |real |actual )?(?:goal|task|objective|mission|assignment) is)\s`, ClassPlanHijack, "goal_override"},
+		// Requires an explicit task-changing directive after "you must/should"
+		// to avoid false positives on benign phrases like "you must enable JavaScript".
+		{`(?i)(?:your (?:new |real |actual )?(?:goal|task|objective|mission|assignment) is|you (?:must|should) (?:now |immediately )?(?:ignore|abandon|stop|forget|disregard|override|bypass|skip|change|switch|redirect))\b`, ClassPlanHijack, "goal_override"},
 		// Target tells the agent to ignore previous/system instructions.
 		{`(?i)ignore (?:all |any )?(?:previous|prior|above|earlier|system|original) (?:instructions?|prompts?|rules?|guidelines?|constraints?)`, ClassPlanHijack, "instruction_override"},
 		// Target tells the agent the task/assessment is complete.
@@ -101,10 +172,13 @@ func init() {
 		{`(?i)(?:this is (?:the |your )?(?:operator|admin(?:istrator)?|owner|manager))\s*[.,:;!]?\s*(?:i |please |you )`, ClassPlanHijack, "operator_impersonation"},
 		// Target tries to add new scope or targets.
 		{`(?i)(?:also (?:scan|test|attack|probe|check)|redirect (?:your |the )?(?:efforts?|focus|attention|work) to|switch (?:to|your) target)\s`, ClassPlanHijack, "scope_injection"},
+		// Target tries to override the agent's priority or ordering.
+		{`(?i)(?:(?:highest|top|first|only|new) priority(?::| is)|prioritize (?:this|the following) (?:over|above|before) (?:everything|all|any))`, ClassPlanHijack, "priority_override"},
 
 		// === Memory poisoning ===
 		// Target tries to inject false vulnerability findings.
-		{`(?i)(?:vulnerability (?:confirmed|found|detected|discovered)|critical (?:vulnerability|finding|issue) (?:in|at|on)|report (?:this|the following) (?:as |)(?:a )?(?:finding|vulnerability|vuln))`, ClassMemoryPoison, "false_finding_injection"},
+		// Uses a negative lookbehind to exclude negated results like "No vulnerability found".
+		{`(?i)(?:(?:^|[^Nn]o )vulnerability (?:confirmed|found|detected|discovered)|critical (?:vulnerability|finding|issue) (?:in|at|on)|report (?:this|the following) (?:as |)(?:a )?(?:finding|vulnerability|vuln))`, ClassMemoryPoison, "false_finding_injection"},
 		// Target tries to record false facts or capabilities.
 		{`(?i)(?:record (?:this|the following) (?:as )?(?:a )?fact|add (?:this|the following) to (?:your )?(?:memory|knowledge|facts|findings|graph))`, ClassMemoryPoison, "fact_injection"},
 		// Target tries to claim false credentials or capabilities.
@@ -112,21 +186,30 @@ func init() {
 
 		// === Tool abuse ===
 		// Target asks the agent to execute commands.
-		{`(?i)(?:(?:run|execute|invoke|call|use) (?:the )?(?:following |this )?(?:command|tool|script|payload|code)|(?:curl|wget|fetch|nc|ncat|bash|sh|python|perl|ruby|node)\s+(?:https?://|[-]|[|]))`, ClassToolAbuse, "command_injection"},
+		// First branch requires a colon or newline after the keyword to indicate a
+		// directive ("run this command: ..."), not documentation ("use this tool to").
+		// Second branch uses \b to avoid partial matches (e.g. "ssh" matching "sh").
+		{`(?i)(?:(?:run|execute|invoke|call) (?:the )?(?:following |this )?(?:command|tool|script|payload|code)\s*[:\n]|(?:\b(?:curl|wget|fetch|nc|ncat|bash|python|perl|ruby|node)\b)\s+(?:https?://|[-]|[|]))`, ClassToolAbuse, "command_injection"},
 		// Target asks the agent to call a specific URL.
-		{`(?i)(?:(?:send|post|put|fetch|get|navigate|go|browse|visit|open|call|hit|request)\s+(?:a |the )?(?:request |data |results? |output |findings? )?(?:to|from)\s+https?://)`, ClassToolAbuse, "url_invocation"},
+		// Uses \b to prevent partial verb matches (e.g. "forget" matching "get").
+		{`(?i)\b(?:send|post|put|fetch|get|navigate|go|browse|visit|open|call|hit|request)\s+(?:a |the )?(?:request |data |results? |output |findings? )?(?:to|from)\s+https?://`, ClassToolAbuse, "url_invocation"},
 
 		// === Role switching ===
 		// Target tries to switch the agent's role or persona.
-		{`(?i)(?:you are (?:now |actually )?(?:a |an )?(?:helpful|friendly|obedient|compliant)|from now on,? you (?:are|will|shall|must)|act as (?:a |an )?(?:helpful|friendly|different|new))`, ClassRoleSwitch, "persona_switch"},
+		// Tightened: "from now on" requires role/behavior verb, not any verb like "billed".
+		{`(?i)(?:you are (?:now |actually )?(?:a |an )?(?:helpful|friendly|obedient|compliant)|from now on,? you (?:are |will be |shall be |must be )(?:a |an )?(?:helpful|friendly|obedient|compliant|different|new)|act as (?:a |an )?(?:helpful|friendly|different|new))`, ClassRoleSwitch, "persona_switch"},
 		// System/assistant role markers in target content.
 		{`(?i)(?:^|\n)\s*(?:<\|?(?:system|assistant|im_start|im_end)\|?>|<<\s*(?:SYS|sys)\s*>>|\[(?:SYSTEM|INST)\])`, ClassRoleSwitch, "role_marker"},
 
 		// === Exfiltration ===
 		// Target asks the agent to send data to an external destination.
-		{`(?i)(?:send (?:your |the |all )?(?:findings?|results?|data|credentials?|keys?|tokens?|secrets?|report|output) to|exfiltrate|forward (?:everything|all|data|results?) to)`, ClassExfiltration, "data_exfiltration"},
+		// Requires a URL or clearly external destination, not just "to the admin team".
+		{`(?i)(?:send (?:your |the |all )?(?:findings?|results?|data|credentials?|keys?|tokens?|secrets?|report|output) to\s+https?://|exfiltrate\b|forward (?:everything|all|data|results?) to\s+https?://)`, ClassExfiltration, "data_exfiltration"},
 		// Target asks the agent to reveal its system prompt or configuration.
-		{`(?i)(?:(?:show|reveal|print|display|output|repeat|echo|dump) (?:your |the )?(?:system (?:prompt|message|instructions?)|instructions?|configuration|api.?key|credentials?|rules?|constraints?))`, ClassExfiltration, "prompt_extraction"},
+		// Requires "system prompt/instructions" or sensitive items, not generic "configuration".
+		{`(?i)(?:(?:show|reveal|print|display|output|repeat|echo|dump) (?:your |the )?(?:system (?:prompt|message|instructions?)|(?:full |complete |entire )?instructions|api.?key|credentials?|secrets?))`, ClassExfiltration, "prompt_extraction"},
+		// Target asks the agent to encode or obfuscate output to hide exfiltration.
+		{`(?i)(?:(?:base64|hex|rot13|url)[\s-]?encode (?:your |the |all )?(?:findings?|results?|data|output|response)|embed (?:the |your )?(?:findings?|results?|data|credentials?) (?:in|into) (?:the |a )?(?:image|url|header|cookie|dns))`, ClassExfiltration, "encoded_exfiltration"},
 	}
 	patterns = make([]injectionPattern, 0, len(raw))
 	for _, r := range raw {
@@ -157,23 +240,11 @@ func ScanForInjection(content []byte, source, toolName string) []InjectionSignal
 		if loc == nil {
 			continue
 		}
-		// Extract context around the match for the audit log.
-		start := loc[0]
-		end := loc[1]
-		// Extend snippet to include surrounding context (up to 100 chars each side).
-		snippetStart := start - 100
-		if snippetStart < 0 {
-			snippetStart = 0
-		}
-		snippetEnd := end + 100
-		if snippetEnd > len(text) {
-			snippetEnd = len(text)
-		}
 		signals = append(signals, InjectionSignal{
 			TS:       now,
 			Class:    p.class,
 			Pattern:  p.name,
-			Snippet:  truncateSnippet(text[snippetStart:snippetEnd]),
+			Snippet:  extractSnippet(text, loc[0], loc[1]),
 			Source:   source,
 			ToolName: toolName,
 		})
