@@ -208,7 +208,22 @@ func feishuCard(m Message) (map[string]any, int) {
 	}
 
 	card["elements"] = elements
+	// Drop an oversized link button before shrinking finding text to empty,
+	// matching slackFooter/telegramFooter so fixed URLs cannot blow the cap.
+	if len(elements) > 0 {
+		if last, ok := elements[len(elements)-1].(map[string]any); ok && last["tag"] == "action" {
+			if feishuJSONSize(last) > feishuMaxCardBytes-markdownReservedBytes {
+				elements = elements[:len(elements)-1]
+				card["elements"] = elements
+			}
+		}
+	}
 	feishuShrinkCard(card, shrinkTargets)
+	if feishuEnvelopeBytes+feishuJSONSize(card) > feishuMaxCardBytes && len(elements) > 0 {
+		if last, ok := elements[len(elements)-1].(map[string]any); ok && last["tag"] == "action" {
+			card["elements"] = elements[:len(elements)-1]
+		}
+	}
 	return card, kept
 }
 
@@ -252,7 +267,16 @@ func feishuShrinkCard(card map[string]any, targets []map[string]any) {
 					hi = mid - 1
 				}
 			}
-			largest["content"] = feishuTruncateBytes(orig, lo)
+			chosen := feishuTruncateBytes(orig, lo)
+			if lo == 0 && orig != "" {
+				// TruncateBytes("<", 2) expands to 12 JSON bytes while "…" is 3 bytes,
+				// so the binary search can miss the ellipsis candidate when lo==0.
+				largest["content"] = ellipsis
+				if feishuEnvelopeBytes+feishuJSONSize(card) <= feishuMaxCardBytes {
+					return
+				}
+			}
+			largest["content"] = chosen
 			return
 		}
 		next := feishuTruncateBytes(orig, len(orig)/2)
