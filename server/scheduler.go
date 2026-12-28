@@ -60,17 +60,15 @@ func (sc *Scheduler) Run(ctx context.Context) {
 			if !seeded {
 				seeded = sc.init()
 			}
-			if seeded {
-				sc.step()
-			}
+			sc.step(seeded)
 		}
 	}
 }
 
 // init seeds the watermarks on first run so pre-existing findings/goals don't all
 // fire at once — only events created AFTER the scheduler first starts count. It
-// reports whether every state is known to exist: scanning before that would fire
-// for the whole history, so Run retries it.
+// reports whether every state is known to exist: scanning events before that would
+// fire for the whole history, so Run retries it.
 func (sc *Scheduler) init() bool {
 	err := errors.Join(
 		sc.seedWatermark(schedKeyLastFinding, sc.pg.NewFindingsSince),
@@ -119,7 +117,9 @@ func (sc *Scheduler) seedFiredSet(key string, listEvents func() ([]db.TaskEvent,
 	return sc.saveFiredSet(key, set)
 }
 
-func (sc *Scheduler) step() {
+// step fires the due interval triggers and, once init has seeded their state,
+// scans for new events.
+func (sc *Scheduler) step(seeded bool) {
 	triggers, err := sc.pg.ListEnabledTriggers()
 	if err != nil {
 		return
@@ -130,6 +130,9 @@ func (sc *Scheduler) step() {
 	// accumulated while none was enabled. Each scan already fires nothing
 	// when its want list is empty.
 	sc.fireIntervals(triggers)
+	if !seeded {
+		return
+	}
 	sc.fireFindings(triggers)
 	sc.fireGoals(triggers)
 	sc.fireTaskTimeouts(triggers)

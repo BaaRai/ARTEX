@@ -2,8 +2,10 @@ package server
 
 import (
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"maps"
+	"strings"
 	"testing"
 
 	"github.com/Autumn-27/artex/db"
@@ -105,5 +107,27 @@ func TestSchedulerInitRetriesAfterFailedEventQuery(t *testing.T) {
 	}
 	if !maps.Equal(store.state, want) {
 		t.Fatalf("state = %v, want %v", store.state, want)
+	}
+}
+
+// Interval triggers do not depend on the event state: they keep firing while init
+// is being retried, and the event scans wait.
+func TestSchedulerFiresIntervalsBeforeSeeding(t *testing.T) {
+	store := consumedStore()
+	store.state = map[string]string{}
+	store.triggers = [][]driver.Value{{
+		int64(1), "agent", true, int64(60),
+		true, true, true, true, true,
+		"", "", "", "", "", "",
+		"", nil,
+		nil, nil, nil, nil, nil,
+	}}
+	sc := newFakeScheduler(t, store)
+	sc.s = &Server{m: &Manager{}} // without a database, a started run is dropped
+
+	sc.step(false)
+
+	if len(store.execs) != 1 || !strings.Contains(store.execs[0], "UPDATE agent_triggers SET last_fire") {
+		t.Fatalf("writes = %q, want only the interval trigger's last_fire", store.execs)
 	}
 }

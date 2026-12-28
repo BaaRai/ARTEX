@@ -179,7 +179,7 @@ func TestSchedulerStepConsumesFindingsWithNoTriggersEnabled(t *testing.T) {
 	t.Cleanup(func() { _ = sqlDB.Close() })
 	sc := &Scheduler{pg: &db.DB{DB: sqlDB}}
 
-	sc.step()
+	sc.step(true)
 
 	if got := store.state[schedKeyLastFinding]; got != "42" {
 		t.Fatalf("finding watermark = %q, want 42: findings seen while no trigger is enabled must be consumed, not replayed when a trigger is created later", got)
@@ -192,7 +192,7 @@ func TestSchedulerStepConsumesFindingsWithNoTriggersEnabled(t *testing.T) {
 
 	// A second tick has nothing new to consume and must not move the watermark.
 	execs := len(store.execs)
-	sc.step()
+	sc.step(true)
 	if got := store.state[schedKeyLastFinding]; got != "42" {
 		t.Fatalf("after second step: finding watermark = %q, want 42", got)
 	}
@@ -222,7 +222,7 @@ func TestSchedulerTaskCreateExcludesPreActivationTask(t *testing.T) {
 	t.Cleanup(func() { _ = sqlDB.Close() })
 	sc := &Scheduler{pg: &db.DB{DB: sqlDB}}
 
-	sc.step()
+	sc.step(true)
 
 	if got := store.state[schedKeyLastTaskCreate]; got != "41" {
 		t.Fatalf("task-create watermark = %q, want 41: a pre-activation task must be consumed without firing", got)
