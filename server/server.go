@@ -5024,13 +5024,13 @@ func (s *Server) settingsPayloadContext(ctx context.Context) map[string]any {
 		"brave_key_set":                    strings.TrimSpace(braveKey) != "",
 		"tavily_key_set":                   strings.TrimSpace(tavilyKey) != "",
 		"keenable_key_set":                 strings.TrimSpace(keenableKey) != "",
-		"web_search_searxng_url":        su,
-		"web_search_searxng_format":     sf,
-		"web_search_searxng_categories": sc,
-		"web_search_searxng_language":   sl,
-		"web_search_searxng_time_range": st,
-		"web_search_searxng_safesearch": ss,
-		"web_search_searxng_engines":    se,
+		"web_search_searxng_url":           su,
+		"web_search_searxng_format":        sf,
+		"web_search_searxng_categories":    sc,
+		"web_search_searxng_language":      sl,
+		"web_search_searxng_time_range":    st,
+		"web_search_searxng_safesearch":    ss,
+		"web_search_searxng_engines":       se,
 		"web_search_proxy":                 maskedSecret(proxy), // proxies may carry user:pass: masked when set, "" = direct
 		"web_search_proxy_set":             proxy != "",
 		"global_proxy":                     maskedSecret(globalProxy), // global egress proxy, masked when set, "" = direct
@@ -5318,7 +5318,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.TriageMinConfidence != nil {
 		s.applyTriageThreshold()
-
+	}
 	if req.SearXNGURL != nil || req.SearXNGFormat != nil || req.SearXNGCategories != nil || req.SearXNGLanguage != nil || req.SearXNGTimeRange != nil || req.SearXNGSafeSearch != nil || req.SearXNGEngines != nil {
 		if err := s.m.SetSearXNG(req.SearXNGURL, req.SearXNGFormat, req.SearXNGCategories, req.SearXNGLanguage, req.SearXNGTimeRange, req.SearXNGSafeSearch, req.SearXNGEngines); err != nil {
 			writeErr(w, 500, err.Error())
