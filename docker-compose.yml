@@ -201,6 +201,7 @@ services:
       # Agent execution runs in disposable per-task worker containers. The
       # runner is part of this compose file; its token must be set in .env.
       ARTEX_SANDBOX: ${ARTEX_SANDBOX:-required}
+      ARTEX_HEAVY_TASK_CONCURRENCY: ${ARTEX_HEAVY_TASK_CONCURRENCY:-}
       ARTEX_STATEFUL_GUARD: ${ARTEX_STATEFUL_GUARD:-on}
       ARTEX_STATEFUL_LEASE_TTL_S: ${ARTEX_STATEFUL_LEASE_TTL_S:-}
       ARTEX_PUCT_SCHEDULER: ${ARTEX_PUCT_SCHEDULER:-on}

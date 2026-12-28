@@ -7,7 +7,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-func TestComposeHeavyMemoryWiring(t *testing.T) {
+func TestComposeHeavyMemoryAndConcurrencyWiring(t *testing.T) {
 	for _, file := range []string{"docker-compose.yml", "docker-compose.ghcr.yml", "docker-compose.sandbox.yml"} {
 		t.Run(file, func(t *testing.T) {
 			raw, err := os.ReadFile("../" + file)
@@ -27,6 +27,12 @@ func TestComposeHeavyMemoryWiring(t *testing.T) {
 			}
 			if _, present := project.Services["artex"].Environment[EnvWorkerHeavyMemoryMiB]; present {
 				t.Errorf("panel unexpectedly receives runner memory setting")
+			}
+			if got := project.Services["artex"].Environment["ARTEX_HEAVY_TASK_CONCURRENCY"]; got != "${ARTEX_HEAVY_TASK_CONCURRENCY:-}" {
+				t.Errorf("panel ARTEX_HEAVY_TASK_CONCURRENCY = %q", got)
+			}
+			if _, present := project.Services["artex-runner"].Environment["ARTEX_HEAVY_TASK_CONCURRENCY"]; present {
+				t.Errorf("runner unexpectedly receives panel concurrency setting")
 			}
 		})
 	}

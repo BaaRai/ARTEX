@@ -434,6 +434,39 @@ an `artex.worker_memory_profile` label count as standard. The runner rejects
 a profile mismatch on reuse. These limits apply per worker. Leave host
 memory for concurrent workers, proxies and other services.
 
+### Heavy task scheduling
+
+Choose `worker_memory_profile` when creating a task. The choice stays with the
+task across restarts and archive restores. Existing tasks and older archives
+default to `standard`.
+
+The panel reports availability at `GET /api/sandbox/worker-memory-profiles`.
+Use `POST /api/tasks-heavy` with `"worker_memory_profile":"heavy"` so that an
+older panel cannot silently create a standard task. Standard clients keep
+using `POST /api/tasks`. The panel refuses heavy task creation when the
+runner lacks support. Heavy tasks require `ARTEX_SANDBOX=required`, including
+for chat. Both profiles have the same tools.
+
+Set `ARTEX_HEAVY_TASK_CONCURRENCY` on the panel to limit concurrent heavy
+tasks (default 0 disables this extra limit). Standard tasks can still start
+when all heavy slots are occupied. A runner outage preserves queue positions.
+A paused or completed heavy task can borrow a free slot for one chat turn
+without restarting the planner. With the heavy limit enabled, if the task
+remains stopped after an LLM turn, the panel waits for the runner to confirm
+cleanup of background processes before releasing the slot.
+
+The panel queues tasks before execution. With a limit of one, pausing the
+running task lets the next heavy task start after the runner confirms
+cleanup. On restart the panel stops excess heavy workers and checks for
+commands still running on completed heavy tasks before admitting successors.
+If the runner cannot confirm a stop or the worker's absence, the task keeps
+its slot. The scheduler retries one remote stop per pass for paused tasks,
+completed tasks and automatic queue transitions. Retry Pause manually if the pause
+could not be saved. The worker container can stay alive and retain memory
+between commands. The cap does not reserve host RAM.
+Size it for the observed peaks of concurrent tasks, idle workers, proxies
+and other services, with headroom for the host.
+
 ### Traffic capture of worker commands
 
 With traffic capture on and `ARTEX_CAPTURE_UPSTREAM` set on the runner (the compose files set it to
