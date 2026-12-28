@@ -16,6 +16,7 @@ import (
 )
 
 func TestSelectMCPByName(t *testing.T) {
+	t.Parallel()
 	emptyEnv := json.RawMessage(`{"X-API-Key":""}`)
 	keyEnv := json.RawMessage(`{"X-API-Key":"ssk_test_token"}`)
 
@@ -64,6 +65,7 @@ func TestSelectMCPByName(t *testing.T) {
 }
 
 func TestMCPGateKeyAndScopeSentrySkillAlignment(t *testing.T) {
+	t.Parallel()
 	if mcpGateKey("ScopeSentry") != mcpGateKey("scopesentry") {
 		t.Fatalf("expected case-insensitive mcpGateKey match, got %q vs %q", mcpGateKey("ScopeSentry"), mcpGateKey("scopesentry"))
 	}

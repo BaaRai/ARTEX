@@ -188,16 +188,38 @@ test("parseTestScripts discovers every test:* script in web/package.json with ze
   assert.deepEqual(nodeArgs.slice(4), plan.testTargets);
 });
 
-test("parseCliArgs supports --concurrency passthrough and rejects invalid flags", () => {
-  assert.deepEqual(parseCliArgs([]), { help: false, concurrency: undefined, passthrough: [] });
-  assert.deepEqual(parseCliArgs(["--concurrency=4"]), { help: false, concurrency: 4, passthrough: [] });
-  assert.deepEqual(parseCliArgs(["--concurrency", "2"]), { help: false, concurrency: 2, passthrough: [] });
-  assert.deepEqual(parseCliArgs(["--test-concurrency=3", "--test-reporter=tap", "--test-only"]), {
+test("parseCliArgs supports --concurrency, --keep-going, passthrough, and rejects invalid flags", () => {
+  assert.deepEqual(parseCliArgs([]), { help: false, keepGoing: false, concurrency: undefined, passthrough: [] });
+  assert.deepEqual(parseCliArgs(["--keep-going"]), {
     help: false,
+    keepGoing: true,
+    concurrency: undefined,
+    passthrough: [],
+  });
+  assert.deepEqual(parseCliArgs(["--concurrency=4"]), {
+    help: false,
+    keepGoing: false,
+    concurrency: 4,
+    passthrough: [],
+  });
+  assert.deepEqual(parseCliArgs(["--concurrency", "2"]), {
+    help: false,
+    keepGoing: false,
+    concurrency: 2,
+    passthrough: [],
+  });
+  assert.deepEqual(parseCliArgs(["--keep-going", "--test-concurrency=3", "--test-reporter=tap", "--test-only"]), {
+    help: false,
+    keepGoing: true,
     concurrency: 3,
     passthrough: ["--test-reporter=tap", "--test-only"],
   });
-  assert.deepEqual(parseCliArgs(["--help"]), { help: true, concurrency: undefined, passthrough: [] });
+  assert.deepEqual(parseCliArgs(["--help"]), {
+    help: true,
+    keepGoing: false,
+    concurrency: undefined,
+    passthrough: [],
+  });
 
   for (const bad of [
     ["--concurrency=0"],
@@ -423,6 +445,107 @@ test("runTests preserves execution order for post-test commands in && chains", (
 
     assert.equal(runTests([], runOpts), 0);
     assert.equal(existsSync(path.join(tmpDir, "marker.txt")), false);
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("runTests fails fast by default and runs remaining steps with --keep-going", () => {
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), "artex-run-tests-keep-going-"));
+  const cleanEnv = { ...process.env };
+  delete cleanEnv.NODE_TEST_CONTEXT;
+  const runOpts = { webDir: tmpDir, env: cleanEnv, stdio: "pipe" };
+  const markerPath = (name) => path.join(tmpDir, name);
+  const clearMarkers = (...names) => {
+    for (const name of names) {
+      rmSync(markerPath(name), { force: true });
+    }
+  };
+  try {
+    writeFileSync(path.join(tmpDir, "validator-fail.mjs"), "process.exit(3);\n", "utf8");
+    writeFileSync(
+      path.join(tmpDir, "validator-second.mjs"),
+      'import { writeFileSync } from "node:fs"; writeFileSync("validator2.marker", "ran", "utf8"); process.exit(4);\n',
+      "utf8",
+    );
+    writeFileSync(
+      path.join(tmpDir, "extra-fail.mjs"),
+      'import { writeFileSync } from "node:fs"; writeFileSync("extra1.marker", "ran", "utf8"); process.exit(5);\n',
+      "utf8",
+    );
+    writeFileSync(
+      path.join(tmpDir, "extra-after.mjs"),
+      'import { writeFileSync } from "node:fs"; writeFileSync("extra2.marker", "ran", "utf8");\n',
+      "utf8",
+    );
+    writeFileSync(
+      path.join(tmpDir, "ok.test.mjs"),
+      'import { test } from "node:test"; test("ok", () => {});\n',
+      "utf8",
+    );
+    writeFileSync(
+      path.join(tmpDir, "mark.test.mjs"),
+      [
+        'import { writeFileSync } from "node:fs";',
+        'import { test } from "node:test";',
+        'test("mark", () => { writeFileSync("suite.marker", "ran", "utf8"); });',
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+
+    writeFileSync(
+      path.join(tmpDir, "package.json"),
+      JSON.stringify({
+        scripts: {
+          "test:v1": "node validator-fail.mjs && node --test mark.test.mjs",
+          "test:v2": "node validator-second.mjs && node --test mark.test.mjs",
+          "test:extra1": "node --test ok.test.mjs && node extra-fail.mjs",
+          "test:extra2": "node --test ok.test.mjs && node extra-after.mjs",
+        },
+      }),
+      "utf8",
+    );
+
+    // Without --keep-going: failing validator exits non-zero and skips remaining validators, extras, and suites.
+    assert.equal(runTests(["--test-reporter=dot"], runOpts), 3);
+    assert.equal(existsSync(markerPath("validator2.marker")), false);
+    assert.equal(existsSync(markerPath("extra1.marker")), false);
+    assert.equal(existsSync(markerPath("extra2.marker")), false);
+    assert.equal(existsSync(markerPath("suite.marker")), false);
+
+    // With --keep-going: failing validator still runs remaining validators, extraCommands, and test suites,
+    // and returns the first non-zero exit code.
+    assert.equal(runTests(["--keep-going", "--test-reporter=dot"], runOpts), 3);
+    assert.equal(existsSync(markerPath("validator2.marker")), true);
+    assert.equal(existsSync(markerPath("extra1.marker")), true);
+    assert.equal(existsSync(markerPath("extra2.marker")), true);
+    assert.equal(existsSync(markerPath("suite.marker")), true);
+
+    // Failing extraCommand without vs. with --keep-going.
+    clearMarkers("extra1.marker", "extra2.marker", "suite.marker");
+    writeFileSync(
+      path.join(tmpDir, "package.json"),
+      JSON.stringify({
+        scripts: {
+          "test:extra1": "node --test ok.test.mjs && node extra-fail.mjs",
+          "test:extra2": "node --test ok.test.mjs && node extra-after.mjs",
+          "test:suite": "node --test mark.test.mjs",
+        },
+      }),
+      "utf8",
+    );
+
+    assert.equal(runTests(["--test-reporter=dot"], runOpts), 5);
+    assert.equal(existsSync(markerPath("extra1.marker")), true);
+    assert.equal(existsSync(markerPath("extra2.marker")), false);
+    assert.equal(existsSync(markerPath("suite.marker")), false);
+
+    clearMarkers("extra1.marker", "extra2.marker", "suite.marker");
+    assert.equal(runTests(["--keep-going", "--test-reporter=dot"], runOpts), 5);
+    assert.equal(existsSync(markerPath("extra1.marker")), true);
+    assert.equal(existsSync(markerPath("extra2.marker")), true);
+    assert.equal(existsSync(markerPath("suite.marker")), true);
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }

@@ -10,6 +10,7 @@ import (
 // on disable, and restamped on re-enable. A condition switched on later gets
 // its own later stamp, and a tool-name change restamps the tool condition.
 func TestTriggerActivationStamps(t *testing.T) {
+	t.Parallel()
 	d := openScratchMigratedDB(t, "trigger_stamps")
 
 	tr, err := d.CreateTrigger(&AgentTrigger{
@@ -121,6 +122,7 @@ func TestTriggerActivationStamps(t *testing.T) {
 // start (now()) predates the wait and the task, and the scheduler's
 // at-or-after check would then fire for it.
 func TestTriggerActivationStampAfterRowLockWait(t *testing.T) {
+	t.Parallel()
 	dsn, d := openScratchMigratedDBWithDSN(t, "trigger_lock_wait")
 
 	tr, err := d.CreateTrigger(&AgentTrigger{

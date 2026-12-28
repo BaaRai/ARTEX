@@ -42,8 +42,8 @@ export async function errorMessage(r: Response, fallback: string): Promise<strin
 
 // apiFetch sends a request to /api<path> with the session token. Every API
 // call goes through it, so a 401 and a 403 are handled in one place:
-//   - 401: the session is gone. clearSession() sends the browser to /login
-//     and the call throws. /auth/login is the exception: its 401 means bad
+//   - 401: clear the rejected session if it's still current and throw.
+//     /auth/login is the exception: its 401 means bad
 //     credentials, so the caller gets the server message and the session stays.
 //   - 403: throws ForbiddenError with the server's message.
 // Any other response is returned for the caller to read.
@@ -64,7 +64,8 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
     if (path === "/auth/login") {
       throw new ApiError(await errorMessage(r, t("Unauthorized")), 401);
     }
-    clearSession();
+    // Another tab may have signed in while this request was in flight.
+    if (getToken() === token) clearSession();
     throw new ApiError(t("Unauthorized"), r.status);
   }
   if (r.status === 403) {

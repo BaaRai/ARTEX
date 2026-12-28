@@ -7,6 +7,7 @@ import (
 )
 
 func TestAppendCVEResearchGuidance_ContentAndIdempotency(t *testing.T) {
+	t.Parallel()
 	got := AppendCVEResearchGuidance("BASE PROMPT")
 	if !strings.HasPrefix(got, "BASE PROMPT\n\n") {
 		t.Fatalf("expected paragraph separator after base prompt, got %q", got)
@@ -188,6 +189,7 @@ func TestCVEResearchGuidance_ExcludedFromNonResearchRolesAndSeeds(t *testing.T) 
 }
 
 func TestCVELookupDescriptionReferencesNVDv2Only(t *testing.T) {
+	t.Parallel()
 	checkDesc := func(label, desc string) {
 		t.Helper()
 		for _, want := range []string{

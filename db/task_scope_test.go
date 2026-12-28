@@ -3,6 +3,7 @@ package db
 import "testing"
 
 func TestCoverageEnabledWithoutTask(t *testing.T) {
+	t.Parallel()
 	on, err := (&AssetStore{}).CoverageEnabled(0)
 	if err != nil || !on {
 		t.Fatalf("enabled=%v err=%v", on, err)
@@ -38,6 +39,7 @@ func TestCoverageEnabledQueryErrorStaysOn(t *testing.T) {
 // TestStripHostPort covers the ip:port / [ipv6]:port stripping used by the
 // ip/cidr scope path so a target like "10.0.188.136:3000" no longer 404s.
 func TestStripHostPort(t *testing.T) {
+	t.Parallel()
 	cases := []struct{ in, want string }{
 		{"10.0.188.136:3000", "10.0.188.136"},       // the reported IP case
 		{"10.0.188.136", "10.0.188.136"},            // bare IPv4 unchanged
@@ -57,6 +59,7 @@ func TestStripHostPort(t *testing.T) {
 }
 
 func TestNormalizeTaskScopeDomain(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		kind, in, want string
 		wantErr        bool
@@ -84,6 +87,7 @@ func TestNormalizeTaskScopeDomain(t *testing.T) {
 }
 
 func TestHostPrefixKind(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		kind, cidr, want string
 	}{
@@ -238,6 +242,7 @@ func TestOperatorApprovalPromotesLegacyHostCIDRRow(t *testing.T) {
 // rows unapproved while still recording their first-writer reason. Needs
 // PostgreSQL (ARTEX_PG_DSN); skipped without it.
 func TestAddAutoScopeWithReason(t *testing.T) {
+	t.Parallel()
 	d := openScratchMigratedDB(t, "auto_scope_reason")
 	as := d.Assets()
 
@@ -337,6 +342,7 @@ func TestAddAutoScopeWithReason(t *testing.T) {
 // row keeps its recorded first-writer reason and falls back to the cidr row's
 // reason only when the auto row's reason is empty.
 func TestAddAutoScopeWithReasonPreservesReasonOnLegacyCIDRMerge(t *testing.T) {
+	t.Parallel()
 	d := openScratchMigratedDB(t, "auto_scope_legacy_merge")
 	as := d.Assets()
 

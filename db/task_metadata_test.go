@@ -69,6 +69,7 @@ func TestTaskPinOrderingAndRename(t *testing.T) {
 }
 
 func TestTargetGateChangeRollsBackOnActivityError(t *testing.T) {
+	t.Parallel()
 	d := openScratchMigratedDB(t, "gate_activity")
 	task, err := d.CreateTaskWithOptions("gate audit", "goal", TaskCreateOptions{})
 	if err != nil {

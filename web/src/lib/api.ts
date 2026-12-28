@@ -150,8 +150,12 @@ export { ApiError, ForbiddenError } from "@/lib/api-fetch";
 
 export const TARGET_GATE_POSTURE_REFRESH_EVENT = "artex:target-gate-posture-refresh";
 
+function isTaskCreation(method: string | undefined, path: string): boolean {
+  return method === "POST" && (path === "/tasks" || path === "/tasks-heavy");
+}
+
 function changesTargetGatePosture(method: string | undefined, path: string): boolean {
-  if (method === "POST" && path === "/tasks") return true;
+  if (isTaskCreation(method, path)) return true;
   if (method === "PATCH" && /^\/tasks\/[^/]+$/.test(path)) return true;
   if (method === "DELETE" && /^\/tasks\/[^/]+$/.test(path)) return true;
   if (method === "PATCH" && /^\/tasks\/[^/]+\/goals\/[^/]+$/.test(path)) return true;
@@ -189,7 +193,13 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
     window.dispatchEvent(new Event(TARGET_GATE_POSTURE_REFRESH_EVENT));
   }
   if (r.status === 204) return undefined as T;
-  return r.json();
+  try {
+    return await r.json();
+  } catch (error) {
+    // A task may already exist. Let createTask handle an unreadable 2xx like a 204.
+    if (isTaskCreation(init?.method, path)) return undefined as T;
+    throw error;
+  }
 }
 
 // sseUrl builds a URL for Server-Sent Events streams.
@@ -393,6 +403,8 @@ export type TaskJepaView = {
 
 type ProfileReload = { active_profile_reload?: "applied" | "inactive" | "failed" };
 
+export class UnconfirmedTaskCreationError extends Error {}
+
 export const api = {
   previewLLMPolicy: (input: LLMPolicyInput) => post<LLMCachePolicy>("/llm/policy", input),
   // Backend application version (injected via ldflags at release, default "dev").
@@ -443,7 +455,7 @@ export const api = {
   searchTaskGoals: (query: string, signal?: AbortSignal) =>
     http<{ ids: string[] | null }>(`/tasks/search?q=${encodeURIComponent(query)}`, { signal }).then((r) => arr(r.ids)),
   task: (id: string) => get<Task>(`/tasks/${encodeURIComponent(id)}`),
-  createTask: (input: {
+  createTask: async (input: {
     name?: string;
     categoryId?: number;
     description: string;
@@ -457,13 +469,16 @@ export const api = {
     planHeartbeatSeconds?: number;
     coverageEnabled?: boolean;
     taskMode?: "goal" | "coverage" | "ctf";
+    workerMemoryProfile?: "standard" | "heavy";
     coverageProfile?: CoverageProfile;
     interceptRules?: AssetInterceptRuleInput[];
     credentials?: TaskCredentialInput[];
     targetGate?: boolean; // omitted = backend default (on for scoped tasks); false = explicit opt-out
     turbo?: boolean; // omitted = off
-  }) =>
-    post<Task>("/tasks", {
+  }) => {
+    // A pre-profile panel would silently ignore an extra field on POST /tasks.
+    const heavy = input.workerMemoryProfile === "heavy";
+    const task = await post<Task>(heavy ? "/tasks-heavy" : "/tasks", {
       name: input.name ?? "",
       category_id: input.categoryId ?? null,
       description: input.description,
@@ -477,12 +492,29 @@ export const api = {
       plan_heartbeat_seconds: input.planHeartbeatSeconds ?? 0, // 0 = the backend normalizes to the default 600 (10min)
       coverage_enabled: input.coverageEnabled ?? true, // on by default; false disables the asset coverage feature
       task_mode: input.taskMode, // undefined is dropped by JSON.stringify: backend defaults to "goal"
+      worker_memory_profile: heavy ? "heavy" : undefined,
       coverage_profile: input.taskMode === "coverage" ? input.coverageProfile : undefined,
       intercept_rules: input.interceptRules ?? [], // task-level asset interception rules
       credentials: input.credentials ?? [], // test accounts declared at creation; an empty password = the agent generates and records it (#3)
       target_gate: input.targetGate, // undefined is dropped by JSON.stringify: the backend then defaults it on for scoped tasks
       turbo: input.turbo, // undefined is dropped by JSON.stringify, so an untouched form sends the same payload as before
-    }),
+    });
+    const profile = task?.worker_memory_profile;
+    const confirmed = heavy ? profile === "heavy" : profile === undefined || profile === "standard";
+    if (typeof task?.id !== "string" || !task.id.trim() || !confirmed) {
+      throw new UnconfirmedTaskCreationError(
+        heavy
+          ? t("The server did not confirm the heavy profile. Check the task list before retrying.")
+          : t("Task creation could not be confirmed. Check the task list before retrying."),
+      );
+    }
+    return task;
+  },
+  workerMemoryProfiles: (signal?: AbortSignal) =>
+    http<{ standard_mib?: number; heavy_mib?: number; heavy_available?: boolean; sandbox_required?: boolean }>(
+      "/sandbox/worker-memory-profiles",
+      { signal },
+    ),
   taskCategories: () => get<{ categories: TaskCategory[] }>("/task-categories").then((r) => arr(r.categories)),
   updateTask: (id: string, input: { name?: string; pinned?: boolean }) => patch<Task>(`/tasks/${id}`, input),
   setTaskTargetGate: (id: string, targetGate: boolean) => patch<Task>(`/tasks/${id}`, { target_gate: targetGate }),

@@ -418,8 +418,64 @@ their previous limits, even after a runner restart. A replacement worker for
 the same task uses the current setting.
 
 Kubernetes uses `ARTEX_KUBE_WORKER_MEMORY_LIMIT` (default `2Gi`). The Docker
-egress proxy keeps its 256 MiB limit, and [MCP containers](MCP-CONTAINERS.md)
-use the `memory_mib` value from their own profiles.
+egress proxy keeps its 256 MiB limit. [MCP containers](MCP-CONTAINERS.md#memory-limits-and-admission)
+use their own `memory_mib` or optional `heavy_memory_mib` limit. The runner can
+budget their combined limits with `ARTEX_MCP_MEMORY_BUDGET_MIB`.
+
+### Worker memory profiles
+
+Docker runners accept an optional `ARTEX_WORKER_HEAVY_MEMORY_MIB` limit.
+Leave it empty to disable heavy workers. Set it above the standard limit
+and at most 32768 MiB, for example `6144` for 6 GiB. An invalid heavy limit
+prevents runner startup. Authenticated `GET /v1/health` reports the configured
+limits for new workers in `worker_memory_profiles`.
+
+On Kubernetes, configure the [worker limit and scheduling request](../deploy/helm/artex/README.md#optional-heavy-workers)
+in Helm so the runner and admission policy agree.
+
+Standard commands keep using `POST /v1/tasks/{id}/exec` without a profile.
+Clients requesting a heavy worker must send `"worker_memory_profile":"heavy"`
+to `POST /v1/tasks/{id}/exec-heavy`. Older runners lack this route, so they
+cannot silently run the command with a standard limit. A client that omits
+the profile continues to use standard workers.
+
+Existing workers keep their limits across runner restarts. Workers without
+an `artex.worker_memory_profile` label count as standard. The runner rejects
+a profile mismatch on reuse. These limits apply per worker. Leave host
+memory for concurrent workers, proxies and other services.
+
+### Heavy task scheduling
+
+Choose `worker_memory_profile` when creating a task. The choice stays with the
+task across restarts and archive restores. Existing tasks and older archives
+default to `standard`.
+
+The panel reports availability at `GET /api/sandbox/worker-memory-profiles`.
+Use `POST /api/tasks-heavy` with `"worker_memory_profile":"heavy"` so that an
+older panel cannot silently create a standard task. Standard clients keep
+using `POST /api/tasks`. The panel refuses heavy task creation when the
+runner lacks support. Heavy tasks require `ARTEX_SANDBOX=required`, including
+for chat. Both profiles have the same tools.
+
+Set `ARTEX_HEAVY_TASK_CONCURRENCY` on the panel to limit concurrent heavy
+tasks (default 0 disables this extra limit). Standard tasks can still start
+when all heavy slots are occupied. A runner outage preserves queue positions.
+A paused or completed heavy task can borrow a free slot for one chat turn
+without restarting the planner. With the heavy limit enabled, if the task
+remains stopped after an LLM turn, the panel waits for the runner to confirm
+cleanup of background processes before releasing the slot.
+
+The panel queues tasks before execution. With a limit of one, pausing the
+running task lets the next heavy task start after the runner confirms
+cleanup. On restart the panel stops excess heavy workers and checks for
+commands still running on completed heavy tasks before admitting successors.
+If the runner cannot confirm a stop or the worker's absence, the task keeps
+its slot. The scheduler retries one remote stop per pass for paused tasks,
+completed tasks and automatic queue transitions. Retry Pause manually if the pause
+could not be saved. The worker container can stay alive and retain memory
+between commands. The cap does not reserve host RAM.
+Size it for the observed peaks of concurrent tasks, idle workers, proxies
+and other services, with headroom for the host.
 
 ### Traffic capture of worker commands
 
@@ -503,6 +559,46 @@ proxy NetworkPolicies only for TCP `8788` (proxy to panel) and TCP `3129` (panel
 leg), and mounts the task's capture CA directory (`egress-audit/_capture-ca/<id>`) read-only at
 `/etc/artex-capture` in worker pods. Without `ARTEX_CAPTURE_UPSTREAM`, the Kubernetes backend keeps
 proxies unchained and adds no capture NetworkPolicy rules or CA mount.
+
+### Docker memory observation
+
+Set `ARTEX_DOCKER_MEMORY_OBSERVE=true` on the Docker runner to include a
+`memory` object in authenticated `GET /v1/health` responses when the engine
+is reachable. The default is off. The setting leaves worker limits and
+scheduling unchanged.
+
+```json
+{
+  "memory": {
+    "inventory_ready": true,
+    "configured_limit_mib": 5376,
+    "running_limit_mib": 4352,
+    "unknown_components": 0,
+    "inventory_age_seconds": 2
+  }
+}
+```
+
+The runner lists containers labeled `artex.managed_by=artex-runner` and
+reads their configured `HostConfig.Memory` limits. It rounds each limit
+up to MiB. The configured total includes stopped and leftover containers.
+The running total includes only those with `State.Running=true`. Neither
+value measures actual or peak memory consumption.
+
+One background loop uses a four-second ticker and a ten-second timeout per
+pass. Passes never overlap. If a pass runs past a tick, the next pass can
+start immediately. Health reads the cached result without waiting for the
+inventory. Age starts when collection begins.
+
+Use the totals only when `inventory_ready=true`. An initial, incomplete or
+expired sample (at least five seconds old) reports `inventory_ready=false`.
+A pass taking more than one second can leave a gap in readiness before
+the next result arrives. If every pass takes at least five seconds, even
+successful samples are stale on arrival. Missing or unlimited limits, a
+missing running state, ambiguous identities and failed inspections count
+as unknown components. A failed list leaves the count unknown even when
+`unknown_components` is zero. The error category excludes daemon output
+and remains visible until the next sample replaces it.
 
 ### Upstream proxy for task egress
 

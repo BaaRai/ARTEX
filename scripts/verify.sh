@@ -190,17 +190,8 @@ if want_web; then
     run_step "(cd web && ${command% })" in_web "$@"
   }
 
-  list_web_suites() {
-    suites=$(node -p 'Object.keys(require("./web/package.json").scripts)
-      .filter(k => k.startsWith("test:")).join("\n")') || return "$?"
-    if [ -z "$suites" ]; then
-      echo "No test:* scripts found in web/package.json" >&2
-      return 1
-    fi
-  }
-
   check_web() {
-    local suites suite before=${#FAILED_STEPS[@]}
+    local before=${#FAILED_STEPS[@]}
     if [ ! -d web/node_modules ] || [ web/package-lock.json -nt web/node_modules ]; then
       web_step npm ci
       if [ "${#FAILED_STEPS[@]}" -gt "$before" ]; then
@@ -212,11 +203,10 @@ if want_web; then
       web_step npx biome ci .
     fi
     web_step npx tsc --noEmit
-    run_step "read web/package.json test scripts" list_web_suites
-    if [ -n "$suites" ]; then
-      while IFS= read -r suite; do
-        web_step npm run "$suite"
-      done <<< "$suites"
+    if [ "$KEEP_GOING" -eq 1 ]; then
+      web_step node scripts/run-tests.mjs --keep-going
+    else
+      web_step node scripts/run-tests.mjs
     fi
     if [ "$FULL" -eq 1 ]; then
       web_step npm run build:static

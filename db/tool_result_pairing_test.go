@@ -6,6 +6,7 @@ import "testing"
 // restart at call_0 in every conversation. A call must pair with its own result,
 // not with every result that reuses the id.
 func TestToolResultPairingWithReusedToolUseIDs(t *testing.T) {
+	t.Parallel()
 	d := openScratchMigratedDB(t, "tool_pairing")
 
 	// Two tasks, and two workers inside the first, all using the id call_0.
@@ -73,6 +74,7 @@ func TestToolResultPairingWithReusedToolUseIDs(t *testing.T) {
 // A call whose write failed is replayed from activity_outbox after its result
 // was stored. The pair still belongs together, also when the id is used again.
 func TestToolResultPairingAfterOutboxReplay(t *testing.T) {
+	t.Parallel()
 	d := openScratchMigratedDB(t, "tool_pairing_replay")
 	task, err := d.CreateTask("replay", "goal", nil, 0, 0)
 	if err != nil {
