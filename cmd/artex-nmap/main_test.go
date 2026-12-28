@@ -520,8 +520,8 @@ func TestParseArgsRejectsNonFiniteMaxRate(t *testing.T) {
 
 // refuseUpTo is a SOCKS5 proxy that answers "connection refused" for ports up to
 // last and never answers for the ports above it, like a proxy that waits for a
-// host that drops packets.
-func refuseUpTo(t *testing.T, last int) func(string) string {
+// host that drops packets. It calls waiting for each request it leaves unanswered.
+func refuseUpTo(t *testing.T, last int, waiting func()) func(string) string {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -548,6 +548,7 @@ func refuseUpTo(t *testing.T, last int) func(string) string {
 					_, _ = c.Write([]byte{0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 					return
 				}
+				waiting()
 				_, _ = io.Copy(io.Discard, c) // until the scan gives up
 			}()
 		}
@@ -563,7 +564,7 @@ func TestTaskProxyScanNamesPortsCutOffByTheTimeLimit(t *testing.T) {
 	old := scanBudget
 	scanBudget = 2 * time.Second
 	t.Cleanup(func() { scanBudget = old })
-	env := refuseUpTo(t, 4)
+	env := refuseUpTo(t, 4, func() {})
 
 	const rest = "5-30,40,50-60"
 	// -T2 probes one port at a time, so the scan stops at port 5.
@@ -602,11 +603,14 @@ func TestTaskProxyScanReportsWhenItIsStopped(t *testing.T) {
 	// connection too, and end the waiting probe in that way.
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	start := time.Now()
-	time.AfterFunc(2*time.Second, cancel)
-	_, out, errOut := scanWithContext(ctx, refuseUpTo(t, 4), "-sT", "-Pn", "-n", "-T2", "-p", "1-30", "203.0.113.10")
-	if took := time.Since(start); took > 4*time.Second {
-		t.Fatalf("the scan went on for %v after it was stopped", took-2*time.Second)
+	var stopped time.Time
+	env := refuseUpTo(t, 4, func() { stopped = time.Now(); cancel() })
+	_, out, errOut := scanWithContext(ctx, env, "-sT", "-Pn", "-n", "-T2", "-p", "1-30", "203.0.113.10")
+	if ctx.Err() == nil {
+		t.Fatalf("no probe waited for the proxy:\n%s\n%s", out, errOut)
+	}
+	if took := time.Since(stopped); took > 4*time.Second {
+		t.Fatalf("the scan went on for %v after it was stopped", took)
 	}
 	if !strings.Contains(out, "was stopped from outside") || !strings.Contains(out, "-p 5-30\n") || !strings.Contains(out, "refused 4 scanned port(s)") {
 		t.Fatalf("the report of a stopped scan is incomplete:\n%s\n%s", out, errOut)
@@ -616,7 +620,7 @@ func TestTaskProxyScanReportsWhenItIsStopped(t *testing.T) {
 // Without a cut-off the report stays as it was.
 func TestTaskProxyScanCompleteRunHasNoUnscannedPorts(t *testing.T) {
 	useServices(t)
-	code, out, errOut := scanWith(refuseUpTo(t, 100), "-sT", "-Pn", "-n", "-p", "1-60", "203.0.113.10")
+	code, out, errOut := scanWith(refuseUpTo(t, 100, func() {}), "-sT", "-Pn", "-n", "-p", "1-60", "203.0.113.10")
 	if code != 0 || strings.Contains(out, "NOT SCANNED") || !strings.Contains(out, "Scan done: 1 address(es)") {
 		t.Fatalf("exit %d\n%s\n%s", code, out, errOut)
 	}
