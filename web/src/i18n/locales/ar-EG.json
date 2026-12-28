@@ -3087,5 +3087,6 @@
   "Reapply": "إعادة التطبيق",
   "{label} is no longer the active entry, so nothing was changed. Activate it if you want to switch to it.": "لم يعد {label} الإدخال النشط، لذلك لم يتغير شيء. استخدم «تنشيط» إن أردت التبديل إليه.",
   "That is the placeholder for a hidden saved value, not a proxy address.": "هذا عنصر نائب لقيمة محفوظة مخفية، وليس عنوان بروكسي.",
-  "A proxy is saved (hidden). Type a new address to replace it, or Clear for a direct connection.": "تم حفظ بروكسي (مخفي). اكتب عنوانًا جديدًا لاستبداله، أو «مسح» للاتصال المباشر."
+  "A proxy is saved (hidden). Type a new address to replace it, or Clear for a direct connection.": "تم حفظ بروكسي (مخفي). اكتب عنوانًا جديدًا لاستبداله، أو «مسح» للاتصال المباشر.",
+  "Sandbox mode is required, and the runner does not have <code>ARTEX_EGRESS_UPSTREAM_PROXY</code> configured. Sandboxed workers ignore the Global proxy setting and need that runner variable to route through an upstream proxy.": "وضع البيئة المعزولة مطلوب، ولم يتم ضبط <code>ARTEX_EGRESS_UPSTREAM_PROXY</code> على المُنفِّذ (runner). يتجاهل العمال داخل البيئة المعزولة إعداد «بروكسي عالمي»، ويحتاجون إلى متغيّر المُنفِّذ هذا لتمرير اتصالاتهم عبر بروكسي علوي."
 }
