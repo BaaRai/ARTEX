@@ -41,11 +41,14 @@ const (
 	// AnnotationCaptureCA marks a worker pod created with the read-only
 	// capture CA mount at WorkerCaptureDir, so an adopted worker created
 	// without it is replaced when traffic capture turns on.
-	AnnotationCaptureCA = "artex.capture_ca"
-	kubeSATokenPath     = "/var/run/secrets/kubernetes.io/serviceaccount/token"
-	kubeSACAPath        = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
-	kubeSANSPath        = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
-	kubeDefaultTimeout  = 2 * time.Minute
+	AnnotationCaptureCA       = "artex.capture_ca"
+	kubeSATokenPath           = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+	kubeSACAPath              = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
+	kubeSANSPath              = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
+	kubeDefaultTimeout        = 2 * time.Minute
+	kubePodReadyPollInterval  = 500 * time.Millisecond
+	kubePodDeletePollInterval = 300 * time.Millisecond
+	kubeNetProbePollInterval  = 500 * time.Millisecond
 )
 
 // KubeConfig configures the KubernetesBackend for artex-runner.
@@ -184,6 +187,17 @@ type KubernetesBackend struct {
 	never []netip.Prefix
 	// capturePort is the parsed TCP port of cfg.CaptureUpstream (0 when unset).
 	capturePort int
+	// Optional poll interval overrides for unit tests (0 uses production defaults).
+	podReadyPoll  time.Duration
+	podDeletePoll time.Duration
+	netProbePoll  time.Duration
+}
+
+func kubePollInterval(override, fallback time.Duration) time.Duration {
+	if override > 0 {
+		return override
+	}
+	return fallback
 }
 
 // DefaultProxyDeniedCIDRs mirrors the proxy's default-denied IPv4 prefixes that a
@@ -1184,7 +1198,7 @@ func (b *KubernetesBackend) waitPodReady(ctx context.Context, name string) error
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("pod %s not ready after %s: %w", name, b.cfg.PodReadyTimeout, ctx.Err())
-		case <-time.After(500 * time.Millisecond):
+		case <-time.After(kubePollInterval(b.podReadyPoll, kubePodReadyPollInterval)):
 		}
 	}
 }
@@ -1229,7 +1243,7 @@ func (b *KubernetesBackend) deletePodAndWait(ctx context.Context, name, uid stri
 		select {
 		case <-wctx.Done():
 			return true, fmt.Errorf("pod %s still present after delete: %w", name, wctx.Err())
-		case <-time.After(300 * time.Millisecond):
+		case <-time.After(kubePollInterval(b.podDeletePoll, kubePodDeletePollInterval)):
 		}
 	}
 }
@@ -1540,7 +1554,7 @@ esac; done; echo ` + kubeProbeBlocked
 			case <-ctx.Done():
 				log.Printf("[runner] %s", last)
 				return fmt.Errorf("network path %s not in effect after %s (network policy not applied?)", p.what, b.cfg.PodReadyTimeout)
-			case <-time.After(500 * time.Millisecond):
+			case <-time.After(kubePollInterval(b.netProbePoll, kubeNetProbePollInterval)):
 			}
 		}
 	}
