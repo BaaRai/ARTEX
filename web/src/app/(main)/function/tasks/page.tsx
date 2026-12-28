@@ -360,6 +360,7 @@ export default function TasksPage() {
   });
   const tasks = tasksQuery.data ?? NO_TASKS;
   const tasksFailed = tasksQuery.isError && !tasksQuery.data;
+  const tasksSeen = useReadState(queryKeys.tasks(companyId), { silent: true }).seen;
   const categoriesQuery = useQuery({ queryKey: queryKeys.taskCategories(), queryFn: api.taskCategories });
   const categories = categoriesQuery.data ?? NO_CATEGORIES;
   const categoriesError = categoriesQuery.isError && (
@@ -428,7 +429,8 @@ export default function TasksPage() {
     setSearchRetry((n) => n + 1);
   }, [tasksQuery.dataUpdatedAt]);
   const rowsStale = !isCurrentSearch(search, query, excerpts);
-  const selectionLocked = rowsStale || search.error !== undefined;
+  const rowsUnread = rowsStale || !tasksSeen;
+  const selectionLocked = rowsUnread || search.error !== undefined;
   let searchNote = "";
   if (rowsStale) searchNote = t("Searching…");
   else if (search.error !== undefined) searchNote = t("Search failed: {error}. Trying again…", { error: search.error });
@@ -952,7 +954,7 @@ export default function TasksPage() {
                     readError={categoriesError}
                     count={selectedTasks.length}
                     moving={movingCategory}
-                    disabled={selectionLocked}
+                    disabled={selectionLocked || !categoriesFresh}
                     onMove={moveSelectedTasksCategory}
                   />
                   <BulkDeleteTasksDialog
@@ -965,6 +967,7 @@ export default function TasksPage() {
               <ConcurrencySettingsDialog />
               <CategoryManagementSheet
                 categories={categories}
+                ready={categoriesFresh}
                 readError={categoriesError}
                 tasks={tasks}
                 onChanged={refreshCategoriesAndTasks}
@@ -1067,7 +1070,7 @@ export default function TasksPage() {
                         onRename={renameTask}
                         onTogglePinned={toggleTaskPinned}
                         onArchive={queueTaskArchive}
-                        stale={rowsStale}
+                        stale={rowsUnread}
                         selected={selectedIds.has(task.id)}
                         selectionLocked={selectionLocked}
                         onSelectedChange={toggleSelected}
@@ -2020,6 +2023,8 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
     ) ?? 0;
   const loading = archivesQuery.isPending;
   const archivesFailed = archivesQuery.isError && !archivesQuery.data;
+  const archivesSeen = useReadState(queryKeys.taskArchives(archivesInput), { silent: true }).seen;
+  const archivesUnread = !archivesSeen || archivesQuery.isPlaceholderData;
 
   React.useEffect(() => {
     if (!archivesQuery.dataUpdatedAt) return;
@@ -2039,12 +2044,12 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
   }, [archivesQuery.dataUpdatedAt, onChanged]);
 
   const selectable = React.useMemo(
-    () => archives.filter((archive) => !ARCHIVE_PROCESSING_STATES.has(archive.state)),
-    [archives],
+    () => (archivesUnread ? [] : archives.filter((archive) => !ARCHIVE_PROCESSING_STATES.has(archive.state))),
+    [archives, archivesUnread],
   );
   const selectedArchives = React.useMemo(
-    () => archives.filter((archive) => selected.has(archive.id)),
-    [archives, selected],
+    () => (archivesUnread ? [] : archives.filter((archive) => selected.has(archive.id))),
+    [archives, archivesUnread, selected],
   );
   const restorable = selectedArchives.filter(
     (archive) => archive.state === "ready" || archive.state === "restore_failed",
@@ -2222,14 +2227,14 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
             <TableBody>
               {archives.map((archive) => {
                 const processing = ARCHIVE_PROCESSING_STATES.has(archive.state);
-                const canRestore = archive.state === "ready" || archive.state === "restore_failed";
-                const canDelete = archive.state === "ready" || archive.state === "delete_failed";
+                const canRestore = !archivesUnread && (archive.state === "ready" || archive.state === "restore_failed");
+                const canDelete = !archivesUnread && (archive.state === "ready" || archive.state === "delete_failed");
                 return (
                   <TableRow key={archive.id} data-state={selected.has(archive.id) ? "selected" : undefined}>
                     <TableCell>
                       <Checkbox
                         checked={selected.has(archive.id)}
-                        disabled={processing}
+                        disabled={processing || archivesUnread}
                         onCheckedChange={(checked) =>
                           dispatch({ type: "archiveSelectionToggled", id: archive.id, checked: checked === true })
                         }
@@ -2311,7 +2316,7 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
                         >
                           <EyeIcon />
                         </Button>
-                        {ARCHIVE_FAILED_STATES.has(archive.state) && (
+                        {!archivesUnread && ARCHIVE_FAILED_STATES.has(archive.state) && (
                           <Button
                             size="icon"
                             variant="ghost"
@@ -3155,12 +3160,14 @@ function CategoryTaskDragPreview({ task }: { task: Task }) {
 
 function CategoryManagementSheet({
   categories,
+  ready,
   readError,
   tasks,
   onChanged,
   onTaskMoved,
 }: {
   categories: TaskCategory[];
+  ready: boolean;
   readError: React.ReactNode;
   tasks: Task[];
   onChanged: () => void;
@@ -3274,17 +3281,17 @@ function CategoryManagementSheet({
 
   function saveCategory() {
     const name = draftName.trim();
-    if (!name || saving || selectedView === "uncategorized") return;
+    if (!ready || !name || saving || selectedView === "uncategorized") return;
     saveMutation.mutate({ view: selectedView, name });
   }
 
   function deleteCategory() {
-    if (!selectedCategory || deleting) return;
+    if (!ready || !selectedCategory || deleting) return;
     deleteMutation.mutate(selectedCategory.id);
   }
 
   function moveTask(task: Task, destination: string) {
-    if (movingTaskID) return;
+    if (!ready || movingTaskID) return;
     const category =
       destination === "uncategorized" ? null : (categories.find((item) => item.id === Number(destination)) ?? null);
     if (destination !== "uncategorized" && !category) {
@@ -3360,7 +3367,7 @@ function CategoryManagementSheet({
                       name={t("Uncategorized")}
                       count={uncategorizedCount}
                       selected={selectedView === "uncategorized"}
-                      disabled={movingTaskID != null}
+                      disabled={!ready || movingTaskID != null}
                       onSelect={() => dispatch({ type: "viewSelected", view: "uncategorized", draftName: "" })}
                     />
                     {categories.map((category) => (
@@ -3370,7 +3377,7 @@ function CategoryManagementSheet({
                         name={category.name}
                         count={category.task_count}
                         selected={selectedView === category.id}
-                        disabled={movingTaskID != null}
+                        disabled={!ready || movingTaskID != null}
                         onSelect={() => dispatch({ type: "viewSelected", view: category.id, draftName: category.name })}
                       />
                     ))}
@@ -3437,7 +3444,7 @@ function CategoryManagementSheet({
                               key={task.id}
                               task={task}
                               moving={movingTaskID === task.id}
-                              disabled={movingTaskID != null}
+                              disabled={!ready || movingTaskID != null}
                             />
                           ))}
                         </ItemGroup>
@@ -3455,7 +3462,7 @@ function CategoryManagementSheet({
                 type="button"
                 variant="destructive"
                 className="sm:me-auto"
-                disabled={saving || deleting}
+                disabled={!ready || saving || deleting}
                 onClick={() => dispatch({ type: "deleteDialogOpenChanged", open: true })}
               >
                 <Trash2Icon data-icon="inline-start" />
@@ -3466,7 +3473,7 @@ function CategoryManagementSheet({
               {t("Close")}
             </Button>
             {selectedView !== "uncategorized" && (
-              <Button type="button" disabled={!draftName.trim() || saving || deleting} onClick={saveCategory}>
+              <Button type="button" disabled={!ready || !draftName.trim() || saving || deleting} onClick={saveCategory}>
                 {saving ? <Spinner data-icon="inline-start" /> : <SaveIcon data-icon="inline-start" />}
                 {saveLabel}
               </Button>
