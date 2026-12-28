@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/norma/hook"
 )
@@ -463,6 +464,23 @@ func (g *Guard) postToolUse(ctx context.Context, ev hook.Event) hook.Result {
 	if !ev.IsError {
 		intercept.RecordStatefulReadOnly(ctx, ev.ToolName, ev.Input, "", "")
 	}
+
+	// --- Injection detection (Issue #124) ---
+	// Scan every tool result at the untrusted-output boundary.
+	if signals := agent.ScanForInjection(ev.Result, "tool_result", ev.ToolName); len(signals) > 0 {
+		top := agent.HighestSeverityClass(signals)
+		for _, sig := range signals {
+			g.record(ev.ToolName, "injection_signal",
+				fmt.Sprintf("class=%s pattern=%s snippet=%q", sig.Class, sig.Pattern, sig.Snippet),
+				"")
+		}
+		// Log highest-severity class for attribution.
+		g.mu.Lock()
+		g.attrib["injection_"+string(top)]++
+		g.mu.Unlock()
+	}
+
+	// --- Bash failure attribution (Observer / G5) ---
 	if ev.ToolName != "Bash" {
 		return hook.Result{}
 	}
