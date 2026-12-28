@@ -11,6 +11,15 @@ import (
 	"mvdan.cc/sh/v3/syntax"
 )
 
+// unwrapSimpleCommand resolves the first reading of a shell command line
+// through the shared wrapper unwrapper, which knows the option tables of env,
+// timeout, sudo, nice, stdbuf and the other command wrappers used to launch an
+// HTTP client.
+func unwrapSimpleCommand(words []callWord) (string, []callWord) {
+	cmd, _, _ := unwrapWrapperWords(words)
+	return cmd.prog, cmd.rest
+}
+
 // networkRuleKind is how a built-in HTTP deny rule is evaluated. The rules
 // below used to run their raw-text regex on the whole tool input, so a verb or
 // path that merely appeared in a request body, a written file or an unrelated
@@ -61,8 +70,70 @@ func (m *matchState) networkArguments() *networkArguments {
 	if !m.netReady {
 		m.netReady = true
 		m.net = collectNetworkArguments(m.toolName, m.input)
+		if m.toolName == "Bash" {
+			// Bash expands braces before it executes a command (c{url,} -X
+			// DELETE ...). Read those expanded argv views too, so a client
+			// formed by expansion still declares its own method and URL.
+			cmds, _ := m.shellASTs()
+			for _, sc := range cmds {
+				if sc.file == nil {
+					continue
+				}
+				methods, urls := braceExpandedShellNetworkArguments(sc.file)
+				for _, method := range methods {
+					if !slices.Contains(m.net.methods, method) {
+						m.net.methods = append(m.net.methods, method)
+					}
+				}
+				for _, u := range urls {
+					if !slices.Contains(m.net.urls, u) {
+						m.net.urls = append(m.net.urls, u)
+					}
+				}
+			}
+		}
 	}
 	return &m.net
+}
+
+// braceExpandedShellNetworkArguments reads the declared network arguments of
+// brace-expanded commands in f. Only words with braces are rendered quote-free
+// and single-quoted as separate argv words; all other words keep their original
+// syntax, so a quoted header value such as -H 'X-Note: -X DELETE' stays one
+// argument and never turns into a method flag.
+func braceExpandedShellNetworkArguments(f *syntax.File) ([]httpMethodUse, []string) {
+	printer := syntax.NewPrinter()
+	var methods []httpMethodUse
+	var urls []string
+	syntax.Walk(f, func(n syntax.Node) bool {
+		call, ok := n.(*syntax.CallExpr)
+		if !ok || len(call.Args) == 0 {
+			return true
+		}
+		var parts []string
+		anyBrace := false
+		for _, w := range call.Args {
+			expanded, hadBrace := expandWordQuoteFree(w, printer)
+			if !hadBrace {
+				var buf strings.Builder
+				if printer.Print(&buf, w) == nil {
+					parts = append(parts, buf.String())
+				}
+				continue
+			}
+			anyBrace = true
+			for _, ew := range expanded {
+				parts = append(parts, "'"+strings.ReplaceAll(ew, "'", `'\''`)+"'")
+			}
+		}
+		if anyBrace {
+			m, u := shellNetworkArguments(strings.Join(parts, " "), 0)
+			methods = append(methods, m...)
+			urls = append(urls, u...)
+		}
+		return true
+	})
+	return methods, urls
 }
 
 // collectNetworkArguments extracts the URLs and HTTP methods a call declares.

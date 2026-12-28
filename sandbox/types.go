@@ -30,6 +30,9 @@ const (
 	// degrades with a warning where the kernel or runtime cannot enforce it),
 	// "required" (fails such an exec closed) or "off". See docs/SANDBOX.md.
 	EnvLandlockMode = "ARTEX_LANDLOCK"
+	// EnvAllowUnisolatedPodmanBridge explicitly opts in to creating or reusing
+	// Podman task bridges without Docker Engine 28+ isolated gateway options.
+	EnvAllowUnisolatedPodmanBridge = "ARTEX_ALLOW_UNISOLATED_PODMAN_BRIDGE"
 
 	// Docker worker memory limits, in MiB.
 	EnvWorkerMemoryMiB     = "ARTEX_WORKER_MEMORY_MIB"
@@ -73,6 +76,10 @@ const (
 	// CaptureMarkerUser is the Proxy-Authorization user the egress proxy sends
 	// to the recording proxy; the password is "<direct leg port>:<token>[:<task id>[:<call token>]]".
 	CaptureMarkerUser = "artex-capture"
+	// HostOverrideUser is the Proxy-Authorization user the recording proxy sends
+	// to the direct leg with a plain-HTTP request whose Host is not the host of
+	// its URL (traffic.HostOverrideUser). The password is that Host.
+	HostOverrideUser = "artex-host"
 	// CallTokenUser is the Proxy-Authorization user injected into per-exec
 	// worker HTTP(S)_PROXY URLs so the egress proxy can forward a per-Bash-call
 	// attribution token to the recording proxy.
@@ -314,6 +321,18 @@ type HealthResponse struct {
 	// LandlockPaths lists base grants including inherited policy rights.
 	// Neither this table nor the ABI probe confirms per-worker enforcement.
 	LandlockPaths []PolicyPath `json:"landlock_paths,omitempty"`
+	// EgressUpstreamProxyConfigured reports whether ARTEX_EGRESS_UPSTREAM_PROXY
+	// is configured on the runner without exposing the proxy URL or credentials.
+	EgressUpstreamProxyConfigured bool `json:"egress_upstream_proxy_configured,omitempty"`
+	// NeverCIDRs reports infrastructure hard-deny CIDRs known to this runner
+	// (common hard-deny list plus backend cluster/bridge subnets and gateways)
+	// so panel-side egress policies can enforce the same floor.
+	NeverCIDRs []string `json:"never_cidrs,omitempty"`
+	// NeverCIDRsUnavailable reports that this runner failed to discover
+	// infrastructure hard-deny CIDRs (for example, Docker network listing
+	// errored or timed out), distinguishing discovery failure from a
+	// successful empty NeverCIDRs list.
+	NeverCIDRsUnavailable bool `json:"never_cidrs_unavailable,omitempty"`
 }
 
 // PolicyPath is one row of the admin-visible filesystem manifest.
