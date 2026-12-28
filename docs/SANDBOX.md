@@ -415,6 +415,25 @@ Kubernetes uses `ARTEX_KUBE_WORKER_MEMORY_LIMIT` (default `2Gi`). The Docker
 egress proxy keeps its 256 MiB limit, and [MCP containers](MCP-CONTAINERS.md)
 use the `memory_mib` value from their own profiles.
 
+### Worker memory profiles
+
+Docker runners accept an optional `ARTEX_WORKER_HEAVY_MEMORY_MIB` limit.
+Leave it empty to disable heavy workers. Set it above the standard limit
+and at most 32768 MiB, for example `6144` for 6 GiB. An invalid heavy limit
+prevents runner startup. Authenticated `GET /v1/health` reports the configured
+limits for new workers in `worker_memory_profiles`.
+
+Standard commands keep using `POST /v1/tasks/{id}/exec` without a profile.
+Clients requesting a heavy worker must send `"worker_memory_profile":"heavy"`
+to `POST /v1/tasks/{id}/exec-heavy`. Older runners lack this route, so they
+cannot silently run the command with a standard limit. A client that omits
+the profile continues to use standard workers.
+
+Existing workers keep their limits across runner restarts. Workers without
+an `artex.worker_memory_profile` label count as standard. The runner rejects
+a profile mismatch on reuse. These limits apply per worker. Leave host
+memory for concurrent workers, proxies and other services.
+
 ### Traffic capture of worker commands
 
 With traffic capture on and `ARTEX_CAPTURE_UPSTREAM` set on the runner (the compose files set it to

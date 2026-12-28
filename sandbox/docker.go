@@ -67,6 +67,9 @@ type DockerConfig struct {
 	CaptureNet string
 	// WorkerMemoryMiB limits each new Docker worker. Zero uses the 2 GiB default.
 	WorkerMemoryMiB int64
+	// WorkerHeavyMemoryMiB is the opt-in heavy worker profile limit. Zero keeps
+	// heavy disabled. New heavy workers use this fixed administrator value.
+	WorkerHeavyMemoryMiB int64
 	// ADBAllowEndpoints are exact ip:port ADB platform endpoints passed to
 	// each task egress proxy (SOCKS5 CONNECT only) and the first one to the
 	// worker and MCP containers as ARTEX_ADB_ENDPOINT for the task-scoped ADB
@@ -104,6 +107,7 @@ type DockerConfig struct {
 type captureRequest struct {
 	on    bool
 	token string // ExecCapture.Token
+	caPEM string
 }
 
 // labelCaptureCA marks a worker created with the capture CA mount.
@@ -144,12 +148,13 @@ type taskContainers struct {
 	// workerModeKnown is false for a task tracked without a container of ours
 	// (only tests build that state directly), so the runner does not try to
 	// reconcile a worker it never created.
-	workerLandlock  string
-	workerModeKnown bool
-	proxyID         string
-	netName         string
-	scopeHash       string
-	proxyExtraHosts string
+	workerLandlock      string
+	workerModeKnown     bool
+	workerMemoryProfile WorkerMemoryProfile
+	proxyID             string
+	netName             string
+	scopeHash           string
+	proxyExtraHosts     string
 	// capture is the traffic capture state the last exec request asked for,
 	// when the runner has a capture upstream, and captureToken the capture
 	// token it carried; workerCapture says the worker has the capture CA
@@ -273,6 +278,44 @@ func (b *DockerBackend) workerMemoryBytes() int64 {
 		mib = DefaultWorkerMemoryMiB
 	}
 	return mib << 20
+}
+
+func (b *DockerBackend) validateWorkerMemoryProfile(profile WorkerMemoryProfile) (WorkerMemoryProfile, error) {
+	p, err := NormalizeWorkerMemoryProfile(string(profile))
+	if err != nil {
+		return "", err
+	}
+	if _, err := b.workerMemoryBytesForProfile(p); err != nil {
+		return "", err
+	}
+	return p, nil
+}
+
+func (b *DockerBackend) workerMemoryBytesForProfile(profile WorkerMemoryProfile) (int64, error) {
+	p, err := NormalizeWorkerMemoryProfile(string(profile))
+	if err != nil {
+		return 0, err
+	}
+	if p == WorkerMemoryProfileHeavy {
+		if b.cfg.WorkerHeavyMemoryMiB <= 0 {
+			return 0, fmt.Errorf("%w: heavy worker memory profile is not configured", ErrBadRequest)
+		}
+		return b.cfg.WorkerHeavyMemoryMiB << 20, nil
+	}
+	return b.workerMemoryBytes(), nil
+}
+
+// WorkerMemoryProfiles reports the configured standard and heavy memory limits.
+func (b *DockerBackend) WorkerMemoryProfiles() (standardMiB, heavyMiB int64) {
+	standard := b.cfg.WorkerMemoryMiB
+	if standard <= 0 {
+		standard = DefaultWorkerMemoryMiB
+	}
+	heavy := int64(0)
+	if b.cfg.WorkerHeavyMemoryMiB > 0 {
+		heavy = b.cfg.WorkerHeavyMemoryMiB
+	}
+	return standard, heavy
 }
 
 // NewDockerBackend creates a DockerBackend talking to cfg.SocketPath.
@@ -544,6 +587,16 @@ func (b *DockerBackend) Recover(ctx context.Context) (int, error) {
 			tc.workerRecovered = true
 			tc.workerLandlock = c.Labels[LabelLandlock]
 			tc.workerModeKnown = true
+			rawProfile := c.Labels[LabelWorkerMemoryProfile]
+			if rawProfile == "" {
+				tc.workerMemoryProfile = WorkerMemoryProfileStandard
+			} else if profile, err := NormalizeWorkerMemoryProfile(rawProfile); err == nil {
+				tc.workerMemoryProfile = profile
+			} else {
+				// Keep the unknown label so a request cannot silently reuse the
+				// container as standard; the profile conflict check rejects it.
+				tc.workerMemoryProfile = WorkerMemoryProfile(rawProfile)
+			}
 		case ComponentProxy:
 			// Its scope and never-list are not known here, and a runner update
 			// may have changed them: remove it. ensureTask starts a new one at
@@ -1721,6 +1774,10 @@ func (b *DockerBackend) ensureTaskCapture(ctx context.Context, taskID string, sc
 // ensureTaskCaptureAdmitted is ensureTaskCapture that also returns the
 // admission snapshot Exec rechecks before launching its command.
 func (b *DockerBackend) ensureTaskCaptureAdmitted(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, capture *captureRequest) (*taskContainers, taskAdmission, error) {
+	return b.ensureTaskCaptureAdmittedProfile(ctx, taskID, scopeDomains, scopeCIDRs, denyRules, capture, WorkerMemoryProfileStandard)
+}
+
+func (b *DockerBackend) ensureTaskCaptureAdmittedProfile(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, capture *captureRequest, profile WorkerMemoryProfile) (*taskContainers, taskAdmission, error) {
 	b.mu.Lock()
 	tc := b.tasks[taskID]
 	if tc == nil {
@@ -1729,7 +1786,7 @@ func (b *DockerBackend) ensureTaskCaptureAdmitted(ctx context.Context, taskID st
 	}
 	b.mu.Unlock()
 	var admitted taskAdmission
-	admittedTC, err := b.ensureTaskStateCaptureAdmitted(ctx, tc, scopeDomains, scopeCIDRs, denyRules, nil, capture, &admitted)
+	admittedTC, err := b.ensureTaskStateCaptureAdmitted(ctx, tc, scopeDomains, scopeCIDRs, denyRules, nil, capture, profile, &admitted)
 	return admittedTC, admitted, err
 }
 
@@ -1739,7 +1796,11 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 }
 
 func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, epoch *uint64, capture *captureRequest) (*taskContainers, error) {
-	return b.ensureTaskStateCaptureAdmitted(ctx, tc, scopeDomains, scopeCIDRs, denyRules, epoch, capture, nil)
+	return b.ensureTaskStateCaptureAdmitted(ctx, tc, scopeDomains, scopeCIDRs, denyRules, epoch, capture, WorkerMemoryProfileStandard, nil)
+}
+
+func (b *DockerBackend) ensureTaskStateCaptureProfile(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, epoch *uint64, capture *captureRequest, profile WorkerMemoryProfile) (*taskContainers, error) {
+	return b.ensureTaskStateCaptureAdmitted(ctx, tc, scopeDomains, scopeCIDRs, denyRules, epoch, capture, profile, nil)
 }
 
 func canonicalExtraHost(mapping string) string {
@@ -1795,7 +1856,12 @@ func workerKVMSpec(gid int) (devices []map[string]string, groups []string) {
 // through worker setup. When admitted is non-nil it fills the snapshot from
 // the final state before that hold is released, so no Kill can slip between
 // admission and the snapshot: a later Kill bumps the epoch past it.
-func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, epoch *uint64, capture *captureRequest, admitted *taskAdmission) (*taskContainers, error) {
+func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, epoch *uint64, capture *captureRequest, profile WorkerMemoryProfile, admitted *taskAdmission) (*taskContainers, error) {
+	normalized, err := b.validateWorkerMemoryProfile(profile)
+	if err != nil {
+		return nil, err
+	}
+	profile = normalized
 	tc.cleanupMu.Lock()
 	defer tc.cleanupMu.Unlock()
 	snapshot := func() (*taskContainers, error) {
@@ -1816,6 +1882,23 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 		return nil, fmt.Errorf("%w: task %s was stopped or deleted", ErrNotFound, tc.taskID)
 	}
 
+	if tc.workerID != "" {
+		existing := tc.workerMemoryProfile
+		if existing == "" {
+			existing = WorkerMemoryProfileStandard
+		}
+		if existing != profile {
+			return nil, fmt.Errorf("%w: task worker uses memory profile %q; requested %q", ErrBadRequest, existing, profile)
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if capture != nil && capture.on && b.cfg.CaptureUpstream != "" {
+		if err := b.writeCaptureCA(tc.taskID, capture.caPEM); err != nil {
+			return nil, fmt.Errorf("write capture CA: %w", err)
+		}
+	}
 	taskID := tc.taskID
 	netName := b.cfg.TaskNetPrefix + taskID
 	tc.netName = netName
@@ -1840,6 +1923,7 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 			return nil, err
 		}
 		tc.workerID = ""
+		tc.workerMemoryProfile = ""
 		tc.workerExtraHosts = ""
 		tc.workerRecovered = false
 	}
@@ -1854,6 +1938,7 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 			return nil, err
 		}
 		tc.workerID = ""
+		tc.workerMemoryProfile = ""
 		tc.workerExtraHosts = ""
 		tc.workerRecovered = false
 		tc.workerLandlock = ""
@@ -2039,6 +2124,10 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 
 	// Create worker container strictly matching CONTRACT.md §4.
 	if tc.workerID == "" {
+		workerMemoryBytes, memErr := b.workerMemoryBytesForProfile(profile)
+		if memErr != nil {
+			return nil, memErr
+		}
 		if err := b.removeContainer(ctx, workerName); err != nil {
 			log.Printf("[runner] remove stale worker %s before create: %v", workerName, err)
 		}
@@ -2072,17 +2161,18 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 			"WorkingDir": "/workspace",
 			"Env":        workerEnvList,
 			"Labels": map[string]string{
-				LabelTask:      taskID,
-				LabelComponent: ComponentWorker,
-				LabelManagedBy: ManagedByRunner,
-				LabelLandlock:  b.LandlockMode(),
+				LabelTask:                taskID,
+				LabelComponent:           ComponentWorker,
+				LabelManagedBy:           ManagedByRunner,
+				LabelLandlock:            b.LandlockMode(),
+				LabelWorkerMemoryProfile: string(profile),
 			},
 			"HostConfig": map[string]any{
 				"ReadonlyRootfs": true,
 				"CapDrop":        []string{"ALL"},
 				"SecurityOpt":    []string{"no-new-privileges:true"},
 				"PidsLimit":      int64(512),
-				"Memory":         b.workerMemoryBytes(),
+				"Memory":         workerMemoryBytes,
 				"NanoCpus":       int64(2_000_000_000),
 				// The pycache prefix mirrors absolute source paths. Only the subtrees for
 				// writable source directories are writable, so py_compile still works and
@@ -2144,6 +2234,7 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 		tc.workerRecovered = false
 		tc.workerLandlock = b.LandlockMode()
 		tc.workerModeKnown = true
+		tc.workerMemoryProfile = profile
 	}
 
 	return snapshot()
@@ -2193,6 +2284,7 @@ func (b *DockerBackend) ensureWorkerStarted(ctx context.Context, tc *taskContain
 			return err
 		}
 		tc.workerID = ""
+		tc.workerMemoryProfile = ""
 		tc.workerExtraHosts = ""
 		tc.workerRecovered = false
 		return nil
@@ -2202,6 +2294,7 @@ func (b *DockerBackend) ensureWorkerStarted(ctx context.Context, tc *taskContain
 			return errors.Join(startErr, removeErr)
 		}
 		tc.workerID = ""
+		tc.workerMemoryProfile = ""
 		tc.workerExtraHosts = ""
 		tc.workerRecovered = false
 	}
@@ -2211,22 +2304,21 @@ func (b *DockerBackend) ensureWorkerStarted(ctx context.Context, tc *taskContain
 // Exec runs req.Argv directly inside the task's worker container via /usr/local/bin/artex-exec-wrap
 // (zero shell interpolation, isolated process group, SIGTERM -> 5s -> SIGKILL on timeout).
 func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest) (ExecResponse, error) {
+	if _, err := b.validateWorkerMemoryProfile(req.WorkerMemoryProfile); err != nil {
+		return ExecResponse{}, err
+	}
 	capture := req.Capture != nil
 	chained := capture && b.cfg.CaptureUpstream != ""
-	if chained {
-		if err := b.writeCaptureCA(taskID, req.Capture.CACertPEM); err != nil {
-			return ExecResponse{}, fmt.Errorf("write capture CA: %w", err)
-		}
-	}
 	state := &captureRequest{on: capture}
 	if capture {
 		state.token = req.Capture.Token
+		state.caPEM = req.Capture.CACertPEM
 	}
 	// The snapshot is read inside the admission hold, not after it: a Kill
 	// that takes cleanupMu next bumps the epoch past the snapshot, so the
 	// rechecks below fence this launch instead of comparing post-Kill
 	// state with itself.
-	tc, admitted, err := b.ensureTaskCaptureAdmitted(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, state)
+	tc, admitted, err := b.ensureTaskCaptureAdmittedProfile(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, state, req.WorkerMemoryProfile)
 	if err != nil {
 		return ExecResponse{}, err
 	}
@@ -2907,6 +2999,7 @@ func (b *DockerBackend) clearWorkerID(tc *taskContainers, workerID string) {
 	b.mu.Lock()
 	if cur := b.tasks[tc.taskID]; cur == tc && cur.workerID == workerID {
 		cur.workerID = ""
+		cur.workerMemoryProfile = ""
 		cur.workerExtraHosts = ""
 		cur.workerRecovered = false
 	}

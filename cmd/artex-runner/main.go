@@ -47,6 +47,27 @@ func parseWorkerMemoryMiB(v string) int64 {
 	return n
 }
 
+// parseWorkerHeavyMemoryMiB parses the opt-in heavy profile limit. Empty
+// disables heavy. A configured value must be a valid worker limit strictly
+// larger than the effective standard worker limit.
+func parseWorkerHeavyMemoryMiB(raw string, standardMiB int64) (int64, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0, nil
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || n < sandbox.MinWorkerMemoryMiB || n > sandbox.MaxWorkerMemoryMiB {
+		return 0, fmt.Errorf("invalid %s=%q (want an integer MiB value %d..%d)", sandbox.EnvWorkerHeavyMemoryMiB, raw, sandbox.MinWorkerMemoryMiB, sandbox.MaxWorkerMemoryMiB)
+	}
+	if standardMiB <= 0 {
+		standardMiB = sandbox.DefaultWorkerMemoryMiB
+	}
+	if n <= standardMiB {
+		return 0, fmt.Errorf("%s=%d must be greater than the standard worker limit %d MiB", sandbox.EnvWorkerHeavyMemoryMiB, n, standardMiB)
+	}
+	return n, nil
+}
+
 // parseDNSList splits ARTEX_TASK_DNS (comma, space, tab or newline separated
 // IPv4/IPv6 addresses) into the DockerConfig.TaskDNS slice. Invalid entries
 // are dropped with a warning rather than failing the runner: DNS placement
@@ -204,30 +225,40 @@ func buildBackend() (sandbox.Backend, error) {
 		if allowUnisolatedPodman {
 			log.Printf("[runner] WARNING: %s=1 enabled; Podman task bridges lack Docker isolated gateway modes, so workers may reach host services on bridge gateways (use rootless Podman or host firewall rules dropping bridge-to-host traffic)", sandbox.EnvAllowUnisolatedPodmanBridge)
 		}
-		log.Printf("[runner] backend=docker socket=%s adb_endpoints=%d adb_serial=%t upstream_proxy=%t", sock, len(adbEndpoints), adbSerial != "", upstreamProxy != "")
+		workerMemoryMiB := parseWorkerMemoryMiB(os.Getenv(sandbox.EnvWorkerMemoryMiB))
+		standardWorkerMiB := workerMemoryMiB
+		if standardWorkerMiB == 0 {
+			standardWorkerMiB = sandbox.DefaultWorkerMemoryMiB
+		}
+		heavyWorkerMiB, heavyErr := parseWorkerHeavyMemoryMiB(os.Getenv(sandbox.EnvWorkerHeavyMemoryMiB), standardWorkerMiB)
+		if heavyErr != nil {
+			return nil, heavyErr
+		}
+		log.Printf("[runner] backend=docker socket=%s adb_endpoints=%d adb_serial=%t upstream_proxy=%t worker_memory_mib=%d heavy_memory_mib=%d", sock, len(adbEndpoints), adbSerial != "", upstreamProxy != "", standardWorkerMiB, heavyWorkerMiB)
 		return sandbox.NewDockerBackend(sandbox.DockerConfig{
-			Landlock:          landlockMode,
-			SocketPath:        sock,
-			MCPProfiles:       profiles,
-			WorkerImage:       workerImage,
-			ProxyImage:        proxyImage,
-			WorkspaceRoot:     wsRoot,
-			HostWorkspaceRoot: envOr("ARTEX_HOST_WORKSPACE_ROOT", wsRoot),
-			AuditRoot:         auditRoot,
-			HostAuditRoot:     envOr("ARTEX_HOST_AUDIT_ROOT", auditRoot),
-			KeysRoot:          keysRoot,
-			HostKeysRoot:      envOr("ARTEX_HOST_KEYS_ROOT", keysRoot),
-			TaskNetPrefix:     envOr(sandbox.EnvTaskNetPrefix, sandbox.DefaultTaskNetPrefix),
-			EgressNet:         envOr(sandbox.EnvEgressNet, sandbox.DefaultEgressNet),
-			TaskDNS:           parseDNSList(os.Getenv("ARTEX_TASK_DNS")),
-			TaskExtraHosts:    parseExtraHosts(os.Getenv("ARTEX_TASK_EXTRA_HOSTS"), captureUpstream),
-			WorkerKVM:         envBool("ARTEX_WORKER_KVM"),
-			WorkerKVMGID:      envInt("ARTEX_WORKER_KVM_GID"),
-			CaptureUpstream:   captureUpstream,
-			CaptureNet:        envOr(sandbox.EnvCaptureNet, sandbox.DefaultCaptureNet),
-			WorkerMemoryMiB:   parseWorkerMemoryMiB(os.Getenv(sandbox.EnvWorkerMemoryMiB)),
-			ADBAllowEndpoints: adbEndpoints,
-			ADBSerial:         adbSerial,
+			Landlock:             landlockMode,
+			SocketPath:           sock,
+			MCPProfiles:          profiles,
+			WorkerImage:          workerImage,
+			ProxyImage:           proxyImage,
+			WorkspaceRoot:        wsRoot,
+			HostWorkspaceRoot:    envOr("ARTEX_HOST_WORKSPACE_ROOT", wsRoot),
+			AuditRoot:            auditRoot,
+			HostAuditRoot:        envOr("ARTEX_HOST_AUDIT_ROOT", auditRoot),
+			KeysRoot:             keysRoot,
+			HostKeysRoot:         envOr("ARTEX_HOST_KEYS_ROOT", keysRoot),
+			TaskNetPrefix:        envOr(sandbox.EnvTaskNetPrefix, sandbox.DefaultTaskNetPrefix),
+			EgressNet:            envOr(sandbox.EnvEgressNet, sandbox.DefaultEgressNet),
+			TaskDNS:              parseDNSList(os.Getenv("ARTEX_TASK_DNS")),
+			TaskExtraHosts:       parseExtraHosts(os.Getenv("ARTEX_TASK_EXTRA_HOSTS"), captureUpstream),
+			WorkerKVM:            envBool("ARTEX_WORKER_KVM"),
+			WorkerKVMGID:         envInt("ARTEX_WORKER_KVM_GID"),
+			CaptureUpstream:      captureUpstream,
+			CaptureNet:           envOr(sandbox.EnvCaptureNet, sandbox.DefaultCaptureNet),
+			WorkerMemoryMiB:      workerMemoryMiB,
+			WorkerHeavyMemoryMiB: heavyWorkerMiB,
+			ADBAllowEndpoints:    adbEndpoints,
+			ADBSerial:            adbSerial,
 
 			EgressUpstreamProxy:         upstreamProxy,
 			AllowUnisolatedPodmanBridge: allowUnisolatedPodman,

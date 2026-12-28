@@ -1642,6 +1642,9 @@ func (b *KubernetesBackend) Exec(ctx context.Context, taskID string, req ExecReq
 	if err := ValidateExecRequest(&req); err != nil {
 		return ExecResponse{}, err
 	}
+	if req.WorkerMemoryProfile == WorkerMemoryProfileHeavy {
+		return ExecResponse{}, fmt.Errorf("%w: heavy worker memory profile is not supported by the Kubernetes backend", ErrBadRequest)
+	}
 	req.ScopeCIDRs = b.scopeForCluster(req.ScopeCIDRs)
 	capture := req.Capture != nil
 	chained := capture && b.cfg.CaptureUpstream != ""
