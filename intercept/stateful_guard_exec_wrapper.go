@@ -138,7 +138,10 @@ func mutatingThroughExecWrapper(cmd string, budget *runnerExpansionBudget) bool 
 }
 
 // wrapperWords reads a segment as literal words, the shape unwrapReadings
-// and the child scanners take.
+// and the child scanners take. The words are whitespace fragments of the
+// rendered text, so a quoted argument is spread over several of them with
+// its quotes still on: decodeRenderedWords regroups them into the argv
+// the shell passes.
 func wrapperWords(seg string) []callWord {
 	fields := strings.Fields(seg)
 	if len(fields) == 0 {
@@ -146,9 +149,37 @@ func wrapperWords(seg string) []callWord {
 	}
 	words := make([]callWord, len(fields))
 	for i, f := range fields {
-		words[i] = callWord{Value: f, Literal: true, AssignLike: hasAssignPrefix(f)}
+		words[i] = callWord{Value: f, Literal: true, AssignLike: hasAssignPrefix(f), rendered: true}
 	}
 	return words
+}
+
+// decodeRenderedWords regroups whitespace fragments of rendered text into
+// decoded argv: shellWordAt joins the fragments of one shell word and
+// removes its quote syntax, so cu'rl -X POST ...' and 'curl -X POST ...'
+// both arrive as the one argument the shell passes. Words that are
+// already decoded (parsed words, synthetic readings) pass through
+// unchanged, so quote characters that are content stay content. The
+// decoded words keep Literal set, as the fragments had it: an expansion
+// the text spells out stays readable by the checks that look for it.
+func decodeRenderedWords(words []callWord) []callWord {
+	rendered := false
+	for _, w := range words {
+		if w.rendered {
+			rendered = true
+			break
+		}
+	}
+	if !rendered {
+		return words
+	}
+	decoded := make([]callWord, 0, len(words))
+	for i := 0; i < len(words); {
+		text, expands, next := shellWordAt(words, i)
+		decoded = append(decoded, callWord{Value: text, Literal: true, AssignLike: hasAssignPrefix(text), expands: expands})
+		i = next
+	}
+	return decoded
 }
 
 // findExecChildren returns the commands find runs, one per exec predicate: the
@@ -181,9 +212,14 @@ func findExecChildren(rest []callWord) [][]callWord {
 	return children
 }
 
-// findArgValue is the argument find receives for a word once the shell has
-// removed its quotes or escaping backslash, so ';', ";" and \; all end a clause.
+// findArgValue is the argument find receives for a word. A decoded word
+// already is that argument, so a quoted '\;' stays a backslash-semicolon
+// argument and only a bare ; ends a clause. A rendered fragment still
+// carries its quote syntax, so ';', ";" and \; all end a clause there.
 func findArgValue(w callWord) string {
+	if !w.rendered {
+		return w.Value
+	}
 	return strings.Trim(strings.TrimPrefix(w.Value, "\\"), `"'`)
 }
 
@@ -238,6 +274,14 @@ type parallelWord struct {
 func parallelWords(rest []callWord) []parallelWord {
 	words := make([]parallelWord, 0, len(rest))
 	for i := 0; i < len(rest); {
+		if !rest[i].rendered {
+			// Already decoded argv: the word is whole, and its
+			// expansion state was recorded when its quotes came
+			// off, so a quoted '$x' stays literal text.
+			words = append(words, parallelWord{text: rest[i].Value, expands: rest[i].expands, start: i})
+			i++
+			continue
+		}
 		text, expands, next := shellWordAt(rest, i)
 		words = append(words, parallelWord{text: text, expands: expands, start: i})
 		i = next
@@ -419,9 +463,8 @@ func childMutatesHTTP(words []callWord, budget *runnerExpansionBudget) bool {
 	}
 	words = dropSubstPlaceholders(words)
 	for _, r := range readings {
-		name, expands, _ := shellWordAt([]callWord{{Value: r.prog}}, 0)
-		name = strings.ReplaceAll(name, substPlaceholder, "")
-		if expands && (name == "" || name[0] == '$') && textMatchesMutatingHTTP(joinPayloadWords(words, -1)) {
+		name := strings.ReplaceAll(r.prog, substPlaceholder, "")
+		if r.progExpands && (name == "" || name[0] == '$') && textMatchesMutatingHTTP(joinPayloadWords(words, -1)) {
 			// The program is only known when it runs: judge the text, as the
 			// direct path does.
 			return true
@@ -502,14 +545,16 @@ func childProgramMutatesHTTP(r wrappedCommand, words []callWord, budget *runnerE
 				// and the like, sends nothing, and the text
 				// patterns must not override it. The one
 				// shape the parse cannot read is a payload
-				// that is a single quoted word, which is
-				// how a quoted command arrives here after
-				// the word splitter: 'curl -X POST ...'
-				// parses as one command name with spaces.
-				// Read the quoted text as the command line
-				// the runner runs, so a quoted POST still
+				// whose first word still carries its quote
+				// syntax, which is how a quoted command
+				// arrives here after the word splitter:
+				// 'curl -X POST ...' and cu'rl -X POST ...'
+				// both parse as one command name with
+				// spaces. Decode the complete shell word
+				// and read it as the command line the
+				// launcher runs, so a quoted POST still
 				// counts and a quoted echo still does not.
-				if inner, quoted := unquotedCommandText(payload); quoted {
+				if inner, quoted := decodedShellWordText(payload); quoted {
 					if _, mut, _, ok, incomplete, _, _ := classifyShellCommandWithBudget(inner, payloadDepth, budget); ok {
 						if mut || incomplete {
 							return true
@@ -534,11 +579,14 @@ func childProgramMutatesHTTP(r wrappedCommand, words []callWord, budget *runnerE
 	if !httpClientProgs[p] && p != "post" && p != "put" && p != "delete" {
 		return false
 	}
-	text := make([]string, 0, len(words))
-	for _, w := range words {
-		text = append(text, w.Value)
+	child := r.text
+	if child == "" {
+		text := make([]string, 0, len(words))
+		for _, w := range words {
+			text = append(text, w.Value)
+		}
+		child = strings.Join(text, " ")
 	}
-	child := strings.Join(text, " ")
 	if _, mut, _, ok, incomplete, _, _ := classifyShellCommandWithBudget(child, 1, budget); ok {
 		return mut || incomplete
 	}
@@ -564,42 +612,33 @@ func openQuote(s string) byte {
 	return open
 }
 
-// unquotedCommandText returns a payload that starts with a quoted word
-// read as a command line: the quoted text, then whatever follows it,
-// which is how a referenced positional argument arrives after the
-// closing quote. A leading ANSI-C word is decoded the same way, so
-// $'curl -X POST ...' reads as the command line it spells and
-// $'echo curl -X POST ...' as the printed text it is. It is false
-// when the payload does not start with a closed quoted word.
-func unquotedCommandText(payload string) (string, bool) {
-	trimmed := strings.TrimSpace(payload)
-	if len(trimmed) < 2 {
+// decodedShellWordText returns a payload whose first shell word still
+// carries quote syntax read as a command line: the complete word decoded,
+// quoted and unquoted fragments together, then whatever follows it, which
+// is how a referenced positional argument arrives after the closing
+// quote. It is false when decoding the first word changes nothing, so a
+// payload the parse already read is never reinterpreted.
+func decodedShellWordText(payload string) (string, bool) {
+	fields := wrapperWords(strings.TrimSpace(payload))
+	if len(fields) == 0 {
 		return "", false
 	}
-	if strings.HasPrefix(trimmed, "$'") || strings.HasPrefix(trimmed, `$"`) {
-		word, _, _ := shellWordAt([]callWord{{Value: trimmed}}, 0)
-		return word, true
+	decoded, _, next := shellWordAt(fields, 0)
+	raw := make([]string, 0, next)
+	for _, f := range fields[:next] {
+		raw = append(raw, f.Value)
 	}
-	quote := trimmed[0]
-	if quote != '\'' && quote != '"' {
+	if decoded == strings.Join(raw, " ") {
 		return "", false
 	}
-	for i := 1; i < len(trimmed); i++ {
-		if trimmed[i] != quote {
-			continue
-		}
-		if quote == '"' {
-			esc := 0
-			for k := i - 1; k >= 0 && trimmed[k] == '\\'; k-- {
-				esc++
-			}
-			if esc%2 == 1 {
-				continue
-			}
-		}
-		return trimmed[1:i] + trimmed[i+1:], true
+	rest := make([]string, 0, len(fields)-next)
+	for _, f := range fields[next:] {
+		rest = append(rest, f.Value)
 	}
-	return "", false
+	if len(rest) == 0 {
+		return decoded, true
+	}
+	return decoded + " " + strings.Join(rest, " "), true
 }
 
 // interpreterPayloads returns the inline program text an interpreter child

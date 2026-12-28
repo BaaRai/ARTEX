@@ -338,7 +338,7 @@ func TestFindExecChildren(t *testing.T) {
 		{`find . -exec echo {} \; -exec curl -s x ';'`, [][]string{{"echo", "{}"}, {"curl", "-s", "x"}}},
 		{`find . -exec echo {} + -ok rm {} \;`, [][]string{{"echo", "{}"}, {"rm", "{}"}}},
 		{`find . -exec echo + -exec ls \;`, [][]string{{"echo", "+", "-exec", "ls"}}},
-		{`find . -exec \; -exec ls '\;' \;`, [][]string{{"ls", `'\;'`}}},
+		{`find . -exec \; -exec ls '\;' \;`, [][]string{{"ls", `\;`}}},
 		{`find . -name x`, nil},
 	} {
 		readings, _ := unwrapReadings(wrapperWords(tc.cmd))
