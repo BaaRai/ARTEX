@@ -5,14 +5,24 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"net/url"
+	"os"
+	"reflect"
+	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestLoadMigrationsValidation(t *testing.T) {
@@ -42,18 +52,288 @@ func TestLoadMigrationsValidation(t *testing.T) {
 	}
 }
 
-// scratchDSN returns the DSN of a new, empty database named after the test
-// database plus suffix, dropped again when the test ends.
-func scratchDSN(t *testing.T, suffix string) string {
+var validScratchSuffixRE = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
+
+func dropDatabaseSQL(name string) string {
+	return "DROP DATABASE IF EXISTS " + pgx.Identifier{name}.Sanitize() + " WITH (FORCE)"
+}
+
+func createDatabaseFromTemplateSQL(name, tmpl string) string {
+	return "CREATE DATABASE " + pgx.Identifier{name}.Sanitize() + " TEMPLATE " + pgx.Identifier{tmpl}.Sanitize()
+}
+
+// scratchDBName derives a PostgreSQL database name for a test scratch database
+// while staying within PostgreSQL's 63-byte NAMEDATALEN-1 identifier limit so
+// the unique suffix is never silently truncated.
+func scratchDBName(baseName, suffix string) string {
+	const pgMaxIdentLen = 63
+	tail := "_mig_" + suffix
+	maxBase := pgMaxIdentLen - len(tail)
+	if maxBase <= 0 {
+		return tail[len(tail)-pgMaxIdentLen:]
+	}
+	if len(baseName) > maxBase {
+		cut := maxBase
+		for cut > 0 && !utf8.RuneStart(baseName[cut]) {
+			cut--
+		}
+		baseName = baseName[:cut]
+	}
+	return baseName + tail
+}
+
+func scratchTemplateName(baseName string, pid int) string {
+	return scratchDBName(baseName, fmt.Sprintf("tmpl_%d", pid))
+}
+
+type scratchSkipError struct {
+	err error
+}
+
+func (e *scratchSkipError) Error() string { return e.err.Error() }
+func (e *scratchSkipError) Unwrap() error { return e.err }
+
+type scratchTemplateState struct {
+	mu       sync.Mutex
+	inited   bool
+	adminDSN string
+	tmplName string
+	skipErr  error
+	initErr  error
+}
+
+var scratchTemplate scratchTemplateState
+
+// cleanupScratchTemplate drops the process-scoped pre-migrated template
+// database if one was created during this test binary run. Called from
+// TestMain after m.Run() completes and before os.Exit.
+func cleanupScratchTemplate() {
+	scratchTemplate.mu.Lock()
+	adminDSN := scratchTemplate.adminDSN
+	tmplName := scratchTemplate.tmplName
+	scratchTemplate.adminDSN = ""
+	scratchTemplate.tmplName = ""
+	scratchTemplate.inited = false
+	scratchTemplate.skipErr = nil
+	scratchTemplate.initErr = nil
+	scratchTemplate.mu.Unlock()
+	if adminDSN == "" || tmplName == "" {
+		return
+	}
+	admin, err := sql.Open("pgx", adminDSN)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "cleanup scratch template %s: open: %v\n", tmplName, err)
+		return
+	}
+	defer admin.Close()
+	if _, err := admin.Exec(dropDatabaseSQL(tmplName)); err != nil {
+		fmt.Fprintf(os.Stderr, "cleanup scratch template %s: drop: %v\n", tmplName, err)
+	}
+}
+
+func waitForNoActiveConnections(admin *sql.DB, dbName string) error {
+	deadline := time.Now().Add(5 * time.Second)
+	for attempt := 0; ; attempt++ {
+		var active int
+		if err := admin.QueryRow(
+			`SELECT count(*) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`,
+			dbName,
+		).Scan(&active); err != nil {
+			return err
+		}
+		if active == 0 {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("%d active session(s) still connected to %s", active, dbName)
+		}
+		if attempt >= 5 {
+			_, _ = admin.Exec(
+				`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`,
+				dbName,
+			)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func createDatabaseFromTemplate(admin *sql.DB, name, tmplName string) error {
+	stmt := createDatabaseFromTemplateSQL(name, tmplName)
+	var err error
+	for attempt := range 10 {
+		_, err = admin.Exec(stmt)
+		if err == nil {
+			return nil
+		}
+		var pgErr *pgconn.PgError
+		// 55006 = object_in_use ("source database ... is being accessed by other users").
+		if !errors.As(err, &pgErr) || pgErr.Code != "55006" {
+			return err
+		}
+		time.Sleep(time.Duration(attempt+1) * 25 * time.Millisecond)
+	}
+	return err
+}
+
+func cloneScratchMigratedDB(baseURL *url.URL, name string) (*sql.DB, error) {
+	adminURL := *baseURL
+	adminURL.Path = "/postgres"
+	adminDSN := withConnectTimeout(adminURL.String(), StartupConnectTimeout())
+
+	scratchTemplate.mu.Lock()
+	defer scratchTemplate.mu.Unlock()
+
+	if scratchTemplate.inited {
+		if scratchTemplate.skipErr != nil {
+			return nil, &scratchSkipError{err: scratchTemplate.skipErr}
+		}
+		if scratchTemplate.initErr != nil {
+			return nil, scratchTemplate.initErr
+		}
+	}
+
+	admin, err := sql.Open("pgx", adminDSN)
+	if err != nil {
+		if !scratchTemplate.inited {
+			scratchTemplate.skipErr = err
+			scratchTemplate.inited = true
+		}
+		return nil, &scratchSkipError{err: err}
+	}
+	admin.SetMaxOpenConns(1)
+	admin.SetMaxIdleConns(1)
+	if err := admin.Ping(); err != nil {
+		_ = admin.Close()
+		if !scratchTemplate.inited {
+			scratchTemplate.skipErr = err
+			scratchTemplate.inited = true
+		}
+		return nil, &scratchSkipError{err: err}
+	}
+
+	if !scratchTemplate.inited {
+		baseName := strings.TrimPrefix(baseURL.Path, "/")
+		tmplName := scratchTemplateName(baseName, os.Getpid())
+		if _, err := admin.Exec(dropDatabaseSQL(tmplName)); err != nil {
+			_ = admin.Close()
+			scratchTemplate.initErr = fmt.Errorf("drop stale template %s: %w", tmplName, err)
+			scratchTemplate.inited = true
+			return nil, scratchTemplate.initErr
+		}
+		// Record template coordinates before Open so TestMain cleanup still
+		// drops a partially initialized template DB if Open fails mid-way.
+		scratchTemplate.adminDSN = adminDSN
+		scratchTemplate.tmplName = tmplName
+		failInit := func(err error) (*sql.DB, error) {
+			if _, dropErr := admin.Exec(dropDatabaseSQL(tmplName)); dropErr == nil {
+				scratchTemplate.tmplName = ""
+			}
+			_ = admin.Close()
+			scratchTemplate.initErr = err
+			scratchTemplate.inited = true
+			return nil, err
+		}
+
+		tmplURL := *baseURL
+		tmplURL.Path = "/" + tmplName
+		tmplDB, err := Open(tmplURL.String())
+		if err != nil {
+			return failInit(fmt.Errorf("init template %s: %w", tmplName, err))
+		}
+		if err := tmplDB.Close(); err != nil {
+			return failInit(fmt.Errorf("close template %s: %w", tmplName, err))
+		}
+		if err := waitForNoActiveConnections(admin, tmplName); err != nil {
+			return failInit(fmt.Errorf("drain template %s sessions: %w", tmplName, err))
+		}
+		scratchTemplate.inited = true
+	}
+
+	if _, err := admin.Exec(dropDatabaseSQL(name)); err != nil {
+		_ = admin.Close()
+		return nil, fmt.Errorf("drop leftover %s: %w", name, err)
+	}
+	if err := createDatabaseFromTemplate(admin, name, scratchTemplate.tmplName); err != nil {
+		_ = admin.Close()
+		return nil, fmt.Errorf("create %s from template %s: %w", name, scratchTemplate.tmplName, err)
+	}
+	return admin, nil
+}
+
+// openScratchMigratedDB returns an isolated *DB cloned from a lazily built,
+// process-scoped pre-migrated PostgreSQL template database. Use this for tests
+// that only need a fresh migrated+seeded DB; keep scratchDSN + Open /
+// openWithMigrations for tests that exercise migrations or fresh installs.
+func openScratchMigratedDB(t *testing.T, suffix string) *DB {
 	t.Helper()
+	_, d := openScratchMigratedDBWithDSN(t, suffix)
+	return d
+}
+
+// openScratchMigratedDBWithDSN is like openScratchMigratedDB and also returns
+// the cloned database's DSN for tests that open additional connections to it.
+func openScratchMigratedDBWithDSN(t *testing.T, suffix string) (string, *DB) {
+	t.Helper()
+	if !validScratchSuffixRE.MatchString(suffix) {
+		t.Fatalf("invalid scratch database suffix %q", suffix)
+	}
 	u, err := url.Parse(testDSN(t))
 	if err != nil || strings.Trim(u.Path, "/") == "" {
 		t.Skipf("DSN has no database name — skipping")
 	}
-	name := strings.TrimPrefix(u.Path, "/") + "_mig_" + suffix
+	name := scratchDBName(strings.TrimPrefix(u.Path, "/"), suffix)
+	admin, err := cloneScratchMigratedDB(u, name)
+	if err != nil {
+		var skipErr *scratchSkipError
+		if errors.As(err, &skipErr) {
+			SkipPGUnavailable(t, skipErr.err)
+		}
+		t.Fatal(err)
+	}
+	// Register DB drop before d.Close() so t.Cleanup LIFO closes d first.
+	t.Cleanup(func() {
+		if _, err := admin.Exec(dropDatabaseSQL(name)); err != nil {
+			t.Errorf("drop %s: %v", name, err)
+		}
+		_ = admin.Close()
+	})
+
+	targetURL := *u
+	targetURL.Path = "/" + name
+	dsn := targetURL.String()
+	startupDSN := withConnectTimeout(dsn, StartupConnectTimeout())
+	sqlDB, err := sql.Open("pgx", startupDSN)
+	if err != nil {
+		t.Fatalf("open cloned %s: %v", name, err)
+	}
+	sqlDB.SetMaxOpenConns(maxOpenConns)
+	sqlDB.SetMaxIdleConns(maxOpenConns)
+	sqlDB.SetConnMaxLifetime(30 * time.Minute)
+	sqlDB.SetConnMaxIdleTime(5 * time.Minute)
+	if err := sqlDB.Ping(); err != nil {
+		_ = sqlDB.Close()
+		t.Fatalf("ping cloned %s: %v", name, err)
+	}
+	d := &DB{DB: sqlDB}
+	t.Cleanup(func() { _ = d.Close() })
+	return dsn, d
+}
+
+// scratchDSN returns the DSN of a new, empty database named after the test
+// database plus suffix, dropped again when the test ends.
+func scratchDSN(t *testing.T, suffix string) string {
+	t.Helper()
+	if !validScratchSuffixRE.MatchString(suffix) {
+		t.Fatalf("invalid scratch database suffix %q", suffix)
+	}
+	u, err := url.Parse(testDSN(t))
+	if err != nil || strings.Trim(u.Path, "/") == "" {
+		t.Skipf("DSN has no database name — skipping")
+	}
+	name := scratchDBName(strings.TrimPrefix(u.Path, "/"), suffix)
 	admin := *u
 	admin.Path = "/postgres"
-	conn, err := sql.Open("pgx", admin.String())
+	conn, err := sql.Open("pgx", withConnectTimeout(admin.String(), StartupConnectTimeout()))
 	if err != nil {
 		SkipPGUnavailable(t, err)
 	}
@@ -62,7 +342,7 @@ func scratchDSN(t *testing.T, suffix string) string {
 		SkipPGUnavailable(t, err)
 	}
 	drop := func() error {
-		_, err := conn.Exec(`DROP DATABASE IF EXISTS "` + name + `" WITH (FORCE)`)
+		_, err := conn.Exec(dropDatabaseSQL(name))
 		return err
 	}
 	if err := drop(); err != nil {
@@ -679,5 +959,139 @@ func TestMigrate0040ConversationTurbo(t *testing.T) {
 	}
 	if constraintOIDAfter != constraintOIDBefore {
 		t.Fatalf("schema.sql recreated task_scope_source_check unconditionally: oid %d -> %d", constraintOIDBefore, constraintOIDAfter)
+	}
+}
+
+func TestLoadEmbeddedMigrationsCache(t *testing.T) {
+	want, err := loadMigrationsFromFS(migrationsFS())
+	if err != nil {
+		t.Fatalf("loadMigrationsFromFS: %v", err)
+	}
+	if len(want) < lastNumberedMigration {
+		t.Fatalf("got %d embedded migrations, want >= %d", len(want), lastNumberedMigration)
+	}
+
+	got1, err := loadEmbeddedMigrations()
+	if err != nil {
+		t.Fatalf("loadEmbeddedMigrations: %v", err)
+	}
+	if !reflect.DeepEqual(got1, want) {
+		t.Fatalf("loadEmbeddedMigrations mismatch vs uncached load")
+	}
+
+	viaLoad, err := loadMigrations(migrationsFS())
+	if err != nil {
+		t.Fatalf("loadMigrations(migrationsFS()): %v", err)
+	}
+	if !reflect.DeepEqual(viaLoad, want) {
+		t.Fatalf("loadMigrations(migrationsFS()) mismatch vs uncached load")
+	}
+
+	// Mutating the returned slice and any dependency slice must not corrupt the cache.
+	got1[0].version = -1
+	got1[0].name = "corrupted.sql"
+	got1[0].sql = "SELECT 0;"
+	got1[0].checksum = "deadbeef"
+	for i := range got1 {
+		if len(got1[i].requires) > 0 {
+			got1[i].requires[0] = "corrupted_dep.sql"
+		}
+	}
+
+	got2, err := loadEmbeddedMigrations()
+	if err != nil {
+		t.Fatalf("second loadEmbeddedMigrations: %v", err)
+	}
+	if !reflect.DeepEqual(got2, want) {
+		t.Fatalf("mutating caller slice corrupted embedded migration cache")
+	}
+
+	// Verify cloneMigrations isolates non-empty requires slices even when no
+	// embedded migration currently declares dependencies.
+	orig := []migration{{version: 50, name: "a.sql", requires: []string{"0049_drop_unused_indexes.sql"}}}
+	cloned := cloneMigrations(orig)
+	cloned[0].requires[0] = "mutated.sql"
+	if orig[0].requires[0] != "0049_drop_unused_indexes.sql" {
+		t.Fatalf("cloneMigrations did not isolate requires slice: %v", orig[0].requires)
+	}
+
+	// Concurrent callers (including mutators) must stay deterministic and race-free.
+	const workers = 16
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for i := range workers {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			var (
+				ms  []migration
+				err error
+			)
+			if id%2 == 0 {
+				ms, err = loadEmbeddedMigrations()
+			} else {
+				ms, err = loadMigrations(migrationsFS())
+			}
+			if err != nil {
+				errs <- err
+				return
+			}
+			if !reflect.DeepEqual(ms, want) {
+				errs <- fmt.Errorf("worker %d: cached migrations diverged from baseline", id)
+				return
+			}
+			ms[0].name = fmt.Sprintf("worker_%d.sql", id)
+			for j := range ms {
+				if len(ms[j].requires) > 0 {
+					ms[j].requires[0] = fmt.Sprintf("worker_%d_dep.sql", id)
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+}
+
+func TestScratchTemplateSQLAndNaming(t *testing.T) {
+	if got := scratchTemplateName("artex_db", 4242); got != "artex_db_mig_tmpl_4242" {
+		t.Fatalf("scratchTemplateName = %q, want artex_db_mig_tmpl_4242", got)
+	}
+	longBase := strings.Repeat("a", 80)
+	gotLong := scratchTemplateName(longBase, 1234567)
+	if len(gotLong) > 63 || !strings.HasSuffix(gotLong, "_mig_tmpl_1234567") {
+		t.Fatalf("long scratchTemplateName = %q (len=%d)", gotLong, len(gotLong))
+	}
+	if got := dropDatabaseSQL(`my-db"name`); got != `DROP DATABASE IF EXISTS "my-db""name" WITH (FORCE)` {
+		t.Fatalf("dropDatabaseSQL = %q", got)
+	}
+	if got := createDatabaseFromTemplateSQL(`dst-1`, `src"tmpl`); got != `CREATE DATABASE "dst-1" TEMPLATE "src""tmpl"` {
+		t.Fatalf("createDatabaseFromTemplateSQL = %q", got)
+	}
+}
+
+func TestOpenScratchMigratedDBIsolation(t *testing.T) {
+	// Skip up front if PG is unavailable before spawning parallel subtests.
+	d0 := openScratchMigratedDB(t, "tmpl_iso_check")
+	assertEmbeddedApplied(t, d0)
+
+	for _, suffix := range []string{"tmpl_par_1", "tmpl_par_2"} {
+		t.Run(suffix, func(t *testing.T) {
+			t.Parallel()
+			d := openScratchMigratedDB(t, suffix)
+			assertEmbeddedApplied(t, d)
+			if _, err := d.CreateTask("task-"+suffix, "goal", nil, 0, 0); err != nil {
+				t.Fatalf("CreateTask(%s): %v", suffix, err)
+			}
+			var n int
+			if err := d.QueryRow(`SELECT count(*) FROM tasks`).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			if n != 1 {
+				t.Fatalf("%s: tasks count = %d, want 1 (clones must be isolated)", suffix, n)
+			}
+		})
 	}
 }

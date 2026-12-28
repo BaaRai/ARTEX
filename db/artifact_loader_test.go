@@ -287,11 +287,7 @@ func TestPackageInstallTildeIsNotCompatibleRelease(t *testing.T) {
 // leaves an edited row alone, keeps a disabled row disabled, runs once, and
 // does not recreate a deleted row.
 func TestSeedDefaultInterceptRulesInstallV8RewritesInstallPattern(t *testing.T) {
-	d, err := Open(scratchDSN(t, "install-v8"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { d.Close() })
+	d := openScratchMigratedDB(t, "install-v8")
 	tx, err := d.BeginTx(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
