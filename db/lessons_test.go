@@ -2334,3 +2334,127 @@ func TestExtractLessonsUnattendedVerifiedAndRetestPG(t *testing.T) {
 		t.Fatalf("unattended retest lesson after FP: status=%s support=%d, want retired 0", status, support)
 	}
 }
+
+func TestApplyReportVerificationSyncsLessonsAtomicallyPG(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { d.Close() })
+	ctx := t.Context()
+
+	stamp := time.Now().UnixNano()
+	task, err := d.CreateTask(fmt.Sprintf("lesson verify sync %d", stamp), "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cleanupErr(t, "task", d.DeleteTask(task.ID)) })
+
+	cue := fmt.Sprintf("sqli-verify-sync-%d", stamp)
+	label := fmt.Sprintf("stacked query in export %d", stamp)
+	t.Cleanup(func() { cleanupExec(t, d, `DELETE FROM rsi_lessons WHERE cue=$1`, cue) })
+
+	var fid int64
+	if err := d.QueryRow(`
+		INSERT INTO findings(task_id,vulnclass,name,summary,severity,status,verification_status,poe_level,verification_note)
+		VALUES ($1,$2,'Export SQLi',$3,'high','pending','verified',3,'initial S1 proof')
+		RETURNING id`, task.ID, cue, label).Scan(&fid); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cleanupExec(t, d, `DELETE FROM findings WHERE id=$1`, fid) })
+
+	// Seed finding_verified positive evidence via extraction.
+	if n, err := d.ExtractLessonsForTask(ctx, task.ID); err != nil || n != 1 {
+		t.Fatalf("initial extract=%d err=%v, want 1 nil", n, err)
+	}
+	verifiedPos := findLessonByAction(t, d, task.ID, "positive", "Verified", label)
+	if status, support := lessonStatusSupport(t, d, verifiedPos.ID); status != "candidate" || support != 1 {
+		t.Fatalf("seeded verifiedPos status=%s support=%d, want candidate 1", status, support)
+	}
+
+	// 1. Injected lesson-sync error rolls back ApplyReportVerification atomically.
+	injected := errors.New("injected apply verification lesson sync failure")
+	prevHook := lessonSyncTxTestHook
+	t.Cleanup(func() { lessonSyncTxTestHook = prevHook })
+	lessonSyncTxTestHook = func(context.Context, *sql.Tx, int64) error { return injected }
+
+	if _, err := d.ApplyReportVerification(ctx, fid, nil, VerificationUnverified, 2, "downgraded below L3", nil); !errors.Is(err, injected) {
+		t.Fatalf("ApplyReportVerification err=%v, want %v", err, injected)
+	}
+	f, err := d.GetFinding(fid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.VerificationStatus != VerificationVerified || f.PoELevel != 3 || f.VerificationNote != "initial S1 proof" {
+		t.Fatalf("finding state leaked after rollback: %+v", f)
+	}
+	if status, support := lessonStatusSupport(t, d, verifiedPos.ID); status != "candidate" || support != 1 {
+		t.Fatalf("verifiedPos after rollback: status=%s support=%d, want candidate 1", status, support)
+	}
+
+	// 2. Downgrading POE below 3 via ApplyReportVerification retracts finding_verified atomically.
+	lessonSyncTxTestHook = nil
+	if _, err := d.ApplyReportVerification(ctx, fid, nil, VerificationVerified, 2, "POE L2 only", nil); err != nil {
+		t.Fatalf("ApplyReportVerification downgrade: %v", err)
+	}
+	if status, support := lessonStatusSupport(t, d, verifiedPos.ID); status != "retired" || support != 0 {
+		t.Fatalf("verifiedPos after POE<3 downgrade: status=%s support=%d, want retired 0", status, support)
+	}
+	var liveVerified int
+	if err := d.QueryRow(`SELECT COUNT(*) FROM rsi_lesson_evidence
+		WHERE source_kind='finding_verified' AND source_id=$1 AND withdrawn_at IS NULL`, fid).Scan(&liveVerified); err != nil {
+		t.Fatal(err)
+	}
+	if liveVerified != 0 {
+		t.Fatalf("live finding_verified evidence=%d after POE<3 downgrade, want 0", liveVerified)
+	}
+
+	// 3. Re-verifying at POE L3 restores positive finding_verified; setting false_positive retracts it and adds negative evidence.
+	if _, err := d.ApplyReportVerification(ctx, fid, nil, VerificationVerified, 3, "restored L3 proof", nil); err != nil {
+		t.Fatalf("ApplyReportVerification re-verify: %v", err)
+	}
+	if status, support := lessonStatusSupport(t, d, verifiedPos.ID); status != "candidate" || support != 1 {
+		t.Fatalf("verifiedPos after re-verify: status=%s support=%d, want candidate 1", status, support)
+	}
+	if _, err := d.ApplyReportVerification(ctx, fid, nil, VerificationFalsePositive, 0, "disproved on recheck", nil); err != nil {
+		t.Fatalf("ApplyReportVerification false_positive: %v", err)
+	}
+	if status, support := lessonStatusSupport(t, d, verifiedPos.ID); status != "retired" || support != 0 {
+		t.Fatalf("verifiedPos after verification false_positive: status=%s support=%d, want retired 0", status, support)
+	}
+	verifiedNeg := findLessonByAction(t, d, task.ID, "negative", "Do not re-report", label)
+	if !strings.Contains(verifiedNeg.Action, "(prior verified_false_positive)") {
+		t.Fatalf("verifiedNeg action=%q, want (prior verified_false_positive)", verifiedNeg.Action)
+	}
+	if status, support := lessonStatusSupport(t, d, verifiedNeg.ID); status != "candidate" || support != 1 {
+		t.Fatalf("verifiedNeg after verification false_positive: status=%s support=%d, want candidate 1", status, support)
+	}
+
+	// 4. Downgrading a reopened finding via ApplyReportVerification does not withdraw human-sourced evidence.
+	humanCue := fmt.Sprintf("xss-human-preserved-%d", stamp)
+	humanLabel := fmt.Sprintf("stored xss in profile %d", stamp)
+	t.Cleanup(func() { cleanupExec(t, d, `DELETE FROM rsi_lessons WHERE cue=$1`, humanCue) })
+
+	var humanFID int64
+	if err := d.QueryRow(`
+		INSERT INTO findings(task_id,vulnclass,name,summary,severity,status,verification_status,poe_level)
+		VALUES ($1,$2,'Profile XSS',$3,'high','confirmed','verified',3)
+		RETURNING id`, task.ID, humanCue, humanLabel).Scan(&humanFID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cleanupExec(t, d, `DELETE FROM findings WHERE id=$1`, humanFID) })
+
+	if _, err := d.ExtractLessonsForTask(ctx, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	humanPos := findLessonByAction(t, d, task.ID, "positive", "Confirmed", humanLabel)
+	if _, err := d.SetFindingStatus(humanFID, FindingPending); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.ApplyReportVerification(ctx, humanFID, nil, VerificationUnverified, 1, "report edited", nil); err != nil {
+		t.Fatalf("ApplyReportVerification on reopened finding: %v", err)
+	}
+	if status, support := lessonStatusSupport(t, d, humanPos.ID); status != "candidate" || support != 1 {
+		t.Fatalf("human-sourced lesson withdrawn by verification downgrade: status=%s support=%d, want candidate 1", status, support)
+	}
+}
