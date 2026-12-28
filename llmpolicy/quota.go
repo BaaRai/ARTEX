@@ -26,14 +26,16 @@ func IsQuotaExhaustedMessage(message string) bool {
 			status402 = true
 		}
 	}
+	// Explicit HTTP 402 is a billing/payment rejection even when the message
+	// also mentions a plan's RPM/TPM or rate-limit quota.
+	if status402 {
+		return true
+	}
 	// Provider APIs frequently describe an ordinary rate limit as "quota
 	// exceeded", especially Google-style responses containing a quota metric.
 	// These limits recover with time and must stay on the current provider.
 	if transientQuotaLimit.MatchString(message) {
 		return false
-	}
-	if status402 {
-		return true
 	}
 	markers := []string{
 		"insufficient_quota", "quota_exceeded", "quota exceeded", "quota exhausted", "quota has been exhausted",
