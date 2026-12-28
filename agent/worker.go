@@ -301,7 +301,10 @@ func proxyEnvForTask(proxyAddr, caCert string, taskID int64) []string {
 }
 
 // proxyEnvForTaskID is proxyEnvForTask for any valid capture task identifier
-// (numeric task IDs and retest session owners such as "retest-<convID>").
+// (numeric task IDs and retest session owners such as "retest-<convID>"). When
+// no task ID is present and proxyAddr matches the registered recording proxy,
+// it uses the authenticated internal panel proxy URL instead of the legacy
+// unsigned pace marker.
 func proxyEnvForTaskID(proxyAddr, caCert, taskID string) []string {
 	if proxyAddr == "" {
 		return nil
@@ -313,6 +316,8 @@ func proxyEnvForTaskID(proxyAddr, caCert, taskID string) []string {
 		}
 		if marked != "" && marked != proxyAddr {
 			proxyAddr = marked
+		} else if panel := RecordingProxyPanelURLFor(proxyAddr); panel != "" && panel != proxyAddr {
+			proxyAddr = panel
 		} else {
 			proxyAddr = egress.MarkProxyURL(proxyAddr)
 		}
@@ -586,7 +591,7 @@ func assembleWorkerSystem(staticPart, dynamicTail string, def DeferredInfo, spli
 	if !split {
 		return deferredSystem(staticPart+dynamicTail, def)
 	}
-	dyn := strings.TrimPrefix(dynamicTail+def.FindingGuidance+def.SkillIndex+def.DNSLogGuidance+def.SSRFVerificationGuidance, "\n\n")
+	dyn := strings.TrimPrefix(dynamicTail+def.FindingGuidance+def.SkillIndex+def.DNSLogGuidance+def.SSRFVerificationGuidance+def.BuiltinNote, "\n\n")
 	if block := actool.RenderDeferredToolsBlock(def.GlobalNames); block != "" {
 		dyn += "\n\n" + block
 	}
@@ -869,6 +874,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// carry target-influenced fields (PageTitle, Description, etc.) and go into
 	// the launch user message inside workerEnv's data envelope (#124).
 	dynamicTail += renderIntentTask(intent)
+	dynamicTail += branchAngle(intent)
 	if as != nil {
 		if ids := intentAssetIDs(intent); len(ids) > 0 {
 			if assets, err := as.GetByIDs(ids); err == nil && len(assets) > 0 {

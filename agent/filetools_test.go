@@ -343,18 +343,41 @@ func TestConfinedFileToolsRunDirRelativeSymlinkInside(t *testing.T) {
 // The refusal tells the model how to recover without relaxing the root.
 func TestConfinedFileToolsRefusalNamesRelativePath(t *testing.T) {
 	f := newConfinedFixture(t)
+	f.work = filepath.Join(f.base, "sessions", "persisted-output-fixture")
+	if err := os.Mkdir(f.work, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.tc.WorkingDir = f.work
 	res := f.call(t, "Grep", map[string]any{"pattern": "TOPSECRET", "path": f.secret, "output_mode": "content"})
 	if !refused(res) {
 		t.Fatalf("outside path was not refused: %s", res.Flatten())
 	}
 	out := res.Flatten()
-	if strings.Contains(out, "Bash") {
-		t.Error("path refusal recommended a shell without knowing the available tools")
+	for _, named := range []string{"Bash", "Read", "Grep", "LS", "The task root", f.work, f.secret, "persisted-output", "Saved output is read-only"} {
+		if strings.Contains(out, named) {
+			t.Errorf("unexpected refusal text: %q", named)
+		}
 	}
-	for _, want := range []string{"outside the working directory", f.work, `relative path or "."`} {
+	for _, want := range []string{"outside the working directory", `relative path or "."`, "other intent directories", "../shared", "Treat saved output as read-only", "parent directory", "/workspace/.artex-mcp-output"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("refusal %q missing %q", out, want)
 		}
+	}
+	shared := 0
+	hooks := spillHooks{share: func(string) error { shared++; return nil }}
+	for _, path := range []string{"../outside", "../persisted-output"} {
+		r := f.call(t, "LS", map[string]any{"path": path})
+		if !r.IsError {
+			t.Fatal("outside directory accepted")
+		}
+		hooks.PostToolUse(t.Context(), "LS", nil, []byte(r.Flatten()), true)
+	}
+	if shared != 0 {
+		t.Errorf("refusals triggered %d spill shares", shared)
+	}
+	hooks.PostToolUse(t.Context(), "Read", nil, []byte("<persisted-output>result.txt</persisted-output>"), false)
+	if shared != 1 {
+		t.Errorf("expected exactly one share after a real spill, got %d", shared)
 	}
 }
 
@@ -1210,5 +1233,45 @@ func TestConfinedGrepIncompleteScanNoOffset(t *testing.T) {
 	got := f.grepWithLimits(t, limits, `{"pattern":"needle","head_limit":1}`)
 	if out := got.Flatten(); !strings.Contains(out, "incomplete scan") || !strings.Contains(out, "output truncated") || strings.Contains(out, "offset=") {
 		t.Fatalf("partial scan: %q", out)
+	}
+}
+
+func TestConfinedReadRejectsOversizedFile(t *testing.T) {
+	f := newGrepFixture(t)
+	bigPath := filepath.Join(f.work, "oversized.txt")
+	fh, err := os.Create(bigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fh.Truncate(confinedMaxReadBytes + 1); err != nil {
+		fh.Close()
+		t.Fatal(err)
+	}
+	if err := fh.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, c := range []struct {
+		tool string
+		in   map[string]any
+	}{
+		{"Read", map[string]any{"file_path": "oversized.txt"}},
+		{"Edit", map[string]any{"file_path": "oversized.txt", "old_string": "a", "new_string": "b"}},
+		{"MultiEdit", map[string]any{"file_path": "oversized.txt", "edits": []any{map[string]any{"old_string": "a", "new_string": "b"}}}},
+	} {
+		res := f.call(t, c.tool, c.in)
+		if !res.IsError || !strings.Contains(res.Flatten(), errFileTooLarge.Error()) {
+			t.Errorf("%s on oversized file: isErr=%v out=%q, want error containing %q", c.tool, res.IsError, res.Flatten(), errFileTooLarge.Error())
+		}
+	}
+
+	// Verify exact-limit acceptance and limit+1 refusal through readFileLimit.
+	f.write(t, "exact.txt", "12345678")
+	w := f.openRoot(t)
+	if data, err := w.readFileLimit("exact.txt", 8); err != nil || string(data) != "12345678" {
+		t.Fatalf("readFileLimit at exact cap: data=%q err=%v", data, err)
+	}
+	if _, err := w.readFileLimit("exact.txt", 7); !errors.Is(err, errFileTooLarge) {
+		t.Fatalf("readFileLimit over cap: err=%v, want errFileTooLarge", err)
 	}
 }

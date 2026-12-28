@@ -1,3 +1,8 @@
+import { createElement } from "react";
+
+import { renderToStaticMarkup } from "react-dom/server";
+
+import { CredentialsTab } from "../_tabs/credentials-tab.tsx";
 import { credentialsTabReducer, initialCredentialsTabState } from "./credentials-tab.reducer.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -23,4 +28,12 @@ test("a poll that changes one field of one row updates that row", () => {
   assert.notEqual(updated, s);
   assert.equal(updated.items[1].note, "admin");
   assert.deepEqual(updated.items[0], items[0]);
+});
+
+test("the add form masks the password and shows where the account is sent", () => {
+  const html = renderToStaticMarkup(createElement(CredentialsTab, { taskId: "t1" }));
+  const password = html.match(/<input[^>]*placeholder="password[^>]*>/)?.[0] ?? "";
+  assert.match(password, /type="password"/);
+  assert.match(password, /autocomplete="new-password"/i);
+  assert.match(html, /sent to the configured LLM provider/);
 });

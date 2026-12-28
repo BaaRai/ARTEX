@@ -366,7 +366,7 @@ func (s *Server) toolUpdateCustomTool() actool.CoreTool {
 			if a.Kind != "shell" && a.Kind != "command" && a.Kind != "script" && a.Kind != "http" {
 				return actool.Errorf("kind must be shell / command / script / http"), nil
 			}
-			if a.Kind == "http" && !hasSchemaProps(a.Schema) {
+			if missingHTTPPropsOnUpdate(a.Kind, a.Schema) {
 				return actool.Errorf("http tools must provide a parameter JSON Schema (cannot be empty)"), nil
 			}
 			var err error
@@ -420,6 +420,7 @@ func formatMCPStatus(servers []*db.MCPServer) string {
 		}
 		b.WriteByte('\n')
 	}
+	b.WriteString("A server that a skill unlocks is tried again only when that skill is loaded: load the skill before you count it as DOWN. ")
 	b.WriteString("If a server you need is DOWN, tell the operator in your final report instead of working around it.")
 	return b.String()
 }
