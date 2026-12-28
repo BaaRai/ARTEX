@@ -25,6 +25,10 @@ func TestRunnerExecDeadlineAfterCleanupIsToolTimeout(t *testing.T) {
 			if cleanupFails {
 				f.deleteCode = map[string]int{"worker-1": http.StatusInternalServerError}
 			}
+			stageGrace := testExecGrace
+			if stage == "stream_failure_slow_cleanup" {
+				stageGrace = 2 * time.Second
+			}
 			b := newFakeDockerBackend(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/_ping" {
 					_, _ = w.Write([]byte("OK"))
@@ -53,11 +57,11 @@ func TestRunnerExecDeadlineAfterCleanupIsToolTimeout(t *testing.T) {
 				if stage == "stream_failure_slow_cleanup" && r.Method == http.MethodDelete {
 					// Cleanup finishes after the execution deadline, but it must
 					// not turn the earlier stream failure into a tool timeout.
-					time.Sleep(testExecGrace + 150*time.Millisecond)
+					time.Sleep(stageGrace + 200*time.Millisecond)
 				}
 				f.ServeHTTP(w, r)
 			}))
-			b.execDeadlineGrace = testExecGrace
+			b.execDeadlineGrace = stageGrace
 			tc := seedTask(b, "t1", "worker-1", "proxy-1", "artex-task-t1")
 			tc.scopeHash = scopeFingerprint(nil, nil, nil)
 			runner, err := NewRunnerServer("fixture", "test", b)

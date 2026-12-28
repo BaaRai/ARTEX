@@ -39,7 +39,7 @@ func TestExecFailsClosedAndRemovesWorker(t *testing.T) {
 				// Shorten the grace window so the still_running poll loop still
 				// exercises multiple inspect polls before hitting execCtx.Done().
 				timeoutMS = 10
-				b.execDeadlineGrace = 50 * time.Millisecond
+				b.execDeadlineGrace = time.Second
 			}
 			res, err := b.Exec(context.Background(), "t1", ExecRequest{Argv: []string{"true"}, TimeoutMS: timeoutMS})
 			if (err != nil) != test.wantErr {

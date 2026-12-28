@@ -56,6 +56,8 @@ func TestChatUpload512MiBBoundary(t *testing.T) {
 			workDir := t.TempDir()
 			spillDir := t.TempDir()
 			t.Setenv("TMPDIR", spillDir)
+			t.Setenv("TMP", spillDir)
+			t.Setenv("TEMP", spillDir)
 			spilled := false
 			prevHook := chatBeforeSaveHook
 			chatBeforeSaveHook = func() {
