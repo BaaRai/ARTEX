@@ -97,9 +97,41 @@ type sqlExecQuerier interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
+// lessonSyncLockClass is the first key of the per-task advisory lock that
+// serializes task-wide lesson reconciliation (reading findings/retests and
+// writing/withdrawing rsi_lessons and rsi_lesson_evidence) for one task.
+// The two-int4 key space does not overlap the bigint advisory locks,
+// taskScopeTurboLockClass, or explorationGraphMutationLockClass.
+const lessonSyncLockClass = 0x5253494c
+
+func lessonSyncLockObjID(taskID int64) int32 {
+	return int32(taskID % 2147483647)
+}
+
+// lockLessonSyncTaskTx acquires the per-task lesson reconciliation lock until
+// tx ends. Lock order across all callers is strictly:
+//
+//	findingEvidenceLockKey (if any) -> tasks row lock (if any) ->
+//	findings row lock (if any) -> finding_retests row lock (if any) ->
+//	lessonSyncLockClass (ascending by objid when syncing multiple tasks) ->
+//	rsi_lessons / rsi_lesson_evidence writes.
+//
+// extractLessonsForTaskTx never takes row locks on tasks, findings, or
+// finding_retests, so competing transactions waiting on this advisory lock
+// cannot deadlock with finding or retest row locks.
+func lockLessonSyncTaskTx(ctx context.Context, tx *sql.Tx, taskID int64) error {
+	_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1::int4, ($2::bigint % 2147483647)::int4)`, lessonSyncLockClass, taskID)
+	return err
+}
+
 // lessonSyncTxTestHook is nil in production; tests set it to inject an
 // extraction failure inside a status or retest transaction.
 var lessonSyncTxTestHook func(ctx context.Context, tx *sql.Tx, taskID int64) error
+
+// lessonSyncAfterFindingsReadHook is nil in production; concurrency tests set
+// it to pause a transaction right after extractLessonsForTaskTx buffers the
+// task's findings and before it writes or withdraws any lesson evidence.
+var lessonSyncAfterFindingsReadHook func(ctx context.Context, tx *sql.Tx, taskID int64) error
 
 // taskCompanyIDsQ reads the operator-approved company scope of a task. Agent/
 // auto rows are coverage-only and must not widen lesson reads.
@@ -178,27 +210,43 @@ func lessonExtractCompanyID(companyIDs []int64) int64 {
 // disposition still withdraws evidence written while it had one company.
 // Returns the number of distinct lessons written.
 func (d *DB) ExtractLessonsForTask(ctx context.Context, taskID int64) (int, error) {
-	return extractLessonsForTaskQ(ctx, d.DB, taskID, LessonExtractOptions{
+	return d.ExtractLessonsForTaskWithOptions(ctx, taskID, LessonExtractOptions{
 		IncludeUnattendedRetests: RSIAutoExtractEnabled(),
 	})
 }
 
 // ExtractLessonsForTaskWithOptions runs lesson extraction with explicit
 // options (for example enabling unattended completed-retest extraction on a
-// specific task backfill without toggling the global env flag).
+// specific task backfill without toggling the global env flag). It runs inside
+// a READ COMMITTED transaction so the per-task advisory lock is held across
+// the entire read-and-reconcile cycle.
 func (d *DB) ExtractLessonsForTaskWithOptions(ctx context.Context, taskID int64, opts LessonExtractOptions) (int, error) {
-	return extractLessonsForTaskQ(ctx, d.DB, taskID, opts)
+	tx, err := d.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	n, err := extractLessonsForTaskTx(ctx, tx, taskID, opts)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return n, nil
 }
 
 // ExtractLessonsForTaskTx runs lesson extraction/retraction inside the caller's
 // transaction so status changes and lesson updates commit or roll back together.
+// Callers must run under READ COMMITTED isolation so a transaction that waits
+// on the per-task advisory lock observes findings committed by the prior holder.
 func ExtractLessonsForTaskTx(ctx context.Context, tx *sql.Tx, taskID int64) (int, error) {
 	if lessonSyncTxTestHook != nil {
 		if err := lessonSyncTxTestHook(ctx, tx, taskID); err != nil {
 			return 0, err
 		}
 	}
-	return extractLessonsForTaskQ(ctx, tx, taskID, LessonExtractOptions{
+	return extractLessonsForTaskTx(ctx, tx, taskID, LessonExtractOptions{
 		IncludeUnattendedRetests: RSIAutoExtractEnabled(),
 	})
 }
@@ -405,8 +453,15 @@ func findingHasLiveEvidenceQ(ctx context.Context, q sqlExecQuerier, sourceKind s
 	return exists, err
 }
 
-func extractLessonsForTaskQ(ctx context.Context, q sqlExecQuerier, taskID int64, opts LessonExtractOptions) (int, error) {
-	categoryID, companyIDs, err := taskLessonScopeQ(ctx, q, taskID)
+func extractLessonsForTaskTx(ctx context.Context, tx *sql.Tx, taskID int64, opts LessonExtractOptions) (int, error) {
+	// Serialize task-wide lesson reconciliation per task before reading tasks
+	// or findings so concurrent finding updates cannot read a pre-commit
+	// verified snapshot and re-insert withdrawn evidence after the earlier
+	// transaction commits.
+	if err := lockLessonSyncTaskTx(ctx, tx, taskID); err != nil {
+		return 0, err
+	}
+	categoryID, companyIDs, err := taskLessonScopeQ(ctx, tx, taskID)
 	if err != nil {
 		return 0, err
 	}
@@ -417,7 +472,7 @@ func extractLessonsForTaskQ(ctx context.Context, q sqlExecQuerier, taskID int64,
 	// Only a completed retest with a verdict is an outcome. A pending, running,
 	// failed or stopped retest can carry a staged verdict that never finished.
 	// Buffer rows before writing so a single-connection *sql.Tx is never busy.
-	rows, err := q.QueryContext(ctx, `
+	rows, err := tx.QueryContext(ctx, `
 		SELECT f.id, f.vulnclass, f.name, f.summary, `+normalizedSeveritySQL("f.severity")+`, f.status,
 		       COALESCE(f.verification_status, 'unverified'), COALESCE(f.poe_level, 0),
 		       COALESCE(r.id,0), COALESCE(r.verdict,'')
@@ -448,13 +503,19 @@ func extractLessonsForTaskQ(ctx context.Context, q sqlExecQuerier, taskID int64,
 	}
 	rows.Close()
 
+	if lessonSyncAfterFindingsReadHook != nil {
+		if err := lessonSyncAfterFindingsReadHook(ctx, tx, taskID); err != nil {
+			return 0, err
+		}
+	}
+
 	touched := map[int64]bool{}
 	for _, fr := range findings {
 		hasLiveHuman := false
 		if (fr.status == FindingPending || fr.status == FindingInProgress) &&
 			((fr.verificationStatus == VerificationVerified && fr.poeLevel >= 3) ||
 				fr.verificationStatus == VerificationFalsePositive) {
-			hasLiveHuman, err = findingHasLiveEvidenceQ(ctx, q, "finding", fr.findingID)
+			hasLiveHuman, err = findingHasLiveEvidenceQ(ctx, tx, "finding", fr.findingID)
 			if err != nil {
 				return 0, err
 			}
@@ -463,12 +524,12 @@ func extractLessonsForTaskQ(ctx context.Context, q sqlExecQuerier, taskID int64,
 		plan := planFindingLessons(fr, opts, hasLiveHuman)
 
 		if plan.retractFindingNeg && plan.retractFindingNegKeep != "" {
-			if err := retractLessonEvidenceQ(ctx, q, "finding", fr.findingID, "negative", plan.retractFindingNegKeep); err != nil {
+			if err := retractLessonEvidenceQ(ctx, tx, "finding", fr.findingID, "negative", plan.retractFindingNegKeep); err != nil {
 				return 0, err
 			}
 		}
 		if plan.retractVerifiedNeg && plan.retractVerifiedNegKeep != "" {
-			if err := retractLessonEvidenceQ(ctx, q, "finding_verified", fr.findingID, "negative", plan.retractVerifiedNegKeep); err != nil {
+			if err := retractLessonEvidenceQ(ctx, tx, "finding_verified", fr.findingID, "negative", plan.retractVerifiedNegKeep); err != nil {
 				return 0, err
 			}
 		}
@@ -480,12 +541,12 @@ func extractLessonsForTaskQ(ctx context.Context, q sqlExecQuerier, taskID int64,
 				if cue == "" || action == "" || cand.sourceID == 0 {
 					continue // evidence gate: no write without cue + action + source
 				}
-				id, err := upsertLessonQ(ctx, q, lessonDedupeKey(cand.kind, categoryID, companyID, cue, action),
+				id, err := upsertLessonQ(ctx, tx, lessonDedupeKey(cand.kind, categoryID, companyID, cue, action),
 					cand.kind, cue, action, categoryID, companyID)
 				if err != nil {
 					return 0, err
 				}
-				if _, err := q.ExecContext(ctx, `
+				if _, err := tx.ExecContext(ctx, `
 					INSERT INTO rsi_lesson_evidence(lesson_id,source_kind,source_id,detail)
 					VALUES($1,$2,$3,$4)
 					ON CONFLICT (lesson_id, source_kind, source_id) WHERE withdrawn_at IS NULL
@@ -498,32 +559,32 @@ func extractLessonsForTaskQ(ctx context.Context, q sqlExecQuerier, taskID int64,
 		}
 
 		if plan.retractFindingNeg && plan.retractFindingNegKeep == "" {
-			if err := retractLessonEvidenceQ(ctx, q, "finding", fr.findingID, "negative", ""); err != nil {
+			if err := retractLessonEvidenceQ(ctx, tx, "finding", fr.findingID, "negative", ""); err != nil {
 				return 0, err
 			}
 		}
 		if plan.retractFindingPos {
-			if err := retractLessonEvidenceQ(ctx, q, "finding", fr.findingID, "positive", ""); err != nil {
+			if err := retractLessonEvidenceQ(ctx, tx, "finding", fr.findingID, "positive", ""); err != nil {
 				return 0, err
 			}
 		}
 		if plan.retractVerifiedPos {
-			if err := retractLessonEvidenceQ(ctx, q, "finding_verified", fr.findingID, "positive", ""); err != nil {
+			if err := retractLessonEvidenceQ(ctx, tx, "finding_verified", fr.findingID, "positive", ""); err != nil {
 				return 0, err
 			}
 		}
 		if plan.retractVerifiedNeg && plan.retractVerifiedNegKeep == "" {
-			if err := retractLessonEvidenceQ(ctx, q, "finding_verified", fr.findingID, "negative", ""); err != nil {
+			if err := retractLessonEvidenceQ(ctx, tx, "finding_verified", fr.findingID, "negative", ""); err != nil {
 				return 0, err
 			}
 		}
 		if plan.retractRetestPos {
-			if err := retractFindingRetestEvidenceQ(ctx, q, fr.findingID, "positive"); err != nil {
+			if err := retractFindingRetestEvidenceQ(ctx, tx, fr.findingID, "positive"); err != nil {
 				return 0, err
 			}
 		}
 		if plan.retractRetestCaution {
-			if err := retractFindingRetestEvidenceQ(ctx, q, fr.findingID, "caution"); err != nil {
+			if err := retractFindingRetestEvidenceQ(ctx, tx, fr.findingID, "caution"); err != nil {
 				return 0, err
 			}
 		}
@@ -1225,9 +1286,13 @@ func syncLessonsForFindingTx(ctx context.Context, tx *sql.Tx, findingID int64) e
 }
 
 // syncLessonsForFindingsTx re-runs extraction once per distinct task for all
-// changed findings inside the caller's transaction.
+// changed findings inside the caller's transaction. Distinct tasks are locked
+// in ascending advisory-lock key order before any lesson writes so multi-task
+// bulk updates cannot deadlock on per-task advisory locks or shared rsi_lessons
+// rows.
 func syncLessonsForFindingsTx(ctx context.Context, tx *sql.Tx, findingIDs []int64) error {
 	seen := map[int64]bool{}
+	var taskIDs []int64
 	for _, fid := range findingIDs {
 		var taskID sql.NullInt64
 		err := tx.QueryRowContext(ctx, `SELECT task_id FROM findings WHERE id=$1`, fid).Scan(&taskID)
@@ -1241,7 +1306,23 @@ func syncLessonsForFindingsTx(ctx context.Context, tx *sql.Tx, findingIDs []int6
 			continue
 		}
 		seen[taskID.Int64] = true
-		if _, err := ExtractLessonsForTaskTx(ctx, tx, taskID.Int64); err != nil {
+		taskIDs = append(taskIDs, taskID.Int64)
+	}
+	slices.SortFunc(taskIDs, func(a, b int64) int {
+		if c := cmp.Compare(lessonSyncLockObjID(a), lessonSyncLockObjID(b)); c != 0 {
+			return c
+		}
+		return cmp.Compare(a, b)
+	})
+	if len(taskIDs) > 1 {
+		for _, tid := range taskIDs {
+			if err := lockLessonSyncTaskTx(ctx, tx, tid); err != nil {
+				return err
+			}
+		}
+	}
+	for _, tid := range taskIDs {
+		if _, err := ExtractLessonsForTaskTx(ctx, tx, tid); err != nil {
 			return err
 		}
 	}

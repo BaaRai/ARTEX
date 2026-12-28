@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -2457,4 +2458,288 @@ func TestApplyReportVerificationSyncsLessonsAtomicallyPG(t *testing.T) {
 	if status, support := lessonStatusSupport(t, d, humanPos.ID); status != "candidate" || support != 1 {
 		t.Fatalf("human-sourced lesson withdrawn by verification downgrade: status=%s support=%d, want candidate 1", status, support)
 	}
+}
+
+func TestLessonSyncLockClassIsDistinct(t *testing.T) {
+	if lessonSyncLockClass == taskScopeTurboLockClass {
+		t.Fatalf("lessonSyncLockClass collides with taskScopeTurboLockClass (%#x)", lessonSyncLockClass)
+	}
+	if lessonSyncLockClass == explorationGraphMutationLockClass {
+		t.Fatalf("lessonSyncLockClass collides with explorationGraphMutationLockClass (%#x)", lessonSyncLockClass)
+	}
+	for _, tc := range []struct {
+		taskID int64
+		want   int32
+	}{
+		{taskID: 1, want: 1},
+		{taskID: 2147483646, want: 2147483646},
+		{taskID: 2147483647, want: 0},
+		{taskID: 2147483648, want: 1},
+		{taskID: 1<<40 + 7, want: int32((int64(1)<<40 + 7) % 2147483647)},
+	} {
+		if got := lessonSyncLockObjID(tc.taskID); got != tc.want {
+			t.Fatalf("lessonSyncLockObjID(%d) = %d, want %d", tc.taskID, got, tc.want)
+		}
+	}
+}
+
+func hasLessonSyncLockWaiter(t *testing.T, d *DB, taskID int64) bool {
+	t.Helper()
+	var seen bool
+	err := d.QueryRow(`SELECT EXISTS (
+  SELECT 1 FROM pg_locks
+  WHERE locktype = 'advisory'
+    AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+    AND objsubid = 2
+    AND classid::int4 = $1::int4
+    AND objid::int4 = ($2::bigint % 2147483647)::int4
+    AND NOT granted
+)`, lessonSyncLockClass, taskID).Scan(&seen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return seen
+}
+
+func liveVerifiedEvidenceCount(t *testing.T, d *DB, findingID int64) int {
+	t.Helper()
+	var n int
+	if err := d.QueryRow(`SELECT COUNT(*) FROM rsi_lesson_evidence
+		WHERE source_kind='finding_verified' AND source_id=$1 AND withdrawn_at IS NULL`, findingID).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func TestApplyReportVerificationConcurrentSyncDoesNotRestoreWithdrawnPG(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { d.Close() })
+	ctx := t.Context()
+
+	stamp := time.Now().UnixNano()
+	task, err := d.CreateTask(fmt.Sprintf("lesson verify race %d", stamp), "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cleanupErr(t, "task", d.DeleteTask(task.ID)) })
+
+	cueA := fmt.Sprintf("sqli-race-a-%d", stamp)
+	labelA := fmt.Sprintf("blind sqli in invoice export %d", stamp)
+	cueB := fmt.Sprintf("ssrf-race-b-%d", stamp)
+	labelB := fmt.Sprintf("ssrf in webhook preview %d", stamp)
+	t.Cleanup(func() {
+		cleanupExec(t, d, `DELETE FROM rsi_lessons WHERE cue IN ($1,$2)`, cueA, cueB)
+	})
+
+	var findingA, findingB int64
+	if err := d.QueryRow(`
+		INSERT INTO findings(task_id,vulnclass,name,summary,severity,status,verification_status,poe_level,verification_note)
+		VALUES ($1,$2,'Invoice SQLi',$3,'high','pending','verified',3,'initial S1 proof A')
+		RETURNING id`, task.ID, cueA, labelA).Scan(&findingA); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cleanupExec(t, d, `DELETE FROM findings WHERE id=$1`, findingA) })
+
+	if err := d.QueryRow(`
+		INSERT INTO findings(task_id,vulnclass,name,summary,severity,status,verification_status,poe_level,verification_note)
+		VALUES ($1,$2,'Webhook SSRF',$3,'high','pending','verified',3,'initial S1 proof B')
+		RETURNING id`, task.ID, cueB, labelB).Scan(&findingB); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cleanupExec(t, d, `DELETE FROM findings WHERE id=$1`, findingB) })
+
+	// Seed live finding_verified positive lessons for both findings.
+	if n, err := d.ExtractLessonsForTask(ctx, task.ID); err != nil || n != 2 {
+		t.Fatalf("initial extract=%d err=%v, want 2 nil", n, err)
+	}
+	lessonA := findLessonByAction(t, d, task.ID, "positive", "Verified", labelA)
+	lessonB := findLessonByAction(t, d, task.ID, "positive", "Verified", labelB)
+	if status, support := lessonStatusSupport(t, d, lessonA.ID); status != "candidate" || support != 1 {
+		t.Fatalf("seeded lessonA: status=%s support=%d, want candidate 1", status, support)
+	}
+	if status, support := lessonStatusSupport(t, d, lessonB.ID); status != "candidate" || support != 1 {
+		t.Fatalf("seeded lessonB: status=%s support=%d, want candidate 1", status, support)
+	}
+
+	type txTagKey struct{}
+
+	runSerializedPair := func(
+		t *testing.T,
+		firstName string, firstFn func(context.Context) error,
+		secondName string, secondFn func(context.Context) error,
+	) {
+		t.Helper()
+		subCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		firstAfterRead := make(chan struct{})
+		releaseFirst := make(chan struct{})
+		firstDone := make(chan error, 1)
+		secondDone := make(chan error, 1)
+		var wg sync.WaitGroup
+
+		prevHook := lessonSyncAfterFindingsReadHook
+		lessonSyncAfterFindingsReadHook = func(hctx context.Context, _ *sql.Tx, tid int64) error {
+			if tid == task.ID && hctx.Value(txTagKey{}) == firstName {
+				close(firstAfterRead)
+				select {
+				case <-releaseFirst:
+				case <-hctx.Done():
+					return hctx.Err()
+				}
+			}
+			return nil
+		}
+		var releaseOnce sync.Once
+		unblockFirst := func() { releaseOnce.Do(func() { close(releaseFirst) }) }
+		defer func() {
+			unblockFirst()
+			cancel()
+			wg.Wait()
+			lessonSyncAfterFindingsReadHook = prevHook
+		}()
+
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			firstDone <- firstFn(context.WithValue(subCtx, txTagKey{}, firstName))
+		}()
+
+		select {
+		case <-firstAfterRead:
+		case err := <-firstDone:
+			t.Fatalf("%s finished before hitting after-read hook: err=%v", firstName, err)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for %s to pause after findings read", firstName)
+		}
+
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			secondDone <- secondFn(context.WithValue(subCtx, txTagKey{}, secondName))
+		}()
+
+		var secondFinishedEarly, secondBlockedOnLock bool
+		var secondErr error
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			select {
+			case secondErr = <-secondDone:
+				secondFinishedEarly = true
+			default:
+			}
+			if secondFinishedEarly {
+				break
+			}
+			if hasLessonSyncLockWaiter(t, d, task.ID) {
+				secondBlockedOnLock = true
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		unblockFirst()
+
+		firstErr := <-firstDone
+		if !secondFinishedEarly {
+			secondErr = <-secondDone
+		}
+		if firstErr != nil {
+			t.Fatalf("%s err=%v, want nil", firstName, firstErr)
+		}
+		if secondErr != nil {
+			t.Fatalf("%s err=%v, want nil", secondName, secondErr)
+		}
+		if secondFinishedEarly {
+			t.Errorf("%s committed while %s was paused after findings read; expected serialization on per-task advisory lock", secondName, firstName)
+		} else if !secondBlockedOnLock {
+			t.Errorf("timed out observing %s waiting on per-task lesson advisory lock", secondName)
+		}
+	}
+
+	assertAWithdrawnBLive := func(t *testing.T, label string) {
+		t.Helper()
+		if liveA := liveVerifiedEvidenceCount(t, d, findingA); liveA != 0 {
+			t.Fatalf("%s: findingA live finding_verified evidence=%d, want 0", label, liveA)
+		}
+		if status, support := lessonStatusSupport(t, d, lessonA.ID); status != "retired" || support != 0 {
+			t.Fatalf("%s: lessonA status=%s support=%d, want retired 0", label, status, support)
+		}
+		if liveB := liveVerifiedEvidenceCount(t, d, findingB); liveB != 1 {
+			t.Fatalf("%s: findingB live finding_verified evidence=%d, want 1", label, liveB)
+		}
+		if status, support := lessonStatusSupport(t, d, lessonB.ID); status != "candidate" || support != 1 {
+			t.Fatalf("%s: lessonB status=%s support=%d, want candidate 1", label, status, support)
+		}
+	}
+
+	// Case 1: B pauses right after reading findings (while A is still verified
+	// in B's snapshot), A concurrently attempts to downgrade and withdraw its
+	// finding_verified evidence, then B resumes. Per-task advisory locking
+	// forces A to serialize behind B so B finishes first and A's reconciliation
+	// then withdraws A's evidence cleanly (never restored by B).
+	t.Run("b_paused_after_findings_read_cannot_restore_withdrawn_a", func(t *testing.T) {
+		runSerializedPair(
+			t,
+			"B", func(c context.Context) error {
+				_, err := d.ApplyReportVerification(c, findingB, nil, VerificationVerified, 3, "concurrent save B", nil)
+				return err
+			},
+			"A", func(c context.Context) error {
+				_, err := d.ApplyReportVerification(c, findingA, nil, VerificationUnverified, 1, "downgrade A", nil)
+				return err
+			},
+		)
+		assertAWithdrawnBLive(t, "case 1 (B paused after findings read)")
+	})
+
+	// Case 2: A downgrades findingA and pauses right after its findings read;
+	// B concurrently saves findingB and must block on the per-task advisory
+	// lock before reading findings, then observe A's committed downgrade once
+	// A commits.
+	t.Run("a_downgrade_serializes_concurrent_b_before_findings_read", func(t *testing.T) {
+		if _, err := d.ApplyReportVerification(ctx, findingA, nil, VerificationVerified, 3, "re-verify A", nil); err != nil {
+			t.Fatalf("re-verify A: %v", err)
+		}
+		if status, support := lessonStatusSupport(t, d, lessonA.ID); status != "candidate" || support != 1 {
+			t.Fatalf("re-seeded lessonA: status=%s support=%d, want candidate 1", status, support)
+		}
+		runSerializedPair(
+			t,
+			"A", func(c context.Context) error {
+				_, err := d.ApplyReportVerification(c, findingA, nil, VerificationUnverified, 1, "downgrade A case 2", nil)
+				return err
+			},
+			"B", func(c context.Context) error {
+				_, err := d.ApplyReportVerification(c, findingB, nil, VerificationVerified, 3, "concurrent save B case 2", nil)
+				return err
+			},
+		)
+		assertAWithdrawnBLive(t, "case 2 (A paused after findings read)")
+	})
+
+	// Case 3: Standalone ExtractLessonsForTask (non-Tx entry point) wraps its
+	// reconciliation in a transaction so pg_advisory_xact_lock stays held across
+	// the findings read and evidence writes instead of auto-committing early.
+	t.Run("standalone_extract_holds_tx_lock_against_concurrent_downgrade", func(t *testing.T) {
+		if _, err := d.ApplyReportVerification(ctx, findingA, nil, VerificationVerified, 3, "re-verify A case 3", nil); err != nil {
+			t.Fatalf("re-verify A: %v", err)
+		}
+		if status, support := lessonStatusSupport(t, d, lessonA.ID); status != "candidate" || support != 1 {
+			t.Fatalf("re-seeded lessonA: status=%s support=%d, want candidate 1", status, support)
+		}
+		runSerializedPair(
+			t,
+			"extract", func(c context.Context) error {
+				_, err := d.ExtractLessonsForTask(c, task.ID)
+				return err
+			},
+			"A", func(c context.Context) error {
+				_, err := d.ApplyReportVerification(c, findingA, nil, VerificationUnverified, 1, "downgrade A case 3", nil)
+				return err
+			},
+		)
+		assertAWithdrawnBLive(t, "case 3 (standalone ExtractLessonsForTask)")
+	})
 }

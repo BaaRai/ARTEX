@@ -142,8 +142,10 @@ type ApplyReportVerificationResult struct {
 //     finding and retest rows, reserving any new clean-room retest row inside
 //     the same transaction before releasing the lock;
 //   - RSI lessons for the finding's task are synchronized in the same
-//     transaction, so downgrading verification withdraws stale machine-verified
-//     evidence atomically.
+//     READ COMMITTED transaction under the per-task lesson advisory lock (taken
+//     after the finding/retest row locks), so downgrading verification withdraws
+//     stale machine-verified evidence atomically and concurrent report saves on
+//     sibling findings cannot restore withdrawn evidence from a stale snapshot.
 func (d *DB) ApplyReportVerification(ctx context.Context, findingID int64, expectedVersion *int64, status string, poe int, note string, decideCleanRoom func(finding *DBFinding, runs []CleanRoomRun) (status, note string, reserve *CleanRoomRecord)) (*ApplyReportVerificationResult, error) {
 	if !ValidVerificationStatus(status) {
 		return nil, fmt.Errorf("invalid verification status %q", status)
@@ -151,7 +153,7 @@ func (d *DB) ApplyReportVerification(ctx context.Context, findingID int64, expec
 	if poe < 0 || poe > 4 {
 		return nil, fmt.Errorf("invalid POE level %d (want 0-4)", poe)
 	}
-	tx, err := d.BeginTx(ctx, nil)
+	tx, err := d.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return nil, err
 	}
