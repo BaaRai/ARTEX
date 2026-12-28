@@ -346,14 +346,11 @@ func scanShellCommandsForRm(text string, pos *int, stop byte, evalDepth, lexDept
 		case '<', '>':
 			if *pos+1 < len(text) && text[*pos+1] == '(' {
 				*pos += 2
-				if lexDepth < sandboxShellRmLexMaxDepth {
-					if scanShellCommandsForRm(text, pos, ')', evalDepth, lexDepth+1) {
-						return true
-					}
-				} else {
-					if flush() {
-						return true
-					}
+				if lexDepth >= sandboxShellRmLexMaxDepth {
+					return true
+				}
+				if scanShellCommandsForRm(text, pos, ')', evalDepth, lexDepth+1) {
+					return true
 				}
 				continue
 			}
@@ -386,18 +383,16 @@ func scanShellCommandsForRm(text string, pos *int, stop byte, evalDepth, lexDept
 				break
 			}
 			if ch == '(' {
-				if prevExtglobPrefix && lexDepth < sandboxShellRmLexMaxDepth {
+				if prevExtglobPrefix {
+					if lexDepth >= sandboxShellRmLexMaxDepth {
+						return true
+					}
 					if scanShellDelimitedForRm(text, pos, '(', ')', false, evalDepth, lexDepth+1) {
 						return true
 					}
 					prevExtglobPrefix = false
 					continue
 				}
-				break
-			}
-			// If deeply nested `$(` hits the recursion cap, break the word so
-			// the outer loop parses inner commands flatly without stack overflow.
-			if ch == '$' && *pos+1 < len(text) && text[*pos+1] == '(' && lexDepth >= sandboxShellRmLexMaxDepth {
 				break
 			}
 			prevExtglobPrefix = false
@@ -415,15 +410,7 @@ func scanShellCommandsForRm(text string, pos *int, stop byte, evalDepth, lexDept
 		}
 
 		if *pos == wordStart {
-			// Deeply nested `$((...` fallback: treat `$(` as a command boundary.
-			if flush() {
-				return true
-			}
-			if *pos+1 < len(text) && text[*pos] == '$' && text[*pos+1] == '(' {
-				*pos += 2
-			} else {
-				*pos++
-			}
+			*pos++
 			continue
 		}
 
@@ -470,8 +457,7 @@ func scanShellWordQuoteOrSubst(text string, pos *int, inDoubleQuote bool, evalDe
 		return false, true
 	case '"':
 		if lexDepth >= sandboxShellRmLexMaxDepth {
-			*pos++
-			return false, true
+			return true, true
 		}
 		return scanShellDoubleQuotedForRm(text, pos, evalDepth, lexDepth+1), true
 	case '`':
@@ -504,20 +490,19 @@ func scanShellWordQuoteOrSubst(text string, pos *int, inDoubleQuote bool, evalDe
 			}
 			*pos++
 			if lexDepth >= sandboxShellRmLexMaxDepth {
-				*pos++
-				return false, true
+				return true, true
 			}
 			return scanShellDoubleQuotedForRm(text, pos, evalDepth, lexDepth+1), true
 		case '(':
 			*pos += 2
-			if lexDepth < sandboxShellRmLexMaxDepth {
-				return scanShellCommandsForRm(text, pos, ')', evalDepth, lexDepth+1), true
+			if lexDepth >= sandboxShellRmLexMaxDepth {
+				return true, true
 			}
-			return false, true
+			return scanShellCommandsForRm(text, pos, ')', evalDepth, lexDepth+1), true
 		case '{':
 			*pos += 2
 			if lexDepth >= sandboxShellRmLexMaxDepth {
-				return false, true
+				return true, true
 			}
 			return scanShellDelimitedForRm(text, pos, '{', '}', inDoubleQuote, evalDepth, lexDepth+1), true
 		}
@@ -561,10 +546,6 @@ func scanShellDoubleQuotedForRm(text string, pos *int, evalDepth, lexDepth int) 
 			*pos++
 			return false
 		}
-		if text[*pos] == '$' && *pos+1 < len(text) && text[*pos+1] == '(' && lexDepth >= sandboxShellRmLexMaxDepth {
-			*pos += 2
-			continue
-		}
 		if hit, consumed := scanShellWordQuoteOrSubst(text, pos, true, evalDepth, lexDepth); hit {
 			return true
 		} else if consumed {
@@ -576,6 +557,9 @@ func scanShellDoubleQuotedForRm(text string, pos *int, evalDepth, lexDepth int) 
 }
 
 func scanShellBacktickForRm(text string, pos *int, inDoubleQuote bool, evalDepth, lexDepth int) bool {
+	if lexDepth >= sandboxShellRmLexMaxDepth || evalDepth >= sandboxShellRmEvalMaxDepth {
+		return true
+	}
 	*pos++ // skip opening '`'
 	start := *pos
 	var b strings.Builder
@@ -612,9 +596,6 @@ func scanShellBacktickForRm(text string, pos *int, inDoubleQuote bool, evalDepth
 			b.WriteByte(ch)
 		}
 		*pos++
-	}
-	if lexDepth >= sandboxShellRmLexMaxDepth || evalDepth >= sandboxShellRmEvalMaxDepth {
-		return false
 	}
 	body := text[start:end]
 	if hasEsc {
@@ -678,15 +659,15 @@ func evalShellSimpleCommandForRm(words []string, evalDepth int) bool {
 		case "rm":
 			return hasCatastrophicRmArgs(words[i+1:])
 		case "eval":
-			if evalDepth >= sandboxShellRmEvalMaxDepth {
-				return false
-			}
 			j := i + 1
 			if j < len(words) && unquoteShellWord(words[j]) == "--" {
 				j++
 			}
 			if j >= len(words) {
 				return false
+			}
+			if evalDepth >= sandboxShellRmEvalMaxDepth {
+				return true
 			}
 			var b strings.Builder
 			for k := j; k < len(words); k++ {
@@ -697,10 +678,10 @@ func evalShellSimpleCommandForRm(words []string, evalDepth int) bool {
 			}
 			return sandboxShellHasCatastrophicRmDepth(b.String(), evalDepth+1)
 		case "sh", "bash", "dash", "zsh", "ash", "ksh", "mksh":
-			if evalDepth >= sandboxShellRmEvalMaxDepth {
-				return false
-			}
 			if script, ok := extractShellDashCScript(words[i+1:]); ok {
+				if evalDepth >= sandboxShellRmEvalMaxDepth {
+					return true
+				}
 				return sandboxShellHasCatastrophicRmDepth(script, evalDepth+1)
 			}
 			return false
@@ -736,7 +717,10 @@ func evalShellSimpleCommandForRm(words []string, evalDepth int) bool {
 			i = unwrapShellWrapperFlags(words, i+1, shellSudoFlagsWithArg)
 		case "env":
 			next, splitScript := unwrapEnvFlags(words, i+1)
-			if splitScript != "" && evalDepth < sandboxShellRmEvalMaxDepth {
+			if splitScript != "" {
+				if evalDepth >= sandboxShellRmEvalMaxDepth {
+					return true
+				}
 				var b strings.Builder
 				b.WriteString(splitScript)
 				for k := next; k < len(words); k++ {
@@ -756,18 +740,233 @@ func evalShellSimpleCommandForRm(words []string, evalDepth int) bool {
 			i = next
 		case "xargs":
 			i = unwrapShellWrapperFlags(words, i+1, shellXargsFlagsWithArg)
-		default:
+		case "find":
+			return evalFindExecForRm(words[i+1:], evalDepth)
+		case "su", "runuser", "script":
+			if script, ok := extractCommandFlagScript(words[i+1:]); ok {
+				if evalDepth >= sandboxShellRmEvalMaxDepth {
+					return true
+				}
+				if sandboxShellHasCatastrophicRmDepth(script, evalDepth+1) {
+					return true
+				}
+			}
+			return evalTrailingLauncherArgsForRm(words[i+1:], evalDepth)
+		case "watch":
+			next := unwrapShellWrapperFlags(words, i+1, shellWatchFlagsWithArg)
+			if next >= len(words) {
+				return false
+			}
+			if evalDepth >= sandboxShellRmEvalMaxDepth {
+				return true
+			}
+			if evalShellSimpleCommandForRm(words[next:], evalDepth+1) {
+				return true
+			}
+			var b strings.Builder
+			for k := next; k < len(words); k++ {
+				if k > next {
+					b.WriteByte(' ')
+				}
+				b.WriteString(unquoteShellWord(words[k]))
+			}
+			return sandboxShellHasCatastrophicRmDepth(b.String(), evalDepth+1)
+		case "ssh":
+			next := unwrapShellWrapperFlags(words, i+1, shellSshFlagsWithArg)
+			if next+1 >= len(words) {
+				return false
+			}
+			if evalDepth >= sandboxShellRmEvalMaxDepth {
+				return true
+			}
+			if evalShellSimpleCommandForRm(words[next+1:], evalDepth+1) {
+				return true
+			}
+			var b strings.Builder
+			for k := next + 1; k < len(words); k++ {
+				if k > next+1 {
+					b.WriteByte(' ')
+				}
+				b.WriteString(unquoteShellWord(words[k]))
+			}
+			return sandboxShellHasCatastrophicRmDepth(b.String(), evalDepth+1)
+		case "echo", "printf", ":", "true", "false":
 			return false
+		default:
+			return evalTrailingLauncherArgsForRm(words[i+1:], evalDepth)
 		}
 	}
 	return false
+}
+
+func evalFindExecForRm(args []string, evalDepth int) bool {
+	for k := 0; k < len(args); k++ {
+		switch unquoteShellWord(args[k]) {
+		case "-exec", "-execdir", "-ok", "-okdir":
+			start := k + 1
+			end := start
+			for end < len(args) {
+				t := unquoteShellWord(args[end])
+				if t == ";" || t == "+" {
+					break
+				}
+				end++
+			}
+			if start < end {
+				if evalDepth >= sandboxShellRmEvalMaxDepth {
+					return true
+				}
+				if evalShellSimpleCommandForRm(args[start:end], evalDepth+1) {
+					return true
+				}
+			}
+			k = end
+		}
+	}
+	return false
+}
+
+func evalTrailingLauncherArgsForRm(args []string, evalDepth int) bool {
+	skipRmUntil := -1
+	checkedFind := false
+	nestedEvals := 0
+	for k := 0; k < len(args); k++ {
+		w := unquoteShellWord(args[k])
+		if w == "" || strings.HasSuffix(w, "/") {
+			continue
+		}
+		switch path.Base(path.Clean(w)) {
+		case "rm":
+			if k < skipRmUntil {
+				continue
+			}
+			hit, firstDash := hasCatastrophicRmArgsTracked(args[k+1:])
+			if hit {
+				return true
+			}
+			if firstDash < 0 {
+				skipRmUntil = len(args)
+			} else {
+				skipRmUntil = k + 1 + firstDash
+			}
+		case "eval":
+			j := k + 1
+			if j < len(args) && unquoteShellWord(args[j]) == "--" {
+				j++
+			}
+			if j < len(args) {
+				if evalDepth+nestedEvals >= sandboxShellRmEvalMaxDepth {
+					return true
+				}
+				nestedEvals++
+				var b strings.Builder
+				for m := j; m < len(args); m++ {
+					if m > j {
+						b.WriteByte(' ')
+					}
+					b.WriteString(unquoteShellWord(args[m]))
+				}
+				if sandboxShellHasCatastrophicRmDepth(b.String(), evalDepth+1) {
+					return true
+				}
+			}
+		case "sh", "bash", "dash", "zsh", "ash", "ksh", "mksh":
+			if script, ok := extractShellDashCScript(args[k+1:]); ok {
+				if evalDepth+nestedEvals >= sandboxShellRmEvalMaxDepth {
+					return true
+				}
+				nestedEvals++
+				if sandboxShellHasCatastrophicRmDepth(script, evalDepth+1) {
+					return true
+				}
+			}
+		case "env":
+			next, splitScript := unwrapEnvFlags(args, k+1)
+			if splitScript != "" {
+				if evalDepth+nestedEvals >= sandboxShellRmEvalMaxDepth {
+					return true
+				}
+				nestedEvals++
+				var b strings.Builder
+				b.WriteString(splitScript)
+				for m := next; m < len(args); m++ {
+					b.WriteByte(' ')
+					b.WriteString(args[m])
+				}
+				if sandboxShellHasCatastrophicRmDepth(b.String(), evalDepth+1) {
+					return true
+				}
+			}
+			if next > k+1 {
+				k = next - 1
+			}
+		case "find":
+			if !checkedFind {
+				checkedFind = true
+				if evalFindExecForRm(args[k+1:], evalDepth) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func extractCommandFlagScript(args []string) (string, bool) {
+	for i := 0; i < len(args); i++ {
+		w := unquoteShellWord(args[i])
+		if w == "--" {
+			return "", false
+		}
+		if w == "-c" || w == "--command" {
+			if i+1 < len(args) {
+				return unquoteShellWord(args[i+1]), true
+			}
+			return "", false
+		}
+		if strings.HasPrefix(w, "--command=") {
+			return strings.TrimPrefix(w, "--command="), true
+		}
+		if len(w) > 2 && w[0] == '-' && w[1] != '-' {
+			for j := 1; j < len(w); j++ {
+				if w[j] == 'c' {
+					if j < len(w)-1 {
+						return w[j+1:], true
+					}
+					if i+1 < len(args) {
+						return unquoteShellWord(args[i+1]), true
+					}
+					return "", false
+				}
+				if w[j] == 's' || w[j] == 'g' || w[j] == 'G' || w[j] == 'u' {
+					if j == len(w)-1 {
+						i++
+					}
+					break
+				}
+			}
+			continue
+		}
+		if w == "-s" || w == "--shell" || w == "-g" || w == "--group" || w == "-G" || w == "--supp-group" || w == "-u" || w == "--user" {
+			i++
+		}
+	}
+	return "", false
 }
 
 var (
 	shellExecFlagsWithArg    = map[string]bool{"-a": true}
 	shellNiceFlagsWithArg    = map[string]bool{"-n": true, "--adjustment": true}
 	shellTimeoutFlagsWithArg = map[string]bool{"-k": true, "--kill-after": true, "-s": true, "--signal": true}
-	shellSudoFlagsWithArg    = map[string]bool{
+	shellWatchFlagsWithArg   = map[string]bool{"-n": true, "--interval": true}
+	shellSshFlagsWithArg     = map[string]bool{
+		"-B": true, "-b": true, "-c": true, "-D": true, "-E": true,
+		"-e": true, "-F": true, "-I": true, "-i": true, "-J": true,
+		"-L": true, "-l": true, "-m": true, "-O": true, "-o": true,
+		"-p": true, "-P": true, "-Q": true, "-R": true, "-S": true,
+		"-W": true, "-w": true,
+	}
+	shellSudoFlagsWithArg = map[string]bool{
 		"-u": true, "-g": true, "-C": true, "-D": true, "-h": true,
 		"-p": true, "-r": true, "-t": true, "-T": true, "-U": true,
 		"--user": true, "--group": true, "--chdir": true, "--host": true,
@@ -905,6 +1104,9 @@ func extractShellDashCScript(args []string) (string, bool) {
 		}
 		i++
 		if strings.HasPrefix(w, "--") {
+			if (w == "--rcfile" || w == "--init-file") && i < len(args) {
+				i++
+			}
 			continue
 		}
 		for j := 1; j < len(w); j++ {
@@ -926,10 +1128,16 @@ func extractShellDashCScript(args []string) (string, bool) {
 }
 
 func hasCatastrophicRmArgs(args []string) bool {
+	hit, _ := hasCatastrophicRmArgsTracked(args)
+	return hit
+}
+
+func hasCatastrophicRmArgsTracked(args []string) (bool, int) {
 	recursiveOrForce := false
 	endOfOpts := false
+	firstDashDash := -1
 	var operands []string
-	for _, raw := range args {
+	for idx, raw := range args {
 		if endOfOpts {
 			operands = append(operands, raw)
 			continue
@@ -937,6 +1145,7 @@ func hasCatastrophicRmArgs(args []string) bool {
 		w := unquoteShellWord(raw)
 		if w == "--" {
 			endOfOpts = true
+			firstDashDash = idx
 			continue
 		}
 		if len(w) > 1 && w[0] == '-' {
@@ -957,14 +1166,14 @@ func hasCatastrophicRmArgs(args []string) bool {
 		operands = append(operands, raw)
 	}
 	if !recursiveOrForce {
-		return false
+		return false, firstDashDash
 	}
 	for _, raw := range operands {
 		if isCatastrophicRmOperand(raw) {
-			return true
+			return true, firstDashDash
 		}
 	}
-	return false
+	return false, firstDashDash
 }
 
 func isShortOptionLetters(s string) bool {
@@ -984,16 +1193,12 @@ func isCatastrophicRmOperand(raw string) bool {
 		return isRootOrRootGlobPath(unquoteShellWord(raw))
 	}
 	expanded, truncated := expandShellBraces(raw, sandboxShellMaxBraceExpand)
+	if truncated {
+		return true
+	}
 	for _, cand := range expanded {
 		if isRootOrRootGlobPath(unquoteShellWord(cand)) {
 			return true
-		}
-	}
-	if truncated {
-		if idx := firstUnquotedBrace(raw); idx > 0 {
-			if isRootOrRootGlobPath(unquoteShellWord(raw[:idx])) {
-				return true
-			}
 		}
 	}
 	return false
@@ -1182,20 +1387,6 @@ func findUnquotedBraceGroup(s string) (openIdx, closeIdx int, commas []int, ok b
 	return 0, 0, nil, false
 }
 
-func firstUnquotedBrace(s string) int {
-	for i := 0; i < len(s); {
-		if next, skipped := skipShellRawAtom(s, i, false, 0); skipped {
-			i = next
-			continue
-		}
-		if s[i] == '{' {
-			return i
-		}
-		i++
-	}
-	return -1
-}
-
 func expandShellBraces(raw string, maxOut int) ([]string, bool) {
 	queue := []string{raw}
 	var done []string
@@ -1328,12 +1519,36 @@ func unquoteDoubleQuoted(s string, i int, b *strings.Builder) int {
 }
 
 func unquoteAnsiC(s string, i int, b *strings.Builder) int {
+	nulHit := false
+	writeByte := func(v byte) {
+		if v == 0 {
+			nulHit = true
+			return
+		}
+		if !nulHit {
+			b.WriteByte(v)
+		}
+	}
+	writeRune := func(r rune) {
+		if r == 0 {
+			nulHit = true
+			return
+		}
+		if !nulHit {
+			b.WriteRune(r)
+		}
+	}
+	writeString := func(str string) {
+		if !nulHit {
+			b.WriteString(str)
+		}
+	}
 	for i < len(s) {
 		if s[i] == '\'' {
 			return i + 1
 		}
 		if s[i] != '\\' || i+1 >= len(s) {
-			b.WriteByte(s[i])
+			writeByte(s[i])
 			i++
 			continue
 		}
@@ -1342,52 +1557,65 @@ func unquoteAnsiC(s string, i int, b *strings.Builder) int {
 		i++
 		switch c {
 		case 'a':
-			b.WriteByte('\a')
+			writeByte('\a')
 		case 'b':
-			b.WriteByte('\b')
+			writeByte('\b')
 		case 'e', 'E':
-			b.WriteByte(0x1b)
+			writeByte(0x1b)
 		case 'f':
-			b.WriteByte('\f')
+			writeByte('\f')
 		case 'n':
-			b.WriteByte('\n')
+			writeByte('\n')
 		case 'r':
-			b.WriteByte('\r')
+			writeByte('\r')
 		case 't':
-			b.WriteByte('\t')
+			writeByte('\t')
 		case 'v':
-			b.WriteByte('\v')
+			writeByte('\v')
 		case '\\', '\'', '"', '?':
-			b.WriteByte(c)
+			writeByte(c)
 		case 'x':
 			if v, n := parseShellHexDigits(s[i:], 2); n > 0 {
-				b.WriteByte(byte(v))
+				writeByte(byte(v))
 				i += n
 			} else {
-				b.WriteString(`\x`)
+				writeString(`\x`)
 			}
 		case 'u':
 			if v, n := parseShellHexDigits(s[i:], 4); n > 0 {
-				b.WriteRune(rune(v))
+				writeRune(rune(v))
 				i += n
 			} else {
-				b.WriteString(`\u`)
+				writeString(`\u`)
 			}
 		case 'U':
 			if v, n := parseShellHexDigits(s[i:], 8); n > 0 {
-				if utf8.ValidRune(rune(v)) {
-					b.WriteRune(rune(v))
+				if v == 0 {
+					nulHit = true
+				} else if utf8.ValidRune(rune(v)) {
+					writeRune(rune(v))
 				}
 				i += n
 			} else {
-				b.WriteString(`\U`)
+				writeString(`\U`)
 			}
 		case 'c':
-			if i < len(s) {
-				b.WriteByte(s[i] & 0x1f)
-				i++
+			if i >= len(s) || s[i] == '\'' {
+				writeString(`\c`)
+			} else if s[i] == '\\' && i+1 < len(s) && (s[i+1] == '\\' || s[i+1] == '\'') {
+				writeByte('\\' & 0x1f)
+				if s[i+1] == '\'' {
+					writeByte('\'')
+				}
+				i += 2
 			} else {
-				b.WriteString(`\c`)
+				ch := s[i]
+				i++
+				if ch == '?' {
+					writeByte(0x7f)
+				} else {
+					writeByte(ch & 0x1f)
+				}
 			}
 		default:
 			if c >= '0' && c <= '7' {
@@ -1396,10 +1624,10 @@ func unquoteAnsiC(s string, i int, b *strings.Builder) int {
 					v = v*8 + uint32(s[i]-'0')
 					i++
 				}
-				b.WriteByte(byte(v))
+				writeByte(byte(v))
 			} else {
-				b.WriteByte('\\')
-				b.WriteByte(c)
+				writeByte('\\')
+				writeByte(c)
 			}
 		}
 	}

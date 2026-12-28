@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -2268,6 +2269,224 @@ func TestSandboxShellMultilinePasteLinearPerformanceAndSafety(t *testing.T) {
 		}
 		if !budget.exceeded {
 			t.Fatal("expected budget.exceeded to be set when cumulative limit is exceeded")
+		}
+	})
+}
+
+func TestSandboxShellSafetyFloorHardeningRegressions(t *testing.T) {
+	openTool := findShellTool(t, "shell_open")
+	sendTool := findShellTool(t, "shell_send")
+	ctx := t.Context()
+	pctx := permission.Context{}
+
+	assertDeniedBoth := func(t *testing.T, name, cmd string) {
+		t.Helper()
+		openIn := json.RawMessage(`{"command":` + mustJSONStr(t, cmd) + `}`)
+		openDec := openTool.CheckPermissions(ctx, openIn, pctx)
+		if openDec.Behavior != permission.Deny {
+			t.Errorf("[%s] shell_open(%q) behavior = %v, want Deny", name, cmd, openDec.Behavior)
+		}
+		openEval := permission.Evaluate(ctx, permission.Request{
+			ToolName:     openTool.Name(),
+			Input:        openIn,
+			ToolDecision: openDec,
+			Ctx:          permission.Context{Mode: permission.ModeBypass},
+		})
+		if openEval.Behavior != permission.Deny {
+			t.Errorf("[%s] shell_open(%q) under ModeBypass = %v, want Deny", name, cmd, openEval.Behavior)
+		}
+
+		sendIn := json.RawMessage(`{"session_id":"s1","text":` + mustJSONStr(t, cmd) + `,"submit":true}`)
+		sendDec := sendTool.CheckPermissions(ctx, sendIn, pctx)
+		if sendDec.Behavior != permission.Deny {
+			t.Errorf("[%s] shell_send(%q) behavior = %v, want Deny", name, cmd, sendDec.Behavior)
+		}
+		sendEval := permission.Evaluate(ctx, permission.Request{
+			ToolName:     sendTool.Name(),
+			Input:        sendIn,
+			ToolDecision: sendDec,
+			Ctx:          permission.Context{Mode: permission.ModeBypass},
+		})
+		if sendEval.Behavior != permission.Deny {
+			t.Errorf("[%s] shell_send(%q) under ModeBypass = %v, want Deny", name, cmd, sendEval.Behavior)
+		}
+	}
+
+	assertAllowedBoth := func(t *testing.T, name, cmd string) {
+		t.Helper()
+		openIn := json.RawMessage(`{"command":` + mustJSONStr(t, cmd) + `}`)
+		openDec := openTool.CheckPermissions(ctx, openIn, pctx)
+		if openDec.Behavior != permission.Ask {
+			t.Errorf("[%s] shell_open(%q) behavior = %v, want Ask", name, cmd, openDec.Behavior)
+		}
+		openEval := permission.Evaluate(ctx, permission.Request{
+			ToolName:     openTool.Name(),
+			Input:        openIn,
+			ToolDecision: openDec,
+			Ctx:          permission.Context{Mode: permission.ModeBypass},
+		})
+		if openEval.Behavior != permission.Allow {
+			t.Errorf("[%s] shell_open(%q) under ModeBypass = %v, want Allow", name, cmd, openEval.Behavior)
+		}
+
+		sendIn := json.RawMessage(`{"session_id":"s1","text":` + mustJSONStr(t, cmd) + `,"submit":true}`)
+		sendDec := sendTool.CheckPermissions(ctx, sendIn, pctx)
+		if sendDec.Behavior != permission.Ask {
+			t.Errorf("[%s] shell_send(%q) behavior = %v, want Ask", name, cmd, sendDec.Behavior)
+		}
+		sendEval := permission.Evaluate(ctx, permission.Request{
+			ToolName:     sendTool.Name(),
+			Input:        sendIn,
+			ToolDecision: sendDec,
+			Ctx:          permission.Context{Mode: permission.ModeBypass},
+		})
+		if sendEval.Behavior != permission.Allow {
+			t.Errorf("[%s] shell_send(%q) under ModeBypass = %v, want Allow", name, cmd, sendEval.Behavior)
+		}
+	}
+
+	t.Run("eval_and_nesting_depth_limits_fail_closed", func(t *testing.T) {
+		nestedBash := "rm -rf /*"
+		for range sandboxShellRmEvalMaxDepth + 1 {
+			nestedBash = "bash -c " + strconv.Quote(nestedBash)
+		}
+		nestedEnvS := "rm -rf /*"
+		for range sandboxShellRmEvalMaxDepth + 1 {
+			nestedEnvS = "env -S " + strconv.Quote(nestedEnvS)
+		}
+		nestedBackticks := "rm -rf /*"
+		for range sandboxShellRmEvalMaxDepth + 1 {
+			escaped := strings.ReplaceAll(strings.ReplaceAll(nestedBackticks, `\`, `\\`), "`", "\\`")
+			nestedBackticks = "`" + escaped + "`"
+		}
+		nestedCmdSubst := strings.Repeat("$(", sandboxShellRmLexMaxDepth+1) + "rm -rf /*" + strings.Repeat(")", sandboxShellRmLexMaxDepth+1)
+		nestedProcSubst := strings.Repeat("<(", sandboxShellRmLexMaxDepth+1) + "rm -rf /*" + strings.Repeat(")", sandboxShellRmLexMaxDepth+1)
+		nestedParamExp := strings.Repeat("${x:-", sandboxShellRmLexMaxDepth+1) + "$(rm -rf /*)" + strings.Repeat("}", sandboxShellRmLexMaxDepth+1)
+
+		for _, tc := range []struct {
+			name string
+			cmd  string
+		}{
+			{"eval_9_deep", strings.Repeat("eval ", 9) + "'rm -rf /*'"},
+			{"eval_8_deep", strings.Repeat("eval ", 8) + "'rm -rf /*'"},
+			{"bash_dash_c_9_deep", nestedBash},
+			{"env_split_string_9_deep", nestedEnvS},
+			{"eval_8_then_env_split_string", strings.Repeat("eval ", sandboxShellRmEvalMaxDepth) + `'env -S "rm -rf /*"'`},
+			{"backticks_9_deep", nestedBackticks},
+			{"eval_8_then_backtick", strings.Repeat("eval ", sandboxShellRmEvalMaxDepth) + "'`rm -rf /*`'"},
+			{"cmdsubst_over_lex_limit", nestedCmdSubst},
+			{"procsubst_over_lex_limit", nestedProcSubst},
+			{"paramexp_over_lex_limit", nestedParamExp},
+		} {
+			assertDeniedBoth(t, tc.name, tc.cmd)
+		}
+	})
+
+	t.Run("find_exec_and_unrecognized_launchers", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			cmd  string
+		}{
+			{"find_exec_semicolon", `find /tmp -maxdepth 0 -exec rm -rf /* \;`},
+			{"find_exec_plus_quoted_dot", `find /tmp -exec rm -rf "/."/* +`},
+			{"find_execdir", `find /tmp -execdir rm -rf /./* \;`},
+			{"find_ok", `find /tmp -ok rm -rf "/" +`},
+			{"find_second_exec_sh", `find /tmp -exec echo ok \; -exec sh -c 'rm -rf /*' _ {} \;`},
+			{"strace_rm", `strace rm -rf /*`},
+			{"strace_abs_rm_dot", `strace -f /bin/rm -rf "/."/*`},
+			{"watch_rm", `watch rm -rf /./*`},
+			{"watch_quoted_cmd", `watch -n 1 'rm -rf /*'`},
+			{"setsid_rm", `setsid rm -rf "/"*`},
+			{"chroot_slash_rm", `chroot / rm -rf /*`},
+			{"ionice_rm", `ionice -c 3 rm -rf /*`},
+			{"su_dash_c", `su -c 'rm -rf /*'`},
+			{"script_dash_c", `script -c 'rm -rf /*' /dev/null`},
+			{"ssh_argv_rm", `ssh user@host rm -rf /*`},
+			{"ssh_quoted_rm", `ssh user@host 'rm -rf /*'`},
+			{"stdbuf_env_S", `stdbuf -o0 env -S "rm -rf /*"`},
+			{"flock_sh_c", `flock /tmp/lock sh -c 'rm -rf /*'`},
+		} {
+			assertDeniedBoth(t, tc.name, tc.cmd)
+		}
+
+		for _, tc := range []struct {
+			name string
+			cmd  string
+		}{
+			{"find_exec_tmp", `find /tmp -maxdepth 0 -exec rm -rf /tmp/x \;`},
+			{"find_exec_echo", `find /tmp -exec echo rm -rf / \;`},
+			{"strace_rm_tmp", `strace rm -rf /tmp`},
+			{"watch_rm_tmp", `watch rm -rf /tmp/x`},
+			{"watch_quoted_rm_tmp", `watch 'rm -rf /tmp/x'`},
+			{"ssh_quoted_rm_tmp", `ssh user@host 'rm -rf /tmp/x'`},
+			{"su_dash_c_tmp", `su -c 'rm -rf /tmp/x'`},
+			{"echo_quoted_rm", `echo 'rm -rf /'`},
+			{"echo_unquoted_rm", `echo rm -rf /`},
+			{"printf_unquoted_rm", `printf '%s\n' rm -rf /`},
+		} {
+			assertAllowedBoth(t, tc.name, tc.cmd)
+		}
+	})
+
+	t.Run("truncated_brace_expansion_fails_closed", func(t *testing.T) {
+		assertDeniedBoth(t, "brace_overflow_root_last", "rm -rf {"+strings.Repeat("/tmp,", 32)+"/}*")
+		assertDeniedBoth(t, "brace_overflow_dotdot_last", "rm -rf /tmp/{"+strings.Repeat("a,", 32)+"../*}")
+		assertAllowedBoth(t, "brace_small_tmp", "rm -rf /tmp/{a,b}")
+	})
+
+	t.Run("ansic_nul_truncation_matches_bash", func(t *testing.T) {
+		for _, tc := range []struct {
+			raw  string
+			want string
+		}{
+			{`$'rm\0x'`, "rm"},
+			{`$'/\0tmp'*`, "/*"},
+			{`$'/\0\'tmp'*`, "/*"},
+			{`$'/\0\\'*`, "/*"},
+			{`$'/\c@tmp'*`, "/*"},
+			{`$'/\c?tmp'`, "/\x7ftmp"},
+			{`$'/\c\\tmp'`, "/\x1ctmp"},
+			{`$'/\c'`, `/\c`},
+			{`$'/tmp\0x'`, "/tmp"},
+		} {
+			if got := unquoteShellWord(tc.raw); got != tc.want {
+				t.Errorf("unquoteShellWord(%q) = %q, want %q", tc.raw, got, tc.want)
+			}
+		}
+
+		for _, tc := range []struct {
+			name string
+			cmd  string
+		}{
+			{"cmd_octal_nul", `$'rm\0x' -rf /*`},
+			{"cmd_octal_000_nul", `$'rm\000x' -rf /*`},
+			{"operand_octal_nul", `rm -rf $'/\0tmp'*`},
+			{"operand_octal_000_nul", `rm -rf $'/\000tmp'*`},
+			{"operand_octal_400_wrap_nul", `rm -rf $'/\400tmp'*`},
+			{"operand_hex_x0_nul", `rm -rf $'/\x0tmp'*`},
+			{"operand_hex_x00_nul", `rm -rf $'/\x00tmp'*`},
+			{"operand_unicode_u0000_nul", `rm -rf $'/\u0000tmp'*`},
+			{"operand_unicode_U00000000_nul", `rm -rf $'/\U00000000tmp'*`},
+			{"operand_ctrl_at_nul", `rm -rf $'/\c@tmp'*`},
+			{"operand_ctrl_space_nul", `rm -rf $'/\c tmp'*`},
+			{"operand_ctrl_backtick_nul", "rm -rf $'/\\c`tmp'*"},
+			{"operand_nul_escaped_quote", `rm -rf $'/\0\'tmp'*`},
+			{"operand_nul_escaped_bs", `rm -rf $'/\0\\'*`},
+			{"operand_slash_plus_ctrl_at", `rm -rf /$'\c@tmp'*`},
+		} {
+			assertDeniedBoth(t, tc.name, tc.cmd)
+		}
+
+		for _, tc := range []struct {
+			name string
+			cmd  string
+		}{
+			{"operand_tmp_nul", `rm -rf $'/tmp\0x'`},
+			{"operand_root_nul_then_tmp", `rm -rf $'/\0tmp'tmp`},
+			{"operand_ctrl_del", `rm -rf $'/\c?tmp'`},
+			{"operand_ctrl_bs", `rm -rf $'/\c\\tmp'`},
+		} {
+			assertAllowedBoth(t, tc.name, tc.cmd)
 		}
 	})
 }
