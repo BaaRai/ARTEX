@@ -1473,15 +1473,11 @@ var searchBackendEndpoints = map[string]string{
 	"keenable":   "https://api.keenable.ai",
 }
 
-// targetGateEndpoints lists the endpoints of the platform's own services, which
+// targetGateEndpointsContext lists the endpoints of the platform's own services, which
 // the target gate exempts from approval: every LLM gateway, the search backend
 // in use, and the proxies an agent may name on a command line (the recording
 // proxy, the global egress proxy, the search proxy and each profile's proxy).
 // It is read on every gated call, so the exemptions follow the configuration.
-func (m *Manager) targetGateEndpoints() []string {
-	return m.targetGateEndpointsContext(context.Background())
-}
-
 func (m *Manager) targetGateEndpointsContext(ctx context.Context) []string {
 	var out []string
 	if m.pg != nil {

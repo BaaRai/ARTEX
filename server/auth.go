@@ -292,7 +292,7 @@ func (s *Server) sessionOK(ctx context.Context, token string) bool {
 // principalForToken returns the principal of token when it is a live session:
 // a valid token for the password version this process has loaded, whose
 // session row is active and belongs to the user the token names (sub), or a
-// token from before session rows (legacyTokenOK) while ARTEX was enabled at
+// token from before session rows (legacyTokenOKAt) while ARTEX was enabled at
 // the last password state read. Every other token gets errInvalidSession. A
 // store error is returned as it is: the token is rejected then too, and the
 // caller answers 503 instead of 401 (writeAuthError).
@@ -306,7 +306,7 @@ func (s *Server) principalForToken(ctx context.Context, token string) (Principal
 	}
 	claims, ok := verifiedClaims(token, s.jwtKey, s.pwdVersion.Load())
 	// Every token this server issued has iat (signSessionJWT, and
-	// legacyTokenOK requires it), so the principal always has an issue time.
+	// legacyTokenOKAt requires it), so the principal always has an issue time.
 	if !ok || claims.IssuedAt == nil {
 		return Principal{}, errInvalidSession
 	}
@@ -344,15 +344,11 @@ var legacyIssuedBefore = time.Now()
 
 var legacyTokenLog sync.Once
 
-// legacyTokenOK decides whether a valid token without a jti is accepted using
-// the process-start cutoff. Production servers persist an immutable cutoff in
-// settings (auth.legacy_tokens_cutoff) on genuine pre-session-row upgrades and
-// permanently refuse no-jti tokens on fresh installs, password changes, and once
-// jwtTTL has elapsed past the persisted cutoff.
-func legacyTokenOK(c *sessionClaims) bool {
-	return legacyTokenOKAt(c, legacyIssuedBefore, time.Now())
-}
-
+// legacyTokenOKAt decides whether a valid token without a jti is accepted under
+// cutoff (the process start when zero). Production servers persist an immutable
+// cutoff in settings (auth.legacy_tokens_cutoff) on genuine pre-session-row
+// upgrades and permanently refuse no-jti tokens on fresh installs, password
+// changes, and once jwtTTL has elapsed past the persisted cutoff.
 func legacyTokenOKAt(c *sessionClaims, cutoff, now time.Time) bool {
 	if cutoff.IsZero() {
 		cutoff = legacyIssuedBefore
@@ -1245,7 +1241,7 @@ func (s *Server) authChangePassword(w http.ResponseWriter, r *http.Request) {
 // answers 204. requireAuth exempts /api/auth/*, so the token is checked here:
 // an invalid one gets 401. A token issued before session rows has no jti and
 // nothing to revoke; it gets 204 too and stays valid until it expires
-// (legacyTokenOK).
+// (legacyTokenOKAt).
 func (s *Server) authLogout(w http.ResponseWriter, r *http.Request) {
 	// The console gives up on a slow logout and signs out anyway (signOut in
 	// api-fetch.ts), so the session must still be revoked after the client left.
