@@ -45,6 +45,8 @@ func TestWrappedToolNamesNonTextResults(t *testing.T) {
 		{"binary resource", `{"content":[{"type":"resource","resource":{"uri":"file:///a.zip","mimeType":"application/zip","blob":"UEsDBA=="}}]}`,
 			"[binary resource application/zip file:///a.zip: content not shown]", ""},
 		{"empty text resource", `{"content":[{"type":"resource","resource":{"uri":"file:///empty.txt","text":""}}]}`, "", ""},
+		{"empty binary resource", `{"content":[{"type":"resource","resource":{"uri":"file:///empty.bin","mimeType":"application/octet-stream","blob":""}}]}`,
+			"[binary resource application/octet-stream file:///empty.bin: content not shown]", ""},
 		{"text resource with null blob", `{"content":[{"type":"resource","resource":{"uri":"file:///a.txt","text":"hello","blob":null}}]}`, "hello", "hello"},
 		{"text with malformed metadata", `{"content":[{"type":"text","text":"ok","name":5,"uri":{},"resource":{"uri":[],"mimeType":1,"blob":false}}]}`, "ok", "ok"},
 		{"structured only", `{"content":[],"structuredContent":{"hosts":["a.example"]}}`, `{"hosts":["a.example"]}`, ""},

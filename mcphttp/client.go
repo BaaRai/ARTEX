@@ -532,7 +532,7 @@ type contentBlock struct {
 		Text     string      `json:"text"`
 		URI      looseString `json:"uri"`
 		MimeType looseString `json:"mimeType"`
-		Blob     looseString `json:"blob"`
+		Blob     isString    `json:"blob"`
 	} `json:"resource"`
 }
 
@@ -547,6 +547,14 @@ func (s *looseString) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// isString tells whether a JSON value is a string, an empty one included.
+type isString bool
+
+func (s *isString) UnmarshalJSON(data []byte) error {
+	*s = len(data) > 0 && data[0] == '"'
+	return nil
+}
+
 // note names a block that has no text, so that the model does not take the
 // result for an empty one. It is "" for the other blocks.
 func (b contentBlock) note() string {
@@ -555,7 +563,7 @@ func (b contentBlock) note() string {
 		return fmt.Sprintf("[%s %s: content not shown]", b.Type, b.MimeType)
 	case b.Type == "resource_link":
 		return fmt.Sprintf("[resource link %s: %s]", b.Name, b.URI)
-	case b.Type == "resource" && b.Resource.Blob != "":
+	case b.Type == "resource" && bool(b.Resource.Blob):
 		return fmt.Sprintf("[binary resource %s %s: content not shown]", b.Resource.MimeType, b.Resource.URI)
 	}
 	return ""
