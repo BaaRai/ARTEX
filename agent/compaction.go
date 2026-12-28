@@ -873,9 +873,14 @@ func capCompressionInput(s string) string {
 // 5.5 reject {"type":"disabled"} with HTTP 400; inheriting the profile's working
 // thinking setting avoids sending an unsupported parameter, #550).
 func (c *Compactor) compress(ctx context.Context, g *coldGraph, b block, nodeByID map[int64]*db.Node) (string, error) {
+	env := newDataEnvelope()
+	// Neutralize before re-capping so adversarial marker expansion cannot blow
+	// past maxCompressionInputBytes while env.wrap still closes cleanly.
+	bounded := capCompressionInput(neutraliseData(buildCompressionInput(g, b, nodeByID)))
+	userInput := strings.TrimLeft(env.intro(), "\n") + "\n\n" + env.wrap("compaction_input", bounded)
 	req := llm.CompletionRequest{
 		System:    []string{compressionSystem},
-		Messages:  []llm.Message{llm.UserText(buildCompressionInput(g, b, nodeByID))},
+		Messages:  []llm.Message{llm.UserText(userInput)},
 		MaxTokens: c.maxTokens(),
 	}
 	msg, stop, _, err := c.prov.Complete(ctx, req)

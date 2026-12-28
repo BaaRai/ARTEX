@@ -6,9 +6,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"maps"
-	"regexp"
 	"strings"
-	"unicode/utf8"
+
+	"github.com/Autumn-27/artex/internal/dataenvelope"
 )
 
 // Data envelope (#124, F3). Text derived from agent or target content (worker
@@ -22,120 +22,20 @@ import (
 // marker copied into a fact survives JSON encoding literally, where the
 // neutraliser below finds it.
 const (
-	dataMarkerStem  = "ARTEX_DATA"
+	dataMarkerStem  = dataenvelope.MarkerStem
 	dataOpenPrefix  = "[[" + dataMarkerStem + " nonce="
 	dataClosePrefix = "[[END_" + dataMarkerStem + " nonce="
 	dataNonceBytes  = 16
 )
 
-const dataMarkerReplacement = "artex-data-marker-removed"
-
-func isDataMarkerInvisible(r rune) bool {
-	if isPlatformVoiceInvisible(r) {
-		return true
-	}
-	return r >= 0xE0000 && r <= 0xE007F
-}
-
-func foldDataMarkerRune(r rune) (byte, bool) {
-	if r < utf8.RuneSelf {
-		b := byte(r)
-		if b >= 'a' && b <= 'z' {
-			b -= 'a' - 'A'
-		}
-		return b, true
-	}
-	// Fullwidth ASCII (U+FF01..U+FF5E), including fullwidth Latin letters and
-	// fullwidth underscore U+FF3F.
-	if r >= 0xFF01 && r <= 0xFF5E {
-		b := byte(r - 0xFF00 + 0x20)
-		if b >= 'a' && b <= 'z' {
-			b -= 'a' - 'A'
-		}
-		return b, true
-	}
-	// Underscore visual confusables.
-	switch r {
-	case '\u2017', '\uFE33', '\uFE34', '\uFE4D', '\uFE4E', '\uFE4F':
-		return '_', true
-	}
-	if folded, ok := foldPlatformVoiceConfusable(r); ok {
-		if folded >= 'a' && folded <= 'z' {
-			folded -= 'a' - 'A'
-		}
-		return folded, true
-	}
-	return 0, false
-}
+const dataMarkerReplacement = dataenvelope.MarkerReplacement
 
 // neutraliseDataMarkers rewrites every occurrence of the marker stem —
 // including case variants, fullwidth Latin, Cyrillic/Greek homoglyphs, and
 // occurrences split by zero-width or hidden format runes — while leaving all
-// surrounding text untouched. Because the replacement uses hyphens instead of
-// an underscore, a second pass changes nothing and nested stems cannot fuse.
+// surrounding text untouched.
 func neutraliseDataMarkers(text string) string {
-	if text == "" {
-		return text
-	}
-	norm := make([]byte, 0, len(text))
-	origStart := make([]int, 0, len(text))
-	origEnd := make([]int, 0, len(text))
-	for i := 0; i < len(text); {
-		b := text[i]
-		if b < utf8.RuneSelf {
-			if b >= 'a' && b <= 'z' {
-				b -= 'a' - 'A'
-			}
-			norm = append(norm, b)
-			origStart = append(origStart, i)
-			origEnd = append(origEnd, i+1)
-			i++
-			continue
-		}
-		r, sz := utf8.DecodeRuneInString(text[i:])
-		if r == utf8.RuneError && sz == 1 {
-			norm = append(norm, 0)
-			origStart = append(origStart, i)
-			origEnd = append(origEnd, i+1)
-			i++
-			continue
-		}
-		if isDataMarkerInvisible(r) {
-			i += sz
-			continue
-		}
-		folded, ok := foldDataMarkerRune(r)
-		if !ok {
-			folded = 0
-		}
-		norm = append(norm, folded)
-		origStart = append(origStart, i)
-		origEnd = append(origEnd, i+sz)
-		i += sz
-	}
-	needle := []byte(dataMarkerStem)
-	pos := bytes.Index(norm, needle)
-	if pos < 0 {
-		return text
-	}
-	var out strings.Builder
-	out.Grow(len(text) + len(dataMarkerReplacement))
-	lastCopied := 0
-	for pos >= 0 {
-		spanStart := origStart[pos]
-		spanEnd := origEnd[pos+len(needle)-1]
-		out.WriteString(text[lastCopied:spanStart])
-		out.WriteString(dataMarkerReplacement)
-		lastCopied = spanEnd
-		nextStart := pos + len(needle)
-		rel := bytes.Index(norm[nextStart:], needle)
-		if rel < 0 {
-			break
-		}
-		pos = nextStart + rel
-	}
-	out.WriteString(text[lastCopied:])
-	return out.String()
+	return dataenvelope.NeutraliseMarkers(text)
 }
 
 type confusableDataMarkerNeutraliser struct{}
@@ -154,26 +54,12 @@ var dataMarkerNeutraliser = confusableDataMarkerNeutraliser{}
 // pass changes nothing.
 func NeutraliseDataMarker(text string) string { return neutraliseDataMarkers(text) }
 
-var (
-	// smuggledRunesRe matches the Unicode tag characters, which carry text a
-	// reader does not see, and the bidirectional overrides, which show text in
-	// another order than the model reads it. Other format characters (joiners,
-	// direction marks) are part of normal text in many scripts and stay, which is
-	// why isPlatformVoiceInvisible, made for comparing text, is not used here.
-	smuggledRunesRe = regexp.MustCompile(`[\x{E0000}-\x{E007F}\x{202A}-\x{202E}\x{2066}-\x{2069}]`)
-	// chatTokenRe matches the control tokens of common chat templates, as text or
-	// as json.Marshal writes them.
-	chatTokenRe = regexp.MustCompile(`(?i)(<|\\u003c)(\|(?:im_start|im_end|endoftext|system|user|assistant)\||/tool_output)(>|\\u003e)`)
-)
-
 // neutraliseData makes text from an agent or a target safe to frame. Hidden
 // characters go first, since one inside a marker or a token would hide it from
 // the next steps. A chat token keeps its text and gets a space after its "<": it
 // stays readable in a payload and is no longer a token.
 func neutraliseData(content string) string {
-	content = smuggledRunesRe.ReplaceAllString(content, "")
-	content = chatTokenRe.ReplaceAllString(content, "$1 $2$3")
-	return quoteHookRefusals(neutraliseDataMarkers(content))
+	return quoteHookRefusals(dataenvelope.SanitizeUntrustedText(content))
 }
 
 // dataEnvelope frames derived fields for one user message. Build one per
@@ -347,7 +233,7 @@ func renderOverviewSections(data map[string]any, env dataEnvelope) string {
 				} else {
 					for ck, cv := range copied {
 						if s, ok := cv.(string); ok {
-							s = smuggledRunesRe.ReplaceAllString(s, "")
+							s = dataenvelope.StripSmuggledRunes(s)
 							copied[ck] = neutraliseDataMarkers(s)
 						}
 					}
