@@ -553,6 +553,33 @@ func TestSandboxShellOpenAndSendEnforceSafetyFloorAndAsk(t *testing.T) {
 		"rm -rf /?",
 		"rm -rf /[a-z]*",
 		"rm -rf -- /",
+		`rm -rf "/"`,
+		`rm -rf "//"`,
+		`rm -rf '/'`,
+		`rm -rf '//'`,
+		`rm -rf "/"*`,
+		`rm -rf '/'*`,
+		`rm -rf "/"?`,
+		`rm -rf '/'?`,
+		`rm -rf "/"[a-z]*`,
+		`rm -rf '/'[a-z]*`,
+		`rm -rf "/";echo x`,
+		`rm -rf "/"&&true`,
+		`(rm -rf "/")`,
+		`rm -rf "/" `,
+		`rm -rf ""/`,
+		`rm -rf ''/`,
+		`rm -rf /""*`,
+		`rm -rf /''*`,
+		`rm -rf /"/"`,
+		`rm -rf \/`,
+		`rm -rf \/*`,
+		`rm -rf \/\*`,
+		`rm -rf \/\/`,
+		`rm -rf \/;echo x`,
+		`rm -rf -- "/"*`,
+		`rm -rf $'/'`,
+		`rm -rf $'\x2f'*`,
 		":(){ :|:& };:",
 		"mkfs.ext4 /dev/sda",
 		"dd if=/dev/zero of=/dev/nvme0n1 bs=1M",
@@ -573,19 +600,41 @@ func TestSandboxShellOpenAndSendEnforceSafetyFloorAndAsk(t *testing.T) {
 		}
 	}
 
-	// Ordinary shell_open commands (including non-root rm targets) and malformed JSON must prompt with Ask.
+	// Ordinary shell_open commands (including non-root rm targets) and malformed JSON must prompt with Ask
+	// (and be permitted under ModeBypass).
 	for _, raw := range []string{
 		`{"command":"python3 -i"}`,
 		`{"command":"ssh user@host"}`,
 		`{"command":"rm -rf /tmp"}`,
+		`{"command":"rm -rf \"/tmp\""}`,
+		`{"command":"rm -rf '/tmp'"}`,
+		`{"command":"rm -rf /tmp/x"}`,
+		`{"command":"rm -rf \\/tmp"}`,
+		`{"command":"rm -rf \"/tmp/\""}`,
+		`{"command":"rm -rf \"/var/tmp\""}`,
 		`{"command":"rm -rf /var/tmp/x"}`,
 		`{"command":"rm -rf /app/build"}`,
 		`{"command":"rm -rf -- /tmp"}`,
+		`{"command":"rm -rf ./"}`,
+		`{"command":"rm -rf \"/\"tmp"}`,
+		`{"command":"rm -rf \"/\"\"tmp\""}`,
+		`{"command":"rm -rf /\"tmp\""}`,
+		`{"command":"rm -rf \\\\/"}`,
 		`{bad-json`,
 	} {
-		dec := openTool.CheckPermissions(ctx, json.RawMessage(raw), pctx)
+		in := json.RawMessage(raw)
+		dec := openTool.CheckPermissions(ctx, in, pctx)
 		if dec.Behavior != permission.Ask {
 			t.Errorf("shell_open(%s) behavior = %v, want Ask", raw, dec.Behavior)
+		}
+		eval := permission.Evaluate(ctx, permission.Request{
+			ToolName:     openTool.Name(),
+			Input:        in,
+			ToolDecision: dec,
+			Ctx:          permission.Context{Mode: permission.ModeBypass},
+		})
+		if eval.Behavior != permission.Allow {
+			t.Errorf("shell_open(%s) under ModeBypass = %v, want Allow", raw, eval.Behavior)
 		}
 	}
 
@@ -603,6 +652,18 @@ func TestSandboxShellOpenAndSendEnforceSafetyFloorAndAsk(t *testing.T) {
 		{"rm_glob_qmark", `{"session_id":"s1","text":"rm -rf /?","submit":true}`},
 		{"rm_glob_bracket", `{"session_id":"s1","text":"rm -rf /[a-z]*","submit":true}`},
 		{"rm_double_dash", `{"session_id":"s1","text":"rm -rf -- /","submit":true}`},
+		{"rm_dquote_root", `{"session_id":"s1","text":"rm -rf \"/\"","submit":true}`},
+		{"rm_squote_root", `{"session_id":"s1","text":"rm -rf '/'","submit":true}`},
+		{"rm_dquote_glob_star", `{"session_id":"s1","text":"rm -rf \"/\"*","submit":true}`},
+		{"rm_squote_glob_star", `{"session_id":"s1","text":"rm -rf '/'*","submit":true}`},
+		{"rm_dquote_semicolon", `{"session_id":"s1","text":"rm -rf \"/\";echo x","submit":true}`},
+		{"rm_dquote_and_list", `{"session_id":"s1","text":"rm -rf \"/\"&&true","submit":true}`},
+		{"rm_dquote_subshell", `{"session_id":"s1","text":"(rm -rf \"/\")","submit":true}`},
+		{"rm_escaped_root", `{"session_id":"s1","text":"rm -rf \\/","submit":true}`},
+		{"rm_escaped_glob_star", `{"session_id":"s1","text":"rm -rf \\/*","submit":true}`},
+		{"rm_escaped_star", `{"session_id":"s1","text":"rm -rf \\/\\*","submit":true}`},
+		{"rm_empty_dquote_root", `{"session_id":"s1","text":"rm -rf \"\"/","submit":true}`},
+		{"rm_ansic_hex_glob", `{"session_id":"s1","text":"rm -rf $'\\x2f'*","submit":true}`},
 		{"paste", `{"session_id":"s1","paste":"dd if=/dev/zero of=/dev/sda"}`},
 		{"hex", `{"session_id":"s1","hex":` + rmHex + `}`},
 		{"split_text_and_hex", `{"session_id":"s1","text":"rm -rf ","hex":["0x2f"]}`},
@@ -624,20 +685,42 @@ func TestSandboxShellOpenAndSendEnforceSafetyFloorAndAsk(t *testing.T) {
 		}
 	}
 
-	// Ordinary shell_send text/paste/hex (including non-root rm targets) and malformed JSON must prompt with Ask.
+	// Ordinary shell_send text/paste/hex (including non-root rm targets) and malformed JSON must prompt with Ask
+	// (and be permitted under ModeBypass).
 	for _, raw := range []string{
 		`{"session_id":"s1","text":"id","submit":true}`,
 		`{"session_id":"s1","text":"rm -rf /tmp","submit":true}`,
+		`{"session_id":"s1","text":"rm -rf \"/tmp\"","submit":true}`,
+		`{"session_id":"s1","text":"rm -rf '/tmp'","submit":true}`,
+		`{"session_id":"s1","text":"rm -rf /tmp/x","submit":true}`,
+		`{"session_id":"s1","text":"rm -rf \\/tmp","submit":true}`,
+		`{"session_id":"s1","text":"rm -rf \"/tmp/\"","submit":true}`,
+		`{"session_id":"s1","text":"rm -rf \"/var/tmp\"","submit":true}`,
 		`{"session_id":"s1","text":"rm -rf /var/tmp/x","submit":true}`,
 		`{"session_id":"s1","text":"rm -rf /app/build","submit":true}`,
 		`{"session_id":"s1","text":"rm -rf -- /tmp","submit":true}`,
+		`{"session_id":"s1","text":"rm -rf ./","submit":true}`,
+		`{"session_id":"s1","text":"rm -rf \"/\"tmp","submit":true}`,
+		`{"session_id":"s1","text":"rm -rf \"/\"\"tmp\"","submit":true}`,
+		`{"session_id":"s1","text":"rm -rf /\"tmp\"","submit":true}`,
+		`{"session_id":"s1","text":"rm -rf \\\\/","submit":true}`,
 		`{"session_id":"s1","paste":"print(1)"}`,
 		`{"session_id":"s1","hex":["0x69","0x64"]}`,
 		`{bad-json`,
 	} {
-		dec := sendTool.CheckPermissions(ctx, json.RawMessage(raw), pctx)
+		in := json.RawMessage(raw)
+		dec := sendTool.CheckPermissions(ctx, in, pctx)
 		if dec.Behavior != permission.Ask {
 			t.Errorf("shell_send(%s) behavior = %v, want Ask", raw, dec.Behavior)
+		}
+		eval := permission.Evaluate(ctx, permission.Request{
+			ToolName:     sendTool.Name(),
+			Input:        in,
+			ToolDecision: dec,
+			Ctx:          permission.Context{Mode: permission.ModeBypass},
+		})
+		if eval.Behavior != permission.Allow {
+			t.Errorf("shell_send(%s) under ModeBypass = %v, want Allow", raw, eval.Behavior)
 		}
 	}
 
@@ -1303,6 +1386,13 @@ func TestSandboxShellEffectiveSessionInputSafetyFloor(t *testing.T) {
 			"rm -rf /?",
 			"rm -rf /[a-z]*",
 			"rm -rf -- /",
+			`rm -rf "/"`,
+			`rm -rf '/'`,
+			`rm -rf "/"*`,
+			`rm -rf '/'*`,
+			`rm -rf \/`,
+			`rm -rf \/*`,
+			`rm -rf "/";echo x`,
 		} {
 			before := len(runner.recorded())
 			in := json.RawMessage(`{"command":` + mustJSONStr(t, cmd) + `,"mode":"hands-free"}`)
@@ -1327,6 +1417,41 @@ func TestSandboxShellEffectiveSessionInputSafetyFloor(t *testing.T) {
 				t.Fatalf("direct shell_open(%q) invoked runner despite safety floor", cmd)
 			}
 		}
+		for _, safeCmd := range []string{
+			"rm -rf /tmp",
+			`rm -rf "/tmp"`,
+			`rm -rf '/tmp'`,
+			"rm -rf /tmp/x",
+			`rm -rf \/tmp`,
+			`rm -rf "/tmp/"`,
+		} {
+			in := json.RawMessage(`{"command":` + mustJSONStr(t, safeCmd) + `,"mode":"hands-free"}`)
+			dec := openTool.CheckPermissions(ctxA, in, permission.Context{})
+			if dec.Behavior != permission.Ask {
+				t.Fatalf("shell_open CheckPermissions(%q) = %v, want Ask", safeCmd, dec.Behavior)
+			}
+			eval := permission.Evaluate(ctxA, permission.Request{
+				ToolName:     openTool.Name(),
+				Input:        in,
+				ToolDecision: dec,
+				Ctx:          permission.Context{Mode: permission.ModeBypass},
+			})
+			if eval.Behavior != permission.Allow {
+				t.Fatalf("shell_open ModeBypass(%q) = %v, want Allow", safeCmd, eval.Behavior)
+			}
+			res, err := openTool.Call(ctxA, in, tc)
+			if err != nil || res.IsError {
+				t.Fatalf("direct shell_open(%q) failed unexpectedly: err=%v res=%+v", safeCmd, err, res)
+			}
+			var out struct {
+				SessionID string `json:"session_id"`
+			}
+			if err := json.Unmarshal([]byte(resultText(res)), &out); err != nil {
+				t.Fatal(err)
+			}
+			delete(sessions, out.SessionID)
+			sandboxShellInputTracker.delete("floor-task-a", out.SessionID)
+		}
 	})
 
 	t.Run("rm_root_delimiters_and_globs_denied_while_subdirs_allowed", func(t *testing.T) {
@@ -1339,14 +1464,28 @@ func TestSandboxShellEffectiveSessionInputSafetyFloor(t *testing.T) {
 			"rm -rf /?",
 			"rm -rf /[a-z]*",
 			"rm -rf -- /",
+			`rm -rf "/"`,
+			`rm -rf '/'`,
+			`rm -rf "/"*`,
+			`rm -rf '/'*`,
+			`rm -rf \/`,
+			`rm -rf \/*`,
+			`rm -rf "/";echo x`,
 		} {
 			assertDenied(t, ctxA, `{"session_id":"`+sid+`","text":`+mustJSONStr(t, cmd)+`,"submit":true,"wait":false}`)
 		}
 		for _, safeCmd := range []string{
 			"rm -rf /tmp",
+			`rm -rf "/tmp"`,
+			`rm -rf '/tmp'`,
+			"rm -rf /tmp/x",
+			`rm -rf \/tmp`,
+			`rm -rf "/tmp/"`,
+			`rm -rf "/var/tmp"`,
 			"rm -rf /var/tmp/x",
 			"rm -rf /app/build",
 			"rm -rf -- /tmp",
+			"rm -rf ./",
 		} {
 			in := json.RawMessage(`{"session_id":"` + sid + `","text":` + mustJSONStr(t, safeCmd) + `,"submit":true,"wait":false}`)
 			dec := sendTool.CheckPermissions(ctxA, in, permission.Context{})

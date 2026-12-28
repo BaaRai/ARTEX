@@ -231,11 +231,17 @@ func noteWorkerDegradation(ctx context.Context) {
 	log.Printf("[sandbox] task %s: the worker cannot enforce the filesystem policy; its commands run without confinement (set ARTEX_LANDLOCK=required to fail closed)", info.TaskID)
 }
 
+// sandboxShellRootOperand matches a Bash root-directory operand ("/") formed
+// from one or more unquoted, backslash-escaped, or quoted slash segments
+// (including adjacent empty quotes such as ""/, /""*, or $'/'*), without
+// matching subdirectory paths such as /tmp, "/tmp", '/tmp', or \/tmp.
+const sandboxShellRootOperand = `(?:(?:\$?(?:""|''))*(?:\\?/|(?:\$?"/+")|'/+'|\$'(?:/|\\(?:x2[fF]|0?57|u0{0,2}2[fF]|U0{0,6}2[fF]))+'))+(?:\$?(?:""|''))*`
+
 // sandboxCatastrophicShell mirrors Norma's catastrophicBash safety floor so
 // sandbox tmux interactive shell tools hard-deny irreversibly destructive
 // commands regardless of permission mode (including ModeBypass).
 var sandboxCatastrophicShell = []*regexp.Regexp{
-	regexp.MustCompile(`\brm\s+(-[a-zA-Z]*\s+|--[a-zA-Z-]+\s+)*(?:-[a-zA-Z]*[rf][a-zA-Z]*|--(?:recursive|force))\s+(-[a-zA-Z]+\s+|--[a-zA-Z-]*\s+)*/+([\s;&|<>)*?\[` + "`" + `]|$)`), // rm -rf /
+	regexp.MustCompile(`\brm\s+(-[a-zA-Z]*\s+|--[a-zA-Z-]+\s+)*(?:-[a-zA-Z]*[rf][a-zA-Z]*|--(?:recursive|force))\s+(-[a-zA-Z]+\s+|--[a-zA-Z-]*\s+)*` + sandboxShellRootOperand + `(?:[\s;&|<>)*?\[` + "`" + `]|\\[*?\[]|$)`), // rm -rf /
 	regexp.MustCompile(`:\s*\(\s*\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;`), // fork bomb
 	regexp.MustCompile(`\bmkfs\.\w+\s+/dev/`),                        // format a device
 	regexp.MustCompile(`\bdd\b[^\n]*\bof=/dev/(sd|nvme|hd)`),         // overwrite a disk
