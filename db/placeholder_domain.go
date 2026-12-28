@@ -44,14 +44,15 @@ func hasURLScheme(s string) bool {
 	return true
 }
 
-func stripNumericHostPort(v string) string {
+func stripPlaceholderHostPort(v string) string {
 	v = strings.TrimSpace(v)
 	host, port, err := net.SplitHostPort(v)
 	if err != nil {
 		return v
 	}
 	for i := 0; i < len(port); i++ {
-		if port[i] < '0' || port[i] > '9' {
+		c := port[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-') {
 			return v
 		}
 	}
@@ -70,7 +71,7 @@ func fallbackURLAuthorityHost(s string) string {
 	if at := strings.LastIndexByte(s, '@'); at >= 0 {
 		s = s[at+1:]
 	}
-	s = stripNumericHostPort(s)
+	s = stripPlaceholderHostPort(s)
 	if strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]") {
 		s = s[1 : len(s)-1]
 	}
@@ -100,7 +101,7 @@ func NormalizePlaceholderHost(raw string) string {
 			}
 		}
 	}
-	s = stripNumericHostPort(s)
+	s = stripPlaceholderHostPort(s)
 	s = strings.TrimSpace(s)
 	if strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]") {
 		s = s[1 : len(s)-1]
@@ -221,7 +222,14 @@ func (s *AssetStore) loadTaskAllowRules(taskID int64) ([]AssetInterceptRule, err
 	if err != nil {
 		return nil, err
 	}
-	return appendBlockRules(nil, rows)
+	rules, err := appendBlockRules(nil, rows)
+	if err != nil {
+		return nil, err
+	}
+	for i := range rules {
+		rules[i].Action = "allow"
+	}
+	return rules, nil
 }
 
 // ShouldRejectPlaceholderDomain reports whether raw is an RFC 2606 placeholder
@@ -304,10 +312,10 @@ func (s *AssetStore) ShouldRejectPlaceholderDomain(taskID int64, raw string) (bo
 	}
 	if len(allowRules) > 0 {
 		var urls []string
-		if trimmed := strings.TrimSpace(raw); hasURLScheme(trimmed) {
+		if trimmed := strings.TrimSpace(raw); hasURLScheme(trimmed) || strings.HasPrefix(trimmed, "//") {
 			urls = []string{trimmed}
 		}
-		if _, _, hit := MatchAssetInterceptRules(allowRules, []string{host}, nil, urls); hit {
+		if _, _, hit := matchAssetInterceptRules(allowRules, []string{host}, nil, urls, false); hit {
 			return false, nil
 		}
 		for _, r := range allowRules {

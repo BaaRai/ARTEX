@@ -45,12 +45,40 @@ func TestStripHostPort(t *testing.T) {
 		{"2001:db8::1", "2001:db8::1"},              // bare IPv6 unchanged (has colons)
 		{" 1.2.3.4:80 ", "1.2.3.4"},                 // trims surrounding space
 		{"example.com:443", "example.com"},          // domain + port → bare host
+		{"example.com:https", "example.com"},        // domain + symbolic port → bare host
 		{"api.example.com:8080", "api.example.com"}, // subdomain + port
 		{"example.com", "example.com"},              // bare domain unchanged
 	}
 	for _, c := range cases {
 		if got := stripHostPort(c.in); got != c.want {
 			t.Errorf("stripHostPort(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+func TestNormalizeTaskScopeDomain(t *testing.T) {
+	cases := []struct {
+		kind, in, want string
+		wantErr        bool
+	}{
+		{"root_domain", "app.example.com", "example.com", false},
+		{"root_domain", "APP.EXAMPLE.COM:https", "example.com", false},
+		{"root_domain", "sub.example.com:8443", "example.com", false},
+		{"subdomain", "example.com:https", "example.com", false},
+		{"subdomain", "API.Example.COM.", "api.example.com", false},
+		{"exact_host", "app.example.com:https", "app.example.com", false},
+		{"exact_host", "*.example.com", "", true},
+		{"root_domain", "bad=host", "", true},
+		{"subdomain", "", "", true},
+	}
+	for _, c := range cases {
+		got, err := NormalizeTaskScopeDomain(c.kind, c.in)
+		if (err != nil) != c.wantErr {
+			t.Errorf("NormalizeTaskScopeDomain(%q, %q) err=%v, wantErr=%v", c.kind, c.in, err, c.wantErr)
+			continue
+		}
+		if !c.wantErr && got != c.want {
+			t.Errorf("NormalizeTaskScopeDomain(%q, %q) = %q, want %q", c.kind, c.in, got, c.want)
 		}
 	}
 }
@@ -304,5 +332,66 @@ func TestAddAutoScopeWithReason(t *testing.T) {
 	}
 	if outsideRow == nil || outsideRow.Source != "auto" || outsideRow.ApprovedByOperator || outsideRow.Reason != "subdomain asset #44 registered via insert_assets by worker intent #8" {
 		t.Fatalf("outside.other.test = %+v, want unapproved auto row with first reason", outsideRow)
+	}
+}
+
+// TestAddAutoScopeWithReasonPreservesReasonOnLegacyCIDRMerge verifies that when
+// a legacy operator-approved single-host /32 cidr row is collapsed into an
+// existing auto ip row during AddAutoScopeWithReason on a Turbo task, the auto
+// row keeps its recorded first-writer reason and falls back to the cidr row's
+// reason only when the auto row's reason is empty.
+func TestAddAutoScopeWithReasonPreservesReasonOnLegacyCIDRMerge(t *testing.T) {
+	d, err := Open(scratchDSN(t, "auto_scope_legacy_merge"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	as := d.Assets()
+
+	on := true
+	turbo, err := d.CreateTaskWithOptions("auto scope legacy merge", "goal", TaskCreateOptions{TargetGate: &on, Turbo: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Case 1: existing auto ip row has a nonempty first-writer reason.
+	autoReason := "ip asset #12 registered via insert_assets by worker intent #4"
+	if _, err := d.Exec(`INSERT INTO task_scope(task_id, kind, net, source, reason, approved_by_operator) VALUES ($1, 'cidr', '198.51.100.43/32'::cidr, 'manual', 'operator legacy cidr', TRUE)`, turbo.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO task_scope(task_id, kind, net, source, reason, approved_by_operator) VALUES ($1, 'ip', '198.51.100.43/32'::cidr, 'auto', $2, FALSE)`, turbo.ID, autoReason); err != nil {
+		t.Fatal(err)
+	}
+	if err := as.AddAutoScopeWithReason(turbo.ID, "ip", "", "", "198.51.100.43", "later auto writer"); err != nil {
+		t.Fatalf("AddAutoScopeWithReason merge nonempty: %v", err)
+	}
+
+	// Case 2: existing auto ip row has an empty reason -> falls back to legacy cidr reason.
+	if _, err := d.Exec(`INSERT INTO task_scope(task_id, kind, net, source, reason, approved_by_operator) VALUES ($1, 'cidr', '198.51.100.44/32'::cidr, 'manual', 'operator fallback cidr', TRUE)`, turbo.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO task_scope(task_id, kind, net, source, reason, approved_by_operator) VALUES ($1, 'ip', '198.51.100.44/32'::cidr, 'auto', NULL, FALSE)`, turbo.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := as.AddAutoScopeWithReason(turbo.ID, "ip", "", "", "198.51.100.44", "later auto writer"); err != nil {
+		t.Fatalf("AddAutoScopeWithReason merge empty: %v", err)
+	}
+
+	rows, err := as.ListTaskScope(turbo.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("expected 2 collapsed ip rows, got %+v", rows)
+	}
+	byNet := map[string]TaskScope{}
+	for _, r := range rows {
+		byNet[r.Net] = r
+	}
+	if r := byNet["198.51.100.43/32"]; r.Kind != "ip" || !r.ApprovedByOperator || r.Source != "manual" || r.Reason != autoReason {
+		t.Fatalf("198.51.100.43/32 = %+v, want approved manual ip row preserving auto reason %q", r, autoReason)
+	}
+	if r := byNet["198.51.100.44/32"]; r.Kind != "ip" || !r.ApprovedByOperator || r.Source != "manual" || r.Reason != "operator fallback cidr" {
+		t.Fatalf("198.51.100.44/32 = %+v, want approved manual ip row falling back to cidr reason", r)
 	}
 }

@@ -28,6 +28,9 @@ func TestIsPlaceholderExampleDomain(t *testing.T) {
 		".example",
 		"subdomain.example.com:8443",
 		"example.com:443",
+		"example.com:https",
+		"subdomain.example.com:http-alt",
+		"https://example.com:https/login",
 		"https://subdomain.example.com/login",
 		"HTTP://USER:PASS@API.EXAMPLE.ORG:8443/v1?x=1#frag",
 		"//sub.example.net/path",
@@ -85,6 +88,9 @@ func TestIsPlaceholderExampleDomain(t *testing.T) {
 		"onsexprime.fr#x.example.com",
 		"onsexprime.fr\\x.example.com",
 		"foo:bar.example.com",
+		"onsexprime.fr:https",
+		"[2001:db8::1]:https",
+		"example.com:pass@onsexprime.fr",
 	}
 	for _, raw := range shouldNotMatch {
 		if IsPlaceholderExampleDomain(raw) {
@@ -240,7 +246,23 @@ func TestShouldRejectPlaceholderDomainPG(t *testing.T) {
 	check("company with example.com allows subdomain.example.com", exCoTask.ID, "subdomain.example.com", false)
 	check("company with realco.fr+example.com rejects example.org", exCoTask.ID, "api.example.org", true)
 
-	// 8. Enabled task allow rule for example.com exempts example.com even on a real-scoped task.
+	// 8. Enabled task allow rules exempt matching placeholders even on a real-scoped task:
+	// exact_url allows only that exact URL (not the bare host or another path), while
+	// domain_suffix allows the whole covered domain without exempting unrelated example.org.
+	urlAllowTask, err := d.CreateTask("exact url allow", "test onsexprime.fr", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := as.AddOperatorScope(urlAllowTask.ID, "root_domain", "onsexprime.fr", "operator target"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := as.CreateTaskInterceptRule(urlAllowTask.ID, "allow", "exact_url", "https://api.example.com/login", "explicit login allow", true); err != nil {
+		t.Fatal(err)
+	}
+	check("exact_url allow exempts matching URL", urlAllowTask.ID, "https://api.example.com/login", false)
+	check("exact_url allow does not exempt bare host", urlAllowTask.ID, "api.example.com", true)
+	check("exact_url allow does not exempt other path", urlAllowTask.ID, "https://api.example.com/other", true)
+
 	if _, err := as.CreateTaskInterceptRule(realTask.ID, "allow", "domain_suffix", "example.com", "explicit allow", true); err != nil {
 		t.Fatal(err)
 	}
