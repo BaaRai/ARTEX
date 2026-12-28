@@ -155,16 +155,16 @@ test("Chinese browser tags, fallback languages, invalid preferences and blocked 
   for (const tag of ["zh", "zh-CN", "zh-SG", "zh-Hans-CN", "ZH-cn"]) {
     assert.equal((await load({ languages: [tag] })).api.locale, "zh-CN");
   }
-  assert.equal((await load({ saved: "invalid", languages: ["de-DE", "zh-CN"] })).api.locale, "zh-CN");
+  assert.equal((await load({ saved: "invalid", languages: ["ru-RU", "zh-CN"] })).api.locale, "zh-CN");
   assert.equal((await load({ blocked: true, languages: ["zh-CN"] })).api.locale, "zh-CN");
   assert.equal((await load({ languages: null, language: "zh-CN" })).api.locale, "zh-CN");
   assert.equal((await load({ languages: [], language: "zh-CN" })).api.locale, "en");
-  assert.equal((await load({ languages: ["de-DE"] })).api.locale, "en");
+  assert.equal((await load({ languages: ["ru-RU"] })).api.locale, "en");
 });
 
 test("Traditional Chinese browser tags use the Taiwan dictionary", async () => {
   for (const tag of ["zh-TW", "zh-Hant", "zh-Hant-TW", "ZH-hk", "zh-MO", "zh-Hant-HK"]) {
-    const { api, document } = await load({ languages: ["de-DE", tag] });
+    const { api, document } = await load({ languages: ["ru-RU", tag] });
     assert.equal(api.locale, "zh-TW");
     assert.equal(api.intlLocale, "zh-TW");
     assert.equal(document.documentElement.lang, "zh-TW");
@@ -192,7 +192,7 @@ test("Portuguese browser tags, fallback languages and blocked storage", async ()
   for (const tag of ["pt", "pt-BR", "pt-PT", "PT-br"]) {
     assert.equal((await load({ languages: [tag] })).api.locale, "pt-BR");
   }
-  assert.equal((await load({ saved: "invalid", languages: ["de-DE", "pt-BR"] })).api.locale, "pt-BR");
+  assert.equal((await load({ saved: "invalid", languages: ["ru-RU", "pt-BR"] })).api.locale, "pt-BR");
   assert.equal((await load({ blocked: true, languages: ["pt-BR"] })).api.locale, "pt-BR");
   assert.equal((await load({ languages: null, language: "pt-BR" })).api.locale, "pt-BR");
   assert.equal((await load({ languages: [], language: "pt-BR" })).api.locale, "en");
@@ -214,7 +214,7 @@ test("French browser tags, fallback languages and blocked storage", async () => 
   for (const tag of ["fr", "fr-FR", "fr-CA", "fr-BE", "FR-ch"]) {
     assert.equal((await load({ languages: [tag] })).api.locale, "fr");
   }
-  assert.equal((await load({ saved: "invalid", languages: ["de-DE", "fr-FR"] })).api.locale, "fr");
+  assert.equal((await load({ saved: "invalid", languages: ["ru-RU", "fr-FR"] })).api.locale, "fr");
   assert.equal((await load({ blocked: true, languages: ["fr-FR"] })).api.locale, "fr");
   assert.equal((await load({ languages: null, language: "fr-FR" })).api.locale, "fr");
   assert.equal((await load({ languages: [], language: "fr-FR" })).api.locale, "en");
@@ -236,10 +236,41 @@ test("Spanish browser tags, fallback languages and blocked storage", async () =>
   for (const tag of ["es", "es-ES", "es-AR", "es-MX", "es-419", "ES-co"]) {
     assert.equal((await load({ languages: [tag] })).api.locale, "es");
   }
-  assert.equal((await load({ saved: "invalid", languages: ["de-DE", "es-AR"] })).api.locale, "es");
+  assert.equal((await load({ saved: "invalid", languages: ["ru-RU", "es-AR"] })).api.locale, "es");
   assert.equal((await load({ blocked: true, languages: ["es-MX"] })).api.locale, "es");
   assert.equal((await load({ languages: null, language: "es-ES" })).api.locale, "es");
   assert.equal((await load({ languages: [], language: "es-ES" })).api.locale, "en");
+});
+
+test("saved German preference wins and sets the document and Intl locale", async () => {
+  const { api, document } = await load({ saved: "de", languages: ["tr-TR"] });
+  assert.equal(api.locale, "de");
+  assert.equal(api.intlLocale, "de-DE");
+  assert.equal(document.documentElement.lang, "de");
+  assert.equal(document.documentElement.dir, "ltr");
+  assert.equal(api.t("Language"), "Sprache");
+  assert.equal(api.t("{count} tasks", { count: 3 }), "3 Aufgaben");
+  assert.equal(api.t("Task #{id}", { id: 7 }), "Aufgabe #7");
+  assert.equal(api.t("constructor"), "constructor");
+  assert.equal(api.t("toString"), "toString");
+  assert.equal(api.t("__proto__"), "__proto__");
+});
+
+test("German browser tags, fallback languages and blocked storage", async () => {
+  for (const tag of ["de", "de-DE", "de-AT", "de-CH", "DE-de"]) {
+    assert.equal((await load({ languages: [tag] })).api.locale, "de");
+  }
+  assert.equal((await load({ saved: "invalid", languages: ["ru-RU", "de-DE"] })).api.locale, "de");
+  assert.equal((await load({ blocked: true, languages: ["de-AT"] })).api.locale, "de");
+  assert.equal((await load({ languages: null, language: "de-DE" })).api.locale, "de");
+  assert.equal((await load({ languages: [], language: "de-DE" })).api.locale, "en");
+});
+
+test("switching to German persists the locale and reloads once", async () => {
+  const state = await load();
+  state.api.setLocale("de");
+  assert.deepEqual(state.writes, [["artex.locale", "de"]]);
+  assert.equal(state.reloads(), 1);
 });
 
 test("existing English and Turkish preferences and formatting are preserved", async () => {
