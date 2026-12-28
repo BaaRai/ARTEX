@@ -425,7 +425,7 @@ func TestFindingTrafficFailedReportDoesNotTrigger(t *testing.T) {
 	// A nil server makes any attempted trigger fail this test immediately.
 	scheduler := &Scheduler{pg: s.m.pg}
 	scheduler.fireToolCalls([]*db.AgentTrigger{{OnToolCall: true, ToolNames: []string{"report_finding"}, AgentKey: "reporter"}})
-	if got := scheduler.mustState(schedKeyLastToolCall); got != strconv.FormatInt(id, 10) {
+	if got, ok := scheduler.watermark(schedKeyLastToolCall); !ok || got != id {
 		t.Fatal("failed finding must still advance watermark", got)
 	}
 }

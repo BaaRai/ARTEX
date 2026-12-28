@@ -24,7 +24,12 @@ type fakeSchedStore struct {
 	findings []int64 // finding node ids, ascending
 	triggers [][]driver.Value
 	tasks    []fakeSchedTask
+	goals    []int64 // met goal node ids
+	timeouts []int64 // timed-out task ids
+	calls    []int64 // tool_result activity ids
 	execs    []string
+	stateErr error // returned by every scheduler_state read
+	eventErr error // returned by every event query
 }
 
 type fakeSchedTask struct {
@@ -63,12 +68,17 @@ func (c *fakeSchedConn) QueryContext(_ context.Context, query string, args []dri
 		// Column count must match db.triggerCols so Scan accepts the rows.
 		return &fakeSchedRows{cols: make([]string, 22), data: c.store.triggers}, nil
 	case strings.Contains(query, "FROM scheduler_state"):
+		if c.store.stateErr != nil {
+			return nil, c.store.stateErr
+		}
 		key, _ := args[0].Value.(string)
 		rows := &fakeSchedRows{cols: []string{"value"}}
 		if v, ok := c.store.state[key]; ok {
 			rows.data = [][]driver.Value{{v}}
 		}
 		return rows, nil
+	case c.store.eventErr != nil:
+		return nil, c.store.eventErr
 	case strings.Contains(query, "n.kind='finding'"):
 		var since int64
 		if len(args) > 0 {
@@ -97,9 +107,29 @@ func (c *fakeSchedConn) QueryContext(_ context.Context, query string, args []dri
 			}
 		}
 		return rows, nil
+	case strings.Contains(query, "n.kind='goal'"):
+		rows := &fakeSchedRows{cols: make([]string, 6)}
+		for _, id := range c.store.goals {
+			rows.data = append(rows.data, []driver.Value{id, int64(7), "task", "goal", []byte(`{}`), time.Unix(id, 0).UTC()})
+		}
+		return rows, nil
+	case strings.Contains(query, "status='timeout'"):
+		rows := &fakeSchedRows{cols: make([]string, 4)}
+		for _, id := range c.store.timeouts {
+			rows.data = append(rows.data, []driver.Value{id, "task", "goal", time.Unix(id, 0).UTC()})
+		}
+		return rows, nil
+	case strings.Contains(query, "r.kind='tool_result'"):
+		since, _ := args[0].Value.(int64)
+		rows := &fakeSchedRows{cols: make([]string, 9)}
+		for _, id := range c.store.calls {
+			if id > since {
+				rows.data = append(rows.data, []driver.Value{id, int64(7), "task", "goal", "Bash", "{}", "", false, time.Unix(id, 0).UTC()})
+			}
+		}
+		return rows, nil
 	default:
-		// Met goals, timed-out tasks, tool calls, task creates: none.
-		return &fakeSchedRows{cols: []string{"id", "description", "goal"}}, nil
+		return nil, fmt.Errorf("unexpected query: %s", query)
 	}
 }
 
