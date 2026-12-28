@@ -3593,7 +3593,7 @@ func (s *Server) findingLineage(w http.ResponseWriter, r *http.Request) {
 }
 
 // patchFinding partially updates a finding: any subset of
-// {status, severity, name, vulnclass, report_state, cvss_vector}.
+// {status, severity, name, vulnclass, report_state, cvss_vector, parent_finding_id}.
 // The id is the standalone findings-table id (DTO finding_id). Severity edits are
 // mirrored onto the originating exploration node so the per-task view stays in
 // sync. Returns the updated finding DTO.
@@ -3609,7 +3609,7 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 		Severity        *string         `json:"severity"`
 		Name            *string         `json:"name"`
 		VulnClass       *string         `json:"vulnclass"`
-		ParentFindingID *string         `json:"parent_finding_id"`
+		ParentFindingID json.RawMessage `json:"parent_finding_id"`
 		CVSSVector      *string         `json:"cvss_vector"`
 		CVSSScore       json.RawMessage `json:"cvss_score"`
 		CVSSRating      json.RawMessage `json:"cvss_rating"`
@@ -3618,13 +3618,33 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "bad json: "+err.Error())
 		return
 	}
-	if body.Status == nil && body.ReportState == nil && body.Severity == nil && body.Name == nil && body.VulnClass == nil {
-		writeErr(w, 400, "nothing to update: provide status/severity/name/vulnclass/report_state")
+	parentPresent := body.ParentFindingID != nil
+	if body.Status == nil && body.ReportState == nil && body.Severity == nil && body.Name == nil && body.VulnClass == nil && body.CVSSVector == nil && !parentPresent {
+		writeErr(w, 400, "nothing to update: provide status/severity/name/vulnclass/report_state/cvss_vector/parent_finding_id")
 		return
 	}
-	if body.Status == nil && body.ReportState == nil && body.Severity == nil && body.Name == nil && body.VulnClass == nil && body.CVSSVector == nil {
-		writeErr(w, 400, "nothing to update: provide status/severity/name/vulnclass/report_state/cvss_vector")
-		return
+	var pfid *int64
+	if parentPresent {
+		if string(body.ParentFindingID) != "null" {
+			var v string
+			if err := json.Unmarshal(body.ParentFindingID, &v); err != nil {
+				writeErr(w, 400, "bad parent_finding_id")
+				return
+			}
+			v = strings.TrimSpace(v)
+			if v != "" {
+				parsedPFID, err := strconv.ParseInt(v, 10, 64)
+				if err != nil || parsedPFID <= 0 {
+					writeErr(w, 400, "bad parent_finding_id")
+					return
+				}
+				if parsedPFID == id {
+					writeErr(w, 400, "finding cannot be its own parent")
+					return
+				}
+				pfid = &parsedPFID
+			}
+		}
 	}
 	if body.CVSSVector != nil && strings.TrimSpace(*body.CVSSVector) != "" {
 		canonical, err := cvss.Canonical(*body.CVSSVector)
@@ -3685,21 +3705,7 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 	if body.Status != nil && !notified && from != *body.Status {
 		log.Printf("[notify] status-change event not registered finding=%d %s→%s (status was updated)", id, from, *body.Status)
 	}
-	if body.ParentFindingID != nil {
-		var pfid *int64
-		v := strings.TrimSpace(*body.ParentFindingID)
-		if v != "" {
-			parsedPFID, err := strconv.ParseInt(v, 10, 64)
-			if err != nil || parsedPFID <= 0 {
-				writeErr(w, 400, "bad parent_finding_id")
-				return
-			}
-			if parsedPFID == id {
-				writeErr(w, 400, "finding cannot be its own parent")
-				return
-			}
-			pfid = &parsedPFID
-		}
+	if parentPresent {
 		affected, err := s.m.pg.SetFindingParent(id, pfid)
 		if err != nil {
 			if errors.Is(err, db.ErrFindingParentNotFound) {

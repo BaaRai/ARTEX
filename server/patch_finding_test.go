@@ -107,3 +107,93 @@ func TestPatchFindingBadSeverityLeavesStatusUnchanged(t *testing.T) {
 		t.Fatalf("request answered 400, but status was changed to %q (want it left at pending)", f.Status)
 	}
 }
+
+func TestPatchFindingParentPresenceSemantics(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	defer m.Close()
+	var parent, child int64
+	if err := m.pg.QueryRow(`INSERT INTO findings(vulnclass,name,severity,status) VALUES ('xss','parent','high','pending') RETURNING id`).Scan(&parent); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.pg.QueryRow(`INSERT INTO findings(vulnclass,name,severity,status,parent_finding_id) VALUES ('xss','child','high','pending',$1) RETURNING id`, parent).Scan(&child); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = m.pg.Exec(`DELETE FROM findings WHERE id IN ($1,$2)`, child, parent) }()
+
+	s := &Server{m: m}
+
+	req := httptest.NewRequest(http.MethodPatch, "/api/exploration/findings/x", strings.NewReader(`{"status":"confirmed"}`))
+	req.SetPathValue("id", strconv.FormatInt(child, 10))
+	rec := httptest.NewRecorder()
+	s.patchFinding(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	f, err := m.pg.GetFinding(child)
+	if err != nil || f == nil {
+		t.Fatalf("GetFinding: %v %v", f, err)
+	}
+	if f.ParentFindingID == nil || *f.ParentFindingID != parent {
+		t.Fatalf("omitted parent should be preserved, got %v", f.ParentFindingID)
+	}
+	if f.Status != "confirmed" {
+		t.Fatalf("status=%q", f.Status)
+	}
+
+	req = httptest.NewRequest(http.MethodPatch, "/api/exploration/findings/x", strings.NewReader(`{"parent_finding_id":null}`))
+	req.SetPathValue("id", strconv.FormatInt(child, 10))
+	rec = httptest.NewRecorder()
+	s.patchFinding(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	f, err = m.pg.GetFinding(child)
+	if err != nil || f == nil {
+		t.Fatalf("GetFinding: %v %v", f, err)
+	}
+	if f.ParentFindingID != nil {
+		t.Fatalf("expected cleared parent, got %v", *f.ParentFindingID)
+	}
+
+	if _, err := m.pg.Exec(`UPDATE findings SET parent_finding_id=$1,status='pending' WHERE id=$2`, parent, child); err != nil {
+		t.Fatal(err)
+	}
+	req = httptest.NewRequest(http.MethodPatch, "/api/exploration/findings/x", strings.NewReader(`{"parent_finding_id":null,"status":"resolved"}`))
+	req.SetPathValue("id", strconv.FormatInt(child, 10))
+	rec = httptest.NewRecorder()
+	s.patchFinding(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	f, err = m.pg.GetFinding(child)
+	if err != nil || f == nil {
+		t.Fatalf("GetFinding: %v %v", f, err)
+	}
+	if f.ParentFindingID != nil {
+		t.Fatalf("expected cleared parent, got %v", *f.ParentFindingID)
+	}
+	if f.Status != "resolved" {
+		t.Fatalf("status=%q", f.Status)
+	}
+
+	if _, err := m.pg.Exec(`UPDATE findings SET parent_finding_id=$1 WHERE id=$2`, parent, child); err != nil {
+		t.Fatal(err)
+	}
+	req = httptest.NewRequest(http.MethodPatch, "/api/exploration/findings/x", strings.NewReader(`{"parent_finding_id":""}`))
+	req.SetPathValue("id", strconv.FormatInt(child, 10))
+	rec = httptest.NewRecorder()
+	s.patchFinding(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	f, err = m.pg.GetFinding(child)
+	if err != nil || f == nil {
+		t.Fatalf("GetFinding: %v %v", f, err)
+	}
+	if f.ParentFindingID != nil {
+		t.Fatalf("expected cleared parent, got %v", *f.ParentFindingID)
+	}
+}
