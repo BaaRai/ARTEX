@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
@@ -110,6 +111,85 @@ func TestCheckSpawnTaskPlaceholderScope(t *testing.T) {
 			scopeDomains: []string{"bank.pl"},
 			wantBlocked:  false,
 		},
+		{
+			name:         "blocks uppercase HTTPS://example.com scheme",
+			desc:         "Recon uppercase URL",
+			goal:         "Audit HTTPS://example.com/admin and HTTP://EXAMPLE.ORG/login",
+			scopeDomains: swapcardScope,
+			wantBlocked:  true,
+		},
+		{
+			name:         "blocks comma-delimited adjacent placeholder URLs",
+			desc:         "Adjacent comma URLs",
+			goal:         "Audit https://example.com,https://example.org",
+			scopeDomains: swapcardScope,
+			wantBlocked:  true,
+		},
+		{
+			name:         "blocks semicolon-delimited adjacent placeholder URLs",
+			desc:         "Adjacent semicolon URLs",
+			goal:         "Audit https://example.com;https://example.net",
+			scopeDomains: swapcardScope,
+			wantBlocked:  true,
+		},
+		{
+			name:         "allows comma-delimited mix of placeholder and real target URLs",
+			desc:         "Mixed comma URLs",
+			goal:         "Compare https://example.com,https://api.swapcard.com",
+			scopeDomains: swapcardScope,
+			wantBlocked:  false,
+		},
+		{
+			name:        "allows bracketed IPv6 target with port alongside example.com probe",
+			desc:        "IPv6 SSRF",
+			goal:        "Test SSRF on [2001:db8::1]:8080 using https://example.com",
+			scopeCIDRs:  []string{"2001:db8::1/128"},
+			wantBlocked: false,
+		},
+		{
+			name:        "allows bare IPv6 target alongside example.com probe",
+			desc:        "Bare IPv6 SSRF",
+			goal:        "Test SSRF on 2001:db8::1 using https://example.com",
+			scopeCIDRs:  []string{"2001:db8::1/128"},
+			wantBlocked: false,
+		},
+		{
+			name:        "blocks example.com with IPv6 scope when no real IPv6 target is present",
+			desc:        "IPv6 scope placeholder",
+			goal:        "At 12:34:56 check :: and std::io against https://example.com/2001:db8::1",
+			scopeCIDRs:  []string{"2001:db8::1/128"},
+			wantBlocked: true,
+		},
+		{
+			name:         "allows declared single-label exact_host scope target alongside example.com",
+			desc:         "Intranet SSRF",
+			goal:         "Test SSRF on intranet using https://example.com",
+			scopeDomains: []string{"=intranet"},
+			wantBlocked:  false,
+		},
+		{
+			name: "allows approved TaskScope single-label exact_host alongside example.com",
+			desc: "Intranet port SSRF",
+			goal: "Test SSRF on INTRANET:8080 using https://example.com",
+			scopes: []db.TaskScope{
+				{Kind: "exact_host", Domain: "intranet", ApprovedByOperator: true},
+			},
+			wantBlocked: false,
+		},
+		{
+			name:         "blocks single-label scope name appearing only as example.com subdomain or URL path",
+			desc:         "Subdomain and path not standalone host",
+			goal:         "Audit intranet.example.com and https://example.com/intranet and /intranet",
+			scopeDomains: []string{"=intranet"},
+			wantBlocked:  true,
+		},
+		{
+			name:         "blocks undeclared single-label word when caller scope does not include it",
+			desc:         "Undeclared single-label word",
+			goal:         "Test SSRF on intranet using https://example.com",
+			scopeDomains: swapcardScope,
+			wantBlocked:  true,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := checkSpawnTaskPlaceholderScope(tc.desc, tc.goal, tc.scopeDomains, tc.scopeCIDRs, tc.scopes)
@@ -123,6 +203,28 @@ func TestCheckSpawnTaskPlaceholderScope(t *testing.T) {
 				t.Fatalf("unexpected error text: %v", err)
 			}
 		})
+	}
+}
+
+func TestCheckSpawnTaskPlaceholderDomainFailsClosedOnLookupError(t *testing.T) {
+	// Cancelled context forces taskSandboxRunInfoCheckedContext to fail before
+	// querying Postgres, verifying checkSpawnTaskPlaceholderDomain fails closed
+	// instead of silently bypassing the placeholder refusal.
+	s := &Server{m: &Manager{pg: &db.DB{}}}
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	err := s.checkSpawnTaskPlaceholderDomain(canceledCtx, 42, "Recon example.com", "Audit https://example.com/admin")
+	if err == nil {
+		t.Fatal("expected fail-closed error when scope lookup fails, got nil")
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected wrapped context.Canceled, got %v", err)
+	}
+
+	// Non-placeholder spawns still take the fast path without hitting DB/scope lookup.
+	if err := s.checkSpawnTaskPlaceholderDomain(canceledCtx, 42, "Recon real target", "Audit https://api.swapcard.com"); err != nil {
+		t.Fatalf("non-placeholder fast path unexpectedly failed: %v", err)
 	}
 }
 

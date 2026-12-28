@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1600,10 +1601,37 @@ func sanitizeIntentAssetToken(raw json.RawMessage) string {
 	return sanitizeAssetHintText(s, 64)
 }
 
+// parsePositiveInt64 parses a strictly positive int64 from a JSON integer or
+// base-10 integer string, rejecting floats, booleans, nulls, non-numeric
+// strings, non-positive values, and int64 overflow.
+func parsePositiveInt64(raw json.RawMessage) (int64, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return 0, false
+	}
+	var n int64
+	if err := json.Unmarshal(trimmed, &n); err == nil {
+		return n, n > 0
+	}
+	var s string
+	if err := json.Unmarshal(trimmed, &s); err == nil {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return 0, false
+		}
+		v, err := strconv.ParseInt(s, 10, 64)
+		if err == nil && v > 0 {
+			return v, true
+		}
+	}
+	return 0, false
+}
+
 // parseIntentAssetIDs parses positive integer asset IDs (JSON numbers or
 // integer strings), preserving first-seen order without duplicates. Unlike
-// pidList it rejects hostnames, wildcards, zeros, negatives, floats, and nulls
-// with an actionable error instead of silently dropping them.
+// pidList it rejects hostnames, wildcards, zeros, negatives, floats, nulls,
+// and overflowing integers with an actionable error instead of silently
+// dropping or saturating them.
 func parseIntentAssetIDs(raw []json.RawMessage) ([]int64, error) {
 	if len(raw) == 0 {
 		return nil, nil
@@ -1611,8 +1639,8 @@ func parseIntentAssetIDs(raw []json.RawMessage) ([]int64, error) {
 	ids := make([]int64, 0, len(raw))
 	seen := make(map[int64]bool, len(raw))
 	for i, value := range raw {
-		id := pid(value)
-		if id <= 0 {
+		id, ok := parsePositiveInt64(value)
+		if !ok {
 			got := sanitizeIntentAssetToken(value)
 			if got != "" {
 				return nil, &invalidIntentAssetIDsError{
@@ -1629,6 +1657,51 @@ func parseIntentAssetIDs(raw []json.RawMessage) ([]int64, error) {
 		}
 	}
 	return ids, nil
+}
+
+// parseIntentParentIDs strictly validates parent_ids so non-integer or
+// non-positive elements (e.g. floats, nulls, strings, overflowing numbers) are
+// rejected instead of silently dropped into a top-level intent.
+func parseIntentParentIDs(raw []json.RawMessage) ([]int64, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	ids := make([]int64, 0, len(raw))
+	seen := make(map[int64]bool, len(raw))
+	for i, value := range raw {
+		id, ok := parsePositiveInt64(value)
+		if !ok {
+			got := sanitizeIntentAssetToken(value)
+			if got != "" {
+				return nil, fmt.Errorf("parent_ids[%d] must be a positive integer fact/finding node ID (got %q)", i, got)
+			}
+			return nil, fmt.Errorf("parent_ids[%d] must be a positive integer fact/finding node ID", i)
+		}
+		if !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
+}
+
+// parseIntentHypothesisID strictly validates an optional hypothesis_id when
+// present and non-null, rejecting floats, strings, zero/negative values, and
+// overflowing integers instead of silently ignoring them.
+func parseIntentHypothesisID(raw json.RawMessage) (int64, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return 0, nil
+	}
+	id, ok := parsePositiveInt64(trimmed)
+	if !ok {
+		got := sanitizeIntentAssetToken(trimmed)
+		if got != "" {
+			return 0, fmt.Errorf("hypothesis_id must be a positive integer node ID (got %q)", got)
+		}
+		return 0, fmt.Errorf("hypothesis_id must be a positive integer node ID")
+	}
+	return id, nil
 }
 
 func firstNonEmptyAssetField(values ...string) string {
@@ -1736,6 +1809,20 @@ func formatValidTaskAssetsHint(assets []*db.Asset, hasMore bool) string {
 	return prefixExact + strings.Join(entries, ", ") + "]"
 }
 
+func formatFetchedTaskAssetsHint(assets []*db.Asset, fetchedAny, fetchedFull bool) string {
+	if len(assets) == 0 && fetchedAny {
+		if fetchedFull {
+			return "use list_assets to search valid assets in this task"
+		}
+		return "all registered assets in this task are currently blocked by intercept rules; use list_assets to inspect task assets or omit asset_ids"
+	}
+	hasMore := fetchedFull || len(assets) > intentAssetHintLimit
+	if len(assets) > intentAssetHintLimit {
+		assets = assets[:intentAssetHintLimit]
+	}
+	return formatValidTaskAssetsHint(assets, hasMore)
+}
+
 // validTaskAssetsHint queries bounded, non-intercepted assets in this task's
 // scope so add_intent can give the planner real IDs to recover from fabricated
 // or invalid asset_ids. It strictly requires t.taskID > 0 so it never reads
@@ -1767,8 +1854,9 @@ func (t *ToolSet) validTaskAssetsHint() string {
 			}
 		}
 	}
+	fetchedAny := len(assets) > 0
 	fetchedFull := len(assets) >= intentAssetHintFetchLimit
-	if len(assets) > 0 {
+	if fetchedAny {
 		ids := make([]int64, 0, len(assets))
 		for _, a := range assets {
 			if a != nil && a.ID > 0 {
@@ -1795,14 +1883,7 @@ func (t *ToolSet) validTaskAssetsHint() string {
 			assets = filtered
 		}
 	}
-	if len(assets) == 0 && fetchedFull {
-		return "use list_assets to search valid assets in this task"
-	}
-	hasMore := fetchedFull || len(assets) > intentAssetHintLimit
-	if len(assets) > intentAssetHintLimit {
-		assets = assets[:intentAssetHintLimit]
-	}
-	return formatValidTaskAssetsHint(assets, hasMore)
+	return formatFetchedTaskAssetsHint(assets, fetchedAny, fetchedFull)
 }
 
 // addOneIntent creates one intent node, links its upstream lineage, and returns the id.
@@ -1817,6 +1898,13 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	}
 	anchors, err := parseIntentAssetIDs(it.AssetIDs)
 	if err != nil {
+		return 0, err
+	}
+	parents, err := parseIntentParentIDs(it.ParentIDs)
+	if err != nil {
+		return 0, err
+	}
+	if _, err := parseIntentHypothesisID(it.HypothesisID); err != nil {
 		return 0, err
 	}
 	reopenHypothesis, err := t.checkClosedHypothesis(it)
@@ -1835,7 +1923,6 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 		return 0, err
 	}
 	// Validate anchors first (before creating the node, so a bad anchor leaves no orphan intent).
-	parents := pidList(it.ParentIDs)
 	for _, pidv := range parents {
 		n, err := t.ts.GetNodeWithSources(pidv)
 		if err != nil || n == nil {
@@ -1947,6 +2034,9 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 			"wait_for_lease": map[string]any{"type": "boolean", "description": "set true when queuing a mutating intent intentionally onto a host with an active mutation lease so the worker calls wait_for_lease first"},
 		}),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+			if trimmed := bytes.TrimSpace(in); len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+				return actool.Errorf("invalid add_intent input: expected a JSON object"), nil
+			}
 			var a struct {
 				Intents    []intentItem `json:"intents"`
 				intentItem              // single mode: top-level summary/asset_ids/parent_ids/priority

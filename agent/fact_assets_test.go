@@ -235,17 +235,22 @@ func TestParseIntentAssetIDs(t *testing.T) {
 		json.RawMessage(`"56"`),
 		json.RawMessage(`59`),
 		json.RawMessage(`" 57 "`),
+		json.RawMessage(`"9223372036854775807"`),
+		json.RawMessage(`9223372036854775807`),
 	})
 	if err != nil {
 		t.Fatalf("valid input failed: %v", err)
 	}
-	if !slices.Equal(got, []int64{59, 56, 57}) {
-		t.Fatalf("parseIntentAssetIDs = %v, want [59 56 57]", got)
+	if !slices.Equal(got, []int64{59, 56, 57, 9223372036854775807}) {
+		t.Fatalf("parseIntentAssetIDs = %v, want [59 56 57 9223372036854775807]", got)
 	}
 
 	for _, raw := range []string{
 		`"*.dropxl.com"`,
-		`"foo\nbar\x00baz"`,
+		`"foo\nbar\u0000baz"`,
+		`"9223372036854775808"`,
+		`9223372036854775808`,
+		`"-9223372036854775809"`,
 		`0`,
 		`-1`,
 		`1.5`,
@@ -268,6 +273,84 @@ func TestParseIntentAssetIDs(t *testing.T) {
 			strings.ContainsAny(err.Error(), "\n\r\x00") {
 			t.Fatalf("unexpected error for %s: %q", raw, err.Error())
 		}
+		if raw == `"foo\nbar\u0000baz"` && !strings.Contains(err.Error(), `got "foo bar baz"`) {
+			t.Fatalf("expected control chars to be sanitized into %q, got %q", `got "foo bar baz"`, err.Error())
+		}
+	}
+}
+
+func TestParseIntentParentIDsAndHypothesisID(t *testing.T) {
+	parents, err := parseIntentParentIDs([]json.RawMessage{
+		json.RawMessage(`10`),
+		json.RawMessage(`"11"`),
+		json.RawMessage(`10`),
+		json.RawMessage(`"9223372036854775807"`),
+	})
+	if err != nil {
+		t.Fatalf("valid parent_ids failed: %v", err)
+	}
+	if !slices.Equal(parents, []int64{10, 11, 9223372036854775807}) {
+		t.Fatalf("parseIntentParentIDs = %v, want [10 11 9223372036854775807]", parents)
+	}
+	for _, raw := range []string{`1.5`, `0`, `-1`, `"bad"`, `null`, `""`, `"9223372036854775808"`, `9223372036854775808`} {
+		if _, err := parseIntentParentIDs([]json.RawMessage{json.RawMessage(raw)}); err == nil {
+			t.Fatalf("expected parent_ids error for %s, got nil", raw)
+		}
+	}
+
+	for _, validHyp := range []struct {
+		raw  json.RawMessage
+		want int64
+	}{
+		{nil, 0},
+		{json.RawMessage(`null`), 0},
+		{json.RawMessage(`42`), 42},
+		{json.RawMessage(`"42"`), 42},
+		{json.RawMessage(`"9223372036854775807"`), 9223372036854775807},
+	} {
+		got, err := parseIntentHypothesisID(validHyp.raw)
+		if err != nil || got != validHyp.want {
+			t.Fatalf("parseIntentHypothesisID(%s) = (%d, %v), want (%d, nil)", string(validHyp.raw), got, err, validHyp.want)
+		}
+	}
+	for _, badHyp := range []string{`1.5`, `0`, `-5`, `"bad"`, `""`, `true`, `{}`, `"9223372036854775808"`, `9223372036854775808`} {
+		if _, err := parseIntentHypothesisID(json.RawMessage(badHyp)); err == nil {
+			t.Fatalf("expected hypothesis_id error for %s, got nil", badHyp)
+		}
+	}
+}
+
+func TestAddIntentStrictValidationUnderRawInput(t *testing.T) {
+	// Non-nil ExplorationStore passes needExploration; every invalid payload
+	// below must be rejected by add_intent input validation before touching DB.
+	tools := NewToolSet(&db.ExplorationStore{}, "planner")
+
+	for _, tc := range []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"null input", `null`, "invalid add_intent input"},
+		{"malformed json", `{bad`, "invalid add_intent input"},
+		{"wrong priority type", `{"summary":"check","priority":"bad"}`, "invalid add_intent input"},
+		{"wrong wait_for_lease type", `{"summary":"check","wait_for_lease":"yes"}`, "invalid add_intent input"},
+		{"float parent_id", `{"summary":"check","parent_ids":[1.5]}`, "parent_ids[0]"},
+		{"zero parent_id", `{"summary":"check","parent_ids":[0]}`, "parent_ids[0]"},
+		{"null parent_id", `{"summary":"check","parent_ids":[null]}`, "parent_ids[0]"},
+		{"string parent_id", `{"summary":"check","parent_ids":["bad"]}`, "parent_ids[0]"},
+		{"overflow parent_id", `{"summary":"check","parent_ids":["9223372036854775808"]}`, "parent_ids[0]"},
+		{"float hypothesis_id", `{"summary":"check","hypothesis_id":1.5}`, "hypothesis_id"},
+		{"string hypothesis_id", `{"summary":"check","hypothesis_id":"bad"}`, "hypothesis_id"},
+		{"zero hypothesis_id", `{"summary":"check","hypothesis_id":0}`, "hypothesis_id"},
+		{"overflow hypothesis_id", `{"summary":"check","hypothesis_id":"9223372036854775808"}`, "hypothesis_id"},
+		{"overflow asset_id string", `{"summary":"check","asset_ids":["9223372036854775808"]}`, "positive integer asset ID"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := callGuardTool(t, tools.addIntent(), tc.in)
+			if !res.IsError || !strings.Contains(res.Flatten(), tc.want) {
+				t.Fatalf("%s: got isError=%v text=%q, want substring %q", tc.name, res.IsError, res.Flatten(), tc.want)
+			}
+		})
 	}
 }
 
@@ -307,6 +390,21 @@ func TestFormatValidTaskAssetsHint(t *testing.T) {
 	}
 	if !strings.Contains(bounded, "use list_assets to search others") || !strings.Contains(bounded, "#6 endpoint ") {
 		t.Fatalf("bounded hint missing sorted prefix or overflow guidance: %q", bounded)
+	}
+
+	allBlockedPartial := formatFetchedTaskAssetsHint(nil, true, false)
+	if !strings.Contains(allBlockedPartial, "blocked by intercept rules") ||
+		!strings.Contains(allBlockedPartial, "list_assets") ||
+		strings.Contains(allBlockedPartial, "no registered assets") {
+		t.Fatalf("all-blocked partial hint = %q", allBlockedPartial)
+	}
+	allBlockedFull := formatFetchedTaskAssetsHint(nil, true, true)
+	if allBlockedFull != "use list_assets to search valid assets in this task" {
+		t.Fatalf("all-blocked full hint = %q", allBlockedFull)
+	}
+	trulyEmpty := formatFetchedTaskAssetsHint(nil, false, false)
+	if !strings.Contains(trulyEmpty, "no registered assets") {
+		t.Fatalf("truly empty hint = %q", trulyEmpty)
 	}
 }
 
@@ -504,5 +602,39 @@ func TestAddIntentMissingAndInvalidAssetsHintScopeIsolation(t *testing.T) {
 	if !zeroRes.IsError || !strings.Contains(zeroText, "asset IDs do not exist") ||
 		strings.Contains(zeroText, "scoped-a.example") || strings.Contains(zeroText, "scoped-b.example") {
 		t.Fatalf("taskID=0 leaked assets: %s", zeroText)
+	}
+
+	// 7. Task where every registered in-scope asset is blocked must not falsely
+	// claim the task has no registered assets, and must not leak blocked IDs.
+	taskAllBlocked, err := d.CreateTask("hint task all blocked", "all assets blocked", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteTask(taskAllBlocked.ID)
+	if _, err := assets.AddOperatorScope(taskAllBlocked.ID, "root_domain", "all-blocked.example", "operator test scope"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := assets.CreateTaskInterceptRule(taskAllBlocked.ID, "block", "domain_suffix", "all-blocked.example", "out of scope", true); err != nil {
+		t.Fatal(err)
+	}
+	blocked1 := mustRoot("all-blocked.example", taskAllBlocked.ID)
+	blocked2 := mustSub("api.all-blocked.example", taskAllBlocked.ID)
+	toolsBlocked := NewToolSet(d.Exploration(taskAllBlocked.ExplorationID), "planner")
+	toolsBlocked.SetAssetStore(assets, d.Companies())
+	toolsBlocked.SetTaskID(taskAllBlocked.ID)
+	blockedRes := callGuardTool(t, toolsBlocked.addIntent(), fmt.Sprintf(`{"summary":"recon","asset_ids":[%d]}`, deletedID))
+	blockedText := blockedRes.Flatten()
+	if !blockedRes.IsError ||
+		!strings.Contains(blockedText, "blocked by intercept rules") ||
+		!strings.Contains(blockedText, "list_assets") ||
+		strings.Contains(blockedText, "no registered assets") {
+		t.Fatalf("all-blocked task returned misleading hint: %s", blockedText)
+	}
+	for _, forbidden := range []string{
+		fmt.Sprintf("#%d", blocked1), fmt.Sprintf("#%d", blocked2), "all-blocked.example",
+	} {
+		if strings.Contains(blockedText, forbidden) {
+			t.Fatalf("all-blocked hint leaked blocked asset %q: %s", forbidden, blockedText)
+		}
 	}
 }
