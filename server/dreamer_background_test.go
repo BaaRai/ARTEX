@@ -162,6 +162,36 @@ func TestDreamerRequestConfig(t *testing.T) {
 			4096, "", "", false,
 		},
 		{
+			"deepseek default thinking disabled for reflection",
+			agent.Config{Format: llm.FormatOpenAI, BaseURL: "https://api.deepseek.com", Model: "deepseek-flash"},
+			4096, "disabled", "", true,
+		},
+		{
+			"deepseek larger profile output cap preserved",
+			agent.Config{Format: llm.FormatOpenAI, BaseURL: "https://API.DeepSeek.com/v1", Model: "deepseek-flash", MaxTokens: 8192},
+			8192, "disabled", "", true,
+		},
+		{
+			"deepseek explicit thinking enabled is respected",
+			agent.Config{Format: llm.FormatOpenAI, BaseURL: "https://api.deepseek.com", Model: "deepseek-flash", ThinkingType: "enabled"},
+			4096, "enabled", "", false,
+		},
+		{
+			"deepseek model on another gateway is untouched",
+			agent.Config{Format: llm.FormatOpenAI, BaseURL: "https://gateway.example/v1", Model: "deepseek-flash"},
+			4096, "", "", false,
+		},
+		{
+			"deepseek lookalike host is untouched",
+			agent.Config{Format: llm.FormatOpenAI, BaseURL: "https://api.deepseek.com.gateway.example/v1", Model: "deepseek-flash"},
+			4096, "", "", false,
+		},
+		{
+			"deepseek anthropic format is untouched",
+			agent.Config{Format: llm.FormatAnthropic, BaseURL: "https://api.deepseek.com/anthropic", Model: "deepseek-flash"},
+			4096, "", "", false,
+		},
+		{
 			"anthropic profile settings are untouched",
 			agent.Config{Format: llm.FormatAnthropic, ReasoningEffort: "high"},
 			4096, "", "high", false,
@@ -184,6 +214,14 @@ func TestDreamerRequestConfig(t *testing.T) {
 					got.MaxTokens, got.ThinkingType, got.ReasoningEffort, overridden, tc.wantTokens, tc.wantThinking, tc.wantEffort, tc.wantOverridden)
 			}
 		})
+	}
+}
+
+func TestDreamerRequestConfigResolvesDeepSeekBaseURL(t *testing.T) {
+	t.Setenv("OPENAI_BASE_URL", "https://api.deepseek.com")
+	got, added := dreamerRequestConfig(agent.Config{Format: llm.FormatOpenAI, Model: "deepseek-flash"})
+	if got.ThinkingType != "disabled" || !added {
+		t.Fatalf("thinking = %q added = %v, want the provider's resolved base URL to be used", got.ThinkingType, added)
 	}
 }
 

@@ -13,10 +13,12 @@
 #
 # The default checks gofmt, Go modules, build, vet, tests, web type-check and web
 # unit tests, shellcheck and the shell/python checks. It does not need Docker.
+# Set ARTEX_GO_TEST_P to control `go test -p` package parallelism (default: 2
+# when ARTEX_PG_DSN is set, 1 otherwise).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-usage() { sed -n '2,15p' scripts/verify.sh | sed 's/^# \?//'; }
+usage() { sed -n '2,17p' scripts/verify.sh | sed 's/^# \?//'; }
 
 FULL=0
 SECURITY=0
@@ -74,6 +76,23 @@ want_go() { [ "$WEB_ONLY" -eq 0 ]; }
 want_web() { [ "$GO_ONLY" -eq 0 ]; }
 
 if want_go; then
+  if [ -n "${ARTEX_GO_TEST_P:-}" ]; then
+    GO_TEST_P=$ARTEX_GO_TEST_P
+  elif [ -n "${ARTEX_PG_DSN:-}" ]; then
+    # Every PG-using package calls db.SuffixTestDatabase when ARTEX_PG_DSN is
+    # set, isolating per-package databases so parallel package runs are safe.
+    # Without ARTEX_PG_DSN, a config-file or ARTEX_PG_* DSN is not suffixed, so
+    # default to serial (-p 1) to avoid cross-package database contention.
+    GO_TEST_P=2
+  else
+    GO_TEST_P=1
+  fi
+  case "$GO_TEST_P" in
+    ''|*[!0-9]*|0*)
+      printf 'ARTEX_GO_TEST_P must be a positive integer, got: %s\n' "$GO_TEST_P" >&2
+      exit 2
+      ;;
+  esac
   GO_CMD=${GO_CMD:-go}
   if ! command -v "$GO_CMD" >/dev/null 2>&1; then
     if [ "$GO_CMD" = go ]; then
@@ -109,7 +128,7 @@ if want_go; then
   fi
 
   if [ -z "${ARTEX_PG_DSN:-}" ]; then
-    printf 'note: ARTEX_PG_DSN is unset; PostgreSQL-dependent tests will skip themselves\n'
+    printf 'note: ARTEX_PG_DSN is unset; PostgreSQL-dependent tests will skip unless a DSN is configured via ARTEX_PG_* or config.json\n'
   fi
 
   existing_go_files() {
@@ -138,7 +157,7 @@ if want_go; then
   run_step "go mod verify" "$GO_CMD" mod verify
   run_step "go build" "$GO_CMD" build ./...
   run_step "go vet" "$GO_CMD" vet ./...
-  run_step "go test -p 1" "$GO_CMD" test -p 1 ./...
+  run_step "go test -p $GO_TEST_P" "$GO_CMD" test -p "$GO_TEST_P" ./...
 
   if [ "$SECURITY" -eq 1 ]; then
     require_cmd govulncheck
@@ -151,7 +170,11 @@ if want_go; then
       ./intercept ./llmpool ./llmrec ./mcphttp ./notify ./server
       ./sidequestion ./traffic ./traffic/rewrite
     )
-    run_step "go test -race -p 1" "$GO_CMD" test -race -p 1 "${RACE_PKGS[@]}"
+    # -race automatically enables -d=checkptr=1 across every package; disable
+    # it only for third-party C-to-Go transpiled modernc.org/sqlite/lib while
+    # keeping full -race and checkptr=1 coverage on all ARTEX packages.
+    run_step "go test -race -p $GO_TEST_P" "$GO_CMD" test -race -p "$GO_TEST_P" \
+      -gcflags=modernc.org/sqlite/lib=-d=checkptr=0 "${RACE_PKGS[@]}"
   fi
 fi
 

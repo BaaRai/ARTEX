@@ -824,11 +824,7 @@ func TestSeedDefaultInterceptRulesV6RewritesOldPatterns(t *testing.T) {
 // A fresh install gets the widened text from the seed literals directly, and
 // the v6 seed never recreates a row the operator deleted.
 func TestSeedDefaultInterceptRulesV6FreshInstall(t *testing.T) {
-	d, err := Open(scratchDSN(t, "seedv6"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { d.Close() })
+	d := openScratchMigratedDB(t, "seedv6")
 	for _, u := range v6Rewrites {
 		var patterns []string
 		rows, err := d.Query(`SELECT pattern FROM intercept_rules WHERE name=$1`, u.name)
@@ -920,11 +916,7 @@ func TestDeleteCriticalDirsPattern(t *testing.T) {
 }
 
 func TestSeedDefaultInterceptRulesV8UpgradesExistingDB(t *testing.T) {
-	d, err := Open(scratchDSN(t, "seedv8"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { d.Close() })
+	d := openScratchMigratedDB(t, "seedv8")
 
 	const name = "[built-in] Delete critical system directories"
 	var pat string
