@@ -38,6 +38,12 @@ const legacySSEProtocolVersion = "2024-11-05"
 // payload) the client will buffer. A remote MCP server is untrusted.
 const mcpMaxRPCBytes = 8 << 20
 
+// mcpMaxToolPages is the most tools/list pages the client requests.
+const mcpMaxToolPages = 100
+
+// mcpDefaultTimeout bounds a request when the server has no timeout of its own.
+const mcpDefaultTimeout = 120 * time.Second
+
 // mcpCloseTimeout bounds the best-effort session DELETE in Close. It is a
 // variable so tests can shrink it.
 var mcpCloseTimeout = 5 * time.Second
@@ -199,7 +205,7 @@ func New(ctx context.Context, server, url string, headers map[string]string, ins
 	if err != nil {
 		return nil, err
 	}
-	timeout := 120 * time.Second
+	timeout := mcpDefaultTimeout
 	if timeoutSeconds > 0 {
 		timeout = time.Duration(timeoutSeconds) * time.Second
 	}
@@ -435,21 +441,46 @@ func isUnsupportedVersion(err error) bool {
 
 // Tools lists the server's tools and adapts them to CoreTools.
 func (c *Client) Tools(ctx context.Context) ([]actool.CoreTool, error) {
-	raw, err := c.call(ctx, "tools/list", map[string]any{})
-	if err != nil {
-		return nil, err
+	out := []actool.CoreTool{}
+	params := map[string]any{}
+	names, cursors := map[string]bool{}, map[string]bool{}
+	size := 0
+	// One time limit for all pages, or a slow server could multiply it.
+	timeout := mcpDefaultTimeout
+	if c.http.Timeout > 0 {
+		timeout = c.http.Timeout
 	}
-	var res struct {
-		Tools []remoteTool `json:"tools"`
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	for range mcpMaxToolPages {
+		raw, err := c.call(ctx, "tools/list", params)
+		if err != nil {
+			return nil, err
+		}
+		if size += len(raw); size > mcpMaxRPCBytes {
+			return nil, fmt.Errorf("mcp: tool list exceeds %d bytes", mcpMaxRPCBytes)
+		}
+		var res struct {
+			Tools      []remoteTool `json:"tools"`
+			NextCursor string       `json:"nextCursor"`
+		}
+		if err := json.Unmarshal(raw, &res); err != nil {
+			return nil, err
+		}
+		for _, rt := range res.Tools {
+			if !names[rt.Name] {
+				names[rt.Name] = true
+				out = append(out, c.wrap(rt))
+			}
+		}
+		// A server that ignores the cursor sends the same page and cursor again.
+		if res.NextCursor == "" || cursors[res.NextCursor] {
+			return out, nil
+		}
+		cursors[res.NextCursor] = true
+		params = map[string]any{"cursor": res.NextCursor}
 	}
-	if err := json.Unmarshal(raw, &res); err != nil {
-		return nil, err
-	}
-	out := make([]actool.CoreTool, 0, len(res.Tools))
-	for _, rt := range res.Tools {
-		out = append(out, c.wrap(rt))
-	}
-	return out, nil
+	return nil, fmt.Errorf("mcp: tool list has more than %d pages", mcpMaxToolPages)
 }
 
 type remoteTool struct {

@@ -13,6 +13,7 @@ import (
 // back: the tool text and the goals tail call it coverage scope, not enforced, and
 // no longer claim an authorization boundary.
 func TestTaskScopeLabelIsHonest(t *testing.T) {
+	t.Parallel()
 	texts := map[string]string{
 		"add_task_scope": NewToolSet(nil, "").addTaskScope().Description(),
 		"goalsScopeTail": goalsScopeTail,
@@ -108,6 +109,7 @@ func TestAutoScopeOutsideDeclaredRootExcluded(t *testing.T) {
 // TestAutoScopeReasonNamesAssetAndIntent pins the wording of the reason stored on
 // an auto scope row: the asset behind it and, when known, the worker intent.
 func TestAutoScopeReasonNamesAssetAndIntent(t *testing.T) {
+	t.Parallel()
 	cases := []struct{ got, want string }{
 		{insertAssetsScopeReason("endpoint", 192, 57), "endpoint asset #192 registered via insert_assets by worker intent #57"},
 		{insertAssetsScopeReason("subdomain", 195, 0), "subdomain asset #195 registered by the agent via insert_assets"},

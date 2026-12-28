@@ -106,6 +106,7 @@ func (s *blockingContextStore) LogDecisionContext(ctx context.Context, _ db.Targ
 }
 
 func TestTargetGateContextStoreCancellation(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		blockOn string
@@ -340,6 +341,7 @@ func (c *cancelTestSQLConn) BeginTx(ctx context.Context, _ driver.TxOptions) (dr
 }
 
 func TestCloseTargetRequestsContextHonorsCancellation(t *testing.T) {
+	t.Parallel()
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
