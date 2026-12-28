@@ -666,7 +666,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	m.interceptor.SetUpstreamProxyCheck(func() bool { return m.ProxyAddr() != "" })
 	m.interceptor.SetToolProxyCheck(m.toolUsesProxy)
 	// The platform's own endpoints need no target approval.
-	m.interceptor.SetDerivedExemptions(m.targetGateEndpoints)
+	m.interceptor.SetDerivedExemptionsContext(m.targetGateEndpointsContext)
 	// Platform endpoints exempt only for worker commands (e.g. configured ADB
 	// device endpoints), never for direct panel connections or task_scope.
 	m.interceptor.SetWorkerCommandExemptions(m.workerCommandGateEndpoints)
@@ -1465,10 +1465,16 @@ var searchBackendEndpoints = map[string]string{
 // proxy, the global egress proxy, the search proxy and each profile's proxy).
 // It is read on every gated call, so the exemptions follow the configuration.
 func (m *Manager) targetGateEndpoints() []string {
+	return m.targetGateEndpointsContext(context.Background())
+}
+
+func (m *Manager) targetGateEndpointsContext(ctx context.Context) []string {
 	var out []string
-	profiles, _ := m.pg.ListProfiles()
-	for _, p := range profiles {
-		out = append(out, p.BaseURL, p.Proxy)
+	if m.pg != nil {
+		profiles, _ := m.pg.ListProfilesContext(ctx)
+		for _, p := range profiles {
+			out = append(out, p.BaseURL, p.Proxy)
+		}
 	}
 	on, backend, _, _, _, searchProxy := m.WebSearch()
 	if on {

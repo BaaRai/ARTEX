@@ -37,6 +37,7 @@ import (
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/artex/report"
+	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/server/perm"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/llm"
@@ -4971,14 +4972,26 @@ func (s *Server) getTrafficBlob(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// settingsSandboxHealthTimeout bounds the runner health lookup performed when
+// building the settings payload so GET/PUT /api/settings never hangs when
+// artex-runner is down or unreachable.
+var settingsSandboxHealthTimeout = 1500 * time.Millisecond
+
 // getSettings returns the runtime app settings the UI toggles. The Brave API key
 // is returned as a boolean presence flag (brave_key_set), never the value itself,
 // so the UI can show "configured" without echoing the secret back.
 func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, s.settingsPayload())
+	writeJSON(w, 200, s.settingsPayloadContext(r.Context()))
 }
 
 func (s *Server) settingsPayload() map[string]any {
+	return s.settingsPayloadContext(context.Background())
+}
+
+func (s *Server) settingsPayloadContext(ctx context.Context) map[string]any {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	on, backend, braveKey, tavilyKey, keenableKey, proxy := s.m.WebSearch()
 	globalProxy, poolEntry := s.globalProxyView()
 	pyStored, _, _ := s.m.pg.GetSetting(settingPythonInterp)
@@ -4988,29 +5001,41 @@ func (s *Server) settingsPayload() map[string]any {
 		concLimit = defaultConcurrencyLimit // when off, still echo a sane default to the UI
 	}
 	limits := notifyLimits(s.m.pg)
+	var egressUpstreamProxyConfigured *bool
+	if s.sandboxMode == sandbox.ModeRequired && s.sandboxClient != nil {
+		hctx, cancel := context.WithTimeout(ctx, settingsSandboxHealthTimeout)
+		h, err := s.sandboxClient.Health(hctx)
+		cancel()
+		if err == nil {
+			configured := h.EgressUpstreamProxyConfigured
+			egressUpstreamProxyConfigured = &configured
+		}
+	}
 	return map[string]any{
-		"traffic_capture":          s.m.TrafficEnabled(),
-		"traffic_retention_days":   trafficRetentionDays(s.m.pg),
-		"agent_traffic_binding":    boolSettingOrFailClosed(s.m.pg, settingAgentTrafficBinding, defaultAgentTrafficBinding),
-		"triage_profile_id":        s.triageProfileID(),
-		"triage_min_confidence":    s.triageMinConfidence(),
-		"llm_record":               s.m.LLMRecordEnabled(),
-		"web_search_enabled":       on,
-		"web_search_backend":       backend,
-		"brave_key_set":            strings.TrimSpace(braveKey) != "",
-		"tavily_key_set":           strings.TrimSpace(tavilyKey) != "",
-		"keenable_key_set":         strings.TrimSpace(keenableKey) != "",
-		"web_search_proxy":         maskedSecret(proxy), // proxies may carry user:pass: masked when set, "" = direct
-		"web_search_proxy_set":     proxy != "",
-		"global_proxy":             maskedSecret(globalProxy), // global egress proxy, masked when set, "" = direct
-		"global_proxy_set":         globalProxy != "",
-		"global_proxy_pool_entry":  poolEntry,                   // {id,label} of the active pool entry, null when set by hand or direct
-		"proxy_check_url":          maskedSecret(proxyCheckURL), // echo URL for the pool health check, masked when set (a path or query can hold a token), "" = reachability only
-		"proxy_check_url_set":      proxyCheckURL != "",
-		"python_interpreter":       strings.TrimSpace(pyStored), // user/auto-set value (empty = use runtime detection)
-		"workers":                  s.m.Workers(),               // number of concurrent worker agents (default 3); applies to tasks started afterwards
-		"task_concurrency_enabled": concOn,                      // task concurrency cap switch (default off)
-		"task_concurrency_limit":   concLimit,                   // max simultaneously running tasks (default 5 when enabled)
+		"traffic_capture":                  s.m.TrafficEnabled(),
+		"traffic_retention_days":           trafficRetentionDays(s.m.pg),
+		"agent_traffic_binding":            boolSettingOrFailClosed(s.m.pg, settingAgentTrafficBinding, defaultAgentTrafficBinding),
+		"triage_profile_id":                s.triageProfileID(),
+		"triage_min_confidence":            s.triageMinConfidence(),
+		"llm_record":                       s.m.LLMRecordEnabled(),
+		"web_search_enabled":               on,
+		"web_search_backend":               backend,
+		"brave_key_set":                    strings.TrimSpace(braveKey) != "",
+		"tavily_key_set":                   strings.TrimSpace(tavilyKey) != "",
+		"keenable_key_set":                 strings.TrimSpace(keenableKey) != "",
+		"web_search_proxy":                 maskedSecret(proxy), // proxies may carry user:pass: masked when set, "" = direct
+		"web_search_proxy_set":             proxy != "",
+		"global_proxy":                     maskedSecret(globalProxy), // global egress proxy, masked when set, "" = direct
+		"global_proxy_set":                 globalProxy != "",
+		"global_proxy_pool_entry":          poolEntry,                   // {id,label} of the active pool entry, null when set by hand or direct
+		"proxy_check_url":                  maskedSecret(proxyCheckURL), // echo URL for the pool health check, masked when set (a path or query can hold a token), "" = reachability only
+		"proxy_check_url_set":              proxyCheckURL != "",
+		"sandbox_mode":                     s.sandboxMode,
+		"egress_upstream_proxy_configured": egressUpstreamProxyConfigured, // true/false when sandbox=required and runner answered; null otherwise
+		"python_interpreter":               strings.TrimSpace(pyStored),   // user/auto-set value (empty = use runtime detection)
+		"workers":                          s.m.Workers(),                 // number of concurrent worker agents (default 3); applies to tasks started afterwards
+		"task_concurrency_enabled":         concOn,                        // task concurrency cap switch (default off)
+		"task_concurrency_limit":           concLimit,                     // max simultaneously running tasks (default 5 when enabled)
 		// LLM failover pool. Default off; when on, agents on the global active profile automatically
 		// switch to the next profile when the current one is unavailable. bind_fallback only matters when the pool is on (default off).
 		"llm_pool_enabled":       s.m.LLMPoolEnabled(),
@@ -5300,7 +5325,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	out := s.settingsPayload()
+	out := s.settingsPayloadContext(r.Context())
 	// The browser MCP step of a capture toggle. The flag is saved even when it
 	// failed, so it is reported in the answer instead of failing the request.
 	if req.TrafficCapture != nil {
