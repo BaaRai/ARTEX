@@ -2753,6 +2753,132 @@ func TestSandboxShellSafetyFloorHardeningRegressions(t *testing.T) {
 			assertAllowedBoth(t, tc.name, tc.cmd)
 		}
 	})
+
+	t.Run("ast_compound_coproc_comments_depth_and_budget_regressions", func(t *testing.T) {
+		// 1. Nested brace compound without inner semicolon + named/unnamed coproc here-strings.
+		for _, tc := range []struct {
+			name string
+			cmd  string
+		}{
+			{"nested_brace_without_semicolon_herestring", `{ { bash; } } <<<'rm -rf /*'`},
+			{"named_coproc_brace_herestring", `coproc N { bash; } <<<'rm -rf /*'`},
+			{"unnamed_coproc_brace_herestring", `coproc { bash; } <<<'rm -rf /*'`},
+			{"subshell_named_coproc_herestring", `(coproc N { bash; }) <<<'rm -rf /*'`},
+			{"comment_with_apostrophe_then_rm", "# don't\nrm -rf /*"},
+			{"inline_comment_with_apostrophe_then_rm", "echo ok # don't\nrm -rf /*"},
+			{"interactive_comments_disabled_colon_hash_rm", `: #; rm -rf /*`},
+			{"interactive_comments_disabled_chained_hash_rm", `: #; #; rm -rf /*`},
+			{"interactive_comments_disabled_case_in_dq_cmdsubst", `echo "$(case x in x) : #; rm -rf /*;; esac)"`},
+		} {
+			assertDeniedBoth(t, tc.name, tc.cmd)
+		}
+
+		for _, tc := range []struct {
+			name string
+			cmd  string
+		}{
+			{"nested_brace_without_semicolon_cat_no_leak", `{ { cat; } } <<<'rm -rf /*'; bash`},
+			{"nested_brace_without_semicolon_non_root", `{ { bash; } } <<<'rm -rf /tmp'`},
+			{"named_coproc_cat_no_leak", `coproc N { cat; } <<<'rm -rf /*'; bash`},
+			{"named_coproc_non_root", `coproc N { bash; } <<<'rm -rf /tmp'`},
+			{"comment_with_apostrophe_then_safe_rm", "# don't\nrm -rf /tmp"},
+			{"comment_with_apostrophe_then_echo", "# don't\necho ok"},
+			{"quoted_hash_rm_not_executed", `echo '# rm -rf /*'`},
+			{"double_quoted_hash_rm_not_executed", `echo "# rm -rf /*"`},
+			{"echo_trailing_comment_rm_allowed", `echo ok # rm -rf /`},
+		} {
+			assertAllowedBoth(t, tc.name, tc.cmd)
+		}
+
+		// 3. Depth-64 spaced $( ... ) with quoted leaf and trailing here-string must
+		// fail closed promptly without hanging.
+		deepSpaced := strings.Repeat("$( ", 63) + `"x"` + strings.Repeat(" )", 63) + ` <<<'x'`
+		startDeep := time.Now()
+		assertDeniedBoth(t, "spaced_cmdsubst_depth_64_no_hang", deepSpaced)
+		if elapsed := time.Since(startDeep); elapsed > 200*time.Millisecond {
+			t.Fatalf("depth-64 spaced cmdsubst took %v, want < 200ms", elapsed)
+		}
+
+		// 5. Exponential branching `(bash;...;bash) <<< SCRIPT` (12 siblings x 6 levels)
+		// must stay fast and bounded in memory via memoization and shared work budget.
+		buildBranching := func(leaf string, levels, siblings int) string {
+			group := "(" + strings.Repeat("bash;", siblings) + ")"
+			cur := leaf
+			for range levels {
+				cur = group + " <<<" + shellQuoteLiteral(cur)
+			}
+			return cur
+		}
+
+		safeBranch := buildBranching("echo ok", 6, 12)
+		var memBefore, memAfter runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&memBefore)
+		startSafeBranch := time.Now()
+		assertAllowedBoth(t, "exponential_branching_safe_6x12", safeBranch)
+		safeBranchElapsed := time.Since(startSafeBranch)
+		runtime.ReadMemStats(&memAfter)
+		safeBranchAlloc := memAfter.TotalAlloc - memBefore.TotalAlloc
+		if safeBranchElapsed > 200*time.Millisecond {
+			t.Fatalf("6x12 branching safe probe took %v, want < 200ms", safeBranchElapsed)
+		}
+		if safeBranchAlloc > 8*1024*1024 {
+			t.Fatalf("6x12 branching safe probe allocated %d bytes, want < 8MB", safeBranchAlloc)
+		}
+		t.Logf("6x12 branching safe probe: elapsed=%v alloc=%dKB", safeBranchElapsed, safeBranchAlloc/1024)
+
+		badBranch := buildBranching("rm -rf /*", 6, 12)
+		startBadBranch := time.Now()
+		assertDeniedBoth(t, "exponential_branching_rm_6x12", badBranch)
+		if elapsed := time.Since(startBadBranch); elapsed > 200*time.Millisecond {
+			t.Fatalf("6x12 branching rm probe took %v, want < 200ms", elapsed)
+		}
+
+		// Exceeding eval depth (10 levels) fails closed promptly.
+		deepBranch := buildBranching("echo ok", 10, 2)
+		startDeepBranch := time.Now()
+		openDeepIn := json.RawMessage(`{"command":` + mustJSONStr(t, deepBranch) + `}`)
+		openDeepDec := openTool.CheckPermissions(ctx, openDeepIn, pctx)
+		if openDeepDec.Behavior != permission.Deny {
+			t.Fatalf("10-level branching shell_open behavior = %v, want Deny", openDeepDec.Behavior)
+		}
+		if elapsed := time.Since(startDeepBranch); elapsed > 200*time.Millisecond {
+			t.Fatalf("10-level branching probe took %v, want < 200ms", elapsed)
+		}
+
+		// Defeating memoization with >128 distinct recursive here-strings exhausts
+		// scriptBudget and fails closed promptly in both tools.
+		var distinctScripts strings.Builder
+		for i := range sandboxShellRmMaxScriptScans + 12 {
+			fmt.Fprintf(&distinctScripts, "bash <<<'echo %d';", i)
+		}
+		startBudget := time.Now()
+		assertDeniedBoth(t, "distinct_script_budget_exhausted", distinctScripts.String())
+		if elapsed := time.Since(startBudget); elapsed > 200*time.Millisecond {
+			t.Fatalf("script budget exhaustion probe took %v, want < 200ms", elapsed)
+		}
+
+		// Huge AST exceeding nodeBudget fails closed promptly in shell_open.
+		hugeAST := strings.Repeat(":;", 18000)
+		startHuge := time.Now()
+		hugeIn := json.RawMessage(`{"command":` + mustJSONStr(t, hugeAST) + `}`)
+		hugeDec := openTool.CheckPermissions(ctx, hugeIn, pctx)
+		if hugeDec.Behavior != permission.Deny {
+			t.Fatalf("huge AST shell_open behavior = %v, want Deny", hugeDec.Behavior)
+		}
+		hugeEval := permission.Evaluate(ctx, permission.Request{
+			ToolName:     openTool.Name(),
+			Input:        hugeIn,
+			ToolDecision: hugeDec,
+			Ctx:          permission.Context{Mode: permission.ModeBypass},
+		})
+		if hugeEval.Behavior != permission.Deny {
+			t.Fatalf("huge AST shell_open under ModeBypass = %v, want Deny", hugeEval.Behavior)
+		}
+		if elapsed := time.Since(startHuge); elapsed > 500*time.Millisecond {
+			t.Fatalf("huge AST node budget probe took %v, want < 500ms", elapsed)
+		}
+	})
 }
 
 func TestSandboxShellSendApprovalPromptIncludesPendingContext(t *testing.T) {

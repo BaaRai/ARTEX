@@ -13,6 +13,7 @@ import (
 	"os"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,6 +25,7 @@ import (
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
+	"mvdan.cc/sh/v3/syntax"
 )
 
 // SandboxInteractiveShellEnv opts a deployment into tmux-backed interactive
@@ -246,1117 +248,780 @@ var sandboxCatastrophicShell = []*regexp.Regexp{
 }
 
 const (
-	sandboxShellRmEvalMaxDepth = 8
-	sandboxShellRmLexMaxDepth  = 64
-	sandboxShellMaxBraceExpand = 32
+	sandboxShellRmEvalMaxDepth   = 8
+	sandboxShellRmLexMaxDepth    = 64
+	sandboxShellMaxBraceExpand   = 32
+	sandboxShellRmMaxASTNodes    = 32768
+	sandboxShellRmMaxScriptScans = 128
+	sandboxShellRmRecoverErrors  = 16
 )
 
 // sandboxShellHasCatastrophicRm reports whether text contains a static
 // recursive/force `rm` invocation targeting "/" or a root-level glob after
-// POSIX/Bash command splitting, wrapper/assignment stripping, quote/escape
-// decoding, brace expansion, and path.Clean normalization.
+// Bash AST parsing (via mvdan.cc/sh/v3/syntax), wrapper/assignment stripping,
+// quote/escape decoding, brace expansion, and path.Clean normalization.
 func sandboxShellHasCatastrophicRm(text string) bool {
 	return sandboxShellHasCatastrophicRmDepth(text, 0)
 }
 
 func sandboxShellHasCatastrophicRmDepth(text string, evalDepth int) bool {
-	return sandboxShellScanForRm(text, evalDepth, 0, nil)
-}
-
-type compoundHereStrings struct {
-	closePos    int
-	hereStrings []string
-}
-
-type compoundFrameKind uint8
-
-const (
-	compoundParen compoundFrameKind = iota
-	compoundNonSubshellParen
-	compoundBrace
-	compoundIf
-	compoundLoop
-	compoundCase
-)
-
-type compoundFrame struct {
-	kind            compoundFrameKind
-	openPos         int
-	inCaseBody      bool
-	caseInSeen      bool
-	expectForVar    bool
-	expectForInOrDo bool
-}
-
-// indexCompoundHereStrings maps the opening byte offset of compound shell
-// commands (`(...)`, `{ ...; }`, `if ... fi`, `for/while/until/select ... done`,
-// `case ... esac`) to any trailing `<<<` here-strings attached to their closing
-// token, in a single O(N) pass. When text contains no `<<<`, it returns nil
-// immediately without allocating.
-func indexCompoundHereStrings(text string) map[int]compoundHereStrings {
-	if !strings.Contains(text, "<<<") {
-		return nil
-	}
-	var out map[int]compoundHereStrings
-	pos := 0
-	scanCompoundHereStrings(text, &pos, 0, 0, &out)
-	return out
-}
-
-func scanCompoundHereStrings(text string, pos *int, stop byte, depth int, out *map[int]compoundHereStrings) {
-	if depth >= sandboxShellRmLexMaxDepth {
-		return
-	}
-	var stack []compoundFrame
-	atCmdStart := true
-	skipNextWord := false
-	expectFuncName := false
-	afterFuncName := false
-
-	record := func(openPos, closePos int, hs []string) {
-		if len(hs) == 0 {
-			return
-		}
-		if *out == nil {
-			*out = make(map[int]compoundHereStrings)
-		}
-		(*out)[openPos] = compoundHereStrings{
-			closePos:    closePos,
-			hereStrings: hs,
-		}
-	}
-
-	for *pos < len(text) {
-		c := text[*pos]
-		if c == ' ' || c == '\t' {
-			*pos++
-			continue
-		}
-		if c == ')' {
-			if len(stack) > 0 {
-				top := &stack[len(stack)-1]
-				if top.kind == compoundCase && top.caseInSeen && !top.inCaseBody {
-					top.inCaseBody = true
-					atCmdStart = true
-					skipNextWord = false
-					*pos++
-					continue
-				}
-				if top.kind == compoundParen {
-					frame := *top
-					stack = stack[:len(stack)-1]
-					*pos++
-					closePos := *pos
-					hs := scanTrailingHereStrings(text, pos, depth, out)
-					record(frame.openPos, closePos, hs)
-					atCmdStart = false
-					skipNextWord = false
-					continue
-				}
-				if top.kind == compoundNonSubshellParen {
-					stack = stack[:len(stack)-1]
-					*pos++
-					atCmdStart = true
-					continue
-				}
-			}
-			if stop == ')' {
-				*pos++
-				return
-			}
-			*pos++
-			atCmdStart = false
-			continue
-		}
-		switch c {
-		case ';':
-			if len(stack) > 0 {
-				top := &stack[len(stack)-1]
-				if top.kind == compoundCase && top.inCaseBody && *pos+1 < len(text) && (text[*pos+1] == ';' || text[*pos+1] == '&') {
-					next := text[*pos+1]
-					*pos += 2
-					if next == ';' && *pos < len(text) && text[*pos] == '&' {
-						*pos++
-					}
-					top.inCaseBody = false
-					atCmdStart = true
-					skipNextWord = false
-					continue
-				}
-			}
-			*pos++
-			atCmdStart = true
-			skipNextWord = false
-			continue
-		case '\n', '\r', '|':
-			*pos++
-			atCmdStart = true
-			skipNextWord = false
-			continue
-		case '&':
-			if *pos+1 < len(text) && text[*pos+1] == '>' {
-				*pos += 2
-				if *pos < len(text) && text[*pos] == '>' {
-					*pos++
-				}
-				skipNextWord = true
-				continue
-			}
-			*pos++
-			if *pos < len(text) && text[*pos] == '&' {
-				*pos++
-			}
-			atCmdStart = true
-			skipNextWord = false
-			continue
-		case '(':
-			if len(stack) > 0 {
-				top := &stack[len(stack)-1]
-				if top.kind == compoundCase && top.caseInSeen && !top.inCaseBody {
-					*pos++
-					continue
-				}
-			}
-			if atCmdStart {
-				stack = append(stack, compoundFrame{kind: compoundParen, openPos: *pos})
-				*pos++
-				atCmdStart = true
-				skipNextWord = false
-				continue
-			}
-			stack = append(stack, compoundFrame{kind: compoundNonSubshellParen, openPos: *pos})
-			afterFuncName = false
-			*pos++
-			continue
-		case '<', '>':
-			if *pos+1 < len(text) && text[*pos+1] == '(' {
-				*pos += 2
-				scanCompoundHereStrings(text, pos, ')', depth+1, out)
-				atCmdStart = false
-				continue
-			}
-			*pos++
-			if *pos < len(text) {
-				switch text[*pos] {
-				case '<':
-					if c == '<' {
-						*pos++
-						if *pos < len(text) && (text[*pos] == '<' || text[*pos] == '-') {
-							*pos++
-						}
-					}
-				case '>', '&', '|':
-					*pos++
-				}
-			}
-			skipNextWord = true
-			continue
-		}
-
-		wordStart := *pos
-		scanCompoundWord(text, pos, depth, out)
-		if *pos == wordStart {
-			*pos++
-			continue
-		}
-		rawWord := text[wordStart:*pos]
-		if skipNextWord {
-			skipNextWord = false
-			continue
-		}
-		if *pos < len(text) && (text[*pos] == '<' || text[*pos] == '>') && isAllASCIIDigits(rawWord) {
-			continue
-		}
-
-		if expectFuncName {
-			expectFuncName = false
-			afterFuncName = true
-			atCmdStart = false
-			continue
-		}
-		if afterFuncName {
-			afterFuncName = false
-			if rawWord == "{" {
-				stack = append(stack, compoundFrame{kind: compoundBrace, openPos: wordStart})
-				atCmdStart = true
-				continue
-			}
-		}
-
-		if len(stack) > 0 {
-			top := &stack[len(stack)-1]
-			if top.kind == compoundCase {
-				if !top.caseInSeen && rawWord == "in" {
-					top.caseInSeen = true
-					atCmdStart = false
-					continue
-				}
-				if rawWord == "esac" && (atCmdStart || !top.inCaseBody) {
-					frame := *top
-					stack = stack[:len(stack)-1]
-					closePos := *pos
-					hs := scanTrailingHereStrings(text, pos, depth, out)
-					record(frame.openPos, closePos, hs)
-					atCmdStart = false
-					continue
-				}
-			} else if top.kind == compoundLoop {
-				if top.expectForVar {
-					top.expectForVar = false
-					top.expectForInOrDo = true
-					atCmdStart = false
-					continue
-				}
-				if top.expectForInOrDo {
-					top.expectForInOrDo = false
-					if rawWord == "do" {
-						atCmdStart = true
-						continue
-					}
-					atCmdStart = false
-					continue
-				}
-			}
-		}
-
-		if atCmdStart {
-			switch rawWord {
-			case "{":
-				stack = append(stack, compoundFrame{kind: compoundBrace, openPos: wordStart})
-				continue
-			case "if":
-				stack = append(stack, compoundFrame{kind: compoundIf, openPos: wordStart})
-				continue
-			case "while", "until":
-				stack = append(stack, compoundFrame{kind: compoundLoop, openPos: wordStart})
-				continue
-			case "for", "select":
-				stack = append(stack, compoundFrame{kind: compoundLoop, openPos: wordStart, expectForVar: true})
-				atCmdStart = false
-				continue
-			case "case":
-				stack = append(stack, compoundFrame{kind: compoundCase, openPos: wordStart})
-				atCmdStart = false
-				continue
-			case "function":
-				expectFuncName = true
-				atCmdStart = false
-				continue
-			case "!", "then", "elif", "else", "do", "coproc", "time":
-				continue
-			case "}":
-				if len(stack) > 0 && stack[len(stack)-1].kind == compoundBrace {
-					frame := stack[len(stack)-1]
-					stack = stack[:len(stack)-1]
-					closePos := *pos
-					hs := scanTrailingHereStrings(text, pos, depth, out)
-					record(frame.openPos, closePos, hs)
-				}
-				atCmdStart = false
-				continue
-			case "fi":
-				if len(stack) > 0 && stack[len(stack)-1].kind == compoundIf {
-					frame := stack[len(stack)-1]
-					stack = stack[:len(stack)-1]
-					closePos := *pos
-					hs := scanTrailingHereStrings(text, pos, depth, out)
-					record(frame.openPos, closePos, hs)
-				}
-				atCmdStart = false
-				continue
-			case "done":
-				if len(stack) > 0 && stack[len(stack)-1].kind == compoundLoop {
-					frame := stack[len(stack)-1]
-					stack = stack[:len(stack)-1]
-					closePos := *pos
-					hs := scanTrailingHereStrings(text, pos, depth, out)
-					record(frame.openPos, closePos, hs)
-				}
-				atCmdStart = false
-				continue
-			}
-			atCmdStart = false
-		}
-	}
-}
-
-func scanTrailingHereStrings(text string, pos *int, depth int, out *map[int]compoundHereStrings) []string {
-	var hs []string
-	for {
-		saved := *pos
-		for *pos < len(text) && (text[*pos] == ' ' || text[*pos] == '\t') {
-			*pos++
-		}
-		if *pos >= len(text) {
-			return hs
-		}
-		fdEnd := *pos
-		for fdEnd < len(text) && text[fdEnd] >= '0' && text[fdEnd] <= '9' {
-			fdEnd++
-		}
-		redirStart := *pos
-		if fdEnd > *pos && fdEnd < len(text) && (text[fdEnd] == '<' || text[fdEnd] == '>') {
-			redirStart = fdEnd
-		}
-		c := text[redirStart]
-		isHereString := false
-		if c == '&' && redirStart == *pos && redirStart+1 < len(text) && text[redirStart+1] == '>' {
-			*pos = redirStart + 2
-			if *pos < len(text) && text[*pos] == '>' {
-				*pos++
-			}
-		} else if c == '<' || c == '>' {
-			if redirStart+1 < len(text) && text[redirStart+1] == '(' {
-				*pos = saved
-				return hs
-			}
-			*pos = redirStart + 1
-			if *pos < len(text) {
-				switch text[*pos] {
-				case '<':
-					if c == '<' {
-						*pos++
-						if *pos < len(text) && (text[*pos] == '<' || text[*pos] == '-') {
-							if text[*pos] == '<' {
-								isHereString = true
-							}
-							*pos++
-						}
-					}
-				case '>', '&', '|':
-					*pos++
-				}
-			}
-		} else {
-			*pos = saved
-			return hs
-		}
-		for *pos < len(text) && (text[*pos] == ' ' || text[*pos] == '\t') {
-			*pos++
-		}
-		wordStart := *pos
-		scanCompoundWord(text, pos, depth, out)
-		if *pos == wordStart {
-			if *pos+1 < len(text) && (text[*pos] == '<' || text[*pos] == '>') && text[*pos+1] == '(' {
-				*pos += 2
-				scanCompoundHereStrings(text, pos, ')', depth+1, out)
-				continue
-			}
-			return hs
-		}
-		if isHereString {
-			hs = append(hs, text[wordStart:*pos])
-		}
-	}
-}
-
-func scanCompoundWord(text string, pos *int, depth int, out *map[int]compoundHereStrings) {
-	prevExtglobPrefix := false
-	for *pos < len(text) {
-		ch := text[*pos]
-		if ch == ' ' || ch == '\t' || ch == ';' || ch == '&' || ch == '|' ||
-			ch == '\n' || ch == '\r' || ch == '<' || ch == '>' || ch == ')' {
-			break
-		}
-		if ch == '(' {
-			if prevExtglobPrefix {
-				scanCompoundDelimited(text, pos, '(', ')', false, depth+1, out)
-				prevExtglobPrefix = false
-				continue
-			}
-			break
-		}
-		prevExtglobPrefix = false
-		if ch == '?' || ch == '*' || ch == '+' || ch == '@' || ch == '!' {
-			prevExtglobPrefix = true
-			*pos++
-			continue
-		}
-		if scanCompoundWordQuoteOrSubst(text, pos, false, depth, out) {
-			continue
-		}
-		*pos++
-	}
-}
-
-func scanCompoundWordQuoteOrSubst(text string, pos *int, inDoubleQuote bool, depth int, out *map[int]compoundHereStrings) bool {
-	switch text[*pos] {
-	case '\\':
-		*pos++
-		if *pos < len(text) {
-			if text[*pos] == '\r' && *pos+1 < len(text) && text[*pos+1] == '\n' {
-				*pos += 2
-			} else {
-				*pos++
-			}
-		}
-		return true
-	case '\'':
-		if inDoubleQuote {
-			return false
-		}
-		*pos++
-		for *pos < len(text) && text[*pos] != '\'' {
-			*pos++
-		}
-		if *pos < len(text) {
-			*pos++
-		}
-		return true
-	case '"':
-		scanCompoundDoubleQuoted(text, pos, depth+1, out)
-		return true
-	case '`':
-		*pos++
-		for *pos < len(text) {
-			if text[*pos] == '\\' && *pos+1 < len(text) {
-				*pos += 2
-				continue
-			}
-			if text[*pos] == '`' {
-				*pos++
-				break
-			}
-			*pos++
-		}
-		return true
-	case '$':
-		if *pos+1 >= len(text) {
-			return false
-		}
-		switch text[*pos+1] {
-		case '\'':
-			if inDoubleQuote {
-				return false
-			}
-			*pos += 2
-			for *pos < len(text) {
-				if text[*pos] == '\\' && *pos+1 < len(text) {
-					*pos += 2
-					continue
-				}
-				if text[*pos] == '\'' {
-					*pos++
-					break
-				}
-				*pos++
-			}
-			return true
-		case '"':
-			if inDoubleQuote {
-				return false
-			}
-			*pos++
-			scanCompoundDoubleQuoted(text, pos, depth+1, out)
-			return true
-		case '(':
-			*pos += 2
-			scanCompoundHereStrings(text, pos, ')', depth+1, out)
-			return true
-		case '{':
-			*pos += 2
-			scanCompoundDelimited(text, pos, '{', '}', inDoubleQuote, depth+1, out)
-			return true
-		}
-	}
-	return false
-}
-
-func scanCompoundDelimited(text string, pos *int, openCh, closeCh byte, inDoubleQuote bool, depth int, out *map[int]compoundHereStrings) {
-	if depth >= sandboxShellRmLexMaxDepth {
-		return
-	}
-	if openCh == '(' {
-		*pos++
-	}
-	d := 1
-	for *pos < len(text) && d > 0 {
-		ch := text[*pos]
-		if ch == closeCh {
-			d--
-			*pos++
-			continue
-		}
-		if ch == openCh && openCh == '(' {
-			d++
-			*pos++
-			continue
-		}
-		if scanCompoundWordQuoteOrSubst(text, pos, inDoubleQuote, depth, out) {
-			continue
-		}
-		*pos++
-	}
-}
-
-func scanCompoundDoubleQuoted(text string, pos *int, depth int, out *map[int]compoundHereStrings) {
-	if depth >= sandboxShellRmLexMaxDepth {
-		return
-	}
-	*pos++
-	for *pos < len(text) {
-		if text[*pos] == '"' {
-			*pos++
-			return
-		}
-		if scanCompoundWordQuoteOrSubst(text, pos, true, depth, out) {
-			continue
-		}
-		*pos++
-	}
-}
-
-func sandboxShellScanForRm(text string, evalDepth, lexDepth int, inheritedHereStrings []string) bool {
 	if text == "" {
 		return false
 	}
-	compoundHS := indexCompoundHereStrings(text)
-	pos := 0
-	return scanShellCommandsForRm(text, &pos, 0, evalDepth, lexDepth, inheritedHereStrings, compoundHS)
+	if evalDepth == 0 && isSinglePlainShellWord(text) {
+		return false
+	}
+	state := rmScanState{
+		nodeBudget:   sandboxShellRmMaxASTNodes,
+		scriptBudget: sandboxShellRmMaxScriptScans,
+		parser: syntax.NewParser(
+			syntax.Variant(syntax.LangBash),
+			syntax.KeepComments(true),
+			syntax.RecoverErrors(sandboxShellRmRecoverErrors),
+		),
+	}
+	return state.scanScript(text, evalDepth, nil)
 }
 
-// scanShellCommandsForRm scans simple shell commands in a single O(N) pass,
-// advancing *pos monotonically. When stop is ')', it returns at the matching
-// closing parenthesis of a command/process substitution.
-func scanShellCommandsForRm(text string, pos *int, stop byte, evalDepth, lexDepth int, inheritedHereStrings []string, compoundHS map[int]compoundHereStrings) bool {
-	var words []string
-	var hereStrings []string
-	var activeCompound []compoundHereStrings
-	cachedScopeHS := inheritedHereStrings
-	scopeDirty := false
-	skipNextWord := false
-	nextWordIsHereString := false
-	parenDepth := 0
-
-	scopeHS := func() []string {
-		if !scopeDirty {
-			return cachedScopeHS
-		}
-		scopeDirty = false
-		if len(activeCompound) == 0 {
-			cachedScopeHS = inheritedHereStrings
-			return cachedScopeHS
-		}
-		total := len(inheritedHereStrings)
-		for _, ac := range activeCompound {
-			total += len(ac.hereStrings)
-		}
-		out := make([]string, 0, total)
-		out = append(out, inheritedHereStrings...)
-		for _, ac := range activeCompound {
-			out = append(out, ac.hereStrings...)
-		}
-		cachedScopeHS = out
-		return cachedScopeHS
-	}
-
-	flush := func() bool {
-		if len(words) == 0 {
-			hereStrings = hereStrings[:0]
-			skipNextWord = false
-			nextWordIsHereString = false
+// isSinglePlainShellWord reports whether s is a single unquoted shell token
+// containing no whitespace, quotes, escapes, expansions, redirections, or
+// shell metacharacters. With no inherited here-strings, such a bare word has
+// zero arguments and zero substitutions, so it can never invoke catastrophic
+// `rm` or trigger recursive script evaluation.
+func isSinglePlainShellWord(s string) bool {
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case ' ', '\t', '\n', '\r', '\v', '\f',
+			'\\', '\'', '"', '$', '`',
+			'<', '>', '(', ')', '{', '}',
+			';', '|', '&', '#', '!', '?', '*', '[', ']':
 			return false
 		}
-		scope := scopeHS()
-		effectiveHS := hereStrings
-		if len(scope) > 0 {
-			if len(hereStrings) == 0 {
-				effectiveHS = scope
-			} else {
-				effectiveHS = make([]string, 0, len(hereStrings)+len(scope))
-				effectiveHS = append(effectiveHS, hereStrings...)
-				effectiveHS = append(effectiveHS, scope...)
-			}
-		}
-		hit := evalShellSimpleCommandForRm(words, effectiveHS, evalDepth, lexDepth)
-		words = words[:0]
-		hereStrings = hereStrings[:0]
-		skipNextWord = false
-		nextWordIsHereString = false
-		return hit
 	}
-
-	for *pos < len(text) {
-		for len(activeCompound) > 0 && *pos >= activeCompound[len(activeCompound)-1].closePos {
-			activeCompound = activeCompound[:len(activeCompound)-1]
-			scopeDirty = true
-		}
-		c := text[*pos]
-		if c == ' ' || c == '\t' {
-			*pos++
-			continue
-		}
-		if stop == ')' && c == ')' {
-			if flush() {
-				return true
-			}
-			if parenDepth == 0 {
-				*pos++
-				return false
-			}
-			parenDepth--
-			*pos++
-			continue
-		}
-		switch c {
-		case ';', '\n', '\r', '|':
-			if flush() {
-				return true
-			}
-			*pos++
-			continue
-		case '&':
-			if *pos+1 < len(text) && text[*pos+1] == '>' {
-				*pos += 2
-				if *pos < len(text) && text[*pos] == '>' {
-					*pos++
-				}
-				skipNextWord = true
-				nextWordIsHereString = false
-				continue
-			}
-			if flush() {
-				return true
-			}
-			*pos++
-			if *pos < len(text) && text[*pos] == '&' {
-				*pos++
-			}
-			continue
-		case '(':
-			openPos := *pos
-			if flush() {
-				return true
-			}
-			if ch, ok := compoundHS[openPos]; ok {
-				activeCompound = append(activeCompound, ch)
-				scopeDirty = true
-			}
-			if stop == ')' {
-				parenDepth++
-			}
-			*pos++
-			continue
-		case ')':
-			if flush() {
-				return true
-			}
-			*pos++
-			continue
-		case '<', '>':
-			if *pos+1 < len(text) && text[*pos+1] == '(' {
-				*pos += 2
-				if lexDepth >= sandboxShellRmLexMaxDepth {
-					return true
-				}
-				if scanShellCommandsForRm(text, pos, ')', evalDepth, lexDepth+1, scopeHS(), compoundHS) {
-					return true
-				}
-				continue
-			}
-			isHereString := false
-			*pos++
-			if *pos < len(text) {
-				switch text[*pos] {
-				case '<':
-					if c == '<' {
-						*pos++
-						if *pos < len(text) && (text[*pos] == '<' || text[*pos] == '-') {
-							if text[*pos] == '<' {
-								isHereString = true
-							}
-							*pos++
-						}
-					}
-				case '>', '&', '|':
-					*pos++
-				}
-			}
-			skipNextWord = true
-			nextWordIsHereString = isHereString
-			continue
-		}
-
-		// Scan a single shell word while recursively inspecting embedded
-		// command substitutions $(...) and `...`.
-		wordStart := *pos
-		wordInherited := scopeHS()
-		prevExtglobPrefix := false
-		for *pos < len(text) {
-			ch := text[*pos]
-			if ch == ' ' || ch == '\t' || ch == ';' || ch == '&' || ch == '|' ||
-				ch == '\n' || ch == '\r' || ch == '<' || ch == '>' || ch == ')' {
-				break
-			}
-			if ch == '(' {
-				if prevExtglobPrefix {
-					if lexDepth >= sandboxShellRmLexMaxDepth {
-						return true
-					}
-					if scanShellDelimitedForRm(text, pos, '(', ')', false, evalDepth, lexDepth+1, wordInherited, compoundHS) {
-						return true
-					}
-					prevExtglobPrefix = false
-					continue
-				}
-				break
-			}
-			prevExtglobPrefix = false
-			if ch == '?' || ch == '*' || ch == '+' || ch == '@' || ch == '!' {
-				prevExtglobPrefix = true
-				*pos++
-				continue
-			}
-			if hit, consumed := scanShellWordQuoteOrSubst(text, pos, false, evalDepth, lexDepth, wordInherited, compoundHS); hit {
-				return true
-			} else if consumed {
-				continue
-			}
-			*pos++
-		}
-
-		if *pos == wordStart {
-			*pos++
-			continue
-		}
-
-		rawWord := text[wordStart:*pos]
-		if skipNextWord {
-			if nextWordIsHereString {
-				hereStrings = append(hereStrings, rawWord)
-				nextWordIsHereString = false
-			}
-			skipNextWord = false
-			continue
-		}
-		// Do not record an fd number immediately preceding `<` or `>` (e.g. `2>/dev/null`).
-		if *pos < len(text) && (text[*pos] == '<' || text[*pos] == '>') && isAllASCIIDigits(rawWord) {
-			continue
-		}
-		if ch, ok := compoundHS[wordStart]; ok {
-			activeCompound = append(activeCompound, ch)
-			scopeDirty = true
-		}
-		words = append(words, rawWord)
-	}
-	return flush()
+	return true
 }
 
-// scanShellWordQuoteOrSubst advances *pos past one quoted segment, escape, or
-// substitution starting at text[*pos], returning hit=true if any nested command
-// substitution contains a catastrophic `rm`.
-func scanShellWordQuoteOrSubst(text string, pos *int, inDoubleQuote bool, evalDepth, lexDepth int, inheritedHereStrings []string, compoundHS map[int]compoundHereStrings) (hit bool, consumed bool) {
-	switch text[*pos] {
-	case '\\':
-		*pos++
-		if *pos < len(text) {
-			if text[*pos] == '\r' && *pos+1 < len(text) && text[*pos+1] == '\n' {
-				*pos += 2
-			} else {
-				*pos++
-			}
-		}
-		return false, true
-	case '\'':
-		if inDoubleQuote {
-			return false, false
-		}
-		*pos++
-		for *pos < len(text) && text[*pos] != '\'' {
-			*pos++
-		}
-		if *pos < len(text) {
-			*pos++
-		}
-		return false, true
-	case '"':
-		if lexDepth >= sandboxShellRmLexMaxDepth {
-			return true, true
-		}
-		return scanShellDoubleQuotedForRm(text, pos, evalDepth, lexDepth+1, inheritedHereStrings, compoundHS), true
-	case '`':
-		return scanShellBacktickForRm(text, pos, inDoubleQuote, evalDepth, lexDepth+1, inheritedHereStrings), true
-	case '$':
-		if *pos+1 >= len(text) {
-			return false, false
-		}
-		switch text[*pos+1] {
-		case '\'':
-			if inDoubleQuote {
-				return false, false
-			}
-			*pos += 2
-			for *pos < len(text) {
-				if text[*pos] == '\\' && *pos+1 < len(text) {
-					*pos += 2
-					continue
-				}
-				if text[*pos] == '\'' {
-					*pos++
-					break
-				}
-				*pos++
-			}
-			return false, true
-		case '"':
-			if inDoubleQuote {
-				return false, false
-			}
-			*pos++
-			if lexDepth >= sandboxShellRmLexMaxDepth {
-				return true, true
-			}
-			return scanShellDoubleQuotedForRm(text, pos, evalDepth, lexDepth+1, inheritedHereStrings, compoundHS), true
-		case '(':
-			*pos += 2
-			if lexDepth >= sandboxShellRmLexMaxDepth {
-				return true, true
-			}
-			return scanShellCommandsForRm(text, pos, ')', evalDepth, lexDepth+1, inheritedHereStrings, compoundHS), true
-		case '{':
-			*pos += 2
-			if lexDepth >= sandboxShellRmLexMaxDepth {
-				return true, true
-			}
-			return scanShellDelimitedForRm(text, pos, '{', '}', inDoubleQuote, evalDepth, lexDepth+1, inheritedHereStrings, compoundHS), true
-		}
-	}
-	return false, false
+type rmVisitKey struct {
+	script    string
+	hereCount int
+	hereKey   string
 }
 
-// scanShellDelimitedForRm scans a balanced openCh/closeCh group (extglob `(...)`
-// or parameter expansion `${...}`) while inspecting nested command substitutions.
-func scanShellDelimitedForRm(text string, pos *int, openCh, closeCh byte, inDoubleQuote bool, evalDepth, lexDepth int, inheritedHereStrings []string, compoundHS map[int]compoundHereStrings) bool {
-	if openCh == '(' {
-		*pos++ // skip opening '('
+type rmScanState struct {
+	nodeBudget   int
+	scriptBudget int
+	visited      map[rmVisitKey]int
+	parser       *syntax.Parser
+}
+
+type rmArg struct {
+	text string
+	word *syntax.Word
+}
+
+func (s *rmScanState) consumeNode() bool {
+	s.nodeBudget--
+	return s.nodeBudget > 0
+}
+
+func (s *rmScanState) consumeScript() bool {
+	s.scriptBudget--
+	return s.scriptBudget >= 0
+}
+
+func makeRmVisitKey(script string, hereStrings []string) rmVisitKey {
+	switch len(hereStrings) {
+	case 0:
+		return rmVisitKey{script: script}
+	case 1:
+		return rmVisitKey{script: script, hereCount: 1, hereKey: hereStrings[0]}
+	default:
+		sorted := slices.Clone(hereStrings)
+		slices.Sort(sorted)
+		var b strings.Builder
+		for _, hs := range sorted {
+			b.WriteString(strconv.Itoa(len(hs)))
+			b.WriteByte(':')
+			b.WriteString(hs)
+			b.WriteByte(';')
+		}
+		return rmVisitKey{script: script, hereCount: len(sorted), hereKey: b.String()}
 	}
-	depth := 1
-	for *pos < len(text) && depth > 0 {
-		ch := text[*pos]
-		if ch == closeCh {
-			depth--
-			*pos++
-			continue
+}
+
+func (s *rmScanState) scanScript(text string, evalDepth int, inheritedHS []string) bool {
+	if text == "" {
+		return false
+	}
+	if len(inheritedHS) == 0 && isSinglePlainShellWord(text) {
+		return false
+	}
+	key := makeRmVisitKey(text, inheritedHS)
+	if prevDepth, ok := s.visited[key]; ok && evalDepth <= prevDepth {
+		return false
+	}
+
+	// Scan both normal Bash parsing (interactive_comments enabled) and
+	// comment-disabled parsing (`shopt -u interactive_comments`) by escaping
+	// any `#` comment offsets discovered by mvdan.cc/sh/v3/syntax.
+	cur := text
+	for {
+		if !s.consumeScript() {
+			return true // fail closed on recursive script budget exhaustion
 		}
-		if ch == openCh && openCh == '(' {
-			depth++
-			*pos++
-			continue
-		}
-		if hit, consumed := scanShellWordQuoteOrSubst(text, pos, inDoubleQuote, evalDepth, lexDepth, inheritedHereStrings, compoundHS); hit {
+		hit, commentOffsets := s.scanParsedText(cur, evalDepth, inheritedHS, true)
+		if hit {
 			return true
-		} else if consumed {
-			continue
 		}
-		*pos++
-	}
-	return false
-}
-
-func scanShellDoubleQuotedForRm(text string, pos *int, evalDepth, lexDepth int, inheritedHereStrings []string, compoundHS map[int]compoundHereStrings) bool {
-	*pos++ // skip opening '"'
-	for *pos < len(text) {
-		if text[*pos] == '"' {
-			*pos++
-			return false
-		}
-		if hit, consumed := scanShellWordQuoteOrSubst(text, pos, true, evalDepth, lexDepth, inheritedHereStrings, compoundHS); hit {
-			return true
-		} else if consumed {
-			continue
-		}
-		*pos++
-	}
-	return false
-}
-
-func scanShellBacktickForRm(text string, pos *int, inDoubleQuote bool, evalDepth, lexDepth int, inheritedHereStrings []string) bool {
-	if lexDepth >= sandboxShellRmLexMaxDepth || evalDepth >= sandboxShellRmEvalMaxDepth {
-		return true
-	}
-	*pos++ // skip opening '`'
-	start := *pos
-	var b strings.Builder
-	hasEsc := false
-	end := len(text)
-	for *pos < len(text) {
-		ch := text[*pos]
-		if ch == '\\' && *pos+1 < len(text) {
-			next := text[*pos+1]
-			if next == '$' || next == '`' || next == '\\' || (inDoubleQuote && next == '"') || next == '\n' {
-				if !hasEsc {
-					b.WriteString(text[start:*pos])
-					hasEsc = true
-				}
-				if next != '\n' {
-					b.WriteByte(next)
-				}
-				*pos += 2
-				continue
-			}
-			if hasEsc {
-				b.WriteByte('\\')
-				b.WriteByte(next)
-			}
-			*pos += 2
-			continue
-		}
-		if ch == '`' {
-			end = *pos
-			*pos++
+		if len(commentOffsets) == 0 {
 			break
 		}
-		if hasEsc {
-			b.WriteByte(ch)
+		next := escapeCommentOffsets(cur, commentOffsets)
+		if next == cur {
+			break
 		}
-		*pos++
+		cur = next
 	}
-	body := text[start:end]
-	if hasEsc {
-		body = b.String()
+
+	if s.visited == nil {
+		s.visited = make(map[rmVisitKey]int)
 	}
-	return sandboxShellScanForRm(body, evalDepth+1, lexDepth+1, inheritedHereStrings)
+	if prev, ok := s.visited[key]; !ok || evalDepth > prev {
+		s.visited[key] = evalDepth
+	}
+	return false
 }
 
-func isAllASCIIDigits(s string) bool {
-	if s == "" {
-		return false
+func (s *rmScanState) scanParsedText(src string, evalDepth int, inheritedHS []string, allowLineFallback bool) (hit bool, commentOffsets []uint) {
+	if !s.consumeNode() {
+		return true, nil
 	}
+	file, err := s.parser.Parse(strings.NewReader(src), "")
+	if file != nil {
+		for _, stmt := range file.Stmts {
+			if s.walkStmt(stmt, evalDepth, 0, inheritedHS) {
+				return true, nil
+			}
+		}
+		if strings.ContainsRune(src, '#') {
+			var budgetExceeded bool
+			commentOffsets, budgetExceeded = s.collectCommentOffsets(file, src)
+			if budgetExceeded {
+				return true, nil
+			}
+		}
+	}
+	if err != nil {
+		if syntax.IsIncomplete(err) {
+			// RecoverErrors(16) already closes normal partial interactive lines;
+			// remaining incomplete errors indicate deeply unclosed nesting or
+			// unparseable deeply nested backticks -> fail closed.
+			return true, nil
+		}
+		if allowLineFallback && strings.ContainsAny(src, "\n\r") {
+			for _, line := range splitShellStringLines(src) {
+				if line == "" {
+					continue
+				}
+				if len(inheritedHS) == 0 && isSinglePlainShellWord(line) {
+					continue
+				}
+				curLine := line
+				for {
+					lineHit, lineComments := s.scanParsedText(curLine, evalDepth, inheritedHS, false)
+					if lineHit {
+						return true, nil
+					}
+					if len(lineComments) == 0 {
+						break
+					}
+					if !s.consumeScript() {
+						return true, nil
+					}
+					nextLine := escapeCommentOffsets(curLine, lineComments)
+					if nextLine == curLine {
+						break
+					}
+					curLine = nextLine
+				}
+			}
+		}
+	}
+	return false, commentOffsets
+}
+
+func (s *rmScanState) collectCommentOffsets(file *syntax.File, src string) ([]uint, bool) {
+	var offs []uint
+	budgetExceeded := false
+	syntax.Walk(file, func(n syntax.Node) bool {
+		if n == nil {
+			return false
+		}
+		if !s.consumeNode() {
+			budgetExceeded = true
+			return false
+		}
+		if c, ok := n.(*syntax.Comment); ok && c.Hash.IsValid() {
+			off := c.Hash.Offset()
+			if off < uint(len(src)) && src[off] == '#' {
+				offs = append(offs, off)
+			}
+		}
+		return true
+	})
+	return offs, budgetExceeded
+}
+
+func escapeCommentOffsets(src string, offsets []uint) string {
+	if len(offsets) == 0 {
+		return src
+	}
+	slices.Sort(offsets)
+	var b strings.Builder
+	b.Grow(len(src) + len(offsets))
+	prev := 0
+	for _, off := range offsets {
+		idx := int(off)
+		if idx < prev || idx >= len(src) || src[idx] != '#' {
+			continue
+		}
+		b.WriteString(src[prev:idx])
+		b.WriteString(`\#`)
+		prev = idx + 1
+	}
+	if prev == 0 {
+		return src
+	}
+	b.WriteString(src[prev:])
+	return b.String()
+}
+
+func splitShellStringLines(s string) []string {
+	var lines []string
+	start := 0
 	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return false
+		if s[i] == '\r' || s[i] == '\n' {
+			lines = append(lines, s[start:i])
+			if s[i] == '\r' && i+1 < len(s) && s[i+1] == '\n' {
+				i++
+			}
+			start = i + 1
 		}
 	}
-	return true
+	lines = append(lines, s[start:])
+	return lines
 }
 
-func isShellEnvAssignment(raw string) bool {
-	eq := strings.IndexByte(raw, '=')
-	if eq <= 0 {
-		return false
+func mergeHereStrings(inherited, added []string) []string {
+	if len(added) == 0 {
+		return inherited
 	}
-	name := raw[:eq]
-	if name[len(name)-1] == '+' {
-		name = name[:len(name)-1]
+	var out []string
+	for _, h := range added {
+		if slices.Contains(inherited, h) || slices.Contains(out, h) {
+			continue
+		}
+		if out == nil {
+			out = make([]string, 0, len(inherited)+len(added))
+			out = append(out, inherited...)
+		}
+		out = append(out, h)
 	}
-	if name == "" {
-		return false
+	if out == nil {
+		return inherited
 	}
-	for i := 0; i < len(name); i++ {
-		c := name[i]
-		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
-		isDigit := c >= '0' && c <= '9'
-		if (i == 0 && !isAlpha) || (!isAlpha && !isDigit) {
-			return false
+	return out
+}
+
+func (s *rmScanState) walkStmts(stmts []*syntax.Stmt, evalDepth, astDepth int, inheritedHS []string) bool {
+	for _, st := range stmts {
+		if s.walkStmt(st, evalDepth, astDepth, inheritedHS) {
+			return true
 		}
 	}
-	return true
+	return false
 }
 
-func evalHereStringsForRm(hereStrings []string, evalDepth, lexDepth int) bool {
-	for _, rawHS := range hereStrings {
+func (s *rmScanState) walkStmt(stmt *syntax.Stmt, evalDepth, astDepth int, inheritedHS []string) bool {
+	if stmt == nil {
+		return false
+	}
+	if !s.consumeNode() || astDepth >= sandboxShellRmLexMaxDepth {
+		return true
+	}
+
+	var stmtHS []string
+	for _, r := range stmt.Redirs {
+		if !s.consumeNode() {
+			return true
+		}
+		// Evaluate redirection word/heredoc substitutions under outer inheritedHS
+		// before attaching stmt's own here-strings.
+		if s.walkWord(r.Word, evalDepth, astDepth, inheritedHS) {
+			return true
+		}
+		if s.walkWord(r.Hdoc, evalDepth, astDepth, inheritedHS) {
+			return true
+		}
+		switch r.Op {
+		case syntax.WordHdoc:
+			if r.Word != nil {
+				stmtHS = append(stmtHS, wordToStaticString(r.Word))
+			}
+		case syntax.Hdoc, syntax.DashHdoc:
+			if r.Hdoc != nil {
+				stmtHS = append(stmtHS, wordToStaticString(r.Hdoc))
+			}
+		}
+	}
+
+	effectiveHS := mergeHereStrings(inheritedHS, stmtHS)
+	if stmt.Cmd == nil {
+		return false
+	}
+
+	switch cmd := stmt.Cmd.(type) {
+	case *syntax.CallExpr:
+		for _, asgn := range cmd.Assigns {
+			if s.walkAssign(asgn, evalDepth, astDepth, effectiveHS) {
+				return true
+			}
+		}
+		for _, arg := range cmd.Args {
+			if s.walkWord(arg, evalDepth, astDepth, effectiveHS) {
+				return true
+			}
+		}
+		if len(cmd.Args) == 0 {
+			return false
+		}
+		args := make([]rmArg, len(cmd.Args))
+		for i, w := range cmd.Args {
+			args[i] = rmArg{text: wordToStaticString(w), word: w}
+		}
+		return s.evalCallArgsForRm(args, effectiveHS, evalDepth)
+
+	case *syntax.BinaryCmd:
+		var rightStack []*syntax.Stmt
+		cur := cmd
+		for {
+			if cur.Y != nil {
+				rightStack = append(rightStack, cur.Y)
+			}
+			if cur.X != nil && len(cur.X.Redirs) == 0 {
+				if leftBin, ok := cur.X.Cmd.(*syntax.BinaryCmd); ok {
+					if !s.consumeNode() {
+						return true
+					}
+					cur = leftBin
+					continue
+				}
+			}
+			if s.walkStmt(cur.X, evalDepth, astDepth, effectiveHS) {
+				return true
+			}
+			break
+		}
+		for i := len(rightStack) - 1; i >= 0; i-- {
+			if s.walkStmt(rightStack[i], evalDepth, astDepth, effectiveHS) {
+				return true
+			}
+		}
+		return false
+
+	case *syntax.Block:
+		return s.walkStmts(cmd.Stmts, evalDepth, astDepth+1, effectiveHS)
+
+	case *syntax.Subshell:
+		return s.walkStmts(cmd.Stmts, evalDepth, astDepth+1, effectiveHS)
+
+	case *syntax.IfClause:
+		for cur := cmd; cur != nil; cur = cur.Else {
+			if !s.consumeNode() {
+				return true
+			}
+			if s.walkStmts(cur.Cond, evalDepth, astDepth+1, effectiveHS) {
+				return true
+			}
+			if s.walkStmts(cur.Then, evalDepth, astDepth+1, effectiveHS) {
+				return true
+			}
+		}
+		return false
+
+	case *syntax.WhileClause:
+		if s.walkStmts(cmd.Cond, evalDepth, astDepth+1, effectiveHS) {
+			return true
+		}
+		return s.walkStmts(cmd.Do, evalDepth, astDepth+1, effectiveHS)
+
+	case *syntax.ForClause:
+		switch loop := cmd.Loop.(type) {
+		case *syntax.WordIter:
+			for _, item := range loop.Items {
+				if s.walkWord(item, evalDepth, astDepth+1, effectiveHS) {
+					return true
+				}
+			}
+		case *syntax.CStyleLoop:
+			if s.walkArithmExpr(loop.Init, evalDepth, astDepth+1, effectiveHS) ||
+				s.walkArithmExpr(loop.Cond, evalDepth, astDepth+1, effectiveHS) ||
+				s.walkArithmExpr(loop.Post, evalDepth, astDepth+1, effectiveHS) {
+				return true
+			}
+		}
+		return s.walkStmts(cmd.Do, evalDepth, astDepth+1, effectiveHS)
+
+	case *syntax.CaseClause:
+		if s.walkWord(cmd.Word, evalDepth, astDepth+1, effectiveHS) {
+			return true
+		}
+		for _, item := range cmd.Items {
+			if !s.consumeNode() {
+				return true
+			}
+			for _, pat := range item.Patterns {
+				if s.walkWord(pat, evalDepth, astDepth+1, effectiveHS) {
+					return true
+				}
+			}
+			if s.walkStmts(item.Stmts, evalDepth, astDepth+1, effectiveHS) {
+				return true
+			}
+		}
+		return false
+
+	case *syntax.CoprocClause:
+		if s.walkWord(cmd.Name, evalDepth, astDepth+1, effectiveHS) {
+			return true
+		}
+		return s.walkStmt(cmd.Stmt, evalDepth, astDepth+1, effectiveHS)
+
+	case *syntax.FuncDecl:
+		for _, arg := range cmd.Args {
+			if s.walkWord(arg, evalDepth, astDepth+1, effectiveHS) {
+				return true
+			}
+		}
+		return s.walkStmt(cmd.Body, evalDepth, astDepth+1, effectiveHS)
+
+	case *syntax.TimeClause:
+		return s.walkStmt(cmd.Stmt, evalDepth, astDepth+1, effectiveHS)
+
+	case *syntax.DeclClause:
+		for _, asgn := range cmd.Assigns {
+			if s.walkAssign(asgn, evalDepth, astDepth+1, effectiveHS) {
+				return true
+			}
+		}
+		for _, asgn := range cmd.Args {
+			if s.walkAssign(asgn, evalDepth, astDepth+1, effectiveHS) {
+				return true
+			}
+		}
+		return false
+
+	case *syntax.ArithmCmd:
+		return s.walkArithmExpr(cmd.X, evalDepth, astDepth+1, effectiveHS)
+
+	case *syntax.TestClause:
+		return s.walkTestExpr(cmd.X, evalDepth, astDepth+1, effectiveHS)
+
+	case *syntax.LetClause:
+		for _, expr := range cmd.Exprs {
+			if s.walkArithmExpr(expr, evalDepth, astDepth+1, effectiveHS) {
+				return true
+			}
+		}
+		return false
+	}
+	return false
+}
+
+func (s *rmScanState) walkAssign(asgn *syntax.Assign, evalDepth, astDepth int, inheritedHS []string) bool {
+	if asgn == nil {
+		return false
+	}
+	if !s.consumeNode() {
+		return true
+	}
+	if s.walkArithmExpr(asgn.Index, evalDepth, astDepth, inheritedHS) {
+		return true
+	}
+	if s.walkWord(asgn.Value, evalDepth, astDepth, inheritedHS) {
+		return true
+	}
+	if asgn.Array != nil {
+		for _, elem := range asgn.Array.Elems {
+			if !s.consumeNode() {
+				return true
+			}
+			if s.walkArithmExpr(elem.Index, evalDepth, astDepth+1, inheritedHS) {
+				return true
+			}
+			if s.walkWord(elem.Value, evalDepth, astDepth+1, inheritedHS) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (s *rmScanState) walkWord(w *syntax.Word, evalDepth, astDepth int, inheritedHS []string) bool {
+	if w == nil {
+		return false
+	}
+	if !s.consumeNode() || astDepth >= sandboxShellRmLexMaxDepth {
+		return true
+	}
+	for _, part := range w.Parts {
+		if s.walkWordPart(part, evalDepth, astDepth, inheritedHS) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *rmScanState) walkWordPart(part syntax.WordPart, evalDepth, astDepth int, inheritedHS []string) bool {
+	if part == nil {
+		return false
+	}
+	if !s.consumeNode() {
+		return true
+	}
+	switch p := part.(type) {
+	case *syntax.Lit, *syntax.SglQuoted:
+		return false
+	case *syntax.DblQuoted:
+		if astDepth+1 >= sandboxShellRmLexMaxDepth {
+			return true
+		}
+		for _, inner := range p.Parts {
+			if s.walkWordPart(inner, evalDepth, astDepth+1, inheritedHS) {
+				return true
+			}
+		}
+		return false
+	case *syntax.CmdSubst:
+		if astDepth+1 >= sandboxShellRmLexMaxDepth {
+			return true
+		}
+		nextEval := evalDepth
+		if p.Backquotes {
+			if evalDepth >= sandboxShellRmEvalMaxDepth {
+				return true
+			}
+			nextEval = evalDepth + 1
+		}
+		return s.walkStmts(p.Stmts, nextEval, astDepth+1, inheritedHS)
+	case *syntax.ProcSubst:
+		if astDepth+1 >= sandboxShellRmLexMaxDepth {
+			return true
+		}
+		return s.walkStmts(p.Stmts, evalDepth, astDepth+1, inheritedHS)
+	case *syntax.ParamExp:
+		if astDepth+1 >= sandboxShellRmLexMaxDepth {
+			return true
+		}
+		if s.walkWordPart(p.NestedParam, evalDepth, astDepth+1, inheritedHS) {
+			return true
+		}
+		if s.walkArithmExpr(p.Index, evalDepth, astDepth+1, inheritedHS) {
+			return true
+		}
+		for _, sub := range p.Subscripts {
+			if s.walkArithmExpr(sub, evalDepth, astDepth+1, inheritedHS) {
+				return true
+			}
+		}
+		if p.Slice != nil {
+			if s.walkArithmExpr(p.Slice.Offset, evalDepth, astDepth+1, inheritedHS) ||
+				s.walkArithmExpr(p.Slice.Length, evalDepth, astDepth+1, inheritedHS) {
+				return true
+			}
+		}
+		if p.Repl != nil {
+			if s.walkWord(p.Repl.Orig, evalDepth, astDepth+1, inheritedHS) ||
+				s.walkWord(p.Repl.With, evalDepth, astDepth+1, inheritedHS) {
+				return true
+			}
+		}
+		if p.Exp != nil {
+			if s.walkWord(p.Exp.Word, evalDepth, astDepth+1, inheritedHS) {
+				return true
+			}
+		}
+		return false
+	case *syntax.ArithmExp:
+		if astDepth+1 >= sandboxShellRmLexMaxDepth {
+			return true
+		}
+		return s.walkArithmExpr(p.X, evalDepth, astDepth+1, inheritedHS)
+	case *syntax.ExtGlob:
+		if astDepth+1 >= sandboxShellRmLexMaxDepth {
+			return true
+		}
+		if p.Pattern != nil && strings.ContainsAny(p.Pattern.Value, "$`") {
+			if !s.consumeScript() {
+				return true
+			}
+			docWord, err := s.parser.Document(strings.NewReader(p.Pattern.Value))
+			if docWord != nil && s.walkWord(docWord, evalDepth, astDepth+1, inheritedHS) {
+				return true
+			}
+			if err != nil && syntax.IsIncomplete(err) {
+				return true
+			}
+		}
+		return false
+	case *syntax.BraceExp:
+		if astDepth+1 >= sandboxShellRmLexMaxDepth {
+			return true
+		}
+		for _, elem := range p.Elems {
+			if s.walkWord(elem, evalDepth, astDepth+1, inheritedHS) {
+				return true
+			}
+		}
+		return false
+	}
+	return false
+}
+
+func (s *rmScanState) walkArithmExpr(expr syntax.ArithmExpr, evalDepth, astDepth int, inheritedHS []string) bool {
+	if expr == nil {
+		return false
+	}
+	if !s.consumeNode() || astDepth >= sandboxShellRmLexMaxDepth {
+		return true
+	}
+	switch e := expr.(type) {
+	case *syntax.Word:
+		return s.walkWord(e, evalDepth, astDepth, inheritedHS)
+	case *syntax.BinaryArithm:
+		return s.walkArithmExpr(e.X, evalDepth, astDepth+1, inheritedHS) ||
+			s.walkArithmExpr(e.Y, evalDepth, astDepth+1, inheritedHS)
+	case *syntax.UnaryArithm:
+		return s.walkArithmExpr(e.X, evalDepth, astDepth+1, inheritedHS)
+	case *syntax.ParenArithm:
+		return s.walkArithmExpr(e.X, evalDepth, astDepth+1, inheritedHS)
+	}
+	return false
+}
+
+func (s *rmScanState) walkTestExpr(expr syntax.TestExpr, evalDepth, astDepth int, inheritedHS []string) bool {
+	if expr == nil {
+		return false
+	}
+	if !s.consumeNode() || astDepth >= sandboxShellRmLexMaxDepth {
+		return true
+	}
+	switch e := expr.(type) {
+	case *syntax.Word:
+		return s.walkWord(e, evalDepth, astDepth, inheritedHS)
+	case *syntax.BinaryTest:
+		return s.walkTestExpr(e.X, evalDepth, astDepth+1, inheritedHS) ||
+			s.walkTestExpr(e.Y, evalDepth, astDepth+1, inheritedHS)
+	case *syntax.UnaryTest:
+		return s.walkTestExpr(e.X, evalDepth, astDepth+1, inheritedHS)
+	case *syntax.ParenTest:
+		return s.walkTestExpr(e.X, evalDepth, astDepth+1, inheritedHS)
+	}
+	return false
+}
+
+func (s *rmScanState) evalHereStringsForRm(hereStrings []string, evalDepth int) bool {
+	for _, hs := range hereStrings {
 		if evalDepth >= sandboxShellRmEvalMaxDepth {
 			return true
 		}
-		if sandboxShellScanForRm(unquoteShellWord(rawHS), evalDepth+1, lexDepth, nil) {
+		if s.scanScript(hs, evalDepth+1, nil) {
 			return true
 		}
 	}
 	return false
 }
 
-func hasDoubleDashCommand(args []string) bool {
+func hasDoubleDashCommand(args []rmArg) bool {
 	for i := 0; i < len(args); i++ {
-		if unquoteShellWord(args[i]) == "--" {
+		if args[i].text == "--" {
 			return i+1 < len(args)
 		}
 	}
 	return false
 }
 
-func evalShellSimpleCommandForRm(words, hereStrings []string, evalDepth, lexDepth int) bool {
-	for i := 0; i < len(words); {
-		switch words[i] {
-		case "for", "select":
-			if i+2 < len(words) && words[i+2] == "do" {
-				i += 3
-				continue
-			}
-			return false
-		case "case", "fi", "done", "esac":
-			return false
+func joinRmArgs(args []rmArg) string {
+	var b strings.Builder
+	for i, a := range args {
+		if i > 0 {
+			b.WriteByte(' ')
 		}
-		w := unquoteShellWord(words[i])
-		switch w {
-		case "{", "}", "!", "if", "then", "elif", "else", "do", "while", "until", "coproc":
-			i++
-			continue
-		}
-		if isShellEnvAssignment(words[i]) {
-			i++
-			continue
-		}
+		b.WriteString(a.text)
+	}
+	return b.String()
+}
+
+func (s *rmScanState) evalCallArgsForRm(args []rmArg, hereStrings []string, evalDepth int) bool {
+	if !s.consumeNode() {
+		return true
+	}
+	for i := 0; i < len(args); {
+		w := args[i].text
 		if w == "" || strings.HasSuffix(w, "/") {
 			return false
 		}
 		base := path.Base(path.Clean(w))
 		switch base {
 		case "rm":
-			return hasCatastrophicRmArgs(words[i+1:])
+			return hasCatastrophicRmArgs(args[i+1:])
 		case "eval":
 			j := i + 1
-			if j < len(words) && unquoteShellWord(words[j]) == "--" {
+			if j < len(args) && args[j].text == "--" {
 				j++
 			}
-			if j >= len(words) {
+			if j >= len(args) {
 				return false
 			}
 			if evalDepth >= sandboxShellRmEvalMaxDepth {
 				return true
 			}
-			var b strings.Builder
-			for k := j; k < len(words); k++ {
-				if k > j {
-					b.WriteByte(' ')
-				}
-				b.WriteString(unquoteShellWord(words[k]))
-			}
-			return sandboxShellScanForRm(b.String(), evalDepth+1, lexDepth, hereStrings)
+			return s.scanScript(joinRmArgs(args[j:]), evalDepth+1, hereStrings)
 		case "sh", "bash", "dash", "zsh", "ash", "ksh", "mksh":
-			if script, ok := extractShellDashCScript(words[i+1:]); ok {
+			if script, ok := extractShellDashCScript(args[i+1:]); ok {
 				if evalDepth >= sandboxShellRmEvalMaxDepth {
 					return true
 				}
-				return sandboxShellScanForRm(script, evalDepth+1, lexDepth, hereStrings)
+				return s.scanScript(script, evalDepth+1, hereStrings)
 			}
-			return evalHereStringsForRm(hereStrings, evalDepth, lexDepth)
+			return s.evalHereStringsForRm(hereStrings, evalDepth)
 		case "source", ".":
-			if len(hereStrings) > 0 && i+1 < len(words) {
-				target := unquoteShellWord(words[i+1])
-				if target == "--" && i+2 < len(words) {
-					target = unquoteShellWord(words[i+2])
+			if len(hereStrings) > 0 && i+1 < len(args) {
+				target := args[i+1].text
+				if target == "--" && i+2 < len(args) {
+					target = args[i+2].text
 				}
 				switch path.Clean(target) {
 				case "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0":
-					return evalHereStringsForRm(hereStrings, evalDepth, lexDepth)
+					return s.evalHereStringsForRm(hereStrings, evalDepth)
 				}
 			}
 			return false
 		case "command":
-			next, execs := unwrapCommandFlags(words, i+1)
+			next, execs := unwrapCommandFlags(args, i+1)
 			if !execs {
 				return false
 			}
 			i = next
 		case "builtin", "nohup", "busybox":
 			i++
-			if i < len(words) && unquoteShellWord(words[i]) == "--" {
+			if i < len(args) && args[i].text == "--" {
 				i++
 			}
 		case "time":
 			i++
-			for i < len(words) {
-				fw := unquoteShellWord(words[i])
+			for i < len(args) {
+				fw := args[i].text
 				if fw == "--" {
 					i++
 					break
@@ -1367,82 +1032,68 @@ func evalShellSimpleCommandForRm(words, hereStrings []string, evalDepth, lexDept
 				i++
 			}
 		case "exec":
-			i = unwrapShellWrapperFlags(words, i+1, shellExecFlagsWithArg)
+			i = unwrapShellWrapperFlags(args, i+1, shellExecFlagsWithArg)
 		case "nice":
-			i = unwrapShellWrapperFlags(words, i+1, shellNiceFlagsWithArg)
+			i = unwrapShellWrapperFlags(args, i+1, shellNiceFlagsWithArg)
 		case "sudo":
-			i = unwrapShellWrapperFlags(words, i+1, shellSudoFlagsWithArg)
+			i = unwrapShellWrapperFlags(args, i+1, shellSudoFlagsWithArg)
 		case "env":
-			return evalEnvCommandForRm(words[i+1:], hereStrings, evalDepth, lexDepth)
+			return s.evalEnvCommandForRm(args[i+1:], hereStrings, evalDepth)
 		case "timeout":
-			next := unwrapShellWrapperFlags(words, i+1, shellTimeoutFlagsWithArg)
-			if next < len(words) {
+			next := unwrapShellWrapperFlags(args, i+1, shellTimeoutFlagsWithArg)
+			if next < len(args) {
 				next++ // skip duration argument
 			}
 			i = next
 		case "xargs":
-			i = unwrapShellWrapperFlags(words, i+1, shellXargsFlagsWithArg)
+			i = unwrapShellWrapperFlags(args, i+1, shellXargsFlagsWithArg)
 		case "find":
-			return evalFindExecForRm(words[i+1:], hereStrings, evalDepth, lexDepth)
+			return s.evalFindExecForRm(args[i+1:], hereStrings, evalDepth)
 		case "su", "runuser", "script":
-			if script, ok := extractCommandFlagScript(words[i+1:]); ok {
+			if script, ok := extractCommandFlagScript(args[i+1:]); ok {
 				if evalDepth >= sandboxShellRmEvalMaxDepth {
 					return true
 				}
-				return sandboxShellScanForRm(script, evalDepth+1, lexDepth, hereStrings)
+				return s.scanScript(script, evalDepth+1, hereStrings)
 			}
-			if evalTrailingLauncherArgsForRm(words[i+1:], hereStrings, evalDepth, lexDepth) {
+			if s.evalTrailingLauncherArgsForRm(args[i+1:], hereStrings, evalDepth) {
 				return true
 			}
-			if len(hereStrings) > 0 && (base != "runuser" || !hasDoubleDashCommand(words[i+1:])) {
-				return evalHereStringsForRm(hereStrings, evalDepth, lexDepth)
+			if len(hereStrings) > 0 && (base != "runuser" || !hasDoubleDashCommand(args[i+1:])) {
+				return s.evalHereStringsForRm(hereStrings, evalDepth)
 			}
 			return false
 		case "watch":
-			next := unwrapShellWrapperFlags(words, i+1, shellWatchFlagsWithArg)
-			if next >= len(words) {
+			next := unwrapShellWrapperFlags(args, i+1, shellWatchFlagsWithArg)
+			if next >= len(args) {
 				return false
 			}
 			if evalDepth >= sandboxShellRmEvalMaxDepth {
 				return true
 			}
-			if evalShellSimpleCommandForRm(words[next:], hereStrings, evalDepth+1, lexDepth) {
+			if s.evalCallArgsForRm(args[next:], hereStrings, evalDepth+1) {
 				return true
 			}
-			var b strings.Builder
-			for k := next; k < len(words); k++ {
-				if k > next {
-					b.WriteByte(' ')
-				}
-				b.WriteString(unquoteShellWord(words[k]))
-			}
-			return sandboxShellScanForRm(b.String(), evalDepth+1, lexDepth, hereStrings)
+			return s.scanScript(joinRmArgs(args[next:]), evalDepth+1, hereStrings)
 		case "ssh":
-			next := unwrapShellWrapperFlags(words, i+1, shellSshFlagsWithArg)
-			if next >= len(words) {
+			next := unwrapShellWrapperFlags(args, i+1, shellSshFlagsWithArg)
+			if next >= len(args) {
 				return false
 			}
-			if next+1 >= len(words) {
-				return evalHereStringsForRm(hereStrings, evalDepth, lexDepth)
+			if next+1 >= len(args) {
+				return s.evalHereStringsForRm(hereStrings, evalDepth)
 			}
 			if evalDepth >= sandboxShellRmEvalMaxDepth {
 				return true
 			}
-			if evalShellSimpleCommandForRm(words[next+1:], hereStrings, evalDepth+1, lexDepth) {
+			if s.evalCallArgsForRm(args[next+1:], hereStrings, evalDepth+1) {
 				return true
 			}
-			var b strings.Builder
-			for k := next + 1; k < len(words); k++ {
-				if k > next+1 {
-					b.WriteByte(' ')
-				}
-				b.WriteString(unquoteShellWord(words[k]))
-			}
-			return sandboxShellScanForRm(b.String(), evalDepth+1, lexDepth, hereStrings)
+			return s.scanScript(joinRmArgs(args[next+1:]), evalDepth+1, hereStrings)
 		case "echo", "printf", ":", "true", "false", "cat", "grep", "egrep", "fgrep", "head", "tail", "wc", "tr", "cut", "uniq", "tee", "test", "[":
 			return false
 		default:
-			return evalTrailingLauncherArgsForRm(words[i+1:], hereStrings, evalDepth, lexDepth)
+			return s.evalTrailingLauncherArgsForRm(args[i+1:], hereStrings, evalDepth)
 		}
 	}
 	return false
@@ -1590,44 +1241,44 @@ func splitEnvSplitString(s string) ([]string, bool) {
 	return out, true
 }
 
-func evalEnvSplitForRm(splitScript string, trailing, hereStrings []string, evalDepth, lexDepth int) bool {
+func (s *rmScanState) evalEnvSplitForRm(splitScript string, trailing []rmArg, hereStrings []string, evalDepth int) bool {
 	tokens, ok := splitEnvSplitString(splitScript)
 	if !ok {
 		return false
 	}
-	combined := make([]string, 0, len(tokens)+len(trailing))
+	combined := make([]rmArg, 0, len(tokens)+len(trailing))
 	for _, tok := range tokens {
-		combined = append(combined, shellQuoteLiteral(tok))
+		combined = append(combined, rmArg{text: tok})
 	}
 	combined = append(combined, trailing...)
-	return evalEnvCommandForRm(combined, hereStrings, evalDepth, lexDepth)
+	return s.evalEnvCommandForRm(combined, hereStrings, evalDepth)
 }
 
-func evalEnvCommandForRm(args, hereStrings []string, evalDepth, lexDepth int) bool {
+func (s *rmScanState) evalEnvCommandForRm(args []rmArg, hereStrings []string, evalDepth int) bool {
 	next, splitScript, hasSplit := unwrapEnvFlags(args, 0)
 	if hasSplit {
 		if evalDepth >= sandboxShellRmEvalMaxDepth {
 			return true
 		}
-		return evalEnvSplitForRm(splitScript, args[next:], hereStrings, evalDepth+1, lexDepth)
+		return s.evalEnvSplitForRm(splitScript, args[next:], hereStrings, evalDepth+1)
 	}
-	for next < len(args) && isEnvArgAssignment(unquoteShellWord(args[next])) {
+	for next < len(args) && isEnvArgAssignment(args[next].text) {
 		next++
 	}
 	if next >= len(args) {
 		return false
 	}
-	return evalShellSimpleCommandForRm(args[next:], hereStrings, evalDepth, lexDepth)
+	return s.evalCallArgsForRm(args[next:], hereStrings, evalDepth)
 }
 
-func evalFindExecForRm(args, hereStrings []string, evalDepth, lexDepth int) bool {
+func (s *rmScanState) evalFindExecForRm(args []rmArg, hereStrings []string, evalDepth int) bool {
 	for k := 0; k < len(args); k++ {
-		switch unquoteShellWord(args[k]) {
+		switch args[k].text {
 		case "-exec", "-execdir", "-ok", "-okdir":
 			start := k + 1
 			end := start
 			for end < len(args) {
-				t := unquoteShellWord(args[end])
+				t := args[end].text
 				if t == ";" || t == "+" {
 					break
 				}
@@ -1637,7 +1288,7 @@ func evalFindExecForRm(args, hereStrings []string, evalDepth, lexDepth int) bool
 				if evalDepth >= sandboxShellRmEvalMaxDepth {
 					return true
 				}
-				if evalShellSimpleCommandForRm(args[start:end], hereStrings, evalDepth+1, lexDepth) {
+				if s.evalCallArgsForRm(args[start:end], hereStrings, evalDepth+1) {
 					return true
 				}
 			}
@@ -1647,13 +1298,13 @@ func evalFindExecForRm(args, hereStrings []string, evalDepth, lexDepth int) bool
 	return false
 }
 
-func evalTrailingLauncherArgsForRm(args, hereStrings []string, evalDepth, lexDepth int) bool {
+func (s *rmScanState) evalTrailingLauncherArgsForRm(args []rmArg, hereStrings []string, evalDepth int) bool {
 	skipRmUntil := -1
 	checkedFind := false
 	checkedHereStrings := false
 	nestedEvals := 0
 	for k := 0; k < len(args); k++ {
-		w := unquoteShellWord(args[k])
+		w := args[k].text
 		if w == "" || strings.HasSuffix(w, "/") {
 			continue
 		}
@@ -1674,7 +1325,7 @@ func evalTrailingLauncherArgsForRm(args, hereStrings []string, evalDepth, lexDep
 			}
 		case "eval":
 			j := k + 1
-			if j < len(args) && unquoteShellWord(args[j]) == "--" {
+			if j < len(args) && args[j].text == "--" {
 				j++
 			}
 			if j < len(args) {
@@ -1682,14 +1333,7 @@ func evalTrailingLauncherArgsForRm(args, hereStrings []string, evalDepth, lexDep
 					return true
 				}
 				nestedEvals++
-				var b strings.Builder
-				for m := j; m < len(args); m++ {
-					if m > j {
-						b.WriteByte(' ')
-					}
-					b.WriteString(unquoteShellWord(args[m]))
-				}
-				if sandboxShellScanForRm(b.String(), evalDepth+1, lexDepth, hereStrings) {
+				if s.scanScript(joinRmArgs(args[j:]), evalDepth+1, hereStrings) {
 					return true
 				}
 			}
@@ -1699,7 +1343,7 @@ func evalTrailingLauncherArgsForRm(args, hereStrings []string, evalDepth, lexDep
 					return true
 				}
 				nestedEvals++
-				if sandboxShellScanForRm(script, evalDepth+1, lexDepth, hereStrings) {
+				if s.scanScript(script, evalDepth+1, hereStrings) {
 					return true
 				}
 			} else if len(hereStrings) > 0 && !checkedHereStrings {
@@ -1708,7 +1352,7 @@ func evalTrailingLauncherArgsForRm(args, hereStrings []string, evalDepth, lexDep
 					return true
 				}
 				nestedEvals++
-				if evalHereStringsForRm(hereStrings, evalDepth, lexDepth) {
+				if s.evalHereStringsForRm(hereStrings, evalDepth) {
 					return true
 				}
 			}
@@ -1718,7 +1362,7 @@ func evalTrailingLauncherArgsForRm(args, hereStrings []string, evalDepth, lexDep
 					return true
 				}
 				nestedEvals++
-				if sandboxShellScanForRm(script, evalDepth+1, lexDepth, hereStrings) {
+				if s.scanScript(script, evalDepth+1, hereStrings) {
 					return true
 				}
 			} else if len(hereStrings) > 0 && !checkedHereStrings && (base != "runuser" || !hasDoubleDashCommand(args[k+1:])) {
@@ -1727,7 +1371,7 @@ func evalTrailingLauncherArgsForRm(args, hereStrings []string, evalDepth, lexDep
 					return true
 				}
 				nestedEvals++
-				if evalHereStringsForRm(hereStrings, evalDepth, lexDepth) {
+				if s.evalHereStringsForRm(hereStrings, evalDepth) {
 					return true
 				}
 			}
@@ -1738,7 +1382,7 @@ func evalTrailingLauncherArgsForRm(args, hereStrings []string, evalDepth, lexDep
 					return true
 				}
 				nestedEvals++
-				if evalEnvSplitForRm(splitScript, args[next:], hereStrings, evalDepth+1, lexDepth) {
+				if s.evalEnvSplitForRm(splitScript, args[next:], hereStrings, evalDepth+1) {
 					return true
 				}
 			}
@@ -1748,7 +1392,7 @@ func evalTrailingLauncherArgsForRm(args, hereStrings []string, evalDepth, lexDep
 		case "find":
 			if !checkedFind {
 				checkedFind = true
-				if evalFindExecForRm(args[k+1:], hereStrings, evalDepth, lexDepth) {
+				if s.evalFindExecForRm(args[k+1:], hereStrings, evalDepth) {
 					return true
 				}
 			}
@@ -1757,15 +1401,15 @@ func evalTrailingLauncherArgsForRm(args, hereStrings []string, evalDepth, lexDep
 	return false
 }
 
-func extractCommandFlagScript(args []string) (string, bool) {
+func extractCommandFlagScript(args []rmArg) (string, bool) {
 	for i := 0; i < len(args); i++ {
-		w := unquoteShellWord(args[i])
+		w := args[i].text
 		if w == "--" {
 			return "", false
 		}
 		if w == "-c" || w == "--command" {
 			if i+1 < len(args) {
-				return unquoteShellWord(args[i+1]), true
+				return args[i+1].text, true
 			}
 			return "", false
 		}
@@ -1779,7 +1423,7 @@ func extractCommandFlagScript(args []string) (string, bool) {
 						return w[j+1:], true
 					}
 					if i+1 < len(args) {
-						return unquoteShellWord(args[i+1]), true
+						return args[i+1].text, true
 					}
 					return "", false
 				}
@@ -1830,10 +1474,10 @@ var (
 	}
 )
 
-func unwrapShellWrapperFlags(words []string, start int, takesArg map[string]bool) int {
+func unwrapShellWrapperFlags(args []rmArg, start int, takesArg map[string]bool) int {
 	i := start
-	for i < len(words) {
-		w := unquoteShellWord(words[i])
+	for i < len(args) {
+		w := args[i].text
 		if w == "--" {
 			return i + 1
 		}
@@ -1842,7 +1486,7 @@ func unwrapShellWrapperFlags(words []string, start int, takesArg map[string]bool
 		}
 		i++
 		if takesArg[w] {
-			if i < len(words) {
+			if i < len(args) {
 				i++
 			}
 			continue
@@ -1850,7 +1494,7 @@ func unwrapShellWrapperFlags(words []string, start int, takesArg map[string]bool
 		if !strings.HasPrefix(w, "--") && len(w) > 2 {
 			for j := 1; j < len(w); j++ {
 				if takesArg["-"+w[j:j+1]] {
-					if j == len(w)-1 && i < len(words) {
+					if j == len(w)-1 && i < len(args) {
 						i++
 					}
 					break
@@ -1861,10 +1505,10 @@ func unwrapShellWrapperFlags(words []string, start int, takesArg map[string]bool
 	return i
 }
 
-func unwrapCommandFlags(words []string, start int) (int, bool) {
+func unwrapCommandFlags(args []rmArg, start int) (int, bool) {
 	i := start
-	for i < len(words) {
-		w := unquoteShellWord(words[i])
+	for i < len(args) {
+		w := args[i].text
 		if w == "--" {
 			return i + 1, true
 		}
@@ -1879,10 +1523,10 @@ func unwrapCommandFlags(words []string, start int) (int, bool) {
 	return i, true
 }
 
-func unwrapEnvFlags(words []string, start int) (int, string, bool) {
+func unwrapEnvFlags(args []rmArg, start int) (int, string, bool) {
 	i := start
-	for i < len(words) {
-		w := unquoteShellWord(words[i])
+	for i < len(args) {
+		w := args[i].text
 		if w == "--" {
 			return i + 1, "", false
 		}
@@ -1895,9 +1539,8 @@ func unwrapEnvFlags(words []string, start int) (int, string, bool) {
 		}
 		i++
 		if w == "-S" || w == "--split-string" {
-			if i < len(words) {
-				splitScript := unquoteShellWord(words[i])
-				return i + 1, splitScript, true
+			if i < len(args) {
+				return i + 1, args[i].text, true
 			}
 			continue
 		}
@@ -1905,7 +1548,7 @@ func unwrapEnvFlags(words []string, start int) (int, string, bool) {
 			return i, strings.TrimPrefix(w, "--split-string="), true
 		}
 		if shellEnvFlagsWithArg[w] {
-			if i < len(words) {
+			if i < len(args) {
 				i++
 			}
 			continue
@@ -1916,14 +1559,13 @@ func unwrapEnvFlags(words []string, start int) (int, string, bool) {
 					if j < len(w)-1 {
 						return i, w[j+1:], true
 					}
-					if i < len(words) {
-						splitScript := unquoteShellWord(words[i])
-						return i + 1, splitScript, true
+					if i < len(args) {
+						return i + 1, args[i].text, true
 					}
 					break
 				}
 				if shellEnvFlagsWithArg["-"+w[j:j+1]] {
-					if j == len(w)-1 && i < len(words) {
+					if j == len(w)-1 && i < len(args) {
 						i++
 					}
 					break
@@ -1934,11 +1576,11 @@ func unwrapEnvFlags(words []string, start int) (int, string, bool) {
 	return i, "", false
 }
 
-func extractShellDashCScript(args []string) (string, bool) {
+func extractShellDashCScript(args []rmArg) (string, bool) {
 	hasC := false
 	i := 0
 	for i < len(args) {
-		w := unquoteShellWord(args[i])
+		w := args[i].text
 		if w == "--" || w == "-" {
 			i++
 			break
@@ -1968,25 +1610,25 @@ func extractShellDashCScript(args []string) (string, bool) {
 	if !hasC || i >= len(args) {
 		return "", false
 	}
-	return unquoteShellWord(args[i]), true
+	return args[i].text, true
 }
 
-func hasCatastrophicRmArgs(args []string) bool {
+func hasCatastrophicRmArgs(args []rmArg) bool {
 	hit, _ := hasCatastrophicRmArgsTracked(args)
 	return hit
 }
 
-func hasCatastrophicRmArgsTracked(args []string) (bool, int) {
+func hasCatastrophicRmArgsTracked(args []rmArg) (bool, int) {
 	recursiveOrForce := false
 	endOfOpts := false
 	firstDashDash := -1
-	var operands []string
-	for idx, raw := range args {
+	var operands []rmArg
+	for idx, arg := range args {
 		if endOfOpts {
-			operands = append(operands, raw)
+			operands = append(operands, arg)
 			continue
 		}
-		w := unquoteShellWord(raw)
+		w := arg.text
 		if w == "--" {
 			endOfOpts = true
 			firstDashDash = idx
@@ -2007,13 +1649,13 @@ func hasCatastrophicRmArgsTracked(args []string) (bool, int) {
 				continue
 			}
 		}
-		operands = append(operands, raw)
+		operands = append(operands, arg)
 	}
 	if !recursiveOrForce {
 		return false, firstDashDash
 	}
-	for _, raw := range operands {
-		if isCatastrophicRmOperand(raw) {
+	for _, op := range operands {
+		if isCatastrophicRmOperand(op) {
 			return true, firstDashDash
 		}
 	}
@@ -2032,16 +1674,16 @@ func isShortOptionLetters(s string) bool {
 	return true
 }
 
-func isCatastrophicRmOperand(raw string) bool {
-	if !strings.ContainsRune(raw, '{') {
-		return isRootOrRootGlobPath(unquoteShellWord(raw))
+func isCatastrophicRmOperand(op rmArg) bool {
+	if op.word == nil || !wordHasUnquotedBrace(op.word) {
+		return isRootOrRootGlobPath(op.text)
 	}
-	expanded, truncated := expandShellBraces(raw, sandboxShellMaxBraceExpand)
+	expanded, truncated := expandWordBraces(op.word, sandboxShellMaxBraceExpand, 0)
 	if truncated {
 		return true
 	}
 	for _, cand := range expanded {
-		if isRootOrRootGlobPath(unquoteShellWord(cand)) {
+		if isRootOrRootGlobPath(cand) {
 			return true
 		}
 	}
@@ -2073,263 +1715,192 @@ func isRootOrRootGlobPath(p string) bool {
 	return false
 }
 
-// skipShellRawAtom advances past a single quoted, escaped, or expansion atom
-// starting at s[i] (without entering brace expansion `{...}`).
-func skipShellRawAtom(s string, i int, inDoubleQuote bool, depth int) (int, bool) {
+func wordHasUnquotedBrace(w *syntax.Word) bool {
+	if w == nil {
+		return false
+	}
+	for _, p := range w.Parts {
+		switch pt := p.(type) {
+		case *syntax.Lit:
+			if strings.ContainsRune(pt.Value, '{') {
+				return true
+			}
+		case *syntax.BraceExp:
+			return true
+		}
+	}
+	return false
+}
+
+func expandWordBraces(w *syntax.Word, maxOut, depth int) ([]string, bool) {
+	if w == nil {
+		return []string{""}, false
+	}
 	if depth >= sandboxShellRmLexMaxDepth {
-		return i, false
+		return nil, true
 	}
-	switch s[i] {
-	case '\\':
-		if i+2 <= len(s) {
-			return i + 2, true
-		}
-		return len(s), true
-	case '\'':
-		if inDoubleQuote {
-			return i, false
-		}
-		i++
-		for i < len(s) && s[i] != '\'' {
-			i++
-		}
-		if i < len(s) {
-			i++
-		}
-		return i, true
-	case '"', '`':
-		delim := s[i]
-		i++
-		for i < len(s) {
-			if s[i] == '\\' && i+1 < len(s) {
-				i += 2
-				continue
-			}
-			if s[i] == delim {
-				return i + 1, true
-			}
-			if delim == '"' && s[i] == '$' && i+1 < len(s) && (s[i+1] == '(' || s[i+1] == '{') {
-				if next, ok := skipShellRawAtom(s, i, true, depth+1); ok {
-					i = next
-					continue
-				}
-			}
-			i++
-		}
-		return i, true
-	case '$':
-		if i+1 >= len(s) {
-			return i, false
-		}
-		switch s[i+1] {
-		case '\'', '"':
-			if inDoubleQuote {
-				return i, false
-			}
-			delim := s[i+1]
-			i += 2
-			for i < len(s) {
-				if s[i] == '\\' && i+1 < len(s) {
-					i += 2
-					continue
-				}
-				if s[i] == delim {
-					return i + 1, true
-				}
-				i++
-			}
-			return i, true
-		case '{', '(':
-			openCh := s[i+1]
-			closeCh := byte('}')
-			subInDQ := inDoubleQuote
-			if openCh == '(' {
-				closeCh = ')'
-				subInDQ = false
-			}
-			i += 2
-			depth := 1
-			for i < len(s) && depth > 0 {
-				switch s[i] {
-				case '\\':
-					if i+2 <= len(s) {
-						i += 2
-					} else {
-						i = len(s)
-					}
-					continue
-				case '\'':
-					if !subInDQ {
-						i++
-						for i < len(s) && s[i] != '\'' {
-							i++
-						}
-						if i < len(s) {
-							i++
-						}
-						continue
-					}
-				case '"':
-					i++
-					for i < len(s) {
-						if s[i] == '\\' && i+1 < len(s) {
-							i += 2
-							continue
-						}
-						if s[i] == '"' {
-							i++
-							break
-						}
-						i++
-					}
-					continue
-				}
-				if s[i] == openCh {
-					depth++
-				} else if s[i] == closeCh {
-					depth--
-				}
-				i++
-			}
-			return i, true
-		}
+	if !wordHasUnquotedBrace(w) {
+		return []string{wordToStaticString(w)}, false
 	}
-	return i, false
+	clone := &syntax.Word{Parts: slices.Clone(w.Parts)}
+	syntax.SplitBraces(clone)
+	return expandWordParts(clone.Parts, maxOut, depth)
 }
 
-type shellBraceFrame struct {
-	openIdx int
-	commas  []int
-}
-
-func findUnquotedBraceGroup(s string) (openIdx, closeIdx int, commas []int, ok bool) {
-	var stack []shellBraceFrame
-	for i := 0; i < len(s); {
-		if next, skipped := skipShellRawAtom(s, i, false, 0); skipped {
-			i = next
+func expandWordParts(parts []syntax.WordPart, maxOut, depth int) ([]string, bool) {
+	out := []string{""}
+	for _, part := range parts {
+		if be, ok := part.(*syntax.BraceExp); ok && !be.Sequence {
+			if len(be.Elems) > maxOut {
+				return nil, true
+			}
+			var alts []string
+			for _, elem := range be.Elems {
+				elemAlts, trunc := expandWordBraces(elem, maxOut, depth+1)
+				if trunc {
+					return nil, true
+				}
+				if len(alts)+len(elemAlts) > maxOut {
+					return nil, true
+				}
+				alts = append(alts, elemAlts...)
+			}
+			if len(out) > 0 && len(alts) > maxOut/len(out) {
+				return nil, true
+			}
+			next := make([]string, 0, len(out)*len(alts))
+			for _, prefix := range out {
+				for _, alt := range alts {
+					next = append(next, prefix+alt)
+				}
+			}
+			out = next
 			continue
 		}
-		switch s[i] {
-		case '{':
-			stack = append(stack, shellBraceFrame{openIdx: i})
-		case ',':
-			if len(stack) > 0 {
-				top := &stack[len(stack)-1]
-				top.commas = append(top.commas, i)
-			}
-		case '}':
-			if len(stack) > 0 {
-				top := stack[len(stack)-1]
-				stack = stack[:len(stack)-1]
-				if len(top.commas) > 0 {
-					return top.openIdx, i, top.commas, true
-				}
-			}
+		var frag strings.Builder
+		writeWordPartStatic(part, &frag, false)
+		s := frag.String()
+		for i := range out {
+			out[i] += s
 		}
-		i++
 	}
-	return 0, 0, nil, false
+	return out, false
 }
 
-func expandShellBraces(raw string, maxOut int) ([]string, bool) {
-	queue := []string{raw}
-	var done []string
-	truncated := false
-	for len(queue) > 0 {
-		cur := queue[0]
-		queue = queue[1:]
-		openIdx, closeIdx, commas, ok := findUnquotedBraceGroup(cur)
-		if !ok {
-			done = append(done, cur)
-			continue
-		}
-		prefix, suffix := cur[:openIdx], cur[closeIdx+1:]
-		prev := openIdx + 1
-		for k := 0; k <= len(commas); k++ {
-			end := closeIdx
-			if k < len(commas) {
-				end = commas[k]
-			}
-			if len(done)+len(queue) >= maxOut {
-				truncated = true
-				break
-			}
-			queue = append(queue, prefix+cur[prev:end]+suffix)
-			prev = end + 1
-		}
-		if truncated {
-			break
-		}
-	}
-	if truncated {
-		done = append(done, queue...)
-	}
-	return done, truncated
-}
-
-// unquoteShellWord statically removes POSIX/Bash quoting ('...', "...",
-// $"...", $'...', and unquoted \c escapes) from a single shell word.
-func unquoteShellWord(raw string) string {
-	if !strings.ContainsAny(raw, `'"\$`) {
-		return raw
+func wordToStaticString(w *syntax.Word) string {
+	if w == nil || len(w.Parts) == 0 {
+		return ""
 	}
 	var b strings.Builder
-	b.Grow(len(raw))
-	for i := 0; i < len(raw); {
-		switch raw[i] {
-		case '\\':
-			if i+1 >= len(raw) {
-				i++
-				continue
-			}
-			if raw[i+1] == '\n' {
-				i += 2
-				continue
-			}
-			if raw[i+1] == '\r' && i+2 < len(raw) && raw[i+2] == '\n' {
-				i += 3
-				continue
-			}
-			b.WriteByte(raw[i+1])
-			i += 2
-		case '\'':
-			i++
-			start := i
-			for i < len(raw) && raw[i] != '\'' {
-				i++
-			}
-			b.WriteString(raw[start:i])
-			if i < len(raw) {
-				i++
-			}
-		case '"':
-			i = unquoteDoubleQuoted(raw, i+1, &b)
-		case '$':
-			if i+1 < len(raw) && raw[i+1] == '\'' {
-				i = unquoteAnsiC(raw, i+2, &b)
-			} else if i+1 < len(raw) && raw[i+1] == '"' {
-				i = unquoteDoubleQuoted(raw, i+2, &b)
-			} else if i+1 < len(raw) && (raw[i+1] == '(' || raw[i+1] == '{') {
-				next, _ := skipShellRawAtom(raw, i, false, 0)
-				b.WriteString(raw[i:next])
-				i = next
-			} else {
-				b.WriteByte('$')
-				i++
-			}
-		default:
-			b.WriteByte(raw[i])
-			i++
-		}
+	for _, part := range w.Parts {
+		writeWordPartStatic(part, &b, false)
 	}
 	return b.String()
 }
 
-func unquoteDoubleQuoted(s string, i int, b *strings.Builder) int {
-	for i < len(s) {
-		if s[i] == '"' {
-			return i + 1
+func writeWordPartStatic(part syntax.WordPart, b *strings.Builder, inDblQuote bool) {
+	switch p := part.(type) {
+	case *syntax.Lit:
+		if inDblQuote {
+			unquoteDblLit(p.Value, b)
+		} else {
+			unquoteUnquotedLit(p.Value, b)
 		}
+	case *syntax.SglQuoted:
+		if p.Dollar {
+			decodeAnsiC(p.Value, b)
+		} else {
+			b.WriteString(p.Value)
+		}
+	case *syntax.DblQuoted:
+		for _, inner := range p.Parts {
+			writeWordPartStatic(inner, b, true)
+		}
+	case *syntax.ExtGlob:
+		b.WriteString(p.Op.String())
+		if p.Pattern != nil {
+			b.WriteString(p.Pattern.Value)
+		}
+		b.WriteByte(')')
+	case *syntax.ParamExp:
+		b.WriteString("${")
+		if p.Param != nil && isPlainParamName(p.Param.Value) {
+			b.WriteString(p.Param.Value)
+		} else {
+			b.WriteString("__EXP__")
+		}
+		b.WriteByte('}')
+	case *syntax.CmdSubst:
+		b.WriteString("$()")
+	case *syntax.ArithmExp:
+		b.WriteString("$(())")
+	case *syntax.ProcSubst:
+		b.WriteString("<()")
+	case *syntax.BraceExp:
+		b.WriteByte('{')
+		sep := ","
+		if p.Sequence {
+			sep = ".."
+		}
+		for i, elem := range p.Elems {
+			if i > 0 {
+				b.WriteString(sep)
+			}
+			b.WriteString(wordToStaticString(elem))
+		}
+		b.WriteByte('}')
+	}
+}
+
+func isPlainParamName(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+		isDigit := c >= '0' && c <= '9'
+		if !isAlpha && !isDigit {
+			return false
+		}
+	}
+	return true
+}
+
+func unquoteUnquotedLit(s string, b *strings.Builder) {
+	if !strings.ContainsRune(s, '\\') {
+		b.WriteString(s)
+		return
+	}
+	for i := 0; i < len(s); {
+		if s[i] == '\\' {
+			if i+1 >= len(s) {
+				i++
+				continue
+			}
+			if s[i+1] == '\n' {
+				i += 2
+				continue
+			}
+			if s[i+1] == '\r' && i+2 < len(s) && s[i+2] == '\n' {
+				i += 3
+				continue
+			}
+			b.WriteByte(s[i+1])
+			i += 2
+			continue
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+}
+
+func unquoteDblLit(s string, b *strings.Builder) {
+	if !strings.ContainsRune(s, '\\') {
+		b.WriteString(s)
+		return
+	}
+	for i := 0; i < len(s); {
 		if s[i] == '\\' && i+1 < len(s) {
 			next := s[i+1]
 			if next == '\n' {
@@ -2350,19 +1921,30 @@ func unquoteDoubleQuoted(s string, i int, b *strings.Builder) int {
 			i += 2
 			continue
 		}
-		if s[i] == '$' && i+1 < len(s) && (s[i+1] == '(' || s[i+1] == '{') {
-			next, _ := skipShellRawAtom(s, i, true, 0)
-			b.WriteString(s[i:next])
-			i = next
-			continue
-		}
 		b.WriteByte(s[i])
 		i++
 	}
-	return i
 }
 
-func unquoteAnsiC(s string, i int, b *strings.Builder) int {
+// unquoteShellWord statically removes POSIX/Bash quoting ('...', "...",
+// $"...", $'...', and unquoted \c escapes) from a single shell word.
+func unquoteShellWord(raw string) string {
+	if !strings.ContainsAny(raw, `'"\$`) {
+		return raw
+	}
+	p := syntax.NewParser(syntax.Variant(syntax.LangBash), syntax.RecoverErrors(4))
+	for w, err := range p.WordsSeq(strings.NewReader(raw)) {
+		if w != nil {
+			return wordToStaticString(w)
+		}
+		if err != nil {
+			break
+		}
+	}
+	return raw
+}
+
+func decodeAnsiC(s string, b *strings.Builder) {
 	nulHit := false
 	writeByte := func(v byte) {
 		if v == 0 {
@@ -2387,10 +1969,7 @@ func unquoteAnsiC(s string, i int, b *strings.Builder) int {
 			b.WriteString(str)
 		}
 	}
-	for i < len(s) {
-		if s[i] == '\'' {
-			return i + 1
-		}
+	for i := 0; i < len(s); {
 		if s[i] != '\\' || i+1 >= len(s) {
 			writeByte(s[i])
 			i++
@@ -2444,7 +2023,7 @@ func unquoteAnsiC(s string, i int, b *strings.Builder) int {
 				writeString(`\U`)
 			}
 		case 'c':
-			if i >= len(s) || s[i] == '\'' {
+			if i >= len(s) {
 				writeString(`\c`)
 			} else if s[i] == '\\' && i+1 < len(s) && (s[i+1] == '\\' || s[i+1] == '\'') {
 				writeByte('\\' & 0x1f)
@@ -2475,7 +2054,6 @@ func unquoteAnsiC(s string, i int, b *strings.Builder) int {
 			}
 		}
 	}
-	return i
 }
 
 func parseShellHexDigits(s string, maxDigits int) (uint32, int) {
