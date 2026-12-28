@@ -149,7 +149,7 @@ func TestPinUpstreamOpensEveryUpstreamConnection(t *testing.T) {
 	}
 
 	// A connection that is not pinned is served as before, without the pin.
-	direct := proxyClient(t, tr, proxyURL)
+	direct := proxyClient(t, tr, tr.PanelProxyURL())
 	resp, err := direct.Get(plain.URL + "/direct")
 	if err != nil {
 		t.Fatal(err)
@@ -742,17 +742,32 @@ func TestTaskProxyURLAttributesLocalRequestsAndRejectsForgery(t *testing.T) {
 		}
 	}
 
-	// Legacy plain pace marker stays unowned (never attributed to task 77).
+	// Legacy plain pace marker is rejected by default under RequireAuth, and
+	// stays unowned (never attributed to task 77) when explicitly opted out.
 	fu := *u
 	fu.User = url.UserPassword("artex-pace", "artex-pace")
 	client := proxyClient(t, tr, fu.String())
 	client.Transport.(*http.Transport).DisableKeepAlives = true
-	resp, err := client.Get(plain.URL + "/plain-pace")
+	resp, err := client.Get(plain.URL + "/plain-pace-default")
+	if err != nil {
+		t.Fatalf("plain_pace_marker default: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusProxyAuthRequired {
+		t.Fatalf("plain_pace_marker default: status = %d, want 407", resp.StatusCode)
+	}
+
+	tr.SetRequireAuth(false)
+	resp, err = client.Get(plain.URL + "/plain-pace")
 	if err != nil {
 		t.Fatalf("plain_pace_marker: %v", err)
 	}
 	_, _ = io.Copy(io.Discard, resp.Body)
 	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("plain_pace_marker opt-out: status = %d, want 200", resp.StatusCode)
+	}
 
 	var id, gotTask string
 	waitFor(t, "plain_pace_marker exchange", func() bool {
