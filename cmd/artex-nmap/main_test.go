@@ -598,9 +598,12 @@ func TestTaskProxyScanNamesPortsCutOffByTheTimeLimit(t *testing.T) {
 // killed, and a probe can wait longer than that for the proxy.
 func TestTaskProxyScanReportsWhenItIsStopped(t *testing.T) {
 	useServices(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	// Cancel like the signal does. A context with a deadline would hand it to the
+	// connection too, and end the waiting probe in that way.
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	start := time.Now()
+	time.AfterFunc(2*time.Second, cancel)
 	_, out, errOut := scanWithContext(ctx, refuseUpTo(t, 4), "-sT", "-Pn", "-n", "-T2", "-p", "1-30", "203.0.113.10")
 	if took := time.Since(start); took > 4*time.Second {
 		t.Fatalf("the scan went on for %v after it was stopped", took-2*time.Second)
