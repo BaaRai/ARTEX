@@ -9,13 +9,13 @@ function load({ body = "", base64Encoded = false } = {}) {
   const listeners = {};
   const posted = [];
   const commands = [];
-  const store = { serverUrl: "http://artex.local", token: "t" };
+  const store = { serverUrl: "https://artex.local", token: "t" };
   const chrome = {
     storage: {
       session: { set: async () => {} },
       local: { get: async () => store },
     },
-    tabs: { query: async () => [{ id: 7 }] },
+    tabs: { query: async () => [{ id: 7, url: "https://app.example/login" }] },
     debugger: {
       attach: async () => {},
       detach: async () => {},
@@ -33,7 +33,7 @@ function load({ body = "", base64Encoded = false } = {}) {
     posted.push(...JSON.parse(init.body).exchanges);
     return { ok: true, json: async () => ({ ingested: 1, failed: 0 }) };
   };
-  const ctx = vm.createContext({ chrome, fetch, console, Map, JSON, Promise });
+  const ctx = vm.createContext({ chrome, fetch, console, Map, Set, URL, JSON, Promise });
   vm.runInContext(readFileSync(new URL("../background.js", import.meta.url), "utf8"), ctx);
   const send = (msg) => new Promise((resolve) => listeners.message(msg, {}, resolve));
   return { listeners, posted, send, commands };
