@@ -85,3 +85,13 @@ export function setVisibleInterval(callback: () => unknown | Promise<unknown>, d
     if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility);
   };
 }
+
+// Drain a completed turn's remaining pages before stopping. Only fast-follow
+// a page that advances the cursor, so a stale response cannot spin the poller.
+export function conversationPollDelay(
+  since: number,
+  page: { cursor: number; running: boolean; hasMore: boolean },
+): number | null {
+  if (page.hasMore && page.cursor > since) return 0;
+  return page.running ? 1000 : null;
+}
