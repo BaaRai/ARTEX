@@ -83,8 +83,10 @@ func (p *planningProvider) Stream(ctx context.Context, req llm.CompletionRequest
 	}
 }
 
+const legacyReportPlanningWaitDescription = "When no ready or running work remains, report why ALL remaining useful steps depend on specific existing prerequisites. For a future clock time or service window, first create the future work with add_intent(not_before=<RFC3339 with timezone>), reusing an existing matching future intent; then cite that scheduled intent (and any other real prerequisites) here. Cite same-task future-scheduled/paused/blocked intents, or confirmed blocked facts with evidence and revisit_condition. This records a wait only, never goal completion; ordinary prose is insufficient; if other authorized work is ready, dispatch it instead of waiting."
+
 func (t *ToolSet) reportPlanningWait() actool.CoreTool {
-	return t.writeExpTool("report_planning_wait", "When no ready or running work remains, report why ALL remaining useful steps depend on specific existing prerequisites. For a future clock time or service window, first create the future work with add_intent(not_before=<RFC3339 with timezone>), reusing an existing matching future intent; then cite that scheduled intent (and any other real prerequisites) here. Cite same-task future-scheduled/paused/blocked intents, or confirmed blocked facts with evidence and revisit_condition. This records a wait only, never goal completion; ordinary prose is insufficient; if other authorized work is ready, dispatch it instead of waiting.", obj(map[string]any{
+	return t.writeExpTool("report_planning_wait", legacyReportPlanningWaitDescription+" When no ready/running work exists, graph_overview wait_candidates lists up to 5 currently eligible prerequisite IDs.", obj(map[string]any{
 		"prerequisite_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "minItems": 1, "maxItems": 32},
 		"reason":           str("Explain which unmet goal needs each cited prerequisite and why no independent authorized step can run now."),
 	}, "prerequisite_ids", "reason"), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
@@ -93,7 +95,11 @@ func (t *ToolSet) reportPlanningWait() actool.CoreTool {
 			return actool.Errorf("invalid waiting declaration"), nil
 		}
 		if _, err := t.ts.ValidatePlanningWait(ctx, w.IDs, w.Reason, time.Now()); err != nil {
-			return actool.Errorf(err.Error()), nil
+			msg := err.Error()
+			if errors.Is(err, db.ErrInvalidWaitPrerequisite) {
+				msg += ". Refresh graph_overview and cite an eligible wait_candidates entry (same-task paused/blocked intent, future scheduled intent, or evidenced blocked fact)."
+			}
+			return actool.Errorf(msg), nil
 		}
 		t.planningOutcome.set(w)
 		return actool.Text("Prerequisites validated. Waiting will be rechecked when this round ends; the task remains unfinished."), nil
@@ -102,13 +108,14 @@ func (t *ToolSet) reportPlanningWait() actool.CoreTool {
 
 // Plan validates the resulting queue, not the model's final text. One immediate
 // recovery is allowed. Engine scheduling supplies later bounded recovery cycles.
-func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, goal string, triggers []TriggerEvent, hooks harness.HookRunner, emit func(db.Activity)) (bool, string, error) {
+func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, goal string, triggers []TriggerEvent, hooks harness.HookRunner, emit func(db.Activity)) (_ bool, _ string, err error) {
 	if ts == nil {
 		return p.planOnce(ctx, taskID, as, ts, goal, triggers, hooks, emit)
 	}
 	if err := ctx.Err(); err != nil {
 		return false, "", err
 	}
+	defer func() { p.noteReassessment(ctx, err) }()
 	// Here rather than in planOnce: the retry below shares the limits.
 	hooks = newPlannerRoleHooks(hooks, ts.WorkerWorkStarted)
 	budgetRound := budgetRoundFrom(ctx)

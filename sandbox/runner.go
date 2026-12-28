@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/Autumn-27/artex/landlock"
 )
@@ -66,14 +67,21 @@ func NewRunnerServer(token, version string, backend Backend) (*RunnerServer, err
 // Handler returns the HTTP handler for artex-runner.
 func (rs *RunnerServer) Handler() http.Handler { return rs.mux }
 
+func parseBearerToken(header string) string {
+	scheme, rest, ok := strings.Cut(strings.TrimSpace(header), " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") {
+		return ""
+	}
+	return strings.TrimSpace(rest)
+}
+
 func (rs *RunnerServer) withAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		auth := r.Header.Get("Authorization")
-		if !strings.HasPrefix(auth, "Bearer ") {
+		got := parseBearerToken(r.Header.Get("Authorization"))
+		if got == "" {
 			writeRunnerErr(w, http.StatusUnauthorized, "missing bearer token")
 			return
 		}
-		got := strings.TrimPrefix(auth, "Bearer ")
 		if subtle.ConstantTimeCompare([]byte(got), []byte(rs.token)) != 1 {
 			writeRunnerErr(w, http.StatusUnauthorized, "invalid bearer token")
 			return
@@ -102,6 +110,25 @@ func landlockManifest() []PolicyPath {
 		out = append(out, PolicyPath{Path: e.Path, Explicit: e.Explicit.String(), Effective: e.Effective.String()})
 	}
 	return out
+}
+
+// healthNeverCIDRsTimeout bounds the best-effort infrastructure CIDR lookup
+// during GET /v1/health so a stalled Docker /networks call cannot exhaust the
+// caller's health deadline.
+const healthNeverCIDRsTimeout = 500 * time.Millisecond
+
+func healthMetadataContext(parent context.Context, maxWait time.Duration) (context.Context, context.CancelFunc) {
+	timeout := maxWait
+	if deadline, ok := parent.Deadline(); ok {
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			return context.WithTimeout(parent, 0)
+		}
+		if half := rem / 2; half < timeout {
+			timeout = half
+		}
+	}
+	return context.WithTimeout(parent, timeout)
 }
 
 func (rs *RunnerServer) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -140,6 +167,24 @@ func (rs *RunnerServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 	}
 	if reporter, ok := rs.backend.(interface{ LandlockMode() string }); ok {
 		resp.LandlockMode = reporter.LandlockMode()
+	}
+	if reporter, ok := rs.backend.(interface{ EgressUpstreamProxyConfigured() bool }); ok {
+		resp.EgressUpstreamProxyConfigured = reporter.EgressUpstreamProxyConfigured()
+	}
+	if dockerOK {
+		if reporter, ok := rs.backend.(interface {
+			InfrastructureNeverCIDRs(context.Context) ([]string, error)
+		}); ok {
+			neverCtx, cancel := healthMetadataContext(r.Context(), healthNeverCIDRsTimeout)
+			cidrs, err := reporter.InfrastructureNeverCIDRs(neverCtx)
+			cancel()
+			if err != nil {
+				resp.NeverCIDRs = nil
+				resp.NeverCIDRsUnavailable = true
+			} else {
+				resp.NeverCIDRs = cidrs
+			}
+		}
 	}
 	if !dockerOK {
 		writeRunnerJSON(w, http.StatusConflict, resp)

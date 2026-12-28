@@ -1,6 +1,19 @@
 import { mergePatch, setSlice } from "@/lib/reducers/slice";
 import type { Settings } from "@/lib/types";
 
+/**
+ * True when Global proxy is configured while sandbox mode is required and the
+ * runner explicitly reports that ARTEX_EGRESS_UPSTREAM_PROXY is not set.
+ */
+export function showSandboxGlobalProxyWarning(settings: Settings | undefined, proxyRouteKnown = true): boolean {
+  if (!settings || !proxyRouteKnown) return false;
+  return (
+    Boolean(settings.global_proxy) &&
+    settings.sandbox_mode === "required" &&
+    settings.egress_upstream_proxy_configured === false
+  );
+}
+
 /** On/off switches that save immediately (optimistic, reverted on failure). */
 export type SettingsSwitches = {
   trafficCapture: boolean;
@@ -30,6 +43,9 @@ export type RuntimeSettings = {
   workers: string;
 };
 
+/** Text inputs saved by their own button; the server returns all of them with every save. */
+export type SettingsInput = "webSearchProxy" | "pythonInterpreter" | "workers";
+
 export type SystemSettingsPageState = {
   switches: SettingsSwitches;
   webSearch: WebSearchSettings;
@@ -45,10 +61,13 @@ export type SystemSettingsPageState = {
   trafficRetention: string;
   /** True while the retention input holds an edit not yet saved. */
   retentionDirty: boolean;
+  /** Inputs that hold an edit not yet saved. */
+  unsaved: Record<SettingsInput, boolean>;
 };
 
 export type SystemSettingsPageAction =
-  | { type: "settingsLoaded"; settings: Settings }
+  /** saved names the input whose save returned these settings: it follows the stored value again. */
+  | { type: "settingsLoaded"; settings: Settings; saved?: SettingsInput }
   | { type: "switchChanged"; key: SettingsSwitch; value: boolean }
   | { type: "webSearchChanged"; patch: Partial<WebSearchSettings> }
   | { type: "apiKeyInputChanged"; provider: ApiKeyProvider; input: string }
@@ -81,6 +100,7 @@ export const initialSystemSettingsPageState: SystemSettingsPageState = {
   runtime: { pythonInterpreter: "", workers: "3" },
   trafficRetention: "0",
   retentionDirty: false,
+  unsaved: { webSearchProxy: false, pythonInterpreter: false, workers: false },
 };
 
 function setApiKey(state: SystemSettingsPageState, provider: ApiKeyProvider, patch: Partial<ApiKeyField>) {
@@ -88,7 +108,11 @@ function setApiKey(state: SystemSettingsPageState, provider: ApiKeyProvider, pat
   return next === state.apiKeys[provider] ? state : { ...state, apiKeys: { ...state.apiKeys, [provider]: next } };
 }
 
-/** Copies server settings into the form. Typed API keys are left alone (the server never returns them). */
+function markUnsaved(state: SystemSettingsPageState, patch: Partial<SystemSettingsPageState["unsaved"]>) {
+  return setSlice(state, "unsaved", mergePatch(state.unsaved, patch));
+}
+
+/** Copies server settings into the form, except unsaved edits and typed API keys (the server never returns those). */
 function applySettings(state: SystemSettingsPageState, s: Settings): SystemSettingsPageState {
   let next = setSlice(
     state,
@@ -107,7 +131,7 @@ function applySettings(state: SystemSettingsPageState, s: Settings): SystemSetti
     mergePatch(next.webSearch, {
       enabled: !!s.web_search_enabled,
       backend: s.web_search_backend || "ddgs",
-      proxy: s.web_search_proxy ?? "",
+      ...(!state.unsaved.webSearchProxy && { proxy: s.web_search_proxy ?? "" }),
     }),
   );
   next = setApiKey(next, "brave", { set: !!s.brave_key_set });
@@ -122,7 +146,10 @@ function applySettings(state: SystemSettingsPageState, s: Settings): SystemSetti
   return setSlice(
     next,
     "runtime",
-    mergePatch(next.runtime, { pythonInterpreter: s.python_interpreter ?? "", workers: String(s.workers ?? 3) }),
+    mergePatch(next.runtime, {
+      ...(!state.unsaved.pythonInterpreter && { pythonInterpreter: s.python_interpreter ?? "" }),
+      ...(!state.unsaved.workers && { workers: String(s.workers ?? 3) }),
+    }),
   );
 }
 
@@ -132,11 +159,13 @@ export function systemSettingsPageReducer(
 ): SystemSettingsPageState {
   switch (action.type) {
     case "settingsLoaded":
-      return applySettings(state, action.settings);
+      return applySettings(action.saved ? markUnsaved(state, { [action.saved]: false }) : state, action.settings);
     case "switchChanged":
       return setSlice(state, "switches", mergePatch(state.switches, { [action.key]: action.value }));
-    case "webSearchChanged":
-      return setSlice(state, "webSearch", mergePatch(state.webSearch, action.patch));
+    case "webSearchChanged": {
+      const next = setSlice(state, "webSearch", mergePatch(state.webSearch, action.patch));
+      return "proxy" in action.patch ? markUnsaved(next, { webSearchProxy: true }) : next;
+    }
     case "retentionChanged": {
       const next = setSlice(state, "trafficRetention", action.value);
       return setSlice(next, "retentionDirty", true);
@@ -157,7 +186,9 @@ export function systemSettingsPageReducer(
       return state.globalProxyDirty ? state : setSlice(state, "globalProxy", action.value);
     case "globalProxySaved":
       return setSlice(setSlice(state, "globalProxyDirty", false), "globalProxy", action.value);
-    case "runtimeChanged":
-      return setSlice(state, "runtime", mergePatch(state.runtime, action.patch));
+    case "runtimeChanged": {
+      const next = setSlice(state, "runtime", mergePatch(state.runtime, action.patch));
+      return markUnsaved(next, Object.fromEntries(Object.keys(action.patch).map((input) => [input, true])));
+    }
   }
 }
