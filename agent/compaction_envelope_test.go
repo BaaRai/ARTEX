@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/norma/llm"
@@ -136,41 +138,119 @@ func TestCompactorCompressFramesInputWithPerCallDataEnvelope(t *testing.T) {
 }
 
 func TestCompactorCompressMarkerFloodingStaysBoundedAndClosed(t *testing.T) {
-	prov := &captureCompactionProvider{}
-	c := NewCompactor(prov, "test-model")
-
 	flood := strings.Repeat("ARTEX_DATA ", 400)
-	nodes := map[int64]*db.Node{}
-	var members []int64
-	var cgNodes []cgNode
-	for id := int64(1); id <= 30; id++ {
-		raw, _ := json.Marshal(map[string]string{"summary": flood})
-		nodes[id] = &db.Node{ID: id, Kind: db.KindFact, State: "confirmed", Payload: raw}
-		members = append(members, id)
-		cgNodes = append(cgNodes, cgNode{ID: id, Kind: db.KindFact, State: "confirmed"})
-	}
-	g := newColdGraph(cgNodes, nil)
-	b := block{Members: members}
 
-	if _, err := c.compress(context.Background(), g, b, nodes); err != nil {
-		t.Fatalf("compress failed: %v", err)
+	cases := []struct {
+		name        string
+		withContext bool
+	}{
+		{name: "30_member_summary_flood", withContext: false},
+		{name: "30_member_flood_with_attrs_edges_and_anchors", withContext: true},
 	}
-	prov.mu.Lock()
-	userMsg := prov.reqs[0].Messages[0].Text()
-	prov.mu.Unlock()
 
-	m := envelopeNonceRE.FindStringSubmatch(userMsg)
-	if m == nil {
-		t.Fatalf("missing envelope open marker")
-	}
-	nonce := m[1]
-	if !strings.HasSuffix(userMsg, "\n"+dataClosePrefix+nonce+"]]") {
-		t.Fatalf("envelope closing marker was truncated")
-	}
-	if got := strings.Count(userMsg, dataMarkerStem); got != 4 {
-		t.Fatalf("marker stem count = %d, want 4", got)
-	}
-	if len(userMsg) > maxCompressionInputBytes+2048 {
-		t.Fatalf("framed compaction input expanded past budget: %d bytes", len(userMsg))
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			prov := &captureCompactionProvider{}
+			c := NewCompactor(prov, "test-model")
+
+			nodes := map[int64]*db.Node{}
+			var members []int64
+			var cgNodes []cgNode
+			var cgEdges []cgEdge
+			for id := int64(1); id <= 30; id++ {
+				payload := map[string]string{"summary": flood}
+				origin := ""
+				if tc.withContext {
+					payload["confidence"] = flood
+					payload["source"] = flood
+					origin = flood
+				}
+				raw, _ := json.Marshal(payload)
+				nodes[id] = &db.Node{ID: id, Kind: db.KindFact, State: "confirmed", Origin: origin, Payload: raw}
+				members = append(members, id)
+				cgNodes = append(cgNodes, cgNode{ID: id, Kind: db.KindFact, State: "confirmed"})
+				if tc.withContext && id > 1 {
+					cgEdges = append(cgEdges, cgEdge{From: id - 1, Rel: db.RelDerivedFrom, To: id})
+				}
+			}
+
+			b := block{Members: members}
+			const anchorID = int64(100)
+			if tc.withContext {
+				anchorRaw, _ := json.Marshal(map[string]string{"summary": flood})
+				nodes[anchorID] = &db.Node{ID: anchorID, Kind: db.KindIntent, State: "done", Payload: anchorRaw}
+				cgNodes = append(cgNodes, cgNode{ID: anchorID, Kind: db.KindIntent, State: "done"})
+				cgEdges = append(cgEdges, cgEdge{From: anchorID, Rel: db.RelYields, To: 1})
+				b.Anchors = []int64{anchorID}
+			}
+
+			g := newColdGraph(cgNodes, cgEdges)
+			if _, err := c.compress(context.Background(), g, b, nodes); err != nil {
+				t.Fatalf("compress failed: %v", err)
+			}
+			prov.mu.Lock()
+			userMsg := prov.reqs[0].Messages[0].Text()
+			prov.mu.Unlock()
+
+			if !utf8.ValidString(userMsg) {
+				t.Fatalf("framed compaction input is not valid UTF-8")
+			}
+			m := envelopeNonceRE.FindStringSubmatch(userMsg)
+			if m == nil {
+				t.Fatalf("missing envelope open marker")
+			}
+			nonce := m[1]
+			openLine := dataOpenPrefix + nonce + " field=compaction_input]]\n"
+			closeLine := "\n" + dataClosePrefix + nonce + "]]"
+			if !strings.Contains(userMsg, openLine) || !strings.HasSuffix(userMsg, closeLine) {
+				t.Fatalf("envelope frame was not properly opened and closed")
+			}
+			if got := strings.Count(userMsg, dataMarkerStem); got != 4 {
+				t.Fatalf("marker stem count = %d, want 4 (2 intro + 2 real frame)", got)
+			}
+			if len(userMsg) > maxCompressionInputBytes+2048 {
+				t.Fatalf("framed compaction input expanded past budget: %d bytes", len(userMsg))
+			}
+
+			inside, outside := splitFrames(t, userMsg, nonce)
+			body := strings.TrimPrefix(inside, openLine)
+			if got := strings.Count(outside, dataMarkerStem); got != 2 {
+				t.Fatalf("outside-frame marker stem count = %d, want 2 (code-owned intro only)", got)
+			}
+			if strings.Contains(body, dataMarkerStem) {
+				t.Fatalf("raw %s marker survived inside framed compaction input", dataMarkerStem)
+			}
+			if !strings.Contains(body, dataMarkerReplacement) {
+				t.Fatalf("expected neutralized marker replacement inside framed compaction input")
+			}
+			if strings.Contains(body, "[input truncated") {
+				t.Fatalf("compaction input suffered hard post-sanitization cut")
+			}
+
+			for _, id := range members {
+				wantPrefix := fmt.Sprintf("- #%d [fact/confirmed] ", id)
+				if got := strings.Count(body, wantPrefix); got != 1 {
+					t.Fatalf("member #%d line count = %d, want 1", id, got)
+				}
+			}
+
+			if tc.withContext {
+				if !strings.Contains(body, "\n[Lineage edges between members (parent→child)]:\n") {
+					t.Fatalf("lineage edges section dropped under marker flooding")
+				}
+				for id := int64(1); id < 30; id++ {
+					wantEdge := fmt.Sprintf("- #%d yields/derives→ #%d\n", id, id+1)
+					if !strings.Contains(body, wantEdge) {
+						t.Fatalf("lineage edge %d->%d dropped under marker flooding", id, id+1)
+					}
+				}
+				if !strings.Contains(body, "\n[Common parents / context anchors (not members; only used to understand which intent these results were explored from)]:\n") {
+					t.Fatalf("context anchors section dropped under marker flooding")
+				}
+				if !strings.Contains(body, fmt.Sprintf("- #%d [done] %s", anchorID, dataMarkerReplacement)) {
+					t.Fatalf("sanitized anchor #%d line dropped under marker flooding", anchorID)
+				}
+			}
+		})
 	}
 }
