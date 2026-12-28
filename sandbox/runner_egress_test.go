@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -59,6 +60,36 @@ func TestEgressUpstreamUpdateDoesNotEchoTheProxy(t *testing.T) {
 	}
 	if b.EgressUpstreamProxyConfigured() {
 		t.Fatal("unauthenticated request changed the upstream")
+	}
+}
+
+func TestEgressUpstreamRetryRemovesProxyLeftBehind(t *testing.T) {
+	f := &fakeDocker{deleteCode: map[string]int{"artex-egress-t1": http.StatusInternalServerError}}
+	b := newFakeDockerBackend(t, f)
+	seedTask(b, "t1", "worker-1", "proxy-1", "artex-task-t1")
+
+	if err := b.SetEgressUpstreamProxy(context.Background(), "socks5://proxy.example:1080"); err == nil {
+		t.Fatal("the first apply succeeded even though the old proxy could not be removed")
+	}
+	f.mu.Lock()
+	f.deleteCode["artex-egress-t1"] = 0
+	f.mu.Unlock()
+	if err := b.SetEgressUpstreamProxy(context.Background(), "socks5://proxy.example:1080"); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if !f.seen("DELETE /containers/artex-egress-t1") {
+		t.Fatal("the retry did not remove the proxy left behind")
+	}
+	var deletes int
+	f.mu.Lock()
+	for _, call := range f.calls {
+		if call == "DELETE /containers/artex-egress-t1" {
+			deletes++
+		}
+	}
+	f.mu.Unlock()
+	if deletes < 2 {
+		t.Fatalf("proxy removal attempts = %d, want the failed removal retried", deletes)
 	}
 }
 

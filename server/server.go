@@ -62,7 +62,7 @@ type Server struct {
 	engine        *Engine
 	ctx           context.Context
 
-	proxyChecks sync.Map // ids of the proxy pool entries being checked
+	proxyChecks sync.Map // ids of the proxy pool entries being checked, value chan struct{} closed when the check ends
 
 	skillDir string // root directory for skill subdirectories
 	jwtKey   []byte // HS256 signing key loaded from / generated into keyDir/jwt.key

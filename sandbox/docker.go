@@ -237,12 +237,16 @@ type DockerBackend struct {
 	// startupUpstream is the proxy the runner was started with. Clearing the
 	// panel proxy restores it, so an env-only install keeps that route.
 	startupUpstream string
-	http            *http.Client
-	mu              sync.Mutex
-	tasks           map[string]*taskContainers
-	inventoryReady  bool // protected by mu
-	runtimeChecked  bool
-	runtimeGVisor   bool
+	// egressRemovalPending is set when an upstream change was stored but at
+	// least one task proxy could not be removed. A later apply of the same
+	// value retries that removal instead of reporting success.
+	egressRemovalPending bool
+	http                 *http.Client
+	mu                   sync.Mutex
+	tasks                map[string]*taskContainers
+	inventoryReady       bool // protected by mu
+	runtimeChecked       bool
+	runtimeGVisor        bool
 	// reclaiming holds one token while reclaimTaskNetworks runs: a mutex whose
 	// wait ends with the caller's context. A caller may hold its task's cleanupMu.
 	reclaiming chan struct{}
@@ -786,7 +790,7 @@ func (b *DockerBackend) SetEgressUpstreamProxy(ctx context.Context, raw string) 
 		}
 	}
 	b.mu.Lock()
-	if b.cfg.EgressUpstreamProxy == raw {
+	if b.cfg.EgressUpstreamProxy == raw && !b.egressRemovalPending {
 		b.mu.Unlock()
 		return nil
 	}
@@ -811,6 +815,9 @@ func (b *DockerBackend) SetEgressUpstreamProxy(ctx context.Context, raw string) 
 		}
 		tc.cleanupMu.Unlock()
 	}
+	b.mu.Lock()
+	b.egressRemovalPending = kept != nil
+	b.mu.Unlock()
 	if kept != nil {
 		log.Printf("[runner] egress upstream updated, but an old task proxy is still present")
 	}

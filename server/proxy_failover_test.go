@@ -36,6 +36,9 @@ func TestApplySandboxProxyPushesAndRestores(t *testing.T) {
 	if sink.set != "socks5://proxy.example:1080" {
 		t.Fatalf("runner got %q", sink.set)
 	}
+	if got := m.applySandboxProxy("http://proxy.example"); got != applyOK || sink.set != "http://proxy.example:80" {
+		t.Fatalf("default port: step=%s runner=%q", got, sink.set)
+	}
 	if got := m.applySandboxProxy(""); got != applyOK || sink.restored != 1 {
 		t.Fatalf("clear restored=%d step=%s", sink.restored, got)
 	}
@@ -57,7 +60,20 @@ func TestProxyFailoverPlanSkipsDisabledAndKeepsOrder(t *testing.T) {
 	if active == nil || active.ID != 2 {
 		t.Fatalf("active = %+v", active)
 	}
-	if len(next) != 2 || next[0].ID != 1 || next[1].ID != 5 {
+	if len(next) != 2 || next[0].ID != 5 || next[1].ID != 1 {
 		t.Fatalf("candidates = %+v", next)
+	}
+}
+
+func TestSyncSandboxProxyRestoresAnEmptySetting(t *testing.T) {
+	sink := &fakeSandboxEgress{}
+	m := &Manager{}
+	m.setSandboxEgress(sink)
+	s := &Server{m: m}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	s.syncSandboxProxy(ctx)
+	if sink.restored != 1 {
+		t.Fatalf("restored=%d, want the startup upstream restored", sink.restored)
 	}
 }

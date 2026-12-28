@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"log"
 	"time"
 
@@ -15,6 +16,11 @@ import (
 // passes. A target that bans the scanner is not a reason to switch: the
 // check talks to the proxy, not to the target.
 const proxyPoolFailoverEvery = 2 * time.Minute
+
+// sandboxProxySyncEvery is how often the saved global proxy is sent to the
+// runner again. The runner forgets a runtime proxy when it restarts, and the
+// panel puts the saved value back before long.
+const sandboxProxySyncEvery = 15 * time.Second
 
 func (s *Server) startProxyPoolFailover() {
 	if s == nil || s.m == nil || s.m.pg == nil {
@@ -36,29 +42,36 @@ func (s *Server) runProxyPoolFailover(ctx context.Context) {
 	}
 }
 
-// syncSandboxProxy pushes a saved global proxy to the runner. An empty
-// setting leaves the runner on the proxy it was started with.
+// syncSandboxProxy keeps the runner on the saved global proxy. An empty
+// setting restores the proxy the runner was started with. The loop stays
+// up so a runner restart cannot leave task egress on the startup value.
 func (s *Server) syncSandboxProxy(ctx context.Context) {
 	if s == nil || s.m == nil {
 		return
 	}
 	for {
-		raw := s.m.GlobalProxy()
-		if raw == "" || s.m.applySandboxProxy(raw) == applyOK {
-			return
-		}
+		s.pushSavedSandboxProxy()
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(5 * time.Second):
+		case <-time.After(sandboxProxySyncEvery):
 		}
 	}
 }
 
+// pushSavedSandboxProxy reads and applies the saved proxy under
+// globalProxyMu, the same lock Settings and pool activation hold, so an
+// older snapshot cannot land after a newer write.
+func (s *Server) pushSavedSandboxProxy() string {
+	s.m.globalProxyMu.Lock()
+	defer s.m.globalProxyMu.Unlock()
+	return s.m.applySandboxProxy(s.m.GlobalProxy())
+}
+
 // failoverProxyPool checks the active pool entry and, when that check fails,
-// activates the first other enabled entry whose check passes. If none pass,
-// the current proxy stays: task egress must not fall back to a direct
-// connection because a proxy is down.
+// activates the next enabled entry in list order whose check passes, wrapping
+// to the start of the list. If none pass, the current proxy stays: task
+// egress must not fall back to a direct connection because a proxy is down.
 func (s *Server) failoverProxyPool(ctx context.Context) {
 	if s == nil || s.m == nil || s.m.pg == nil {
 		return
@@ -72,41 +85,64 @@ func (s *Server) failoverProxyPool(ctx context.Context) {
 	if active == nil {
 		return
 	}
-	if s.checkPoolEntry(ctx, *active) {
+	checkedActive, passed, stored := s.checkPoolEntry(ctx, *active)
+	if !stored || passed {
 		return
 	}
-	log.Printf("[proxy-pool] active entry %d failed its check", active.ID)
+	log.Printf("[proxy-pool] active entry %d failed its check", checkedActive.ID)
 	for _, next := range candidates {
 		if ctx.Err() != nil {
 			return
 		}
-		if !s.checkPoolEntry(ctx, next) {
+		checked, ok, recorded := s.checkPoolEntry(ctx, next)
+		if !recorded || !ok {
 			continue
 		}
-		if _, _, err := s.m.ActivateProxyPoolEntry(next.ID); err != nil {
-			log.Printf("[proxy-pool] failover could not activate entry %d", next.ID)
+		_, applied, err := s.m.ActivateCheckedProxyPoolEntry(checked, checkedActive)
+		if errors.Is(err, db.ErrProxyPoolMoved) {
+			current, curErr := s.m.pg.ActiveProxyPoolEntry()
+			if curErr != nil || current == nil || current.ID != checkedActive.ID || current.Address != checkedActive.Address {
+				log.Printf("[proxy-pool] failover stopped because the active proxy changed")
+				return
+			}
+			continue
+		}
+		if err != nil {
+			log.Printf("[proxy-pool] failover could not activate entry %d", checked.ID)
 			return
 		}
 		s.rebuildAgentsForProxy()
-		log.Printf("[proxy-pool] switched the global proxy to entry %d", next.ID)
+		if applied.Sandbox == applyFailed {
+			log.Printf("[proxy-pool] switched the global proxy to entry %d, but the sandbox runner did not take it", checked.ID)
+			return
+		}
+		log.Printf("[proxy-pool] switched the global proxy to entry %d", checked.ID)
 		return
 	}
 	log.Printf("[proxy-pool] no other pool entry passed its check; the current proxy stays")
 }
 
 // proxyFailoverPlan returns the active entry and the enabled entries that
-// can replace it, oldest first. Disabled entries and entries with no
-// address are left out.
+// can replace it. Candidates follow list order, starting with the entry
+// after the active one and wrapping to the beginning. Disabled entries and
+// entries with no address are left out.
 func proxyFailoverPlan(entries []db.ProxyPoolEntry) (*db.ProxyPoolEntry, []db.ProxyPoolEntry) {
+	activeIdx := -1
 	var active *db.ProxyPoolEntry
-	var candidates []db.ProxyPoolEntry
 	for i := range entries {
-		e := entries[i]
-		if e.Active {
-			cp := e
+		if entries[i].Active {
+			cp := entries[i]
 			active = &cp
-			continue
+			activeIdx = i
+			break
 		}
+	}
+	if active == nil {
+		return nil, nil
+	}
+	var candidates []db.ProxyPoolEntry
+	for step := 1; step < len(entries); step++ {
+		e := entries[(activeIdx+step)%len(entries)]
 		if e.Enabled && e.Address != "" {
 			candidates = append(candidates, e)
 		}
@@ -114,26 +150,64 @@ func proxyFailoverPlan(entries []db.ProxyPoolEntry) (*db.ProxyPoolEntry, []db.Pr
 	return active, candidates
 }
 
-// checkPoolEntry runs the same probe as the manual check and stores the
-// result. It returns whether the entry passed. The address is not logged.
-func (s *Server) checkPoolEntry(ctx context.Context, e db.ProxyPoolEntry) bool {
-	if _, busy := s.proxyChecks.LoadOrStore(e.ID, struct{}{}); busy {
-		return e.LastCheckOK != nil && *e.LastCheckOK
+// claimProxyCheck marks an entry as being checked. The returned channel is
+// closed when that check ends. owned is false when another check holds it.
+func (s *Server) claimProxyCheck(id int64) (done chan struct{}, owned bool) {
+	done = make(chan struct{})
+	actual, loaded := s.proxyChecks.LoadOrStore(id, done)
+	if !loaded {
+		return done, true
 	}
-	defer s.proxyChecks.Delete(e.ID)
+	existing, _ := actual.(chan struct{})
+	return existing, false
+}
 
+func (s *Server) releaseProxyCheck(id int64, done chan struct{}) {
+	s.proxyChecks.Delete(id)
+	close(done)
+}
+
+// checkPoolEntry runs the same probe as the manual check and stores the
+// result. passed is whether the entry passed. stored is whether that result
+// still belongs to the entry that was probed. The address is not logged.
+// A check already running is waited for, then this probe runs, so an older
+// result is not reused as the outcome.
+func (s *Server) checkPoolEntry(ctx context.Context, e db.ProxyPoolEntry) (db.ProxyPoolEntry, bool, bool) {
+	for {
+		done, owned := s.claimProxyCheck(e.ID)
+		if owned {
+			defer s.releaseProxyCheck(e.ID, done)
+			break
+		}
+		if done == nil {
+			return e, false, false
+		}
+		select {
+		case <-ctx.Done():
+			return e, false, false
+		case <-done:
+		}
+	}
+	fresh, err := s.m.pg.GetProxyPoolEntry(e.ID)
+	if err != nil {
+		return e, false, false
+	}
+	e = fresh
 	rawEcho, _, err := s.m.pg.GetSetting(settingProxyCheckURL)
 	if err != nil {
-		return false
+		return e, false, false
 	}
 	echo, err := validateProxyCheckURL(rawEcho)
 	if err != nil {
-		return false
+		return e, false, false
 	}
 	proxy, err := traffic.ValidateProxyURL(e.Address)
 	if err != nil {
-		_, _ = s.m.pg.RecordProxyPoolCheck(e.ID, e.Address, e.UpdatedAt, false, nil)
-		return false
+		stored, recErr := s.m.pg.RecordProxyPoolCheck(e.ID, e.Address, e.UpdatedAt, false, nil)
+		if recErr != nil {
+			return e, false, false
+		}
+		return stored, false, true
 	}
 	checkCtx, cancel := context.WithTimeout(ctx, proxyCheckTimeout)
 	defer cancel()
@@ -151,9 +225,11 @@ func (s *Server) checkPoolEntry(ctx context.Context, e db.ProxyPoolEntry) bool {
 	if res.EgressIP != "" {
 		egressIP = &res.EgressIP
 	}
-	if _, err := s.m.pg.RecordProxyPoolCheck(e.ID, e.Address, e.UpdatedAt, res.OK, egressIP); err != nil {
+	stored, err := s.m.pg.RecordProxyPoolCheck(e.ID, e.Address, e.UpdatedAt, res.OK, egressIP)
+	if err != nil {
 		log.Printf("[proxy-pool] check of entry %d was not stored", e.ID)
+		return e, false, false
 	}
 	log.Printf("[proxy-pool] checked entry %d: ok=%t", e.ID, res.OK)
-	return res.OK
+	return stored, res.OK, true
 }

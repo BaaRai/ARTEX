@@ -533,11 +533,12 @@ func (s *Server) proxyPoolCheck(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "bad proxy pool entry id")
 		return
 	}
-	if _, busy := s.proxyChecks.LoadOrStore(id, struct{}{}); busy {
+	done, owned := s.claimProxyCheck(id)
+	if !owned {
 		writeErr(w, 409, "a check of this entry is already running")
 		return
 	}
-	defer s.proxyChecks.Delete(id) // deferred: released on a panic too
+	defer s.releaseProxyCheck(id, done) // deferred: released on a panic too
 	e, err := pg.GetProxyPoolEntry(id)
 	if err != nil {
 		proxyPoolWriteErr(w, err)

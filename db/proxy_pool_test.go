@@ -338,6 +338,57 @@ func TestProxyPoolActivateAndManual(t *testing.T) {
 	}
 }
 
+// Failover activation keeps the checked rows. A later edit, or a different
+// active entry, refuses the switch.
+func TestProxyPoolActivateIfCurrent(t *testing.T) {
+	d := openProxyPool(t)
+	t.Cleanup(func() { _ = d.SetManualGlobalProxy("") })
+	a, err := d.CreateProxyPoolEntry("t-pp-cur-a", "http://cur-a.example:8080", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := d.CreateProxyPoolEntry("t-pp-cur-b", "http://cur-b.example:8080", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.ActivateProxyPoolEntry(a.ID, anyAddress); err != nil {
+		t.Fatal(err)
+	}
+	active, err := d.GetProxyPoolEntry(a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cand, err := d.GetProxyPoolEntry(b.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved := "t-pp-cur-b-edited"
+	if _, err := d.UpdateProxyPoolEntry(b.ID, ProxyPoolEdit{Label: &moved}); err != nil {
+		t.Fatal(err)
+	}
+	guard := ProxyPoolActivationGuard{
+		Address: cand.Address, Version: cand.UpdatedAt,
+		ActiveID: active.ID, ActiveAddress: active.Address, ActiveVersion: active.UpdatedAt,
+	}
+	if _, err := d.ActivateProxyPoolEntryIfCurrent(b.ID, guard, anyAddress); !errors.Is(err, ErrProxyPoolMoved) {
+		t.Fatalf("activation after the candidate changed: %v", err)
+	}
+	if act, _ := d.ActiveProxyPoolEntry(); act == nil || act.ID != a.ID {
+		t.Fatal("a stale failover changed the active entry")
+	}
+	cand, err = d.GetProxyPoolEntry(b.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard.Address, guard.Version = cand.Address, cand.UpdatedAt
+	if _, err := d.ActivateProxyPoolEntryIfCurrent(b.ID, guard, anyAddress); err != nil {
+		t.Fatal(err)
+	}
+	if act, _ := d.ActiveProxyPoolEntry(); act == nil || act.ID != b.ID {
+		t.Fatal("the checked candidate was not activated")
+	}
+}
+
 // A new address clears the entry's last check; the active entry's new
 // address becomes the global proxy. A label change or the same address
 // changes neither.

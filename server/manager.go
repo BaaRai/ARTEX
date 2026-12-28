@@ -1370,7 +1370,14 @@ func (m *Manager) applySandboxProxy(raw string) string {
 	if strings.TrimSpace(raw) == "" {
 		err = sink.RestoreStartupEgressUpstream(ctx)
 	} else {
-		err = sink.SetEgressUpstreamProxy(ctx, raw)
+		// Settings and the pool accept a URL with no port. The runner does not,
+		// so send the same address with the default port made explicit.
+		normalized, normErr := pgdb.NormalizeProxyAddress(raw)
+		if normErr != nil {
+			log.Printf("[sandbox] the global proxy was saved but the runner did not take it")
+			return applyFailed
+		}
+		err = sink.SetEgressUpstreamProxy(ctx, normalized)
 	}
 	if err != nil {
 		log.Printf("[sandbox] the global proxy was saved but the runner did not take it")
@@ -1384,14 +1391,36 @@ func (m *Manager) applySandboxProxy(raw string) string {
 // saves its address as the global proxy; then it is applied. Callers rebuild
 // agents afterwards, as for SetGlobalProxy.
 func (m *Manager) ActivateProxyPoolEntry(id int64) (pgdb.ProxyPoolEntry, globalProxyApply, error) {
+	return m.activateProxyPoolEntry(id, nil)
+}
+
+// ActivateCheckedProxyPoolEntry activates a candidate only while that
+// candidate and the entry that failed its check are still the rows that
+// were checked. A manual choice made during the probes wins.
+func (m *Manager) ActivateCheckedProxyPoolEntry(next, failed pgdb.ProxyPoolEntry) (pgdb.ProxyPoolEntry, globalProxyApply, error) {
+	guard := pgdb.ProxyPoolActivationGuard{
+		Address: next.Address, Version: next.UpdatedAt,
+		ActiveID: failed.ID, ActiveAddress: failed.Address, ActiveVersion: failed.UpdatedAt,
+	}
+	return m.activateProxyPoolEntry(next.ID, &guard)
+}
+
+func (m *Manager) activateProxyPoolEntry(id int64, guard *pgdb.ProxyPoolActivationGuard) (pgdb.ProxyPoolEntry, globalProxyApply, error) {
 	m.globalProxyMu.Lock()
 	defer m.globalProxyMu.Unlock()
-	e, err := m.pg.ActivateProxyPoolEntry(id, func(addr string) error {
+	check := func(addr string) error {
 		if _, err := traffic.ValidateProxyURL(addr); err != nil {
 			return fmt.Errorf("%w: the stored address is not a valid proxy", pgdb.ErrProxyPoolInvalid)
 		}
 		return nil
-	})
+	}
+	var e pgdb.ProxyPoolEntry
+	var err error
+	if guard == nil {
+		e, err = m.pg.ActivateProxyPoolEntry(id, check)
+	} else {
+		e, err = m.pg.ActivateProxyPoolEntryIfCurrent(id, *guard, check)
+	}
 	if err != nil {
 		return e, globalProxyApply{}, err
 	}

@@ -518,7 +518,8 @@ is reported as failed and task egress does not fall back to a direct
 connection. The Kubernetes backend refuses the change.
 
 The proxy pool can hold several candidates. The panel checks the active entry.
-When that check fails, it activates the next enabled entry whose check passes.
+When that check fails, it tries the following enabled entries in list order,
+wrapping to the start of the list, and activates the first whose check passes.
 A target that answers with a ban is not a failed proxy check, and the pool
 does not switch for that reason. If no other entry passes, the current proxy
 stays.
