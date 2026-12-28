@@ -218,7 +218,12 @@ func feishuCard(m Message) (map[string]any, int) {
 	// shrinkable text blanked before checking against markdownReservedBytes.
 	if feishuEnvelopeBytes+feishuJSONSize(card) > feishuMaxCardBytes && len(elements) > 0 {
 		if last, ok := elements[len(elements)-1].(map[string]any); ok && last["tag"] == "action" {
-			for _, field := range shrinkTargets {
+			for i, field := range shrinkTargets {
+				// Keep headerTitle serialized in fixedBytes for non-batch cards so a
+				// long title + button still drops the button before truncating the body.
+				if !m.Batch && i == 1 {
+					continue
+				}
 				field["content"] = ""
 			}
 			fixedBytes := feishuEnvelopeBytes + feishuJSONSize(card)

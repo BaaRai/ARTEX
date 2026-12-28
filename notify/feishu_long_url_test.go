@@ -1,7 +1,11 @@
 package notify
 
 import (
+	"context"
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -47,5 +51,59 @@ func TestFeishuLongURLSignedCardDropsButtonBeforeEmptyingText(t *testing.T) {
 	content, _ := txtObj["content"].(string)
 	if !strings.Contains(content, "Finding title must remain intact") {
 		t.Fatalf("expected item title to remain intact after dropping button, got %q", content)
+	}
+}
+
+func TestFeishuSingleSignedCardWithLongTitleAndURLPreservesBody(t *testing.T) {
+	var delivered []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var err error
+		delivered, err = io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read request body: %v", err)
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"code":0}`))
+	}))
+	defer srv.Close()
+
+	summary := "Evidence summary must survive"
+	m := Message{
+		Items: []Item{
+			{
+				Severity:  "HIGH",
+				Name:      strings.Repeat("T", 450),
+				Summary:   summary,
+				DetailURL: "https://example.invalid/" + strings.Repeat("u", 15050),
+			},
+		},
+		Limits: &Limits{},
+	}
+	cfg := map[string]any{"webhook": srv.URL, "secret": "test-secret"}
+	kept, err := (feishuChannel{}).Send(context.Background(), cfg, m)
+	if err != nil {
+		t.Fatalf("Send failed: %v", err)
+	}
+	if kept != 1 {
+		t.Fatalf("expected kept=1, got %d", kept)
+	}
+	if len(delivered) == 0 || len(delivered) > feishuMaxCardBytes {
+		t.Fatalf("delivered payload len=%d outside (0, %d]", len(delivered), feishuMaxCardBytes)
+	}
+	var payload struct {
+		Card struct {
+			Elements []map[string]any `json:"elements"`
+		} `json:"card"`
+	}
+	if err := json.Unmarshal(delivered, &payload); err != nil {
+		t.Fatalf("unmarshal payload: %v", err)
+	}
+	if len(payload.Card.Elements) == 0 {
+		t.Fatalf("expected non-empty elements")
+	}
+	textMap, _ := payload.Card.Elements[0]["text"].(map[string]any)
+	content, _ := textMap["content"].(string)
+	if content == "" || !strings.Contains(content, summary) {
+		t.Fatalf("expected delivered body to contain summary %q, got %q (payload=%d bytes)", summary, content, len(delivered))
 	}
 }
