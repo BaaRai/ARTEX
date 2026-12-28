@@ -159,7 +159,7 @@ func TestFeishuKeepsFittingButtonAndRestoresTextWhenDroppingButton(t *testing.T)
 		Items: []Item{{
 			Severity:  "low",
 			Name:      "x",
-			DetailURL: "https://a/" + strings.Repeat("a", 15500),
+			DetailURL: "https://a/" + strings.Repeat("a", 15550),
 		}},
 		Limits: &Limits{},
 	}
