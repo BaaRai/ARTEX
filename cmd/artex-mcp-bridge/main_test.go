@@ -125,6 +125,9 @@ func TestBridgeGateTimeoutReturnsStructuredErrorWithoutReset(t *testing.T) {
 	if w2.Body.Len() == 0 {
 		t.Fatal("gate timeout returned empty HTTP 200 body")
 	}
+	if got := w2.Header().Get("Content-Type"); got != "application/json" {
+		t.Fatalf("gate-timeout Content-Type = %q, want application/json", got)
+	}
 	var out sandbox.MCPResponse
 	if err := json.Unmarshal(w2.Body.Bytes(), &out); err != nil {
 		t.Fatalf("unmarshal gate-timeout response %q: %v", w2.Body.String(), err)
