@@ -34,6 +34,7 @@ func replyServer(t *testing.T, status int, body string) *httptest.Server {
 }
 
 func TestRetryAfterDelay(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		value string
@@ -54,6 +55,7 @@ func TestRetryAfterDelay(t *testing.T) {
 }
 
 func TestRetryAfterSurvivesTruncatedResponse(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Retry-After", "60")
 		w.Header().Set("Content-Length", "100")
@@ -68,6 +70,7 @@ func TestRetryAfterSurvivesTruncatedResponse(t *testing.T) {
 }
 
 func TestDoJSONQuietRetryAfter(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		status int
 		values []string
@@ -98,6 +101,7 @@ func TestDoJSONQuietRetryAfter(t *testing.T) {
 }
 
 func TestDoJSONClassifiesHTTPStatus(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name      string
 		status    int
@@ -116,6 +120,7 @@ func TestDoJSONClassifiesHTTPStatus(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			srv := replyServer(t, tc.status, `{"detail":"upstream says no"}`)
 			_, err := doJSON(context.Background(), "GET", srv.URL, nil, nil)
 			if tc.status < 300 {
@@ -147,6 +152,7 @@ func TestDoJSONClassifiesHTTPStatus(t *testing.T) {
 // must come back, otherwise the user only knows "it failed" without knowing why
 // the peer refused.
 func TestDoJSONIncludesResponseSnippet(t *testing.T) {
+	t.Parallel()
 	srv := replyServer(t, 400, `{"error":"invalid webhook token"}`)
 	_, err := doJSON(context.Background(), "GET", srv.URL, nil, nil)
 	if err == nil {
@@ -161,6 +167,7 @@ func TestDoJSONIncludesResponseSnippet(t *testing.T) {
 // peer response goes verbatim into the last_error column and the frontend table,
 // and multiple lines / excessive length would break layout and payload.
 func TestDoJSONSnippetIsSingleLineAndBounded(t *testing.T) {
+	t.Parallel()
 	// A response with newlines, tabs, and 5000 characters of oversized content.
 	long := strings.Repeat("x", 5000)
 	srv := replyServer(t, 500, "line1\nline2\r\n\tline3 "+long)
@@ -183,6 +190,7 @@ func TestDoJSONSnippetIsSingleLineAndBounded(t *testing.T) {
 // abnormally returns oversized content, the whole response must not be read into
 // memory (every entry in the delivery history stores a copy of last_error).
 func TestDoJSONRejectsOversizedResponse(t *testing.T) {
+	t.Parallel()
 	huge := strings.Repeat("A", 1<<20) // 1 MiB
 	srv := replyServer(t, 400, huge)
 	_, err := doJSON(context.Background(), "GET", srv.URL, nil, nil)
