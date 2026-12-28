@@ -9,8 +9,8 @@ function load() {
   const listeners = {};
   const posted = [];
   const chrome = {
-    storage: { session: { set: async () => {} }, local: { get: async () => ({ serverUrl: "http://a", token: "t" }) } },
-    tabs: { query: async () => [{ id: 7 }] },
+    storage: { session: { set: async () => {} }, local: { get: async () => ({ serverUrl: "http://127.0.0.1:8787", token: "t" }) } },
+    tabs: { query: async () => [{ id: 7, url: "https://app.example/me" }] },
     debugger: {
       attach: async () => {}, detach: async () => {},
       sendCommand: async () => ({ body: "ok", base64Encoded: false }),
@@ -25,7 +25,7 @@ function load() {
     return { ok: true, json: async () => ({ ingested: 1, failed: 0 }) };
   };
   vm.runInContext(readFileSync(new URL("../background.js", import.meta.url), "utf8"),
-    vm.createContext({ chrome, fetch, console, Map, JSON, Promise, setTimeout }));
+    vm.createContext({ chrome, fetch, console, Map, Set, URL, JSON, Promise, setTimeout }));
   const send = (msg) => new Promise((r) => listeners.message(msg, {}, r));
   const ev = (m, p) => listeners.event({ tabId: 7 }, m, p);
   return { posted, send, ev, detach: () => listeners.detach({ tabId: 7 }) };
