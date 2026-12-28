@@ -150,7 +150,7 @@ func TestPlannerQuietModeToggleMidRun(t *testing.T) {
 	if !ok {
 		t.Fatal("task not found")
 	}
-	if !tt.PlanQuietMode {
+	if !tt.planQuietMode() {
 		t.Fatal("quiet mode must default on")
 	}
 
@@ -160,7 +160,7 @@ func TestPlannerQuietModeToggleMidRun(t *testing.T) {
 		t.Fatalf("UpdateTaskMetadata: %v %v", updated, err)
 	}
 	live, ok := m.Task(created.ID)
-	if !ok || live.PlanQuietMode {
+	if !ok || live.planQuietMode() {
 		t.Fatal("mid-run toggle must turn the live flag off")
 	}
 	stored, err := m.pg.GetTask(mustTaskID(t, created.ID))
@@ -173,7 +173,7 @@ func TestPlannerQuietModeToggleMidRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	live, _ = m.Task(created.ID)
-	if !live.PlanQuietMode {
+	if !live.planQuietMode() {
 		t.Fatal("toggle back on failed")
 	}
 }
