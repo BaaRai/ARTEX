@@ -306,3 +306,39 @@ func TestLoginGuardKeepsTasksThatHoldAFailure(t *testing.T) {
 		})
 	}
 }
+
+// Expired reservations must not hold the account cache. An abandoned login stops
+// counting against the guard once loginPendingMax passes, and hasPending() stops
+// counting it too, so at the bound it must not keep its account in the map while
+// the task reports no live reservation at all.
+func TestLoginGuardReclaimsAccountsHoldingOnlyExpiredReservations(t *testing.T) {
+	base := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	clock := base
+	g := capGuard()
+	g.now = func() time.Time { return clock }
+	if g.task("42") == nil {
+		t.Fatal("the task with a predefined account was not loaded")
+	}
+	for i := 0; i < loginMaxAccounts; i++ {
+		if why := g.admit(context.Background(), capAttempt(capSite(i))); why != "" {
+			t.Fatalf("login %d was refused before the bound was reached: %q", i, why)
+		}
+	}
+	// While the reservations are live they hold their slots: the bound is real.
+	if why := g.admit(context.Background(), capAttempt("held.example")); why == "" {
+		t.Fatal("a new site was admitted while every reservation was still live")
+	}
+	clock = base.Add(2 * loginPendingMax)
+	if why := g.admit(context.Background(), capAttempt("expired.example")); why != "" {
+		t.Fatalf("an account holding only an expired reservation blocked admission: %q", why)
+	}
+	if got := capAccountCount(g); got > loginMaxAccounts {
+		t.Fatalf("the map holds %d accounts, over its bound of %d", got, loginMaxAccounts)
+	}
+	g.mu.Lock()
+	_, tracked := g.tasks["42"].accounts["expired.example\x00ops"]
+	g.mu.Unlock()
+	if !tracked {
+		t.Fatal("the new site's account was not created after the expired reservations were purged")
+	}
+}

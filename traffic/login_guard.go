@@ -384,14 +384,14 @@ func loginWalk(name string, v any, depth int, add func(name, value string)) {
 // account returns the state of a login's account, nil when the task does not
 // track that name or when its map is full and the login has to be refused.
 func (g *loginGuard) account(a *loginAttempt) *loginAccount {
-	acc, _ := g.accountFor(a)
+	acc, _ := g.accountFor(a, g.now())
 	return acc
 }
 
 // accountFor is account with the reason it came back empty: full reports a task
 // map that is at loginMaxAccounts with nothing left to reclaim, which a caller
 // admits on and therefore has to refuse rather than ignore.
-func (g *loginGuard) accountFor(a *loginAttempt) (acc *loginAccount, full bool) {
+func (g *loginGuard) accountFor(a *loginAttempt, now time.Time) (acc *loginAccount, full bool) {
 	t := g.tasks[a.taskID]
 	if t == nil {
 		return nil, false
@@ -404,6 +404,16 @@ func (g *loginGuard) accountFor(a *loginAttempt) (acc *loginAccount, full bool) 
 		return acc, false
 	}
 	if len(t.accounts) >= loginMaxAccounts {
+		// A reservation past loginPendingMax is not one the guard acts on any
+		// more: judge() drops it for the account it judges and hasPending()
+		// stops counting it, so it must not keep the account in the cache
+		// either. Purging first leaves only reservations that still hold a slot,
+		// a live one or a wire reservation with no timestamp yet.
+		for _, x := range t.accounts {
+			maps.DeleteFunc(x.pending, func(_ *loginAttempt, sent time.Time) bool {
+				return !sent.IsZero() && now.Sub(sent) >= loginPendingMax
+			})
+		}
 		// An account that accepted a password and has nothing outstanding
 		// remembers nothing the guard acts on, so it goes first.
 		maps.DeleteFunc(t.accounts, func(_ string, x *loginAccount) bool { return x.failures == 0 && len(x.pending) == 0 })
@@ -493,7 +503,8 @@ func (g *loginGuard) admit(ctx context.Context, a *loginAttempt) string {
 	defer cancel()
 	for {
 		g.mu.Lock()
-		acc, full := g.accountFor(a)
+		now := g.now()
+		acc, full := g.accountFor(a, now)
 		if acc == nil {
 			g.mu.Unlock()
 			if full {
@@ -501,7 +512,6 @@ func (g *loginGuard) admit(ctx context.Context, a *loginAttempt) string {
 			}
 			return ""
 		}
-		now := g.now()
 		verdict := acc.judge(a, 1, now)
 		if verdict == loginSend {
 			a.acc = acc
@@ -734,7 +744,7 @@ func (t *Traffic) admitWireLogins(reqs []WireExchange, times int) (*loginGuard, 
 			g.mu.Unlock()
 			return nil, nil, nil, errors.New(loginTaskFullRefusal())
 		}
-		acc, full := g.accountFor(a)
+		acc, full := g.accountFor(a, now)
 		if full {
 			g.mu.Unlock()
 			return nil, nil, nil, errors.New(loginFullRefusal(a))
