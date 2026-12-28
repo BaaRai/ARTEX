@@ -25,4 +25,3 @@ func (s *Server) pgBugBountyDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, stats)
 }
-

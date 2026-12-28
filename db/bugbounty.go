@@ -198,5 +198,3 @@ UPDATE bugbounty_reports
 SET disclosure_state=$3,updated_at=now()
 WHERE task_id=$1 AND report_key=$2`, taskID, reportKey, state))
 }
-
-

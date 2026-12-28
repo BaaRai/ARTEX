@@ -413,4 +413,3 @@ WHERE 1=1%s`, cfg.Key, cfg.Alias, cfg.ObjectIDColumn, cfg.Alias, cfg.ObjectNameC
 	}
 	return out, rows.Err()
 }
-

@@ -318,7 +318,10 @@ func (e *Engine) toolScopeAdd() actool.CoreTool {
 				return actool.Errorf(err.Error()), nil
 			}
 			asset.TaskID = taskID
-			for field, item := range map[string]struct{ value string; allowed map[string]bool }{
+			for field, item := range map[string]struct {
+				value   string
+				allowed map[string]bool
+			}{
 				"asset_type": {asset.AssetType, assetTypes}, "status": {asset.Status, scopeStatuses}, "max_severity": {asset.MaxSeverity, severities},
 			} {
 				if err := validateEnum(field, item.value, item.allowed); err != nil {
@@ -433,7 +436,10 @@ func (e *Engine) toolReportRecord() actool.CoreTool {
 				return actool.Errorf(err.Error()), nil
 			}
 			report.TaskID = taskID
-			for field, item := range map[string]struct{ value string; allowed map[string]bool }{
+			for field, item := range map[string]struct {
+				value   string
+				allowed map[string]bool
+			}{
 				"category": {report.Category, reportCategories}, "severity": {report.Severity, severities},
 				"status": {report.Status, reportStatuses}, "triage_state": {report.TriageState, triageStates},
 				"disclosure_state": {report.DisclosureState, disclosureStates},
@@ -632,5 +638,3 @@ func (e *Engine) toolDisclosureSet() actool.CoreTool {
 			return bbJSON(map[string]any{"updated": true, "report_key": reportKey, "disclosure_state": state})
 		})
 }
-
-
