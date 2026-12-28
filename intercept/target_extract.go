@@ -190,6 +190,20 @@ const (
 	maxEmbeddedCmdScans = 32
 )
 
+// namespaceDeclaration reports whether the bytes before a URL match in a
+// payload string declare a namespace: an xmlns or schemaLocation marker
+// earlier in the same string. The exemption fails closed: without one, the
+// host is a destination like any other.
+func namespaceDeclaration(s string, upto int) bool {
+	if upto > len(s) {
+		upto = len(s)
+	}
+	prefix := s[:upto]
+	return strings.Contains(prefix, "xmlns") ||
+		strings.Contains(prefix, "schemaLocation") ||
+		strings.Contains(prefix, "namespace")
+}
+
 type targetList struct {
 	targets          []Target
 	seen             map[Target]bool
@@ -198,8 +212,11 @@ type targetList struct {
 	budget           *producerBudget
 	incompleteReason string
 	// payload marks the scan of a tool's JSON strings: a namespace URL there
-	// is a declaration, not a connection target. Command strings keep every
-	// host so approval and rule checks still see it.
+	// is a declaration, not a connection target, but only when the string
+	// actually declares it (an xmlns or schemaLocation marker before the
+	// URL). Anything else keeps its host as a target: the gate fails closed
+	// rather than trust a bare namespace-looking host. Command strings keep
+	// every host so approval and rule checks still see it.
 	payload bool
 	// netArg marks a payload string held by a network argument key (target,
 	// url, ...): its hosts are connections, not namespace declarations.
@@ -222,7 +239,9 @@ func (l *targetList) producerBudget() *producerBudget {
 
 // namespaceHosts are URIs that identify a schema/namespace rather than name a
 // network target; a command carrying them (XML namespaces, Android schemas) must
-// not be gated on them.
+// not be gated on them. The host alone never exempts: the URL must sit in a
+// declaration (see namespaceDeclaration), or a bare mention of a namespace
+// host would dodge the gate.
 // networkArgKeys are the JSON keys whose value names a connection target,
 // not a declaration inside payload text.
 var networkArgKeys = map[string]bool{
@@ -453,9 +472,10 @@ func (l *targetList) scanWithDepth(s string, depth int, fromCommand bool) {
 					// A host that is not a name ($HOST, a glob) is what the shell or the
 					// client will make of it, which the gate cannot read.
 					if t, ok := NormalizeTarget(scheme + host); ok && (t.Kind != TargetDomain || extractableURLHostname(t.Host)) && !appSchemeLabel(scheme, t) {
-						if l.payload && !l.netArg && namespaceHosts[t.Host] {							// A namespace declaration in payload text is neither a
-							// target nor a URL-rule candidate; skip this reading and
-							// keep the others of the same authority.
+						if l.payload && !l.netArg && namespaceHosts[t.Host] && namespaceDeclaration(s, m[0]) {							// target nor a URL-rule candidate; skip this reading and
+							// keep the others of the same authority. A namespace
+							// host without a declaration marker is gated like any
+							// other host.
 							skippedNs = true
 							continue
 						}
