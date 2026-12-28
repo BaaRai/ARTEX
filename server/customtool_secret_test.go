@@ -3,14 +3,23 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/notify"
+	"github.com/Autumn-27/artex/traffic"
+	"github.com/Autumn-27/artex/traffic/rewrite"
+	actool "github.com/Autumn-27/norma/tool"
 )
 
 func TestFixedHTTPOrigin(t *testing.T) {
@@ -369,4 +378,353 @@ func TestMaskToolExecCanonicalizesAndRoundTripsLegacyKeys(t *testing.T) {
 			t.Fatalf("unmaskToolExec unexpectedly accepted conflicting masked exec: %s", maskedStr)
 		}
 	})
+}
+
+func TestHTTPToolRedactionSelection(t *testing.T) {
+	t.Run("redacts stored headers and body without over-redacting pure param placeholders", func(t *testing.T) {
+		spec := httpExec{
+			Method: "POST",
+			URL:    "https://api.example.com/v1",
+			Headers: map[string]string{
+				"Authorization": "Bearer STATIC_SECRET",
+				"X-Api-Key":     "KEY_{suffix}",
+				"X-Public":      "{pub}",
+				"X-Empty":       "   ",
+			},
+			Body: `{"password":"BODY_SECRET","q":"{q}"}`,
+		}
+		hdrs, body := httpToolRedaction(spec, map[string]any{"pub": "visible", "suffix": "1", "q": "hi"})
+		wantHdrs := []string{"Authorization", "X-Api-Key"}
+		if !reflect.DeepEqual(hdrs, wantHdrs) || !body {
+			t.Fatalf("httpToolRedaction = (%v, %v), want (%v, true)", hdrs, body, wantHdrs)
+		}
+	})
+
+	t.Run("pure param placeholders and empty fields do not trigger redaction", func(t *testing.T) {
+		spec := httpExec{
+			Method:  "POST",
+			URL:     "https://api.example.com/v1",
+			Headers: map[string]string{"X-Public": "{pub}"},
+			Body:    "{payload}",
+		}
+		hdrs, body := httpToolRedaction(spec, map[string]any{"pub": "visible", "payload": `{"ok":true}`})
+		if len(hdrs) != 0 || body {
+			t.Fatalf("httpToolRedaction = (%v, %v), want (nil, false)", hdrs, body)
+		}
+	})
+
+	t.Run("flat JSON object body is not mistaken for a single param placeholder", func(t *testing.T) {
+		spec := httpExec{
+			Method: "POST",
+			URL:    "https://api.example.com/v1",
+			Body:   `{"password":"BODY_SECRET"}`,
+		}
+		hdrs, body := httpToolRedaction(spec, map[string]any{"q": "hi"})
+		if len(hdrs) != 0 || !body {
+			t.Fatalf("httpToolRedaction = (%v, %v), want (nil, true)", hdrs, body)
+		}
+	})
+}
+
+func startCustomToolRecordingProxy(t *testing.T, requireAuth bool) (*Server, *traffic.Traffic) {
+	t.Helper()
+	prevProfile := egress.CurrentProfile()
+	t.Cleanup(func() { egress.SetProfile(prevProfile) })
+	egress.SetProfile(egress.Profile{Name: "off"})
+
+	addr := recordingProxyTestAddr(t)
+	tr, err := traffic.Open(t.TempDir(), addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr.SetRequireAuth(requireAuth)
+	t.Cleanup(func() { _ = tr.Close() })
+	started := make(chan error, 1)
+	go func() { started <- tr.Start() }()
+	waitUntil(t, "custom tool recording proxy", func() bool {
+		select {
+		case err := <-started:
+			t.Fatalf("recording proxy exited: %v", err)
+		default:
+		}
+		conn, err := net.DialTimeout("tcp", addr, 100*time.Millisecond)
+		if err != nil {
+			return false
+		}
+		_ = conn.Close()
+		return true
+	})
+
+	agent.SetSandboxRecordingProxy(tr.ProxyAddr(), tr.PinUpstream)
+	agent.SetRecordingProxyTaskURL(tr.TaskProxyURL)
+	agent.SetRecordingProxyPanelURL(tr.PanelProxyURL)
+	t.Cleanup(func() { agent.SetSandboxRecordingProxy("", nil) })
+
+	return &Server{m: &Manager{traffic: tr, trafficOn: true}}, tr
+}
+
+// TestCustomHTTPToolRecordingProxyRedactsSecrets verifies that custom HTTP
+// tools using use_recording_proxy redact stored secret headers and bodies from
+// recorded exchanges, FTS, scoped traffic tools, and request rewrite traces in
+// both non-sandbox mode (via RecordingProxyPinnedDialContext) and sandbox mode,
+// while delivering real values to the target and recording non-secret requests
+// normally.
+func TestCustomHTTPToolRecordingProxyRedactsSecrets(t *testing.T) {
+	const (
+		secretAuth = "Bearer CUSTOM_TOOL_SECRET_123"
+		secretKey  = "API_KEY_SECRET_456"
+		secretBody = `{"password":"BODY_SECRET_789","q":"hello"}`
+	)
+
+	type observedReq struct {
+		auth  string
+		key   string
+		pub   string
+		added string
+		body  string
+		count int
+	}
+	var (
+		mu   sync.Mutex
+		seen = make(map[string]*observedReq)
+	)
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		rec := seen[r.URL.Path]
+		if rec == nil {
+			rec = &observedReq{}
+			seen[r.URL.Path] = rec
+		}
+		rec.auth = r.Header.Get("Authorization")
+		rec.key = r.Header.Get("X-Api-Key")
+		rec.pub = r.Header.Get("X-Public")
+		rec.added = r.Header.Get("X-Added")
+		rec.body = string(b)
+		rec.count++
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	defer target.Close()
+
+	s, tr := startCustomToolRecordingProxy(t, true)
+	noSandbox(t)
+
+	taskCtx := agent.WithRunInfo(context.Background(), agent.RunInfo{TaskID: 42})
+
+	secretSpecRaw, _ := json.Marshal(httpExec{
+		Method: "POST",
+		URL:    target.URL + "/{path}",
+		Headers: map[string]string{
+			"Authorization": secretAuth,
+			"X-Api-Key":     secretKey,
+			"X-Public":      "{pub}",
+		},
+		Body:              `{"password":"BODY_SECRET_789","q":"{q}"}`,
+		UseRecordingProxy: true,
+	})
+
+	// 1. Non-sandbox secret-bearing request (plain).
+	res, err := s.runHTTPTool(taskCtx, "secret_probe", secretSpecRaw, map[string]any{
+		"path": "secret-plain",
+		"pub":  "visible-public-value",
+		"q":    "hello",
+	}, nil)
+	if err != nil || res.IsError {
+		t.Fatalf("non-sandbox plain secret tool failed: err=%v out=%s", err, res.Flatten())
+	}
+
+	// 2. Non-sandbox secret-bearing request with active request rewrite rules
+	// (modifies both header and body so rewrite trace lines cover both).
+	set := rewrite.Compile([]rewrite.Rule{{
+		ID:      11,
+		Name:    "custom-tool-req-rw",
+		Enabled: true,
+		Phase:   rewrite.PhaseRequest,
+		Actions: []rewrite.Action{
+			{Type: rewrite.ActionSetHeader, Name: "X-Added", Value: "1"},
+			{Type: rewrite.ActionReplaceBody, Regex: `"hello"`, Value: `"rewritten"`},
+		},
+	}}, rewrite.Options{})
+	if len(set.LoadErrors()) != 0 {
+		t.Fatalf("rewrite compile errors: %v", set.LoadErrors())
+	}
+	tr.SetRewriteRules(set)
+	res, err = s.runHTTPTool(taskCtx, "secret_probe", secretSpecRaw, map[string]any{
+		"path": "secret-rewritten",
+		"pub":  "visible-public-value",
+		"q":    "hello",
+	}, nil)
+	tr.SetRewriteRules(nil)
+	if err != nil || res.IsError {
+		t.Fatalf("non-sandbox rewritten secret tool failed: err=%v out=%s", err, res.Flatten())
+	}
+
+	// 3. Non-secret request (only pure caller-supplied {param} header/body)
+	// must record normally without redaction markers.
+	publicSpecRaw, _ := json.Marshal(httpExec{
+		Method: "POST",
+		URL:    target.URL + "/{path}",
+		Headers: map[string]string{
+			"X-Public": "{pub}",
+		},
+		Body:              "{payload}",
+		UseRecordingProxy: true,
+	})
+	res, err = s.runHTTPTool(taskCtx, "public_probe", publicSpecRaw, map[string]any{
+		"path":    "public-plain",
+		"pub":     "visible-nonsecret-header",
+		"payload": `{"public":"visible-nonsecret-body"}`,
+	}, nil)
+	if err != nil || res.IsError {
+		t.Fatalf("non-secret tool failed: err=%v out=%s", err, res.Flatten())
+	}
+
+	// 4. Sandbox-required secret-bearing request through recording proxy hop.
+	sandboxRequired(t)
+	sbCtx := agent.WithSandboxRunInfo(taskCtx, agent.SandboxRunInfo{
+		TaskID:     "42",
+		ScopeCIDRs: []string{"127.0.0.1/32"},
+	})
+	res, err = s.runHTTPTool(sbCtx, "secret_probe", secretSpecRaw, map[string]any{
+		"path": "secret-sandbox",
+		"pub":  "visible-public-value",
+		"q":    "hello",
+	}, nil)
+	if err != nil || res.IsError {
+		t.Fatalf("sandbox secret tool failed: err=%v out=%s", err, res.Flatten())
+	}
+
+	// Verify wire requests delivered unmodified secrets to the target.
+	mu.Lock()
+	for _, tc := range []struct {
+		path      string
+		wantAuth  string
+		wantKey   string
+		wantPub   string
+		wantAdded string
+		wantBody  string
+	}{
+		{"/secret-plain", secretAuth, secretKey, "visible-public-value", "", secretBody},
+		{"/secret-rewritten", secretAuth, secretKey, "visible-public-value", "1", `{"password":"BODY_SECRET_789","q":"rewritten"}`},
+		{"/public-plain", "", "", "visible-nonsecret-header", "", `{"public":"visible-nonsecret-body"}`},
+		{"/secret-sandbox", secretAuth, secretKey, "visible-public-value", "", secretBody},
+	} {
+		rec := seen[tc.path]
+		if rec == nil || rec.count != 1 || rec.auth != tc.wantAuth || rec.key != tc.wantKey || rec.pub != tc.wantPub || rec.added != tc.wantAdded || rec.body != tc.wantBody {
+			t.Fatalf("target %s saw %+v, want count=1 auth=%q key=%q pub=%q added=%q body=%q",
+				tc.path, rec, tc.wantAuth, tc.wantKey, tc.wantPub, tc.wantAdded, tc.wantBody)
+		}
+	}
+	mu.Unlock()
+
+	for _, path := range []string{"/secret-plain", "/secret-rewritten", "/public-plain", "/secret-sandbox"} {
+		waitUntil(t, "recorded "+path, func() bool {
+			var n int
+			return tr.DB().QueryRow(`SELECT count(*) FROM exchanges WHERE url=?`, target.URL+path).Scan(&n) == nil && n == 1
+		})
+	}
+
+	// Verify secret exchanges are redacted in Get() and preserve non-secret headers.
+	secrets := []string{"CUSTOM_TOOL_SECRET_123", "API_KEY_SECRET_456", "BODY_SECRET_789"}
+	for _, path := range []string{"/secret-plain", "/secret-rewritten", "/secret-sandbox"} {
+		var id, taskID string
+		if err := tr.DB().QueryRow(`SELECT id, task_id FROM exchanges WHERE url=?`, target.URL+path).Scan(&id, &taskID); err != nil {
+			t.Fatalf("query exchange %s: %v", path, err)
+		}
+		if taskID != "42" {
+			t.Fatalf("exchange %s task_id = %q, want 42", path, taskID)
+		}
+		reqText, _, err := tr.Get(id)
+		if err != nil {
+			t.Fatalf("Get(%s): %v", id, err)
+		}
+		if !strings.Contains(reqText, traffic.CustomToolRedactedValue) {
+			t.Fatalf("exchange %s missing redaction marker:\n%s", path, reqText)
+		}
+		if !strings.Contains(reqText, "visible-public-value") {
+			t.Fatalf("exchange %s lost non-secret placeholder header:\n%s", path, reqText)
+		}
+		for _, sec := range secrets {
+			if strings.Contains(reqText, sec) {
+				t.Fatalf("exchange %s leaked secret %q in Get():\n%s", path, sec, reqText)
+			}
+		}
+	}
+
+	// Verify non-secret request recorded normally without redaction markers.
+	var pubID string
+	if err := tr.DB().QueryRow(`SELECT id FROM exchanges WHERE url=?`, target.URL+"/public-plain").Scan(&pubID); err != nil {
+		t.Fatalf("query public exchange: %v", err)
+	}
+	pubReqText, _, err := tr.Get(pubID)
+	if err != nil {
+		t.Fatalf("Get(public): %v", err)
+	}
+	if strings.Contains(pubReqText, traffic.CustomToolRedactedValue) {
+		t.Fatalf("non-secret request was unexpectedly redacted:\n%s", pubReqText)
+	}
+	if !strings.Contains(pubReqText, "visible-nonsecret-header") || !strings.Contains(pubReqText, "visible-nonsecret-body") {
+		t.Fatalf("non-secret request lost visible header/body:\n%s", pubReqText)
+	}
+
+	// Verify rewrite traces on /secret-rewritten redacted the body trace line
+	// and leaked zero secret bytes anywhere in exchange_rewrites.
+	var rwID string
+	if err := tr.DB().QueryRow(`SELECT id FROM exchanges WHERE url=?`, target.URL+"/secret-rewritten").Scan(&rwID); err != nil {
+		t.Fatalf("query rewritten exchange: %v", err)
+	}
+	var bodyTraceAfter string
+	if err := tr.DB().QueryRow(`SELECT CAST(after_inline AS TEXT) FROM exchange_rewrites WHERE exchange_id=? AND phase='request' AND field='body' AND outcome='applied'`, rwID).Scan(&bodyTraceAfter); err != nil {
+		t.Fatalf("query body rewrite trace: %v", err)
+	}
+	if bodyTraceAfter != traffic.CustomToolRedactedValue {
+		t.Fatalf("body rewrite trace after_inline = %q, want %q", bodyTraceAfter, traffic.CustomToolRedactedValue)
+	}
+
+	// Verify zero secret bytes in SQLite exchange_bodies and exchange_rewrites.
+	for _, sec := range secrets {
+		var bodyHits, rwHits int
+		if err := tr.DB().QueryRow(`SELECT count(*) FROM exchange_bodies WHERE req_head LIKE ? OR CAST(req_body AS TEXT) LIKE ?`,
+			"%"+sec+"%", "%"+sec+"%").Scan(&bodyHits); err != nil {
+			t.Fatal(err)
+		}
+		if bodyHits != 0 {
+			t.Fatalf("exchange_bodies leaked %q in %d row(s)", sec, bodyHits)
+		}
+		if err := tr.DB().QueryRow(`SELECT count(*) FROM exchange_rewrites WHERE CAST(coalesce(after_inline,'') AS TEXT) LIKE ?`,
+			"%"+sec+"%").Scan(&rwHits); err != nil {
+			t.Fatal(err)
+		}
+		if rwHits != 0 {
+			t.Fatalf("exchange_rewrites leaked %q in %d row(s)", sec, rwHits)
+		}
+	}
+
+	// Verify task-scoped traffic_search and traffic_get cannot see secrets.
+	tools := tr.ScopedTools(func(context.Context) []int64 { return []int64{42} })
+	var getTool actool.CoreTool
+	for _, tl := range tools {
+		if tl.Name() == "traffic_get" {
+			getTool = tl
+			break
+		}
+	}
+	if getTool == nil {
+		t.Fatal("traffic_get tool not found")
+	}
+	got, err := getTool.Call(context.Background(), json.RawMessage(`{"id":"`+rwID+`"}`), nil)
+	if err != nil || got.IsError {
+		t.Fatalf("traffic_get(%s): err=%v out=%s", rwID, err, got.Flatten())
+	}
+	flat := got.Flatten()
+	if !strings.Contains(flat, traffic.CustomToolRedactedValue) {
+		t.Fatalf("traffic_get missing redaction marker:\n%s", flat)
+	}
+	for _, sec := range secrets {
+		if strings.Contains(flat, sec) {
+			t.Fatalf("traffic_get leaked secret %q:\n%s", sec, flat)
+		}
+	}
 }

@@ -20,6 +20,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,6 +35,7 @@ import (
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/notify"
 	"github.com/Autumn-27/artex/sandbox"
+	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -1277,6 +1279,11 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	}
 	runCtx, cancel := context.WithTimeout(ctx, timeoutOr(spec.TimeoutMs, 30000))
 	defer cancel()
+	secretHeaderNames, redactBody := httpToolRedaction(spec, params)
+	hasRedaction := len(secretHeaderNames) > 0 || redactBody
+	if hasRedaction {
+		runCtx = traffic.WithCustomToolRedaction(runCtx, secretHeaderNames, redactBody)
+	}
 	req, err := http.NewRequestWithContext(runCtx, method, rawURL, bodyReader)
 	if err != nil {
 		return actool.Errorf(err.Error()), nil
@@ -1327,6 +1334,13 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 			hop = agent.SandboxProxyHop(toolProxy.url)
 		}
 		tr = sandboxHTTPTransportVia(tr, policyFn, hop, proxyDial)
+	} else if tr != nil && toolProxy.own == "" && toolProxy.caFile != "" && hasRedaction {
+		// Non-sandbox secret-bearing requests through the recording proxy pin
+		// each connection via PinUpstream so traffic.WithCustomToolRedaction
+		// masks stored header/body secrets before persistence without altering
+		// the wire request sent to the target.
+		tr.DisableKeepAlives = true
+		tr.DialContext = agent.RecordingProxyPinnedDialContext(toolProxy.url, tr.DialContext)
 	}
 	if tr != nil {
 		base = tr
@@ -1351,6 +1365,35 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	out := map[string]any{"status": resp.StatusCode, "body": string(respBody)}
 	b, _ := json.Marshal(out)
 	return actool.Text(actool.Capture(tc, string(b))), nil
+}
+
+// isPureParamPlaceholder reports whether raw is a single {name} placeholder
+// resolved directly from params, meaning the entire rendered value comes from
+// the caller's tool arguments rather than from operator-stored text in exec.
+func isPureParamPlaceholder(raw string, params map[string]any) bool {
+	if !isPureTemplatePlaceholder(raw) {
+		return false
+	}
+	_, ok := params[raw[1:len(raw)-1]]
+	return ok
+}
+
+// httpToolRedaction computes the header names and body flag that carry stored
+// operator-configured values (masked by maskToolExec) rather than empty values
+// or pure caller-supplied {param} placeholders, so the recording proxy redacts
+// stored custom-tool secrets before persistence while preserving non-secret
+// headers and caller-provided payloads.
+func httpToolRedaction(spec httpExec, params map[string]any) (secretHeaders []string, redactBody bool) {
+	for k, v := range spec.Headers {
+		name := strings.TrimSpace(k)
+		if name == "" || strings.TrimSpace(v) == "" || isPureParamPlaceholder(v, params) {
+			continue
+		}
+		secretHeaders = append(secretHeaders, name)
+	}
+	sort.Strings(secretHeaders)
+	redactBody = strings.TrimSpace(spec.Body) != "" && !isPureParamPlaceholder(spec.Body, params)
+	return secretHeaders, redactBody
 }
 
 // httpToolHasSecrets reports whether an HTTP tool carries stored values the API

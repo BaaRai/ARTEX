@@ -792,15 +792,15 @@ func (b *KubernetesBackend) neverList() string { return joinPrefixes(b.never) }
 
 // InfrastructureNeverCIDRs returns the runner's hard-deny CIDRs (common
 // never-list plus cluster/API CIDRs and NAT64 forms) for runner health.
-func (b *KubernetesBackend) InfrastructureNeverCIDRs(context.Context) []string {
+func (b *KubernetesBackend) InfrastructureNeverCIDRs(context.Context) ([]string, error) {
 	if len(b.never) == 0 {
-		return nil
+		return nil, nil
 	}
 	out := make([]string, len(b.never))
 	for i, p := range b.never {
 		out[i] = p.String()
 	}
-	return out
+	return out, nil
 }
 
 func (b *KubernetesBackend) proxyPodObj(name string, kt *kubeTask, scopeDomains, scopeCIDRs []string, denyRules []DenyRule) (map[string]any, error) {
