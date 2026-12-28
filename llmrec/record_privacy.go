@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
@@ -16,11 +17,14 @@ import (
 const RecordPrivacyEnv = "ARTEX_LLM_RECORD_PRIVACY"
 
 const (
-	privacyMode          = "structured-credentials"
-	privacyMask          = "[REDACTED:credential]"
-	privacyAmbiguous     = "[WITHHELD:ambiguous JSON object]"
-	privacyUnavailable   = "[WITHHELD:unavailable structured content]"
-	maxEmbeddedJSONDepth = 8
+	privacyMode              = "structured-credentials"
+	privacyMask              = "[REDACTED:credential]"
+	privacyAmbiguous         = "[WITHHELD:ambiguous JSON object]"
+	privacyUnavailable       = "[WITHHELD:unavailable structured content]"
+	privacyKeyCollision      = "[WITHHELD:credential key collision]"
+	privacyIncomplete        = "[WITHHELD:incomplete credential scan]"
+	maxEmbeddedJSONDepth     = 8
+	maxEmbeddedJSONScanDepth = 16
 )
 
 func privacyRecordingEnabled() bool {
@@ -45,6 +49,10 @@ func projectPrivateRecord(rec *db.LLMRecord, capt *Capture) {
 	p.finish(response, replacer, responsePosition)
 	request["recording_privacy"] = privacyMode
 	response["recording_privacy"] = privacyMode
+	if p.incomplete {
+		request["credential_scan_incomplete"] = true
+		response["credential_scan_incomplete"] = true
+	}
 	response["wire_capture"] = capt.privacySummary()
 	rec.RequestBody = marshalPrivateBody(request)
 	rec.ResponseBody = marshalPrivateBody(response)
@@ -68,7 +76,8 @@ func marshalPrivateBody(body map[string]any) string {
 // A per-record set prevents known credentials echoed in other textual blocks
 // of the same call from being retained. It does not span calls or sessions.
 type recordRedactor struct {
-	secrets map[string]struct{}
+	secrets    map[string]struct{}
+	incomplete bool
 }
 
 // encodedObject keeps a JSON-encoded string in its original string-valued
@@ -87,7 +96,8 @@ func credentialRecordField(key string) (secret, header bool) {
 		"apikey", "apitoken", "token", "accesstoken", "refreshtoken", "authtoken", "sessiontoken",
 		"secretaccesskey":
 		return true, false
-	case "authorization", "proxyauthorization", "cookie", "setcookie":
+	case "authorization", "proxyauthorization", "cookie", "setcookie",
+		"xapikey", "xauthtoken", "xaccesstoken", "xsessiontoken":
 		return false, true
 	}
 	return false, false
@@ -111,6 +121,7 @@ func (p *recordRedactor) decodeBody(raw string) map[string]any {
 	if out, ok := value.(map[string]any); err == nil && ok {
 		return out
 	}
+	p.incomplete = true
 	return map[string]any{"content": privacyUnavailable}
 }
 
@@ -140,6 +151,11 @@ func (p *recordRedactor) read(d *json.Decoder, sensitive bool, embeddedDepth int
 		case '{':
 			obj := make(map[string]any)
 			duplicate := false
+			credentialHeader := false
+			var headerValues []struct {
+				key   string
+				value any
+			}
 			for d.More() {
 				keyToken, err := d.Token()
 				if err != nil {
@@ -159,6 +175,19 @@ func (p *recordRedactor) read(d *json.Decoder, sensitive bool, embeddedDepth int
 				} else if header {
 					value = p.redactHeader(value)
 				}
+				// HTTP tool data also represents headers as name/value pairs.
+				// Inspect every occurrence before discarding ambiguous objects.
+				if strings.EqualFold(key, "name") {
+					if name, ok := value.(string); ok {
+						secret, header := credentialRecordField(name)
+						credentialHeader = credentialHeader || secret || header
+					}
+				} else if strings.EqualFold(key, "value") {
+					headerValues = append(headerValues, struct {
+						key   string
+						value any
+					}{key, value})
+				}
 				if _, exists := obj[key]; exists {
 					duplicate = true
 				}
@@ -166,6 +195,11 @@ func (p *recordRedactor) read(d *json.Decoder, sensitive bool, embeddedDepth int
 			}
 			if _, err := d.Token(); err != nil {
 				return nil, err
+			}
+			if credentialHeader {
+				for _, field := range headerValues {
+					obj[field.key] = p.redactHeader(field.value)
+				}
 			}
 			if duplicate {
 				return privacyAmbiguous, nil
@@ -192,11 +226,18 @@ func (p *recordRedactor) read(d *json.Decoder, sensitive bool, embeddedDepth int
 		prefix, body, suffix := structuredTextFrame(v)
 		trimmed := strings.TrimSpace(body)
 		if (strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[")) && json.Valid([]byte(trimmed)) {
-			if embeddedDepth >= maxEmbeddedJSONDepth {
-				return privacyUnavailable, nil
+			// The rendering limit is lower than the discovery limit so values
+			// omitted from deep structures can still be masked elsewhere.
+			if embeddedDepth >= maxEmbeddedJSONScanDepth {
+				p.incomplete = true
+				return privacyIncomplete, nil
 			}
 			value, err := p.decode(trimmed, sensitive, embeddedDepth+1)
 			if err != nil {
+				p.incomplete = true
+				return privacyIncomplete, nil
+			}
+			if embeddedDepth >= maxEmbeddedJSONDepth {
 				return privacyUnavailable, nil
 			}
 			return encodedObject{value: value, original: v, prefix: prefix, suffix: suffix}, nil
@@ -231,11 +272,22 @@ func (p *recordRedactor) redactHeader(value any) any {
 // Longest-first matching handles overlapping credentials. Very short values
 // are masked only on an exact string match, to avoid destroying ordinary text.
 func (p *recordRedactor) replacer() *strings.Replacer {
-	keys := make([]string, 0, len(p.secrets))
+	spellings := make(map[string]struct{})
 	for secret := range p.secrets {
-		if len(secret) >= 4 {
-			keys = append(keys, secret)
+		if len(secret) < 4 {
+			continue
 		}
+		spellings[secret] = struct{}{}
+		// Model text can repeat a decoded value using JSON or quoted escaping.
+		if encoded, err := json.Marshal(secret); err == nil {
+			spellings[string(encoded[1:len(encoded)-1])] = struct{}{}
+		}
+		quoted := strconv.Quote(secret)
+		spellings[quoted[1:len(quoted)-1]] = struct{}{}
+	}
+	keys := make([]string, 0, len(spellings))
+	for spelling := range spellings {
+		keys = append(keys, spelling)
 	}
 	sort.Slice(keys, func(i, j int) bool {
 		if len(keys[i]) != len(keys[j]) {
@@ -299,13 +351,47 @@ func recordIdentityField(position recordPosition, key string) bool {
 	return false
 }
 
+func (p *recordRedactor) maskText(text string, replacer *strings.Replacer) string {
+	switch text {
+	case privacyMask, privacyAmbiguous, privacyUnavailable, privacyKeyCollision, privacyIncomplete:
+		return text
+	}
+	if _, exists := p.secrets[text]; exists {
+		return privacyMask
+	}
+	if p.incomplete {
+		return privacyIncomplete
+	}
+	return replacer.Replace(text)
+}
+
 func (p *recordRedactor) finish(value any, replacer *strings.Replacer, position recordPosition) any {
 	switch v := value.(type) {
 	case map[string]any:
+		if position == genericPosition {
+			// Generic payload keys are content too. If the scan ran out of
+			// bounds their safety is unknown; leave an explicit marker.
+			if p.incomplete {
+				return privacyIncomplete
+			}
+			projected := make(map[string]any, len(v))
+			for key, entry := range v {
+				key = p.maskText(key, replacer)
+				if _, exists := projected[key]; exists {
+					return privacyKeyCollision
+				}
+				projected[key] = p.finish(entry, replacer, genericPosition)
+			}
+			return projected
+		}
 		for key, entry := range v {
 			// Only code-owned identity fields of the normalized messages keep
 			// their exact strings. The same key inside a tool payload does not.
 			if _, ok := entry.(string); ok && recordIdentityField(position, key) {
+				continue
+			}
+			// These values are generated numeric statistics, not message text.
+			if position == responsePosition && key == "usage" || position == requestPosition && (key == "max_tokens" || key == "temperature") {
 				continue
 			}
 			next := genericPosition
@@ -321,11 +407,17 @@ func (p *recordRedactor) finish(value any, replacer *strings.Replacer, position 
 		}
 		return v
 	case []any:
+		if p.incomplete && position == genericPosition {
+			return privacyIncomplete
+		}
 		for i, entry := range v {
 			v[i] = p.finish(entry, replacer, position)
 		}
 		return v
 	case encodedObject:
+		if p.incomplete {
+			return privacyIncomplete
+		}
 		raw, err := json.Marshal(p.finish(v.value, replacer, genericPosition))
 		if err != nil {
 			return privacyUnavailable
@@ -335,14 +427,11 @@ func (p *recordRedactor) finish(value any, replacer *strings.Replacer, position 
 		if position == toolNamesPosition {
 			return v
 		}
-		switch v {
-		case privacyMask, privacyAmbiguous, privacyUnavailable:
-			return v
+		return p.maskText(v, replacer)
+	default:
+		if p.incomplete && position == genericPosition {
+			return privacyIncomplete
 		}
-		if _, exists := p.secrets[v]; exists {
-			return privacyMask
-		}
-		return replacer.Replace(v)
 	}
 	return value
 }

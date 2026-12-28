@@ -97,6 +97,134 @@ func TestPrivateRecordProjectionPreservesIdentityAndMasksCredentialEchoes(t *tes
 	}
 }
 
+func TestPrivateRecordProjectionMasksHeaderRepresentations(t *testing.T) {
+	headers := map[string]any{
+		"X-Api-Key":       "fixture-header-api-secret",
+		"X-Auth-Token":    "fixture-header-auth-secret",
+		"X-Access-Token":  "fixture-header-access-secret",
+		"X-Session-Token": "fixture-header-session-secret",
+	}
+	const pairSecret = "fixture-header-pair-secret"
+	const duplicateSecret = "fixture-ambiguous-pair-secret"
+	input := map[string]any{
+		"header_map": headers,
+		"headers": []any{
+			map[string]any{"value": "Bearer " + pairSecret, "name": "Authorization"},
+			json.RawMessage(`{"name":"X-Api-Key","value":"` + duplicateSecret + `","name":"other"}`),
+		},
+	}
+	request, err := json.Marshal(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var echoes []string
+	for _, header := range headers {
+		echoes = append(echoes, header.(string))
+	}
+	echoes = append(echoes, pairSecret, duplicateSecret)
+	response, err := json.Marshal(map[string]any{"text": strings.Join(echoes, " ")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := db.LLMRecord{RequestBody: string(request), ResponseBody: string(response)}
+	projectPrivateRecord(&record, nil)
+	for _, secret := range echoes {
+		if strings.Contains(record.RequestBody, secret) || strings.Contains(record.ResponseBody, secret) {
+			t.Fatal("header fixture reached a private record")
+		}
+	}
+	if !strings.Contains(record.RequestBody, `"name":"Authorization"`) || !strings.Contains(record.RequestBody, privacyAmbiguous) {
+		t.Fatal("header identity or ambiguous-object marker was lost")
+	}
+}
+
+func TestPrivateRecordProjectionMasksQuotedEchoAndKeys(t *testing.T) {
+	const secret = `fixture-password-\-"value"`
+	input := map[string]any{
+		"password":  secret,
+		"lookup":    map[string]any{secret: "public value"},
+		"collision": map[string]any{secret: "first", privacyMask: "second"},
+	}
+	request, err := json.Marshal(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	quoted, err := json.Marshal(secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := json.Marshal(map[string]any{"text": "plain " + secret + " quoted " + string(quoted)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := db.LLMRecord{RequestBody: string(request), ResponseBody: string(response)}
+	projectPrivateRecord(&record, nil)
+	var requestCopy, responseCopy map[string]any
+	if err := json.Unmarshal([]byte(record.RequestBody), &requestCopy); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(record.ResponseBody), &responseCopy); err != nil {
+		t.Fatal(err)
+	}
+	lookup, ok := requestCopy["lookup"].(map[string]any)
+	if !ok || lookup[privacyMask] != "public value" || requestCopy["collision"] != privacyKeyCollision {
+		t.Fatal("known credential keys were not safely projected")
+	}
+	if text, ok := responseCopy["text"].(string); !ok || strings.Contains(text, secret) || strings.Contains(text, string(quoted[1:len(quoted)-1])) || strings.Count(text, privacyMask) != 2 {
+		t.Fatal("plain or JSON-quoted credential echo was retained")
+	}
+}
+
+func TestPrivateRecordProjectionDeepStructuredScan(t *testing.T) {
+	const secret = "fixture-deep-structured-secret"
+	for _, tc := range []struct {
+		name       string
+		depth      int
+		incomplete bool
+	}{
+		{"beyond rendering limit", maxEmbeddedJSONDepth + 1, false},
+		{"beyond discovery limit", maxEmbeddedJSONScanDepth + 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			nested := `{"token":"` + secret + `"}`
+			for i := 0; i < tc.depth; i++ {
+				raw, err := json.Marshal(map[string]string{"nested": nested})
+				if err != nil {
+					t.Fatal(err)
+				}
+				nested = string(raw)
+			}
+			request, err := json.Marshal(map[string]any{
+				"messages":   []map[string]any{{"role": "assistant", "content": []map[string]any{{"type": "tool_use", "id": "deep-fixture-call", "name": "fixture_tool", "input": nested}}}},
+				"max_tokens": 100,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			response, err := json.Marshal(map[string]any{"text": "echo " + secret, "stop_reason": "end_turn", "usage": map[string]int{"output_tokens": 7}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			record := db.LLMRecord{RequestBody: string(request), ResponseBody: string(response), Status: "ok", OutputTokens: 7}
+			projectPrivateRecord(&record, nil)
+			if strings.Contains(record.RequestBody, secret) || strings.Contains(record.ResponseBody, secret) {
+				t.Fatal("a credential beyond the rendering boundary reached the record")
+			}
+			for _, want := range []string{"deep-fixture-call", "fixture_tool", `"role":"assistant"`, `"max_tokens":100`} {
+				if !strings.Contains(record.RequestBody, want) {
+					t.Fatalf("missing normalized identity or option %q", want)
+				}
+			}
+			if !strings.Contains(record.ResponseBody, `"stop_reason":"end_turn"`) || !strings.Contains(record.ResponseBody, `"output_tokens":7`) || !strings.Contains(record.ResponseBody, `"wire_capture"`) || record.Status != "ok" || record.OutputTokens != 7 {
+				t.Fatal("call metadata did not survive privacy projection")
+			}
+			if strings.Contains(record.ResponseBody, `"credential_scan_incomplete":true`) != tc.incomplete {
+				t.Fatal("incomplete-scan marker did not match the discovery limit")
+			}
+		})
+	}
+}
+
 func TestPrivateRecordProjectionWithoutRecognizedSecrets(t *testing.T) {
 	record := db.LLMRecord{RequestBody: `{"messages":[{"role":"user","content":[{"type":"text","text":"ordinary text"}]}],"max_tokens":500}`, ResponseBody: `{"text":"ordinary reply","stop_reason":"end_turn"}`}
 	projectPrivateRecord(&record, nil)

@@ -18,9 +18,12 @@ For context telemetry details, see [LLM context size telemetry](context-telemetr
 
 ### Recording privacy mode
 
-Set `ARTEX_LLM_RECORD_PRIVACY=1` in the ARTEX server environment (or `.env`
-for the supplied Compose deployment) and restart the server to enable this
-optional mode. It applies to newly started calls when **Recording** is on;
+Set `ARTEX_LLM_RECORD_PRIVACY=1` in the ARTEX server environment and restart
+that server. For a supplied Compose deployment, set the option in `.env` and
+run `docker compose up -d artex` with the same Compose file arguments used for
+the deployment. Compose recreates the service when its configuration changes;
+`docker compose restart` retains the previous container environment.
+The mode applies to newly started calls when **Recording** is on;
 the existing recording toggle remains off by default.
 
 - The normalized request and response retain message and tool identities,
@@ -28,6 +31,10 @@ the existing recording toggle remains off by default.
   are masked, including JSON-encoded objects inside message text. Known
   credentials from the same record are also masked in textual echoes; short
   values are matched only when an entire text value equals the credential.
+  Recognized header aliases, header name/value pairs, JSON-escaped echoes and
+  generic payload keys are covered. If credential discovery cannot complete
+  within its bounds, potentially sensitive content is withheld with an explicit
+  marker while the known message/tool identities and usage are retained.
 - Raw provider request/response bodies and provider error details are omitted
   in this mode. Fragmented streaming content and opaque error bodies cannot be
   reliably scrubbed. The response retains captured HTTP attempt status codes,
