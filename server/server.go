@@ -5316,6 +5316,8 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.TriageMinConfidence != nil {
 		s.applyTriageThreshold()
+	}
+	if req.InterceptRiskThreshold != nil {
 		s.applyInterceptRiskThreshold()
 	}
 	if req.ConcurrencyEnabled != nil || req.ConcurrencyLimit != nil {
