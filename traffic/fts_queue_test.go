@@ -280,7 +280,6 @@ func TestFTSBatchKeepsGoodEntries(t *testing.T) {
 // queue is, and Close does not wait for the rest of it. The next start indexes
 // what is left, each entry once.
 func TestRecordingGoesOnWhileQueueDrains(t *testing.T) {
-	t.Parallel()
 	dir := t.TempDir()
 	tr, err := Open(dir, "127.0.0.1:0")
 	if err != nil {

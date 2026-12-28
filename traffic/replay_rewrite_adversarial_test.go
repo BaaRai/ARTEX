@@ -121,7 +121,6 @@ func TestAdversarialReplayNonceRegistrySingleUse(t *testing.T) {
 // A caller-supplied nonce header is dropped in both modes and never wins over
 // the real nonce: default still bypasses, apply_rules still applies.
 func TestAdversarialReplayForgedNonceHeaderCannotSteerReplay(t *testing.T) {
-	t.Parallel()
 	var mu sync.Mutex
 	var seen []string
 	var rule string
@@ -187,7 +186,6 @@ func TestAdversarialReplayForgedNonceHeaderCannotSteerReplay(t *testing.T) {
 // time must not share state, and a normal request after a bypass must still be
 // rewritten.
 func TestAdversarialReplayConcurrentBypassAndApply(t *testing.T) {
-	t.Parallel()
 	var mu sync.Mutex
 	seen := map[string]string{}
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -310,7 +308,6 @@ func TestAdversarialReplayBypassCoversSSE(t *testing.T) {
 
 // A cancelled replay leaves no live nonce and no permanent bypass marker.
 func TestAdversarialReplayCancelCleansUp(t *testing.T) {
-	t.Parallel()
 	block := make(chan struct{})
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		<-block

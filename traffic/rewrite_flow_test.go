@@ -813,6 +813,8 @@ func TestSnapshotReservationDebounced(t *testing.T) {
 func TestRewriteOriginalUnavailable(t *testing.T) {
 	t.Parallel()
 	arrived, release := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	releaseTarget := func() { releaseOnce.Do(func() { close(release) }) }
 	var got received
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got.add(r.URL.Path + " X-Rule=" + r.Header.Get("X-Rule"))
@@ -823,14 +825,16 @@ func TestRewriteOriginalUnavailable(t *testing.T) {
 		io.WriteString(w, "ok")
 	}))
 	t.Cleanup(target.Close)
+	t.Cleanup(releaseTarget)
 	tr, _, _ := startProxy(t)
 	clk := newFakeClock()
 	tr.snaps.limits(1, maxSnapBytes, maxSnapTombs, clk.now)
 	tr.SetRewriteRules(rules(t, nil, nil, rewrite.Rule{ID: 1, Phase: rewrite.PhaseRequest, Actions: []rewrite.Action{{Type: rewrite.ActionSetHeader, Name: "X-Rule", Value: "v"}}}))
 
-	slowDone := make(chan string)
+	slowClient := proxyClient(t, tr, tr.PanelProxyURL())
+	slowDone := make(chan string, 1)
 	go func() {
-		resp, err := proxyClient(t, tr, tr.PanelProxyURL()).Get(target.URL + "/slow?a=1")
+		resp, err := slowClient.Get(target.URL + "/slow?a=1")
 		if err != nil {
 			slowDone <- err.Error()
 			return
@@ -839,12 +843,18 @@ func TestRewriteOriginalUnavailable(t *testing.T) {
 		resp.Body.Close()
 		slowDone <- string(b)
 	}()
-	<-arrived
+	select {
+	case <-arrived:
+	case msg := <-slowDone:
+		t.Fatalf("slow request finished before reaching target: %s", msg)
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for slow request to arrive")
+	}
 	clk.add(snapTTL + time.Minute)
 	if _, body := sendThrough(t, tr, tr.PanelProxyURL(), "GET", target.URL+"/fast", "", nil); string(body) != "ok" {
 		t.Fatalf("fast body %q", body)
 	}
-	close(release)
+	releaseTarget()
 	if b := <-slowDone; b != "ok" {
 		t.Fatalf("slow: %s", b)
 	}
