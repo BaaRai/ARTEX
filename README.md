@@ -735,6 +735,23 @@ catalog (`GET /v1/models`) and pick a model; models the provider adds later appe
 next refresh. For example, a gateway at `https://api.example.com/v1` uses an API key from its
 console.
 
+For a copyable third-party example, XLLM (`https://xllm.app/v1`) serves an OpenAI-compatible
+API with standard Bearer authentication. In **System → LLM**, create a profile with format
+**OpenAI**, Base URL `https://xllm.app/v1`, and its API key, then refresh the model catalog
+and pick a model the gateway exposes. Or configure it from the environment:
+
+```bash
+export ARTEX_LLM_PROVIDER=openai
+export ARTEX_LLM_BASE_URL=https://xllm.app/v1
+export ARTEX_LLM_MODEL="<model-id-from-the-catalog>"
+export OPENAI_API_KEY="<your-xllm-api-key>"
+```
+
+Substitute any other OpenAI-compatible gateway's `/v1` base URL, key, and model id; the
+same steps apply. This example is not an endorsement, and the provider's data-retention
+policy is its own — check it before sending task data. See [LLM data retention](docs/llm-data-retention.md)
+for what ARTEX stores locally.
+
 **Bedrock gateway**: select **Bedrock gateway** in System → LLM for a gateway that
 exposes the Bedrock `InvokeModel` and `InvokeModelWithResponseStream` paths and accepts
 bearer-token authentication. Enter the gateway's base URL (for example,
