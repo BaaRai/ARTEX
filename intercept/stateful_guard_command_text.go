@@ -569,10 +569,10 @@ func makeAssignment(text string) (value string, shell, ok bool) {
 		c := text[i]
 		isLetter := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
 		isDigit := c >= '0' && c <= '9'
-		// GNU Make permits digit-led variable names, so 1!=...
-		// runs its value as shell text. A leading dash or dot
-		// stays an option or a target, not an assignment.
-		if i == 0 && !isLetter && !isDigit {
+		// GNU Make permits digit-led, dot-led and dash-led
+		// variable names, so 1!=..., .x!=... and, in --eval
+		// text, -x!=... all run their value as shell text.
+		if i == 0 && !isLetter && !isDigit && c != '.' && c != '-' {
 			return "", false, false
 		}
 		if !isLetter && !isDigit && c != '-' && c != '.' {

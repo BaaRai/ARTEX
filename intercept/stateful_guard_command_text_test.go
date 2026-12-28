@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestClassifyHTTPActionCommandTextMutations pins the mutation lease for the
@@ -150,6 +151,32 @@ func TestClassifyHTTPActionCommandTextMutations(t *testing.T) {
 		{name: "echo_pipe_cat_stays_read", command: `echo https://target.lab.local/api | cat`, wantMut: false, wantHosts: noHosts},
 		{name: "echo_pipe_xargs_curl_get", command: `echo https://target.lab.local/api | xargs curl -s`, wantMut: false, wantHosts: target},
 		{name: "make_file_apostrophe_find_exec_child", command: `find . -exec make -f "O'Brien.mk" 'X:=$(shell curl -X POST https://target.lab.local/api)' all \;`, wantMut: true, wantHosts: target},
+
+		// Third review round: a quoted shell payload in a find child
+		// rejoins before the gdb inferior is classified, request text
+		// on stdin or in a redirected file keeps its destination when
+		// a converted or direct HTTP invocation consumes it, and
+		// unused printed text stays excluded either way.
+		{name: "gdb_args_shell_quoted_find_exec_child", command: `find . -exec gdb --args sh -c 'curl -X POST https://target.lab.local/api' \;`, wantMut: true, wantHosts: target},
+		{name: "gdb_args_shell_combined_flags_find_exec_child", command: `find . -exec gdb --args sh -ec 'curl -X POST https://target.lab.local/api' \;`, wantMut: true, wantHosts: target},
+		{name: "gdb_args_shell_command_eq_find_exec_child", command: `find . -exec gdb --args sh --command='curl -X POST https://target.lab.local/api' \;`, wantMut: true, wantHosts: target},
+		{name: "gdb_args_shell_positional_find_exec_child", command: `find . -exec gdb --args sh -c 'curl -X POST "$1"' sh https://target.lab.local/api \;`, wantMut: true, wantHosts: target},
+		{name: "gdb_args_shell_printed_find_exec_child_stays_read", command: `find . -exec gdb --args sh -c 'echo curl -X POST https://target.lab.local/api' \;`, wantMut: false, wantHosts: noHosts},
+		{name: "ssh_curl_config_stdin_heredoc_post", command: "ssh user@192.0.2.1 curl -X POST -K - <<'EOF'\nurl = \"https://target.lab.local/api\"\nEOF", wantMut: true, wantHosts: target},
+		{name: "ssh_quoted_curl_config_stdin_heredoc_post", command: "ssh user@192.0.2.1 'curl -X POST --config=-' <<'EOF'\nurl = \"https://target.lab.local/api\"\nEOF", wantMut: true, wantHosts: target},
+		{name: "ssh_wget_input_stdin_heredoc_post", command: "ssh user@192.0.2.1 'wget --post-data=x -i -' <<'EOF'\nhttps://target.lab.local/api\nEOF", wantMut: true, wantHosts: target},
+		{name: "ssh_unused_heredoc_stays_excluded", command: "ssh user@192.0.2.1 'curl -X POST https://target.lab.local/api' <<'EOF'\nurl = \"https://printed.lab.local/api\"\nEOF", wantMut: true, wantHosts: target},
+		{name: "ssh_heredoc_to_cat_stays_read", command: "ssh user@192.0.2.1 cat <<'EOF'\nurl = \"https://target.lab.local/api\"\nEOF", wantMut: false, wantHosts: noHosts},
+		{name: "echo_config_file_curl_post", command: `echo 'url = "https://target.lab.local/api"' > req.cfg; curl -X POST -K req.cfg`, wantMut: true, wantHosts: target},
+		{name: "printf_append_config_file_curl_post", command: `printf 'url = "https://target.lab.local/api"\n' >> ./req.cfg; curl -X POST --config=req.cfg`, wantMut: true, wantHosts: target},
+		{name: "echo_input_file_wget_get", command: `echo https://target.lab.local/api > urls.txt; wget -i urls.txt`, wantMut: false, wantHosts: target},
+		{name: "echo_config_file_overwritten_keeps_last", command: `echo 'url = "https://printed.lab.local/api"' > req.cfg; echo 'url = "https://target.lab.local/api"' > req.cfg; curl -X POST -K req.cfg`, wantMut: true, wantHosts: target},
+		{name: "echo_config_file_unused_stays_read", command: `echo 'url = "https://target.lab.local/api"' > req.cfg; cat req.cfg`, wantMut: false, wantHosts: noHosts},
+		{name: "echo_config_file_output_target_stays_excluded", command: `echo 'url = "https://printed.lab.local/api"' > req.cfg; curl -X POST -o req.cfg https://target.lab.local/api`, wantMut: true, wantHosts: target},
+		{name: "echo_config_file_after_consumer_stays_excluded", command: `curl -X POST -K req.cfg; echo 'url = "https://target.lab.local/api"' > req.cfg`, wantMut: true, wantHosts: noHosts},
+		{name: "make_eval_dot_led_bang_post", command: `make --eval='.x!=curl -X POST https://target.lab.local/api' all`, wantMut: true, wantHosts: target},
+		{name: "make_dot_led_bang_post", command: `make '.x!=curl -X POST https://target.lab.local/api' all`, wantMut: true, wantHosts: target},
+		{name: "make_eval_dot_led_shell_post", command: `make --eval='.x:=$(shell curl -X POST https://target.lab.local/api)' all`, wantMut: true, wantHosts: target},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -218,5 +245,29 @@ func TestScriptLiteralConvertedCommandTextMutates(t *testing.T) {
 		if !scriptPayloadMatchesMutatingHTTP("python3", payload, 0) {
 			t.Fatalf("scriptPayloadMatchesMutatingHTTP(python3, %q) = false, want true", payload)
 		}
+	}
+}
+
+// TestClassifyShellCommandLongPipelineStaysFast pins the pipeline consumer
+// scan to one pass over the stages: repeating the suffix search for every
+// nested pipeline prefix made a few hundred cat stages take seconds, which
+// stalls the guard on a command that prints nothing at all. The bound is
+// far above the linear scan and far below the cubic one.
+func TestClassifyShellCommandLongPipelineStaysFast(t *testing.T) {
+	cmd := "echo hi" + strings.Repeat(" | cat", 512)
+	start := time.Now()
+	hosts, mutating, _, ok, _, _ := classifyShellCommand(cmd, 0)
+	if !ok || mutating || len(hosts) != 0 {
+		t.Fatalf("classifyShellCommand(long pipeline) = hosts %v, mutating %v, ok %v; want no hosts, read-only, ok", hosts, mutating, ok)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("classifyShellCommand(long pipeline) took %v, want under 5s", elapsed)
+	}
+	// The printed host still reaches a consumer at the end of a long
+	// pipeline.
+	cmd = "echo https://target.lab.local/api" + strings.Repeat(" | cat", 64) + " | xargs curl -X POST"
+	hosts, mutating, _, ok, _, _ = classifyShellCommand(cmd, 0)
+	if !ok || !mutating || len(hosts) != 1 || hosts[0] != "target.lab.local" {
+		t.Fatalf("classifyShellCommand(long pipeline to curl) = hosts %v, mutating %v, ok %v; want [target.lab.local], mutating, ok", hosts, mutating, ok)
 	}
 }

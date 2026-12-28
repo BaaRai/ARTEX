@@ -4080,12 +4080,21 @@ func extractShellDashCParts(prog string, args []callWord) (string, int, bool) {
 		}
 		if tok == "-c" || tok == "--command" {
 			if i+1 < len(args) && args[i+1].Literal {
-				return args[i+1].Value, i + 1, true
+				// In a find or parallel child the quoted
+				// payload arrives split over raw words:
+				// rejoin it, or only its first fragment
+				// is classified and the request is missed.
+				// The index returned is the last payload
+				// word, so fragments are not read as the
+				// positional arguments after it.
+				payload, next := quotedWordText(args, i+1)
+				return payload, next - 1, true
 			}
 			return "", -1, false
 		}
-		if val, ok := strings.CutPrefix(tok, "--command="); ok {
-			return val, i, true
+		if _, ok := strings.CutPrefix(tok, "--command="); ok {
+			payload, next := attachedOptionText(args, i, len("--command="))
+			return payload, next - 1, true
 		}
 		if tok == "-o" || tok == "-O" {
 			i++
@@ -4094,7 +4103,8 @@ func extractShellDashCParts(prog string, args []callWord) (string, int, bool) {
 		// Combined short flags like -ec or -lc.
 		if !strings.HasPrefix(tok, "--") && strings.ContainsRune(tok[1:], 'c') {
 			if i+1 < len(args) && args[i+1].Literal {
-				return args[i+1].Value, i + 1, true
+				payload, next := quotedWordText(args, i+1)
+				return payload, next - 1, true
 			}
 			return "", -1, false
 		}
@@ -4482,6 +4492,124 @@ func androidRemoteReadings(words []callWord) (out []wrappedCommand, incomplete b
 // skippedOnlyVars and otherUseVars report how the command reads
 // variables, for a caller whose assignment feeds a nested sh -c or
 // eval payload.
+
+// printedFileKey normalises a literal file name for matching a
+// printed request file with the invocation that consumes it.
+func printedFileKey(name string) string {
+	name = strings.Trim(name, "'\"")
+	for strings.HasPrefix(name, "./") {
+		name = name[2:]
+	}
+	return name
+}
+
+// redirectLiteralFile returns the literal file a redirect names, or
+// "" when the target is built at run time.
+func redirectLiteralFile(r *syntax.Redirect) string {
+	if r == nil || r.Word == nil {
+		return ""
+	}
+	w := callWordOf(r.Word)
+	if !w.Literal {
+		return ""
+	}
+	return printedFileKey(w.Value)
+}
+
+// consumedRequestInputs scans command text for the inputs an HTTP
+// invocation reads its request from: config, input, post and upload
+// files, body and form files spelled @file, and stdin spelled - or
+// @-. It returns the literal files consumed and whether stdin is
+// consumed. An output target (-o file) is not an input, and neither
+// is a file name passed to a program that sends no request: the
+// caller only asks for a statement that can send one. The -i, -r
+// and -w spellings are client-specific (wget input, sqlmap request,
+// ffuf wordlist), so they count only beside that client.
+func consumedRequestInputs(text string) (files []string, stdin bool) {
+	fields := wrapperWords(text)
+	toks := make([]string, 0, len(fields))
+	hasWget, hasSqlmap, hasFfuf := false, false, false
+	for _, f := range fields {
+		tok := strings.Trim(f.Value, "'\"")
+		toks = append(toks, tok)
+		switch strings.ToLower(wrapperProgramBase(tok)) {
+		case "wget", "wget2":
+			hasWget = true
+		case "sqlmap", "sqlmap.py":
+			hasSqlmap = true
+		case "ffuf":
+			hasFfuf = true
+		}
+	}
+	add := func(v string) {
+		v = strings.Trim(v, "'\"")
+		if v == "-" || v == "@-" {
+			stdin = true
+			return
+		}
+		if strings.HasPrefix(v, "@") {
+			v = v[1:]
+		}
+		if v != "" {
+			files = append(files, printedFileKey(v))
+		}
+	}
+	valueOpts := map[string]bool{
+		"-K": true, "--config": true, "-T": true, "--upload-file": true,
+		"--input-file": true, "--post-file": true,
+		"-d": true, "--data": true, "--data-binary": true,
+		"--data-raw": true, "--data-urlencode": true, "--data-ascii": true,
+		"-F": true, "--form": true, "--json": true,
+	}
+	if hasWget {
+		valueOpts["-i"] = true
+	}
+	if hasSqlmap {
+		valueOpts["-r"] = true
+	}
+	if hasFfuf {
+		valueOpts["-w"] = true
+	}
+	for i := 0; i < len(toks); i++ {
+		tok := toks[i]
+		if name, val, found := strings.Cut(tok, "="); found && valueOpts[name] {
+			add(val)
+			continue
+		}
+		if valueOpts[tok] {
+			if i+1 < len(toks) {
+				add(toks[i+1])
+				i++
+			}
+			continue
+		}
+		// Attached short values: -Kreq.cfg, -d@req.cfg.
+		if len(tok) > 2 && tok[0] == '-' && tok[1] != '-' && valueOpts[tok[:2]] {
+			add(tok[2:])
+		}
+	}
+	return files, stdin
+}
+
+// statementCanSendHTTP reports whether a statement's readings include
+// a program that can send a request or run a command that does, so
+// request inputs it names are consumed rather than merely mentioned.
+func statementCanSendHTTP(prog string, readings []wrappedCommand) bool {
+	for _, r := range readings {
+		p := strings.ToLower(wrapperProgramBase(r.prog))
+		if httpClientProgs[p] || isShellWrapper(p) || isScriptInterpreter(p) ||
+			r.commandText || r.text != "" {
+			return true
+		}
+		switch p {
+		case "find", "parallel", "xargs", "tmux", "bwrap", "adb":
+			return true
+		}
+	}
+	p := strings.ToLower(wrapperProgramBase(prog))
+	return httpClientProgs[p] || isShellWrapper(p) || isScriptInterpreter(p)
+}
+
 func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool, skippedNonHTTP bool, ok bool, incomplete bool, skippedOnlyVars, otherUseVars map[string]bool) {
 	hosts, mutating, skippedNonHTTP, ok, incomplete, skippedOnlyVars, otherUseVars, _ = classifyShellCommandWithBudget(cmd, depth, newRunnerExpansionBudget())
 	return
@@ -4497,6 +4625,13 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 	}
 
 	var extraHosts []string
+	// printedFiles holds the hosts in request text an echo or
+	// printf statement wrote to a literal file, keyed by file.
+	// The hosts count only when a later HTTP invocation consumes
+	// that file as request input: an unused output file, and a
+	// file merely passed to a program that sends nothing, name
+	// no host and record no baseline.
+	printedFiles := map[string][]string{}
 	// segments holds the rendered text of each statement that was not
 	// skipped, split per assignment where a statement only assigns.
 	// uses records every variable read, so an assignment whose value
@@ -4543,7 +4678,12 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 	// mutated host only in the printed text. Standalone printed text,
 	// and printed text piped to a non-HTTP consumer, names no host.
 	printedFeedsHTTP := map[*syntax.Stmt]bool{}
+	consumesCache := map[*syntax.Stmt]bool{}
 	stageConsumesPrinted := func(stmt *syntax.Stmt) bool {
+		if cached, ok := consumesCache[stmt]; ok {
+			return cached
+		}
+
 		consumes := false
 		syntax.Walk(stmt, func(n syntax.Node) bool {
 			call, ok := n.(*syntax.CallExpr)
@@ -4566,30 +4706,40 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 			}
 			return true
 		})
+		consumesCache[stmt] = consumes
 		return consumes
 	}
-	var pipelineStages func(stmt *syntax.Stmt, stages *[]*syntax.Stmt)
-	pipelineStages = func(stmt *syntax.Stmt, stages *[]*syntax.Stmt) {
+	// Flatten each maximal pipeline once, classify each stage once,
+	// and compute the suffix consumer flags in a reverse pass.
+	// Repeating the suffix search for every nested pipeline prefix
+	// made the scan cubic in the number of stages.
+	var pipelineStages func(stmt *syntax.Stmt, stages *[]*syntax.Stmt, bins map[*syntax.BinaryCmd]bool)
+	pipelineStages = func(stmt *syntax.Stmt, stages *[]*syntax.Stmt, bins map[*syntax.BinaryCmd]bool) {
 		if bin, ok := stmt.Cmd.(*syntax.BinaryCmd); ok &&
 			(bin.Op == syntax.Pipe || bin.Op == syntax.PipeAll) {
-			pipelineStages(bin.X, stages)
-			pipelineStages(bin.Y, stages)
+			bins[bin] = true
+			pipelineStages(bin.X, stages, bins)
+			pipelineStages(bin.Y, stages, bins)
 			return
 		}
 		*stages = append(*stages, stmt)
 	}
+	seenPipe := map[*syntax.BinaryCmd]bool{}
 	syntax.Walk(f, func(n syntax.Node) bool {
 		bin, ok := n.(*syntax.BinaryCmd)
-		if !ok || (bin.Op != syntax.Pipe && bin.Op != syntax.PipeAll) {
+		if !ok || (bin.Op != syntax.Pipe && bin.Op != syntax.PipeAll) || seenPipe[bin] {
 			return true
 		}
 		var stages []*syntax.Stmt
-		pipelineStages(&syntax.Stmt{Cmd: bin}, &stages)
-		for i, stage := range stages {
-			if !slices.ContainsFunc(stages[i+1:], stageConsumesPrinted) {
-				continue
+		pipelineStages(&syntax.Stmt{Cmd: bin}, &stages, seenPipe)
+		laterConsumes := false
+		for i := len(stages) - 1; i >= 0; i-- {
+			if laterConsumes {
+				printedFeedsHTTP[stages[i]] = true
 			}
-			printedFeedsHTTP[stage] = true
+			if stageConsumesPrinted(stages[i]) {
+				laterConsumes = true
+			}
 		}
 		return true
 	})
@@ -4911,6 +5061,28 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 				if r.text != "" {
 					rHosts, rMut, rOther, rSkipped := convertedReadingAction(r, depth, budget)
 					extraHosts = append(extraHosts, rHosts...)
+					// Request text the converted command
+					// reads from stdin or from a file an
+					// earlier print wrote names its
+					// destination nowhere in the reading:
+					// collect it from the heredoc or the
+					// printed file, but only where the
+					// reading actually consumes that
+					// input. Unused input stays excluded,
+					// and the transport destination is
+					// never added here.
+					if files, stdin := consumedRequestInputs(r.text); stdin || len(files) > 0 {
+						if stdin {
+							for _, redir := range stmt.Redirs {
+								if redir.Hdoc != nil {
+									extractHostsFromText(renderWordShallow(redir.Hdoc), func(h string) { extraHosts = append(extraHosts, h) })
+								}
+							}
+						}
+						for _, file := range files {
+							extraHosts = append(extraHosts, printedFiles[file]...)
+						}
+					}
 					mutating = mutating || rMut
 					for name := range rOther {
 						otherVars[name] = true
@@ -5033,9 +5205,95 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 				addUses(refs, false, -1)
 				return true
 			}
+			// Printed request text written to a literal file
+			// is remembered under that file, replacing on >
+			// and appending on >>. It names no host yet:
+			// only a later HTTP invocation consuming the
+			// file charges its destination.
+			for _, redir := range stmt.Redirs {
+				if redir.Op != syntax.RdrOut && redir.Op != syntax.AppOut && redir.Op != syntax.ClbOut {
+					continue
+				}
+				file := redirectLiteralFile(redir)
+				if file == "" {
+					continue
+				}
+				var fileHosts []string
+				extractHostsFromText(shallow, func(h string) { fileHosts = append(fileHosts, h) })
+				if redir.Op == syntax.AppOut {
+					printedFiles[file] = append(printedFiles[file], fileHosts...)
+				} else {
+					printedFiles[file] = fileHosts
+				}
+			}
 			skippedNonHTTP = true
 			addUses(refs, true, -1)
 			return true
+		}
+
+		// A direct HTTP invocation consuming request text from
+		// stdin or from a file an earlier print wrote: collect
+		// that destination the same way as for a converted
+		// reading. The statement segment below still carries
+		// the hosts the statement itself names.
+		if statementCanSendHTTP(prog, readings) {
+			if files, stdin := consumedRequestInputs(shallow); stdin || len(files) > 0 {
+				if stdin {
+					for _, redir := range stmt.Redirs {
+						if redir.Hdoc != nil {
+							extractHostsFromText(renderWordShallow(redir.Hdoc), func(h string) { extraHosts = append(extraHosts, h) })
+						}
+					}
+				}
+				for _, file := range files {
+					extraHosts = append(extraHosts, printedFiles[file]...)
+				}
+			}
+			for _, redir := range stmt.Redirs {
+				if redir.Op == syntax.RdrIn {
+					if file := redirectLiteralFile(redir); file != "" {
+						extraHosts = append(extraHosts, printedFiles[file]...)
+					}
+				}
+			}
+		}
+
+		// A find or parallel child whose every converted reading
+		// is printed or otherwise excluded names no host: the
+		// statement segment would put the printed destination
+		// back, so the filtered verdict stands instead.
+		execExcluded := false
+		if base := strings.ToLower(wrapperProgramBase(prog)); base == "find" || base == "parallel" {
+			var children [][]callWord
+			if base == "find" {
+				children = findExecChildren(rest)
+			} else {
+				children = parallelChildren(rest)
+			}
+			if len(children) > 0 {
+				allExcluded := true
+				for _, child := range children {
+					childReadings, childIncomplete := unwrapReadings(child)
+					if childIncomplete || len(childReadings) == 0 {
+						allExcluded = false
+						continue
+					}
+					for _, r := range childReadings {
+						if r.text != "" {
+							rHosts, rMut, _, _ := convertedReadingAction(r, depth, budget)
+							if len(rHosts) > 0 || rMut {
+								allExcluded = false
+							}
+						} else if !r.commandText {
+							allExcluded = false
+						}
+					}
+				}
+				if allExcluded {
+					execExcluded = true
+					skippedNonHTTP = true
+				}
+			}
 		}
 
 		if prog == "adb" {
