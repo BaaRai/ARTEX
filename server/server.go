@@ -5342,8 +5342,12 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		out["browser_sync"] = browserSync
 	}
 	if sandboxNotApplied {
-		log.Printf("[settings] settings not saved or applied: %v", err)
-		writeErr(w, 500, "the settings could not be saved or applied")
+		msg := "the settings were saved but the sandbox runner did not take the proxy"
+		if strings.Contains(err.Error(), "recording proxy did not take it") {
+			msg = "the settings were saved but the recording proxy and the sandbox runner did not take the proxy"
+		}
+		log.Printf("[settings] %s", msg)
+		writeErr(w, 500, msg)
 		return
 	}
 	writeJSON(w, 200, out)

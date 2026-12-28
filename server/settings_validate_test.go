@@ -14,8 +14,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
+	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/artex/sandbox"
 	_ "modernc.org/sqlite"
 )
@@ -576,8 +578,43 @@ func TestPutSettingsSandboxFailureStillAppliesTheOtherFields(t *testing.T) {
 		} else if _, err := pg.Exec(`DELETE FROM settings WHERE key=$1`, settingTriageMinConfidence); err != nil {
 			t.Errorf("remove the triage threshold: %v", err)
 		}
-		s.applyTriageThreshold()
+		if triageStored {
+			s.applyTriageThreshold()
+		} else {
+			agent.SetTriageMinConfidence(0)
+		}
 	})
+
+	prevProfile, err := pg.ActiveProfile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	profileID, err := pg.SaveProfile(&db.LLMProfile{
+		Name: "t-settings-sandbox", Format: "openai", Model: "test",
+		BaseURL: "https://tokenhub.tencentmaas.com/v1", APIKey: "test-key",
+		MaxTokens: 24576, MaxTokensField: "max_completion_tokens",
+		Options: llmpolicy.Options{SessionHeaderMode: "off", SessionRecoveryMode: "off", PromptCacheKeyMode: "off"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if prevProfile != nil {
+			_ = pg.SetActiveProfile(prevProfile.ID)
+		}
+		_, _ = pg.Exec(`DELETE FROM llm_profiles WHERE id=$1`, profileID)
+	})
+	if err := pg.SetActiveProfile(profileID); err != nil {
+		t.Fatal(err)
+	}
+	cfg, ok := s.loadLLMConfig()
+	if !ok {
+		t.Fatal("load the test profile")
+	}
+	if err := s.applyLLM(cfg); err != nil {
+		t.Fatal(err)
+	}
+	beforeChat := s.chatAgent
 
 	sink := &fakeSandboxEgress{err: errors.New("runner unavailable")}
 	s.m.setSandboxEgress(sink)
@@ -594,6 +631,15 @@ func TestPutSettingsSandboxFailureStillAppliesTheOtherFields(t *testing.T) {
 		t.Fatalf("global proxy = %q, want the committed address", got)
 	}
 	if got := s.triageMinConfidence(); got != next {
-		t.Fatalf("triage threshold = %v, want %v after the committed save", got, next)
+		t.Fatalf("saved triage threshold = %v, want %v", got, next)
+	}
+	if got := agent.TriageMinConfidence(); got != next {
+		t.Fatalf("live triage threshold = %v, want %v", got, next)
+	}
+	if s.chatAgent == beforeChat {
+		t.Fatal("the settings request did not rebuild the agents")
+	}
+	if !strings.Contains(w.Body.String(), "settings were saved but the sandbox runner did not take the proxy") {
+		t.Fatalf("response = %s", w.Body.String())
 	}
 }

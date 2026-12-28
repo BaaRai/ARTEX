@@ -1021,7 +1021,11 @@ func (m *Manager) saveSettings(ctx context.Context, u settingsUpdate) (browserSy
 	if u.globalProxy != nil {
 		st := m.applyGlobalProxy(*u.globalProxy)
 		if st.Recorder == applyFailed {
-			return st.BrowserSync, errors.New("the global proxy was saved but the recording proxy did not take it")
+			err := errors.New("the global proxy was saved but the recording proxy did not take it")
+			if st.Sandbox == applyFailed {
+				err = errors.Join(err, errGlobalProxySavedSandboxNotApplied)
+			}
+			return st.BrowserSync, err
 		}
 		if st.Sandbox == applyFailed {
 			return st.BrowserSync, errGlobalProxySavedSandboxNotApplied

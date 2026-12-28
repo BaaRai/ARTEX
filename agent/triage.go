@@ -50,6 +50,11 @@ func init() {
 	triageDupMinConfidenceBits.Store(math.Float64bits(defaultTriageMinConfidence))
 }
 
+// TriageMinConfidence is the live suppression threshold.
+func TriageMinConfidence() float64 {
+	return triageDupThreshold()
+}
+
 // SetTriageMinConfidence overrides the suppression threshold. v <= 0 restores the default.
 func SetTriageMinConfidence(v float64) {
 	if v <= 0 {
