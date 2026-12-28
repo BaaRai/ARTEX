@@ -74,7 +74,7 @@ type Task struct {
 	PlanHeartbeatSeconds int                    `json:"plan_heartbeat_seconds"` // planner heartbeat trigger interval (seconds)
 	PlanQuietMode        bool                   `json:"plan_quiet_mode"`        // planner quiet-mode switch (#86), editable mid-run
 	CoverageEnabled      bool                   `json:"coverage_enabled"`       // asset coverage feature switch (fixed at creation, on by default)
-	TaskMode             string                 `json:"task_mode"`              // "goal" (default) or "coverage" (Active-SLAM frontier)
+	TaskMode             string                 `json:"task_mode"`              // "goal" (default), "coverage" (Active-SLAM frontier) or "ctf" (isolated lab)
 	CoverageProfile      string                 `json:"coverage_profile,omitempty"`
 	CoverageRiskClasses  []string               `json:"coverage_risk_classes,omitempty"`
 	FirstRunAt           int64                  `json:"first_run_at,omitempty"`
@@ -83,10 +83,36 @@ type Task struct {
 	Guard                *guard.Guard           `json:"-"`
 	TargetGuard          *guard.Guard           `json:"-"` // planner and main-agent hooks: target gate only
 	notify               chan struct{}
+	seedGrace            atomic.Pointer[seedGrace] // window of the last seed run, open or closed
+	branches             atomic.Pointer[int]       // hypothesis_branches of the launch options once read, -1 = not set
 	lifecycleMu          sync.RWMutex
+	// lifecycleGen counts lifecycle commits (updateLifecycle calls). The
+	// planner gate reads the persisted task row outside taskStateMu, then
+	// re-acquires the lock and compares this generation before applying
+	// the observation: any admission, pause or resume that committed in
+	// between bumps it, and the stale read is discarded and retried
+	// instead of reinstalling a stop the commit already lifted.
+	lifecycleGen atomic.Uint64
 	// Protected by Server.concMu until a local pause finishes cleanup and persistence.
 	localPauseIncomplete bool
-	llmMu                sync.RWMutex
+	// Mirrored-stop cleanup ownership. When a pause, queue hold or terminal
+	// state is mirrored from the persisted row, installMirroredStopCleanup
+	// stores a fresh ownership token in mirroredStopCleanupPending before
+	// the engine barrier and the lifecycle commit publish the stop, so no
+	// scheduler reader can observe either stop signal (slot free, FIFO
+	// candidate) without the token store having happened. The token is
+	// cleared only by a path that discharges or supersedes the cleanup
+	// itself: the delayed cleanup callback carrying the token, operator
+	// Pause, or an admission that ran Engine cleanup before starting the
+	// successor. It is
+	// deliberately not the lifecycle generation: a name or pin update
+	// commits a generation but discharges nothing and starts no successor,
+	// so it must not scope the pending cleanup out, and a callback whose
+	// token was superseded (Pause discharged it, Resume re-queued, a new
+	// chat turn started) must not kill the successor's processes.
+	mirroredStopCleanupSeq     atomic.Uint64
+	mirroredStopCleanupPending atomic.Uint64
+	llmMu                      sync.RWMutex
 	// targetGate is the task's opt-in to the approval gate for asset targets.
 	// Atomic: it is switched through the API while tool calls read it.
 	targetGate atomic.Bool
@@ -133,6 +159,41 @@ type taskLifecycleState struct {
 	CategoryName   string
 }
 
+// installMirroredStopCleanup records a pending mirrored-stop cleanup and
+// returns its ownership token. The delayed cleanup callback carries the
+// token and acts only while it is still the pending one.
+func (t *Task) installMirroredStopCleanup() uint64 {
+	token := t.mirroredStopCleanupSeq.Add(1)
+	t.mirroredStopCleanupPending.Store(token)
+	return token
+}
+
+// mirroredStopCleanupOwed reports whether a mirrored-stop cleanup is still
+// pending. Readers must snapshot the lifecycle and the engine barrier
+// first and load this last: the mirror stores the token before installing
+// the barrier and committing the stopped lifecycle, so a snapshot that
+// already shows either stop signal guarantees the token store happened.
+func (t *Task) mirroredStopCleanupOwed() bool {
+	return t.mirroredStopCleanupPending.Load() != 0
+}
+
+// dischargeMirroredStopCleanup clears the pending token when the cleanup
+// that owned it has run.
+func (t *Task) dischargeMirroredStopCleanup(token uint64) {
+	if token != 0 {
+		t.mirroredStopCleanupPending.CompareAndSwap(token, 0)
+	}
+}
+
+// supersedeMirroredStopCleanup clears any pending token because the
+// calling path discharged the cleanup itself (operator Pause, or an
+// admission that ran Engine cleanup before starting the successor). A
+// delayed callback carrying the old token then sees the mismatch and does
+// not touch the successor run.
+func (t *Task) supersedeMirroredStopCleanup() {
+	t.mirroredStopCleanupPending.Store(0)
+}
+
 func (t *Task) lifecycleSnapshot() taskLifecycleState {
 	if t == nil {
 		return taskLifecycleState{}
@@ -140,6 +201,20 @@ func (t *Task) lifecycleSnapshot() taskLifecycleState {
 	t.lifecycleMu.RLock()
 	defer t.lifecycleMu.RUnlock()
 	return t.lifecycleSnapshotLocked()
+}
+
+// goalSnapshot and setGoal read and replace the goal under lifecycleMu: a
+// retarget changes it while other requests list and search the tasks.
+func (t *Task) goalSnapshot() string {
+	t.lifecycleMu.RLock()
+	defer t.lifecycleMu.RUnlock()
+	return t.Goal
+}
+
+func (t *Task) setGoal(goal string) {
+	t.lifecycleMu.Lock()
+	defer t.lifecycleMu.Unlock()
+	t.Goal = goal
 }
 
 func (t *Task) lifecycleSnapshotLocked() taskLifecycleState {
@@ -184,6 +259,7 @@ func (t *Task) updateLifecycle(update func(*taskLifecycleState)) {
 	t.CompanyIDs = append(t.CompanyIDs[:0], state.CompanyIDs...)
 	t.CategoryID = cloneInt64Ptr(state.CategoryID)
 	t.CategoryName = state.CategoryName
+	t.lifecycleGen.Add(1)
 	t.lifecycleMu.Unlock()
 }
 
@@ -325,6 +401,9 @@ type Manager struct {
 	// taskStateMu preserves commit order between PostgreSQL lifecycle writes and
 	// their in-memory mirrors. lifecycleMu makes snapshots race-free, but without
 	// this outer write lock an older request could commit first and publish last.
+	// It is Manager-wide, so holders must keep their critical sections short and
+	// bounded: a slow PostgreSQL call under it stalls every other task's Pause
+	// and admission commits.
 	taskStateMu sync.Mutex
 	// sandboxLockMu guards sandboxLocks, a per-task lock registry shared by the
 	// sandbox reaper, chat/engine admission, and task lifecycle operations. Keyed
@@ -587,7 +666,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	m.interceptor.SetUpstreamProxyCheck(func() bool { return m.ProxyAddr() != "" })
 	m.interceptor.SetToolProxyCheck(m.toolUsesProxy)
 	// The platform's own endpoints need no target approval.
-	m.interceptor.SetDerivedExemptions(m.targetGateEndpoints)
+	m.interceptor.SetDerivedExemptionsContext(m.targetGateEndpointsContext)
 	// Platform endpoints exempt only for worker commands (e.g. configured ADB
 	// device endpoints), never for direct panel connections or task_scope.
 	m.interceptor.SetWorkerCommandExemptions(m.workerCommandGateEndpoints)
@@ -624,6 +703,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 		}
 		if tr != nil {
 			m.traffic = tr
+			pg.SetDecoyTrafficChecker(tr.SuspectedDecoys)
 			m.reloadRewriteRules() // in place before the proxy accepts a connection
 			m.reloadTamperHooks()  // opt-in behind ARTEX_TAMPER_HOOKS_ENABLED=1
 			if err := m.traffic.SetUpstreamProxy(m.globalProxy); err != nil {
@@ -657,6 +737,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 			// made by the task egress policy.
 			agent.SetSandboxRecordingProxy(tr.ProxyAddr(), tr.PinUpstream)
 			agent.SetRecordingProxyTaskURL(tr.TaskProxyURL)
+			agent.SetRecordingProxyPanelURL(tr.PanelProxyURL)
 			go func() {
 				log.Printf("[traffic] recording proxy on %s (set HTTP_PROXY=%s + trust _ca CA)", proxyAddr, tr.ProxyAddr())
 				if err := tr.Start(); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -671,6 +752,8 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	if m.traffic != nil {
 		m.traffic.BashLoopGuard().SetCaptureEnabled(m.trafficOn)
 		m.traffic.SetTaskLogins(taskLogins(pg))
+		m.traffic.SetRelaxedTasks(m.ctfTask)
+		m.traffic.SetPolicyStart(m.constraintPolicyStart)
 	}
 	m.initOOB()
 	// LLM recording switch (off by default). The recorder reads this flag on every call.
@@ -694,7 +777,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	if v, ok, _ := pg.GetSetting(settingWebSearchProxy); ok {
 		m.webSearchProxy = v
 	}
-	m.enrich = enrich.New(m.assets, m.ProxyAddr, 4)
+	m.enrich = enrich.New(m.assets, m.PanelProxyAddr, 4)
 	// Panel-side asset probes are agent-triggered: while the sandbox is required,
 	// they leave through the task's sandbox egress policy, as WebFetch and custom
 	// HTTP tools do, instead of the recording proxy that has no destination check.
@@ -719,6 +802,13 @@ func (m *Manager) TrafficEnabled() bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.trafficOn
+}
+
+func (m *Manager) constraintPolicyStart(taskID string) pgdb.ConstraintPolicySnapshot {
+	if task, ok := m.Task(taskID); ok && task.Store != nil {
+		return task.Store.ConstraintStartSnapshot()
+	}
+	return pgdb.ConstraintPolicySnapshot{}
 }
 
 // SetTrafficEnabled persists and applies the traffic-capture toggle. Callers must
@@ -1104,6 +1194,20 @@ func (m *Manager) ProxyAddr() string {
 	return m.globalProxy
 }
 
+// PanelProxyAddr returns the proxy URL for internal loopback panel callers
+// (such as asset enrichment and standalone chat agents): the authenticated
+// recording proxy URL while capture is on, otherwise the configured global
+// egress proxy (or ""). Never persist or return this URL in API responses or
+// prompts because it carries internal loopback authentication credentials.
+func (m *Manager) PanelProxyAddr() string {
+	if m.traffic != nil && m.TrafficEnabled() {
+		return m.traffic.PanelProxyURL()
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.globalProxy
+}
+
 // toolUsesProxy reports whether a custom tool's own configuration sends its
 // traffic through a proxy. That call cannot enforce an approved IP, so the
 // target gate treats its pins as name-only. A recording-proxy tool is also
@@ -1289,6 +1393,9 @@ func (m *Manager) Close() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.traffic != nil {
+		if agent.SandboxProxyHop(m.traffic.ProxyAddr()) != "" {
+			agent.SetSandboxRecordingProxy("", nil)
+		}
 		m.traffic.Close()
 	}
 	return m.pg.Close()
@@ -1376,10 +1483,16 @@ var searchBackendEndpoints = map[string]string{
 // proxy, the global egress proxy, the search proxy and each profile's proxy).
 // It is read on every gated call, so the exemptions follow the configuration.
 func (m *Manager) targetGateEndpoints() []string {
+	return m.targetGateEndpointsContext(context.Background())
+}
+
+func (m *Manager) targetGateEndpointsContext(ctx context.Context) []string {
 	var out []string
-	profiles, _ := m.pg.ListProfiles()
-	for _, p := range profiles {
-		out = append(out, p.BaseURL, p.Proxy)
+	if m.pg != nil {
+		profiles, _ := m.pg.ListProfilesContext(ctx)
+		for _, p := range profiles {
+			out = append(out, p.BaseURL, p.Proxy)
+		}
 	}
 	on, backend, _, _, _, searchProxy := m.WebSearch()
 	if on {
@@ -1778,6 +1891,37 @@ func (m *Manager) LoadExisting() []*Task {
 	return loaded
 }
 
+// lockMutexCtx acquires mu, aborting the wait when ctx ends. Once
+// acquired, the caller holds the same serialization as a plain Lock until
+// it calls the returned unlock. If ctx ends first, ok is false and the
+// abandoned acquisition releases the lock as soon as it lands, so the lock
+// is never leaked.
+func lockMutexCtx(ctx context.Context, mu *sync.Mutex) (unlock func(), ok bool) {
+	acquired := make(chan struct{})
+	go func() {
+		mu.Lock()
+		close(acquired)
+	}()
+	select {
+	case <-acquired:
+		return mu.Unlock, true
+	case <-ctx.Done():
+		go func() {
+			<-acquired
+			mu.Unlock()
+		}()
+		return nil, false
+	}
+}
+
+// lockTaskStateCtx acquires taskStateMu, aborting the wait when ctx ends.
+// The planner gate uses it so a task being torn down (StopTask cancels the
+// task context, then waits for the planner goroutine) is not stuck behind
+// another task's lifecycle write.
+func (m *Manager) lockTaskStateCtx(ctx context.Context) (unlock func(), ok bool) {
+	return lockMutexCtx(ctx, &m.taskStateMu)
+}
+
 // SetTaskPaused persists a task's paused state.
 func (m *Manager) SetTaskPaused(id string, paused bool) error {
 	m.taskStateMu.Lock()
@@ -1799,16 +1943,6 @@ func (m *Manager) SetTaskPaused(id string, paused bool) error {
 	return nil
 }
 
-// ApplyTaskAdmission atomically commits the lifecycle fields controlled by the
-// concurrency scheduler. Keeping status, paused and queue metadata in one UPDATE
-// prevents a failed resume from leaving a task half-revived (for example running
-// but still user-paused, or dequeued without an Engine start).
-//
-// preservePosition applies only when the row is already queued. A repeated
-// admission keeps its FIFO timestamp; a task that was explicitly paused and is
-// now re-queued receives a fresh tail position. requireOpenGoal scopes the
-// done-task revival path: the UPDATE only lands while an open goal exists,
-// rechecked in the same statement that flips the status.
 // taskHasUnresolvedArchive reports whether the task's archive job is still in
 // flight. Such a task has no hot workspace, so it must not be admitted.
 func (m *Manager) taskHasUnresolvedArchive(id int64) (bool, error) {
@@ -1823,7 +1957,25 @@ func (m *Manager) taskHasUnresolvedArchive(id int64) (bool, error) {
 	return true, nil
 }
 
-func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued bool, mode string, preservePosition, requireOpenGoal bool) error {
+// ApplyTaskAdmission atomically commits the lifecycle fields controlled by the
+// concurrency scheduler. Keeping status, paused and queue metadata in one UPDATE
+// prevents a failed resume from leaving a task half-revived (for example running
+// but still user-paused, or dequeued without an Engine start).
+//
+// preservePosition applies only when the row is already queued. A repeated
+// admission keeps its FIFO timestamp; a task that was explicitly paused and is
+// now re-queued receives a fresh tail position. requireOpenGoal scopes the
+// done-task revival path: the UPDATE only lands while an open goal exists,
+// rechecked in the same statement that flips the status.
+//
+// Admission always writes paused=false, so expectedPaused records whether the
+// caller knew the task was paused and means to lift that pause (operator
+// Resume). When it is false, a persisted pause this process never saw, for
+// example an out-of-band DB pause recorded after a queue hold, wins over
+// automatic dequeue and other admissions: the UPDATE matches no row instead
+// of silently clearing the newer pause. A task with an unresolved archive
+// job is likewise fenced out (see taskHasUnresolvedArchive).
+func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued bool, mode string, preservePosition, requireOpenGoal, expectedPaused bool) error {
 	m.taskStateMu.Lock()
 	defer m.taskStateMu.Unlock()
 	n, err := strconv.ParseInt(id, 10, 64)
@@ -1838,9 +1990,7 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 		mode = ""
 	}
 
-	var queuedAt, completedAt, firstRunAt, deadlineAt sql.NullTime
-	var committedMode string
-	err = m.pg.QueryRow(`UPDATE tasks
+	const admitSQL = `UPDATE tasks
 	SET status=$2,
 	    completed_at=CASE
 	        WHEN $2 IN ('done','failed','timeout') THEN COALESCE(completed_at, now())
@@ -1877,6 +2027,7 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 	        ELSE end_reason
 	    END
 	WHERE id=$1 AND deleted_at IS NULL AND status=$6
+	  AND (NOT paused OR $8)
 	  AND (NOT $7 OR EXISTS (SELECT 1 FROM exploration_nodes g
 	                         WHERE g.exploration_id = tasks.exploration_id
 	                           AND g.kind = 'goal' AND g.state = 'open'))
@@ -1885,16 +2036,48 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 	  -- it without its files, so the fence keeps the row untouched until the
 	  -- archive is recovered or restored.
 	  AND NOT EXISTS (SELECT 1 FROM task_archives a WHERE a.task_id=tasks.id AND a.state='archiving')
-	RETURNING queued_at, queue_mode, completed_at, first_run_at, deadline_at`, n, status, queued, mode, preservePosition, expectedStatus, requireOpenGoal).
-		Scan(&queuedAt, &committedMode, &completedAt, &firstRunAt, &deadlineAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		if fenced, fenceErr := m.taskHasUnresolvedArchive(n); fenceErr == nil && fenced {
-			return fmt.Errorf("task %s has an unresolved archive operation and cannot run until it is recovered", id)
+	RETURNING queued_at, queue_mode, completed_at, first_run_at, deadline_at`
+
+	var queuedAt, completedAt, firstRunAt, deadlineAt sql.NullTime
+	var committedMode string
+	revive := isTerminalStatus(expectedStatus) && !isTerminalStatus(status)
+	if revive {
+		tx, err := m.pg.Begin()
+		if err != nil {
+			return err
 		}
-		return fmt.Errorf("task %s lifecycle changed before admission (expected status %q)", id, expectedStatus)
-	}
-	if err != nil {
-		return err
+		defer tx.Rollback() //nolint:errcheck
+		err = tx.QueryRow(admitSQL, n, status, queued, mode, preservePosition, expectedStatus, requireOpenGoal, expectedPaused).
+			Scan(&queuedAt, &committedMode, &completedAt, &firstRunAt, &deadlineAt)
+		if errors.Is(err, sql.ErrNoRows) {
+			if fenced, fenceErr := m.taskHasUnresolvedArchive(n); fenceErr == nil && fenced {
+				return fmt.Errorf("task %s has an unresolved archive operation and cannot run until it is recovered", id)
+			}
+			return fmt.Errorf("task %s lifecycle changed before admission (expected status %q, expected paused %v)", id, expectedStatus, expectedPaused)
+		}
+		if err != nil {
+			return err
+		}
+		// Reviving a terminal task restarts coverage epochs atomically with the
+		// status transition so a failed reset can never resume stale epoch bounds.
+		if err := pgdb.ResetCoverageEpochsTx(tx, n); err != nil {
+			return fmt.Errorf("reset coverage epochs for task %s: %w", id, err)
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	} else {
+		err = m.pg.QueryRow(admitSQL, n, status, queued, mode, preservePosition, expectedStatus, requireOpenGoal, expectedPaused).
+			Scan(&queuedAt, &committedMode, &completedAt, &firstRunAt, &deadlineAt)
+		if errors.Is(err, sql.ErrNoRows) {
+			if fenced, fenceErr := m.taskHasUnresolvedArchive(n); fenceErr == nil && fenced {
+				return fmt.Errorf("task %s has an unresolved archive operation and cannot run until it is recovered", id)
+			}
+			return fmt.Errorf("task %s lifecycle changed before admission (expected status %q, expected paused %v)", id, expectedStatus, expectedPaused)
+		}
+		if err != nil {
+			return err
+		}
 	}
 
 	m.mu.Lock()
@@ -2320,6 +2503,7 @@ func rollbackTaskDelete(cause error, trafficStage *traffic.HostDeleteStage, file
 }
 
 func (m *Manager) forgetTask(id string, numericID int64) {
+	agent.DropRaceBatches(numericID)
 	m.mu.Lock()
 	delete(m.tasks, id)
 	for _, task := range m.tasks {
@@ -2658,8 +2842,10 @@ func (m *Manager) List() []*Task {
 }
 
 // Notify signals that the asset/exploration graph changed (debounced consumer
-// wakes the planner). Non-blocking.
+// wakes the planner). Non-blocking. The change may be an intent that is open again, so
+// it also wakes the idle workers.
 func (t *Task) Notify() {
+	t.Store.WakeWorkers()
 	select {
 	case t.notify <- struct{}{}:
 	default:
@@ -2689,10 +2875,16 @@ func (t *Task) NotifyDoneWithResult(intentID, resultActivityID int64) {
 // NotifyFinding records that a worker reported a finding on intentID (summary),
 // then wakes the planner — so the round spells out which intent found what.
 func (t *Task) NotifyFinding(intentID int64, summary string) {
+	t.queueFinding(intentID, summary)
+	t.Notify()
+}
+
+// queueFinding is NotifyFinding without the wake: the next round, whatever wakes it,
+// is told about the finding.
+func (t *Task) queueFinding(intentID int64, summary string) {
 	t.trigMu.Lock()
 	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "finding", IntentID: intentID, Detail: summary})
 	t.trigMu.Unlock()
-	t.Notify()
 }
 
 // NotifyOOB records that an asynchronous out-of-band DNSLog callback arrived
@@ -2705,6 +2897,7 @@ func (t *Task) NotifyOOB(intentID int64, detail string) {
 	t.trigMu.Lock()
 	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "oob_callback", IntentID: intentID, Detail: detail})
 	t.trigMu.Unlock()
+	t.endSeedGrace()
 	t.Notify()
 }
 
@@ -2721,13 +2914,33 @@ func (t *Task) hasPendingOOB() bool {
 	return false
 }
 
+// pendingDone returns the intents of the queued worker-finished triggers.
+func (t *Task) pendingDone() []int64 {
+	t.trigMu.Lock()
+	defer t.trigMu.Unlock()
+	var ids []int64
+	for _, ev := range t.pendingTriggers {
+		if ev.Kind == "done" {
+			ids = append(ids, ev.IntentID)
+		}
+	}
+	return ids
+}
+
 // drainTriggersIfNoOOB atomically clears pending triggers and returns true
 // unless an asynchronous oob_callback, approval or target-health trigger is
-// queued, in which case all pending triggers are preserved and it returns false.
-func (t *Task) drainTriggersIfNoOOB() bool {
+// queued, or more workers finished than the done ones the caller looked at, in
+// which case all pending triggers are preserved and it returns false.
+func (t *Task) drainTriggersIfNoOOB(done int) bool {
 	t.trigMu.Lock()
 	defer t.trigMu.Unlock()
 	for _, ev := range t.pendingTriggers {
+		if ev.Kind == "done" {
+			done--
+		}
+		if done < 0 {
+			return false
+		}
 		if ev.Kind == "oob_callback" || ev.Kind == "approval" || (ev.Kind == "hint" && ev.HintOrigin == "target_health") {
 			return false
 		}
@@ -2759,6 +2972,9 @@ func (t *Task) NotifyGoal(texts []string) {
 // new hint folded into the graph overview.
 // One call → one trigger event (a batched add_hint counts as one, not one per hint).
 func (t *Task) NotifyHint(origin string, texts []string) {
+	if origin == "human" && len(texts) > 0 {
+		t.endSeedGrace()
+	}
 	t.notifyHint(origin, texts, false)
 }
 

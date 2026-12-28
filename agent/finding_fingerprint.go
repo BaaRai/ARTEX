@@ -26,7 +26,7 @@ type findingFingerprintMatch struct {
 
 var (
 	fpURLRe        = regexp.MustCompile(`(?i)\bhttps?://(?:\[[0-9a-f:.]+(?:%25(?:[a-z0-9._~-]|%[0-9a-f]{2})+)?\][^\s"'<>\]\)]*|[^\s"'<>\]\)]+)`)
-	fpMethodPathRe = regexp.MustCompile(`(?i)\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(/[^\s"'<>\]\)]+)`)
+	fpMethodPathRe = regexp.MustCompile(`(?i)\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(/[^\s"'<>\]\)]*)`)
 	fpBarePathRe   = regexp.MustCompile(`(?:^|[\s(\["'])(/[a-zA-Z0-9._~/%{}:-]+(?:\?[a-zA-Z0-9._~=&%-]+)?)`)
 	fpParamRe      = regexp.MustCompile(`(?i)\b(?:param(?:eter)?|field|query\s+param(?:eter)?)\s*(?:=|:|\s+)\s*["'\x60]?([a-zA-Z_][a-zA-Z0-9_.-]{0,63})["'\x60]?`)
 	fpNonAlnumRe   = regexp.MustCompile(`[^a-z0-9]+`)
@@ -148,12 +148,27 @@ func canonicalURLHost(u *url.URL) string {
 // is the host the asset axis was taken from: only URLs of that host may supply
 // the path, because a path from another host's URL describes another asset.
 // Method and bare-path matches carry no host and stay eligible.
+//
+// A text that names several paths has no unambiguous endpoint and returns "".
+// A proof of concept often starts with a login request, so taking the first
+// path would make every finding behind that login look like the same one.
 func canonicalFindingEndpointKey(corpus string, host string) string {
-	var pathSig string
-	var paramNames []string
+	paths := map[string]bool{}
+	var paramNames, rootParams []string
+	// Only the first request supplies the parameters: joining those of several
+	// requests would make them look like one request that has them all.
+	add := func(path string, params []string) {
+		if path == "" {
+			return
+		}
+		if len(paths) == 0 {
+			paramNames = params
+		}
+		paths[path] = true
+	}
 
-	// Prefer explicit URLs first so scheme/host are stripped cleanly.
-	for _, raw := range fpURLRe.FindAllString(corpus, 4) {
+	// URLs and "METHOD /path" lines name requests, so they come first.
+	for _, raw := range fpURLRe.FindAllString(corpus, -1) {
 		raw = strings.TrimRight(raw, ".,;:!?)")
 		u, err := url.Parse(raw)
 		if err != nil {
@@ -162,34 +177,37 @@ func canonicalFindingEndpointKey(corpus string, host string) string {
 		if host != "" && canonicalURLHost(u) != host {
 			continue
 		}
-		p := normalizeEndpointPath(u.Path)
-		if p != "" {
-			pathSig = p
-			paramNames = append(paramNames, sortedQueryParamNames(u.RawQuery)...)
-			break
-		}
+		add(normalizeEndpointPath(u.EscapedPath()), sortedQueryParamNames(u.RawQuery))
 	}
-	if pathSig == "" {
-		if m := fpMethodPathRe.FindStringSubmatch(corpus); len(m) == 2 {
-			pathSig, paramNames = splitPathAndQuery(m[1])
+	root := false
+	for _, m := range fpMethodPathRe.FindAllStringSubmatch(corpus, -1) {
+		path, params := splitPathAndQuery(m[1])
+		if path == "" && !root {
+			root, rootParams = true, params
 		}
+		add(path, params)
 	}
-	if pathSig == "" {
-		for _, m := range fpBarePathRe.FindAllStringSubmatch(corpus, 8) {
-			if len(m) != 2 {
-				continue
-			}
+	if len(paths) == 0 {
+		for _, m := range fpBarePathRe.FindAllStringSubmatch(corpus, -1) {
 			candidate := strings.TrimRight(m[1], ".,;:!?)")
-			// Ignore common filesystem/OS paths unless nothing else; require
-			// at least one route character after '/'.
+			// Require at least one route character after '/'.
 			if len(candidate) <= 1 || strings.HasPrefix(candidate, "//") {
 				continue
 			}
-			pathSig, paramNames = splitPathAndQuery(candidate)
-			if pathSig != "" {
-				break
-			}
+			add(splitPathAndQuery(candidate))
 		}
+	}
+	// A root request such as "GET /?id=1" counts as one more path.
+	if len(paths) > 1 || (root && len(paths) > 0) {
+		return ""
+	}
+	if len(paths) == 0 {
+		// "GET /?id=1" has no path; its parameters identify the endpoint.
+		paramNames = rootParams
+	}
+	var pathSig string
+	for path := range paths {
+		pathSig = path
 	}
 	for _, m := range fpParamRe.FindAllStringSubmatch(corpus, 4) {
 		if len(m) == 2 {
@@ -218,6 +236,10 @@ func canonicalFindingEndpointKey(corpus string, host string) string {
 func splitPathAndQuery(raw string) (string, []string) {
 	raw = strings.TrimRight(strings.TrimSpace(raw), ".,;:!?)")
 	pathPart, queryPart, _ := strings.Cut(raw, "?")
+	// The same escaped form as the path of a URL, so both name one endpoint.
+	if u, err := url.ParseRequestURI(pathPart); err == nil {
+		pathPart = u.EscapedPath()
+	}
 	return normalizeEndpointPath(pathPart), sortedQueryParamNames(queryPart)
 }
 

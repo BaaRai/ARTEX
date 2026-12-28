@@ -9,7 +9,7 @@ tanpanya dan key bisa ditambahkan nanti di UI.
 | Jalur | Kebutuhan | Pakai ketika |
 | --- | --- | --- |
 | Skrip sekali klik | Docker dengan Compose v2, atau Go 1.26 dan Node 22 | Kamu ingin skrip memilih Docker atau build lokal |
-| Docker Compose | Docker Engine 24+ atau Docker Desktop, Compose v2, buildx | Kamu ingin melihat dan mengendalikan setiap langkah |
+| Docker Compose | Docker Engine 28+ atau Docker Desktop, Compose v2, buildx | Kamu ingin melihat dan mengendalikan setiap langkah |
 | Binary siap pakai atau build dari sumber | Go 1.26, Node 22, PostgreSQL yang sudah ada, Linux yang dijalankan sebagai root | Kamu tidak bisa menjalankan Docker atau ingin satu binary |
 
 ## Kebutuhan
@@ -252,8 +252,8 @@ yang sudah ada.
 
 ### Image GHCR tidak bisa di-pull
 
-`ghcr.io/baarai/artex:0.7.1` bisa di-pull tanpa kredensial GHCR. Error `denied` berarti tag salah
-ketik atau mendahului publikasi pertama: set `ARTEX_IMAGE_TAG` ke tag yang sudah terbit (`0.7.1`
+`ghcr.io/baarai/artex:0.7.2` bisa di-pull tanpa kredensial GHCR. Error `denied` berarti tag salah
+ketik atau mendahului publikasi pertama: set `ARTEX_IMAGE_TAG` ke tag yang sudah terbit (`0.7.2`
 atau `latest`), atau gunakan build dari checkout di [Opsi 2](#opsi-2-docker-compose-manual).
 
 ## Update dan backup
