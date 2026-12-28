@@ -207,20 +207,29 @@ func feishuCard(m Message) (map[string]any, int) {
 		}
 	}
 
+	savedContents := make([]string, len(shrinkTargets))
+	for i, field := range shrinkTargets {
+		savedContents[i], _ = field["content"].(string)
+	}
 	card["elements"] = elements
 	// Drop an oversized link button only when the full card exceeds the cap,
 	// and do so before shrinking text to empty (matching slackFooter/telegramFooter).
+	// Measure the full fixed envelope (signing + card chrome + button) with
+	// shrinkable text blanked before checking against markdownReservedBytes.
 	if feishuEnvelopeBytes+feishuJSONSize(card) > feishuMaxCardBytes && len(elements) > 0 {
 		if last, ok := elements[len(elements)-1].(map[string]any); ok && last["tag"] == "action" {
-			if feishuJSONSize(last) > feishuMaxCardBytes-markdownReservedBytes {
+			for _, field := range shrinkTargets {
+				field["content"] = ""
+			}
+			fixedBytes := feishuEnvelopeBytes + feishuJSONSize(card)
+			for i, field := range shrinkTargets {
+				field["content"] = savedContents[i]
+			}
+			if fixedBytes > feishuMaxCardBytes-markdownReservedBytes {
 				elements = elements[:len(elements)-1]
 				card["elements"] = elements
 			}
 		}
-	}
-	savedContents := make([]string, len(shrinkTargets))
-	for i, field := range shrinkTargets {
-		savedContents[i], _ = field["content"].(string)
 	}
 	feishuShrinkCard(card, shrinkTargets)
 	if feishuEnvelopeBytes+feishuJSONSize(card) > feishuMaxCardBytes && len(elements) > 0 {
