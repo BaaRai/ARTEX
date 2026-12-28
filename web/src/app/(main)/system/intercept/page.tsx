@@ -57,24 +57,37 @@ function JudgeStat({ label, value }: { label: string; value: string }) {
 function JudgeSparkbars({ daily }: { daily: JudgeDayUsage[] }) {
   const max = Math.max(1, ...daily.map((d) => d.input_tokens + d.output_tokens));
   return (
-    <div className="flex h-16 items-end gap-0.5">
-      {daily.map((d) => {
-        const total = d.input_tokens + d.output_tokens;
-        const h = Math.max(2, Math.round((total / max) * 100));
-        return (
-          <div
-            key={d.date}
-            title={t("{date} · {calls} calls · {tokens} tokens", {
+    <>
+      <div className="flex h-16 items-end gap-0.5" aria-hidden="true">
+        {daily.map((d) => {
+          const total = d.input_tokens + d.output_tokens;
+          const h = Math.max(2, Math.round((total / max) * 100));
+          return (
+            <div
+              key={d.date}
+              title={t("{date} · {calls} calls · {tokens} tokens", {
+                date: d.date,
+                calls: d.calls,
+                tokens: formatTokens(total),
+              })}
+              className="min-w-[2px] flex-1 rounded-sm bg-violet-500/60 hover:bg-violet-500"
+              style={{ height: `${h}%` }}
+            />
+          );
+        })}
+      </div>
+      <ul className="sr-only">
+        {daily.map((d) => (
+          <li key={d.date}>
+            {t("{date} · {calls} calls · {tokens} tokens", {
               date: d.date,
               calls: d.calls,
-              tokens: formatTokens(total),
+              tokens: formatTokens(d.input_tokens + d.output_tokens),
             })}
-            className="min-w-[2px] flex-1 rounded-sm bg-violet-500/60 hover:bg-violet-500"
-            style={{ height: `${h}%` }}
-          />
-        );
-      })}
-    </div>
+          </li>
+        ))}
+      </ul>
+    </>
   );
 }
 
