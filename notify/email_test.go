@@ -994,3 +994,49 @@ func TestEmailValidateRejectsBadRecipient(t *testing.T) {
 		t.Errorf("Send should reject an unparseable recipient permanently: %v", err)
 	}
 }
+
+// TestEmailPreservesQuotedLocalParts verifies that a quoted local-part keeps
+// its quotes in the To header and in the SMTP envelope. net/mail.ParseAddress
+// unquotes the local part, so re-serializing the parsed Address without
+// re-quoting would turn `"team reports"@example.test` into the invalid
+// `team reports@example.test` on both surfaces.
+func TestEmailPreservesQuotedLocalParts(t *testing.T) {
+	const quoted = `"team reports"@example.test`
+	raw, err := buildEmailMessage(quoted, []string{quoted}, singleMsg())
+	if err != nil {
+		t.Fatalf("buildEmailMessage: %v", err)
+	}
+	msg, err := mail.ReadMessage(strings.NewReader(raw))
+	if err != nil {
+		t.Fatalf("message does not parse: %v\n%s", err, raw)
+	}
+	for _, header := range []string{"From", "To"} {
+		if got := msg.Header.Get(header); got != quoted {
+			t.Errorf("%s header = %q, want %q", header, got, quoted)
+		}
+	}
+
+	// A display name keeps the quoted local-part inside the angle brackets.
+	rawNamed, err := buildEmailMessage("Ops <"+quoted+">", []string{"Alert <" + quoted + ">"}, singleMsg())
+	if err != nil {
+		t.Fatalf("buildEmailMessage with display names: %v", err)
+	}
+	msgNamed, err := mail.ReadMessage(strings.NewReader(rawNamed))
+	if err != nil {
+		t.Fatalf("message does not parse: %v\n%s", err, rawNamed)
+	}
+	if got, want := msgNamed.Header.Get("To"), `"Alert" <`+quoted+`>`; got != want {
+		t.Errorf("To header = %q, want %q", got, want)
+	}
+
+	f := newFakeSMTP(t)
+	cfg := emailCfg(t, f, map[string]any{"from": quoted, "to": []any{quoted}})
+	if _, err := (emailChannel{}).Send(context.Background(), cfg, singleMsg()); err != nil {
+		t.Fatalf("delivery failed: %v", err)
+	}
+	for _, want := range []string{"MAIL FROM:<" + quoted + ">", "RCPT TO:<" + quoted + ">"} {
+		if !f.sawCommand(want) {
+			t.Errorf("SMTP session missing %q, actual commands: %v", want, f.commands)
+		}
+	}
+}
