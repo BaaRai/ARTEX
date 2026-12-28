@@ -19,6 +19,7 @@ import (
 // read-only, so it needed no baseline and took no mutation lease, and its
 // completion could be recorded as the read-only baseline for the host.
 func TestClassifyHTTPActionRunnerCommandText(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		command string
@@ -136,6 +137,7 @@ func TestClassifyHTTPActionRunnerCommandText(t *testing.T) {
 // bounded separately. A chain past the budget is not a confirmed read: it
 // fails closed as a possible mutation, whatever its effective command is.
 func TestClassifyHTTPActionNestedWatchExpansionBounded(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		command string
 		want    bool
@@ -158,6 +160,7 @@ func TestClassifyHTTPActionNestedWatchExpansionBounded(t *testing.T) {
 // with sh -c: a target supplied there is collected, and a preview target
 // read only by a skipped offline request in the payload is not.
 func TestClassifyHTTPActionSuPositionalHosts(t *testing.T) {
+	t.Parallel()
 	for _, command := range []string{
 		`su -s /bin/sh root -c 'http --offline https://preview.example.test; curl "$1"' sh https://api.example.test/x`,
 		`sh -c 'http --offline https://preview.example.test; curl "$1"' sh https://api.example.test/x`,
@@ -182,6 +185,7 @@ func TestClassifyHTTPActionSuPositionalHosts(t *testing.T) {
 // incomplete instead: it needs a baseline before it runs and records
 // none after it, even for an offline preview host.
 func TestClassifyHTTPActionRunnerBudgetScopeAndIncomplete(t *testing.T) {
+	t.Parallel()
 	sequential := strings.Repeat("script -qc true /dev/null; ", 8)
 	hosts, mutating := ClassifyHTTPAction("Bash", json.RawMessage(`{}`),
 		sequential+`script -qc 'http https://api.example.test/x a=1' /dev/null`, "")
@@ -223,6 +227,7 @@ func TestClassifyHTTPActionRunnerBudgetScopeAndIncomplete(t *testing.T) {
 // must do the same when the expansion budget is already spent: a text
 // pattern miss is not a read-only verdict there either.
 func TestRunnerPayloadFallbackWithSpentBudget(t *testing.T) {
+	t.Parallel()
 	words := wrapperWords(`su root -c 'http https://api.example.test/x a=1'`)
 	readings, incomplete := unwrapReadings(words)
 	if incomplete || len(readings) != 1 || !readings[0].runnerShell {
@@ -242,6 +247,7 @@ func TestRunnerPayloadFallbackWithSpentBudget(t *testing.T) {
 // misses an HTTPie body item, and a payload that merely resembles echo
 // cannot be confirmed as printed text either.
 func TestClassifyHTTPActionNestedShellDepthExhausted(t *testing.T) {
+	t.Parallel()
 	nest := func(payload string, levels int) string {
 		for range levels {
 			payload = "sh -c " + strconv.Quote(payload)
@@ -324,6 +330,7 @@ func TestUnwrapDirectRunnerChain(t *testing.T) {
 // Joining quoted payload fragments respects escaped quotes, stops at the
 // closing quote, and stays linear on a long unclosed payload.
 func TestJoinQuotedPayloadFragments(t *testing.T) {
+	t.Parallel()
 	words := func(values ...string) []callWord {
 		out := make([]callWord, len(values))
 		for i, v := range values {

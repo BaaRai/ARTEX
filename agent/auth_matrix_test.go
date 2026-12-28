@@ -145,7 +145,7 @@ func (s *matrixStore) RecordWireExchange(e traffic.WireExchange) (string, error)
 
 func newMatrixRun(t *testing.T) *matrixRun {
 	t.Helper()
-	store, err := traffic.Open(t.TempDir(), "127.0.0.1:0")
+	store, err := openTestTraffic(t, t.TempDir(), "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,6 +212,7 @@ func (r *authMatrixRow) classes() string {
 }
 
 func TestAuthMatrixFindsTheMissingCheck(t *testing.T) {
+	t.Parallel()
 	m := newMatrixRun(t)
 	alice := session(aliceSession)
 	order := m.record("GET", "/api/orders/1001", "", alice, wire.Header{Name: "Accept", Value: "application/json"})
@@ -286,6 +287,7 @@ func TestAuthMatrixFindsTheMissingCheck(t *testing.T) {
 }
 
 func TestAuthMatrixAnonymousRequestHoldsNoCredential(t *testing.T) {
+	t.Parallel()
 	m := newMatrixRun(t)
 	order := m.record("GET", "/api/orders/1001", "", session(aliceSession), wire.Header{Name: "X-Api-Key", Value: "key-of-alice"}, wire.Header{Name: "Accept", Value: "text/x"})
 	out, _ := m.call(m.ctx, map[string]any{"endpoints": []string{order}, "identities": []any{
@@ -309,6 +311,7 @@ func TestAuthMatrixAnonymousRequestHoldsNoCredential(t *testing.T) {
 }
 
 func TestAuthMatrixMutationsNeedConsent(t *testing.T) {
+	t.Parallel()
 	m := newMatrixRun(t)
 	alice := session(aliceSession)
 	order := m.record("GET", "/api/orders/1001", "", alice)
@@ -386,6 +389,7 @@ func TestAuthMatrixMutationTakesTheLease(t *testing.T) {
 }
 
 func TestAuthMatrixStaysOnTheOriginAndInScope(t *testing.T) {
+	t.Parallel()
 	m := newMatrixRun(t)
 	other := newMatrixShop(t)
 	m.shop.away = other.URL
@@ -420,6 +424,7 @@ func TestAuthMatrixStaysOnTheOriginAndInScope(t *testing.T) {
 }
 
 func TestAuthMatrixStopsOnRateLimitAndTransportFailures(t *testing.T) {
+	t.Parallel()
 	m := newMatrixRun(t)
 	alice := session(aliceSession)
 	busy, order := m.record("GET", "/busy", "", alice), m.record("GET", "/api/orders/1001", "", alice)
@@ -439,6 +444,7 @@ func TestAuthMatrixStopsOnRateLimitAndTransportFailures(t *testing.T) {
 }
 
 func TestAuthMatrixLostAnswers(t *testing.T) {
+	t.Parallel()
 	m := newMatrixRun(t)
 	alice := session(aliceSession)
 	order, me := m.record("GET", "/api/orders/1001", "", alice), m.record("GET", "/api/me", "", alice)
@@ -466,6 +472,7 @@ func TestAuthMatrixLostAnswers(t *testing.T) {
 }
 
 func TestAuthMatrixOwnerSession(t *testing.T) {
+	t.Parallel()
 	m := newMatrixRun(t)
 	invoice := m.record("GET", "/api/invoices/2002", "", session("expired-session-0000"))
 	open := m.record("GET", "/api/invoices/2002", "")
@@ -485,6 +492,7 @@ func TestAuthMatrixOwnerSession(t *testing.T) {
 }
 
 func TestAuthMatrixRefusesBadCalls(t *testing.T) {
+	t.Parallel()
 	m := newMatrixRun(t)
 	order := m.record("GET", "/api/orders/1001", "", session(aliceSession))
 	plain := m.record("GET", "/api/products", "")
@@ -528,6 +536,7 @@ func (brokenMatrixStore) RecordWireExchange(traffic.WireExchange) (string, error
 }
 
 func TestAuthMatrixStopsWhenNothingIsRecorded(t *testing.T) {
+	t.Parallel()
 	m := newMatrixRun(t)
 	order := m.record("GET", "/api/orders/1001", "", session(aliceSession))
 	out, _ := m.call(WithWireRecorder(m.ctx, brokenMatrixStore{m.tr}), map[string]any{"endpoints": []string{order}})
@@ -539,6 +548,7 @@ func TestAuthMatrixStopsWhenNothingIsRecorded(t *testing.T) {
 // A replayed body has to reach the target whole: the recorded framing is
 // dropped, and the raw client adds none.
 func TestAuthMatrixSendsTheWholeBody(t *testing.T) {
+	t.Parallel()
 	m := newMatrixRun(t)
 	alice := session(aliceSession)
 	const note = `{"note":"leave at the door"}`
@@ -583,6 +593,7 @@ func TestAuthMatrixSendsTheWholeBody(t *testing.T) {
 
 // A mutation that may have been applied is not sent as the next identity.
 func TestAuthMatrixDoesNotRepeatAPossibleMutation(t *testing.T) {
+	t.Parallel()
 	m := newMatrixRun(t)
 	change := m.record("POST", "/api/jobs", "", session(aliceSession), wire.Header{Name: "Content-Length", Value: "0"})
 	in := map[string]any{"endpoints": []string{change}, "allow_mutations": true,
@@ -605,6 +616,7 @@ func TestAuthMatrixDoesNotRepeatAPossibleMutation(t *testing.T) {
 
 // Some providers refuse a schema with a null in it.
 func TestAuthMatrixSchemaHasNoNull(t *testing.T) {
+	t.Parallel()
 	b, err := json.Marshal(NewToolSet(nil, "worker").authMatrixTool().InputSchema())
 	if err != nil || strings.Contains(string(b), "null") || !strings.Contains(string(b), `"required":["label"]`) {
 		t.Errorf("schema: %v %s", err, b)
@@ -614,6 +626,7 @@ func TestAuthMatrixSchemaHasNoNull(t *testing.T) {
 // The tool is assembled per run like RawHTTP: it needs no row in the tools
 // table, so an existing database gets it without a seed.
 func TestAuthMatrixNeedsNoCatalogRow(t *testing.T) {
+	t.Parallel()
 	for _, s := range BuiltinToolSeeds() {
 		if s.Key == authMatrixTool {
 			t.Fatal("AuthMatrix is in the tool catalog")
