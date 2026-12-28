@@ -294,16 +294,30 @@ func proxyEnv(proxyAddr, caCert string) []string {
 // (keeping the pace marker user so local Bash traffic is both paced and tagged
 // with task_id in non-sandbox mode).
 func proxyEnvForTask(proxyAddr, caCert string, taskID int64) []string {
+	if taskID <= 0 {
+		return proxyEnvForTaskID(proxyAddr, caCert, "")
+	}
+	return proxyEnvForTaskID(proxyAddr, caCert, strconv.FormatInt(taskID, 10))
+}
+
+// proxyEnvForTaskID is proxyEnvForTask for any valid capture task identifier
+// (numeric task IDs and retest session owners such as "retest-<convID>"). When
+// no task ID is present and proxyAddr matches the registered recording proxy,
+// it uses the authenticated internal panel proxy URL instead of the legacy
+// unsigned pace marker.
+func proxyEnvForTaskID(proxyAddr, caCert, taskID string) []string {
 	if proxyAddr == "" {
 		return nil
 	}
 	if caCert != "" {
 		marked := ""
-		if taskID > 0 {
-			marked = RecordingProxyTaskURLFor(proxyAddr, strconv.FormatInt(taskID, 10), true)
+		if id := strings.TrimSpace(taskID); id != "" && id != "0" {
+			marked = RecordingProxyTaskURLFor(proxyAddr, id, true)
 		}
 		if marked != "" && marked != proxyAddr {
 			proxyAddr = marked
+		} else if panel := RecordingProxyPanelURLFor(proxyAddr); panel != "" && panel != proxyAddr {
+			proxyAddr = panel
 		} else {
 			proxyAddr = egress.MarkProxyURL(proxyAddr)
 		}
@@ -399,6 +413,26 @@ func workerTrafficBlock(recording bool) string {
 	return "\n\n**Traffic tools**:\n- traffic_search / traffic_get / traffic_blob / traffic_messages: review responses, find already-visited resources — **check the traffic first, don't curl the same URL twice**. traffic_search **requires a host** and by default returns only 3 ultra-light index entries (id/method/url/status/resp_len, no response content) — explicitly raise limit when you need more; body_contains does full-text search in request/response bodies (at least 3 characters; supports substrings and CJK text, e.g. for passwords/keys/errors/internal addresses); to see one entry's raw content use traffic_get(id) — oversized bodies show as @blob sha256:<hash>, fetched in segments with traffic_blob(hash). WebSocket (status 101) and SSE (text/event-stream) records are captured too: traffic_get shows the handshake, and traffic_messages(id) lists their messages in order with direction and type.\n- traffic_signals(host): query deterministic passive and causal vulnerability leads for a host (including DIRTY_STATE_MUTATION, OOB_INTERACTION_CONFIRMED, TIMING_ANOMALY, PROXY_STACK, reflected parameters, error disclosures, weak JWTs, CORS, and access gaps) with sample exchange IDs before issuing redundant probes.\n- WAF 403/406 loop breaker: when a request keeps getting blocked by a WAF (ModSecurity/Cloudflare-style 403/406) and blind payload mutations through curl keep hitting the same block, do not loop curl variants. Use RawHTTP with waf_differential {benign_baseline, blocked_probe, variants}; it compiles and sends at most 24 deterministic RFC-conformant parsing-difference variants (form charset ibm037/ibm500/utf-16be/utf-16le, JSON \\uXXXX escapes, legal chunked splitting/extensions, multipart boundary/Content-Disposition changes, HPP first/last) on pinned connections and reports bypass_candidates plus recorded exchange IDs.\n- Out-of-band probes: when the oob_probe tool is available, use it for blind SSRF, blind XXE or deferred RCE/SSTI payloads instead of public callback services. The returned callback URL carries an opaque token bound to this task/intent; a matching callback is correlated to the exact emitting exchange and surfaced as a high-priority passive signal OOB_INTERACTION_CONFIRMED with origin_exchange_id. Verify that lead and record evidence/finding; if oob_probe is unavailable, record the blocker and continue non-OOB checks." + wireToolsRule + authMatrixRule + probeToolsRule + reconFirstRule
 }
 
+// sandboxDNSNote is the one wording of the sandbox DNS fact, shared by the
+// code-owned prompt block below, the planner egress-denials block and the
+// network_access tool description so the three never drift apart.
+const sandboxDNSNote = "DNS tools inside the sandbox (dig, nslookup, host, getent, getaddrinfo) have no resolver for DNS lookups and fail on them (SERVFAIL, getent rc=2, gaierror), though local entries such as localhost and 127.0.0.1 may still resolve from /etc/hosts; the task's egress proxy resolves names, so a local DNS resolution failure is not evidence that a host is unreachable or missing: do not record it as a blocked-target fact. Test reachability with an HTTP request or another proxy-routed tool."
+
+// sandboxDNSBlock is the code-owned, non-editable sandbox DNS note appended to
+// the worker, planner and main-agent prompts (and to execution chat agents
+// running inside a task sandbox). The worker container has no local resolver
+// by design, so without this note a worker tests reachability with getent or
+// dig, records the immediate local failure as a blocked-target fact and stops
+// under the environmental-block rule, without ever probing through the egress
+// proxy. Gated on sandbox mode: outside it local resolution works and the
+// note would be wrong.
+func sandboxDNSBlock() string {
+	if !SandboxRequired() {
+		return ""
+	}
+	return "\n\n**Sandbox DNS**: " + sandboxDNSNote
+}
+
 // promptWorkDir is the work-directory path shown to an agent in its prompt. In
 // sandbox mode the agent's filesystem is the worker container's, where the
 // per-intent run dir is mounted at /workspace/<leaf> — NOT the panel host path
@@ -433,7 +467,7 @@ func workerArtifactSpec(runDir string) string {
 	if SandboxRequired() {
 		containerNote = "; the absolute path above is the container path for shell commands only"
 	}
-	return "\n\n**Intermediate artifact output rules**: all intermediate artifacts — scripts, payloads, captured response bodies, temporary data — **must be written to this intent's dedicated work directory " + dir + "** (already created automatically and set as your current working directory; just write with relative paths — no manual mkdir needed" + containerNote + ") — **do NOT write to /tmp, do NOT use other absolute paths, and do NOT invent paths under /app**."
+	return "\n\n**Intermediate artifact output rules**: all intermediate artifacts — scripts, payloads, captured response bodies, temporary data — **must be written to this intent's dedicated work directory " + dir + "** (already created automatically and set as your current working directory; just write with relative paths — no manual mkdir needed" + containerNote + ") — **do NOT write to /tmp, do NOT use other absolute paths, and do NOT invent paths under /app**." + workerSharedDirRule
 }
 
 // mainRunDirName is the run directory of a task's main agent and planner.
@@ -490,10 +524,10 @@ func EnsureSessionDir(base, sessionID string) string {
 	return dir
 }
 
-// IsRunDirName reports whether name is a run directory inside a task directory:
-// main or i<intentID>.
+// IsRunDirName reports whether name is a directory inside a task directory that the
+// agents of the task work in: main, shared or i<intentID>.
 func IsRunDirName(name string) bool {
-	if name == mainRunDirName {
+	if name == mainRunDirName || name == sharedDirName {
 		return true
 	}
 	digits, ok := strings.CutPrefix(name, "i")
@@ -538,7 +572,7 @@ func workerSearchNotice(body string, tools []actool.CoreTool) string {
 	return missingSearchHints(body,
 		searchHint{"confined Grep tool", prefer},
 		searchHint{scope, scope + "."},
-		searchHint{text: `Use relative paths or "." here. The task root, other intent directories and spill files stored outside this directory are out of scope.`},
+		searchHint{text: `Use relative paths or "." here. The shared directory of the task is ../shared: pass it as path. ` + spillReadHint + ` The task root, other intent directories and spill files of other tasks are out of scope.`},
 		searchHint{"head_limit/offset", "Page with head_limit/offset."},
 		searchHint{"only to a reported offset", "Advance only to a reported offset."},
 		searchHint{text: limits},
@@ -547,7 +581,7 @@ func workerSearchNotice(body string, tools []actool.CoreTool) string {
 
 // workerSystemParts splits workerSystem at the first per-intent volatile
 // segment (workerArtifactSpec(runDir)) without reordering any text:
-//   - staticPart  = body + untrustedContentTail + workerTrafficBlock
+//   - staticPart  = body + untrustedContentTail + workerTrafficBlock + sandboxDNSBlock
 //   - dynamicHead = workerArtifactSpec(runDir) + noiseProfileBlock
 //
 // Custom DB prompts that reference {{.Now}} remain volatile inside staticPart.
@@ -556,7 +590,7 @@ func workerSystemParts(proxyAddr, caCert, dataDir, runDir string) (staticPart, d
 	// caCert is present only when the recording MITM is on, which is exactly when
 	// the traffic_* tools are registered — so it gates the traffic-tool note.
 	// Optional finding guidance is added for every role after tool resolution.
-	staticPart = body + untrustedContentTail(body) + workerGrantsRule + workerTrafficBlock(caCert != "") + workerDebriefBlock()
+	staticPart = body + untrustedContentTail(body) + workerGrantsRule + workerTrafficBlock(caCert != "") + sandboxDNSBlock() + workerDebriefBlock()
 	dynamicHead = workerArtifactSpec(runDir) + noiseProfileBlock()
 	return staticPart, dynamicHead
 }
@@ -577,7 +611,7 @@ func assembleWorkerSystem(staticPart, dynamicTail string, def DeferredInfo, spli
 	if !split {
 		return deferredSystem(staticPart+dynamicTail, def)
 	}
-	dyn := strings.TrimPrefix(dynamicTail+def.FindingGuidance+def.SkillIndex+def.DNSLogGuidance+def.SSRFVerificationGuidance, "\n\n")
+	dyn := strings.TrimPrefix(dynamicTail+def.FindingGuidance+def.SkillIndex+def.DNSLogGuidance+def.SSRFVerificationGuidance+def.BuiltinNote, "\n\n")
 	if block := actool.RenderDeferredToolsBlock(def.GlobalNames); block != "" {
 		dyn += "\n\n" + block
 	}
@@ -680,6 +714,10 @@ func renderWorkerGraphOverview(data map[string]any, env dataEnvelope) string {
 	delete(data, "stagnation_warning")
 	delete(data, "unlocked_chains")
 	delete(data, "hypothesis_reassessment")
+	delete(data, "host_cooldowns")
+	delete(data, "host_budget")
+	delete(data, "source_exposure")
+	delete(data, "attack_state") // hostStateBlock gives the part about its hosts
 	if digests, ok := data["cold_digests"].([]map[string]any); ok {
 		for _, digest := range digests {
 			if body, ok := digest["body"].(string); ok && len([]rune(body)) > 300 {
@@ -702,8 +740,10 @@ func renderWorkerGraphOverview(data map[string]any, env dataEnvelope) string {
 
 // writeIntentAutoScope records the intent's target assets as auto scope when
 // coverage is on. coverageEnabled is fail-open: a failed flag read is true, so
-// an outage still writes, including when the stored flag is off.
-func writeIntentAutoScope(as *db.AssetStore, taskID int64, assets []*db.Asset, coverageEnabled bool) {
+// an outage still writes, including when the stored flag is off. A row this
+// inserts carries a reason that names the target asset and intentID, the intent
+// that targets it (#1583).
+func writeIntentAutoScope(as *db.AssetStore, taskID, intentID int64, assets []*db.Asset, coverageEnabled bool) {
 	if as == nil || !coverageEnabled {
 		return
 	}
@@ -712,7 +752,8 @@ func writeIntentAutoScope(as *db.AssetStore, taskID int64, assets []*db.Asset, c
 		if a == nil {
 			continue
 		}
-		_ = as.AddAutoScope(taskID, a.Type, notSandboxProxy(taskID, a.Domain), notSandboxProxy(taskID, a.URL), notSandboxProxy(taskID, a.IP))
+		_ = as.AddAutoScopeWithReason(taskID, a.Type, notSandboxProxy(taskID, a.Domain), notSandboxProxy(taskID, a.URL), notSandboxProxy(taskID, a.IP),
+			intentTargetScopeReason(a.Type, a.ID, intentID))
 		if a.ID > 0 {
 			frontierAssetIDs = append(frontierAssetIDs, a.ID)
 		}
@@ -751,6 +792,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		ctx = WithWireUpstreamProxy(ctx, w.wireProxy)
 	}
 	tsx := NewToolSet(ts, name)
+	tsx.setCTFMode(ctfModeFrom(ctx))
 	if turboFromContext(ctx) && !gateConstantEnvExplicit() {
 		tsx.SetGateConstantStrict(false)
 	}
@@ -785,19 +827,20 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	base = withWireTools(ctx, tsx, base)
 	// Keep Glob and MultiEdit excluded. Grep uses the same root as Read.
 	base = append(base, workerDefaultTools(w.workDir)...)
+	base = dropUnavailablePyExec(ctx, base)
 	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts), IntentID: intent.ID})
 	// Worker-only loop guards: the failure-loop guard pauses the intent for
 	// operator input after three identical deterministic tool failures (#894);
 	// the engine's settle path handles ErrFailLoopDetected for this run.
 	ctx = WithFailLoopGuard(ctx)
 	gateTraffic := w.gateTraffic
-	ctx = WithGateConstantHooks(ctx, GateConstantHooks{
+	ctx = WithGateConstantHooks(ctx, ctfGateHooks(ctx, GateConstantHooks{
 		Traffic:           gateTraffic,
 		DisableSweepAbort: turboFromContext(ctx) && !tsx.isGateConstantStrict(),
 		RecordGateConstant: func(gRec GateConstantRecord) (int64, error) {
 			return RecordGateConstantFact(ts, intent.ID, gRec)
 		},
-	})
+	}))
 	tools, def, cleanup := AugmentTools(WithToolQuery(ctx, nodeSummary(intent)), "worker", base)
 	defer cleanup()
 
@@ -816,6 +859,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// This intent's dedicated work dir <workDir>/tasks/<taskID>/i<intentID> is created
 	// by the engine first.
 	runDir := ensureRunDir(w.workDir, taskID, intent.ID)
+	ensureSharedDir(w.workDir, taskID)
 	// The run-wide intent is not the current tool action. Do not forward it or
 	// inherit a parent run's background into the action reviewer.
 	ctx = intercept.WithReviewContext(ctx, runDir, intercept.ReviewBackground{})
@@ -834,6 +878,14 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 			overview += brief
 		}
 	}
+	overview += deadEndsBlock(ts, workerEnv)
+	if state := tsx.hostStateBlock(ctx, intent, workerEnv); state != "" {
+		if strings.TrimSpace(overview) == "" {
+			overview = workerEnv.intro() + state
+		} else {
+			overview += state
+		}
+	}
 	staticPart, dynamicTail := workerSystemParts(w.proxyAddr, w.proxyCACert, w.workDir, runDir)
 	staticPart += workerSearchNotice(staticPart, tools)
 	dynamicTail += toolAvailabilityBlock(ctx)
@@ -845,6 +897,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// carry target-influenced fields (PageTitle, Description, etc.) and go into
 	// the launch user message inside workerEnv's data envelope (#124).
 	dynamicTail += renderIntentTask(intent)
+	dynamicTail += branchAngle(intent)
 	if as != nil {
 		if ids := intentAssetIDs(intent); len(ids) > 0 {
 			if assets, err := as.GetByIDs(ids); err == nil && len(assets) > 0 {
@@ -865,7 +918,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 				// When the asset-coverage feature is off, the test scope (denominator) is no
 				// longer accumulated. A failed flag read is treated as on, so an outage
 				// still writes, including for a task whose stored flag is off.
-				writeIntentAutoScope(as, taskID, assets, coverageEnabled)
+				writeIntentAutoScope(as, taskID, intent.ID, assets, coverageEnabled)
 			}
 		}
 	}
@@ -886,9 +939,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		effBudget = seedCap
 	}
 	maxDur, clamped := clampMaxDuration(tc.DeadlineUnix, effBudget)
-	settle := wrapupSettlement("worker", []string{"Bash", "shell_open", "shell_send"})
+	settle := wrapupSettlement("worker", []string{"Bash", "shell_open", "shell_send", pyExecToolName})
 	if tc.DeadlineUnix > 0 {
-		settle = wrapupSettlementForTask("worker", []string{"Bash", "shell_open", "shell_send"}, clamped)
+		settle = wrapupSettlementForTask("worker", []string{"Bash", "shell_open", "shell_send", pyExecToolName}, clamped)
 	}
 	opts := agentcore.Options{
 		Provider:        w.prov,
@@ -930,6 +983,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		// On by default; ARTEX_UNTRUSTED_BOUNDARY=0 opts out: nonce-frame tool output as untrusted data.
 		UntrustedOutputBoundary: untrustedBoundaryEnabled(),
 	}
+	applySecondModel(ctx, &opts)
 	w.webSearch.applyTo(&opts)
 	if hooks != nil { // typed-nil guard: only set when concrete (avoids harness panic)
 		opts.Hooks = hooks

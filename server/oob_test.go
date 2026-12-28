@@ -12,6 +12,7 @@ import (
 )
 
 func TestOOBProbeToolDisabledByDefault(t *testing.T) {
+	t.Parallel()
 	s := &Server{m: &Manager{}}
 	ctx := agent.WithRunInfo(context.Background(), agent.RunInfo{TaskID: 77, IntentID: 5})
 	in, _ := json.Marshal(map[string]any{"label": "ssrf"})
@@ -25,6 +26,7 @@ func TestOOBProbeToolDisabledByDefault(t *testing.T) {
 }
 
 func TestOOBProbeToolAllocatesTaskAndIntentScopedCallback(t *testing.T) {
+	t.Parallel()
 	store, err := oob.NewStore("https://oob.example.test")
 	if err != nil {
 		t.Fatal(err)

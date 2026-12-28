@@ -26,6 +26,7 @@ const (
 	scopeSentryMCPName = "ScopeSentry"
 	syncMaxPerType     = 5000 // per-target per-type ingestion guard cap
 	syncDefaultPage    = 100
+	maxScopeWarnings   = 20 // rejected project targets listed per project; the rest are counted
 )
 
 // findMCPByName returns the best matching MCP server row for name (case-insensitive),
@@ -311,7 +312,21 @@ func (s *Server) syncSSRun(w http.ResponseWriter, r *http.Request) {
 						if len(roots) > 0 {
 							// Imported from ScopeSentry, not entered by the operator:
 							// attributes assets but grants no sandbox egress.
-							cs.AddScope(cid, roots, "scopesentry:"+name, false)
+							inputs := make([]db.ScopeInput, len(roots))
+							for i, root := range roots {
+								inputs[i].Value = root
+							}
+							_, _, _, rejected, serr := cs.AddScopeInputsChecked(cid, inputs, "scopesentry:"+name, false)
+							if serr != nil {
+								errs = append(errs, fmt.Sprintf("project %s: no target was added to the company scope: %v", name, serr))
+							}
+							for i, reason := range rejected {
+								if i == maxScopeWarnings {
+									warnings = append(warnings, fmt.Sprintf("project %s: %d more targets rejected from the company scope", name, len(rejected)-i))
+									break
+								}
+								warnings = append(warnings, fmt.Sprintf("project %s: target rejected from the company scope: %s", name, reason))
+							}
 						}
 					}
 				}
@@ -328,8 +343,9 @@ func (s *Server) syncSSRun(w http.ResponseWriter, r *http.Request) {
 			}
 			items, truncated, ferr := s.ssPageAll(ctx, cl, ssType, filter, pageSize)
 			if ferr != nil {
-				errs = append(errs, fmt.Sprintf("%s(%s) fetch failed: %v", at, target, ferr))
-				continue
+				// The pages before the failed one are complete: store them, so a
+				// large project does not have to arrive in one piece.
+				errs = append(errs, fmt.Sprintf("%s(%s) fetch failed after %d entries: %v", at, target, len(items), ferr))
 			}
 			if truncated {
 				warnings = append(warnings, fmt.Sprintf("%s(%s) hit the %d-entry cap, truncated", at, target, syncMaxPerType))
@@ -380,7 +396,8 @@ func (s *Server) ssProjectMeta(ctx context.Context, cl *mcphttp.Client, projectI
 
 // ssPageAll pages through list_assets for one asset_type + filter until a short/empty
 // page or the protection cap. The {list:[...]} envelope has no total, so we stop when
-// a page returns fewer than pageSize items.
+// a page returns fewer than pageSize items. When a page fails, items still holds the
+// ones from the pages before it.
 func (s *Server) ssPageAll(ctx context.Context, cl *mcphttp.Client, ssType string, filter map[string]any, pageSize int) (items []json.RawMessage, truncated bool, err error) {
 	for page := 1; ; page++ {
 		args := map[string]any{"asset_type": ssType, "pageIndex": page, "pageSize": pageSize}

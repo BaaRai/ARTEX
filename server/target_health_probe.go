@@ -6,8 +6,10 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
@@ -26,6 +28,8 @@ const (
 )
 
 type targetLivenessDial func(ctx context.Context, host string, port int) (net.Conn, error)
+
+type targetLivenessPinnedDial func(ctx context.Context, host string, port int) (net.Conn, netip.Addr, error)
 
 var errTargetProbeBlocked = errors.New("target health probe blocked by target gate or block rule")
 
@@ -68,28 +72,50 @@ func probeTargetURL(scheme, host string, port int) string {
 }
 
 func (s *Server) probeTargetLivenessDefault(ctx context.Context, ev traffic.TargetHealthEvent) bool {
+	dial, scheme, ok := s.targetProbeDial(ctx, ev)
+	return ok && probeTargetLivenessWithDial(ctx, ev.Host, scheme, dial, waitProbeSpacing)
+}
+
+// targetProbeDial opens connections to the host of ev the way the task may reach
+// it: target gate, block rules, sandbox egress policy and upstream proxy. An error
+// that wraps errTargetProbeBlocked means that nothing was sent.
+func (s *Server) targetProbeDial(ctx context.Context, ev traffic.TargetHealthEvent) (dial targetLivenessDial, scheme string, ok bool) {
+	pinnedDial, scheme, ok := s.targetProbeDialPinned(ctx, ev)
+	if !ok {
+		return nil, "", false
+	}
+	return func(dctx context.Context, h string, p int) (net.Conn, error) {
+		conn, _, err := pinnedDial(dctx, h, p)
+		return conn, err
+	}, scheme, true
+}
+
+// targetProbeDialPinned is targetProbeDial returning the concrete pinned IP
+// selected and dialed for each connection so callers can recheck that exact
+// destination immediately before writing request bytes.
+func (s *Server) targetProbeDialPinned(ctx context.Context, ev traffic.TargetHealthEvent) (dial targetLivenessPinnedDial, scheme string, ok bool) {
 	if s == nil || s.m == nil || s.m.pg == nil {
-		return false
+		return nil, "", false
 	}
 	taskID := strings.TrimSpace(ev.TaskID)
 	if taskID == "" {
-		return false
+		return nil, "", false
 	}
 	if _, err := strconv.ParseInt(taskID, 10, 64); err != nil {
-		return false
+		return nil, "", false
 	}
-	task, ok := s.m.Task(taskID)
-	if !ok || task == nil {
-		return false
+	task, found := s.m.Task(taskID)
+	if !found || task == nil {
+		return nil, "", false
 	}
 	scope := task.targetScope(0)
 	_, portStr, err := net.SplitHostPort(ev.Host)
 	if err != nil {
-		return false
+		return nil, "", false
 	}
 	port, err := strconv.Atoi(portStr)
 	if err != nil || port <= 0 || port > 65535 {
-		return false
+		return nil, "", false
 	}
 	// taskSandboxRunInfo attaches the RefreshScope/ResolveDeny callbacks, so
 	// SandboxEgressPolicy reloads the current approved scope and block rules on
@@ -98,13 +124,13 @@ func (s *Server) probeTargetLivenessDefault(ctx context.Context, ev traffic.Targ
 	pctx := agent.WithSandboxRunInfo(ctx, info)
 	pol := agent.SandboxEgressPolicy(pctx)
 	if pol == nil {
-		return false
+		return nil, "", false
 	}
 	var routeDial func(context.Context, string, string) (net.Conn, error)
 	if proxy := strings.TrimSpace(s.m.GlobalProxy()); proxy != "" {
 		open, err := traffic.ProxyDialer(proxyURLString(proxy))
 		if err != nil {
-			return false
+			return nil, "", false
 		}
 		routeDial = open
 	} else {
@@ -117,33 +143,40 @@ func (s *Server) probeTargetLivenessDefault(ctx context.Context, ev traffic.Targ
 	// identity, so a name that rebinds between the two lookups is rejected by
 	// the gate instead of dialed.
 	gateDial := intercept.PinnedDialerVia("target_health", true, routeDial)
-	scheme := probeTargetScheme(ev.Scheme, port)
-	dial := func(dctx context.Context, h string, p int) (net.Conn, error) {
+	scheme = probeTargetScheme(ev.Scheme, port)
+	return func(dctx context.Context, h string, p int) (net.Conn, netip.Addr, error) {
 		if !s.probeTargetGateAllowed(dctx, taskID, h, p, scheme) {
-			return nil, errTargetProbeBlocked
+			return nil, netip.Addr{}, errTargetProbeBlocked
 		}
 		pinned, err := pol.Check(dctx, h, p, "target_health")
 		if err != nil {
-			return nil, err
+			return nil, netip.Addr{}, fmt.Errorf("%w: %w", errTargetProbeBlocked, err)
 		}
 		blocked, err := s.probeTargetBlocked(dctx, taskID, h, p, pinned.String(), p, scheme)
 		if err != nil {
-			return nil, err
+			return nil, netip.Addr{}, fmt.Errorf("%w: %w", errTargetProbeBlocked, err)
 		}
 		if blocked {
-			return nil, errTargetProbeBlocked
+			return nil, netip.Addr{}, errTargetProbeBlocked
 		}
 		dctx = intercept.WithSandboxIdentity(dctx, h, pinned)
 		dctx = intercept.WithTargetScope(dctx, scope)
-		return gateDial(dctx, "tcp", net.JoinHostPort(pinned.String(), strconv.Itoa(p)))
-	}
-	return probeTargetLivenessWithDial(ctx, ev.Host, scheme, dial, waitProbeSpacing)
+		conn, err := gateDial(dctx, "tcp", net.JoinHostPort(pinned.String(), strconv.Itoa(p)))
+		if err != nil {
+			return nil, netip.Addr{}, err
+		}
+		return conn, pinned, nil
+	}, scheme, true
 }
 
 // probeTargetGateAllowed applies the task's Target Gate (when enabled) to the
 // probe URL without creating an approval request or logging a new request: the
 // target must already be covered by its rules, exemptions, grants or pin.
 func (s *Server) probeTargetGateAllowed(ctx context.Context, taskID, host string, port int, scheme string) bool {
+	return s.probeTargetGateAllowedPinned(ctx, taskID, host, port, scheme, "", netip.Addr{})
+}
+
+func (s *Server) probeTargetGateAllowedPinned(ctx context.Context, taskID, host string, port int, scheme, rawURL string, pinned netip.Addr) bool {
 	if s == nil || s.m == nil || s.m.pg == nil {
 		return false
 	}
@@ -162,7 +195,13 @@ func (s *Server) probeTargetGateAllowed(ctx context.Context, taskID, host string
 		return false
 	}
 	scope := t.targetScope(0)
-	rawURL := probeTargetURL(scheme, host, port)
+	if rawURL == "" {
+		rawURL = probeTargetURL(scheme, host, port)
+	}
+	if pinned.IsValid() {
+		reqs, res := s.m.interceptor.CheckPinnedURL(intercept.WithTargetScope(ctx, scope), scope, "WebFetch", rawURL, host, port, pinned)
+		return res.Code == "" && len(reqs) == 0
+	}
 	input, err := json.Marshal(map[string]string{"url": rawURL})
 	if err != nil {
 		return false
@@ -275,6 +314,11 @@ func probeTargetLivenessWithDial(ctx context.Context, hostPort, scheme string, d
 	return false
 }
 
+func probeTLS(ctx context.Context, conn net.Conn, host string) (net.Conn, error) {
+	tc := tls.Client(conn, &tls.Config{ServerName: host, InsecureSkipVerify: true})
+	return tc, tc.HandshakeContext(ctx)
+}
+
 func probeHTTPHead(ctx context.Context, host string, port int, dial targetLivenessDial, useTLS bool) int {
 	conn, err := dial(ctx, host, port)
 	if err != nil {
@@ -288,11 +332,9 @@ func probeHTTPHead(ctx context.Context, host string, port int, dial targetLivene
 	_ = conn.SetDeadline(deadline)
 	c := net.Conn(conn)
 	if useTLS {
-		tc := tls.Client(conn, &tls.Config{ServerName: host, InsecureSkipVerify: true})
-		if err := tc.HandshakeContext(ctx); err != nil {
+		if c, err = probeTLS(ctx, conn, host); err != nil {
 			return 0
 		}
-		c = tc
 	}
 	hostHeader := net.JoinHostPort(host, strconv.Itoa(port))
 	if _, err := io.WriteString(c, "HEAD / HTTP/1.0\r\nHost: "+hostHeader+"\r\nConnection: close\r\n\r\n"); err != nil {

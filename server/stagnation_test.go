@@ -15,6 +15,7 @@ import (
 )
 
 func TestStagnationWarningIsDrainedInPreToolUse(t *testing.T) {
+	t.Parallel()
 	e := NewEngine(nil)
 	e.registerWorkForTask("7", 42, func(error) {})
 	e.WarnTask("7", "Endpoint GET /api repeated the same response structure 25 times (warning tier 25, archived exchange 1700000000-0001).")
@@ -34,6 +35,7 @@ func TestStagnationWarningIsDrainedInPreToolUse(t *testing.T) {
 }
 
 func TestTargetHealthWarningIsDrainedInPreToolUse(t *testing.T) {
+	t.Parallel()
 	e := NewEngine(nil)
 	e.registerWorkForTask("7", 42, func(error) {})
 	e.WarnTask("7", "[Target health] Target host app.example.test:80 returned 15 consecutive gateway/failure responses.")
@@ -46,6 +48,7 @@ func TestTargetHealthWarningIsDrainedInPreToolUse(t *testing.T) {
 }
 
 func TestStagnationObserverWarnsAtTierAndHonorsOracleChange(t *testing.T) {
+	t.Parallel()
 	e := NewEngine(nil)
 	e.registerWorkForTask("7", 42, func(error) {})
 	m := &Manager{}
@@ -152,6 +155,7 @@ func TestStagnationObserverWarnsInGoalModeWithoutFrontier(t *testing.T) {
 }
 
 func TestTargetHealthObserverWarnsOnOutageAcrossRoutes(t *testing.T) {
+	t.Parallel()
 	e := NewEngine(nil)
 	e.registerWorkForTask("7", 42, func(error) {})
 	m := &Manager{}
@@ -195,6 +199,7 @@ func TestTargetHealthObserverWarnsOnOutageAcrossRoutes(t *testing.T) {
 }
 
 func TestTargetHealthObserverWarnsOnTransportFailures(t *testing.T) {
+	t.Parallel()
 	e := NewEngine(nil)
 	e.registerWorkForTask("7", 42, func(error) {})
 	m := &Manager{}
@@ -236,6 +241,7 @@ func TestTargetHealthObserverWarnsOnTransportFailures(t *testing.T) {
 }
 
 func TestStagnationWarningExemptsStructuredWireAndWritebackTools(t *testing.T) {
+	t.Parallel()
 	e := NewEngine(nil)
 	e.registerWorkForTask("7", 42, func(error) {})
 	e.WarnTask("7", "Endpoint POST /login repeated the same response structure 25 times (warning tier 25, archived exchange 1700000000-0001).")
@@ -281,6 +287,7 @@ func TestStagnationWarningExemptsStructuredWireAndWritebackTools(t *testing.T) {
 }
 
 func TestSteerWorkDoesNotCancelWritebackAndTargetHealthEvictsStagnation(t *testing.T) {
+	t.Parallel()
 	e := NewEngine(nil)
 	e.registerWorkForTask("7", 42, func(error) {})
 	if err := e.SteerWork(42, "pivot to /admin after recording current findings"); err != nil {
@@ -309,4 +316,25 @@ func TestSteerWorkDoesNotCancelWritebackAndTargetHealthEvictsStagnation(t *testi
 		t.Fatalf("target-health warning evicted by full stagnation queue: blocked=%v msg=%q", blocked, msg)
 	}
 	e.detachWork(42)
+}
+
+// A deferred built-in tool runs through ExecuteExtraTool and is still what it
+// is: a look at recorded traffic passes, other tools and MCP tools do not.
+func TestWarningsSeeTheDeferredBuiltinTool(t *testing.T) {
+	t.Parallel()
+	for _, warning := range []string{"Endpoint GET /a repeated 25 times", "[Target health] Target host 10.0.0.1:80 is down."} {
+		for _, tool := range []string{"traffic_object_flow", "traffic_blind_diff", "ingest_scan_output", "ghidra_job", "diff_identity"} {
+			direct := warningAppliesToTool(warning, tool, []byte(`{}`))
+			wrapped := warningAppliesToTool(warning, "ExecuteExtraTool", []byte(`{"tool_name":"`+tool+`","params":{}}`))
+			if wrapped != direct || direct == strings.HasPrefix(tool, "traffic_") {
+				t.Errorf("%q on %s: direct %v, wrapped %v", warning, tool, direct, wrapped)
+			}
+		}
+		// Only the built-in tools are looked through, whatever the inner name says.
+		for _, tool := range []string{"mcp__srv__traffic_list", "traffic_custom", "record_fact"} {
+			if !warningAppliesToTool(warning, "ExecuteExtraTool", []byte(`{"tool_name":"`+tool+`","params":{}}`)) {
+				t.Errorf("%q does not reach a wrapped %s", warning, tool)
+			}
+		}
+	}
 }

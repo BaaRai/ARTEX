@@ -1,15 +1,23 @@
 package agent
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+	"unicode"
 
+	"github.com/Autumn-27/artex/cvss"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/knowledge"
@@ -134,6 +142,9 @@ func compactIntents(ns []*db.Node, parentsOf, yieldsOf map[int64][]int64) []map[
 		if ys := yieldsOf[n.ID]; len(ys) > 0 {
 			m["yields"] = ys // downstream: which facts/findings this intent produced
 		}
+		if n.Origin == db.OriginTournament {
+			describeBranch(m, p)
+		}
 		out = append(out, m)
 	}
 	return out
@@ -161,6 +172,7 @@ type ToolSet struct {
 	ts                 *db.ExplorationStore
 	statefulGuard      *intercept.StatefulTargetGuard
 	strictGateConstant *bool
+	ctfMode            bool // task in ctf mode: no reporter agent runs
 	worker             string
 	proxyAddr          string
 	proxyCACert        string
@@ -184,6 +196,7 @@ type ToolSet struct {
 	GoalMet   bool
 	Reason    string
 	writes    WriteCounts
+	writesMu  sync.Mutex
 	// killWork, if set, terminates a running work by intent id (engine callback,
 	// wired by the planner). nil = the kill_work tool reports unavailable.
 	killWork func(intentID int64) error
@@ -274,7 +287,19 @@ func (w WriteCounts) String() string {
 // Writes reports what this run wrote back, split by node kind (so the engine can
 // tell "explored but persisted nothing" apart from a completed intent, and log an
 // honest breakdown instead of calling assets/findings "facts").
-func (t *ToolSet) Writes() WriteCounts { return t.writes }
+func (t *ToolSet) Writes() WriteCounts {
+	t.writesMu.Lock()
+	defer t.writesMu.Unlock()
+	return t.writes
+}
+
+// countWrite adds one to a field of t.writes. A cancelled run returns while its last
+// tool call may still be writing, so the count is locked.
+func (t *ToolSet) countWrite(field *int) {
+	t.writesMu.Lock()
+	defer t.writesMu.Unlock()
+	*field++
+}
 
 func NewToolSet(ts *db.ExplorationStore, worker string) *ToolSet {
 	return &ToolSet{ts: ts, worker: worker}
@@ -549,7 +574,11 @@ func (t *ToolSet) overviewTaskFields(ctx context.Context) map[string]any {
 	// hints: strategic hints attached to the graph by the human/main agent via
 	// add_hint; folded in so the planner reads them every round when generating
 	// intents (otherwise they'd be write-only).
-	hints, _ := t.ts.ListByKind(db.KindHint, 50)
+	// Those of the operator and of the orchestrator have the first claim on the places:
+	// other hints, such as the outage warnings a target can cause, never push them out.
+	hints, _ := t.ts.ListByKind(db.KindHint, overviewHintsRead)
+	hints = authSelect(hints, func(h *db.Node) bool { return h.Origin == operatorHintOrigin || h.Origin == "orchestrator" },
+		overviewHintsCap, overviewAgentHintsCap)
 	hsum := make([]map[string]any, 0, len(hints))
 	for _, h := range hints {
 		var p map[string]any
@@ -577,15 +606,254 @@ func (t *ToolSet) overviewTaskFields(ctx context.Context) map[string]any {
 			out["task"] = task
 		}
 	}
-	// Task credentials (#3): test accounts for this target, user-declared (e.g. a
-	// program alias) plus accounts recorded by earlier runs. Surfaced every round so
-	// authenticated testing reuses them instead of re-registering, and so accounts
-	// this run registers get saved back (see save_task_credential).
+	// Task credentials (#3): test account metadata for this target (no plaintext
+	// passwords in prompt overviews). Surfaced every round so authenticated testing
+	// fetches matching passwords on demand via list_task_credentials(domain=...)
+	// instead of re-registering, and so accounts this run registers get saved back.
 	if creds := t.taskCredentialOverview(); creds != nil {
 		out["task_credentials"] = creds
-		out["task_credentials_note"] = "test accounts for this task; use the matching entry for authenticated testing instead of registering a new account; entries with an empty password mean you must register that account first (strong unique password) and record it via save_task_credential; ALWAYS record accounts you register via save_task_credential"
+		out["task_credentials_note"] = "test accounts for this task (metadata only; passwords are withheld from the overview); when testing an endpoint on a listed domain, call list_task_credentials(domain=...) to retrieve the password for that matching domain only — NEVER send credentials to a different or unrelated domain; entries with has_password=false mean you must register that account first (strong unique password) and record it via save_task_credential; ALWAYS record accounts you register via save_task_credential"
 	}
 	return out
+}
+
+const overviewEdgesCap = 5000
+
+var subtypeFieldBytes = []byte(`"subtype"`)
+
+// overviewGraphData bundles the single-fetch graph state needed to render an
+// exploration overview without scanning exploration_edges twice or issuing
+// redundant Nodes/ActiveDigests/DigestMembers queries.
+type overviewGraphData struct {
+	edges      []db.Edge
+	hidden     func(int64) bool
+	coldNodes  []*db.Node
+	coldCovers map[int64][]int64
+}
+
+func capOverviewEdges(edges []db.Edge) []db.Edge {
+	if len(edges) > overviewEdgesCap {
+		return edges[:overviewEdgesCap]
+	}
+	return edges
+}
+
+// loadOverviewGraph queries CoveredMembers first so explorations without active
+// digests skip the full Nodes+Edges cold-graph scan altogether, and explorations
+// with active digests share a single exploration_edges scan between lineage maps
+// and §6 render-time hot-set revival.
+func loadOverviewGraph(ts *db.ExplorationStore) overviewGraphData {
+	covered, coveredErr := ts.CoveredMembers()
+	if coveredErr != nil || len(covered) == 0 {
+		edges, _ := ts.Edges(overviewEdgesCap)
+		return overviewGraphData{
+			edges:  edges,
+			hidden: func(int64) bool { return false },
+		}
+	}
+	edges, edgesErr := ts.Edges(allColdGraphRows)
+	if edgesErr != nil {
+		return overviewGraphData{
+			hidden: func(id int64) bool { _, c := covered[id]; return c },
+		}
+	}
+	nodes, nodesErr := ts.Nodes(allColdGraphRows)
+	if nodesErr != nil {
+		return overviewGraphData{
+			edges:  capOverviewEdges(edges),
+			hidden: func(id int64) bool { _, c := covered[id]; return c },
+		}
+	}
+	cg := buildColdGraph(nodes, edges)
+	hotAtRender := cg.hotSet()
+	return overviewGraphData{
+		edges:      capOverviewEdges(edges),
+		hidden:     func(id int64) bool { _, c := covered[id]; return c && !hotAtRender[id] },
+		coldNodes:  nodesSortedByID(nodes),
+		coldCovers: cg.covers,
+	}
+}
+
+func buildOverviewLineage(edges []db.Edge) (parentsOf, yieldsOf map[int64][]int64, factFrom map[int64]int64) {
+	parentEdges, yieldEdges := 0, 0
+	for _, e := range edges {
+		switch e.Rel {
+		case db.RelDerivedFrom, db.RelSpawns:
+			parentEdges++
+		case db.RelYields:
+			yieldEdges++
+		}
+	}
+	parentsOf = make(map[int64][]int64, parentEdges)
+	yieldsOf = make(map[int64][]int64, yieldEdges/2)
+	factFrom = make(map[int64]int64, yieldEdges)
+	for _, e := range edges {
+		switch e.Rel {
+		case db.RelDerivedFrom, db.RelSpawns: // upstream: derived_from (fact/finding/intent→intent) or spawns (origin fact→goal, legacy begin→intent)
+			parentsOf[e.To] = append(parentsOf[e.To], e.From)
+		case db.RelYields: // intent --yields--> fact/finding
+			yieldsOf[e.From] = append(yieldsOf[e.From], e.To)
+			factFrom[e.To] = e.From
+		}
+	}
+	return parentsOf, yieldsOf, factFrom
+}
+
+// coldDigestsFromGraph renders cold_digests + cold_digests_more directly from
+// the already-loaded full-graph nodes and active-digest covers map, avoiding
+// ActiveDigests() and N+1 DigestMembers() queries while matching coldDigestsRecent.
+func coldDigestsFromGraph(nodes []*db.Node, covers map[int64][]int64, cap int) (shown []map[string]any, moreIDs []int64) {
+	type dg struct {
+		id        int64
+		entry     map[string]any
+		freshness int64
+	}
+	var items []dg
+	for _, d := range nodes {
+		if d.Kind != db.KindDigest || d.State != db.StateDigestActive {
+			continue
+		}
+		var p struct {
+			Body string `json:"body"`
+		}
+		_ = json.Unmarshal(d.Payload, &p)
+		ms := covers[d.ID]
+		var fresh int64
+		if len(ms) > 0 {
+			fresh = ms[0]
+			for _, m := range ms[1:] {
+				if m > fresh {
+					fresh = m
+				}
+			}
+		}
+		items = append(items, dg{
+			id:        d.ID,
+			entry:     map[string]any{"id": d.ID, "body": p.Body, "member_count": len(ms)},
+			freshness: fresh,
+		})
+	}
+	if len(items) == 0 {
+		return nil, nil
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].freshness > items[j].freshness })
+	for i, it := range items {
+		if i < cap {
+			shown = append(shown, it.entry)
+		} else {
+			moreIDs = append(moreIDs, it.id)
+		}
+	}
+	return shown, moreIDs
+}
+
+func nodesSortedByID(nodes []*db.Node) []*db.Node {
+	if slices.IsSortedFunc(nodes, func(a, b *db.Node) int { return cmp.Compare(a.ID, b.ID) }) {
+		return nodes
+	}
+	out := slices.Clone(nodes)
+	slices.SortFunc(out, func(a, b *db.Node) int { return cmp.Compare(a.ID, b.ID) })
+	return out
+}
+
+func selectFrontier(openIntents []*db.Node, limit int) []*db.Node {
+	if len(openIntents) == 0 || limit <= 0 {
+		return nil
+	}
+	fr := slices.Clone(openIntents)
+	slices.SortFunc(fr, func(a, b *db.Node) int {
+		if a.Priority != b.Priority {
+			return cmp.Compare(b.Priority, a.Priority)
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+	if len(fr) > limit {
+		fr = fr[:limit]
+	}
+	return fr
+}
+
+// filterProvenNodes filters out held capabilities whose proving findings were
+// all rejected, invoking keep only on nodes that can be capabilities so
+// ordinary facts incur zero extra json.Unmarshal overhead.
+func filterProvenNodes(nodes []*db.Node, keep func(*db.Node) bool) []*db.Node {
+	var kept []*db.Node
+	for i, n := range nodes {
+		if n != nil && n.Kind == db.KindFact && bytes.Contains(n.Payload, subtypeFieldBytes) && !keep(n) {
+			if kept == nil {
+				kept = make([]*db.Node, 0, len(nodes)-1)
+				kept = append(kept, nodes[:i]...)
+			}
+			continue
+		}
+		if kept != nil {
+			kept = append(kept, n)
+		}
+	}
+	if kept == nil {
+		return nodes
+	}
+	return kept
+}
+
+type overviewFactLedgers struct {
+	heldCap    []map[string]any
+	reqCap     []map[string]any
+	closedCap  []map[string]any
+	gateConsts []map[string]any
+	openHyp    []map[string]any
+	closedHyp  []map[string]any
+}
+
+func (l *overviewFactLedgers) appendCapability(n *db.Node, p capabilityPayload) {
+	m := map[string]any{
+		"id":       n.ID,
+		"holder":   p.Holder,
+		"verb":     p.Verb,
+		"object":   p.Object,
+		"verified": p.Verified,
+	}
+	if p.Precondition != "" {
+		m["precondition"] = p.Precondition
+	}
+	switch p.Status {
+	case "required":
+		l.reqCap = append(l.reqCap, m)
+	case "closed":
+		m["close_reason"] = p.CloseReason
+		l.closedCap = append(l.closedCap, m)
+	default:
+		l.heldCap = append(l.heldCap, m)
+	}
+}
+
+func (l *overviewFactLedgers) appendGateConstant(n *db.Node, gp gateConstantPayload) {
+	l.gateConsts = append(l.gateConsts, map[string]any{
+		"id":           n.ID,
+		"host":         gp.Host,
+		"path":         gp.Path,
+		"status":       gp.Status,
+		"length":       gp.Length,
+		"body_hash":    gp.BodyHash,
+		"sample_count": gp.SampleCount,
+		"summary":      gp.Summary,
+	})
+}
+
+func (l *overviewFactLedgers) appendHypothesis(n *db.Node, p hypothesisPayload) {
+	m := map[string]any{
+		"id":         n.ID,
+		"hypothesis": p.Hypothesis,
+	}
+	if p.Direction != "" {
+		m["direction"] = p.Direction
+	}
+	if p.Status == "closed" {
+		m["close_reason"] = p.CloseReason
+		l.closedHyp = append(l.closedHyp, m)
+	} else {
+		l.openHyp = append(l.openHyp, m)
+	}
 }
 
 func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[string]any {
@@ -596,42 +864,158 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 	if planning {
 		t.planningFocusOverview(ctx, out)
 	}
-	// lineage from the exploration edges: an intent's parents (what it
-	// derived_from — possibly several facts combined) and its yields (the
-	// facts/findings it produced). factFrom maps a fact → the intent that
-	// produced it. This is the relationship layer the flat lists lacked.
-	edges, _ := t.ts.Edges(5000)
-	parentsOf := map[int64][]int64{}
-	yieldsOf := map[int64][]int64{}
-	factFrom := map[int64]int64{}
-	for _, e := range edges {
-		switch e.Rel {
-		case db.RelDerivedFrom, db.RelSpawns: // upstream: derived_from (fact/finding/intent→intent) or spawns (origin fact→goal, legacy begin→intent)
-			parentsOf[e.To] = append(parentsOf[e.To], e.From)
-		case db.RelYields: // intent --yields--> fact/finding
-			yieldsOf[e.From] = append(yieldsOf[e.From], e.To)
-			factFrom[e.To] = e.From
+	// lineage from the exploration edges + cold-digest §6 render-time revival
+	// check: load edges ONCE (skipping the full cold-graph scan completely when
+	// no active digests cover any members).
+	og := loadOverviewGraph(t.ts)
+	parentsOf, yieldsOf, factFrom := buildOverviewLineage(og.edges)
+	hidden := og.hidden
+
+	const (
+		openIntentsCap = 30
+		allIntentsCap  = 300
+		runningCap     = 200
+		pausedCap      = 100
+		openAllCap     = 200
+		kindPageCap    = 1000
+	)
+	var (
+		fr            []*db.Node
+		frErr         error
+		all           []*db.Node
+		allErr        error
+		running       []*db.Node
+		runningTotal  int
+		runningErr    error
+		paused        []*db.Node
+		pausedTotal   int
+		pausedErr     error
+		doneTotal     int
+		doneTotalErr  error
+		fo            int
+		foErr         error
+		openAll       []*db.Node
+		openTotal     int
+		openErr       error
+		openLoaded    bool
+		vulnNodes     []*db.Node
+		vulnTruncated bool
+		vulnErr       error
+		factNodes     []*db.Node
+		factTruncated bool
+		factErr       error
+		ledgers       overviewFactLedgers
+		ledgersReady  bool
+		allCapNodes   []*db.Node // populated in id-DESC when og.coldNodes != nil
+	)
+	keepFact := t.newProofKeeper()
+
+	if og.coldNodes != nil {
+		// Full node snapshot already loaded for §6 hot-set revival: derive all
+		// kind-partitioned slices, counts, and subtype ledgers in one reverse
+		// (id-DESC) pass instead of issuing 13+ redundant SQL queries.
+		var allOpen []*db.Node
+		var totalVulns, totalFacts int
+		for i := len(og.coldNodes) - 1; i >= 0; i-- {
+			n := og.coldNodes[i]
+			switch n.Kind {
+			case db.KindIntent:
+				if len(all) < allIntentsCap {
+					all = append(all, n)
+				}
+				switch n.State {
+				case "open":
+					allOpen = append(allOpen, n)
+					openTotal++
+					if len(openAll) < openAllCap {
+						openAll = append(openAll, n)
+					}
+				case "running":
+					runningTotal++
+					if len(running) < runningCap {
+						running = append(running, n)
+					}
+				case "paused":
+					pausedTotal++
+					if len(paused) < pausedCap {
+						paused = append(paused, n)
+					}
+				case "done", "blocked", "exhausted":
+					doneTotal++
+				}
+			case db.KindFinding:
+				totalVulns++
+				if len(vulnNodes) < kindPageCap {
+					vulnNodes = append(vulnNodes, n)
+				}
+			case db.KindFact:
+				totalFacts++
+				if len(factNodes) < kindPageCap {
+					factNodes = append(factNodes, n)
+				}
+				if bytes.Contains(n.Payload, subtypeFieldBytes) {
+					if hp, ok := isHypothesisNode(n); ok {
+						ledgers.appendHypothesis(n, hp)
+					} else if cp, ok := isCapabilityNode(n); ok {
+						if keepFact(n) {
+							allCapNodes = append(allCapNodes, n)
+							ledgers.appendCapability(n, cp)
+						}
+					} else if gp, ok := isGateConstantNode(n); ok {
+						ledgers.appendGateConstant(n, gp)
+					}
+				}
+			}
 		}
+		fr = selectFrontier(allOpen, openIntentsCap)
+		fo = openTotal
+		openLoaded = true
+		vulnTruncated = totalVulns > kindPageCap
+		factTruncated = totalFacts > kindPageCap
+		ledgersReady = true
+	} else {
+		all, allErr = t.ts.ListByKind(db.KindIntent, allIntentsCap)
+		if allErr == nil && len(all) < allIntentsCap {
+			// Fewer than 300 intents exist in this exploration, so `all` already
+			// holds every intent in id-DESC order.
+			var allOpen []*db.Node
+			for _, n := range all {
+				switch n.State {
+				case "open":
+					allOpen = append(allOpen, n)
+					openTotal++
+					if len(openAll) < openAllCap {
+						openAll = append(openAll, n)
+					}
+				case "running":
+					runningTotal++
+					if len(running) < runningCap {
+						running = append(running, n)
+					}
+				case "paused":
+					pausedTotal++
+					if len(paused) < pausedCap {
+						paused = append(paused, n)
+					}
+				case "done", "blocked", "exhausted":
+					doneTotal++
+				}
+			}
+			fr = selectFrontier(allOpen, openIntentsCap)
+			fo = openTotal
+			openLoaded = true
+		} else {
+			fr, frErr = t.ts.Frontier(openIntentsCap) // priority DESC, id ASC: top N by priority; real total is in frontier_open
+			running, runningTotal, runningErr = t.ts.NodesPage(db.NodeFilter{Kinds: []string{db.KindIntent}, States: []string{"running"}}, 1, runningCap)
+			paused, pausedTotal, pausedErr = t.ts.NodesPage(db.NodeFilter{Kinds: []string{db.KindIntent}, States: []string{"paused"}}, 1, pausedCap)
+			doneTotal, doneTotalErr = t.ts.CountFinishedIntents()
+			fo, foErr = t.ts.CountOpenIntents()
+		}
+		vulnNodes, vulnTruncated, vulnErr = t.ts.ListByKindPage(db.KindFinding, 0, kindPageCap)
+		factNodes, factTruncated, factErr = t.ts.ListByKindPage(db.KindFact, 0, kindPageCap) // newest first
 	}
-	// cold-digest §6: members folded into an active digest are shown via cold_digests
-	// (below), not the flat recent_* lists. `covered` maps member id → its digest id.
-	// §6 render-time revival check: a covered member that has become hot again (a new
-	// intent derived from it) must reappear this round — so `hidden` folds a member out
-	// only when it is covered AND still cold.
-	covered, _ := t.ts.CoveredMembers()
-	// Render-time hot set (ancestor of a live intent / fact under a live intent).
-	// §6 revival check: a covered member that revived (now hot) must NOT stay folded
-	// — hidden() only folds a member out when it is covered AND still cold. Computed
-	// every round (cheap for real graph sizes); nil map degrades safely.
-	var hotAtRender map[int64]bool
-	if cg, _, err := loadColdGraph(t.ts); err == nil {
-		hotAtRender = cg.hotSet()
-	}
-	hidden := func(id int64) bool { _, c := covered[id]; return c && !hotAtRender[id] }
-	const openIntentsCap = 30
-	fr, frErr := t.ts.Frontier(openIntentsCap) // priority DESC, id ASC: top N by priority; real total is in frontier_open
+
 	out["open_intents"] = compactIntents(fr, parentsOf, yieldsOf)
-	all, allErr := t.ts.ListByKind(db.KindIntent, 300)
 	var runningFallback, recentDone []*db.Node
 	for _, n := range all {
 		switch n.State {
@@ -644,8 +1028,6 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 			recentDone = append(recentDone, n) // newest first (all is id-DESC); folded ones are dropped, output truncated to the latest N
 		}
 	}
-	// Filter running intents in SQL so an older active worker is never hidden by >300 newer terminal intents.
-	running, runningTotal, runningErr := t.ts.NodesPage(db.NodeFilter{Kinds: []string{db.KindIntent}, States: []string{"running"}}, 1, 200)
 	if runningErr != nil {
 		running = runningFallback
 	}
@@ -653,7 +1035,6 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 	// Paused work used to disappear from open/running/recent_done altogether,
 	// making the planner unable to cite the human hold and prone to redispatch.
 	// Filter in SQL, so an old paused intent is not hidden by newer terminal work.
-	paused, pausedTotal, pausedErr := t.ts.NodesPage(db.NodeFilter{Kinds: []string{db.KindIntent}, States: []string{"paused"}}, 1, 100)
 	if pausedErr != nil {
 		out["paused_intents_error"] = "Paused work could not be read; do not infer that the queue is empty."
 	} else {
@@ -666,11 +1047,10 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 	// view. Side by side the two keys are self-describing: "you're seeing N of total", so
 	// the planner doesn't mistake "not shown" for "never dispatched" when deduping, with
 	// no extra explanation needed in the prompt.
-	if dt, err := t.ts.CountFinishedIntents(); err == nil {
-		out["done_intents_total"] = dt
+	if doneTotalErr == nil {
+		out["done_intents_total"] = doneTotal
 	}
 	// frontier_open: the real total of open intents (open_intents is just the top-N-by-priority truncated view).
-	fo, foErr := t.ts.CountOpenIntents()
 	if foErr == nil {
 		out["frontier_open"] = fo
 	} else {
@@ -680,21 +1060,25 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 	// now distinct node kinds. recent_facts surfaces fact summaries (esp.
 	// negative results) so the planner sees them in one call; full content
 	// via node_detail(id).
-	vulnNodes, vulnTruncated, vulnErr := t.ts.ListByKindPage(db.KindFinding, 0, 1000)
-	factNodes, factTruncated, factErr := t.ts.ListByKindPage(db.KindFact, 0, 1000) // newest first
 	// findings_total is what goal judgment reads. A false_positive, duplicate,
 	// or ignored triage label is not an open finding, so it does not count.
 	// finding_list still shows those rows, with status, so the planner can see them.
 	out["findings_total"] = countActionableFindings(vulnNodes)
 	out["facts"] = len(factNodes) // number of exploration facts/conclusions (including negative conclusions)
-	factNodes = t.provenOnly(factNodes)
+	factNodes = filterProvenNodes(factNodes, keepFact)
+	var olderRecorded []*db.Node // behind the window of factNodes
+	if factTruncated {
+		olderRecorded = t.olderRecordedFacts(factNodes)
+	}
 	// Planner-only directives (stagnation_warning and unlocked_chains): gated
 	// behind planning=true so workers never receive pivot/close directives in
 	// renderWorkerGraphOverview.
 	if planning {
-		// Fetch authoritative open intents in SQL so active work is never masked by
-		// openIntentsCap (30) or by >300 finished intents in ListByKind.
-		openAll, openTotal, openErr := t.ts.NodesPage(db.NodeFilter{Kinds: []string{db.KindIntent}, States: []string{"open"}}, 1, 200)
+		// Fetch authoritative open intents in SQL when not already captured from
+		// the full node set or a complete <300-intent page.
+		if !openLoaded {
+			openAll, openTotal, openErr = t.ts.NodesPage(db.NodeFilter{Kinds: []string{db.KindIntent}, States: []string{"open"}}, 1, openAllCap)
+		}
 		activeIntents := make([]*db.Node, 0, len(openAll)+len(running)+len(paused))
 		seenActive := make(map[int64]bool, len(openAll)+len(running)+len(paused))
 		addActive := func(nodes []*db.Node) {
@@ -725,19 +1109,41 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 		// confirmed findings, observed surfaces, and credential metadata (no passwords).
 		credsMeta, _ := out["task_credentials"].([]map[string]any)
 		chainFacts := factNodes
+		history := chainHistory{intents: all, yieldsOf: yieldsOf}
 		if factTruncated {
-			chainFacts = t.withOlderCapabilities(factNodes)
+			var withOlderCaps []*db.Node
+			if og.coldNodes != nil {
+				if len(factNodes) == 0 {
+					withOlderCaps = allCapNodes
+				} else {
+					oldest := factNodes[len(factNodes)-1].ID
+					if i := slices.IndexFunc(allCapNodes, func(n *db.Node) bool { return n.ID < oldest }); i >= 0 {
+						withOlderCaps = slices.Concat(factNodes, allCapNodes[i:])
+					} else {
+						withOlderCaps = factNodes
+					}
+				}
+			} else {
+				withOlderCaps = t.withOlderCapabilities(factNodes)
+			}
+			chainFacts = t.withClosingFacts(slices.Concat(withOlderCaps, olderRecorded), history)
 		}
-		chains := perceiveUnlockedChains(chainFacts, vulnNodes, activeIntents, credsMeta, chainHistory{intents: all, yieldsOf: yieldsOf})
+		chains, allChains := selectUnlockedChains(chainFacts, vulnNodes, activeIntents, credsMeta, history, func(room int) []UnlockedChain {
+			return variantSweeps(chainFacts, vulnNodes, activeIntents, history, room,
+				func() []sweepRoute { return collectSweepRoutes(t.as, t.taskID) })
+		})
 		if len(chains) > 0 {
 			out["unlocked_chains"] = chains
+		}
+		if state := t.attackState(ctx, nil).overview(); state != nil {
+			out["attack_state"] = state
 		}
 		// Stagnation & early-stopping surfacing (#99): repeated directions with no
 		// finding, verified capability or verified fact since their first attempt,
 		// and host streaks that brought nothing (see detectInfoGainStagnation).
 		// Self-describing payload framed inside dataEnvelope.
 		stale := detectInfoGainStagnationWithOptions(recentDone, factNodes, vulnNodes, stagnationOverviewContext{
-			UnlockedChains: chains,
+			UnlockedChains: allChains,
 			ActiveIntents:  activeIntents,
 			ViewIncomplete: overviewIncomplete,
 		})
@@ -788,31 +1194,68 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 	out["finding_list"] = findingList
 	// recent_facts: the latest window (≤N) of non-folded facts (factNodes is id-DESC,
 	// i.e. newest first). Ones folded into a digest and still cold (hidden) go through
-	// cold_digests and aren't repeated here. Each entry {id, summary, origin?, source?,
-	// from_intent?, confidence?}; details like evidence via node_detail(id). Older ones
-	// via list_facts.
-	const recentFactsCap = 20
-	recentFacts := make([]map[string]any, 0, recentFactsCap)
-	for _, n := range factNodes {
-		if len(recentFacts) >= recentFactsCap {
-			break
-		}
-		if _, isHyp := isHypothesisNode(n); isHyp {
-			continue
-		}
-		if _, isCap := isCapabilityNode(n); isCap {
-			continue
+	// cold_digests and aren't repeated here. Most places are for facts tied to recorded
+	// work (authSelect). Each entry {id, summary, origin?, source?, from_intent?,
+	// confidence?}; details like evidence via node_detail(id). The others via list_facts.
+	type eligibleFact struct {
+		node *db.Node
+		auth bool
+	}
+	collectLedgersInLoop := !ledgersReady && factErr == nil && !factTruncated
+	factScan := factNodes
+	if len(olderRecorded) > 0 {
+		factScan = slices.Concat(factNodes, olderRecorded)
+	}
+	eligible := make([]eligibleFact, 0, len(factScan))
+	unverified := 0
+	for _, n := range factScan {
+		if n != nil && n.Kind == db.KindFact && bytes.Contains(n.Payload, subtypeFieldBytes) {
+			if hp, isHyp := isHypothesisNode(n); isHyp {
+				if collectLedgersInLoop {
+					ledgers.appendHypothesis(n, hp)
+				}
+				continue
+			}
+			if cp, isCap := isCapabilityNode(n); isCap {
+				if collectLedgersInLoop {
+					ledgers.appendCapability(n, cp)
+				}
+				continue
+			}
+			if gp, isGate := isGateConstantNode(n); isGate {
+				if collectLedgersInLoop {
+					ledgers.appendGateConstant(n, gp)
+				}
+				continue // gate_constants has it; a target can cause any number of them
+			}
 		}
 		if hidden(n.ID) {
 			continue // folded into a digest and still cold — see cold_digests
 		}
-		m := compactFact(n) // summary capped at factSummaryMax (#124, F3)
-		if from := factFrom[n.ID]; from > 0 {
+		auth := authenticatedFact(n)
+		eligible = append(eligible, eligibleFact{node: n, auth: auth})
+		if !auth {
+			unverified++
+		}
+	}
+	if collectLedgersInLoop {
+		ledgersReady = true
+	}
+	if left := unverified - recentUnverifiedFactsCap; left > 0 {
+		out["recent_facts_unverified_left_out"] = left
+	}
+	recentFacts := make([]map[string]any, 0, recentFactsCap)
+	for _, ef := range authSelect(eligible, func(e eligibleFact) bool { return e.auth }, recentFactsCap, recentUnverifiedFactsCap) {
+		m := compactFact(ef.node) // summary capped at factSummaryMax (#124, F3)
+		if from := factFrom[ef.node.ID]; from > 0 {
 			m["from_intent"] = from // which intent produced this fact
 		}
 		recentFacts = append(recentFacts, m)
 	}
 	out["recent_facts"] = recentFacts
+	if exposure := sourceExposures.overview(t.taskID); exposure != nil {
+		out["source_exposure"] = exposure
+	}
 	// recent_done_intents: the latest window (≤N) of non-folded finished intents
 	// (recentDone is already id-DESC). For older ones see the done_intents_total count
 	// + node_detail(id).
@@ -825,7 +1268,14 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 	// capped at N; truncated older digests are given as bare ids (still expandable via
 	// expand_digest) so the cold region's only exit doesn't grow without bound.
 	const coldDigestsCap = 15
-	if cds, more := coldDigestsRecent(t.ts, coldDigestsCap); len(cds) > 0 {
+	var cds []map[string]any
+	var more []int64
+	if og.coldNodes != nil {
+		cds, more = coldDigestsFromGraph(og.coldNodes, og.coldCovers, coldDigestsCap)
+	} else {
+		cds, more = coldDigestsRecent(t.ts, coldDigestsCap)
+	}
+	if len(cds) > 0 {
 		out["cold_digests"] = cds // [{id, body, member_count}] — read body directly (§6.1)
 		if len(more) > 0 {
 			out["cold_digests_more"] = more // ids of truncated older digests; expand with expand_digest(id)
@@ -834,14 +1284,23 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 	// Direct source tasks are a live, read-only blackboard view. Keep their
 	// summaries in a separate field so their intents never enter this task's
 	// frontier or get mistaken for locally claimable work.
-	heldCap, reqCap, closedCap := t.capabilityOverview()
-	putLedger(out, "capabilities_held", heldCap)
-	putLedger(out, "capabilities_required", reqCap)
-	putLedger(out, "capabilities_closed", closedCap)
-	putLedger(out, "gate_constants", t.gateConstantOverview())
-	openHyp, closedHyp := t.hypothesisOverview()
-	putLedger(out, "open_hypotheses", openHyp)
-	putLedger(out, "closed_hypotheses", closedHyp)
+	if ledgersReady {
+		putLedger(out, "capabilities_held", ledgers.heldCap)
+		putLedger(out, "capabilities_required", ledgers.reqCap)
+		putLedger(out, "capabilities_closed", ledgers.closedCap)
+		putLedger(out, "gate_constants", ledgers.gateConsts)
+		putLedger(out, "open_hypotheses", ledgers.openHyp)
+		putLedger(out, "closed_hypotheses", ledgers.closedHyp)
+	} else {
+		heldCap, reqCap, closedCap := t.capabilityOverview()
+		putLedger(out, "capabilities_held", heldCap)
+		putLedger(out, "capabilities_required", reqCap)
+		putLedger(out, "capabilities_closed", closedCap)
+		putLedger(out, "gate_constants", t.gateConstantOverview())
+		openHyp, closedHyp := t.hypothesisOverview()
+		putLedger(out, "open_hypotheses", openHyp)
+		putLedger(out, "closed_hypotheses", closedHyp)
+	}
 	out["related_tasks"] = t.relatedTaskOverviews()
 	// coverage: a rough reference for asset test coverage — among the assets inside
 	// the scope (task_scope), the share touched by facts + by_type (total/tested per
@@ -882,6 +1341,21 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 	}
 	if leases := t.statefulLeaseOverview(); len(leases) > 0 {
 		out["mutation_leases"] = leases
+	}
+	// Main chat also requests the full overview, but has no planning round.
+	if planning && t.worker == "planner" && t.ts != nil {
+		waitCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		if active, err := t.ts.HasRunnableOrRunningIntentContext(waitCtx); err != nil {
+			out["wait_candidates_error"] = "Wait prerequisites could not be read; do not infer that none exist."
+		} else if !active {
+			if candidates, more, err := t.ts.PlanningWaitCandidates(waitCtx, time.Now(), 5); err != nil {
+				out["wait_candidates_error"] = "Wait prerequisites could not be read; do not infer that none exist."
+			} else {
+				out["wait_candidates"] = candidates
+				out["wait_candidates_has_more"] = more
+			}
+		}
 	}
 	return out
 }
@@ -984,6 +1458,48 @@ func recentTerminalIntents(store *db.ExplorationStore, limit int) []*db.Node {
 	return out
 }
 
+func recentTerminalIntentsFromFirstPage(store *db.ExplorationStore, firstPage []*db.Node, firstErr error, limit int) []*db.Node {
+	if limit <= 0 {
+		return []*db.Node{}
+	}
+	if firstErr != nil {
+		return recentTerminalIntents(store, limit)
+	}
+	const batch = 300
+	out := make([]*db.Node, 0, limit)
+	for _, intent := range firstPage {
+		if inheritedIntentSummaryState(intent.State) {
+			out = append(out, intent)
+			if len(out) >= limit {
+				return out
+			}
+		}
+	}
+	if len(firstPage) < batch {
+		return out
+	}
+	cursor := firstPage[len(firstPage)-1].ID
+	for len(out) < limit {
+		page, more, err := store.ListByKindPage(db.KindIntent, cursor, batch)
+		if err != nil || len(page) == 0 {
+			break
+		}
+		for _, intent := range page {
+			if inheritedIntentSummaryState(intent.State) {
+				out = append(out, intent)
+				if len(out) >= limit {
+					break
+				}
+			}
+		}
+		if !more {
+			break
+		}
+		cursor = page[len(page)-1].ID
+	}
+	return out
+}
+
 // relatedTaskOverviews distills persistent blackboard state from direct source
 // tasks. It intentionally reads each source's local store methods, never its own
 // related sources, so inheritance is one level only.
@@ -1002,7 +1518,9 @@ func (t *ToolSet) relatedTaskOverviews() []map[string]any {
 		ts := source.Store
 		// §2 cross-task: render the source task's OWN folded view — fold out the
 		// members it has already folded, and surface its cold_digests read-only.
-		hidden := hiddenMembersFor(ts)
+		// Load edges once and reuse the cold-graph snapshot when active digests exist.
+		og := loadOverviewGraph(ts)
+		hidden := og.hidden
 		budget := overviewTextBudget{remaining: perSourceTextBudget}
 		item := map[string]any{
 			"source_task_id": source.Task.TaskID,
@@ -1013,23 +1531,60 @@ func (t *ToolSet) relatedTaskOverviews() []map[string]any {
 				"status":      source.Task.Status,
 			},
 		}
-		stats, statsErr := ts.Stats()
+		parentsOf, yieldsOf, factFrom := buildOverviewLineage(og.edges)
 
-		edges, _ := ts.Edges(5000)
-		parentsOf := map[int64][]int64{}
-		yieldsOf := map[int64][]int64{}
-		factFrom := map[int64]int64{}
-		for _, edge := range edges {
-			switch edge.Rel {
-			case db.RelDerivedFrom, db.RelSpawns:
-				parentsOf[edge.To] = append(parentsOf[edge.To], edge.From)
-			case db.RelYields:
-				yieldsOf[edge.From] = append(yieldsOf[edge.From], edge.To)
-				factFrom[edge.To] = edge.From
+		var (
+			stats         map[string]int
+			statsErr      error
+			goals         []*db.Node
+			hints         []*db.Node
+			facts         []*db.Node
+			findings      []*db.Node
+			intentNodes   []*db.Node
+			recentDoneRaw []*db.Node
+		)
+		if og.coldNodes != nil {
+			stats = make(map[string]int)
+			for i := len(og.coldNodes) - 1; i >= 0; i-- {
+				n := og.coldNodes[i]
+				stats[n.Kind]++
+				switch n.Kind {
+				case db.KindGoal:
+					if len(goals) < relatedOverviewMaxGoalsPerSource {
+						goals = append(goals, n)
+					}
+				case db.KindHint:
+					if len(hints) < relatedOverviewMaxHintsPerSource {
+						hints = append(hints, n)
+					}
+				case db.KindFact:
+					if len(facts) < relatedOverviewMaxFactsPerSource {
+						facts = append(facts, n)
+					}
+				case db.KindFinding:
+					if len(findings) < relatedOverviewMaxFindingsPerTask {
+						findings = append(findings, n)
+					}
+				case db.KindIntent:
+					if len(intentNodes) < 300 {
+						intentNodes = append(intentNodes, n)
+					}
+					if len(recentDoneRaw) < relatedOverviewMaxIntentsPerTask && inheritedIntentSummaryState(n.State) {
+						recentDoneRaw = append(recentDoneRaw, n)
+					}
+				}
 			}
+		} else {
+			stats, statsErr = ts.Stats()
+			goals, _ = ts.ListByKind(db.KindGoal, relatedOverviewMaxGoalsPerSource)
+			hints, _ = ts.ListByKind(db.KindHint, relatedOverviewMaxHintsPerSource)
+			facts, _ = ts.ListByKind(db.KindFact, relatedOverviewMaxFactsPerSource)
+			findings, _ = ts.ListByKind(db.KindFinding, relatedOverviewMaxFindingsPerTask)
+			var intentErr error
+			intentNodes, intentErr = ts.ListByKind(db.KindIntent, 300)
+			recentDoneRaw = recentTerminalIntentsFromFirstPage(ts, intentNodes, intentErr, relatedOverviewMaxIntentsPerTask)
 		}
 
-		goals, _ := ts.ListByKind(db.KindGoal, relatedOverviewMaxGoalsPerSource)
 		goalSummary := make([]map[string]any, 0, len(goals))
 		for _, goal := range goals {
 			var payload map[string]any
@@ -1040,7 +1595,6 @@ func (t *ToolSet) relatedTaskOverviews() []map[string]any {
 		}
 		item["goals"] = goalSummary
 
-		hints, _ := ts.ListByKind(db.KindHint, relatedOverviewMaxHintsPerSource)
 		hintSummary := make([]map[string]any, 0, len(hints))
 		for _, hint := range hints {
 			var payload map[string]any
@@ -1051,9 +1605,6 @@ func (t *ToolSet) relatedTaskOverviews() []map[string]any {
 		}
 		item["hints"] = hintSummary
 
-		facts, _ := ts.ListByKind(db.KindFact, relatedOverviewMaxFactsPerSource)
-		findings, _ := ts.ListByKind(db.KindFinding, relatedOverviewMaxFindingsPerTask)
-		intentNodes, _ := ts.ListByKind(db.KindIntent, 300)
 		terminalIntent := make(map[int64]bool, len(intentNodes))
 		for _, intent := range intentNodes {
 			terminalIntent[intent.ID] = inheritedIntentSummaryState(intent.State)
@@ -1080,7 +1631,7 @@ func (t *ToolSet) relatedTaskOverviews() []map[string]any {
 			if hidden(fact.ID) {
 				continue // folded into this source's cold_digests — shown there (§2/§6.2)
 			}
-			if !keepFact(fact) {
+			if bytes.Contains(fact.Payload, subtypeFieldBytes) && !keepFact(fact) {
 				continue // held capability whose proving findings are all false_positive
 			}
 			m := inheritedMap(compactNode(fact), source.Task.TaskID)
@@ -1092,7 +1643,6 @@ func (t *ToolSet) relatedTaskOverviews() []map[string]any {
 		}
 		item["recent_facts"] = recentFacts
 
-		recentDoneRaw := recentTerminalIntents(ts, relatedOverviewMaxIntentsPerTask)
 		recentDone := recentDoneRaw[:0] // in-place filter: drop this source's folded intents (§2)
 		for _, intent := range recentDoneRaw {
 			if hidden(intent.ID) {
@@ -1131,7 +1681,14 @@ func (t *ToolSet) relatedTaskOverviews() []map[string]any {
 		// §2 cross-task: the source task's folded cold region, read-only, newest-member
 		// first & capped like the current task's. Members (and overflow digests) are
 		// resolvable via expand_digest(id)/node_detail(id), which search source tasks.
-		if cds, more := coldDigestsRecent(ts, relatedOverviewMaxDigestsPerSource); len(cds) > 0 {
+		var cds []map[string]any
+		var more []int64
+		if og.coldNodes != nil {
+			cds, more = coldDigestsFromGraph(og.coldNodes, og.coldCovers, relatedOverviewMaxDigestsPerSource)
+		} else {
+			cds, more = coldDigestsRecent(ts, relatedOverviewMaxDigestsPerSource)
+		}
+		if len(cds) > 0 {
 			for _, cd := range cds {
 				cd["inherited"] = true
 				cd["source_task_id"] = source.Task.TaskID
@@ -1224,7 +1781,8 @@ func compactNode(n *db.Node) map[string]any {
 }
 
 // compactFinding is compactNode plus the vuln-specific class, canonical CWE
-// when known, normalized severity, and triage status mirrored onto the node.
+// when known, normalized severity, CVSS vector/score/rating when a valid
+// vector is mirrored onto the node, and triage status.
 func compactFinding(n *db.Node) map[string]any {
 	var p map[string]any
 	_ = json.Unmarshal(n.Payload, &p)
@@ -1242,6 +1800,13 @@ func compactFinding(n *db.Node) map[string]any {
 	}
 	if sv, ok := p["severity"].(string); ok {
 		m["severity"] = db.NormalizeSeverity(sv)
+	}
+	if raw, ok := p["cvss_vector"].(string); ok && raw != "" {
+		if v, err := cvss.Parse(raw); err == nil {
+			m["cvss_vector"] = v.String()
+			m["cvss_score"] = v.Score()
+			m["cvss_rating"] = v.Rating()
+		}
 	}
 	if st, ok := p["status"]; ok && st != nil && st != "" {
 		m["status"] = st
@@ -1274,7 +1839,7 @@ func countActionableFindings(nodes []*db.Node) int {
 }
 
 func (t *ToolSet) listFindings() actool.CoreTool {
-	return t.readExpTool("list_findings", "List the [confirmed findings] of this task and directly related tasks (compact: id+task_id+intent_id+vulnclass+cwe when known+severity+summary+state+status). Related-task entries carry source_task_id/inherited=true and are read-only. Only findings here; for ordinary exploration facts use list_facts, for details node_detail(id).",
+	return t.readExpTool("list_findings", "List the [confirmed findings] of this task and directly related tasks (compact: id+task_id+intent_id+vulnclass+cwe when known+severity+cvss_vector/cvss_score/cvss_rating when scored+summary+state+status). Related-task entries carry source_task_id/inherited=true and are read-only. Only findings here; for ordinary exploration facts use list_facts, for details node_detail(id).",
 		obj(map[string]any{}),
 		func(context.Context, json.RawMessage) (actool.Result, error) {
 			f, _ := t.ts.ListByKindWithSources(db.KindFinding, 500)
@@ -1459,6 +2024,359 @@ type intentItem struct {
 	WaitForLease bool              `json:"wait_for_lease,omitempty"`
 }
 
+const (
+	intentAssetHintLimit      = 10
+	intentAssetHintFetchLimit = 20
+	intentAssetHintLabelMax   = 80
+	intentAssetHintByteCap    = 1024
+)
+
+type invalidIntentAssetIDsError struct {
+	msg string
+}
+
+func (e *invalidIntentAssetIDsError) Error() string {
+	if e == nil {
+		return ""
+	}
+	return e.msg
+}
+
+func isIntentAssetAnchorError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var missing *db.MissingAnchorAssetsError
+	if errors.As(err, &missing) {
+		return true
+	}
+	var invalid *invalidIntentAssetIDsError
+	return errors.As(err, &invalid)
+}
+
+func sanitizeAssetHintText(s string, maxRunes int) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	lastSpace := false
+	for _, r := range s {
+		if unicode.IsControl(r) || unicode.IsSpace(r) {
+			if b.Len() > 0 && !lastSpace {
+				b.WriteByte(' ')
+				lastSpace = true
+			}
+			continue
+		}
+		b.WriteRune(r)
+		lastSpace = false
+	}
+	out := strings.TrimSpace(b.String())
+	if maxRunes <= 0 {
+		return out
+	}
+	runes := []rune(out)
+	if len(runes) <= maxRunes {
+		return out
+	}
+	if maxRunes <= 3 {
+		return string(runes[:maxRunes])
+	}
+	return string(runes[:maxRunes-3]) + "..."
+}
+
+func sanitizeIntentAssetToken(raw json.RawMessage) string {
+	s := strings.TrimSpace(string(raw))
+	var unquoted string
+	if json.Unmarshal(raw, &unquoted) == nil {
+		s = unquoted
+	}
+	return sanitizeAssetHintText(s, 64)
+}
+
+// parsePositiveInt64 parses a strictly positive int64 from a JSON integer or
+// base-10 integer string, rejecting floats, booleans, nulls, non-numeric
+// strings, non-positive values, and int64 overflow.
+func parsePositiveInt64(raw json.RawMessage) (int64, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return 0, false
+	}
+	var n int64
+	if err := json.Unmarshal(trimmed, &n); err == nil {
+		return n, n > 0
+	}
+	var s string
+	if err := json.Unmarshal(trimmed, &s); err == nil {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return 0, false
+		}
+		v, err := strconv.ParseInt(s, 10, 64)
+		if err == nil && v > 0 {
+			return v, true
+		}
+	}
+	return 0, false
+}
+
+// parseIntentAssetIDs parses positive integer asset IDs (JSON numbers or
+// integer strings), preserving first-seen order without duplicates. Unlike
+// pidList it rejects hostnames, wildcards, zeros, negatives, floats, nulls,
+// and overflowing integers with an actionable error instead of silently
+// dropping or saturating them.
+func parseIntentAssetIDs(raw []json.RawMessage) ([]int64, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	ids := make([]int64, 0, len(raw))
+	seen := make(map[int64]bool, len(raw))
+	for i, value := range raw {
+		id, ok := parsePositiveInt64(value)
+		if !ok {
+			got := sanitizeIntentAssetToken(value)
+			if got != "" {
+				return nil, &invalidIntentAssetIDsError{
+					msg: fmt.Sprintf("asset_ids[%d] must be a positive integer asset ID, not a hostname, wildcard, or non-integer (got %q); use existing integer asset IDs from list_assets or omit asset_ids for initial recon", i, got),
+				}
+			}
+			return nil, &invalidIntentAssetIDsError{
+				msg: fmt.Sprintf("asset_ids[%d] must be a positive integer asset ID; use existing integer asset IDs from list_assets or omit asset_ids for initial recon", i),
+			}
+		}
+		if !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
+}
+
+// parseIntentParentIDs strictly validates parent_ids so non-integer or
+// non-positive elements (e.g. floats, nulls, strings, overflowing numbers) are
+// rejected instead of silently dropped into a top-level intent.
+func parseIntentParentIDs(raw []json.RawMessage) ([]int64, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	ids := make([]int64, 0, len(raw))
+	seen := make(map[int64]bool, len(raw))
+	for i, value := range raw {
+		id, ok := parsePositiveInt64(value)
+		if !ok {
+			got := sanitizeIntentAssetToken(value)
+			if got != "" {
+				return nil, fmt.Errorf("parent_ids[%d] must be a positive integer fact/finding node ID (got %q)", i, got)
+			}
+			return nil, fmt.Errorf("parent_ids[%d] must be a positive integer fact/finding node ID", i)
+		}
+		if !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
+}
+
+// parseIntentHypothesisID strictly validates an optional hypothesis_id when
+// present and non-null, rejecting floats, strings, zero/negative values, and
+// overflowing integers instead of silently ignoring them.
+func parseIntentHypothesisID(raw json.RawMessage) (int64, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return 0, nil
+	}
+	id, ok := parsePositiveInt64(trimmed)
+	if !ok {
+		got := sanitizeIntentAssetToken(trimmed)
+		if got != "" {
+			return 0, fmt.Errorf("hypothesis_id must be a positive integer node ID (got %q)", got)
+		}
+		return 0, fmt.Errorf("hypothesis_id must be a positive integer node ID")
+	}
+	return id, nil
+}
+
+func firstNonEmptyAssetField(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func compactAssetLabel(a *db.Asset) string {
+	if a == nil {
+		return ""
+	}
+	var raw string
+	switch a.Type {
+	case "root_domain", "subdomain":
+		raw = firstNonEmptyAssetField(a.Domain, a.RootDomain)
+	case "ip":
+		raw = a.IP
+	case "app":
+		raw = firstNonEmptyAssetField(a.AppName, a.BundleID)
+	case "service":
+		raw = a.URL
+		if raw == "" {
+			host := firstNonEmptyAssetField(a.Domain, a.IP)
+			if host != "" && a.Port != nil && *a.Port > 0 {
+				raw = net.JoinHostPort(host, strconv.Itoa(*a.Port))
+			} else {
+				raw = firstNonEmptyAssetField(host, a.ServiceName)
+			}
+		}
+	case "endpoint":
+		raw = firstNonEmptyAssetField(a.URL, a.Domain)
+	default:
+		raw = firstNonEmptyAssetField(a.URL, a.Domain, a.IP, a.AppName, a.RootDomain, a.ServiceName)
+	}
+	return sanitizeAssetHintText(raw, intentAssetHintLabelMax)
+}
+
+func formatValidTaskAssetsHint(assets []*db.Asset, hasMore bool) string {
+	const emptyHint = "this task currently has no registered assets; omit asset_ids for initial recon or register assets first via insert_assets"
+	if len(assets) == 0 {
+		return emptyHint
+	}
+	sorted := make([]*db.Asset, 0, len(assets))
+	for _, a := range assets {
+		if a != nil && a.ID > 0 {
+			sorted = append(sorted, a)
+		}
+	}
+	if len(sorted) == 0 {
+		return emptyHint
+	}
+	slices.SortFunc(sorted, func(a, b *db.Asset) int {
+		if a.ID < b.ID {
+			return -1
+		}
+		if a.ID > b.ID {
+			return 1
+		}
+		return 0
+	})
+	if len(sorted) > intentAssetHintLimit {
+		sorted = sorted[:intentAssetHintLimit]
+		hasMore = true
+	}
+
+	const (
+		prefixExact = "valid assets in this task: ["
+		prefixMore  = "valid assets in this task (showing %d; use list_assets to search others): ["
+	)
+	maxBodyBytes := intentAssetHintByteCap - len(fmt.Sprintf(prefixMore, intentAssetHintLimit)) - 1
+	entries := make([]string, 0, len(sorted))
+	bodyBytes := 0
+	for _, a := range sorted {
+		typ := sanitizeAssetHintText(a.Type, 24)
+		label := compactAssetLabel(a)
+		var entry string
+		switch {
+		case typ != "" && label != "":
+			entry = fmt.Sprintf("#%d %s %s", a.ID, typ, label)
+		case typ != "":
+			entry = fmt.Sprintf("#%d %s", a.ID, typ)
+		case label != "":
+			entry = fmt.Sprintf("#%d %s", a.ID, label)
+		default:
+			entry = fmt.Sprintf("#%d", a.ID)
+		}
+		addBytes := len(entry)
+		if len(entries) > 0 {
+			addBytes += 2 // ", "
+		}
+		if len(entries) > 0 && bodyBytes+addBytes > maxBodyBytes {
+			hasMore = true
+			break
+		}
+		entries = append(entries, entry)
+		bodyBytes += addBytes
+	}
+	if hasMore {
+		return fmt.Sprintf(prefixMore, len(entries)) + strings.Join(entries, ", ") + "]"
+	}
+	return prefixExact + strings.Join(entries, ", ") + "]"
+}
+
+func formatFetchedTaskAssetsHint(assets []*db.Asset, fetchedAny, fetchedFull bool) string {
+	if len(assets) == 0 && fetchedAny {
+		if fetchedFull {
+			return "use list_assets to search valid assets in this task"
+		}
+		return "all registered assets in this task are currently blocked by intercept rules; use list_assets to inspect task assets or omit asset_ids"
+	}
+	hasMore := fetchedFull || len(assets) > intentAssetHintLimit
+	if len(assets) > intentAssetHintLimit {
+		assets = assets[:intentAssetHintLimit]
+	}
+	return formatValidTaskAssetsHint(assets, hasMore)
+}
+
+// validTaskAssetsHint queries bounded, non-intercepted assets in this task's
+// scope so add_intent can give the planner real IDs to recover from fabricated
+// or invalid asset_ids. It strictly requires t.taskID > 0 so it never reads
+// global unscoped assets across tasks.
+func (t *ToolSet) validTaskAssetsHint() string {
+	if t.as == nil || t.taskID <= 0 {
+		return ""
+	}
+	assets, err := t.as.QueryDSLInScope("", "", t.taskID, intentAssetHintFetchLimit, 0)
+	if err != nil {
+		return ""
+	}
+	if len(assets) == 0 {
+		scopes, scopeErr := t.as.ListTaskScopeWithSources(t.taskID)
+		if scopeErr != nil {
+			return ""
+		}
+		hasApprovedScope := false
+		for _, sc := range scopes {
+			if sc.ApprovedByOperator {
+				hasApprovedScope = true
+				break
+			}
+		}
+		if !hasApprovedScope {
+			assets, err = t.as.QueryByTask(t.taskID, "", intentAssetHintFetchLimit, 0)
+			if err != nil {
+				return ""
+			}
+		}
+	}
+	fetchedAny := len(assets) > 0
+	fetchedFull := len(assets) >= intentAssetHintFetchLimit
+	if fetchedAny {
+		ids := make([]int64, 0, len(assets))
+		for _, a := range assets {
+			if a != nil && a.ID > 0 {
+				ids = append(ids, a.ID)
+			}
+		}
+		hits, err := t.as.CheckAssetsIntercept(t.taskID, ids)
+		if err != nil {
+			return ""
+		}
+		if len(hits) > 0 {
+			blocked := make(map[int64]bool, len(hits))
+			for _, h := range hits {
+				if h.Asset != nil {
+					blocked[h.Asset.ID] = true
+				}
+			}
+			filtered := assets[:0]
+			for _, a := range assets {
+				if a != nil && a.ID > 0 && !blocked[a.ID] {
+					filtered = append(filtered, a)
+				}
+			}
+			assets = filtered
+		}
+	}
+	return formatFetchedTaskAssetsHint(assets, fetchedAny, fetchedFull)
+}
+
 // addOneIntent creates one intent node, links its upstream lineage, and returns the id.
 // Constraint: an intent may anchor only on confirmed knowledge — every parent_id must
 // be an existing fact/finding node (cannot attach to other intents/goals/hints). Leave
@@ -1468,6 +2386,17 @@ type intentItem struct {
 func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	if strings.TrimSpace(it.Summary) == "" {
 		return 0, fmt.Errorf("summary must not be empty")
+	}
+	anchors, err := parseIntentAssetIDs(it.AssetIDs)
+	if err != nil {
+		return 0, err
+	}
+	parents, err := parseIntentParentIDs(it.ParentIDs)
+	if err != nil {
+		return 0, err
+	}
+	if _, err := parseIntentHypothesisID(it.HypothesisID); err != nil {
+		return 0, err
 	}
 	reopenHypothesis, err := t.checkClosedHypothesis(it)
 	if err != nil {
@@ -1485,7 +2414,6 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 		return 0, err
 	}
 	// Validate anchors first (before creating the node, so a bad anchor leaves no orphan intent).
-	parents := pidList(it.ParentIDs)
 	for _, pidv := range parents {
 		n, err := t.ts.GetNodeWithSources(pidv)
 		if err != nil || n == nil {
@@ -1502,7 +2430,6 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	if priority == 0 {
 		priority = 5
 	}
-	anchors := pidList(it.AssetIDs)
 	// Asset interception: if the assets bound to an intent hit the system's asset
 	// interception rules, the intent is forbidden from being dispatched.
 	if t.as != nil && len(anchors) > 0 {
@@ -1547,7 +2474,11 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	if gateWarn != "" {
 		payload["gate_constant_shadow_warning"] = gateWarn
 	}
-	id, err := t.ts.AddIntent(payload, priority, anchors, "planner")
+	origin := "planner"
+	if t.worker == "human" { // the chat of a person: not ranked with the planner's work
+		origin = t.worker
+	}
+	id, err := t.ts.AddIntent(payload, priority, anchors, origin)
 	if err != nil {
 		return 0, err
 	}
@@ -1578,7 +2509,7 @@ const addIntentToolDescription = "Generate [exploration directions] into the fro
 const addIntentNotBeforeDescription = "Optional RFC3339 timestamp with timezone; the intent is not dispatched before it is due. Use this for future time/window waits (checkpoints, service-hours gates, rate windows) instead of sleeping or polling inside a worker intent. Reuse an existing matching future intent; call report_planning_wait citing it (and other real prerequisites) only when no ready or running work remains."
 
 func (t *ToolSet) addIntent() actool.CoreTool {
-	return t.writeExpTool("add_intent", addIntentToolDescription,
+	return t.writeExpToolRaw("add_intent", addIntentToolDescription,
 		obj(map[string]any{
 			"intents":        map[string]any{"type": "array", "description": "[Prefer this] array of exploration directions to add, processed in order. Each element has the same fields as the top-level ones below (summary/asset_ids/parent_ids/priority). The returned ids match this array in length and order.", "items": map[string]any{"type": "object"}},
 			"summary":        str("[single] one sentence describing this exploration direction: what to do + why. Just write the direction clearly; asset ids are not required."),
@@ -1594,11 +2525,22 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 			"wait_for_lease": map[string]any{"type": "boolean", "description": "set true when queuing a mutating intent intentionally onto a host with an active mutation lease so the worker calls wait_for_lease first"},
 		}),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+			if trimmed := bytes.TrimSpace(in); len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+				return actool.Errorf("invalid add_intent input: expected a JSON object"), nil
+			}
 			var a struct {
 				Intents    []intentItem `json:"intents"`
 				intentItem              // single mode: top-level summary/asset_ids/parent_ids/priority
 			}
-			_ = json.Unmarshal(in, &a)
+			if err := json.Unmarshal(in, &a); err != nil {
+				msg := "invalid add_intent input: " + err.Error()
+				if strings.Contains(err.Error(), "asset_ids") {
+					if hint := t.validTaskAssetsHint(); hint != "" {
+						msg += "; " + hint
+					}
+				}
+				return actool.Errorf(msg), nil
+			}
 			batch := len(a.Intents) > 0
 			items := a.Intents
 			if !batch {
@@ -1608,10 +2550,14 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 			ids := make([]int64, len(items))
 			errs := map[string]string{}
 			createdAny := false
+			assetAnchorErr := false
 			for i, it := range items {
 				id, err := t.addOneIntent(it)
 				if err != nil {
 					errs[strconv.Itoa(i)] = err.Error()
+					if isIntentAssetAnchorError(err) {
+						assetAnchorErr = true
+					}
 					continue
 				}
 				ids[i] = id
@@ -1628,9 +2574,20 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 			if createdAny && t.resumeTask != nil {
 				t.resumeTask()
 			}
+			if createdAny {
+				t.ts.WakeWorkers()
+			}
+
+			var assetHint string
+			if assetAnchorErr {
+				assetHint = t.validTaskAssetsHint()
+			}
 
 			if !batch { // single: keep the original return
 				if e, bad := errs["0"]; bad {
+					if assetHint != "" {
+						return actool.Errorf(e + "; " + assetHint), nil
+					}
 					return actool.Errorf(e), nil
 				}
 				return actool.Text(fmt.Sprintf("intent created: %d", ids[0])), nil
@@ -1638,6 +2595,11 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 			out := map[string]any{"ids": ids}
 			if len(errs) > 0 {
 				out["errors"] = errs
+			}
+			if assetHint != "" {
+				// JSON keys marshal alphabetically, so "available_task_assets" sorts
+				// ahead of "errors" and "ids" and survives truncated failure previews.
+				out["available_task_assets"] = assetHint
 			}
 			return jsonResult(out)
 		})
@@ -1882,7 +2844,7 @@ func (t *ToolSet) validateGoalEvidenceNode(ctx context.Context, goal int64, evid
 		if rawID, ok := fp["provenance_activity_id"].(float64); ok && rawID > 0 {
 			actID = int64(rawID)
 		}
-		okAct, err := t.ts.ActivityMatchesProvenance(actID, wantOperator)
+		okAct, err := t.ts.ActivityMatchesProvenanceContext(ctx, actID, wantOperator)
 		if err != nil {
 			return fmt.Sprintf("prove_goal refused (fail-closed): fact %d activity verification unavailable (%v). Goal %d stays open.", ev, err, goal), nil
 		}
@@ -1895,7 +2857,7 @@ func (t *ToolSet) validateGoalEvidenceNode(ctx context.Context, goal int64, evid
 		if !wantOperator {
 			evidenceRaw, _ := fp["evidence"].(string)
 			quoted, fits := factQuotedLines(evidenceRaw)
-			holds, err := t.ts.ToolResultContainsQuotedLines(actID, quoted)
+			holds, err := t.ts.ToolResultContainsQuotedLinesContext(ctx, actID, quoted)
 			if err != nil {
 				return fmt.Sprintf("prove_goal refused (fail-closed): fact %d evidence verification unavailable (%v). Goal %d stays open.", ev, err, goal), nil
 			}
@@ -1929,8 +2891,14 @@ func (t *ToolSet) validateGoalEvidenceNode(ctx context.Context, goal int64, evid
 		if err != nil {
 			return fmt.Sprintf("prove_goal refused (fail-closed): finding %d proof verification unavailable (%v). Goal %d stays open.", ev, err, goal), nil
 		}
+		if !check.Proven && t.ctfMode {
+			return fmt.Sprintf("prove_goal refused: finding %d cannot close goal %d (%s). No reporter agent runs on this task: attach verified traffic_refs via report_finding on the same finding, or prove the goal with an observed tool_output fact tied to a recorded tool_result. Goal %d stays open.", ev, goal, check.Reason, goal), nil
+		}
 		if !check.Proven {
 			return fmt.Sprintf("prove_goal refused: finding %d cannot close goal %d (%s). The finding remains recorded and visible; wait for the reporter agent to bind verified traffic (check get_finding_traffic) or attach verified traffic_refs via report_finding on the same finding (do not search for bind_finding_traffic, which is reporter-only, and do not register a duplicate finding). For non-HTTP goals, prove with an observed tool_output fact tied to a recorded tool_result or an operator_input fact backed by a recorded operator message. Goal %d stays open.", ev, goal, check.Reason, goal), nil
+		}
+		if refusal := t.decoyGoalRefusal(ctx, goal, ev, check.ProofTrafficIDs); refusal != "" {
+			return refusal, nil
 		}
 		fence = &db.FindingProofFence{FindingID: check.FindingID, EvidenceVersion: check.EvidenceVersion}
 	}
@@ -1979,6 +2947,49 @@ func (t *ToolSet) goalMet() actool.CoreTool {
 
 // --- worker write tools ---
 
+// decodeCVSSVectorInput decodes the optional cvss_vector argument of
+// report_finding. It is decoded separately from the rest of the input
+// (writeRawTool disables schema validation, so a model can send a number
+// like 9.8 or an object instead of a vector string): absent, null, and
+// blank mean no vector and no error; a valid string is returned in
+// canonical form; anything else — a malformed string or a non-string
+// value — is rejected as cvssErr with no vector, so the caller can drop
+// the optional metadata and still record the finding.
+func decodeCVSSVectorInput(raw json.RawMessage) (vector, cvssErr string) {
+	if len(raw) == 0 {
+		return "", ""
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return "", "invalid CVSS vector: cvss_vector must be a string containing a CVSS v3.1 base vector (e.g. \"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H\"), not a number, object, array, or boolean"
+	}
+	if strings.TrimSpace(s) == "" {
+		return "", ""
+	}
+	canonical, err := cvss.Canonical(s)
+	if err != nil {
+		return "", err.Error()
+	}
+	return canonical, ""
+}
+
+// cvssErrorWithOutcome ties a rejected-vector diagnostic to what actually
+// happened to the report: a newly recorded finding was saved without the
+// vector, while a duplicate suppression registered nothing new and did not
+// change the existing finding's CVSS vector (its CVSS state is neither
+// established nor changed by the rejected submission). The claim is scoped
+// to CVSS metadata only: a duplicate report can still bind new traffic
+// evidence to the existing finding (bindDuplicateTraffic).
+func cvssErrorWithOutcome(cvssErr string, duplicate bool) string {
+	if cvssErr == "" {
+		return ""
+	}
+	if duplicate {
+		return cvssErr + "; the submitted CVSS vector was dropped, no new finding was registered, and the existing finding's CVSS vector was not updated"
+	}
+	return cvssErr + "; the finding was recorded without a CVSS vector"
+}
+
 func (t *ToolSet) addFinding() actool.CoreTool {
 	return writeRawTool("report_finding", "Record a confirmed finding, with evidence providing verifiable proof such as command output and logs. In a task context, pass the current intent_id. The returned finding_id is the standalone finding record ID; finding_node_id is the exploration node ID (the first line keeps that node number). A finding without bound traffic stays recorded and visible, but cannot close a goal via prove_goal until verified traffic matching its asset host is bound (for non-HTTP goals, prove with an observed tool_output fact tied to a recorded tool_result or an operator_input fact backed by a recorded operator message).", obj(map[string]any{
 		"vulnclass": str("vulnerability class"), "name": str("concise vulnerability name/title"), "severity": str("critical|high|medium|low"), "summary": str("finding summary"),
@@ -1987,6 +2998,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		"evidence_hint_id": idp("optional: the hint node ID in this task corresponding to this finding; automatically carries its structured traffic_refs; cannot reference an inherited hint or another finding's hint"),
 		"traffic_refs": map[string]any{"type": "array", "description": "optional; for HTTP/HTTPS findings, first search and verify entry by entry that the requests/responses actually support the finding's conclusion, then fill in real IDs in reproduction order. For TCP and other non-HTTP findings, or when nothing was captured or no exact record is found, omit or pass [] — it does not block reporting; explain why in evidence and provide other verifiable evidence. Don't guess IDs, infer association by domain/time, or re-probe just to pad the packet count. Roles: baseline = normal control / proof = vulnerability proof / verification = supplementary verification / supporting = auxiliary evidence.",
 			"items": obj(map[string]any{"traffic_id": str("a real traffic ID returned by traffic_search"), "role": map[string]any{"type": "string", "enum": []string{"baseline", "proof", "verification", "supporting"}}, "note": str("how this traffic supports the finding's conclusion")}, "traffic_id")},
+		"cvss_vector":          str("optional: CVSS v3.1 base vector, e.g. CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H. The score and rating are computed from the vector; never supply a score. An invalid vector is dropped with an error note and the finding is still recorded; severity stays as given either way."),
 		"counterevidence":      str("optional: what you tested that did not work (variants, paths, or bypasses that were blocked or came back negative). Fill it when your confidence is not high; omitting it never blocks reporting."),
 		"confidence_rationale": str("optional: why the conclusion holds (which observation rules out the benign explanation). Fill it when your confidence is not high; omitting it never blocks reporting."),
 		"grants":               capabilityGrantsSchema(),
@@ -1994,6 +3006,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 	}, "vulnclass", "name", "severity", "summary"), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 		var a struct {
 			VulnClass, Name, Title, Severity, Summary, Evidence string
+			CVSSVector                                          json.RawMessage   `json:"cvss_vector"`
 			Counterevidence                                     string            `json:"counterevidence"`
 			ConfidenceRationale                                 string            `json:"confidence_rationale"`
 			ForceRegister                                       bool              `json:"force_register"`
@@ -2044,14 +3057,25 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 				return actool.Errorf(err.Error()), nil
 			}
 		}
+		// A report that began is finished, also when a sibling branch wins meanwhile.
+		ctx, done := finishReport(ctx)
+		defer done()
 		// The cited exchanges are read before anything is recorded or granted
 		// (agent/impact_oracle.go).
 		impact := t.checkFindingImpact(ctx, db.RecordFindingInput{VulnClass: a.VulnClass, Name: a.Name}, refs)
+		repair := t.pocRepair(ctx, db.RecordFindingInput{VulnClass: a.VulnClass, Name: a.Name}, refs, impact)
 		if impact.refuse != "" {
-			return actool.Errorf(impactPrefix + impact.refuse + " The finding was NOT registered." + impactAdvice), nil
+			return actool.Errorf(impactPrefix + impact.refuse + " The finding was NOT registered." + impactAdvice + repair.refusal()), nil
 		}
 		if impact.doubt != "" {
 			a.Counterevidence = strings.TrimSpace(a.Counterevidence + "\n" + impactPrefix + impact.doubt)
+		}
+		decoyDoubt := t.checkFindingDecoys(ctx, a.Name, refs)
+		if decoyDoubt != "" {
+			a.Counterevidence = strings.TrimSpace(a.Counterevidence + "\n" + decoyPrefix + decoyDoubt)
+		}
+		if pid(a.IntentID) <= 0 { // as for facts: a tournament is decided by what a branch yielded
+			a.IntentID = strconv.AppendInt(nil, t.runningIntent(), 10)
 		}
 		// Call it before anything wakes the planner, whose next round is computed
 		// from the grants. A duplicate proves the same powers as the finding it
@@ -2063,13 +3087,14 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			if n, err := t.ts.GetNode(node); err != nil || n == nil || n.Kind != db.KindFinding {
 				return nil
 			}
-			iid := pid(a.IntentID)
-			if iid <= 0 {
-				iid = t.runningIntent()
-			}
-			return t.grantCapabilities(a.Grants, node, iid, true, a.Summary, pidList(a.AssetIDs))
+			return t.grantCapabilities(a.Grants, node, pid(a.IntentID), true, a.Summary, pidList(a.AssetIDs))
 		}
-		input := db.RecordFindingInput{TaskID: t.taskID, ExplorationID: t.ts.ID(), IntentID: pid(a.IntentID), VulnClass: a.VulnClass, Name: a.Name, Severity: a.Severity, Summary: a.Summary, Evidence: a.Evidence, Worker: t.worker, AssetIDs: pidList(a.AssetIDs), Counterevidence: a.Counterevidence, ConfidenceRationale: a.ConfidenceRationale}
+		// A bad CVSS vector must never lose a confirmed finding: validate
+		// here, drop an invalid or non-string vector, record the finding
+		// without it, and report the rejection in the result. Severity is
+		// untouched.
+		cvssVector, cvssErr := decodeCVSSVectorInput(a.CVSSVector)
+		input := db.RecordFindingInput{TaskID: t.taskID, ExplorationID: t.ts.ID(), IntentID: pid(a.IntentID), VulnClass: a.VulnClass, Name: a.Name, Severity: a.Severity, Summary: a.Summary, Evidence: a.Evidence, Worker: t.worker, AssetIDs: pidList(a.AssetIDs), Counterevidence: a.Counterevidence, ConfidenceRationale: a.ConfidenceRationale, CVSSVector: cvssVector}
 		// Advisory dedup (agent/triage.go): a decision model answers "same defect as
 		// an already registered finding?" in one small request instead of a
 		// main-model turn. A confident duplicate is not registered a second time —
@@ -2094,13 +3119,23 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 					"If the new evidence is in fact a distinct defect (different endpoint, parameter or root cause), call report_finding again with force_register=true.",
 					dup.Fingerprint, dup.FindingID, dup.NodeID, dup.NodeID),
 			}
+			if cvssErr != "" {
+				res["cvss_error"] = cvssErrorWithOutcome(cvssErr, true)
+			}
 			if granted := grantOn(dup.NodeID); len(granted) > 0 {
 				res["capability_grants"] = granted
 			}
 			if impact.doubt != "" {
 				res["impact_check"] = impact.doubt
 			}
-			t.bindDuplicateTraffic(ctx, res, dup.FindingID, input.IntentID, a.Summary, refs, impact.doubt)
+			if repair != nil {
+				res["repair"] = repair
+			}
+			if decoyDoubt != "" {
+				res["decoy_check"] = decoyDoubt
+			}
+			bound := t.improveDuplicate(ctx, res, dup.FindingID, a.Evidence, refs, impact.doubt+decoyDoubt)
+			t.bindDuplicateTrafficForFinding(ctx, res, dup.FindingID, input, refs, impact.doubt, decoyDoubt, bound)
 			raw, _ := json.Marshal(res)
 			return actool.Text(fmt.Sprintf("finding matched existing finding_id %d (node %d, fingerprint %s) — not registered again\n%s", dup.FindingID, dup.NodeID, dup.Fingerprint, raw)), nil
 		} else if ans, ok := t.triageDuplicate(ctx, input); ok && triageDuplicateHit(ans) {
@@ -2114,13 +3149,23 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 					"If the new evidence is in fact a distinct defect (different endpoint, parameter or root cause), call report_finding again with force_register=true.",
 					ans.DuplicateOf, ans.DuplicateOfNode, ans.DuplicateOfNode),
 			}
+			if cvssErr != "" {
+				res["cvss_error"] = cvssErrorWithOutcome(cvssErr, true)
+			}
 			if granted := grantOn(ans.DuplicateOfNode); len(granted) > 0 {
 				res["capability_grants"] = granted
 			}
 			if impact.doubt != "" {
 				res["impact_check"] = impact.doubt
 			}
-			t.bindDuplicateTraffic(ctx, res, ans.DuplicateOf, input.IntentID, a.Summary, refs, impact.doubt)
+			if repair != nil {
+				res["repair"] = repair
+			}
+			if decoyDoubt != "" {
+				res["decoy_check"] = decoyDoubt
+			}
+			bound := t.improveDuplicate(ctx, res, ans.DuplicateOf, a.Evidence, refs, impact.doubt+decoyDoubt)
+			t.bindDuplicateTrafficForFinding(ctx, res, ans.DuplicateOf, input, refs, impact.doubt, decoyDoubt, bound)
 			raw, _ := json.Marshal(res)
 			return actool.Text(fmt.Sprintf("finding matched to existing finding_id %d (node %d, triage confidence %.2f) — not registered again\n%s", ans.DuplicateOf, ans.DuplicateOfNode, ans.Confidence, raw)), nil
 		}
@@ -2146,7 +3191,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		if t.notify != nil {
 			t.notify()
 		}
-		t.writes.Findings++
+		t.countWrite(&t.writes.Findings)
 		// Keep the first line's node-ID contract for existing reporter triggers.
 		for i := range recorded.Traffic.Bindings {
 			recorded.Traffic.Bindings[i].Snapshot.ReqHead = ""
@@ -2157,12 +3202,18 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			EvidenceStatus string `json:"evidence_status"`
 			EvidenceNote   string `json:"evidence_note,omitempty"`
 			ImpactCheck    string `json:"impact_check,omitempty"`
+			DecoyCheck     string `json:"decoy_check,omitempty"`
 
+			Repair           *pocRepair       `json:"repair,omitempty"`
 			CapabilityGrants []map[string]any `json:"capability_grants,omitempty"`
-		}{RecordedFinding: recorded, EvidenceStatus: "bound", CapabilityGrants: granted}
+			CVSSError        string           `json:"cvss_error,omitempty"`
+		}{RecordedFinding: recorded, EvidenceStatus: "bound", CapabilityGrants: granted, CVSSError: cvssErrorWithOutcome(cvssErr, false)}
 		if len(recorded.Traffic.Bindings) == 0 {
 			result.EvidenceStatus = "not_bound"
 			result.EvidenceNote = "Finding saved without bound traffic (recorded and visible, but cannot close a goal via prove_goal until verified traffic matching its asset is bound). The reporter agent binds matching HTTP traffic asynchronously (check get_finding_traffic), or traffic can be bound on the findings page; do not call bind_finding_traffic (reporter-only) and do not create the finding again. For non-HTTP goals, prove the goal with an observed tool_output fact tied to a recorded tool_result or an operator_input fact backed by a recorded operator message."
+			if t.ctfMode {
+				result.EvidenceNote = ctfUnboundFindingNote
+			}
 			if !findingTrafficBindingEnabled() {
 				result.EvidenceNote = "Finding saved without bound traffic. Automatic agent traffic binding is off: this finding remains visible but cannot close a goal unless traffic is bound manually later (or a non-HTTP goal is proven with an observed tool_output fact tied to a recorded tool_result or an operator_input fact backed by a recorded operator message)."
 			}
@@ -2175,6 +3226,8 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			}
 		}
 		result.ImpactCheck = impact.doubt
+		result.DecoyCheck = decoyDoubt
+		result.Repair = repair
 		raw, _ := json.Marshal(result)
 		return actool.Text(fmt.Sprintf("finding recorded: %d\n%s", recorded.NodeID, raw)), nil
 	})
@@ -2186,34 +3239,117 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 // existing finding could stay without the bound traffic prove_goal asks for.
 // The recorder refuses a finding of another task, and an exchange that is not
 // this task's: res then carries the reason and the report stays a duplicate.
-func (t *ToolSet) bindDuplicateTraffic(ctx context.Context, res map[string]any, findingID, intentID int64, summary string, refs []db.TrafficRef, impactDoubt string) {
+func (t *ToolSet) bindDuplicateTraffic(ctx context.Context, res map[string]any, findingID, intentID int64, summary string, refs []db.TrafficRef, impactDoubt, decoyDoubt string) {
+	t.bindDuplicateTrafficWithBound(ctx, res, findingID, intentID, summary, refs, impactDoubt, decoyDoubt, nil)
+}
+
+func (t *ToolSet) bindDuplicateTrafficWithBound(ctx context.Context, res map[string]any, findingID, intentID int64, summary string, refs []db.TrafficRef, impactDoubt, decoyDoubt string, bound *db.FindingTraffic) {
+	t.bindDuplicateTrafficForFinding(ctx, res, findingID, db.RecordFindingInput{IntentID: intentID, Summary: summary}, refs, impactDoubt, decoyDoubt, bound)
+}
+
+func (t *ToolSet) bindDuplicateTrafficForFinding(ctx context.Context, res map[string]any, findingID int64, in db.RecordFindingInput, refs []db.TrafficRef, impactDoubt, decoyDoubt string, bound *db.FindingTraffic) {
 	if len(refs) == 0 {
 		return
 	}
-	binder, ok := t.findingRecorder.(DuplicateTrafficBinder)
-	if !ok {
-		res["traffic_refs_status"] = "not_bound"
-		res["traffic_refs_note"] = "The traffic_refs of this report were not added to the existing finding: no traffic evidence store is available."
-		return
-	}
-	list, err := binder.BindForTask(ctx, t.taskID, findingID, refs)
-	if err != nil {
-		res["traffic_refs_status"] = "not_bound"
-		res["traffic_refs_note"] = "The traffic_refs of this report were not added to the existing finding: " + err.Error()
-		return
+	list := bound
+	if list == nil {
+		binder, ok := t.findingRecorder.(DuplicateTrafficBinder)
+		if !ok {
+			res["traffic_refs_status"] = "not_bound"
+			res["traffic_refs_note"] = "The traffic_refs of this report were not added to the existing finding: no traffic evidence store is available."
+			return
+		}
+		var err error
+		list, err = binder.BindForTask(ctx, t.taskID, findingID, refs)
+		if err != nil {
+			res["traffic_refs_status"] = "not_bound"
+			res["traffic_refs_note"] = "The traffic_refs of this report were not added to the existing finding: " + err.Error()
+			return
+		}
 	}
 	res["traffic_refs_status"] = "bound_to_existing_finding"
 	res["existing_finding_bound_traffic"] = len(list.Bindings)
+	existingRoleByTraffic := make(map[string]string, len(list.Bindings))
+	for _, b := range list.Bindings {
+		if sid := strings.TrimSpace(b.Snapshot.SourceTrafficID); sid != "" {
+			existingRoleByTraffic[sid] = b.Role
+		}
+	}
+	var unchanged []map[string]string
+	var unchangedNotes []string
+	committedRefs := make([]db.TrafficRef, 0, len(refs))
+	hasCommittedProof := false
+	for _, ref := range refs {
+		tid := strings.TrimSpace(ref.TrafficID)
+		committedRole, ok := existingRoleByTraffic[tid]
+		if !ok {
+			continue
+		}
+		if committedRole != ref.Role {
+			unchanged = append(unchanged, map[string]string{
+				"traffic_id":     ref.TrafficID,
+				"existing_role":  committedRole,
+				"requested_role": ref.Role,
+			})
+			unchangedNotes = append(unchangedNotes, fmt.Sprintf("%s is already bound with role %q (role was not changed to %q)", ref.TrafficID, committedRole, ref.Role))
+		}
+		committedRef := ref
+		committedRef.Role = committedRole
+		committedRefs = append(committedRefs, committedRef)
+		if (ref.Role == "proof" || ref.Role == "verification") && (committedRole == "proof" || committedRole == "verification") {
+			hasCommittedProof = true
+		}
+	}
+	if len(unchanged) > 0 {
+		res["unchanged_binding_roles"] = unchanged
+		res["traffic_refs_note"] = "Existing binding roles were not changed: " + strings.Join(unchangedNotes, "; ") + ". An operator must edit the existing binding role via PATCH /api/exploration/findings/{id}/traffic/{binding_id}."
+		if hasCommittedProof {
+			if impactDoubt == "" {
+				if v := t.checkFindingImpact(ctx, in, committedRefs); v.doubt != "" {
+					impactDoubt = v.doubt
+					res["impact_check"] = impactDoubt
+				} else if v.refuse != "" {
+					impactDoubt = v.refuse
+					res["impact_check"] = impactDoubt
+				}
+			}
+			if decoyDoubt == "" {
+				if d := t.checkFindingDecoys(ctx, in.Name, committedRefs); d != "" {
+					decoyDoubt = d
+					res["decoy_check"] = decoyDoubt
+				}
+			}
+		}
+	}
 	if impactDoubt != "" && t.ts != nil {
 		if err := t.ts.AppendFindingCounterevidenceForTask(ctx, t.taskID, findingID, impactPrefix+impactDoubt); err != nil {
 			slog.Warn("[impact] failed to persist impact warning on duplicate finding", "finding_id", findingID, "err", err)
 		}
 	}
+	if decoyDoubt != "" && t.ts != nil {
+		if err := t.ts.AppendFindingCounterevidenceForTask(ctx, t.taskID, findingID, decoyPrefix+decoyDoubt); err != nil {
+			slog.Warn("[decoy] failed to persist decoy warning on duplicate finding", "finding_id", findingID, "err", err)
+		}
+	}
 	if t.notifyFinding != nil {
+		intentID := in.IntentID
 		if intentID <= 0 {
 			intentID = t.ownerNode
 		}
-		t.notifyFinding(intentID, summary)
+		if t.ts != nil && hasCommittedProof {
+			var answered []string
+			if impactDoubt == "" && decoyDoubt == "" {
+				answered = FindingDoubts()
+			}
+			result, err := t.ts.BranchReported(ctx, intentID, findingID, answered...)
+			if err != nil {
+				slog.Warn("[tournament] report of a branch not noted", "intent_id", intentID, "finding_id", findingID, "err", err)
+			}
+			if result {
+				t.countWrite(&t.writes.Findings)
+			}
+		}
+		t.notifyFinding(intentID, in.Summary)
 	}
 	if t.notify != nil {
 		t.notify()
@@ -2240,7 +3376,8 @@ type factItem struct {
 	IntentID         json.RawMessage       `json:"intent_id"`
 	AssetIDs         []json.RawMessage     `json:"asset_ids"`
 	TestedAssetIDs   []json.RawMessage     `json:"tested_asset_ids"`
-	Grants           []capabilityGrant     `json:"grants"` // see grantFromFact
+	Grants           []capabilityGrant     `json:"grants"`            // see grantFromFact
+	ProjectInvariant string                `json:"project_invariant"` // one of projectInvariantKinds
 }
 
 // Fact sources (#124, F4): where a fact's content came from, as declared by the
@@ -2471,6 +3608,12 @@ func (t *ToolSet) recordOneFactWithAudit(it factItem, defaultIntent int64) (int6
 	if err != nil {
 		return 0, factNegationAudit{}, err
 	}
+	if err := checkProjectInvariant(it.ProjectInvariant); err != nil {
+		return 0, factNegationAudit{}, err
+	}
+	if it.ProjectInvariant != "" {
+		payload["subtype"], payload["invariant_kind"] = db.FactSubtypeProjectInvariant, it.ProjectInvariant
+	}
 	for key, value := range map[string]string{"outcome": it.Outcome, "checkpoint": it.Checkpoint, "revisit_condition": it.RevisitCondition, "test_dimension": it.TestDimension} {
 		if strings.TrimSpace(value) == "" {
 			continue
@@ -2514,15 +3657,19 @@ func (t *ToolSet) recordOneFactWithAudit(it factItem, defaultIntent int64) (int6
 	}
 	negAudit := t.auditFactNegation(it.Summary)
 	applyFactNegationAudit(payload, negAudit)
-	// a fact is its OWN node kind (distinct from a vuln finding).
-	id, err := t.ts.AddNode(db.KindFact, payload, 5, "confirmed", t.worker, anchors)
+	// a fact is its OWN node kind (distinct from a vuln finding). Write the
+	// intent->yields edge in the same transaction so the fact cannot be observed
+	// without its lineage (and Dreamer cannot mistake it for independent input).
+	var id int64
+	if intent > 0 {
+		id, err = t.ts.AddNodeWithLinks(db.KindFact, payload, 5, "confirmed", t.worker, anchors, db.NodeLink{From: intent, Rel: db.RelYields})
+	} else {
+		id, err = t.ts.AddNode(db.KindFact, payload, 5, "confirmed", t.worker, anchors)
+	}
 	if err != nil {
 		return 0, factNegationAudit{}, err
 	}
-	if intent > 0 {
-		_ = t.ts.Link(intent, db.RelYields, id) // chain: intent -> fact
-	}
-	t.writes.Facts++
+	t.countWrite(&t.writes.Facts)
 	return id, negAudit, nil
 }
 

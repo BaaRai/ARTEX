@@ -1,19 +1,100 @@
 package intercept
 
 import (
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
 
-// parallelValueOpts are GNU parallel's options that take a separate operand,
-// so the word after them is not the command. Every other option is a flag.
-var parallelValueOpts = map[string]bool{
-	"-j": true, "--jobs": true, "-S": true, "--sshlogin": true, "--sshloginfile": true,
-	"-a": true, "--arg-file": true, "--colsep": true, "-I": true, "--replace": true,
-	"--results": true, "--joblog": true, "-L": true, "--load": true, "--delay": true,
-	"--timeout": true, "-n": true, "--max-args": true, "--tmpdir": true, "--block": true,
-	"-N": true, "--max-lines": true, "--halt": true, "--limit": true, "--memfree": true,
-	"--nice": true, "--basefile": true, "--env": true, "--rpl": true,
+// parallelValueOpts are the GNU parallel options with a required operand that
+// wrapperSpecs["parallel"] does not list: that table also serves the argv rules,
+// which read an option they do not know both ways, while the guard reads it as a
+// flag.
+var parallelValueOpts = strSet(
+	"-D", "-J", "-s",
+	"--arg-file-sep", "--arg-sep", "--argfile", "--argfilesep", "--argsep",
+	"--basenameextensionreplace", "--basenamereplace", "--bf", "--bin", "--block-size",
+	"--block-timeout", "--blocksize", "--blocktimeout", "--bner", "--bnr", "--bt",
+	"--col-sep", "--compressprogram", "--ctag-string", "--ctagstring", "--debug",
+	"--decompress-program", "--decompressprogram", "--dirnamereplace", "--dnr",
+	"--er", "--extensionreplace", "--filter", "--group-by", "--groupby",
+	"--halt-on-error", "--haltonerror", "--header", "--id", "--jl", "--limit",
+	"--linkinputsource", "--max-chars", "--max-replace-args", "--maxargs",
+	"--maxchars", "--maxprocs", "--maxreplaceargs", "--memsuspend", "--parens",
+	"--process-slot-var", "--processslotvar", "--profile", "--res",
+	"--result", "--return", "--rpl", "--rsync-opts", "--rsyncopts", "--semaphore-name",
+	"--semaphore-timeout", "--semaphorename", "--semaphoretimeout", "--seqreplace",
+	"--shard", "--slf", "--slotreplace", "--sql-and-worker", "--sql-master",
+	"--sql-worker", "--sqlandworker", "--sqlmaster", "--sqlworker", "--ssh",
+	"--ssh-delay", "--st", "--tag-string", "--tempdir", "--template", "--term-seq",
+	"--termseq", "--tf", "--tmpdir", "--tmpl", "--total", "--totaljobs",
+	"--transfer-file", "--transfer-files", "--transferfiles", "--trc", "--trim",
+	"--use-decompress-program", "--usecompressprogram", "--usedecompressprogram",
+	"--work-dir", "--xapplyinputsource",
+)
+
+// parallelOperand says how a GNU parallel option word treats the word after it.
+type parallelOperand int
+
+const (
+	parallelNoOperand       parallelOperand = iota
+	parallelRequiredOperand                 // takes the next word, whatever it is
+	parallelOptionalString                  // takes the next word unless it is an option
+	parallelOptionalNumber                  // takes the next word only if it is a number
+)
+
+// parallelOptionalOpts are the GNU parallel options whose operand can be left
+// out. They are looked up before the options with a required operand, because
+// wrapperSpecs["parallel"] lists --max-lines among those.
+var parallelOptionalOpts = map[string]parallelOperand{
+	"-e": parallelOptionalString, "--eof": parallelOptionalString,
+	"-i": parallelOptionalString, "--replace": parallelOptionalString,
+	"-l": parallelOptionalNumber, "--max-lines": parallelOptionalNumber, "--maxlines": parallelOptionalNumber,
+}
+
+// parallelNumber matches the number that parallel's option parser accepts at the
+// start of a word.
+var parallelNumber = regexp.MustCompile(`^[-+]?(?:[0-9][0-9_]*(?:\.[0-9_]*)?|\.[0-9][0-9_]*)(?:[eE][-+]?[0-9_]+)?`)
+
+func isParallelNumber(word string) bool {
+	return word != "" && parallelNumber.FindString(word) == word
+}
+
+// parallelNextOperand reports how a GNU parallel option word treats the next
+// word, so an operand is not read as the command. An operand attached to the
+// option (-P2, --max-procs=2) leaves the next word alone, and in a bundle
+// (-kP 2) only the last letter can take it.
+func parallelNextOperand(opt string) parallelOperand {
+	spec := wrapperSpecs["parallel"]
+	if name, ok := strings.CutPrefix(opt, "--"); ok {
+		if kind, ok := parallelOptionalOpts[opt]; ok {
+			return kind
+		}
+		if spec.longArg[name] || parallelValueOpts[opt] {
+			return parallelRequiredOperand
+		}
+		return parallelNoOperand
+	}
+	for i := 1; i < len(opt); i++ {
+		kind := parallelOptionalOpts["-"+opt[i:i+1]]
+		if strings.IndexByte(spec.shortArg, opt[i]) >= 0 || parallelValueOpts["-"+opt[i:i+1]] {
+			kind = parallelRequiredOperand
+		}
+		if kind == parallelNoOperand {
+			continue
+		}
+		if i == len(opt)-1 {
+			return kind
+		}
+		if kind != parallelOptionalNumber {
+			return parallelNoOperand
+		}
+		// -l takes only a number from the bundle; the letters after it are
+		// options again (-l1k, -lP 2).
+		i += len(parallelNumber.FindString(opt[i+1:]))
+	}
+	return parallelNoOperand
 }
 
 // mutatingThroughExecWrapper reports whether the command that a find -exec or a
@@ -28,20 +109,27 @@ var parallelValueOpts = map[string]bool{
 // segment whose own program is find or parallel is examined, and only the child
 // command is tested, so a quoted pattern that merely mentions the wrapper, and a
 // read-only child, both stay reads.
-func mutatingThroughExecWrapper(cmd string) bool {
+func mutatingThroughExecWrapper(cmd string, budget *runnerExpansionBudget) bool {
 	for _, seg := range shellSegments(cmd) {
 		words := wrapperWords(seg)
 		if len(words) == 0 {
 			continue
 		}
-		prog, rest := unwrapSimpleCommand(words)
-		switch strings.ToLower(wrapperProgramBase(prog)) {
-		case "find":
-			if child := findExecChild(rest); child != nil && childMutatesHTTP(child) {
-				return true
+		readings, incomplete := unwrapReadings(words)
+		if incomplete {
+			return true
+		}
+		for _, r := range readings {
+			var children [][]callWord
+			switch strings.ToLower(wrapperProgramBase(r.prog)) {
+			case "find":
+				children = findExecChildren(r.rest)
+			case "parallel":
+				children = parallelChildren(r.rest)
 			}
-		case "parallel":
-			if child := parallelChild(rest); child != nil && childMutatesHTTP(child) {
+			if slices.ContainsFunc(children, func(child []callWord) bool {
+				return childMutatesHTTP(child, budget)
+			}) {
 				return true
 			}
 		}
@@ -49,7 +137,7 @@ func mutatingThroughExecWrapper(cmd string) bool {
 	return false
 }
 
-// wrapperWords reads a segment as literal words, the shape unwrapSimpleCommand
+// wrapperWords reads a segment as literal words, the shape unwrapReadings
 // and the child scanners take.
 func wrapperWords(seg string) []callWord {
 	fields := strings.Fields(seg)
@@ -58,70 +146,264 @@ func wrapperWords(seg string) []callWord {
 	}
 	words := make([]callWord, len(fields))
 	for i, f := range fields {
-		words[i] = callWord{Value: f, Literal: true}
+		words[i] = callWord{Value: f, Literal: true, AssignLike: hasAssignPrefix(f)}
 	}
 	return words
 }
 
-// findExecChild returns the words find runs: the arguments after its exec
-// predicate, up to the ';' terminator (one command per file) or '+' (one command
-// with every file appended). It returns nil when the segment has no such
-// predicate.
-func findExecChild(rest []callWord) []callWord {
-	for i, w := range rest {
+// findExecChildren returns the commands find runs, one per exec predicate: the
+// arguments after it, up to the ';' terminator (one command per file) or a '+'
+// right after {} (one command with every file appended). Any other '+' is an
+// argument. find runs every clause, so a read-only first clause must not hide a
+// mutating one after it. It returns nil when the segment has no such predicate.
+func findExecChildren(rest []callWord) [][]callWord {
+	var children [][]callWord
+	for i := 0; i < len(rest); i++ {
+		w := rest[i]
 		if !w.Literal {
 			continue
 		}
-		switch strings.ToLower(w.Value) {
+		switch strings.ToLower(findArgValue(w)) {
 		case "-exec", "-execdir", "-ok", "-okdir":
-			out := make([]callWord, 0, len(rest)-i)
-			for _, c := range rest[i+1:] {
-				v := strings.TrimPrefix(c.Value, "\\")
-				if v == ";" || v == "+" {
+			j := i + 1
+			for ; j < len(rest); j++ {
+				v := findArgValue(rest[j])
+				if v == ";" || (v == "+" && j > i+1 && findArgValue(rest[j-1]) == "{}") {
 					break
 				}
-				out = append(out, c)
 			}
-			if len(out) == 0 {
-				return nil
+			if j > i+1 {
+				children = append(children, rest[i+1:j:j])
 			}
-			return out
+			i = j
 		}
 	}
-	return nil
+	return children
 }
 
-// parallelChild returns the words GNU parallel runs: its own options come first,
-// and the inputs follow the ':::' separator.
-func parallelChild(rest []callWord) []callWord {
-	out := make([]callWord, 0, len(rest))
-	skipValue := false
-	for _, w := range rest {
-		if w.Literal && w.Value == ":::" {
-			break
+// findArgValue is the argument find receives for a word once the shell has
+// removed its quotes or escaping backslash, so ';', ";" and \; all end a clause.
+func findArgValue(w callWord) string {
+	return strings.Trim(strings.TrimPrefix(w.Value, "\\"), `"'`)
+}
+
+// parallelChildren returns the words GNU parallel runs: its own options come
+// first, and the inputs follow the ':::' separator. When only the running shell
+// knows whether a word is an option's number or already the command, as in
+// `-l $N curl`, both readings are returned.
+func parallelChildren(rest []callWord) [][]callWord {
+	var children [][]callWord
+	pending := parallelNoOperand
+	for _, w := range parallelWords(rest) {
+		word, expands := w.text, w.expands
+		option := strings.HasPrefix(word, "-") && word != "-"
+		switch {
+		case pending == parallelOptionalNumber && expands && !option:
+			children = append(children, rest[w.start:w.inputs])
+			pending = parallelNoOperand
+		case pending == parallelRequiredOperand,
+			pending == parallelOptionalString && !option,
+			pending == parallelOptionalNumber && isParallelNumber(word):
+			// Taken before anything else: in `--tagstring -P curl` the -P is the
+			// tag, and even ::: can be an operand.
+			pending = parallelNoOperand
+		case word == ":::":
+			return children
+		case word == "--":
+			// End of options: the next word is the command.
+			pending = parallelNoOperand
+		case option:
+			// Only the options with an operand can consume the next word.
+			// -k/--keep-order and the other flags do not, so
+			// `parallel -k curl -d …` keeps curl as the command.
+			pending = parallelNextOperand(word)
+		default:
+			return append(children, rest[w.start:w.inputs])
 		}
-		if len(out) == 0 {
-			if w.Literal && w.Value == "--" {
-				// End of options: the next word is the command.
-				skipValue = false
-				continue
-			}
-			if w.Literal && strings.HasPrefix(w.Value, "-") {
-				// Only the options that take a separate operand consume the
-				// next word. -k/--keep-order and the other flags do not, so
-				// `parallel -k curl -d …` keeps curl as the command.
-				skipValue = !strings.Contains(w.Value, "=") && parallelValueOpts[w.Value]
-				continue
-			}
-			if skipValue {
-				skipValue = false
-				continue
-			}
-		}
-		out = append(out, w)
 	}
-	if len(out) == 0 {
-		return nil
+	return children
+}
+
+// parallelWord is one shell word of a GNU parallel command line.
+type parallelWord struct {
+	text    string
+	expands bool
+	start   int // index of its first callWord
+	inputs  int // index of the first ':::' at or after it, or the end
+}
+
+// parallelWords splits rest into shell words once and records where the inputs
+// of each begin, so taking a child never scans the words after it again. The
+// ':::' separator can be quoted too.
+func parallelWords(rest []callWord) []parallelWord {
+	words := make([]parallelWord, 0, len(rest))
+	for i := 0; i < len(rest); {
+		text, expands, next := shellWordAt(rest, i)
+		words = append(words, parallelWord{text: text, expands: expands, start: i})
+		i = next
+	}
+	inputs := len(rest)
+	for i := len(words) - 1; i >= 0; i-- {
+		if words[i].text == ":::" {
+			inputs = words[i].start
+		}
+		words[i].inputs = inputs
+	}
+	return words
+}
+
+// shellWordAt returns the shell word that starts at words[i], without its quotes
+// and escapes, whether it holds an expansion, and the index after it.
+// wrapperWords splits on every space, so a quoted or escaped space spreads one
+// shell word over several of its words.
+func shellWordAt(words []callWord, i int) (word string, expands bool, next int) {
+	var sb strings.Builder
+	var quote byte
+	ansi := false // inside $'…', where a backslash escapes
+	cut := false  // a NUL drops the rest of that $'…'
+	for ; i < len(words); i++ {
+		v := words[i].Value
+		escaped := false
+		for k := 0; k < len(v); k++ {
+			c := v[k]
+			switch {
+			case escaped:
+				escaped = false
+				if ansi {
+					decoded, size := ansiCEscape(v[k:])
+					cut = cut || decoded == "\x00"
+					if !cut {
+						sb.WriteString(decoded)
+					}
+					k += size - 1
+					continue
+				}
+				if quote == '"' && !strings.ContainsRune("$`\"\\", rune(c)) {
+					// Inside double quotes the backslash stays before the rest.
+					sb.WriteByte('\\')
+				}
+				sb.WriteByte(c)
+			case c == '\\' && (quote != '\'' || ansi):
+				escaped = true
+			case quote != 0 && c == quote:
+				quote, ansi, cut = 0, false, false
+			case quote == 0 && (c == '\'' || c == '"'):
+				quote = c
+			case quote == 0 && c == '$' && k+1 < len(v) && (v[k+1] == '\'' || v[k+1] == '"'):
+				// $'…' and $"…" are quotes, not expansions.
+				k++
+				quote, ansi = v[k], v[k] == '\''
+			case cut:
+			default:
+				if (c == '$' || c == '`') && quote != '\'' {
+					expands = true
+				}
+				sb.WriteByte(c)
+			}
+		}
+		if quote == 0 && !escaped {
+			return sb.String(), expands, i + 1
+		}
+		if escaped && quote != 0 {
+			sb.WriteByte('\\')
+		}
+		if !cut {
+			sb.WriteByte(' ')
+		}
+	}
+	return sb.String(), expands, i
+}
+
+// ansiCEscape decodes the $'…' escape in s, which starts after the backslash,
+// and returns its text and how many bytes of s it takes.
+func ansiCEscape(s string) (string, int) {
+	number := func(start, digits, base int) (uint64, int) {
+		end := start
+		for end < len(s) && end < start+digits {
+			if _, err := strconv.ParseUint(s[end:end+1], base, 8); err != nil {
+				break
+			}
+			end++
+		}
+		n, _ := strconv.ParseUint(s[start:end], base, 64)
+		return n, end
+	}
+	switch c := s[0]; c {
+	case 'a':
+		return "\a", 1
+	case 'b':
+		return "\b", 1
+	case 'e', 'E':
+		return "\x1b", 1
+	case 'f':
+		return "\f", 1
+	case 'n':
+		return "\n", 1
+	case 'r':
+		return "\r", 1
+	case 't':
+		return "\t", 1
+	case 'v':
+		return "\v", 1
+	case '0', '1', '2', '3', '4', '5', '6', '7':
+		n, end := number(0, 3, 8)
+		return string([]byte{byte(n)}), end
+	case 'x':
+		if strings.HasPrefix(s, "x{") {
+			// bash takes every hex digit after \x{ and keeps the low byte; with
+			// no digit it is a NUL.
+			var b byte
+			end := 2
+			for ; end < len(s); end++ {
+				d, err := strconv.ParseUint(s[end:end+1], 16, 8)
+				if err != nil {
+					break
+				}
+				b = b<<4 | byte(d)
+			}
+			if end < len(s) && s[end] == '}' {
+				end++
+			}
+			return string([]byte{b}), end
+		}
+		if n, end := number(1, 2, 16); end > 1 {
+			return string([]byte{byte(n)}), end
+		}
+	case 'u':
+		if n, end := number(1, 4, 16); end > 1 {
+			return string(rune(n)), end
+		}
+	case 'U':
+		if n, end := number(1, 8, 16); end > 1 {
+			return string(rune(n)), end
+		}
+	case 'c':
+		if strings.HasPrefix(s, `c\\`) {
+			return "\x1c", 3
+		}
+		if len(s) > 1 && s[1] != '\'' {
+			return string([]byte{s[1] & 0x1f}), 2
+		}
+	case '\\', '\'', '"', '?':
+		return s[:1], 1
+	}
+	return "\\" + s[:1], 1
+}
+
+// substPlaceholder stands for a command or process substitution in the text the
+// wrapper scanners read.
+const substPlaceholder = "$()"
+
+// dropSubstPlaceholders removes the placeholders inside a word once the child is
+// located, so `curl$(true)` is read as curl. A word that is only a substitution
+// keeps its place: `timeout $(echo 5) curl` still runs curl.
+func dropSubstPlaceholders(words []callWord) []callWord {
+	out := make([]callWord, len(words))
+	for i, w := range words {
+		if v := strings.ReplaceAll(w.Value, substPlaceholder, ""); strings.Trim(v, `"`) != "" {
+			w.Value = v
+		}
+		out[i] = w
 	}
 	return out
 }
@@ -130,15 +412,42 @@ func parallelChild(rest []callWord) []callWord {
 // request. Only a known HTTP client or script interpreter is interpreted, so
 // `-exec echo curl -d …` stays a read: the words are arguments to echo, not a
 // request.
-func childMutatesHTTP(words []callWord) bool {
-	prog, _ := unwrapSimpleCommand(words)
+func childMutatesHTTP(words []callWord, budget *runnerExpansionBudget) bool {
+	readings, incomplete := unwrapReadings(words)
+	if incomplete {
+		return true
+	}
+	words = dropSubstPlaceholders(words)
+	for _, r := range readings {
+		name, expands, _ := shellWordAt([]callWord{{Value: r.prog}}, 0)
+		name = strings.ReplaceAll(name, substPlaceholder, "")
+		if expands && (name == "" || name[0] == '$') && textMatchesMutatingHTTP(joinPayloadWords(words, -1)) {
+			// The program is only known when it runs: judge the text, as the
+			// direct path does.
+			return true
+		}
+	}
+	readings, incomplete = unwrapReadings(words)
+	return incomplete || slices.ContainsFunc(readings, func(r wrappedCommand) bool {
+		return childProgramMutatesHTTP(r, words, budget)
+	})
+}
+
+// childProgramMutatesHTTP is childMutatesHTTP for one reading of words, in which
+// the reading program is what runs and its rest is what follows it. The two
+// differ when a runner supplied the command as text: the reading is the
+// sh -c line it runs, which the original words never spell out, and only
+// that effective payload is classified, so a command option the runner
+// overrode with a later one is not read as well.
+func childProgramMutatesHTTP(r wrappedCommand, words []callWord, budget *runnerExpansionBudget) bool {
+	prog, rest := r.prog, r.rest
 	p := strings.ToLower(wrapperProgramBase(prog))
 	if isScriptInterpreter(p) {
 		// An interpreter child is read like one on the direct path: only its
 		// inline payload can issue a request, so the interpreter's own flags
 		// (-d for debug, -u for unbuffered) are never read as curl's.
 		for _, payload := range interpreterPayloads(p, words) {
-			if scriptPayloadMatchesMutatingHTTP(p, payload, 0) {
+			if scriptPayloadMatchesMutatingHTTP(p, payload, 0, budget) {
 				return true
 			}
 		}
@@ -146,15 +455,81 @@ func childMutatesHTTP(words []callWord) bool {
 	}
 	if isShellWrapper(p) || p == "sh" || p == "bash" || p == "dash" || p == "zsh" || p == "ksh" {
 		// A shell child runs its -c payload: classify that, not the shell text.
-		for _, payload := range interpreterPayloads(p, words) {
-			if _, mut, _, ok, _, _ := classifyShellCommand(payload, 1); ok && mut {
+		// A shell the source wrote spends one nesting level, as on the
+		// direct path. The sh a runner supplied spends none: its
+		// payload is part of the runner statement, so it enters at
+		// depth 0 there and here alike, bounded by the runner
+		// nesting budget instead.
+		var payloads []string
+		payloadDepth := 1
+		if r.runnerShell {
+			payloadDepth = 0
+			if payload, payloadIdx, ok := extractShellDashCParts(p, rest); ok {
+				payloads = []string{shellPayloadWithArgs(payload, rest[payloadIdx+1:])}
+			}
+			done, entered := budget.enter()
+			if !entered {
+				// The runner nesting bound is reached, so the
+				// payload stays unclassified. That is not a
+				// read-only verdict: a text pattern miss
+				// would miss an HTTPie body item, so the
+				// child counts as a possible mutation.
 				return true
 			}
-			if textMatchesMutatingHTTP(payload) {
-				return true
+			defer done()
+		} else {
+			payloads = interpreterPayloads(p, words)
+			if payload, ok := extractShellDashCPayload(p, rest); ok {
+				payloads = append(payloads, payload)
 			}
 		}
-		return false
+		// The payloads are readings of one child command, and one
+		// reading can be a fragment of a quoted payload that does
+		// not parse on its own. A reading that classified keeps
+		// its verdict over such a fragment. When no reading
+		// classified, a nonempty payload is not a read-only
+		// verdict: it did not parse, or the nesting depth ran
+		// out, and the text patterns miss an implicit HTTPie
+		// body item.
+		classified, unclassified := false, false
+		for _, payload := range payloads {
+			if _, mut, _, ok, incomplete, _, _ := classifyShellCommandWithBudget(payload, payloadDepth, budget); ok {
+				if mut || incomplete {
+					return true
+				}
+				// The parse is the verdict: a payload that
+				// only prints a request, echo curl -X POST
+				// and the like, sends nothing, and the text
+				// patterns must not override it. The one
+				// shape the parse cannot read is a payload
+				// that is a single quoted word, which is
+				// how a quoted command arrives here after
+				// the word splitter: 'curl -X POST ...'
+				// parses as one command name with spaces.
+				// Read the quoted text as the command line
+				// the runner runs, so a quoted POST still
+				// counts and a quoted echo still does not.
+				if inner, quoted := unquotedCommandText(payload); quoted {
+					if _, mut, _, ok, incomplete, _, _ := classifyShellCommandWithBudget(inner, payloadDepth, budget); ok {
+						if mut || incomplete {
+							return true
+						}
+						classified = true
+					} else if strings.TrimSpace(inner) != "" {
+						unclassified = true
+					} else {
+						classified = true
+					}
+				} else {
+					classified = true
+				}
+				continue
+			}
+			if strings.TrimSpace(payload) != "" {
+				unclassified = true
+			}
+		}
+		return unclassified && !classified
 	}
 	if !httpClientProgs[p] && p != "post" && p != "put" && p != "delete" {
 		return false
@@ -164,10 +539,48 @@ func childMutatesHTTP(words []callWord) bool {
 		text = append(text, w.Value)
 	}
 	child := strings.Join(text, " ")
-	if _, mut, _, ok, _, _ := classifyShellCommand(child, 1); ok {
-		return mut
+	if _, mut, _, ok, incomplete, _, _ := classifyShellCommandWithBudget(child, 1, budget); ok {
+		return mut || incomplete
 	}
 	return textMatchesMutatingHTTP(child)
+}
+
+// unquotedCommandText returns a payload that starts with a quoted word
+// read as a command line: the quoted text, then whatever follows it,
+// which is how a referenced positional argument arrives after the
+// closing quote. A leading ANSI-C word is decoded the same way, so
+// $'curl -X POST ...' reads as the command line it spells and
+// $'echo curl -X POST ...' as the printed text it is. It is false
+// when the payload does not start with a closed quoted word.
+func unquotedCommandText(payload string) (string, bool) {
+	trimmed := strings.TrimSpace(payload)
+	if len(trimmed) < 2 {
+		return "", false
+	}
+	if strings.HasPrefix(trimmed, "$'") || strings.HasPrefix(trimmed, `$"`) {
+		word, _, _ := shellWordAt([]callWord{{Value: trimmed}}, 0)
+		return word, true
+	}
+	quote := trimmed[0]
+	if quote != '\'' && quote != '"' {
+		return "", false
+	}
+	for i := 1; i < len(trimmed); i++ {
+		if trimmed[i] != quote {
+			continue
+		}
+		if quote == '"' {
+			esc := 0
+			for k := i - 1; k >= 0 && trimmed[k] == '\\'; k-- {
+				esc++
+			}
+			if esc%2 == 1 {
+				continue
+			}
+		}
+		return trimmed[1:i] + trimmed[i+1:], true
+	}
+	return "", false
 }
 
 // interpreterPayloads returns the inline program text an interpreter child
@@ -206,10 +619,28 @@ func interpreterPayloads(prog string, words []callWord) []string {
 		case flag == 'e' && strings.HasPrefix(v, "--eval="):
 			return []string{inlinePayload(prog, strings.TrimPrefix(v, "--eval="), words[i+1:])}
 		case strings.HasPrefix(v, "-"+string(flag)) && len(v) > 2:
+			if isShellWrapper(prog) && shellOptionLetters(v[2:]) {
+				// For a shell, option letters after c are options,
+				// not the payload: sh -ce runs the next word. A
+				// glued payload, as a find child arrives in
+				// bash -c'curl ...', is not option letters and
+				// stays attached below.
+				return []string{inlinePayload(prog, "", words[i+1:])}
+			}
 			return []string{inlinePayload(prog, v[2:], words[i+1:])}
 		}
 	}
 	return nil
+}
+
+// shellOptionLetters reports whether text is only shell short-option
+// letters, the bundle a shell reads after -c in sh -ce. The letters
+// that take a value of their own, o and O, are left out: a bundle
+// carrying one is not read as plain options here.
+func shellOptionLetters(text string) bool {
+	return text != "" && strings.IndexFunc(text, func(r rune) bool {
+		return !strings.ContainsRune("abcefhilmnprstuvxBCEHPT", r)
+	}) < 0
 }
 
 // interpreterPayloadFlag returns the flag that carries inline program text for
@@ -254,30 +685,59 @@ func inlinePayload(prog, attached string, args []callWord) string {
 		text, rest = args[0].Value, args[1:]
 	}
 	// The word splitter that feeds this does not join quoted text, so a program
-	// that opens a quote keeps taking words until the quote closes.
-	for len(rest) > 0 && openQuote(text) != 0 {
-		text += " " + rest[0].Value
-		rest = rest[1:]
+	// that opens a quote keeps taking words until the quote closes. The
+	// quote state is tracked as words arrive and the program is built
+	// once, so a long unclosed quote stays linear.
+	var quotes quoteScanner
+	quotes.scan(text)
+	if quotes.open != 0 && len(rest) > 0 {
+		var joined strings.Builder
+		joined.WriteString(text)
+		for len(rest) > 0 && quotes.open != 0 {
+			joined.WriteByte(' ')
+			joined.WriteString(rest[0].Value)
+			quotes.scan(rest[0].Value)
+			rest = rest[1:]
+		}
+		text = joined.String()
 	}
 	return shellPayloadWithArgs(text, rest)
 }
 
-// openQuote returns the quote character a word leaves open, or 0 when every
-// quote in it is closed.
-func openQuote(s string) byte {
-	var open byte
-	for i := 0; i < len(s); i++ {
-		c := s[i]
+// quoteScanner tracks the quote a shell text leaves open as it is fed
+// in fragments, the state the payload joins above and in
+// joinQuotedPayloadFragments need to know where a quoted command
+// line ends. It follows shell quoting: a backslash escapes the next
+// character everywhere except inside single quotes, where it is
+// literal, and inside an ANSI-C $'...' word, where it escapes
+// again. An escaped quote therefore neither opens nor closes a
+// quote, and a quote of the other kind inside one is plain text.
+type quoteScanner struct {
+	open  byte // the quote character left open, or 0 when none is
+	ansiC bool // the open single quote is an ANSI-C $'...' word
+}
+
+func (s *quoteScanner) scan(text string) {
+	for i := 0; i < len(text); i++ {
+		c := text[i]
 		switch {
-		case open == 0:
-			if c == '\'' || c == '"' {
-				open = c
+		case s.open == '\'' && !s.ansiC:
+			if c == '\'' {
+				s.open = 0
 			}
-		case c == open:
-			open = 0
+		case c == '\\':
+			i++ // the escaped character is plain text
+		case s.open != 0:
+			if c == s.open {
+				s.open, s.ansiC = 0, false
+			}
+		case c == '\'' || c == '"':
+			s.open = c
+		case c == '$' && i+1 < len(text) && (text[i+1] == '\'' || text[i+1] == '"'):
+			s.open, s.ansiC = text[i+1], text[i+1] == '\''
+			i++
 		}
 	}
-	return open
 }
 
 // outerShellUnescapes reports whether the program text arrived inside double

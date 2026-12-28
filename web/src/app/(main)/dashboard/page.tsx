@@ -168,7 +168,7 @@ export default function DashboardPage() {
           api.stats(),
           api.settings(),
           api.interceptPending(),
-          api.activity(undefined, { limit: 30 }),
+          api.activity(undefined, { latest: true, limit: 30 }),
           api.tokenStats(),
           api.conversationTokens(),
         ]);

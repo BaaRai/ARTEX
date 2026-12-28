@@ -12,6 +12,7 @@
 package intercept
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -29,6 +30,7 @@ import (
 
 	"github.com/Autumn-27/artex/config"
 	"github.com/Autumn-27/artex/db"
+	"golang.org/x/text/unicode/norm"
 	shsyntax "mvdan.cc/sh/v3/syntax"
 )
 
@@ -488,7 +490,7 @@ func (i *Interceptor) SetCompleter(c Completer) {
 // defaultEnabledTools is the hard-coded set of tools that enter the intercept
 // rule system when no intercept_enabled_tools setting has been saved.
 var defaultEnabledTools = []string{
-	"Bash", "WebFetch", "web_search",
+	"Bash", "py_exec", "WebFetch", "web_search",
 	"shell_open", "shell_send",
 	"Write", "Edit", "MultiEdit",
 	// ExecuteExtraTool dispatches MCP and deferred tools, and Monitor starts a
@@ -578,11 +580,21 @@ func enabledToolsFromSetting(val string, ok bool) map[string]bool {
 	if json.Unmarshal([]byte(val), &names) != nil {
 		return m
 	}
+	names = withPyExec(names)
 	m = make(map[string]bool, len(names))
 	for _, n := range names {
 		m[n] = true
 	}
 	return m
+}
+
+// withPyExec adds py_exec to a saved list that gates Bash. The list may predate
+// py_exec, which runs programs as Bash does.
+func withPyExec(names []string) []string {
+	if slices.Contains(names, "Bash") && !slices.Contains(names, "py_exec") {
+		return append(names, "py_exec")
+	}
+	return names
 }
 
 func (i *Interceptor) rules() ([]compiledRule, error) {
@@ -645,7 +657,7 @@ func (i *Interceptor) GetEnabledTools() ([]string, error) {
 	if err := json.Unmarshal([]byte(val), &names); err != nil {
 		return nil, fmt.Errorf("intercept_enabled_tools is not valid JSON: %w", err)
 	}
-	return names, nil
+	return withPyExec(names), nil
 }
 
 // SetEnabledTools persists the list of tool names that should enter the intercept
@@ -1112,9 +1124,27 @@ func judgeActionLabel(action string) string {
 	}
 }
 
+type textSubject struct {
+	raw     string
+	lower   string
+	lowerOK bool
+}
+
+func makeTextSubject(raw string) textSubject {
+	lower, lowerOK := asciiLower(raw)
+	return textSubject{raw: raw, lower: lower, lowerOK: lowerOK}
+}
+
+type parsedShellCmd struct {
+	raw      string
+	file     *shsyntax.File
+	parseErr bool
+}
+
 // matchState caches per-call derived views of a tool invocation (raw string
-// subject, parsed Bash AST, decoded Bash JSON input, and argv allow prefix) so
-// evaluating N rules parses and decodes the call at most once.
+// subject, parsed shell ASTs, decoded Bash/Monitor/shell_open/shell_send/
+// py_exec JSON inputs, and argv allow prefix) so evaluating N rules parses and
+// decodes the call at most once.
 type matchState struct {
 	toolName    string
 	input       []byte
@@ -1125,15 +1155,11 @@ type matchState struct {
 	toolLowerOK bool
 	toolLower   string
 	toolReady   bool
-	bashReady   bool
-	bashFile    *shsyntax.File
-	bashCmd     string
-	bashOK      bool
+	shellReady  bool
+	shellCmds   []parsedShellCmd
+	shellOpaque bool
 	decReady    bool
-	decInput    string
-	decLowerOK  bool
-	decLower    string
-	decOK       bool
+	decInputs   []textSubject
 	prefixReady bool
 	prefix      []string
 	prefixOK    bool
@@ -1156,35 +1182,365 @@ func (m *matchState) toolSubject() (string, string, bool) {
 	return m.toolName, m.toolLower, m.toolLowerOK
 }
 
-func (m *matchState) bashAST() (*shsyntax.File, bool) {
-	if !m.bashReady {
-		m.bashReady = true
-		if m.toolName == "Bash" {
-			m.bashFile, m.bashCmd, m.bashOK = parseBashCommand(m.input)
+// shellCommandSubjects extracts the shell command text(s) executed or typed by
+// Bash, Monitor, shell_open, and shell_send. For shell_send, text, submit,
+// printable keys, hex bytes, and paste are decoded and emitted both
+// individually and concatenated in send order (with an additional terminal
+// backspace/DEL-edited view while retaining all raw views); opaque is true
+// when text, paste, or hex contains terminal control/escape bytes (including
+// raw tab, which can trigger Readline command completion) or invalid hex
+// tokens, or keys contains line-editing or navigation keys that can assemble a
+// restricted command incrementally.
+func shellCommandSubjects(toolName string, input []byte) (cmds []string, opaque bool) {
+	switch toolName {
+	case "Bash", "Monitor", "shell_open":
+		f := declaredFields(input)
+		if strings.TrimSpace(f.Command) != "" {
+			return []string{f.Command}, false
 		}
+		return nil, false
+	case "shell_send":
+		f := declaredFields(input)
+		var pieces []string
+		var combined strings.Builder
+		addPiece := func(s string) {
+			if strings.TrimSpace(s) != "" && !slices.Contains(pieces, s) {
+				pieces = append(pieces, s)
+			}
+		}
+		if f.Text != "" {
+			if hasTerminalControlBytes(f.Text) {
+				opaque = true
+			}
+			addPiece(f.Text)
+			if edited, changed := applyTerminalEdits(f.Text); changed && edited != f.Text {
+				addPiece(edited)
+			}
+			combined.WriteString(f.Text)
+		}
+		if f.Submit {
+			combined.WriteByte('\n')
+		}
+		if len(f.Keys) > 0 {
+			for _, k := range f.Keys {
+				switch strings.ToLower(strings.TrimSpace(k)) {
+				case "space":
+					combined.WriteByte(' ')
+				case "enter", "return":
+					combined.WriteByte('\n')
+				case "ctrl+c", "ctrl+z":
+					if combined.Len() > 0 && combined.String()[combined.Len()-1] != '\n' {
+						combined.WriteByte('\n')
+					}
+				case "ctrl+l", "pageup", "pagedown":
+					// Screen redraw/scroll keys do not edit command text.
+				case "backspace", "bspace":
+					combined.WriteByte(0x08)
+					opaque = true
+				default:
+					// Line-editing, navigation, and EOF/delete keys (including
+					// ctrl+d, which leaves a nonempty Readline buffer intact
+					// instead of separating commands) are opaque.
+					opaque = true
+				}
+			}
+		}
+		if len(f.Hex) > 0 {
+			decodedHex, editedHex, hexOpaque := decodeShellHexInspect(f.Hex)
+			if hexOpaque {
+				opaque = true
+			}
+			if decodedHex != "" {
+				addPiece(decodedHex)
+				combined.WriteString(decodedHex)
+			}
+			if editedHex != "" && editedHex != decodedHex {
+				addPiece(editedHex)
+			}
+		}
+		if f.Paste != "" {
+			if hasTerminalControlBytes(f.Paste) {
+				opaque = true
+			}
+			addPiece(f.Paste)
+			if edited, changed := applyTerminalEdits(f.Paste); changed && edited != f.Paste {
+				addPiece(edited)
+			}
+			combined.WriteString(f.Paste)
+		}
+		if joined := combined.String(); strings.TrimSpace(joined) != "" {
+			addPiece(joined)
+			if edited, changed := applyTerminalEdits(joined); changed && edited != joined {
+				addPiece(edited)
+			}
+		}
+		return pieces, opaque
+	default:
+		return nil, false
 	}
-	return m.bashFile, m.bashOK
 }
 
-func (m *matchState) decodedInput() (string, string, bool, bool) {
-	if !m.decReady {
-		m.decReady = true
-		if f, ok := m.bashAST(); ok {
-			m.decInput, m.decOK = bashDecodedInputFromAST(m.input, f)
-			if m.decOK {
-				m.decLower, m.decLowerOK = asciiLower(m.decInput)
+func hasTerminalControlBytes(s string) bool {
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		// Exclude only LF and CR; raw tabs (0x09) trigger Readline completion
+		// in interactive shells and must be treated as opaque like keys:["tab"].
+		if (b < 0x20 && b != '\n' && b != '\r') || b == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+// normalizeTerminalCR maps PTY carriage-return line submissions (\r\n and bare
+// \r) to \n so Bash AST parsing sees the same statement boundaries an
+// interactive terminal executes under ICRNL.
+func normalizeTerminalCR(s string) string {
+	if strings.IndexByte(s, '\r') < 0 {
+		return s
+	}
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	return strings.ReplaceAll(s, "\r", "\n")
+}
+
+// applyTerminalEdits resolves ASCII backspace (0x08) and DEL (0x7f) edits on
+// the current line without deleting across CR/LF line breaks, matching
+// interactive terminal line editing.
+func applyTerminalEdits(s string) (string, bool) {
+	if strings.IndexByte(s, 0x08) < 0 && strings.IndexByte(s, 0x7f) < 0 {
+		return s, false
+	}
+	editBuf := make([]byte, 0, len(s))
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b == 0x08 || b == 0x7f {
+			if len(editBuf) > 0 && editBuf[len(editBuf)-1] != '\n' && editBuf[len(editBuf)-1] != '\r' {
+				editBuf = editBuf[:len(editBuf)-1]
+			}
+			continue
+		}
+		editBuf = append(editBuf, b)
+	}
+	return string(editBuf), true
+}
+
+// decodeShellHexInspect decodes shell_send hex tokens, also returning a
+// backspace-applied view (for 0x08/0x7f) so built-in regex and argv deny rules
+// catch simple backspace obfuscation directly, and reports opaque=true when
+// any token is invalid, truncated, or encodes a non-printable ASCII terminal
+// control/escape byte (TAB, BS, DEL, ESC, etc.).
+func decodeShellHexInspect(hexArgs []string) (decoded, edited string, opaque bool) {
+	if len(hexArgs) == 0 {
+		return "", "", false
+	}
+	limit := len(hexArgs)
+	if limit > 4096 {
+		limit = 4096
+		opaque = true
+	}
+	buf := make([]byte, 0, limit)
+	for _, raw := range hexArgs[:limit] {
+		s := strings.TrimSpace(raw)
+		s = strings.TrimPrefix(strings.TrimPrefix(s, "0x"), "0X")
+		if len(s) == 0 || len(s) > 2 {
+			opaque = true
+			continue
+		}
+		v, err := strconv.ParseUint(s, 16, 8)
+		if err != nil {
+			opaque = true
+			continue
+		}
+		b := byte(v)
+		if (b < 0x20 && b != '\n' && b != '\r') || b == 0x7f {
+			opaque = true
+		}
+		buf = append(buf, b)
+	}
+	decoded = string(buf)
+	if ed, changed := applyTerminalEdits(decoded); changed {
+		return decoded, ed, opaque
+	}
+	return decoded, "", opaque
+}
+
+func (m *matchState) shellASTs() ([]parsedShellCmd, bool) {
+	if !m.shellReady {
+		m.shellReady = true
+		cmds, opaque := shellCommandSubjects(m.toolName, m.input)
+		m.shellOpaque = opaque
+		for _, cmd := range cmds {
+			parseSrc := cmd
+			if m.toolName == "shell_send" {
+				parseSrc = normalizeTerminalCR(parseSrc)
+			}
+			f, hasCmd, parseErr := parseBashString(parseSrc)
+			if hasCmd {
+				m.shellCmds = append(m.shellCmds, parsedShellCmd{raw: cmd, file: f, parseErr: parseErr})
 			}
 		}
 	}
-	return m.decInput, m.decLower, m.decLowerOK, m.decOK
+	return m.shellCmds, m.shellOpaque
+}
+
+func (m *matchState) matchShellArgv(tokens []string) argvMatch {
+	cmds, opaque := m.shellASTs()
+	if len(cmds) == 0 && !opaque {
+		return argvNoMatch
+	}
+	possible := opaque
+	for _, sc := range cmds {
+		if sc.file != nil {
+			switch argvCompoundMatchFile(tokens, sc.file) {
+			case argvMatched:
+				return argvMatched
+			case argvPossible:
+				possible = true
+			}
+		}
+		if sc.parseErr {
+			possible = true
+		}
+	}
+	if possible {
+		return argvPossible
+	}
+	return argvNoMatch
+}
+
+func (m *matchState) decodedInputs() []textSubject {
+	if !m.decReady {
+		m.decReady = true
+		if m.toolName == "py_exec" {
+			for _, s := range pyExecCommandInputs(m.input) {
+				m.decInputs = append(m.decInputs, makeTextSubject(s))
+			}
+			return m.decInputs
+		}
+		cmds, _ := m.shellASTs()
+		var seen []string
+		add := func(s string) {
+			if s != "" && !slices.Contains(seen, s) {
+				seen = append(seen, s)
+				m.decInputs = append(m.decInputs, makeTextSubject(s))
+			}
+		}
+		for _, sc := range cmds {
+			if m.toolName == "shell_send" {
+				// Wrap decoded shell_send text/hex/paste as {"command": ...} so
+				// raw command-keyed rules (e.g. pipe-into-shell, redirects) see it too.
+				if wrapped, ok := wrapDecodedCommandJSON(m.input, sc.raw); ok {
+					add(wrapped)
+				}
+			}
+			if sc.file != nil {
+				for _, dec := range bashDecodedInputsFromAST(m.input, sc.file) {
+					add(dec)
+				}
+			}
+		}
+	}
+	return m.decInputs
+}
+
+// pyExecCommandInputs returns the code of a py_exec call as the input of a Bash
+// call. Some built-in rules (unsafe deserialization, pipe into a shell) read the
+// value of a "command" key only; this way they read Python code too.
+//
+// For each code view (raw code, and its NFKC-normalized form when different
+// because Python normalizes identifiers with NFKC per PEP 3131), the first form
+// is standard JSON ({"command":...}), matching rules written for JSON-escaped
+// command text (such as \\[nrt] in pipe-into-shell patterns). When the code
+// contains \n, \r, \t or \f, a second form keeps those whitespace bytes raw
+// while still escaping quotes and backslashes so JSON-string scans
+// (?:[^"\\]|\\.)* cross embedded quotes and \b sees real line boundaries.
+//
+// The lines are read as Python reads them. An empty comment follows each comment, so
+// that \s in a rule does not join its last word to the next line, and a line that a
+// backslash continues is one line. A # with a quote after it can be inside a string and
+// counts as no comment. The rule for Python HTTP clients knows session but not http, the
+// session that the tool preloads, so http.delete is read as session.delete too.
+func pyExecCommandInputs(input []byte) []string {
+	code := declaredFields(input).Code
+	if code == "" {
+		return nil
+	}
+	code = pyExecComment.ReplaceAllString(pyExecLineEnds.Replace(code), "$0 #")
+	code = strings.ReplaceAll(code, "\\\n", " ")
+	var out []string
+	for _, view := range []string{code, norm.NFKC.String(code)} {
+		out = appendPyExecCommandSubjects(out, view)
+		out = appendPyExecCommandSubjects(out, pyExecDelete.ReplaceAllString(view, "${1}session.delete"))
+	}
+	return out
+}
+
+var (
+	pyExecLineEnds = strings.NewReplacer("\r\n", "\n", "\r", "\n")
+	pyExecComment  = regexp.MustCompile(`(?m)(?:^|\s)#[^'"\n]*$`)
+	pyExecDelete   = regexp.MustCompile(`(^|[^\w.$])http\.delete\b`)
+)
+
+func appendPyExecCommandSubjects(out []string, code string) []string {
+	// No HTML escaping, so < > & read as they do in the input as written.
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if enc.Encode(map[string]string{"command": code}) != nil {
+		return out
+	}
+	escaped := strings.TrimSpace(buf.String())
+	if !slices.Contains(out, escaped) {
+		out = append(out, escaped)
+	}
+	if strings.ContainsAny(code, "\n\r\t\f") {
+		lineForm := pyExecCommandLineInput(code)
+		if !slices.Contains(out, lineForm) {
+			out = append(out, lineForm)
+		}
+	}
+	return out
+}
+
+// pyExecCommandLineInput wraps code in {"command":"..."} while preserving
+// literal \n, \r, \t and \f boundaries so word-boundary and line-bounded
+// patterns match newline-, tab-, or form-feed-separated Python statements,
+// while escaping quotes, backslashes, and other control characters so
+// JSON-string scans stay within the value.
+func pyExecCommandLineInput(code string) string {
+	var sb strings.Builder
+	sb.Grow(len(code) + 16)
+	sb.WriteString(`{"command":"`)
+	for i := 0; i < len(code); i++ {
+		c := code[i]
+		switch c {
+		case '\\', '"':
+			sb.WriteByte('\\')
+			sb.WriteByte(c)
+		case '\n', '\r', '\t', '\f':
+			sb.WriteByte(c)
+		default:
+			if c < 0x20 {
+				fmt.Fprintf(&sb, `\u%04x`, c)
+			} else {
+				sb.WriteByte(c)
+			}
+		}
+	}
+	sb.WriteString(`"}`)
+	return sb.String()
 }
 
 func (m *matchState) argvAllowPrefix() ([]string, bool) {
 	if !m.prefixReady {
 		m.prefixReady = true
-		if _, ok := m.bashAST(); ok {
-			if p, err := ArgvPrefix(m.bashCmd); err == nil {
-				m.prefix, m.prefixOK = p, true
+		// Allow rules stay strictly Bash-only and require a clean full parse.
+		if m.toolName == "Bash" {
+			cmds, _ := m.shellASTs()
+			if len(cmds) == 1 && !cmds[0].parseErr && cmds[0].file != nil {
+				if p, err := ArgvPrefix(cmds[0].raw); err == nil {
+					m.prefix, m.prefixOK = p, true
+				}
 			}
 		}
 	}
@@ -1273,11 +1629,7 @@ func ruleMatchState(r compiledRule, ms *matchState) argvMatch {
 		if r.MatchTarget != "tool_input" {
 			return argvNoMatch
 		}
-		f, ok := ms.bashAST()
-		if !ok {
-			return argvNoMatch
-		}
-		return argvCompoundMatchFile(r.argv, f)
+		return ms.matchShellArgv(r.argv)
 	}
 	if ruleMatchesState(r, ms) {
 		return argvMatched
@@ -1291,24 +1643,47 @@ const builtinRulePrefix = "[built-in]"
 
 // MatchBuiltin is Match restricted to the built-in deny rules: the enabled rules
 // whose name starts with "[built-in]" and whose action is deny, on the tools that
-// enter the rule system. It returns the first match in priority order. User rules,
-// allow and ask rules, and the judge are not consulted. The planner and the main
-// agent use it (#124, F11). An interceptor without a database and without loaded
-// rules matches nothing. When the rules cannot be loaded it returns a deny.
+// enter the rule system. When toolName is ExecuteExtraTool it unwraps the inner
+// tool and checks built-in deny rules on both the inner call and the wrapper.
 func (i *Interceptor) MatchBuiltin(toolName string, input []byte) (Decision, bool) {
+	dec, _, _, ok := i.MatchBuiltinCall(toolName, input)
+	return dec, ok
+}
+
+// MatchBuiltinCall is MatchBuiltin returning the matched tool name and input
+// (the inner tool when an ExecuteExtraTool call matched on its unwrapped call)
+// so callers can log the concrete denied call.
+func (i *Interceptor) MatchBuiltinCall(toolName string, input []byte) (Decision, string, []byte, bool) {
 	i.mu.RLock()
 	loaded := i.cached != nil
 	i.mu.RUnlock()
 	if !loaded && i.db == nil {
-		return Decision{}, false
+		return Decision{}, "", nil, false
 	}
-	if !i.IsToolEnabled(toolName) {
-		return Decision{}, false
+	innerTool, innerInput, wrapped := UnwrapExtraTool(toolName, input)
+	outerEnabled := i.IsToolEnabled(toolName)
+	innerEnabled := wrapped && (outerEnabled || i.IsToolEnabled(innerTool))
+	if !outerEnabled && !innerEnabled {
+		return Decision{}, "", nil, false
 	}
 	rules, err := i.rules()
 	if err != nil {
-		return storeUnreadableDecision(), true
+		return storeUnreadableDecision(), toolName, input, true
 	}
+	if innerEnabled {
+		if dec, ok := matchBuiltinRules(rules, innerTool, innerInput); ok {
+			return dec, innerTool, innerInput, true
+		}
+	}
+	if outerEnabled {
+		if dec, ok := matchBuiltinRules(rules, toolName, input); ok {
+			return dec, toolName, input, true
+		}
+	}
+	return Decision{}, "", nil, false
+}
+
+func matchBuiltinRules(rules []compiledRule, toolName string, input []byte) (Decision, bool) {
 	ms := matchState{toolName: toolName, input: input}
 	for idx := range rules {
 		r := rules[idx]
@@ -1374,8 +1749,7 @@ func ruleMatchesState(r compiledRule, ms *matchState) bool {
 			if r.MatchTarget != "tool_input" {
 				return false
 			}
-			f, ok := ms.bashAST()
-			return ok && argvCompoundMatchFile(r.argv, f) != argvNoMatch
+			return ms.matchShellArgv(r.argv) != argvNoMatch
 		}
 		return false
 	}
@@ -1394,13 +1768,18 @@ func ruleMatchesState(r compiledRule, ms *matchState) bool {
 	}
 	// Bash runs a command only after it removes quotes and backslashes and
 	// decodes $'...', so r\m -rf runs rm -rf. A deny or ask rule also meets
-	// the command decoded that way; an allow rule meets the text as written
-	// only, so decoding never widens what it allows.
+	// the command decoded that way, and the code of py_exec as a command; an
+	// allow rule meets the text as written only, so decoding never widens what
+	// it allows.
 	if r.MatchTarget != "tool_input" || (r.Action != "deny" && r.Action != "ask") {
 		return false
 	}
-	decoded, decLower, decLowerOK, ok := ms.decodedInput()
-	return ok && textRuleMatchesFast(r, decoded, decLower, decLowerOK)
+	for _, dec := range ms.decodedInputs() {
+		if textRuleMatchesFast(r, dec.raw, dec.lower, dec.lowerOK) {
+			return true
+		}
+	}
+	return false
 }
 
 // textRuleMatchesFast checks the sound ASCII needle prefilter before running RE2.

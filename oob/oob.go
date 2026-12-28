@@ -85,10 +85,21 @@ func ConfigFromEnv() (Config, bool, error) {
 func normalizePublicBaseURL(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
 		return "", errors.New("ARTEX_OOB_PUBLIC_BASE_URL must be an http(s) URL without userinfo")
 	}
-	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+	if strings.HasSuffix(u.Host, ":") {
+		return "", errors.New("ARTEX_OOB_PUBLIC_BASE_URL port must be between 1 and 65535")
+	}
+	if port := u.Port(); port != "" {
+		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+			return "", errors.New("ARTEX_OOB_PUBLIC_BASE_URL port must be between 1 and 65535")
+		}
+	}
+	// strings.Contains catches a bare trailing "#" too: url.Parse reports an
+	// empty Fragment for "https://oob.example.com/#", which would turn the
+	// appended "/oob/<token>" callback path into a client-side fragment.
+	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(raw, "#") {
 		return "", errors.New("ARTEX_OOB_PUBLIC_BASE_URL must not contain a query or fragment")
 	}
 	return strings.TrimRight(raw, "/"), nil
@@ -185,6 +196,14 @@ func NewStoreWithSecret(publicBaseURL string, secret []byte) (*Store, error) {
 		probes:        map[string]*probeState{},
 		byTask:        map[string]map[string]*probeState{},
 	}, nil
+}
+
+// PublicBaseURL returns the address under which targets reach the listener.
+func (s *Store) PublicBaseURL() string {
+	if s == nil {
+		return ""
+	}
+	return s.publicBaseURL
 }
 
 // Generation increments whenever a callback arrives or an emitting exchange is

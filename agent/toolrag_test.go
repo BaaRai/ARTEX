@@ -43,6 +43,7 @@ func ragNames(tools []actool.CoreTool) (out []string) {
 const ragQuery = "Find SQL injection in the web login form"
 
 func TestToolRAGRanksInjectionAboveScan(t *testing.T) {
+	t.Parallel()
 	ranked, err := rankTools(ragQuery, ragCatalog(5), bm25Score)
 	if err != nil {
 		t.Fatal(err)
@@ -57,6 +58,7 @@ func TestToolRAGRanksInjectionAboveScan(t *testing.T) {
 }
 
 func TestToolRAGCoreKeptAndKRespected(t *testing.T) {
+	t.Parallel()
 	keep := toolRAGKeep(nil)
 	for _, k := range []int{1, 3} {
 		out, projected, err := projectTools(ragQuery, ragCatalog(25), keep, k, bm25Score)
@@ -114,6 +116,7 @@ func TestToolRAGNeverSelectsUnboundOrDisabled(t *testing.T) {
 }
 
 func TestToolRAGFallbacks(t *testing.T) {
+	t.Parallel()
 	keep := toolRAGKeep(nil)
 	failing := func(string, []actool.CoreTool) ([]float64, error) { return nil, errors.New("boom") }
 	for name, c := range map[string]struct {
@@ -130,6 +133,7 @@ func TestToolRAGFallbacks(t *testing.T) {
 }
 
 func TestToolRAGDeterministic(t *testing.T) {
+	t.Parallel()
 	keep := toolRAGKeep(nil)
 	// "zzz" matches nothing: every candidate ties at 0 and the name tie-break decides.
 	for _, q := range []string{ragQuery, "zzz"} {
@@ -147,9 +151,65 @@ func TestToolRAGDeterministic(t *testing.T) {
 	}
 }
 
+// With k=1 the best match takes the only free place, so every other tool that
+// stays is there because it is protected. The unmarked twin of the custom tool
+// and the fillers show that an unprotected tool of the same list goes.
+func TestToolRAGKeepsExecutionAndOperatorTools(t *testing.T) {
+	oldResolve, oldAugment, oldPolicy := ToolResolve(), ToolAugment(), FindingTrafficBindingEnabled()
+	t.Cleanup(func() {
+		SetToolResolve(oldResolve)
+		SetToolAugment(oldAugment)
+		SetFindingTrafficBindingEnabled(oldPolicy)
+	})
+	SetToolAugment(nil)
+	SetToolResolve(nil)
+	SetFindingTrafficBindingEnabled(nil)
+	t.Setenv(toolRAGTopKEnv, "1")
+
+	want := []string{
+		"Bash", "Read", "Write", "Edit", "Grep", "LS", "py_exec",
+		"shell_open", "shell_send", "shell_read", "shell_close", "shell_list",
+		"RawHTTP", "WebFetch", "Skill",
+	}
+	base := ragCatalog(25)
+	for _, name := range want {
+		base = append(base, ragTool(name, "Unrelated helper"))
+	}
+	raw := actool.Build(actool.Spec{Name: "acme_raw", Description: "Unrelated helper", Schema: map[string]any{"type": "object"}, RawInput: true})
+	base = append(base, OperatorTool(ragTool("acme_scan", "Unrelated helper")), OperatorTool(raw), ragTool("acme_twin", "Unrelated helper"))
+	want = append(want, "acme_scan", "acme_raw", "record_fact", "list_assets", "sqli_probe")
+
+	run := func(env string) []actool.CoreTool {
+		t.Setenv(toolRAGEnv, env)
+		out, _, cleanup := AugmentTools(WithToolQuery(t.Context(), ragQuery), "worker", base)
+		cleanup()
+		return out
+	}
+	for _, off := range []string{"", "off"} {
+		if out := run(off); len(out) != len(base) {
+			t.Fatalf("%s=%q: %d of %d tools left, want all", toolRAGEnv, off, len(out), len(base))
+		}
+	}
+	out := run("on")
+	got := ragNames(out)
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("got  %v\nwant %v", got, want)
+	}
+	// The marker must not hide the opt-out of the harness schema check.
+	for _, tool := range out {
+		r, ok := tool.(interface{ AcceptsRawInput() bool })
+		if accepts := ok && r.AcceptsRawInput(); accepts != (tool.Name() == "acme_raw") {
+			t.Errorf("%s: AcceptsRawInput = %v", tool.Name(), accepts)
+		}
+	}
+}
+
 // Pins the keep set beyond the core list: harness tools, Skill and deferred names
 // are never hidden, even when the query matches something else.
 func TestToolRAGKeepsHarnessSkillAndDeferred(t *testing.T) {
+	t.Parallel()
 	in := append(ragCatalog(15), actool.DefaultTools()...)
 	in = append(in, ragTool("Skill", "Load a skill"), ragTool("mcp__srv__crawl", "Crawl pages"))
 	out, projected, err := projectTools(ragQuery, in, toolRAGKeep([]string{"mcp__srv__crawl"}), 1, bm25Score)

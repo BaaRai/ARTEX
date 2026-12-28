@@ -16,6 +16,7 @@ import (
 )
 
 func TestWorkerDefaultToolsIncludeBoundedGrep(t *testing.T) {
+	t.Parallel()
 	got := map[string]bool{}
 	tools := workerDefaultTools(t.TempDir())
 	for _, tl := range tools {
@@ -46,12 +47,13 @@ func TestWorkerDefaultToolsIncludeBoundedGrep(t *testing.T) {
 }
 
 func TestWorkerPromptPrefersGrep(t *testing.T) {
+	t.Parallel()
 	tools := workerDefaultTools(t.TempDir())
 	body, _ := workerSystemParts("", "", "/data", "/work")
 	note := workerSearchNotice(body, tools)
 	for _, want := range []string{
 		"Prefer the confined Grep tool over Bash", "intent directory",
-		"Grep reaches only the current working directory (your intent directory)", "relative paths", "task root", "spill files stored outside this directory",
+		"Grep reaches only the current working directory (your intent directory)", "relative paths", "task root", "persisted-output message", "spill files of other tasks",
 		"head_limit/offset", "only to a reported offset", "Restart at offset 0", "before glob/type filters",
 		"directory or exact path", "Bound shell pipelines", "incomplete coverage", "even without matches",
 	} {
@@ -72,6 +74,7 @@ func TestWorkerPromptPrefersGrep(t *testing.T) {
 }
 
 func TestWorkerSearchNoticeWithoutBash(t *testing.T) {
+	t.Parallel()
 	const saved = "Grep reaches only the current working directory (your intent directory)."
 	tools := []actool.CoreTool{actool.NewGrep()}
 	note := workerSearchNotice(saved, tools)

@@ -23,6 +23,7 @@ func changePasswordRequest(remote, token string) *http.Request {
 }
 
 func TestPasswordChangeWaitBlocksByIPAndToken(t *testing.T) {
+	t.Parallel()
 	clk := newFakeClock()
 	s := &Server{pwdLimit: newLoginLimiter(clk.now)}
 	const tok = "stolen-session"
@@ -154,7 +155,7 @@ func TestChangePasswordSuccessResetsCounter(t *testing.T) {
 	if w := post(ip, changePasswordOK, "correct-horse-2"); w.Code != 200 {
 		t.Fatalf("status=%d want 200; body=%s", w.Code, w.Body.String())
 	}
-	if s.sessionOK(tok) {
+	if s.sessionOK(t.Context(), tok) {
 		t.Fatal("token from before the password change is still accepted")
 	}
 
