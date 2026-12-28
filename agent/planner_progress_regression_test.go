@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"iter"
 	"strings"
 	"testing"
@@ -267,7 +268,11 @@ func TestPlannerProgressRoundTimeoutSchedulesRecovery(t *testing.T) {
 	p, s, id := progressFixture(t, stub)
 	deadlineProvider := &progressDeadlineProvider{}
 	p.prov = deadlineProvider
-	p.SetRunTimeout(100 * time.Millisecond)
+	// The budget must outlive the round's own database work: a deadline shorter
+	// than one planning snapshot expires before the provider is called, and the
+	// test would then prove nothing about the provider-stall path. The provider
+	// blocks until the deadline, so the expiry itself is deterministic.
+	p.SetRunTimeout(2 * time.Second)
 	p.settlementGrace = 50 * time.Millisecond
 	_, _, err := p.Plan(t.Context(), id, nil, s, "comparison", nil, nil, nil)
 	if !errors.Is(err, context.DeadlineExceeded) || deadlineProvider.calls != 1 {
@@ -276,6 +281,47 @@ func TestPlannerProgressRoundTimeoutSchedulesRecovery(t *testing.T) {
 	state, err := s.PlanningProgress(t.Context())
 	if err != nil || state.State != "retrying" || state.NextCheck == nil {
 		t.Fatal(state, err)
+	}
+}
+
+// A round that spends its run budget must not park the task in needs_attention
+// without a timer: the stored row is retrying, and its next check is what wakes
+// the engine. The harness only checks the wall-clock budget at a TOOL-turn
+// boundary (norma harness/query.go: a text-only turn finishes as ReasonCompleted
+// even after the deadline), so the round crosses the budget with a read-only tool
+// call and ends with final text during settlement.
+func TestPlannerProgressBudgetTimeoutRetriesWithNextCheck(t *testing.T) {
+	var calls int
+	slow := &progressProbeProvider{response: func(int, llm.CompletionRequest) (llm.Message, string, error) {
+		calls++
+		if calls == 1 {
+			time.Sleep(150 * time.Millisecond) // runs past the 20 ms round budget
+			return progressTool("list_goals", map[string]any{}), "tool_use", nil
+		}
+		return progressText("I reviewed the graph and have nothing to dispatch."), "end_turn", nil
+	}}
+	p, s, id := progressFixture(t, slow)
+	p.SetRunTimeout(20 * time.Millisecond)
+	met, _, err := p.Plan(t.Context(), id, nil, s, "Produce the missing comparison from supplied fixture facts", nil, nil, nil)
+	if met {
+		t.Fatal("a budget-ended round must not report the goal as met")
+	}
+	var empty *PlanningNoProgressError
+	if !errors.As(err, &empty) || !empty.TimedOut {
+		t.Fatalf("round error = %v, want a PlanningNoProgressError marked TimedOut", err)
+	}
+	progress, queryErr := s.PlanningProgress(t.Context())
+	if queryErr != nil {
+		t.Fatal(queryErr)
+	}
+	if progress.State != "retrying" || progress.NextCheck == nil {
+		t.Fatalf("stored progress = %+v, want retrying with a next check", progress)
+	}
+	if ok, allowedErr := s.PlanningAllowed(t.Context(), time.Now()); allowedErr != nil || ok {
+		t.Fatalf("planning allowed before the next check: ok=%v err=%v", ok, allowedErr)
+	}
+	if ok, allowedErr := s.PlanningAllowed(t.Context(), progress.NextCheck.Add(time.Second)); allowedErr != nil || !ok {
+		t.Fatalf("planning not allowed at the next check: ok=%v err=%v", ok, allowedErr)
 	}
 }
 
@@ -503,5 +549,121 @@ func TestPlannerProgressWaitIgnoredWhenReadyWorkExists(t *testing.T) {
 	}
 	if allowed, err := s.PlanningAllowed(t.Context(), time.Now()); err != nil || !allowed {
 		t.Fatalf("planner was parked despite ready work: allowed=%v err=%v", allowed, err)
+	}
+}
+
+func TestPlannerWaitCandidatesOverviewAndStructuredError(t *testing.T) {
+	d := testDB(t)
+	t.Cleanup(func() { _ = d.Close() })
+	task, err := d.CreateTaskWithOptions("wait_candidates", "g", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	s := d.Exploration(task.ExplorationID)
+	paused, err := s.AddIntent(map[string]any{"summary": "paused prerequisite"}, 0, nil, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetIntentState(paused, "paused"); err != nil {
+		t.Fatal(err)
+	}
+	done, err := s.AddIntent(map[string]any{"summary": "finished prerequisite"}, 0, nil, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetIntentState(done, "done"); err != nil {
+		t.Fatal(err)
+	}
+	ts := NewToolSet(s, "planner")
+	ts.SetTaskID(task.ID)
+	ts.SetAssetStore(d.Assets(), d.Companies())
+	ov := ts.graphOverviewDataFor(t.Context(), true)
+	cands, ok := ov["wait_candidates"].([]db.PlanningWaitCandidate)
+	if !ok || len(cands) != 1 || cands[0].NodeID != paused || cands[0].ReasonCode != "PAUSED" {
+		t.Fatalf("wait_candidates = %#v", ov["wait_candidates"])
+	}
+	if more, ok := ov["wait_candidates_has_more"].(bool); !ok || more {
+		t.Fatal("expected an explicit false has_more on one candidate")
+	}
+	if _, ok := compactPlannerControlOverview(ov)["wait_candidates"]; !ok {
+		t.Fatal("compact view lost the prerequisite list")
+	}
+	if _, ok := ts.graphOverviewDataFor(t.Context(), false)["wait_candidates"]; ok {
+		t.Fatal("non-planning overview exposed wait candidates")
+	}
+	main := NewToolSet(s, "human")
+	main.SetTaskID(task.ID)
+	found := false
+	for _, tool := range main.MainAgentTools() {
+		if tool.Name() == "graph_overview" {
+			found = true
+			r := callGuardTool(t, tool, `{}`)
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(r.Flatten()), &fields); r.IsError || err != nil || len(fields) == 0 {
+				t.Fatalf("invalid main overview: isError=%v, err=%v", r.IsError, err)
+			}
+			for _, key := range []string{"wait_candidates", "wait_candidates_has_more", "wait_candidates_error"} {
+				if _, present := fields[key]; present {
+					t.Errorf("main overview included %s", key)
+				}
+			}
+		}
+	}
+	if !found {
+		t.Fatal("main session missing graph_overview")
+	}
+	res := callGuardTool(t, ts.reportPlanningWait(), fmt.Sprintf(`{"prerequisite_ids":[%d],"reason":"waiting on finished work"}`, done))
+	out := res.Flatten()
+	want := fmt.Sprintf("WAIT_INVALID id=%d kind=intent state=done reason=ALREADY_FINISHED", done)
+	if !res.IsError || !strings.Contains(out, want) || !strings.Contains(out, "wait_candidates") {
+		t.Fatalf("structured wait error = isErr=%v %q", res.IsError, out)
+	}
+	if _, err := s.AddIntent(map[string]any{"summary": "ready"}, 0, nil, "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := ts.graphOverviewDataFor(t.Context(), true)["wait_candidates"]; ok {
+		t.Fatal("overview retained wait candidates after work became ready")
+	}
+}
+
+func TestReportPlanningWaitHintRequiresInvalidPrerequisite(t *testing.T) {
+	d := testDB(t)
+	ts := NewToolSet(d.Exploration(1), "planner")
+	tool := ts.reportPlanningWait()
+	check := func(ctx context.Context, input, want string) {
+		t.Helper()
+		res, err := tool.Call(ctx, json.RawMessage(input), nil)
+		out := res.Flatten()
+		if err != nil || !res.IsError || !strings.Contains(out, want) || strings.Contains(out, "wait_candidates") || strings.Contains(out, "graph_overview") {
+			t.Errorf("expected %q without a candidate hint, got %q (err=%v)", want, out, err)
+		}
+	}
+	const input = `{"prerequisite_ids":[1],"reason":"fixture"}`
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	check(ctx, input, "context canceled")
+	expired, stop := context.WithDeadline(t.Context(), time.Unix(1, 0))
+	defer stop()
+	check(expired, input, "context deadline exceeded")
+	check(t.Context(), `{"prerequisite_ids":[1],"reason":" "}`, "waiting needs a reason")
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	check(t.Context(), input, "database is closed")
+	if ts.planningOutcome.get() != nil {
+		t.Fatal("failed validation recorded a wait")
+	}
+}
+
+func TestReportPlanningWaitDescriptionUpgradePreservesCustom(t *testing.T) {
+	base := NewToolSet(nil, "planner").reportPlanningWait()
+	legacy := DecorateTool(base, legacyReportPlanningWaitDescription, nil)
+	if !strings.Contains(legacy.Description(), "wait_candidates") {
+		t.Fatalf("legacy default description was not upgraded: %q", legacy.Description())
+	}
+	custom := DecorateTool(base, "Operator custom waiting guidance", nil)
+	if custom.Description() != "Operator custom waiting guidance" {
+		t.Fatalf("custom description lost: %q", custom.Description())
 	}
 }

@@ -22,8 +22,9 @@ var alwaysAllowDenylist = func() map[string]bool {
 		// launchers: run their arguments (or a flag's value) as a command
 		"env command builtin exec eval source . nohup timeout nice ionice stdbuf setsid chroot unshare nsenter " +
 			"systemd-run su sudo doas pkexec runuser setpriv sg watch busybox toybox xargs parallel make gmake " +
-			"mapfile trap script find ssh scp sftp rsync socat ncat nc netcat flock strace ltrace gdb " +
-			"taskset chrt unbuffer rlwrap firejail bwrap proot proxychains torsocks tar zip vim vi nvim emacs less more man tmux",
+			"mapfile trap script find ssh ssh-agent sshpass scp sftp rsync socat ncat nc netcat flock strace ltrace gdb " +
+			"taskset chrt prlimit setarch linux32 linux64 uname26 ld.so ld-linux ld-musl " +
+			"unbuffer rlwrap firejail bwrap proot proxychains proxychains4 torsocks tar zip vim vi nvim emacs less more man tmux screen",
 		// package managers and build tools: run package scripts and hooks
 		"npm npx pnpm yarn bunx corepack pip pipx uv uvx poetry conda composer gem bundle bundler rake cargo go " +
 			"mvn gradle dotnet apt apt-get dpkg dnf yum rpm pacman apk brew snap flatpak",
@@ -31,8 +32,9 @@ var alwaysAllowDenylist = func() map[string]bool {
 		"git cmake ctest cpack",
 		// tools whose flags run code chosen by the caller: a prefix covers every flag
 		// (sqlmapapi: sqlmap's REST API server; argvProgramName strips its .py launcher;
-		// ffuf: -input-cmd executes a shell command)
-		"sqlmap sqlmapapi sqlite nmap ffuf",
+		// ffuf: -input-cmd executes a shell command; sort: --compress-program;
+		// split: --filter; install: --strip-program; wget: --use-askpass)
+		"sqlmap sqlmapapi sqlite nmap ffuf sort split install wget",
 		// orchestration: run images, playbooks and plans
 		"docker docker-compose podman nerdctl kubectl helm ansible ansible-playbook terraform pulumi vagrant",
 		// destructive
@@ -53,8 +55,19 @@ var alwaysAllowDenylist = func() map[string]bool {
 // and with every mkfs.* variant reduced to mkfs.
 func argvProgramName(tok string) string {
 	name := strings.ToLower(path.Base(tok))
-	if strings.HasPrefix(name, "mkfs.") {
+	switch {
+	case strings.HasPrefix(name, "mkfs."):
 		return "mkfs"
+	case strings.HasPrefix(name, "ld-linux"):
+		return "ld-linux"
+	case strings.HasPrefix(name, "ld-musl"):
+		return "ld-musl"
+	case name == "ld.so" || strings.HasPrefix(name, "ld.so.") || (strings.HasPrefix(name, "ld-") && (strings.HasSuffix(name, ".so") || strings.Contains(name, ".so."))):
+		return "ld.so"
+	case name == "linux32" || name == "linux64" || name == "uname26":
+		// Keep setarch personality aliases distinct from unrelated commands
+		// (e.g. uname) before stripping trailing version digits.
+		return name
 	}
 	// A script or a Windows launcher runs the same program as its bare name:
 	// sqlmap.py, nmap.exe and sqlite3.exe must not slip past the denylist.

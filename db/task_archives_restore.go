@@ -395,6 +395,9 @@ FROM task_archives a WHERE a.id=$1 AND a.task_id=s.task_id AND a.aggregate_stats
 			return nil, fmt.Errorf("restore %s: %w", table, err)
 		}
 	}
+	if err := restoreFindingRetests(tx, remappedTables["finding_retests"], snapshot.DataCounts["finding_retests"]); err != nil {
+		return nil, fmt.Errorf("restore finding retests: %w", err)
+	}
 	if err := restoreFindingTrafficTx(tx, snapshot); err != nil {
 		return nil, fmt.Errorf("restore finding traffic: %w", err)
 	}
@@ -475,6 +478,39 @@ func decodeArchiveRows(raw json.RawMessage) ([]map[string]any, error) {
 		return nil, err
 	}
 	return rows, nil
+}
+
+// restoreFindingRetests puts back the retest history of the restored findings.
+// The retest conversation stays in the database while the task is archived, so
+// it can be gone by now. A retest that was still active cannot resume.
+// Archives written before retests were included have no rows.
+func restoreFindingRetests(tx *sql.Tx, raw json.RawMessage, count int64) error {
+	if rawRowCount(raw) != count {
+		return fmt.Errorf("%w: incomplete finding retests", ErrTaskArchiveFormatMismatch)
+	}
+	if count == 0 {
+		return nil
+	}
+	// Hold the conversations, so that none is deleted between the check below
+	// and the insert that refers to it.
+	if _, err := tx.Exec(`SELECT id FROM conversations WHERE id IN (
+ SELECT (r->>'conversation_id')::bigint FROM jsonb_array_elements($1::jsonb) r
+) ORDER BY id FOR KEY SHARE`, string(raw)); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO finding_retests
+SELECT * FROM json_populate_recordset(NULL::finding_retests,(
+ SELECT json_agg(CASE WHEN c.id IS NULL THEN jsonb_set(r,'{conversation_id}','null') ELSE r END)
+ FROM jsonb_array_elements($1::jsonb) r LEFT JOIN conversations c ON c.id=(r->>'conversation_id')::bigint
+))`, string(raw)); err != nil {
+		return err
+	}
+	stopped, err := queryList(tx, scanInt64, `UPDATE finding_retests SET status='stopped', error='the task was archived during the retest', finished_at=now()
+WHERE status IN ('pending','running') AND id IN (SELECT (r->>'id')::bigint FROM jsonb_array_elements($1::jsonb) r) RETURNING id`, string(raw))
+	if err != nil || len(stopped) == 0 {
+		return err
+	}
+	return settleStoppedCleanRooms(tx, "the task was archived during the run; save the report again to start another", stopped)
 }
 
 func rowExists(tx *sql.Tx, table string, id int64) bool {
@@ -684,9 +720,48 @@ func findArchiveAssetNaturalID(tx *sql.Tx, row map[string]any) (int64, bool, err
 	var id int64
 	err := tx.QueryRow(query, args...).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
+		if legacyURL := explicitDefaultPortURL(stringValue("url")); legacyURL != "" {
+			if typeName == "service" && stringValue("service_type") == "http" {
+				err = tx.QueryRow(`SELECT id FROM assets WHERE type='service' AND service_type='http' AND url=$1`, legacyURL).Scan(&id)
+			} else if typeName == "endpoint" {
+				err = tx.QueryRow(`SELECT id FROM assets WHERE type='endpoint' AND url=$1 AND method=$2`, legacyURL, stringValue("method")).Scan(&id)
+			}
+			if err == nil {
+				if _, upErr := tx.Exec(`UPDATE assets SET url=$1 WHERE id=$2`, stringValue("url"), id); upErr != nil {
+					return 0, false, upErr
+				}
+				return id, true, nil
+			}
+			if errors.Is(err, sql.ErrNoRows) {
+				return 0, false, nil
+			}
+			return 0, false, err
+		}
 		return 0, false, nil
 	}
 	return id, err == nil, err
+}
+
+// Preserve ordinary archive rows verbatim. Older writers could store both
+// their input spelling and the canonical UTC timestamp on the same intent.
+func restoreIntentSchedule(payload map[string]any, open bool) (map[string]any, error) {
+	for key := range payload {
+		if (key != "not_before" && strings.EqualFold(key, "not_before")) ||
+			(key != "not_before_unix" && strings.EqualFold(key, "not_before_unix")) {
+			normalized, err := canonicalIntentSchedule(payload, true)
+			if err == nil || open {
+				return normalized, err
+			}
+			// Retain malformed inactive declarations for repair. A canonical
+			// key without an epoch prevents an early claim after reopening.
+			if _, ok := payload["not_before"]; !ok {
+				payload["not_before"] = nil
+			}
+			delete(payload, "not_before_unix")
+			break
+		}
+	}
+	return payload, nil
 }
 
 func remapArchiveAssetReferences(tables map[string]json.RawMessage, mapping map[int64]int64) (map[string]json.RawMessage, error) {
@@ -697,14 +772,44 @@ func remapArchiveAssetReferences(tables map[string]json.RawMessage, mapping map[
 		if err != nil {
 			return nil, err
 		}
+		parentKey := "node_id"
+		if table == "task_asset_links" {
+			parentKey = "task_id"
+		}
+		type compositeKey struct {
+			parent int64
+			asset  int64
+		}
+		seen := make(map[compositeKey]int, len(rows))
+		deduped := make([]map[string]any, 0, len(rows))
 		for _, row := range rows {
-			if old, ok := jsonInt64(row["asset_id"]); ok {
-				if replacement, exists := mapping[old]; exists {
+			assetID, okAsset := jsonInt64(row["asset_id"])
+			if okAsset {
+				if replacement, exists := mapping[assetID]; exists {
 					row["asset_id"] = replacement
+					assetID = replacement
 				}
 			}
+			parentID, okParent := jsonInt64(row[parentKey])
+			if okParent && okAsset {
+				k := compositeKey{parent: parentID, asset: assetID}
+				if idx, dup := seen[k]; dup {
+					if table == "task_asset_links" {
+						// Prefer explicit provenance over a bare system row when
+						// two legacy asset IDs collapse onto one canonical asset.
+						prevSrc, _ := deduped[idx]["source"].(string)
+						curSrc, _ := row["source"].(string)
+						if (prevSrc == "" || prevSrc == "system") && curSrc != "" && curSrc != "system" {
+							deduped[idx] = row
+						}
+					}
+					continue
+				}
+				seen[k] = len(deduped)
+			}
+			deduped = append(deduped, row)
 		}
-		out[table], _ = json.Marshal(rows)
+		out[table], _ = json.Marshal(deduped)
 	}
 	for _, table := range []string{"exploration_nodes", "findings"} {
 		rows, err := decodeArchiveRows(tables[table])
@@ -719,17 +824,32 @@ func remapArchiveAssetReferences(tables map[string]json.RawMessage, mapping map[
 				if !ok {
 					continue
 				}
+				if row["kind"] == KindIntent {
+					payload, err = restoreIntentSchedule(payload, row["state"] == "open")
+					if err != nil {
+						return nil, fmt.Errorf("restore intent: %w", err)
+					}
+					row["payload"] = payload
+				}
 				container = payload
 			}
 			if values, ok := container[key].([]any); ok {
-				for i, value := range values {
+				seenIDs := make(map[int64]bool, len(values))
+				deduped := make([]any, 0, len(values))
+				for _, value := range values {
 					if old, ok := jsonInt64(value); ok {
 						if replacement, exists := mapping[old]; exists {
-							values[i] = replacement
+							value = replacement
+							old = replacement
 						}
+						if seenIDs[old] {
+							continue
+						}
+						seenIDs[old] = true
 					}
+					deduped = append(deduped, value)
 				}
-				container[key] = values
+				container[key] = deduped
 			}
 		}
 		out[table], _ = json.Marshal(rows)
@@ -978,6 +1098,9 @@ WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID
 	if err := settleTaskTargetRequests(tx, taskID); err != nil {
 		return err
 	}
+	if err := deleteCoverageEpochs(tx, taskID); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`DELETE FROM tasks WHERE id=$1 AND archived_at IS NOT NULL`, taskID); err != nil {
 		return err
 	}
@@ -990,7 +1113,11 @@ WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID
 // ArchivedAggregateStats returns compact summaries used by global dashboards so
 // cold data does not disappear from historical totals.
 func (d *DB) ArchivedAggregateStats() ([]json.RawMessage, error) {
-	rows, err := d.Query(`SELECT archive.aggregate_stats
+	return archivedAggregateStats(d)
+}
+
+func archivedAggregateStats(q rowsQuerier) ([]json.RawMessage, error) {
+	rows, err := q.Query(`SELECT archive.aggregate_stats
 FROM task_archives archive
 JOIN tasks task ON task.id=archive.task_id
 WHERE task.archived_at IS NOT NULL`)

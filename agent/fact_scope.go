@@ -1072,6 +1072,45 @@ func scopesFromWireCall(tool, input, result string) []sessionScopeObservation {
 			}
 			return out
 		}
+		if root.WAFDifferential != nil {
+			var rr struct {
+				Baseline struct {
+					Status     int    `json:"status"`
+					ExchangeID string `json:"exchange_id"`
+				} `json:"baseline"`
+				BlockedProbe struct {
+					Status     int    `json:"status"`
+					ExchangeID string `json:"exchange_id"`
+				} `json:"blocked_probe"`
+				Variants []struct {
+					Variant    string `json:"variant"`
+					Status     int    `json:"status"`
+					ExchangeID string `json:"exchange_id"`
+				} `json:"variants"`
+			}
+			if json.Unmarshal([]byte(result), &rr) != nil {
+				return nil
+			}
+			w := root.WAFDifferential
+			base := strings.TrimSpace(root.URL)
+			if w.BlockedProbe != nil && strings.TrimSpace(w.BlockedProbe.URL) != "" {
+				base = strings.TrimSpace(w.BlockedProbe.URL)
+			}
+			var out []sessionScopeObservation
+			if strings.TrimSpace(rr.Baseline.ExchangeID) != "" && w.BenignBaseline != nil {
+				out = append(out, sessionScopeObservation{ExchangeID: rr.Baseline.ExchangeID, Scope: scopeFromWirePart(w.BenignBaseline, VerifiedModeSequential, rr.Baseline.Status, base, "")})
+			}
+			if strings.TrimSpace(rr.BlockedProbe.ExchangeID) != "" && w.BlockedProbe != nil {
+				out = append(out, sessionScopeObservation{ExchangeID: rr.BlockedProbe.ExchangeID, Scope: scopeFromWirePart(w.BlockedProbe, VerifiedModeRawDesync, rr.BlockedProbe.Status, base, "")})
+			}
+			for _, v := range rr.Variants {
+				if strings.TrimSpace(v.ExchangeID) == "" || w.BlockedProbe == nil {
+					continue
+				}
+				out = append(out, sessionScopeObservation{ExchangeID: v.ExchangeID, Scope: scopeFromWirePart(w.BlockedProbe, VerifiedModeRawDesync, v.Status, base, "")})
+			}
+			return out
+		}
 		if len(root.Requests) > 0 {
 			var rr struct {
 				Responses []struct {
@@ -1104,16 +1143,15 @@ func scopesFromWireCall(tool, input, result string) []sessionScopeObservation {
 		}
 		return []sessionScopeObservation{{ExchangeID: rr.ExchangeID, Scope: scopeFromWirePart(&root, mode, rr.Status, "", "")}}
 	case strings.EqualFold(tool, "WebFetch"), strings.EqualFold(tool, "Bash"):
-		return scopesFromGenericTool(tool, raw, result)
+		return scopesFromGenericTool(raw, result)
 	}
 	return nil
 }
 
-var sessionExchangeIDRe = regexp.MustCompile(`\b[0-9]{10}-[0-9]{4}\b`)
 var sessionURLRe = regexp.MustCompile(`https?://[^\s"'<>]+`)
 var sessionStatusRe = regexp.MustCompile(`(?i)(?:HTTP/\d(?:\.\d)?\s+|status[^0-9]{0,8})([1-5][0-9]{2})\b`)
 
-func scopesFromGenericTool(tool, input, result string) []sessionScopeObservation {
+func scopesFromGenericTool(input, result string) []sessionScopeObservation {
 	var payload struct {
 		URL     string `json:"url"`
 		Command string `json:"command"`

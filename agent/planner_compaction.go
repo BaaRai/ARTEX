@@ -39,6 +39,7 @@ type plannerSurfaceAccum struct {
 	tested       map[string]bool
 	testedScopes map[string]VerifiedScope
 	latest       string
+	latestAuth   bool // latest is of an authenticated fact
 	intents      int
 	facts        int
 }
@@ -53,13 +54,28 @@ type plannerFactSurfaceInfo struct {
 	outcome  string
 	negative bool
 	preserve bool
+	auth     bool // authenticatedEntry
 }
+
+// plannerSummaryPathChars matches the rest of a path: its ASCII characters,
+// ";name=value" matrix parameters, and non-ASCII text up to the next '/'.
+const plannerSummaryPathChars = `(?:[A-Za-z0-9._~/{}%@+\-!$&*=\[\]]|;[A-Za-z0-9._~\-]+=[A-Za-z0-9._~%\-]*|[^\x00-\x7F]+/)*`
+
+// plannerSummaryHostRune matches a non-ASCII letter, digit or mark of a host name, not
+// punctuation such as "，" or "→" that ends a URL in prose.
+const plannerSummaryHostRune = `(?:[^\x00-\x7F\P{L}]|[^\x00-\x7F\P{Nd}]|\p{M})`
 
 var (
 	plannerSummaryURLRe    = regexp.MustCompile(`(?i)https?://([A-Za-z0-9.\-:\[\]]+)(/[^\s"'<>|,;)]*)?`)
 	plannerSummaryPathRe   = regexp.MustCompile(`(?:^|[\s"'` + "`" + `(])(/[A-Za-z0-9._~/{}\-]+)`)
 	plannerSummaryMethodRe = regexp.MustCompile(`\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b`)
 	plannerSummaryStatusRe = regexp.MustCompile(`\b([1-5][0-9]{2})\b`)
+	// Request targets (URL, host, port, path), removed before the status is read. A path stops at ':',
+	// ',' and non-ASCII text that no '/' follows, so "/admin:403" and "/admin返回403" keep it.
+	// Non-ASCII letters and digits after "://" are part of the host only if a letter, '.', '-', port or path follows.
+	plannerSummaryTargetURLRe  = regexp.MustCompile(`(?i)[a-z][a-z0-9+.\-]*://(?:` + plannerSummaryHostRune + `*\.` + plannerSummaryHostRune + `+:\d+|\[[0-9a-f:.]*(?:%[a-z0-9._~%\-]+)?\]|[a-z0-9._~%@:\-]|` + plannerSummaryHostRune + `+[a-z.\-])*(?:` + plannerSummaryHostRune + `*(?::\d+)?/` + plannerSummaryPathChars + `)?([?#][^\s"'<>|]*)?`)
+	plannerSummaryTargetHostRe = regexp.MustCompile(`(?i)(\b\d{1,3}(\.\d{1,3}){3}(:\d+)?|\[[0-9a-f.]*:[0-9a-f:.]*(%[a-z0-9._~%\-]+)?\](:\d+)?|\b([a-z0-9\-]+(\.[a-z0-9\-]+)+|localhost):\d+|\b[a-z0-9\-]+(\.[a-z0-9\-]+)+/|\bport\s+\d+)`)
+	plannerSummaryTargetPathRe = regexp.MustCompile(`(^|[\s"'` + "`" + `(\[=:])/` + plannerSummaryPathChars + `([?#][^\s"'<>|]*)?`)
 )
 
 func plannerMapSlice(v any) ([]map[string]any, bool) {
@@ -133,7 +149,18 @@ func compactHeaderRouteFromText(summary string) (host, route, method string, sta
 	if m := plannerSummaryMethodRe.FindStringSubmatch(text); len(m) == 2 {
 		method = strings.ToUpper(m[1])
 	}
-	if m := plannerSummaryStatusRe.FindStringSubmatch(text); len(m) == 2 {
+	rest := plannerSummaryTargetURLRe.ReplaceAllString(text, " ")
+	// Paths first: "admin.json:403" at the end of a path is not a host and port.
+	rest = plannerSummaryTargetPathRe.ReplaceAllString(rest, "$1 ")
+	// A host before a path leaves its "/" for the path pattern.
+	rest = plannerSummaryTargetHostRe.ReplaceAllStringFunc(rest, func(m string) string {
+		if strings.HasSuffix(m, "/") {
+			return " /"
+		}
+		return " "
+	})
+	rest = plannerSummaryTargetPathRe.ReplaceAllString(rest, "$1 ")
+	if m := plannerSummaryStatusRe.FindStringSubmatch(rest); len(m) == 2 {
 		status, _ = strconv.Atoi(m[1])
 	}
 	return host, route, method, status
@@ -167,6 +194,7 @@ func compactHeaderFactInfo(m map[string]any) plannerFactSurfaceInfo {
 		summary:  plannerTruncateRedacted(rawSummary, plannerCompactionSummaryMax),
 		outcome:  strings.ToLower(strings.TrimSpace(stringish(m["outcome"]))),
 		preserve: stateBearingFactRe.MatchString(rawSummary) || isPositiveBypassOrSuccessText(rawSummary),
+		auth:     authenticatedEntry(m),
 	}
 	var labeledScope *VerifiedScope
 	if raw, ok := m["verified_scope"].(string); ok && strings.TrimSpace(raw) != "" {
@@ -268,8 +296,9 @@ func (a *plannerSurfaceAccum) addFact(info plannerFactSurfaceInfo, compacted boo
 	if compacted {
 		a.facts++
 		a.attempts++
-		if a.latest == "" && info.summary != "" {
-			a.latest = info.summary
+		// The newest one, but an unverified one only when no other was folded.
+		if info.summary != "" && (a.latest == "" || info.auth && !a.latestAuth) {
+			a.latest, a.latestAuth = info.summary, info.auth
 		}
 	}
 	if tag := observedTag(info.method, info.status); tag != "" {
@@ -412,14 +441,20 @@ func compactPlannerOverviewHistory(data map[string]any) map[string]any {
 			continue
 		}
 		k := factOrder[i]
+		// An unverified fact takes a place of its own on the surface: a newer one
+		// must not fold the verified one away.
+		seat := k
+		if !info.auth {
+			seat += "|unverified"
+		}
 		if plannerFactOutcomePreserved(info.outcome) || info.preserve {
 			keepFact[i] = true
 			getAccum(info.host, info.route).addFact(info, false)
-			seenSurface[k] = true
+			seenSurface[seat] = true
 			continue
 		}
-		if !seenSurface[k] {
-			seenSurface[k] = true
+		if !seenSurface[k] && !seenSurface[seat] {
+			seenSurface[seat] = true
 			keepFact[i] = true
 			getAccum(info.host, info.route).addFact(info, false)
 			continue

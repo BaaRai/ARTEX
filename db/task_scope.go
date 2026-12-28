@@ -35,6 +35,9 @@ type TaskScope struct {
 	Reason             string `json:"reason,omitempty"`
 	Expanded           bool   `json:"expanded,omitempty"`
 	ApprovedByOperator bool   `json:"approved_by_operator"`
+	// ApprovedRequest is set by AddOperatorScope when the written row equals or
+	// covers a row an agent requested that was still waiting for the operator.
+	ApprovedRequest bool `json:"-"`
 }
 
 // stripHostPort drops a trailing :port from a host:port / ip:port / [ipv6]:port
@@ -50,6 +53,46 @@ func stripHostPort(v string) string {
 	return v
 }
 
+// NormalizeTaskScopeDomain returns the exact domain key that AddAgentScope and
+// AddOperatorScope store for a domain-based task_scope kind ("root_domain",
+// "subdomain", or "exact_host"), applying stripHostPort, DomainKey, and (for
+// root_domain) RootDomain extraction.
+func NormalizeTaskScopeDomain(kind, value string) (string, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return "", fmt.Errorf("value must not be empty")
+	}
+	switch kind {
+	case "root_domain":
+		d := DomainKey(stripHostPort(value))
+		if strings.Contains(d, "=") {
+			return "", fmt.Errorf("invalid root domain: %s", value)
+		}
+		root, _ := RootDomain(d)
+		if root == "" {
+			root = d
+		}
+		if root == "" {
+			return "", fmt.Errorf("invalid root domain: %s", value)
+		}
+		return root, nil
+	case "subdomain":
+		d := DomainKey(stripHostPort(value))
+		if d == "" || strings.Contains(d, "=") {
+			return "", fmt.Errorf("invalid subdomain: %s", value)
+		}
+		return d, nil
+	case "exact_host":
+		d := DomainKey(stripHostPort(value))
+		if d == "" || net.ParseIP(d) != nil || strings.ContainsAny(d, "*= \t") || strings.HasPrefix(d, ".") || strings.Contains(d, "..") {
+			return "", fmt.Errorf("invalid exact host: %s", value)
+		}
+		return d, nil
+	default:
+		return "", fmt.Errorf("unsupported kind: %s", kind)
+	}
+}
+
 // ipToHostCIDR turns a bare IP into its single-host CIDR (/32 or /128). "" if invalid.
 // The address is written in canonical form: an IPv4-mapped IPv6 address as its
 // IPv4 address, IPv6 in lower case and compressed. The cidr cast rejects a v4
@@ -63,6 +106,36 @@ func ipToHostCIDR(ip string) string {
 		return v4.String() + "/32"
 	}
 	return p.String() + "/128"
+}
+
+// parseTaskScopeIPCIDR validates and canonicalizes an ip/cidr task-scope entry
+// using the same breadth guardrails as company scope (ParseScopeLine: IPv4 >=
+// /16, IPv6 >= /32, IPv4-mapped IPv6 >= /112, and no IPv6 prefix covering
+// ::ffff:0.0.0.0). Any value containing "/" must parse directly as a CIDR
+// prefix so URLs or path-bearing strings are rejected before ParseScopeLine.
+func parseTaskScopeIPCIDR(kind, value string) (normKind, normNet string, err error) {
+	v := strings.TrimSpace(value)
+	if v == "" {
+		return "", "", fmt.Errorf("invalid ip/cidr: %s", value)
+	}
+	if strings.Contains(v, "/") {
+		if _, err := netip.ParsePrefix(v); err != nil {
+			return "", "", fmt.Errorf("invalid ip/cidr: %s", value)
+		}
+	} else {
+		v = ipToHostCIDR(stripHostPort(v))
+		if v == "" {
+			return "", "", fmt.Errorf("invalid ip/cidr: %s", value)
+		}
+	}
+	parsed, err := ParseScopeLine(v)
+	if err != nil {
+		return "", "", err
+	}
+	if parsed.Kind != "ip" && parsed.Kind != "cidr" {
+		return "", "", fmt.Errorf("invalid ip/cidr: %s", value)
+	}
+	return hostPrefixKind(kind, parsed.Net), parsed.Net, nil
 }
 
 // hostPrefixKind classifies a full-length prefix (/32 or /128) as kind "ip"
@@ -165,8 +238,18 @@ func (s *AssetStore) upsertTaskScope(ts TaskScope) error {
 // Rule: scope granularity follows the asset's own type. taskID<=0 → no-op.
 // The asset comes from target-derived content, so the row counts toward coverage and
 // list_untested_assets only under a declared domain or IP root (declaredScopeFilter).
+// The row is stored without a reason; the agent write paths call AddAutoScopeWithReason.
 func (s *AssetStore) AddAutoScope(taskID int64, assetType, domain, rawURL, ip string) error {
-	if taskID <= 0 {
+	return s.AddAutoScopeWithReason(taskID, assetType, domain, rawURL, ip, "")
+}
+
+// AddAutoScopeWithReason is AddAutoScope with the row's origin stored as its reason.
+// source='auto' says only that the row was derived from an asset registered through
+// insert_assets or targeted by an intent. It does not say how that asset was found,
+// so the reason is the row's only record of what produced it (#1583). A row that
+// already exists keeps the reason of its first writer.
+func (s *AssetStore) AddAutoScopeWithReason(taskID int64, assetType, domain, rawURL, ip, reason string) error {
+	if s == nil || taskID <= 0 {
 		return nil
 	}
 	if s.tx == nil && s.db != nil {
@@ -177,7 +260,7 @@ func (s *AssetStore) AddAutoScope(taskID int64, assetType, domain, rawURL, ip st
 		}
 		defer tx.Rollback() //nolint:errcheck
 		scoped := &AssetStore{db: s.db, company: s.company, tx: tx}
-		if err := scoped.AddAutoScope(taskID, assetType, domain, rawURL, ip); err != nil {
+		if err := scoped.AddAutoScopeWithReason(taskID, assetType, domain, rawURL, ip, reason); err != nil {
 			return err
 		}
 		return tx.Commit()
@@ -213,6 +296,7 @@ func (s *AssetStore) AddAutoScope(taskID int64, assetType, domain, rawURL, ip st
 		return nil
 	}
 	ts.Source = "auto"
+	ts.Reason = strings.TrimSpace(reason)
 	promote, err := s.shouldTurboPromote(taskID, ts)
 	if err != nil {
 		return err
@@ -353,48 +437,25 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 			return ts, fmt.Errorf("company does not exist: %s (confirm with list_companies first, or create the company)", value)
 		}
 		ts.CompanyID = &comp.ID
-	case "root_domain":
-		d := DomainKey(stripHostPort(value))
-		if strings.Contains(d, "=") {
-			return ts, fmt.Errorf("invalid root domain: %s", value)
-		}
-		root, _ := RootDomain(d)
-		if root == "" {
-			root = d
-		}
-		if root == "" {
-			return ts, fmt.Errorf("invalid root domain: %s", value)
-		}
-		ts.Domain = root
-	case "subdomain":
-		d := DomainKey(stripHostPort(value))
-		if d == "" || strings.Contains(d, "=") {
-			return ts, fmt.Errorf("invalid subdomain: %s", value)
-		}
-		ts.Domain = d
-	case "exact_host":
-		d := DomainKey(stripHostPort(value))
-		if d == "" || net.ParseIP(d) != nil || strings.ContainsAny(d, "*= \t") || strings.HasPrefix(d, ".") || strings.Contains(d, "..") {
-			return ts, fmt.Errorf("invalid exact host: %s", value)
-		}
-		ts.Domain = d
-		ts.Kind = "exact_host"
-	case "ip", "cidr":
-		v := value
-		if !strings.Contains(v, "/") {
-			v = ipToHostCIDR(stripHostPort(v))
-		}
-		if v == "" {
-			return ts, fmt.Errorf("invalid ip/cidr: %s", value)
-		}
-		_, ipnet, err := net.ParseCIDR(v)
+	case "root_domain", "subdomain", "exact_host":
+		d, err := NormalizeTaskScopeDomain(kind, value)
 		if err != nil {
-			return ts, fmt.Errorf("invalid ip/cidr: %s", value)
+			return ts, err
 		}
-		// Store the network, not the value as typed: the cidr cast rejects
-		// host bits right of the mask (192.168.1.10/24), as company scope
-		// already handles it.
-		ts.Net = ipnet.String()
+		ts.Domain = d
+		if kind == "exact_host" {
+			ts.Kind = "exact_host"
+		}
+	case "ip", "cidr":
+		normKind, normNet, err := parseTaskScopeIPCIDR(ts.Kind, value)
+		if err != nil {
+			return ts, err
+		}
+		// Store the canonical masked network, not the value as typed: the cidr
+		// cast rejects host bits right of the mask (192.168.1.10/24), and
+		// ParseScopeLine enforces the shared /16 (IPv4) / /32 (IPv6) breadth
+		// guardrails.
+		ts.Net = normNet
 		// Classify by prefix length, not by the presence of "/": a single-host
 		// prefix (/32 or /128) is kind "ip", anything wider is "cidr". The agent
 		// path stores a single host as kind "ip" (ipToHostCIDR always adds /32),
@@ -403,7 +464,7 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 		// land on the same kind, or the upsert's ON CONFLICT (which keys on kind)
 		// inserts a duplicate instead of promoting the pending row, and the
 		// scope-approval banner never clears.
-		ts.Kind = hostPrefixKind(ts.Kind, ts.Net)
+		ts.Kind = normKind
 	case "icp", "keyword":
 		parsed, err := ParseScopeInput(ScopeInput{Kind: kind, Value: value})
 		if err != nil {
@@ -420,6 +481,20 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 		return ts, fmt.Errorf("unsupported kind: %s (company/root_domain/subdomain/exact_host/ip/cidr/icp/keyword/app)", kind)
 	}
 	operatorApproved := approvedByOperator
+	if operatorApproved {
+		// Read before the write: afterwards the request row is approved too.
+		rows, err := s.ListTaskScope(taskID)
+		if err != nil {
+			return ts, err
+		}
+		for _, r := range rows {
+			if r.Source == "agent" && !r.ApprovedByOperator &&
+				(scopeRowCovers(ts, r) || (r.Kind == ts.Kind && r.Domain != "" && r.Domain == ts.Domain)) {
+				ts.ApprovedRequest = true
+				break
+			}
+		}
+	}
 	turboPromoted := false
 	promote := false
 	if !approvedByOperator && allowTurbo {
@@ -598,6 +673,18 @@ func scopeRowCovers(existing, cand TaskScope) bool {
 		if existing.Kind == "subdomain" {
 			return cand.Domain == existing.Domain
 		}
+	case "exact_host":
+		eDom := strings.TrimRight(strings.ToLower(strings.TrimSpace(existing.Domain)), ".")
+		cDom := strings.TrimRight(strings.ToLower(strings.TrimSpace(cand.Domain)), ".")
+		if eDom == "" || cDom == "" {
+			return false
+		}
+		if existing.Kind == "root_domain" {
+			return cDom == eDom || strings.HasSuffix(cDom, "."+eDom)
+		}
+		if existing.Kind == "subdomain" || existing.Kind == "exact_host" {
+			return cDom == eDom
+		}
 	case "ip", "cidr":
 		if existing.Net == "" || cand.Net == "" {
 			return false
@@ -744,6 +831,9 @@ const declaredScopeFilter = `(ts.source <> 'auto' OR EXISTS (
     WHERE d.task_id = ts.task_id AND d.source <> 'auto' AND (
          (d.kind IN ('root_domain','subdomain') AND ts.domain IS NOT NULL
           AND (ts.domain = d.domain OR right(ts.domain, length(d.domain)+1) = '.' || d.domain))
+      OR (d.kind = 'exact_host' AND ts.kind = 'exact_host'
+          AND rtrim(lower(btrim(ts.domain)), '.') <> ''
+          AND rtrim(lower(btrim(ts.domain)), '.') = rtrim(lower(btrim(d.domain)), '.'))
       OR (d.kind IN ('ip','cidr') AND ts.net IS NOT NULL AND ts.net <<= d.net)
     )
   ))`
@@ -769,20 +859,33 @@ scope_matches AS (
   UNION
   SELECT a.id, a.company_id, a.type,
          COALESCE(a.url, a.domain, a.ip, a.app_name, a.root_domain, '') AS label
-  FROM scope_rows ts JOIN assets a ON ts.net >>= try_inet(a.ip)
-  WHERE ts.kind IN ('ip','cidr')
+  FROM scope_rows ts JOIN assets a
+    ON ` + normAssetDomain + ` <> ''
+   AND ` + normAssetDomain + ` = rtrim(lower(btrim(ts.domain)), '.')
+  WHERE ts.kind='exact_host'
   UNION
   SELECT a.id, a.company_id, a.type,
          COALESCE(a.url, a.domain, a.ip, a.app_name, a.root_domain, '') AS label
-  FROM scope_rows ts JOIN assets a ON (
-       lower(regexp_replace(COALESCE(a.icp,''), '[[:space:]]+', '', 'g')) = ts.value
-       OR lower(regexp_replace(COALESCE(a.app_icp,''), '[[:space:]]+', '', 'g')) = ts.value
-  )
-  WHERE ts.kind='icp'
+  ` + contextIPMatch + `
+  UNION
+  SELECT a.id, a.company_id, a.type,
+         COALESCE(a.url, a.domain, a.ip, a.app_name, a.root_domain, '') AS label
+  ` + contextICPMatch + `
 )`
 
 // task_scope→assets match predicate, reused by the count / by-type / untested queries. $1=taskID.
 const covTargetCTE = `
+context_tasks AS (
+  SELECT t.id AS task_id
+  FROM tasks t
+  WHERE t.id=$1 AND t.deleted_at IS NULL
+  UNION ALL
+  SELECT source.id
+  FROM task_relations relation
+  JOIN tasks source ON source.id=relation.source_task_id AND source.deleted_at IS NULL
+  WHERE relation.task_id=$1
+),
+` + contextDomainRowsDeclaredCTE + `,
 scope_rows AS (
   SELECT ts.*
   FROM task_scope ts
@@ -810,10 +913,14 @@ tested AS (
 func (s *AssetStore) TaskCoverage(taskID, expID int64) (*Coverage, error) {
 	cov := &Coverage{ByType: []CoverageByType{}}
 	_ = s.db.QueryRow(`SELECT count(*) FROM task_scope WHERE task_id=$1`, taskID).Scan(&cov.ScopeRows)
-	rows, err := s.db.Query(`WITH `+covTargetCTE+`
+	return s.readCoverage(cov, `WITH `+covTargetCTE+`
 SELECT t.type, count(*) AS total,
        count(*) FILTER (WHERE t.id IN (SELECT asset_id FROM tested)) AS tested
 FROM target t GROUP BY t.type ORDER BY t.type`, taskID, expID)
+}
+
+func (s *AssetStore) readCoverage(cov *Coverage, query string, args ...any) (*Coverage, error) {
+	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1150,23 +1257,17 @@ SELECT count(*) FROM target t WHERE t.id NOT IN (SELECT asset_id FROM tested)`+t
 	pageArgs := append(append([]any{}, args...), limit, offset)
 	limPos := strconv.Itoa(len(args) + 1)
 	offPos := strconv.Itoa(len(args) + 2)
-	rows, err := s.db.Query(`WITH `+covTargetCTE+`
+	out, err := queryList(s.db, scanCoverageAsset, `WITH `+covTargetCTE+`
 SELECT t.id, t.type, t.label FROM target t
 WHERE t.id NOT IN (SELECT asset_id FROM tested)`+typeFilter+`
 ORDER BY t.id LIMIT $`+limPos+` OFFSET $`+offPos, pageArgs...)
-	if err != nil {
-		return nil, total, err
-	}
-	defer rows.Close()
-	out := []CoverageAsset{}
-	for rows.Next() {
-		var a CoverageAsset
-		if err := rows.Scan(&a.ID, &a.Type, &a.Label); err != nil {
-			return nil, total, err
-		}
-		out = append(out, a)
-	}
-	return out, total, rows.Err()
+	return out, total, err
+}
+
+func scanCoverageAsset(rows *sql.Rows) (CoverageAsset, error) {
+	var a CoverageAsset
+	err := rows.Scan(&a.ID, &a.Type, &a.Label)
+	return a, err
 }
 
 // NormalizeAndroidPackage validates and folds an Android application package id
@@ -1255,7 +1356,7 @@ WHERE task_id=$1 AND source <> 'auto' AND kind IN ('ip','cidr')`, taskID)
 		return false, nil
 	}
 	rows, err := s.db.Query(`SELECT kind, COALESCE(domain,'') FROM task_scope
-WHERE task_id=$1 AND source <> 'auto' AND kind IN ('root_domain','subdomain')`, taskID)
+WHERE task_id=$1 AND source <> 'auto' AND kind IN ('root_domain','subdomain','exact_host')`, taskID)
 	if err != nil {
 		return false, err
 	}

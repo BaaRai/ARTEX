@@ -2,11 +2,13 @@ package server
 
 import (
 	"context"
+	"log/slog"
 	"net"
 	"net/netip"
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
@@ -15,13 +17,11 @@ import (
 )
 
 const (
-	passiveSignalMaxHosts = 16
 	// The analyzer's own maximum per report. The planner shows a bounded number
 	// of new leads per round and remembers them, so it must be handed every
 	// lead: one cut here would be the same top slice every round.
-	passiveSignalPerHostLimit    = 100
-	passiveSignalTotalBudget     = 2 * time.Second
-	passiveSignalMinPerHostSlice = 350 * time.Millisecond
+	passiveSignalPerHostLimit = 100
+	passiveSignalTotalBudget  = 2 * time.Second
 	// Bounded wire-tool history inspected when deciding whether an unconsumed
 	// causal lead was already exercised. The planner only needs recent calls;
 	// hitting the bound is reported as unknown instead of reactivating old work.
@@ -33,77 +33,76 @@ var (
 	dirtySignalRouteRe = regexp.MustCompile(`\b([A-Z]+)\s+(\S+)\s+\(\d+\)\s+->\s+([A-Z]+)\s+([^;\s]+)`)
 )
 
-type declaredSignalTarget struct {
-	Host              string
-	IncludeSubdomains bool
+type declaredSignalTarget = traffic.SignalTarget
+
+// plannerRound is what the passive signals and the proxy stacks of one planner
+// round share. Each part is read when one of them first needs it, and once.
+type plannerRound struct {
+	taskID    int64
+	targets   func() []declaredSignalTarget
+	wireCalls func() (calls []agent.WireCallCoverage, complete bool)
+}
+
+func (s *Server) newPlannerRound(taskID int64) *plannerRound {
+	return &plannerRound{
+		taskID:    taskID,
+		targets:   sync.OnceValue(func() []declaredSignalTarget { return s.declaredScopeTargetsForSignals(taskID) }),
+		wireCalls: sync.OnceValues(func() ([]agent.WireCallCoverage, bool) { return s.taskWireCallCoverage(taskID) }),
+	}
+}
+
+// plannerTraffic returns the two traffic sources of a planner. It asks for the
+// signals first in a round and then for the stacks, which take over the round and
+// end it.
+func (s *Server) plannerTraffic() (signals func(int64) []agent.PassiveSignalSummary, stacks func(int64) []traffic.ProxyStack) {
+	var mu sync.Mutex
+	var open *plannerRound
+	signals = func(taskID int64) []agent.PassiveSignalSummary {
+		round := s.newPlannerRound(taskID)
+		mu.Lock()
+		open = round
+		mu.Unlock()
+		return s.roundTrafficSignals(round)
+	}
+	stacks = func(taskID int64) []traffic.ProxyStack {
+		mu.Lock()
+		round := open
+		open = nil
+		mu.Unlock()
+		if round == nil || round.taskID != taskID {
+			round = s.newPlannerRound(taskID)
+		}
+		return s.roundProxyStacks(round)
+	}
+	return signals, stacks
 }
 
 // taskPassiveTrafficSignals extracts the high- and medium-severity passive
 // signals from recorded traffic across the task's declared scope hosts only
 // (never target-derived auto-scope rows or third-party hosts). Declared root
-// domains and domain grants match their subdomains too, and each host gets its
-// own time slice so one busy host cannot starve the others.
+// domains and domain grants match their subdomains too.
 func (s *Server) taskPassiveTrafficSignals(taskID int64) []agent.PassiveSignalSummary {
+	return s.roundTrafficSignals(s.newPlannerRound(taskID))
+}
+
+func (s *Server) roundTrafficSignals(round *plannerRound) []agent.PassiveSignalSummary {
+	taskID := round.taskID
 	if s == nil || s.m == nil || s.m.traffic == nil || s.m.pg == nil || taskID <= 0 {
 		return nil
 	}
-	targets := s.declaredScopeTargetsForSignals(taskID)
+	targets := round.targets()
 	if len(targets) == 0 {
 		return nil
 	}
-	perHost := passiveSignalTotalBudget / time.Duration(len(targets))
-	if perHost < passiveSignalMinPerHostSlice {
-		perHost = passiveSignalMinPerHostSlice
+	ctx, cancel := context.WithTimeout(context.Background(), passiveSignalTotalBudget)
+	leads, unfinished, err := s.m.traffic.TaskLeads(ctx, taskID, targets, passiveSignalPerHostLimit)
+	cancel()
+	if err != nil || unfinished > 0 {
+		slog.Warn("[passive-signals] recorded traffic is not read to its end, the next planner round goes on", "task_id", taskID, "unfinished_targets", unfinished, "targets", len(targets), "error", err)
 	}
-	totalDeadline := time.Now().Add(passiveSignalTotalBudget)
-
 	byKey := make(map[string]agent.PassiveSignalSummary)
-	for _, tgt := range targets {
-		remaining := time.Until(totalDeadline)
-		if remaining <= 0 {
-			break
-		}
-		slice := perHost
-		if slice > remaining {
-			slice = remaining
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), slice)
-		rep, err := s.m.traffic.SignalsForTaskWithUnowned(ctx, traffic.SignalOptions{
-			Host:              tgt.Host,
-			IncludeSubdomains: tgt.IncludeSubdomains,
-			Limit:             passiveSignalPerHostLimit,
-		}, []int64{taskID})
-		cancel()
-		if err != nil || len(rep.Signals) == 0 {
-			continue
-		}
-		for _, sig := range rep.Signals {
-			if sig.Severity != "high" && sig.Severity != "medium" {
-				continue
-			}
-			item := agent.PassiveSignalSummary{
-				Key:      sig.Key,
-				Host:     sig.Host,
-				Severity: sig.Severity,
-				Kind:     sig.Kind,
-				Method:   sig.Method,
-				Template: sig.Template,
-				Param:    sig.Param,
-				Context:  sig.Context,
-				Detail:   sig.Detail,
-				Count:    sig.Count,
-				SampleID: sig.SampleID,
-			}
-			if prev, exists := byKey[item.Key]; exists {
-				if prev.Severity == "high" && item.Severity != "high" {
-					continue
-				}
-				if item.Count < prev.Count {
-					item.Count = prev.Count
-				}
-			}
-			byKey[item.Key] = item
-		}
+	for _, sig := range leads {
+		addPassiveSignal(byKey, sig)
 	}
 	var causalSignals []traffic.PassiveSignal
 	if s.m.TrafficEnabled() {
@@ -121,20 +120,7 @@ func (s *Server) taskPassiveTrafficSignals(taskID int64) []agent.PassiveSignalSu
 		if !causalHostInDeclaredScope(sig.Host, targets) {
 			continue
 		}
-		item := agent.PassiveSignalSummary{
-			Key: sig.Key, Host: sig.Host, Severity: sig.Severity, Kind: sig.Kind,
-			Method: sig.Method, Template: sig.Template, Param: sig.Param,
-			Context: sig.Context, Detail: sig.Detail, Count: sig.Count, SampleID: sig.SampleID,
-		}
-		if prev, exists := byKey[item.Key]; exists {
-			if prev.Severity == "high" && item.Severity != "high" {
-				continue
-			}
-			if item.Count < prev.Count {
-				item.Count = prev.Count
-			}
-		}
-		byKey[item.Key] = item
+		addPassiveSignal(byKey, sig)
 	}
 	if len(byKey) == 0 {
 		return nil
@@ -173,20 +159,51 @@ func (s *Server) taskPassiveTrafficSignals(taskID int64) []agent.PassiveSignalSu
 		}
 		return collected[i].Key < collected[j].Key
 	})
-	var wireCalls []agent.WireCallCoverage
-	wireLoaded, wireComplete := false, false
+	var oobCtx context.Context
 	for i := range collected {
-		if !strings.EqualFold(strings.TrimSpace(collected[i].Kind), "DIRTY_STATE_MUTATION") ||
-			!strings.EqualFold(strings.TrimSpace(collected[i].Severity), "high") {
+		kind := strings.TrimSpace(collected[i].Kind)
+		if !strings.EqualFold(collected[i].Severity, "high") {
 			continue
 		}
-		if !wireLoaded {
-			wireCalls, wireComplete = s.taskWireCallCoverage(taskID)
-			wireLoaded = true
+		switch {
+		case strings.EqualFold(kind, "DIRTY_STATE_MUTATION"):
+			wireCalls, complete := round.wireCalls()
+			applyDirtyCoverageStatus(&collected[i], wireCalls, complete)
+		case strings.EqualFold(kind, "OOB_INTERACTION_CONFIRMED"):
+			if oobCtx == nil {
+				// Its time starts here: the wire calls can take as long.
+				var oobCancel context.CancelFunc
+				oobCtx, oobCancel = context.WithTimeout(context.Background(), passiveSignalWireQueryTimeout)
+				defer oobCancel()
+			}
+			if s.oobSignalConsumed(oobCtx, taskID, collected[i].SampleID) {
+				collected[i].Consumed = true
+				collected[i].CoverageUnknown = false
+			}
 		}
-		applyDirtyCoverageStatus(&collected[i], wireCalls, wireComplete)
 	}
 	return collected
+}
+
+// oobSignalConsumed reports whether a finding of taskID already binds the
+// emitting exchange as traffic evidence, ending the unconsumed causal lead.
+func (s *Server) oobSignalConsumed(ctx context.Context, taskID int64, originExchangeID string) bool {
+	if s == nil || s.m == nil || s.m.pg == nil || taskID <= 0 || strings.TrimSpace(originExchangeID) == "" {
+		return false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var exists bool
+	err := s.m.pg.QueryRowContext(ctx, `
+SELECT EXISTS(
+  SELECT 1
+  FROM finding_traffic_bindings b
+  JOIN traffic_evidence_snapshots s ON s.id = b.snapshot_id
+  JOIN findings f ON f.id = b.finding_id
+  WHERE f.task_id = $1 AND s.source_traffic_id = $2
+)`, taskID, strings.TrimSpace(originExchangeID)).Scan(&exists)
+	return err == nil && exists
 }
 
 // applyDirtyCoverageStatus keeps positive execution evidence as consumed even
@@ -230,10 +247,7 @@ SELECT u.tool,
        r.is_error,
        COALESCE(NULLIF(r.detail,''), r.summary, '')
 FROM activity u
-JOIN activity r
-  ON r.exploration_id=u.exploration_id
- AND r.kind='tool_result'
- AND r.tool_use_id=u.tool_use_id
+`+db.ToolResultJoin+`
 WHERE u.exploration_id=$1 AND u.kind='tool_use'
   AND LOWER(COALESCE(u.tool,'')) IN ('rawhttp','racehttp')
   AND COALESCE(u.tool_use_id,'') <> ''
@@ -343,10 +357,15 @@ func wireCoverageTestedVhosts(calls []agent.WireCallCoverage, candidates []strin
 // taskProxyStacks returns the task's bounded passive topology for declared
 // scope assets only, for the planner's field-aware RenderProxyStacks block.
 func (s *Server) taskProxyStacks(taskID int64) []traffic.ProxyStack {
+	return s.roundProxyStacks(s.newPlannerRound(taskID))
+}
+
+func (s *Server) roundProxyStacks(round *plannerRound) []traffic.ProxyStack {
+	taskID := round.taskID
 	if s == nil || s.m == nil || s.m.traffic == nil || taskID <= 0 || !s.m.TrafficEnabled() {
 		return nil
 	}
-	targets := s.declaredScopeTargetsForSignals(taskID)
+	targets := round.targets()
 	if len(targets) == 0 {
 		return nil
 	}
@@ -357,20 +376,12 @@ func (s *Server) taskProxyStacks(taskID int64) []traffic.ProxyStack {
 			out = append(out, stack)
 		}
 	}
-	if len(out) == 0 {
-		return out
-	}
-	var wireCalls []agent.WireCallCoverage
-	wireLoaded, wireComplete := false, false
 	for i := range out {
 		if len(out[i].CandidateVhosts) == 0 {
 			continue
 		}
-		if !wireLoaded {
-			wireCalls, wireComplete = s.taskWireCallCoverage(taskID)
-			wireLoaded = true
-		}
-		if !wireComplete {
+		wireCalls, complete := round.wireCalls()
+		if !complete {
 			out[i].VhostCoverageUnknown = true
 			continue
 		}
@@ -442,9 +453,6 @@ func extractDeclaredSignalTargets(grants []db.ScopeEgress, scopeRows []db.TaskSc
 			}
 			return
 		}
-		if len(out) >= passiveSignalMaxHosts {
-			return
-		}
 		idxByHost[h] = len(out)
 		out = append(out, declaredSignalTarget{Host: h, IncludeSubdomains: includeSub})
 	}
@@ -480,4 +488,32 @@ func extractDeclaredSignalTargets(grants []db.ScopeEgress, scopeRows []db.TaskSc
 		}
 	}
 	return out
+}
+
+func addPassiveSignal(byKey map[string]agent.PassiveSignalSummary, sig traffic.PassiveSignal) {
+	if sig.Severity != "high" && sig.Severity != "medium" {
+		return
+	}
+	item := agent.PassiveSignalSummary{
+		Key:      sig.Key,
+		Host:     sig.Host,
+		Severity: sig.Severity,
+		Kind:     sig.Kind,
+		Method:   sig.Method,
+		Template: sig.Template,
+		Param:    sig.Param,
+		Context:  sig.Context,
+		Detail:   sig.Detail,
+		Count:    sig.Count,
+		SampleID: sig.SampleID,
+	}
+	if prev, exists := byKey[item.Key]; exists {
+		if prev.Severity == "high" && item.Severity != "high" {
+			return
+		}
+		if item.Count < prev.Count {
+			item.Count = prev.Count
+		}
+	}
+	byKey[item.Key] = item
 }

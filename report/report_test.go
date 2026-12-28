@@ -95,7 +95,7 @@ func TestMarkdownFindingQuality(t *testing.T) {
 		"- **Proof**: 2 bound traffic exchange(s)",
 		"**Confidence rationale**:\n\nthe 200 carries the victim's order body",
 		"**Counterevidence**:\n\nPATCH on the same id returned 403",
-		"**Detailed report:**\n\n## Overview\n\nclient-supplied header",
+		"**Detailed report:**\n\n#### Overview\n\nclient-supplied header",
 		"- **Finding record**: #2",
 		"- **PoE level**: 0",
 		"- **Verification**: Unverified",
@@ -301,11 +301,13 @@ func TestFindingsExportsCarryQuality(t *testing.T) {
 	}
 	// The detailed report keeps the document's own structure: a per-finding export is
 	// a section of its own, while the summary lists many findings under one heading.
+	// The combined export must also shift body headings so they nest under the
+	// finding's ### heading rather than breaking out at ##.
 	if md := SingleFindingMarkdown(f, time.Unix(0, 0)); !strings.Contains(md, "## Detailed Report\n\n## Overview\n\nbody") {
 		t.Errorf("single-finding export lost its Detailed Report section heading\n%s", md)
 	}
-	if md := FindingsMarkdown([]*db.DBFinding{f}, time.Unix(0, 0)); !strings.Contains(md, "**Detailed report:**\n\n## Overview\n\nbody") {
-		t.Errorf("multi-finding export should label the body, not open a new section\n%s", md)
+	if md := FindingsMarkdown([]*db.DBFinding{f}, time.Unix(0, 0)); !strings.Contains(md, "**Detailed report:**\n\n#### Overview\n\nbody") {
+		t.Errorf("multi-finding export must shift body ## headings to #### under the finding's ### heading\n%s", md)
 	}
 
 	// With bindings present the export states the count once, in its traffic section.
@@ -355,6 +357,66 @@ func TestFindingsCSVNeutralizesFormulas(t *testing.T) {
 	}
 	if strings.HasPrefix(row[3], "'") {
 		t.Errorf("plain severity %q should not be prefixed", row[3])
+	}
+}
+
+func TestFindingExportsIncludeOnlyKnownCWEAndNormalizedSeverity(t *testing.T) {
+	f := &db.DBFinding{ID: 71, Name: "Stored cross-site scripting", VulnClass: "cwe-79", Severity: "Moderate"}
+	md := SingleFindingMarkdown(f, time.Unix(0, 0))
+	if !strings.Contains(md, "[MEDIUM] Stored cross-site scripting") || !strings.Contains(md, "- **CWE**: CWE-79") {
+		t.Fatalf("Markdown export missing normalized severity/CWE:\n%s", md)
+	}
+
+	rows, err := csv.NewReader(bytes.NewReader(FindingsCSV([]*db.DBFinding{f})[3:])).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := rows[1][3]; got != "medium" {
+		t.Errorf("CSV severity = %q, want medium", got)
+	}
+	if got := rows[1][11]; got != "CWE-79" {
+		t.Errorf("CSV CWE = %q, want CWE-79", got)
+	}
+
+	invalid := SingleFindingMarkdown(&db.DBFinding{ID: 72, VulnClass: "not-a-cwe", Severity: "other"}, time.Unix(0, 0))
+	if strings.Contains(invalid, "**CWE**") || !strings.Contains(invalid, "[OTHER]") {
+		t.Fatalf("invalid metadata was not normalized safely:\n%s", invalid)
+	}
+}
+
+func TestFindingExportsIncludeCVSSNextToCWE(t *testing.T) {
+	f := &db.DBFinding{ID: 73, Name: "Remote code execution", VulnClass: "cwe-78", Severity: "high",
+		CVSSVector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}
+	md := SingleFindingMarkdown(f, time.Unix(0, 0))
+	if !strings.Contains(md, "- **CWE**: CWE-78\n- **CVSS**: 9.8 (critical) — CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H (rating differs from severity: high)") {
+		t.Fatalf("Markdown export missing CVSS line with mismatch note:\n%s", md)
+	}
+	if !strings.Contains(md, "[HIGH] Remote code execution") {
+		t.Fatalf("CVSS rating overwrote severity in heading:\n%s", md)
+	}
+
+	rows, err := csv.NewReader(bytes.NewReader(FindingsCSV([]*db.DBFinding{f})[3:])).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows[0][11] != "CWE" || rows[0][12] != "CVSS Vector" || rows[0][13] != "CVSS Score" || rows[0][14] != "CVSS Rating" {
+		t.Fatalf("CSV header = %v", rows[0])
+	}
+	if rows[1][11] != "CWE-78" || rows[1][12] != f.CVSSVector || rows[1][13] != "9.8" || rows[1][14] != "critical" || rows[1][3] != "high" {
+		t.Fatalf("CSV row = %v", rows[1])
+	}
+
+	// No vector: no CVSS line, empty CSV cells, as before.
+	plain := &db.DBFinding{ID: 74, Name: "Unscored", Severity: "low"}
+	if md := SingleFindingMarkdown(plain, time.Unix(0, 0)); strings.Contains(md, "**CVSS**") {
+		t.Fatalf("unscored finding gained a CVSS line:\n%s", md)
+	}
+	rows, err = csv.NewReader(bytes.NewReader(FindingsCSV([]*db.DBFinding{plain})[3:])).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows[1][12] != "" || rows[1][13] != "" || rows[1][14] != "" {
+		t.Fatalf("unscored CSV CVSS cells = %q/%q/%q, want empty", rows[1][12], rows[1][13], rows[1][14])
 	}
 }
 

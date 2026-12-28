@@ -193,14 +193,27 @@ func (i *Interceptor) dialTargetVia(ctx context.Context, scope TargetScope, tool
 	// is a kind check on a value already in canonical form, not a second,
 	// looser normalization that could disagree with it.
 	var preresolved *preresolvedTarget
-	if host, ip, ok := sandboxIdentityFor(ctx, addr); ok {
+	if host, ips, ok := sandboxIdentitiesFor(ctx, addr); ok {
+		if kind, canon, ok := normalizeHost(host, true); ok && kind == TargetDomain {
+			ipStrs := make([]string, 0, len(ips))
+			for _, ip := range ips {
+				ipStrs = append(ipStrs, ip.String())
+			}
+			preresolved = &preresolvedTarget{host: canon, port: t.Port, ips: ipStrs}
+			t.Kind, t.Host = TargetDomain, canon
+		}
+	} else if host, ip, ok := sandboxIdentityFor(ctx, addr); ok {
 		if kind, canon, ok := normalizeHost(host, true); ok && kind == TargetDomain {
 			preresolved = &preresolvedTarget{host: canon, port: t.Port, ips: []string{ip.String()}}
 			t.Kind, t.Host = TargetDomain, canon
 		}
 	}
 	blocked := func(res TargetResult) error {
-		return &dialError{code: res.Code, target: t.String(), reason: res.Reason}
+		var cause error
+		if res.Code == TargetGateUnavailable && ctx != nil && ctx.Err() != nil {
+			cause = ctx.Err()
+		}
+		return &dialError{code: res.Code, target: t.String(), reason: res.Reason, err: cause}
 	}
 	c := &targetCheck{i: i, ctx: ctx, scope: scope, tool: toolName, input: input, fresh: true, direct: true, preresolved: preresolved}
 	unpinned, res := c.run([]Target{t})
@@ -219,6 +232,9 @@ func (i *Interceptor) dialTargetVia(ctx context.Context, scope TargetScope, tool
 			res.Reason = notCovered(unpinned[0], scope)
 		}
 		return nil, blocked(res)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, &dialError{code: TargetGateUnavailable, target: t.String(), reason: err.Error(), err: err}
 	}
 	switch ct := c.checked[0]; ct.cover {
 	case coverDerived:
@@ -333,7 +349,10 @@ func notCovered(r TargetRequest, scope TargetScope) string {
 // Both clients hand the error to the model as the tool result.
 type dialError struct {
 	code, target, reason string
+	err                  error
 }
+
+func (e *dialError) Unwrap() error { return e.err }
 
 func (e *dialError) Error() string {
 	msg := "[ARTEX platform control, not target defense] " + e.code + ": the connection to " + e.target + " was not opened: " + e.reason + "."
@@ -375,9 +394,17 @@ func (i *Interceptor) DialSOCKS5(ctx context.Context, network, addr string) (net
 	if i.targets == nil {
 		return i.baseDialer()(ctx, network, addr)
 	}
-	rules, err := i.targets.BlockRules(db.TargetScopeRef{})
+	ct, err := i.checkUnscopedTarget(ctx, "socks5", t)
 	if err != nil {
-		return nil, &dialError{code: TargetGateUnavailable, target: t.String(), reason: "the asset rules could not be read: " + err.Error()}
+		return nil, err
+	}
+	return i.dialAddrs(ctx, network, ct.ips, t.Port)
+}
+
+func (i *Interceptor) checkUnscopedTarget(ctx context.Context, tool string, t Target) (*checkedTarget, error) {
+	rules, err := i.blockRules(ctx, db.TargetScopeRef{})
+	if err != nil {
+		return nil, &dialError{code: TargetGateUnavailable, target: t.String(), reason: "the asset rules could not be read: " + err.Error(), err: err}
 	}
 	ct := &checkedTarget{Target: t}
 	if t.Kind != TargetDomain {
@@ -387,7 +414,7 @@ func (i *Interceptor) DialSOCKS5(ctx context.Context, network, addr string) (net
 		return nil, &dialError{code: TargetRuleBlocked, target: t.String(), reason: fmt.Sprintf("%s is blocked by an asset rule. %s", t, rule.Reason())}
 	}
 	if t.Kind == TargetDomain {
-		c := &targetCheck{i: i, ctx: ctx, tool: "socks5", fresh: true}
+		c := &targetCheck{i: i, ctx: ctx, tool: tool, fresh: true}
 		c.resolve(ct, true)
 		if ct.err != nil {
 			return nil, ct.err
@@ -396,7 +423,7 @@ func (i *Interceptor) DialSOCKS5(ctx context.Context, network, addr string) (net
 			return nil, &dialError{code: TargetRuleBlocked, target: t.String(), reason: fmt.Sprintf("%s is blocked by an asset rule. %s", t, rule.Reason())}
 		}
 	}
-	return i.dialAddrs(ctx, network, ct.ips, t.Port)
+	return ct, nil
 }
 
 // PinnedUDP4Resolver returns a per-datagram IPv4 destination resolver that
@@ -441,26 +468,9 @@ func (i *Interceptor) ResolveUDP4(ctx context.Context, addr string) (*net.UDPAdd
 	if i.targets == nil {
 		return resolvePlainUDP4(ctx, addr)
 	}
-	rules, err := i.targets.BlockRules(db.TargetScopeRef{})
+	ct, err := i.checkUnscopedTarget(ctx, "socks5-udp", t)
 	if err != nil {
-		return nil, &dialError{code: TargetGateUnavailable, target: t.String(), reason: "the asset rules could not be read: " + err.Error()}
-	}
-	ct := &checkedTarget{Target: t}
-	if t.Kind != TargetDomain {
-		ct.ips, ct.resolver, ct.resolvedAt = []string{t.Host}, literalResolver, time.Now().UTC()
-	}
-	if rule, hit := blockRule(rules, ct); hit {
-		return nil, &dialError{code: TargetRuleBlocked, target: t.String(), reason: fmt.Sprintf("%s is blocked by an asset rule. %s", t, rule.Reason())}
-	}
-	if t.Kind == TargetDomain {
-		c := &targetCheck{i: i, ctx: ctx, tool: "socks5-udp", fresh: true}
-		c.resolve(ct, true)
-		if ct.err != nil {
-			return nil, ct.err
-		}
-		if rule, hit := blockRule(rules, ct); hit {
-			return nil, &dialError{code: TargetRuleBlocked, target: t.String(), reason: fmt.Sprintf("%s is blocked by an asset rule. %s", t, rule.Reason())}
-		}
+		return nil, err
 	}
 	return firstIPv4UDPAddr(ct.ips, t.Port)
 }
@@ -474,7 +484,11 @@ func (i *Interceptor) resolveTargetUDP4(ctx context.Context, scope TargetScope, 
 		return nil, &dialError{code: res.Code, target: addr, reason: res.Reason}
 	}
 	blocked := func(res TargetResult) error {
-		return &dialError{code: res.Code, target: t.String(), reason: res.Reason}
+		var cause error
+		if res.Code == TargetGateUnavailable && ctx != nil && ctx.Err() != nil {
+			cause = ctx.Err()
+		}
+		return &dialError{code: res.Code, target: t.String(), reason: res.Reason, err: cause}
 	}
 	c := &targetCheck{i: i, ctx: ctx, scope: scope, tool: toolName, input: input, fresh: true, direct: true}
 	unpinned, res := c.run([]Target{t})
@@ -492,6 +506,9 @@ func (i *Interceptor) resolveTargetUDP4(ctx context.Context, scope TargetScope, 
 			res.Reason = notCovered(unpinned[0], scope)
 		}
 		return nil, blocked(res)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, &dialError{code: TargetGateUnavailable, target: t.String(), reason: err.Error(), err: err}
 	}
 	switch ct := c.checked[0]; ct.cover {
 	case coverDerived:

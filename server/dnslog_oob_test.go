@@ -483,7 +483,7 @@ func TestDNSLogOOBRecordsFactAndWakesPlannerPG(t *testing.T) {
 func TestDNSLogOOBWakesPlannerLoopUnderQuietModePG(t *testing.T) {
 	skipWithoutDSN(t)
 	_, task, e := planningLoopFixture(t)
-	task.PlanQuietMode = true
+	task.updateLifecycle(func(state *taskLifecycleState) { state.PlanQuietMode = true })
 	// Keep an open intent in flight so quietSkipEdge(task) evaluates to true.
 	if _, err := task.Store.AddNode(db.KindIntent, map[string]any{"summary": "in-flight probe"}, 1, "running", "planner", nil); err != nil {
 		t.Fatal(err)
@@ -527,7 +527,7 @@ func TestDNSLogDrainTriggersIfNoOOBPreservesConcurrentOOB(t *testing.T) {
 
 	// Ordinary triggers are drained when no OOB callback is queued.
 	task.NotifyDone(10)
-	if !task.drainTriggersIfNoOOB() {
+	if !task.drainTriggersIfNoOOB(1) {
 		t.Fatal("expected drainTriggersIfNoOOB()=true when only done trigger is pending")
 	}
 	if got := task.drainTriggers(); len(got) != 0 {
@@ -537,7 +537,7 @@ func TestDNSLogDrainTriggersIfNoOOBPreservesConcurrentOOB(t *testing.T) {
 	// Presence of an oob_callback prevents draining and preserves all triggers.
 	task.NotifyDone(11)
 	task.NotifyOOB(12, "OOB DNSLog callback (dns, 1 hit)")
-	if task.drainTriggersIfNoOOB() {
+	if task.drainTriggersIfNoOOB(1) {
 		t.Fatal("expected drainTriggersIfNoOOB()=false when oob_callback is pending")
 	}
 	got := task.drainTriggers()
@@ -560,7 +560,7 @@ func TestDNSLogDrainTriggersIfNoOOBPreservesConcurrentOOB(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			_ = task.drainTriggersIfNoOOB()
+			_ = task.drainTriggersIfNoOOB(0)
 		}()
 		close(start)
 		wg.Wait()

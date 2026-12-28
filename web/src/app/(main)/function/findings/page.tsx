@@ -856,7 +856,7 @@ export default function FindingsPage() {
             value={status}
             onValueChange={(v) => dispatch({ type: "filterChanged", patch: { status: v as "all" | FindingStatus } })}
           >
-            <SelectTrigger size="sm" className="w-32">
+            <SelectTrigger size="sm" className="w-32" aria-label={t("Status")}>
               <SelectValue placeholder={t("Status")} />
             </SelectTrigger>
             <SelectContent>
@@ -875,7 +875,7 @@ export default function FindingsPage() {
               dispatch({ type: "filterChanged", patch: { reportState: v as "all" | FindingReportState } })
             }
           >
-            <SelectTrigger size="sm" className="w-40">
+            <SelectTrigger size="sm" className="w-40" aria-label={t("Report stage")}>
               <SelectValue placeholder={t("Report stage")} />
             </SelectTrigger>
             <SelectContent>
@@ -894,7 +894,7 @@ export default function FindingsPage() {
               dispatch({ type: "filterChanged", patch: { verificationStatus: v as "all" | VerificationStatus } })
             }
           >
-            <SelectTrigger size="sm" className="w-48">
+            <SelectTrigger size="sm" className="w-48" aria-label={t("Verification")}>
               <SelectValue placeholder={t("Verification")} />
             </SelectTrigger>
             <SelectContent>
@@ -908,7 +908,7 @@ export default function FindingsPage() {
           </Select>
 
           <Select value={vulnclass} onValueChange={(v) => dispatch({ type: "filterChanged", patch: { vulnclass: v } })}>
-            <SelectTrigger size="sm" className="w-40">
+            <SelectTrigger size="sm" className="w-40" aria-label={t("Vulnerability type")}>
               <SelectValue placeholder={t("Vulnerability type")} />
             </SelectTrigger>
             <SelectContent>
@@ -925,7 +925,7 @@ export default function FindingsPage() {
           </Select>
 
           <Select value={task} onValueChange={(v) => dispatch({ type: "filterChanged", patch: { task: v } })}>
-            <SelectTrigger size="sm" className="w-48">
+            <SelectTrigger size="sm" className="w-48" aria-label={t("Task")}>
               <SelectValue placeholder={t("Task")} />
             </SelectTrigger>
             <SelectContent>
@@ -960,7 +960,7 @@ export default function FindingsPage() {
             value={sort}
             onValueChange={(v) => dispatch({ type: "filterChanged", patch: { sort: v as "severity" | "time" } })}
           >
-            <SelectTrigger size="sm" className="w-36">
+            <SelectTrigger size="sm" className="w-36" aria-label={t("Sort findings")}>
               <SelectValue />
             </SelectTrigger>
             <SelectContent>

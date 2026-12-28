@@ -53,6 +53,7 @@ const transpile = (file) =>
 const sources = {
   "@/lib/auth": output,
   "@/lib/api-fetch": transpile("../src/lib/api-fetch.ts"),
+  "@/lib/chunked-upload": transpile("../src/lib/chunked-upload.ts"),
   "@/lib/api": transpile("../src/lib/api.ts"),
 };
 
@@ -247,7 +248,7 @@ const callers = {
 for (const [name, call] of Object.entries(callers)) {
   test(`${name}: a 401 clears the session and redirects to /login`, async () => {
     const b = browser(() => ({ status: 401, body: '{"error":"token is invalid or expired"}' }));
-    await assert.rejects(call(b), /^Error: Unauthorized$/);
+    await assert.rejects(call(b), { name: "ApiError", status: 401, message: "Unauthorized" });
     assert.equal(b.requests.length, 1);
     assert.ok(b.requests[0].url.startsWith("/api/"), b.requests[0].url);
     assert.equal(b.requests[0].init.headers.Authorization, "Bearer synthetic-session");
@@ -400,4 +401,13 @@ test("no other source file calls the network directly", () => {
     if (direct(file, readFileSync(new URL(file, src), "utf8"))) offenders.push(file);
   }
   assert.deepEqual(offenders, []);
+});
+
+test("the side menu asks for the number of pending approvals, not for their contents", async () => {
+  const { api, requests } = browser(() => ({ status: 200, body: '{"count":3}' }));
+  assert.equal(await api.interceptPendingCount(), 3);
+  assert.deepEqual(
+    requests.map((r) => r.url),
+    ["/api/intercept/pending/count"],
+  );
 });

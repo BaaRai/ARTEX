@@ -1,5 +1,7 @@
 # Install ARTEX
 
+[English](INSTALL.md) · [Bahasa Indonesia](INSTALL.id.md) · [Deutsch](INSTALL.de.md) · [日本語](INSTALL.ja.md) · [Русский](INSTALL.ru.md)
+
 ARTEX is self-hosted. The supported setup is Docker Compose, which starts ARTEX and PostgreSQL
 together. You need an LLM API key for exploration, but the console starts without one and you can
 add it later in the UI.
@@ -7,7 +9,7 @@ add it later in the UI.
 | Path | Needs | Use it when |
 | --- | --- | --- |
 | One-click script | Docker with Compose v2, or Go 1.26 and Node 22 | You want the script to choose Docker or a local build |
-| Docker Compose | Docker Engine 24+ or Docker Desktop, Compose v2, buildx | You want to see and control every step |
+| Docker Compose | Docker Engine 28+ or Docker Desktop, Compose v2, buildx | You want to see and control every step |
 | Prebuilt binary or source build | Go 1.26, Node 22, an existing PostgreSQL, Linux started as root | You cannot run Docker or want a single binary |
 
 ## Requirements
@@ -18,8 +20,9 @@ add it later in the UI.
   The runner always dials `/var/run/docker.sock` inside its container, and Compose mounts the host
   side from `ARTEX_DOCKER_SOCK`; `install.sh` and `update.sh` resolve a rootless Podman socket
   (`podman info`), validate it, and write it to `.env`. Set `ARTEX_DOCKER_SOCK` yourself for any other
-  engine path. Task networking, cgroup limits and port publishing under rootless Podman are not
-  verified yet (#742), so the scripts still warn rather than claiming full support.
+  engine path. Task networking, cgroup limits, port publishing and workspace ownership under
+  rootless Podman are not verified yet (#799; follow-up to #742), so the scripts still warn rather
+  than claiming full support.
 - PostgreSQL 16 is started by the Compose files. A local binary or a standalone container needs an
   existing database.
 - An Anthropic or OpenAI compatible API key for exploration. It can be set in `.env` or later in
@@ -177,14 +180,29 @@ Windows or 9p mount.
 ### SELinux denies access to `./data`, `./keys` or `./skills`
 
 On Fedora, RHEL, Rocky or Alma with SELinux enforcing, a bind mount needs a label. Layer the opt-in
-overlay, which applies private `:Z` labels so only the ARTEX container can read the keys:
+overlay, which applies private `:Z` labels to `./data` and `./keys` so only the ARTEX container can
+read the keys, and a shared `:z` label to `./skills`, which the sandbox workers read too:
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.selinux.yml up -d
 ```
 
-Do not add `:z` to the base file: a shared label lets other containers on the host read the
-encryption keys.
+Do not add `:z` to `./data` or `./keys`: a shared label lets other containers on the host read the
+encryption keys. Keep secrets out of `./skills` for the same reason. The shared label also lets
+processes in other containers write `./skills` where its file permissions allow.
+
+A file in `./skills` can still end up with a label the sandbox workers cannot read. A skill created
+in the panel (a new skill, or a new file in one) may get the panel container's private label, and a
+file moved into `./skills` on the host keeps the label it had before (`mv` and `cp -a` keep it,
+and so does copying over an existing file; only a new file created or copied there gets the shared
+label). Restarting a container does not reliably fix this: Podman skips relabeling a volume it has
+already relabeled. Relabel the tree on the host (`-H` follows `./skills` if it is a symlink), then
+check that the files show `container_file_t:s0`:
+
+```bash
+sudo chcon -R -H -t container_file_t -l s0 ./skills
+ls -RZ ./skills/
+```
 
 ### `docker buildx version` fails
 
@@ -250,8 +268,8 @@ does not reset an existing password.
 
 ### The GHCR image cannot be pulled
 
-`ghcr.io/baarai/artex:0.7.1` pulls without GHCR credentials. A `denied` error means the tag is
-misspelled or predates the first publish: set `ARTEX_IMAGE_TAG` to a published tag (`0.7.1` or
+`ghcr.io/baarai/artex:0.7.2` pulls without GHCR credentials. A `denied` error means the tag is
+misspelled or predates the first publish: set `ARTEX_IMAGE_TAG` to a published tag (`0.7.2` or
 `latest`), or use the checkout build in [Option 2](#option-2-docker-compose-manual).
 
 ## Update and back up

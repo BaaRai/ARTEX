@@ -26,6 +26,7 @@ const (
 	scopeSentryMCPName = "ScopeSentry"
 	syncMaxPerType     = 5000 // per-target per-type ingestion guard cap
 	syncDefaultPage    = 100
+	maxScopeWarnings   = 20 // rejected project targets listed per project; the rest are counted
 )
 
 // findMCPByName returns the best matching MCP server row for name (case-insensitive),
@@ -196,28 +197,8 @@ func (s *Server) syncSSDatasource(w http.ResponseWriter, r *http.Request) {
 // ---------- GET /api/sync/scopesentry/projects ----------
 
 func (s *Server) syncSSProjects(w http.ResponseWriter, r *http.Request) {
-	if s.pg(w) == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
-	defer cancel()
-	cl, err := s.scopeSentryClient(ctx)
-	if err != nil {
-		writeErr(w, 502, err.Error())
-		return
-	}
-	defer cl.Close()
-
-	args := map[string]any{
-		"pageIndex": queryInt(r, "page", 1),
-		"pageSize":  queryInt(r, "size", 50),
-	}
-	if q := r.URL.Query().Get("search"); q != "" {
-		args["search"] = q
-	}
-	text, err := cl.Call(ctx, "list_projects_data", args)
-	if err != nil {
-		writeErr(w, 502, "list_projects_data failed: "+err.Error())
+	text, ok := s.scopeSentryListCall(w, r, "list_projects_data")
+	if !ok {
 		return
 	}
 	// {result:{All:[{id,name,logo,AssetCount,tag}], <tag>:[...]}, tag:{...}}
@@ -239,28 +220,8 @@ func (s *Server) syncSSProjects(w http.ResponseWriter, r *http.Request) {
 // ---------- GET /api/sync/scopesentry/tasks ----------
 
 func (s *Server) syncSSTasks(w http.ResponseWriter, r *http.Request) {
-	if s.pg(w) == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
-	defer cancel()
-	cl, err := s.scopeSentryClient(ctx)
-	if err != nil {
-		writeErr(w, 502, err.Error())
-		return
-	}
-	defer cl.Close()
-
-	args := map[string]any{
-		"pageIndex": queryInt(r, "page", 1),
-		"pageSize":  queryInt(r, "size", 50),
-	}
-	if q := r.URL.Query().Get("search"); q != "" {
-		args["search"] = q
-	}
-	text, err := cl.Call(ctx, "list_tasks", args)
-	if err != nil {
-		writeErr(w, 502, "list_tasks failed: "+err.Error())
+	text, ok := s.scopeSentryListCall(w, r, "list_tasks")
+	if !ok {
 		return
 	}
 	var env struct {
@@ -351,7 +312,21 @@ func (s *Server) syncSSRun(w http.ResponseWriter, r *http.Request) {
 						if len(roots) > 0 {
 							// Imported from ScopeSentry, not entered by the operator:
 							// attributes assets but grants no sandbox egress.
-							cs.AddScope(cid, roots, "scopesentry:"+name, false)
+							inputs := make([]db.ScopeInput, len(roots))
+							for i, root := range roots {
+								inputs[i].Value = root
+							}
+							_, _, _, rejected, serr := cs.AddScopeInputsChecked(cid, inputs, "scopesentry:"+name, false)
+							if serr != nil {
+								errs = append(errs, fmt.Sprintf("project %s: no target was added to the company scope: %v", name, serr))
+							}
+							for i, reason := range rejected {
+								if i == maxScopeWarnings {
+									warnings = append(warnings, fmt.Sprintf("project %s: %d more targets rejected from the company scope", name, len(rejected)-i))
+									break
+								}
+								warnings = append(warnings, fmt.Sprintf("project %s: target rejected from the company scope: %s", name, reason))
+							}
 						}
 					}
 				}
@@ -368,8 +343,9 @@ func (s *Server) syncSSRun(w http.ResponseWriter, r *http.Request) {
 			}
 			items, truncated, ferr := s.ssPageAll(ctx, cl, ssType, filter, pageSize)
 			if ferr != nil {
-				errs = append(errs, fmt.Sprintf("%s(%s) fetch failed: %v", at, target, ferr))
-				continue
+				// The pages before the failed one are complete: store them, so a
+				// large project does not have to arrive in one piece.
+				errs = append(errs, fmt.Sprintf("%s(%s) fetch failed after %d entries: %v", at, target, len(items), ferr))
 			}
 			if truncated {
 				warnings = append(warnings, fmt.Sprintf("%s(%s) hit the %d-entry cap, truncated", at, target, syncMaxPerType))
@@ -420,7 +396,8 @@ func (s *Server) ssProjectMeta(ctx context.Context, cl *mcphttp.Client, projectI
 
 // ssPageAll pages through list_assets for one asset_type + filter until a short/empty
 // page or the protection cap. The {list:[...]} envelope has no total, so we stop when
-// a page returns fewer than pageSize items.
+// a page returns fewer than pageSize items. When a page fails, items still holds the
+// ones from the pages before it.
 func (s *Server) ssPageAll(ctx context.Context, cl *mcphttp.Client, ssType string, filter map[string]any, pageSize int) (items []json.RawMessage, truncated bool, err error) {
 	for page := 1; ; page++ {
 		args := map[string]any{"asset_type": ssType, "pageIndex": page, "pageSize": pageSize}
@@ -544,4 +521,32 @@ func queryInt(r *http.Request, key string, def int) int {
 		}
 	}
 	return def
+}
+
+func (s *Server) scopeSentryListCall(w http.ResponseWriter, r *http.Request, tool string) (string, bool) {
+	if s.pg(w) == nil {
+		return "", false
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	defer cancel()
+	cl, err := s.scopeSentryClient(ctx)
+	if err != nil {
+		writeErr(w, 502, err.Error())
+		return "", false
+	}
+	defer cl.Close()
+
+	args := map[string]any{
+		"pageIndex": queryInt(r, "page", 1),
+		"pageSize":  queryInt(r, "size", 50),
+	}
+	if q := r.URL.Query().Get("search"); q != "" {
+		args["search"] = q
+	}
+	text, err := cl.Call(ctx, tool, args)
+	if err != nil {
+		writeErr(w, 502, tool+" failed: "+err.Error())
+		return "", false
+	}
+	return text, true
 }

@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
@@ -29,6 +30,9 @@ const (
 	// degrades with a warning where the kernel or runtime cannot enforce it),
 	// "required" (fails such an exec closed) or "off". See docs/SANDBOX.md.
 	EnvLandlockMode = "ARTEX_LANDLOCK"
+	// EnvAllowUnisolatedPodmanBridge explicitly opts in to creating or reusing
+	// Podman task bridges without Docker Engine 28+ isolated gateway options.
+	EnvAllowUnisolatedPodmanBridge = "ARTEX_ALLOW_UNISOLATED_PODMAN_BRIDGE"
 
 	// Docker worker memory limits, in MiB.
 	EnvWorkerMemoryMiB     = "ARTEX_WORKER_MEMORY_MIB"
@@ -72,6 +76,10 @@ const (
 	// CaptureMarkerUser is the Proxy-Authorization user the egress proxy sends
 	// to the recording proxy; the password is "<direct leg port>:<token>[:<task id>[:<call token>]]".
 	CaptureMarkerUser = "artex-capture"
+	// HostOverrideUser is the Proxy-Authorization user the recording proxy sends
+	// to the direct leg with a plain-HTTP request whose Host is not the host of
+	// its URL (traffic.HostOverrideUser). The password is that Host.
+	HostOverrideUser = "artex-host"
 	// CallTokenUser is the Proxy-Authorization user injected into per-exec
 	// worker HTTP(S)_PROXY URLs so the egress proxy can forward a per-Bash-call
 	// attribution token to the recording proxy.
@@ -114,6 +122,10 @@ const (
 	WorkerUID = 10001
 	WorkerGID = 10001
 
+	// WorkerSkillsDir is the panel image's default skill dir, the path the
+	// Skill tool names to the agent.
+	WorkerSkillsDir = "/app/skills"
+
 	// WorkerPycachePrefix is prebuilt by Dockerfile.worker on the read-only rootfs.
 	WorkerPycachePrefix = "/usr/local/lib/artex-pycache"
 
@@ -142,6 +154,13 @@ var (
 	// context error too, through errors.Is(err, context.DeadlineExceeded) or
 	// context.Canceled.
 	ErrRunnerCanceled = errors.New("sandbox runner request canceled")
+	// ErrWorkerReplaced marks a command that ended because the worker container
+	// of its task was removed under it: another command of the task timed out or
+	// was canceled, and that removes the worker with everything running in it.
+	// The runner is healthy and the next command gets a new worker, so
+	// IsUnavailable is false for it: the caller sees a failed command, and the
+	// task is not paused as for a runner outage.
+	ErrWorkerReplaced = errors.New("sandbox worker was replaced while the command ran")
 	// ErrWorkerPolicy marks a worker command that cannot start under the
 	// configured policy (required mode on a host that cannot enforce it). The
 	// Docker backend reports the same situation as an ordinary exit-126 result,
@@ -239,6 +258,11 @@ type ExecResponse struct {
 	// ProxyHosts are the name and address the task's egress proxy answers on
 	// inside the task network: platform infrastructure, never a target.
 	ProxyHosts []string `json:"proxy_hosts,omitempty"`
+	// ProxyRevision orders ProxyHosts across responses: the proxy's start time
+	// in Unix nanoseconds (Docker container start, Kubernetes Service creation),
+	// which grows whenever its address can change. 0 (an older runner) means
+	// unknown.
+	ProxyRevision int64 `json:"proxy_revision,omitempty"`
 }
 
 // KillResponse is the response body for POST /v1/tasks/{id}/kill.
@@ -256,6 +280,28 @@ type DeleteResponse struct {
 	Deleted bool `json:"deleted"`
 }
 
+// A worker keeps its opaque identity when a new runner adopts it. An entry
+// with only residual resources still needs a unique conditional delete token,
+// but it cannot prove that a replacement worker exists.
+func workerGeneration(backend, id string) string {
+	if id == "" {
+		return rand.Text()
+	}
+	return "worker-" + sha256Hex(backend + ":" + id)[:32]
+}
+
+// IsWorkerGeneration reports whether the inventory identifies a concrete worker.
+func IsWorkerGeneration(generation string) bool {
+	return strings.HasPrefix(generation, "worker-")
+}
+
+// An older runner omits inventory_status. A healthy ping alone cannot
+// confirm that all resources from a previous process have been recovered.
+const (
+	InventoryComplete   = "complete"
+	InventoryIncomplete = "incomplete"
+)
+
 // HealthResponse is the response body for GET /v1/health.
 type HealthResponse struct {
 	// Configured mode only. An empty value means the backend did not report it.
@@ -265,13 +311,28 @@ type HealthResponse struct {
 	Docker  bool     `json:"docker"`
 	Workers int      `json:"workers"`
 	TaskIDs []string `json:"task_ids,omitempty"`
-	Version string   `json:"version"`
+	// Opaque identities for conditional idle cleanup.
+	TaskGenerations map[string]string `json:"task_generations,omitempty"`
+	InventoryStatus string            `json:"inventory_status,omitempty"`
+	Version         string            `json:"version"`
 	// LandlockABI is the ABI visible to this runner. A worker may run on
 	// a different node or under a different runtime.
 	LandlockABI int `json:"landlock_abi"`
 	// LandlockPaths lists base grants including inherited policy rights.
 	// Neither this table nor the ABI probe confirms per-worker enforcement.
 	LandlockPaths []PolicyPath `json:"landlock_paths,omitempty"`
+	// EgressUpstreamProxyConfigured reports whether ARTEX_EGRESS_UPSTREAM_PROXY
+	// is configured on the runner without exposing the proxy URL or credentials.
+	EgressUpstreamProxyConfigured bool `json:"egress_upstream_proxy_configured,omitempty"`
+	// NeverCIDRs reports infrastructure hard-deny CIDRs known to this runner
+	// (common hard-deny list plus backend cluster/bridge subnets and gateways)
+	// so panel-side egress policies can enforce the same floor.
+	NeverCIDRs []string `json:"never_cidrs,omitempty"`
+	// NeverCIDRsUnavailable reports that this runner failed to discover
+	// infrastructure hard-deny CIDRs (for example, Docker network listing
+	// errored or timed out), distinguishing discovery failure from a
+	// successful empty NeverCIDRs list.
+	NeverCIDRsUnavailable bool `json:"never_cidrs_unavailable,omitempty"`
 }
 
 // PolicyPath is one row of the admin-visible filesystem manifest.

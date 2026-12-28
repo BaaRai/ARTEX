@@ -738,7 +738,7 @@ func RecordGateConstantFact(ts *db.ExplorationStore, originIntentID int64, rec G
 	if ts == nil {
 		return 0, nil
 	}
-	nodes, err := ts.ListByKind(db.KindFact, 500)
+	nodes, err := ts.FactsBySubtype(db.FactSubtypeGateConstant)
 	if err == nil {
 		for _, n := range nodes {
 			if p, ok := isGateConstantNode(n); ok && p.Host == rec.Host && p.Path == rec.Path && p.Status == rec.Status && p.BodyHash == rec.BodyHash {
@@ -766,12 +766,13 @@ func RecordGateConstantFact(ts *db.ExplorationStore, originIntentID int64, rec G
 		"confidence":   "observed",
 		"evidence":     evidence,
 	}
-	factID, err := ts.AddNode(db.KindFact, payload, 0, "confirmed", "system", nil)
+	var links []db.NodeLink
+	if originIntentID > 0 {
+		links = append(links, db.NodeLink{From: originIntentID, Rel: db.RelYields})
+	}
+	factID, err := ts.AddNodeWithLinks(db.KindFact, payload, 0, "confirmed", "system", nil, links...)
 	if err != nil {
 		return 0, err
-	}
-	if originIntentID > 0 {
-		_ = ts.Link(originIntentID, db.RelYields, factID)
 	}
 	closeHypothesesForGateConstant(ts, factID, rec)
 	return factID, nil
@@ -788,7 +789,7 @@ func closeHypothesesForGateConstant(ts *db.ExplorationStore, factID int64, rec G
 	if ts == nil || factID <= 0 {
 		return
 	}
-	nodes, err := ts.ListByKind(db.KindFact, 500)
+	nodes, err := ts.FactsBySubtype(db.FactSubtypeHypothesis)
 	if err != nil {
 		return
 	}
@@ -865,7 +866,7 @@ func (t *ToolSet) checkGateConstantIntent(it intentItem) (shadowWarn string, err
 	if t.ts == nil {
 		return "", nil
 	}
-	nodes, listErr := t.ts.ListByKind(db.KindFact, 500)
+	nodes, listErr := t.ts.FactsBySubtype(db.FactSubtypeGateConstant)
 	if listErr != nil || len(nodes) == 0 {
 		return "", nil
 	}
@@ -900,7 +901,7 @@ func (t *ToolSet) gateConstantOverview() []map[string]any {
 	if t.ts == nil {
 		return nil
 	}
-	nodes, err := t.ts.ListByKind(db.KindFact, 500)
+	nodes, err := t.ts.FactsBySubtype(db.FactSubtypeGateConstant)
 	if err != nil {
 		return nil
 	}
