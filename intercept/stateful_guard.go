@@ -1540,7 +1540,11 @@ func readingMutatesHTTP(r wrappedCommand, shallow string, stmt *syntax.Stmt, dep
 		payload, ok = extractEvalPayload(r.prog, r.rest)
 	}
 	if ok {
-		if _, mutating, _, parsed, _, _ := classifyShellCommand(payload, depth+1); parsed {
+		payloadDepth := depth + 1
+		if r.runnerShell {
+			payloadDepth = depth
+		}
+		if _, mutating, _, parsed, _, _ := classifyShellCommand(payload, payloadDepth); parsed {
 			return mutating
 		}
 		return textMatchesMutatingHTTP(payload)
@@ -1912,6 +1916,13 @@ func extractShellCommandText(toolName string, input json.RawMessage, renderedTex
 type wrappedCommand struct {
 	prog           string
 	rest, wrappers []callWord
+	// runnerShell reports that prog is the sh a runner reading supplied
+	// for its command text, not a shell the source wrote. Its payload
+	// is part of the same statement, so classifying it spends no
+	// nesting depth: a watch at the depth boundary still reads as the
+	// command it runs, where the synthetic sh spent the last level
+	// and the payload was left unclassified.
+	runnerShell bool
 }
 
 // unwrapReadings returns every command the words may run. There is more than one
@@ -1936,7 +1947,10 @@ func unwrapReadings(words []callWord) (readings []wrappedCommand, incomplete boo
 // the other readings start from. truncated reports that more were left out.
 func unwrapWrapperWords(words []callWord) (cmd wrappedCommand, others [][]callWord, truncated bool) {
 	all := words
-	defer func() { cmd.wrappers = all[:len(all)-len(words)] }()
+	defer func() {
+		cmd.wrappers = all[:len(all)-len(words)]
+		cmd.runnerShell = len(words) > 0 && words[0].runnerShell
+	}()
 	for len(words) > 0 {
 		if !words[0].Literal {
 			if words[0].word != nil && len(words[0].word.Parts) == 1 {
@@ -2015,9 +2029,9 @@ func unwrapWrapperWords(words []callWord) (cmd wrappedCommand, others [][]callWo
 func runnerCommandReadings(prog string, rest []callWord) (next [][]callWord, truncated, ok bool) {
 	switch prog {
 	case "su", "runuser", "script":
-		if payload, found, hasUser := runnerCommandPayload(prog, rest); found {
-			return [][]callWord{shellCommandWords(payload)}, false, true
-		} else if prog == "runuser" && hasUser {
+		if payload, shellArgs, found, hasUser, blocked := runnerCommandPayload(prog, rest); found {
+			return [][]callWord{shellCommandWords(payload, shellArgs...)}, false, true
+		} else if prog == "runuser" && hasUser && !blocked {
 			candidates, more := stripOneWrapperCandidates(prog, rest)
 			candidates = slices.DeleteFunc(candidates, func(c []callWord) bool { return len(c) == 0 })
 			if len(candidates) > 0 {
@@ -2049,55 +2063,93 @@ func runnerCommandReadings(prog string, rest []callWord) (next [][]callWord, tru
 }
 
 // shellCommandWords is the word slice for sh -c payload, the shape
-// extractShellDashCParts reads.
-func shellCommandWords(payload string) []callWord {
-	return []callWord{
-		{Value: "sh", Literal: true},
+// extractShellDashCParts reads. Args are the positional arguments the
+// runner passes to the shell after the payload, kept alongside it so a
+// target the payload reads as $1 is collected like a direct sh -c one.
+func shellCommandWords(payload string, args ...callWord) []callWord {
+	words := []callWord{
+		{Value: "sh", Literal: true, runnerShell: true},
 		{Value: "-c", Literal: true},
 		{Value: payload, Literal: true},
 	}
+	return append(words, args...)
 }
 
-// runnerCommandPayload finds the -c or --command command line of a su,
-// runuser or script invocation. The option may follow the user name, and su
-// passes the words after it to the shell, so every word is scanned and the
-// first command line wins. A value-taking option consumes its value, so a
-// shell or timing file named like the flag is not read as one. hasUser
-// reports a runuser user option, which is what lets runuser run a command
-// directly instead.
-func runnerCommandPayload(prog string, args []callWord) (payload string, found, hasUser bool) {
+// runnerCommandPayload finds the effective -c or --command command line
+// of a su, runuser or script invocation, with the positional arguments
+// the shell receives after it. The option may follow the user name, and
+// a repeated command option replaces the earlier one, so every word is
+// scanned and the last command line wins, in separated, attached and
+// long forms alike. A value-taking option consumes its value, so a
+// shell or timing file named like the flag is not read as one. The
+// positional words are the user name and then the shell arguments, in
+// order wherever the options sit among them; script's positional word
+// is its typescript file, not a shell argument. A -- ends the runner
+// options: runuser then runs the rest directly and script reads it as
+// the typescript, while su still passes the words after the user name
+// to the shell, where a leading -c is the shell command. hasUser
+// reports a runuser user option, which is what lets runuser run a
+// command directly instead. blocked reports a command option whose
+// effective payload is built at run time or missing, so the caller
+// does not fall back to reading the invocation as a direct command.
+func runnerCommandPayload(prog string, args []callWord) (payload string, shellArgs []callWord, found, hasUser, blocked bool) {
 	spec := wrapperSpecs[prog]
+	var positionals []callWord
+	commandSeen := false
+	setPayload := func(word *callWord) {
+		commandSeen = true
+		if word != nil && word.Literal {
+			payload, found, blocked = word.Value, true, false
+		} else {
+			payload, found, blocked = "", false, true
+		}
+	}
+scan:
 	for i := 0; i < len(args); i++ {
 		if !args[i].Literal {
+			positionals = append(positionals, args[i])
 			continue
 		}
 		tok := args[i].Value
 		switch {
-		case tok == "--command" || tok == "--session-command":
-			if i+1 < len(args) && args[i+1].Literal {
-				return args[i+1].Value, true, hasUser
+		case tok == "--":
+			if prog == "su" {
+				positionals = append(positionals, args[i+1:]...)
 			}
-			return "", false, hasUser
-		case strings.HasPrefix(tok, "--command=") || strings.HasPrefix(tok, "--session-command="):
-			_, val, _ := strings.Cut(tok, "=")
-			return val, true, hasUser
+			break scan
+		case tok == "-":
+			// A login shell flag, not the user name.
 		case strings.HasPrefix(tok, "--"):
-			name, _, hasVal := strings.Cut(tok[2:], "=")
-			hasUser = hasUser || name == "user"
-			if !hasVal && spec.longArg[name] {
-				i++
+			name, val, hasVal := strings.Cut(tok[2:], "=")
+			switch {
+			case name == "command" || name == "session-command":
+				if hasVal {
+					setPayload(&callWord{Value: val, Literal: true})
+				} else if i+1 < len(args) {
+					i++
+					setPayload(&args[i])
+				} else {
+					setPayload(nil)
+				}
+			default:
+				hasUser = hasUser || name == "user"
+				if !hasVal && spec.longArg[name] {
+					i++
+				}
 			}
-		case strings.HasPrefix(tok, "-") && tok != "-":
+		case strings.HasPrefix(tok, "-"):
 			for j := 1; j < len(tok); j++ {
 				ch := tok[j]
 				if ch == 'c' {
 					if j+1 < len(tok) {
-						return tok[j+1:], true, hasUser
+						setPayload(&callWord{Value: tok[j+1:], Literal: true})
+					} else if i+1 < len(args) {
+						i++
+						setPayload(&args[i])
+					} else {
+						setPayload(nil)
 					}
-					if i+1 < len(args) && args[i+1].Literal {
-						return args[i+1].Value, true, hasUser
-					}
-					return "", false, hasUser
+					break
 				}
 				if strings.IndexByte(spec.shortArg, ch) >= 0 {
 					hasUser = hasUser || ch == 'u'
@@ -2107,9 +2159,38 @@ func runnerCommandPayload(prog string, args []callWord) (payload string, found, 
 					break
 				}
 			}
+		default:
+			positionals = append(positionals, args[i])
 		}
 	}
-	return "", false, hasUser
+	if prog == "su" && !commandSeen && len(positionals) >= 2 &&
+		positionals[1].Literal && positionals[1].Value == "-c" {
+		// The -c reached the shell itself, past a --: su -- root -c
+		// command. The words after the payload are its arguments.
+		if len(positionals) >= 3 {
+			setPayload(&positionals[2])
+			shellArgs = positionals[3:]
+		} else {
+			setPayload(nil)
+		}
+		return payload, shellArgs, found, hasUser, blocked
+	}
+	if !found {
+		return "", nil, false, hasUser, blocked
+	}
+	switch prog {
+	case "runuser":
+		if hasUser {
+			shellArgs = positionals
+		} else if len(positionals) > 0 {
+			shellArgs = positionals[1:]
+		}
+	case "su":
+		if len(positionals) > 0 {
+			shellArgs = positionals[1:]
+		}
+	}
+	return payload, shellArgs, true, hasUser, false
 }
 
 // sgCommandPayload finds the command line of an sg invocation: sg [-] group
@@ -3093,7 +3174,15 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 		}
 
 		if payload, payloadIdx, hasPayload := extractShellDashCParts(prog, rest); hasPayload {
-			subHosts, subMut, subSkipped, subOK, subSkippedOnly, subOther := classifyShellCommand(payload, depth+1)
+			// A runner reading supplies this sh for its command
+			// text, so the payload is part of this statement and
+			// spends no nesting depth. A shell the source wrote
+			// spends one level, as before.
+			payloadDepth := depth + 1
+			if readings[0].runnerShell {
+				payloadDepth = depth
+			}
+			subHosts, subMut, subSkipped, subOK, subSkippedOnly, subOther := classifyShellCommand(payload, payloadDepth)
 			if subOK {
 				if subMut {
 					mutating = true

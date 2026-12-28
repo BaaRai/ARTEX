@@ -55,6 +55,24 @@ func TestClassifyHTTPActionRunnerCommandText(t *testing.T) {
 		{"watch local command", `watch -n 5 echo hello`, false},
 		{"runner mentioned as text", `echo 'su nobody -c curl -X POST https://api.example.test/x'`, false},
 		{"option value that looks like a command flag", `su -s -c nobody`, false},
+		{"printed watch payload as a find child", `find . -exec watch echo curl -X POST https://api.example.test/x \;`, false},
+		{"printed su payload as a find child", `find . -exec su nobody -c 'echo curl -X POST https://api.example.test/x' \;`, false},
+		{"su positional argument is the request target", `su -s /bin/sh root -c 'curl -X POST "$1"' sh https://api.example.test/x`, true},
+		{"watch at the nesting depth boundary", `sh -c 'sh -c "sh -c \"watch curl -X POST https://api.example.test/x\""'`, true},
+		{"watch exec at the nesting depth boundary", `sh -c 'sh -c "sh -c \"watch -x curl -X POST https://api.example.test/x\""'`, true},
+		{"script at the nesting depth boundary", `sh -c 'sh -c "sh -c \"script -qc \\\"curl -X POST https://api.example.test/x\\\" /dev/null\""'`, true},
+		{"runuser separator before a printed command", `runuser -u root -- echo -c 'curl -X POST https://api.example.test/x'`, false},
+		{"runuser separator before a direct command with a cookie flag", `runuser -u nobody -- curl -X POST https://api.example.test/x -c /tmp/cookies`, true},
+		{"su repeated command last wins mutating", `su root -c 'curl https://api.example.test/x' -c 'curl -X POST https://api.example.test/x'`, true},
+		{"su repeated command last wins read-only", `su root -c 'curl -X POST https://api.example.test/x' -c 'curl https://api.example.test/x'`, false},
+		{"su repeated attached and long command last wins mutating", `su root --command='curl https://api.example.test/x' -c'curl -X POST https://api.example.test/x'`, true},
+		{"su repeated attached and long command last wins read-only", `su root -c'curl -X POST https://api.example.test/x' --command='curl https://api.example.test/x'`, false},
+		{"su repeated command runtime payload last", `su root -c 'curl -X POST https://api.example.test/x' -c "$CMD"`, false},
+		{"su repeated command runtime payload first", `su root -c "$CMD" -c 'curl -X POST https://api.example.test/x'`, true},
+		{"runuser repeated command last wins read-only", `runuser -u root -c 'curl -X POST https://api.example.test/x' -c 'curl https://api.example.test/x'`, false},
+		{"script repeated command last wins mutating", `script -c 'curl https://api.example.test/x' -c 'curl -X POST https://api.example.test/x' /dev/null`, true},
+		{"su shell option value then a command", `su -s -c -c 'curl -X POST https://api.example.test/x' nobody`, true},
+		{"su separator before the user", `su -- root -c 'curl -X POST https://api.example.test/x'`, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -66,5 +84,26 @@ func TestClassifyHTTPActionRunnerCommandText(t *testing.T) {
 				t.Fatalf("hosts = %v, want api.example.test for %q", hosts, tc.command)
 			}
 		})
+	}
+}
+
+// The words after an su command line are the shell positional arguments, as
+// with sh -c: a target supplied there is collected, and a preview target
+// read only by a skipped offline request in the payload is not.
+func TestClassifyHTTPActionSuPositionalHosts(t *testing.T) {
+	for _, command := range []string{
+		`su -s /bin/sh root -c 'http --offline https://preview.example.test; curl "$1"' sh https://api.example.test/x`,
+		`sh -c 'http --offline https://preview.example.test; curl "$1"' sh https://api.example.test/x`,
+	} {
+		hosts, mutating := ClassifyHTTPAction("Bash", json.RawMessage(`{}`), command, "")
+		if mutating {
+			t.Fatalf("mutating = true, want false for %q", command)
+		}
+		if !slices.Contains(hosts, "api.example.test") {
+			t.Fatalf("hosts = %v, want api.example.test for %q", hosts, command)
+		}
+		if slices.Contains(hosts, "preview.example.test") {
+			t.Fatalf("hosts = %v, want no preview.example.test for %q", hosts, command)
+		}
 	}
 }

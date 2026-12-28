@@ -455,8 +455,32 @@ func childProgramMutatesHTTP(prog string, rest, words []callWord) bool {
 			payloads = append(payloads, payload)
 		}
 		for _, payload := range payloads {
-			if _, mut, _, ok, _, _ := classifyShellCommand(payload, 1); ok && mut {
-				return true
+			if _, mut, _, ok, _, _ := classifyShellCommand(payload, 1); ok {
+				if mut {
+					return true
+				}
+				// The parse is the verdict: a payload that
+				// only prints a request, echo curl -X POST
+				// and the like, sends nothing, and the text
+				// patterns must not override it. The one
+				// shape the parse cannot read is a payload
+				// that is a single quoted word, which is
+				// how a quoted command arrives here after
+				// the word splitter: 'curl -X POST ...'
+				// parses as one command name with spaces.
+				// Read the quoted text as the command line
+				// the runner runs, so a quoted POST still
+				// counts and a quoted echo still does not.
+				if inner, quoted := unquotedCommandText(payload); quoted {
+					if _, mut, _, ok, _, _ := classifyShellCommand(inner, 1); ok {
+						if mut {
+							return true
+						}
+					} else if textMatchesMutatingHTTP(inner) {
+						return true
+					}
+				}
+				continue
 			}
 			if textMatchesMutatingHTTP(payload) {
 				return true
@@ -476,6 +500,38 @@ func childProgramMutatesHTTP(prog string, rest, words []callWord) bool {
 		return mut
 	}
 	return textMatchesMutatingHTTP(child)
+}
+
+// unquotedCommandText returns a payload that starts with a quoted word
+// read as a command line: the quoted text, then whatever follows it,
+// which is how a referenced positional argument arrives after the
+// closing quote. It is false when the payload does not start with a
+// closed quoted word.
+func unquotedCommandText(payload string) (string, bool) {
+	trimmed := strings.TrimSpace(payload)
+	if len(trimmed) < 2 {
+		return "", false
+	}
+	quote := trimmed[0]
+	if quote != '\'' && quote != '"' {
+		return "", false
+	}
+	for i := 1; i < len(trimmed); i++ {
+		if trimmed[i] != quote {
+			continue
+		}
+		if quote == '"' {
+			esc := 0
+			for k := i - 1; k >= 0 && trimmed[k] == '\\'; k-- {
+				esc++
+			}
+			if esc%2 == 1 {
+				continue
+			}
+		}
+		return trimmed[1:i] + trimmed[i+1:], true
+	}
+	return "", false
 }
 
 // interpreterPayloads returns the inline program text an interpreter child
