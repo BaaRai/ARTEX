@@ -262,10 +262,13 @@ func TestReleaseTaskFreesItsProbes(t *testing.T) {
 	none.ReleaseTask("101") // the listener is off
 }
 
-// fillStore allocates probes for as many tasks as it takes to reach maxProbes,
-// and returns them in order of allocation.
-func fillStore(t *testing.T, st *Store) []Probe {
-	t.Helper()
+// A full store refuses a new probe and never drops one of another task, which may
+// still be waiting for its callback. Releasing a task makes room again.
+func TestFullStoreKeepsProbesOfOtherTasks(t *testing.T) {
+	st, err := NewStoreWithSecret("https://cb.example.test", []byte("test-secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	var probes []Probe
 	for i := range maxProbes {
 		p, err := st.Allocate(strconv.Itoa(1+i/maxTaskProbes), 1, "ssrf")
@@ -274,48 +277,21 @@ func fillStore(t *testing.T, st *Store) []Probe {
 		}
 		probes = append(probes, p)
 	}
-	return probes
-}
-
-// Finished tasks keep their probes until they are deleted. When they fill the
-// store, a new probe takes the place of the oldest one that nothing called back,
-// and never of one with a callback: that is the evidence for a finding.
-func TestAllocateReplacesOldestUnansweredProbeWhenFull(t *testing.T) {
-	st, err := NewStoreWithSecret("https://cb.example.test", []byte("test-secret"))
-	if err != nil {
-		t.Fatal(err)
+	if _, err := st.Allocate("900", 1, "ssrf"); err == nil {
+		t.Fatal("a full store accepted a probe")
 	}
-	probes := fillStore(t, st)
-	if _, ok := st.RecordCallback(probes[0].Token, "GET", "/", "203.0.113.5:1"); !ok {
-		t.Fatal("callback refused")
-	}
-	p, err := st.Allocate("900", 1, "ssrf")
-	if err != nil {
-		t.Fatalf("a full store refused a new task: %v", err)
-	}
-	if !st.ValidToken(p.Token) || !st.ValidToken(probes[0].Token) || st.ValidToken(probes[1].Token) || !st.ValidToken(probes[2].Token) {
-		t.Fatal("want the second probe replaced: it is the oldest one without a callback")
-	}
-	if len(st.probes) != maxProbes || len(st.byTask["1"]) != maxTaskProbes-1 {
-		t.Fatalf("store holds %d probes and %d for task 1, want %d and %d", len(st.probes), len(st.byTask["1"]), maxProbes, maxTaskProbes-1)
-	}
-	// The limit of one task is unchanged: it does not push out its own probes.
-	if _, err := st.Allocate("2", 1, "ssrf"); err == nil {
-		t.Fatal("a task went over its own limit")
-	}
-}
-
-func TestAllocateRefusesWhenEveryProbeWasAnswered(t *testing.T) {
-	st, err := NewStoreWithSecret("https://cb.example.test", []byte("test-secret"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, p := range fillStore(t, st) {
-		if _, ok := st.RecordCallback(p.Token, "GET", "/", "203.0.113.5:1"); !ok {
-			t.Fatal("callback refused")
+	for i, p := range probes {
+		if !st.ValidToken(p.Token) {
+			t.Fatalf("probe %d of task %s was dropped", i, p.TaskID)
 		}
 	}
-	if _, err := st.Allocate("900", 1, "ssrf"); err == nil {
-		t.Fatal("a probe with a callback was replaced")
+	st.ReleaseTask("1")
+	if _, err := st.Allocate("900", 1, "ssrf"); err != nil {
+		t.Fatalf("no room after a task was released: %v", err)
+	}
+	for _, p := range probes[maxTaskProbes:] {
+		if !st.ValidToken(p.Token) {
+			t.Fatalf("releasing task 1 dropped a probe of task %s", p.TaskID)
+		}
 	}
 }

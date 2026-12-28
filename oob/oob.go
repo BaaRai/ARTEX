@@ -155,7 +155,6 @@ type OriginSignal struct {
 
 type probeState struct {
 	probe        Probe
-	order        uint64 // allocation order, taken from Store.seq
 	interactions []Interaction
 }
 
@@ -252,8 +251,7 @@ func validTaskID(taskID string) bool {
 }
 
 // Allocate creates a bounded opaque callback token bound to (task_id,
-// intent_id, label) and returns its public callback URL. When the store is full,
-// the new probe replaces the oldest one that received no callback.
+// intent_id, label) and returns its public callback URL.
 func (s *Store) Allocate(taskID string, intentID int64, label string) (Probe, error) {
 	if s == nil {
 		return Probe{}, errors.New("oob store is not configured")
@@ -268,22 +266,19 @@ func (s *Store) Allocate(taskID string, intentID int64, label string) (Probe, er
 	label = cleanLabel(label)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.byTask[taskID]) >= maxTaskProbes {
-		return Probe{}, errors.New("oob probe allocation limit reached")
-	}
-	if len(s.probes) >= maxProbes && !s.dropOldestUnansweredLocked() {
+	total := len(s.probes)
+	taskCount := len(s.byTask[taskID])
+	if total >= maxProbes || taskCount >= maxTaskProbes {
 		return Probe{}, errors.New("oob probe allocation limit reached")
 	}
 	var token string
-	var order uint64
 	for attempt := 0; attempt < 8; attempt++ {
 		nonce := make([]byte, 16)
 		if _, err := rand.Read(nonce); err != nil {
 			return Probe{}, fmt.Errorf("oob token: %w", err)
 		}
-		order = s.seq.Add(1)
 		mac := hmac.New(sha256.New, s.secret)
-		fmt.Fprintf(mac, "%s|%d|%s|%d|%x", taskID, intentID, label, order, nonce)
+		fmt.Fprintf(mac, "%s|%d|%s|%d|%x", taskID, intentID, label, s.seq.Add(1), nonce)
 		token = tokenPrefix + hex.EncodeToString(mac.Sum(nil))[:tokenHexLength]
 		if _, exists := s.probes[token]; !exists {
 			break
@@ -298,37 +293,13 @@ func (s *Store) Allocate(taskID string, intentID int64, label string) (Probe, er
 		CallbackURL: s.publicBaseURL + "/oob/" + token,
 		CreatedAt:   time.Now().UTC(),
 	}
-	st := &probeState{probe: p, order: order}
+	st := &probeState{probe: p}
 	s.probes[token] = st
 	if s.byTask[taskID] == nil {
 		s.byTask[taskID] = map[string]*probeState{}
 	}
 	s.byTask[taskID][token] = st
 	return p, nil
-}
-
-// dropOldestUnansweredLocked frees the slot of the oldest probe that received no
-// callback and reports whether there was one. Finished tasks keep their probes, so
-// without it a few of them would block oob_probe for every later task. A probe
-// with a callback stays: it backs an OOB_INTERACTION_CONFIRMED signal. The caller
-// holds s.mu.
-func (s *Store) dropOldestUnansweredLocked() bool {
-	var oldest *probeState
-	for _, st := range s.probes {
-		if len(st.interactions) == 0 && (oldest == nil || st.order < oldest.order) {
-			oldest = st
-		}
-	}
-	if oldest == nil {
-		return false
-	}
-	taskID := oldest.probe.TaskID
-	delete(s.probes, oldest.probe.Token)
-	delete(s.byTask[taskID], oldest.probe.Token)
-	if len(s.byTask[taskID]) == 0 {
-		delete(s.byTask, taskID)
-	}
-	return true
 }
 
 // ReleaseTask forgets the probes and callbacks of a task that is deleted or
