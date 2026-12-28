@@ -90,6 +90,7 @@ import type {
   NotificationMeta,
   PromptVar,
   PromptVersion,
+  ProxyPoolEntry,
   SessionTokenUsage,
   Settings,
   Severity,
@@ -430,11 +431,17 @@ export const api = {
     post<{ ok: boolean }>("/auth/change-password", { old_password: oldPassword, new_password: newPassword }),
 
   // ---- tasks ----
+  // A long goal is an excerpt here (goal_truncated); task() has the full text.
   tasks: (companyId: number | null = null) =>
-    get<{ tasks: Task[]; active: string }>(`/tasks${companyId ? `?company=${companyId}` : ""}`).then((r) => ({
-      tasks: arr(r.tasks),
-      active: r.active ?? "",
-    })),
+    get<{ tasks: Task[]; active: string }>(`/tasks?goal=excerpt${companyId ? `&company=${companyId}` : ""}`).then(
+      (r) => ({
+        tasks: arr(r.tasks),
+        active: r.active ?? "",
+      }),
+    ),
+  // IDs of the tasks whose full goal contains the query, ignoring case.
+  searchTaskGoals: (query: string, signal?: AbortSignal) =>
+    http<{ ids: string[] | null }>(`/tasks/search?q=${encodeURIComponent(query)}`, { signal }).then((r) => arr(r.ids)),
   task: (id: string) => get<Task>(`/tasks/${encodeURIComponent(id)}`),
   createTask: (input: {
     name?: string;
@@ -449,7 +456,7 @@ export const api = {
     seedFirstIntent?: boolean;
     planHeartbeatSeconds?: number;
     coverageEnabled?: boolean;
-    taskMode?: "goal" | "coverage";
+    taskMode?: "goal" | "coverage" | "ctf";
     coverageProfile?: CoverageProfile;
     interceptRules?: AssetInterceptRuleInput[];
     credentials?: TaskCredentialInput[];
@@ -550,7 +557,7 @@ export const api = {
       items: arr(response.items),
     }));
   },
-  taskArchive: (id: number) => get<TaskArchive>(`/task-archives/${id}`),
+  taskArchive: (id: number) => http<TaskArchive>(`/task-archives/${id}`, { cache: "no-store" }),
   archiveTask: (id: string) => post<TaskArchive>(`/tasks/${id}/archive`),
   archiveTasks: (taskIds: string[]) =>
     post<{ items: ArchiveBatchItem[] }>("/tasks/archive/batch", { task_ids: taskIds }),
@@ -976,6 +983,7 @@ export const api = {
       severity?: Severity;
       status?: FindingStatus;
       report_state?: FindingReportState;
+      cvss_vector?: string; // canonical CVSS v3.1 base vector; "" clears it
     },
   ) => patch<Finding>(`/exploration/findings/${id}`, fields),
   // Delete a vulnerability: removes the findings record + the source exploration node (gone from the findings list, the task findings tab, and the exploration graph together).
@@ -1089,6 +1097,7 @@ export const api = {
     method = "",
     q = "",
     opts: {
+      taskId?: string;
       body?: string;
       path?: string;
       status?: string;
@@ -1101,13 +1110,15 @@ export const api = {
       sort?: string;
       order?: string;
       company?: number | null;
+      signal?: AbortSignal;
     } = {},
   ) =>
-    get<TrafficResp>(
+    http<TrafficResp>(
       `/traffic?page=${page}&size=${size}` +
         (host ? `&host=${encodeURIComponent(host)}` : "") +
         (method && method !== "all" ? `&method=${encodeURIComponent(method)}` : "") +
         (q ? `&q=${encodeURIComponent(q)}` : "") +
+        (opts.taskId ? `&task_id=${encodeURIComponent(opts.taskId)}` : "") +
         (opts.body ? `&body=${encodeURIComponent(opts.body)}` : "") +
         (opts.path ? `&path=${encodeURIComponent(opts.path)}` : "") +
         (opts.status && opts.status !== "all" ? `&status=${encodeURIComponent(opts.status)}` : "") +
@@ -1119,6 +1130,7 @@ export const api = {
         (opts.sort ? `&sort=${encodeURIComponent(opts.sort)}` : "") +
         (opts.order ? `&order=${encodeURIComponent(opts.order)}` : "") +
         (opts.company ? `&company=${opts.company}` : ""),
+      { signal: opts.signal },
     ),
   trafficExchange: (id: string) => get<TrafficDetail>(`/traffic/exchange?id=${encodeURIComponent(id)}`),
   // One page of a WebSocket/SSE exchange's messages, in order.
@@ -1161,6 +1173,7 @@ export const api = {
       host?: string;
       method?: string;
       q?: string;
+      taskId?: string;
       body?: string;
       path?: string;
       status?: string;
@@ -1178,6 +1191,7 @@ export const api = {
     if (opts.host) qs.set("host", opts.host);
     if (opts.method && opts.method !== "all") qs.set("method", opts.method);
     if (opts.q) qs.set("q", opts.q);
+    if (opts.taskId) qs.set("task_id", opts.taskId);
     if (opts.body) qs.set("body", opts.body);
     if (opts.path) qs.set("path", opts.path);
     if (opts.status && opts.status !== "all") qs.set("status", opts.status);
@@ -1214,7 +1228,7 @@ export const api = {
     URL.revokeObjectURL(objectUrl);
     return { exported, matched, truncated, truncatedReason };
   },
-  trafficHosts: () => get<{ hosts: TrafficHost[] }>(`/traffic/hosts`),
+  trafficHosts: (signal?: AbortSignal) => http<{ hosts: TrafficHost[] }>(`/traffic/hosts`, { signal }),
   trafficDeleteHost: (host: string) => del<{ deleted: number }>(`/traffic?host=${encodeURIComponent(host)}`),
   trafficDeleteHosts: (hosts: string[]) => del<{ deleted: number }>(`/traffic/hosts`, { hosts }),
   // Purges every exchange and compacts the index; `reclaimed` is the bytes of
@@ -1240,6 +1254,8 @@ export const api = {
   ssrfVerification: () => get<{ url: string }>(`/settings/ssrf-verification`),
   setSSRFVerification: (url: string) => put<{ url: string }>(`/settings/ssrf-verification`, { url }),
   settings: () => get<Settings>(`/settings`),
+  // A read that must reach the server, never the HTTP cache.
+  settingsFresh: (signal?: AbortSignal) => http<Settings>(`/settings`, { cache: "no-store", signal }),
   setSettings: (patch: Partial<Settings>) => put<Settings>(`/settings`, patch),
   noiseStatus: () => get<import("@/lib/types").NoiseStatus>(`/settings/noise`),
   // Run a real "test" search with the given (or saved) config to verify it works.
@@ -1255,6 +1271,20 @@ export const api = {
     post<{ ok: boolean; error?: string; latency_ms?: number; ip?: string }>(`/settings/global-proxy/test`, {
       global_proxy,
     }),
+
+  // ---- Proxy pool (#545): stored candidates for the global proxy ----
+  // Addresses are write-only: entries come back with address masked. On update, omit address to keep it.
+  proxyPool: (signal?: AbortSignal) =>
+    http<{ entries: ProxyPoolEntry[] }>(`/proxy-pool`, { signal }).then((r) => arr(r.entries)),
+  proxyPoolCreate: (body: { label: string; address: string; enabled?: boolean }) =>
+    post<ProxyPoolEntry>(`/proxy-pool`, body),
+  proxyPoolUpdate: (id: number, body: { label?: string; address?: string; enabled?: boolean }) =>
+    patch<ProxyPoolEntry>(`/proxy-pool/${id}`, body),
+  proxyPoolDelete: (id: number) => del<{ deleted: number }>(`/proxy-pool/${id}`),
+  // Makes the entry the global proxy. The answer's applied reports each best-effort step.
+  proxyPoolActivate: (id: number) => post<ProxyPoolEntry>(`/proxy-pool/${id}/activate`),
+  // Checks the stored entry (never an address from the request) and stores the result on it.
+  proxyPoolCheck: (id: number) => post<ProxyPoolEntry>(`/proxy-pool/${id}/check`),
 
   // ---- Vulnerability IM push ----
   // Channels are multi-instance resources (several bots of the same kind, each with its own
@@ -1714,6 +1744,8 @@ export const api = {
 
   // ---- intercept pending (ask) ----
   interceptPending: () => get<{ pending: InterceptPending[] }>("/intercept/pending").then((r) => arr(r.pending)),
+  // How many approvals wait, without their (large) contents.
+  interceptPendingCount: () => get<{ count: number }>("/intercept/pending/count").then((r) => r.count),
   interceptGetOne: (id: number) => get<InterceptPending>(`/intercept/pending/${id}`),
   interceptDecide: (id: number, decision: "allowed" | "denied", allowEgress = false) =>
     post<{ ok: boolean; egress_granted?: string[]; egress_error?: string }>(`/intercept/pending/${id}/decide`, {

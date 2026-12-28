@@ -284,7 +284,7 @@ func (n *Notifier) stepDigest(ctx context.Context, ch *db.NotificationChannel, a
 	if !due {
 		return 0
 	}
-	deliveries, err := n.pg.ClaimDigestBatch(ctx, ch.ID, allow, notifyLease)
+	deliveries, err := n.pg.ClaimDueDigestBatch(ctx, ch.ID, allow, notifyLease, window)
 	if err != nil {
 		log.Printf("[notify] failed to claim digest batch channel=%d: %v", ch.ID, err)
 		return 0
@@ -339,6 +339,9 @@ func (n *Notifier) send(ctx context.Context, channel notify.Channel, cfg map[str
 	// all remaining channels in this round.
 	sendCtx, cancel := context.WithTimeout(ctx, notifySendTimeout)
 	defer cancel()
+	// Scrub before the channel renders and truncates: a message that leaves the
+	// deployment must not carry a credential captured from the target.
+	msg = notify.Sanitize(msg)
 	delivered, err := channel.Send(sendCtx, cfg, msg)
 	if err == nil && delivered > 0 {
 		if delivered > len(deliveries) {

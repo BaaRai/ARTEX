@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/traffic"
@@ -27,6 +28,20 @@ type WireRecorder interface {
 // task-attributed transport failures which produced no HTTP response.
 type wireTransportErrorRecorder interface {
 	ObserveTransportError(taskID, method, rawURL string)
+}
+
+// wirePolicyStarter is implemented by traffic stores that capture the task's
+// committed constraint policy snapshot before an outbound wire request starts.
+type wirePolicyStarter interface {
+	CapturePolicyStart(taskID string) db.ConstraintPolicySnapshot
+}
+
+func captureWirePolicyStart(ctx context.Context) *db.ConstraintPolicySnapshot {
+	if ps, ok := WireRecorderFrom(ctx).(wirePolicyStarter); ok {
+		snap := ps.CapturePolicyStart(wireTaskID(ctx))
+		return &snap
+	}
+	return nil
 }
 
 func wireRequestMethod(req wire.RawHTTPRequest) string {
@@ -57,7 +72,12 @@ func notifyWireTransportError(ctx context.Context, req wire.RawHTTPRequest) {
 	obs.ObserveTransportError(wireTaskID(ctx), wireRequestMethod(req), rawURL)
 }
 
-// withWireTools adds RawHTTP and RaceHTTP to an agent's tool list when a task
+// wireToolsRule is code-owned and sent only while traffic is recorded, when the
+// two tools exist, whatever the stored worker prompt says.
+const wireToolsRule = "\n- Race conditions (a coupon, a transfer, a vote, a balance checked and then changed): use RaceHTTP, never parallel curl, xargs -P or threads, which miss the window." +
+	"\n- Request smuggling and framing differences (Transfer-Encoding against Content-Length, a proxy in front of the server): use RawHTTP desync_probe, or raw_wire for exact bytes, never nc, a socket or curl. An [ARTEX tool hint] in a Bash result names the tool that fits what you just did; it blocks nothing."
+
+// withWireTools adds RawHTTP, RaceHTTP, AuthMatrix and the probe tools to an agent's tool list when a task
 // traffic recorder is attached to the run. Like WebFetch they are execution
 // tools, not domain tools, so they are assembled per run instead of living in
 // the domain tool catalog.
@@ -65,7 +85,8 @@ func withWireTools(ctx context.Context, tsx *ToolSet, tools []actool.CoreTool) [
 	if WireRecorderFrom(ctx) == nil {
 		return tools
 	}
-	return append(tools, tsx.rawHTTPTool(), tsx.raceHTTPTool())
+	return append(tools, tsx.rawHTTPTool(), tsx.raceHTTPTool(), tsx.authMatrixTool(),
+		tsx.verifySQLiTool(), tsx.verifyTimingTool(), tsx.batchProbeTool(), tsx.probeBodyContractTool())
 }
 
 type wireRecorderKey struct{}
@@ -316,6 +337,9 @@ func wireTaskID(ctx context.Context) string {
 	if info, ok := SandboxRunInfoFromContext(ctx); ok && strings.TrimSpace(info.TaskID) != "" {
 		return strings.TrimSpace(info.TaskID)
 	}
+	if id := TrafficTaskIDFrom(ctx); id != "" {
+		return id
+	}
 	if ri := RunInfoFrom(ctx); ri.TaskID > 0 {
 		return strconv.FormatInt(ri.TaskID, 10)
 	}
@@ -343,6 +367,47 @@ func validateWireRequests(ctx context.Context, toolName string, reqs []wire.RawH
 		}
 	}
 	return nil
+}
+
+// wireLoginChecker is implemented by recorders that keep the predefined
+// accounts of a task from being locked (traffic/login_guard.go).
+type wireLoginChecker interface {
+	CheckWireLogins(reqs []traffic.WireExchange, times int) (func(), error)
+}
+
+// wireLoginURL returns the URL evaluated by the login guard for a wire request,
+// keeping the connected target's scheme and host while preserving any path and
+// query carried in a raw request line (including absolute-form targets).
+func wireLoginURL(req wire.RawHTTPRequest, head []byte) string {
+	return recordingWireURL(req, head)
+}
+
+// reserveWireLogins checks and reserves login capacity for requests, each sent
+// times times, that could lock a predefined account of the task. The caller
+// must call the returned release function after all responses are recorded or
+// the send is abandoned.
+func reserveWireLogins(ctx context.Context, toolName string, times int, reqs ...wire.RawHTTPRequest) (func(), error) {
+	noop := func() {}
+	guard, ok := WireRecorderFrom(ctx).(wireLoginChecker)
+	if !ok {
+		return noop, nil
+	}
+	sent := make([]traffic.WireExchange, 0, len(reqs))
+	for _, req := range reqs {
+		head, body, _, err := req.BuildRequest()
+		if err != nil {
+			continue // refused before it is sent
+		}
+		sent = append(sent, traffic.WireExchange{TaskID: wireTaskID(ctx), URL: wireLoginURL(req, head), RequestHead: head, RequestBody: body})
+	}
+	release, err := guard.CheckWireLogins(sent, times)
+	if err != nil {
+		return noop, fmt.Errorf("%s: %w", toolName, err)
+	}
+	if release == nil {
+		return noop, nil
+	}
+	return release, nil
 }
 
 func wirePolicyDial(ctx context.Context, toolName string) wire.DialContext {
@@ -434,15 +499,18 @@ func recordingWireURL(req wire.RawHTTPRequest, head []byte) string {
 		return req.URL
 	}
 	target := fields[1]
-	if !strings.HasPrefix(target, "/") {
+	ref, err := url.ParseRequestURI(target)
+	if err != nil {
+		return req.URL
+	}
+	switch {
+	case strings.HasPrefix(target, "/") && !ref.IsAbs() && ref.Host == "":
+	case (strings.EqualFold(ref.Scheme, "http") || strings.EqualFold(ref.Scheme, "https")) && ref.Host != "" && (ref.Path != "" || ref.RawQuery != ""):
+	default:
 		return req.URL
 	}
 	base, err := url.Parse(req.URL)
 	if err != nil || base.Scheme == "" || base.Host == "" {
-		return req.URL
-	}
-	ref, err := url.ParseRequestURI(target)
-	if err != nil || ref.IsAbs() || ref.Host != "" {
 		return req.URL
 	}
 	base.Path = ref.Path
@@ -452,10 +520,14 @@ func recordingWireURL(req wire.RawHTTPRequest, head []byte) string {
 	return base.String()
 }
 
-func recordWireExchange(ctx context.Context, req wire.RawHTTPRequest, res wire.RawHTTPResult, failure string) (string, error) {
+func recordWireExchange(ctx context.Context, req wire.RawHTTPRequest, res wire.RawHTTPResult, failure string, policyStart ...*db.ConstraintPolicySnapshot) (string, error) {
 	rec := WireRecorderFrom(ctx)
 	if rec == nil {
 		return "", errors.New("wire recorder is not configured for this run")
+	}
+	var startSnap *db.ConstraintPolicySnapshot
+	if len(policyStart) > 0 {
+		startSnap = policyStart[0]
 	}
 	head, body := res.RequestHead, res.RequestBody
 	if len(head) == 0 {
@@ -485,9 +557,10 @@ func recordWireExchange(ctx context.Context, req wire.RawHTTPRequest, res wire.R
 	incomplete := res.Truncated || wireErr != ""
 	return rec.RecordWireExchange(traffic.WireExchange{
 		TaskID:       wireTaskID(ctx),
+		PolicyStart:  startSnap,
 		IntentID:     RunInfoFrom(ctx).IntentID,
 		Method:       method,
-		URL:          recordingWireURL(req, head),
+		URL:          wireLoginURL(req, head),
 		Status:       res.StatusCode,
 		RequestHead:  append([]byte(nil), head...),
 		RequestBody:  append([]byte(nil), body...),
@@ -602,6 +675,11 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 				if err := wire.ValidateRawSequence(reqs); err != nil {
 					return actool.Errorf(rawHTTPHostMismatchHint(err)), nil
 				}
+				releaseLogins, err := reserveWireLogins(ctx, "RawHTTP", 1, reqs...)
+				if err != nil {
+					return actool.Errorf(err.Error()), nil
+				}
+				defer releaseLogins()
 				// Lease acquisition happens only after input, shape, target,
 				// egress and wire-sequence validation, so a rejected sequence
 				// holds no lease.
@@ -616,6 +694,7 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 				for i := range reqs {
 					reqs[i].SendCheck = check
 				}
+				policyStart := captureWirePolicyStart(ctx)
 				results, err := wire.DoRawHTTPSequence(ctx, reqs, wirePolicyDial(ctx, "RawHTTP"))
 				if err != nil && len(results) == 0 {
 					if !wire.IsLocalError(err) {
@@ -647,7 +726,7 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 					}
 					recErr := ""
 					if len(r.ResponseHead) > 0 && r.StatusCode > 0 {
-						id, rerr := recordWireExchange(ctx, reqs[i], *r, failure)
+						id, rerr := recordWireExchange(ctx, reqs[i], *r, failure, policyStart)
 						if rerr != nil {
 							recErr = rerr.Error()
 							incomplete = true
@@ -691,6 +770,11 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 			if err := wire.ValidateRawSequence([]wire.RawHTTPRequest{req}); err != nil {
 				return actool.Errorf(rawHTTPHostMismatchHint(err)), nil
 			}
+			releaseLogins, err := reserveWireLogins(ctx, "RawHTTP", 1, req)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			defer releaseLogins()
 			// Lease acquisition happens only after input, target and egress
 			// validation, so a rejected call never holds the host mutex lease.
 			if err := intercept.CheckStatefulTool(ctx, "RawHTTP", input, "", ""); err != nil {
@@ -701,6 +785,7 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 			req.SendCheck = func() error {
 				return intercept.CheckStatefulTool(ctx, "RawHTTP", input, "", "")
 			}
+			policyStart := captureWirePolicyStart(ctx)
 			res, err := wire.DoRawHTTP(ctx, req, wirePolicyDial(ctx, "RawHTTP"))
 			if err != nil && len(res.RequestHead) == 0 {
 				if res.TransportError {
@@ -720,7 +805,7 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 			var id string
 			var rerr error
 			if len(res.ResponseHead) > 0 && res.StatusCode > 0 {
-				id, rerr = recordWireExchange(ctx, req, res, failure)
+				id, rerr = recordWireExchange(ctx, req, res, failure, policyStart)
 				if rerr == nil {
 					res.ExchangeID = id
 				}
@@ -770,9 +855,20 @@ func runRawHTTPWAF(ctx context.Context, input json.RawMessage, wd *wafDifferenti
 		BlockedProbe:   blocked,
 		Variants:       append([]string(nil), wd.Variants...),
 	}
-	if _, err := wire.CompileWAFDifferential(probe); err != nil {
+	compiled, err := wire.CompileWAFDifferential(probe)
+	if err != nil {
 		return actool.Errorf(err.Error()), nil
 	}
+	planned := make([]wire.RawHTTPRequest, 0, 2+len(compiled))
+	planned = append(planned, baseline)
+	for range 1 + len(compiled) {
+		planned = append(planned, blocked)
+	}
+	releaseLogins, err := reserveWireLogins(ctx, "RawHTTP", 1, planned...)
+	if err != nil {
+		return actool.Errorf(err.Error()), nil
+	}
+	defer releaseLogins()
 	if err := intercept.CheckStatefulTool(ctx, "RawHTTP", input, "", ""); err != nil {
 		return actool.Errorf(err.Error()), nil
 	}
@@ -781,6 +877,7 @@ func runRawHTTPWAF(ctx context.Context, input json.RawMessage, wd *wafDifferenti
 	probe.SendCheck = func() error {
 		return intercept.CheckStatefulTool(ctx, "RawHTTP", input, "", "")
 	}
+	policyStart := captureWirePolicyStart(ctx)
 	res, runErr := wire.WAFDifferential(ctx, probe, wirePolicyDial(ctx, "RawHTTP"))
 
 	exchangeIDs := []string{}
@@ -795,7 +892,7 @@ func runRawHTTPWAF(ctx context.Context, input json.RawMessage, wd *wafDifferenti
 		if failure == "" {
 			failure = fallbackErr
 		}
-		id, rerr := recordWireExchange(ctx, rawReq, r, failure)
+		id, rerr := recordWireExchange(ctx, rawReq, r, failure, policyStart)
 		if rerr != nil {
 			recordingErrors = append(recordingErrors, fmt.Sprintf("%s: %v", label, rerr))
 			return ""
@@ -917,9 +1014,25 @@ func runRawHTTPDesync(ctx context.Context, input json.RawMessage, dp *desyncProb
 		return actool.Errorf("RawHTTP requires task traffic recording"), nil
 	}
 	probe := wire.DesyncProbeRequest{Carrier: carrier, Smuggled: smuggled, Follower: follower, SmuggledHost: dp.SmuggledHost, Variants: dp.Variants}
-	if _, err := wire.CompileDesyncProbe(probe); err != nil {
+	compiled, err := wire.CompileDesyncProbe(probe)
+	if err != nil {
 		return actool.Errorf(err.Error()), nil
 	}
+	carrierNorm := carrier
+	carrierNorm.AllowArbitraryHost = true
+	carrierNorm.AllowAmbiguousFraming = true
+	smuggledNorm := wire.RawHTTPRequest{URL: carrier.URL, RawWire: compiled[0].SmuggledWire}
+	followerNorm := wire.RawHTTPRequest{URL: carrier.URL, RawWire: compiled[0].FollowerWire}
+	planned := make([]wire.RawHTTPRequest, 0, 1+3*len(compiled))
+	planned = append(planned, followerNorm)
+	for range len(compiled) {
+		planned = append(planned, carrierNorm, smuggledNorm, followerNorm)
+	}
+	releaseLogins, err := reserveWireLogins(ctx, "RawHTTP", 1, planned...)
+	if err != nil {
+		return actool.Errorf(err.Error()), nil
+	}
+	defer releaseLogins()
 	if err := intercept.CheckStatefulTool(ctx, "RawHTTP", input, "", ""); err != nil {
 		return actool.Errorf(err.Error()), nil
 	}
@@ -927,6 +1040,7 @@ func runRawHTTPDesync(ctx context.Context, input json.RawMessage, dp *desyncProb
 	defer stopHeartbeat()
 	check := func() error { return intercept.CheckStatefulTool(ctx, "RawHTTP", input, "", "") }
 	probe.SendCheck = check
+	policyStart := captureWirePolicyStart(ctx)
 	res, err := wire.DesyncProbe(ctx, probe, wirePolicyDial(ctx, "RawHTTP"))
 	if err != nil && len(res.Variants) == 0 && len(res.Baseline.ResponseHead) == 0 {
 		if res.Baseline.TransportError {
@@ -956,7 +1070,7 @@ func runRawHTTPDesync(ctx context.Context, input json.RawMessage, dp *desyncProb
 		if failure == "" {
 			failure = fallbackErr
 		}
-		id, rerr := recordWireExchange(ctx, rawReq, r, failure)
+		id, rerr := recordWireExchange(ctx, rawReq, r, failure, policyStart)
 		if rerr != nil {
 			recordingErrors = append(recordingErrors, fmt.Sprintf("%s: %v", label, rerr))
 			return ""
@@ -1171,6 +1285,20 @@ func (t *ToolSet) raceHTTPTool() actool.CoreTool {
 					return actool.Errorf("RaceHTTP between_rounds: raw_wire is not supported in h2_single_packet mode; use last_byte_h1"), nil
 				}
 			}
+			planned := make([]wire.RawHTTPRequest, 0, totalRequests)
+			for range rounds {
+				planned = append(planned, reqs...)
+			}
+			if betweenReq != nil {
+				for range rounds - 1 {
+					planned = append(planned, *betweenReq)
+				}
+			}
+			releaseLogins, err := reserveWireLogins(ctx, "RaceHTTP", 1, planned...)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			defer releaseLogins()
 			// Lease acquisition happens only after batch-shape, target and
 			// egress validation, so a rejected batch never holds host leases.
 			if err := intercept.CheckStatefulTool(ctx, "RaceHTTP", input, "", ""); err != nil {
@@ -1181,6 +1309,7 @@ func (t *ToolSet) raceHTTPTool() actool.CoreTool {
 			rr.SendCheck = func() error {
 				return intercept.CheckStatefulTool(ctx, "RaceHTTP", input, "", "")
 			}
+			policyStart := captureWirePolicyStart(ctx)
 			res, err := wire.RaceHTTP(ctx, rr, wirePolicyDial(ctx, "RaceHTTP"))
 			if err != nil && len(res.Attempts) == 0 {
 				if res.TransportError {
@@ -1209,7 +1338,7 @@ func (t *ToolSet) raceHTTPTool() actool.CoreTool {
 				if len(a.ResponseHead) == 0 || a.StatusCode == 0 {
 					continue
 				}
-				id, rerr := recordWireExchange(ctx, req, *a, a.Error)
+				id, rerr := recordWireExchange(ctx, req, *a, a.Error, policyStart)
 				if rerr != nil {
 					perAttemptRecording[i] = rerr.Error()
 					recordingErrors = append(recordingErrors, fmt.Sprintf("attempt %d: %v", i, rerr))
@@ -1231,7 +1360,7 @@ func (t *ToolSet) raceHTTPTool() actool.CoreTool {
 				if len(b.ResponseHead) == 0 || b.StatusCode == 0 || betweenReq == nil {
 					continue
 				}
-				id, rerr := recordWireExchange(ctx, *betweenReq, *b, b.Error)
+				id, rerr := recordWireExchange(ctx, *betweenReq, *b, b.Error, policyStart)
 				if rerr != nil {
 					betweenRecording[i] = rerr.Error()
 					recordingErrors = append(recordingErrors, fmt.Sprintf("between round %d: %v", i+1, rerr))
@@ -1240,6 +1369,7 @@ func (t *ToolSet) raceHTTPTool() actool.CoreTool {
 				b.ExchangeID = id
 				res.ExchangeIDs = append(res.ExchangeIDs, id)
 			}
+			raceBatches.add(newRaceBatch(wireTaskID(ctx), reqs, res.Attempts))
 			res.Buckets = wire.BuildRaceBuckets(res.Attempts)
 			type attemptSummary struct {
 				Index          int    `json:"index"`

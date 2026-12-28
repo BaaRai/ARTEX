@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
 	"encoding/base64"
@@ -28,6 +29,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/archivestore"
+	"github.com/Autumn-27/artex/cvss"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/intercept"
@@ -35,6 +37,7 @@ import (
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/artex/report"
+	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/server/perm"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/llm"
@@ -108,6 +111,9 @@ type Server struct {
 	// targetHealthProbe is the active TCP/HEAD liveness probe run before an
 	// unreachable escalation pauses a task; nil uses the task egress dialer.
 	targetHealthProbe func(context.Context, string, string, string) bool
+	// targetBanCheck sends the request that ends or renews a ban; nil uses the
+	// same dialer.
+	targetBanCheck func(context.Context, traffic.TargetHealthEvent) traffic.BanCheck
 
 	loginLimit     *loginLimiter  // per-IP attempt limit on POST /api/auth/login
 	pwdLimit       *loginLimiter  // attempt limit on POST /api/auth/change-password (IP + session token)
@@ -118,6 +124,17 @@ type Server struct {
 	// scheduler tick and an HTTP settings change / task creation can't both count
 	// free slots off the same snapshot and over-promote past the limit.
 	concMu sync.Mutex
+	// mirroredStopCleanupWaitCheckpoint is a test checkpoint (nil in
+	// production) fired just before cleanupMirroredStop waits on concMu,
+	// so the lock-wait cancellation test can cancel at the exact point
+	// instead of sleeping.
+	mirroredStopCleanupWaitCheckpoint func()
+	// occupiesSlotCheckpoint is a test checkpoint (nil in production)
+	// fired inside occupiesConcurrencySlot after the lifecycle, barrier
+	// and readiness inputs are snapshot and before the final
+	// pending-cleanup marker load, so the reader-versus-mirror
+	// interleaving test can publish a mirrored stop at that exact point.
+	occupiesSlotCheckpoint func(t *Task)
 
 	uploadMgrOnce     sync.Once
 	uploadMgrInst     *chunkUploadManager
@@ -153,6 +170,12 @@ type Server struct {
 	// cleared alongside chatBusy under chatMu. Aborting a run does NOT touch the P3
 	// trigger queue — the drain goroutine simply proceeds to the next queued fire.
 	chatCancel map[string]context.CancelCauseFunc
+	// chatTurn identifies the registered turn per task (monotonic ids from
+	// chatTurnSeq, under chatMu). A mirrored persisted pause captures the
+	// turn it covers at mirror time and its delayed cleanup cancels only
+	// that turn, never one accepted after a Resume.
+	chatTurn    map[string]uint64
+	chatTurnSeq uint64
 	// Includes retest sandbox cleanup before shutdown.
 	conversationWG sync.WaitGroup
 	// pausedSandboxSeen records when the sandbox reaper first observed a paused
@@ -163,6 +186,13 @@ type Server struct {
 	pendingReaps        sync.Map // task ID -> cleanup token in scheduler_state
 	reapRestoreMu       sync.Mutex
 	reapsRestored       atomic.Bool
+	// startupWG tracks the bounded background retry of a startup activity replay
+	// that timed out, so shutdown waits for it.
+	startupWG sync.WaitGroup
+
+	// reportStats are the report's reads outside the exploration graph; nil uses
+	// the manager's asset store. Tests swap it to fail one read.
+	reportStats reportStats
 
 	// triggerQ buffers P3 trigger fires PER AGENT. A per-agent "pump" launches runs up
 	// to a concurrency limit derived from the agent's policy: serial → limit 1 (+ optional
@@ -206,11 +236,12 @@ type Server struct {
 
 	// Cold task archives run through one persistent FIFO worker. The buffered wake
 	// channel coalesces enqueue bursts; the database remains the source of truth.
-	archiveWake     chan struct{}
-	archiveWG       sync.WaitGroup
-	archiveStore    *archivestore.Store
-	archiveStoreErr error
-	side            *sideQuestionState
+	archiveWake      chan struct{}
+	archiveWG        sync.WaitGroup
+	archiveStore     *archivestore.Store
+	archiveStoreErr  error
+	archiveMutations archiveMutations // nil uses the manager DB
+	side             *sideQuestionState
 }
 
 // provEntry is a cached provider + its config for one LLM profile id.
@@ -247,13 +278,20 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		log.Fatalf("[auth] JWT key: %v", err)
 	}
 	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, skillDir: skillDir, jwtKey: key, chatBusy: map[string]bool{},
-		chatCancel: map[string]context.CancelCauseFunc{}, triggerQ: map[string][]triggeredRun{},
+		chatCancel: map[string]context.CancelCauseFunc{}, chatTurn: map[string]uint64{}, triggerQ: map[string][]triggeredRun{},
 		triggerActive: map[string]int{}, triggerCfg: map[string]triggerBehavior{},
 		profChatAgents: map[int64]*agent.ChatAgent{},
 		provByProfile:  map[int64]*provEntry{},
 		taskAgents:     map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1),
 		loginLimit: newLoginLimiter(time.Now), pwdLimit: newLoginLimiter(time.Now)}
+	if m != nil && m.pg != nil && m.traffic != nil {
+		m.pg.SetDecoyTrafficChecker(m.traffic.SuspectedDecoys)
+	}
+	if m != nil && m.pg != nil {
+		m.pg.SetPuctSignals(s.engine.taskPuctSignals)
+	}
 	s.engine.SetActivityHook(func(taskID string) { s.clearPausedSandboxSeen(taskID) })
+	s.engine.SetMirroredStopHook(s.cleanupMirroredStop, s.currentChatTurn)
 	if m != nil && m.stagnation != nil {
 		m.stagnation.setUnreachableHandler(func(ev traffic.TargetHealthEvent) {
 			s.pauseTaskForTargetHealth(ev)
@@ -267,6 +305,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		log.Fatalf("[browser] %v", errSharedBrowserHeadedNoDisplay)
 	}
 	s.engine.SetKillSwitchConfig(dataDir, s.execPriv)
+	agent.SetPyExecCommand(s.pyExecCommand)
 	s.engine.SetSandbox(s.sandboxClient, s.sandboxMode, dataDir)
 	if s.sandboxMode != "" {
 		agent.SetSandboxExecutor(&agent.SandboxExecutor{
@@ -294,6 +333,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		b := s.agentsForTask(t)
 		return b.pl, b.wk
 	})
+	s.engine.SetFrontierGateResetter(s.resetTaskFrontierGate)
+	s.engine.stallEscalation = s.withStallEscalation
+	s.engine.plannerEscalation = s.withPlannerEscalation
 	// Global readiness (Ready()/llm_configured): a global active LLM provider is
 	// installed. Task-level runnability is separate (ReadyFor → the resolver above).
 	s.engine.SetReadiness(func() bool {
@@ -417,7 +459,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	// Fill the tool cache for any enabled MCP that has none yet (notably the
 	// seeded browser MCP on first run). Async so it never blocks startup.
 	go s.discoverEmptyMCPsOnStartup()
-	m.SetTerminalHook(s.releaseFinishedTaskSandbox)
+	m.SetTerminalHook(s.releaseFinishedTask)
 	s.restoreTaskRuntimes()
 	s.startStaleSandboxReap()
 	go s.reconcileConcurrency()
@@ -431,8 +473,62 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 
 // Restored deadline and worker loops must inherit the same context as new tasks,
 // including the side-question checkpoint publisher installed during startup.
+// Bounds for the background retry of a startup activity replay that timed out.
+// A contended row is expected to clear in seconds; anything longer is left for
+// the next start rather than retried forever.
+const (
+	activityReplayRetryAttempts = 5
+	activityReplayRetryDelay    = 3 * time.Second
+	activityReplayRetryTimeout  = 10 * time.Second
+)
+
+// scheduleActivityReplayRetry retries the outbox replay of the tasks whose
+// startup replay failed. It is bounded three ways: a fixed number of attempts, a
+// fixed delay between them, and a timeout per attempt; it also stops as soon as
+// the server context is cancelled. A task that still cannot replay is logged
+// once and left queued for the next start.
+func (s *Server) scheduleActivityReplayRetry(tasks []*Task) {
+	s.scheduleActivityReplayRetryWith(tasks, activityReplayRetryAttempts, activityReplayRetryDelay, activityReplayRetryTimeout)
+}
+
+func (s *Server) scheduleActivityReplayRetryWith(tasks []*Task, attempts int, delay, timeout time.Duration) {
+	if len(tasks) == 0 || attempts <= 0 {
+		return
+	}
+	s.startupWG.Add(1)
+	go func() {
+		defer s.startupWG.Done()
+		pending := append([]*Task(nil), tasks...)
+		for attempt := 1; attempt <= attempts && len(pending) > 0; attempt++ {
+			select {
+			case <-s.ctx.Done():
+				return
+			case <-time.After(delay):
+			}
+			var failed []*Task
+			for _, t := range pending {
+				ctx, cancel := context.WithTimeout(s.ctx, timeout)
+				n, err := t.Store.FlushActivityOutboxContext(ctx)
+				cancel()
+				if err != nil {
+					failed = append(failed, t)
+					continue
+				}
+				if n > 0 {
+					log.Printf("[activity] task %s stored %d activities recovered from the outbox (background retry %d)", t.ID, n, attempt)
+				}
+			}
+			pending = failed
+		}
+		if len(pending) > 0 {
+			log.Printf("[activity] %d task outboxes still queued after %d background retries; they replay on the next start", len(pending), attempts)
+		}
+	}()
+}
+
 func (s *Server) restoreTaskRuntimes() {
 	m := s.m
+	var replayRetry []*Task
 	// reload tasks persisted on disk so the task list survives a restart, and
 	// restore persisted paused state (so a task paused before restart stays paused).
 	for _, t := range m.LoadExisting() {
@@ -447,8 +543,15 @@ func (s *Server) restoreTaskRuntimes() {
 		} else if n > 0 {
 			log.Printf("[engine] task %s reset %d leftover running intents to open", t.ID, n)
 		}
-		if n, err := t.Store.FlushActivityOutbox(); err != nil {
+		// A slow or contended replay must not block startup indefinitely. A task
+		// whose replay timed out is retried in the background below, bounded, so a
+		// contended row does not stay queued until the next restart.
+		replayCtx, cancelReplay := context.WithTimeout(s.ctx, 5*time.Second)
+		n, err := t.Store.FlushActivityOutboxContext(replayCtx)
+		cancelReplay()
+		if err != nil {
 			log.Printf("[activity] task %s outbox: %v", t.ID, err)
+			replayRetry = append(replayRetry, t)
 		} else if n > 0 {
 			log.Printf("[activity] task %s stored %d activities recovered from the outbox", t.ID, n)
 		}
@@ -461,6 +564,7 @@ func (s *Server) restoreTaskRuntimes() {
 			s.engine.startDeadlineCoordinator(s.ctx, t)
 		}
 	}
+	s.scheduleActivityReplayRetry(replayRetry)
 	// Restore every task that had already been admitted before shutdown. Starting
 	// only the active UI task left other non-queued tasks counted as concurrency
 	// occupants without live loops, which could permanently block the persistent
@@ -764,7 +868,7 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 	// chat agent serves MANY custom agents by key → it holds the GLOBAL opts
 	// (backend/key) and gates Enabled per-conversation-agent at Chat time. Conversations always use the active profile.
 	chat := agent.NewChatAgent(prov, cfg.Model, s.m.dir, tx, win)
-	chat.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
+	chat.SetProxy(s.m.PanelProxyAddr(), s.m.ProxyCACert())
 	chat.SetWebSearch(s.m.WebSearchOpts())
 	chat.SetGuard(s.chatGuard())
 	chat.SetNonStreaming(nonStreamingResolver(cfg))
@@ -974,7 +1078,7 @@ func (s *Server) chatAgentForProfile(id int64) *agent.ChatAgent {
 	}
 	tx := transcript.NewStore(filepath.Join(s.m.dir, "transcripts"))
 	ca := agent.NewChatAgent(s.poolForBinding(id, prov, cfg), cfg.Model, s.m.dir, tx, cfg.CompactionWindow())
-	ca.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
+	ca.SetProxy(s.m.PanelProxyAddr(), s.m.ProxyCACert())
 	ca.SetWebSearch(s.m.WebSearchOpts())
 	ca.SetGuard(s.chatGuard())
 	ca.SetNonStreaming(nonStreamingResolver(cfg))
@@ -1046,6 +1150,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/logs/stream", perm.Authenticated, s.streamLogs)
 
 	s.handle(mux, "GET /api/tasks", perm.Authenticated, s.listTasks)
+	s.handle(mux, "GET /api/tasks/search", perm.Authenticated, s.searchTaskGoals)
 	s.handle(mux, "POST /api/tasks", perm.Authenticated, s.createTask)
 	s.handle(mux, "GET /api/skill-gaps", perm.Authenticated, s.skillGaps)
 	s.handle(mux, "GET /api/task-categories", perm.Authenticated, s.pgListTaskCategories)
@@ -1373,6 +1478,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/asset-intercept/rules/{id}/toggle", perm.Authenticated, s.assetInterceptToggleRule)
 
 	s.handle(mux, "GET /api/intercept/pending", perm.Authenticated, s.interceptListPending)
+	s.handle(mux, "GET /api/intercept/pending/count", perm.Authenticated, s.interceptPendingCount)
 	s.handle(mux, "GET /api/intercept/pending/{id}", perm.Authenticated, s.interceptGetOne)
 	s.handle(mux, "POST /api/intercept/pending/{id}/decide", perm.Authenticated, s.interceptDecide)
 	s.handle(mux, "POST /api/intercept/pending/batch-decide", perm.Authenticated, s.interceptBatchDecide)
@@ -1549,6 +1655,8 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 	// non-numeric id, or one no task is scoped to, returns an empty list.
 	companyParam := strings.TrimSpace(r.URL.Query().Get("company"))
 	companyID, companyErr := strconv.ParseInt(companyParam, 10, 64)
+	// goal=excerpt cuts long goals, for clients that poll the list.
+	excerpt := r.URL.Query().Get("goal") == "excerpt"
 	dtos := make([]TaskDTO, 0, len(list))
 	for _, t := range list {
 		if companyParam != "" && (companyErr != nil || !slices.Contains(t.lifecycleSnapshot().CompanyIDs, companyID)) {
@@ -1557,6 +1665,9 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 		dto := taskDTO(t, s.resolvedTaskStatus(t))
 		applyTaskArchiveBlocker(&dto, archiveBlockers)
 		s.applyTaskMetrics(&dto, t, metrics[t.ExpID])
+		if excerpt {
+			excerptGoal(&dto)
+		}
 		dtos = append(dtos, dto)
 	}
 	writeJSON(w, 200, map[string]any{"tasks": dtos, "active": active})
@@ -2191,15 +2302,27 @@ type createTaskReq struct {
 	CompanyIDs           []int64  `json:"company_ids,omitempty"`     // links the company scope and snapshots its current assets; does not copy assets or force intent generation
 	TimeoutSeconds       int      `json:"timeout_seconds"`
 	LLMRotate            *bool    `json:"llm_rotate"`                  // distribute worker intents across the ordered profiles
-	PlanHeartbeatSeconds int      `json:"plan_heartbeat_seconds"`      // planner heartbeat interval (seconds); 0/omitted = default 600 (10min); floor = default = 600, lower values are raised to 600
-	PlanQuietMode        *bool    `json:"plan_quiet_mode,omitempty"`   // planner quiet-mode switch (#86); omitted = default on; false = edge rounds always plan
+	PlanHeartbeatSeconds int      `json:"plan_heartbeat_seconds"`      // planner heartbeat interval (seconds); 0/omitted = default 600 (10min); lower values are raised to the floor, ARTEX_MIN_PLAN_HEARTBEAT_S (default 600, at least 60)
+	PlanQuietMode        *bool    `json:"plan_quiet_mode,omitempty"`   // planner quiet-mode switch (#86); omitted = default on (off in ctf mode); false = edge rounds always plan
 	TargetGate           *bool    `json:"target_gate,omitempty"`       // approval gate for asset targets; omitted/null defaults ON for scoped tasks (company_ids or intercept_rules) and OFF otherwise; pass false to explicitly opt out
 	Turbo                *bool    `json:"turbo,omitempty"`             // Turbo mode: approval requests of the task are accepted automatically and recorded as decided by turbo; omitted/null/true = on, false = off. It does not change target_gate, block rules or sandbox egress.
 	SeedFirstIntent      *bool    `json:"seed_first_intent,omitempty"` // issue one seed intent at creation (content = description + goal) so a worker can start right away without waiting for the first planner round; omitted/null = default off, the standard plan-then-execute flow. Pass true explicitly to enable (for CTF tasks often solved in one work, this skips the pre-start planner round).
 	CoverageEnabled      *bool    `json:"coverage_enabled,omitempty"`  // asset coverage feature; omitted/null = default on (true). false = disables coverage calculation/display/auto-accumulated scope + hides add_task_scope/list_untested_assets. company links are unaffected.
-	TaskMode             string   `json:"task_mode,omitempty"`         // "goal" (default) or "coverage" (Active-SLAM frontier mode)
-	CoverageProfile      string   `json:"coverage_profile,omitempty"`  // built-in profile: web_api, auth_access, recon_surface
-	CoverageRiskClasses  []string `json:"coverage_risk_classes,omitempty"`
+	TaskMode             string   `json:"task_mode,omitempty"`         // "goal" (default), "coverage" (Active-SLAM frontier mode) or "ctf" (isolated lab or benchmark: no pacing rules for production targets, see docs/ctf-mode.md)
+	// SkipGoalDecomposition makes the goal, as typed, the single goal of the task, without
+	// the model call that decomposes it. Omitted = false (true in ctf mode).
+	SkipGoalDecomposition *bool `json:"skip_goal_decomposition,omitempty"`
+	// EscalationLLMProfileID: the LLM profile that takes over the task's workers, and single
+	// planning rounds, after repeated dead ends (stall escalation). Omitted = ARTEX_ESCALATION_LLM_PROFILE, 0 = off.
+	EscalationLLMProfileID *int64 `json:"escalation_llm_profile_id,omitempty"`
+	// HypothesisBranches: how many workers with different angles compete on a stuck
+	// objective, 2 or 3. Omitted = ARTEX_HYPOTHESIS_TOURNAMENT, 0 = off.
+	HypothesisBranches *int `json:"hypothesis_branches,omitempty"`
+	// BootstrapGraceSeconds: how long the seed intent works alone before its own writes
+	// wake the planner, 0 (default) to 600. It has no effect without seed_first_intent.
+	BootstrapGraceSeconds int      `json:"bootstrap_grace_seconds,omitempty"`
+	CoverageProfile       string   `json:"coverage_profile,omitempty"` // built-in profile: web_api, auth_access, recon_surface
+	CoverageRiskClasses   []string `json:"coverage_risk_classes,omitempty"`
 	// InterceptRules: task-level asset interception/allow rules (entered at creation, stored in task_intercept_rules, never the global table).
 	InterceptRules []taskInterceptRuleReq `json:"intercept_rules,omitempty"`
 	// Credentials: test accounts declared at creation (#3). An empty password means
@@ -2228,6 +2351,20 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := s.validateTaskProfileIDs(req.LLMProfileIDs); err != nil {
 		writeErr(w, 400, err.Error())
+		return
+	}
+	if id := req.EscalationLLMProfileID; id != nil && *id != 0 {
+		if err := s.validateTaskProfileIDs([]int64{*id}); err != nil {
+			writeErr(w, 400, "escalation_llm_profile_id: "+err.Error())
+			return
+		}
+	}
+	if req.BootstrapGraceSeconds < 0 || req.BootstrapGraceSeconds > db.MaxBootstrapGraceSeconds {
+		writeErr(w, 400, fmt.Sprintf("bootstrap_grace_seconds must be between 0 and %d", db.MaxBootstrapGraceSeconds))
+		return
+	}
+	if n := req.HypothesisBranches; n != nil && *n != 0 && (*n < db.MinBranches || *n > db.MaxBranches) {
+		writeErr(w, 400, fmt.Sprintf("hypothesis_branches must be 0 or between %d and %d", db.MinBranches, db.MaxBranches))
 		return
 	}
 	if err := goalGateCheck(req.Goal); err != nil {
@@ -2284,6 +2421,19 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel = context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
 	}
+	// Files attached in the new-task form were staged before this task existed, so
+	// the description names a staging path no worker can reach. Promotion runs
+	// inside creation, before the task is published to readers, so no request can
+	// observe the staging path or race the rewrite.
+	finalizeTask := func(t *Task) {
+		taskID, err := strconv.ParseInt(t.ID, 10, 64)
+		if err != nil || taskID <= 0 {
+			return
+		}
+		if rewritten := s.promoteTaskUploads(taskID, t.Description); rewritten != t.Description {
+			t.Description = rewritten
+		}
+	}
 	t, err := s.m.createTaskWithContext(ctx, req.Description, req.Goal, db.TaskCreateOptions{
 		Name: strings.TrimSpace(req.Name), CategoryID: req.CategoryID,
 		SourceTaskIDs: sourceIDs, CompanyIDs: req.CompanyIDs, LLMProfileIDs: req.LLMProfileIDs,
@@ -2298,7 +2448,8 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		TargetGate:          req.TargetGate,
 		Turbo:               req.Turbo == nil || *req.Turbo,
 		TurboChangedBy:      s.approver(r), TurboClientIP: clientIP(r, s.trustedProxies),
-	})
+		Launch: db.TaskLaunchOptions{EscalationLLMProfileID: req.EscalationLLMProfileID, BootstrapGraceSeconds: req.BootstrapGraceSeconds, HypothesisBranches: req.HypothesisBranches},
+	}, finalizeTask)
 	if err != nil {
 		if errors.Is(err, db.ErrTaskCategoryInvalid) || errors.Is(err, db.ErrTaskCategoryNotFound) {
 			writeErr(w, 400, "task category not found or invalid")
@@ -2316,12 +2467,19 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Printf("[task] created task #%s description=%q goal=%q", t.ID, req.Description, req.Goal)
+	// The description is final now: promotion already ran before the task was
+	// published, so the launch text and the task row carry the same paths.
+	req.Description = t.Description
 	// Seed exact-host operator scope from the operator-typed Goal before launchTask
 	// starts workers, when no company or manual scope was supplied.
 	s.seedInitialOperatorScope(t, req.Goal, len(req.CompanyIDs) > 0)
+	skipGoals := t.ctf()
+	if req.SkipGoalDecomposition != nil {
+		skipGoals = *req.SkipGoalDecomposition
+	}
 	// Shared post-create flow (seed + seed intent + background goal decomposition + engine.Run), reusing the same launchTask as spawn_task.
 	// launchTask is async internally and never blocks the UI — goal decomposition visibly proceeds in the background.
-	s.launchTask(t, req.Description+" "+req.Goal, req.SeedFirstIntent != nil && *req.SeedFirstIntent)
+	s.launchTask(t, req.Description+" "+req.Goal, req.SeedFirstIntent != nil && *req.SeedFirstIntent, skipGoals)
 	writeJSON(w, 201, taskDTO(t, s.resolvedTaskStatus(t)))
 }
 
@@ -2899,7 +3057,36 @@ func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
 	if err := s.m.refreshTaskCompanies(t); err != nil {
 		log.Printf("[tasks] refresh companies of task %s: %v", t.ID, err)
 	}
+	s.resetTaskFrontierGate(t.ID)
+	notifyScopeApproval(t, ts)
 	writeJSON(w, 200, ts)
+}
+
+// notifyScopeApproval tells the planner that the operator approved a task scope
+// row an agent requested, for example a host asked for with network_access. A
+// call that returned approval_pending no longer waits on the row, so without
+// this the planner would not learn that the blocked work can run (#1690). A
+// scope row the operator adds or re-adds without a pending request is not an
+// approval and leaves the planner alone.
+func notifyScopeApproval(t *Task, ts db.TaskScope) bool {
+	if t == nil || !ts.ApprovedRequest {
+		return false
+	}
+	t.NotifyApproval(approvalText(fmt.Sprintf("scope request for %s", scopeApprovalTarget(ts)), true))
+	return true
+}
+
+// scopeApprovalTarget names a task scope row in an approval trigger.
+func scopeApprovalTarget(ts db.TaskScope) string {
+	for _, label := range []string{ts.Domain, ts.Net, ts.Value, ts.CompanyName} {
+		if label != "" {
+			return label
+		}
+	}
+	if ts.CompanyID != nil && *ts.CompanyID > 0 {
+		return fmt.Sprintf("company #%d", *ts.CompanyID)
+	}
+	return ts.Kind
 }
 
 // taskPathScopeList returns the task's filesystem grant requests and approvals.
@@ -3042,6 +3229,7 @@ func (s *Server) taskScopeDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "scope row not found")
 		return
 	}
+	s.resetTaskFrontierGate(t.ID)
 	if err := s.m.refreshTaskCompanies(t); err != nil {
 		log.Printf("[tasks] refresh companies of task %s: %v", t.ID, err)
 	}
@@ -3276,6 +3464,10 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 	case "all":
 		// empty filter = no conditions added.
 	case "filtered", "":
+		if severity, ok := q["severity"]; ok && len(severity) > 0 && severity[0] != "" && strings.TrimSpace(severity[0]) == "" {
+			writeErr(w, 400, "severity filter must not be whitespace only")
+			return
+		}
 		filter = findingFilterFromQuery(q)
 	default:
 		writeErr(w, 400, "bad scope: "+scope)
@@ -3401,7 +3593,8 @@ func (s *Server) findingLineage(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"nodes": taskNodeDTOs(nodes), "edges": edgeDTOs(edges)})
 }
 
-// patchFinding partially updates a finding: any subset of {status, severity}.
+// patchFinding partially updates a finding: any subset of
+// {status, severity, name, vulnclass, report_state, cvss_vector}.
 // The id is the standalone findings-table id (DTO finding_id). Severity edits are
 // mirrored onto the originating exploration node so the per-task view stays in
 // sync. Returns the updated finding DTO.
@@ -3412,19 +3605,34 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Status      *string `json:"status"`
-		ReportState *string `json:"report_state"`
-		Severity    *string `json:"severity"`
-		Name        *string `json:"name"`
-		VulnClass   *string `json:"vulnclass"`
+		Status      *string         `json:"status"`
+		ReportState *string         `json:"report_state"`
+		Severity    *string         `json:"severity"`
+		Name        *string         `json:"name"`
+		VulnClass   *string         `json:"vulnclass"`
+		CVSSVector  *string         `json:"cvss_vector"` // "" clears the vector
+		CVSSScore   json.RawMessage `json:"cvss_score"`
+		CVSSRating  json.RawMessage `json:"cvss_rating"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, 400, "bad json: "+err.Error())
 		return
 	}
-	if body.Status == nil && body.ReportState == nil && body.Severity == nil && body.Name == nil && body.VulnClass == nil {
-		writeErr(w, 400, "nothing to update: provide status/severity/name/vulnclass/report_state")
+	if len(body.CVSSScore) > 0 || len(body.CVSSRating) > 0 {
+		writeErr(w, 400, "cvss_score and cvss_rating are computed from cvss_vector and cannot be set")
 		return
+	}
+	if body.Status == nil && body.ReportState == nil && body.Severity == nil && body.Name == nil && body.VulnClass == nil && body.CVSSVector == nil {
+		writeErr(w, 400, "nothing to update: provide status/severity/name/vulnclass/report_state/cvss_vector")
+		return
+	}
+	if body.CVSSVector != nil && strings.TrimSpace(*body.CVSSVector) != "" {
+		canonical, err := cvss.Canonical(*body.CVSSVector)
+		if err != nil {
+			writeErr(w, 400, "bad cvss_vector: "+err.Error())
+			return
+		}
+		body.CVSSVector = &canonical
 	}
 	if body.Status != nil && !db.ValidFindingStatus(*body.Status) {
 		writeErr(w, 400, "bad status: "+*body.Status)
@@ -3460,8 +3668,13 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 		Severity:    body.Severity,
 		Name:        body.Name,
 		VulnClass:   body.VulnClass,
+		CVSSVector:  body.CVSSVector,
 	})
 	if err != nil {
+		if errors.Is(err, db.ErrTaskArchiveState) {
+			writeErr(w, 409, err.Error())
+			return
+		}
 		writeErr(w, 500, err.Error())
 		return
 	}
@@ -3623,6 +3836,9 @@ func (s *Server) intents(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, 200, taskNodeDTOs(in))
 		return
+	}
+	if limit <= 0 {
+		limit = 300
 	}
 	// Paged form: ?before=<id> (or ?page as a marker) → {items, has_more} so the
 	// worker session list can reach past the old fixed 300 boundary on scroll. It
@@ -4178,6 +4394,22 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 	s.streamLogsFrom(w, r, logSink)
 }
 
+// endWritesOnStop makes the writes of a stream fail shortly after the server stops.
+// A client that no longer reads blocks them, and http.Server.Shutdown waits for the
+// handler. The second lets the other clients get the end of the stream.
+func (s *Server) endWritesOnStop(w http.ResponseWriter) (release func()) {
+	done := make(chan struct{})
+	stop := context.AfterFunc(s.ctx, func() {
+		defer close(done)
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(time.Second))
+	})
+	return func() {
+		if !stop() {
+			<-done // w must not be used after the handler returns
+		}
+	}
+}
+
 func (s *Server) streamLogsFrom(w http.ResponseWriter, r *http.Request, sink *logSinkT) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -4199,16 +4431,17 @@ func (s *Server) streamLogsFrom(w http.ResponseWriter, r *http.Request, sink *lo
 	// always leaves a wake-up. The cursor filters any overlap with the replay.
 	ch, unsub := sink.subscribe()
 	defer unsub()
+	defer s.endWritesOnStop(w)()
 	ctx := r.Context()
 	sendRecent := func(tail, batch int) bool {
 		for {
 			lines, cursor := sink.readWindow(since, tail, batch)
 			if len(lines) == 0 {
 				// A wake-up already covered by replay still checks for logout.
-				return s.sessionOK(tok)
+				return s.sessionOK(ctx, tok)
 			}
 			for _, l := range lines {
-				if ctx.Err() != nil || !s.sessionOK(tok) {
+				if ctx.Err() != nil || s.ctx.Err() != nil || !s.sessionOK(ctx, tok) {
 					return false
 				}
 				b, _ := json.Marshal(l)
@@ -4234,6 +4467,8 @@ func (s *Server) streamLogsFrom(w http.ResponseWriter, r *http.Request, sink *lo
 		select {
 		case <-ctx.Done():
 			return
+		case <-s.ctx.Done():
+			return // http.Server.Shutdown waits for this handler
 		case _, ok := <-ch:
 			// Bound the live snapshot held across a slow flush to the
 			// former per-subscriber queue size, even for a full ring.
@@ -4241,7 +4476,7 @@ func (s *Server) streamLogsFrom(w http.ResponseWriter, r *http.Request, sink *lo
 				return
 			}
 		case <-ping.C:
-			if !s.sessionOK(tok) {
+			if !s.sessionOK(ctx, tok) {
 				return
 			}
 			fmt.Fprint(w, ": ping\n\n")
@@ -4293,6 +4528,7 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 	// id was already replayed.
 	ch, unsub := s.engine.Broadcaster().Subscribe(t.ID)
 	defer unsub()
+	defer s.endWritesOnStop(w)()
 
 	// Open the stream before the history replay below, which runs DB queries:
 	// until the first bytes arrive the client keeps showing "Reconnecting".
@@ -4302,10 +4538,13 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 
 	// Emit a standard SSE id: line so the browser echoes it as Last-Event-ID on
 	// auto-reconnect (see cursor precedence above).
-	sendSSE := func(a db.Activity) {
+	rc := http.NewResponseController(w) // unlike http.Flusher, its Flush reports errors
+	sendSSE := func(a db.Activity) error {
 		b, _ := json.Marshal(activityDTO(a))
-		fmt.Fprintf(w, "id: %d\ndata: %s\n\n", a.ID, b)
-		flusher.Flush()
+		if _, err := fmt.Fprintf(w, "id: %d\ndata: %s\n\n", a.ID, b); err != nil {
+			return err
+		}
+		return rc.Flush()
 	}
 
 	// Compensate the DB backlog after `since` in batches until caught up. This is the
@@ -4316,17 +4555,29 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 	// DB is the source of truth). The Broadcaster keeps buffering live events meanwhile;
 	// the id<=since skip below drops any that this replay already covered.
 	const replayBatch = 500
+	ctx := r.Context()
+	queryCtx, cancelQuery := context.WithCancel(ctx) // a slow page must not hold the shutdown either
+	defer cancelQuery()
+	defer context.AfterFunc(s.ctx, cancelQuery)()
 	for {
-		items, cursor, err := t.Store.ActivityList(intentPtr, since, replayBatch)
+		if ctx.Err() != nil || s.ctx.Err() != nil {
+			return
+		}
+		items, cursor, err := t.Store.ActivityListContext(queryCtx, intentPtr, since, replayBatch)
+		if queryCtx.Err() != nil {
+			return
+		}
 		if err != nil {
 			log.Printf("[activity/stream] task=%s replay since=%d: %v", t.ID, since, err)
 			return
 		}
 		for _, a := range items {
-			if !s.sessionOK(tok) {
+			if ctx.Err() != nil || s.ctx.Err() != nil || !s.sessionOK(ctx, tok) {
 				return
 			}
-			sendSSE(a)
+			if sendSSE(a) != nil {
+				return // the client resumes from the last id it received
+			}
 		}
 		if cursor > since {
 			since = cursor
@@ -4337,15 +4588,16 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 	}
 	flusher.Flush()
 
-	ctx := r.Context()
 	ping := time.NewTicker(20 * time.Second)
 	defer ping.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-s.ctx.Done():
+			return // http.Server.Shutdown waits for this handler
 		case a, ok := <-ch:
-			if !ok || !s.sessionOK(tok) {
+			if !ok || !s.sessionOK(ctx, tok) {
 				return
 			}
 			if a.ID <= since {
@@ -4355,9 +4607,11 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 				continue // scoped session: only this intent's steps
 			}
 			since = a.ID
-			sendSSE(a)
+			if sendSSE(a) != nil {
+				return
+			}
 		case <-ping.C:
-			if !s.sessionOK(tok) {
+			if !s.sessionOK(ctx, tok) {
 				return
 			}
 			fmt.Fprint(w, ": ping\n\n")
@@ -4397,8 +4651,14 @@ func (s *Server) getTraffic(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	page := atoiDefault(q.Get("page"), 0)
-	size := atoiDefault(q.Get("size"), 100)
+	// page and size are read like every other filter: a value that is not a
+	// non-negative integer is refused, not quietly replaced by the default, so a
+	// client asking for page 3 never receives page 1 and reads it as the result.
+	page, size, err := parseTrafficPaging(q)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	// company narrows the list to the hosts that company owns, so the page
 	// follows the sidebar switcher like every other asset-backed view.
 	hosts, err := s.companyHosts(int64(atoiDefault(q.Get("company"), 0)))
@@ -4413,8 +4673,18 @@ func (s *Server) getTraffic(w http.ResponseWriter, r *http.Request) {
 	}
 	pq.Hosts = hosts
 	pq.MatchNone = q.Get("company") != "" && len(hosts) == 0 // a company owning no host matches nothing
-	ex, matched, _ := tr.Page(pq, page, size)
-	count, _ := tr.Count() // global total, for the stat card
+	ex, matched, err := tr.Page(pq, int(page), size)
+	if err != nil {
+		// A failed query is not an empty result: answering 200 with no exchanges
+		// would read as "this filter matched nothing".
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	count, err := tr.Count() // global total, for the stat card
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	enabled := s.m.TrafficEnabled()
 	// The proxy agents use: the local recording proxy with capture on, else
 	// the global egress proxy, which may carry user:pass and is masked as in
@@ -4546,6 +4816,10 @@ func (s *Server) getTrafficExchange(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeErr(w, 404, err.Error())
 		return
+	}
+	// The store keeps the bytes as sent; show the text of a compressed body.
+	if decoded, ok := tr.DecodedResponse(id); ok {
+		resp = decoded
 	}
 	// A WebSocket or SSE exchange carries its messages separately
 	// (GET /api/traffic/stream); stream_kind is "" for an ordinary exchange.
@@ -4698,14 +4972,26 @@ func (s *Server) getTrafficBlob(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// settingsSandboxHealthTimeout bounds the runner health lookup performed when
+// building the settings payload so GET/PUT /api/settings never hangs when
+// artex-runner is down or unreachable.
+var settingsSandboxHealthTimeout = 1500 * time.Millisecond
+
 // getSettings returns the runtime app settings the UI toggles. The Brave API key
 // is returned as a boolean presence flag (brave_key_set), never the value itself,
 // so the UI can show "configured" without echoing the secret back.
 func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, s.settingsPayload())
+	writeJSON(w, 200, s.settingsPayloadContext(r.Context()))
 }
 
 func (s *Server) settingsPayload() map[string]any {
+	return s.settingsPayloadContext(context.Background())
+}
+
+func (s *Server) settingsPayloadContext(ctx context.Context) map[string]any {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	on, backend, braveKey, tavilyKey, keenableKey, proxy := s.m.WebSearch()
 	globalProxy, poolEntry := s.globalProxyView()
 	pyStored, _, _ := s.m.pg.GetSetting(settingPythonInterp)
@@ -4715,29 +5001,41 @@ func (s *Server) settingsPayload() map[string]any {
 		concLimit = defaultConcurrencyLimit // when off, still echo a sane default to the UI
 	}
 	limits := notifyLimits(s.m.pg)
+	var egressUpstreamProxyConfigured *bool
+	if s.sandboxMode == sandbox.ModeRequired && s.sandboxClient != nil {
+		hctx, cancel := context.WithTimeout(ctx, settingsSandboxHealthTimeout)
+		h, err := s.sandboxClient.Health(hctx)
+		cancel()
+		if err == nil {
+			configured := h.EgressUpstreamProxyConfigured
+			egressUpstreamProxyConfigured = &configured
+		}
+	}
 	return map[string]any{
-		"traffic_capture":          s.m.TrafficEnabled(),
-		"traffic_retention_days":   trafficRetentionDays(s.m.pg),
-		"agent_traffic_binding":    boolSettingOrFailClosed(s.m.pg, settingAgentTrafficBinding, defaultAgentTrafficBinding),
-		"triage_profile_id":        s.triageProfileID(),
-		"triage_min_confidence":    s.triageMinConfidence(),
-		"llm_record":               s.m.LLMRecordEnabled(),
-		"web_search_enabled":       on,
-		"web_search_backend":       backend,
-		"brave_key_set":            strings.TrimSpace(braveKey) != "",
-		"tavily_key_set":           strings.TrimSpace(tavilyKey) != "",
-		"keenable_key_set":         strings.TrimSpace(keenableKey) != "",
-		"web_search_proxy":         maskedSecret(proxy), // proxies may carry user:pass: masked when set, "" = direct
-		"web_search_proxy_set":     proxy != "",
-		"global_proxy":             maskedSecret(globalProxy), // global egress proxy, masked when set, "" = direct
-		"global_proxy_set":         globalProxy != "",
-		"global_proxy_pool_entry":  poolEntry,                   // {id,label} of the active pool entry, null when set by hand or direct
-		"proxy_check_url":          maskedSecret(proxyCheckURL), // echo URL for the pool health check, masked when set (a path or query can hold a token), "" = reachability only
-		"proxy_check_url_set":      proxyCheckURL != "",
-		"python_interpreter":       strings.TrimSpace(pyStored), // user/auto-set value (empty = use runtime detection)
-		"workers":                  s.m.Workers(),               // number of concurrent worker agents (default 3); applies to tasks started afterwards
-		"task_concurrency_enabled": concOn,                      // task concurrency cap switch (default off)
-		"task_concurrency_limit":   concLimit,                   // max simultaneously running tasks (default 5 when enabled)
+		"traffic_capture":                  s.m.TrafficEnabled(),
+		"traffic_retention_days":           trafficRetentionDays(s.m.pg),
+		"agent_traffic_binding":            boolSettingOrFailClosed(s.m.pg, settingAgentTrafficBinding, defaultAgentTrafficBinding),
+		"triage_profile_id":                s.triageProfileID(),
+		"triage_min_confidence":            s.triageMinConfidence(),
+		"llm_record":                       s.m.LLMRecordEnabled(),
+		"web_search_enabled":               on,
+		"web_search_backend":               backend,
+		"brave_key_set":                    strings.TrimSpace(braveKey) != "",
+		"tavily_key_set":                   strings.TrimSpace(tavilyKey) != "",
+		"keenable_key_set":                 strings.TrimSpace(keenableKey) != "",
+		"web_search_proxy":                 maskedSecret(proxy), // proxies may carry user:pass: masked when set, "" = direct
+		"web_search_proxy_set":             proxy != "",
+		"global_proxy":                     maskedSecret(globalProxy), // global egress proxy, masked when set, "" = direct
+		"global_proxy_set":                 globalProxy != "",
+		"global_proxy_pool_entry":          poolEntry,                   // {id,label} of the active pool entry, null when set by hand or direct
+		"proxy_check_url":                  maskedSecret(proxyCheckURL), // echo URL for the pool health check, masked when set (a path or query can hold a token), "" = reachability only
+		"proxy_check_url_set":              proxyCheckURL != "",
+		"sandbox_mode":                     s.sandboxMode,
+		"egress_upstream_proxy_configured": egressUpstreamProxyConfigured, // true/false when sandbox=required and runner answered; null otherwise
+		"python_interpreter":               strings.TrimSpace(pyStored),   // user/auto-set value (empty = use runtime detection)
+		"workers":                          s.m.Workers(),                 // number of concurrent worker agents (default 3); applies to tasks started afterwards
+		"task_concurrency_enabled":         concOn,                        // task concurrency cap switch (default off)
+		"task_concurrency_limit":           concLimit,                     // max simultaneously running tasks (default 5 when enabled)
 		// LLM failover pool. Default off; when on, agents on the global active profile automatically
 		// switch to the next profile when the current one is unavailable. bind_fallback only matters when the pool is on (default off).
 		"llm_pool_enabled":       s.m.LLMPoolEnabled(),
@@ -4842,9 +5140,40 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		// Target noise profile: off|quiet|balanced|aggressive; null = unchanged. Applies to the next request, no agent rebuild.
 		NoiseProfile *string `json:"noise_profile"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
+	}
+	// The decoder replaces invalid UTF-8 instead of refusing it.
+	if !utf8.Valid(raw) {
+		writeErr(w, 400, "the request body is not valid UTF-8")
+		return
+	}
+	if err := json.NewDecoder(bytes.NewReader(raw)).Decode(&req); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	// PostgreSQL cannot store a NUL byte in a text column.
+	for _, f := range []struct {
+		name  string
+		value *string
+	}{
+		{"web_search_backend", req.WebSearchBackend},
+		{"brave_search_api_key", req.BraveKey},
+		{"tavily_search_api_key", req.TavilyKey},
+		{"keenable_search_api_key", req.KeenableKey},
+		{"web_search_proxy", req.WebSearchProxy},
+		{"global_proxy", req.GlobalProxy},
+		{"proxy_check_url", req.ProxyCheckURL},
+		{"python_interpreter", req.PythonInterp},
+		{"notify_public_base_url", req.PublicBaseURL},
+		{"noise_profile", req.NoiseProfile},
+	} {
+		if f.value != nil && strings.ContainsRune(*f.value, 0) {
+			writeErr(w, 400, f.name+" must not contain a NUL character")
+			return
+		}
 	}
 	// The echo URL is masked in GET: echoing the placeholder keeps it. It is
 	// validated before any field is written, so a bad value changes nothing.
@@ -4860,7 +5189,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			proxyCheckURL = u.String()
 		}
 	}
-	notifications, err := req.notifySettingsPatch.values()
+	values, err := req.notifySettingsPatch.values()
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -4873,11 +5202,6 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, "noise_profile must be off, quiet, balanced or aggressive")
 			return
 		}
-		if err := s.m.pg.SetSetting(settingNoiseProfile, noise.Name); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		egress.SetProfile(noise)
 	}
 	// Triage settings are checked before either is stored. A profile id that does
 	// not exist resolves to "off" at run time, which reads as a broken dedup rather
@@ -4902,164 +5226,98 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	// A masked placeholder echoed back keeps the stored secret, like null.
 	req.BraveKey, req.TavilyKey, req.KeenableKey = keepIfMasked(req.BraveKey), keepIfMasked(req.TavilyKey), keepIfMasked(req.KeenableKey)
 	req.WebSearchProxy, req.GlobalProxy = keepIfMasked(req.WebSearchProxy), keepIfMasked(req.GlobalProxy)
-	if req.TrafficRetentionDays != nil {
-		if *req.TrafficRetentionDays < 0 || *req.TrafficRetentionDays > maxTrafficRetentionDays {
-			writeErr(w, 400, fmt.Sprintf("traffic_retention_days must be between 0 and %d", maxTrafficRetentionDays))
-			return
-		}
-		if err := s.m.pg.SetSetting(settingTrafficRetentionDays, strconv.Itoa(*req.TrafficRetentionDays)); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
+	if req.TrafficRetentionDays != nil && (*req.TrafficRetentionDays < 0 || *req.TrafficRetentionDays > maxTrafficRetentionDays) {
+		writeErr(w, 400, fmt.Sprintf("traffic_retention_days must be between 0 and %d", maxTrafficRetentionDays))
+		return
 	}
-	if req.ConstraintsInjectPlanner != nil {
-		if err := s.m.pg.SetBool(settingConstraintsInjectPlanner, *req.ConstraintsInjectPlanner); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-	}
-	if req.ConstraintsInjectWorker != nil {
-		if err := s.m.pg.SetBool(settingConstraintsInjectWorker, *req.ConstraintsInjectWorker); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-	}
-	if req.TriageMinConfidence != nil {
-		if err := s.m.pg.SetSetting(settingTriageMinConfidence, strconv.FormatFloat(*req.TriageMinConfidence, 'f', 3, 64)); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		s.applyTriageThreshold()
-	}
-	if req.TriageProfileID != nil {
-		if err := s.m.pg.SetSetting(settingTriageProfile, strconv.FormatInt(*req.TriageProfileID, 10)); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-	}
-	if req.NoaCompaction != nil {
-		// The resolver is read per run; toggling takes effect immediately for runs started afterwards, no applyLLM rebuild needed.
-		if err := s.m.SetNoaCompaction(*req.NoaCompaction); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-	}
-	if req.Workers != nil {
-		if err := s.m.SetWorkers(*req.Workers); err != nil {
-			writeErr(w, 400, err.Error())
-			return
-		}
-	}
-	if req.ConcurrencyEnabled != nil || req.ConcurrencyLimit != nil {
-		// Partial PUT: fields not supplied fall back to current values, so changing one doesn't reset the other.
-		curOn, curLimit := s.m.ConcurrencyLimit()
-		if curLimit == 0 {
-			curLimit = defaultConcurrencyLimit
-		}
-		on, limit := curOn, curLimit
-		if req.ConcurrencyEnabled != nil {
-			on = *req.ConcurrencyEnabled
-		}
-		if req.ConcurrencyLimit != nil {
-			limit = *req.ConcurrencyLimit
-		}
-		if err := s.m.SetConcurrency(on, limit); err != nil {
-			writeErr(w, 400, err.Error())
-			return
-		}
-		// Reconcile immediately: turning off releases all queued tasks, raising the cap backfills starts — no need to wait for the next tick.
-		go s.reconcileConcurrency()
-	}
-	if req.PythonInterp != nil {
-		if err := s.m.pg.SetSetting(settingPythonInterp, strings.TrimSpace(*req.PythonInterp)); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-	}
-	if req.LLMRecord != nil {
-		// The recorder reads this flag on every call; toggling takes effect immediately, no applyLLM rebuild needed.
-		if err := s.m.SetLLMRecordEnabled(*req.LLMRecord); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-	}
-	changed := false
-	if req.LLMPoolEnabled != nil {
-		if err := s.m.SetLLMPoolEnabled(*req.LLMPoolEnabled); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		changed = true // the provider chain itself changes shape → rebuild
-	}
-	if req.LLMPoolBindFallback != nil {
-		if err := s.m.SetLLMPoolBindFallback(*req.LLMPoolBindFallback); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		changed = true
-	}
-	if req.LLMPoolEnabled != nil || req.LLMPoolBindFallback != nil {
-		// Pinned tasks' planner/worker and per-profile chat agents hold providers
-		// built under the OLD switch state — drop them so they pick up the new one.
-		s.invalidateProfileAgents()
-	}
-	if req.AgentTrafficBinding != nil {
-		if err := s.m.pg.SetBool(settingAgentTrafficBinding, *req.AgentTrafficBinding); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-	}
-	// The browser MCP step of a capture toggle. The flag is saved even when it
-	// failed, so it is reported in the answer instead of failing the request.
-	var browserSync string
-	if req.TrafficCapture != nil {
-		if browserSync, err = s.m.SetTrafficEnabled(*req.TrafficCapture); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		changed = true
-	}
-	if req.ProxyCheckURL != nil {
-		// Read per check, so no rebuild: it only changes what the next check
-		// fetches. The store error is logged, not returned: it is about a
-		// secret setting.
-		if err := s.m.pg.SetSetting(settingProxyCheckURL, proxyCheckURL); err != nil {
-			log.Printf("[settings] proxy check URL not saved: %v", err)
-			writeErr(w, 500, "the proxy check URL could not be saved")
-			return
-		}
+	if req.Workers != nil && *req.Workers <= 0 {
+		writeErr(w, 400, "workers must be >0")
+		return
 	}
 	if req.GlobalProxy != nil {
-		// Validation failure (bad scheme/host) is a client error; a failure to
-		// save or apply a valid value is not.
-		if v := strings.TrimSpace(*req.GlobalProxy); v != "" {
+		v := strings.TrimSpace(*req.GlobalProxy)
+		if v != "" {
 			if _, err := traffic.ValidateProxyURL(v); err != nil {
 				writeErr(w, 400, err.Error())
 				return
 			}
 		}
-		if err := s.m.SetGlobalProxy(*req.GlobalProxy); err != nil {
-			log.Printf("[settings] global proxy not saved or applied: %v", err)
-			writeErr(w, 500, "the global proxy could not be saved or applied")
+		req.GlobalProxy = &v
+	}
+	// Nothing is written or applied before this point. All rows are saved in
+	// one transaction, and the running state follows only once it is committed.
+	if values == nil {
+		values = map[string]string{}
+	}
+	if req.TrafficRetentionDays != nil {
+		values[settingTrafficRetentionDays] = strconv.Itoa(*req.TrafficRetentionDays)
+	}
+	if req.TriageMinConfidence != nil {
+		values[settingTriageMinConfidence] = strconv.FormatFloat(*req.TriageMinConfidence, 'f', 3, 64)
+	}
+	if req.TriageProfileID != nil {
+		values[settingTriageProfile] = strconv.FormatInt(*req.TriageProfileID, 10)
+	}
+	if req.Workers != nil {
+		values[settingWorkers] = strconv.Itoa(*req.Workers)
+	}
+	if req.PythonInterp != nil {
+		values[settingPythonInterp] = strings.TrimSpace(*req.PythonInterp)
+	}
+	if req.ProxyCheckURL != nil {
+		// Read per check, so no rebuild: it only changes what the next check fetches.
+		values[settingProxyCheckURL] = proxyCheckURL
+	}
+	// The constraint and noa switches are read per round or run, so they need no rebuild.
+	for key, v := range map[string]*bool{
+		settingConstraintsInjectPlanner: req.ConstraintsInjectPlanner,
+		settingConstraintsInjectWorker:  req.ConstraintsInjectWorker,
+		settingNoaCompaction:            req.NoaCompaction,
+		settingLLMPoolOn:                req.LLMPoolEnabled,
+		settingLLMPoolBindFallback:      req.LLMPoolBindFallback,
+		settingAgentTrafficBinding:      req.AgentTrafficBinding,
+	} {
+		if v != nil {
+			values[key] = strconv.FormatBool(*v)
+		}
+	}
+	update := settingsUpdate{
+		values: values, concurrencyOn: req.ConcurrencyEnabled, concurrencyLimit: req.ConcurrencyLimit,
+		llmRecord: req.LLMRecord, trafficCapture: req.TrafficCapture, globalProxy: req.GlobalProxy,
+		webSearchOn: req.WebSearchEnabled, webSearchBackend: req.WebSearchBackend, webSearchProxy: req.WebSearchProxy,
+		braveKey: req.BraveKey, tavilyKey: req.TavilyKey, keenableKey: req.KeenableKey,
+	}
+	if req.NoiseProfile != nil {
+		update.noise = &noise
+	}
+	browserSync, err := s.m.saveSettings(r.Context(), update)
+	if err != nil {
+		if req.ProxyCheckURL != nil || req.GlobalProxy != nil {
+			// The error is logged, not returned: it can be about a secret setting.
+			log.Printf("[settings] settings not saved or applied: %v", err)
+			writeErr(w, 500, "the settings could not be saved or applied")
 			return
 		}
-		changed = true // capture-off egress is baked into agents at build time → rebuild
+		writeErr(w, 500, err.Error())
+		return
 	}
-	if req.WebSearchEnabled != nil || req.WebSearchBackend != nil || req.BraveKey != nil || req.TavilyKey != nil || req.KeenableKey != nil || req.WebSearchProxy != nil {
-		// Fill unspecified fields from current state so a partial PUT doesn't reset them.
-		on, backend, _, _, _, _ := s.m.WebSearch()
-		if req.WebSearchEnabled != nil {
-			on = *req.WebSearchEnabled
-		}
-		if req.WebSearchBackend != nil {
-			backend = *req.WebSearchBackend
-		}
-		if err := s.m.SetWebSearch(on, backend, req.BraveKey, req.TavilyKey, req.KeenableKey, req.WebSearchProxy); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		changed = true
+	if req.TriageMinConfidence != nil {
+		s.applyTriageThreshold()
 	}
+	if req.ConcurrencyEnabled != nil || req.ConcurrencyLimit != nil {
+		// Reconcile immediately: turning off releases all queued tasks, raising the cap backfills starts — no need to wait for the next tick.
+		go s.reconcileConcurrency()
+	}
+	poolChanged := req.LLMPoolEnabled != nil || req.LLMPoolBindFallback != nil
+	if poolChanged {
+		// Pinned tasks' planner/worker and per-profile chat agents hold providers
+		// built under the OLD switch state — drop them so they pick up the new one.
+		s.invalidateProfileAgents()
+	}
+	// The provider chain, capture-off egress and web search are baked into agents at build time.
+	changed := poolChanged || req.TrafficCapture != nil || req.GlobalProxy != nil ||
+		req.WebSearchEnabled != nil || req.WebSearchBackend != nil || req.WebSearchProxy != nil ||
+		req.BraveKey != nil || req.TavilyKey != nil || req.KeenableKey != nil
 	if changed {
 		// rebuild agents so the new proxy/tools/prompt/web-search take hold (only if LLM configured).
 		if _, _, err := s.reloadLLM(s.currentLLMConfig); err != nil {
@@ -5067,12 +5325,10 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := s.m.pg.SetSettingsAtomic(r.Context(), notifications); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	out := s.settingsPayload()
-	if browserSync != "" {
+	out := s.settingsPayloadContext(r.Context())
+	// The browser MCP step of a capture toggle. The flag is saved even when it
+	// failed, so it is reported in the answer instead of failing the request.
+	if req.TrafficCapture != nil {
 		out["browser_sync"] = browserSync
 	}
 	writeJSON(w, 200, out)
@@ -5419,6 +5675,11 @@ func (s *Server) startTaskChat(t *Task, turn taskChatTurn) (mode, reply string, 
 	ctx = intercept.WithReviewContext(ctx, "", intercept.ReviewBackground{Source: intercept.BackgroundUserMessage, Text: turn.Message})
 	s.chatBusy[t.ID] = true
 	s.chatCancel[t.ID] = cancel
+	if s.chatTurn == nil {
+		s.chatTurn = map[string]uint64{}
+	}
+	s.chatTurnSeq++
+	s.chatTurn[t.ID] = s.chatTurnSeq
 	s.clearPausedSandboxSeen(t.ID)
 	s.chatMu.Unlock()
 	unlockSandbox()
@@ -5515,11 +5776,42 @@ func (s *Server) cancelTaskChat(taskID string, cause error) bool {
 	return cancel != nil
 }
 
+// currentChatTurn returns the id of the chat turn registered for the task,
+// or 0 when no turn is registered. The planner gate captures it while
+// mirroring a persisted pause, under taskStateMu, so the pause's delayed
+// cleanup can identify the turn it covers.
+func (s *Server) currentChatTurn(t *Task) uint64 {
+	s.chatMu.Lock()
+	defer s.chatMu.Unlock()
+	return s.chatTurn[t.ID]
+}
+
+// cancelTaskChatTurn cancels the registered chat turn only when it is the
+// turn identified by turn. A turn accepted after the pause was mirrored
+// (for example after an operator Resume) carries a different id and is
+// left alone.
+func (s *Server) cancelTaskChatTurn(taskID string, turn uint64, cause error) bool {
+	if turn == 0 {
+		return false
+	}
+	s.chatMu.Lock()
+	cancel := s.chatCancel[taskID]
+	if s.chatTurn[taskID] != turn {
+		cancel = nil
+	}
+	if cancel != nil {
+		cancel(cause)
+	}
+	s.chatMu.Unlock()
+	return cancel != nil
+}
+
 func (s *Server) finishTaskChat(taskID string, cancel context.CancelCauseFunc) {
 	cancel(agent.AbortChatTurnFinished)
 	s.chatMu.Lock()
 	delete(s.chatBusy, taskID)
 	delete(s.chatCancel, taskID)
+	delete(s.chatTurn, taskID)
 	// End of chat counts as activity: restart the idle-paused grace timer while
 	// still holding chatMu so the reaper cannot observe chatBusy=false with the
 	// old timestamp.
@@ -5577,15 +5869,37 @@ func (s *Server) fallbackChat(t *Task, msg string) string {
 		_, _ = t.Store.AddNode(db.KindHint, map[string]any{"text": text}, 0, "active", "human", nil)
 		return "Hint recorded; the planner will read it next time: " + text
 	default:
-		assetCounts, _ := s.m.Assets().CountsByType()
+		assetCounts, assetsErr := s.reportStatsStore().CountsByType()
+		fnd, findingsErr := t.Store.ListAllByKind(db.KindFinding, 1000)
+		fr, frontierErr := t.Store.Frontier(1000)
+		// The operator reads this as the deployment's current situation, so a failed
+		// read must not print as zero assets or zero findings.
+		if err := errors.Join(assetsErr, findingsErr, frontierErr); err != nil {
+			log.Printf("[chat] rule-mode situation summary: %v", err)
+			return "(rule mode, no LLM configured) Current situation unavailable: a statistics read failed, retry.\n" +
+				"Available commands: \"intent ...\" injects an intent, \"hint ...\" leaves the planner a hint."
+		}
 		assets := 0
 		for _, c := range assetCounts {
 			assets += c
 		}
-		fnd, _ := t.Store.ListAllByKind(db.KindFinding, 1000)
-		fr, _ := t.Store.Frontier(1000)
 		return fmt.Sprintf("(rule mode, no LLM configured) Current situation: assets %d, open intents %d, confirmed findings %d.\nAvailable commands: \"intent ...\" injects an intent, \"hint ...\" leaves the planner a hint.", assets, len(fr), len(fnd))
 	}
+}
+
+// reportStats are the report's two reads outside the exploration graph.
+type reportStats interface {
+	CountsByType() (map[string]int, error)
+	CountsByTypeForTask(int64) (map[string]int, error)
+	CoverageLedger(int64) (*db.CoverageLedger, error)
+	CoverageResidual(int64) (*db.CoverageResidual, error)
+}
+
+func (s *Server) reportStatsStore() reportStats {
+	if s.reportStats != nil {
+		return s.reportStats
+	}
+	return s.m.Assets()
 }
 
 func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
@@ -5601,10 +5915,30 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
-	counts, _ := s.m.Assets().CountsByTypeForTask(taskID)
+	// Same rule as the quality lookup below: a failed read says nothing about the
+	// task, and the deliverable is generated on demand, so a retry is always
+	// available. Rendering zeros would claim the task has no assets, and a missing
+	// ledger would claim it has no coverage gaps.
+	stats := s.reportStatsStore()
+	counts, err := stats.CountsByTypeForTask(taskID)
+	if err != nil {
+		log.Printf("[report] task=%s asset counts: %v", t.ID, err)
+		writeErr(w, 500, "report unavailable: the asset count lookup failed, retry")
+		return
+	}
 	var ledger *db.CoverageLedger
+	var residual *db.CoverageResidual
 	if t.CoverageEnabled {
-		ledger, _ = s.m.Assets().CoverageLedger(taskID)
+		if ledger, err = stats.CoverageLedger(taskID); err != nil {
+			log.Printf("[report] task=%s coverage ledger: %v", t.ID, err)
+			writeErr(w, 500, "report unavailable: the coverage ledger lookup failed, retry")
+			return
+		}
+		if residual, err = stats.CoverageResidual(taskID); err != nil {
+			log.Printf("[report] task=%s coverage residual: %v", t.ID, err)
+			writeErr(w, 500, "report unavailable: the coverage frontier lookup failed, retry")
+			return
+		}
 	}
 	// The exploration node payload carries only name/summary/evidence/severity/
 	// vulnclass. Everything the report says about proof strength (poe level,
@@ -5629,7 +5963,7 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 	md := report.Markdown(report.Input{
 		Title: t.Description, Goal: t.Goal, GeneratedAt: time.Now(),
 		AssetCounts: counts, Findings: findings, Coverage: ledger,
-		Quality: quality,
+		Quality: quality, Residual: residual,
 	})
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 	w.WriteHeader(200)

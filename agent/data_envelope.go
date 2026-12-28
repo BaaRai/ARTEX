@@ -1,11 +1,14 @@
 package agent
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"maps"
 	"strings"
+
+	"github.com/Autumn-27/artex/internal/dataenvelope"
 )
 
 // Data envelope (#124, F3). Text derived from agent or target content (worker
@@ -19,18 +22,45 @@ import (
 // marker copied into a fact survives JSON encoding literally, where the
 // neutraliser below finds it.
 const (
-	dataMarkerStem  = "ARTEX_DATA"
+	dataMarkerStem  = dataenvelope.MarkerStem
 	dataOpenPrefix  = "[[" + dataMarkerStem + " nonce="
 	dataClosePrefix = "[[END_" + dataMarkerStem + " nonce="
 	dataNonceBytes  = 16
 )
 
-// dataMarkerNeutraliser rewrites every occurrence of the marker stem, which both
-// the open and the close marker contain. The replacement starts with a
-// character that is not in the stem and contains no uppercase 'A', so the
-// rewritten text cannot form a new stem with its neighbours: the data can
-// neither open nor close a frame, whatever nonce it guesses.
-var dataMarkerNeutraliser = strings.NewReplacer(dataMarkerStem, "artex-data-marker-removed")
+const dataMarkerReplacement = dataenvelope.MarkerReplacement
+
+// neutraliseDataMarkers rewrites every occurrence of the marker stem —
+// including case variants, fullwidth Latin, Cyrillic/Greek homoglyphs, and
+// occurrences split by zero-width or hidden format runes — while leaving all
+// surrounding text untouched.
+func neutraliseDataMarkers(text string) string {
+	return dataenvelope.NeutraliseMarkers(text)
+}
+
+type confusableDataMarkerNeutraliser struct{}
+
+func (confusableDataMarkerNeutraliser) Replace(text string) string {
+	return neutraliseDataMarkers(text)
+}
+
+// dataMarkerNeutraliser exposes the confusable-hardened marker neutralizer with
+// the strings.Replacer-compatible Replace method used across package agent.
+var dataMarkerNeutraliser = confusableDataMarkerNeutraliser{}
+
+// NeutraliseDataMarker rewrites every occurrence of the marker stem (including
+// Unicode confusable and invisible-character variants), which may make text
+// longer, for a caller that has to bound the text by its final size. A second
+// pass changes nothing.
+func NeutraliseDataMarker(text string) string { return neutraliseDataMarkers(text) }
+
+// neutraliseData makes text from an agent or a target safe to frame. Hidden
+// characters go first, since one inside a marker or a token would hide it from
+// the next steps. A chat token keeps its text and gets a space after its "<": it
+// stays readable in a payload and is no longer a token.
+func neutraliseData(content string) string {
+	return quoteHookRefusals(dataenvelope.SanitizeUntrustedText(content))
+}
 
 // dataEnvelope frames derived fields for one user message. Build one per
 // message with newDataEnvelope; every frame in that message shares its nonce.
@@ -53,7 +83,7 @@ func (e dataEnvelope) intro() string {
 // wrap frames content as the derived field named field.
 func (e dataEnvelope) wrap(field, content string) string {
 	return dataOpenPrefix + e.nonce + " field=" + field + "]]\n" +
-		quoteHookRefusals(dataMarkerNeutraliser.Replace(content)) + "\n" +
+		neutraliseData(content) + "\n" +
 		dataClosePrefix + e.nonce + "]]"
 }
 
@@ -78,12 +108,55 @@ func FrameTriggerData(content string) string {
 
 // overviewDerivedFields are the graph_overview keys whose content is derived
 // from agent or target text; renderOverviewSections frames each of them.
-var overviewDerivedFields = []string{"recent_facts", "finding_list", "cold_digests", "related_tasks", "planning_continuations", "capabilities_held", "capabilities_required", "capabilities_closed"}
+var overviewDerivedFields = []string{
+	"recent_facts", "finding_list", "cold_digests", "related_tasks",
+	"planning_continuations",
+	"capabilities_held", "capabilities_required", "capabilities_closed",
+	"gate_constants", "open_hypotheses", "closed_hypotheses",
+}
 
 // intentSummaryKeys are the graph_overview intent lists whose summary is written
 // by a planner: the structured fields stay in the plain JSON, every summary goes
 // into one frame (#124, F3).
 var intentSummaryKeys = []string{"open_intents", "running_intents", "recent_done_intents", "paused_intents"}
+
+// splitMutationLeaseSummaries separates holder-written intent summaries from
+// the structured lease fields. It accepts []intercept.LeaseStatus or decoded
+// map entries. plain keeps the structured lease fields; framed keeps only the
+// lease identifier and the holder summary for the data envelope.
+func splitMutationLeaseSummaries(v any) (plain, framed []map[string]any, ok bool) {
+	entries, isMaps := v.([]map[string]any)
+	if !isMaps {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			return nil, nil, false
+		}
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber()
+		if err := dec.Decode(&entries); err != nil {
+			return nil, nil, false
+		}
+	}
+	plain = make([]map[string]any, 0, len(entries))
+	for _, m := range entries {
+		copied := make(map[string]any, len(m))
+		maps.Copy(copied, m)
+		if sm, hasSummary := copied["holder_intent_summary"]; hasSummary {
+			entry := map[string]any{"holder_intent_summary": sm}
+			for _, extra := range []string{"host", "holder_intent_id"} {
+				if fv, ok := copied[extra]; ok {
+					entry[extra] = fv
+				}
+			}
+			if s, isString := sm.(string); !isString || strings.TrimSpace(s) != "" {
+				framed = append(framed, entry)
+			}
+			delete(copied, "holder_intent_summary")
+		}
+		plain = append(plain, copied)
+	}
+	return plain, framed, true
+}
 
 // renderWorkerIntentAssets formats intent-anchored target assets for the worker's
 // launch user message, framed inside env's data envelope (#124). Target-controlled
@@ -139,16 +212,32 @@ func renderOverviewSections(data map[string]any, env dataEnvelope) string {
 				}
 			}
 			operator[k] = own
-		case "stagnation_warning", "unlocked_chains", "hypothesis_reassessment", "prior_falsified_claims", "prior_observed_deltas", "endpoint_state_digests":
+		case "stagnation_warning", "unlocked_chains", "hypothesis_reassessment", "prior_falsified_claims", "prior_observed_deltas", "endpoint_state_digests", "host_cooldowns", "host_budget", "source_exposure", "attack_state":
 			derived[k] = v
 		case "task_credentials":
 			cs, _ := v.([]map[string]any)
 			own := make([]map[string]any, 0, len(cs))
 			for _, c := range cs {
-				if c["source"] == agentCredentialSource {
-					agentCreds = append(agentCreds, c)
+				copied := make(map[string]any, len(c))
+				maps.Copy(copied, c)
+				if pw, hasPW := copied["password"]; hasPW {
+					delete(copied, "password")
+					if _, hasFlag := copied["has_password"]; !hasFlag {
+						if s, ok := pw.(string); ok {
+							copied["has_password"] = s != ""
+						}
+					}
+				}
+				if copied["source"] == agentCredentialSource {
+					agentCreds = append(agentCreds, copied)
 				} else {
-					own = append(own, c)
+					for ck, cv := range copied {
+						if s, ok := cv.(string); ok {
+							s = dataenvelope.StripSmuggledRunes(s)
+							copied[ck] = neutraliseDataMarkers(s)
+						}
+					}
+					own = append(own, copied)
 				}
 			}
 			if len(own) > 0 {
@@ -192,6 +281,17 @@ func renderOverviewSections(data map[string]any, env dataEnvelope) string {
 		rest[k] = plain
 		if len(framed) > 0 {
 			summaries[k] = framed
+		}
+	}
+	if raw, ok := rest["mutation_leases"]; ok {
+		if plain, framed, parsed := splitMutationLeaseSummaries(raw); parsed {
+			rest["mutation_leases"] = plain
+			if len(framed) > 0 {
+				summaries["mutation_leases"] = framed
+			}
+		} else {
+			derived["mutation_leases"] = raw
+			delete(rest, "mutation_leases")
 		}
 	}
 	var b strings.Builder
@@ -238,6 +338,21 @@ func renderOverviewSections(data map[string]any, env dataEnvelope) string {
 	}
 	if _, ok := derived["endpoint_state_digests"]; ok {
 		fields = append(fields, "endpoint_state_digests")
+	}
+	if _, ok := derived["host_cooldowns"]; ok {
+		fields = append(fields, "host_cooldowns")
+	}
+	if _, ok := derived["host_budget"]; ok {
+		fields = append(fields, "host_budget")
+	}
+	if _, ok := derived["source_exposure"]; ok {
+		fields = append(fields, "source_exposure")
+	}
+	if _, ok := derived["attack_state"]; ok {
+		fields = append(fields, "attack_state")
+	}
+	if _, ok := derived["mutation_leases"]; ok {
+		fields = append(fields, "mutation_leases")
 	}
 	if len(agentHints) > 0 {
 		derived["agent_hints"] = agentHints

@@ -302,7 +302,16 @@ VALUES ($1,$2,'queued',0,'','[]',$3,$4,$5,$6,$7,$8,$9,$10,$11,now())
 	 phase=CASE WHEN task_archives.state IN ('archive_failed') THEN 'queued' ELSE task_archives.phase END,
 	 progress=CASE WHEN task_archives.state IN ('archive_failed') THEN 0 ELSE task_archives.progress END,
 	 error=CASE WHEN task_archives.state IN ('archive_failed') THEN '' ELSE task_archives.error END,
+	 warnings=CASE WHEN task_archives.state IN ('archive_failed') THEN '[]'::jsonb ELSE task_archives.warnings END,
 	 format_version=CASE WHEN task_archives.state IN ('archive_failed') THEN EXCLUDED.format_version ELSE task_archives.format_version END,
+	 task_name=CASE WHEN task_archives.state IN ('archive_failed') THEN EXCLUDED.task_name ELSE task_archives.task_name END,
+	 task_description=CASE WHEN task_archives.state IN ('archive_failed') THEN EXCLUDED.task_description ELSE task_archives.task_description END,
+	 task_goal=CASE WHEN task_archives.state IN ('archive_failed') THEN EXCLUDED.task_goal ELSE task_archives.task_goal END,
+	 original_status=CASE WHEN task_archives.state IN ('archive_failed') THEN EXCLUDED.original_status ELSE task_archives.original_status END,
+	 category_id_snapshot=CASE WHEN task_archives.state IN ('archive_failed') THEN EXCLUDED.category_id_snapshot ELSE task_archives.category_id_snapshot END,
+	 category_name_snapshot=CASE WHEN task_archives.state IN ('archive_failed') THEN EXCLUDED.category_name_snapshot ELSE task_archives.category_name_snapshot END,
+	 source_task_ids=CASE WHEN task_archives.state IN ('archive_failed') THEN EXCLUDED.source_task_ids ELSE task_archives.source_task_ids END,
+	 remaining_timeout_seconds=CASE WHEN task_archives.state IN ('archive_failed') THEN EXCLUDED.remaining_timeout_seconds ELSE task_archives.remaining_timeout_seconds END,
 	 requested_at=CASE WHEN task_archives.state IN ('archive_failed') THEN now() ELSE task_archives.requested_at END`,
 		taskID, ArchiveQueued, TaskArchiveFormatVersion, name, description, goal, status,
 		categoryID, categoryName, sources, remaining)
@@ -321,7 +330,7 @@ VALUES ($1,$2,'queued',0,'','[]',$3,$4,$5,$6,$7,$8,$9,$10,$11,now())
 
 func (d *DB) QueueTaskArchiveRestore(id int64) (*TaskArchive, error) {
 	item, err := scanTaskArchive(d.QueryRow(`UPDATE task_archives
-SET state=$2, phase='queued', progress=0, error='', requested_at=now()
+SET state=$2, phase='queued', progress=0, error='', warnings='[]'::jsonb, requested_at=now()
 WHERE id=$1 AND state IN ('ready','restore_failed') RETURNING `+taskArchiveCols, id, RestoreQueued))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrTaskArchiveState
@@ -352,7 +361,7 @@ WHERE id<>$1 AND $2=ANY(source_task_ids) AND state NOT IN ('delete_queued','dele
 		return nil, err
 	}
 	item, err := scanTaskArchive(tx.QueryRow(`UPDATE task_archives
-SET state=$2, phase='queued', progress=0, error='', requested_at=now()
+SET state=$2, phase='queued', progress=0, error='', warnings='[]'::jsonb, requested_at=now()
 WHERE id=$1 RETURNING `+taskArchiveCols, id, DeleteQueued))
 	if err != nil {
 		return nil, err
@@ -395,7 +404,7 @@ ORDER BY requested_at,id FOR UPDATE SKIP LOCKED LIMIT 1`).Scan(&id, &queuedState
 	}
 	active := map[string]string{ArchiveQueued: Archiving, RestoreQueued: Restoring, DeleteQueued: Deleting}[queuedState]
 	item, err := scanTaskArchive(tx.QueryRowContext(ctx, `UPDATE task_archives
-SET state=$2,phase='starting',progress=1,error='' WHERE id=$1 RETURNING `+taskArchiveCols, id, active))
+SET state=$2,phase='starting',progress=1,error='',warnings='[]'::jsonb WHERE id=$1 RETURNING `+taskArchiveCols, id, active))
 	if err != nil {
 		return nil, err
 	}
@@ -409,7 +418,12 @@ func (d *DB) UpdateTaskArchiveProgress(id int64, phase string, progress int) err
 	if progress > 100 {
 		progress = 100
 	}
-	_, err := d.Exec(`UPDATE task_archives SET phase=$2,progress=$3 WHERE id=$1`, id, phase, progress)
+	// A worker can reach a progress step after the job already finished, for
+	// example when a slow cleanup follows the commit or the failure. Writing then
+	// would relabel a failed or ready job with a running phase, so the update only
+	// lands while the job is still active.
+	_, err := d.Exec(`UPDATE task_archives SET phase=$2,progress=$3
+WHERE id=$1 AND state IN ('archiving','restoring','deleting')`, id, phase, progress)
 	return err
 }
 
@@ -419,6 +433,48 @@ func (d *DB) AppendTaskArchiveWarning(id int64, warning string) error {
 	}
 	_, err := d.Exec(`UPDATE task_archives SET warnings=warnings || jsonb_build_array($2::text) WHERE id=$1`, id, warning)
 	return err
+}
+
+// TaskArchiveIDForTask returns the current archive row id for a task, or 0 when
+// the task has none. A re-archive replaces the row in place, so an id that is
+// not the one a staging journal names means a newer archive owns the task.
+func (d *DB) TaskArchiveIDForTask(taskID int64) (int64, error) {
+	var id int64
+	err := d.QueryRow(`SELECT id FROM task_archives WHERE task_id=$1`, taskID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return id, nil
+}
+
+// TaskArchiveOutcome is the durable state used to resolve a lost reply after
+// an archive worker changes metadata and before it removes either file copy.
+type TaskArchiveOutcome struct {
+	TaskID                int64
+	State, Path, Checksum string
+	Live, Archived        bool
+}
+
+// ReadTaskArchiveOutcome waits for an in-flight mutation of the archive/task
+// rows. A plain snapshot could see the old state while COMMIT is still running.
+// A nil outcome means the archive row is gone.
+func (d *DB) ReadTaskArchiveOutcome(ctx context.Context, id int64) (*TaskArchiveOutcome, error) {
+	var out TaskArchiveOutcome
+	err := d.QueryRowContext(ctx, `SELECT task.id, archive.state, archive.archive_path, archive.sha256,
+        task.deleted_at IS NULL AND task.archived_at IS NULL, task.archived_at IS NOT NULL
+        FROM task_archives archive JOIN tasks task ON task.id=archive.task_id
+        WHERE archive.id=$1 FOR UPDATE OF archive,task`, id).
+		Scan(&out.TaskID, &out.State, &out.Path, &out.Checksum, &out.Live, &out.Archived)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
 
 func (d *DB) IsTaskArchiveRestored(id int64) (bool, error) {
@@ -613,6 +669,7 @@ func (d *DB) snapshotTaskArchive(taskID int64, llmRecords io.Writer) (*TaskArchi
 		{"task_scope", `SELECT * FROM task_scope WHERE task_id=$1 ORDER BY id`, []any{taskID}},
 		{"task_path_scope", archivePathScope, []any{taskID}},
 		{"findings", `SELECT * FROM findings WHERE task_id=$1 ORDER BY id`, []any{taskID}},
+		{"finding_retests", `SELECT r.* FROM finding_retests r JOIN findings f ON f.id=r.finding_id WHERE f.task_id=$1 ORDER BY r.id`, []any{taskID}},
 		{"finding_traffic_bindings", `SELECT b.* FROM finding_traffic_bindings b JOIN findings f ON f.id=b.finding_id WHERE f.task_id=$1 ORDER BY b.finding_id,b.position,b.id`, []any{taskID}},
 		{"traffic_evidence_snapshots", `SELECT s.* FROM traffic_evidence_snapshots s WHERE EXISTS(SELECT 1 FROM finding_traffic_bindings b JOIN findings f ON f.id=b.finding_id WHERE b.snapshot_id=s.id AND f.task_id=$1) ORDER BY s.id`, []any{taskID}},
 		{"llm_records", `SELECT * FROM llm_records WHERE COALESCE(task_id,'')=$1 ORDER BY id`, []any{strconv.FormatInt(taskID, 10)}},
@@ -753,6 +810,12 @@ SELECT COALESCE(profile_name,'') profile_name,to_char(ts AT TIME ZONE 'UTC','YYY
        COALESCE(sum(cache_read),0) cache_read_tokens
 FROM llm_usage WHERE COALESCE(task_id,'')=$1 OR exploration_id=$2
 GROUP BY profile_name,date ORDER BY date) x`, []any{strconv.FormatInt(taskID, 10), expID}},
+		{"judge_daily", `SELECT COALESCE(jsonb_agg(to_jsonb(x)),'[]'::jsonb) FROM (
+SELECT to_char(ts AT TIME ZONE 'UTC','YYYY-MM-DD') date, count(*) calls,
+       COALESCE(sum(input_tokens),0) input_tokens, COALESCE(sum(output_tokens),0) output_tokens,
+       COALESCE(sum(cache_read),0) cache_read_tokens, COALESCE(sum(cache_write),0) cache_write_tokens
+FROM llm_usage WHERE worker='judge' AND (COALESCE(task_id,'')=$1 OR exploration_id=$2)
+GROUP BY date ORDER BY date) x`, []any{strconv.FormatInt(taskID, 10), expID}},
 		{"skills", `SELECT COALESCE(jsonb_object_agg(name,n),'{}'::jsonb) FROM (SELECT skill name,count(*) n FROM skill_usage WHERE (task_id=$1 OR exploration_id=$2) AND found GROUP BY skill) x`, []any{taskID, expID}},
 		{"skill_stats", `SELECT COALESCE(jsonb_agg(to_jsonb(x)),'[]'::jsonb) FROM (
 SELECT skill,count(*) calls,1 tasks,
@@ -765,13 +828,13 @@ SELECT skill,count(*) calls,0 tasks,
        max(ts) last_used
 FROM skill_usage WHERE (task_id=$1 OR exploration_id=$2) AND NOT found GROUP BY skill) x`, []any{taskID, expID}},
 		{"tools", `SELECT COALESCE(jsonb_object_agg(name,n),'{}'::jsonb) FROM (SELECT tool_key name,count(*) n FROM tool_usage WHERE task_id=$1 OR exploration_id=$2 GROUP BY tool_key) x`, []any{taskID, expID}},
-		{"findings", `SELECT COALESCE(jsonb_object_agg(name,n),'{}'::jsonb) FROM (SELECT COALESCE(NULLIF(severity,''),'unknown') name,count(*) n FROM findings WHERE task_id=$1 GROUP BY severity) x`, []any{taskID}},
+		{"findings", `SELECT COALESCE(jsonb_object_agg(name,n),'{}'::jsonb) FROM (SELECT COALESCE(NULLIF(` + normalizedSeveritySQL("severity") + `,''),'unknown') name,count(*) n FROM findings WHERE task_id=$1 GROUP BY 1) x`, []any{taskID}},
 		{"finding_stats", `SELECT jsonb_build_object(
  'total',count(*),'pending',count(*) FILTER (WHERE status='pending'),
  'submitted',count(*) FILTER (WHERE report_state='submitted'),
  'accepted',count(*) FILTER (WHERE report_state='accepted'),
- 'critical',count(*) FILTER (WHERE severity='critical'),'high',count(*) FILTER (WHERE severity='high'),
- 'medium',count(*) FILTER (WHERE severity='medium'),'low',count(*) FILTER (WHERE severity='low'),
+ 'critical',count(*) FILTER (WHERE ` + normalizedSeveritySQL("severity") + `='critical'),'high',count(*) FILTER (WHERE ` + normalizedSeveritySQL("severity") + `='high'),
+ 'medium',count(*) FILTER (WHERE ` + normalizedSeveritySQL("severity") + `='medium'),'low',count(*) FILTER (WHERE ` + normalizedSeveritySQL("severity") + `='low'),
  'vulnclasses',COALESCE(jsonb_agg(DISTINCT vulnclass) FILTER (WHERE vulnclass<>''),'[]'::jsonb))
 FROM findings WHERE task_id=$1`, []any{taskID}},
 	} {

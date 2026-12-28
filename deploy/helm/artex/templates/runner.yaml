@@ -87,6 +87,10 @@ spec:
       securityContext:
         seccompProfile:
           type: RuntimeDefault
+        {{- with .Values.sandbox.selinuxLevel }}
+        seLinuxOptions:
+          level: {{ . | quote }}
+        {{- end }}
       {{- with .Values.runner.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
@@ -154,6 +158,10 @@ spec:
               value: egress-audit
             - name: ARTEX_KUBE_SERVICE_ACCOUNT
               value: {{ $full }}-task
+            {{- with .Values.sandbox.selinuxLevel }}
+            - name: ARTEX_KUBE_SELINUX_LEVEL
+              value: {{ . | quote }}
+            {{- end }}
             - name: ARTEX_KUBE_IMAGE_PULL_POLICY
               value: {{ .Values.images.pullPolicy | quote }}
             - name: ARTEX_WORKER_IMAGE
@@ -187,6 +195,12 @@ spec:
             {{- with .Values.sandbox.runtimeClassName }}
             - name: ARTEX_KUBE_RUNTIME_CLASS
               value: {{ . | quote }}
+            {{- end }}
+            {{- if .Values.panel.recordingProxy.enabled }}
+            - name: ARTEX_CAPTURE_UPSTREAM
+              value: {{ printf "%s-panel:8788" $full | quote }}
+            - name: ARTEX_KUBE_CAPTURE_LABELS
+              value: {{ printf "app.kubernetes.io/name=%s,app.kubernetes.io/instance=%s,app.kubernetes.io/component=panel" .Chart.Name .Release.Name | quote }}
             {{- end }}
             {{- if include "artex.pinToNode" . }}
             - name: ARTEX_KUBE_PIN_NODE

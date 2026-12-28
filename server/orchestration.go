@@ -14,6 +14,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/report"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -61,10 +62,9 @@ func (s *Server) hostTools(ctx context.Context) ([]actool.CoreTool, map[string][
 	// name into a deferred entry only for agents it's actually bound to (so we don't
 	// advertise a tool the per-agent binding will drop from the callable set).
 	deferred := map[string][]string{}
-	rows, _ := s.m.pg.ListCustomTools()
-	for _, t := range rows {
-		if t.Deferred && t.Enabled {
-			deferred[t.Key] = t.Agents
+	for _, t := range custom {
+		if ct, ok := t.(*customTool); ok && ct.deferred && ct.enabled {
+			deferred[ct.Name()] = ct.agents
 		}
 	}
 	return tools, deferred
@@ -153,20 +153,85 @@ func wrTool(name, desc string, schema map[string]any, run func(context.Context, 
 	})
 }
 
-// delegateToTask resolves the `task_id` in the input, builds a ToolSet bound to
-// that task's store, strips task_id, and calls the chosen per-task tool — so the
-// cross-task read reuses the exact in-task logic against another task.
-func (s *Server) delegateToTask(ctx context.Context, in json.RawMessage, pick func(*agent.ToolSet) actool.CoreTool) (actool.Result, error) {
+// taskAccessAllowedByCaller enforces server-owned caller task scope on
+// delegateToTask so triggered or task-scoped agents (such as the built-in
+// reporter) cannot open another engagement's graph, findings, evidence, or
+// worker traces by passing an arbitrary task_id.
+func (s *Server) taskAccessAllowedByCaller(ctx context.Context, rawTaskID string, write bool) error {
+	targetIDText := strings.TrimSpace(rawTaskID)
+	callerIDs := findingCallerTaskIDs(ctx)
+	if len(callerIDs) == 0 {
+		ri := agent.RunInfoFrom(ctx)
+		// Global cross-task delegation is permitted only for a manual
+		// (non-triggered) conversation with the built-in "auto" orchestrator.
+		// Triggered runs with empty sourceTaskIDs (e.g. scheduled triggers),
+		// "reporter", and unknown callers all fail closed.
+		if ri.AgentKey == "auto" && !ri.Triggered {
+			return nil
+		}
+		return fmt.Errorf("the current task cannot access task %s", targetIDText)
+	}
+	targetID, err := strconv.ParseInt(targetIDText, 10, 64)
+	if err != nil || targetID <= 0 {
+		return fmt.Errorf("the current task cannot access task %s", targetIDText)
+	}
+	inherited := false
+	for _, callerID := range callerIDs {
+		if callerID == targetID {
+			return nil
+		}
+		if s.m == nil {
+			continue
+		}
+		callerTask := s.m.ResolveTask(strconv.FormatInt(callerID, 10))
+		if callerTask == nil {
+			continue
+		}
+		_, in, allowed := findingProvenanceInTask(callerTask, &targetID)
+		if !allowed {
+			continue
+		}
+		if !in {
+			return nil
+		}
+		inherited = true
+	}
+	if inherited {
+		if write {
+			return fmt.Errorf("task %s is a read-only source task; modify the current task instead", targetIDText)
+		}
+		return nil
+	}
+	return fmt.Errorf("the current task cannot access task %s", targetIDText)
+}
+
+// delegateToTask resolves the `task_id` in the input, enforces caller task
+// scope, builds a ToolSet bound to that task's store, strips task_id, and calls
+// the chosen per-task tool — so the cross-task read/write reuses the exact
+// in-task logic against the permitted task.
+func (s *Server) delegateToTask(ctx context.Context, in json.RawMessage, write bool, pick func(*agent.ToolSet) actool.CoreTool) (actool.Result, error) {
 	var head struct {
 		TaskID string `json:"task_id"`
 	}
 	_ = json.Unmarshal(in, &head)
-	if strings.TrimSpace(head.TaskID) == "" {
+	taskID := strings.TrimSpace(head.TaskID)
+	if taskID == "" {
 		return actool.Errorf("task_id is required"), nil
 	}
-	t, ok := s.m.Task(head.TaskID)
+	if err := s.taskAccessAllowedByCaller(ctx, taskID, write); err != nil {
+		return actool.Errorf(err.Error()), nil
+	}
+	if s.m == nil {
+		return actool.Errorf("task not found: " + head.TaskID), nil
+	}
+	t, ok := s.m.Task(taskID)
 	if !ok {
 		return actool.Errorf("task not found: " + head.TaskID), nil
+	}
+	if t.ID != taskID {
+		if err := s.taskAccessAllowedByCaller(ctx, t.ID, write); err != nil {
+			return actool.Errorf(err.Error()), nil
+		}
 	}
 	var m map[string]json.RawMessage
 	_ = json.Unmarshal(in, &m)
@@ -195,11 +260,11 @@ func (s *Server) buildDomainReg() map[string]actool.CoreTool {
 	ts := agent.NewToolSet(nil, "")
 	sg := ts.SetGoalsTool()
 	reg["set_goals"] = wrTool("set_goals", sg.Description(), sg.InputSchema(), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
-		return s.delegateToTask(ctx, in, (*agent.ToolSet).SetGoalsTool)
+		return s.delegateToTask(ctx, in, true, (*agent.ToolSet).SetGoalsTool)
 	})
 	sc := ts.SetConstraintsTool()
 	reg["set_constraints"] = wrTool("set_constraints", sc.Description(), sc.InputSchema(), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
-		return s.delegateToTask(ctx, in, (*agent.ToolSet).SetConstraintsTool)
+		return s.delegateToTask(ctx, in, true, (*agent.ToolSet).SetConstraintsTool)
 	})
 	return reg
 }
@@ -402,7 +467,7 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 			// Shared post-create flow: HTTP task creation (server.go createTask) reuses this same launchTask:
 			// seed + a visibly-in-background goal decomposition (round 0 / LLM steps / per-goal) + engine.Run.
 			// seed_first_intent defaults to false (the standard plan-then-execute flow); simple tasks may enable it to issue one work test directly.
-			s.launchTask(t, a.Description+" "+a.Goal, a.SeedFirstIntent)
+			s.launchTask(t, a.Description+" "+a.Goal, a.SeedFirstIntent, false)
 			return actool.Text(fmt.Sprintf("task created: %s", t.ID)), nil
 		})
 }
@@ -430,7 +495,7 @@ func (s *Server) toolGetTaskGraph() actool.CoreTool {
 	return roTool("get_task_graph", "Read the exploration-graph overview of the given task (same as graph_overview: asset counts / frontier / findings / coverage etc.), selecting the task via task_id.",
 		objSchema(map[string]any{"task_id": strParam("task id")}, "task_id"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
-			return s.delegateToTask(ctx, in, (*agent.ToolSet).GraphOverviewTool)
+			return s.delegateToTask(ctx, in, false, (*agent.ToolSet).GraphOverviewTool)
 		})
 }
 
@@ -438,7 +503,7 @@ func (s *Server) toolListTaskFindings() actool.CoreTool {
 	return roTool("list_task_findings", "Read the confirmed vulnerabilities of the given task (with flags/PoCs; each carries id/task_id/intent_id/vulnclass/severity/summary/status), selecting the task via task_id.",
 		objSchema(map[string]any{"task_id": strParam("task id")}, "task_id"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
-			return s.delegateToTask(ctx, in, (*agent.ToolSet).ListFindingsTool)
+			return s.delegateToTask(ctx, in, false, (*agent.ToolSet).ListFindingsTool)
 		})
 }
 
@@ -453,7 +518,7 @@ func (s *Server) toolAddHint() actool.CoreTool {
 			"asset_ids":    map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "anchored asset ids (optional, 0/1/many; asset ids within that task)"},
 		}, "task_id"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
-			return s.delegateToTask(ctx, in, (*agent.ToolSet).AddHintTool)
+			return s.delegateToTask(ctx, in, true, (*agent.ToolSet).AddHintTool)
 		})
 }
 
@@ -466,7 +531,7 @@ func (s *Server) toolGetWorkerTrace() actool.CoreTool {
 			"step_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "optional: step ids to fetch full content for (at most 12 per call; the rest are listed in omitted_step_ids)"},
 		}, "task_id", "intent_id"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
-			return s.delegateToTask(ctx, in, (*agent.ToolSet).GetWorkerTraceTool)
+			return s.delegateToTask(ctx, in, false, (*agent.ToolSet).GetWorkerTraceTool)
 		})
 }
 
@@ -474,7 +539,7 @@ func (s *Server) toolListWorkerTraces() actool.CoreTool {
 	return roTool("list_task_worker_traces", "List which works (intents) have run in the given task + each one's step count, to find which works are worth reviewing (then use get_task_worker_trace).",
 		objSchema(map[string]any{"task_id": strParam("task id")}, "task_id"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
-			return s.delegateToTask(ctx, in, (*agent.ToolSet).ListWorkerTracesTool)
+			return s.delegateToTask(ctx, in, false, (*agent.ToolSet).ListWorkerTracesTool)
 		})
 }
 
@@ -482,7 +547,7 @@ func (s *Server) toolSearchWorkerTraces() actool.CoreTool {
 	return roTool("search_task_worker_traces", "Search the execution traces of all works in the given task by keyword (returns matching step summaries + intent_id).",
 		objSchema(map[string]any{"task_id": strParam("task id"), "q": strParam("search keyword")}, "task_id", "q"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
-			return s.delegateToTask(ctx, in, (*agent.ToolSet).SearchWorkerTracesTool)
+			return s.delegateToTask(ctx, in, false, (*agent.ToolSet).SearchWorkerTracesTool)
 		})
 }
 
@@ -494,7 +559,7 @@ func (s *Server) toolGetTaskNodeDetail() actool.CoreTool {
 			"id":      map[string]any{"type": "integer", "description": "exploration-graph node id (not an asset id)"},
 		}, "task_id", "id"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
-			return s.delegateToTask(ctx, in, (*agent.ToolSet).NodeDetailTool)
+			return s.delegateToTask(ctx, in, false, (*agent.ToolSet).NodeDetailTool)
 		})
 }
 
@@ -556,6 +621,9 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			if err := s.findingReportWritableByCaller(ctx, finding); err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
+			if err := report.UnsupportedClaim(a.Report); err != nil {
+				return actool.Errorf("report not saved: " + err.Error()), nil
+			}
 			n, err := s.m.pg.SetFindingReportVersionByNodeID(ctx, nodeID, a.Report, a.EvidenceVersion)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
@@ -565,13 +633,16 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			}
 			// The report is saved above; verification only decides the status. A
 			// downgrade is recorded and reported, never used to drop the report.
-			status, note := s.assessFindingVerification(ctx, findingID, poe, a.EvidenceQuotes)
-			if err := s.m.pg.SetFindingVerification(findingID, status, poe, note); err != nil {
+			status, note, startRetest, err := s.assessAndRecordReportVerification(ctx, findingID, poe, a.EvidenceQuotes)
+			if err != nil {
 				return actool.Errorf("report saved, but verification not recorded: " + err.Error()), nil
 			}
+			s.steerPocRepair(ctx, finding, status, note)
 			msg := fmt.Sprintf("finding %d report updated (%d chars)\nverification: %s", nodeID, len(a.Report), status)
 			if status == db.VerificationVerified {
 				msg += fmt.Sprintf(" (POE L%d)", poe)
+			} else if startRetest != nil {
+				msg += " - " + startRetest() + cleanRoomHeldNote
 			} else {
 				msg += " - " + note + "\nwarning: the report is saved but the finding is not verified. To reach verified, declare poe_level 3 or 4 and pass exact quotes copied from a bound proof/verification response body."
 			}
@@ -631,6 +702,8 @@ func (s *Server) seedOrchestrationTools() {
 	s.seedWorkerReadbackRebind()   // repairs an old migration's wrong removal: re-binds search_all_worker_traces/get_worker_trace/node_detail back onto worker (one-time)
 	s.seedTaskCredentialBindings() // save/list_task_credential onto worker + pentest (one-time, #3)
 	s.healListTaskCredentialsSchema()
+	s.seedTaskCredentialDomainFilter() // add optional domain filter + updated legacy credential tool descriptions (one-time)
+	s.healToolSchemaRequired()
 	s.seedAutoReportFindingBinding()
 	s.unbindGoalMetDefault()
 	s.reseedGoalsPrompt()             // goals prompt gains the "extract operation constraints" step → old DBs append a new default version (one-time)
@@ -1185,6 +1258,87 @@ func (s *Server) seedTaskCredentialBindings() {
 func (s *Server) healListTaskCredentialsSchema() {
 	if _, err := s.m.pg.Exec(`UPDATE tools SET schema = schema - 'required', updated_at=now() WHERE key='list_task_credentials' AND schema->'required' = '[""]'::jsonb`); err != nil {
 		log.Printf("[tools] heal list_task_credentials schema failed: %v", err)
+	}
+}
+
+const (
+	oldListTaskCredentialsDescription = "List this task's test accounts: user-declared accounts (e.g. program-provided aliases; a user-declared entry with an empty password means: register an account on that domain with a strong password, then record it via save_task_credential) plus accounts recorded by earlier runs. Check this BEFORE registering a new account, and use matching entries for authenticated testing."
+	oldSaveTaskCredentialDescription  = "Record (or update) a test account for this task's target. ALWAYS call this immediately after registering an account on the target, with the exact username and password you chose, so the account is not lost. Also use it to update a known account whose password changed. Same (domain, username) is overwritten in place, not duplicated.\nReturns: {id, domain, username, source}."
+)
+
+// seedTaskCredentialDomainFilter upgrades already-seeded task-credential tool
+// rows ONCE (guarded by a settings flag) so existing installations expose the
+// optional domain property on list_task_credentials and receive the updated
+// descriptions when the stored description still matches the unchanged legacy
+// default. Operator edits, bindings, and enabled flags are preserved.
+func (s *Server) seedTaskCredentialDomainFilter() {
+	const flag = "task_credential_domain_filter_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	var listSeed, saveSeed *agent.ToolSeed
+	for _, sd := range agent.BuiltinToolSeeds() {
+		seed := sd
+		switch seed.Key {
+		case "list_task_credentials":
+			listSeed = &seed
+		case "save_task_credential":
+			saveSeed = &seed
+		}
+	}
+	if listSeed != nil {
+		row, err := s.m.pg.GetTool("list_task_credentials")
+		if err != nil {
+			log.Printf("[tools] load list_task_credentials: %v", err)
+			return
+		}
+		if row != nil && row.System {
+			var schema map[string]any
+			if err := json.Unmarshal(row.Schema, &schema); err != nil || schema == nil {
+				log.Printf("[tools] invalid schema for list_task_credentials: %v", err)
+				return
+			}
+			props := objectProperty(schema, "properties")
+			if _, exists := props["domain"]; !exists {
+				if seedProps, ok := listSeed.Schema["properties"].(map[string]any); ok {
+					if domProp, ok := seedProps["domain"]; ok {
+						props["domain"] = domProp
+					}
+				}
+				raw, err := json.Marshal(schema)
+				if err != nil {
+					log.Printf("[tools] marshal list_task_credentials schema: %v", err)
+					return
+				}
+				res, err := s.m.pg.Exec(`UPDATE tools SET schema=$2::jsonb, updated_at=now() WHERE key=$1 AND system AND schema=$3::jsonb`, "list_task_credentials", string(raw), string(row.Schema))
+				if err != nil {
+					log.Printf("[tools] upgrade list_task_credentials schema: %v", err)
+					return
+				}
+				if n, _ := res.RowsAffected(); n != 1 {
+					return // preserve concurrent operator edit; retry next startup
+				}
+			}
+			if _, err := s.m.pg.Exec(`UPDATE tools SET description=$1, updated_at=now() WHERE key='list_task_credentials' AND system AND description=$2`, listSeed.Desc, oldListTaskCredentialsDescription); err != nil {
+				log.Printf("[tools] upgrade list_task_credentials description: %v", err)
+				return
+			}
+		}
+	}
+	if saveSeed != nil {
+		if _, err := s.m.pg.Exec(`UPDATE tools SET description=$1, updated_at=now() WHERE key='save_task_credential' AND system AND description=$2`, saveSeed.Desc, oldSaveTaskCredentialDescription); err != nil {
+			log.Printf("[tools] upgrade save_task_credential description: %v", err)
+			return
+		}
+	}
+	_ = s.m.pg.SetSetting(flag, "true")
+}
+
+// One malformed tool can invalidate a whole model request. Repair old rows
+// with the same required-name rule used for new writes.
+func (s *Server) healToolSchemaRequired() {
+	if err := s.m.pg.HealToolSchemaRequired(); err != nil {
+		log.Printf("[tools] heal tool schema required failed: %v", err)
 	}
 }
 

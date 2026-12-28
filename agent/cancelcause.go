@@ -37,6 +37,8 @@ var (
 		"Target health detected a dead target host after a healthy baseline and ten additional transport failures with no successful response. The task was paused cleanly to stop blind retries; verify the target before resuming")
 	AbortTaskDeleted = cause("task_deleted", "The task was deleted",
 		"The task is being deleted (DELETE /api/tasks/{id}); the deletion barrier has cancelled the task's running Planner, Worker, and main agent; this run's results will not be used")
+	AbortPersistedStop = cause("persisted_stop", "The persisted task state stopped the task",
+		"The task row in the database records a pause or queue hold that this process had not seen, so the planner gate mirrored it and cancelled this run the same way an operator Pause or enqueue would; running intents return to frontier(open) and are re-claimed only after the task is resumed or dequeued")
 	AbortPausedOnReload = cause("paused_on_reload", "Restored the paused state on startup",
 		"On startup the backend restored the task pause from the state persisted in the database. This run was cancelled; normally no agent is running during the restore phase")
 	AbortGoalMet = cause("goal_met", "The planner judged the task goals met",
@@ -47,6 +49,8 @@ var (
 	// Per-work context.
 	AbortKilledByPlanner = cause("killed_by_planner", "The planner terminated this intent",
 		"The planner actively terminated this intent via kill_work, usually meaning the direction went off track or is no longer worth pursuing; the intent is marked stopped and is not automatically re-claimed")
+	AbortSiblingWon = cause("sibling_won", "Another branch of the tournament showed the objective",
+		"Several Workers followed the same objective from different angles, and another one has shown it. This run was cancelled and the intent is marked stopped; the facts it recorded are kept, and it can be run again by hand")
 	AbortWorkPausedByUser = cause("work_paused_by_user", "The user paused this Worker intent",
 		"The user paused a running Worker. This call was cancelled and the intent turned paused; all recorded intents, facts, vulnerabilities, and activity records are kept, and execution restarts from scratch after resuming")
 	AbortWorkCancelledByUser = cause("work_cancelled_by_user", "The user deleted this Worker intent",

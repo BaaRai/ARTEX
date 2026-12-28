@@ -18,6 +18,15 @@ test("a started conversation is inserted above the first unpinned row", () => {
   assert.deepEqual(s.draftByConv[9], { input: "hi" });
 });
 
+test("a started conversation keeps a draft typed in it before the hand-off", () => {
+  const s = reduce([
+    ...loaded([conv(9)]),
+    { type: "draftChanged", id: 9, draft: { input: "newer", attachments: [] } },
+    { type: "conversationStarted", conversation: conv(9), pending: { input: "rejected" } },
+  ]);
+  assert.deepEqual(s.draftByConv[9], { input: "newer", attachments: [] });
+});
+
 test("a draft follows the composer: kept while unsent, dropped once sent or cleared", () => {
   const file = [{ path: "a.txt" }];
   const started = reduce([

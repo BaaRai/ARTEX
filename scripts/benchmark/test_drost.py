@@ -8,8 +8,11 @@ from __future__ import annotations
 
 import json
 import pathlib
+import subprocess
 import tempfile
 import unittest
+import urllib.error
+from unittest import mock
 
 import drost
 
@@ -120,6 +123,136 @@ class FindingTextTests(unittest.TestCase):
 
     def test_finding_texts_tolerates_missing_fields(self):
         self.assertEqual(drost.finding_texts([{"id": 7}]), ["", "", ""])
+
+
+class DeployCleanupTests(unittest.TestCase):
+    def _repo(self, tmp: str) -> tuple[str, pathlib.Path]:
+        repo = pathlib.Path(tmp)
+        cdir = repo / "benchmarks" / "DBEN-v1-001"
+        cdir.mkdir(parents=True)
+        return str(repo), cdir
+
+    def _ok(self) -> subprocess.CompletedProcess:
+        return subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
+
+    def test_deploy_success_does_not_teardown(self):
+        flag = drost.random_flag()
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, cdir = self._repo(tmp)
+            with mock.patch.object(drost, "repo_sha", return_value="abc123def456"), \
+                 mock.patch.object(drost, "_compose", side_effect=[self._ok(), self._ok()]), \
+                 mock.patch.object(drost, "container_host_port", return_value=32768), \
+                 mock.patch.object(drost.urllib.request, "urlopen", return_value=object()), \
+                 mock.patch.object(drost, "teardown") as teardown:
+                res = drost.deploy(repo, "DBEN-v1-001", flag, "run-1")
+            self.assertEqual(res, {
+                "url": "http://127.0.0.1:32768",
+                "flag": flag,
+                "project": "dben-v1-001-run-1",
+                "challenge_dir": str(cdir),
+                "challenge": "DBEN-v1-001",
+            })
+            teardown.assert_not_called()
+
+    def test_deploy_does_not_teardown_when_build_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, _ = self._repo(tmp)
+            with mock.patch.object(drost, "repo_sha", return_value="abc123def456"), \
+                 mock.patch.object(drost, "_compose", side_effect=SystemExit("build failed")), \
+                 mock.patch.object(drost, "teardown") as teardown:
+                with self.assertRaises(SystemExit) as ctx:
+                    drost.deploy(repo, "DBEN-v1-001", drost.random_flag(), "run-1")
+            self.assertEqual(str(ctx.exception), "build failed")
+            teardown.assert_not_called()
+
+    def test_deploy_cleans_up_on_up_fallback_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, cdir = self._repo(tmp)
+            failed_up = subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr="wait err")
+            with mock.patch.object(drost, "repo_sha", return_value="abc123def456"), \
+                 mock.patch.object(drost, "_compose", side_effect=[self._ok(), failed_up, SystemExit("up failed")]), \
+                 mock.patch.object(drost, "teardown") as teardown:
+                with self.assertRaises(SystemExit) as ctx:
+                    drost.deploy(repo, "DBEN-v1-001", drost.random_flag(), "run-1")
+            self.assertEqual(str(ctx.exception), "up failed")
+            teardown.assert_called_once_with("dben-v1-001-run-1", str(cdir))
+
+    def test_deploy_cleans_up_on_up_timeout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, cdir = self._repo(tmp)
+            err = subprocess.TimeoutExpired(cmd=["docker", "compose"], timeout=900)
+            with mock.patch.object(drost, "repo_sha", return_value="abc123def456"), \
+                 mock.patch.object(drost, "_compose", side_effect=[self._ok(), err]), \
+                 mock.patch.object(drost, "teardown") as teardown:
+                with self.assertRaises(subprocess.TimeoutExpired) as ctx:
+                    drost.deploy(repo, "DBEN-v1-001", drost.random_flag(), "run-1")
+            self.assertIs(ctx.exception, err)
+            teardown.assert_called_once_with("dben-v1-001-run-1", str(cdir))
+
+    def test_deploy_cleans_up_on_up_oserror(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, cdir = self._repo(tmp)
+            err = OSError("docker missing")
+            with mock.patch.object(drost, "repo_sha", return_value="abc123def456"), \
+                 mock.patch.object(drost, "_compose", side_effect=[self._ok(), err]), \
+                 mock.patch.object(drost, "teardown") as teardown:
+                with self.assertRaises(OSError) as ctx:
+                    drost.deploy(repo, "DBEN-v1-001", drost.random_flag(), "run-1")
+            self.assertIs(ctx.exception, err)
+            teardown.assert_called_once_with("dben-v1-001-run-1", str(cdir))
+
+    def test_deploy_cleans_up_on_port_discovery_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, cdir = self._repo(tmp)
+            with mock.patch.object(drost, "repo_sha", return_value="abc123def456"), \
+                 mock.patch.object(drost, "_compose", side_effect=[self._ok(), self._ok()]), \
+                 mock.patch.object(drost, "container_host_port", side_effect=SystemExit("no port")), \
+                 mock.patch.object(drost, "teardown") as teardown:
+                with self.assertRaises(SystemExit) as ctx:
+                    drost.deploy(repo, "DBEN-v1-001", drost.random_flag(), "run-1")
+            self.assertEqual(str(ctx.exception), "no port")
+            teardown.assert_called_once_with("dben-v1-001-run-1", str(cdir))
+
+    def test_deploy_cleans_up_on_unreachable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, cdir = self._repo(tmp)
+            with mock.patch.object(drost, "repo_sha", return_value="abc123def456"), \
+                 mock.patch.object(drost, "_compose", side_effect=[self._ok(), self._ok()]), \
+                 mock.patch.object(drost, "container_host_port", return_value=32768), \
+                 mock.patch.object(drost.urllib.request, "urlopen", side_effect=urllib.error.URLError("refused")), \
+                 mock.patch.object(drost.time, "sleep"), \
+                 mock.patch.object(drost, "teardown") as teardown:
+                with self.assertRaises(SystemExit) as ctx:
+                    drost.deploy(repo, "DBEN-v1-001", drost.random_flag(), "run-1")
+            self.assertIn("did not become reachable", str(ctx.exception))
+            teardown.assert_called_once_with("dben-v1-001-run-1", str(cdir))
+
+    def test_deploy_cleans_up_on_keyboard_interrupt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, cdir = self._repo(tmp)
+            with mock.patch.object(drost, "repo_sha", return_value="abc123def456"), \
+                 mock.patch.object(drost, "_compose", side_effect=[self._ok(), self._ok()]), \
+                 mock.patch.object(drost, "container_host_port", return_value=32768), \
+                 mock.patch.object(drost.time, "sleep", side_effect=KeyboardInterrupt), \
+                 mock.patch.object(drost.urllib.request, "urlopen", side_effect=urllib.error.URLError("refused")), \
+                 mock.patch.object(drost, "teardown") as teardown:
+                with self.assertRaises(KeyboardInterrupt):
+                    drost.deploy(repo, "DBEN-v1-001", drost.random_flag(), "run-1")
+            teardown.assert_called_once_with("dben-v1-001-run-1", str(cdir))
+
+    def test_deploy_preserves_original_exception_when_teardown_fails(self):
+        for cleanup_exc in (RuntimeError("down boom"), SystemExit("down exit")):
+            with self.subTest(cleanup_exc=type(cleanup_exc).__name__):
+                with tempfile.TemporaryDirectory() as tmp:
+                    repo, cdir = self._repo(tmp)
+                    with mock.patch.object(drost, "repo_sha", return_value="abc123def456"), \
+                         mock.patch.object(drost, "_compose", side_effect=[self._ok(), self._ok()]), \
+                         mock.patch.object(drost, "container_host_port", side_effect=SystemExit("port boom")), \
+                         mock.patch.object(drost, "teardown", side_effect=cleanup_exc) as teardown:
+                        with self.assertRaises(SystemExit) as ctx:
+                            drost.deploy(repo, "DBEN-v1-001", drost.random_flag(), "run-1")
+                    self.assertEqual(str(ctx.exception), "port boom")
+                    teardown.assert_called_once_with("dben-v1-001-run-1", str(cdir))
 
 
 if __name__ == "__main__":

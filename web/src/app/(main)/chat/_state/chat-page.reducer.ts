@@ -151,11 +151,12 @@ export function chatPageReducer(state: ChatPageState, action: ChatPageAction): C
         const items = [...list.items.slice(0, insertAt), c, ...list.items.slice(insertAt)];
         list = { ...list, items, total: list.total + 1 };
       }
-      return {
-        ...next,
-        list,
-        draftByConv: action.pending ? { ...next.draftByConv, [c.id]: action.pending } : next.draftByConv,
-      };
+      // A draft typed in the conversation since it was created is newer than `pending`.
+      const draftByConv =
+        action.pending && !(c.id in next.draftByConv)
+          ? { ...next.draftByConv, [c.id]: action.pending }
+          : next.draftByConv;
+      return { ...next, list, draftByConv };
     }
     case "draftChanged": {
       const { input, attachments } = action.draft;

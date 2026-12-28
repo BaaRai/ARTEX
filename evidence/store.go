@@ -2,6 +2,7 @@
 package evidence
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -28,6 +29,9 @@ type Store struct {
 }
 
 func New(pg *db.DB, tr *traffic.Traffic, dir string) *Store {
+	if pg != nil && tr != nil {
+		pg.SetDecoyTrafficChecker(tr.SuspectedDecoys)
+	}
 	return &Store{DB: pg, Traffic: tr, Dir: dir}
 }
 
@@ -108,12 +112,7 @@ func (s *Store) writeBody(r io.Reader, expectedLength int64, expectedHash string
 	if err = os.Rename(f.Name(), path); err != nil {
 		return "", err
 	}
-	d, err := os.Open(filepath.Dir(path))
-	if err != nil {
-		return "", err
-	}
-	defer d.Close()
-	return hash, d.Sync()
+	return hash, syncDir(filepath.Dir(path))
 }
 
 // StageFindingsExport freezes bindings/report versions and makes private body
@@ -190,6 +189,19 @@ func (s *Store) prepare(ctx context.Context, taskID int64, refs []db.TrafficRef,
 		return nil, fmt.Errorf("traffic %s does not belong to this task", id)
 	}
 	err = s.Traffic.ReadEvidence(ctx, ids, func(e traffic.EvidenceExchange) error {
+		// A stream has no stored response body and, once it has ended, a recorded
+		// length: its messages are the body. Only a WebSocket has messages of the
+		// client; the request of an event stream is an ordinary one.
+		sent, received, ok, err := s.Traffic.StreamTranscript(ctx, e.ID)
+		if err != nil {
+			return err
+		}
+		if ok {
+			e.Response, e.RespLen, e.RespHash = bytes.NewReader(received), int64(len(received)), ""
+			if e.ContentType == "websocket" {
+				e.Request, e.ReqLen, e.ReqHash = bytes.NewReader(sent), int64(len(sent)), ""
+			}
+		}
 		rh, err := s.writeBody(e.Request, e.ReqLen, e.ReqHash)
 		if err != nil {
 			return err
@@ -249,6 +261,24 @@ func (s *Store) TrafficExistsForTask(ctx context.Context, taskID int64, trafficI
 	return s.Traffic.ExchangeExistsForTask(ctx, taskID, trafficID)
 }
 
+// FindingExchange reads a complete exchange of the task from the live capture,
+// for the check of a report against the traffic it cites.
+func (s *Store) FindingExchange(ctx context.Context, taskID int64, trafficID string) (traffic.AccessExchange, error) {
+	if s == nil || s.Traffic == nil {
+		return traffic.AccessExchange{}, errors.New("evidence store unavailable")
+	}
+	return s.Traffic.AccessExchange(ctx, taskID, trafficID)
+}
+
+// SuspectedDecoys returns why exchanges of the task are suspected to be decoys
+// or answers of a honeypot; the ones left out are not suspected.
+func (s *Store) SuspectedDecoys(ctx context.Context, taskID int64, trafficIDs []string) (map[string]string, error) {
+	if s == nil || s.Traffic == nil {
+		return nil, errors.New("evidence store unavailable")
+	}
+	return s.Traffic.SuspectedDecoys(ctx, taskID, trafficIDs)
+}
+
 func (s *Store) Record(ctx context.Context, in db.RecordFindingInput, refs []db.TrafficRef) (out *db.RecordedFinding, err error) {
 	err = s.DB.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
 		if err := db.LockTaskEvidenceTx(tx, in.TaskID); err != nil {
@@ -272,7 +302,8 @@ var errFindingOfAnotherTask = errors.New("the finding belongs to another task")
 
 // BindForTask is Bind for a caller that acts for one task: a finding that
 // another task owns, or that no task owns, is refused before any of its traffic
-// is looked at. Binding an exchange the finding already holds changes nothing.
+// is looked at. Binding an exchange the finding already holds changes nothing,
+// unless it is a stream that has received messages since.
 func (s *Store) BindForTask(ctx context.Context, taskID, findingID int64, refs []db.TrafficRef) (*db.FindingTraffic, error) {
 	if taskID <= 0 {
 		return nil, errors.New("binding for a task needs the task")
@@ -293,39 +324,89 @@ func (s *Store) BindAllowUnowned(ctx context.Context, findingID int64, refs []db
 // whose finding is accepted.
 func (s *Store) bind(ctx context.Context, findingID int64, refs []db.TrafficRef, allowUnowned bool, callerTaskID int64) (out *db.FindingTraffic, err error) {
 	err = s.DB.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
-		if err := db.LockFindingEvidenceTx(tx, findingID, nil); err != nil {
-			return err
-		}
-		var taskID sql.NullInt64
-		if err := tx.QueryRow(`SELECT task_id FROM findings WHERE id=$1`, findingID).Scan(&taskID); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return db.ErrFindingNotFound
-			}
-			return err
-		}
-		ownerTaskID := int64(0)
-		if taskID.Valid {
-			if taskID.Int64 <= 0 {
-				return errors.New("finding has no owning task")
-			}
-			ownerTaskID = taskID.Int64
-		} else if !allowUnowned {
-			return errors.New("finding has no owning task")
-		}
-		if callerTaskID > 0 && ownerTaskID != callerTaskID {
-			return errFindingOfAnotherTask
-		}
-		prepared, err := s.prepare(ctx, ownerTaskID, refs, allowUnowned)
-		if err != nil {
-			return err
-		}
-		if err = db.AddFindingTrafficTx(tx, findingID, prepared); err != nil {
-			return err
-		}
-		out, err = db.FindingTrafficTx(tx, findingID)
+		out, err = s.bindTx(ctx, tx, findingID, refs, allowUnowned, callerTaskID)
 		return err
 	})
 	return
+}
+
+// BindBetterForTask is BindForTask for a duplicate report that may prove the
+// finding better than what it holds: in the same transaction the exchanges are
+// bound and, when they add something the finding lacked (db.ImproveFindingProofTx),
+// the text of the report joins its evidence. better is empty when they did not.
+// An exchange suspected to be a decoy ends the call with an error and nothing
+// written, and so does any other failure.
+func (s *Store) BindBetterForTask(ctx context.Context, taskID, findingID int64, refs []db.TrafficRef, evidence string) (out *db.FindingTraffic, better []string, err error) {
+	if taskID <= 0 {
+		return nil, nil, errors.New("binding for a task needs the task")
+	}
+	ids := make([]string, 0, len(refs))
+	for _, ref := range refs {
+		ids = append(ids, ref.TrafficID)
+	}
+	decoys, err := s.SuspectedDecoys(ctx, taskID, ids)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(decoys) > 0 {
+		return nil, nil, errors.New("the traffic is suspected to come from a decoy")
+	}
+	err = s.DB.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
+		if err := db.LockFindingEvidenceTx(tx, findingID, nil); err != nil {
+			return err
+		}
+		before, err := db.FindingTrafficTx(tx, findingID)
+		if err != nil {
+			return err
+		}
+		after, err := s.bindTx(ctx, tx, findingID, refs, false, taskID)
+		if err != nil {
+			return err
+		}
+		better, err = db.ImproveFindingProofTx(ctx, tx, findingID, before, after, evidence)
+		if err != nil {
+			return err
+		}
+		out = after
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return out, better, nil
+}
+
+func (s *Store) bindTx(ctx context.Context, tx *sql.Tx, findingID int64, refs []db.TrafficRef, allowUnowned bool, callerTaskID int64) (*db.FindingTraffic, error) {
+	if err := db.LockFindingEvidenceTx(tx, findingID, nil); err != nil {
+		return nil, err
+	}
+	var taskID sql.NullInt64
+	if err := tx.QueryRow(`SELECT task_id FROM findings WHERE id=$1`, findingID).Scan(&taskID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, db.ErrFindingNotFound
+		}
+		return nil, err
+	}
+	ownerTaskID := int64(0)
+	if taskID.Valid {
+		if taskID.Int64 <= 0 {
+			return nil, errors.New("finding has no owning task")
+		}
+		ownerTaskID = taskID.Int64
+	} else if !allowUnowned {
+		return nil, errors.New("finding has no owning task")
+	}
+	if callerTaskID > 0 && ownerTaskID != callerTaskID {
+		return nil, errFindingOfAnotherTask
+	}
+	prepared, err := s.prepare(ctx, ownerTaskID, refs, allowUnowned)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.DB.AddFindingTrafficTx(ctx, tx, findingID, prepared); err != nil {
+		return nil, err
+	}
+	return db.FindingTrafficTx(tx, findingID)
 }
 
 func (s *Store) WithBinding(ctx context.Context, findingID, bindingID int64, fn func(db.FindingTrafficBinding) error) error {
@@ -401,26 +482,43 @@ func (s *Store) copySnapshots(snapshots []db.TrafficEvidenceSnapshot, dest strin
 				if err != nil {
 					return err
 				}
-				if err = os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
-					return err
-				}
-				out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
-				if os.IsExist(err) {
+				if _, err = os.Stat(target); err == nil {
 					return verifyFile(target, hash, length)
-				}
-				if err != nil {
+				} else if !os.IsNotExist(err) {
 					return err
 				}
-				_, copyErr := io.Copy(out, f)
-				syncErr := out.Sync()
-				closeErr := out.Close()
-				return errors.Join(copyErr, syncErr, closeErr)
+				return copySnapshotBody(f, target, length)
 			}(); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+func copySnapshotBody(r io.Reader, target string, length int64) error {
+	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+		return err
+	}
+	out, err := os.CreateTemp(filepath.Dir(target), ".copy-*")
+	if err != nil {
+		return err
+	}
+	defer func() { out.Close(); os.Remove(out.Name()) }()
+	n, err := io.Copy(out, r)
+	if err != nil {
+		return err
+	}
+	if n != length {
+		return fmt.Errorf("incomplete snapshot copy: expected %d bytes, copied %d bytes", length, n)
+	}
+	if err = out.Sync(); err != nil {
+		return err
+	}
+	if err = out.Close(); err != nil {
+		return err
+	}
+	return os.Rename(out.Name(), target)
 }
 
 func (s *Store) InstallSnapshots(ctx context.Context, snapshots []db.TrafficEvidenceSnapshot, source string) error {
