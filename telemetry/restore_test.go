@@ -57,3 +57,17 @@ func TestSetTracerProviderRestoreIsIdempotent(t *testing.T) {
 		t.Fatal("second restore clobbered the newer provider")
 	}
 }
+
+// Disabled installations must not share an identity: a stale restore
+// from before a later disable must not resurrect the earlier provider.
+func TestStaleRestoreDoesNotUndoLaterDisable(t *testing.T) {
+	t.Cleanup(func() { SetTracerProvider(nil) })
+	SetTracerProvider(nil)
+	restoreDisabled := SetTracerProvider(nil)
+	SetTracerProvider(noop.NewTracerProvider())
+	SetTracerProvider(nil)
+	restoreDisabled()
+	if Enabled() {
+		t.Fatal("stale restore resurrected a provider after a later disable")
+	}
+}

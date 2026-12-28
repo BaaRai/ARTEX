@@ -98,9 +98,13 @@ func configured() bool {
 // A nil tp turns them off. Init calls it; tests use it to record spans in
 // memory.
 func SetTracerProvider(tp trace.TracerProvider) (restore func()) {
-	var next *activeTracer
+	// Always allocate, even for a disabled (nil) installation: each
+	// installation needs its own identity so a stale restore cannot
+	// match a later disabled installation by shared nil and resurrect
+	// the provider that preceded it.
+	next := &activeTracer{}
 	if tp != nil {
-		next = &activeTracer{tracer: tp.Tracer(instrumentationName)}
+		next.tracer = tp.Tracer(instrumentationName)
 	}
 	providerMu.Lock()
 	prev := active.Swap(next)
@@ -119,12 +123,12 @@ func SetTracerProvider(tp trace.TracerProvider) (restore func()) {
 }
 
 // Enabled reports whether ARTEX's spans are on.
-func Enabled() bool { return active.Load() != nil }
+func Enabled() bool { a := active.Load(); return a != nil && a.tracer != nil }
 
 // Tracer returns the tracer ARTEX's spans are created with: a no-op tracer
 // while export is off.
 func Tracer() trace.Tracer {
-	if a := active.Load(); a != nil {
+	if a := active.Load(); a != nil && a.tracer != nil {
 		return a.tracer
 	}
 	return noopTracer
