@@ -1181,6 +1181,7 @@ export type ProxyPoolApplied = {
   recorder: ProxyApplyStep; // the recording proxy's upstream
   browser_sync: ProxyApplyStep; // the browser MCP's --proxy-server; a running browser takes it on restart
   agents: ProxyApplyStep; // agent rebuild, for capture-off Bash and WebFetch
+  sandbox: ProxyApplyStep; // the sandbox runner's task egress upstream
 };
 
 // Result of POST /api/proxy-pool/{id}/check. error and note are fixed server text.

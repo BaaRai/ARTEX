@@ -29,10 +29,11 @@ const entry = (over = {}) => ({
 
 test("failedApplySteps lists only the failed steps, in run order", () => {
   assert.deepEqual(failedApplySteps(undefined), []);
-  assert.deepEqual(failedApplySteps({ saved: true, recorder: "ok", browser_sync: "skipped", agents: "ok" }), []);
-  assert.deepEqual(failedApplySteps({ saved: true, recorder: "failed", browser_sync: "ok", agents: "failed" }), [
+  assert.deepEqual(failedApplySteps({ saved: true, recorder: "ok", browser_sync: "skipped", agents: "ok", sandbox: "ok" }), []);
+  assert.deepEqual(failedApplySteps({ saved: true, recorder: "failed", browser_sync: "ok", agents: "failed", sandbox: "failed" }), [
     "recorder",
     "agents",
+    "sandbox",
   ]);
 });
 

@@ -429,7 +429,11 @@ type Manager struct {
 	// (http/https/socks5, optional user:pass). Empty = direct. When traffic
 	// capture is on it becomes the MITM's upstream; when capture is off it is
 	// injected into agent bash env / WebFetch directly. See ProxyAddr.
+	// Sandboxed task commands follow it too, once the runner has taken it.
 	globalProxy string
+	// sandboxEgress pushes the global proxy to the sandbox runner. Nil when
+	// the sandbox is off or the runner client cannot do that.
+	sandboxEgress sandboxEgress
 	// globalProxyMu serializes each global proxy write from its store write
 	// through its apply (in memory, recorder, browser MCP), so the stored
 	// value, the active pool entry and what is applied all come from the same
@@ -1019,6 +1023,9 @@ func (m *Manager) saveSettings(ctx context.Context, u settingsUpdate) (browserSy
 		if st.Recorder == applyFailed {
 			return st.BrowserSync, errors.New("the global proxy was saved but the recording proxy did not take it")
 		}
+		if st.Sandbox == applyFailed {
+			return st.BrowserSync, errors.New("the global proxy was saved but the sandbox runner did not take it")
+		}
 		return st.BrowserSync, nil
 	}
 	if u.trafficCapture != nil {
@@ -1310,6 +1317,7 @@ type globalProxyApply struct {
 	Recorder    string `json:"recorder"`     // the recording proxy's upstream
 	BrowserSync string `json:"browser_sync"` // the browser MCP row's --proxy-server; a running browser takes it on restart
 	Agents      string `json:"agents"`       // the agent rebuild Settings runs, for capture-off Bash and WebFetch (set by the server)
+	Sandbox     string `json:"sandbox"`      // the sandbox runner's task egress upstream
 }
 
 // applyGlobalProxy applies a global proxy that is already saved: in memory,
@@ -1317,7 +1325,7 @@ type globalProxyApply struct {
 // connections and tunnels keep their proxy, new ones take this one), then
 // the browser MCP. The caller holds globalProxyMu.
 func (m *Manager) applyGlobalProxy(raw string) globalProxyApply {
-	st := globalProxyApply{Saved: true, Recorder: applySkipped, Agents: applySkipped}
+	st := globalProxyApply{Saved: true, Recorder: applySkipped, Agents: applySkipped, Sandbox: applySkipped}
 	m.mu.Lock()
 	m.globalProxy = raw
 	m.mu.Unlock()
@@ -1328,7 +1336,47 @@ func (m *Manager) applyGlobalProxy(raw string) globalProxyApply {
 		}
 	}
 	st.BrowserSync = browserSyncResult(m.syncBrowserMCPProxy())
+	st.Sandbox = m.applySandboxProxy(raw)
 	return st
+}
+
+// sandboxEgress is the runner call that makes sandboxed task commands leave
+// through the same proxy as the rest of the panel.
+type sandboxEgress interface {
+	SetEgressUpstreamProxy(ctx context.Context, proxy string) error
+	RestoreStartupEgressUpstream(ctx context.Context) error
+}
+
+func (m *Manager) setSandboxEgress(sink sandboxEgress) {
+	m.mu.Lock()
+	m.sandboxEgress = sink
+	m.mu.Unlock()
+}
+
+// applySandboxProxy sends a saved global proxy to the runner. An empty proxy
+// restores the runner's startup upstream, so clearing Settings does not drop
+// an env-only install back to a direct connection. The returned step never
+// includes the proxy URL.
+func (m *Manager) applySandboxProxy(raw string) string {
+	m.mu.RLock()
+	sink := m.sandboxEgress
+	m.mu.RUnlock()
+	if sink == nil {
+		return applySkipped
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var err error
+	if strings.TrimSpace(raw) == "" {
+		err = sink.RestoreStartupEgressUpstream(ctx)
+	} else {
+		err = sink.SetEgressUpstreamProxy(ctx, raw)
+	}
+	if err != nil {
+		log.Printf("[sandbox] the global proxy was saved but the runner did not take it")
+		return applyFailed
+	}
+	return applyOK
 }
 
 // ActivateProxyPoolEntry makes a pool entry the global proxy: inside one

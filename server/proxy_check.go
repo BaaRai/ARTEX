@@ -594,6 +594,9 @@ func (s *Server) proxyPoolCheck(w http.ResponseWriter, r *http.Request) {
 	}
 	// Neither the address nor an error: only the outcome.
 	log.Printf("[proxy-pool] checked entry %d: ok=%t mode=%s", id, res.OK, res.Mode)
+	if !res.OK && stored.Active {
+		go s.failoverProxyPool(context.WithoutCancel(s.ctx))
+	}
 	out := proxyPoolEntryDTO(stored)
 	out.Check = &res
 	writeJSON(w, 200, out)
