@@ -1,6 +1,7 @@
 package intercept
 
 import (
+	"bytes"
 	"strconv"
 	"strings"
 )
@@ -439,83 +440,87 @@ func tmuxShellTextParts(pos []callWord) (string, int, bool) {
 // arguments literally, with no named-key lookup, and -H types the
 // hexadecimal bytes its arguments spell.
 func tmuxSendKeysText(pos []callWord, flags map[byte]bool) (string, bool) {
-	var sb strings.Builder
+	// The typed stream is a byte buffer truncated in place: a long
+	// pending line followed by many BSpace keys must not copy the
+	// remaining line for every key.
+	var buf []byte
 	for _, k := range pos {
 		if !k.Literal {
 			return "", false
 		}
 		switch {
 		case flags['H']:
-			sb.WriteString(decodeHexKeys(k.Value))
+			buf = append(buf, decodeHexKeys(k.Value)...)
 		case flags['l']:
-			sb.WriteString(k.Value)
+			buf = append(buf, k.Value...)
 		default:
 			switch k.Value {
 			case "Enter", "C-m", "C-j", "KP+":
-				sb.WriteByte('\n')
+				buf = append(buf, '\n')
 			case "Space":
-				sb.WriteByte(' ')
+				buf = append(buf, ' ')
 			case "Tab":
-				sb.WriteByte('\t')
+				buf = append(buf, '\t')
 			case "C-c", "C-u":
 				// Interrupt and line-kill clear the
-				// unsubmitted line.
-				text := sb.String()
-				sb.Reset()
-				if i := strings.LastIndexAny(text, "\n\r"); i >= 0 {
-					sb.WriteString(text[:i+1])
+				// unsubmitted line, never a submitted
+				// one before it.
+				if i := bytes.LastIndexAny(buf, "\n\r"); i >= 0 {
+					buf = buf[:i+1]
+				} else {
+					buf = buf[:0]
 				}
 			case "BSpace":
-				text := sb.String()
-				if len(text) > 0 && text[len(text)-1] != '\n' && text[len(text)-1] != '\r' {
-					sb.Reset()
-					sb.WriteString(text[:len(text)-1])
+				if len(buf) > 0 && buf[len(buf)-1] != '\n' && buf[len(buf)-1] != '\r' {
+					buf = buf[:len(buf)-1]
 				}
 			default:
-				sb.WriteString(k.Value)
+				buf = append(buf, k.Value...)
 			}
 		}
 	}
-	text := sb.String()
-	last := strings.LastIndexAny(text, "\n\r")
+	last := bytes.LastIndexAny(buf, "\n\r")
 	if last < 0 {
 		return "", false
 	}
-	return text[:last+1], true
+	return string(buf[:last+1]), true
 }
 
-// decodeHexKeys decodes one send-keys -H argument: hexadecimal byte pairs,
-// as separate keys (63 75 72 6c) or one run (6375726c). A token that is
-// not hexadecimal types nothing tmux accepts, so it is skipped rather
-// than discarding the bytes around it. NUL bytes are dropped: the pane
-// shell ignores them.
+// decodeHexKeys decodes one send-keys -H argument the way tmux does
+// (cmd_send_keys_inject_string in tmux 3.3a): the argument is one
+// hexadecimal number read with strtol base 16, so leading whitespace,
+// a sign and a 0x prefix are accepted, and the argument is skipped
+// when it is empty, negative, above 0xff, or not consumed in full.
+// A whole command spelled as one argument (6375726c...) is therefore
+// skipped, not typed: each byte is its own argument (63 75 72 6c).
+// A skipped argument types nothing, so the bytes around it still
+// decode. NUL bytes are dropped: the pane shell ignores them.
 func decodeHexKeys(arg string) string {
-	var sb strings.Builder
-	for _, tok := range strings.Fields(arg) {
-		tok = strings.TrimPrefix(strings.TrimPrefix(tok, "0x"), "0X")
-		if len(tok) == 0 {
-			continue
+	s := strings.TrimLeft(arg, " \t\n\v\f\r")
+	negative := false
+	if strings.HasPrefix(s, "+") || strings.HasPrefix(s, "-") {
+		negative = s[0] == '-'
+		s = s[1:]
+	}
+	s = strings.TrimPrefix(strings.TrimPrefix(s, "0x"), "0X")
+	if s == "" {
+		return ""
+	}
+	n := 0
+	for i := 0; i < len(s); i++ {
+		d, err := strconv.ParseUint(s[i:i+1], 16, 8)
+		if err != nil {
+			return ""
 		}
-		if len(tok)%2 == 1 {
-			tok = "0" + tok
-		}
-		decoded := make([]byte, 0, len(tok)/2)
-		valid := true
-		for i := 0; i < len(tok); i += 2 {
-			n, err := strconv.ParseUint(tok[i:i+2], 16, 8)
-			if err != nil {
-				valid = false
-				break
-			}
-			if n != 0 {
-				decoded = append(decoded, byte(n))
-			}
-		}
-		if valid {
-			sb.Write(decoded)
+		n = n*16 + int(d)
+		if n > 0xff {
+			return ""
 		}
 	}
-	return sb.String()
+	if negative || n == 0 {
+		return ""
+	}
+	return string([]byte{byte(n)})
 }
 
 // tmuxCommandStringReadings returns the readings for a tmux command string:

@@ -92,6 +92,24 @@ func TestClassifyHTTPActionTmuxBwrapCommand(t *testing.T) {
 		{"tmux session name is not a curl flag", `tmux new-session -d -s 'curl -X POST https://api.example.test/x' 'curl https://api.example.test/x'`, false},
 		{"tmux send-keys interrupt clears the line", `tmux send-keys 'curl -X POST https://api.example.test/x' C-c 'echo ok' Enter`, false},
 		{"tmux run-shell positional as a find child", `find . -exec tmux run-shell 'curl -X POST #{1}' https://api.example.test/x \;`, true},
+		{"env split-string expanded program as a find child", `find /dev/null -exec env -S '${CURL} -d x https://api.example.test/x' \;`, true},
+		{"env split-string expanded program as a parallel child", `parallel env -S '${CURL} -d x https://api.example.test/x' ::: a`, true},
+		{"env split-string quoted dollar stays literal", `find /dev/null -exec env -S "'\${CURL} -d x https://api.example.test/x'" \;`, false},
+		{"escaped quote shell payload as a find child", `find . -exec sh -c '\"curl -X POST https://api.example.test/x\"' \;`, false},
+		{"escaped quote shell payload as a parallel child", `parallel sh -c '\"curl -X POST https://api.example.test/x\"' ::: a`, false},
+		{"tmux window name is not a queued reading flag", `tmux new-window -n 'a -X POST' curl https://api.example.test/x \; new-window curl https://api.example.test/y`, false},
+		{"bwrap attached body value with a space", `bwrap --ro-bind / / curl -d'a b' https://api.example.test/x`, true},
+		{"bwrap long body value with a space", `bwrap --ro-bind / / curl --data='a b' https://api.example.test/x`, true},
+		{"tmux argv attached body value with a space", `tmux new-window curl -d'a b' https://api.example.test/x`, true},
+		{"bwrap attached body value with a space as a find child", `find . -exec bwrap --ro-bind / / curl -d'a b' https://api.example.test/x \;`, true},
+		{"bwrap attached body value with a space as a parallel child", `parallel bwrap --ro-bind / / curl -d'a b' https://api.example.test/x ::: a`, true},
+		{"bwrap attached expanded body value", `bwrap --ro-bind / / curl -d"$BODY" https://api.example.test/x`, true},
+		{"tmux argv attached expanded body value", `tmux new-window curl -d"$BODY" https://api.example.test/x`, true},
+		{"bwrap long expanded body value", `bwrap --ro-bind / / curl --data="$BODY" https://api.example.test/x`, true},
+		{"bwrap header value is not a body flag", `bwrap --ro-bind / / curl -H '-da b' https://api.example.test/x`, false},
+		{"tmux send-keys backspace edits the line", `tmux send-keys 'curl -X POST https://api.example.test/xY' BSpace Enter`, true},
+		{"tmux send-keys backspace cannot cross a submission", `tmux send-keys 'curl -X POST https://api.example.test/x' Enter BSpace BSpace 'echo ok' Enter`, true},
+		{"tmux send-keys line kill cannot cross a submission", `tmux send-keys 'curl -X POST https://api.example.test/x' Enter 'echo ok' C-u Enter`, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -156,6 +174,60 @@ func TestClassifyHTTPActionTmuxSendKeysHex(t *testing.T) {
 		"tmux send-keys -H "+hexKeys("curl -X POST https://api.example.test/x"), "")
 	if mutating {
 		t.Fatalf("hosts = %v, mutating = true, want false without a submission byte", hosts)
+	}
+	// The decoded destination must also reach host collection when the
+	// send-keys reading is a find or parallel child, or a secondary
+	// reading behind an earlier subcommand: the source text holds no
+	// URL for the statement scan to recover.
+	for _, command := range []string{
+		`find /dev/null -exec tmux send-keys -H 63 75 72 6c 20 2d 64 20 78 20 68 74 74 70 3a 2f 2f 61 2e 74 65 73 74 0d \;`,
+		`parallel tmux send-keys -H 63 75 72 6c 20 2d 64 20 78 20 68 74 74 70 3a 2f 2f 61 2e 74 65 73 74 0d ::: a`,
+		`tmux run-shell 'echo ok' \; send-keys -H 63 75 72 6c 20 2d 64 20 78 20 68 74 74 70 3a 2f 2f 61 2e 74 65 73 74 0d`,
+	} {
+		hosts, mutating = ClassifyHTTPAction("Bash", json.RawMessage(`{}`), command, "")
+		if !mutating || !slices.Contains(hosts, "a.test") {
+			t.Fatalf("hosts = %v, mutating = %v, want a.test and true for %q", hosts, mutating, command)
+		}
+	}
+	// tmux reads each -H argument as one hexadecimal number and skips
+	// a value above 0xff, so a whole command spelled as one argument
+	// types nothing.
+	hosts, mutating = ClassifyHTTPAction("Bash", json.RawMessage(`{}`),
+		`tmux send-keys -H 6375726c202d5820504f53542068747470733a2f2f612e746573740d`, "")
+	if mutating || slices.Contains(hosts, "a.test") {
+		t.Fatalf("hosts = %v, mutating = %v, want no a.test and false for an oversized -H argument", hosts, mutating)
+	}
+}
+
+// decodeHexKeys follows tmux 3.3a: strtol with base 16 over the whole
+// argument, skipped when empty, negative, above 0xff, or not fully
+// consumed. A skipped argument types nothing, so the bytes around it
+// still decode.
+func TestDecodeHexKeys(t *testing.T) {
+	cases := []struct {
+		arg  string
+		want string
+	}{
+		{"63", "c"},
+		{"0x63", "c"},
+		{"0063", "c"},
+		{"+63", "c"},
+		{" 63", "c"},
+		{"0d", "\r"},
+		{"00", ""},
+		{"", ""},
+		{"6375726c", ""},
+		{"100", ""},
+		{"-1", ""},
+		{"63zz", ""},
+		{"63 75", ""},
+		{"63 ", ""},
+		{"zz", ""},
+	}
+	for _, tc := range cases {
+		if got := decodeHexKeys(tc.arg); got != tc.want {
+			t.Errorf("decodeHexKeys(%q) = %q, want %q", tc.arg, got, tc.want)
+		}
 	}
 }
 
