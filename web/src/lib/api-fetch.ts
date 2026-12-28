@@ -65,7 +65,7 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
       throw new ApiError(await errorMessage(r, t("Unauthorized")), 401);
     }
     clearSession();
-    throw new Error(t("Unauthorized"));
+    throw new ApiError(t("Unauthorized"), r.status);
   }
   if (r.status === 403) {
     throw new ForbiddenError(await errorMessage(r, `${init?.method ?? "GET"} ${path}: ${r.status}`));
