@@ -9,7 +9,7 @@ tanpanya dan key bisa ditambahkan nanti di UI.
 | Jalur | Kebutuhan | Pakai ketika |
 | --- | --- | --- |
 | Skrip sekali klik | Docker dengan Compose v2, atau Go 1.26 dan Node 22 | Kamu ingin skrip memilih Docker atau build lokal |
-| Docker Compose | Docker Engine 24+ atau Docker Desktop, Compose v2, buildx | Kamu ingin melihat dan mengendalikan setiap langkah |
+| Docker Compose | Docker Engine 28+ atau Docker Desktop, Compose v2, buildx | Kamu ingin melihat dan mengendalikan setiap langkah |
 | Binary siap pakai atau build dari sumber | Go 1.26, Node 22, PostgreSQL yang sudah ada, Linux yang dijalankan sebagai root | Kamu tidak bisa menjalankan Docker atau ingin satu binary |
 
 ## Kebutuhan
