@@ -229,7 +229,7 @@ func (e *Engine) toolCatalog() actool.CoreTool {
 	return bbTool("bugbounty_catalog",
 		"List Bug Bounty modules, HackerOne and Google VRP program models, and Google VRP reward tiers.",
 		bbSchema(map[string]any{}), true,
-		func(context.Context, json.RawMessage) (actool.Result, error) {
+		func(ctx context.Context, _ json.RawMessage) (actool.Result, error) {
 			programs := []Program{}
 			rewards := []RewardTier{}
 			if e.Store != nil {
