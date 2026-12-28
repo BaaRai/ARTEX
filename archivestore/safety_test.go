@@ -155,12 +155,12 @@ func TestS3CancelledMultipartAbortsWithFreshContext(t *testing.T) {
 
 func TestS3SignedRequestsNeverFollowRedirects(t *testing.T) {
 	t.Parallel()
-	var reached atomic.Int32
-	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { reached.Add(1); w.WriteHeader(204) }))
-	t.Cleanup(target.Close)
 	for _, status := range []int{301, 302, 303, 307, 308} {
 		t.Run(strconv.Itoa(status), func(t *testing.T) {
 			t.Parallel()
+			var reached atomic.Int32
+			target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { reached.Add(1); w.WriteHeader(204) }))
+			defer target.Close()
 			origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Header.Get("Authorization") == "" || r.Header.Get("X-Amz-Security-Token") != "fixture-session" {
 					t.Error("fixture request must be signed with session credentials")
