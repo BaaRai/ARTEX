@@ -25,27 +25,47 @@ import "strings"
 // of its own. truncated reports that extraction left command text unread, so
 // the caller must assume a mutation even when no reading was produced.
 func commandTextReadings(prog string, rest []callWord) (readings []queuedReading, truncated, ok bool) {
-	var payloads []string
+	var payloads []commandTextPayload
 	switch prog {
 	case "ssh":
 		payloads = sshCommandPayloads(rest)
 	case "gdb":
+		var texts []string
 		var inferior [][]callWord
-		payloads, inferior = gdbCommandReadings(rest)
+		texts, inferior = gdbCommandReadings(rest)
 		for _, words := range inferior {
 			readings = append(readings, queuedReading{words: words, text: joinRemoteWords(words)})
 		}
+		for _, text := range texts {
+			payloads = append(payloads, commandTextPayload{text: text})
+		}
 	case "make", "gmake":
-		payloads, truncated = makeCommandPayloads(rest)
+		var texts []string
+		texts, truncated = makeCommandPayloads(rest)
+		for _, text := range texts {
+			payloads = append(payloads, commandTextPayload{text: text})
+		}
 	default:
 		return nil, false, false
 	}
 	for _, payload := range payloads {
-		if strings.TrimSpace(payload) != "" {
-			readings = append(readings, queuedReading{words: shellTextReading(payload), text: payload})
+		if strings.TrimSpace(payload.text) != "" {
+			readings = append(readings, queuedReading{
+				words: shellTextReading(payload.text), text: payload.text,
+				remote: payload.remote,
+			})
 		}
 	}
 	return readings, truncated, len(readings) > 0
+}
+
+// commandTextPayload is one explicit command text and whether it runs
+// on a remote filesystem: an ssh remote command and RemoteCommand do,
+// while a ProxyCommand, LocalCommand or KnownHostsCommand runs
+// locally, as do gdb escapes, gdb inferiors and make bodies.
+type commandTextPayload struct {
+	text   string
+	remote bool
 }
 
 // isCommandTextProg reports whether prog carries its command as text, so an
@@ -159,8 +179,8 @@ func attachedOptionText(rest []callWord, i, prefixLen int) (string, int) {
 // with its option. The mutation is keyed by the hosts the command names, as
 // with adb shell: the destination itself is not a host the guard baselines,
 // and a remote request to a named host mutates that host whoever sends it.
-func sshCommandPayloads(rest []callWord) []string {
-	var payloads []string
+func sshCommandPayloads(rest []callWord) []commandTextPayload {
+	var payloads []commandTextPayload
 	seenDest := false
 	endOpts := false
 	for i := 0; i < len(rest); i++ {
@@ -169,7 +189,7 @@ func sshCommandPayloads(rest []callWord) []string {
 				seenDest = true
 				continue
 			}
-			return append(payloads, joinRemoteWords(rest[i:]))
+			return append(payloads, commandTextPayload{text: joinRemoteWords(rest[i:]), remote: true})
 		}
 		tok := rest[i].Value
 		if rest[i].raw && strings.HasPrefix(tok, "-") && unclosedQuote(tok) {
@@ -178,7 +198,7 @@ func sshCommandPayloads(rest []callWord) []string {
 		}
 		if tok == "--" && !endOpts {
 			if seenDest {
-				return append(payloads, joinRemoteWords(rest[i+1:]))
+				return append(payloads, commandTextPayload{text: joinRemoteWords(rest[i+1:]), remote: true})
 			}
 			endOpts = true
 			continue
@@ -188,7 +208,7 @@ func sshCommandPayloads(rest []callWord) []string {
 				seenDest = true
 				continue
 			}
-			return append(payloads, joinRemoteWords(rest[i:]))
+			return append(payloads, commandTextPayload{text: joinRemoteWords(rest[i:]), remote: true})
 		}
 		flags := tok[1:]
 		consumedNext := false
@@ -248,12 +268,13 @@ func sshCommandPayloads(rest []callWord) []string {
 }
 
 // sshOptionCommandPayload returns the command text of one ssh -o option, for
-// the options that run a command. It mirrors sshOptionMatches.
-func sshOptionCommandPayload(opt string) (string, bool) {
+// the options that run a command. It mirrors sshOptionMatches. Only
+// RemoteCommand runs on the remote filesystem.
+func sshOptionCommandPayload(opt string) (commandTextPayload, bool) {
 	opt = strings.TrimSpace(opt)
 	sep := strings.IndexAny(opt, "= \t")
 	if sep <= 0 {
-		return "", false
+		return commandTextPayload{}, false
 	}
 	key := strings.TrimSpace(opt[:sep])
 	val := strings.TrimLeft(strings.TrimSpace(opt[sep+1:]), "= \t")
@@ -263,11 +284,14 @@ func sshOptionCommandPayload(opt string) (string, bool) {
 	switch strings.ToLower(key) {
 	case "proxycommand", "localcommand", "remotecommand", "knownhostscommand":
 		if val == "" || strings.EqualFold(val, "none") {
-			return "", false
+			return commandTextPayload{}, false
 		}
-		return val, true
+		return commandTextPayload{
+			text:   val,
+			remote: strings.EqualFold(key, "remotecommand"),
+		}, true
 	}
-	return "", false
+	return commandTextPayload{}, false
 }
 
 // gdbCommandReadings returns the shell escapes in gdb -ex and -iex commands

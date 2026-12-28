@@ -177,6 +177,60 @@ func TestClassifyHTTPActionCommandTextMutations(t *testing.T) {
 		{name: "make_eval_dot_led_bang_post", command: `make --eval='.x!=curl -X POST https://target.lab.local/api' all`, wantMut: true, wantHosts: target},
 		{name: "make_dot_led_bang_post", command: `make '.x!=curl -X POST https://target.lab.local/api' all`, wantMut: true, wantHosts: target},
 		{name: "make_eval_dot_led_shell_post", command: `make --eval='.x:=$(shell curl -X POST https://target.lab.local/api)' all`, wantMut: true, wantHosts: target},
+
+		// Fourth review round: printed request files keep their
+		// destination across equivalent and unresolved paths, quoted
+		// filenames and bundled or abbreviated client options, while
+		// literal body values, non-consuming commands, remote files,
+		// truncating writes and unused variable contents stay
+		// excluded. Stdin from a file or here-string, variable
+		// contents, conditional writes and nested local shells keep
+		// the destination they actually feed.
+		{name: "echo_config_dotdot_consumer_post", command: `echo 'url=https://target.lab.local/api' > req.cfg; curl -X POST -K a/../req.cfg`, wantMut: true, wantHosts: target},
+		{name: "echo_config_pwd_producer_post", command: `echo 'url=https://target.lab.local/api' > $PWD/req.cfg; curl -X POST -K req.cfg`, wantMut: true, wantHosts: target},
+		{name: "echo_config_pwd_consumer_post", command: `echo 'url=https://target.lab.local/api' > req.cfg; curl -X POST -K ${PWD}/req.cfg`, wantMut: true, wantHosts: target},
+		{name: "echo_config_absolute_producer_post", command: `echo 'url=https://target.lab.local/api' > /work/req.cfg; curl -X POST -K req.cfg`, wantMut: true, wantHosts: target},
+		{name: "echo_config_variable_dir_producer_post", command: `echo 'url=https://target.lab.local/api' > $DIR/req.cfg; curl -X POST -K req.cfg`, wantMut: true, wantHosts: target},
+		{name: "echo_config_distinct_dirs_stay_excluded", command: `echo 'url=https://target.lab.local/api' > a/req.cfg; curl -X POST -K b/req.cfg`, wantMut: true, wantHosts: noHosts},
+		{name: "echo_config_quoted_space_filename_post", command: `echo 'url = "https://target.lab.local/api"' > 'request config'; curl -X POST -K 'request config'`, wantMut: true, wantHosts: target},
+		{name: "echo_urls_literal_data_value_stays_excluded", command: `echo https://printed.lab.local/api > urls.txt; curl -d urls.txt https://target.lab.local/api`, wantMut: true, wantHosts: target},
+		{name: "echo_urls_at_data_file_post", command: `echo https://target.lab.local/api > urls.txt; curl -d @urls.txt`, wantMut: true, wantHosts: target},
+		{name: "echo_urls_data_raw_at_stays_literal", command: `echo https://printed.lab.local/api > urls.txt; curl --data-raw @urls.txt https://target.lab.local/api`, wantMut: true, wantHosts: target},
+		{name: "echo_urls_data_binary_at_file_post", command: `echo https://target.lab.local/api > urls.txt; curl --data-binary @urls.txt`, wantMut: true, wantHosts: target},
+		{name: "echo_urls_form_at_file_post", command: `echo https://target.lab.local/api > urls.txt; curl -F f=@urls.txt https://other.lab.local/api`, wantMut: true, wantHosts: []string{"target.lab.local", "other.lab.local"}},
+		{name: "echo_urls_form_literal_stays_excluded", command: `echo https://printed.lab.local/api > urls.txt; curl -F f=urls.txt https://target.lab.local/api`, wantMut: true, wantHosts: target},
+		{name: "echo_config_bundled_short_post", command: `echo 'url = "https://target.lab.local/api"' > req.cfg; curl -X POST -sK req.cfg`, wantMut: true, wantHosts: target},
+		{name: "echo_config_bundled_attached_post", command: `echo 'url = "https://target.lab.local/api"' > req.cfg; curl -X POST -sKreq.cfg`, wantMut: true, wantHosts: target},
+		{name: "echo_config_abbreviated_long_post", command: `echo 'url = "https://target.lab.local/api"' > req.cfg; curl -X POST --conf req.cfg`, wantMut: true, wantHosts: target},
+		{name: "echo_config_output_named_k_stays_excluded", command: `echo 'url = "https://printed.lab.local/api"' > K; curl -X POST -oK https://target.lab.local/api`, wantMut: true, wantHosts: target},
+		{name: "ssh_echo_config_stdin_heredoc_stays_read", command: "ssh jump 'echo -K -' <<'EOF'\nhttps://target.lab.local/api\nEOF", wantMut: false, wantHosts: noHosts},
+		{name: "nested_shell_echo_config_file_stays_read", command: `echo 'url = "https://target.lab.local/api"' > req.cfg; sh -c 'echo -K req.cfg'`, wantMut: false, wantHosts: noHosts},
+		{name: "ssh_echo_config_file_stays_read", command: `echo 'url = "https://target.lab.local/api"' > req.cfg; ssh jump 'echo -K req.cfg'`, wantMut: false, wantHosts: noHosts},
+		{name: "ssh_curl_config_stdin_file_post", command: `echo 'url = "https://target.lab.local/api"' > req.cfg; ssh jump 'curl -X POST -K -' < req.cfg`, wantMut: true, wantHosts: target},
+		{name: "gdb_args_curl_config_stdin_file_post", command: `echo 'url = "https://target.lab.local/api"' > req.cfg; gdb --args curl -X POST -K - < req.cfg`, wantMut: true, wantHosts: target},
+		{name: "ssh_curl_config_here_string_post", command: `ssh jump 'curl -X POST -K -' <<< 'url = "https://target.lab.local/api"'`, wantMut: true, wantHosts: target},
+		{name: "direct_curl_config_here_string_post", command: `curl -X POST -K - <<< 'url = "https://target.lab.local/api"'`, wantMut: true, wantHosts: target},
+		{name: "gdb_shell_curl_config_stdin_file_post", command: `echo 'url = "https://target.lab.local/api"' > req.cfg; gdb -batch -ex 'shell curl -X POST -K -' < req.cfg`, wantMut: true, wantHosts: target},
+		{name: "ssh_wget_input_remote_file_stays_read", command: `echo https://target.lab.local/api > urls.txt; ssh jump 'wget -i urls.txt'`, wantMut: false, wantHosts: noHosts},
+		{name: "gdb_args_wget_input_local_file_get", command: `echo https://target.lab.local/api > urls.txt; gdb --args wget -i urls.txt`, wantMut: false, wantHosts: target},
+		{name: "make_shell_wget_input_local_file_get", command: `echo https://target.lab.local/api > urls.txt; make --eval='x:=$(shell wget -i urls.txt)' all`, wantMut: false, wantHosts: target},
+		{name: "ssh_proxy_wget_input_local_file_get", command: `echo https://target.lab.local/api > urls.txt; ssh -o ProxyCommand='wget -i urls.txt' jump`, wantMut: false, wantHosts: target},
+		{name: "echo_urls_truncated_by_colon_stays_read", command: `echo https://target.lab.local/api > urls.txt; : > urls.txt; wget -i urls.txt`, wantMut: false, wantHosts: noHosts},
+		{name: "echo_urls_truncated_by_redirect_stays_read", command: `echo https://target.lab.local/api > urls.txt; > urls.txt; wget -i urls.txt`, wantMut: false, wantHosts: noHosts},
+		{name: "echo_urls_truncated_by_cat_stays_read", command: `echo https://target.lab.local/api > urls.txt; cat /dev/null > urls.txt; wget -i urls.txt`, wantMut: false, wantHosts: noHosts},
+		{name: "echo_urls_conditional_truncate_keeps_host", command: `echo https://target.lab.local/api > urls.txt; false && : > urls.txt; wget -i urls.txt`, wantMut: false, wantHosts: target},
+		{name: "echo_urls_append_keeps_host", command: `echo https://target.lab.local/api > urls.txt; : >> urls.txt; wget -i urls.txt`, wantMut: false, wantHosts: target},
+		{name: "variable_config_file_curl_post", command: `CFG='url = "https://target.lab.local/api"'; echo "$CFG" > req.cfg; curl -X POST -K req.cfg`, wantMut: true, wantHosts: target},
+		{name: "variable_config_file_unused_stays_read", command: `CFG='url = "https://target.lab.local/api"'; echo "$CFG" > req.cfg; cat req.cfg`, wantMut: false, wantHosts: noHosts},
+		{name: "echo_config_conditional_overwrite_keeps_host", command: `echo 'url = "https://target.lab.local/api"' > req.cfg; false && echo '' > req.cfg; curl -X POST -K req.cfg`, wantMut: true, wantHosts: target},
+		{name: "nested_shell_write_outer_curl_post", command: `bash -c "echo 'url=https://target.lab.local/api' > req.cfg"; curl -X POST -K req.cfg`, wantMut: true, wantHosts: target},
+		{name: "outer_write_nested_shell_curl_post", command: `echo 'url=https://target.lab.local/api' > req.cfg; bash -c 'curl -X POST -K req.cfg'`, wantMut: true, wantHosts: target},
+		{name: "nested_shell_cd_write_outer_curl_stays_excluded", command: `bash -c "cd sub; echo 'url=https://target.lab.local/api' > req.cfg"; curl -X POST -K req.cfg`, wantMut: true, wantHosts: noHosts},
+		{name: "nested_shell_cd_write_subdir_curl_post", command: `bash -c "cd sub; echo 'url=https://target.lab.local/api' > req.cfg"; curl -X POST -K sub/req.cfg`, wantMut: true, wantHosts: target},
+		{name: "ssh_remote_write_local_curl_stays_excluded", command: `ssh jump "echo 'url=https://target.lab.local/api' > req.cfg"; curl -X POST -K req.cfg`, wantMut: true, wantHosts: noHosts},
+		{name: "echo_config_output_overwrite_stays_excluded", command: `echo 'url=https://target.lab.local/api' > req.cfg; curl -s -o req.cfg https://other.lab.local/api; curl -X POST -K req.cfg`, wantMut: true, wantHosts: []string{"other.lab.local"}},
+		{name: "cat_heredoc_config_curl_post", command: "cat > req.cfg <<'EOF'\nurl = \"https://target.lab.local/api\"\nEOF\ncurl -X POST -K req.cfg", wantMut: true, wantHosts: target},
+		{name: "nested_shell_echo_stdin_heredoc_stays_read", command: "sh -c 'echo -K -' <<'EOF'\nhttps://target.lab.local/api\nEOF", wantMut: false, wantHosts: noHosts},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
