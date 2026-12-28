@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -231,20 +232,1200 @@ func noteWorkerDegradation(ctx context.Context) {
 	log.Printf("[sandbox] task %s: the worker cannot enforce the filesystem policy; its commands run without confinement (set ARTEX_LANDLOCK=required to fail closed)", info.TaskID)
 }
 
-// sandboxShellRootOperand matches a Bash root-directory operand ("/") formed
-// from one or more unquoted, backslash-escaped, or quoted slash segments
-// (including adjacent empty quotes such as ""/, /""*, or $'/'*), without
-// matching subdirectory paths such as /tmp, "/tmp", '/tmp', or \/tmp.
-const sandboxShellRootOperand = `(?:(?:\$?(?:""|''))*(?:\\?/|(?:\$?"/+")|'/+'|\$'(?:/|\\(?:x2[fF]|0?57|u0{0,2}2[fF]|U0{0,6}2[fF]))+'))+(?:\$?(?:""|''))*`
-
 // sandboxCatastrophicShell mirrors Norma's catastrophicBash safety floor so
 // sandbox tmux interactive shell tools hard-deny irreversibly destructive
 // commands regardless of permission mode (including ModeBypass).
+// Root-targeted `rm` invocations are checked separately by
+// sandboxShellHasCatastrophicRm via static shell tokenization, unquoting, and
+// POSIX path normalization so quoting, escaping, and dot-normalized root
+// variants cannot bypass the floor.
 var sandboxCatastrophicShell = []*regexp.Regexp{
-	regexp.MustCompile(`\brm\s+(-[a-zA-Z]*\s+|--[a-zA-Z-]+\s+)*(?:-[a-zA-Z]*[rf][a-zA-Z]*|--(?:recursive|force))\s+(-[a-zA-Z]+\s+|--[a-zA-Z-]*\s+)*` + sandboxShellRootOperand + `(?:[\s;&|<>)*?\[` + "`" + `]|\\[*?\[]|$)`), // rm -rf /
 	regexp.MustCompile(`:\s*\(\s*\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;`), // fork bomb
 	regexp.MustCompile(`\bmkfs\.\w+\s+/dev/`),                        // format a device
 	regexp.MustCompile(`\bdd\b[^\n]*\bof=/dev/(sd|nvme|hd)`),         // overwrite a disk
+}
+
+const (
+	sandboxShellRmEvalMaxDepth = 8
+	sandboxShellRmLexMaxDepth  = 64
+	sandboxShellMaxBraceExpand = 32
+)
+
+// sandboxShellHasCatastrophicRm reports whether text contains a static
+// recursive/force `rm` invocation targeting "/" or a root-level glob after
+// POSIX/Bash command splitting, wrapper/assignment stripping, quote/escape
+// decoding, brace expansion, and path.Clean normalization.
+func sandboxShellHasCatastrophicRm(text string) bool {
+	return sandboxShellHasCatastrophicRmDepth(text, 0)
+}
+
+func sandboxShellHasCatastrophicRmDepth(text string, evalDepth int) bool {
+	if text == "" {
+		return false
+	}
+	pos := 0
+	return scanShellCommandsForRm(text, &pos, 0, evalDepth, 0)
+}
+
+// scanShellCommandsForRm scans simple shell commands in a single O(N) pass,
+// advancing *pos monotonically. When stop is ')', it returns at the matching
+// closing parenthesis of a command/process substitution.
+func scanShellCommandsForRm(text string, pos *int, stop byte, evalDepth, lexDepth int) bool {
+	var words []string
+	skipNextWord := false
+	parenDepth := 0
+
+	flush := func() bool {
+		if len(words) == 0 {
+			skipNextWord = false
+			return false
+		}
+		hit := evalShellSimpleCommandForRm(words, evalDepth)
+		words = words[:0]
+		skipNextWord = false
+		return hit
+	}
+
+	for *pos < len(text) {
+		c := text[*pos]
+		if c == ' ' || c == '\t' {
+			*pos++
+			continue
+		}
+		if stop == ')' && c == ')' {
+			if flush() {
+				return true
+			}
+			if parenDepth == 0 {
+				*pos++
+				return false
+			}
+			parenDepth--
+			*pos++
+			continue
+		}
+		switch c {
+		case ';', '\n', '\r', '|':
+			if flush() {
+				return true
+			}
+			*pos++
+			continue
+		case '&':
+			if *pos+1 < len(text) && text[*pos+1] == '>' {
+				*pos += 2
+				if *pos < len(text) && text[*pos] == '>' {
+					*pos++
+				}
+				skipNextWord = true
+				continue
+			}
+			if flush() {
+				return true
+			}
+			*pos++
+			if *pos < len(text) && text[*pos] == '&' {
+				*pos++
+			}
+			continue
+		case '(':
+			if flush() {
+				return true
+			}
+			if stop == ')' {
+				parenDepth++
+			}
+			*pos++
+			continue
+		case ')':
+			if flush() {
+				return true
+			}
+			*pos++
+			continue
+		case '<', '>':
+			if *pos+1 < len(text) && text[*pos+1] == '(' {
+				*pos += 2
+				if lexDepth < sandboxShellRmLexMaxDepth {
+					if scanShellCommandsForRm(text, pos, ')', evalDepth, lexDepth+1) {
+						return true
+					}
+				} else {
+					if flush() {
+						return true
+					}
+				}
+				continue
+			}
+			*pos++
+			if *pos < len(text) {
+				switch text[*pos] {
+				case '<':
+					if c == '<' {
+						*pos++
+						if *pos < len(text) && (text[*pos] == '<' || text[*pos] == '-') {
+							*pos++
+						}
+					}
+				case '>', '&', '|':
+					*pos++
+				}
+			}
+			skipNextWord = true
+			continue
+		}
+
+		// Scan a single shell word while recursively inspecting embedded
+		// command substitutions $(...) and `...`.
+		wordStart := *pos
+		prevExtglobPrefix := false
+		for *pos < len(text) {
+			ch := text[*pos]
+			if ch == ' ' || ch == '\t' || ch == ';' || ch == '&' || ch == '|' ||
+				ch == '\n' || ch == '\r' || ch == '<' || ch == '>' || ch == ')' {
+				break
+			}
+			if ch == '(' {
+				if prevExtglobPrefix && lexDepth < sandboxShellRmLexMaxDepth {
+					if scanShellDelimitedForRm(text, pos, '(', ')', false, evalDepth, lexDepth+1) {
+						return true
+					}
+					prevExtglobPrefix = false
+					continue
+				}
+				break
+			}
+			// If deeply nested `$(` hits the recursion cap, break the word so
+			// the outer loop parses inner commands flatly without stack overflow.
+			if ch == '$' && *pos+1 < len(text) && text[*pos+1] == '(' && lexDepth >= sandboxShellRmLexMaxDepth {
+				break
+			}
+			prevExtglobPrefix = false
+			if ch == '?' || ch == '*' || ch == '+' || ch == '@' || ch == '!' {
+				prevExtglobPrefix = true
+				*pos++
+				continue
+			}
+			if hit, consumed := scanShellWordQuoteOrSubst(text, pos, false, evalDepth, lexDepth); hit {
+				return true
+			} else if consumed {
+				continue
+			}
+			*pos++
+		}
+
+		if *pos == wordStart {
+			// Deeply nested `$((...` fallback: treat `$(` as a command boundary.
+			if flush() {
+				return true
+			}
+			if *pos+1 < len(text) && text[*pos] == '$' && text[*pos+1] == '(' {
+				*pos += 2
+			} else {
+				*pos++
+			}
+			continue
+		}
+
+		rawWord := text[wordStart:*pos]
+		// Do not record an fd number immediately preceding `<` or `>` (e.g. `2>/dev/null`).
+		if *pos < len(text) && (text[*pos] == '<' || text[*pos] == '>') && isAllASCIIDigits(rawWord) {
+			continue
+		}
+		if skipNextWord {
+			skipNextWord = false
+			continue
+		}
+		words = append(words, rawWord)
+	}
+	return flush()
+}
+
+// scanShellWordQuoteOrSubst advances *pos past one quoted segment, escape, or
+// substitution starting at text[*pos], returning hit=true if any nested command
+// substitution contains a catastrophic `rm`.
+func scanShellWordQuoteOrSubst(text string, pos *int, inDoubleQuote bool, evalDepth, lexDepth int) (hit bool, consumed bool) {
+	switch text[*pos] {
+	case '\\':
+		*pos++
+		if *pos < len(text) {
+			if text[*pos] == '\r' && *pos+1 < len(text) && text[*pos+1] == '\n' {
+				*pos += 2
+			} else {
+				*pos++
+			}
+		}
+		return false, true
+	case '\'':
+		if inDoubleQuote {
+			return false, false
+		}
+		*pos++
+		for *pos < len(text) && text[*pos] != '\'' {
+			*pos++
+		}
+		if *pos < len(text) {
+			*pos++
+		}
+		return false, true
+	case '"':
+		if lexDepth >= sandboxShellRmLexMaxDepth {
+			*pos++
+			return false, true
+		}
+		return scanShellDoubleQuotedForRm(text, pos, evalDepth, lexDepth+1), true
+	case '`':
+		return scanShellBacktickForRm(text, pos, inDoubleQuote, evalDepth, lexDepth+1), true
+	case '$':
+		if *pos+1 >= len(text) {
+			return false, false
+		}
+		switch text[*pos+1] {
+		case '\'':
+			if inDoubleQuote {
+				return false, false
+			}
+			*pos += 2
+			for *pos < len(text) {
+				if text[*pos] == '\\' && *pos+1 < len(text) {
+					*pos += 2
+					continue
+				}
+				if text[*pos] == '\'' {
+					*pos++
+					break
+				}
+				*pos++
+			}
+			return false, true
+		case '"':
+			if inDoubleQuote {
+				return false, false
+			}
+			*pos++
+			if lexDepth >= sandboxShellRmLexMaxDepth {
+				*pos++
+				return false, true
+			}
+			return scanShellDoubleQuotedForRm(text, pos, evalDepth, lexDepth+1), true
+		case '(':
+			*pos += 2
+			if lexDepth < sandboxShellRmLexMaxDepth {
+				return scanShellCommandsForRm(text, pos, ')', evalDepth, lexDepth+1), true
+			}
+			return false, true
+		case '{':
+			*pos += 2
+			if lexDepth >= sandboxShellRmLexMaxDepth {
+				return false, true
+			}
+			return scanShellDelimitedForRm(text, pos, '{', '}', inDoubleQuote, evalDepth, lexDepth+1), true
+		}
+	}
+	return false, false
+}
+
+// scanShellDelimitedForRm scans a balanced openCh/closeCh group (extglob `(...)`
+// or parameter expansion `${...}`) while inspecting nested command substitutions.
+func scanShellDelimitedForRm(text string, pos *int, openCh, closeCh byte, inDoubleQuote bool, evalDepth, lexDepth int) bool {
+	if openCh == '(' {
+		*pos++ // skip opening '('
+	}
+	depth := 1
+	for *pos < len(text) && depth > 0 {
+		ch := text[*pos]
+		if ch == closeCh {
+			depth--
+			*pos++
+			continue
+		}
+		if ch == openCh && openCh == '(' {
+			depth++
+			*pos++
+			continue
+		}
+		if hit, consumed := scanShellWordQuoteOrSubst(text, pos, inDoubleQuote, evalDepth, lexDepth); hit {
+			return true
+		} else if consumed {
+			continue
+		}
+		*pos++
+	}
+	return false
+}
+
+func scanShellDoubleQuotedForRm(text string, pos *int, evalDepth, lexDepth int) bool {
+	*pos++ // skip opening '"'
+	for *pos < len(text) {
+		if text[*pos] == '"' {
+			*pos++
+			return false
+		}
+		if text[*pos] == '$' && *pos+1 < len(text) && text[*pos+1] == '(' && lexDepth >= sandboxShellRmLexMaxDepth {
+			*pos += 2
+			continue
+		}
+		if hit, consumed := scanShellWordQuoteOrSubst(text, pos, true, evalDepth, lexDepth); hit {
+			return true
+		} else if consumed {
+			continue
+		}
+		*pos++
+	}
+	return false
+}
+
+func scanShellBacktickForRm(text string, pos *int, inDoubleQuote bool, evalDepth, lexDepth int) bool {
+	*pos++ // skip opening '`'
+	start := *pos
+	var b strings.Builder
+	hasEsc := false
+	end := len(text)
+	for *pos < len(text) {
+		ch := text[*pos]
+		if ch == '\\' && *pos+1 < len(text) {
+			next := text[*pos+1]
+			if next == '$' || next == '`' || next == '\\' || (inDoubleQuote && next == '"') || next == '\n' {
+				if !hasEsc {
+					b.WriteString(text[start:*pos])
+					hasEsc = true
+				}
+				if next != '\n' {
+					b.WriteByte(next)
+				}
+				*pos += 2
+				continue
+			}
+			if hasEsc {
+				b.WriteByte('\\')
+				b.WriteByte(next)
+			}
+			*pos += 2
+			continue
+		}
+		if ch == '`' {
+			end = *pos
+			*pos++
+			break
+		}
+		if hasEsc {
+			b.WriteByte(ch)
+		}
+		*pos++
+	}
+	if lexDepth >= sandboxShellRmLexMaxDepth || evalDepth >= sandboxShellRmEvalMaxDepth {
+		return false
+	}
+	body := text[start:end]
+	if hasEsc {
+		body = b.String()
+	}
+	subPos := 0
+	return scanShellCommandsForRm(body, &subPos, 0, evalDepth+1, lexDepth+1)
+}
+
+func isAllASCIIDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isShellEnvAssignment(raw string) bool {
+	eq := strings.IndexByte(raw, '=')
+	if eq <= 0 {
+		return false
+	}
+	name := raw[:eq]
+	if name[len(name)-1] == '+' {
+		name = name[:len(name)-1]
+	}
+	if name == "" {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+		isDigit := c >= '0' && c <= '9'
+		if (i == 0 && !isAlpha) || (!isAlpha && !isDigit) {
+			return false
+		}
+	}
+	return true
+}
+
+func evalShellSimpleCommandForRm(words []string, evalDepth int) bool {
+	for i := 0; i < len(words); {
+		w := unquoteShellWord(words[i])
+		switch w {
+		case "{", "}", "!", "if", "then", "elif", "else", "do", "while", "until", "coproc":
+			i++
+			continue
+		}
+		if isShellEnvAssignment(words[i]) {
+			i++
+			continue
+		}
+		if w == "" || strings.HasSuffix(w, "/") {
+			return false
+		}
+		switch path.Base(path.Clean(w)) {
+		case "rm":
+			return hasCatastrophicRmArgs(words[i+1:])
+		case "eval":
+			if evalDepth >= sandboxShellRmEvalMaxDepth {
+				return false
+			}
+			j := i + 1
+			if j < len(words) && unquoteShellWord(words[j]) == "--" {
+				j++
+			}
+			if j >= len(words) {
+				return false
+			}
+			var b strings.Builder
+			for k := j; k < len(words); k++ {
+				if k > j {
+					b.WriteByte(' ')
+				}
+				b.WriteString(unquoteShellWord(words[k]))
+			}
+			return sandboxShellHasCatastrophicRmDepth(b.String(), evalDepth+1)
+		case "sh", "bash", "dash", "zsh", "ash", "ksh", "mksh":
+			if evalDepth >= sandboxShellRmEvalMaxDepth {
+				return false
+			}
+			if script, ok := extractShellDashCScript(words[i+1:]); ok {
+				return sandboxShellHasCatastrophicRmDepth(script, evalDepth+1)
+			}
+			return false
+		case "command":
+			next, execs := unwrapCommandFlags(words, i+1)
+			if !execs {
+				return false
+			}
+			i = next
+		case "builtin", "nohup", "busybox":
+			i++
+			if i < len(words) && unquoteShellWord(words[i]) == "--" {
+				i++
+			}
+		case "time":
+			i++
+			for i < len(words) {
+				fw := unquoteShellWord(words[i])
+				if fw == "--" {
+					i++
+					break
+				}
+				if fw != "-p" {
+					break
+				}
+				i++
+			}
+		case "exec":
+			i = unwrapShellWrapperFlags(words, i+1, shellExecFlagsWithArg)
+		case "nice":
+			i = unwrapShellWrapperFlags(words, i+1, shellNiceFlagsWithArg)
+		case "sudo":
+			i = unwrapShellWrapperFlags(words, i+1, shellSudoFlagsWithArg)
+		case "env":
+			next, splitScript := unwrapEnvFlags(words, i+1)
+			if splitScript != "" && evalDepth < sandboxShellRmEvalMaxDepth {
+				var b strings.Builder
+				b.WriteString(splitScript)
+				for k := next; k < len(words); k++ {
+					b.WriteByte(' ')
+					b.WriteString(words[k])
+				}
+				if sandboxShellHasCatastrophicRmDepth(b.String(), evalDepth+1) {
+					return true
+				}
+			}
+			i = next
+		case "timeout":
+			next := unwrapShellWrapperFlags(words, i+1, shellTimeoutFlagsWithArg)
+			if next < len(words) {
+				next++ // skip duration argument
+			}
+			i = next
+		case "xargs":
+			i = unwrapShellWrapperFlags(words, i+1, shellXargsFlagsWithArg)
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+var (
+	shellExecFlagsWithArg    = map[string]bool{"-a": true}
+	shellNiceFlagsWithArg    = map[string]bool{"-n": true, "--adjustment": true}
+	shellTimeoutFlagsWithArg = map[string]bool{"-k": true, "--kill-after": true, "-s": true, "--signal": true}
+	shellSudoFlagsWithArg    = map[string]bool{
+		"-u": true, "-g": true, "-C": true, "-D": true, "-h": true,
+		"-p": true, "-r": true, "-t": true, "-T": true, "-U": true,
+		"--user": true, "--group": true, "--chdir": true, "--host": true,
+		"--prompt": true, "--role": true, "--type": true,
+		"--command-timeout": true, "--other-user": true,
+	}
+	shellXargsFlagsWithArg = map[string]bool{
+		"-a": true, "-d": true, "-E": true, "-I": true, "-L": true,
+		"-n": true, "-P": true, "-s": true,
+		"--arg-file": true, "--delimiter": true, "--eof": true,
+		"--replace": true, "--max-lines": true, "--max-args": true,
+		"--max-procs": true, "--max-chars": true,
+	}
+	shellEnvFlagsWithArg = map[string]bool{
+		"-u": true, "--unset": true, "-C": true, "--chdir": true, "-P": true,
+	}
+)
+
+func unwrapShellWrapperFlags(words []string, start int, takesArg map[string]bool) int {
+	i := start
+	for i < len(words) {
+		w := unquoteShellWord(words[i])
+		if w == "--" {
+			return i + 1
+		}
+		if len(w) <= 1 || w[0] != '-' {
+			return i
+		}
+		i++
+		if takesArg[w] {
+			if i < len(words) {
+				i++
+			}
+			continue
+		}
+		if !strings.HasPrefix(w, "--") && len(w) > 2 {
+			for j := 1; j < len(w); j++ {
+				if takesArg["-"+w[j:j+1]] {
+					if j == len(w)-1 && i < len(words) {
+						i++
+					}
+					break
+				}
+			}
+		}
+	}
+	return i
+}
+
+func unwrapCommandFlags(words []string, start int) (int, bool) {
+	i := start
+	for i < len(words) {
+		w := unquoteShellWord(words[i])
+		if w == "--" {
+			return i + 1, true
+		}
+		if len(w) <= 1 || w[0] != '-' {
+			return i, true
+		}
+		if !strings.HasPrefix(w, "--") && strings.ContainsAny(w[1:], "vV") {
+			return i, false
+		}
+		i++
+	}
+	return i, true
+}
+
+func unwrapEnvFlags(words []string, start int) (int, string) {
+	i := start
+	var splitScript string
+	for i < len(words) {
+		w := unquoteShellWord(words[i])
+		if w == "--" {
+			return i + 1, splitScript
+		}
+		if w == "-" {
+			i++
+			continue
+		}
+		if len(w) <= 1 || w[0] != '-' {
+			return i, splitScript
+		}
+		i++
+		if w == "-S" || w == "--split-string" {
+			if i < len(words) {
+				splitScript = unquoteShellWord(words[i])
+				i++
+			}
+			continue
+		}
+		if strings.HasPrefix(w, "--split-string=") {
+			splitScript = strings.TrimPrefix(w, "--split-string=")
+			continue
+		}
+		if shellEnvFlagsWithArg[w] {
+			if i < len(words) {
+				i++
+			}
+			continue
+		}
+		if !strings.HasPrefix(w, "--") && len(w) > 2 {
+			for j := 1; j < len(w); j++ {
+				if w[j] == 'S' {
+					if j < len(w)-1 {
+						splitScript = w[j+1:]
+					} else if i < len(words) {
+						splitScript = unquoteShellWord(words[i])
+						i++
+					}
+					break
+				}
+				if shellEnvFlagsWithArg["-"+w[j:j+1]] {
+					if j == len(w)-1 && i < len(words) {
+						i++
+					}
+					break
+				}
+			}
+		}
+	}
+	return i, splitScript
+}
+
+func extractShellDashCScript(args []string) (string, bool) {
+	hasC := false
+	i := 0
+	for i < len(args) {
+		w := unquoteShellWord(args[i])
+		if w == "--" || w == "-" {
+			i++
+			break
+		}
+		if len(w) <= 1 || (w[0] != '-' && w[0] != '+') {
+			break
+		}
+		i++
+		if strings.HasPrefix(w, "--") {
+			continue
+		}
+		for j := 1; j < len(w); j++ {
+			if w[j] == 'o' {
+				if j == len(w)-1 && i < len(args) {
+					i++
+				}
+				break
+			}
+			if w[0] == '-' && w[j] == 'c' {
+				hasC = true
+			}
+		}
+	}
+	if !hasC || i >= len(args) {
+		return "", false
+	}
+	return unquoteShellWord(args[i]), true
+}
+
+func hasCatastrophicRmArgs(args []string) bool {
+	recursiveOrForce := false
+	endOfOpts := false
+	var operands []string
+	for _, raw := range args {
+		if endOfOpts {
+			operands = append(operands, raw)
+			continue
+		}
+		w := unquoteShellWord(raw)
+		if w == "--" {
+			endOfOpts = true
+			continue
+		}
+		if len(w) > 1 && w[0] == '-' {
+			if strings.HasPrefix(w, "--") {
+				opt := w[2:]
+				if opt != "" && (strings.HasPrefix("recursive", opt) || strings.HasPrefix("force", opt)) {
+					recursiveOrForce = true
+				}
+				continue
+			}
+			if isShortOptionLetters(w[1:]) {
+				if strings.ContainsAny(w[1:], "rRf") {
+					recursiveOrForce = true
+				}
+				continue
+			}
+		}
+		operands = append(operands, raw)
+	}
+	if !recursiveOrForce {
+		return false
+	}
+	for _, raw := range operands {
+		if isCatastrophicRmOperand(raw) {
+			return true
+		}
+	}
+	return false
+}
+
+func isShortOptionLetters(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if !((s[i] >= 'a' && s[i] <= 'z') || (s[i] >= 'A' && s[i] <= 'Z')) {
+			return false
+		}
+	}
+	return true
+}
+
+func isCatastrophicRmOperand(raw string) bool {
+	if !strings.ContainsRune(raw, '{') {
+		return isRootOrRootGlobPath(unquoteShellWord(raw))
+	}
+	expanded, truncated := expandShellBraces(raw, sandboxShellMaxBraceExpand)
+	for _, cand := range expanded {
+		if isRootOrRootGlobPath(unquoteShellWord(cand)) {
+			return true
+		}
+	}
+	if truncated {
+		if idx := firstUnquotedBrace(raw); idx > 0 {
+			if isRootOrRootGlobPath(unquoteShellWord(raw[:idx])) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isRootOrRootGlobPath reports whether a statically unquoted operand resolves
+// to "/" via POSIX path.Clean or places a glob/extglob wildcard immediately
+// after a path prefix that normalizes to "/".
+func isRootOrRootGlobPath(p string) bool {
+	if !strings.HasPrefix(p, "/") {
+		return false
+	}
+	if path.Clean(p) == "/" {
+		return true
+	}
+	for i := 0; i < len(p); i++ {
+		switch p[i] {
+		case '*', '?', '[':
+			if i > 0 && path.Clean(p[:i]) == "/" {
+				return true
+			}
+		case '+', '@', '!':
+			if i > 0 && i+1 < len(p) && p[i+1] == '(' && path.Clean(p[:i]) == "/" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// skipShellRawAtom advances past a single quoted, escaped, or expansion atom
+// starting at s[i] (without entering brace expansion `{...}`).
+func skipShellRawAtom(s string, i int, inDoubleQuote bool, depth int) (int, bool) {
+	if depth >= sandboxShellRmLexMaxDepth {
+		return i, false
+	}
+	switch s[i] {
+	case '\\':
+		if i+2 <= len(s) {
+			return i + 2, true
+		}
+		return len(s), true
+	case '\'':
+		if inDoubleQuote {
+			return i, false
+		}
+		i++
+		for i < len(s) && s[i] != '\'' {
+			i++
+		}
+		if i < len(s) {
+			i++
+		}
+		return i, true
+	case '"', '`':
+		delim := s[i]
+		i++
+		for i < len(s) {
+			if s[i] == '\\' && i+1 < len(s) {
+				i += 2
+				continue
+			}
+			if s[i] == delim {
+				return i + 1, true
+			}
+			if delim == '"' && s[i] == '$' && i+1 < len(s) && (s[i+1] == '(' || s[i+1] == '{') {
+				if next, ok := skipShellRawAtom(s, i, true, depth+1); ok {
+					i = next
+					continue
+				}
+			}
+			i++
+		}
+		return i, true
+	case '$':
+		if i+1 >= len(s) {
+			return i, false
+		}
+		switch s[i+1] {
+		case '\'', '"':
+			if inDoubleQuote {
+				return i, false
+			}
+			delim := s[i+1]
+			i += 2
+			for i < len(s) {
+				if s[i] == '\\' && i+1 < len(s) {
+					i += 2
+					continue
+				}
+				if s[i] == delim {
+					return i + 1, true
+				}
+				i++
+			}
+			return i, true
+		case '{', '(':
+			openCh := s[i+1]
+			closeCh := byte('}')
+			subInDQ := inDoubleQuote
+			if openCh == '(' {
+				closeCh = ')'
+				subInDQ = false
+			}
+			i += 2
+			depth := 1
+			for i < len(s) && depth > 0 {
+				switch s[i] {
+				case '\\':
+					if i+2 <= len(s) {
+						i += 2
+					} else {
+						i = len(s)
+					}
+					continue
+				case '\'':
+					if !subInDQ {
+						i++
+						for i < len(s) && s[i] != '\'' {
+							i++
+						}
+						if i < len(s) {
+							i++
+						}
+						continue
+					}
+				case '"':
+					i++
+					for i < len(s) {
+						if s[i] == '\\' && i+1 < len(s) {
+							i += 2
+							continue
+						}
+						if s[i] == '"' {
+							i++
+							break
+						}
+						i++
+					}
+					continue
+				}
+				if s[i] == openCh {
+					depth++
+				} else if s[i] == closeCh {
+					depth--
+				}
+				i++
+			}
+			return i, true
+		}
+	}
+	return i, false
+}
+
+type shellBraceFrame struct {
+	openIdx int
+	commas  []int
+}
+
+func findUnquotedBraceGroup(s string) (openIdx, closeIdx int, commas []int, ok bool) {
+	var stack []shellBraceFrame
+	for i := 0; i < len(s); {
+		if next, skipped := skipShellRawAtom(s, i, false, 0); skipped {
+			i = next
+			continue
+		}
+		switch s[i] {
+		case '{':
+			stack = append(stack, shellBraceFrame{openIdx: i})
+		case ',':
+			if len(stack) > 0 {
+				top := &stack[len(stack)-1]
+				top.commas = append(top.commas, i)
+			}
+		case '}':
+			if len(stack) > 0 {
+				top := stack[len(stack)-1]
+				stack = stack[:len(stack)-1]
+				if len(top.commas) > 0 {
+					return top.openIdx, i, top.commas, true
+				}
+			}
+		}
+		i++
+	}
+	return 0, 0, nil, false
+}
+
+func firstUnquotedBrace(s string) int {
+	for i := 0; i < len(s); {
+		if next, skipped := skipShellRawAtom(s, i, false, 0); skipped {
+			i = next
+			continue
+		}
+		if s[i] == '{' {
+			return i
+		}
+		i++
+	}
+	return -1
+}
+
+func expandShellBraces(raw string, maxOut int) ([]string, bool) {
+	queue := []string{raw}
+	var done []string
+	truncated := false
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		openIdx, closeIdx, commas, ok := findUnquotedBraceGroup(cur)
+		if !ok {
+			done = append(done, cur)
+			continue
+		}
+		prefix, suffix := cur[:openIdx], cur[closeIdx+1:]
+		prev := openIdx + 1
+		for k := 0; k <= len(commas); k++ {
+			end := closeIdx
+			if k < len(commas) {
+				end = commas[k]
+			}
+			if len(done)+len(queue) >= maxOut {
+				truncated = true
+				break
+			}
+			queue = append(queue, prefix+cur[prev:end]+suffix)
+			prev = end + 1
+		}
+		if truncated {
+			break
+		}
+	}
+	if truncated {
+		done = append(done, queue...)
+	}
+	return done, truncated
+}
+
+// unquoteShellWord statically removes POSIX/Bash quoting ('...', "...",
+// $"...", $'...', and unquoted \c escapes) from a single shell word.
+func unquoteShellWord(raw string) string {
+	if !strings.ContainsAny(raw, `'"\$`) {
+		return raw
+	}
+	var b strings.Builder
+	b.Grow(len(raw))
+	for i := 0; i < len(raw); {
+		switch raw[i] {
+		case '\\':
+			if i+1 >= len(raw) {
+				i++
+				continue
+			}
+			if raw[i+1] == '\n' {
+				i += 2
+				continue
+			}
+			if raw[i+1] == '\r' && i+2 < len(raw) && raw[i+2] == '\n' {
+				i += 3
+				continue
+			}
+			b.WriteByte(raw[i+1])
+			i += 2
+		case '\'':
+			i++
+			start := i
+			for i < len(raw) && raw[i] != '\'' {
+				i++
+			}
+			b.WriteString(raw[start:i])
+			if i < len(raw) {
+				i++
+			}
+		case '"':
+			i = unquoteDoubleQuoted(raw, i+1, &b)
+		case '$':
+			if i+1 < len(raw) && raw[i+1] == '\'' {
+				i = unquoteAnsiC(raw, i+2, &b)
+			} else if i+1 < len(raw) && raw[i+1] == '"' {
+				i = unquoteDoubleQuoted(raw, i+2, &b)
+			} else if i+1 < len(raw) && (raw[i+1] == '(' || raw[i+1] == '{') {
+				next, _ := skipShellRawAtom(raw, i, false, 0)
+				b.WriteString(raw[i:next])
+				i = next
+			} else {
+				b.WriteByte('$')
+				i++
+			}
+		default:
+			b.WriteByte(raw[i])
+			i++
+		}
+	}
+	return b.String()
+}
+
+func unquoteDoubleQuoted(s string, i int, b *strings.Builder) int {
+	for i < len(s) {
+		if s[i] == '"' {
+			return i + 1
+		}
+		if s[i] == '\\' && i+1 < len(s) {
+			next := s[i+1]
+			if next == '\n' {
+				i += 2
+				continue
+			}
+			if next == '\r' && i+2 < len(s) && s[i+2] == '\n' {
+				i += 3
+				continue
+			}
+			if next == '"' || next == '\\' || next == '$' || next == '`' {
+				b.WriteByte(next)
+				i += 2
+				continue
+			}
+			b.WriteByte('\\')
+			b.WriteByte(next)
+			i += 2
+			continue
+		}
+		if s[i] == '$' && i+1 < len(s) && (s[i+1] == '(' || s[i+1] == '{') {
+			next, _ := skipShellRawAtom(s, i, true, 0)
+			b.WriteString(s[i:next])
+			i = next
+			continue
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return i
+}
+
+func unquoteAnsiC(s string, i int, b *strings.Builder) int {
+	for i < len(s) {
+		if s[i] == '\'' {
+			return i + 1
+		}
+		if s[i] != '\\' || i+1 >= len(s) {
+			b.WriteByte(s[i])
+			i++
+			continue
+		}
+		i++
+		c := s[i]
+		i++
+		switch c {
+		case 'a':
+			b.WriteByte('\a')
+		case 'b':
+			b.WriteByte('\b')
+		case 'e', 'E':
+			b.WriteByte(0x1b)
+		case 'f':
+			b.WriteByte('\f')
+		case 'n':
+			b.WriteByte('\n')
+		case 'r':
+			b.WriteByte('\r')
+		case 't':
+			b.WriteByte('\t')
+		case 'v':
+			b.WriteByte('\v')
+		case '\\', '\'', '"', '?':
+			b.WriteByte(c)
+		case 'x':
+			if v, n := parseShellHexDigits(s[i:], 2); n > 0 {
+				b.WriteByte(byte(v))
+				i += n
+			} else {
+				b.WriteString(`\x`)
+			}
+		case 'u':
+			if v, n := parseShellHexDigits(s[i:], 4); n > 0 {
+				b.WriteRune(rune(v))
+				i += n
+			} else {
+				b.WriteString(`\u`)
+			}
+		case 'U':
+			if v, n := parseShellHexDigits(s[i:], 8); n > 0 {
+				if utf8.ValidRune(rune(v)) {
+					b.WriteRune(rune(v))
+				}
+				i += n
+			} else {
+				b.WriteString(`\U`)
+			}
+		case 'c':
+			if i < len(s) {
+				b.WriteByte(s[i] & 0x1f)
+				i++
+			} else {
+				b.WriteString(`\c`)
+			}
+		default:
+			if c >= '0' && c <= '7' {
+				v := uint32(c - '0')
+				for digits := 1; digits < 3 && i < len(s) && s[i] >= '0' && s[i] <= '7'; digits++ {
+					v = v*8 + uint32(s[i]-'0')
+					i++
+				}
+				b.WriteByte(byte(v))
+			} else {
+				b.WriteByte('\\')
+				b.WriteByte(c)
+			}
+		}
+	}
+	return i
+}
+
+func parseShellHexDigits(s string, maxDigits int) (uint32, int) {
+	var v uint32
+	n := 0
+	for n < len(s) && n < maxDigits {
+		c := s[n]
+		var d uint32
+		switch {
+		case c >= '0' && c <= '9':
+			d = uint32(c - '0')
+		case c >= 'a' && c <= 'f':
+			d = uint32(c-'a') + 10
+		case c >= 'A' && c <= 'F':
+			d = uint32(c-'A') + 10
+		default:
+			return v, n
+		}
+		v = v*16 + d
+		n++
+	}
+	return v, n
 }
 
 var sandboxShellNamedKeyBytes = map[string]string{
@@ -2066,17 +3247,25 @@ func foldShellLineContinuations(text string) string {
 	return b.String()
 }
 
-func sandboxShellFloor(text string) (permission.Decision, bool) {
+func sandboxShellMatchesCatastrophic(text string) bool {
+	if sandboxShellHasCatastrophicRm(text) {
+		return true
+	}
 	for _, re := range sandboxCatastrophicShell {
 		if re.MatchString(text) {
-			return permission.Denied(sandboxShellFloorDenyMsg), true
+			return true
 		}
 	}
+	return false
+}
+
+func sandboxShellFloor(text string) (permission.Decision, bool) {
+	if sandboxShellMatchesCatastrophic(text) {
+		return permission.Denied(sandboxShellFloorDenyMsg), true
+	}
 	if folded := foldShellLineContinuations(text); folded != text {
-		for _, re := range sandboxCatastrophicShell {
-			if re.MatchString(folded) {
-				return permission.Denied(sandboxShellFloorDenyMsg), true
-			}
+		if sandboxShellMatchesCatastrophic(folded) {
+			return permission.Denied(sandboxShellFloorDenyMsg), true
 		}
 	}
 	return permission.Decision{}, false
