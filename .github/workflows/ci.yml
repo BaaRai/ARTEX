@@ -9,10 +9,12 @@ on:
     # Daily advisory Go-toolchain drift check on main (go-stable only).
     - cron: '17 4 * * *'
 
-# Supersede older commits of the same PR. Each push and manual run gets its own group.
+# Supersede older commits of the same PR or branch push (e.g. rapid merges to
+# main). Manual dispatches and scheduled runs keep a unique group per run and
+# never cancel one another.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref || github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
 
 # Least privilege by default: the jobs below only check out and test.
 # A job that needs more, or less, declares its own permissions, which
@@ -164,31 +166,14 @@ jobs:
       - name: cross-compile the release targets
         # release.yml builds darwin and windows binaries. A Linux-only build left
         # a Linux-only syscall in a //go:build unix file, which broke the v0.7.1
-        # release after the tag was pushed. Run all three targets concurrently on
-        # the 4-vCPU runner and fail if any target fails.
-        shell: bash
+        # release after the tag was pushed. Keep sequential: each `go build ./...`
+        # already saturates the 4-vCPU runner; running all 3 concurrently thrashed
+        # CPU/cache (201s vs ~51s).
         run: |
-          pids=()
-          GOOS=darwin  GOARCH=arm64 go build ./... & pids+=("$!")
-          GOOS=darwin  GOARCH=amd64 go build ./... & pids+=("$!")
-          GOOS=windows GOARCH=amd64 go build ./... & pids+=("$!")
-          status=0
-          for pid in "${pids[@]}"; do
-            if ! wait "$pid"; then
-              status=1
-            fi
-          done
-          exit "$status"
+          GOOS=darwin  GOARCH=arm64 go build ./...
+          GOOS=darwin  GOARCH=amd64 go build ./...
+          GOOS=windows GOARCH=amd64 go build ./...
       - run: go vet ./...
-      - name: root permission migration regressions
-        # These tests otherwise skip under the ordinary non-root Go test job.
-        run: |
-          root_test_dir=$(mktemp -d)
-          chmod 755 "$root_test_dir"
-          trap 'sudo rm -rf "$root_test_dir"' EXIT
-          go test -race -c -o "$root_test_dir/server.test" ./server
-          sudo env -u ARTEX_PG_DSN "$root_test_dir/server.test" -test.v \
-            -test.run 'Test(PermissionMigration|RunDir|ShareTask|ShareRun|ShareWith|TaskArchiveRestoreRunDirOwnership|PrepareExecPrivilege|IsolationSelf|LockDown|OpenJepaDir)'
       - name: online index scripts
         # Apply and roll back scripts/sql on a database built here from
         # db/schema.sql and db/migrations. The job-level artextest database
@@ -271,6 +256,20 @@ jobs:
           go test -race -p "$parallel" \
             -gcflags='modernc.org/sqlite/lib=-d=checkptr=0' \
             -timeout 20m "${selected[@]}"
+      - name: root permission migration regressions
+        # These tests otherwise skip under the ordinary non-root Go test job.
+        # Run here right after `go test -race` on the server shard with matching
+        # `-gcflags` so `go test -race -c ./server` reuses the warm `-race`
+        # build cache instead of compiling ./server cold in go-checks.
+        if: matrix.shard == 'server'
+        run: |
+          root_test_dir=$(mktemp -d)
+          chmod 755 "$root_test_dir"
+          trap 'sudo rm -rf "$root_test_dir"' EXIT
+          go test -race -gcflags='modernc.org/sqlite/lib=-d=checkptr=0' \
+            -c -o "$root_test_dir/server.test" ./server
+          sudo env -u ARTEX_PG_DSN "$root_test_dir/server.test" -test.v \
+            -test.run 'Test(PermissionMigration|RunDir|ShareTask|ShareRun|ShareWith|TaskArchiveRestoreRunDirOwnership|PrepareExecPrivilege|IsolationSelf|LockDown|OpenJepaDir)'
 
   # Branch protection requires the exact check name "go". Evaluate it even if
   # a dependency fails or is unexpectedly skipped.
@@ -492,32 +491,7 @@ jobs:
       - run: npm ci
       - run: npx biome ci .
       - run: npx tsc --noEmit
-      - run: npm run test:polling
-      - run: npm run test:replay
-      - run: npm run test:upload
-      - run: npm run test:traffic-stream
-      - run: npm run test:sse
-      - run: npm run test:auth
-      - run: npm run test:tamper-hooks
-      - run: npm run test:i18n
-      - run: npm run test:theme-colors
-      - run: npm run test:progress
-      - run: npm run test:navigation
-      - run: npm run test:chat-filter
-      - run: npm run test:bash
-      - run: npm run test:openai-compatible
-      - run: npm run test:reducers
-      - run: npm run test:scope-approval
-      - run: npm run test:coverage-frontier
-      - run: npm run test:task-egress-view
-      - run: npm run test:activity-merge
-      - run: npm run test:chat-mentions
-      - run: npm run test:format
-      - run: npm run test:http-href
-      - run: npm run test:markdown
-      - run: npm run test:scroll-to-bottom
-      - run: npm run test:query
-      - run: npm run test:rtl
+      - run: node scripts/run-tests.mjs
       - run: npm run build:static
 
   python:
