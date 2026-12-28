@@ -17,6 +17,7 @@ import (
 // recording proxy. Without a database: no address reached here is served, so
 // no probe writes to the asset store.
 func TestEnrichProbeDialsThroughPinnedDialer(t *testing.T) {
+	t.Parallel()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -60,6 +61,7 @@ func TestEnrichProbeDialsThroughPinnedDialer(t *testing.T) {
 // ends (AbortWorkFinished), often before a queued probe starts: the probe must
 // still run, under the scope that context carries.
 func TestEnrichProbeRunsAfterQueuingCallEnds(t *testing.T) {
+	t.Parallel()
 	g := intercept.NewDialGate(t)
 	g.Resolve("app.example.com", "203.0.113.7")
 	g.Pin("app.example.com", 8080, "203.0.113.7")

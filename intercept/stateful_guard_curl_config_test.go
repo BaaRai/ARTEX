@@ -20,6 +20,7 @@ import (
 // sets one wgetrc command inline, and its long options abbreviate too
 // (--post-d, --meth=POST).
 func TestClassifyHTTPActionCurlConfigAndAbbreviatedOptions(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		command  string
 		mutating bool
@@ -169,6 +170,7 @@ func TestClassifyHTTPActionCurlConfigAndAbbreviatedOptions(t *testing.T) {
 // and an unparseable command still fail closed, while --config on a program
 // that is not an HTTP client sends nothing.
 func TestClassifyHTTPActionCurlConfigThroughWrappers(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		command  string
 		mutating bool
@@ -231,6 +233,7 @@ func TestClassifyHTTPActionCurlConfigThroughWrappers(t *testing.T) {
 // an assignment, in backticks or in JSON text counts, and a quoted
 // execute value keeps its spaces.
 func TestWgetConfigTextMutating(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		text     string
 		mutating bool
@@ -307,6 +310,7 @@ func TestWgetConfigTextMutatingRepeatedWgetWords(t *testing.T) {
 // each level, quadratic in the token length. Past the bound the text
 // fails closed.
 func TestWgetConfigTextMutatingDeepNestedAssignment(t *testing.T) {
+	t.Parallel()
 	text := strings.Repeat("a=", 64) + "wget"
 	if !wgetConfigTextMutating(text) {
 		t.Fatal("deeply nested assignment classified read-only, want fail closed")
@@ -317,6 +321,7 @@ func TestWgetConfigTextMutatingDeepNestedAssignment(t *testing.T) {
 // read-only, and repeated expand- prefixes still resolve to the plain
 // option when they are options.
 func TestWgetConfigTextMutatingLongExpandChain(t *testing.T) {
+	t.Parallel()
 	chain := "--" + strings.Repeat("expand-", 2000) + "request"
 	if wgetConfigTextMutating("wget -- " + chain + " https://target.lab.local/") {
 		t.Fatal("long expand chain after -- classified mutating")
@@ -335,6 +340,7 @@ func TestWgetConfigTextMutatingLongExpandChain(t *testing.T) {
 // A config-file POST is refused for a missing baseline instead of being
 // recorded as the read-only baseline for the host.
 func TestStatefulGuardRefusesCurlConfigWithoutBaseline(t *testing.T) {
+	t.Parallel()
 	g := NewStatefulTargetGuard()
 	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 1)
 	input := json.RawMessage(`{"command":"curl -K /tmp/cfg https://target.lab.local/api"}`)
