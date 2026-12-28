@@ -447,7 +447,7 @@ func archiveIndexDecodes(header http.Header) bool {
 		return false
 	}
 	switch enc {
-	case "gzip", "x-gzip", "deflate", "br":
+	case "gzip", "x-gzip", "deflate", "br", "zstd":
 		return true
 	default:
 		return false
