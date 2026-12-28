@@ -627,7 +627,7 @@ VALUES($1,'finding',$2,9,'confirmed',$3) RETURNING id`, in.ExplorationID, string
 	}
 	raw, _ := json.Marshal(assets)
 	if err := tx.QueryRow(`INSERT INTO findings(task_id,node_id,parent_finding_id, vulnclass,name,severity,summary,evidence,worker,asset_ids,counterevidence,confidence_rationale,cvss_vector)
-VALUES(NULLIF($1,0),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,NULLIF($12,'')) RETURNING id`, in.TaskID, out.NodeID, in.ParentFindingID, in.VulnClass, in.Name, in.Severity, in.Summary, in.Evidence, in.Worker, string(raw), in.Counterevidence, in.ConfidenceRationale, in.CVSSVector).Scan(&out.FindingID); err != nil {
+VALUES(NULLIF($1,0),$2,NULLIF($3,0),$4,$5,$6,$7,$8,$9,$10,$11,$12,NULLIF($13,'')) RETURNING id`, in.TaskID, out.NodeID, in.ParentFindingID, in.VulnClass, in.Name, in.Severity, in.Summary, in.Evidence, in.Worker, string(raw), in.Counterevidence, in.ConfidenceRationale, in.CVSSVector).Scan(&out.FindingID); err != nil {
 		return nil, err
 	}
 	// Register a push event in the **same transaction**: committing guarantees

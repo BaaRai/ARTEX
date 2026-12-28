@@ -3683,16 +3683,26 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 	// Every field, the node mirror and the "status-change push event" land in one transaction, so an error leaves
 	// nothing half-applied. Event-registration failure does not affect the update, so it is only logged.
 	from, found, notified, err := s.m.pg.PatchFinding(r.Context(), id, db.FindingPatch{
-		Status:      body.Status,
-		ReportState: body.ReportState,
-		Severity:    body.Severity,
-		Name:        body.Name,
-		VulnClass:   body.VulnClass,
-		CVSSVector:  body.CVSSVector,
+		Status:        body.Status,
+		ReportState:   body.ReportState,
+		Severity:      body.Severity,
+		Name:          body.Name,
+		VulnClass:     body.VulnClass,
+		ParentPresent: parentPresent,
+		ParentID:      pfid,
+		CVSSVector:    body.CVSSVector,
 	})
 	if err != nil {
 		if errors.Is(err, db.ErrTaskArchiveState) {
 			writeErr(w, 409, err.Error())
+			return
+		}
+		if errors.Is(err, db.ErrFindingParentNotFound) {
+			writeErr(w, 400, "parent finding not found")
+			return
+		}
+		if errors.Is(err, db.ErrFindingParentSelf) {
+			writeErr(w, 400, "finding cannot be its own parent")
 			return
 		}
 		writeErr(w, 500, err.Error())
@@ -3704,21 +3714,6 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.Status != nil && !notified && from != *body.Status {
 		log.Printf("[notify] status-change event not registered finding=%d %s→%s (status was updated)", id, from, *body.Status)
-	}
-	if parentPresent {
-		affected, err := s.m.pg.SetFindingParent(id, pfid)
-		if err != nil {
-			if errors.Is(err, db.ErrFindingParentNotFound) {
-				writeErr(w, 400, "parent finding not found")
-				return
-			}
-			writeErr(w, 500, err.Error())
-			return
-		}
-		if affected == 0 {
-			writeErr(w, 404, "finding not found")
-			return
-		}
 	}
 	f, err := s.m.pg.GetFinding(id)
 	if err != nil {

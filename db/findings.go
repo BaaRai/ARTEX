@@ -1011,6 +1011,8 @@ func (d *DB) DeleteFindingsByTask(taskID int64) (int64, error) {
 // ErrFindingParentNotFound is returned when setting a parent to a non-existent finding.
 var ErrFindingParentNotFound = errors.New("parent finding not found")
 
+var ErrFindingParentSelf = errors.New("finding cannot be its own parent")
+
 // SetFindingParent sets or clears a finding's parent. parentID nil clears.
 // Returns rows affected (0 = finding not found).
 func (d *DB) SetFindingParent(id int64, parentID *int64) (int64, error) {
@@ -1151,11 +1153,13 @@ func (d *DB) SetFindingReportByNodeID(nodeID int64, report string) (int64, error
 
 // FindingPatch is a partial update of one finding; nil fields are left alone.
 type FindingPatch struct {
-	Status      *string
-	ReportState *string
-	Severity    *string
-	Name        *string // empty is allowed: the frontend falls back to the vuln class
-	VulnClass   *string
+	Status        *string
+	ReportState   *string
+	Severity      *string
+	Name          *string // empty is allowed: the frontend falls back to the vuln class
+	VulnClass     *string
+	ParentPresent bool
+	ParentID      *int64
 	// CVSSVector sets the CVSS v3.1 base vector: a valid vector is stored in
 	// canonical form, "" clears it (NULL). An invalid vector is rejected
 	// before anything is written, leaving the finding untouched, as is any
@@ -1226,6 +1230,23 @@ func (d *DB) PatchFinding(ctx context.Context, id int64, p FindingPatch) (from s
 			return err
 		}
 		found = true
+		if p.ParentPresent {
+			if p.ParentID != nil {
+				if *p.ParentID == id {
+					return ErrFindingParentSelf
+				}
+				var ok bool
+				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM findings WHERE id=$1)`, *p.ParentID).Scan(&ok); err != nil {
+					return err
+				}
+				if !ok {
+					return ErrFindingParentNotFound
+				}
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE findings SET parent_finding_id=$1 WHERE id=$2`, p.ParentID, id); err != nil {
+				return err
+			}
+		}
 		for _, f := range []struct {
 			col string
 			val *string
