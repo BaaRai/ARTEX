@@ -4092,7 +4092,8 @@ func csvValues(s string) []string {
 	return out
 }
 
-// activity returns the worker execution step log (incremental via ?since=seq).
+// activity returns the worker execution step log (incremental via ?since=seq, or
+// the newest ?limit steps with ?latest=1).
 func (s *Server) activity(w http.ResponseWriter, r *http.Request) {
 	t := s.m.ResolveTask(r.URL.Query().Get("task"))
 	if t == nil {
@@ -4112,9 +4113,15 @@ func (s *Server) activity(w http.ResponseWriter, r *http.Request) {
 		cursor int64
 		err    error
 	)
-	if intentPtr != nil {
+	switch {
+	case intentPtr != nil:
 		items, cursor, err = t.Store.ActivityListWithSources(*intentPtr, since, limit)
-	} else {
+	case r.URL.Query().Get("latest") == "1":
+		items, _, err = t.Store.ActivityPage(db.ActivitySessionFilter{}, 0, limit)
+		if len(items) > 0 {
+			cursor = items[len(items)-1].ID
+		}
+	default:
 		items, cursor, err = t.Store.ActivityList(nil, since, limit)
 	}
 	if err != nil {
