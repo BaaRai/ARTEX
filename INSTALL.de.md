@@ -22,8 +22,9 @@ und du kannst ihn später in der UI hinzufügen.
   Der Runner wählt in seinem Container immer `/var/run/docker.sock`, und Compose bindet die Host-
   Seite aus `ARTEX_DOCKER_SOCK` ein; `install.sh` und `update.sh` ermitteln einen Rootless-Podman-Socket
   (`podman info`), validieren ihn und schreiben ihn in `.env`. Setze `ARTEX_DOCKER_SOCK` selbst für jeden anderen
-  Engine-Pfad. Task-Netzwerke, cgroup-Limits und Port-Veröffentlichung unter Rootless Podman sind noch nicht
-  verifiziert (#742), daher warnen die Skripte weiterhin, statt volle Unterstützung zu beanspruchen.
+  Engine-Pfad. Task-Netzwerke, cgroup-Limits, Port-Veröffentlichung und Workspace-Eigentümerschaft unter
+  Rootless Podman sind noch nicht verifiziert (#799; Folgeissue zu #742), daher warnen die Skripte weiterhin,
+  statt volle Unterstützung zu beanspruchen.
 - PostgreSQL 16 wird von den Compose-Dateien gestartet. Eine lokale Binary oder ein eigenständiger Container braucht eine
   vorhandene Datenbank.
 - Ein Anthropic- oder OpenAI-kompatibler API-Schlüssel für die Erkundung. Er kann in `.env` oder später in

@@ -420,7 +420,7 @@ Mit Docker Compose aus einem Checkout bauen:
 ```bash
 git clone https://github.com/BaaRai/ARTEX.git
 cd ARTEX
-cp .env.example .env            # set POSTGRES_PASSWORD, optionally ANTHROPIC_API_KEY
+cp .env.example .env            # set POSTGRES_PASSWORD, ARTEX_RUNNER_TOKEN (openssl rand -hex 32), optionally an LLM key
 docker compose build artex artex-runner
 docker compose --profile build-only build artex-worker artex-egress-proxy
 docker compose up -d
@@ -748,7 +748,7 @@ eintrifft. Weist das Gateway den Anthropic-Anfragetext mit HTTP 400 zurück, wie
 mit einem OpenAI-Chat-Completion-Body und behält dieses Format für spätere
 Anfragen bei. Gib die Modell-ID manuell ein; dieses
 Gateway-Format hat keine Modelllisten-Operation. Token und Werte benutzerdefinierter Header
-werden in der Datenbank verschlüsselt und sind in der UI schreibgeschützt (write-only). Eine Änderung der
+werden in der Datenbank verschlüsselt und sind in der UI nur schreibbar (write-only). Eine Änderung der
 Gateway-URL erfordert die erneute Eingabe des Tokens, sodass gespeicherte Zugangsdaten nicht durch Ändern der URL an
 einen anderen Host gesendet werden können. Dieses Format ist für bearer-authentifizierte
 Gateways gedacht; direktes AWS Bedrock mit SigV4-Zugangsdaten wird nicht unterstützt.
