@@ -278,9 +278,36 @@ func TestWgetConfigTextMutating(t *testing.T) {
 		// An ordinary assignment holding a read-only command stays
 		// read-only.
 		{`CMD='wget -e robots=off https://target.lab.local/'`, false},
+		// The curl text form reads the same option boundaries: a
+		// method spelling inside a header value is data, an actual
+		// expanded method option fails closed, and a command held
+		// in an assignment counts.
+		{`curl -H "X-Note: -X $METHOD" https://target.lab.local/`, false},
+		{`curl -X $METHOD https://target.lab.local/api`, true},
+		{`curl -XP"$M" https://target.lab.local/api`, true},
+		{`curl --request=$1 https://target.lab.local/api`, true},
+		{`curl --request=GET https://target.lab.local/`, false},
+		{`CMD='curl -K /tmp/cfg https://target.lab.local/api'`, true},
+		{`CMD='curl -s https://target.lab.local/'`, false},
+		// Adjacent comma bracket globs are one shell word that
+		// can expand to POST, not four list literals. A JSON
+		// argv array still delimits its elements.
+		{`curl -X [P,][O,][S,][T,] https://target.lab.local/api`, true},
+		{`subprocess.run(["curl", "-X", "GET", "https://target.lab.local/"])`, false},
+		// Comment text is not a command candidate, and a
+		// length expansion does not hide the options after it.
+		{"curl https://target.lab.local/\n# curl -X $METHOD https://target.lab.local/api", false},
+		{`curl ${#A} -X POST https://target.lab.local/api`, true},
+		// A double-slash executable path is still the client;
+		// a protocol-relative download target is not.
+		{`//usr/bin/curl -X "$M" https://target.lab.local/api`, true},
+		{`wget //target.lab.local/curl -X $DIR https://target.lab.local/`, false},
+		{"# curl -X $METHOD\ncurl -X POST https://target.lab.local/api", true},
+		{`curl ${#A} https://target.lab.local/ # curl -X $METHOD`, false},
+		{`x=[[1,2],[3,4]]; curl -X GET https://target.lab.local/`, false},
 	}
 	for _, c := range cases {
-		if got := wgetConfigTextMutating(c.text); got != c.mutating {
+		if got := configFileTextMutating(c.text); got != c.mutating {
 			t.Errorf("%s: mutating = %v, want %v", c.text, got, c.mutating)
 		}
 	}
@@ -291,17 +318,17 @@ func TestWgetConfigTextMutating(t *testing.T) {
 // in script text such as print("wget wget ...").
 func TestWgetConfigTextMutatingRepeatedWgetWords(t *testing.T) {
 	text := strings.Repeat("wget ", 2000)
-	if wgetConfigTextMutating(text) {
+	if configFileTextMutating(text) {
 		t.Fatal("repeated wget words with no options classified mutating")
 	}
 	allocs := testing.AllocsPerRun(1, func() {
-		wgetConfigTextMutating(text)
+		configFileTextMutating(text)
 	})
 	// One shared segment scan allocates a small constant per word
 	// (the tokenizer's token text and the step continuation); a
 	// suffix copy and rescan per wget word allocates per word pair.
 	if allocs > 3*2000 {
-		t.Fatalf("wgetConfigTextMutating on 2000 wget words allocated %.0f times, want one shared segment scan", allocs)
+		t.Fatalf("configFileTextMutating on 2000 wget words allocated %.0f times, want one shared segment scan", allocs)
 	}
 }
 
@@ -312,7 +339,7 @@ func TestWgetConfigTextMutatingRepeatedWgetWords(t *testing.T) {
 func TestWgetConfigTextMutatingDeepNestedAssignment(t *testing.T) {
 	t.Parallel()
 	text := strings.Repeat("a=", 64) + "wget"
-	if !wgetConfigTextMutating(text) {
+	if !configFileTextMutating(text) {
 		t.Fatal("deeply nested assignment classified read-only, want fail closed")
 	}
 }
@@ -323,7 +350,7 @@ func TestWgetConfigTextMutatingDeepNestedAssignment(t *testing.T) {
 func TestWgetConfigTextMutatingLongExpandChain(t *testing.T) {
 	t.Parallel()
 	chain := "--" + strings.Repeat("expand-", 2000) + "request"
-	if wgetConfigTextMutating("wget -- " + chain + " https://target.lab.local/") {
+	if configFileTextMutating("wget -- " + chain + " https://target.lab.local/") {
 		t.Fatal("long expand chain after -- classified mutating")
 	}
 	if !longOptionTakesValue(curlOptions, strings.Repeat("expand-", 2000)+"request") {

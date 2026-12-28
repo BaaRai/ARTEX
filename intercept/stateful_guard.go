@@ -691,8 +691,16 @@ var (
 	// -x stays the proxy.
 	mutatingMethodFlagRe = regexp.MustCompile(`(?:^|\s)(?:(?-i:-[0-46BGIJLMNORSVZafgijklnpqsv#]*X)|--request|--method)\s*=*\s*\\?["']?(?i:POST|PUT|PATCH|DELETE)\b`)
 	// A method override header changes what the server does with the request, so
-	// a GET carrying one is not read-only. Only a mutating override counts.
-	mutatingMethodOverrideRe = regexp.MustCompile(`(?i)\b(?:x-http-method-override|x-method-override|x-http-method)\s*:\s*["']?(?:POST|PUT|PATCH|DELETE)\b`)
+	// a GET carrying one is not read-only. methodOverrideMutating below
+	// classifies the complete header value: a literal mutating method
+	// counts, a literal read-only method (GET, HEAD, OPTIONS) does not,
+	// and a value that only exists at run time is unknown, so it counts
+	// however the expansion is spelled ($METHOD, $1, $(printf POST),
+	// backticks, P"$M").
+	// The name may follow an escaped line ending in a printf format
+	// (\r\nX-HTTP-Method-Override: POST), where the n of \n is a word
+	// character and \b would never match before the name.
+	methodOverrideHeaderRe = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_-]|\\[rn])(x-http-method-override|x-method-override|x-http-method)(["']?)\s*:\s*`)
 	// A raw request line written into a command, for example through a pipe to
 	// nc, openssl s_client or a here-document, is a real request even though no
 	// HTTP client program appears in the command.
@@ -1457,8 +1465,15 @@ func commandMatchesMutatingHTTP(prog string, rest []callWord, shallow string, st
 	}
 	// A method override header or a raw request line mutates whatever program
 	// carries it: neither is a client flag, so the per-program checks below
-	// would read the command as read-only.
-	if mutatingMethodOverrideRe.MatchString(shallow) || mutatingRawRequestLineRe.MatchString(shallow) {
+	// would read the command as read-only. The override check reads a
+	// rendering that keeps command substitutions as an unknown-value
+	// placeholder: the shallow rendering removes them, which would
+	// leave an empty, read-only-looking override value behind.
+	overrideText := shallow
+	if stmt != nil {
+		overrideText = renderStmtSubst(stmt, substPlaceholder)
+	}
+	if methodOverrideMutating(overrideText) || mutatingRawRequestLineRe.MatchString(shallow) {
 		return true
 	}
 	// libwww-perl's POST/PUT/DELETE programs send a mutating method by name, and
@@ -1872,9 +1887,671 @@ func scriptPayloadMatchesMutatingHTTP(prog, payload string, depth int, budget *r
 	return false
 }
 
+// methodOverrideMutating reports whether text carries a method
+// override header whose complete value is a mutating method or needs
+// runtime expansion. The value is read as one token, so an expansion
+// anywhere in it ($(printf POST), `printf POST`, $1, P"$M") makes it
+// unknown and it fails closed, while a literal GET, HEAD or OPTIONS
+// stays read-only and prose after a literal value is not part of it.
+func methodOverrideMutating(text string) bool {
+	for _, loc := range methodOverrideHeaderRe.FindAllStringSubmatchIndex(text, -1) {
+		rest := text[loc[1]:]
+		if loc[4] >= 0 && loc[5] > loc[4] {
+			// A quoted header name before the colon is not by
+			// itself a dict or object entry: in shell text
+			// "X-HTTP-Method-Override":"$METHOD" is one header
+			// word built by concatenation, and the value expands
+			// before curl sends it. Dictionary parsing, where
+			// the value is the one string after the colon and a
+			// neighboring entry after a comma is not part of it,
+			// runs only when the surrounding syntax establishes
+			// a mapping entry (see overrideEntryContext). A
+			// brace group in shell argument position is brace
+			// expansion building header words, so its value
+			// keeps the entry boundary but expands like shell
+			// text. A plain shell header keeps the shell-value
+			// reading, with no enclosing quote: the name's
+			// quote pair closed before the colon, so the value
+			// starts outside it.
+			value, unknown, literal, consumed := dictOverrideValueToken(rest)
+			switch overrideEntryContext(text, loc) {
+			case overrideMappingEntry:
+				// The mapping context alone decides, not
+				// whether the value happens to end at an
+				// entry terminator: "P" + suffix is an
+				// expression whose complete value is only
+				// known at run time, and discarding that
+				// unknown result for want of a comma or
+				// brace after it read the override as the
+				// literal prefix. A literal value followed
+				// by anything but a terminator is the same
+				// shape ("GET" if cond else "POST"), so it
+				// fails closed too.
+				if unknown || !overrideEntryTerminator(rest, consumed) {
+					return true
+				}
+				if value == "" {
+					continue
+				}
+				if !literal && (strings.ContainsAny(value, "$`") || strings.Contains(value, "{{")) {
+					return true
+				}
+				if isMutatingHTTPMethod(strings.Trim(value, "\"'\\,;}])")) {
+					return true
+				}
+				continue
+			case overrideBraceExpansionEntry:
+				if overrideEntryTerminator(rest, consumed) {
+					if unknown || strings.ContainsAny(value, "$`") ||
+						strings.Contains(value, "{{") ||
+						isMutatingHTTPMethod(strings.Trim(value, "\"'\\,;}])")) {
+						return true
+					}
+					continue
+				}
+			}
+			if overrideReadingMutating(rest, 0) {
+				return true
+			}
+			continue
+		}
+		if overrideReadingMutating(rest, 0) {
+			return true
+		}
+		// A quote right before the header name may enclose the
+		// header string, so the value starts inside that quote
+		// and its closing quote is not an opening value quote:
+		// curl -H "X-HTTP-Method-Override: "POST and
+		// curl -H 'X-HTTP-Method-Override: POST'"" both pass a
+		// literal POST. The same quote can instead close a
+		// previous word or belong to a nested script string, and
+		// the text alone cannot always tell, so both readings are
+		// checked and either mutating reading fails closed. A
+		// literal GET stays read-only under both.
+		if loc[2] > 0 && (text[loc[2]-1] == '\'' || text[loc[2]-1] == '"') &&
+			overrideReadingMutating(rest, text[loc[2]-1]) {
+			return true
+		}
+	}
+	return false
+}
+
+// overrideEntryKind is the group a quoted override header name sits
+// in, as established by the syntax before it.
+type overrideEntryKind int
+
+const (
+	overrideNoEntry overrideEntryKind = iota
+	overrideMappingEntry
+	overrideBraceExpansionEntry
+)
+
+// overrideEntryContext classifies the quoted header name at loc by
+// the syntax before it, independently of how its value ends. The
+// opening quote must follow the brace that opens the group or the
+// comma after a previous entry inside such a brace; the brace then
+// decides whether the group is a dict or object literal
+// (headers={...}) or shell brace expansion building header words
+// (curl -H {"X-HTTP-Method-Override":"$METHOD",unused}). Anything
+// else is plain shell concatenation. The backward search for the
+// opening brace is bounded like the value scan, so repeated header
+// text cannot make it quadratic; an entry whose brace sits past
+// the bound keeps the shell reading and fails closed. The search
+// is string-aware: punctuation inside a neighboring entry's
+// strings ({"X-Note":";","X-HTTP-Method-Override":"PO" "ST"}, or a
+// brace inside a neighboring value) is data, not syntax, so it
+// neither ends the search nor counts toward brace depth. When the
+// header name itself is written with escaped quotes, as in a dict
+// inside a double-quoted script string, the neighboring delimiters
+// are escaped the same way and still delimit their strings;
+// otherwise an escaped quote inside a neighboring string does not
+// end it.
+func overrideEntryContext(text string, loc []int) overrideEntryKind {
+	if loc[2] == 0 {
+		return overrideNoEntry
+	}
+	open := text[loc[2]-1]
+	if open != text[loc[4]] {
+		return overrideNoEntry
+	}
+	start := loc[2] - 1
+	escaped := start > 0 && text[start-1] == '\\'
+	if escaped {
+		start--
+	}
+	i := start - 1
+	for i >= 0 && (text[i] == ' ' || text[i] == '\t' || text[i] == '\r' || text[i] == '\n') {
+		i--
+	}
+	if i < 0 {
+		return overrideNoEntry
+	}
+	switch text[i] {
+	case '{':
+		return overrideBraceContext(text, i)
+	case ',':
+		var braceDepth, parenDepth, bracketDepth int
+		var quote byte
+		for k := i - 1; k >= 0 && i-k <= maxOverrideValueScan; k-- {
+			c := text[k]
+			if quote != 0 {
+				if c == quote && (escaped || !overrideQuoteEscaped(text, k)) {
+					quote = 0
+				}
+				continue
+			}
+			switch c {
+			case '\'', '"', '`':
+				quote = c
+			case '}':
+				braceDepth++
+			case '{':
+				if braceDepth == 0 {
+					return overrideBraceContext(text, k)
+				}
+				braceDepth--
+			case ')':
+				parenDepth++
+			case '(':
+				if parenDepth == 0 {
+					return overrideNoEntry
+				}
+				parenDepth--
+			case ']':
+				bracketDepth++
+			case '[':
+				if bracketDepth == 0 {
+					return overrideNoEntry
+				}
+				bracketDepth--
+			case ';':
+				if braceDepth == 0 && parenDepth == 0 && bracketDepth == 0 {
+					return overrideNoEntry
+				}
+			}
+		}
+	}
+	return overrideNoEntry
+}
+
+// overrideQuoteEscaped reports whether the quote at i is escaped by
+// an odd run of backslashes.
+func overrideQuoteEscaped(text string, i int) bool {
+	n := 0
+	for i-1-n >= 0 && text[i-1-n] == '\\' {
+		n++
+	}
+	return n%2 == 1
+}
+
+// overrideEntryTerminator reports whether the value ending at
+// consumed in rest ends where an entry ends, at a comma or the
+// closing brace, allowing whitespace and a comment between the
+// value and the terminator. The skip stays inside the value scan
+// bound, so a long comment cannot make repeated headers rescan it.
+func overrideEntryTerminator(rest string, consumed int) bool {
+	j := consumed
+	for j < len(rest) && j-consumed <= maxOverrideValueScan {
+		for j < len(rest) && (rest[j] == ' ' || rest[j] == '\t' || rest[j] == '\r' || rest[j] == '\n') {
+			j++
+		}
+		switch {
+		case j < len(rest) && rest[j] == '#',
+			j+1 < len(rest) && rest[j] == '/' && rest[j+1] == '/':
+			for j < len(rest) && rest[j] != '\n' && j-consumed <= maxOverrideValueScan {
+				j++
+			}
+		case j+1 < len(rest) && rest[j] == '/' && rest[j+1] == '*':
+			limit := consumed + maxOverrideValueScan
+			if limit > len(rest) {
+				limit = len(rest)
+			}
+			if j+2 > limit {
+				return false
+			}
+			end := strings.Index(rest[j+2:limit], "*/")
+			if end < 0 {
+				return false
+			}
+			j += 2 + end + 2
+		default:
+			return j < len(rest) && (rest[j] == ',' || rest[j] == '}')
+		}
+	}
+	return false
+}
+
+// overrideBraceContext classifies the brace at i. A mapping brace
+// sits in expression position: after an assignment, a delimiter, a
+// quote or an operator (headers={...}, fetch(url, {...}),
+// headers: {...}, '{"X-HTTP-Method-Override":...}'), or after a
+// keyword that takes an expression (return {...}). A brace in
+// shell argument position is brace expansion building words,
+// whether attached to a word (curl -H{"a":"b",...}), following a
+// command or option word (curl -H {"X-HTTP-Method-Override":
+// "$METHOD",unused}, where the quoted key after the comma does not
+// make it a dict either), attached to a long option
+// (--header={...}), or opening a command after a separator. The
+// shell reading fails closed on an expanded value while keeping a
+// literal read-only alternative read-only.
+func overrideBraceContext(text string, i int) overrideEntryKind {
+	if i == 0 {
+		return overrideMappingEntry
+	}
+	if c := text[i-1]; c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' ||
+		c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.' || c == '/' || c == '$' {
+		return overrideBraceExpansionEntry
+	}
+	j := i - 1
+	for j >= 0 && (text[j] == ' ' || text[j] == '\t' || text[j] == '\r' || text[j] == '\n') {
+		j--
+	}
+	if j < 0 {
+		return overrideMappingEntry
+	}
+	switch c := text[j]; {
+	case c == '=':
+		// headers={...} assigns a dict; --header={...} is a
+		// shell word whose brace group expands.
+		k := j - 1
+		for k >= 0 && (text[k] == ' ' || text[k] == '\t') {
+			k--
+		}
+		end := k
+		for k >= 0 && (text[k] >= 'a' && text[k] <= 'z' || text[k] >= 'A' && text[k] <= 'Z' ||
+			text[k] >= '0' && text[k] <= '9' || text[k] == '-' || text[k] == '_') {
+			k--
+		}
+		if end > k && text[k+1] == '-' {
+			return overrideBraceExpansionEntry
+		}
+		return overrideMappingEntry
+	case strings.IndexByte("(:,[", c) >= 0:
+		return overrideMappingEntry
+	case c == '\'' || c == '"' || c == '`':
+		return overrideMappingEntry
+	case strings.IndexByte("?!~+*%<>", c) >= 0:
+		return overrideMappingEntry
+	case c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_':
+		k := j
+		for k >= 0 && (text[k] >= 'a' && text[k] <= 'z' || text[k] >= 'A' && text[k] <= 'Z' ||
+			text[k] >= '0' && text[k] <= '9' || text[k] == '_') {
+			k--
+		}
+		switch text[k+1 : j+1] {
+		case "return", "yield", "await", "throw", "case":
+			return overrideMappingEntry
+		}
+		return overrideBraceExpansionEntry
+	default:
+		return overrideBraceExpansionEntry
+	}
+}
+
+// overrideReadingMutating classifies one override value reading,
+// with enclosing as the quote the value starts inside, if any.
+func overrideReadingMutating(rest string, enclosing byte) bool {
+	value, unknown := overrideValueToken(rest, enclosing)
+	if unknown {
+		return true
+	}
+	if value == "" {
+		return false
+	}
+	if strings.ContainsAny(value, "$`") || strings.Contains(value, "{{") {
+		return true
+	}
+	return isMutatingHTTPMethod(strings.Trim(value, "\"'\\,;}])"))
+}
+
+// maxOverrideValueScan bounds how much text one override value scan
+// reads. A value that does not terminate within the bound (an
+// unmatched parenthesis, quote or backtick in repeated header text)
+// is unknown and fails closed, instead of every repeated header
+// rescanning the remaining suffix. Real method values and the
+// expansions that produce them sit far inside the bound.
+const maxOverrideValueScan = 4096
+
+// overrideValueToken reads one header value from the text after the
+// colon, as the one shell word or raw header line it is written as.
+// enclosing is the quote the header name was written inside, if any,
+// so the value starts in that quote context and the header's closing
+// quote ends that segment instead of opening a value quote that
+// swallows the next word. Adjacent quoted and unquoted segments are
+// one value, so the scan continues through them until an unquoted
+// separator and the quote delimiters are not part of the value:
+// ""$METHOD, "P"$M" and "PO"ST classify by their complete value, not
+// by their first segment. Spaces inside a command substitution or
+// backticks stay in the value for the same reason. An escaped line
+// ending ends the value, so a raw request written with printf
+// escapes (POST\r\n) classifies by the method before the escape.
+// unknown reports a value the shell would expand before sending (an
+// unquoted glob, bracket patterns included) or one that does not
+// terminate within maxOverrideValueScan; both fail closed. A quoted
+// glob is literal text.
+func overrideValueToken(rest string, enclosing byte) (value string, unknown bool) {
+	var buf strings.Builder
+	quote := enclosing
+	depth := 0
+	inBackticks := false
+	scan := rest
+	if len(scan) > maxOverrideValueScan {
+		scan = scan[:maxOverrideValueScan]
+	}
+	for i := 0; i < len(scan); i++ {
+		c := scan[i]
+		if c == '\\' && escapedLineEnding(scan[i:]) {
+			return buf.String(), unknown
+		}
+		switch quote {
+		case '\'':
+			if c == '\'' {
+				quote = 0
+			} else {
+				buf.WriteByte(c)
+			}
+			continue
+		case '"':
+			switch {
+			case c == '"':
+				quote = 0
+			case c == '\\' && i+1 < len(scan) && strings.IndexByte(`"$`+"`"+`\`, scan[i+1]) >= 0:
+				i++
+				buf.WriteByte(scan[i])
+			default:
+				buf.WriteByte(c)
+			}
+			continue
+		}
+		switch {
+		case c == '\'' || c == '"':
+			// A quote right before a separator after value text
+			// closes the quoted string the header was written
+			// in ('X-HTTP-Method-Override: POST' URL), so the
+			// value ends there instead of swallowing the next
+			// word as a quoted segment. The value was quoted,
+			// so a glob character in it is literal text.
+			if buf.Len() > 0 && (i+1 >= len(scan) || isOverrideSeparator(scan[i+1])) {
+				return buf.String(), i+1 >= len(scan) && len(rest) > len(scan)
+			}
+			quote = c
+		case c == '`':
+			inBackticks = !inBackticks
+			buf.WriteByte(c)
+		case c == '\\' && i+1 < len(scan):
+			// An escaped character is literal value text: it
+			// opens no quote, ends no word and expands no glob.
+			i++
+			buf.WriteByte(scan[i])
+		case c == '(' && !inBackticks:
+			depth++
+			buf.WriteByte(c)
+		case c == ')' && !inBackticks:
+			if depth > 0 {
+				depth--
+			}
+			buf.WriteByte(c)
+		case isOverrideSeparator(c) && depth == 0 && !inBackticks:
+			return buf.String(), unknown
+		default:
+			if c == '*' || c == '?' {
+				unknown = true
+			}
+			if c == '[' {
+				if n, overflow := bracketGlobLen(scan[i:]); n > 0 || overflow {
+					unknown = true
+				}
+			}
+			buf.WriteByte(c)
+		}
+	}
+	if len(rest) > maxOverrideValueScan {
+		return buf.String(), true
+	}
+	return buf.String(), unknown
+}
+
+func isOverrideSeparator(c byte) bool {
+	switch c {
+	case ' ', '\t', '\n', '\r', ';', '&', '|':
+		return true
+	}
+	return false
+}
+
+// maxBracketGlobScan bounds the bracket pattern scan. Real character
+// classes and ranges sit far inside it; the bound keeps repeated
+// unmatched brackets from rescanning the remaining text each time.
+const maxBracketGlobScan = 256
+
+// bracketGlobLen returns the length of the bracket glob pattern at
+// the start of s, brackets included, or 0 when s does not start with
+// one. A leading ! or ^ negates the class and a ] right after the
+// opening (or the negation) is a literal member, as in the shell. A
+// pattern holding whitespace, a quote, an expansion or a shell
+// separator is not one word's glob: in script text that spelling is
+// a list or array literal (["curl", "-X", "POST"]), whose brackets
+// delimit the elements instead. overflow reports a class that is
+// still glob-shaped when the scan bound runs out: the closing
+// bracket may sit past the bound and the shell can still expand the
+// class (P[<256 letters including O>]ST expands to POST), so the
+// caller must fail closed instead of reading the value as a literal.
+// The bound itself is preserved; the scan never searches past it.
+func bracketGlobLen(s string) (n int, overflow bool) {
+	if len(s) < 3 || s[0] != '[' {
+		return 0, false
+	}
+	i := 1
+	if s[i] == '!' || s[i] == '^' {
+		i++
+	}
+	if i < len(s) && s[i] == ']' {
+		i++
+	}
+	start := i
+	for ; i < len(s) && i <= maxBracketGlobScan; i++ {
+		c := s[i]
+		if c == ']' {
+			if i == start {
+				return 0, false
+			}
+			return i + 1, false
+		}
+		if strings.IndexByte(" \t\r\n'\"`$\\;&|(){}<>", c) >= 0 {
+			return 0, false
+		}
+	}
+	if i < len(s) {
+		return 0, true
+	}
+	return 0, false
+}
+
+// dictOverrideValueToken reads the value of a dict or object entry
+// ("X-HTTP-Method-Override": "GET", as in a Python headers dict, a
+// JavaScript headers object or JSON) from the text after the colon.
+// The value is one string, with implicit or + concatenation of
+// further strings, and it ends at its closing quote: a neighboring
+// entry after a comma is outside the value even when no space
+// follows the comma, so headers={"X-HTTP-Method-Override":"GET",
+// "X-Note":"$M"} stays read-only. literal reports a quoted value,
+// whose $ is literal text rather than an expansion, and consumed is
+// where the value ends in rest, so the caller can check that an
+// entry terminator follows it. An f-string or template
+// interpolation, a concatenation with a non-string, an unquoted
+// glob, a non-string value that is not a literal method name (a
+// variable holding the method) and an unterminated string are
+// unknown and fail closed. Every scan here stays inside
+// maxOverrideValueScan: a value that does not terminate within the
+// bound is unknown, instead of every repeated header name rescanning
+// the remaining suffix. Shell concatenation stays with
+// overrideValueToken: this reader's result only counts where
+// overrideEntryContext establishes a mapping or brace-expansion
+// entry.
+func dictOverrideValueToken(rest string) (value string, unknown, literal bool, consumed int) {
+	limit := len(rest)
+	if limit > maxOverrideValueScan {
+		limit = maxOverrideValueScan
+	}
+	var buf strings.Builder
+	i := 0
+	segments := 0
+	for {
+		for i < limit && (rest[i] == ' ' || rest[i] == '\t' || rest[i] == '\r' || rest[i] == '\n') {
+			i++
+		}
+		if i >= limit {
+			return buf.String(), true, false, i
+		}
+		segment, n, segUnknown, ok := dictStringSegment(rest[i:limit])
+		if !ok {
+			if segments > 0 {
+				// Concatenated with something that is not a
+				// string literal, so the complete value is
+				// only known at run time.
+				return buf.String(), true, false, i
+			}
+			j := i
+			for j < limit && strings.IndexByte(" \t\r\n,})]", rest[j]) < 0 {
+				j++
+			}
+			if j >= limit && j < len(rest) && strings.IndexByte(" \t\r\n,})]", rest[j]) < 0 {
+				// The token does not terminate within the
+				// bound, so its complete value is unknown.
+				return rest[i:j], true, false, j
+			}
+			token := rest[i:j]
+			if strings.ContainsAny(token, "*?") || (strings.Contains(token, "[") && bracketGlobIn(token)) {
+				return token, true, false, j
+			}
+			if !isMutatingHTTPMethod(token) && !isReadOnlyHTTPMethod(token) {
+				return token, true, false, j
+			}
+			return token, false, false, j
+		}
+		buf.WriteString(segment)
+		segments++
+		i += n
+		if segUnknown {
+			return buf.String(), true, false, i
+		}
+		j := i
+		for j < limit && (rest[j] == ' ' || rest[j] == '\t') {
+			j++
+		}
+		if j < limit && rest[j] == '+' {
+			i = j + 1
+			continue
+		}
+		if j < limit {
+			if _, _, _, ok := dictStringSegment(rest[j:limit]); ok {
+				i = j
+				continue
+			}
+		}
+		return buf.String(), false, true, i
+	}
+}
+
+// isReadOnlyHTTPMethod reports whether method is a literal read-only
+// method name.
+func isReadOnlyHTTPMethod(method string) bool {
+	switch strings.ToUpper(strings.TrimSpace(method)) {
+	case "GET", "HEAD", "OPTIONS":
+		return true
+	default:
+		return false
+	}
+}
+
+// bracketGlobIn reports whether s holds a bracket glob pattern, or a
+// bracket class that runs past the scan bound and may still expand.
+func bracketGlobIn(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] == '[' {
+			if n, overflow := bracketGlobLen(s[i:]); n > 0 || overflow {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// dictStringSegment reads one string literal at the start of s: a
+// Python, JavaScript or JSON quoted string, with an optional Python
+// prefix (f, r, b, u) or a JavaScript template literal. It returns
+// the literal text and the bytes consumed. unknown reports an
+// interpolation inside the string or a string that never closes.
+func dictStringSegment(s string) (value string, n int, unknown, ok bool) {
+	i := 0
+	fString, raw := false, false
+	for i < 2 && i < len(s) && strings.IndexByte("fFrRbBuU", s[i]) >= 0 {
+		if s[i] == 'f' || s[i] == 'F' {
+			fString = true
+		}
+		if s[i] == 'r' || s[i] == 'R' {
+			raw = true
+		}
+		i++
+	}
+	if i >= len(s) || (s[i] != '\'' && s[i] != '"' && s[i] != '`') || (s[i] == '`' && i > 0) {
+		return "", 0, false, false
+	}
+	quote := s[i]
+	quoteLen := 1
+	if quote != '`' && i+2 < len(s) && s[i+1] == quote && s[i+2] == quote {
+		quoteLen = 3
+	}
+	var buf strings.Builder
+	j := i + quoteLen
+	for j < len(s) {
+		c := s[j]
+		if c == '\\' && j+1 < len(s) {
+			if raw {
+				buf.WriteByte(c)
+			}
+			buf.WriteByte(s[j+1])
+			j += 2
+			continue
+		}
+		if quoteLen == 3 && j+2 < len(s) && s[j] == quote && s[j+1] == quote && s[j+2] == quote {
+			return buf.String(), j + 3, unknown, true
+		}
+		if quoteLen == 1 && c == quote {
+			return buf.String(), j + 1, unknown, true
+		}
+		if quote == '`' && c == '$' && j+1 < len(s) && s[j+1] == '{' {
+			unknown = true
+		}
+		if fString && (c == '{' || c == '}') {
+			if j+1 < len(s) && s[j+1] == c {
+				buf.WriteByte(c)
+				j += 2
+				continue
+			}
+			unknown = true
+		}
+		buf.WriteByte(c)
+		j++
+	}
+	return buf.String(), len(s), true, true
+}
+
+// escapedLineEnding reports whether s starts with an escaped line
+// ending as written in a printf format or a script string: \r, \n,
+// the doubled-backslash spellings, and the hex and octal forms.
+func escapedLineEnding(s string) bool {
+	for _, esc := range []string{`\r`, `\n`, `\\r`, `\\n`, `\x0d`, `\x0a`, `\x0D`, `\x0A`, `\015`, `\012`} {
+		if strings.HasPrefix(s, esc) {
+			return true
+		}
+	}
+	return false
+}
+
 func textMatchesMutatingHTTP(text string) bool {
 	return mutatingMethodFlagRe.MatchString(text) ||
-		mutatingMethodOverrideRe.MatchString(text) ||
+		methodOverrideMutating(text) ||
 		mutatingRawRequestLineRe.MatchString(text) ||
 		mutatingBodyFlagRe.MatchString(text) ||
 		curlShortBodyRe.MatchString(text) ||
@@ -4154,7 +4831,7 @@ func classifyHTTPActionOther(toolName string, input json.RawMessage, renderedTex
 		// program carries it, including one the walk does not read as an HTTP
 		// client (openssl s_client, nc, a here-string), so the command text is
 		// checked directly as well.
-		if mutatingRawRequestLineRe.MatchString(cmd) || mutatingMethodOverrideRe.MatchString(cmd) {
+		if mutatingRawRequestLineRe.MatchString(cmd) || methodOverrideMutating(cmd) {
 			astMut = true
 		}
 		if parsed {
@@ -4186,7 +4863,7 @@ func classifyHTTPActionOther(toolName string, input json.RawMessage, renderedTex
 		// the code is read decoded, as the script of python3 -c is.
 		code := declaredFields(innerInput).Code
 		return hosts, scriptPayloadMatchesMutatingHTTP("python", code, 0, budget) ||
-			mutatingRawRequestLineRe.MatchString(code) || mutatingMethodOverrideRe.MatchString(code), false
+			mutatingRawRequestLineRe.MatchString(code) || methodOverrideMutating(code), false
 	}
 	if renderedText != "" {
 		extractHostsFromText(renderedText, addHost)
