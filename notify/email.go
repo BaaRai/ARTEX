@@ -132,10 +132,21 @@ func (c emailChannel) Send(ctx context.Context, cfg map[string]any, m Message) (
 	if err := client.Mail(sender.Address); err != nil {
 		return 0, smtpStageError(fmt.Sprintf("sender %s rejected", sender.Address), err)
 	}
+	// One dead mailbox must not cost the others their mail: a permanent refusal
+	// skips that recipient. A temporary one still ends the session, so the retry
+	// reaches everyone and nobody gets the message twice.
+	var rejected []error
 	for _, rcpt := range to {
 		if err := client.Rcpt(rcpt); err != nil {
-			return 0, smtpStageError(fmt.Sprintf("recipient %s rejected", rcpt), err)
+			err = smtpStageError(fmt.Sprintf("recipient %s rejected", rcpt), err)
+			if !IsPermanent(err) {
+				return 0, err
+			}
+			rejected = append(rejected, err)
 		}
+	}
+	if len(rejected) == len(to) {
+		return 0, Permanent(joinErrors(rejected))
 	}
 	if err := sendSMTPData(client, msg); err != nil {
 		return 0, err
@@ -145,7 +156,19 @@ func (c emailChannel) Send(ctx context.Context, cfg map[string]any, m Message) (
 	_ = client.Quit()
 	// Email has no length truncation (the full HTML body is sent); the whole
 	// batch counts as delivered.
+	if len(rejected) > 0 {
+		return len(m.Items), &PartialError{Err: joinErrors(rejected)}
+	}
 	return len(m.Items), nil
+}
+
+// joinErrors joins errs on one line, for the delivery history.
+func joinErrors(errs []error) error {
+	texts := make([]string, len(errs))
+	for i, err := range errs {
+		texts[i] = err.Error()
+	}
+	return errors.New(strings.Join(texts, "; "))
 }
 
 // sendSMTPData sends DATA, writes the message body, and requires a complete

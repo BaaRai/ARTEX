@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"strconv"
@@ -343,6 +344,15 @@ func (n *Notifier) send(ctx context.Context, channel notify.Channel, cfg map[str
 	// deployment must not carry a credential captured from the target.
 	msg = notify.Sanitize(msg)
 	delivered, err := channel.Send(sendCtx, cfg, msg)
+	// A partial delivery is a sent message; the refused recipients go into the
+	// delivery history as a note.
+	note := ""
+	var partial *notify.PartialError
+	if errors.As(err, &partial) && delivered > 0 {
+		note = partial.Error()
+		log.Printf("[notify] partial delivery channel=%d kind=%s: %v", deliveries[0].ChannelID, channel.Kind(), partial)
+		err = nil
+	}
 	if err == nil && delivered > 0 {
 		if delivered > len(deliveries) {
 			// The channel cannot possibly report more delivered entries than there
@@ -354,7 +364,7 @@ func (n *Notifier) send(ctx context.Context, channel notify.Channel, cfg map[str
 			delivered = len(deliveries)
 		}
 		ids := deliveryIDs(deliveries)
-		if err := n.pg.CompleteDeliveries(ctx, ids, deliveries[0].NextAttemptAt, delivered); err != nil {
+		if err := n.pg.CompleteDeliveries(ctx, ids, deliveries[0].NextAttemptAt, delivered, note); err != nil {
 			log.Printf("[notify] failed to record delivery result channel=%s ids=%v: %v", channel.Kind(), ids, err)
 		}
 		return

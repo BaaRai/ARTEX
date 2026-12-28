@@ -33,6 +33,8 @@ type fakeSMTP struct {
 
 	// rcptReply is the reply to RCPT TO; default 250.
 	rcptReply string
+	// rcptReplies overrides rcptReply for single addresses.
+	rcptReplies map[string]string
 	// mailReply is the reply to MAIL FROM; default 250.
 	mailReply string
 	// advertiseAuth declares AUTH PLAIN support in EHLO when true.
@@ -162,6 +164,11 @@ func (f *fakeSMTP) serve() {
 		case strings.HasPrefix(line, "MAIL FROM"):
 			w(f.mailReply)
 		case strings.HasPrefix(line, "RCPT TO"):
+			addr := strings.TrimSuffix(strings.TrimPrefix(line, "RCPT TO:<"), ">")
+			if reply, ok := f.rcptReplies[addr]; ok {
+				w(reply)
+				continue
+			}
 			w(f.rcptReply)
 		case strings.HasPrefix(line, "DATA"):
 			w("354 End data with <CR><LF>.<CR><LF>")
@@ -703,6 +710,46 @@ func TestEmailSendClassifiesSMTPReplies(t *testing.T) {
 			// cannot tell whether to contact the server admin or fix the address.
 			if !strings.Contains(err.Error(), strings.Fields(tc.rcptReply)[0]) && !strings.Contains(err.Error(), strings.Fields(tc.mailReply)[0]) {
 				t.Errorf("the error should keep the server's reply code: %v", err)
+			}
+		})
+	}
+}
+
+// A mailbox that no longer exists must not keep the finding from the others.
+func TestEmailSendSkipsRejectedRecipients(t *testing.T) {
+	const gone, later = "550 5.1.1 User unknown", "450 4.7.1 Greylisted"
+	cases := []struct {
+		name    string
+		replies map[string]string
+		// sent: the message went out. permanent: the failure is not retried.
+		sent, permanent bool
+		inError         []string
+	}{
+		{"first rejected", map[string]string{"a@example.com": gone}, true, false, []string{"a@example.com", "550"}},
+		{"last rejected", map[string]string{"b@example.com": gone}, true, false, []string{"b@example.com", "550"}},
+		{"all rejected", map[string]string{"a@example.com": gone, "b@example.com": gone}, false, true, []string{"a@example.com", "b@example.com"}},
+		{"rejected, then temporary", map[string]string{"a@example.com": gone, "b@example.com": later}, false, false, []string{"b@example.com", "450"}},
+		{"temporary, then rejected", map[string]string{"a@example.com": later, "b@example.com": gone}, false, false, []string{"a@example.com", "450"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeSMTP(t)
+			f.rcptReplies = tc.replies
+			kept, err := (emailChannel{}).Send(context.Background(), emailCfg(t, f, nil), singleMsg())
+			if err == nil {
+				t.Fatal("a rejected recipient must be reported")
+			}
+			var partial *PartialError
+			if errors.As(err, &partial) != tc.sent || (kept == 1) != tc.sent || (f.body() != "") != tc.sent {
+				t.Fatalf("sent should be %v: kept=%d body=%d bytes err=%v", tc.sent, kept, len(f.body()), err)
+			}
+			if IsPermanent(err) != tc.permanent {
+				t.Fatalf("permanent should be %v: %v", tc.permanent, err)
+			}
+			for _, want := range tc.inError {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error does not mention %q: %v", want, err)
+				}
 			}
 		})
 	}
