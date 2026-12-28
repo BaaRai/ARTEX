@@ -32,6 +32,9 @@ import (
 
 // DockerConfig configures the DockerBackend for artex-runner.
 type DockerConfig struct {
+	// MCPMemoryBudgetMiB optionally caps all resident stdio MCP containers.
+	MCPMemoryBudgetMiB int64
+
 	MCPProfiles       map[string]MCPProfile // administrator-owned; never populated from exec requests
 	SocketPath        string                // default /var/run/docker.sock
 	WorkerImage       string                // default artex-worker:local
@@ -144,6 +147,7 @@ type taskContainers struct {
 	generation string                   // protected by b.mu
 	mcps       map[string]*mcpContainer // protected by cleanupMu
 	mcpEpoch   uint64                   // protected by mu; invalidates calls arriving before pause/delete
+	stopping   bool                     // protected by mu; refuse new calls during the sweep
 	taskID     string
 	workerID   string
 	// workerLandlock is the policy mode the worker container was created with,
@@ -256,6 +260,9 @@ type DockerBackend struct {
 	// shared networks (egress-net, capture-net) so a post-create inspection
 	// failure cannot roll back a network another task already validated.
 	sharedNetLock chan struct{}
+	mcpStarting   chan struct{}               // serializes budget checks through container creation
+	mcpChanged    chan struct{}               // protected by mu, closed on removal or task stop
+	mcpPending    map[string]pendingMCPCreate // protected by mu, keyed by Docker name
 	// hostRootMu guards cfg.HostWorkspaceRoot, cfg.HostAuditRoot and
 	// cfg.HostKeysRoot: tasks are set up concurrently and each setup may
 	// record a host root discovered from the runner's own mounts.
@@ -391,6 +398,9 @@ func NewDockerBackend(cfg DockerConfig) *DockerBackend {
 
 		reclaiming:    make(chan struct{}, 1),
 		sharedNetLock: make(chan struct{}, 1),
+		mcpStarting:   make(chan struct{}, 1),
+		mcpChanged:    make(chan struct{}),
+		mcpPending:    make(map[string]pendingMCPCreate),
 	}
 }
 
@@ -1772,7 +1782,7 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 	return b.ensureTaskCapture(ctx, taskID, scopeDomains, scopeCIDRs, denyRules, nil)
 }
 
-// taskAdmission is the worker and lifecycle state an exec admitted against.
+// taskAdmission records the runtime and policy accepted for an exec or MCP call.
 // It is read under cleanupMu inside the same hold as the admission check in
 // ensureTaskStateCaptureAdmitted, so a Kill that takes cleanupMu after
 // admission bumps the epoch past the snapshot instead of being folded into
@@ -1780,7 +1790,18 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 type taskAdmission struct {
 	workerID      string
 	workerCapture bool
+	proxyID       string
+	scopeHash     string
 	epoch         uint64
+}
+
+// Caller holds cleanupMu. A session can wait behind another MCP call
+// before it even enters the memory queue.
+func (tc *taskContainers) admissionSnapshot() taskAdmission {
+	return taskAdmission{
+		workerID: tc.workerID, workerCapture: tc.workerCapture,
+		proxyID: tc.proxyID, scopeHash: tc.scopeHash, epoch: tc.mcpEpoch,
+	}
 }
 
 // ensureTaskCapture is ensureTask that also sets the task's capture state;
@@ -1797,16 +1818,30 @@ func (b *DockerBackend) ensureTaskCaptureAdmitted(ctx context.Context, taskID st
 }
 
 func (b *DockerBackend) ensureTaskCaptureAdmittedProfile(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, capture *captureRequest, profile WorkerMemoryProfile) (*taskContainers, taskAdmission, error) {
+	tc, epoch, err := b.taskForSetup(taskID)
+	if err != nil {
+		return nil, taskAdmission{}, err
+	}
+	var admitted taskAdmission
+	admittedTC, err := b.ensureTaskStateCaptureAdmitted(ctx, tc, scopeDomains, scopeCIDRs, denyRules, &epoch, capture, profile, &admitted)
+	return admittedTC, admitted, err
+}
+
+// Pin the epoch before waiting for cleanupMu. A request already waiting when
+// Kill takes that lock must not inherit the new epoch. A request arriving
+// during the sweep must not queue up to restart the just-stopped worker.
+func (b *DockerBackend) taskForSetup(taskID string) (*taskContainers, uint64, error) {
 	b.mu.Lock()
+	defer b.mu.Unlock()
 	tc := b.tasks[taskID]
 	if tc == nil {
 		tc = &taskContainers{taskID: taskID, netName: b.cfg.TaskNetPrefix + taskID}
 		b.tasks[taskID] = tc
 	}
-	b.mu.Unlock()
-	var admitted taskAdmission
-	admittedTC, err := b.ensureTaskStateCaptureAdmitted(ctx, tc, scopeDomains, scopeCIDRs, denyRules, nil, capture, profile, &admitted)
-	return admittedTC, admitted, err
+	if tc.stopping {
+		return nil, 0, fmt.Errorf("%w: task %s is stopping", ErrNotFound, taskID)
+	}
+	return tc, tc.mcpEpoch, nil
 }
 
 // MCP callers pin a lifecycle epoch so a pause/delete cannot revive task resources.
@@ -1881,15 +1916,18 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 		return nil, err
 	}
 	profile = normalized
-	tc.cleanupMu.Lock()
+	// Callers without a cancellation signal can wait on the mutex directly.
+	if epoch != nil && ctx.Done() != nil {
+		if err := tc.lockSetup(ctx); err != nil {
+			return nil, err
+		}
+	} else {
+		tc.cleanupMu.Lock()
+	}
 	defer tc.cleanupMu.Unlock()
 	snapshot := func() (*taskContainers, error) {
 		if admitted != nil {
-			*admitted = taskAdmission{
-				workerID:      tc.workerID,
-				workerCapture: tc.workerCapture,
-				epoch:         tc.mcpEpoch,
-			}
+			*admitted = tc.admissionSnapshot()
 		}
 		return tc, nil
 	}
@@ -2975,9 +3013,20 @@ func (b *DockerBackend) Kill(ctx context.Context, taskID string) error {
 	defer tc.cleanupMu.Unlock()
 	b.mu.Lock()
 	tc.mcpEpoch++
+	tc.stopping = true
 	b.mu.Unlock()
+	defer b.finishTaskStop(tc)
 	mcpErr := b.removeMCPs(ctx, tc)
 	return errors.Join(mcpErr, b.killCaptured(ctx, tc))
+}
+
+// The caller still holds cleanupMu. Invalidate requests that arrived
+// during deletion even if cleanup failed and the task remains registered.
+func (b *DockerBackend) finishTaskStop(tc *taskContainers) {
+	b.mu.Lock()
+	tc.stopping = false
+	tc.mcpEpoch++
+	b.mu.Unlock()
 }
 
 // killCaptured runs the kill sequence for the worker recorded in tc. It must be
@@ -3156,8 +3205,11 @@ func (b *DockerBackend) deleteTask(ctx context.Context, taskID, generation strin
 		b.mu.Unlock()
 		return ErrNotFound
 	}
+	// Unlike a Kill sweep, Delete must keep callers waiting until the
+	// resource removal finishes. They recheck the epoch under cleanupMu.
 	tc.mcpEpoch++
 	b.mu.Unlock()
+	defer b.finishTaskStop(tc)
 
 	cctx, cancel := cleanupContext(ctx)
 	defer cancel()
