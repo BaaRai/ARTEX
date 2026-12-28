@@ -3095,5 +3095,6 @@
   "Trap cleared": "Tuzak temizlendi",
   "Trap review is no longer current. Refresh and review again.": "Tuzak incelemesi artık güncel değil. Yenileyip yeniden inceleyin.",
   "Artifact trap pending operator review": "Yapay nesne tuzağı operatör incelemesi bekliyor",
-  "Clear trap and resume task": "Tuzağı temizle ve görevi sürdür"
+  "Clear trap and resume task": "Tuzağı temizle ve görevi sürdür",
+  "Sandbox mode is required, and the runner does not have <code>ARTEX_EGRESS_UPSTREAM_PROXY</code> configured. Sandboxed workers ignore the Global proxy setting and need that runner variable to route through an upstream proxy.": "Sandbox modu zorunludur ve runner'da <code>ARTEX_EGRESS_UPSTREAM_PROXY</code> yapılandırılmamıştır. Sandbox içindeki worker'lar genel proxy ayarını yoksayar ve bir üst proxy üzerinden yönlendirme için bu runner değişkenine ihtiyaç duyar."
 }

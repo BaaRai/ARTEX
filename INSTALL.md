@@ -9,7 +9,7 @@ add it later in the UI.
 | Path | Needs | Use it when |
 | --- | --- | --- |
 | One-click script | Docker with Compose v2, or Go 1.26 and Node 22 | You want the script to choose Docker or a local build |
-| Docker Compose | Docker Engine 24+ or Docker Desktop, Compose v2, buildx | You want to see and control every step |
+| Docker Compose | Docker Engine 28+ or Docker Desktop, Compose v2, buildx | You want to see and control every step |
 | Prebuilt binary or source build | Go 1.26, Node 22, an existing PostgreSQL, Linux started as root | You cannot run Docker or want a single binary |
 
 ## Requirements
@@ -267,8 +267,8 @@ does not reset an existing password.
 
 ### The GHCR image cannot be pulled
 
-`ghcr.io/baarai/artex:0.7.1` pulls without GHCR credentials. A `denied` error means the tag is
-misspelled or predates the first publish: set `ARTEX_IMAGE_TAG` to a published tag (`0.7.1` or
+`ghcr.io/baarai/artex:0.7.2` pulls without GHCR credentials. A `denied` error means the tag is
+misspelled or predates the first publish: set `ARTEX_IMAGE_TAG` to a published tag (`0.7.2` or
 `latest`), or use the checkout build in [Option 2](#option-2-docker-compose-manual).
 
 ## Update and back up

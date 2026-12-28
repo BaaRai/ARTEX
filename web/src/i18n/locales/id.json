@@ -3095,5 +3095,6 @@
   "Trap cleared": "Perangkap dihapus",
   "Trap review is no longer current. Refresh and review again.": "Tinjauan perangkap sudah tidak berlaku. Segarkan dan tinjau lagi.",
   "Artifact trap pending operator review": "Perangkap artefak menunggu peninjauan operator",
-  "Clear trap and resume task": "Hapus perangkap dan lanjutkan tugas"
+  "Clear trap and resume task": "Hapus perangkap dan lanjutkan tugas",
+  "Sandbox mode is required, and the runner does not have <code>ARTEX_EGRESS_UPSTREAM_PROXY</code> configured. Sandboxed workers ignore the Global proxy setting and need that runner variable to route through an upstream proxy.": "Mode sandbox diwajibkan, dan runner tidak memiliki konfigurasi <code>ARTEX_EGRESS_UPSTREAM_PROXY</code>. Worker dalam sandbox mengabaikan pengaturan proxy global dan memerlukan variabel runner tersebut agar lalu lintas melewati proxy upstream."
 }

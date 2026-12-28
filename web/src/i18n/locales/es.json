@@ -3095,5 +3095,6 @@
   "Trap cleared": "Trampa eliminada",
   "Trap review is no longer current. Refresh and review again.": "La revisión de la trampa ya no está vigente. Actualiza y revisa de nuevo.",
   "Artifact trap pending operator review": "Trampa de artefacto pendiente de revisión del operador",
-  "Clear trap and resume task": "Eliminar trampa y reanudar tarea"
+  "Clear trap and resume task": "Eliminar trampa y reanudar tarea",
+  "Sandbox mode is required, and the runner does not have <code>ARTEX_EGRESS_UPSTREAM_PROXY</code> configured. Sandboxed workers ignore the Global proxy setting and need that runner variable to route through an upstream proxy.": "El modo sandbox es obligatorio y el runner no tiene configurado <code>ARTEX_EGRESS_UPSTREAM_PROXY</code>. Los workers en sandbox ignoran el ajuste de proxy global y necesitan esa variable del runner para enrutar a través de un proxy ascendente."
 }

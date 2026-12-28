@@ -3095,5 +3095,6 @@
   "Trap cleared": "Piège effacé",
   "Trap review is no longer current. Refresh and review again.": "La revue du piège n’est plus à jour. Actualisez et examinez à nouveau.",
   "Artifact trap pending operator review": "Piège d’artefact en attente d’examen par l’opérateur",
-  "Clear trap and resume task": "Effacer le piège et reprendre la tâche"
+  "Clear trap and resume task": "Effacer le piège et reprendre la tâche",
+  "Sandbox mode is required, and the runner does not have <code>ARTEX_EGRESS_UPSTREAM_PROXY</code> configured. Sandboxed workers ignore the Global proxy setting and need that runner variable to route through an upstream proxy.": "Le mode sandbox est obligatoire et le runner n'a pas configuré <code>ARTEX_EGRESS_UPSTREAM_PROXY</code>. Les workers en sandbox ignorent le paramètre de proxy global et ont besoin de cette variable du runner pour passer par un proxy amont."
 }

@@ -3095,5 +3095,6 @@
   "Trap cleared": "陷阱已清除",
   "Trap review is no longer current. Refresh and review again.": "陷阱审核已过期，请刷新后重新审核。",
   "Artifact trap pending operator review": "制品陷阱等待操作员审核",
-  "Clear trap and resume task": "清除陷阱并恢复任务"
+  "Clear trap and resume task": "清除陷阱并恢复任务",
+  "Sandbox mode is required, and the runner does not have <code>ARTEX_EGRESS_UPSTREAM_PROXY</code> configured. Sandboxed workers ignore the Global proxy setting and need that runner variable to route through an upstream proxy.": "当前沙箱模式为必填，但 runner 未配置 <code>ARTEX_EGRESS_UPSTREAM_PROXY</code>。沙箱中的执行器会忽略全局代理设置，需要配置该 runner 环境变量才能通过上游代理出网。"
 }

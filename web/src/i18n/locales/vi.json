@@ -3095,5 +3095,6 @@
   "Trap cleared": "Đã xóa bẫy",
   "Trap review is no longer current. Refresh and review again.": "Đánh giá bẫy không còn hiện hành. Hãy làm mới và đánh giá lại.",
   "Artifact trap pending operator review": "Bẫy tạo tác đang chờ người vận hành xem xét",
-  "Clear trap and resume task": "Xóa bẫy và tiếp tục tác vụ"
+  "Clear trap and resume task": "Xóa bẫy và tiếp tục tác vụ",
+  "Sandbox mode is required, and the runner does not have <code>ARTEX_EGRESS_UPSTREAM_PROXY</code> configured. Sandboxed workers ignore the Global proxy setting and need that runner variable to route through an upstream proxy.": "Chế độ sandbox là bắt buộc và runner chưa cấu hình <code>ARTEX_EGRESS_UPSTREAM_PROXY</code>. Các worker trong sandbox sẽ bỏ qua thiết lập proxy toàn cục và cần biến runner đó để định tuyến qua proxy upstream."
 }
