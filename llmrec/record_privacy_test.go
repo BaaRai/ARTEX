@@ -138,6 +138,41 @@ func TestPrivateRecordProjectionMasksHeaderRepresentations(t *testing.T) {
 	}
 }
 
+func TestPrivateRecordProjectionMasksStructuredHeaderValues(t *testing.T) {
+	const nested = "fixture-authorization-value"
+	const pair = "fixture-pair-nested-value"
+	input := map[string]any{
+		"authorization": map[string]any{
+			"status": "approved", "review_id": "fixture-operator-review",
+			"value": map[string]any{"inner": nested, "code": 729184},
+		},
+		"X-Api-Key": 638219,
+		"headers": []any{
+			map[string]any{"name": "Authorization", "value": map[string]any{"nested": pair, "code": 932171}},
+		},
+	}
+	request, err := json.Marshal(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := json.Marshal(map[string]any{"text": nested + " " + pair + " 729184 638219 932171"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := db.LLMRecord{RequestBody: string(request), ResponseBody: string(response)}
+	projectPrivateRecord(&record, nil)
+	for _, secret := range []string{nested, pair, "729184", "638219", "932171"} {
+		if strings.Contains(record.RequestBody, secret) || strings.Contains(record.ResponseBody, secret) {
+			t.Fatal("structured or numeric credential reached a stored record")
+		}
+	}
+	for _, field := range []string{`"status":"approved"`, `"review_id":"fixture-operator-review"`, `"name":"Authorization"`} {
+		if !strings.Contains(record.RequestBody, field) {
+			t.Fatalf("missing authorization metadata %q", field)
+		}
+	}
+}
+
 func TestPrivateRecordProjectionMasksQuotedEchoAndKeys(t *testing.T) {
 	const secret = `fixture-password-\-"value"`
 	input := map[string]any{

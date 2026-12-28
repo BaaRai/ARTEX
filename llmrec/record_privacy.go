@@ -173,7 +173,9 @@ func (p *recordRedactor) read(d *json.Decoder, sensitive bool, embeddedDepth int
 				if fieldSensitive {
 					value = privacyMask
 				} else if header {
-					value = p.redactHeader(value)
+					_, object := value.(map[string]any)
+					preserveAuthorization := object && strings.EqualFold(strings.TrimSpace(key), "authorization")
+					value = p.redactHeader(value, preserveAuthorization)
 				}
 				// HTTP tool data also represents headers as name/value pairs.
 				// Inspect every occurrence before discarding ambiguous objects.
@@ -198,7 +200,7 @@ func (p *recordRedactor) read(d *json.Decoder, sensitive bool, embeddedDepth int
 			}
 			if credentialHeader {
 				for _, field := range headerValues {
-					obj[field.key] = p.redactHeader(field.value)
+					obj[field.key] = p.redactHeader(field.value, false)
 				}
 			}
 			if duplicate {
@@ -251,19 +253,44 @@ func (p *recordRedactor) read(d *json.Decoder, sensitive bool, embeddedDepth int
 	return token, nil
 }
 
-// Header values are textual. A structured authorization object can describe
-// an operator decision, so preserve its non-secret fields for the audit.
-func (p *recordRedactor) redactHeader(value any) any {
+// A credential header's declared value is sensitive, even if it is numeric
+// or structured. An authorization object outside a header name/value pair can
+// also describe an operator decision. In that case visit credential carriers
+// (the value members) while preserving the decision's non-secret metadata.
+func (p *recordRedactor) redactHeader(value any, preserveAuthorization bool) any {
 	switch v := value.(type) {
-	case string:
-		p.remember(v)
-		return privacyMask
-	case encodedObject:
-		p.remember(v.original)
-		return privacyMask
+	case map[string]any:
+		for key, entry := range v {
+			preserve := preserveAuthorization && !strings.EqualFold(strings.TrimSpace(key), "value")
+			v[key] = p.redactHeader(entry, preserve)
+		}
+		return v
 	case []any:
 		for i, entry := range v {
-			v[i] = p.redactHeader(entry)
+			v[i] = p.redactHeader(entry, preserveAuthorization)
+		}
+		return v
+	case encodedObject:
+		if preserveAuthorization {
+			v.value = p.redactHeader(v.value, true)
+			return v
+		}
+		p.remember(v.original)
+		p.redactHeader(v.value, false)
+		return privacyMask
+	case string:
+		if !preserveAuthorization {
+			p.remember(v)
+			return privacyMask
+		}
+	case json.Number:
+		if !preserveAuthorization {
+			p.remember(v.String())
+			return privacyMask
+		}
+	case bool:
+		if !preserveAuthorization {
+			return privacyMask
 		}
 	}
 	return value

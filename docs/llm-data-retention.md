@@ -21,8 +21,12 @@ For context telemetry details, see [LLM context size telemetry](context-telemetr
 Set `ARTEX_LLM_RECORD_PRIVACY=1` in the ARTEX server environment and restart
 that server. For a supplied Compose deployment, set the option in `.env` and
 run `docker compose up -d artex` with the same Compose file arguments used for
-the deployment. Compose recreates the service when its configuration changes;
-`docker compose restart` retains the previous container environment.
+the deployment. Compose recreates the service when its configuration changes.
+`docker compose restart` retains the previous container environment. A shell
+variable can override `.env`, so unset or update any exported
+`ARTEX_LLM_RECORD_PRIVACY` value first. After recreation, verify that
+`docker compose exec -T artex printenv ARTEX_LLM_RECORD_PRIVACY` prints `1`
+(use the same Compose file arguments here as well).
 The mode applies to newly started calls when **Recording** is on;
 the existing recording toggle remains off by default.
 
@@ -31,8 +35,9 @@ the existing recording toggle remains off by default.
   are masked, including JSON-encoded objects inside message text. Known
   credentials from the same record are also masked in textual echoes; short
   values are matched only when an entire text value equals the credential.
-  Recognized header aliases, header name/value pairs, JSON-escaped echoes and
-  generic payload keys are covered. If credential discovery cannot complete
+  Recognized header aliases, header name/value pairs, textual echoes using the
+  standard Go JSON/string-quoted spellings, and generic payload keys are
+  covered. Other arbitrary escape spellings in free text may remain. If credential discovery cannot complete
   within its bounds, potentially sensitive content is withheld with an explicit
   marker while the known message/tool identities and usage are retained.
 - Raw provider request/response bodies and provider error details are omitted
