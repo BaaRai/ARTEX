@@ -69,19 +69,20 @@ function rich(s: string): React.ReactNode[] {
 
 // The thinking switch (thinking.type) and the thinking effort (reasoning_effort) are two [independent] fields,
 // each set on its own — some APIs have no thinking field and activate thinking via the effort parameter alone, hence the decoupling.
-// An empty string in storage = the field is [not sent]; Radix Select rejects an empty value, so the UI uses "none"
-// as the sentinel for not sent, converted to and from "" on load and save (NONE / fromStore / toStore).
-const NONE = "none";
-const fromStore = (v?: string) => (v ? v : NONE);
-const toStore = (v: string) => (v === NONE ? "" : v);
+// An empty string in storage = the field is [not sent]; Radix Select rejects an empty value, so the UI uses a
+// sentinel that cannot be confused with a real value such as reasoning_effort "none", converted to and from ""
+// on load and save (UNSET / fromStore / toStore).
+const UNSET = "__unset__";
+const fromStore = (v?: string) => (v ? v : UNSET);
+const toStore = (v: string) => (v === UNSET ? "" : v);
 const THINKING_TYPES: { value: string; label: string }[] = [
-  { value: NONE, label: t("Not sent (default)") },
+  { value: UNSET, label: t("Not sent (default)") },
   { value: "disabled", label: t("Disabled") },
   { value: "enabled", label: t("Enabled") },
 ];
-// Which request field name carries the output cap (only meaningful for the openai format). NONE ↔ "" shares the same sentinel conversion.
+// Which request field name carries the output cap (only meaningful for the openai format). UNSET ↔ "" shares the same sentinel conversion.
 const MAX_TOKENS_FIELDS: { value: string; label: string }[] = [
-  { value: NONE, label: t("max_tokens (default)") },
+  { value: UNSET, label: t("max_tokens (default)") },
   { value: "max_completion_tokens", label: "max_completion_tokens" },
 ];
 // The other formats hard-code their field names, so the option is meaningless for them; the hint texts spell this out.
@@ -97,7 +98,8 @@ const MAX_TOKENS_FIELD_HINTS: Record<string, string> = {
 };
 const OLLAMA_DEFAULT_BASE_URL = "http://127.0.0.1:11434/v1";
 const EFFORT_LEVELS: { value: string; label: string }[] = [
-  { value: NONE, label: t("Not sent (default)") },
+  { value: UNSET, label: t("Not sent (default)") },
+  { value: "none", label: "none" },
   { value: "low", label: "low" },
   { value: "medium", label: "medium" },
   { value: "high", label: "high" },
@@ -1096,7 +1098,7 @@ function ProfileSheet({
                 <p className="text-muted-foreground text-xs">{MAX_TOKENS_FIELD_HINTS[format]}</p>
               </div>
               <Select
-                value={format === "openai" ? maxTokensField : NONE}
+                value={format === "openai" ? maxTokensField : UNSET}
                 onValueChange={(v) => dispatch({ type: "formFieldChanged", patch: { maxTokensField: v } })}
                 disabled={format !== "openai"}
               >
