@@ -241,7 +241,10 @@ func TestSyncSSRunKeepsPagesBeforeAFailedOne(t *testing.T) {
 			}
 			return fmt.Sprintf(`{"list":[{"host":"p%d-a%s","type":"A"},{"host":"p%d-b%s","type":"A"}]}`, page, suffix, page, suffix), nil
 		})
-	t.Cleanup(func() { _, _ = m.pg.Exec(`DELETE FROM assets WHERE domain LIKE '%' || $1`, suffix) })
+	t.Cleanup(func() {
+		// The first subdomain also creates the asset of its root domain.
+		_, _ = m.pg.Exec(`DELETE FROM assets WHERE domain LIKE '%' || $1 OR domain = ltrim($1, '.')`, suffix)
+	})
 
 	var stored int
 	if err := m.pg.QueryRow(`SELECT count(*) FROM assets WHERE type='subdomain' AND domain LIKE '%' || $1`, suffix).Scan(&stored); err != nil {
