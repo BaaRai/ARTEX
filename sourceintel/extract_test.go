@@ -787,3 +787,37 @@ func TestBraceDeltaOutsideStringsGoRawBacktick(t *testing.T) {
 		t.Fatalf("expected sink attributed to Function=run Param=cmd, got %+v", surf.Sinks)
 	}
 }
+
+// The ? of an optional parameter is not the start of a query string.
+func TestExtractRoutesKeepsOptionalParameters(t *testing.T) {
+	root := t.TempDir()
+	writeFixture(t, root, "routes/web.php", `<?php
+Route::get('/users/{id?}', [UserController::class, 'show']);
+Route::get('/files/{dir?}/{name}', [FileController::class, 'get']);
+Route::get('/search?q=x', [SearchController::class, 'find']);
+`)
+	writeFixture(t, root, "js/routes.js", `router.get('/u/:id?/posts/:post?', getPost);
+router.get('/n/:num(\\d+)?', getNumber);
+router.get('/tab/:id?view=full', getTab);
+`)
+	surf, err := ExtractDir(root, ExtractOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, r := range surf.Routes {
+		got[r.Path] = strings.Join(r.Params, ",")
+	}
+	for path, params := range map[string]string{
+		"/users/{id}":         "id",
+		"/files/{dir}/{name}": "dir,name",
+		"/search":             "",
+		"/u/:id/posts/:post":  "id,post",
+		"/n/:num(\\\\d+)":     "num",
+		"/tab/:id":            "id",
+	} {
+		if p, ok := got[path]; !ok || p != params {
+			t.Errorf("route %s: found %v, params %q, want %q; all routes %v", path, ok, p, params, got)
+		}
+	}
+}

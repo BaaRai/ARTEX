@@ -451,6 +451,10 @@ var (
 	reParamBrackets = regexp.MustCompile(`\[\.\.\.([A-Za-z_][A-Za-z0-9_]*)\]|\[([A-Za-z_][A-Za-z0-9_]*)\]`)
 	reParamNamedRe  = regexp.MustCompile(`\(\?P<([A-Za-z_][A-Za-z0-9_]*)>`)
 
+	// Optional parameters: {id?} in Laravel and ASP.NET, :id? in Express.
+	reOptionalBraces = regexp.MustCompile(`\{([^{}?]+)\?\}`)
+	reOptionalColon  = regexp.MustCompile(`(:[A-Za-z_][A-Za-z0-9_]*(?:\([^()]*\))?)\?(/|$)`)
+
 	// Auth classification heuristics.
 	reAuthProtected = regexp.MustCompile(`(?i)\b(require_?auth|auth_?required|login_?required|jwt_?required|permission_?required|authmiddleware|authenticate|isauthenticated|is_authenticated|isadmin|is_admin|preauthorize|@secured|@rolesallowed|verify_?token|verify_?jwt|getserversession|getsession|get_current_user|current_user|currentuser|securitycontextholder|passport\.authenticate|auth:sanctum|auth:api|middleware\(['"]auth|protect|checkrole|authorize)\b`)
 	reAuthPublic    = regexp.MustCompile(`(?i)\b(allow_?anonymous|allowany|permitall|public_?route|no_?auth|skip_?auth)\b`)
