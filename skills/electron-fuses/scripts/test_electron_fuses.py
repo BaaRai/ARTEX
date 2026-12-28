@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import struct
@@ -653,6 +654,13 @@ class TestElectronFuses(unittest.TestCase):
         cids = {c["id"] for c in checks}
         self.assertIn("signing.parse_error", cids)
         self.assertIn("signing.helpers_truncated", cids)
+
+    def test_truncated_macho_load_commands_report_parse_error(self) -> None:
+        # 32-byte 64-bit Mach-O header claiming ncmds=1 with no load commands.
+        hdr = struct.pack("<8I", 0xFEEDFACF, 0x0100000C, 0, 2, 1, 16, 0, 0)
+        sig = ef._parse_macho_signature(io.BytesIO(hdr), len(hdr))
+        self.assertIsNone(sig["signed"])
+        self.assertIn("truncated", sig.get("error", "").lower())
 
 if __name__ == "__main__":
     unittest.main()

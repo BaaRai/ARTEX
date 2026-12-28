@@ -399,10 +399,10 @@ def _parse_macho_slice(fh: Any, slice_off: int, slice_size: int, file_size: int)
     limit = slice_off + slice_size
     for _ in range(ncmds):
         if pos + 8 > limit:
-            break
+            return {"signed": None, "error": "truncated Mach-O load command"}
         lc = _read_at(fh, pos, 8, file_size)
         if lc is None:
-            break
+            return {"signed": None, "error": "truncated Mach-O load command"}
         cmd, cmdsize = struct.unpack(f"{endian}II", lc)
         if cmdsize < 8 or pos + cmdsize > limit:
             return {"signed": None, "error": "invalid Mach-O load command size"}
