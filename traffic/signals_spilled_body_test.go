@@ -200,9 +200,9 @@ func TestTrafficSignalsCacheUnsupportedEncodingSpill(t *testing.T) {
 	tr, _ := openTraffic(t)
 	if err := tr.RecordExternal(ExternalExchange{
 		Method:          "GET",
-		URL:             "https://zstd.example.test/static/app.js",
+		URL:             "https://compress.example.test/static/app.js",
 		Status:          200,
-		ResponseHeaders: map[string]string{"Content-Type": "application/javascript", "Content-Encoding": "zstd"},
+		ResponseHeaders: map[string]string{"Content-Type": "application/javascript", "Content-Encoding": "compress"},
 		ResponseBody:    pseudoRandomText(maxInlineBody * 2),
 	}); err != nil {
 		t.Fatal(err)
@@ -211,7 +211,7 @@ func TestTrafficSignalsCacheUnsupportedEncodingSpill(t *testing.T) {
 	if err := tr.db.QueryRow(`SELECT COUNT(*) FROM exchange_bodies WHERE resp_blob IS NOT NULL`).Scan(&blobs); err != nil || blobs != 1 {
 		t.Fatalf("fixture not spilled: blobs=%d err=%v", blobs, err)
 	}
-	if _, err := tr.Signals(context.Background(), "zstd.example.test", 50); err != nil {
+	if _, err := tr.Signals(context.Background(), "compress.example.test", 50); err != nil {
 		t.Fatal(err)
 	}
 	tr.sigCacheMu.Lock()

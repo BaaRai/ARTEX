@@ -14,12 +14,14 @@ echo 'allowed.example' > "$tmp/guard/lists/base-domains.txt"
 # Prints $KLOG. Like the real one, it exits 1 when --since is not a date, when it
 # can open no journal, and when -g matches nothing, checked in that order. A user
 # who can open only their own journal gets exit 0 and a hint, which -q hides.
+# broken.log fails part way through a full read, but not the -n 1 probe.
 cat > "$tmp/bin/journalctl" <<'EOS'
 #!/usr/bin/env bash
-pattern="" quiet=""
+pattern="" quiet="" probe=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -q) quiet=1; shift ;;
+    -n) probe=1; shift 2 ;;
     -g) pattern="$2"; shift 2 ;;
     --since) [ "$2" != nonsense ] || { echo "Failed to parse timestamp: $2" >&2; exit 1; }; shift 2 ;;
     --version) echo "systemd 257"; exit 0 ;;
@@ -29,6 +31,7 @@ done
 if [ ! -r "$KLOG" ]; then echo "No journal files were opened due to insufficient permissions." >&2; exit 1; fi
 if [ "${KLOG##*/}" = own.log ] && [ -z "$quiet" ]; then echo "Hint: You are currently not seeing messages from other users and the system." >&2; fi
 if [ -n "$pattern" ]; then grep -e "$pattern" "$KLOG"; else cat "$KLOG"; fi
+if [ "${KLOG##*/}" = broken.log ] && [ -z "$probe" ]; then echo "Failed to iterate through journal: Bad message" >&2; exit 1; fi
 EOS
 chmod +x "$tmp/bin/journalctl"
 
@@ -50,6 +53,7 @@ boot='Dec 22 10:00:00 host kernel: Linux version 6.12'
 echo "$boot" > "$tmp/quiet.log"
 : > "$tmp/empty.log"
 : > "$tmp/own.log"
+echo "$boot" > "$tmp/broken.log"
 {
   echo "$boot"
   echo 'Dec 22 10:00:01 host kernel: ARTEX-EGRESS-enforce IN=br0 OUT=eth0 SRC=172.30.0.2 DST=203.0.113.7 LEN=60 PROTO=TCP SPT=40000 DPT=443 SYN'
@@ -63,6 +67,8 @@ run own.log
 expect "only the user's own journal is readable" 0 'cannot read kernel log' '(none)'
 run missing.log
 expect "unreadable log" 0 'cannot read kernel log' '(none)'
+run broken.log
+expect "a read that fails part way stops the report" 1 'Bad message' '(none)'
 run quiet.log nonsense
 expect "invalid since" 1 'Failed to parse timestamp: nonsense' '(none)'
 run missing.log nonsense

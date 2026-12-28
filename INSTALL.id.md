@@ -20,9 +20,9 @@ tanpanya dan key bisa ditambahkan nanti di UI.
   Unix socket. Runner selalu melakukan dial ke `/var/run/docker.sock` di dalam container-nya, dan
   Compose me-mount sisi host dari `ARTEX_DOCKER_SOCK`; `install.sh` dan `update.sh` mencari socket
   Podman rootless (`podman info`), memvalidasinya, dan menuliskannya ke `.env`. Set
-  `ARTEX_DOCKER_SOCK` sendiri untuk path engine lain. Networking tugas, batas cgroup dan port
-  publishing di rootless Podman belum terverifikasi (#742), jadi skrip masih memberi peringatan
-  alih-alih mengklaim dukungan penuh.
+  `ARTEX_DOCKER_SOCK` sendiri untuk path engine lain. Networking tugas, batas cgroup, port
+  publishing dan kepemilikan workspace di rootless Podman belum terverifikasi (#799; tindak
+  lanjut #742), jadi skrip masih memberi peringatan alih-alih mengklaim dukungan penuh.
 - PostgreSQL 16 dijalankan oleh file Compose. Binary lokal atau container standalone membutuhkan
   database yang sudah ada.
 - API key Anthropic atau OpenAI-compatible untuk eksplorasi. Bisa diatur di `.env` atau nanti di
