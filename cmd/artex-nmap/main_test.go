@@ -164,8 +164,12 @@ func noClosedOrFiltered(t *testing.T, out string) {
 }
 
 func scanWith(env func(string) string, args ...string) (code int, stdout, stderr string) {
+	return scanWithContext(context.Background(), env, args...)
+}
+
+func scanWithContext(ctx context.Context, env func(string) string, args ...string) (code int, stdout, stderr string) {
 	var o, e bytes.Buffer
-	code = run(args, env, &o, &e)
+	code = run(ctx, args, env, &o, &e)
 	return code, o.String(), e.String()
 }
 
@@ -557,7 +561,7 @@ func refuseUpTo(t *testing.T, last int) func(string) string {
 func TestTaskProxyScanNamesPortsCutOffByTheTimeLimit(t *testing.T) {
 	useServices(t)
 	old := scanBudget
-	scanBudget = 500 * time.Millisecond
+	scanBudget = 2 * time.Second
 	t.Cleanup(func() { scanBudget = old })
 	env := refuseUpTo(t, 4)
 
@@ -586,6 +590,23 @@ func TestTaskProxyScanNamesPortsCutOffByTheTimeLimit(t *testing.T) {
 	_, out, errOut = scanWith(env, append(args, "-oX", "-")...)
 	if strings.Contains(out, "NOT SCANNED") || !strings.Contains(errOut, "-p "+rest+"\n") {
 		t.Fatalf("stderr does not name the ports without an answer:\n%s", errOut)
+	}
+}
+
+// The runner stops a call at its timeout with SIGTERM, for a default Bash call
+// after two minutes. The scan must then report at once: 5 seconds later it is
+// killed, and a probe can wait longer than that for the proxy.
+func TestTaskProxyScanReportsWhenItIsStopped(t *testing.T) {
+	useServices(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	start := time.Now()
+	_, out, errOut := scanWithContext(ctx, refuseUpTo(t, 4), "-sT", "-Pn", "-n", "-T2", "-p", "1-30", "203.0.113.10")
+	if took := time.Since(start); took > 4*time.Second {
+		t.Fatalf("the scan went on for %v after it was stopped", took-2*time.Second)
+	}
+	if !strings.Contains(out, "was stopped from outside") || !strings.Contains(out, "-p 5-30\n") || !strings.Contains(out, "refused 4 scanned port(s)") {
+		t.Fatalf("the report of a stopped scan is incomplete:\n%s\n%s", out, errOut)
 	}
 }
 
