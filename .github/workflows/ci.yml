@@ -9,12 +9,12 @@ on:
     # Daily advisory Go-toolchain drift check on main (go-stable only).
     - cron: '17 4 * * *'
 
-# Supersede older commits of the same PR or branch push (e.g. rapid merges to
-# main). Manual dispatches and scheduled runs keep a unique group per run and
-# never cancel one another.
+# Supersede older commits of the same PR at workflow level. Push runs on
+# main cancel per-area at the job level so a docs-only push never cancels
+# an in-flight Go/web/helm run whose paths-filter would skip it.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref || github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Least privilege by default: the jobs below only check out and test.
 # A job that needs more, or less, declares its own permissions, which
@@ -101,6 +101,9 @@ jobs:
   go-checks:
     needs: changes
     if: &run-go ${{ !cancelled() && github.event_name != 'schedule' && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.go != 'false') }}
+    concurrency:
+      group: ${{ github.workflow }}-go-checks-${{ github.event_name == 'push' && github.ref || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
     env: &go-env
       ARTEX_PG_DSN: postgres://artex:testpass@localhost:5432/artextest?sslmode=disable
@@ -201,6 +204,9 @@ jobs:
   go-test:
     needs: changes
     if: *run-go
+    concurrency:
+      group: ${{ github.workflow }}-go-test-${{ matrix.shard }}-${{ github.event_name == 'push' && github.ref || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -304,6 +310,9 @@ jobs:
   go-stable:
     needs: changes
     if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (needs.changes.result != 'success' || needs.changes.outputs.go != 'false')) || (github.event_name == 'pull_request' && (needs.changes.result != 'success' || needs.changes.outputs.go_mod == 'true'))) }}
+    concurrency:
+      group: ${{ github.workflow }}-go-stable-${{ github.event_name == 'push' && github.ref || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
     continue-on-error: true
     env: *go-env
@@ -325,6 +334,9 @@ jobs:
   govulncheck:
     needs: changes
     if: ${{ !cancelled() && github.event_name != 'schedule' && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.go == 'true') }}
+    concurrency:
+      group: ${{ github.workflow }}-govulncheck-${{ github.event_name == 'push' && github.ref || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -339,6 +351,9 @@ jobs:
   shell:
     needs: changes
     if: ${{ !cancelled() && github.event_name != 'schedule' && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.shell == 'true') }}
+    concurrency:
+      group: ${{ github.workflow }}-shell-${{ github.event_name == 'push' && github.ref || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -374,6 +389,9 @@ jobs:
   helm:
     needs: changes
     if: ${{ !cancelled() && github.event_name != 'schedule' && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.helm == 'true') }}
+    concurrency:
+      group: ${{ github.workflow }}-helm-${{ github.event_name == 'push' && github.ref || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -429,6 +447,9 @@ jobs:
   jepa:
     needs: changes
     if: ${{ !cancelled() && github.event_name != 'schedule' && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.jepa == 'true') }}
+    concurrency:
+      group: ${{ github.workflow }}-jepa-${{ github.event_name == 'push' && github.ref || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -474,6 +495,9 @@ jobs:
   web:
     needs: changes
     if: ${{ !cancelled() && github.event_name != 'schedule' && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.web == 'true') }}
+    concurrency:
+      group: ${{ github.workflow }}-web-${{ github.event_name == 'push' && github.ref || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -497,6 +521,9 @@ jobs:
   python:
     needs: changes
     if: ${{ !cancelled() && github.event_name != 'schedule' && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.python == 'true') }}
+    concurrency:
+      group: ${{ github.workflow }}-python-${{ github.event_name == 'push' && github.ref || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

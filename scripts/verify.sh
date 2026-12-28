@@ -203,7 +203,11 @@ if want_web; then
       web_step npx biome ci .
     fi
     web_step npx tsc --noEmit
-    web_step node scripts/run-tests.mjs
+    if [ "$KEEP_GOING" -eq 1 ]; then
+      web_step node scripts/run-tests.mjs --keep-going
+    else
+      web_step node scripts/run-tests.mjs
+    fi
     if [ "$FULL" -eq 1 ]; then
       web_step npm run build:static
     fi

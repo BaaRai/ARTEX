@@ -38,7 +38,7 @@ case "${FAIL:-}:$cmd" in
   install:'npm ci') exit 7 ;;
   runner:'node scripts/run-tests.mjs') exit 13 ;;
   web:'npx tsc --noEmit') echo 'private fixture output'; exit 11 ;;
-  web:'node scripts/run-tests.mjs') exit 12 ;;
+  web:'node scripts/run-tests.mjs'|web:'node scripts/run-tests.mjs --keep-going') exit 12 ;;
 esac
 STUB
 cp bin/npm bin/npx
@@ -97,6 +97,13 @@ grep -Fq 'npm ci) (exit 7)' log
 mkdir web/node_modules
 verify 0 --web-only
 grep -Ev '^npm ci$|^npx biome |^npm run build:' expected | diff -u - <(sort steps)
+grep -Fxq 'node scripts/run-tests.mjs' steps
+
+verify 0 --web-only --keep-going
+diff -u - <(sort steps) <<'EXPECTED'
+node scripts/run-tests.mjs --keep-going
+npx tsc --noEmit
+EXPECTED
 
 FAIL=runner verify 1 --web-only
 grep -Fq 'FAILED: (cd web && node scripts/run-tests.mjs) (exit 13)' log
@@ -105,17 +112,18 @@ grep -Fq 'FAILED: (cd web && node scripts/run-tests.mjs) (exit 13)' log
 # and reports each failure without leaking step output into the summary.
 FAIL=web verify 1 --web-only --full
 grep -Fxq 'npx tsc --noEmit' steps
-if grep -Fxq 'node scripts/run-tests.mjs' steps; then
+if grep -Fq 'node scripts/run-tests.mjs' steps; then
   echo 'Expected fail-fast to stop at the first failing step' >&2
   exit 1
 fi
 FAIL=web verify 1 --web-only --full --keep-going
+grep -Fxq 'node scripts/run-tests.mjs --keep-going' steps
 grep -Fxq 'npm run build:static' steps
 sed -n '/^verification FAILED/,$p' log > summary
 diff -u - summary <<'EXPECTED'
 verification FAILED, 2 failed step(s)
   - (cd web && npx tsc --noEmit) (exit 11)
-  - (cd web && node scripts/run-tests.mjs) (exit 12)
+  - (cd web && node scripts/run-tests.mjs --keep-going) (exit 12)
 EXPECTED
 
 cat > bin/go <<'STUB'
