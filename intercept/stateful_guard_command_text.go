@@ -1,6 +1,9 @@
 package intercept
 
-import "strings"
+import (
+	"path"
+	"strings"
+)
 
 // commandTextReadings converts a program that carries its command as text
 // (ssh, gdb, make) into readings of the commands it runs, so the stateful
@@ -26,22 +29,23 @@ import "strings"
 // the caller must assume a mutation even when no reading was produced.
 func commandTextReadings(prog string, rest []callWord) (readings []queuedReading, truncated, ok bool) {
 	var payloads []commandTextPayload
+	var dir string
+	var dirUnknown bool
 	switch prog {
 	case "ssh":
 		payloads = sshCommandPayloads(rest)
 	case "gdb":
-		var texts []string
-		var inferior [][]callWord
-		texts, inferior = gdbCommandReadings(rest)
-		for _, words := range inferior {
-			readings = append(readings, queuedReading{words: words, text: joinRemoteWords(words)})
-		}
-		for _, text := range texts {
-			payloads = append(payloads, commandTextPayload{text: text})
-		}
+		// GDB readings keep execution order: init-eval escapes,
+		// then eval escapes, with the inferior at the run
+		// command that starts it, so a shell escape that writes
+		// a request file before run feeds the inferior and one
+		// after run does not. The readings share one local
+		// printed-file state in the caller, so file effects
+		// propagate in that order.
+		readings, dir, dirUnknown = gdbCommandReadings(rest)
 	case "make", "gmake":
 		var texts []string
-		texts, truncated = makeCommandPayloads(rest)
+		texts, truncated, dir, dirUnknown = makeCommandPayloads(rest)
 		for _, text := range texts {
 			payloads = append(payloads, commandTextPayload{text: text})
 		}
@@ -56,7 +60,34 @@ func commandTextReadings(prog string, rest []callWord) (readings []queuedReading
 			})
 		}
 	}
+	for i := range readings {
+		readings[i].dir = dir
+		readings[i].dirUnknown = dirUnknown
+	}
 	return readings, truncated, len(readings) > 0
+}
+
+// combineReadingDir folds one directory option value into the
+// directory earlier options selected: a later relative directory is
+// entered from the earlier one, an absolute one replaces it, and a
+// value only known when the command runs, or one a symlink could
+// redirect through a cancelled component, leaves the directory
+// unknown so lookup falls back to the base name.
+func combineReadingDir(dir string, dirUnknown bool, value string, literal bool) (string, bool) {
+	if !literal || strings.ContainsAny(value, "$*?[") || strings.HasPrefix(value, "~") ||
+		pathCancelsNamedComponent(value) {
+		return "", true
+	}
+	if dirUnknown {
+		if path.IsAbs(value) {
+			return value, false
+		}
+		return "", true
+	}
+	if dir == "" || path.IsAbs(value) {
+		return value, false
+	}
+	return path.Join(dir, value), false
 }
 
 // commandTextPayload is one explicit command text and whether it runs
@@ -294,21 +325,73 @@ func sshOptionCommandPayload(opt string) (commandTextPayload, bool) {
 	return commandTextPayload{}, false
 }
 
-// gdbCommandReadings returns the shell escapes in gdb -ex and -iex commands
-// and, for --args, the inferior argv as a reading of its own. Option parsing
-// mirrors gdbMatchesArgv (getopt_long_only, so single- and double-dash long
-// options both apply). A -x script file and python or source directives are
-// opaque and stay reads.
-func gdbCommandReadings(rest []callWord) (payloads []string, readings [][]callWord) {
+// gdbCommandReadings returns the shell escapes in gdb -ex and -iex
+// commands and, for --args, the inferior argv as a reading of its
+// own, in execution order: init-eval commands run before eval
+// commands, and the inferior runs where a run or start command
+// starts it, so a shell escape before that command can write the
+// request file the inferior reads and one after it cannot. With no
+// run command the inferior reading goes last, as before. The --cd
+// directory the escapes and inferior run in is returned with them.
+// Option parsing mirrors gdbMatchesArgv (getopt_long_only, so single-
+// and double-dash long options both apply). A -x script file and
+// python or source directives are opaque and stay reads.
+type gdbEvent struct {
+	payload string
+	run     bool
+}
+
+func gdbCommandReadings(rest []callWord) (readings []queuedReading, dir string, dirUnknown bool) {
+	var initEvents, evalEvents []gdbEvent
+	var inferior []callWord
+	finish := func() ([]queuedReading, string, bool) {
+		events := append(initEvents, evalEvents...)
+		inserted := false
+		for _, ev := range events {
+			if ev.run && inferior != nil && !inserted {
+				readings = append(readings, queuedReading{
+					words: inferior, text: joinRemoteWords(inferior),
+				})
+				inserted = true
+			}
+			if strings.TrimSpace(ev.payload) != "" {
+				readings = append(readings, queuedReading{
+					words: shellTextReading(ev.payload), text: ev.payload,
+				})
+			}
+		}
+		if inferior != nil && !inserted {
+			readings = append(readings, queuedReading{
+				words: inferior, text: joinRemoteWords(inferior),
+			})
+		}
+		return readings, dir, dirUnknown
+	}
+	addCommand := func(init bool, expr string) {
+		events := gdbCommandEvents(expr)
+		if init {
+			initEvents = append(initEvents, events...)
+		} else {
+			evalEvents = append(evalEvents, events...)
+		}
+	}
 	seenPositional := false
 	i := 0
 	for i < len(rest) {
-		if !rest[i].Literal {
-			seenPositional = true
-			i++
-			continue
-		}
 		tok := rest[i].Value
+		if !rest[i].Literal {
+			// An option word carrying an expansion
+			// (--cd=$DIR) is still that option, with a
+			// value only known when the command runs; it
+			// does not make a later --args the positional
+			// program's arguments.
+			tok = commandWordText(rest[i])
+			if !strings.HasPrefix(tok, "-") {
+				seenPositional = true
+				i++
+				continue
+			}
+		}
 		if rest[i].raw && unclosedQuote(tok) {
 			joined, next := quotedJoinFrom(rest, i)
 			tok, i = joined, next-1
@@ -328,28 +411,45 @@ func gdbCommandReadings(rest []callWord) (payloads []string, readings [][]callWo
 		name, eqVal, hasEq := strings.Cut(opt, "=")
 		switch name {
 		case "v", "version", "h", "help", "configuration":
-			return nil, nil
+			return nil, "", false
 		case "args":
 			// After a positional program, --args names that
 			// program's arguments, not a command of its own.
 			if !seenPositional && i+1 < len(rest) {
-				readings = append(readings, rest[i+1:])
+				inferior = rest[i+1:]
 			}
-			return payloads, readings
-		case "ex", "iex", "eval-command", "init-eval-command":
+			return finish()
+		case "cd":
 			if hasEq {
 				if rest[i].raw && len(eqVal) >= 2 && (eqVal[0] == '\'' || eqVal[0] == '"') && eqVal[len(eqVal)-1] == eqVal[0] {
 					eqVal = eqVal[1 : len(eqVal)-1]
 				}
-				payloads = append(payloads, gdbShellPayloads(eqVal)...)
+				dir, dirUnknown = combineReadingDir(dir, dirUnknown, eqVal, rest[i].Literal)
 				i++
 				continue
 			}
 			if i+1 >= len(rest) {
-				return payloads, readings
+				return finish()
 			}
 			val, next := quotedWordText(rest, i+1)
-			payloads = append(payloads, gdbShellPayloads(val)...)
+			dir, dirUnknown = combineReadingDir(dir, dirUnknown, val, rest[i+1].Literal)
+			i = next
+			continue
+		case "ex", "iex", "eval-command", "init-eval-command":
+			init := name == "iex" || name == "init-eval-command"
+			if hasEq {
+				if rest[i].raw && len(eqVal) >= 2 && (eqVal[0] == '\'' || eqVal[0] == '"') && eqVal[len(eqVal)-1] == eqVal[0] {
+					eqVal = eqVal[1 : len(eqVal)-1]
+				}
+				addCommand(init, eqVal)
+				i++
+				continue
+			}
+			if i+1 >= len(rest) {
+				return finish()
+			}
+			val, next := quotedWordText(rest, i+1)
+			addCommand(init, val)
 			i = next
 			continue
 		case "x", "ix", "command", "init-command":
@@ -370,7 +470,27 @@ func gdbCommandReadings(rest []callWord) (payloads []string, readings [][]callWo
 		}
 		i++
 	}
-	return payloads, readings
+	return finish()
+}
+
+// gdbCommandEvents returns the shell payloads and inferior starts in
+// one gdb command string, in line order.
+func gdbCommandEvents(expr string) []gdbEvent {
+	var events []gdbEvent
+	for line := range strings.SplitSeq(expr, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if fields := strings.Fields(trimmed); len(fields) > 0 {
+			switch strings.ToLower(fields[0]) {
+			case "run", "r", "start", "starti":
+				events = append(events, gdbEvent{run: true})
+				continue
+			}
+		}
+		for _, payload := range gdbShellPayloads(line) {
+			events = append(events, gdbEvent{payload: payload})
+		}
+	}
+	return events
 }
 
 // gdbShellPayloads returns the shell command texts in one gdb command
@@ -412,8 +532,9 @@ func gdbShellPayloads(expr string) []string {
 // and option operands are consumed before assignment syntax is checked.
 // Recipes from a makefile stay opaque, as does a plain target. truncated
 // reports that the $(shell ...) extraction budget ran out, so a body make
-// runs was left unread.
-func makeCommandPayloads(rest []callWord) (payloads []string, truncated bool) {
+// runs was left unread. The -C directory the bodies and recipes run in is
+// returned with them, folded in option order.
+func makeCommandPayloads(rest []callWord) (payloads []string, truncated bool, dir string, dirUnknown bool) {
 	remExprs := maxMakeShellExprs
 	remBytes := maxMakeShellBytes
 	addShellBodies := func(text string) {
@@ -449,11 +570,19 @@ func makeCommandPayloads(rest []callWord) (payloads []string, truncated bool) {
 	}
 	endOpts := false
 	pendingOperand := false
+	pendingDir := false
 	for i := 0; i < len(rest); i++ {
 		if pendingOperand {
 			// The operand of -f, -C and their kin is a file or
 			// directory name, even when it spells an assignment.
 			pendingOperand = false
+			if pendingDir {
+				pendingDir = false
+				val, next := quotedWordText(rest, i)
+				dir, dirUnknown = combineReadingDir(dir, dirUnknown, val, rest[i].Literal)
+				i = next - 1
+				continue
+			}
 			if rest[i].raw && rest[i].Literal && unclosedQuote(rest[i].Value) {
 				_, next := quotedJoinFrom(rest, i)
 				i = next - 1
@@ -461,6 +590,14 @@ func makeCommandPayloads(rest []callWord) (payloads []string, truncated bool) {
 			continue
 		}
 		if !rest[i].Literal {
+			// A directory option carrying an expansion
+			// (--directory=$DIR) still moves the readings,
+			// to a directory only known when make runs.
+			text := commandWordText(rest[i])
+			if !endOpts && makeDirectoryOperand(text) != "" {
+				dir, dirUnknown = combineReadingDir(dir, dirUnknown,
+					makeDirectoryOperand(text), false)
+			}
 			continue
 		}
 		tok := rest[i].Value
@@ -509,13 +646,58 @@ func makeCommandPayloads(rest []callWord) (payloads []string, truncated bool) {
 				addEval(val)
 				i = next - 1
 			}
+		case makeDirectoryOperand(tok) != "":
+			// An attached directory operand: --directory=DIR,
+			// -CDIR, or a bundle such as -kCDIR.
+			prefix := len(tok) - len(makeDirectoryOperand(tok))
+			val, next := attachedOptionText(rest, i, prefix)
+			dir, dirUnknown = combineReadingDir(dir, dirUnknown, val, true)
+			i = next - 1
+		case makeDirectorySeparate(tok):
+			pendingOperand = true
+			pendingDir = true
 		case makeOptionConsumesNext(tok):
 			pendingOperand = true
 		default:
 			addAssignment(tok)
 		}
 	}
-	return payloads, truncated
+	return payloads, truncated, dir, dirUnknown
+}
+
+// makeDirectoryOperand returns the directory attached to a -C or
+// --directory option word, or "" when tok carries none. An operand
+// letter before the C takes the rest of the word as its own operand,
+// so -fC... is a makefile name, not a directory.
+func makeDirectoryOperand(tok string) string {
+	if val, ok := strings.CutPrefix(tok, "--directory="); ok {
+		return val
+	}
+	if len(tok) < 3 || tok[0] != '-' || tok[1] == '-' {
+		return ""
+	}
+	for j := 1; j < len(tok); j++ {
+		if tok[j] == 'C' {
+			return tok[j+1:]
+		}
+		if strings.IndexByte("fIoWE", tok[j]) >= 0 {
+			return ""
+		}
+	}
+	return ""
+}
+
+// makeDirectorySeparate reports whether tok is a -C or --directory
+// option whose directory is the next word, including a bundle ending
+// in C such as -kC.
+func makeDirectorySeparate(tok string) bool {
+	if tok == "--directory" {
+		return true
+	}
+	if len(tok) < 2 || tok[0] != '-' || tok[1] == '-' || tok[len(tok)-1] != 'C' {
+		return false
+	}
+	return strings.IndexAny(tok[1:len(tok)-1], "fIoWE") < 0
 }
 
 // makeOptionConsumesNext reports whether tok is a make option whose operand
@@ -588,32 +770,34 @@ func makeBundledEvalSeparate(tok string) bool {
 // as it is for shell words.
 func makeAssignment(text string) (value string, shell, ok bool) {
 	text = strings.TrimSpace(text)
-	i := 0
-	for i < len(text) {
-		c := text[i]
-		isLetter := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
-		isDigit := c >= '0' && c <= '9'
-		// GNU Make permits digit-led, dot-led and dash-led
-		// variable names, so 1!=..., .x!=... and, in --eval
-		// text, -x!=... all run their value as shell text.
-		if i == 0 && !isLetter && !isDigit && c != '.' && c != '-' {
-			return "", false, false
-		}
-		if !isLetter && !isDigit && c != '-' && c != '.' {
-			break
-		}
-		i++
-	}
-	if i == 0 {
+	// GNU make variable names may carry almost any punctuation
+	// (a+b!=... runs its value as shell text, as do digit-led,
+	// dot-led and dash-led names), so the assignment boundary is
+	// the first = and the operator character before it, not the
+	// end of an identifier-shaped name. A name may not contain
+	// whitespace, a comment marker, a rule colon or a semicolon:
+	// text carrying those before the = is a rule, a recipe or a
+	// target, not an assignment. Punctuation that is not part of
+	// the operator stays in the name, so a+b=... assigns a+b and
+	// a?b!=... assigns a?b through the shell operator.
+	eq := strings.IndexByte(text, '=')
+	if eq < 0 {
 		return "", false, false
 	}
-	rest := strings.TrimLeft(text[i:], " \t")
-	for _, op := range []string{":::=", "::=", ":=", "!=", "?=", "+=", "="} {
-		if value, found := strings.CutPrefix(rest, op); found {
-			return strings.TrimSpace(value), op == "!=", true
+	head := strings.TrimRight(text[:eq], " \t")
+	op := "="
+	name := head
+	for _, suffix := range []string{":::", "::", ":", "!", "?", "+"} {
+		if strings.HasSuffix(head, suffix) {
+			op = suffix + "="
+			name = strings.TrimRight(head[:len(head)-len(suffix)], " \t")
+			break
 		}
 	}
-	return "", false, false
+	if name == "" || strings.ContainsAny(name, " \t#;:()") {
+		return "", false, false
+	}
+	return strings.TrimSpace(text[eq+1:]), op == "!=", true
 }
 
 // makeEvalAssignment is makeAssignment for one --eval line, where an

@@ -2,6 +2,7 @@ package intercept
 
 import (
 	"path"
+	"sort"
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
@@ -20,14 +21,57 @@ import (
 // A record holds the hosts printed into the file and the variables the
 // print read, so consuming the file charges both: the destination in
 // the text, and the assignment that supplied it through a variable.
-// An unused file charges neither.
+// An unused file charges neither. Contents a later write may or may
+// not have replaced (a named output file a failed request leaves
+// unchanged, a truncation through a path a symlink could redirect)
+// are possible contents: a mutating consumer still charges them, so
+// its baseline cannot be skipped, while a read-only consumer does
+// not credit them as baseline evidence for a request that may never
+// have been sent to that host. seq orders writes, so an alias write
+// after an exact record counts and one the exact write superseded
+// does not.
 type printedFileRecord struct {
-	hosts []string
-	vars  map[string]bool
+	hosts         []string
+	possibleHosts []string
+	// vars and possibleVars map a variable the print read to the
+	// write that added it, so the caller can capture the producing
+	// assignment's hosts once, at the write, and not resolve the
+	// name again against a later assignment.
+	vars         map[string]printedVarRef
+	possibleVars map[string]printedVarRef
+	seq          int
+}
+
+// printedVarRef is one variable dependency of a printed file: the
+// write sequence that added it, and the classification depth whose
+// assignments were checked for the producing assignment without
+// resolving it (parentDepth, -1 while unchecked). A consumer at or
+// below that depth reads a value from outside that shell, so its
+// use must not keep alive an assignment made after the write.
+type printedVarRef struct {
+	seq         int
+	parentDepth int
+	// resolved marks a dependency whose producing assignment was
+	// captured into the record at the write. It stays on the
+	// record so consumption still records an external use, which
+	// drops a later assignment of the same name instead of
+	// charging its host for a file written before it.
+	resolved bool
+}
+
+// printedVarUse is a consumed printed-file variable dependency.
+type printedVarUse struct {
+	name        string
+	parentDepth int
+	resolved    bool
 }
 
 type printedFileState struct {
 	files map[string]printedFileRecord
+	seq   *int
+	// depth is the classification depth currently writing through
+	// this state, set by classifyShellCommandCtx.
+	depth int
 	// cwd is the directory relative names resolve against: "" for
 	// the directory the command started in, a cleaned literal path
 	// after a cd the guard can read, and printedUnknownCwd when a cd
@@ -41,11 +85,22 @@ type printedFileState struct {
 const printedUnknownCwd = "\x00unknown-cwd"
 
 func newPrintedFileState() *printedFileState {
-	return &printedFileState{files: map[string]printedFileRecord{}}
+	return &printedFileState{files: map[string]printedFileRecord{}, seq: new(int)}
 }
 
 func (s *printedFileState) clone() *printedFileState {
-	return &printedFileState{files: s.files, cwd: s.cwd}
+	if s.seq == nil {
+		s.seq = new(int)
+	}
+	return &printedFileState{files: s.files, cwd: s.cwd, seq: s.seq, depth: s.depth}
+}
+
+func (s *printedFileState) nextSeq() int {
+	if s.seq == nil {
+		s.seq = new(int)
+	}
+	*s.seq++
+	return *s.seq
 }
 
 // shellClassifyContext is what one classifyShellCommand call inherits
@@ -55,10 +110,14 @@ func (s *printedFileState) clone() *printedFileState {
 // whether the invocation itself is conditional, so writes inside it
 // merge with what may already be in a file instead of replacing it.
 type shellClassifyContext struct {
-	files       *printedFileState
-	stdinHosts  []string
-	stdinVars   []string
-	conditional bool
+	files                     *printedFileState
+	stdinHosts                []string
+	stdinPossibleHosts        []string
+	stdinVars                 []string
+	stdinPossibleVars         []string
+	stdinExternalVars         []printedVarUse
+	stdinPossibleExternalVars []printedVarUse
+	conditional               bool
 	// budget bounds runner command text nesting across the whole
 	// classification, shared by every nested shell and converted
 	// reading.
@@ -71,18 +130,22 @@ type shellClassifyContext struct {
 }
 
 // resolvePrintedPath keys a file name for matching a producer with a
-// consumer. Equivalent spellings of one file share a key: ./req.cfg,
-// a/../req.cfg and $PWD/req.cfg are req.cfg in the current directory,
-// and a relative name after a literal cd keys under that directory.
-// Lexical cleaning can equate paths a symlink would separate; that
-// over-collects a baseline in the safe direction, while the reverse
-// (missing the destination) lets a mutation pass without one.
+// consumer. Equivalent spellings of one file share a key: ./req.cfg
+// and $PWD/req.cfg are req.cfg in the current directory, and a
+// relative name after a literal cd keys under that directory.
 //
 // unresolved reports that part of the path is only known when the
 // command runs (a variable directory, a home-relative name, an
 // unknown cwd). Such a name cannot be equated exactly, so lookup
 // falls back to the base name rather than dropping the dependency.
-func (s *printedFileState) resolvePrintedPath(name string) (key string, unresolved bool) {
+//
+// uncertain reports that lexical cleaning cancelled a named component
+// against a following .. (a/../req.cfg). If a is a symlink, that path
+// names a different file than the cleaned key, so equivalence with
+// the key is only possible: a write through it merges as possible
+// contents, an invalidation through it retains possible contents,
+// and a consumer through it charges possible contents only.
+func (s *printedFileState) resolvePrintedPath(name string) (key string, unresolved, uncertain bool) {
 	name = strings.TrimSpace(name)
 	for _, prefix := range []string{"$PWD/", "${PWD}/"} {
 		if rest, ok := strings.CutPrefix(name, prefix); ok {
@@ -94,21 +157,39 @@ func (s *printedFileState) resolvePrintedPath(name string) (key string, unresolv
 		name = "."
 	}
 	unresolved = strings.ContainsAny(name, "$*?[") || strings.HasPrefix(name, "~")
+	uncertain = pathCancelsNamedComponent(name)
 	cleaned := path.Clean(name)
 	if path.IsAbs(cleaned) {
-		return cleaned, unresolved
+		return cleaned, unresolved, uncertain
 	}
 	switch s.cwd {
 	case "":
-		return cleaned, unresolved
+		return cleaned, unresolved, uncertain
 	case printedUnknownCwd:
-		return printedUnknownCwd + "/" + cleaned, true
+		return printedUnknownCwd + "/" + cleaned, true, uncertain
 	default:
-		if path.IsAbs(s.cwd) {
-			return path.Join(s.cwd, cleaned), unresolved
-		}
-		return path.Join(s.cwd, cleaned), unresolved
+		return path.Join(s.cwd, cleaned), unresolved, uncertain
 	}
+}
+
+// pathCancelsNamedComponent reports whether cleaning name cancels a
+// named directory component against a .. component, the spelling a
+// symlink in that component would redirect elsewhere.
+func pathCancelsNamedComponent(name string) bool {
+	var stack []string
+	for _, comp := range strings.Split(name, "/") {
+		switch comp {
+		case "", ".":
+		case "..":
+			if len(stack) > 0 && stack[len(stack)-1] != ".." {
+				return true
+			}
+			stack = append(stack, comp)
+		default:
+			stack = append(stack, comp)
+		}
+	}
+	return false
 }
 
 func printedKeyUnresolved(key string) bool {
@@ -116,56 +197,132 @@ func printedKeyUnresolved(key string) bool {
 		strings.HasPrefix(key, printedUnknownCwd)
 }
 
-// lookup returns the records a consumer of name may be reading. An
-// exact key match is the file itself. When either side cannot be
-// resolved exactly, or one side is absolute and the other relative
-// (the starting directory is not known, so /work/req.cfg may be the
-// req.cfg a consumer names), records with the same base name are
-// possible contents and are retained. Two literal relative names in
-// different directories are different files and never match, and a
-// name that is wholly a variable may be any printed file, so every
-// record is retained for it, as is a record written through a wholly
-// variable name for any consumer.
-func (s *printedFileState) lookup(name string) []printedFileRecord {
-	key, unresolved := s.resolvePrintedPath(name)
-	if rec, ok := s.files[key]; ok {
-		return []printedFileRecord{rec}
+// printedMayMatch reports whether a record keyed k may be the file a
+// consumer keys as key: when either side cannot be resolved exactly,
+// or one side is absolute and the other relative (the starting
+// directory is not known, so /work/req.cfg may be the req.cfg a
+// consumer names), records with the same base name are possible
+// contents. Two literal relative names in different directories are
+// different files and never match, and a name that is wholly a
+// variable may be any printed file, as may a record written through
+// a wholly variable name for any consumer.
+func printedMayMatch(key string, unresolved bool, k string) bool {
+	base, kBase := path.Base(key), path.Base(k)
+	switch {
+	case strings.Contains(base, "$"), strings.Contains(kBase, "$"):
+		return true
+	case kBase != base:
+		return false
+	case unresolved || printedKeyUnresolved(k):
+		return true
+	default:
+		return path.IsAbs(k) != path.IsAbs(key)
 	}
-	base := path.Base(key)
+}
+
+// lookup returns the records a consumer of name may be reading, in
+// write order. An exact key match is the file itself, but it does
+// not exclude a later write through a name that may alias it
+// ($DIR/req.cfg after req.cfg): that write may have replaced the
+// exact contents, so both records count. An alias write the exact
+// write superseded does not count: if it named this file, the exact
+// truncation replaced it, and if it named another, the consumer
+// does not read it. A consumer through a path a symlink could
+// redirect charges every record as possible contents only.
+func (s *printedFileState) lookup(name string) []printedFileRecord {
+	key, unresolved, uncertain := s.resolvePrintedPath(name)
+	exact, hasExact := s.files[key]
 	var out []printedFileRecord
+	if hasExact {
+		out = append(out, exact)
+	}
 	for k, rec := range s.files {
-		kBase := path.Base(k)
-		switch {
-		case strings.Contains(base, "$"):
-			out = append(out, rec)
-		case strings.Contains(kBase, "$"):
-			out = append(out, rec)
-		case kBase != base:
-		case unresolved || printedKeyUnresolved(k):
-			out = append(out, rec)
-		case path.IsAbs(k) != path.IsAbs(key):
-			out = append(out, rec)
+		if k == key || !printedMayMatch(key, unresolved, k) {
+			continue
+		}
+		if hasExact && rec.seq <= exact.seq {
+			continue
+		}
+		out = append(out, rec)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].seq < out[j].seq })
+	if uncertain {
+		for i := range out {
+			out[i] = markPossibleRecord(out[i])
 		}
 	}
 	return out
 }
 
-func mergePrintedRecord(old printedFileRecord, hosts []string, vars []string) printedFileRecord {
-	seen := map[string]bool{}
-	for _, h := range old.hosts {
-		seen[h] = true
+// markPossibleRecord demotes a record's certain contents to possible
+// contents, for a write or invalidation that may not have replaced
+// the file a consumer later reads.
+func markPossibleRecord(rec printedFileRecord) printedFileRecord {
+	rec.possibleHosts = appendUniqueStrings(rec.possibleHosts, rec.hosts...)
+	rec.hosts = nil
+	if len(rec.vars) > 0 && rec.possibleVars == nil {
+		rec.possibleVars = map[string]printedVarRef{}
 	}
-	for _, h := range hosts {
-		if !seen[h] {
-			seen[h] = true
-			old.hosts = append(old.hosts, h)
+	for v, ref := range rec.vars {
+		if _, ok := rec.possibleVars[v]; !ok {
+			rec.possibleVars[v] = ref
 		}
 	}
-	if old.vars == nil {
-		old.vars = map[string]bool{}
+	rec.vars = nil
+	return rec
+}
+
+func appendUniqueStrings(dst []string, src ...string) []string {
+	seen := map[string]bool{}
+	for _, s := range dst {
+		seen[s] = true
+	}
+	for _, s := range src {
+		if !seen[s] {
+			seen[s] = true
+			dst = append(dst, s)
+		}
+	}
+	return dst
+}
+
+func mergePrintedRecord(old printedFileRecord, hosts, possibleHosts, vars, possibleVars []string, externalVars, possibleExternalVars []printedVarUse, seq int) printedFileRecord {
+	old.hosts = appendUniqueStrings(old.hosts, hosts...)
+	old.possibleHosts = appendUniqueStrings(old.possibleHosts, possibleHosts...)
+	if len(vars) > 0 && old.vars == nil {
+		old.vars = map[string]printedVarRef{}
 	}
 	for _, v := range vars {
-		old.vars[v] = true
+		if _, ok := old.vars[v]; !ok {
+			old.vars[v] = printedVarRef{seq: seq, parentDepth: -1}
+		}
+	}
+	if len(possibleVars) > 0 && old.possibleVars == nil {
+		old.possibleVars = map[string]printedVarRef{}
+	}
+	for _, v := range possibleVars {
+		if _, ok := old.possibleVars[v]; !ok {
+			old.possibleVars[v] = printedVarRef{seq: seq, parentDepth: -1}
+		}
+	}
+	if len(externalVars) > 0 && old.vars == nil {
+		old.vars = map[string]printedVarRef{}
+	}
+	for _, v := range externalVars {
+		if _, ok := old.vars[v.name]; !ok {
+			// The dependency was capture-checked at the
+			// original write; keep that sequence so a later
+			// assignment is not resolved into this record.
+			old.vars[v.name] = printedVarRef{seq: 0, parentDepth: v.parentDepth, resolved: v.resolved}
+		}
+	}
+	if len(possibleExternalVars) > 0 && old.possibleVars == nil {
+		old.possibleVars = map[string]printedVarRef{}
+	}
+	for _, v := range possibleExternalVars {
+		if _, ok := old.possibleVars[v.name]; !ok {
+			old.possibleVars[v.name] = printedVarRef{seq: 0, parentDepth: v.parentDepth, resolved: v.resolved}
+		}
 	}
 	return old
 }
@@ -174,32 +331,82 @@ func mergePrintedRecord(old printedFileRecord, hosts []string, vars []string) pr
 // that may not run (a conditional branch, a nested shell behind &&),
 // merges with the possible earlier contents instead of replacing
 // them: the shell may leave the earlier request in place, and its
-// destination still needs a baseline. Only a guaranteed truncating
-// write replaces.
-func (s *printedFileState) write(name string, hosts []string, vars []string, appendOnly, conditional bool) {
-	key, _ := s.resolvePrintedPath(name)
-	if appendOnly || conditional {
-		s.files[key] = mergePrintedRecord(s.files[key], hosts, vars)
-		return
+// destination still needs a baseline. A truncating write through a
+// path a symlink could redirect may have truncated another file, so
+// the earlier contents and the new ones are both only possible for
+// this key. Only a guaranteed truncating write through an equivalent
+// path replaces.
+func (s *printedFileState) write(name string, hosts, possibleHosts, vars, possibleVars []string, externalVars, possibleExternalVars []printedVarUse, appendOnly, conditional bool) {
+	key, _, uncertain := s.resolvePrintedPath(name)
+	seq := s.nextSeq()
+	switch {
+	case appendOnly || conditional:
+		if uncertain && !appendOnly {
+			// A conditional truncation through an uncertain
+			// path may have replaced another file or none.
+			possibleHosts = append(possibleHosts, hosts...)
+			possibleVars = append(possibleVars, vars...)
+			possibleExternalVars = append(possibleExternalVars, externalVars...)
+			hosts, vars, externalVars = nil, nil, nil
+		}
+		rec := mergePrintedRecord(s.files[key], hosts, possibleHosts, vars, possibleVars,
+			externalVars, possibleExternalVars, seq)
+		rec.seq = seq
+		s.files[key] = rec
+	case uncertain:
+		rec := mergePrintedRecord(markPossibleRecord(s.files[key]), nil,
+			append(possibleHosts, hosts...), nil, append(possibleVars, vars...),
+			nil, append(possibleExternalVars, externalVars...), seq)
+		rec.seq = seq
+		s.files[key] = rec
+	default:
+		rec := mergePrintedRecord(printedFileRecord{}, hosts, possibleHosts, vars, possibleVars,
+			externalVars, possibleExternalVars, seq)
+		rec.seq = seq
+		s.files[key] = rec
 	}
-	s.files[key] = mergePrintedRecord(printedFileRecord{}, hosts, vars)
 }
 
 // invalidate drops a record a truncating write outside a print
 // command replaced with contents the guard cannot read: : > urls.txt
 // leaves the file empty, so its earlier destination is no longer
-// evidence. A conditional truncation may not run, and a truncation
-// through an unresolved name may miss the recorded file, so both
-// keep the possible earlier contents.
+// evidence. A conditional truncation may not run, so it keeps the
+// earlier contents. A truncation through an unresolved name may miss
+// the recorded file, and one through a path a symlink could redirect
+// may truncate another file, so both retain the earlier contents as
+// possible contents instead of deleting them.
 func (s *printedFileState) invalidate(name string, conditional bool) {
 	if conditional {
 		return
 	}
-	key, unresolved := s.resolvePrintedPath(name)
-	if unresolved {
+	key, unresolved, uncertain := s.resolvePrintedPath(name)
+	if unresolved || uncertain {
+		s.markPossibleMatching(key, unresolved)
 		return
 	}
 	delete(s.files, key)
+}
+
+// outputOverwrite records a named output file (curl -o, wget -O) an
+// HTTP invocation writes its response to. The write is not a
+// completed overwrite the guard can rely on: a failed request can
+// leave the file unchanged, so the earlier contents stay as possible
+// contents a mutating consumer still charges and a read-only consumer
+// does not credit. A conditional invocation may not run at all,
+// which leaves the same uncertainty.
+func (s *printedFileState) outputOverwrite(name string) {
+	key, unresolved, _ := s.resolvePrintedPath(name)
+	s.markPossibleMatching(key, unresolved)
+}
+
+// markPossibleMatching demotes the record keyed key, and every record
+// that may alias it, to possible contents.
+func (s *printedFileState) markPossibleMatching(key string, unresolved bool) {
+	for k, rec := range s.files {
+		if k == key || printedMayMatch(key, unresolved, k) {
+			s.files[k] = markPossibleRecord(rec)
+		}
+	}
 }
 
 // redirectFileName returns the file a redirect names, including a
@@ -221,15 +428,30 @@ func redirectFileName(r *syntax.Redirect) (string, bool) {
 	return text, text != ""
 }
 
-// stdinSource resolves what a statement's stdin carries: the last
-// stdin redirect wins, as in the shell. A heredoc and a here-string
-// carry their literal text and the variables it expands; an input
-// redirect carries the printed record of the file it reads. present
-// reports whether any stdin redirect was given, so a caller can fall
-// back to inherited stdin only when none was.
-func (s *printedFileState) stdinSource(stmt *syntax.Stmt) (hosts []string, vars []string, present bool) {
+// stdinSource resolves what a statement's stdin carries, applying
+// redirects by file descriptor in order, as in the shell: only a
+// redirect of descriptor 0 replaces stdin, so 3< /dev/null leaves a
+// req.cfg on descriptor 0 in place, and 3<req.cfg <&3 duplicates the
+// file onto stdin. A heredoc and a here-string carry their literal
+// text and the variables it expands; an input redirect carries the
+// printed record of the file it reads. present reports whether
+// descriptor 0 was redirected at all, so a caller can fall back to
+// inherited stdin only when it was not.
+func (s *printedFileState) stdinSource(stmt *syntax.Stmt) (hosts, possibleHosts, vars, possibleVars []string, externalVars, possibleExternalVars []printedVarUse, present bool) {
 	if stmt == nil {
-		return nil, nil, false
+		return nil, nil, nil, nil, nil, nil, false
+	}
+	type fdSource struct {
+		hosts, possibleHosts, vars, possibleVars []string
+		externalVars, possibleExternalVars       []printedVarUse
+		present                                  bool
+	}
+	sources := map[string]fdSource{}
+	fdOf := func(redir *syntax.Redirect, def string) string {
+		if redir.N != nil && redir.N.Value != "" {
+			return redir.N.Value
+		}
+		return def
 	}
 	for _, redir := range stmt.Redirs {
 		switch redir.Op {
@@ -237,37 +459,82 @@ func (s *printedFileState) stdinSource(stmt *syntax.Stmt) (hosts []string, vars 
 			if redir.Hdoc == nil {
 				continue
 			}
-			hosts, vars, present = nil, collectParamRefs(redir.Hdoc), true
-			extractHostsFromText(renderWordShallow(redir.Hdoc), func(h string) { hosts = append(hosts, h) })
+			src := fdSource{vars: collectParamRefs(redir.Hdoc), present: true}
+			extractHostsFromText(renderWordShallow(redir.Hdoc), func(h string) { src.hosts = append(src.hosts, h) })
+			sources[fdOf(redir, "0")] = src
 		case syntax.WordHdoc:
 			if redir.Word == nil {
 				continue
 			}
-			hosts, vars, present = nil, collectParamRefs(redir.Word), true
-			extractHostsFromText(renderWordShallow(redir.Word), func(h string) { hosts = append(hosts, h) })
+			src := fdSource{vars: collectParamRefs(redir.Word), present: true}
+			extractHostsFromText(renderWordShallow(redir.Word), func(h string) { src.hosts = append(src.hosts, h) })
+			sources[fdOf(redir, "0")] = src
 		case syntax.RdrIn, syntax.RdrInOut:
 			name, ok := redirectFileName(redir)
 			if !ok {
 				continue
 			}
-			hosts, vars, present = nil, nil, true
+			src := fdSource{present: true}
 			for _, rec := range s.lookup(name) {
-				hosts = append(hosts, rec.hosts...)
-				for v := range rec.vars {
-					vars = append(vars, v)
+				src.hosts = append(src.hosts, rec.hosts...)
+				src.possibleHosts = append(src.possibleHosts, rec.possibleHosts...)
+				for v, ref := range rec.vars {
+					if ref.parentDepth >= 0 {
+						src.externalVars = append(src.externalVars,
+							printedVarUse{name: v, parentDepth: ref.parentDepth, resolved: ref.resolved})
+					} else {
+						src.vars = append(src.vars, v)
+					}
 				}
+				for v, ref := range rec.possibleVars {
+					if ref.parentDepth >= 0 {
+						src.possibleExternalVars = append(src.possibleExternalVars,
+							printedVarUse{name: v, parentDepth: ref.parentDepth, resolved: ref.resolved})
+					} else {
+						src.possibleVars = append(src.possibleVars, v)
+					}
+				}
+			}
+			sources[fdOf(redir, "0")] = src
+		case syntax.DplIn:
+			// <&3 duplicates descriptor 3 onto the target
+			// descriptor (stdin by default); <&- closes it.
+			// A target the guard has no source for is an
+			// inherited descriptor whose contents it cannot
+			// read, so stdin is present but names no host.
+			target, ok := redirectFileName(redir)
+			if !ok {
+				continue
+			}
+			src := fdSource{present: true}
+			if dup, ok := sources[target]; ok {
+				src = dup
+				src.present = true
+			}
+			sources[fdOf(redir, "0")] = src
+		case syntax.RdrOut, syntax.AppOut, syntax.ClbOut, syntax.DplOut:
+			// An output redirect of descriptor 0 (0>file,
+			// 0>&1) replaces stdin with a write side.
+			if fdOf(redir, "1") == "0" {
+				sources["0"] = fdSource{present: true}
 			}
 		}
 	}
-	return hosts, vars, present
+	src := sources["0"]
+	return src.hosts, src.possibleHosts, src.vars, src.possibleVars,
+		src.externalVars, src.possibleExternalVars, src.present
 }
 
 // outputFileNames returns the files an HTTP invocation writes its
 // response to (curl -o/--output, wget -O/--output-document), in the
-// same bundled and abbreviated option grammar. Writing there
-// replaces a printed request file with response contents the guard
-// cannot read, so the caller invalidates the record after the
-// invocation has read its own inputs.
+// same bundled and abbreviated option grammar. Every option is
+// consumed by the selected client's own arity table, including
+// options that name no output file, so a header operand that spells
+// -oreq.cfg is a header value, not an output option, and wget's -c
+// flag does not stop the scan before a bundled -O the way curl's
+// operand-taking -c ends its bundle. The caller records a named
+// output file as a possible overwrite after the invocation has read
+// its own inputs.
 func outputFileNames(prog string, rest []callWord) []string {
 	var toks []string
 	for i := 0; i < len(rest); i++ {
@@ -292,11 +559,12 @@ func outputFileNames(prog string, rest []callWord) []string {
 	var short byte
 	var long string
 	var longMin int
+	var opts commandOptionSet
 	switch strings.ToLower(wrapperProgramBase(prog)) {
 	case "curl", "curlie":
-		short, long, longMin = 'o', "output", 3
+		short, long, longMin, opts = 'o', "output", 3, curlOptions
 	case "wget", "wget2":
-		short, long, longMin = 'O', "output-document", 7
+		short, long, longMin, opts = 'O', "output-document", 7, wgetOptions
 	default:
 		return nil
 	}
@@ -308,13 +576,18 @@ func outputFileNames(prog string, rest []callWord) []string {
 		}
 		if name, ok := strings.CutPrefix(tok, "--"); ok {
 			optName, optVal, eq := strings.Cut(name, "=")
-			if optName == long || abbreviatedOption(optName, long, longMin) {
+			switch {
+			case optName == long || abbreviatedOption(optName, long, longMin):
 				if eq {
 					out = append(out, optVal)
 				} else if i+1 < len(toks) {
 					out = append(out, toks[i+1])
 					i++
 				}
+			case !eq && longOptionTakesValue(opts, optName):
+				// A non-output option operand is consumed,
+				// even when it spells an output option.
+				i++
 			}
 			continue
 		}
@@ -322,7 +595,8 @@ func outputFileNames(prog string, rest []callWord) []string {
 			continue
 		}
 		for j := 1; j < len(tok); j++ {
-			if tok[j] == short {
+			ch := tok[j]
+			if ch == short {
 				if j+1 < len(tok) {
 					out = append(out, tok[j+1:])
 				} else if i+1 < len(toks) {
@@ -331,13 +605,18 @@ func outputFileNames(prog string, rest []callWord) []string {
 				}
 				break
 			}
-			// A value-taking option before it ends the bundle:
-			// in -Ko the o is the config filename.
-			if curlOptions.shortArgs[tok[j]] || curlOptions.shortData[tok[j]] ||
-				wgetOptions.shortArgs[tok[j]] {
+			// A value-taking option ends the bundle: in
+			// curl -Ko the o is the config filename, and
+			// in curl -H -oreq.cfg the next word is the
+			// header operand. The table is the client's
+			// own, so wget -cO still reaches the O.
+			if opts.shortArgs[ch] || opts.shortData[ch] {
+				if j == len(tok)-1 {
+					i++
+				}
 				break
 			}
-			if strings.IndexByte(curlNoArgShorts, tok[j]) < 0 && !wgetOptions.shortFlags[tok[j]] {
+			if !opts.shortFlags[ch] {
 				break
 			}
 		}
@@ -348,34 +627,58 @@ func outputFileNames(prog string, rest []callWord) []string {
 // consumeReadingInputs charges the printed destinations one actual
 // HTTP invocation reads: the files its options name, looked up in
 // its own filesystem context, and its stdin when an option reads
-// stdin. A program that sends no request never reaches here, so
-// option-shaped printed text (echo -K req.cfg) charges nothing, and
-// a remote invocation looks in the remote map its caller gave it,
-// never in the local one.
-func consumeReadingInputs(ctx shellClassifyContext, prog string, rest []callWord) (hosts []string, vars []string) {
+// stdin. Possible contents count only for a mutating invocation: a
+// read-only one does not credit a host the file may no longer name
+// as baseline evidence. A program that sends no request never
+// reaches here, so option-shaped printed text (echo -K req.cfg)
+// charges nothing, and a remote invocation looks in the remote map
+// its caller gave it, never in the local one.
+func consumeReadingInputs(ctx shellClassifyContext, prog string, rest []callWord, mutating bool) (hosts []string, vars []string, externalVars []printedVarUse) {
 	if !httpClientProgs[strings.ToLower(wrapperProgramBase(prog))] {
-		return nil, nil
+		return nil, nil, nil
 	}
 	files, stdin := consumedRequestInputs(prog, rest)
 	if stdin {
 		hosts = append(hosts, ctx.stdinHosts...)
 		vars = append(vars, ctx.stdinVars...)
+		externalVars = append(externalVars, ctx.stdinExternalVars...)
+		if mutating {
+			hosts = append(hosts, ctx.stdinPossibleHosts...)
+			vars = append(vars, ctx.stdinPossibleVars...)
+			externalVars = append(externalVars, ctx.stdinPossibleExternalVars...)
+		}
 		if ctx.stdinConsumed != nil {
 			*ctx.stdinConsumed = true
 		}
 	}
 	if ctx.files == nil {
-		return hosts, vars
+		return hosts, vars, externalVars
 	}
 	for _, file := range files {
 		for _, rec := range ctx.files.lookup(file) {
 			hosts = append(hosts, rec.hosts...)
-			for v := range rec.vars {
-				vars = append(vars, v)
+			for v, ref := range rec.vars {
+				if ref.parentDepth >= 0 {
+					externalVars = append(externalVars,
+						printedVarUse{name: v, parentDepth: ref.parentDepth, resolved: ref.resolved})
+				} else {
+					vars = append(vars, v)
+				}
+			}
+			if mutating {
+				hosts = append(hosts, rec.possibleHosts...)
+				for v, ref := range rec.possibleVars {
+					if ref.parentDepth >= 0 {
+						externalVars = append(externalVars,
+							printedVarUse{name: v, parentDepth: ref.parentDepth, resolved: ref.resolved})
+					} else {
+						vars = append(vars, v)
+					}
+				}
 			}
 		}
 	}
-	return hosts, vars
+	return hosts, vars, externalVars
 }
 
 // consumedRequestInputs reads one HTTP client's argument list for the
