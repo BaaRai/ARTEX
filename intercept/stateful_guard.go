@@ -1450,7 +1450,7 @@ func shellUseSummary(segments []hostTextSegment, uses []shellVarUse, dropped []b
 // a mutating HTTP request. Method/body CLI flags are only applied to HTTP client
 // programs; script interpreters are checked for mutating HTTP API calls and
 // embedded HTTP client invocations inside script payload arguments only.
-func commandMatchesMutatingHTTP(prog string, rest []callWord, shallow string, stmt *syntax.Stmt, depth int) bool {
+func commandMatchesMutatingHTTP(prog string, rest []callWord, shallow string, stmt *syntax.Stmt, depth int, budget *runnerExpansionBudget) bool {
 	p := strings.ToLower(strings.TrimSpace(prog))
 	if p == "" {
 		return textMatchesMutatingHTTP(shallow)
@@ -1506,7 +1506,7 @@ func commandMatchesMutatingHTTP(prog string, rest []callWord, shallow string, st
 	}
 	if isScriptInterpreter(p) {
 		for _, payload := range extractScriptPayloads(p, rest, stmt) {
-			if scriptPayloadMatchesMutatingHTTP(p, payload, depth) {
+			if scriptPayloadMatchesMutatingHTTP(p, payload, depth, budget) {
 				return true
 			}
 		}
@@ -1521,21 +1521,27 @@ func commandMatchesMutatingHTTP(prog string, rest []callWord, shallow string, st
 			shallow = renderStmtSubst(stmt, substPlaceholder)
 		}
 	}
-	return mutatingThroughExecWrapper(shallow)
+	return mutatingThroughExecWrapper(shallow, budget)
 }
 
 // readingMutatesHTTP reports whether one reading of a statement behind a wrapper
 // sends a mutating request, itself or through adb shell, sh -c or eval.
-func readingMutatesHTTP(r wrappedCommand, shallow string, stmt *syntax.Stmt, depth int) bool {
+func readingMutatesHTTP(r wrappedCommand, shallow string, stmt *syntax.Stmt, depth int, budget *runnerExpansionBudget) bool {
 	if r.prog == "adb" {
 		isShell, remote := adbShellRemoteWords(r.rest)
 		if !isShell {
 			return false
 		}
-		_, mutating, _ := adbShellHTTPAction(remote, depth+1)
+		_, mutating, _ := adbShellHTTPAction(remote, depth+1, budget)
 		return mutating
 	}
-	payload, ok := extractShellDashCPayload(r.prog, r.rest)
+	payload, payloadIdx, ok := extractShellDashCParts(r.prog, r.rest)
+	if ok && r.runnerShell {
+		// Only the effective runner payload counts, with the shell
+		// arguments it references: an overridden command option in
+		// the original words is not part of this reading.
+		payload = shellPayloadWithArgs(payload, r.rest[payloadIdx+1:])
+	}
 	if !ok {
 		payload, ok = extractEvalPayload(r.prog, r.rest)
 	}
@@ -1543,21 +1549,27 @@ func readingMutatesHTTP(r wrappedCommand, shallow string, stmt *syntax.Stmt, dep
 		payloadDepth := depth + 1
 		if r.runnerShell {
 			payloadDepth = depth
+			if !budget.spend() {
+				// The expansion budget is spent, so the payload
+				// is read conservatively as text instead of
+				// being reparsed again.
+				return textMatchesMutatingHTTP(payload)
+			}
 		}
-		if _, mutating, _, parsed, _, _ := classifyShellCommand(payload, payloadDepth); parsed {
+		if _, mutating, _, parsed, _, _ := classifyShellCommandWithBudget(payload, payloadDepth, budget); parsed {
 			return mutating
 		}
 		return textMatchesMutatingHTTP(payload)
 	}
-	return commandMatchesMutatingHTTP(r.prog, r.rest, shallow, stmt, depth)
+	return commandMatchesMutatingHTTP(r.prog, r.rest, shallow, stmt, depth, budget)
 }
 
 // clientMutatesHTTP reports whether words, a command line found in a script,
 // may run an HTTP client that sends a mutating request.
-func clientMutatesHTTP(words []callWord, text string, depth int) bool {
+func clientMutatesHTTP(words []callWord, text string, depth int, budget *runnerExpansionBudget) bool {
 	readings, incomplete := unwrapReadings(words)
 	return incomplete || slices.ContainsFunc(readings, func(r wrappedCommand) bool {
-		return httpClientProgs[strings.ToLower(r.prog)] && commandMatchesMutatingHTTP(r.prog, r.rest, text, nil, depth)
+		return httpClientProgs[strings.ToLower(r.prog)] && commandMatchesMutatingHTTP(r.prog, r.rest, text, nil, depth, budget)
 	})
 }
 
@@ -1783,7 +1795,7 @@ func isCommandWrapperName(prog string) bool {
 	return ok
 }
 
-func scriptPayloadMatchesMutatingHTTP(prog, payload string, depth int) bool {
+func scriptPayloadMatchesMutatingHTTP(prog, payload string, depth int, budget *runnerExpansionBudget) bool {
 	if mutatingScriptCallRe.MatchString(payload) || oneLinerNamesMutatingCall(payload) || scriptPositionalMethodMutating(payload) || curlShortBodyRe.MatchString(payload) || configFileTextMutating(payload) {
 		return true
 	}
@@ -1791,7 +1803,7 @@ func scriptPayloadMatchesMutatingHTTP(prog, payload string, depth int) bool {
 		return false
 	}
 	if prog == "pwsh" || prog == "powershell" {
-		if _, subMut, _, subOK, _, _ := classifyShellCommand(payload, depth+1); subOK && subMut {
+		if _, subMut, _, subOK, _, _ := classifyShellCommandWithBudget(payload, depth+1, budget); subOK && subMut {
 			return true
 		}
 	}
@@ -1801,7 +1813,7 @@ func scriptPayloadMatchesMutatingHTTP(prog, payload string, depth int) bool {
 		if lit == "" {
 			continue
 		}
-		if _, subMut, _, subOK, _, _ := classifyShellCommand(lit, depth+1); subOK {
+		if _, subMut, _, subOK, _, _ := classifyShellCommandWithBudget(lit, depth+1, budget); subOK {
 			if subMut {
 				return true
 			}
@@ -1814,7 +1826,7 @@ func scriptPayloadMatchesMutatingHTTP(prog, payload string, depth int) bool {
 			for i, f := range fields {
 				words[i] = callWord{Value: f, Literal: true, AssignLike: hasAssignPrefix(f)}
 			}
-			if clientMutatesHTTP(words, lit, depth+1) {
+			if clientMutatesHTTP(words, lit, depth+1, budget) {
 				return true
 			}
 		}
@@ -1847,7 +1859,7 @@ func scriptPayloadMatchesMutatingHTTP(prog, payload string, depth int) bool {
 		if len(group) < 2 {
 			continue
 		}
-		if clientMutatesHTTP(group, strings.Join(rawParts, " "), depth+1) {
+		if clientMutatesHTTP(group, strings.Join(rawParts, " "), depth+1, budget) {
 			return true
 		}
 	}
@@ -1923,6 +1935,33 @@ type wrappedCommand struct {
 	// command it runs, where the synthetic sh spent the last level
 	// and the payload was left unclassified.
 	runnerShell bool
+}
+
+// maxRunnerExpansions bounds how many runner command lines one
+// classification expands. A runner payload spends no shell nesting
+// depth, so without a separate bound a long watch chain reparses the
+// remaining command at every level and the work grows quadratically
+// in its length. Once the budget is spent the payload is read as
+// text, which keeps mutation detection conservative.
+const maxRunnerExpansions = 8
+
+type runnerExpansionBudget struct {
+	left int
+}
+
+func newRunnerExpansionBudget() *runnerExpansionBudget {
+	return &runnerExpansionBudget{left: maxRunnerExpansions}
+}
+
+func (b *runnerExpansionBudget) spend() bool {
+	if b == nil {
+		return true
+	}
+	if b.left <= 0 {
+		return false
+	}
+	b.left--
+	return true
 }
 
 // unwrapReadings returns every command the words may run. There is more than one
@@ -2029,9 +2068,18 @@ func unwrapWrapperWords(words []callWord) (cmd wrappedCommand, others [][]callWo
 func runnerCommandReadings(prog string, rest []callWord) (next [][]callWord, truncated, ok bool) {
 	switch prog {
 	case "su", "runuser", "script":
-		if payload, shellArgs, found, hasUser, blocked := runnerCommandPayload(prog, rest); found {
-			return [][]callWord{shellCommandWords(payload, shellArgs...)}, false, true
-		} else if prog == "runuser" && hasUser && !blocked {
+		payload, shellArgs, direct, found, hasUser, blocked := runnerCommandPayload(prog, rest)
+		if found {
+			next = [][]callWord{shellCommandWords(payload, shellArgs...)}
+			if len(direct) > 0 {
+				next = append(next, direct)
+			}
+			return next, false, true
+		}
+		if len(direct) > 0 {
+			return [][]callWord{direct}, false, true
+		}
+		if prog == "runuser" && hasUser && !blocked {
 			candidates, more := stripOneWrapperCandidates(prog, rest)
 			candidates = slices.DeleteFunc(candidates, func(c []callWord) bool { return len(c) == 0 })
 			if len(candidates) > 0 {
@@ -2087,26 +2135,42 @@ func shellCommandWords(payload string, args ...callWord) []callWord {
 // is its typescript file, not a shell argument. A -- ends the runner
 // options: runuser then runs the rest directly and script reads it as
 // the typescript, while su still passes the words after the user name
-// to the shell, where a leading -c is the shell command. hasUser
-// reports a runuser user option, which is what lets runuser run a
-// command directly instead. blocked reports a command option whose
-// effective payload is built at run time or missing, so the caller
-// does not fall back to reading the invocation as a direct command.
-func runnerCommandPayload(prog string, args []callWord) (payload string, shellArgs []callWord, found, hasUser, blocked bool) {
+// to the shell, where a leading -c is the shell command, alone or in
+// a flag bundle such as -lc. hasUser reports a runuser user option,
+// which is what lets runuser run a command directly instead. direct
+// is that direct reading when a command word follows the user option
+// and a command option follows the command word: with non-permuting
+// option parsing (POSIXLY_CORRECT) runuser stops at the command word
+// and the later -c belongs to the command, while the default
+// permuting parse takes it as the runner command, so both readings
+// are returned and neither is assumed. blocked reports a command
+// option whose effective payload is built at run time or missing, so
+// the caller does not fall back to reading the invocation as a
+// direct command beyond the direct reading above.
+func runnerCommandPayload(prog string, args []callWord) (payload string, shellArgs, direct []callWord, found, hasUser, blocked bool) {
 	spec := wrapperSpecs[prog]
 	var positionals []callWord
 	commandSeen := false
+	firstDirect := -1
+	i := 0
 	setPayload := func(word *callWord) {
 		commandSeen = true
+		if firstDirect >= 0 && direct == nil {
+			direct = args[firstDirect:]
+		}
 		if word != nil && word.Literal {
 			payload, found, blocked = word.Value, true, false
+			payload, i = joinQuotedPayloadFragments(payload, args, i)
 		} else {
 			payload, found, blocked = "", false, true
 		}
 	}
 scan:
-	for i := 0; i < len(args); i++ {
+	for ; i < len(args); i++ {
 		if !args[i].Literal {
+			if prog == "runuser" && hasUser && firstDirect < 0 {
+				firstDirect = i
+			}
 			positionals = append(positionals, args[i])
 			continue
 		}
@@ -2160,23 +2224,30 @@ scan:
 				}
 			}
 		default:
+			if prog == "runuser" && hasUser && firstDirect < 0 {
+				firstDirect = i
+			}
 			positionals = append(positionals, args[i])
 		}
 	}
 	if prog == "su" && !commandSeen && len(positionals) >= 2 &&
-		positionals[1].Literal && positionals[1].Value == "-c" {
+		positionals[1].Literal && shellFlagBundleHasC(positionals[1].Value) {
 		// The -c reached the shell itself, past a --: su -- root -c
-		// command. The words after the payload are its arguments.
-		if len(positionals) >= 3 {
-			setPayload(&positionals[2])
-			shellArgs = positionals[3:]
+		// command, or in a bundle such as su -- root -lc command.
+		// The words after the payload are its arguments.
+		commandSeen = true
+		if len(positionals) >= 3 && positionals[2].Literal {
+			payload, found, blocked = positionals[2].Value, true, false
+			var consumed int
+			payload, consumed = joinQuotedPayloadFragments(payload, positionals, 2)
+			shellArgs = positionals[consumed+1:]
 		} else {
-			setPayload(nil)
+			payload, found, blocked = "", false, true
 		}
-		return payload, shellArgs, found, hasUser, blocked
+		return payload, shellArgs, nil, found, hasUser, blocked
 	}
 	if !found {
-		return "", nil, false, hasUser, blocked
+		return "", nil, direct, false, hasUser, blocked
 	}
 	switch prog {
 	case "runuser":
@@ -2190,7 +2261,37 @@ scan:
 			shellArgs = positionals[1:]
 		}
 	}
-	return payload, shellArgs, true, hasUser, false
+	return payload, shellArgs, direct, true, hasUser, false
+}
+
+// shellFlagBundleHasC reports whether a shell flag word carries -c,
+// alone or in a short-option bundle such as -lc, the rule
+// extractShellDashCParts applies to a shell the source wrote.
+func shellFlagBundleHasC(tok string) bool {
+	return strings.HasPrefix(tok, "-") && !strings.HasPrefix(tok, "--") &&
+		strings.ContainsRune(tok[1:], 'c')
+}
+
+// joinQuotedPayloadFragments rejoins a quoted command line that the
+// word splitter spread over several words, as a find -exec child
+// arrives: the payload word at args[i] opens a quote that only a
+// later word closes, and the words between are part of the payload,
+// not runner options or positional arguments. It returns the joined
+// payload and the index of its last fragment. A payload that does not
+// start with a quote is already one word and is returned unchanged,
+// so a command line with an unmatched quote inside it keeps the
+// shell arguments that follow it.
+func joinQuotedPayloadFragments(payload string, args []callWord, i int) (string, int) {
+	trimmed := strings.TrimSpace(payload)
+	if !strings.HasPrefix(trimmed, "'") && !strings.HasPrefix(trimmed, `"`) &&
+		!strings.HasPrefix(trimmed, "$'") && !strings.HasPrefix(trimmed, `$"`) {
+		return payload, i
+	}
+	for openQuote(payload) != 0 && i+1 < len(args) {
+		i++
+		payload += " " + args[i].Value
+	}
+	return payload, i
 }
 
 // sgCommandPayload finds the command line of an sg invocation: sg [-] group
@@ -2210,11 +2311,13 @@ func sgCommandPayload(args []callWord) (string, bool) {
 	}
 	if tok := args[i].Value; tok == "-c" {
 		if i+1 < len(args) && args[i+1].Literal {
-			return args[i+1].Value, true
+			payload, _ := joinQuotedPayloadFragments(args[i+1].Value, args, i+1)
+			return payload, true
 		}
 		return "", false
 	} else if strings.HasPrefix(tok, "-c") {
-		return tok[2:], true
+		payload, _ := joinQuotedPayloadFragments(tok[2:], args, i)
+		return payload, true
 	}
 	payload, opaque := evalPayload(args[i:])
 	if opaque && len(args[i:]) == 1 {
@@ -2650,7 +2753,7 @@ func joinRemoteWords(words []callWord) string {
 // host comes from a variable and no host is collected here. A local-only
 // HTTPie request (--offline, xh --curl/--curl-long) sends nothing, so it contributes
 // neither a host nor a mutation.
-func adbShellHTTPAction(remoteWords []callWord, depth int) (hosts []string, mutating bool, httpClient bool) {
+func adbShellHTTPAction(remoteWords []callWord, depth int, budget *runnerExpansionBudget) (hosts []string, mutating bool, httpClient bool) {
 	if len(remoteWords) == 0 || depth > 3 {
 		return nil, false, false
 	}
@@ -2693,7 +2796,7 @@ func adbShellHTTPAction(remoteWords []callWord, depth int) (hosts []string, muta
 		for _, r := range readings {
 			prog, rest := r.prog, r.rest
 			if payload, ok := extractShellDashCPayload(prog, rest); ok {
-				subHosts, subMut, subClient := adbShellHTTPAction([]callWord{{Value: payload, Literal: true}}, depth+1)
+				subHosts, subMut, subClient := adbShellHTTPAction([]callWord{{Value: payload, Literal: true}}, depth+1, budget)
 				outHosts = append(outHosts, subHosts...)
 				if subMut {
 					mutating = true
@@ -2704,7 +2807,7 @@ func adbShellHTTPAction(remoteWords []callWord, depth int) (hosts []string, muta
 				continue
 			}
 			if payload, ok := extractEvalPayload(prog, rest); ok {
-				subHosts, subMut, subClient := adbShellHTTPAction([]callWord{{Value: payload, Literal: true}}, depth+1)
+				subHosts, subMut, subClient := adbShellHTTPAction([]callWord{{Value: payload, Literal: true}}, depth+1, budget)
 				outHosts = append(outHosts, subHosts...)
 				if subMut {
 					mutating = true
@@ -2723,7 +2826,7 @@ func adbShellHTTPAction(remoteWords []callWord, depth int) (hosts []string, muta
 				httpClient = true
 				rendered := renderStmtShallow(stmt)
 				extractHostsFromText(rendered, func(h string) { outHosts = append(outHosts, h) })
-				if commandMatchesMutatingHTTP(prog, rest, rendered, stmt, depth) {
+				if commandMatchesMutatingHTTP(prog, rest, rendered, stmt, depth, budget) {
 					mutating = true
 				}
 			}
@@ -2792,6 +2895,10 @@ func androidRemoteReadings(words []callWord) (out []wrappedCommand, incomplete b
 // command reads variables, for a caller whose assignment feeds a nested
 // sh -c or eval payload.
 func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool, skippedNonHTTP bool, ok bool, skippedOnlyVars, otherUseVars map[string]bool) {
+	return classifyShellCommandWithBudget(cmd, depth, newRunnerExpansionBudget())
+}
+
+func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansionBudget) (hosts []string, mutating bool, skippedNonHTTP bool, ok bool, skippedOnlyVars, otherUseVars map[string]bool) {
 	if depth > 3 || strings.TrimSpace(cmd) == "" {
 		return nil, false, false, false, nil, nil
 	}
@@ -3143,7 +3250,7 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 		// some were left out, the statement counts as a mutation of every host
 		// it names.
 		if shallow := renderStmtShallow(stmt); incomplete || slices.ContainsFunc(readings[1:], func(r wrappedCommand) bool {
-			return readingMutatesHTTP(r, shallow, stmt, depth)
+			return readingMutatesHTTP(r, shallow, stmt, depth, budget)
 		}) {
 			mutating = true
 			addSegment(shallow, "")
@@ -3154,7 +3261,7 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 			skippedNonHTTP = true
 			httpClient := false
 			if isShell, remote := adbShellRemoteWords(rest); isShell {
-				subHosts, subMut, subClient := adbShellHTTPAction(remote, depth+1)
+				subHosts, subMut, subClient := adbShellHTTPAction(remote, depth+1, budget)
 				extraHosts = append(extraHosts, subHosts...)
 				if subMut {
 					mutating = true
@@ -3179,10 +3286,27 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 			// spends no nesting depth. A shell the source wrote
 			// spends one level, as before.
 			payloadDepth := depth + 1
+			expand := true
 			if readings[0].runnerShell {
 				payloadDepth = depth
+				expand = budget.spend()
 			}
-			subHosts, subMut, subSkipped, subOK, subSkippedOnly, subOther := classifyShellCommand(payload, payloadDepth)
+			var subHosts []string
+			var subMut, subSkipped, subOK bool
+			var subSkippedOnly, subOther map[string]bool
+			if expand {
+				subHosts, subMut, subSkipped, subOK, subSkippedOnly, subOther = classifyShellCommandWithBudget(payload, payloadDepth, budget)
+			}
+			if !subOK && textMatchesMutatingHTTP(shellPayloadWithArgs(payload, rest[payloadIdx+1:])) {
+				// The payload was not fully classified: the
+				// nesting depth or the runner expansion
+				// budget ran out, or it did not parse. That
+				// is not a read-only verdict, so the payload
+				// text is read conservatively. A payload
+				// that was fully classified keeps its
+				// verdict, so a printed request stays a read.
+				mutating = true
+			}
 			if subOK {
 				if subMut {
 					mutating = true
@@ -3246,7 +3370,7 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 		}
 
 		if payload, hasPayload := extractEvalPayload(prog, rest); hasPayload {
-			subHosts, subMut, subSkipped, subOK, subSkippedOnly, subOther := classifyShellCommand(payload, depth+1)
+			subHosts, subMut, subSkipped, subOK, subSkippedOnly, subOther := classifyShellCommandWithBudget(payload, depth+1, budget)
 			if subOK {
 				if subMut {
 					mutating = true
@@ -3284,7 +3408,7 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 		// Bash call; that assignment is filtered by its uses below.
 		if (strings.EqualFold(prog, "sqlmap") || strings.EqualFold(prog, "sqlmap.py")) &&
 			sqlmapDirectMode(rest) &&
-			!commandMatchesMutatingHTTP(prog, rest, shallow, stmt, depth) {
+			!commandMatchesMutatingHTTP(prog, rest, shallow, stmt, depth, budget) {
 			skippedNonHTTP = true
 			addUses(refs, true, -1)
 			return true
@@ -3308,7 +3432,7 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 			addSegment(shallow, "")
 			addUses(refs, false, -1)
 		}
-		if commandMatchesMutatingHTTP(prog, rest, shallow, stmt, depth) {
+		if commandMatchesMutatingHTTP(prog, rest, shallow, stmt, depth, budget) {
 			mutating = true
 		}
 		return true
@@ -3924,8 +4048,9 @@ func classifyHTTPActionOther(toolName string, input json.RawMessage, renderedTex
 		return hosts, isMutatingHTTPMethod(in.Method)
 	}
 
+	budget := newRunnerExpansionBudget()
 	if cmd, isShell := extractShellCommandText(toolName, input, renderedText); isShell {
-		astHosts, astMut, skippedNonHTTP, parsed, _, _ := classifyShellCommand(cmd, 0)
+		astHosts, astMut, skippedNonHTTP, parsed, _, _ := classifyShellCommandWithBudget(cmd, 0, budget)
 		// A raw request line or a method override header mutates whatever
 		// program carries it, including one the walk does not read as an HTTP
 		// client (openssl s_client, nc, a here-string), so the command text is
@@ -3961,7 +4086,7 @@ func classifyHTTPActionOther(toolName string, input json.RawMessage, renderedTex
 		// The JSON text escapes the quotes that the patterns for scripts need, so
 		// the code is read decoded, as the script of python3 -c is.
 		code := declaredFields(innerInput).Code
-		return hosts, scriptPayloadMatchesMutatingHTTP("python", code, 0) ||
+		return hosts, scriptPayloadMatchesMutatingHTTP("python", code, 0, budget) ||
 			mutatingRawRequestLineRe.MatchString(code) || mutatingMethodOverrideRe.MatchString(code)
 	}
 	if renderedText != "" {
@@ -3971,7 +4096,7 @@ func classifyHTTPActionOther(toolName string, input json.RawMessage, renderedTex
 	if text == "" && len(input) > 0 {
 		text = string(input)
 	}
-	mutating = textMatchesMutatingHTTP(text) || mutatingThroughExecWrapper(text)
+	mutating = textMatchesMutatingHTTP(text) || mutatingThroughExecWrapper(text, budget)
 	return hosts, mutating
 }
 

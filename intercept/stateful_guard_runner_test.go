@@ -3,6 +3,7 @@ package intercept
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -73,6 +74,19 @@ func TestClassifyHTTPActionRunnerCommandText(t *testing.T) {
 		{"script repeated command last wins mutating", `script -c 'curl https://api.example.test/x' -c 'curl -X POST https://api.example.test/x' /dev/null`, true},
 		{"su shell option value then a command", `su -s -c -c 'curl -X POST https://api.example.test/x' nobody`, true},
 		{"su separator before the user", `su -- root -c 'curl -X POST https://api.example.test/x'`, true},
+		{"su repeated command as a find child last wins read-only", `find . -exec su root -c 'curl -X POST https://api.example.test/x' -c 'curl https://api.example.test/x' \;`, false},
+		{"script repeated command as a find child last wins read-only", `find . -exec script -c 'curl -X POST https://api.example.test/x' -c 'curl https://api.example.test/x' /dev/null \;`, false},
+		{"script repeated command as a find child last wins mutating", `find . -exec script -c 'curl https://api.example.test/x' -c 'curl -X POST https://api.example.test/x' /dev/null \;`, true},
+		{"shell payload past the nesting depth as a find child", `find . -exec sh -c 'sh -c "sh -c \"sh -c \\\"curl -X POST https://api.example.test/x\\\"\""' \;`, true},
+		{"printed shell payload as a find child", `find . -exec sh -c 'echo curl -X POST https://api.example.test/x' \;`, false},
+		{"ANSI-C shell payload as a find child", `find . -exec sh -c $'curl -X POST https://api.example.test/x' \;`, true},
+		{"printed ANSI-C shell payload as a find child", `find . -exec sh -c $'echo curl -X POST https://api.example.test/x' \;`, false},
+		{"runuser direct command under non-permuting parsing", `POSIXLY_CORRECT=1 runuser -u nobody curl -X POST https://api.example.test/x -c /tmp/cookies`, true},
+		{"runuser read-only direct command under non-permuting parsing", `POSIXLY_CORRECT=1 runuser -u nobody curl https://api.example.test/x -c /tmp/cookies`, false},
+		{"su separator before a login command bundle", `su -- root -lc 'curl -X POST https://api.example.test/x'`, true},
+		{"su separator before a read-only login command bundle", `su -- root -lc 'curl https://api.example.test/x'`, false},
+		{"su separator login bundle as a find child", `find . -exec su -- root -lc 'curl -X POST https://api.example.test/x' \;`, true},
+		{"ANSI-C escaped spaces shell payload as a find child", `find . -exec sh -c $'curl\x20-X\x20POST\x20https://api.example.test/x' \;`, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -84,6 +98,27 @@ func TestClassifyHTTPActionRunnerCommandText(t *testing.T) {
 				t.Fatalf("hosts = %v, want api.example.test for %q", hosts, tc.command)
 			}
 		})
+	}
+}
+
+// Nested runners expand at the same shell nesting depth, so their work is
+// bounded separately: a long watch chain still classifies by its effective
+// command, through the conservative text fallback once the budget is spent.
+func TestClassifyHTTPActionNestedWatchExpansionBounded(t *testing.T) {
+	for _, tc := range []struct {
+		command string
+		want    bool
+	}{
+		{strings.Repeat("watch ", 800) + `curl -X POST https://api.example.test/x`, true},
+		{strings.Repeat("watch ", 800) + `curl https://api.example.test/x`, false},
+	} {
+		hosts, mutating := ClassifyHTTPAction("Bash", json.RawMessage(`{}`), tc.command, "")
+		if mutating != tc.want {
+			t.Fatalf("mutating = %v, want %v for nested watch chain", mutating, tc.want)
+		}
+		if tc.want && !slices.Contains(hosts, "api.example.test") {
+			t.Fatalf("hosts = %v, want api.example.test for nested watch chain", hosts)
+		}
 	}
 }
 

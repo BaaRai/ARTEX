@@ -109,7 +109,7 @@ func parallelNextOperand(opt string) parallelOperand {
 // segment whose own program is find or parallel is examined, and only the child
 // command is tested, so a quoted pattern that merely mentions the wrapper, and a
 // read-only child, both stay reads.
-func mutatingThroughExecWrapper(cmd string) bool {
+func mutatingThroughExecWrapper(cmd string, budget *runnerExpansionBudget) bool {
 	for _, seg := range shellSegments(cmd) {
 		words := wrapperWords(seg)
 		if len(words) == 0 {
@@ -127,7 +127,9 @@ func mutatingThroughExecWrapper(cmd string) bool {
 			case "parallel":
 				children = parallelChildren(r.rest)
 			}
-			if slices.ContainsFunc(children, childMutatesHTTP) {
+			if slices.ContainsFunc(children, func(child []callWord) bool {
+				return childMutatesHTTP(child, budget)
+			}) {
 				return true
 			}
 		}
@@ -410,7 +412,7 @@ func dropSubstPlaceholders(words []callWord) []callWord {
 // request. Only a known HTTP client or script interpreter is interpreted, so
 // `-exec echo curl -d …` stays a read: the words are arguments to echo, not a
 // request.
-func childMutatesHTTP(words []callWord) bool {
+func childMutatesHTTP(words []callWord, budget *runnerExpansionBudget) bool {
 	readings, incomplete := unwrapReadings(words)
 	if incomplete {
 		return true
@@ -427,22 +429,25 @@ func childMutatesHTTP(words []callWord) bool {
 	}
 	readings, incomplete = unwrapReadings(words)
 	return incomplete || slices.ContainsFunc(readings, func(r wrappedCommand) bool {
-		return childProgramMutatesHTTP(r.prog, r.rest, words)
+		return childProgramMutatesHTTP(r, words, budget)
 	})
 }
 
 // childProgramMutatesHTTP is childMutatesHTTP for one reading of words, in which
-// prog is the program and rest is what follows it in that reading. The two
+// the reading program is what runs and its rest is what follows it. The two
 // differ when a runner supplied the command as text: the reading is the
-// sh -c line it runs, which the original words never spell out.
-func childProgramMutatesHTTP(prog string, rest, words []callWord) bool {
+// sh -c line it runs, which the original words never spell out, and only
+// that effective payload is classified, so a command option the runner
+// overrode with a later one is not read as well.
+func childProgramMutatesHTTP(r wrappedCommand, words []callWord, budget *runnerExpansionBudget) bool {
+	prog, rest := r.prog, r.rest
 	p := strings.ToLower(wrapperProgramBase(prog))
 	if isScriptInterpreter(p) {
 		// An interpreter child is read like one on the direct path: only its
 		// inline payload can issue a request, so the interpreter's own flags
 		// (-d for debug, -u for unbuffered) are never read as curl's.
 		for _, payload := range interpreterPayloads(p, words) {
-			if scriptPayloadMatchesMutatingHTTP(p, payload, 0) {
+			if scriptPayloadMatchesMutatingHTTP(p, payload, 0, budget) {
 				return true
 			}
 		}
@@ -450,12 +455,22 @@ func childProgramMutatesHTTP(prog string, rest, words []callWord) bool {
 	}
 	if isShellWrapper(p) || p == "sh" || p == "bash" || p == "dash" || p == "zsh" || p == "ksh" {
 		// A shell child runs its -c payload: classify that, not the shell text.
-		payloads := interpreterPayloads(p, words)
-		if payload, ok := extractShellDashCPayload(p, rest); ok {
-			payloads = append(payloads, payload)
+		var payloads []string
+		if r.runnerShell {
+			if payload, payloadIdx, ok := extractShellDashCParts(p, rest); ok {
+				payloads = []string{shellPayloadWithArgs(payload, rest[payloadIdx+1:])}
+			}
+			if !budget.spend() {
+				return slices.ContainsFunc(payloads, textMatchesMutatingHTTP)
+			}
+		} else {
+			payloads = interpreterPayloads(p, words)
+			if payload, ok := extractShellDashCPayload(p, rest); ok {
+				payloads = append(payloads, payload)
+			}
 		}
 		for _, payload := range payloads {
-			if _, mut, _, ok, _, _ := classifyShellCommand(payload, 1); ok {
+			if _, mut, _, ok, _, _ := classifyShellCommandWithBudget(payload, 1, budget); ok {
 				if mut {
 					return true
 				}
@@ -472,7 +487,7 @@ func childProgramMutatesHTTP(prog string, rest, words []callWord) bool {
 				// the runner runs, so a quoted POST still
 				// counts and a quoted echo still does not.
 				if inner, quoted := unquotedCommandText(payload); quoted {
-					if _, mut, _, ok, _, _ := classifyShellCommand(inner, 1); ok {
+					if _, mut, _, ok, _, _ := classifyShellCommandWithBudget(inner, 1, budget); ok {
 						if mut {
 							return true
 						}
@@ -496,7 +511,7 @@ func childProgramMutatesHTTP(prog string, rest, words []callWord) bool {
 		text = append(text, w.Value)
 	}
 	child := strings.Join(text, " ")
-	if _, mut, _, ok, _, _ := classifyShellCommand(child, 1); ok {
+	if _, mut, _, ok, _, _ := classifyShellCommandWithBudget(child, 1, budget); ok {
 		return mut
 	}
 	return textMatchesMutatingHTTP(child)
@@ -505,12 +520,18 @@ func childProgramMutatesHTTP(prog string, rest, words []callWord) bool {
 // unquotedCommandText returns a payload that starts with a quoted word
 // read as a command line: the quoted text, then whatever follows it,
 // which is how a referenced positional argument arrives after the
-// closing quote. It is false when the payload does not start with a
-// closed quoted word.
+// closing quote. A leading ANSI-C word is decoded the same way, so
+// $'curl -X POST ...' reads as the command line it spells and
+// $'echo curl -X POST ...' as the printed text it is. It is false
+// when the payload does not start with a closed quoted word.
 func unquotedCommandText(payload string) (string, bool) {
 	trimmed := strings.TrimSpace(payload)
 	if len(trimmed) < 2 {
 		return "", false
+	}
+	if strings.HasPrefix(trimmed, "$'") || strings.HasPrefix(trimmed, `$"`) {
+		word, _, _ := shellWordAt([]callWord{{Value: trimmed}}, 0)
+		return word, true
 	}
 	quote := trimmed[0]
 	if quote != '\'' && quote != '"' {
