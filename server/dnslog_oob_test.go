@@ -483,7 +483,7 @@ func TestDNSLogOOBRecordsFactAndWakesPlannerPG(t *testing.T) {
 func TestDNSLogOOBWakesPlannerLoopUnderQuietModePG(t *testing.T) {
 	skipWithoutDSN(t)
 	_, task, e := planningLoopFixture(t)
-	task.PlanQuietMode = true
+	task.updateLifecycle(func(state *taskLifecycleState) { state.PlanQuietMode = true })
 	// Keep an open intent in flight so quietSkipEdge(task) evaluates to true.
 	if _, err := task.Store.AddNode(db.KindIntent, map[string]any{"summary": "in-flight probe"}, 1, "running", "planner", nil); err != nil {
 		t.Fatal(err)

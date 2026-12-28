@@ -109,7 +109,7 @@ func parallelNextOperand(opt string) parallelOperand {
 // segment whose own program is find or parallel is examined, and only the child
 // command is tested, so a quoted pattern that merely mentions the wrapper, and a
 // read-only child, both stay reads.
-func mutatingThroughExecWrapper(cmd string) bool {
+func mutatingThroughExecWrapper(cmd string, budget *runnerExpansionBudget) bool {
 	for _, seg := range shellSegments(cmd) {
 		words := wrapperWords(seg)
 		if len(words) == 0 {
@@ -127,7 +127,9 @@ func mutatingThroughExecWrapper(cmd string) bool {
 			case "parallel":
 				children = parallelChildren(r.rest)
 			}
-			if slices.ContainsFunc(children, childMutatesHTTP) {
+			if slices.ContainsFunc(children, func(child []callWord) bool {
+				return childMutatesHTTP(child, budget)
+			}) {
 				return true
 			}
 		}
@@ -410,7 +412,7 @@ func dropSubstPlaceholders(words []callWord) []callWord {
 // request. Only a known HTTP client or script interpreter is interpreted, so
 // `-exec echo curl -d …` stays a read: the words are arguments to echo, not a
 // request.
-func childMutatesHTTP(words []callWord) bool {
+func childMutatesHTTP(words []callWord, budget *runnerExpansionBudget) bool {
 	readings, incomplete := unwrapReadings(words)
 	if incomplete {
 		return true
@@ -427,20 +429,25 @@ func childMutatesHTTP(words []callWord) bool {
 	}
 	readings, incomplete = unwrapReadings(words)
 	return incomplete || slices.ContainsFunc(readings, func(r wrappedCommand) bool {
-		return childProgramMutatesHTTP(r.prog, words)
+		return childProgramMutatesHTTP(r, words, budget)
 	})
 }
 
 // childProgramMutatesHTTP is childMutatesHTTP for one reading of words, in which
-// prog is the program.
-func childProgramMutatesHTTP(prog string, words []callWord) bool {
+// the reading program is what runs and its rest is what follows it. The two
+// differ when a runner supplied the command as text: the reading is the
+// sh -c line it runs, which the original words never spell out, and only
+// that effective payload is classified, so a command option the runner
+// overrode with a later one is not read as well.
+func childProgramMutatesHTTP(r wrappedCommand, words []callWord, budget *runnerExpansionBudget) bool {
+	prog, rest := r.prog, r.rest
 	p := strings.ToLower(wrapperProgramBase(prog))
 	if isScriptInterpreter(p) {
 		// An interpreter child is read like one on the direct path: only its
 		// inline payload can issue a request, so the interpreter's own flags
 		// (-d for debug, -u for unbuffered) are never read as curl's.
 		for _, payload := range interpreterPayloads(p, words) {
-			if scriptPayloadMatchesMutatingHTTP(p, payload, 0) {
+			if scriptPayloadMatchesMutatingHTTP(p, payload, 0, budget) {
 				return true
 			}
 		}
@@ -448,15 +455,81 @@ func childProgramMutatesHTTP(prog string, words []callWord) bool {
 	}
 	if isShellWrapper(p) || p == "sh" || p == "bash" || p == "dash" || p == "zsh" || p == "ksh" {
 		// A shell child runs its -c payload: classify that, not the shell text.
-		for _, payload := range interpreterPayloads(p, words) {
-			if _, mut, _, ok, _, _ := classifyShellCommand(payload, 1); ok && mut {
+		// A shell the source wrote spends one nesting level, as on the
+		// direct path. The sh a runner supplied spends none: its
+		// payload is part of the runner statement, so it enters at
+		// depth 0 there and here alike, bounded by the runner
+		// nesting budget instead.
+		var payloads []string
+		payloadDepth := 1
+		if r.runnerShell {
+			payloadDepth = 0
+			if payload, payloadIdx, ok := extractShellDashCParts(p, rest); ok {
+				payloads = []string{shellPayloadWithArgs(payload, rest[payloadIdx+1:])}
+			}
+			done, entered := budget.enter()
+			if !entered {
+				// The runner nesting bound is reached, so the
+				// payload stays unclassified. That is not a
+				// read-only verdict: a text pattern miss
+				// would miss an HTTPie body item, so the
+				// child counts as a possible mutation.
 				return true
 			}
-			if textMatchesMutatingHTTP(payload) {
-				return true
+			defer done()
+		} else {
+			payloads = interpreterPayloads(p, words)
+			if payload, ok := extractShellDashCPayload(p, rest); ok {
+				payloads = append(payloads, payload)
 			}
 		}
-		return false
+		// The payloads are readings of one child command, and one
+		// reading can be a fragment of a quoted payload that does
+		// not parse on its own. A reading that classified keeps
+		// its verdict over such a fragment. When no reading
+		// classified, a nonempty payload is not a read-only
+		// verdict: it did not parse, or the nesting depth ran
+		// out, and the text patterns miss an implicit HTTPie
+		// body item.
+		classified, unclassified := false, false
+		for _, payload := range payloads {
+			if _, mut, _, ok, incomplete, _, _ := classifyShellCommandWithBudget(payload, payloadDepth, budget); ok {
+				if mut || incomplete {
+					return true
+				}
+				// The parse is the verdict: a payload that
+				// only prints a request, echo curl -X POST
+				// and the like, sends nothing, and the text
+				// patterns must not override it. The one
+				// shape the parse cannot read is a payload
+				// that is a single quoted word, which is
+				// how a quoted command arrives here after
+				// the word splitter: 'curl -X POST ...'
+				// parses as one command name with spaces.
+				// Read the quoted text as the command line
+				// the runner runs, so a quoted POST still
+				// counts and a quoted echo still does not.
+				if inner, quoted := unquotedCommandText(payload); quoted {
+					if _, mut, _, ok, incomplete, _, _ := classifyShellCommandWithBudget(inner, payloadDepth, budget); ok {
+						if mut || incomplete {
+							return true
+						}
+						classified = true
+					} else if strings.TrimSpace(inner) != "" {
+						unclassified = true
+					} else {
+						classified = true
+					}
+				} else {
+					classified = true
+				}
+				continue
+			}
+			if strings.TrimSpace(payload) != "" {
+				unclassified = true
+			}
+		}
+		return unclassified && !classified
 	}
 	if !httpClientProgs[p] && p != "post" && p != "put" && p != "delete" {
 		return false
@@ -466,10 +539,48 @@ func childProgramMutatesHTTP(prog string, words []callWord) bool {
 		text = append(text, w.Value)
 	}
 	child := strings.Join(text, " ")
-	if _, mut, _, ok, _, _ := classifyShellCommand(child, 1); ok {
-		return mut
+	if _, mut, _, ok, incomplete, _, _ := classifyShellCommandWithBudget(child, 1, budget); ok {
+		return mut || incomplete
 	}
 	return textMatchesMutatingHTTP(child)
+}
+
+// unquotedCommandText returns a payload that starts with a quoted word
+// read as a command line: the quoted text, then whatever follows it,
+// which is how a referenced positional argument arrives after the
+// closing quote. A leading ANSI-C word is decoded the same way, so
+// $'curl -X POST ...' reads as the command line it spells and
+// $'echo curl -X POST ...' as the printed text it is. It is false
+// when the payload does not start with a closed quoted word.
+func unquotedCommandText(payload string) (string, bool) {
+	trimmed := strings.TrimSpace(payload)
+	if len(trimmed) < 2 {
+		return "", false
+	}
+	if strings.HasPrefix(trimmed, "$'") || strings.HasPrefix(trimmed, `$"`) {
+		word, _, _ := shellWordAt([]callWord{{Value: trimmed}}, 0)
+		return word, true
+	}
+	quote := trimmed[0]
+	if quote != '\'' && quote != '"' {
+		return "", false
+	}
+	for i := 1; i < len(trimmed); i++ {
+		if trimmed[i] != quote {
+			continue
+		}
+		if quote == '"' {
+			esc := 0
+			for k := i - 1; k >= 0 && trimmed[k] == '\\'; k-- {
+				esc++
+			}
+			if esc%2 == 1 {
+				continue
+			}
+		}
+		return trimmed[1:i] + trimmed[i+1:], true
+	}
+	return "", false
 }
 
 // interpreterPayloads returns the inline program text an interpreter child
@@ -508,10 +619,28 @@ func interpreterPayloads(prog string, words []callWord) []string {
 		case flag == 'e' && strings.HasPrefix(v, "--eval="):
 			return []string{inlinePayload(prog, strings.TrimPrefix(v, "--eval="), words[i+1:])}
 		case strings.HasPrefix(v, "-"+string(flag)) && len(v) > 2:
+			if isShellWrapper(prog) && shellOptionLetters(v[2:]) {
+				// For a shell, option letters after c are options,
+				// not the payload: sh -ce runs the next word. A
+				// glued payload, as a find child arrives in
+				// bash -c'curl ...', is not option letters and
+				// stays attached below.
+				return []string{inlinePayload(prog, "", words[i+1:])}
+			}
 			return []string{inlinePayload(prog, v[2:], words[i+1:])}
 		}
 	}
 	return nil
+}
+
+// shellOptionLetters reports whether text is only shell short-option
+// letters, the bundle a shell reads after -c in sh -ce. The letters
+// that take a value of their own, o and O, are left out: a bundle
+// carrying one is not read as plain options here.
+func shellOptionLetters(text string) bool {
+	return text != "" && strings.IndexFunc(text, func(r rune) bool {
+		return !strings.ContainsRune("abcefhilmnprstuvxBCEHPT", r)
+	}) < 0
 }
 
 // interpreterPayloadFlag returns the flag that carries inline program text for
@@ -556,30 +685,59 @@ func inlinePayload(prog, attached string, args []callWord) string {
 		text, rest = args[0].Value, args[1:]
 	}
 	// The word splitter that feeds this does not join quoted text, so a program
-	// that opens a quote keeps taking words until the quote closes.
-	for len(rest) > 0 && openQuote(text) != 0 {
-		text += " " + rest[0].Value
-		rest = rest[1:]
+	// that opens a quote keeps taking words until the quote closes. The
+	// quote state is tracked as words arrive and the program is built
+	// once, so a long unclosed quote stays linear.
+	var quotes quoteScanner
+	quotes.scan(text)
+	if quotes.open != 0 && len(rest) > 0 {
+		var joined strings.Builder
+		joined.WriteString(text)
+		for len(rest) > 0 && quotes.open != 0 {
+			joined.WriteByte(' ')
+			joined.WriteString(rest[0].Value)
+			quotes.scan(rest[0].Value)
+			rest = rest[1:]
+		}
+		text = joined.String()
 	}
 	return shellPayloadWithArgs(text, rest)
 }
 
-// openQuote returns the quote character a word leaves open, or 0 when every
-// quote in it is closed.
-func openQuote(s string) byte {
-	var open byte
-	for i := 0; i < len(s); i++ {
-		c := s[i]
+// quoteScanner tracks the quote a shell text leaves open as it is fed
+// in fragments, the state the payload joins above and in
+// joinQuotedPayloadFragments need to know where a quoted command
+// line ends. It follows shell quoting: a backslash escapes the next
+// character everywhere except inside single quotes, where it is
+// literal, and inside an ANSI-C $'...' word, where it escapes
+// again. An escaped quote therefore neither opens nor closes a
+// quote, and a quote of the other kind inside one is plain text.
+type quoteScanner struct {
+	open  byte // the quote character left open, or 0 when none is
+	ansiC bool // the open single quote is an ANSI-C $'...' word
+}
+
+func (s *quoteScanner) scan(text string) {
+	for i := 0; i < len(text); i++ {
+		c := text[i]
 		switch {
-		case open == 0:
-			if c == '\'' || c == '"' {
-				open = c
+		case s.open == '\'' && !s.ansiC:
+			if c == '\'' {
+				s.open = 0
 			}
-		case c == open:
-			open = 0
+		case c == '\\':
+			i++ // the escaped character is plain text
+		case s.open != 0:
+			if c == s.open {
+				s.open, s.ansiC = 0, false
+			}
+		case c == '\'' || c == '"':
+			s.open = c
+		case c == '$' && i+1 < len(text) && (text[i+1] == '\'' || text[i+1] == '"'):
+			s.open, s.ansiC = text[i+1], text[i+1] == '\''
+			i++
 		}
 	}
-	return open
 }
 
 // outerShellUnescapes reports whether the program text arrived inside double

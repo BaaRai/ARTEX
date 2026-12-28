@@ -652,7 +652,7 @@ func (t quotaAwareTransport) RoundTrip(req *http.Request) (*http.Response, error
 	if readErr != nil {
 		return resp, nil
 	}
-	if llmpolicy.IsQuotaExhaustedMessage(string(body)) {
+	if llmpolicy.IsQuotaExhaustedResponse(resp.StatusCode, string(body)) {
 		resp.StatusCode = http.StatusPaymentRequired
 		resp.Status = "402 Payment Required"
 	}

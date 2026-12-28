@@ -71,6 +71,9 @@ func (b *DockerBackend) writeCapturePlaywrightConfig(taskID string, certPEM []by
 }
 
 func (b *DockerBackend) MCP(ctx context.Context, taskID string, req MCPRequest) (out MCPResponse, err error) {
+	if _, err := b.validateWorkerMemoryProfile(req.WorkerMemoryProfile); err != nil {
+		return out, err
+	}
 	profile, ok := b.cfg.MCPProfiles[req.Server]
 	if !ok {
 		return out, fmt.Errorf("%w: stdio MCP %q has no administrator runtime profile", ErrBadRequest, req.Server)
@@ -98,17 +101,13 @@ func (b *DockerBackend) MCP(ctx context.Context, taskID string, req MCPRequest) 
 	// as for Exec: a call without them would replace the task's proxy by one
 	// with no rule or no recording chain.
 	capture := req.Capture != nil
-	if capture && b.cfg.CaptureUpstream != "" {
-		if err := b.writeCaptureCA(taskID, req.Capture.CACertPEM); err != nil {
-			return out, fmt.Errorf("write capture CA: %w", err)
-		}
-	}
 	capReq := &captureRequest{}
 	if capture {
 		capReq.on = true
 		capReq.token = req.Capture.Token
+		capReq.caPEM = req.Capture.CACertPEM
 	}
-	tc, err = b.ensureTaskStateCapture(ctx, tc, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, &epoch, capReq)
+	tc, err = b.ensureTaskStateCaptureProfile(ctx, tc, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, &epoch, capReq, req.WorkerMemoryProfile)
 	if err != nil {
 		return out, err
 	}
@@ -141,6 +140,7 @@ func (b *DockerBackend) MCP(ctx context.Context, taskID string, req MCPRequest) 
 	// Capture state configured the container/proxy above; it must not travel
 	// further into the MCP bridge payload or child-process arguments.
 	req.Capture = nil
+	req.WorkerMemoryProfile = "" // Runner-only metadata must not enlarge the bridge request.
 	cleanup := func(ctx context.Context) error {
 		tc.cleanupMu.Lock()
 		defer tc.cleanupMu.Unlock()

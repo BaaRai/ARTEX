@@ -690,6 +690,49 @@ func TestNotifyTestMessageEndpoint(t *testing.T) {
 	}
 }
 
+func TestNotifyRespectsHTTPRetryAfter(t *testing.T) {
+	for _, tc := range []struct {
+		header string
+		want   time.Duration
+	}{
+		{"120", 2 * time.Minute},
+		{"1", notifyBackoff[1]},
+	} {
+		t.Run(tc.header, func(t *testing.T) {
+			f := newNotifyFixture(t)
+			ctx := t.Context()
+			hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Retry-After", tc.header)
+				w.WriteHeader(http.StatusTooManyRequests)
+			}))
+			defer hook.Close()
+			chID := f.createChannel(t, map[string]any{
+				"name": "rate limited", "kind": notify.KindDingTalk,
+				"config": map[string]any{"webhook": hook.URL},
+			})
+			f.record(t, "delayed notification", "high")
+			if _, _, err := f.pg.FanOutPendingEvents(ctx, 500); err != nil {
+				t.Fatal(err)
+			}
+			var before time.Time
+			if err := f.pg.QueryRow("SELECT now()").Scan(&before); err != nil {
+				t.Fatal(err)
+			}
+			f.n.stepRealtime(ctx, f.channel(t, chID), 1, "")
+			var state string
+			var attempts int
+			var next, after time.Time
+			if err := f.pg.QueryRow(`SELECT state, attempts, next_attempt_at, now()
+FROM notification_deliveries WHERE channel_id=$1`, chID).Scan(&state, &attempts, &next, &after); err != nil {
+				t.Fatal(err)
+			}
+			if state != db.NotifyStatePending || attempts != 1 || next.Before(before.Add(tc.want)) || next.After(after.Add(tc.want)) {
+				t.Fatalf("expected one attempt and a %v delay, got state=%s attempts=%d delay=%v", tc.want, state, attempts, next.Sub(before))
+			}
+		})
+	}
+}
+
 func TestNotifyDeliveriesHistoryAndRetry(t *testing.T) {
 	f := newNotifyFixture(t)
 	// Point at an address that always fails, to produce failed deliveries.
