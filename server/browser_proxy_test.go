@@ -133,7 +133,6 @@ func TestBrowserMCPRowWithCaptureCAPin(t *testing.T) {
 }
 
 func TestSharedBrowserEnsureTaskSerializesWithStop(t *testing.T) {
-	t.Parallel()
 	entered := make(chan string, 2)
 	release := make(chan struct{})
 	b := newSharedBrowser(context.Background(), sharedBrowserConfig{

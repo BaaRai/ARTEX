@@ -232,7 +232,6 @@ func TestChunkUploadServerConcurrencyBound(t *testing.T) {
 }
 
 func TestChunkUploadCancelFailureAndTimeoutCleanup(t *testing.T) {
-	t.Parallel()
 	workDir := t.TempDir()
 	mgr := newChunkUploadManager()
 	mgr.sessionTTL = 20 * time.Millisecond
@@ -475,7 +474,6 @@ func TestChunkUploadConcurrency1vs4Benchmark(t *testing.T) {
 }
 
 func TestChunkUploadStartupOrphanReapAndContextCancel(t *testing.T) {
-	t.Parallel()
 	workDir := t.TempDir()
 	expiredDir := filepath.Join(workDir, uploadTempRootDir, "expiredorphan")
 	youngDir := filepath.Join(workDir, uploadTempRootDir, "youngorphan")

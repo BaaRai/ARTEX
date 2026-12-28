@@ -134,7 +134,6 @@ func TestTaskMCPPausesOnlyForRunnerOutages(t *testing.T) {
 }
 
 func TestTaskMCPRequestDeadlineDoesNotPause(t *testing.T) {
-	t.Parallel()
 	canceled := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req sandbox.MCPRequest

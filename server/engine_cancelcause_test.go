@@ -10,7 +10,6 @@ import (
 )
 
 func TestWaitBlocksUntilDetachedInflightEnds(t *testing.T) {
-	t.Parallel()
 	e := NewEngine(nil)
 	if !e.beginTaskOperation("t1") {
 		t.Fatal("detached work was not admitted")

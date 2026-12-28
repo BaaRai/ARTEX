@@ -600,7 +600,6 @@ func TestBanHoldsPlanning(t *testing.T) {
 }
 
 func TestPlannerLoopRunsNoRoundInABan(t *testing.T) {
-	t.Parallel()
 	f := newBanFixture(t, "Test "+banApp)
 	f.intent(1, 5, "Check "+banApp)
 	f.ban(banApp, 2400)
