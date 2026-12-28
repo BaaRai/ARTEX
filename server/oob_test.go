@@ -59,3 +59,25 @@ func TestOOBProbeToolAllocatesTaskAndIntentScopedCallback(t *testing.T) {
 		t.Fatalf("task 78 observed task 77 probe: %+v", got)
 	}
 }
+
+// Deleting or archiving a task must give its probe slots back.
+func TestForgetTaskReleasesOOBProbes(t *testing.T) {
+	store, err := oob.NewStore("https://oob.example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &Manager{tasks: map[string]*Task{}, oob: &oobLink{store: store}}
+	gone, err := store.Allocate("77", 5, "ssrf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept, err := store.Allocate("78", 5, "ssrf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.forgetTask("77", 77)
+	if store.ValidToken(gone.Token) || !store.ValidToken(kept.Token) {
+		t.Fatalf("after deleting task 77: its token valid = %v, the token of task 78 valid = %v",
+			store.ValidToken(gone.Token), store.ValidToken(kept.Token))
+	}
+}

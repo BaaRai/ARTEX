@@ -2504,6 +2504,9 @@ func rollbackTaskDelete(cause error, trafficStage *traffic.HostDeleteStage, file
 
 func (m *Manager) forgetTask(id string, numericID int64) {
 	agent.DropRaceBatches(numericID)
+	if m.oob != nil {
+		m.oob.store.ReleaseTask(strconv.FormatInt(numericID, 10))
+	}
 	m.mu.Lock()
 	delete(m.tasks, id)
 	for _, task := range m.tasks {

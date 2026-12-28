@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -215,5 +216,106 @@ func TestListenerAddrAndAnonymizedIP(t *testing.T) {
 	}
 	if got := AnonymizeRemoteIP("task-a", "198.51.100.12:1234"); got == "" || strings.Contains(got, "198.51.100.12") {
 		t.Fatalf("AnonymizeRemoteIP leaked raw address: %q", got)
+	}
+}
+
+// Probes of a deleted task must not count against the limit of the others.
+func TestReleaseTaskFreesItsProbes(t *testing.T) {
+	st, err := NewStoreWithSecret("https://cb.example.test", []byte("test-secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gone, err := st.Allocate("101", 1, "ssrf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept, err := st.Allocate("202", 1, "ssrf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []Probe{gone, kept} {
+		if _, ok := st.RecordCallback(p.Token, "GET", "/oob/"+p.Token, "203.0.113.5:1"); !ok {
+			t.Fatalf("callback for task %s refused", p.TaskID)
+		}
+	}
+	gen := st.Generation()
+	st.ReleaseTask("101")
+	if st.ValidToken(gone.Token) || len(st.Interactions("101")) != 0 {
+		t.Fatal("the released task still has probes or callbacks")
+	}
+	if !st.ValidToken(kept.Token) || len(st.Interactions("202")) != 1 {
+		t.Fatal("releasing one task changed another one")
+	}
+	if st.Generation() == gen {
+		t.Fatal("cached signals would keep the callbacks of the released task")
+	}
+	if got := len(st.probes); got != 1 {
+		t.Fatalf("store holds %d probes, want 1", got)
+	}
+
+	gen = st.Generation()
+	st.ReleaseTask("303") // never had a probe
+	if st.Generation() != gen {
+		t.Fatal("releasing a task without probes changed the generation")
+	}
+	var none *Store
+	none.ReleaseTask("101") // the listener is off
+}
+
+// fillStore allocates probes for as many tasks as it takes to reach maxProbes,
+// and returns them in order of allocation.
+func fillStore(t *testing.T, st *Store) []Probe {
+	t.Helper()
+	var probes []Probe
+	for i := range maxProbes {
+		p, err := st.Allocate(strconv.Itoa(1+i/maxTaskProbes), 1, "ssrf")
+		if err != nil {
+			t.Fatalf("probe %d: %v", i, err)
+		}
+		probes = append(probes, p)
+	}
+	return probes
+}
+
+// Finished tasks keep their probes until they are deleted. When they fill the
+// store, a new probe takes the place of the oldest one that nothing called back,
+// and never of one with a callback: that is the evidence for a finding.
+func TestAllocateReplacesOldestUnansweredProbeWhenFull(t *testing.T) {
+	st, err := NewStoreWithSecret("https://cb.example.test", []byte("test-secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	probes := fillStore(t, st)
+	if _, ok := st.RecordCallback(probes[0].Token, "GET", "/", "203.0.113.5:1"); !ok {
+		t.Fatal("callback refused")
+	}
+	p, err := st.Allocate("900", 1, "ssrf")
+	if err != nil {
+		t.Fatalf("a full store refused a new task: %v", err)
+	}
+	if !st.ValidToken(p.Token) || !st.ValidToken(probes[0].Token) || st.ValidToken(probes[1].Token) || !st.ValidToken(probes[2].Token) {
+		t.Fatal("want the second probe replaced: it is the oldest one without a callback")
+	}
+	if len(st.probes) != maxProbes || len(st.byTask["1"]) != maxTaskProbes-1 {
+		t.Fatalf("store holds %d probes and %d for task 1, want %d and %d", len(st.probes), len(st.byTask["1"]), maxProbes, maxTaskProbes-1)
+	}
+	// The limit of one task is unchanged: it does not push out its own probes.
+	if _, err := st.Allocate("2", 1, "ssrf"); err == nil {
+		t.Fatal("a task went over its own limit")
+	}
+}
+
+func TestAllocateRefusesWhenEveryProbeWasAnswered(t *testing.T) {
+	st, err := NewStoreWithSecret("https://cb.example.test", []byte("test-secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range fillStore(t, st) {
+		if _, ok := st.RecordCallback(p.Token, "GET", "/", "203.0.113.5:1"); !ok {
+			t.Fatal("callback refused")
+		}
+	}
+	if _, err := st.Allocate("900", 1, "ssrf"); err == nil {
+		t.Fatal("a probe with a callback was replaced")
 	}
 }
