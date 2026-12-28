@@ -174,7 +174,12 @@ export function ProgramScopeEditor({
   async function removeProgram(id: number) {
     // The list is the current company's. An id outside it is another company's
     // program, and the delete request would reach it from here.
-    if (!programScopeSelectionApplies(programs.map((p) => p.id), id)) {
+    if (
+      !programScopeSelectionApplies(
+        programs.map((p) => p.id),
+        id,
+      )
+    ) {
       if (latest.current.savedProgramID === id) {
         onChange({ ...latest.current, savedProgramID: 0 });
       }
