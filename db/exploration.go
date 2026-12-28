@@ -1492,6 +1492,18 @@ WHERE exploration_id=$1 AND kind='intent' AND state IN ('open','running','paused
 	return exists, err
 }
 
+// ActiveIntents returns every intent that HasActiveIntent counts, newest first.
+// It has no limit, so a caller that acts on each of them does not miss old ones.
+func (s *ExplorationStore) ActiveIntents() ([]*Node, error) {
+	rows, err := s.db.Query(`SELECT `+nodeCols+` FROM exploration_nodes
+WHERE exploration_id=$1 AND kind='intent' AND state IN ('open','running','paused') ORDER BY id DESC`, s.expID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanNodes(rows)
+}
+
 // HasOpenGoal reports whether this exploration still has any goal in state 'open'.
 // false ⇒ all goals are met/abandoned (or the task has no goals) ⇒ enter the
 // goalless (human-dispatched) branch: the planner stops, and whether the task
