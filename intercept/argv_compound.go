@@ -36,6 +36,7 @@ type callWord struct {
 	AssignLike  bool
 	envExpands  bool         // env -S expands a ${NAME} in the word; Value keeps the reference
 	runnerShell bool         // the word is the sh a runner reading supplied, not a shell in the source
+	bounded     bool         // the word boundary is already known, as env -S split it, so it is no raw fragment
 	word        *syntax.Word // the parsed word; nil for a word the matcher made up
 }
 

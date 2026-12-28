@@ -2304,13 +2304,13 @@ func shellFlagBundleHasC(tok string) bool {
 // start with a quote is already one word and is returned unchanged,
 // so a command line with an unmatched quote inside it keeps the
 // shell arguments that follow it. A word the shell parser already
-// bounded is likewise one argument, however its decoded text reads:
-// only raw, whitespace-split words (a find -exec child, an env -S
-// string) can be fragments of one quoted payload. For an attached
-// command option args[i] is the option word itself, which carries
-// the same parsed boundary.
+// bounded is likewise one argument, however its decoded text reads,
+// and so is a word env -S already split and decoded: only raw,
+// whitespace-split words (a find -exec child) can be fragments of one
+// quoted payload. For an attached command option args[i] is the
+// option word itself, which carries the same parsed boundary.
 func joinQuotedPayloadFragments(payload string, args []callWord, i int) (string, int) {
-	if i >= 0 && i < len(args) && args[i].word != nil {
+	if i >= 0 && i < len(args) && (args[i].word != nil || args[i].bounded) {
 		return payload, i
 	}
 	trimmed := strings.TrimSpace(payload)
@@ -2458,7 +2458,7 @@ func splitStringWords(text string) []callWord {
 		if inWord {
 			v := sb.String()
 			literal := !expands || strings.ContainsAny(v, " \t\n")
-			words = append(words, callWord{Value: v, Literal: literal, AssignLike: hasAssignPrefix(v), envExpands: expands})
+			words = append(words, callWord{Value: v, Literal: literal, AssignLike: hasAssignPrefix(v), envExpands: expands, bounded: true})
 		}
 		sb.Reset()
 		inWord, expands = false, false
@@ -2797,12 +2797,20 @@ func joinRemoteWords(words []callWord) string {
 // HTTPie request (--offline, xh --curl/--curl-long) sends nothing, so it contributes
 // neither a host nor a mutation.
 func adbShellHTTPAction(remoteWords []callWord, depth int, budget *runnerExpansionBudget) (hosts []string, mutating bool, httpClient bool) {
-	if len(remoteWords) == 0 || depth > 3 {
+	if len(remoteWords) == 0 {
 		return nil, false, false
 	}
 	remoteCmd := joinRemoteWords(remoteWords)
 	if strings.TrimSpace(remoteCmd) == "" {
 		return nil, false, false
+	}
+	if depth > 3 {
+		// The nesting depth ran out with command text still
+		// unclassified. That is not a read-only verdict, so it
+		// fails closed as a possible mutation of the hosts named.
+		var out []string
+		extractHostsFromText(remoteCmd, func(h string) { out = append(out, h) })
+		return out, true, true
 	}
 	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(remoteCmd), "")
 	if err != nil {
@@ -2838,19 +2846,30 @@ func adbShellHTTPAction(remoteWords []callWord, depth int, budget *runnerExpansi
 		}
 		for _, r := range readings {
 			prog, rest := r.prog, r.rest
-			if payload, ok := extractShellDashCPayload(prog, rest); ok {
-				subHosts, subMut, subClient := adbShellHTTPAction([]callWord{{Value: payload, Literal: true}}, depth+1, budget)
-				outHosts = append(outHosts, subHosts...)
-				if subMut {
-					mutating = true
-				}
-				if subClient {
-					httpClient = true
-				}
-				continue
+			payload, ok := extractShellDashCPayload(prog, rest)
+			if !ok {
+				payload, ok = extractEvalPayload(prog, rest)
 			}
-			if payload, ok := extractEvalPayload(prog, rest); ok {
-				subHosts, subMut, subClient := adbShellHTTPAction([]callWord{{Value: payload, Literal: true}}, depth+1, budget)
+			if ok {
+				// A runner-supplied shell is part of the same
+				// statement, so it spends no nesting depth and
+				// charges the shared runner budget instead, as
+				// in readingMutatesHTTP. Past that budget the
+				// payload stays unclassified and fails closed.
+				payloadDepth := depth + 1
+				done := func() {}
+				if r.runnerShell {
+					payloadDepth = depth
+					var entered bool
+					done, entered = budget.enter()
+					if !entered {
+						mutating, httpClient = true, true
+						extractHostsFromText(payload, func(h string) { outHosts = append(outHosts, h) })
+						continue
+					}
+				}
+				subHosts, subMut, subClient := adbShellHTTPAction([]callWord{{Value: payload, Literal: true}}, payloadDepth, budget)
+				done()
 				outHosts = append(outHosts, subHosts...)
 				if subMut {
 					mutating = true

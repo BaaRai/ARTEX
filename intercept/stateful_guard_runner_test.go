@@ -109,6 +109,15 @@ func TestClassifyHTTPActionRunnerCommandText(t *testing.T) {
 		{"empty watch payload", `watch ''`, false},
 		{"watch payload with a later unmatched quote as a find child", "find . -exec watch http https://api.example.test/x a=1 $'\\n' \"'\" \\;", true},
 		{"shell payload with a later unmatched quote as a find child", `find . -exec sh -c 'http https://api.example.test/x a=1; "' \;`, true},
+		{"env split-string su repeated command last wins mutating", "env -S \"su root -c \\\"'echo\\\" -c \\\"curl -X POST https://api.example.test/x #'\\\"\"", true},
+		{"env split-string su repeated command httpie body", "env -S \"su root -c \\\"'echo\\\" -c \\\"http https://api.example.test/x a=1 #'\\\"\"", true},
+		{"env split-string su repeated command last wins read-only", "env -S \"su root -c \\\"'echo\\\" -c \\\"curl https://api.example.test/x #'\\\"\"", false},
+		{"combined shell flag payload as a find child", `find . -exec sh -ce 'curl -X POST https://api.example.test/x' \;`, true},
+		{"combined shell flag printed payload as a find child", `find . -exec sh -ce 'echo curl -X POST https://api.example.test/x' \;`, false},
+		{"combined shell flag read-only payload as a find child", `find . -exec sh -ce 'curl https://api.example.test/x' \;`, false},
+		{"adb shell nested watch mutation", `adb shell watch watch watch curl -X POST https://api.example.test/x`, true},
+		{"adb shell nested watch read", `adb shell watch watch watch curl https://api.example.test/x`, false},
+		{"adb shell watch chain past the expansion budget", `adb shell ` + strings.Repeat("watch ", 20) + `curl https://api.example.test/x`, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

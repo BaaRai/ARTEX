@@ -619,10 +619,28 @@ func interpreterPayloads(prog string, words []callWord) []string {
 		case flag == 'e' && strings.HasPrefix(v, "--eval="):
 			return []string{inlinePayload(prog, strings.TrimPrefix(v, "--eval="), words[i+1:])}
 		case strings.HasPrefix(v, "-"+string(flag)) && len(v) > 2:
+			if isShellWrapper(prog) && shellOptionLetters(v[2:]) {
+				// For a shell, option letters after c are options,
+				// not the payload: sh -ce runs the next word. A
+				// glued payload, as a find child arrives in
+				// bash -c'curl ...', is not option letters and
+				// stays attached below.
+				return []string{inlinePayload(prog, "", words[i+1:])}
+			}
 			return []string{inlinePayload(prog, v[2:], words[i+1:])}
 		}
 	}
 	return nil
+}
+
+// shellOptionLetters reports whether text is only shell short-option
+// letters, the bundle a shell reads after -c in sh -ce. The letters
+// that take a value of their own, o and O, are left out: a bundle
+// carrying one is not read as plain options here.
+func shellOptionLetters(text string) bool {
+	return text != "" && strings.IndexFunc(text, func(r rune) bool {
+		return !strings.ContainsRune("abcefhilmnprstuvxBCEHPT", r)
+	}) < 0
 }
 
 // interpreterPayloadFlag returns the flag that carries inline program text for
