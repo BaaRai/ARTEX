@@ -25,6 +25,7 @@ func advHeaderValue(hs []ReplayHeader, name string) string {
 // The internal header is stripped whatever its casing and however many
 // occurrences are sent, and it never bypasses rules without a live nonce.
 func TestAdversarialReplayNonceHeaderDuplicatesStripped(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var seen []string
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -77,6 +78,7 @@ func TestAdversarialReplayNonceHeaderDuplicatesStripped(t *testing.T) {
 // A nonce is single use, and takeReplayNonce refuses to return a value when
 // more than one occurrence is present.
 func TestAdversarialReplayNonceRegistrySingleUse(t *testing.T) {
+	t.Parallel()
 	n, err := registerReplayNonce()
 	if err != nil {
 		t.Fatal(err)
@@ -119,6 +121,7 @@ func TestAdversarialReplayNonceRegistrySingleUse(t *testing.T) {
 // A caller-supplied nonce header is dropped in both modes and never wins over
 // the real nonce: default still bypasses, apply_rules still applies.
 func TestAdversarialReplayForgedNonceHeaderCannotSteerReplay(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var seen []string
 	var rule string
@@ -184,6 +187,7 @@ func TestAdversarialReplayForgedNonceHeaderCannotSteerReplay(t *testing.T) {
 // time must not share state, and a normal request after a bypass must still be
 // rewritten.
 func TestAdversarialReplayConcurrentBypassAndApply(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	seen := map[string]string{}
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -249,6 +253,7 @@ func TestAdversarialReplayConcurrentBypassAndApply(t *testing.T) {
 // An SSE response is bypassed by default and rewritten when opted in: the
 // stream phase is the path the plain response test cannot reach.
 func TestAdversarialReplayBypassCoversSSE(t *testing.T) {
+	t.Parallel()
 	tr, _, _ := startProxy(t)
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -305,6 +310,7 @@ func TestAdversarialReplayBypassCoversSSE(t *testing.T) {
 
 // A cancelled replay leaves no live nonce and no permanent bypass marker.
 func TestAdversarialReplayCancelCleansUp(t *testing.T) {
+	t.Parallel()
 	block := make(chan struct{})
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		<-block
