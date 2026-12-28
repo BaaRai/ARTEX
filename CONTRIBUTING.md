@@ -52,6 +52,15 @@ and review the changes to `go.mod` and `go.sum` together. If every line of
 `go.sum` shows up as changed in an existing Windows checkout, save it with LF
 line endings and repeat the check.
 
+In Git Bash or WSL, `scripts/verify.sh` tries `go.exe` if `go` is missing
+from `PATH` and `gofmt.exe` if `gofmt` is missing. To override either choice,
+set `GO_CMD` or `GOFMT_CMD` to an executable name or path without arguments.
+For example, to select the Windows tools explicitly:
+
+```bash
+GO_CMD=go.exe GOFMT_CMD=gofmt.exe bash scripts/verify.sh --go-only
+```
+
 ## Updating Docker image pins
 
 The Dockerfile and the PostgreSQL service in `docker-compose.yml` use a readable tag followed
