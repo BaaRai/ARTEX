@@ -24,10 +24,13 @@ type cdpTransport interface {
 	Close() error
 }
 
-// maxCDPFrameBytes bounds one frame in either direction. A screencast frame is
-// JPEG in base64 and a large viewport can pass 1 MiB, so the ceiling is the same
-// 32 MiB the websocket transport already applies: both links agree, and a peer
-// cannot grow a buffer without limit.
+// maxCDPFrameBytes bounds one frame, per direction, where each transport
+// enforces it. On the pipe it is both directions: a read that reaches it without
+// its NUL delimiter ends the link, and a write over it is refused. On the
+// websocket transports it is the read limit (SetReadLimit), the direction a peer
+// controls; a write there is not capped by this value. A screencast frame is
+// JPEG in base64 and a large viewport can pass 1 MiB, so 32 MiB leaves room
+// while keeping a peer from growing a buffer without limit.
 const maxCDPFrameBytes = 32 << 20
 
 // maxEmptyCDPFrames is how many empty frames in a row a peer may send before the
@@ -241,7 +244,7 @@ func dialCDP(ctx context.Context, wsURL string, onEvent func(method, sessionID s
 		return nil, err
 	}
 	// Screencast frames are JPEG in base64; a large viewport frame can pass 1 MiB.
-	ws.SetReadLimit(32 << 20)
+	ws.SetReadLimit(maxCDPFrameBytes)
 	return newCDPConn(&wsCDPTransport{ws: ws}, onEvent), nil
 }
 
