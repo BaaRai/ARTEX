@@ -489,15 +489,17 @@ func (c *Client) wrap(rt remoteTool) actool.CoreTool {
 				return actool.Errorf(actool.Capture(tc, "Error: bad MCP response: "+sanitizeMCPToolOutput(err.Error()))), nil
 			}
 			var b contentWriter
+			hasText := false
 			for _, blk := range res.Content {
 				b.add(blk)
+				hasText = hasText || blk.Text != "" || blk.Resource.Text != ""
 				b.addNote(blk.note())
 				if b.Len() > mcpMaxRPCBytes {
 					break
 				}
 			}
-			if s := string(res.Structured); b.Len() == 0 && s != "null" {
-				b.WriteString(s)
+			if s := string(res.Structured); !hasText && s != "null" && b.Len()+len(s) <= mcpMaxRPCBytes {
+				b.addNote(s)
 			}
 			// Sanitize BEFORE Capture so both the inline result returned to the model
 			// and any spilled output file on disk have forged data-envelope markers
@@ -590,7 +592,7 @@ func (w *contentWriter) add(blk contentBlock) {
 	}
 }
 
-// addNote writes note on its own line.
+// addNote writes a note, or structured content, on its own line.
 func (w *contentWriter) addNote(note string) {
 	if note == "" {
 		return
