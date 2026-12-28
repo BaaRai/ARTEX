@@ -797,6 +797,8 @@ Route::match(['get', 'POST'], '/orders/{id}', [OrderController::class, 'edit']);
 Route::match(array('put'), '/old/{id}', [OldController::class, 'update']);
 Route::match('delete', '/single/{id}', [SingleController::class, 'drop']);
 Route::match(self::METHODS, '/skipped', [X::class, 'y']);
+Route::match(['get', /* 'post', */ 'put'], '/comment', [NoteController::class, 'edit']);
+Route::match(['delete' => 'patch'], '/keyed', [KeyController::class, 'edit']);
 Route::match([Verb::GET], '/constant', [ConstController::class, 'show']);
 Route::get('/plain', [PlainController::class, 'show']);
 `)
@@ -812,9 +814,12 @@ Route::get('/plain', [PlainController::class, 'show']);
 	want := []string{
 		"ANY /constant ConstController@show",
 		"DELETE /single/{id} SingleController@drop",
+		"GET /comment NoteController@edit",
 		"GET /orders/{id} OrderController@edit",
 		"GET /plain PlainController@show",
+		"PATCH /keyed KeyController@edit",
 		"POST /orders/{id} OrderController@edit",
+		"PUT /comment NoteController@edit",
 		"PUT /old/{id} OldController@update",
 	}
 	if !slices.Equal(got, want) {

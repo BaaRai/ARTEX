@@ -147,6 +147,8 @@ RE_PHP_MATCH_ROUTE = re.compile(
     r"\bRoute::match\s*\(\s*(\[[^\]]*\]|array\s*\([^)]*\)|[\"'][^\"']*[\"'])\s*,"
     r"\s*[\"']([^\"']+)[\"']([^;\n]*)"
 )
+# Comments and keys in the methods array are not methods.
+RE_PHP_NOT_METHOD = re.compile(r"/\*.*?\*/|[\"']\w+[\"']\s*=>")
 RE_PHP_QUOTED_WORD = re.compile(r"[\"'](\w+)[\"']")
 
 # Param and auth patterns
@@ -936,17 +938,21 @@ def extract_routes(lang: str, rel_path: str, lines: list[str]) -> list[dict[str,
             else:
                 m = RE_PHP_MATCH_ROUTE.search(line)
                 if m:  # no literal method: a constant or a variable
-                    methods = RE_PHP_QUOTED_WORD.findall(m.group(1)) or ["any"]
-            for method in methods:
+                    literal = RE_PHP_NOT_METHOD.sub("", m.group(1))
+                    methods = RE_PHP_QUOTED_WORD.findall(literal) or ["any"]
+            if m:
                 rpath = normalize_route_path(m.group(2))
+                handler = last_handler_arg(m.group(3) or "")
+                auth_hint = classify_auth(rpath, php_auth_ctx(lines, i))
+            for method in methods:
                 routes.append(
                     {
                         "method": normalize_method(method),
                         "path": rpath,
                         "file": rel_path,
                         "line": i + 1,
-                        "handler": last_handler_arg(m.group(3) or ""),
-                        "auth_hint": classify_auth(rpath, php_auth_ctx(lines, i)),
+                        "handler": handler,
+                        "auth_hint": auth_hint,
                     }
                 )
     return routes

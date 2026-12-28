@@ -437,6 +437,8 @@ var (
 	rePHPRoute = regexp.MustCompile(`\bRoute::(get|post|put|delete|patch|any)\s*\(\s*["']([^"']+)["']([^;\n]*)`)
 	// Route::match(['get', 'post'], '/path', ...): the methods come first.
 	rePHPMatchRoute = regexp.MustCompile(`\bRoute::match\s*\(\s*(\[[^\]]*\]|array\s*\([^)]*\)|["'][^"']*["'])\s*,\s*["']([^"']+)["']([^;\n]*)`)
+	// Comments and keys in the methods array are not methods.
+	rePHPNotMethod  = regexp.MustCompile(`/\*.*?\*/|["']\w+["']\s*=>`)
 	rePHPQuotedWord = regexp.MustCompile(`["'](\w+)["']`)
 	// [UserController::class, 'show']
 	rePHPAction = regexp.MustCompile(`\[\s*(?:\w*\\)*(\w+)::class\s*,\s*["'](\w+)["']\s*\]`)
@@ -1277,7 +1279,7 @@ func extractPHPRoutes(relPath string, lines []string) []SourceRoute {
 		if m != nil {
 			methods = []string{m[1]}
 		} else if m = rePHPMatchRoute.FindStringSubmatch(line); m != nil {
-			for _, w := range rePHPQuotedWord.FindAllStringSubmatch(m[1], -1) {
+			for _, w := range rePHPQuotedWord.FindAllStringSubmatch(rePHPNotMethod.ReplaceAllString(m[1], ""), -1) {
 				methods = append(methods, w[1])
 			}
 			if len(methods) == 0 { // a constant or a variable
@@ -1295,6 +1297,7 @@ func extractPHPRoutes(relPath string, lines []string) []SourceRoute {
 			} else if a == nil {
 				handler = inlineHandler(handler, m[3])
 			}
+			authHint := classifyAuthHint(rpath, ctx)
 			for _, method := range methods {
 				routes = append(routes, SourceRoute{
 					Method:   normalizeHTTPMethod(method),
@@ -1302,7 +1305,7 @@ func extractPHPRoutes(relPath string, lines []string) []SourceRoute {
 					File:     relPath,
 					Line:     i + 1,
 					Handler:  handler,
-					AuthHint: classifyAuthHint(rpath, ctx),
+					AuthHint: authHint,
 				})
 			}
 		}
