@@ -57,6 +57,9 @@ var ErrTaskCredentialInvalid = errors.New("credential domain and username are re
 // save did not happen instead of receiving a success for the old password.
 var ErrTaskCredentialKept = errors.New("not saved: an operator-declared account was left unchanged")
 
+// ErrTaskCredentialProtected is the upstream name for a refused credential write.
+var ErrTaskCredentialProtected = ErrTaskCredentialKept
+
 func normalizeTaskCredentialSource(s string) string {
 	switch s {
 	case TaskCredentialSourceAgent, TaskCredentialSourceTarget:
