@@ -70,7 +70,7 @@ verify_without_go_overrides() {
         ;;
     esac
   done
-  PATH="$tmp/bin:$hostbin${hostpath:+:$hostpath}" env -u GO_CMD -u GOFMT_CMD \
+  PATH="$tmp/bin:$hostbin${hostpath:+:$hostpath}" env -u GO_CMD -u GOFMT_CMD -u ARTEX_GO_TEST_P \
     bash scripts/verify.sh "$@" > log 2>&1 || status=$?
   if [ "$status" -ne "$expected" ]; then
     cat log >&2
@@ -138,6 +138,22 @@ verify_without_go_overrides 0 --go-only
 mv bin/go.default bin/go
 grep -Fxq 'env GOVERSION' go-exe-steps
 
+printf '#!/usr/bin/env bash\nexit 0\n' > bin/gofmt
+chmod +x bin/gofmt
+: > go-default-steps
+ARTEX_GO_TEST_P='' verify 0 --go-only
+grep -Fxq 'test -p 2 ./...' go-default-steps
+
+: > go-default-steps
+ARTEX_GO_TEST_P=4 verify 0 --go-only --full
+grep -Fxq 'test -p 4 ./...' go-default-steps
+grep -Fq 'test -race -p 4 -gcflags=modernc.org/sqlite/lib=-d=checkptr=0 ' go-default-steps
+
+for bad_p in 0 -1 abc 02; do
+  ARTEX_GO_TEST_P="$bad_p" verify 2 --go-only
+  grep -Fq 'ARTEX_GO_TEST_P must be a positive integer' log
+done
+
 printf '*.gen.go\n' > .gitignore
 touch removed.go 'new file.go' ignored.gen.go
 git add removed.go
@@ -160,4 +176,4 @@ printf '#!/usr/bin/env bash\nexit 2\n' > bin/gofmt
 chmod +x bin/go bin/git bin/gofmt
 verify 1 --go-only
 grep -Fq 'FAILED: gofmt' log
-echo 'ok: web CI parity, failure reporting and gofmt working-tree checks'
+echo 'ok: web CI parity, failure reporting, ARTEX_GO_TEST_P and gofmt working-tree checks'
