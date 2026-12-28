@@ -274,11 +274,7 @@ func TestWorkerSkipsRunnerSkillsSourceWithColon(t *testing.T) {
 // worker sees different skills than the Skill tool lists.
 func TestComposeRunnerSharesPanelSkills(t *testing.T) {
 	type service struct {
-		// A mix of short-form strings and long-form maps (the latter for the
-		// artex-runner /app/data subpath binds in docker-compose.desktop.yml):
-		// decode loosely and only look at the string entries below, since the
-		// skills mount itself is always short-form.
-		Volumes []any
+		Volumes []string
 	}
 	load := func(file string) map[string]service {
 		raw, err := os.ReadFile("../" + file)
@@ -292,11 +288,7 @@ func TestComposeRunnerSharesPanelSkills(t *testing.T) {
 		return project.Services
 	}
 	skillsMount := func(svc service) (src, opts string, ok bool) {
-		for _, raw := range svc.Volumes {
-			v, isString := raw.(string)
-			if !isString {
-				continue
-			}
+		for _, v := range svc.Volumes {
 			if parts := strings.Split(v, ":"); len(parts) >= 2 && parts[1] == WorkerSkillsDir {
 				return parts[0], strings.Join(parts[2:], ":"), true
 			}
