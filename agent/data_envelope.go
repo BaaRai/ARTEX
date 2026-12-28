@@ -8,6 +8,7 @@ import (
 	"maps"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 // Data envelope (#124, F3). Text derived from agent or target content (worker
@@ -27,17 +28,131 @@ const (
 	dataNonceBytes  = 16
 )
 
-// dataMarkerNeutraliser rewrites every occurrence of the marker stem, which both
-// the open and the close marker contain. The replacement starts with a
-// character that is not in the stem and contains no uppercase 'A', so the
-// rewritten text cannot form a new stem with its neighbours: the data can
-// neither open nor close a frame, whatever nonce it guesses.
-var dataMarkerNeutraliser = strings.NewReplacer(dataMarkerStem, "artex-data-marker-removed")
+const dataMarkerReplacement = "artex-data-marker-removed"
 
-// NeutraliseDataMarker applies that rewrite, which makes text longer, for a
-// caller that has to bound the text by its final size. A second pass changes
-// nothing.
-func NeutraliseDataMarker(text string) string { return dataMarkerNeutraliser.Replace(text) }
+func isDataMarkerInvisible(r rune) bool {
+	if isPlatformVoiceInvisible(r) {
+		return true
+	}
+	return r >= 0xE0000 && r <= 0xE007F
+}
+
+func foldDataMarkerRune(r rune) (byte, bool) {
+	if r < utf8.RuneSelf {
+		b := byte(r)
+		if b >= 'a' && b <= 'z' {
+			b -= 'a' - 'A'
+		}
+		return b, true
+	}
+	// Fullwidth ASCII (U+FF01..U+FF5E), including fullwidth Latin letters and
+	// fullwidth underscore U+FF3F.
+	if r >= 0xFF01 && r <= 0xFF5E {
+		b := byte(r - 0xFF00 + 0x20)
+		if b >= 'a' && b <= 'z' {
+			b -= 'a' - 'A'
+		}
+		return b, true
+	}
+	// Underscore visual confusables.
+	switch r {
+	case '\u2017', '\uFE33', '\uFE34', '\uFE4D', '\uFE4E', '\uFE4F':
+		return '_', true
+	}
+	if folded, ok := foldPlatformVoiceConfusable(r); ok {
+		if folded >= 'a' && folded <= 'z' {
+			folded -= 'a' - 'A'
+		}
+		return folded, true
+	}
+	return 0, false
+}
+
+// neutraliseDataMarkers rewrites every occurrence of the marker stem —
+// including case variants, fullwidth Latin, Cyrillic/Greek homoglyphs, and
+// occurrences split by zero-width or hidden format runes — while leaving all
+// surrounding text untouched. Because the replacement uses hyphens instead of
+// an underscore, a second pass changes nothing and nested stems cannot fuse.
+func neutraliseDataMarkers(text string) string {
+	if text == "" {
+		return text
+	}
+	norm := make([]byte, 0, len(text))
+	origStart := make([]int, 0, len(text))
+	origEnd := make([]int, 0, len(text))
+	for i := 0; i < len(text); {
+		b := text[i]
+		if b < utf8.RuneSelf {
+			if b >= 'a' && b <= 'z' {
+				b -= 'a' - 'A'
+			}
+			norm = append(norm, b)
+			origStart = append(origStart, i)
+			origEnd = append(origEnd, i+1)
+			i++
+			continue
+		}
+		r, sz := utf8.DecodeRuneInString(text[i:])
+		if r == utf8.RuneError && sz == 1 {
+			norm = append(norm, 0)
+			origStart = append(origStart, i)
+			origEnd = append(origEnd, i+1)
+			i++
+			continue
+		}
+		if isDataMarkerInvisible(r) {
+			i += sz
+			continue
+		}
+		folded, ok := foldDataMarkerRune(r)
+		if !ok {
+			folded = 0
+		}
+		norm = append(norm, folded)
+		origStart = append(origStart, i)
+		origEnd = append(origEnd, i+sz)
+		i += sz
+	}
+	needle := []byte(dataMarkerStem)
+	pos := bytes.Index(norm, needle)
+	if pos < 0 {
+		return text
+	}
+	var out strings.Builder
+	out.Grow(len(text) + len(dataMarkerReplacement))
+	lastCopied := 0
+	for pos >= 0 {
+		spanStart := origStart[pos]
+		spanEnd := origEnd[pos+len(needle)-1]
+		out.WriteString(text[lastCopied:spanStart])
+		out.WriteString(dataMarkerReplacement)
+		lastCopied = spanEnd
+		nextStart := pos + len(needle)
+		rel := bytes.Index(norm[nextStart:], needle)
+		if rel < 0 {
+			break
+		}
+		pos = nextStart + rel
+	}
+	out.WriteString(text[lastCopied:])
+	return out.String()
+}
+
+type confusableDataMarkerNeutraliser struct{}
+
+func (confusableDataMarkerNeutraliser) Replace(text string) string {
+	return neutraliseDataMarkers(text)
+}
+
+// dataMarkerNeutraliser exposes the confusable-hardened marker neutralizer with
+// the strings.Replacer-compatible Replace method used across package agent.
+var dataMarkerNeutraliser = confusableDataMarkerNeutraliser{}
+
+// NeutraliseDataMarker rewrites every occurrence of the marker stem (including
+// Unicode confusable and invisible-character variants), which may make text
+// longer, for a caller that has to bound the text by its final size. A second
+// pass changes nothing.
+func NeutraliseDataMarker(text string) string { return neutraliseDataMarkers(text) }
 
 var (
 	// smuggledRunesRe matches the Unicode tag characters, which carry text a
@@ -58,7 +173,7 @@ var (
 func neutraliseData(content string) string {
 	content = smuggledRunesRe.ReplaceAllString(content, "")
 	content = chatTokenRe.ReplaceAllString(content, "$1 $2$3")
-	return quoteHookRefusals(dataMarkerNeutraliser.Replace(content))
+	return quoteHookRefusals(neutraliseDataMarkers(content))
 }
 
 // dataEnvelope frames derived fields for one user message. Build one per
@@ -107,7 +222,12 @@ func FrameTriggerData(content string) string {
 
 // overviewDerivedFields are the graph_overview keys whose content is derived
 // from agent or target text; renderOverviewSections frames each of them.
-var overviewDerivedFields = []string{"recent_facts", "finding_list", "cold_digests", "related_tasks", "planning_continuations", "capabilities_held", "capabilities_required", "capabilities_closed"}
+var overviewDerivedFields = []string{
+	"recent_facts", "finding_list", "cold_digests", "related_tasks",
+	"planning_continuations",
+	"capabilities_held", "capabilities_required", "capabilities_closed",
+	"gate_constants", "open_hypotheses", "closed_hypotheses",
+}
 
 // intentSummaryKeys are the graph_overview intent lists whose summary is written
 // by a planner: the structured fields stay in the plain JSON, every summary goes
@@ -212,10 +332,26 @@ func renderOverviewSections(data map[string]any, env dataEnvelope) string {
 			cs, _ := v.([]map[string]any)
 			own := make([]map[string]any, 0, len(cs))
 			for _, c := range cs {
-				if c["source"] == agentCredentialSource {
-					agentCreds = append(agentCreds, c)
+				copied := make(map[string]any, len(c))
+				maps.Copy(copied, c)
+				if pw, hasPW := copied["password"]; hasPW {
+					delete(copied, "password")
+					if _, hasFlag := copied["has_password"]; !hasFlag {
+						if s, ok := pw.(string); ok {
+							copied["has_password"] = s != ""
+						}
+					}
+				}
+				if copied["source"] == agentCredentialSource {
+					agentCreds = append(agentCreds, copied)
 				} else {
-					own = append(own, c)
+					for ck, cv := range copied {
+						if s, ok := cv.(string); ok {
+							s = smuggledRunesRe.ReplaceAllString(s, "")
+							copied[ck] = neutraliseDataMarkers(s)
+						}
+					}
+					own = append(own, copied)
 				}
 			}
 			if len(own) > 0 {
