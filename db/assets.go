@@ -530,7 +530,7 @@ ON CONFLICT (ip) WHERE type = 'ip' DO UPDATE SET
                 -- The newest name wins, unless it does not identify the service.
                 FROM unnest(assets.open_ports || EXCLUDED.open_ports) WITH ORDINALITY AS t(elem, n)
                 ORDER BY (elem->>'port')::int,
-                         CASE COALESCE(elem->>'service', '') WHEN '' THEN 2 WHEN 'unknown' THEN 1 WHEN 'tcpwrapped' THEN 1 ELSE 0 END,
+                         CASE lower(btrim(COALESCE(elem->>'service', ''))) WHEN '' THEN 2 WHEN 'unknown' THEN 1 WHEN 'tcpwrapped' THEN 1 ELSE 0 END,
                          n DESC
             )
         ) END,

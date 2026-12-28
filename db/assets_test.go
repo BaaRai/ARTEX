@@ -134,7 +134,11 @@ func TestUpsertIPPortServiceUpdate(t *testing.T) {
 		{"ssh", "ssh"},               // version scan
 		{"unknown", "ssh"},
 		{"tcpwrapped", "ssh"},
+		{"UNKNOWN", "ssh"},
+		{" TcpWrapped ", "ssh"},
+		{" ", "ssh"},
 		{"", "ssh"},
+		{"X11", "X11"}, // a real name keeps its case
 	} {
 		id, err := as.UpsertIP(UpsertIPReq{IP: ip, OpenPorts: []PortService{{Port: 8080, Service: step.service}}})
 		if err != nil {
