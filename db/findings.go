@@ -1327,10 +1327,11 @@ func (d *DB) SetFindingSeverity(id int64, severity string) (int64, error) {
 type FindingMeta struct {
 	TrafficCount int
 
-	ID         int64
-	Status     string
-	AssetIDs   []int64
-	CVSSVector string // canonical CVSS v3.1 base vector; "" = none
+	ID              int64
+	Status          string
+	AssetIDs        []int64
+	CVSSVector      string // canonical CVSS v3.1 base vector; "" = none
+	ParentFindingID int64  // 0 = none
 }
 
 // FindingQuality is the report-only view of one standalone row: the triage meta

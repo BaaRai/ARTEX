@@ -532,6 +532,9 @@ func findingDTOsForOwner(taskID, description string, in []*db.Node, meta map[int
 			// The standalone row is authoritative for the vector; the node
 			// payload mirror can lag on rows created before it existed.
 			applyCVSS(&d, m.CVSSVector)
+			if m.ParentFindingID > 0 {
+				d.ParentFindingID = i64s(m.ParentFindingID)
+			}
 		}
 		out = append(out, d)
 	}
