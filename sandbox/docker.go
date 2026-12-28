@@ -152,10 +152,10 @@ type taskContainers struct {
 	proxyExtraHosts string
 	// proxyUpstream is the fingerprint of the egress upstream the proxy
 	// container was created with. A change recreates the proxy.
-	// proxyUpstreamKnown is false when Recover found the proxy and its route
-	// is unknown. An empty fingerprint is known direct egress, not unknown.
-	proxyUpstream      string
-	proxyUpstreamKnown bool
+	// proxyUpstreamUnknown is set when Recover found the proxy and its route
+	// is unknown. An empty fingerprint is otherwise known direct egress.
+	proxyUpstream        string
+	proxyUpstreamUnknown bool
 	// capture is the traffic capture state the last exec request asked for,
 	// when the runner has a capture upstream, and captureToken the capture
 	// token it carried; workerCapture says the worker has the capture CA
@@ -567,7 +567,7 @@ func (b *DockerBackend) Recover(ctx context.Context) (int, error) {
 			// the task's next command. It stays tracked in case removal fails.
 			tc.proxyID = c.ID
 			tc.proxyUpstream = ""
-			tc.proxyUpstreamKnown = false
+			tc.proxyUpstreamUnknown = true
 			proxies = append(proxies, c.ID)
 		case componentMCP:
 			name := c.Labels[labelMCPName]
@@ -819,14 +819,14 @@ func (b *DockerBackend) SetEgressUpstreamProxy(ctx context.Context, raw string) 
 		// A recovered proxy has no known upstream, including when the runner
 		// is restoring direct egress. A retry must not drop a replacement
 		// that another task rebuilt for this upstream.
-		if tc.proxyID != "" && (!tc.proxyUpstreamKnown || tc.proxyUpstream != want) {
+		if tc.proxyID != "" && (tc.proxyUpstreamUnknown || tc.proxyUpstream != want) {
 			if err := b.removeContainer(ctx, ProxyName(tc.taskID)); err != nil {
 				kept = errors.Join(kept, errors.New("a task egress proxy could not be replaced"))
 			} else {
 				tc.retireProxyAddr()
 				tc.proxyID = ""
 				tc.proxyUpstream = ""
-				tc.proxyUpstreamKnown = false
+				tc.proxyUpstreamUnknown = false
 			}
 		}
 		tc.cleanupMu.Unlock()
@@ -1959,7 +1959,7 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 
 	upstream := b.egressUpstream()
 	upFP := upstreamFingerprint(upstream)
-	if tc.scopeHash == sh && tc.proxyExtraHosts == extraHostsHash && tc.proxyUpstreamKnown && tc.proxyUpstream == upFP {
+	if tc.scopeHash == sh && tc.proxyExtraHosts == extraHostsHash && !tc.proxyUpstreamUnknown && tc.proxyUpstream == upFP {
 		proxyOK := false
 		if tc.proxyID != "" {
 			started, err := b.startContainerStatus(ctx, tc.proxyID)
@@ -2017,7 +2017,7 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 	}
 
 	// Recreate the proxy if it is missing or its scope/mappings changed.
-	if tc.proxyID == "" || tc.scopeHash != sh || tc.proxyExtraHosts != extraHostsHash || !tc.proxyUpstreamKnown || tc.proxyUpstream != upFP {
+	if tc.proxyID == "" || tc.scopeHash != sh || tc.proxyExtraHosts != extraHostsHash || tc.proxyUpstreamUnknown || tc.proxyUpstream != upFP {
 		// The old proxy goes first: it must not outlive a failed replacement.
 		tc.retireProxyAddr()
 		b.removeContainer(ctx, proxyName)
@@ -2129,7 +2129,7 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 		tc.scopeHash = sh
 		tc.proxyExtraHosts = extraHostsHash
 		tc.proxyUpstream = upFP
-		tc.proxyUpstreamKnown = true
+		tc.proxyUpstreamUnknown = false
 	}
 
 	// Recover does not know the proxy's scope. After reconciling the proxy,

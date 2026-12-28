@@ -107,7 +107,6 @@ func TestEgressUpstreamRetryLeavesReplacedProxyAlone(t *testing.T) {
 	t2.cleanupMu.Lock()
 	t2.proxyID = "proxy-2b"
 	t2.proxyUpstream = upstreamFingerprint(next)
-	t2.proxyUpstreamKnown = true
 	t2.cleanupMu.Unlock()
 
 	f.mu.Lock()
@@ -134,7 +133,6 @@ func TestEgressUpstreamSwitchRemovesProxyBuiltForTheOldUpstream(t *testing.T) {
 	b := newFakeDockerBackend(t, f)
 	t1 := seedTask(b, "t1", "worker-1", "proxy-1", "artex-task-t1")
 	t1.proxyUpstream = upstreamFingerprint("socks5://old.example:1080")
-	t1.proxyUpstreamKnown = true
 
 	if err := b.SetEgressUpstreamProxy(context.Background(), "socks5://new.example:1080"); err != nil {
 		t.Fatalf("switch: %v", err)
@@ -152,7 +150,8 @@ func TestEgressUpstreamRestoreRemovesRecoveredProxyWithUnknownRoute(t *testing.T
 	b := newFakeDockerBackend(t, f)
 	// Recover records the proxy and does not learn its upstream. An empty
 	// fingerprint here means unknown, not known direct egress.
-	seedTask(b, "t1", "worker-1", "proxy-1", "artex-task-t1")
+	t1 := seedTask(b, "t1", "worker-1", "proxy-1", "artex-task-t1")
+	t1.proxyUpstreamUnknown = true
 
 	if err := b.SetEgressUpstreamProxy(context.Background(), "socks5://proxy.example:1080"); err == nil {
 		t.Fatal("apply succeeded even though the recovered proxy could not be removed")

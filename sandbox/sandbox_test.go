@@ -688,12 +688,11 @@ func TestDockerBackendRecreatesDeadWorker(t *testing.T) {
 		HostAuditRoot:     au,
 	})
 	b.tasks["tdead"] = &taskContainers{
-		taskID:             "tdead",
-		workerID:           "dead-worker",
-		proxyID:            "live-proxy",
-		netName:            "artex-task-tdead",
-		scopeHash:          scopeFingerprint(nil, nil, nil),
-		proxyUpstreamKnown: true,
+		taskID:    "tdead",
+		workerID:  "dead-worker",
+		proxyID:   "live-proxy",
+		netName:   "artex-task-tdead",
+		scopeHash: scopeFingerprint(nil, nil, nil),
 	}
 
 	tc, err := b.ensureTask(context.Background(), "tdead", nil, nil, nil)
