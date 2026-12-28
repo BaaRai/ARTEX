@@ -25,6 +25,7 @@ const (
 	privacyIncomplete        = "[WITHHELD:incomplete credential scan]"
 	maxEmbeddedJSONDepth     = 8
 	maxEmbeddedJSONScanDepth = 16
+	maxRecordJSONDepth       = 64
 )
 
 func privacyRecordingEnabled() bool {
@@ -88,6 +89,9 @@ type encodedObject struct {
 	prefix, suffix string
 }
 
+// An ambiguous object may contain values that a header classifier has not seen.
+type ambiguousObject struct{}
+
 func credentialRecordField(key string) (secret, header bool) {
 	key = strings.ToLower(strings.TrimSpace(key))
 	key = strings.ReplaceAll(strings.ReplaceAll(key, "_", ""), "-", "")
@@ -128,7 +132,7 @@ func (p *recordRedactor) decodeBody(raw string) map[string]any {
 func (p *recordRedactor) decode(raw string, sensitive bool, embeddedDepth int) (any, error) {
 	d := json.NewDecoder(strings.NewReader(raw))
 	d.UseNumber()
-	value, err := p.read(d, sensitive, embeddedDepth)
+	value, err := p.read(d, sensitive, embeddedDepth, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -140,7 +144,15 @@ func (p *recordRedactor) decode(raw string, sensitive bool, embeddedDepth int) (
 
 // Read every value before deciding whether an object has duplicate keys. A
 // secret in an overwritten key must still be known when masking echoes.
-func (p *recordRedactor) read(d *json.Decoder, sensitive bool, embeddedDepth int) (any, error) {
+func (p *recordRedactor) read(d *json.Decoder, sensitive bool, embeddedDepth, depth int) (any, error) {
+	// Bound structural depth as well as embedded string nesting. Deep input
+	// would otherwise be revisited by each enclosing credential header.
+	if depth >= maxRecordJSONDepth {
+		p.incomplete = true
+		var omitted json.RawMessage
+		err := d.Decode(&omitted)
+		return privacyIncomplete, err
+	}
 	token, err := d.Token()
 	if err != nil {
 		return nil, err
@@ -166,15 +178,14 @@ func (p *recordRedactor) read(d *json.Decoder, sensitive bool, embeddedDepth int
 					return nil, fmt.Errorf("expected JSON object key")
 				}
 				fieldSensitive, header := credentialRecordField(key)
-				value, err := p.read(d, sensitive || fieldSensitive, embeddedDepth)
+				value, err := p.read(d, sensitive || fieldSensitive, embeddedDepth, depth+1)
 				if err != nil {
 					return nil, err
 				}
 				if fieldSensitive {
 					value = privacyMask
 				} else if header {
-					_, object := value.(map[string]any)
-					preserveAuthorization := object && strings.EqualFold(strings.TrimSpace(key), "authorization")
+					preserveAuthorization := strings.EqualFold(strings.TrimSpace(key), "authorization")
 					value = p.redactHeader(value, preserveAuthorization)
 				}
 				// HTTP tool data also represents headers as name/value pairs.
@@ -204,13 +215,13 @@ func (p *recordRedactor) read(d *json.Decoder, sensitive bool, embeddedDepth int
 				}
 			}
 			if duplicate {
-				return privacyAmbiguous, nil
+				return ambiguousObject{}, nil
 			}
 			return obj, nil
 		case '[':
 			values := make([]any, 0)
 			for d.More() {
-				value, err := p.read(d, sensitive, embeddedDepth)
+				value, err := p.read(d, sensitive, embeddedDepth, depth+1)
 				if err != nil {
 					return nil, err
 				}
@@ -253,45 +264,65 @@ func (p *recordRedactor) read(d *json.Decoder, sensitive bool, embeddedDepth int
 	return token, nil
 }
 
+// An authorization decision has a recognized status and a scalar review ID.
+// Only those metadata fields qualify for preservation; other values are
+// treated as credentials, even when they are embedded objects or arrays.
+func authorizationDecision(value map[string]any) bool {
+	status, _ := value["status"].(string)
+	switch status {
+	case "approved", "allowed", "denied", "rejected", "pending", "timeout":
+	default:
+		return false
+	}
+	switch id := value["review_id"].(type) {
+	case string:
+		return id != ""
+	case json.Number:
+		return true
+	}
+	return false
+}
+
 // A credential header's declared value is sensitive, even if it is numeric
-// or structured. An authorization object outside a header name/value pair can
-// also describe an operator decision. In that case visit credential carriers
-// (the value members) while preserving the decision's non-secret metadata.
+// or structured. Withhold text if discarded content prevents discovery.
 func (p *recordRedactor) redactHeader(value any, preserveAuthorization bool) any {
 	switch v := value.(type) {
 	case map[string]any:
+		decision := preserveAuthorization && authorizationDecision(v)
 		for key, entry := range v {
-			preserve := preserveAuthorization && !strings.EqualFold(strings.TrimSpace(key), "value")
-			v[key] = p.redactHeader(entry, preserve)
+			if decision && (key == "status" || key == "review_id") {
+				continue
+			}
+			v[key] = p.redactHeader(entry, false)
 		}
 		return v
 	case []any:
 		for i, entry := range v {
-			v[i] = p.redactHeader(entry, preserveAuthorization)
+			v[i] = p.redactHeader(entry, false)
 		}
 		return v
 	case encodedObject:
-		if preserveAuthorization {
-			v.value = p.redactHeader(v.value, true)
+		if obj, ok := v.value.(map[string]any); preserveAuthorization && ok && authorizationDecision(obj) {
+			v.value = p.redactHeader(obj, true)
 			return v
 		}
 		p.remember(v.original)
 		p.redactHeader(v.value, false)
 		return privacyMask
+	case ambiguousObject:
+		p.incomplete = true
+		return privacyAmbiguous
 	case string:
-		if !preserveAuthorization {
-			p.remember(v)
-			return privacyMask
+		if v == privacyUnavailable {
+			p.incomplete = true
 		}
+		p.remember(v)
+		return privacyMask
 	case json.Number:
-		if !preserveAuthorization {
-			p.remember(v.String())
-			return privacyMask
-		}
+		p.remember(v.String())
+		return privacyMask
 	case bool:
-		if !preserveAuthorization {
-			return privacyMask
-		}
+		return privacyMask
 	}
 	return value
 }
@@ -441,6 +472,8 @@ func (p *recordRedactor) finish(value any, replacer *strings.Replacer, position 
 			v[i] = p.finish(entry, replacer, position)
 		}
 		return v
+	case ambiguousObject:
+		return privacyAmbiguous
 	case encodedObject:
 		if p.incomplete {
 			return privacyIncomplete

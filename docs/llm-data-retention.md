@@ -37,9 +37,12 @@ the existing recording toggle remains off by default.
   values are matched only when an entire text value equals the credential.
   Recognized header aliases, header name/value pairs, textual echoes using the
   standard Go JSON/string-quoted spellings, and generic payload keys are
-  covered. Other arbitrary escape spellings in free text may remain. If credential discovery cannot complete
-  within its bounds, potentially sensitive content is withheld with an explicit
-  marker while the known message/tool identities and usage are retained.
+  covered. Other arbitrary escape spellings in free text may remain. Structured
+  authorization decisions with a recognized status and review ID retain those
+  fields. If credential discovery encounters ambiguous credential content or
+  cannot complete within its bounds, potentially sensitive content is withheld
+  with an explicit marker while the known message/tool identities and usage
+  are retained.
 - Raw provider request/response bodies and provider error details are omitted
   in this mode. Fragmented streaming content and opaque error bodies cannot be
   reliably scrubbed. The response retains captured HTTP attempt status codes,

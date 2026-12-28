@@ -173,6 +173,90 @@ func TestPrivateRecordProjectionMasksStructuredHeaderValues(t *testing.T) {
 	}
 }
 
+func TestPrivateRecordProjectionAuthorizationDecisionAndHeaders(t *testing.T) {
+	const headerSecret = "fixture-structured-auth-header"
+	const decisionSecret = "fixture-encoded-decision-value"
+	const nestedSecret = "fixture-nested-decision-secret"
+	encodedDecision, err := json.Marshal(map[string]any{
+		"status": "denied", "review_id": "fixture-encoded-review", "value": decisionSecret,
+		"nested": []any{map[string]any{"credential": nestedSecret}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := json.Marshal(map[string]any{
+		"headers":       map[string]any{"Authorization": map[string]any{"scheme": "Bearer", "credential": headerSecret}},
+		"authorization": string(encodedDecision),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := json.Marshal(map[string]any{"text": "echo " + headerSecret + " " + decisionSecret + " " + nestedSecret})
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := db.LLMRecord{RequestBody: string(request), ResponseBody: string(response)}
+	projectPrivateRecord(&record, nil)
+	for _, secret := range []string{headerSecret, decisionSecret, nestedSecret} {
+		if strings.Contains(record.RequestBody, secret) || strings.Contains(record.ResponseBody, secret) {
+			t.Fatal("a credential from an authorization object reached the record")
+		}
+	}
+	var projected map[string]any
+	if err := json.Unmarshal([]byte(record.RequestBody), &projected); err != nil {
+		t.Fatal(err)
+	}
+	encoded, ok := projected["authorization"].(string)
+	if !ok {
+		t.Fatal("encoded decision is no longer a string")
+	}
+	var decision map[string]any
+	if err := json.Unmarshal([]byte(encoded), &decision); err != nil {
+		t.Fatal(err)
+	}
+	if decision["status"] != "denied" || decision["review_id"] != "fixture-encoded-review" || decision["value"] != privacyMask {
+		t.Fatal("encoded decision audit metadata or masking changed")
+	}
+	if strings.Contains(record.ResponseBody, "credential_scan_incomplete") {
+		t.Fatal("ordinary authorization records should not require incomplete-scan fallback")
+	}
+}
+
+func TestPrivateRecordProjectionWithholdsAmbiguousHeaderEchoes(t *testing.T) {
+	const secret = "fixture-ambiguous-header-secret"
+	const other = "fixture-ambiguous-header-other"
+	for _, input := range []string{
+		`{"X-Api-Key":{"value":"` + secret + `","value":"` + other + `"}}`,
+		`{"name":"Authorization","value":{"value":"` + secret + `","value":"` + other + `"}}`,
+	} {
+		record := db.LLMRecord{
+			RequestBody:  `{"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"fixture-ambiguous-call","name":"fixture_tool","input":` + input + `}]}]}`,
+			ResponseBody: `{"text":"echo ` + secret + ` ` + other + `","stop_reason":"end_turn","usage":{"output_tokens":3}}`,
+		}
+		projectPrivateRecord(&record, nil)
+		for _, credential := range []string{secret, other} {
+			if strings.Contains(record.RequestBody, credential) || strings.Contains(record.ResponseBody, credential) {
+				t.Fatal("ambiguous header credential escaped the incomplete-scan fallback")
+			}
+		}
+		if !strings.Contains(record.RequestBody, "fixture-ambiguous-call") || !strings.Contains(record.ResponseBody, `"credential_scan_incomplete":true`) || !strings.Contains(record.ResponseBody, `"stop_reason":"end_turn"`) || !strings.Contains(record.ResponseBody, `"output_tokens":3`) {
+			t.Fatal("incomplete scan lost normalized call or accounting metadata")
+		}
+	}
+}
+
+func TestPrivateRecordProjectionBoundsNestedHeaderScan(t *testing.T) {
+	const secret = "fixture-deep-header-secret"
+	nested := strings.Repeat(`{"Cookie":`, maxRecordJSONDepth+1) + `"` + secret + `"` + strings.Repeat("}", maxRecordJSONDepth+1)
+	record := db.LLMRecord{
+		RequestBody:  `{"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"fixture-bounded-call","name":"fixture_tool","input":` + nested + `}]}]}`,
+		ResponseBody: `{"text":"echo ` + secret + `","stop_reason":"end_turn"}`,
+	}
+	projectPrivateRecord(&record, nil)
+	if strings.Contains(record.RequestBody, secret) || strings.Contains(record.ResponseBody, secret) || !strings.Contains(record.ResponseBody, `"credential_scan_incomplete":true`) || !strings.Contains(record.RequestBody, "fixture-bounded-call") {
+		t.Fatal("structural scan bound failed to withhold sensitive content or preserve call identity")
+	}
+}
 func TestPrivateRecordProjectionMasksQuotedEchoAndKeys(t *testing.T) {
 	const secret = `fixture-password-\-"value"`
 	input := map[string]any{
