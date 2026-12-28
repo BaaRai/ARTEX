@@ -1055,6 +1055,21 @@ func importedBodyHits(t *testing.T, raw []byte, text string) int {
 
 // A short raw deflate stream can be valid UTF-8, which the export writes as
 // text, not base64.
+func TestIndexHARBodySkipsStackedEncodings(t *testing.T) {
+	body, err := hex.DecodeString("730c0e7477c48201")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stacked := []HARHeader{{Name: "Content-Encoding", Value: "deflate"}, {Name: "Content-Encoding", Value: "gzip"}}
+	if text, ok := indexHARBody(stacked, "text/plain", body); ok {
+		t.Fatalf("stacked encodings were decoded: %q", text)
+	}
+	single := []HARHeader{{Name: "Content-Encoding", Value: "deflate"}}
+	if text, ok := indexHARBody(single, "text/plain", body); !ok || !strings.Contains(text, "ASQG") {
+		t.Fatalf("single deflate was not decoded: %q %v", text, ok)
+	}
+}
+
 func TestHARRoundTripKeepsTextLikeDeflateSearchable(t *testing.T) {
 	body, err := hex.DecodeString("730c0e7477c48201")
 	if err != nil {

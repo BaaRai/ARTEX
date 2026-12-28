@@ -640,7 +640,7 @@ func indexHARBody(headers []HARHeader, contentType string, body []byte) (text st
 	if _, enc := encodeHARBody(body); enc != "" {
 		return indexBody(header, body)
 	}
-	if !strings.EqualFold(strings.TrimSpace(header.Get("Content-Encoding")), "deflate") || isBinaryBody(contentType, nil) {
+	if enc, single := singleContentEncoding(header); !single || enc != "deflate" || isBinaryBody(contentType, nil) {
 		return "", false
 	}
 	return inflateWholeText(body)
