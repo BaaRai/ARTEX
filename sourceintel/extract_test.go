@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -785,5 +786,38 @@ func TestBraceDeltaOutsideStringsGoRawBacktick(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("expected sink attributed to Function=run Param=cmd, got %+v", surf.Sinks)
+	}
+}
+
+// Route::match takes its methods before the path, as an array or one string.
+func TestExtractLaravelMatchRoutes(t *testing.T) {
+	root := t.TempDir()
+	writeFixture(t, root, "routes/web.php", `<?php
+Route::match(['get', 'POST'], '/orders/{id}', [OrderController::class, 'edit']);
+Route::match(array('put'), '/old/{id}', [OldController::class, 'update']);
+Route::match('delete', '/single/{id}', [SingleController::class, 'drop']);
+Route::match(self::METHODS, '/skipped', [X::class, 'y']);
+Route::match([Verb::GET], '/constant', [ConstController::class, 'show']);
+Route::get('/plain', [PlainController::class, 'show']);
+`)
+	surf, err := ExtractDir(root, ExtractOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, r := range surf.Routes {
+		got = append(got, r.Method+" "+r.Path+" "+r.Handler)
+	}
+	slices.Sort(got)
+	want := []string{
+		"ANY /constant ConstController@show",
+		"DELETE /single/{id} SingleController@drop",
+		"GET /orders/{id} OrderController@edit",
+		"GET /plain PlainController@show",
+		"POST /orders/{id} OrderController@edit",
+		"PUT /old/{id} OldController@update",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("routes:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
