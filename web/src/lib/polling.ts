@@ -91,7 +91,10 @@ export function setVisibleInterval(callback: () => unknown | Promise<unknown>, d
 export function conversationPollDelay(
   since: number,
   page: { cursor: number; running: boolean; hasMore: boolean },
+  initialHistory: "loaded" | "failed",
 ): number | null {
-  if (page.hasMore && page.cursor > since) return 0;
+  // A failed history request replays from zero. Pace the entire replay, even
+  // after the first page advances the cursor, without dropping the final page.
+  if (page.hasMore && page.cursor > since) return initialHistory === "loaded" ? 0 : 1000;
   return page.running ? 1000 : null;
 }

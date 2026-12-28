@@ -276,8 +276,15 @@ test("cancelling a superseded read aborts and clears its deadline", async () => 
 
 test("conversation polling drains the tail after a turn ends and stops at the last page", () => {
   const { conversationPollDelay } = moduleFor("polling");
-  assert.equal(conversationPollDelay(0, { cursor: 1000, running: false, hasMore: true }), 0);
-  assert.equal(conversationPollDelay(1000, { cursor: 1001, running: false, hasMore: false }), null);
-  assert.equal(conversationPollDelay(1001, { cursor: 1001, running: true, hasMore: false }), 1000);
-  assert.equal(conversationPollDelay(1001, { cursor: 1001, running: false, hasMore: true }), null);
+  assert.equal(conversationPollDelay(0, { cursor: 1000, running: false, hasMore: true }, "loaded"), 0);
+  assert.equal(conversationPollDelay(1000, { cursor: 1001, running: false, hasMore: false }, "loaded"), null);
+  assert.equal(conversationPollDelay(1001, { cursor: 1001, running: true, hasMore: false }, "loaded"), 1000);
+  assert.equal(conversationPollDelay(1001, { cursor: 1001, running: false, hasMore: true }, "loaded"), null);
+});
+
+test("a failed initial history load paces every replay page even after the turn ends", () => {
+  const { conversationPollDelay } = moduleFor("polling");
+  assert.equal(conversationPollDelay(0, { cursor: 1000, running: true, hasMore: true }, "failed"), 1000);
+  assert.equal(conversationPollDelay(1000, { cursor: 2000, running: false, hasMore: true }, "failed"), 1000);
+  assert.equal(conversationPollDelay(2000, { cursor: 2001, running: false, hasMore: false }, "failed"), null);
 });

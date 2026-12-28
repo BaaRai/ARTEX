@@ -541,7 +541,7 @@ function ChatView({
   const approvalFocus: ReturnType<typeof useApprovalFocus> = useApprovalFocus({ conversationId: conv.id });
   // Upload method 1: already-uploaded attachments (stored under sessions/conv-<id>/uploads/) are sent with the next message.
   const [state, dispatch] = React.useReducer(chatViewReducer, initial, initChatViewState);
-  const { messages, running, historyLoaded, hasMore } = state.transcript;
+  const { messages, running, initialHistory, hasMore } = state.transcript;
   const { input, attachments } = state.composer;
   // Keep the page's draft in step, so reopening restores only what is still unsent.
   React.useEffect(() => {
@@ -633,7 +633,7 @@ function ChatView({
   // Wait for the initial history cursor before draining the tail. Starting at
   // zero on open would replay the entire thread alongside the latest page.
   React.useEffect(() => {
-    if (!running || !historyLoaded) return;
+    if (!running || initialHistory === "pending") return;
     let live = true;
     let timer: ReturnType<typeof setTimeout>;
     const tick = async () => {
@@ -642,7 +642,7 @@ function ChatView({
         const since = cursorRef.current;
         const r = await api.conversationMessages(conv.id, since);
         if (!live) return;
-        delay = conversationPollDelay(since, r);
+        delay = conversationPollDelay(since, r, initialHistory);
         dispatch({ type: "messagesPolled", items: r.items, running: delay !== null });
         cursorRef.current = Math.max(cursorRef.current, r.cursor);
         if (delay === null) onTitleMaybeChanged(); // first-turn auto-title landed
@@ -658,7 +658,7 @@ function ChatView({
       live = false;
       clearTimeout(timer);
     };
-  }, [running, historyLoaded, conv.id, onTitleMaybeChanged]);
+  }, [running, initialHistory, conv.id, onTitleMaybeChanged]);
 
   const loadFocusPage = React.useCallback(
     (before: number) => api.conversationHistory(conv.id, before, HISTORY_PAGE),
@@ -671,7 +671,7 @@ function ChatView({
   }, []);
   const focusHistory: ReturnType<typeof useApprovalHistory> = useApprovalHistory(
     approvalFocus.state?.source,
-    historyLoaded,
+    initialHistory !== "pending",
     messages,
     loadFocusPage,
     mergeFocusPage,
