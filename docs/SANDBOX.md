@@ -38,7 +38,9 @@ See the [Landlock guide](LANDLOCK.md) for the worker filesystem policy and its s
    Podman the runner fails closed by default rather than attaching workers to an
    unisolated bridge; set `ARTEX_ALLOW_UNISOLATED_PODMAN_BRIDGE=1` on
    `artex-runner` only if you explicitly accept that trade-off (recommended only
-   with rootless Podman or host firewall rules dropping bridge-to-host traffic).
+   with rootless Podman or host firewall rules dropping bridge-to-host traffic). Rootless Podman
+   support remains unverified for task networking, cgroup limits, port publishing and workspace
+   ownership; verification is tracked in [#799](https://github.com/BaaRai/ARTEX/issues/799).
    Before upgrading, stop existing tasks and detach their containers, then
    remove the old per-task bridges so the runner can recreate them. Workspaces
    are separate from these networks. [Docker Engine 28 release notes](https://docs.docker.com/engine/release-notes/28/)
