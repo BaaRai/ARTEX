@@ -142,6 +142,7 @@ type Task struct {
 // updateLifecycle instead of reading or writing the corresponding Task fields
 // directly after the task has been published by Manager.
 type taskLifecycleState struct {
+	PlanQuietMode  bool
 	Name           string
 	PinnedAt       int64
 	Status         string
@@ -217,8 +218,16 @@ func (t *Task) setGoal(goal string) {
 	t.Goal = goal
 }
 
+// Read just the live switch without copying the lifecycle slices on each edge.
+func (t *Task) planQuietMode() bool {
+	t.lifecycleMu.RLock()
+	defer t.lifecycleMu.RUnlock()
+	return t.PlanQuietMode
+}
+
 func (t *Task) lifecycleSnapshotLocked() taskLifecycleState {
 	return taskLifecycleState{
+		PlanQuietMode:  t.PlanQuietMode,
 		Name:           t.Name,
 		PinnedAt:       t.PinnedAt,
 		Status:         t.Status,
@@ -244,6 +253,7 @@ func (t *Task) updateLifecycle(update func(*taskLifecycleState)) {
 	t.lifecycleMu.Lock()
 	state := t.lifecycleSnapshotLocked()
 	update(&state)
+	t.PlanQuietMode = state.PlanQuietMode
 	t.Name = state.Name
 	t.PinnedAt = state.PinnedAt
 	t.Status = state.Status
@@ -1532,10 +1542,8 @@ func (m *Manager) UpdateTaskMetadata(taskID string, patch pgdb.TaskPatch) (*Task
 	task.updateLifecycle(func(state *taskLifecycleState) {
 		state.Name = updated.Name
 		state.PinnedAt = unixOrZero(updated.PinnedAt)
+		state.PlanQuietMode = updated.PlanQuietMode
 	})
-	// Live switch (#86): runRound reads the flag per round, so the next
-	// planning round (edge or heartbeat) already respects the new value.
-	task.PlanQuietMode = updated.PlanQuietMode
 	// Turbo: the committed flag is what a decision is checked against, so a
 	// switch off holds from the commit above even before this store.
 	task.turbo.Store(updated.Turbo)

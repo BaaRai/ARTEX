@@ -183,7 +183,7 @@ func taskDTO(t *Task, status string) TaskDTO {
 		TaskMode:            t.TaskMode,
 		CoverageProfile:     t.CoverageProfile,
 		CoverageRiskClasses: t.CoverageRiskClasses,
-		PlanQuietMode:       t.PlanQuietMode,
+		PlanQuietMode:       lifecycle.PlanQuietMode,
 		TargetGate:          t.targetGate.Load(),
 		Turbo:               t.turbo.Load(),
 	}
