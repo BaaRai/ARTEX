@@ -296,6 +296,18 @@ func TestBedrockAWSErrorDiscardsSDKDetails(t *testing.T) {
 	}
 }
 
+func TestLoadBedrockAWSCredentialsErrorIsSanitized(t *testing.T) {
+	const profile = "synthetic-missing-profile"
+	dir := t.TempDir()
+	t.Setenv("AWS_CONFIG_FILE", filepath.Join(dir, "config"))
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(dir, "credentials"))
+	t.Setenv("AWS_PROFILE", profile)
+	_, err := LoadBedrockAWSCredentials(context.Background())
+	if err == nil || err.Error() != "load AWS configuration for Bedrock failed" {
+		t.Fatalf("unsafe AWS configuration error: %v", err)
+	}
+}
+
 func TestBedrockGatewayBearerAuthenticationRemainsUnchanged(t *testing.T) {
 	const token = "synthetic-bearer-token"
 	base := roundTripperFunc(func(r *http.Request) (*http.Response, error) {

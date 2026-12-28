@@ -49,7 +49,7 @@ type BedrockAWSCredentials struct {
 func LoadBedrockAWSCredentials(ctx context.Context) (*BedrockAWSCredentials, error) {
 	cfg, err := awsconfig.LoadDefaultConfig(ctx)
 	if err != nil {
-		return nil, err
+		return nil, bedrockAWSError("load AWS configuration for Bedrock", "", err)
 	}
 	return &BedrockAWSCredentials{provider: cfg.Credentials}, nil
 }
