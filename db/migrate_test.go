@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -27,6 +28,7 @@ import (
 )
 
 func TestLoadMigrationsValidation(t *testing.T) {
+	t.Parallel()
 	ms, err := loadMigrations(fstest.MapFS{
 		"0010_b.sql": {Data: []byte("SELECT 10;")},
 		"0002_a.sql": {Data: []byte("SELECT 2;")},
@@ -86,6 +88,88 @@ func scratchDBName(baseName, suffix string) string {
 func scratchTemplateName(baseName string, pid int) string {
 	return scratchDBName(baseName, fmt.Sprintf("tmpl_%d", pid))
 }
+
+const (
+	// maxParallelScratchDBs bounds concurrent scratch-DB tests so parallel
+	// test runs stay well under PostgreSQL's default max_connections=100 even
+	// on high-vCPU machines or when multiple packages run concurrently.
+	maxParallelScratchDBs = 4
+	// scratchMaxOpenConns caps each cloned scratch DB's pool well below
+	// production maxOpenConns (32) while leaving ample headroom for
+	// multi-connection concurrency and lock-ordering tests.
+	scratchMaxOpenConns = 8
+)
+
+var scratchDBSeq atomic.Uint64
+
+// uniqueScratchDBName appends a process-unique monotonic counter to suffix so
+// concurrent tests or parallel subtests sharing a suffix never collide on
+// DROP DATABASE / CREATE DATABASE.
+func uniqueScratchDBName(baseName, suffix string) string {
+	return scratchDBName(baseName, fmt.Sprintf("%s_%d", suffix, scratchDBSeq.Add(1)))
+}
+
+// scratchSlotLimiter caps how many independent scratch-DB tests hold open
+// PostgreSQL pools concurrently while allowing re-entrant acquisition within
+// the same test or its subtests so nested scratch helpers cannot deadlock.
+type scratchSlotLimiter struct {
+	mu      sync.Mutex
+	cond    *sync.Cond
+	limit   int
+	inUse   int
+	holders map[string]int
+}
+
+func newScratchSlotLimiter(limit int) *scratchSlotLimiter {
+	l := &scratchSlotLimiter{
+		limit:   limit,
+		holders: map[string]int{},
+	}
+	l.cond = sync.NewCond(&l.mu)
+	return l
+}
+
+func (l *scratchSlotLimiter) acquire(t *testing.T) {
+	t.Helper()
+	name := t.Name()
+	l.mu.Lock()
+	holderKey := ""
+	for prefix := name; ; {
+		if l.holders[prefix] > 0 {
+			holderKey = prefix
+			break
+		}
+		i := strings.LastIndexByte(prefix, '/')
+		if i < 0 {
+			break
+		}
+		prefix = prefix[:i]
+	}
+	if holderKey != "" {
+		l.holders[holderKey]++
+		l.mu.Unlock()
+	} else {
+		for l.inUse >= l.limit {
+			l.cond.Wait()
+		}
+		l.inUse++
+		l.holders[name] = 1
+		holderKey = name
+		l.mu.Unlock()
+	}
+	t.Cleanup(func() {
+		l.mu.Lock()
+		l.holders[holderKey]--
+		if l.holders[holderKey] == 0 {
+			delete(l.holders, holderKey)
+			l.inUse--
+			l.cond.Signal()
+		}
+		l.mu.Unlock()
+	})
+}
+
+var scratchTestSlots = newScratchSlotLimiter(maxParallelScratchDBs)
 
 type scratchSkipError struct {
 	err error
@@ -311,7 +395,10 @@ func openScratchMigratedDBWithDSN(t *testing.T, suffix string) (string, *DB) {
 	if err != nil || strings.Trim(u.Path, "/") == "" {
 		t.Skipf("DSN has no database name — skipping")
 	}
-	name := scratchDBName(strings.TrimPrefix(u.Path, "/"), suffix)
+	// Acquire the concurrency slot before registering DB cleanups so LIFO
+	// t.Cleanup closes pools and drops the database before releasing the slot.
+	scratchTestSlots.acquire(t)
+	name := uniqueScratchDBName(strings.TrimPrefix(u.Path, "/"), suffix)
 	admin, err := cloneScratchMigratedDB(u, name)
 	if err != nil {
 		var skipErr *scratchSkipError
@@ -336,8 +423,8 @@ func openScratchMigratedDBWithDSN(t *testing.T, suffix string) (string, *DB) {
 	if err != nil {
 		t.Fatalf("open cloned %s: %v", name, err)
 	}
-	sqlDB.SetMaxOpenConns(maxOpenConns)
-	sqlDB.SetMaxIdleConns(maxOpenConns)
+	sqlDB.SetMaxOpenConns(scratchMaxOpenConns)
+	sqlDB.SetMaxIdleConns(scratchMaxOpenConns)
 	sqlDB.SetConnMaxLifetime(30 * time.Minute)
 	sqlDB.SetConnMaxIdleTime(5 * time.Minute)
 	if err := sqlDB.Ping(); err != nil {
@@ -360,13 +447,18 @@ func scratchDSN(t *testing.T, suffix string) string {
 	if err != nil || strings.Trim(u.Path, "/") == "" {
 		t.Skipf("DSN has no database name — skipping")
 	}
-	name := scratchDBName(strings.TrimPrefix(u.Path, "/"), suffix)
+	// Acquire the concurrency slot before registering DB cleanups so LIFO
+	// t.Cleanup closes pools and drops the database before releasing the slot.
+	scratchTestSlots.acquire(t)
+	name := uniqueScratchDBName(strings.TrimPrefix(u.Path, "/"), suffix)
 	admin := *u
 	admin.Path = "/postgres"
 	conn, err := sql.Open("pgx", withConnectTimeout(admin.String(), StartupConnectTimeout()))
 	if err != nil {
 		SkipPGUnavailable(t, err)
 	}
+	conn.SetMaxOpenConns(1)
+	conn.SetMaxIdleConns(1)
 	if err := conn.Ping(); err != nil {
 		conn.Close()
 		SkipPGUnavailable(t, err)
@@ -376,6 +468,7 @@ func scratchDSN(t *testing.T, suffix string) string {
 		return err
 	}
 	if err := drop(); err != nil {
+		conn.Close()
 		t.Fatalf("drop leftover %s: %v", name, err)
 	}
 	t.Cleanup(func() {
@@ -472,6 +565,7 @@ func assertEmbeddedApplied(t *testing.T, d *DB) []appliedMigration {
 
 // A fresh install must include the full numbered prefix without gaps.
 func TestEmbeddedMigrationsContiguous(t *testing.T) {
+	t.Parallel()
 	ms, err := loadMigrations(migrationsFS())
 	if err != nil {
 		t.Fatal(err)
@@ -530,6 +624,7 @@ func TestOpenRecordsEmbeddedMigrations(t *testing.T) {
 }
 
 func TestOpenMigratesFreshDatabase(t *testing.T) {
+	t.Parallel()
 	dsn := scratchDSN(t, "fresh")
 	d, err := Open(dsn)
 	if err != nil {
@@ -549,6 +644,7 @@ func TestOpenMigratesFreshDatabase(t *testing.T) {
 // by the Ensure functions, possibly without the later llm_records columns).
 // Open must adopt them: run 0001/0002 over them and record both.
 func TestOpenAdoptsExistingTablesWithoutSchemaMigrations(t *testing.T) {
+	t.Parallel()
 	dsn := scratchDSN(t, "legacy")
 	d, err := openWithMigrations(dsn, fstest.MapFS{})
 	if err != nil {
@@ -596,6 +692,7 @@ func TestOpenAdoptsExistingTablesWithoutSchemaMigrations(t *testing.T) {
 }
 
 func TestPathScopeReviewMigrationReplay(t *testing.T) {
+	t.Parallel()
 	dsn := scratchDSN(t, "path_review")
 	d, err := Open(dsn)
 	if err != nil {
@@ -653,6 +750,7 @@ INSERT INTO migration_probe SELECT count(*) FROM schema_migrations;
 `)}
 
 func TestMigrationsApplyNewVersionOnceInOrder(t *testing.T) {
+	t.Parallel()
 	dsn := scratchDSN(t, "order")
 	fsys := withEmbedded(t, fstest.MapFS{"0003_probe.sql": probeMigration})
 	for pass := 1; pass <= 2; pass++ {
@@ -676,6 +774,7 @@ func TestMigrationsApplyNewVersionOnceInOrder(t *testing.T) {
 }
 
 func TestMigrationsFailClosed(t *testing.T) {
+	t.Parallel()
 	dsn := scratchDSN(t, "closed")
 	d, err := openWithMigrations(dsn, withEmbedded(t, fstest.MapFS{"0003_probe.sql": probeMigration}))
 	if err != nil {
@@ -711,6 +810,7 @@ func TestMigrationsFailClosed(t *testing.T) {
 }
 
 func TestFailingMigrationRollsBackAndBlocksOpen(t *testing.T) {
+	t.Parallel()
 	dsn := scratchDSN(t, "fail")
 	fsys := withEmbedded(t, fstest.MapFS{
 		"0003_probe.sql": probeMigration,
@@ -751,6 +851,7 @@ SELECT 1/0;
 // A database already at 0003 must refuse a binary that adds 0002 below it,
 // before writing anything.
 func TestMigrationsRefuseOutOfOrderVersion(t *testing.T) {
+	t.Parallel()
 	dsn := scratchDSN(t, "outoforder")
 	records, err := fs.ReadFile(migrationsFS(), llmRecordsMigration)
 	if err != nil {
@@ -806,6 +907,7 @@ func TestMigrationsRefuseOutOfOrderVersion(t *testing.T) {
 // A database from before withdrawn_at has lesson evidence and no 0012 row.
 // Open adds the column, keeps every row live, and a second Open is a no-op.
 func TestLessonWithdrawnMigrationKeepsExistingEvidence(t *testing.T) {
+	t.Parallel()
 	dsn := scratchDSN(t, "lesson_withdrawn")
 	d, err := Open(dsn)
 	if err != nil {
@@ -896,6 +998,7 @@ func TestLessonWithdrawnMigrationKeepsExistingEvidence(t *testing.T) {
 }
 
 func TestMigrate0040ConversationTurbo(t *testing.T) {
+	t.Parallel()
 	dsn := scratchDSN(t, "conv_turbo_0040")
 	d, err := Open(dsn)
 	if err != nil {
@@ -993,6 +1096,7 @@ func TestMigrate0040ConversationTurbo(t *testing.T) {
 }
 
 func TestLoadEmbeddedMigrationsCache(t *testing.T) {
+	t.Parallel()
 	want, err := loadMigrationsFromFS(migrationsFS())
 	if err != nil {
 		t.Fatalf("loadMigrationsFromFS: %v", err)
@@ -1086,6 +1190,7 @@ func TestLoadEmbeddedMigrationsCache(t *testing.T) {
 }
 
 func TestScratchTemplateSQLAndNaming(t *testing.T) {
+	t.Parallel()
 	if got := scratchTemplateName("artex_db", 4242); got != "artex_db_mig_tmpl_4242" {
 		t.Fatalf("scratchTemplateName = %q, want artex_db_mig_tmpl_4242", got)
 	}
@@ -1342,6 +1447,7 @@ func TestScratchTemplateAvailabilityFailuresRetry(t *testing.T) {
 }
 
 func TestOpenScratchMigratedDBIsolation(t *testing.T) {
+	t.Parallel()
 	// Skip up front if PG is unavailable before spawning parallel subtests.
 	d0 := openScratchMigratedDB(t, "tmpl_iso_check")
 	assertEmbeddedApplied(t, d0)
@@ -1363,4 +1469,86 @@ func TestOpenScratchMigratedDBIsolation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestUniqueScratchDBName(t *testing.T) {
+	t.Parallel()
+	seen := make(map[string]struct{}, 32)
+	longBase := strings.Repeat("a", 80)
+	longSuffix := strings.Repeat("s", 70)
+	for _, tc := range []struct{ base, suffix string }{
+		{"artex_db", "named"},
+		{"artex_db", "named"},
+		{longBase, "operator_company_lock_order"},
+		{longBase, "operator_company_lock_order"},
+		{"artex_db", longSuffix},
+		{"artex_db", longSuffix},
+	} {
+		name := uniqueScratchDBName(tc.base, tc.suffix)
+		if len(name) == 0 || len(name) > 63 {
+			t.Fatalf("uniqueScratchDBName(%q, %q) = %q (len=%d), want 1..63", tc.base, tc.suffix, name, len(name))
+		}
+		if _, dup := seen[name]; dup {
+			t.Fatalf("duplicate scratch DB name %q", name)
+		}
+		seen[name] = struct{}{}
+	}
+}
+
+func TestScratchSlotLimiter(t *testing.T) {
+	t.Parallel()
+
+	t.Run("enforces_limit_across_parallel_siblings", func(t *testing.T) {
+		t.Parallel()
+		lim := newScratchSlotLimiter(2)
+		var active, maxSeen atomic.Int32
+		t.Run("workers", func(t *testing.T) {
+			for i := range 6 {
+				t.Run(fmt.Sprintf("w%d", i), func(t *testing.T) {
+					t.Parallel()
+					lim.acquire(t)
+					cur := active.Add(1)
+					defer active.Add(-1)
+					for {
+						prev := maxSeen.Load()
+						if cur <= prev || maxSeen.CompareAndSwap(prev, cur) {
+							break
+						}
+					}
+					time.Sleep(10 * time.Millisecond)
+				})
+			}
+		})
+		if got := maxSeen.Load(); got > 2 {
+			t.Fatalf("max concurrent scratch slots = %d, want <= 2", got)
+		}
+		lim.mu.Lock()
+		inUse, holders := lim.inUse, len(lim.holders)
+		lim.mu.Unlock()
+		if inUse != 0 || holders != 0 {
+			t.Fatalf("leaked scratch slots: inUse=%d holders=%d", inUse, holders)
+		}
+	})
+
+	t.Run("reentrant_same_test_and_subtests_no_deadlock", func(t *testing.T) {
+		t.Parallel()
+		lim := newScratchSlotLimiter(1)
+		t.Run("parent", func(t *testing.T) {
+			lim.acquire(t)
+			// Second acquire in the same test reuses the slot.
+			lim.acquire(t)
+			for _, sub := range []string{"child1", "child2"} {
+				t.Run(sub, func(t *testing.T) {
+					t.Parallel()
+					lim.acquire(t)
+				})
+			}
+		})
+		lim.mu.Lock()
+		inUse, holders := lim.inUse, len(lim.holders)
+		lim.mu.Unlock()
+		if inUse != 0 || holders != 0 {
+			t.Fatalf("leaked scratch slots after reentrant test: inUse=%d holders=%d", inUse, holders)
+		}
+	})
 }
