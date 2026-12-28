@@ -510,7 +510,7 @@ def _is_within_root(root_real: str, candidate: str) -> bool:
 def _safe_bundle_dir(root_real: str, *parts: str) -> str | None:
     cur = root_real
     for part in parts:
-        if not part or part in (".", "..") or os.sep in part or (os.altsep and os.altsep in part):
+        if not part or "\x00" in part or part in (".", "..") or os.sep in part or (os.altsep and os.altsep in part):
             return None
         cur = os.path.join(cur, part)
         try:
@@ -523,7 +523,7 @@ def _safe_bundle_dir(root_real: str, *parts: str) -> str | None:
 
 
 def _safe_bundle_file(root_real: str, parent: str, name: str) -> str | None:
-    if not name or name in (".", "..") or os.sep in name or (os.altsep and os.altsep in name):
+    if not name or "\x00" in name or name in (".", "..") or os.sep in name or (os.altsep and os.altsep in name):
         return None
     fp = os.path.join(parent, name)
     try:
@@ -578,10 +578,11 @@ def _read_bundle_executable(root_real: str, macos_dir: str) -> str | None:
     return fp if _detect_binary_format(head, fp) == "macho" else None
 
 
-def _discover_bundle_signing_targets(app_root: str) -> tuple[list[str], list[str]]:
+def _discover_bundle_signing_targets(app_root: str) -> tuple[list[str], list[str], int]:
     """Return (main_executables, helper_executables) inside a macOS .app bundle."""
     mains: list[str] = []
     helpers: list[str] = []
+    helpers_omitted = 0
     root_real = os.path.realpath(app_root)
     macos_dir = _safe_bundle_dir(root_real, "Contents", "MacOS")
     if macos_dir is not None:
@@ -611,7 +612,9 @@ def _discover_bundle_signing_targets(app_root: str) -> tuple[list[str], list[str
                     continue
                 if len(helpers) < MAX_BUNDLE_SIGN_BINARIES:
                     helpers.append(fp)
-    return mains, helpers
+                else:
+                    helpers_omitted += 1
+    return mains, helpers, helpers_omitted
 
 
 def scan_binary(
@@ -1113,7 +1116,7 @@ def _append_signing_checks(checks: list[dict[str, str]], target: str, sig: dict[
                     "detail": "Mach-O binary uses an ad-hoc code signature (CS_ADHOC).",
                 }
             )
-        elif signed is True and not sig.get("hardened_runtime"):
+        if signed is True and not sig.get("hardened_runtime"):
             checks.append(
                 {
                     "id": "signing.no_hardened_runtime",
@@ -1272,9 +1275,28 @@ def evaluate_checks(
         if main_sig and main_real not in reported_signing:
             _append_signing_checks(checks, bs["main_path"], main_sig)
         main_ents = set(main_sig.get("injection_entitlements") or [])
+        omitted = int(bs.get("helpers_omitted") or 0)
+        if omitted > 0:
+            checks.append(
+                {
+                    "id": "signing.helpers_truncated",
+                    "status": "WARN",
+                    "target": bs.get("bundle", bs["main_path"]),
+                    "detail": f"Helper code-signature inspection cap ({MAX_BUNDLE_SIGN_BINARIES}) omitted {omitted} executable(s).",
+                }
+            )
         for h in bs.get("helpers") or []:
             hs = h.get("signing") or {}
             hp = h["path"]
+            if hs.get("signed") is None and hs.get("error"):
+                checks.append(
+                    {
+                        "id": "signing.parse_error",
+                        "status": "WARN",
+                        "target": hp,
+                        "detail": f"Could not inspect helper code signature: {hs['error']}.",
+                    }
+                )
             reasons: list[str] = []
             if hs.get("signed") is False and main_sig.get("signed") is True:
                 reasons.append("unsigned")
@@ -1357,7 +1379,7 @@ def scan_target(target: str, *, max_bytes: int = DEFAULT_MAX_BYTES) -> dict[str,
         if real_root in seen_bundles:
             continue
         seen_bundles.add(real_root)
-        mains, helpers = _discover_bundle_signing_targets(real_root)
+        mains, helpers, helpers_omitted = _discover_bundle_signing_targets(real_root)
         if not mains:
             continue
         try:
@@ -1368,17 +1390,18 @@ def scan_target(target: str, *, max_bytes: int = DEFAULT_MAX_BYTES) -> dict[str,
         for hp in helpers:
             try:
                 hs = inspect_signature_path(hp)
-            except (OSError, ValueError):
-                continue
+            except (OSError, ValueError) as exc:
+                hs = {"format": "unknown", "signed": None, "error": str(exc)}
             helper_entries.append({"path": hp, "signing": hs})
-        bundle_signing.append(
-            {
-                "bundle": real_root,
-                "main_path": mains[0],
-                "main_signing": main_sig,
-                "helpers": helper_entries,
-            }
-        )
+        bs_entry: dict[str, Any] = {
+            "bundle": real_root,
+            "main_path": mains[0],
+            "main_signing": main_sig,
+            "helpers": helper_entries,
+        }
+        if helpers_omitted:
+            bs_entry["helpers_omitted"] = helpers_omitted
+        bundle_signing.append(bs_entry)
 
     checks = evaluate_checks(binary_reports, asar_reports, bundle_signing)
     if discovery["truncated"]:

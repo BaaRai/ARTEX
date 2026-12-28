@@ -613,5 +613,46 @@ class TestElectronFuses(unittest.TestCase):
             self.assertEqual(rep2["bundle_signing"][0]["helpers"], [])
 
 
+    def test_signing_review_edge_cases(self):
+        # NUL in bundle executable name must be rejected cleanly without ValueError
+        self.assertIsNone(ef._safe_bundle_dir("/tmp", "bad\x00dir"))
+        self.assertIsNone(ef._safe_bundle_file("/tmp", "/tmp", "bad\x00exe"))
+
+        # Fat64: ad-hoc+runtime slice paired with signed-without-runtime slice emits BOTH warnings
+        adhoc_rt = self._build_macho64(signed=True, flags=0x10002)
+        signed_no_rt = self._build_macho64(signed=True, flags=0x0000)
+        mixed = self._build_fat64([adhoc_rt, signed_no_rt])
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "mixed_rt")
+            with open(p, "wb") as fh:
+                fh.write(mixed)
+            rep = ef.scan_binary(p)
+            ids = {c["id"] for c in ef.evaluate_checks([rep], [])}
+            self.assertIn("signing.adhoc", ids)
+            self.assertIn("signing.no_hardened_runtime", ids)
+
+        # Helper parse error and omitted-helper truncation emit WARN checks
+        checks = ef.evaluate_checks(
+            [],
+            [],
+            [
+                {
+                    "bundle": "/Demo.app",
+                    "main_path": "/Demo.app/Contents/MacOS/Demo",
+                    "main_signing": {"format": "macho", "signed": True, "hardened_runtime": True},
+                    "helpers": [
+                        {
+                            "path": "/Demo.app/Contents/Frameworks/H.app/Contents/MacOS/H",
+                            "signing": {"format": "macho", "signed": None, "error": "truncated"},
+                        }
+                    ],
+                    "helpers_omitted": 2,
+                }
+            ],
+        )
+        cids = {c["id"] for c in checks}
+        self.assertIn("signing.parse_error", cids)
+        self.assertIn("signing.helpers_truncated", cids)
+
 if __name__ == "__main__":
     unittest.main()
