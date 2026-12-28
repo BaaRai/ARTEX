@@ -572,6 +572,90 @@ func TestRequestReassessmentConcurrentPendingPG(t *testing.T) {
 	}
 }
 
+func TestRequestReassessmentRevokedScopeDoesNotReusePendingPlanPG(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	task, err := d.CreateTaskWithOptions("reassessment revoked scope", "revoke scope before pending handoff", TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := "reassess-revoked-" + strings.ToLower(strings.ReplaceAll(t.Name(), "/", "-")) + ".test"
+	t.Cleanup(func() {
+		_, _ = d.Exec(`DELETE FROM assets WHERE root_domain=$1 OR domain=$1 OR domain LIKE $2 OR url LIKE $2`, root, "%."+root+"%")
+		_ = d.DeleteTask(task.ID)
+	})
+	as := d.Assets()
+	scope, err := as.AddOperatorScope(task.ID, "root_domain", root, "test scope")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := as.UpsertEndpoint(UpsertEndpointReq{URL: "https://api." + root + "/auth/login", Method: "POST", TaskID: task.ID}); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := as.RequestReassessment(task.ID, "operator", 5)
+	if err != nil || len(plan.Items) == 0 {
+		t.Fatalf("initial plan = %+v err=%v", plan, err)
+	}
+	rows, err := as.ListTaskScope(task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scopeID := scope.ID
+	if scopeID == 0 {
+		for _, row := range rows {
+			if row.Kind == "root_domain" && row.Domain == root {
+				scopeID = row.ID
+			}
+		}
+	}
+	if scopeID == 0 {
+		t.Fatal("could not find created root_domain scope row")
+	}
+	removed, err := as.DeleteTaskScope(task.ID, scopeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !removed {
+		t.Fatalf("scope row %d was not deleted (scope=%+v)", scope.ID, scope)
+	}
+	rows, err = as.ListTaskScope(task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		if row.ID == scopeID {
+			t.Fatalf("scope row %d still exists after deletion: %+v", scopeID, row)
+		}
+	}
+	var count int
+	if err := d.QueryRow(`SELECT COUNT(*) FROM task_scope WHERE task_id=$1 AND kind IN ('root_domain','subdomain','exact_host')`, task.ID).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count > 0 {
+		t.Fatalf("task still has %d declared domain scope rows after deleting root scope", count)
+	}
+	if plan, err := as.RequestReassessment(task.ID, "operator", 5); !errors.Is(err, ErrReassessmentInvalid) {
+		t.Fatalf("revoked pending plan reused: plan=%+v err=%v", plan, err)
+	}
+	var hints int
+	if err := d.QueryRow(`SELECT COUNT(*) FROM exploration_nodes WHERE exploration_id=$1 AND kind=$2`, task.ExplorationID, KindHint).Scan(&hints); err != nil {
+		t.Fatal(err)
+	}
+	if hints != 0 {
+		t.Fatalf("revoked scope created %d hint nodes", hints)
+	}
+	var planCount int
+	if err := d.QueryRow(`SELECT COUNT(*) FROM settings WHERE key=$1`, reassessmentPlanKey(task.ID)).Scan(&planCount); err != nil {
+		t.Fatal(err)
+	}
+	if planCount != 1 {
+		t.Fatalf("revoked scope changed the saved plan rows: %d, want original plan only", planCount)
+	}
+}
+
 func TestRequestReassessmentKeepsOmittedNewAssetSelectablePG(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {

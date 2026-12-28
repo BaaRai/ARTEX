@@ -598,6 +598,28 @@ func (s *AssetStore) RequestReassessment(taskID int64, reason string, limit int)
 	if _, _, err := s.RefreshFrontierFromTaskAssets(taskID); err != nil {
 		return nil, err
 	}
+	var pending *ReassessmentPlan
+	var pendingRaw string
+	if err := s.db.QueryRow(`SELECT value FROM settings WHERE key=$1`, reassessmentPlanKey(taskID)).Scan(&pendingRaw); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	} else if err == nil {
+		var prev ReassessmentPlan
+		if json.Unmarshal([]byte(pendingRaw), &prev) == nil && len(prev.Items) > 0 && prev.HintID == 0 {
+			pending = &prev
+		}
+	}
+	if pending != nil {
+		for _, item := range pending.Items {
+			inScope, err := s.HostInDeclaredScope(taskID, hostFromReassessmentSurface(item.Surface))
+			if err != nil {
+				return nil, err
+			}
+			if !inScope {
+				return nil, fmt.Errorf("%w: saved reassessment target %q is no longer in task scope", ErrReassessmentInvalid, item.Surface)
+			}
+		}
+		return pending, nil
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err
@@ -629,6 +651,17 @@ FROM tasks WHERE id=$1 FOR UPDATE`, taskID).Scan(&mode, &expID, &created); err !
 		if json.Unmarshal([]byte(rawPrev), &prev) == nil && !prev.RequestedAt.IsZero() {
 			prevPlan = &prev
 			if len(prev.Items) > 0 && prev.HintID == 0 {
+				for _, item := range prev.Items {
+					if item.AssetID > 0 {
+						inScope, err := s.HostInDeclaredScope(taskID, hostFromReassessmentSurface(item.Surface))
+						if err != nil {
+							return nil, err
+						}
+						if !inScope {
+							return nil, fmt.Errorf("%w: saved reassessment target %q is no longer in task scope", ErrReassessmentInvalid, item.Surface)
+						}
+					}
+				}
 				if prev.Items == nil {
 					prev.Items = []ReassessmentItem{}
 				}
