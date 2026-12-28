@@ -1704,3 +1704,633 @@ func TestLessonExtractionFailureRollsBackStatusAndRetest(t *testing.T) {
 		t.Fatalf("positive lesson after FP commit: status=%s support=%d, want retired / 0", status, support)
 	}
 }
+
+func TestSelectTaskLessonsNoPositiveStarvation(t *testing.T) {
+	t.Run("high_support_negative_beats_eight_low_support_positives", func(t *testing.T) {
+		candidates := make([]Lesson, 0, 9)
+		for i := int64(1); i <= 8; i++ {
+			candidates = append(candidates, Lesson{
+				ID:      i,
+				Kind:    "positive",
+				Cue:     fmt.Sprintf("cue-pos-%d", i),
+				Action:  fmt.Sprintf("Confirmed issue %d", i),
+				Status:  "candidate",
+				Support: 1,
+			})
+		}
+		candidates = append(candidates, Lesson{
+			ID:      9,
+			Kind:    "negative",
+			Cue:     "cue-neg-fp",
+			Action:  "Do not re-report without new mechanics: scanner noise (prior false_positive)",
+			Status:  "candidate",
+			Support: 100,
+		})
+
+		got := selectTaskLessons(candidates, taskLessonContext{}, 8)
+		if len(got) != 8 {
+			t.Fatalf("len=%d, want 8", len(got))
+		}
+		if got[0].ID != 9 || got[0].Kind != "negative" || got[0].Support != 100 {
+			t.Fatalf("expected support=100 negative lesson first, got %+v", got[0])
+		}
+	})
+
+	t.Run("balanced_kind_representation_caps_positives_and_reserves_kinds", func(t *testing.T) {
+		var candidates []Lesson
+		for i := int64(1); i <= 8; i++ {
+			candidates = append(candidates, Lesson{
+				ID: i, Kind: "positive", Cue: "alpha", Action: "Confirmed alpha", Status: "candidate", Support: 10,
+			})
+		}
+		for i := int64(9); i <= 12; i++ {
+			candidates = append(candidates, Lesson{
+				ID: i, Kind: "negative", Cue: "beta", Action: "Do not re-report beta", Status: "candidate", Support: 2,
+			})
+		}
+		for i := int64(13); i <= 14; i++ {
+			candidates = append(candidates, Lesson{
+				ID: i, Kind: "caution", Cue: "gamma", Action: "Recheck gamma", Status: "candidate", Support: 1,
+			})
+		}
+
+		got := selectTaskLessons(candidates, taskLessonContext{}, 8)
+		if len(got) != 8 {
+			t.Fatalf("len=%d, want 8", len(got))
+		}
+		counts := map[string]int{}
+		for _, l := range got {
+			counts[l.Kind]++
+		}
+		if counts["positive"] != 4 {
+			t.Fatalf("positive count=%d, want ceil(8/2)=4 (counts=%v)", counts["positive"], counts)
+		}
+		if counts["negative"] < 1 || counts["caution"] < 1 {
+			t.Fatalf("expected negative and caution representation, counts=%v", counts)
+		}
+		if counts["negative"] != 3 || counts["caution"] != 1 {
+			t.Fatalf("expected 3 negatives and 1 caution by rank, counts=%v", counts)
+		}
+	})
+
+	t.Run("negative_flood_does_not_starve_positive_or_caution", func(t *testing.T) {
+		var candidates []Lesson
+		for i := int64(1); i <= 10; i++ {
+			candidates = append(candidates, Lesson{
+				ID: i, Kind: "negative", Cue: "fp", Action: "Do not re-report", Status: "candidate", Support: 20,
+			})
+		}
+		candidates = append(candidates,
+			Lesson{ID: 11, Kind: "positive", Cue: "hit", Action: "Confirmed hit", Status: "candidate", Support: 1},
+			Lesson{ID: 12, Kind: "caution", Cue: "warn", Action: "Recheck warn", Status: "candidate", Support: 1},
+		)
+
+		got := selectTaskLessons(candidates, taskLessonContext{}, 8)
+		if len(got) != 8 {
+			t.Fatalf("len=%d, want 8", len(got))
+		}
+		counts := map[string]int{}
+		for _, l := range got {
+			counts[l.Kind]++
+		}
+		if counts["positive"] != 1 || counts["caution"] != 1 || counts["negative"] != 6 {
+			t.Fatalf("unexpected balanced counts=%v", counts)
+		}
+	})
+
+	t.Run("backfills_to_limit_when_single_kind", func(t *testing.T) {
+		var candidates []Lesson
+		for i := int64(1); i <= 10; i++ {
+			candidates = append(candidates, Lesson{
+				ID: i, Kind: "positive", Cue: "only", Action: "Confirmed only", Status: "candidate", Support: int(i),
+			})
+		}
+		got := selectTaskLessons(candidates, taskLessonContext{}, 8)
+		if len(got) != 8 {
+			t.Fatalf("len=%d, want 8", len(got))
+		}
+		if got[0].Support != 10 || got[7].Support != 3 {
+			t.Fatalf("expected top 8 by support DESC, got first=%d last=%d", got[0].Support, got[7].Support)
+		}
+	})
+
+	t.Run("limit_below_three_uses_strict_rank", func(t *testing.T) {
+		candidates := []Lesson{
+			{ID: 1, Kind: "positive", Cue: "a", Status: "candidate", Support: 10},
+			{ID: 2, Kind: "positive", Cue: "b", Status: "candidate", Support: 9},
+			{ID: 3, Kind: "negative", Cue: "c", Status: "candidate", Support: 1},
+		}
+		got := selectTaskLessons(candidates, taskLessonContext{}, 2)
+		if len(got) != 2 || got[0].ID != 1 || got[1].ID != 2 {
+			t.Fatalf("limit=2 got %+v, want IDs 1,2", got)
+		}
+	})
+}
+
+func TestLessonCueScoreAndSynonymMatching(t *testing.T) {
+	synonymCases := []struct {
+		name    string
+		cue     string
+		ctxText string
+	}{
+		{"sqli_to_sql_injection", "sqli", "Audit login endpoint for SQL Injection"},
+		{"sql_injection_to_sqli", "SQL Injection", "Check sqli in filter parameter"},
+		{"xss_to_cross_site_scripting", "xss", "Test search bar for cross-site scripting"},
+		{"ssrf_to_full_name", "ssrf", "Webhook fetcher server-side request forgery"},
+		{"idor_to_bola", "idor", "Check invoice API for BOLA issues"},
+		{"bola_to_broken_object_level", "bola", "Test broken object level authorization on /orders"},
+		{"rce_to_command_injection", "rce", "Inspect ping diagnostic for OS command injection"},
+		{"lfi_to_path_traversal", "lfi", "Download handler path traversal check"},
+		{"ssti_to_template_injection", "ssti", "Render preview server-side template injection"},
+		{"xxe_to_xml_external_entity", "xxe", "SOAP parser XML External Entity"},
+		{"csrf_to_xsrf", "csrf", "Account settings missing XSRF protection"},
+		{"jwt_to_json_web_token", "jwt", "Inspect JSON Web Token verification"},
+		{"oauth_to_oidc", "oauth", "Review OIDC callback redirect validation"},
+		{"graphql_asset", "graphql", "https://app.test/api/graphql GraphQL NodeJS"},
+		{"upload_multipart", "upload", "Avatar handler multipart file upload"},
+		{"auth_access_control", "auth", "Audit broken access control across tenant roles"},
+	}
+	for _, tc := range synonymCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctxNorm := normalizeLessonSearchText(tc.ctxText)
+			ctxTokens := lessonTokensFromNormalized(ctxNorm)
+			matched := lessonCueScore(Lesson{Cue: tc.cue}, ctxTokens, ctxNorm)
+			unrelated := lessonCueScore(Lesson{Cue: "unrelated_class_xyz"}, ctxTokens, ctxNorm)
+			if matched < 90 {
+				t.Fatalf("cue=%q ctx=%q score=%d, want >= 90", tc.cue, tc.ctxText, matched)
+			}
+			if unrelated != 0 {
+				t.Fatalf("unrelated cue scored %d, want 0", unrelated)
+			}
+		})
+	}
+
+	t.Run("word_boundary_prevents_substring_false_positives", func(t *testing.T) {
+		boundaryCases := []struct {
+			cue     string
+			ctxText string
+		}{
+			{"rce", "Check resource and commerce endpoints"},
+			{"lfi", "Upload a selfie profile photo"},
+			{"auth", "List blog author biographies"},
+			{"sql", "Inspect mysqlitewrapper docs"},
+		}
+		for _, tc := range boundaryCases {
+			ctxNorm := normalizeLessonSearchText(tc.ctxText)
+			ctxTokens := lessonTokensFromNormalized(ctxNorm)
+			if got := lessonCueScore(Lesson{Cue: tc.cue}, ctxTokens, ctxNorm); got != 0 {
+				t.Fatalf("substring false match: cue=%q ctx=%q scored %d, want 0", tc.cue, tc.ctxText, got)
+			}
+		}
+	})
+
+	t.Run("action_overlap_breaks_ties_below_cue_weight", func(t *testing.T) {
+		ctxNorm := normalizeLessonSearchText("Audit SQL Injection on /api/orders checkout")
+		ctxTokens := lessonTokensFromNormalized(ctxNorm)
+
+		sqliOrders := Lesson{Cue: "sqli", Action: "Confirmed sqli: union injection in /api/orders sort param"}
+		sqliUsers := Lesson{Cue: "sqli", Action: "Confirmed sqli: boolean blind in /api/users"}
+		unrelatedOrders := Lesson{Cue: "xxe", Action: "Confirmed xxe: checkout orders xml"}
+
+		sOrders := lessonCueScore(sqliOrders, ctxTokens, ctxNorm)
+		sUsers := lessonCueScore(sqliUsers, ctxTokens, ctxNorm)
+		sUnrelated := lessonCueScore(unrelatedOrders, ctxTokens, ctxNorm)
+
+		if sOrders <= sUsers {
+			t.Fatalf("expected action overlap tiebreaker to prefer orders (%d) over users (%d)", sOrders, sUsers)
+		}
+		if sUsers <= sUnrelated {
+			t.Fatalf("canonical cue match (%d) must outweigh action-only overlap (%d)", sUsers, sUnrelated)
+		}
+	})
+
+	t.Run("empty_context_scores_zero", func(t *testing.T) {
+		if got := lessonCueScore(Lesson{Cue: "sqli", Action: "Confirmed sqli: union"}, nil, ""); got != 0 {
+			t.Fatalf("empty context score=%d, want 0", got)
+		}
+	})
+}
+
+func TestSelectTaskLessonsCueRankingAndScopeIsolation(t *testing.T) {
+	t.Run("cue_matching_ranks_relevant_lessons_above_unrelated_same_scope", func(t *testing.T) {
+		taskCtx := taskLessonContext{
+			Goal:        "Test SQL Injection and BOLA on GraphQL upload API",
+			Description: "Focus on invoice mutation endpoints",
+			AssetHints:  []string{"https://app.example/api/graphql", "https://app.example/upload/avatar"},
+		}
+		candidates := []Lesson{
+			{ID: 100, Kind: "positive", Cue: "xss", Action: "Confirmed xss: reflected in search", Status: "candidate", Support: 20},
+			{ID: 99, Kind: "positive", Cue: "ssrf", Action: "Confirmed ssrf: webhook metadata", Status: "candidate", Support: 15},
+			{ID: 10, Kind: "positive", Cue: "sqli", Action: "Confirmed sqli: union in invoice query", Status: "candidate", Support: 1},
+			{ID: 11, Kind: "negative", Cue: "idor", Action: "Do not re-report without new mechanics: invoice check (prior false_positive)", Status: "candidate", Support: 1},
+			{ID: 12, Kind: "positive", Cue: "graphql", Action: "Confirmed graphql: batching auth bypass", Status: "candidate", Support: 1},
+			{ID: 13, Kind: "caution", Cue: "upload", Action: "Recheck before reporting upload: a prior retest was inconclusive", Status: "candidate", Support: 1},
+		}
+
+		got := selectTaskLessons(candidates, taskCtx, 8)
+		if len(got) != 6 {
+			t.Fatalf("len=%d, want 6", len(got))
+		}
+		for i := range 4 {
+			if got[i].CueScore <= 0 {
+				t.Fatalf("top 4 lesson %d (%s) should have positive CueScore, got %+v", i, got[i].Cue, got[i])
+			}
+		}
+		if got[4].CueScore != 0 || got[5].CueScore != 0 {
+			t.Fatalf("unrelated lessons should trail matched lessons: %+v", got[4:])
+		}
+	})
+
+	t.Run("scope_tier_precedes_cue_and_strictly_isolates_companies", func(t *testing.T) {
+		candidates := []Lesson{
+			{ID: 1, Kind: "positive", Cue: "xss", CompanyID: 10, CategoryID: 5, Status: "candidate", Support: 1},
+			{ID: 2, Kind: "positive", Cue: "sqli", CompanyID: 10, CategoryID: 0, Status: "candidate", Support: 50},
+			{ID: 3, Kind: "positive", Cue: "sqli", CompanyID: 20, CategoryID: 5, Status: "candidate", Support: 99},
+			{ID: 4, Kind: "positive", Cue: "sqli", CompanyID: 0, CategoryID: 5, Status: "candidate", Support: 99},
+			{ID: 5, Kind: "positive", Cue: "sqli", CompanyID: 10, CategoryID: 99, Status: "candidate", Support: 99},
+			{ID: 6, Kind: "positive", Cue: "sqli", CompanyID: 10, CategoryID: 5, Status: "retired", Support: 99},
+		}
+
+		// Company 10 + Category 5 task: sees only company 10 + (category 5 or 0), never company 20, never generic, never wrong category, never retired.
+		gotCo := selectTaskLessons(candidates, taskLessonContext{
+			CompanyIDs: []int64{10},
+			CategoryID: 5,
+			Goal:       "Find SQL Injection",
+		}, 8)
+		if len(gotCo) != 2 {
+			t.Fatalf("company task got %d lessons (%+v), want 2", len(gotCo), gotCo)
+		}
+		if gotCo[0].ID != 1 || gotCo[1].ID != 2 {
+			t.Fatalf("category match must rank ahead of generic company lesson: got IDs %d,%d want 1,2", gotCo[0].ID, gotCo[1].ID)
+		}
+
+		// Unscoped task: sees only generic (CompanyID == 0), never any company-scoped lesson.
+		gotUnscoped := selectTaskLessons(candidates, taskLessonContext{
+			CategoryID: 5,
+			Goal:       "Find SQL Injection",
+		}, 8)
+		if len(gotUnscoped) != 1 || gotUnscoped[0].ID != 4 {
+			t.Fatalf("unscoped task leaked company lessons or missed generic: %+v", gotUnscoped)
+		}
+	})
+}
+
+func TestPlanFindingLessonsUnattendedAndRetraction(t *testing.T) {
+	t.Run("unverified_pending_produces_nothing_by_default", func(t *testing.T) {
+		plan := planFindingLessons(findingLessonRow{
+			findingID: 10, vulnclass: "sqli", summary: "union in search", severity: "high",
+			status: FindingPending, verificationStatus: VerificationUnverified, poeLevel: 0,
+			retestID: 50, verdict: "inconclusive",
+		}, LessonExtractOptions{IncludeUnattendedRetests: false}, false)
+		if len(plan.add) != 0 {
+			t.Fatalf("expected 0 additions for unverified pending finding, got %+v", plan.add)
+		}
+		if plan.retractFindingPos || plan.retractFindingNeg || plan.retractRetestPos || plan.retractRetestCaution {
+			t.Fatalf("unverified pending must not retract human or retest evidence: %+v", plan)
+		}
+		if !plan.retractVerifiedPos || !plan.retractVerifiedNeg {
+			t.Fatalf("unverified pending should retract stale machine-verified evidence: %+v", plan)
+		}
+	})
+
+	t.Run("pending_poe_below_3_not_extracted", func(t *testing.T) {
+		plan := planFindingLessons(findingLessonRow{
+			findingID: 11, vulnclass: "sqli", summary: "error message only", severity: "medium",
+			status: FindingPending, verificationStatus: VerificationVerified, poeLevel: 2,
+		}, LessonExtractOptions{}, false)
+		if len(plan.add) != 0 {
+			t.Fatalf("POE L2 must not extract verified lesson, got %+v", plan.add)
+		}
+	})
+
+	t.Run("pending_s1_verified_poe3_extracts_positive_and_retest", func(t *testing.T) {
+		plan := planFindingLessons(findingLessonRow{
+			findingID: 12, vulnclass: "sqli", summary: "extracted admin hash", severity: "critical",
+			status: FindingPending, verificationStatus: VerificationVerified, poeLevel: 3,
+			retestID: 61, verdict: "reproduced",
+		}, LessonExtractOptions{}, false)
+		if len(plan.add) != 2 {
+			t.Fatalf("expected 2 additions (finding_verified + retest), got %+v", plan.add)
+		}
+		if plan.add[0].kind != "positive" || plan.add[0].sourceKind != "finding_verified" || !strings.HasPrefix(plan.add[0].action, "Verified sqli:") {
+			t.Fatalf("unexpected verified candidate: %+v", plan.add[0])
+		}
+		if plan.add[1].kind != "positive" || plan.add[1].sourceKind != "retest" || plan.add[1].sourceID != 61 {
+			t.Fatalf("unexpected retest candidate: %+v", plan.add[1])
+		}
+		if !plan.retractVerifiedNeg {
+			t.Fatal("verified positive should retract prior verified negative")
+		}
+	})
+
+	t.Run("reopened_with_live_human_evidence_skips_duplicate_verified", func(t *testing.T) {
+		plan := planFindingLessons(findingLessonRow{
+			findingID: 13, vulnclass: "xss", summary: "reflected", severity: "high",
+			status: FindingPending, verificationStatus: VerificationVerified, poeLevel: 3,
+		}, LessonExtractOptions{}, true)
+		if len(plan.add) != 0 {
+			t.Fatalf("expected no duplicate finding_verified when live human evidence exists, got %+v", plan.add)
+		}
+	})
+
+	t.Run("pending_s1_false_positive_extracts_negative_and_preserves_suffix", func(t *testing.T) {
+		longSummary := strings.Repeat("z", 350)
+		plan := planFindingLessons(findingLessonRow{
+			findingID: 14, vulnclass: "ssrf", summary: longSummary, severity: "high",
+			status: FindingPending, verificationStatus: VerificationFalsePositive, poeLevel: 0,
+		}, LessonExtractOptions{}, false)
+		if len(plan.add) != 1 {
+			t.Fatalf("expected 1 negative candidate, got %+v", plan.add)
+		}
+		cand := plan.add[0]
+		if cand.kind != "negative" || cand.sourceKind != "finding_verified" {
+			t.Fatalf("unexpected candidate: %+v", cand)
+		}
+		if !strings.HasSuffix(cand.action, "(prior verified_false_positive)") {
+			t.Fatalf("suffix truncated: %q", cand.action)
+		}
+		if n := utf8.RuneCountInString(cand.action); n > lessonActionMax {
+			t.Fatalf("action length %d > %d", n, lessonActionMax)
+		}
+		if !plan.retractVerifiedPos || !plan.retractRetestPos || !plan.retractRetestCaution {
+			t.Fatalf("verified FP must retract positive and retest evidence: %+v", plan)
+		}
+	})
+
+	t.Run("opt_in_unattended_retests_on_pending_finding", func(t *testing.T) {
+		for _, tc := range []struct {
+			verdict  string
+			wantKind string
+		}{
+			{"reproduced", "positive"},
+			{"fixed", "caution"},
+			{"inconclusive", "caution"},
+		} {
+			plan := planFindingLessons(findingLessonRow{
+				findingID: 15, vulnclass: "idor", summary: "invoice read", severity: "medium",
+				status: FindingPending, verificationStatus: VerificationUnverified,
+				retestID: 70, verdict: tc.verdict,
+			}, LessonExtractOptions{IncludeUnattendedRetests: true}, false)
+			if len(plan.add) != 1 || plan.add[0].kind != tc.wantKind || plan.add[0].sourceKind != "retest" {
+				t.Fatalf("verdict=%s got %+v, want single %s retest candidate", tc.verdict, plan.add, tc.wantKind)
+			}
+		}
+	})
+
+	t.Run("human_dispositions_supersede_and_retract_verified_evidence", func(t *testing.T) {
+		conf := planFindingLessons(findingLessonRow{
+			findingID: 16, vulnclass: "xss", summary: "stored", severity: "high", status: FindingConfirmed,
+		}, LessonExtractOptions{}, false)
+		if !conf.retractVerifiedPos || !conf.retractVerifiedNeg || !conf.retractFindingNeg {
+			t.Fatalf("confirmed must supersede verified evidence and retract human negative: %+v", conf)
+		}
+
+		fp := planFindingLessons(findingLessonRow{
+			findingID: 16, vulnclass: "xss", summary: "stored", severity: "high", status: FindingFalsePositive,
+		}, LessonExtractOptions{}, false)
+		if !fp.retractFindingPos || !fp.retractVerifiedPos || !fp.retractVerifiedNeg || !fp.retractRetestPos || !fp.retractRetestCaution {
+			t.Fatalf("false_positive must retract all positive, verified, and retest evidence: %+v", fp)
+		}
+	})
+}
+
+func TestRSILessonAutoExtractEnabled(t *testing.T) {
+	cases := map[string]bool{
+		"":         false,
+		"off":      false,
+		"false":    false,
+		"0":        false,
+		"nonsense": false,
+		"1":        true,
+		"true":     true,
+		"TRUE":     true,
+		"yes":      true,
+		"on":       true,
+	}
+	for raw, want := range cases {
+		t.Setenv("ARTEX_RSI_AUTO_EXTRACT", raw)
+		if got := RSIAutoExtractEnabled(); got != want {
+			t.Fatalf("ARTEX_RSI_AUTO_EXTRACT=%q -> %v, want %v", raw, got, want)
+		}
+	}
+}
+
+func TestTaskLessonsCueRankingAndNoStarvationPG(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { d.Close() })
+
+	stamp := time.Now().UnixNano()
+	companyID, _, err := d.Companies().UpsertCompany(fmt.Sprintf("LessonRankCo %d", stamp), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cleanupCompany(d, companyID) })
+
+	task, err := d.CreateTaskWithOptions(
+		"Inspect checkout API for SQL Injection",
+		"Find SQL Injection vulnerabilities on the GraphQL service",
+		TaskCreateOptions{
+			Name:       fmt.Sprintf("lesson-rank-%d", stamp),
+			CompanyIDs: []int64{companyID},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cleanupErr(t, "rank task", d.DeleteTask(task.ID)) })
+
+	var assetID int64
+	if err := d.QueryRow(`
+		INSERT INTO assets(type,url,service_type,service_name,technologies,task_ids,last_seen)
+		VALUES ('service',$1,'http','graphql-api',ARRAY['GraphQL','NodeJS'],ARRAY[$2::bigint],now())
+		RETURNING id`, fmt.Sprintf("https://rank-%d.invalid/api/graphql", stamp), task.ID).Scan(&assetID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cleanupExec(t, d, `DELETE FROM assets WHERE id=$1`, assetID) })
+
+	// Insert 8 low-support positive lessons with unrelated cues.
+	for i := 1; i <= 8; i++ {
+		var lid int64
+		if err := d.QueryRow(`
+			INSERT INTO rsi_lessons(dedupe_key,kind,cue,action,company_id)
+			VALUES ($1,'positive',$2,$3,$4) RETURNING id`,
+			fmt.Sprintf("rank-pos-%d-%d", stamp, i),
+			fmt.Sprintf("unrelated%d", i),
+			fmt.Sprintf("Confirmed unrelated%d: noise", i),
+			companyID).Scan(&lid); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { cleanupExec(t, d, `DELETE FROM rsi_lessons WHERE id=$1`, lid) })
+		if _, err := d.Exec(`INSERT INTO rsi_lesson_evidence(lesson_id,source_kind,source_id,detail) VALUES ($1,'finding',$2,'seed')`, lid, stamp+int64(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Insert 1 high-support negative lesson (support=10) with unrelated cue.
+	var negID int64
+	if err := d.QueryRow(`
+		INSERT INTO rsi_lessons(dedupe_key,kind,cue,action,company_id)
+		VALUES ($1,'negative','banner','Do not re-report without new mechanics: version banner (prior false_positive)',$2)
+		RETURNING id`, fmt.Sprintf("rank-neg-%d", stamp), companyID).Scan(&negID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cleanupExec(t, d, `DELETE FROM rsi_lessons WHERE id=$1`, negID) })
+	for i := 1; i <= 10; i++ {
+		if _, err := d.Exec(`INSERT INTO rsi_lesson_evidence(lesson_id,source_kind,source_id,detail) VALUES ($1,'finding',$2,'seed')`, negID, stamp+100+int64(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Insert 2 cue-matching lessons (support=1): synonym "sqli" and asset-matched "graphql".
+	var sqliID, gqlID int64
+	if err := d.QueryRow(`
+		INSERT INTO rsi_lessons(dedupe_key,kind,cue,action,company_id)
+		VALUES ($1,'positive','sqli','Confirmed sqli: union in checkout filter',$2) RETURNING id`,
+		fmt.Sprintf("rank-sqli-%d", stamp), companyID).Scan(&sqliID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cleanupExec(t, d, `DELETE FROM rsi_lessons WHERE id=$1`, sqliID) })
+	if _, err := d.Exec(`INSERT INTO rsi_lesson_evidence(lesson_id,source_kind,source_id,detail) VALUES ($1,'finding',$2,'seed')`, sqliID, stamp+201); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.QueryRow(`
+		INSERT INTO rsi_lessons(dedupe_key,kind,cue,action,company_id)
+		VALUES ($1,'positive','graphql','Confirmed graphql: introspection exposes mutations',$2) RETURNING id`,
+		fmt.Sprintf("rank-gql-%d", stamp), companyID).Scan(&gqlID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cleanupExec(t, d, `DELETE FROM rsi_lessons WHERE id=$1`, gqlID) })
+	if _, err := d.Exec(`INSERT INTO rsi_lesson_evidence(lesson_id,source_kind,source_id,detail) VALUES ($1,'finding',$2,'seed')`, gqlID, stamp+202); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := d.TaskLessons(t.Context(), task.ID, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 8 {
+		t.Fatalf("len=%d, want 8", len(got))
+	}
+	// Top 2 must be cue-matched (graphql & sqli) with positive CueScore.
+	top2 := map[int64]bool{got[0].ID: true, got[1].ID: true}
+	if !top2[sqliID] || !top2[gqlID] {
+		t.Fatalf("expected sqli (%d) and graphql (%d) in top 2, got %+v", sqliID, gqlID, got[:2])
+	}
+	if got[0].CueScore <= 0 || got[1].CueScore <= 0 {
+		t.Fatalf("expected positive CueScore on top 2, got %+v", got[:2])
+	}
+	// The support=10 negative lesson must not be starved and must outrank unrelated support=1 positives.
+	if got[2].ID != negID {
+		t.Fatalf("expected high-support negative (%d) right after cue-matched lessons at index 2, got %+v", negID, got[2])
+	}
+}
+
+func TestExtractLessonsUnattendedVerifiedAndRetestPG(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { d.Close() })
+
+	stamp := time.Now().UnixNano()
+	task, err := d.CreateTask(fmt.Sprintf("lesson unattended %d", stamp), "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cleanupErr(t, "task", d.DeleteTask(task.ID)) })
+
+	cue := fmt.Sprintf("sqli-unattended-%d", stamp)
+	label := fmt.Sprintf("boolean blind in filter %d", stamp)
+	t.Cleanup(func() { cleanupExec(t, d, `DELETE FROM rsi_lessons WHERE cue=$1`, cue) })
+
+	var fid int64
+	if err := d.QueryRow(`
+		INSERT INTO findings(task_id,vulnclass,name,summary,severity,status,verification_status,poe_level)
+		VALUES ($1,$2,'Blind SQLi',$3,'high','pending','unverified',0)
+		RETURNING id`, task.ID, cue, label).Scan(&fid); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cleanupExec(t, d, `DELETE FROM findings WHERE id=$1`, fid) })
+
+	// 1. Unverified pending finding produces 0 lessons.
+	if n, err := d.ExtractLessonsForTask(t.Context(), task.ID); err != nil || n != 0 {
+		t.Fatalf("unverified pending extract=%d err=%v, want 0 nil", n, err)
+	}
+
+	// 2. Machine S1 verification (POE L3) on pending finding extracts a positive finding_verified lesson.
+	if err := d.SetFindingVerification(fid, VerificationVerified, 3, "verified via bound proof traffic"); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := d.ExtractLessonsForTask(t.Context(), task.ID); err != nil || n != 1 {
+		t.Fatalf("verified pending extract=%d err=%v, want 1 nil", n, err)
+	}
+	verifiedPos := findLessonByAction(t, d, task.ID, "positive", "Verified", label)
+	if verifiedPos.Support != 1 {
+		t.Fatalf("verified lesson support=%d, want 1", verifiedPos.Support)
+	}
+
+	// 3. Losing S1 verification while still pending retires the finding_verified lesson.
+	if err := d.SetFindingVerification(fid, VerificationUnverified, 1, "report changed"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.ExtractLessonsForTask(t.Context(), task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if status, support := lessonStatusSupport(t, d, verifiedPos.ID); status != "retired" || support != 0 {
+		t.Fatalf("after losing S1 verification: status=%s support=%d, want retired 0", status, support)
+	}
+
+	// 4. Re-verifying restores it; subsequent human confirmation supersedes it cleanly without duplicates.
+	if err := d.SetFindingVerification(fid, VerificationVerified, 4, "clean-room passed"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.ExtractLessonsForTask(t.Context(), task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.SetFindingStatus(fid, FindingConfirmed); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.ExtractLessonsForTask(t.Context(), task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if status, support := lessonStatusSupport(t, d, verifiedPos.ID); status != "retired" || support != 0 {
+		t.Fatalf("verifiedPos should be superseded by confirmed: status=%s support=%d", status, support)
+	}
+	findLessonByAction(t, d, task.ID, "positive", "Confirmed", label)
+
+	// 5. Opt-in unattended retest extraction on an unverified pending finding, retracted on false_positive.
+	cue2 := fmt.Sprintf("idor-unattended-%d", stamp)
+	label2 := fmt.Sprintf("invoice read %d", stamp)
+	t.Cleanup(func() { cleanupExec(t, d, `DELETE FROM rsi_lessons WHERE cue=$1`, cue2) })
+	var fid2 int64
+	if err := d.QueryRow(`
+		INSERT INTO findings(task_id,vulnclass,name,summary,severity,status)
+		VALUES ($1,$2,'Invoice IDOR',$3,'medium','pending')
+		RETURNING id`, task.ID, cue2, label2).Scan(&fid2); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cleanupExec(t, d, `DELETE FROM findings WHERE id=$1`, fid2) })
+	rid := insertLessonRetestStatus(t, d, fid2, "completed", "reproduced")
+
+	t.Setenv("ARTEX_RSI_AUTO_EXTRACT", "true")
+	if _, err := d.ExtractLessonsForTask(t.Context(), task.ID); err != nil {
+		t.Fatal(err)
+	}
+	retestPos := findLessonByAction(t, d, task.ID, "positive", "Reproduced", label2)
+	if n := positiveRetestEvidence(t, d, rid); n != 1 {
+		t.Fatalf("unattended retest evidence=%d, want 1", n)
+	}
+
+	if _, err := d.SetFindingStatus(fid2, FindingFalsePositive); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.ExtractLessonsForTask(t.Context(), task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if status, support := lessonStatusSupport(t, d, retestPos.ID); status != "retired" || support != 0 {
+		t.Fatalf("unattended retest lesson after FP: status=%s support=%d, want retired 0", status, support)
+	}
+}
