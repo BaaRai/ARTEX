@@ -545,6 +545,25 @@ func childProgramMutatesHTTP(r wrappedCommand, words []callWord, budget *runnerE
 	return textMatchesMutatingHTTP(child)
 }
 
+// openQuote returns the quote character a word leaves open, or 0 when every
+// quote in it is closed. The launcher readings use it to regroup a quoted
+// tmux payload the word splitter spread over several words.
+func openQuote(s string) byte {
+	var open byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case open == 0:
+			if c == '\'' || c == '"' {
+				open = c
+			}
+		case c == open:
+			open = 0
+		}
+	}
+	return open
+}
+
 // unquotedCommandText returns a payload that starts with a quoted word
 // read as a command line: the quoted text, then whatever follows it,
 // which is how a referenced positional argument arrives after the

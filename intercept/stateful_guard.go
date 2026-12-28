@@ -2036,6 +2036,16 @@ func unwrapWrapperWords(words []callWord) (cmd wrappedCommand, others [][]callWo
 			others = append(others, next[1:]...)
 			continue
 		}
+		if next, ok := launcherCommandReadings(prog, rest); ok {
+			// tmux and bwrap run a command of their own shape:
+			// the reading is that command, and a chained tmux
+			// sequence contributes one reading per subcommand.
+			// The launcher words do not become wrappers, as
+			// with a runner reading above.
+			words = next[0]
+			others = append(others, next[1:]...)
+			continue
+		}
 		if !isCommandWrapperName(prog) {
 			return wrappedCommand{prog: prog, rest: rest}, others, truncated
 		}
