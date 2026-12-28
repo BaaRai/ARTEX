@@ -8,11 +8,13 @@ import { usePreferencesStore } from "@/stores/preferences/preferences-provider"
 
 const Toaster = ({ toastOptions, ...props }: ToasterProps) => {
   const theme = usePreferencesStore((s) => s.resolvedThemeMode)
+  // Match Sonner’s server label until the preferences provider has mounted.
+  const isSynced = usePreferencesStore((s) => s.isSynced)
 
   return (
     <Sonner
       theme={theme}
-      containerAriaLabel={t("Notifications")}
+      containerAriaLabel={isSynced ? t("Notifications") : undefined}
       className="toaster group"
       icons={{
         success: (
