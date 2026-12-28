@@ -202,3 +202,10 @@ test("GFM checkbox labels include formatting but not nested tasks or following p
   assert.match(loose, /<p [^>]+>Details\.<\/p>/);
   assert.match(loose, /<label><input [^>]+> Second<\/label>/);
 });
+
+test("a following HTML block stays outside the task label, while inline breaks stay inside", () => {
+  const block = render("- [ ] Parent\n  <div>Details</div>");
+  assert.match(block, / Parent<\/label>\s*&lt;div&gt;Details&lt;\/div&gt;/);
+  const inline = render("- [ ] **First**\n  *second*  \n  third");
+  assert.match(inline, /First<\/strong>\s*<em>second<\/em><br\/>\s*third<\/label>/);
+});

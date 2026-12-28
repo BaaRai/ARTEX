@@ -110,9 +110,13 @@ function labelTask(node: ExtraProps["node"], children: ReactNode) {
   ) {
     return children;
   }
-  const nextBlock = node.children.findIndex(
-    (child) => child.type === "element" && /^(ul|ol|blockquote|pre|hr|h[1-6]|table)$/.test(child.tagName),
-  );
+  // The Markdown renderer inserts a newline without a source position between
+  // blocks, including escaped HTML. Keep soft breaks and the newline after <br>.
+  const nextBlock = node.children.findIndex((child, i) => {
+    if (child.type !== "text" || child.value !== "\n" || child.position) return false;
+    const previous = node.children[i - 1];
+    return previous?.type !== "element" || previous.tagName !== "br";
+  });
   const end = nextBlock < 0 ? children.length : nextBlock;
   return (
     <>
