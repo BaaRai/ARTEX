@@ -238,11 +238,7 @@ func TestOperatorApprovalPromotesLegacyHostCIDRRow(t *testing.T) {
 // rows unapproved while still recording their first-writer reason. Needs
 // PostgreSQL (ARTEX_PG_DSN); skipped without it.
 func TestAddAutoScopeWithReason(t *testing.T) {
-	d, err := Open(scratchDSN(t, "auto_scope_reason"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
+	d := openScratchMigratedDB(t, "auto_scope_reason")
 	as := d.Assets()
 
 	on := true
@@ -341,11 +337,7 @@ func TestAddAutoScopeWithReason(t *testing.T) {
 // row keeps its recorded first-writer reason and falls back to the cidr row's
 // reason only when the auto row's reason is empty.
 func TestAddAutoScopeWithReasonPreservesReasonOnLegacyCIDRMerge(t *testing.T) {
-	d, err := Open(scratchDSN(t, "auto_scope_legacy_merge"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
+	d := openScratchMigratedDB(t, "auto_scope_legacy_merge")
 	as := d.Assets()
 
 	on := true

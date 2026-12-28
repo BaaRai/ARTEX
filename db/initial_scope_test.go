@@ -5,11 +5,7 @@ import (
 )
 
 func TestSeedInitialGoalOperatorScopeExactHostAndGuardrails(t *testing.T) {
-	d, err := Open(scratchDSN(t, "initial_goal_scope"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
+	d := openScratchMigratedDB(t, "initial_goal_scope")
 
 	as := d.Assets()
 

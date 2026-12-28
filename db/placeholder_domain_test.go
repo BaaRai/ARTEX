@@ -114,11 +114,7 @@ func TestShouldRejectPlaceholderDomainFastPaths(t *testing.T) {
 }
 
 func TestShouldRejectPlaceholderDomainPG(t *testing.T) {
-	d, err := Open(scratchDSN(t, "placeholder_domain"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
+	d := openScratchMigratedDB(t, "placeholder_domain")
 	as := d.Assets()
 	cs := d.Companies()
 
