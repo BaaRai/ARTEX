@@ -152,3 +152,45 @@ func TestFeishuDropsOversizedLinkButtonAndKeepsEllipsis(t *testing.T) {
 		t.Fatalf("tight title = %q, want %q", got, ellipsis)
 	}
 }
+
+func TestFeishuKeepsFittingButtonAndRestoresTextWhenDroppingButton(t *testing.T) {
+	// Card with long DetailURL that fits as a whole must keep its action button.
+	fitting := Message{
+		Items: []Item{{
+			Severity:  "low",
+			Name:      "x",
+			DetailURL: "https://a/" + strings.Repeat("a", 15500),
+		}},
+		Limits: &Limits{},
+	}
+	fcard, _ := feishuCard(fitting)
+	if got := feishuEnvelopeBytes + feishuJSONSize(fcard); got > feishuMaxCardBytes {
+		t.Fatalf("fitting card+envelope = %d, want <= %d", got, feishuMaxCardBytes)
+	}
+	if els := fcard["elements"].([]any); len(els) != 2 {
+		t.Fatalf("fitting card dropped its action button: got %d elements, want 2 (total=%d)", len(els), feishuEnvelopeBytes+feishuJSONSize(fcard))
+	}
+
+	// Near-cap button that survives the initial threshold yet overflows with empty text
+	// must drop the button and restore the original text before re-shrinking.
+	nearCap := Message{
+		Items: []Item{{
+			Severity:  "low",
+			Name:      "keep-me",
+			Summary:   "important details",
+			DetailURL: "https://a/" + strings.Repeat("a", 15640),
+		}},
+		Limits: &Limits{},
+	}
+	ncard, _ := feishuCard(nearCap)
+	if got := feishuEnvelopeBytes + feishuJSONSize(ncard); got > feishuMaxCardBytes {
+		t.Fatalf("nearCap card+envelope = %d, want <= %d", got, feishuMaxCardBytes)
+	}
+	nels := ncard["elements"].([]any)
+	if len(nels) != 1 {
+		t.Fatalf("expected overflowing button to be dropped, got %d elements", len(nels))
+	}
+	if !strings.Contains(nels[0].(map[string]any)["text"].(map[string]any)["content"].(string), "important details") {
+		t.Fatalf("expected finding text to be restored after dropping button")
+	}
+}
