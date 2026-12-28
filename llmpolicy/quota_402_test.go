@@ -24,3 +24,26 @@ func TestIsQuotaExhaustedMessageHTTP402PrecedesTransientKeywords(t *testing.T) {
 		})
 	}
 }
+
+func TestIsQuotaExhaustedResponseUsesActualStatusCode(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		msg    string
+		want   bool
+	}{
+		{"429 mentioning status 402 at start stays transient", 429, "status 402 docs explain billing upgrades", false},
+		{"429 mentioning HTTP 402 in prose stays transient", 429, "rate limit exceeded; see HTTP 402 billing docs", false},
+		{"429 with real insufficient_quota rotates", 429, `{"error":{"code":"insufficient_quota"}}`, true},
+		{"402 with transient RPM phrase still rotates", 402, "rate limit reached for plan RPM", true},
+		{"403 with insufficient_quota stays auth error", 403, "insufficient_quota", false},
+		{"503 with insufficient_quota stays server error", 503, "insufficient_quota", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := IsQuotaExhaustedResponse(tc.status, tc.msg); got != tc.want {
+				t.Fatalf("IsQuotaExhaustedResponse(%d, %q) = %v, want %v", tc.status, tc.msg, got, tc.want)
+			}
+		})
+	}
+}
