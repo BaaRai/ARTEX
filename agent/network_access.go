@@ -36,8 +36,8 @@ func hasNonExampleEgressScope(domains, cidrs []string) bool {
 	}
 	for _, d := range domains {
 		d = strings.TrimSpace(d)
-		if strings.HasPrefix(d, "=") {
-			d = strings.TrimPrefix(d, "=")
+		if after, ok := strings.CutPrefix(d, "="); ok {
+			d = after
 			if d == "" || strings.Contains(d, "=") || strings.HasPrefix(d, "*.") || strings.HasPrefix(d, ".") {
 				continue
 			}

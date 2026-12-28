@@ -423,8 +423,7 @@ func (e *retryAfterError) Unwrap() error { return e.error }
 // RetryAfter returns the peer's requested delay for a failed delivery, or zero
 // when normal backoff applies. The dispatcher schedules the retry without sleeping.
 func RetryAfter(err error) time.Duration {
-	var hint *retryAfterError
-	if errors.As(err, &hint) {
+	if hint, ok := errors.AsType[*retryAfterError](err); ok {
 		return hint.delay
 	}
 	return 0

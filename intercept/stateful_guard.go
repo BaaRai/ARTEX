@@ -2937,7 +2937,7 @@ func androidRemoteReadings(words []callWord) (out []wrappedCommand, incomplete b
 	return out, incomplete
 }
 
-// classifyShellCommand analyzes a shell command AST so Android adb/am/content
+// classifyShellCommandWithBudget analyzes a shell command AST so Android adb/am/content
 // invocations are not misclassified as HTTP mutations, while compound commands
 // and nested HTTP invocations remain strictly classified. Statements that
 // send no HTTP request (adb deeplinks, sqlmap direct database connections,
@@ -2949,10 +2949,6 @@ func androidRemoteReadings(words []callWord) (out []wrappedCommand, incomplete b
 // skippedOnlyVars and otherUseVars report how the command reads
 // variables, for a caller whose assignment feeds a nested sh -c or
 // eval payload.
-func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool, skippedNonHTTP bool, ok bool, incomplete bool, skippedOnlyVars, otherUseVars map[string]bool) {
-	return classifyShellCommandWithBudget(cmd, depth, newRunnerExpansionBudget())
-}
-
 func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansionBudget) (hosts []string, mutating bool, skippedNonHTTP bool, ok bool, incomplete bool, skippedOnlyVars, otherUseVars map[string]bool) {
 	if depth > 3 || strings.TrimSpace(cmd) == "" {
 		return nil, false, false, false, false, nil, nil

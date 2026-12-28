@@ -48,7 +48,7 @@ func TestLoginGuardAccountMapHoldsItsBound(t *testing.T) {
 	if g.task("42") == nil {
 		t.Fatal("the task with a predefined account was not loaded")
 	}
-	for i := 0; i < loginMaxAccounts+44; i++ {
+	for i := range loginMaxAccounts + 44 {
 		g.observe(capAttempt(capSite(i)), http.StatusUnauthorized)
 	}
 	if got := capAccountCount(g); got > loginMaxAccounts {
@@ -64,7 +64,7 @@ func TestLoginGuardRefusesANewAccountAtTheCap(t *testing.T) {
 	if g.task("42") == nil {
 		t.Fatal("the task with a predefined account was not loaded")
 	}
-	for i := 0; i < loginMaxAccounts; i++ {
+	for i := range loginMaxAccounts {
 		g.observe(capAttempt(capSite(i)), http.StatusUnauthorized)
 	}
 	before := map[string]int{}
@@ -103,7 +103,7 @@ func TestLoginGuardReclaimsAnIdleAccountAtTheCap(t *testing.T) {
 	if g.task("42") == nil {
 		t.Fatal("the task with a predefined account was not loaded")
 	}
-	for i := 0; i < loginMaxAccounts; i++ {
+	for i := range loginMaxAccounts {
 		g.observe(capAttempt(capSite(i)), http.StatusOK)
 	}
 	if why := g.admit(context.Background(), capAttempt("new.example")); why != "" {
@@ -319,7 +319,7 @@ func TestLoginGuardReclaimsAccountsHoldingOnlyExpiredReservations(t *testing.T) 
 	if g.task("42") == nil {
 		t.Fatal("the task with a predefined account was not loaded")
 	}
-	for i := 0; i < loginMaxAccounts; i++ {
+	for i := range loginMaxAccounts {
 		if why := g.admit(context.Background(), capAttempt(capSite(i))); why != "" {
 			t.Fatalf("login %d was refused before the bound was reached: %q", i, why)
 		}

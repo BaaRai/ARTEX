@@ -141,8 +141,7 @@ func (s *Server) chatUploadWithLimit(w http.ResponseWriter, r *http.Request, lim
 	limitMsg := chatUploadLimitError(limit)
 	r.Body = http.MaxBytesReader(w, r.Body, limit+chatUploadMultipartOverhead)
 	if err := r.ParseMultipartForm(parseMem); err != nil {
-		var sizeErr *http.MaxBytesError
-		if errors.As(err, &sizeErr) {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			writeErr(w, http.StatusRequestEntityTooLarge, limitMsg)
 			return
 		}

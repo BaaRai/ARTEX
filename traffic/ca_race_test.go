@@ -198,7 +198,7 @@ func TestOpenCalibratedCARace(t *testing.T) {
 				delay := ms * time.Millisecond
 				t.Run(delay.String(), func(t *testing.T) {
 					t.Parallel()
-					for i := 0; i < reps; i++ {
+					for range reps {
 						r := runCARace(t, a, delay)
 						total.Add(1)
 						if r.plantedAt > 0 && r.plantErr == nil && r.plantedAt < r.openTook {
