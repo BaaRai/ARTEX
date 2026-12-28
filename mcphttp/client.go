@@ -523,17 +523,28 @@ func sanitizeMCPToolOutput(s string) string {
 // contentBlock is one block of a tools/call result. An embedded resource, such
 // as a file a server returns, carries its text one level down.
 type contentBlock struct {
-	Type     string `json:"type"`
-	Text     string `json:"text"`
-	MimeType string `json:"mimeType"`
-	Name     string `json:"name"`
-	URI      string `json:"uri"`
+	Type     looseString `json:"type"`
+	Text     string      `json:"text"`
+	MimeType looseString `json:"mimeType"`
+	Name     looseString `json:"name"`
+	URI      looseString `json:"uri"`
 	Resource struct {
-		Text     string          `json:"text"`
-		URI      string          `json:"uri"`
-		MimeType string          `json:"mimeType"`
-		Blob     json.RawMessage `json:"blob"`
+		Text     string      `json:"text"`
+		URI      looseString `json:"uri"`
+		MimeType looseString `json:"mimeType"`
+		Blob     looseString `json:"blob"`
 	} `json:"resource"`
+}
+
+// looseString is a string that only a note uses. Any other JSON type reads as
+// "", so that a wrong one does not discard the text of the result.
+type looseString string
+
+func (s *looseString) UnmarshalJSON(data []byte) error {
+	var v string
+	_ = json.Unmarshal(data, &v)
+	*s = looseString(v)
+	return nil
 }
 
 // note names a block that has no text, so that the model does not take the
@@ -544,7 +555,7 @@ func (b contentBlock) note() string {
 		return fmt.Sprintf("[%s %s: content not shown]", b.Type, b.MimeType)
 	case b.Type == "resource_link":
 		return fmt.Sprintf("[resource link %s: %s]", b.Name, b.URI)
-	case b.Type == "resource" && len(b.Resource.Blob) > 0:
+	case b.Type == "resource" && b.Resource.Blob != "":
 		return fmt.Sprintf("[binary resource %s %s: content not shown]", b.Resource.MimeType, b.Resource.URI)
 	}
 	return ""
