@@ -1517,6 +1517,13 @@ func commandMatchesMutatingHTTP(prog string, rest []callWord, shallow string, st
 		if configFileOrAbbreviatedOptionMutating(p, rest) {
 			return true
 		}
+		// An attached body value the shallow text quotes as one word
+		// (-d'a b', --data='a b') or expands (-d"$BODY") hides the
+		// option from the patterns above, which need whitespace
+		// before it. The argv still spells the option out.
+		if argvBodyOptionMutating(p, rest) {
+			return true
+		}
 		return false
 	}
 	if isScriptInterpreter(p) {
@@ -1542,13 +1549,29 @@ func commandMatchesMutatingHTTP(prog string, rest []callWord, shallow string, st
 // readingMutatesHTTP reports whether one reading of a statement behind a wrapper
 // sends a mutating request, itself or through adb shell, sh -c or eval.
 func readingMutatesHTTP(r wrappedCommand, shallow string, stmt *syntax.Stmt, depth int, budget *runnerExpansionBudget) bool {
+	_, mutating := readingHTTPAction(r, shallow, stmt, depth, budget)
+	return mutating
+}
+
+// readingHTTPAction is readingMutatesHTTP with the destinations the
+// reading itself decodes: a secondary launcher reading (a chained
+// send-keys whose hexadecimal bytes spell the request) names its host
+// nowhere in the statement text, so returning only the verdict would
+// leave the mutation with no host to baseline. Hosts the statement
+// text already names are collected from its segment as before.
+func readingHTTPAction(r wrappedCommand, shallow string, stmt *syntax.Stmt, depth int, budget *runnerExpansionBudget) (hosts []string, mutating bool) {
+	if r.text != "" {
+		// A launcher supplied this command: its own option values
+		// in the statement text are not the child's flags.
+		shallow = r.text
+	}
 	if r.prog == "adb" {
 		isShell, remote := adbShellRemoteWords(r.rest)
 		if !isShell {
-			return false
+			return nil, false
 		}
-		_, mutating, _ := adbShellHTTPAction(remote, depth+1, budget)
-		return mutating
+		hosts, mutating, _ := adbShellHTTPAction(remote, depth+1, budget)
+		return hosts, mutating
 	}
 	payload, payloadIdx, ok := extractShellDashCParts(r.prog, r.rest)
 	if ok && r.runnerShell {
@@ -1571,18 +1594,228 @@ func readingMutatesHTTP(r wrappedCommand, shallow string, stmt *syntax.Stmt, dep
 				// read-only verdict: a text pattern miss
 				// would miss an HTTPie body item, so the
 				// reading counts as a possible mutation.
-				return true
+				return nil, true
 			}
 			defer done()
 		}
-		if _, mutating, _, parsed, incomplete, _, _ := classifyShellCommandWithBudget(payload, payloadDepth, budget); parsed {
-			return mutating || incomplete
+		if subHosts, subMut, subSkipped, parsed, incomplete, _, _ := classifyShellCommandWithBudget(payload, payloadDepth, budget); parsed {
+			hosts = append(hosts, subHosts...)
+			if r.runnerShell && !subSkipped {
+				// As for the first reading, a runner
+				// payload is decoded text the statement
+				// may not spell out, so its destinations
+				// come from the payload itself. A skipped
+				// invocation keeps the filtered child
+				// list as the verdict.
+				extractHostsFromText(payload, func(h string) {
+					hosts = append(hosts, h)
+				})
+			}
+			return hosts, subMut || incomplete
+		}
+		if textMatchesMutatingHTTP(payload) {
+			extractHostsFromText(payload, func(h string) {
+				hosts = append(hosts, h)
+			})
+			return hosts, true
 		}
 		// A nonempty payload that did not classify is not a
-		// read-only verdict either, for the same reason.
-		return strings.TrimSpace(payload) != ""
+		// read-only verdict either: the text patterns miss an
+		// implicit HTTPie body item.
+		return nil, strings.TrimSpace(payload) != ""
 	}
-	return commandMatchesMutatingHTTP(r.prog, r.rest, shallow, stmt, depth, budget)
+	if prog := strings.ToLower(wrapperProgramBase(r.prog)); prog == "find" || prog == "parallel" {
+		// The exec child may itself be a launcher whose decoded
+		// destination appears in neither the statement nor this
+		// reading's rendered text as a URL.
+		hosts, mutating, _ := execWrapperHTTPAction(shallow, budget)
+		return hosts, mutating
+	}
+	return nil, commandMatchesMutatingHTTP(r.prog, r.rest, shallow, stmt, depth, budget)
+}
+
+// argvBodyOptionMutating reports whether the argv of an HTTP client
+// carries a body option the shallow-text patterns cannot see: an
+// attached value with a space (-d'a b', --data='a b') is quoted as one
+// word in a launcher reading's rendered text, and an attached
+// expansion (-d"$BODY") renders as its fixed prefix only. The scan
+// reads option positions with the same arity tables the config-file
+// scanner uses, so a value that merely looks like a body option
+// (curl -H '-da b') is not read as one, and an option after -- is an
+// operand. prog is already lower-cased.
+func argvBodyOptionMutating(prog string, rest []callWord) bool {
+	switch prog {
+	case "curl", "curlie":
+		return tableBodyOptionMutating(curlOptions, "dFT", rest)
+	case "wget", "wget2":
+		return tableBodyOptionMutating(wgetOptions, "", rest)
+	}
+	if httpieClientProgs[prog] || prog == "sqlmap" {
+		// HTTPie reads its own argv in httpieArgsMutating, and
+		// sqlmap -d is a database connection, not a body.
+		return false
+	}
+	// The remaining clients have no option table here. The next word
+	// is skipped only after an option known to take a value for this
+	// client, so a header value in the separate form (-H '-da b',
+	// --header '-da b', -header '-da b') stays a value, while a
+	// boolean flag before the body option (grpcurl -v -d'a b',
+	// ffuf -s, wfuzz -c, --plaintext) does not hide it. An unknown
+	// option does not skip either: its value may be misread as a body
+	// option, which fails closed, where skipping could hide a real
+	// body behind a boolean flag.
+	for i := 0; i < len(rest); i++ {
+		tok := wordPrefix(rest[i])
+		if rest[i].Literal && tok == "--" {
+			return false
+		}
+		if strings.HasPrefix(tok, "--") {
+			name, _, hasVal := strings.Cut(tok[2:], "=")
+			if longBodyOptionName(name) && (hasVal || rest[i].Literal || strings.HasSuffix(tok, "=")) {
+				return true
+			}
+			if !hasVal && longValueOptionName(name) {
+				i++ // the next word is this option's value
+			}
+			continue
+		}
+		if len(tok) >= 2 && tok[0] == '-' {
+			if (dashDBodyClients[prog] && attachedShortBody(tok, 'd')) ||
+				(dashFBodyClients[prog] && attachedShortBody(tok, 'F')) {
+				return true
+			}
+			if len(tok) == 2 {
+				if strings.IndexByte(shortValueOptions[prog], tok[1]) >= 0 {
+					i++ // the next word is this option's value
+				}
+			} else if name, _, hasVal := strings.Cut(tok[1:], "="); !hasVal && longValueOptionName(name) {
+				// The Go flag style these clients also accept:
+				// -header takes the next word as its value.
+				i++
+			}
+		}
+	}
+	return false
+}
+
+// shortValueOptions lists, per client without an option table, the
+// lone short options that take the next word as their value. The
+// letter meanings differ per client (-s is silent in ffuf but a delay
+// in wfuzz, -c is colour in wfuzz but a config file in curl, which
+// has its own table), so the sets cannot be merged. Boolean flags
+// such as -v are absent on purpose: the word after them is read as an
+// option in its own right.
+var shortValueOptions = map[string]string{
+	"grpcurl":     "dH",
+	"ffuf":        "bdeHoptuwxX",
+	"wfuzz":       "bdefHopRstz",
+	"hurl":        "AEHbcjmoux",
+	"fetch":       "BbfioSTw",
+	"lwp-request": "Cmop",
+}
+
+// longValueOptionName reports whether a long option name (spelled with
+// one dash or two) takes the next word as its value for the clients
+// without an option table. Unlike short letters, a long name means
+// the same thing across these clients (a header, a cookie, a proxy),
+// so one set serves all of them. Boolean names such as verbose,
+// plaintext and insecure are absent on purpose.
+func longValueOptionName(name string) bool {
+	switch name {
+	case "header", "rpc-header", "reflect-header", "cookie", "user",
+		"url", "wordlist", "method", "proxy", "replay-proxy", "output",
+		"format", "authority", "cacert", "cert", "key", "servername",
+		"user-agent", "import-path", "proto", "protoset",
+		"connect-timeout", "max-time", "max-msg-sz", "timeout",
+		"threads", "delay", "rate", "extensions", "encoder", "payload",
+		"recursion-depth", "config", "request", "request-proto",
+		"input-cmd", "input-shell", "debug-log", "maxtime",
+		"maxtime-job", "file", "size", "wait", "credentials", "jobs",
+		"max-redirs", "retry", "variable", "file-root",
+		// ffuf and wfuzz filter and autocalibration options, spelled
+		// with one dash by ffuf and two by wfuzz.
+		"acc", "ach", "acs", "fc", "fs", "fw", "fl", "fr", "fmode",
+		"mc", "ms", "mw", "ml", "mr", "mmode", "od", "of",
+		"hc", "hs", "hw", "hl", "hr", "sc", "ss", "sw", "sl", "sh":
+		return true
+	}
+	return false
+}
+
+// longBodyOptionName reports whether a long option name sends a
+// request body, the names mutatingLongBodyFlagRe matches in text.
+func longBodyOptionName(name string) bool {
+	switch name {
+	case "json", "upload-file", "post-data", "post-file", "body-data", "body-file":
+		return true
+	}
+	return strings.HasPrefix(name, "data") || strings.HasPrefix(name, "form")
+}
+
+// attachedShortBody reports whether tok is a short body option with
+// its value attached in a form the text patterns miss: the bare
+// prefix of an expansion (-d"$BODY" reads as -d) or a value holding
+// a space (-d'a b'). A plain attached value (-dfoo, -debug) is left
+// to the text patterns, which already decide it.
+func attachedShortBody(tok string, flag byte) bool {
+	if len(tok) < 2 || tok[0] != '-' || tok[1] != flag {
+		return false
+	}
+	return len(tok) == 2 || strings.ContainsAny(tok[2:], " \t")
+}
+
+// tableBodyOptionMutating is argvBodyOptionMutating for a client with
+// an option table: bodyShorts are its short options that send a body
+// (curl -d, -F and -T; wget has none, its -d is debug output), and
+// the table's data options and upload-file are the long forms. The
+// walk follows valueOptionNext, so an attached expansion that may be
+// empty is read both ways, as in the config-file scanner.
+func tableBodyOptionMutating(opts commandOptionSet, bodyShorts string, rest []callWord) bool {
+	visited := make(map[int]bool)
+	stack := []int{0}
+	for len(stack) > 0 {
+		i := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if i >= len(rest) || visited[i] {
+			continue
+		}
+		visited[i] = true
+		w := rest[i]
+		tok := wordPrefix(w)
+		if w.Literal && tok == "--" {
+			continue
+		}
+		next := []int{i + 1}
+		if strings.HasPrefix(tok, "--") {
+			name, _, hasVal := strings.Cut(tok[2:], "=")
+			if (opts.longData[name] && name != "url-query") || name == "upload-file" {
+				return true
+			}
+			if !hasVal && longOptionTakesValue(opts, name) {
+				next = valueOptionNext(rest, i)
+			}
+		} else if strings.HasPrefix(tok, "-") && len(tok) >= 2 {
+			for j := 1; j < len(tok); j++ {
+				if strings.IndexByte(bodyShorts, tok[j]) >= 0 {
+					return true
+				}
+				if opts.shortArgs[tok[j]] || opts.shortData[tok[j]] {
+					// A value-taking option ends the
+					// bundle; with no attached value it
+					// consumes the next word.
+					if j == len(tok)-1 {
+						next = valueOptionNext(rest, i)
+					}
+					break
+				}
+				if !opts.shortFlags[tok[j]] {
+					break
+				}
+			}
+		}
+		stack = append(stack, next...)
+	}
+	return false
 }
 
 // clientMutatesHTTP reports whether words, a command line found in a script,
@@ -1590,6 +1823,9 @@ func readingMutatesHTTP(r wrappedCommand, shallow string, stmt *syntax.Stmt, dep
 func clientMutatesHTTP(words []callWord, text string, depth int, budget *runnerExpansionBudget) bool {
 	readings, incomplete := unwrapReadings(words)
 	return incomplete || slices.ContainsFunc(readings, func(r wrappedCommand) bool {
+		if r.text != "" {
+			text = r.text
+		}
 		return httpClientProgs[strings.ToLower(r.prog)] && commandMatchesMutatingHTTP(r.prog, r.rest, text, nil, depth, budget)
 	})
 }
@@ -2618,6 +2854,17 @@ type wrappedCommand struct {
 	// command it runs, where the synthetic sh spent the last level
 	// and the payload was left unclassified.
 	runnerShell bool
+	// text is the reading rendered as a command line, set when a
+	// launcher supplied the command: the statement text still holds
+	// the launcher's own options, whose values (a setenv note, a
+	// session name) are not the child's flags, so flag checks read
+	// this instead. Host attribution keeps the statement text.
+	text string
+	// progExpands reports that the program word holds a live
+	// expansion, as opposed to quoted text that merely spells one.
+	// An env -S ${NAME} the env process expands counts too: the
+	// program is only known when it runs either way.
+	progExpands bool
 }
 
 // maxRunnerExpansions bounds how deeply runner command lines nest
@@ -2658,13 +2905,24 @@ func (b *runnerExpansionBudget) enter() (done func(), ok bool) {
 	return func() { b.left++ }, true
 }
 
+// queuedReading is one command line waiting to be unwrapped, with
+// whether a launcher supplied it. A queued launcher reading (the
+// second subcommand of a chained tmux sequence) must keep that mark:
+// dequeued without it, its rendered text stays empty and its flag
+// checks read the whole statement, where a launcher option value
+// such as a window name can look like the child's flags.
+type queuedReading struct {
+	words    []callWord
+	launcher bool
+}
+
 // unwrapReadings returns every command the words may run. There is more than one
 // when a wrapper has an option its table does not know, which may or may not
 // take the next word as its value. The first reading takes such an option as a
 // flag. incomplete reports that some readings were left out, so a caller that
 // looks for a mutation has to assume there is one.
 func unwrapReadings(words []callWord) (readings []wrappedCommand, incomplete bool) {
-	for queue := [][]callWord{words}; len(queue) > 0; queue = queue[1:] {
+	for queue := []queuedReading{{words: words}}; len(queue) > 0; queue = queue[1:] {
 		if len(readings) >= argvMaxWrapperCandidates {
 			return readings, true
 		}
@@ -2678,16 +2936,28 @@ func unwrapReadings(words []callWord) (readings []wrappedCommand, incomplete boo
 
 // unwrapWrapperWords returns the first reading of words, and the command lines
 // the other readings start from. truncated reports that more were left out.
-func unwrapWrapperWords(words []callWord) (cmd wrappedCommand, others [][]callWord, truncated bool) {
-	// wrappers is tracked separately from words: a direct runner
-	// reading is an unchanged suffix of the words, so advancing
-	// through a long runner chain copies nothing, and the stripped
-	// runner words do not become wrappers. An ordinary wrapper
-	// contributes the words it strips, once each.
-	var wrappers []callWord
+func unwrapWrapperWords(queued queuedReading) (cmd wrappedCommand, others []queuedReading, truncated bool) {
+	words := queued.words
+	// Rendered text arrives as whitespace fragments with quote syntax
+	// still on; regroup it into the argv the shell passes before any
+	// dispatch, so a quoted tmux payload is one argument again.
+	words = decodeRenderedWords(words)
+	// prefix accumulates the wrapper words stripped so far, plus the
+	// environment assignments a launcher supplies. Each word is
+	// stripped once, so nested launchers stay linear: a bwrap reading
+	// is a suffix of the argv it came from and is reused as is, never
+	// copied into a rebuilt slice. A direct runner reading is an
+	// unchanged suffix too, and the stripped runner words do not
+	// become wrappers.
+	var prefix []callWord
+	launcher := queued.launcher
 	defer func() {
-		cmd.wrappers = wrappers
+		cmd.wrappers = prefix
 		cmd.runnerShell = len(words) > 0 && words[0].runnerShell
+		cmd.progExpands = len(words) > 0 && (words[0].expands || words[0].envExpands)
+		if launcher {
+			cmd.text = renderReadingText(cmd.prog, cmd.rest)
+		}
 	}()
 	for len(words) > 0 {
 		if !words[0].Literal {
@@ -2710,7 +2980,32 @@ func unwrapWrapperWords(words []callWord) (cmd wrappedCommand, others [][]callWo
 			// line it runs, in the shape the sh -c handling expects.
 			truncated = truncated || more
 			words = next[0]
-			others = append(others, next[1:]...)
+			for _, other := range next[1:] {
+				others = append(others, queuedReading{words: other})
+			}
+			continue
+		}
+		if next, ok := launcherCommandReadings(prog, rest); ok {
+			// tmux and bwrap run a command of their own shape:
+			// the reading is that command, and a chained tmux
+			// sequence contributes one reading per subcommand.
+			// The launcher's own words leave the prefix, except
+			// its environment assignments, which the child
+			// reads and host filtering must see by name.
+			launcher = true
+			prefix = append(prefix, next[0].env...)
+			words = next[0].words
+			for _, other := range next[1:] {
+				if len(other.env) > 0 {
+					// Carry the assignments into the
+					// queued reading as an env prefix,
+					// so its wrappers name them too.
+					others = append(others, queuedReading{launcher: true, words: slices.Concat(
+						[]callWord{{Value: "env", Literal: true}}, other.env, other.words)})
+				} else {
+					others = append(others, queuedReading{words: other.words, launcher: true})
+				}
+			}
 			continue
 		}
 		if !isCommandWrapperName(prog) {
@@ -2726,14 +3021,14 @@ func unwrapWrapperWords(words []callWord) (cmd wrappedCommand, others [][]callWo
 				}
 				i++
 			}
-			wrappers = append(wrappers, words[:len(words)-len(rest[i:])]...)
+			prefix = append(prefix, words[:1+i]...)
 			words = rest[i:]
 			continue
 		case "busybox":
 			if len(rest) == 0 || (rest[0].Literal && strings.HasPrefix(rest[0].Value, "-")) {
 				return wrappedCommand{prog: prog, rest: rest}, others, truncated
 			}
-			wrappers = append(wrappers, words[0])
+			prefix = append(prefix, words[:1]...)
 			words = rest
 			continue
 		case "env":
@@ -2747,9 +3042,13 @@ func unwrapWrapperWords(words []callWord) (cmd wrappedCommand, others [][]callWo
 		if len(candidates) == 0 {
 			return wrappedCommand{prog: prog, rest: rest}, others, truncated
 		}
-		wrappers = append(wrappers, words[:len(words)-len(candidates[0])]...)
+		if stripped := len(words) - len(candidates[0]); stripped > 0 {
+			prefix = append(prefix, words[:stripped]...)
+		}
 		words = candidates[0]
-		others = append(others, candidates[1:]...)
+		for _, candidate := range candidates[1:] {
+			others = append(others, queuedReading{words: candidate, launcher: launcher})
+		}
 	}
 	return wrappedCommand{}, others, truncated
 }
@@ -3044,6 +3343,47 @@ func sgCommandPayload(args []callWord) (string, bool) {
 		return "", false
 	}
 	return payload, true
+}
+
+// renderReadingText renders one reading as a command line for the flag
+// checks: the program and its arguments, each quoted when it holds
+// anything a shell would split or expand, so a payload word with spaces
+// stays one word and a flag spelled inside a value stays a value. A
+// word built at run time renders as its fixed literal prefix, so an
+// attached option (-d"$BODY", --data="$BODY") keeps the option the
+// flag checks look for instead of collapsing to an empty word; the
+// expanded remainder is not fixed text and stays out.
+func renderReadingText(prog string, rest []callWord) string {
+	parts := make([]string, 0, len(rest)+1)
+	parts = append(parts, shellQuoteReadingWord(prog))
+	for _, w := range rest {
+		v := w.Value
+		if !w.Literal {
+			v = wordPrefix(w)
+		}
+		parts = append(parts, shellQuoteReadingWord(v))
+	}
+	return strings.Join(parts, " ")
+}
+
+func shellQuoteReadingWord(v string) string {
+	if v == "" {
+		return "''"
+	}
+	safe := true
+	for i := 0; i < len(v); i++ {
+		c := v[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			strings.IndexByte("_@%+=:,./-", c) >= 0 {
+			continue
+		}
+		safe = false
+		break
+	}
+	if safe {
+		return v
+	}
+	return "'" + strings.ReplaceAll(v, "'", `'\''`) + "'"
 }
 
 // wrappedCandidates is stripOneWrapperCandidates for a wrapper that also reads
@@ -3990,12 +4330,26 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 		refs := slices.Concat(callParamRefs(call, stmt), envParamRefs(wrappers...), envParamRefs(rest...))
 		// The first reading is classified below. When another one mutates, or
 		// some were left out, the statement counts as a mutation of every host
-		// it names.
-		if shallow := renderStmtShallow(stmt); readingsIncomplete || slices.ContainsFunc(readings[1:], func(r wrappedCommand) bool {
-			return readingMutatesHTTP(r, shallow, stmt, depth, budget)
-		}) {
+		// it names. Every reading is classified, not just until the
+		// first mutation: a secondary launcher reading can decode a
+		// destination the statement text never names, and its hosts
+		// have to reach the baseline check too.
+		secondaryMutating := readingsIncomplete
+		stmtShallow := renderStmtShallow(stmt)
+		for _, r := range readings[1:] {
+			hosts, mut := readingHTTPAction(r, stmtShallow, stmt, depth, budget)
+			// Hosts are kept whether or not the reading mutates: a
+			// read-only secondary reading decodes a destination the
+			// statement text never names, and dropping it would
+			// leave the completed read with no baseline to record.
+			extraHosts = append(extraHosts, hosts...)
+			if mut {
+				secondaryMutating = true
+			}
+		}
+		if secondaryMutating {
 			mutating = true
-			addSegment(shallow, "")
+			addSegment(stmtShallow, "")
 			addUses(refs, false, -1)
 		}
 
@@ -4079,6 +4433,22 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 				if subMut {
 					mutating = true
 				}
+				extraHosts = append(extraHosts, subHosts...)
+				if readings[0].runnerShell && !subSkipped {
+					// A runner reading supplies this payload
+					// as decoded text the statement may not
+					// spell out (send-keys hexadecimal
+					// bytes, an expanded run-shell
+					// positional), so its destinations are
+					// collected from the payload itself.
+					// When the payload skips an invocation,
+					// the filtered child list above is the
+					// verdict and the raw text would put
+					// the preview host back.
+					extractHostsFromText(payload, func(h string) {
+						extraHosts = append(extraHosts, h)
+					})
+				}
 				// The words after the payload are the $0 name
 				// and the positional arguments supplied to
 				// the nested shell.
@@ -4144,6 +4514,7 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 				if subMut {
 					mutating = true
 				}
+				extraHosts = append(extraHosts, subHosts...)
 				var assignSegIdx []int
 				if subSkipped {
 					skippedNonHTTP = true
@@ -4168,6 +4539,35 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 		}
 
 		shallow := renderStmtShallow(stmt)
+		// Flag checks read the selected reading when a launcher
+		// supplied it: launcher option values in the statement text
+		// are not the child's flags. The statement text stays the
+		// host segment below.
+		mutationText := shallow
+		if readings[0].text != "" {
+			mutationText = readings[0].text
+		}
+		execExcluded := false
+		if base := strings.ToLower(wrapperProgramBase(prog)); base == "find" || base == "parallel" {
+			// The exec child may be a launcher whose decoded
+			// destination the statement text never names
+			// (send-keys hexadecimal bytes); collect it from
+			// the child classification, on the same rendered
+			// text commandMatchesMutatingHTTP reads. A
+			// read-only child keeps its host too, so the
+			// completed read can record its baseline. A child
+			// invocation the classification deliberately
+			// excluded, an offline preview through another
+			// exec wrapper, makes the filtered list the
+			// verdict: the statement segment below would put
+			// its destination back.
+			hosts, _, excluded := execWrapperHTTPAction(renderStmtSubst(stmt, substPlaceholder), budget)
+			extraHosts = append(extraHosts, hosts...)
+			if excluded {
+				execExcluded = true
+				skippedNonHTTP = true
+			}
+		}
 		// A direct database connection sends no HTTP request, so like an adb
 		// deeplink it is skipped for host collection: it needs no mutation
 		// lease, and completing it does not record an HTTP GET baseline for
@@ -4177,7 +4577,7 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 		// Bash call; that assignment is filtered by its uses below.
 		if (strings.EqualFold(prog, "sqlmap") || strings.EqualFold(prog, "sqlmap.py")) &&
 			sqlmapDirectMode(rest) &&
-			!commandMatchesMutatingHTTP(prog, rest, shallow, stmt, depth, budget) {
+			!commandMatchesMutatingHTTP(prog, rest, mutationText, stmt, depth, budget) {
 			skippedNonHTTP = true
 			addUses(refs, true, -1)
 			return true
@@ -4197,11 +4597,13 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 		}
 		if isAssignmentBuiltin(words) {
 			addAssignmentSegments(call, words, stmt)
+		} else if execExcluded {
+			addUses(refs, true, -1)
 		} else {
 			addSegment(shallow, "")
 			addUses(refs, false, -1)
 		}
-		if commandMatchesMutatingHTTP(prog, rest, shallow, stmt, depth, budget) {
+		if commandMatchesMutatingHTTP(prog, rest, mutationText, stmt, depth, budget) {
 			mutating = true
 		}
 		return true
@@ -4209,15 +4611,6 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 
 	dropped := droppedHostSegments(segments, uses)
 	skippedOnlyVars, otherUseVars = shellUseSummary(segments, uses, dropped)
-	if !skippedNonHTTP {
-		return nil, mutating, false, true, incomplete, skippedOnlyVars, otherUseVars
-	}
-
-	// Collect hosts only from non-skipped parts of the AST and any inner
-	// HTTP invocations inside adb shell / sh -c. Assignment segments
-	// whose value feeds only a skipped invocation are dropped one by
-	// one, so an HTTP assignment sharing the statement, the variable
-	// name, or the loop variable keeps its host.
 	seen := map[string]bool{}
 	addHost := func(h string) {
 		h = canonicalHost(h)
@@ -4230,6 +4623,18 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 	for _, h := range extraHosts {
 		addHost(h)
 	}
+	if !skippedNonHTTP {
+		// Only the destinations a nested or runner reading decoded
+		// travel back: the caller scans the statement text itself
+		// for the rest.
+		return hosts, mutating, false, true, incomplete, skippedOnlyVars, otherUseVars
+	}
+
+	// Collect hosts only from non-skipped parts of the AST and any inner
+	// HTTP invocations inside adb shell / sh -c. Assignment segments
+	// whose value feeds only a skipped invocation are dropped one by
+	// one, so an HTTP assignment sharing the statement, the variable
+	// name, or the loop variable keeps its host.
 	for i, seg := range segments {
 		if dropped[i] {
 			continue
@@ -4841,6 +5246,12 @@ func classifyHTTPActionOther(toolName string, input json.RawMessage, renderedTex
 				}
 				return hosts, astMut, astIncomplete
 			}
+			// Destinations a nested or runner reading decoded
+			// (send-keys hexadecimal bytes, an expanded
+			// positional) may not appear in the rendered text.
+			for _, h := range astHosts {
+				addHost(h)
+			}
 			if len(input) > 0 {
 				for _, t := range ExtractTargets(toolName, input) {
 					addHost(t.Host)
@@ -4875,7 +5286,11 @@ func classifyHTTPActionOther(toolName string, input json.RawMessage, renderedTex
 	// The text and child paths report an unclassified runner payload
 	// as a possible mutation directly, so no incomplete verdict is
 	// left to carry here.
-	mutating = textMatchesMutatingHTTP(text) || mutatingThroughExecWrapper(text, budget)
+	execHosts, execMutating, _ := execWrapperHTTPAction(text, budget)
+	for _, h := range execHosts {
+		addHost(h)
+	}
+	mutating = textMatchesMutatingHTTP(text) || execMutating
 	return hosts, mutating, false
 }
 

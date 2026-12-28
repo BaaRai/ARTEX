@@ -237,7 +237,7 @@ func TestRunnerPayloadFallbackWithSpentBudget(t *testing.T) {
 	if !readingMutatesHTTP(readings[0], "", nil, 0, spent) {
 		t.Fatal("reading fallback with a spent budget classified an HTTPie body as read-only")
 	}
-	if !childMutatesHTTP(words, spent) {
+	if _, mutating, _ := childHTTPAction(words, spent); !mutating {
 		t.Fatal("child fallback with a spent budget classified an HTTPie body as read-only")
 	}
 }
