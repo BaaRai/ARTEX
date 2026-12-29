@@ -422,6 +422,57 @@ type Traffic struct {
 	hints *hintTracker
 	// leads keeps the parsed exchanges that the planner reads (observer_state.go).
 	leads *leadStore
+	// sessions holds RAM-only live browser session jars (session_vault.go).
+	// Never persisted to SQLite, PostgreSQL, archives, or HAR exports.
+	sessionsOnce sync.Once
+	sessions     *SessionVault
+}
+
+// Sessions returns the RAM-only browser session vault for this Traffic store.
+func (t *Traffic) Sessions() *SessionVault {
+	if t == nil {
+		return nil
+	}
+	t.sessionsOnce.Do(func() {
+		if t.sessions == nil {
+			t.sessions = NewSessionVault()
+		}
+	})
+	return t.sessions
+}
+
+// SessionCredentialsForURL resolves live browser session credentials for label
+// and rawURL from RAM.
+func (t *Traffic) SessionCredentialsForURL(label, rawURL string) ([]HARHeader, error) {
+	if t == nil {
+		return nil, ErrSessionNotFound
+	}
+	return t.Sessions().CredentialsForURL(label, rawURL)
+}
+
+// SessionSummaries returns metadata summaries of all live browser sessions.
+func (t *Traffic) SessionSummaries() []SessionSummary {
+	if t == nil {
+		return []SessionSummary{}
+	}
+	return t.Sessions().List()
+}
+
+// RedactSessionHead scrubs credential headers and remembered session secrets
+// from a raw HTTP request or response head.
+func (t *Traffic) RedactSessionHead(raw []byte) []byte {
+	if t == nil {
+		return append([]byte(nil), raw...)
+	}
+	return t.Sessions().RedactHead(raw)
+}
+
+// RedactSessionBytes scrubs remembered session secrets from raw bytes.
+func (t *Traffic) RedactSessionBytes(raw []byte) []byte {
+	if t == nil {
+		return append([]byte(nil), raw...)
+	}
+	return t.Sessions().RedactBytes(raw)
 }
 
 // SetRelaxedTasks sets which tasks are exempt from the stop of repeating Bash calls
@@ -481,9 +532,7 @@ func Open(dir, addr string) (*Traffic, error) {
 		return nil, err
 	}
 	t := &Traffic{dir: dir, addr: addr, db: db, closed: make(chan struct{}), snaps: newSnapTable(), captureToken: rand.Text(), taskAuthKey: []byte(rand.Text())}
-	if os.Getenv("ARTEX_RECORDING_PROXY_REQUIRE_AUTH") == "1" {
-		t.requireAuth.Store(true)
-	}
+	t.requireAuth.Store(recordingProxyRequireAuthDefault())
 	var seqSeed [2]byte
 	if _, rerr := rand.Read(seqSeed[:]); rerr == nil {
 		t.seq.Store(int64(binary.BigEndian.Uint16(seqSeed[:]) % 10000))
@@ -495,6 +544,7 @@ func Open(dir, addr string) (*Traffic, error) {
 	t.recon, t.backoff = newReconTracker(NotFoundStorm()), egress.NewBackoff()
 	t.hints = newHintTracker()
 	t.leads = newLeadStore(t)
+	t.sessions = NewSessionVault()
 	if t.fts {
 		t.ftsq = newFTSQueue(t)
 		t.ftsq.resume()

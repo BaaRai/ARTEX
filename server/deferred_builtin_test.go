@@ -24,8 +24,11 @@ import (
 func specialisedTools() []string {
 	names := []string{
 		"cve_lookup", "diff_identity",
+		"code_symbols", "code_callgraph", "code_taint_slice", "code_auth_matrix", "git_diff_surface",
 		"ingest_android_surface", "ingest_bbot", "ingest_scan_output", "ingest_source_surface",
+		"ingest_binary_surface",
 		"knowledge_lookup", "traffic_ai_surface", "traffic_blind_diff", "traffic_object_flow",
+		"ingest_openapi_surface",
 	}
 	for _, tool := range agent.NewToolSet(nil, "").WorkerTools() {
 		if strings.HasPrefix(tool.Name(), "ghidra_") {
@@ -40,6 +43,7 @@ func specialisedTools() []string {
 // from noTargetTools, so one that is added later must be added there. Each works
 // through ExecuteExtraTool.
 func TestDeferrableBuiltinNames(t *testing.T) {
+	t.Parallel()
 	var got []string
 	for _, tool := range append(agent.NewToolSet(nil, "").WorkerTools(), traffic.SeedToolMetas()...) {
 		name := tool.Name()

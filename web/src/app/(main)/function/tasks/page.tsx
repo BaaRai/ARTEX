@@ -122,7 +122,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useQueryState } from "@/hooks/use-query-state";
 import { intlLocale, t } from "@/i18n";
-import { ApiError, api } from "@/lib/api";
+import { ApiError, api, UnconfirmedTaskCreationError } from "@/lib/api";
 import { COVERAGE_PROFILES } from "@/lib/coverage-frontier";
 import { formatBytes, formatTokens } from "@/lib/format";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
@@ -173,6 +173,7 @@ import {
 import { createTaskSheetReducer, initialCreateTaskSheetState } from "./_state/create-task-sheet.reducer";
 import { initialTaskArchivesPanelState, taskArchivesPanelReducer } from "./_state/task-archives-panel.reducer";
 import { bulkControlling, initTasksPageState, moveTaskCategory, tasksPageReducer } from "./_state/tasks-page.reducer";
+import { loadWorkerMemoryProfiles } from "./_state/worker-memory-profiles";
 
 // POLL_MS is the task-list refresh interval. Task state moves on the server (planner /
 // worker), so the list has to be pulled; 10s is plenty for status / progress / token changes.
@@ -3479,13 +3480,15 @@ function CreateTaskSheet({
     seedFirstIntent,
     coverageEnabled,
     taskMode,
+    workerMemoryProfile,
     coverageProfile,
     interceptRules,
     targetGateMode,
     turbo,
     credentials,
   } = form;
-  const { profiles, companies } = state.options;
+  const { profiles, companies, workerMemoryProfiles } = state.options;
+  const { standardMiB, heavyMiB } = workerMemoryProfiles;
   const { pending: creating } = state.requests.create;
   // Method 1, file upload: files are staged under drafts/<draftId>/uploads/ before the task is created, and their absolute paths are appended to the description.
   const { pending: uploading } = state.requests.upload;
@@ -3507,6 +3510,32 @@ function CreateTaskSheet({
       .then((next) => dispatch({ type: "companiesLoaded", companies: next }))
       .catch(() => dispatch({ type: "companiesLoaded", companies: [] }));
   }, []);
+
+  const verifyingHeavy = workerMemoryProfile === "heavy" && !workerMemoryProfiles.heavyAvailable;
+  const capabilitySeq = React.useRef(0);
+  const heavyDraftOpen = React.useRef(false);
+  heavyDraftOpen.current = open && workerMemoryProfile === "heavy";
+
+  const refreshWorkerMemoryProfiles = React.useCallback(() => {
+    return loadWorkerMemoryProfiles(capabilitySeq, dispatch, (failed) => {
+      if (!heavyDraftOpen.current) return;
+      toast.error(
+        failed
+          ? t("Could not verify the worker memory profile. Switched to standard.")
+          : t("Heavy worker memory profile is no longer available. Switched to standard."),
+      );
+    });
+  }, []);
+
+  // Refresh capabilities each time the new-task drawer opens; ignore stale
+  // responses when the drawer closes or reopens.
+  React.useEffect(() => {
+    if (!open) return;
+    void refreshWorkerMemoryProfiles();
+    return () => {
+      capabilitySeq.current++;
+    };
+  }, [open, refreshWorkerMemoryProfiles]);
 
   // pickFiles uploads the chosen files into this draft's staging dir and appends their
   // absolute paths to the description; the task's agents open them by path via Read/Bash.
@@ -3533,6 +3562,8 @@ function CreateTaskSheet({
   }
 
   async function createTask() {
+    if (creating || verifyingHeavy) return;
+    const generation = capabilitySeq.current;
     if (!description.trim() || !goal.trim()) {
       toast.error(t("Please fill in the description and goal"));
       return;
@@ -3559,6 +3590,7 @@ function CreateTaskSheet({
         planHeartbeatSeconds: heartbeatSec,
         coverageEnabled,
         taskMode: taskMode === "goal" ? undefined : taskMode,
+        workerMemoryProfile,
         coverageProfile: taskMode === "coverage" ? coverageProfile : undefined,
         targetGate: targetGateMode === "auto" ? undefined : targetGateMode === "on",
         turbo, // always sent explicitly because the server defaults omitted turbo to true
@@ -3575,11 +3607,23 @@ function CreateTaskSheet({
           .filter((c) => c.domain !== "" && c.username !== ""),
       });
       toast.success(t("Task created"));
-      dispatch({ type: "taskCreated" });
+      dispatch({
+        type: "taskCreated",
+        submitted: form,
+        reopened: generation !== capabilitySeq.current,
+      });
       draftIdRef.current = "";
       onCreated();
     } catch (e) {
-      toast.error(t("Create failed: {error}", { error: (e as Error).message }));
+      toast.error(
+        e instanceof UnconfirmedTaskCreationError
+          ? e.message
+          : t("Create failed: {error}", { error: (e as Error).message }),
+      );
+      // Reopening may have verified the draft before this failure arrived.
+      if (workerMemoryProfile === "heavy" && heavyDraftOpen.current) {
+        void refreshWorkerMemoryProfiles();
+      }
     } finally {
       dispatch({ type: "request/finished", key: "create" });
     }
@@ -3936,6 +3980,38 @@ function CreateTaskSheet({
                     </p>
                   )}
                 </div>
+                {workerMemoryProfiles.heavyAvailable && standardMiB != null && heavyMiB != null && (
+                  <div className="grid gap-2">
+                    <Label htmlFor="worker-memory-profile">{t("Worker memory profile")}</Label>
+                    <NativeSelect
+                      id="worker-memory-profile"
+                      disabled={creating}
+                      aria-describedby="worker-memory-profile-help"
+                      className="w-80 max-w-full"
+                      value={workerMemoryProfile}
+                      onChange={(e) =>
+                        dispatch({
+                          type: "formFieldChanged",
+                          patch: { workerMemoryProfile: e.target.value as "standard" | "heavy" },
+                        })
+                      }
+                    >
+                      <NativeSelectOption value="standard">
+                        {t("Standard ({memory} MiB)", { memory: standardMiB })}
+                      </NativeSelectOption>
+                      <NativeSelectOption value="heavy">
+                        {t("Heavy ({memory} MiB)", {
+                          memory: heavyMiB,
+                        })}
+                      </NativeSelectOption>
+                    </NativeSelect>
+                    <p id="worker-memory-profile-help" className="text-muted-foreground text-xs">
+                      {t(
+                        "Heavy tasks request a larger worker memory limit and may wait for a heavy task slot. Tools are unchanged. Standard is the default.",
+                      )}
+                    </p>
+                  </div>
+                )}
                 {taskMode === "coverage" && (
                   <div className="grid gap-2">
                     <Label htmlFor="coverage-profile">{t("Coverage profile")}</Label>
@@ -4018,7 +4094,7 @@ function CreateTaskSheet({
           <SheetClose asChild>
             <Button variant="outline">{t("Cancel")}</Button>
           </SheetClose>
-          <Button onClick={createTask} disabled={creating || uploading}>
+          <Button onClick={createTask} disabled={creating || uploading || verifyingHeavy}>
             {creating && <Spinner data-icon="inline-start" />}
             {creating ? t("Creating") : t("Create")}
           </Button>

@@ -90,7 +90,7 @@ func rowSignal(sig PassiveSignal) unique.Handle[PassiveSignal] {
 // authority of an exchange whose URL has none. leads adds what the planner's own
 // leads need. jsBudget is what may be decoded to reach the end of a long script. It
 // is nil for the planner: what stands there is a low lead, which it does not list.
-func (t *Traffic) parseSignalRow(ctx context.Context, x signalExchange, host string, leads bool, jsBudget *int) *signalRow {
+func (t *Traffic) parseSignalRow(ctx context.Context, x signalExchange, host string, leads bool, jsBudget *signalJSBudget) *signalRow {
 	id, rawURL, status := x.id, x.url, x.status
 	method := canonicalMethod(x.method)
 	rawTmpl := templateOrPath(x.tmpl, rawURL)
@@ -172,11 +172,16 @@ func (t *Traffic) parseSignalRow(ctx context.Context, x signalExchange, host str
 	row.decoy = newDecoyRow(rec, deceptionRecordAuthority(rec))
 	row.access = newAccessExchange(method, tmpl, id, rawURL, status, mime, reqCT, reqHeaders, respHeaders, x.reqBody, respText)
 
-	jsTail := ""
+	jsTail, jsText := "", respText
 	if jsBudget != nil {
-		jsTail = t.signalJSTail(ctx, id, mime, tmpl, status, respText, x.respBlob, respEncoding, x.respBody, jsBudget)
+		var decoded string
+		jsTail, decoded = t.signalJSTail(ctx, id, mime, tmpl, status, respText, x.respBlob, respEncoding, x.respBody, jsBudget)
+		if len(decoded) > len(jsText) {
+			jsText = decoded
+		}
 	}
 	detectSourceMaps(id, method, tmpl, rawURL, status, mime, respText, jsTail, emit)
+	detectScriptLeads(id, method, tmpl, status, mime, jsText, emit)
 	if respText != "" {
 		detectSecretLeaks(id, method, tmpl, respText, emit)
 		detectErrorDisclosure(id, method, tmpl, status, respText, emit)

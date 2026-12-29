@@ -13,6 +13,7 @@ import (
 // TestBuiltinToolSeeds ensures the catalog builds from a nil-store ToolSet without
 // panicking, has stable keys, unions agent bindings, and carries real descriptions.
 func TestBuiltinToolSeeds(t *testing.T) {
+	t.Parallel()
 	seeds := BuiltinToolSeeds()
 	if len(seeds) == 0 {
 		t.Fatal("no seeds")
@@ -59,6 +60,7 @@ func TestBuiltinToolSeeds(t *testing.T) {
 // TestObjDropsBlankRequired: obj never emits a blank required name, and omits the
 // "required" key entirely when no real name is left.
 func TestObjDropsBlankRequired(t *testing.T) {
+	t.Parallel()
 	if got, ok := obj(map[string]any{}, "")["required"]; ok {
 		t.Errorf(`obj(props, "") required = %v, want no required key`, got)
 	}
@@ -72,6 +74,7 @@ func TestObjDropsBlankRequired(t *testing.T) {
 // parameterless list_task_credentials tool: "required": [""] is rejected by strict
 // providers, which fails every worker run.
 func TestListTaskCredentialsSchemaHasNoBlankRequired(t *testing.T) {
+	t.Parallel()
 	for _, s := range BuiltinToolSeeds() {
 		if s.Key != "list_task_credentials" {
 			continue
@@ -99,6 +102,7 @@ func TestListTaskCredentialsSchemaHasNoBlankRequired(t *testing.T) {
 // TestDecorateToolInjectsDefaults verifies a schema "default" fills a missing param
 // before the underlying handler runs, and an explicitly-provided value is kept.
 func TestDecorateToolInjectsDefaults(t *testing.T) {
+	t.Parallel()
 	var seen map[string]any
 	base := actool.Build(actool.Spec{
 		Name: "probe", Description: "orig",

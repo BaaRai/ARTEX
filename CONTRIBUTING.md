@@ -34,6 +34,10 @@ endings for Biome and a POSIX shell for the static build. To reproduce a
 clean CI install, run `(cd web && npm ci)` first. The verifier reuses an
 existing `web/node_modules` unless the lockfile is newer.
 
+On memory-constrained hosts (< 4 GiB RAM), cap build workers with
+`NEXT_BUILD_CPUS=1 npm run build:static` in `web/`; for fast local parallel
+execution of all web unit test suites, run `node scripts/run-tests.mjs` in `web/`.
+
 For each new `test:*` script, add a matching `npm run test:…` step to the
 `web` job in `.github/workflows/ci.yml`. Run `bash scripts/test-verify.sh`
 to check that the local and CI commands agree without installing dependencies.
@@ -47,6 +51,15 @@ If the first check shows a diff, run `go mod tidy` with the project's Go version
 and review the changes to `go.mod` and `go.sum` together. If every line of
 `go.sum` shows up as changed in an existing Windows checkout, save it with LF
 line endings and repeat the check.
+
+In Git Bash or WSL, `scripts/verify.sh` tries `go.exe` if `go` is missing
+from `PATH` and `gofmt.exe` if `gofmt` is missing. To override either choice,
+set `GO_CMD` or `GOFMT_CMD` to an executable name or path without arguments.
+For example, to select the Windows tools explicitly:
+
+```bash
+GO_CMD=go.exe GOFMT_CMD=gofmt.exe bash scripts/verify.sh --go-only
+```
 
 ## Updating Docker image pins
 
