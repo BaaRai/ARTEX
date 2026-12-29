@@ -453,3 +453,81 @@ func TestEqualOrdinalsStayStable(t *testing.T) {
 	importHAR(t, tr, doc, 3)
 	checkOrder(t, tr, "imported", []string{"http://a.example/a", "http://a.example/b", "http://a.example/c"})
 }
+
+// Entries of one second go by their start time first and by their place in the
+// file second, however close they are, also at the very end of the second.
+func TestForeignHARGoesByStartTimeThenPlace(t *testing.T) {
+	tr, _ := openTraffic(t)
+	doc := HAR{Log: &HARLog{Version: HARVersion}}
+	want := make([]string, 9)
+	for i, e := range []struct {
+		fraction string
+		place    int
+	}{
+		{".000000100", 3}, {".999999999", 6}, {".000000101", 5}, {".000000099", 2}, {".999999999", 7},
+		{"", 0}, {".000000001", 1}, {".000000100", 4}, {".999999999", 8},
+	} {
+		u := fmt.Sprintf("https://%s/entry%d", []string{"a.example", "b.example"}[i%2], i)
+		want[e.place] = u
+		doc.Log.Entries = append(doc.Log.Entries, HAREntry{
+			StartedDateTime: "2026-01-02T03:04:05" + e.fraction + "Z",
+			Request:         HARRequest{Method: "GET", URL: u, HTTPVersion: "HTTP/1.1"},
+			Response:        HARResponse{Status: 200, HTTPVersion: "HTTP/1.1"},
+		})
+	}
+	importHAR(t, tr, doc, 9)
+	checkOrder(t, tr, "imported", want)
+	purgeHost(t, tr, "a.example")
+	importHAR(t, tr, doc, 5)
+	checkOrder(t, tr, "imported again", want)
+	var outside int
+	if err := tr.DB().QueryRow(`SELECT count(*) FROM exchanges WHERE ordinal/1000000000<>ts`).Scan(&outside); err != nil || outside != 0 {
+		t.Errorf("%d ordinals are outside their second, %v", outside, err)
+	}
+}
+
+// A number that no Go type can hold is as harmless as any other wrong value.
+func TestImportIgnoresHugeOrdinalNumber(t *testing.T) {
+	tr, _ := openTraffic(t)
+	raw := `{"log":{"version":"1.2","creator":{"name":"x","version":"1"},"entries":[{"startedDateTime":"2026-01-02T03:04:05Z","_artexOrdinal":1e309,
+"request":{"method":"GET","url":"http://a.example/","httpVersion":"HTTP/1.1"},"response":{"status":200,"httpVersion":"HTTP/1.1"}}]}}`
+	if res, err := tr.ImportHAR([]byte(raw), HARImportOptions{}); err != nil || res.Imported != 1 {
+		t.Fatalf("ImportHAR = %+v, %v", res, err)
+	}
+	var got int64
+	if err := tr.DB().QueryRow(`SELECT ordinal FROM exchanges`).Scan(&got); err != nil || got != 1767323045*ordinalSecond+1 {
+		t.Errorf("ordinal = %d, %v", got, err)
+	}
+}
+
+// An older build that runs after the upgrade stores rows without an ordinal. They
+// come after the ones already in that second, also when some of those are gone.
+func TestBackfillContinuesAfterStoredRows(t *testing.T) {
+	tr, _ := openTraffic(t)
+	add := func(ids ...string) {
+		t.Helper()
+		for _, id := range ids {
+			if _, err := tr.DB().Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
+VALUES(?,1700000000,'a.example','GET','/',?,200,'',0,0,'')`, id, id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := tr.initIndex(); err != nil { // what opening the database does
+			t.Fatal(err)
+		}
+	}
+	check := func(when string, want ...string) {
+		t.Helper()
+		if got := urlsByTime(t, tr, "asc"); !slices.Equal(got, want) {
+			t.Errorf("%s: %v, want %v", when, got, want)
+		}
+	}
+	add("har-d", "har-c")
+	add("har-b")
+	check("added later", "har-d", "har-c", "har-b")
+	if _, err := tr.DB().Exec(`DELETE FROM exchanges WHERE id='har-d'`); err != nil {
+		t.Fatal(err)
+	}
+	add("har-a", "1700000000-0001")
+	check("added after a purge", "har-c", "har-b", "har-a", "1700000000-0001")
+}

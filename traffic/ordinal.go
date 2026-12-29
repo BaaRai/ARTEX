@@ -58,13 +58,18 @@ func legacyOrdinal(id string, ts, position int64) int64 {
 	return ordinalAt(ts, min(position, legacyOrdinalSlot-1))
 }
 
-// backfillOrdinals is legacyOrdinal in SQL, with the order of the rows in the
-// database as the position.
-var backfillOrdinals = fmt.Sprintf(`UPDATE exchanges SET ordinal=min(max(COALESCE(ts,0),0),%d)*%d+
+// backfillOrdinals is legacyOrdinal in SQL for the rows without an ordinal. The
+// position is the order of these rows in the database, and it continues behind the
+// positions that are already used in that second.
+var backfillOrdinals = fmt.Sprintf(`UPDATE exchanges SET ordinal=start+
   CASE WHEN id GLOB '[0-9]*-[0-9]*' AND replace(id,'-','') NOT GLOB '*[^0-9]*' AND instr(substr(id,instr(id,'-')+1),'-')=0
-  THEN %d+min(CAST(substr(id,instr(id,'-')+1) AS INTEGER),%d) ELSE min(position,%[4]d) END
-FROM (SELECT rowid AS row, row_number() OVER (PARTITION BY ts ORDER BY rowid) AS position FROM exchanges WHERE ordinal=0)
-WHERE exchanges.rowid=row`, int64(maxOrdinalTS), ordinalSecond, legacyOrdinalSlot, legacyOrdinalSlot-1)
+  THEN %[1]d+min(CAST(substr(id,instr(id,'-')+1) AS INTEGER),%[2]d) ELSE min(used+position,%[2]d) END
+FROM (
+  SELECT row, start, sum(ordinal=0) OVER (PARTITION BY ts ORDER BY row) AS position,
+    max(CASE WHEN ordinal>start AND ordinal<start+%[1]d THEN ordinal-start ELSE 0 END) OVER (PARTITION BY ts) AS used
+  FROM (SELECT rowid AS row, ts, ordinal, min(max(COALESCE(ts,0),0),%[3]d)*%[4]d AS start FROM exchanges
+    WHERE ts IS NULL OR ts IN (SELECT ts FROM exchanges WHERE ordinal=0)))
+WHERE exchanges.rowid=row AND exchanges.ordinal=0`, legacyOrdinalSlot, legacyOrdinalSlot-1, int64(maxOrdinalTS), ordinalSecond)
 
 func isDigits(s string) bool {
 	return s != "" && strings.Trim(s, "0123456789") == ""

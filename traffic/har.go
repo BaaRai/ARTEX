@@ -3,6 +3,7 @@ package traffic
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
@@ -238,6 +239,7 @@ func (t *Traffic) ImportHAR(raw []byte, opts HARImportOptions) (HARImportResult,
 
 	var totalBytes int64
 	positions := map[int64]int64{} // entries so far in each second
+	offsets := harStartOffsets(doc.Log.Entries)
 	for i, entry := range doc.Log.Entries {
 		parsed, err := parseHAREntry(entry)
 		if err != nil {
@@ -255,7 +257,7 @@ func (t *Traffic) ImportHAR(raw []byte, opts HARImportOptions) (HARImportResult,
 		}
 
 		positions[parsed.ts]++
-		parsed.ordinal = harOrdinal(entry.ArtexOrdinal, parsed, positions[parsed.ts])
+		parsed.ordinal = harOrdinal(entry.ArtexOrdinal, parsed, offsets[i], positions[parsed.ts])
 		inserted, err := t.insertHARExchange(parsed)
 		if err != nil {
 			res.Failed++
@@ -277,6 +279,7 @@ func decodeHARDocument(raw []byte) (HAR, error) {
 		return HAR{}, fmt.Errorf("%w: empty HAR document", ErrInvalidHAR)
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber() // a number too large for a float64 must not fail in HAREntry.ArtexOrdinal
 	var doc HAR
 	if err := dec.Decode(&doc); err != nil {
 		return HAR{}, fmt.Errorf("%w: malformed JSON: %v", ErrInvalidHAR, err)
@@ -300,7 +303,6 @@ func decodeHARDocument(raw []byte) (HAR, error) {
 type parsedHARExchange struct {
 	id          string
 	ts          int64
-	startNS     int64 // the part of the start time below one second
 	ordinal     int64
 	host        string
 	method      string
@@ -420,7 +422,6 @@ func parseHAREntry(entry HAREntry) (parsedHARExchange, error) {
 	return parsedHARExchange{
 		id:          id,
 		ts:          ts,
-		startNS:     int64(parsedTS.Nanosecond()),
 		host:        u.Hostname(),
 		method:      method,
 		urlTemplate: db.TemplatePath(u.EscapedPath()),
@@ -448,18 +449,62 @@ func harExchangeID(ts int64, method, rawURL string, status int, reqBody, respBod
 }
 
 // harOrdinal keeps the ordinal of an ARTEX export. Any other entry gets one from
-// its own start time and, as many tools write whole seconds only, its place among
-// the entries of that second. Nothing else goes in, so importing the file again
-// after a purge puts each exchange back where it was.
-func harOrdinal(stored any, ex parsedHARExchange, position int64) int64 {
+// its start time (see harStartOffsets) or, as many tools write whole seconds only,
+// from its place among the entries of that second. Nothing else goes in, so
+// importing the file again after a purge puts each exchange back where it was.
+func harOrdinal(stored any, ex parsedHARExchange, offset, position int64) int64 {
 	text, _ := stored.(string)
 	if v, err := strconv.ParseInt(text, 10, 64); err == nil && storedOrdinal(v) {
 		return v
 	}
-	if ex.startNS > 0 {
-		return ordinalAt(ex.ts, ex.startNS+position)
+	if offset > 0 {
+		return ordinalAt(ex.ts, offset)
 	}
 	return legacyOrdinal(ex.id, ex.ts, position)
+}
+
+// harStartOffsets returns the nanoseconds into its second for each entry whose
+// start time has a fraction, by index. Entries with the same start follow each
+// other in the order of the file, so an offset can be a little later than the
+// start, or earlier at the very end of a second.
+func harStartOffsets(entries []HAREntry) map[int]int64 {
+	type start struct {
+		index      int
+		ts, offset int64
+	}
+	var starts []start
+	perSecond := map[int64]int64{}
+	for i, entry := range entries {
+		at, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(entry.StartedDateTime))
+		if err != nil {
+			continue // parseHAREntry reports it
+		}
+		perSecond[at.Unix()]++
+		if at.Nanosecond() > 0 {
+			starts = append(starts, start{i, at.Unix(), int64(at.Nanosecond())})
+		}
+	}
+	slices.SortStableFunc(starts, func(a, b start) int {
+		return cmp.Or(cmp.Compare(a.ts, b.ts), cmp.Compare(a.offset, b.offset))
+	})
+	for i := range starts {
+		// Entries without a fraction use their position, so the others start behind.
+		last := perSecond[starts[i].ts]
+		if i > 0 && starts[i-1].ts == starts[i].ts {
+			last = starts[i-1].offset
+		}
+		starts[i].offset = max(starts[i].offset, last+1)
+	}
+	offsets := make(map[int]int64, len(starts))
+	for i := len(starts) - 1; i >= 0; i-- {
+		next := ordinalSecond
+		if i+1 < len(starts) && starts[i+1].ts == starts[i].ts {
+			next = starts[i+1].offset
+		}
+		starts[i].offset = min(starts[i].offset, next-1)
+		offsets[starts[i].index] = starts[i].offset
+	}
+	return offsets
 }
 
 func validArtexExchangeID(id string) bool {
