@@ -1489,8 +1489,10 @@ const TaskCard = React.memo(function TaskCard({
         href={`/function/tasks/detail?id=${encodeURIComponent(task.id)}`}
         className="mt-2 block rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
-        <span className="line-clamp-2 block text-sm font-medium">{task.name || task.description}</span>
-        <span className="mt-0.5 line-clamp-1 block text-xs text-muted-foreground">{task.description}</span>
+        {/* No `block` here: line-clamp-* needs display:-webkit-box, and a later
+            display utility would cancel the clamp. */}
+        <span className="line-clamp-2 text-sm font-medium">{task.name || task.description}</span>
+        <span className="mt-0.5 line-clamp-1 text-xs text-muted-foreground">{task.description}</span>
       </Link>
       {findingsTotal > 0 && f ? (
         <p className="mt-1 text-xs tabular-nums" title={t("Critical / High / Medium / Low")}>
