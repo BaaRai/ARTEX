@@ -114,6 +114,7 @@ func TestRecordFactAssetAliases(t *testing.T) {
 }
 
 func TestRecordFactAssetAliasSchema(t *testing.T) {
+	t.Parallel()
 	schema := NewToolSet(nil, "").recordFact().InputSchema()
 	props := schema["properties"].(map[string]any)
 	// Facts-only contract: the alias lives on the items.
@@ -227,6 +228,7 @@ func TestAddIntentRejectsMissingAssets(t *testing.T) {
 }
 
 func TestParseIntentAssetIDs(t *testing.T) {
+	t.Parallel()
 	if got, err := parseIntentAssetIDs(nil); err != nil || len(got) != 0 {
 		t.Fatalf("empty input = (%v, %v), want (nil, nil)", got, err)
 	}
@@ -280,6 +282,7 @@ func TestParseIntentAssetIDs(t *testing.T) {
 }
 
 func TestParseIntentParentIDsAndHypothesisID(t *testing.T) {
+	t.Parallel()
 	parents, err := parseIntentParentIDs([]json.RawMessage{
 		json.RawMessage(`10`),
 		json.RawMessage(`"11"`),
@@ -321,6 +324,7 @@ func TestParseIntentParentIDsAndHypothesisID(t *testing.T) {
 }
 
 func TestAddIntentStrictValidationUnderRawInput(t *testing.T) {
+	t.Parallel()
 	// Non-nil ExplorationStore passes needExploration; every invalid payload
 	// below must be rejected by add_intent input validation before touching DB.
 	tools := NewToolSet(&db.ExplorationStore{}, "planner")
@@ -355,6 +359,7 @@ func TestAddIntentStrictValidationUnderRawInput(t *testing.T) {
 }
 
 func TestFormatValidTaskAssetsHint(t *testing.T) {
+	t.Parallel()
 	empty := formatValidTaskAssetsHint(nil, false)
 	if !strings.Contains(empty, "no registered assets") || !strings.Contains(empty, "insert_assets") {
 		t.Fatalf("unexpected empty hint: %q", empty)
@@ -409,6 +414,7 @@ func TestFormatValidTaskAssetsHint(t *testing.T) {
 }
 
 func TestAddIntentAcceptsRawInputAndJSONKeyOrder(t *testing.T) {
+	t.Parallel()
 	tool := NewToolSet(nil, "planner").addIntent()
 	raw, ok := tool.(interface{ AcceptsRawInput() bool })
 	if !ok || !raw.AcceptsRawInput() {

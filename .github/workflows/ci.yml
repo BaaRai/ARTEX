@@ -9,7 +9,9 @@ on:
     # Daily advisory Go-toolchain drift check on main (go-stable only).
     - cron: '17 4 * * *'
 
-# Supersede older commits of the same PR. Each push and manual run gets its own group.
+# Supersede older commits of the same PR at workflow level. Push runs on
+# main cancel per-area at the job level so a docs-only push never cancels
+# an in-flight Go/web/helm run whose paths-filter would skip it.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -99,6 +101,9 @@ jobs:
   go-checks:
     needs: changes
     if: &run-go ${{ !cancelled() && github.event_name != 'schedule' && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.go != 'false') }}
+    concurrency:
+      group: ${{ github.workflow }}-go-checks-${{ github.event_name == 'push' && github.ref || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
     env: &go-env
       ARTEX_PG_DSN: postgres://artex:testpass@localhost:5432/artextest?sslmode=disable
@@ -164,31 +169,14 @@ jobs:
       - name: cross-compile the release targets
         # release.yml builds darwin and windows binaries. A Linux-only build left
         # a Linux-only syscall in a //go:build unix file, which broke the v0.7.1
-        # release after the tag was pushed. Run all three targets concurrently on
-        # the 4-vCPU runner and fail if any target fails.
-        shell: bash
+        # release after the tag was pushed. Keep sequential: each `go build ./...`
+        # already saturates the 4-vCPU runner; running all 3 concurrently thrashed
+        # CPU/cache (201s vs ~51s).
         run: |
-          pids=()
-          GOOS=darwin  GOARCH=arm64 go build ./... & pids+=("$!")
-          GOOS=darwin  GOARCH=amd64 go build ./... & pids+=("$!")
-          GOOS=windows GOARCH=amd64 go build ./... & pids+=("$!")
-          status=0
-          for pid in "${pids[@]}"; do
-            if ! wait "$pid"; then
-              status=1
-            fi
-          done
-          exit "$status"
+          GOOS=darwin  GOARCH=arm64 go build ./...
+          GOOS=darwin  GOARCH=amd64 go build ./...
+          GOOS=windows GOARCH=amd64 go build ./...
       - run: go vet ./...
-      - name: root permission migration regressions
-        # These tests otherwise skip under the ordinary non-root Go test job.
-        run: |
-          root_test_dir=$(mktemp -d)
-          chmod 755 "$root_test_dir"
-          trap 'sudo rm -rf "$root_test_dir"' EXIT
-          go test -race -c -o "$root_test_dir/server.test" ./server
-          sudo env -u ARTEX_PG_DSN "$root_test_dir/server.test" -test.v \
-            -test.run 'Test(PermissionMigration|RunDir|ShareTask|ShareRun|ShareWith|TaskArchiveRestoreRunDirOwnership|PrepareExecPrivilege|IsolationSelf|LockDown|OpenJepaDir)'
       - name: online index scripts
         # Apply and roll back scripts/sql on a database built here from
         # db/schema.sql and db/migrations. The job-level artextest database
@@ -216,11 +204,14 @@ jobs:
   go-test:
     needs: changes
     if: *run-go
+    concurrency:
+      group: ${{ github.workflow }}-go-test-${{ matrix.shard }}-${{ github.event_name == 'push' && github.ref || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        shard: [server, traffic-db, other]
+        shard: [server-a, server-b, traffic-db, other]
     # Each runner gets a fresh local PostgreSQL instance, and every PG-using
     # package isolates its own database via db.SuffixTestDatabase (#80), so
     # packages within a shard can safely run in parallel.
@@ -236,6 +227,38 @@ jobs:
         env:
           SHARD: ${{ matrix.shard }}
         run: |
+          # Partition ./server across two complementary regexes so every
+          # Test*, Example*, and Fuzz* target runs on exactly one shard.
+          # A-N vs O-Z splits both total tests (~49.5%/50.5%) and PG tests
+          # (~47.6%/52.4%) nearly evenly while giving server-a headroom for
+          # the root permission migration regressions step that follows it.
+          server_a_run='^Test[A-Na-n]'
+          server_b_run='^(Test($|[^A-Na-n])|Example|Fuzz)'
+          run_args=()
+          case "$SHARD" in
+            server-a)
+              pkg_shard=server
+              parallel=1
+              run_args=(-run "$server_a_run")
+              ;;
+            server-b)
+              pkg_shard=server
+              parallel=1
+              run_args=(-run "$server_b_run")
+              ;;
+            traffic-db)
+              pkg_shard=traffic-db
+              parallel=2
+              ;;
+            other)
+              pkg_shard=other
+              parallel=4
+              ;;
+            *)
+              echo "::error::Unknown Go test shard: $SHARD"
+              exit 1
+              ;;
+          esac
           module=$(go list -m)
           packages=$(go list ./...)
           selected=()
@@ -246,7 +269,7 @@ jobs:
               "$module/traffic/hookvm") continue ;; # Tested in go-checks.
               *) shard=other ;;
             esac
-            if [[ "$shard" == "$SHARD" ]]; then
+            if [[ "$shard" == "$pkg_shard" ]]; then
               selected+=("$pkg")
             fi
           done <<< "$packages"
@@ -254,15 +277,42 @@ jobs:
             echo "::error::No Go packages selected for $SHARD"
             exit 1
           fi
-          case "$SHARD" in
-            server) parallel=1 ;;
-            traffic-db) parallel=2 ;;
-            other) parallel=4 ;;
-            *)
-              echo "::error::Unknown Go test shard: $SHARD"
+          if [[ "$SHARD" == server-a || "$SHARD" == server-b ]]; then
+            # Verify server-a and server-b form a complete, disjoint partition
+            # of ./server before running tests. Compiling with the exact -race
+            # and -gcflags used below warms GOCACHE for go test -race.
+            list_dir=$(mktemp -d)
+            trap 'rm -rf "$list_dir"' EXIT
+            go test -race -gcflags='modernc.org/sqlite/lib=-d=checkptr=0' \
+              -c -o "$list_dir/server.test" ./server
+            (
+              cd server
+              env -u ARTEX_PG_DSN "$list_dir/server.test" -test.list '^(Test|Example|Fuzz)' \
+                | LC_ALL=C sort > "$list_dir/all"
+              env -u ARTEX_PG_DSN "$list_dir/server.test" -test.list "$server_a_run" \
+                | LC_ALL=C sort > "$list_dir/a"
+              env -u ARTEX_PG_DSN "$list_dir/server.test" -test.list "$server_b_run" \
+                | LC_ALL=C sort > "$list_dir/b"
+            )
+            if [[ ! -s "$list_dir/all" || ! -s "$list_dir/a" || ! -s "$list_dir/b" ]]; then
+              echo "::error::Empty ./server shard partition (all=$(wc -l < "$list_dir/all"), a=$(wc -l < "$list_dir/a"), b=$(wc -l < "$list_dir/b"))"
               exit 1
-              ;;
-          esac
+            fi
+            overlap=$(LC_ALL=C comm -12 "$list_dir/a" "$list_dir/b")
+            if [[ -n "$overlap" ]]; then
+              echo "::error::Overlapping tests between server-a and server-b:"
+              printf '%s\n' "$overlap"
+              exit 1
+            fi
+            LC_ALL=C sort -u "$list_dir/a" "$list_dir/b" > "$list_dir/union"
+            if ! diff -u "$list_dir/all" "$list_dir/union"; then
+              echo "::error::server-a and server-b do not cover 100% of ./server tests"
+              exit 1
+            fi
+            echo "Verified ./server partition: all=$(wc -l < "$list_dir/all"), server-a=$(wc -l < "$list_dir/a"), server-b=$(wc -l < "$list_dir/b"), overlap=0"
+            rm -rf "$list_dir"
+            trap - EXIT
+          fi
           # -race automatically enables -d=checkptr=1 across every package,
           # which spent ~42% of ./traffic CPU time checking pointer arithmetic
           # inside third-party C-to-Go transpiled modernc.org/sqlite/lib.
@@ -270,7 +320,21 @@ jobs:
           # packages retain full -race and -d=checkptr=1 coverage.
           go test -race -p "$parallel" \
             -gcflags='modernc.org/sqlite/lib=-d=checkptr=0' \
-            -timeout 20m "${selected[@]}"
+            -timeout 20m ${run_args[@]+"${run_args[@]}"} "${selected[@]}"
+      - name: root permission migration regressions
+        # These tests otherwise skip under the ordinary non-root Go test job.
+        # Run here right after `go test -race` on the server-a shard with matching
+        # `-gcflags` so `go test -race -c ./server` reuses the warm `-race`
+        # build cache instead of compiling ./server cold in go-checks.
+        if: matrix.shard == 'server-a'
+        run: |
+          root_test_dir=$(mktemp -d)
+          chmod 755 "$root_test_dir"
+          trap 'sudo rm -rf "$root_test_dir"' EXIT
+          go test -race -gcflags='modernc.org/sqlite/lib=-d=checkptr=0' \
+            -c -o "$root_test_dir/server.test" ./server
+          sudo env -u ARTEX_PG_DSN "$root_test_dir/server.test" -test.v \
+            -test.run 'Test(PermissionMigration|RunDir|ShareTask|ShareRun|ShareWith|TaskArchiveRestoreRunDirOwnership|PrepareExecPrivilege|IsolationSelf|LockDown|OpenJepaDir)'
 
   # Branch protection requires the exact check name "go". Evaluate it even if
   # a dependency fails or is unexpectedly skipped.
@@ -305,6 +369,9 @@ jobs:
   go-stable:
     needs: changes
     if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (needs.changes.result != 'success' || needs.changes.outputs.go != 'false')) || (github.event_name == 'pull_request' && (needs.changes.result != 'success' || needs.changes.outputs.go_mod == 'true'))) }}
+    concurrency:
+      group: ${{ github.workflow }}-go-stable-${{ github.event_name == 'push' && github.ref || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
     continue-on-error: true
     env: *go-env
@@ -326,6 +393,9 @@ jobs:
   govulncheck:
     needs: changes
     if: ${{ !cancelled() && github.event_name != 'schedule' && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.go == 'true') }}
+    concurrency:
+      group: ${{ github.workflow }}-govulncheck-${{ github.event_name == 'push' && github.ref || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -340,6 +410,9 @@ jobs:
   shell:
     needs: changes
     if: ${{ !cancelled() && github.event_name != 'schedule' && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.shell == 'true') }}
+    concurrency:
+      group: ${{ github.workflow }}-shell-${{ github.event_name == 'push' && github.ref || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -375,6 +448,9 @@ jobs:
   helm:
     needs: changes
     if: ${{ !cancelled() && github.event_name != 'schedule' && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.helm == 'true') }}
+    concurrency:
+      group: ${{ github.workflow }}-helm-${{ github.event_name == 'push' && github.ref || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -394,22 +470,41 @@ jobs:
           cache-dependency-path: |
             go.sum
             deploy/helm/test/chartcheck/go.sum
+      - name: Cache helm and kubeconform archives
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/helm-tools/helm-${{ env.HELM_VERSION }}.tgz
+            ${{ runner.temp }}/helm-tools/kubeconform-${{ env.KUBECONFORM_VERSION }}.tgz
+          key: helm-tools-${{ runner.os }}-${{ runner.arch }}-${{ env.HELM_VERSION }}-${{ env.HELM_SHA256 }}-${{ env.KUBECONFORM_VERSION }}-${{ env.KUBECONFORM_SHA256 }}
       - name: install helm and kubeconform
         run: |
           bin="$RUNNER_TEMP/bin"
-          mkdir -p "$bin"
-          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/helm.tgz" "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz"
-          echo "${HELM_SHA256}  $RUNNER_TEMP/helm.tgz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/helm.tgz" -C "$RUNNER_TEMP" linux-amd64/helm
+          tools="$RUNNER_TEMP/helm-tools"
+          mkdir -p "$bin" "$tools"
+          helm_tgz="$tools/helm-${HELM_VERSION}.tgz"
+          if [[ ! -f "$helm_tgz" ]] || ! echo "${HELM_SHA256}  ${helm_tgz}" | sha256sum -c -; then
+            curl -fsSL --retry 5 --retry-all-errors -o "$helm_tgz" "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz"
+            echo "${HELM_SHA256}  ${helm_tgz}" | sha256sum -c -
+          fi
+          tar -xzf "$helm_tgz" -C "$RUNNER_TEMP" linux-amd64/helm
           install -m 0755 "$RUNNER_TEMP/linux-amd64/helm" "$bin/helm"
-          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/kubeconform.tgz" "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz"
-          echo "${KUBECONFORM_SHA256}  $RUNNER_TEMP/kubeconform.tgz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/kubeconform.tgz" -C "$bin" kubeconform
+          kc_tgz="$tools/kubeconform-${KUBECONFORM_VERSION}.tgz"
+          if [[ ! -f "$kc_tgz" ]] || ! echo "${KUBECONFORM_SHA256}  ${kc_tgz}" | sha256sum -c -; then
+            curl -fsSL --retry 5 --retry-all-errors -o "$kc_tgz" "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz"
+            echo "${KUBECONFORM_SHA256}  ${kc_tgz}" | sha256sum -c -
+          fi
+          tar -xzf "$kc_tgz" -C "$bin" kubeconform
           echo "$bin" >> "$GITHUB_PATH"
       - run: helm version --short && kubeconform -v
       - name: go vet (chartcheck)
         working-directory: deploy/helm/test/chartcheck
         run: go vet ./...
+      - name: Cache kubeconform schemas
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/helm-check/kc-cache
+          key: helm-kc-schemas-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('deploy/helm/test/check.sh') }}
       - run: bash deploy/helm/test/check.sh
         env:
           OUT: ${{ runner.temp }}/helm-check
@@ -430,6 +525,9 @@ jobs:
   jepa:
     needs: changes
     if: ${{ !cancelled() && github.event_name != 'schedule' && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.jepa == 'true') }}
+    concurrency:
+      group: ${{ github.workflow }}-jepa-${{ github.event_name == 'push' && github.ref || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -447,8 +545,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: setup-python
         with:
           python-version: "3.12"
+      - name: Cache uv packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/uv-cache
+          key: jepa-uv-${{ runner.os }}-${{ runner.arch }}-py${{ steps.setup-python.outputs.python-version }}-${{ env.UV_VERSION }}-${{ hashFiles('jepa_service/uv.lock') }}
       - name: install uv
         run: |
           bin="$RUNNER_TEMP/bin"
@@ -458,6 +562,7 @@ jobs:
           tar -xzf "$RUNNER_TEMP/uv.tgz" -C "$RUNNER_TEMP" uv-x86_64-unknown-linux-gnu/uv
           install -m 0755 "$RUNNER_TEMP/uv-x86_64-unknown-linux-gnu/uv" "$bin/uv"
           echo "$bin" >> "$GITHUB_PATH"
+          echo "UV_CACHE_DIR=$RUNNER_TEMP/uv-cache" >> "$GITHUB_ENV"
       - run: uv --version
       # uv.lock follows pyproject.toml, and requirements.lock, which the image
       # installs with --require-hashes, is the export of uv.lock.
@@ -475,6 +580,9 @@ jobs:
   web:
     needs: changes
     if: ${{ !cancelled() && github.event_name != 'schedule' && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.web == 'true') }}
+    concurrency:
+      group: ${{ github.workflow }}-web-${{ github.event_name == 'push' && github.ref || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -492,37 +600,15 @@ jobs:
       - run: npm ci
       - run: npx biome ci .
       - run: npx tsc --noEmit
-      - run: npm run test:polling
-      - run: npm run test:replay
-      - run: npm run test:upload
-      - run: npm run test:traffic-stream
-      - run: npm run test:sse
-      - run: npm run test:auth
-      - run: npm run test:tamper-hooks
-      - run: npm run test:i18n
-      - run: npm run test:theme-colors
-      - run: npm run test:progress
-      - run: npm run test:navigation
-      - run: npm run test:chat-filter
-      - run: npm run test:bash
-      - run: npm run test:openai-compatible
-      - run: npm run test:reducers
-      - run: npm run test:scope-approval
-      - run: npm run test:coverage-frontier
-      - run: npm run test:task-egress-view
-      - run: npm run test:activity-merge
-      - run: npm run test:chat-mentions
-      - run: npm run test:format
-      - run: npm run test:http-href
-      - run: npm run test:markdown
-      - run: npm run test:scroll-to-bottom
-      - run: npm run test:query
-      - run: npm run test:rtl
+      - run: node scripts/run-tests.mjs
       - run: npm run build:static
 
   python:
     needs: changes
     if: ${{ !cancelled() && github.event_name != 'schedule' && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.python == 'true') }}
+    concurrency:
+      group: ${{ github.workflow }}-python-${{ github.event_name == 'push' && github.ref || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

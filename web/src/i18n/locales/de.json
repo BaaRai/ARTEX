@@ -3089,5 +3089,15 @@
   "{label} is no longer the active entry, so nothing was changed. Activate it if you want to switch to it.": "{label} ist nicht mehr der aktive Eintrag, daher wurde nichts geändert. Aktiviere ihn, wenn du zu ihm wechseln möchtest.",
   "That is the placeholder for a hidden saved value, not a proxy address.": "Das ist der Platzhalter für einen verborgenen gespeicherten Wert, keine Proxy-Adresse.",
   "A proxy is saved (hidden). Type a new address to replace it, or Clear for a direct connection.": "Ein Proxy ist gespeichert (verborgen). Gib eine neue Adresse ein, um ihn zu ersetzen, oder wähle Leeren für eine direkte Verbindung.",
-  "Sandbox mode is required, and the runner does not have <code>ARTEX_EGRESS_UPSTREAM_PROXY</code> configured. Sandboxed workers ignore the Global proxy setting and need that runner variable to route through an upstream proxy.": "Der Sandbox-Modus ist erforderlich, und im Runner ist <code>ARTEX_EGRESS_UPSTREAM_PROXY</code> nicht konfiguriert. Sandbox-Worker ignorieren die Einstellung „Globaler Proxy“ und benötigen diese Runner-Variable, um über einen Upstream-Proxy zu routen."
+  "Sandbox mode is required, and the runner does not have <code>ARTEX_EGRESS_UPSTREAM_PROXY</code> configured. Sandboxed workers ignore the Global proxy setting and need that runner variable to route through an upstream proxy.": "Der Sandbox-Modus ist erforderlich, und im Runner ist <code>ARTEX_EGRESS_UPSTREAM_PROXY</code> nicht konfiguriert. Sandbox-Worker ignorieren die Einstellung „Globaler Proxy“ und benötigen diese Runner-Variable, um über einen Upstream-Proxy zu routen.",
+  "Worker memory profile": "Speicherprofil des Workers",
+  "Standard": "Standard",
+  "Heavy": "Erhöht",
+  "Standard ({memory} MiB)": "Standard ({memory} MiB)",
+  "Heavy ({memory} MiB)": "Erhöht ({memory} MiB)",
+  "Heavy tasks request a larger worker memory limit and may wait for a heavy task slot. Tools are unchanged. Standard is the default.": "Aufgaben mit dem Profil „Erhöht“ fordern ein höheres Speicherlimit für den Worker an und müssen gegebenenfalls auf einen freien Platz warten. Die Werkzeuge bleiben unverändert. „Standard“ ist voreingestellt.",
+  "Heavy worker memory profile is no longer available. Switched to standard.": "Das Speicherprofil „Erhöht“ ist nicht mehr verfügbar. Es wurde auf „Standard“ umgestellt.",
+  "Could not verify the worker memory profile. Switched to standard.": "Das Speicherprofil des Workers konnte nicht überprüft werden. Es wurde auf „Standard“ umgestellt.",
+  "Task creation could not be confirmed. Check the task list before retrying.": "Die Erstellung der Aufgabe konnte nicht bestätigt werden. Prüfe die Aufgabenliste, bevor du es erneut versuchst.",
+  "The server did not confirm the heavy profile. Check the task list before retrying.": "Der Server hat das Profil „Erhöht“ nicht bestätigt. Prüfe die Aufgabenliste, bevor du es erneut versuchst."
 }
