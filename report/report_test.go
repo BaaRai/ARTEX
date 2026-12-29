@@ -420,6 +420,23 @@ func TestFindingExportsIncludeCVSSNextToCWE(t *testing.T) {
 	}
 }
 
+func TestFindingExportsRenderParentID(t *testing.T) {
+	parentID := int64(42)
+	f := &db.DBFinding{ID: 75, Name: "Derived issue", Severity: "high", ParentFindingID: &parentID}
+	md := SingleFindingMarkdown(f, time.Unix(0, 0))
+	if !strings.Contains(md, "- **Parent finding**: #42") {
+		t.Fatalf("Markdown export missing parent line:\n%s", md)
+	}
+
+	rows, err := csv.NewReader(bytes.NewReader(FindingsCSV([]*db.DBFinding{f})[3:])).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows[1][11] != "42" {
+		t.Fatalf("CSV parent id = %q, want 42 (row=%v)", rows[1][11], rows[1])
+	}
+}
+
 func TestFindingFilenameUnicodeAndIDSuffix(t *testing.T) {
 	// Vocalized Arabic should strip combining diacritics cleanly rather than inserting underscores.
 	arabic := FindingFilename(&db.DBFinding{
