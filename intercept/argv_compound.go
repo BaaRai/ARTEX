@@ -2650,6 +2650,72 @@ var wrapperSpecs = map[string]wrapperSpec{
 		shortArg:   "BEIOTmo",
 		longArg:    strSet("log-in", "log-out", "log-io", "log-timing", "logging-format", "echo", "output-limit"),
 	},
+	// numactl runs the rest of its argv under a NUMA policy. The
+	// --show and --hardware modes only report the policy and topology,
+	// and the shared-memory modes operate on a segment, so none of
+	// them runs a command.
+	"numactl": {
+		shortNoArg: "lab",
+		shortArg:   "ipmNCPcw",
+		stopShort:  "sH",
+		longNoArg: strSet("localalloc", "all", "balancing", "strict", "touch", "huge",
+			"verify", "dump", "dumpshm"),
+		longArg: strSet("interleave", "preferred", "preferred-many", "membind",
+			"cpunodebind", "physcpubind", "offset", "length", "shmmode", "shmid"),
+		// --file and --shm select a shared-memory segment: that
+		// path returns without executing any trailing words.
+		stopLong: strSet("show", "hardware", "file", "shm"),
+	},
+	// runcon runs the rest of its argv in a SELinux context, given
+	// either by the -u/-r/-t/-l options or as a leading CONTEXT
+	// positional; stripOneWrapperCandidates adds the second reading
+	// for the positional form.
+	"runcon": {
+		shortNoArg: "c",
+		shortArg:   "urtl",
+		longNoArg:  strSet("compute"),
+		longArg:    strSet("user", "role", "type", "range"),
+	},
+	// aa-exec runs the rest of its argv under an AppArmor profile.
+	"aa-exec": {
+		shortNoArg: "div",
+		shortArg:   "pn",
+		stopShort:  "h",
+		longNoArg:  strSet("debug", "immediate", "verbose"),
+		longArg:    strSet("profile", "namespace"),
+	},
+	// chpst (runit) runs the rest of its argv with a changed process
+	// state: user, environment directory, resource limits, root.
+	"chpst": {
+		shortNoArg: "vP012",
+		shortArg:   "uUemdopfcrslt/nbCL",
+		stopShort:  "h",
+	},
+}
+
+// runconContextOption resolves a runcon long-option name to the
+// context option it names. GNU getopt_long accepts any unique prefix
+// (--ty for --type), so matching exact names only would miss the
+// abbreviated forms. An ambiguous prefix such as --r (role or range)
+// resolves to nothing and falls through to the unknown-option
+// handling, which keeps both readings.
+func runconContextOption(base string) (string, bool) {
+	if base == "" {
+		return "", false
+	}
+	match := ""
+	for _, opt := range []string{"compute", "user", "role", "type", "range"} {
+		if opt == base {
+			return opt, true
+		}
+		if strings.HasPrefix(opt, base) {
+			if match != "" {
+				return "", false
+			}
+			match = opt
+		}
+	}
+	return match, match != ""
 }
 
 // stripOneWrapperCandidates returns the possible wrapped-command slices after
@@ -2673,9 +2739,10 @@ func stripOneWrapperCandidates(prog string, args []callWord) (out [][]callWord, 
 	// so the same position can be reached with different state on
 	// ambiguous branches.
 	type walkKey struct {
-		i        int
-		remote   byte
-		selector bool
+		i          int
+		remote     byte
+		selector   bool
+		contextOpt bool
 	}
 	visited := map[walkKey]bool{}
 	// addCandidateKey records a wrapped-command candidate,
@@ -2700,12 +2767,12 @@ func stripOneWrapperCandidates(prog string, args []callWord) (out [][]callWord, 
 	addCandidate := func(cand []callWord) {
 		addCandidateKey(cand, len(args)-len(cand))
 	}
-	var walk func(i int, remote byte, selector bool)
-	walk = func(i int, remote byte, selector bool) {
-		if visited[walkKey{i, remote, selector}] {
+	var walk func(i int, remote byte, selector, contextOpt bool)
+	walk = func(i int, remote byte, selector, contextOpt bool) {
+		if visited[walkKey{i, remote, selector, contextOpt}] {
 			return
 		}
-		visited[walkKey{i, remote, selector}] = true
+		visited[walkKey{i, remote, selector, contextOpt}] = true
 		if len(out) >= argvMaxWrapperCandidates {
 			truncated = true
 			return
@@ -2733,6 +2800,29 @@ func stripOneWrapperCandidates(prog string, args []callWord) (out [][]callWord, 
 			}
 			if strings.HasPrefix(tok, "--") {
 				name := tok[2:]
+				if prog == "runcon" {
+					// A context option suppresses the positional
+					// CONTEXT reading at the end of the walk:
+					// the first positional word is then the
+					// command itself, however many colons its
+					// name carries. Abbreviated forms count
+					// too, and their value is consumed here so
+					// the separate form (--ty httpd_t) does not
+					// fall into the unknown-option fallback.
+					base, _, hasValue := strings.Cut(name, "=")
+					if opt, ok := runconContextOption(base); ok {
+						contextOpt = true
+						if opt == "compute" || hasValue {
+							i++
+							continue
+						}
+						if i+1 >= len(args) {
+							return
+						}
+						i += 2
+						continue
+					}
+				}
 				if flagName, _, ok := strings.Cut(name, "="); ok {
 					if spec.stopLong[flagName] {
 						return
@@ -2756,9 +2846,9 @@ func stripOneWrapperCandidates(prog string, args []callWord) (out [][]callWord, 
 					continue
 				}
 				// Unknown long option without "=": try both 0-arg and 1-arg.
-				walk(i+1, remote, selector)
+				walk(i+1, remote, selector, contextOpt)
 				if i+1 < len(args) {
-					walk(i+2, remote, selector)
+					walk(i+2, remote, selector, contextOpt)
 				}
 				return
 			}
@@ -2801,6 +2891,9 @@ func stripOneWrapperCandidates(prog string, args []callWord) (out [][]callWord, 
 			unknownNext := false
 			for j := 0; j < len(flags); j++ {
 				ch := flags[j]
+				if prog == "runcon" && strings.IndexByte("curtl", ch) >= 0 {
+					contextOpt = true
+				}
 				switch {
 				case prog == "screen" && (ch == 'X' || ch == 'Q'):
 					// Remote control is a mode, not a value: -X
@@ -2897,21 +2990,21 @@ func stripOneWrapperCandidates(prog string, args []callWord) (out [][]callWord, 
 				}
 			}
 			if unknownNext {
-				walk(i+1+consumed, remote, selector)
+				walk(i+1+consumed, remote, selector, contextOpt)
 				if i+1+consumed < len(args) {
-					walk(i+2+consumed, remote, selector)
+					walk(i+2+consumed, remote, selector, contextOpt)
 				}
 				return
 			}
 			if ambiguousNext {
 				// Interpretation 1: no-arg.
-				walk(i+1+consumed, remote, selector)
+				walk(i+1+consumed, remote, selector, contextOpt)
 				// Interpretation 2: consumes next token as optional value
 				// (e.g. xargs -l 5 nmap, watch -d permanent nmap).
 				// Screen never reaches here: its r and x operands are
 				// read in cluster order above.
 				if i+1+consumed < len(args) && optAmbMayConsume(prog, args[i+1+consumed]) {
-					walk(i+2+consumed, remote, selector)
+					walk(i+2+consumed, remote, selector, contextOpt)
 				}
 				return
 			}
@@ -2968,8 +3061,20 @@ func stripOneWrapperCandidates(prog string, args []callWord) (out [][]callWord, 
 			return
 		}
 		addCandidate(args[i:])
+		// runcon also takes the context as a leading positional in
+		// user:role:type[:range] form, with the command after it,
+		// but only when no context option was given: with -c, -u,
+		// -r, -t or -l (or their long forms) the first positional
+		// word is the command itself, so a colon-named command
+		// must not spawn a second reading starting at its first
+		// argument. A bare "--" sets no context, so the positional
+		// reading survives it.
+		if prog == "runcon" && !contextOpt && i+1 < len(args) && args[i].Literal &&
+			strings.Count(args[i].Value, ":") >= 2 {
+			addCandidate(args[i+1:])
+		}
 	}
-	walk(0, 0, false)
+	walk(0, 0, false, false)
 	return out, truncated
 }
 
