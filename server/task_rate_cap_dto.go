@@ -15,6 +15,8 @@ type taskRateCapInput struct {
 	RunBurst       float64 `json:"run_burst,omitempty"`
 	HostRPS        float64 `json:"host_rps,omitempty"`
 	HostBurst      float64 `json:"host_burst,omitempty"`
+	ConnRPS        float64 `json:"conn_rps,omitempty"`
+	ConnBurst      float64 `json:"conn_burst,omitempty"`
 	MaxWaitSeconds float64 `json:"max_wait_seconds,omitempty"`
 }
 
@@ -27,6 +29,8 @@ func (i *taskRateCapInput) toCap() *ratecap.RateCap {
 		RunBurst:  i.RunBurst,
 		HostRPS:   i.HostRPS,
 		HostBurst: i.HostBurst,
+		ConnRPS:   i.ConnRPS,
+		ConnBurst: i.ConnBurst,
 		MaxWait:   secondsToDuration(i.MaxWaitSeconds),
 	}
 }
@@ -40,6 +44,8 @@ func rateCapInputFrom(c *ratecap.RateCap) *taskRateCapInput {
 		RunBurst:       c.RunBurst,
 		HostRPS:        c.HostRPS,
 		HostBurst:      c.HostBurst,
+		ConnRPS:        c.ConnRPS,
+		ConnBurst:      c.ConnBurst,
 		MaxWaitSeconds: c.MaxWait.Seconds(),
 	}
 }

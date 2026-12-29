@@ -23,13 +23,24 @@ import (
 // Two token buckets gate each request: one for the whole run (RunRPS, RunBurst)
 // and one per target host (HostRPS, HostBurst). A request takes a token from
 // each active bucket. Either bucket is off on its own when its RPS is zero or
-// less; the whole cap is off when both are, and then Acquire and Reserve allow
+// less; the whole cap is off when all are, and then Acquire and Reserve allow
 // every request at once and count nothing.
+//
+// A third, run-wide bucket gates opening a connection rather than sending a
+// request (ConnRPS, ConnBurst). It exists so a port scan, which opens many
+// connections but sends no request, is paced by the connection rate while a
+// request inside a connection is still held to the request rate. Opening a
+// connection takes one connection token (ConnAcquire); sending the first byte
+// on it takes one request token (Acquire). The egress proxy uses this split for
+// SOCKS5 only: when the connection bucket is off, opening a SOCKS5 connection
+// takes a request token, as before.
 type RateCap struct {
 	RunRPS    float64       // run-wide refill, requests per second; <= 0 turns the run-wide bucket off
 	RunBurst  float64       // run-wide bucket size, the most that may go at once
 	HostRPS   float64       // per-host refill, requests per second; <= 0 turns the per-host bucket off
 	HostBurst float64       // per-host bucket size
+	ConnRPS   float64       // run-wide connection-open refill, connections per second; <= 0 turns the connection bucket off
+	ConnBurst float64       // run-wide connection bucket size
 	MaxWait   time.Duration // the longest a request waits for a token before it is refused; 0 refuses unless a token is free now
 }
 
@@ -37,7 +48,8 @@ type RateCap struct {
 // burst at or below zero; a negative value does not count as off, it is refused
 // by Validate.
 func (c RateCap) off() bool {
-	return c.RunRPS <= 0 && c.RunBurst <= 0 && c.HostRPS <= 0 && c.HostBurst <= 0
+	return c.RunRPS <= 0 && c.RunBurst <= 0 && c.HostRPS <= 0 && c.HostBurst <= 0 &&
+		c.ConnRPS <= 0 && c.ConnBurst <= 0
 }
 
 // Off reports whether the cap constrains nothing, so callers can keep the
@@ -54,7 +66,7 @@ func (c RateCap) Validate() error {
 	for _, f := range []struct {
 		name string
 		v    float64
-	}{{"RunRPS", c.RunRPS}, {"RunBurst", c.RunBurst}, {"HostRPS", c.HostRPS}, {"HostBurst", c.HostBurst}} {
+	}{{"RunRPS", c.RunRPS}, {"RunBurst", c.RunBurst}, {"HostRPS", c.HostRPS}, {"HostBurst", c.HostBurst}, {"ConnRPS", c.ConnRPS}, {"ConnBurst", c.ConnBurst}} {
 		if math.IsNaN(f.v) || math.IsInf(f.v, 0) {
 			return fmt.Errorf("rate cap %s is not a finite number", f.name)
 		}
@@ -69,6 +81,9 @@ func (c RateCap) Validate() error {
 		return err
 	}
 	if err := validateBucket("Host", c.HostRPS, c.HostBurst); err != nil {
+		return err
+	}
+	if err := validateBucket("Conn", c.ConnRPS, c.ConnBurst); err != nil {
 		return err
 	}
 	if c.MaxWait > 0 && c.off() {
@@ -102,6 +117,7 @@ var ErrRateLimited = errors.New("ratecap: run rate cap exceeded")
 func (c RateCap) LooserThan(base RateCap) bool {
 	return bucketLooser(c.RunRPS, c.RunBurst, base.RunRPS, base.RunBurst) ||
 		bucketLooser(c.HostRPS, c.HostBurst, base.HostRPS, base.HostBurst) ||
+		bucketLooser(c.ConnRPS, c.ConnBurst, base.ConnRPS, base.ConnBurst) ||
 		c.MaxWait > base.MaxWait
 }
 
@@ -125,7 +141,8 @@ func bucketLooser(rps, burst, baseRPS, baseBurst float64) bool {
 // the new cap from its environment.
 func (c RateCap) Fingerprint() string {
 	g := func(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
-	return g(c.RunRPS) + "/" + g(c.RunBurst) + "/" + g(c.HostRPS) + "/" + g(c.HostBurst) + "/" + c.MaxWait.String()
+	return g(c.RunRPS) + "/" + g(c.RunBurst) + "/" + g(c.HostRPS) + "/" + g(c.HostBurst) + "/" +
+		g(c.ConnRPS) + "/" + g(c.ConnBurst) + "/" + c.MaxWait.String()
 }
 
 // runLimiterHostsMax bounds the per-host buckets one run keeps. A scan of many
@@ -142,6 +159,7 @@ type RunLimiter struct {
 
 	mu    sync.Mutex
 	run   *tokenBucket // nil when the run-wide bucket is off
+	conn  *tokenBucket // nil when the connection bucket is off; run-wide, gates opening a connection
 	hosts map[string]*tokenBucket
 }
 
@@ -166,8 +184,16 @@ func NewRunLimiter(c RateCap, now func() time.Time) *RunLimiter {
 	if c.RunRPS > 0 {
 		l.run = &tokenBucket{rps: c.RunRPS, burst: c.RunBurst, tokens: c.RunBurst, last: now()}
 	}
+	if c.ConnRPS > 0 {
+		l.conn = &tokenBucket{rps: c.ConnRPS, burst: c.ConnBurst, tokens: c.ConnBurst, last: now()}
+	}
 	return l
 }
+
+// HasConnRate reports whether the connection bucket is set, so the egress proxy
+// knows to split SOCKS5 into a connection token on open and a request token on
+// the first byte, rather than a request token on open.
+func (l *RunLimiter) HasConnRate() bool { return l != nil && l.conn != nil }
 
 // Cap returns the cap the limiter enforces.
 func (l *RunLimiter) Cap() RateCap {
@@ -180,9 +206,12 @@ func (l *RunLimiter) Cap() RateCap {
 // Off reports whether the limiter constrains nothing.
 func (l *RunLimiter) Off() bool { return l == nil || l.cap.off() }
 
-// hostBucket returns the per-host bucket for key, making it on first use. It
-// returns nil when the per-host bucket is off. l.mu is held.
-func (l *RunLimiter) hostBucket(key string) *tokenBucket {
+// hostBucket returns the per-host bucket for key, making it on first use. A new
+// bucket starts full at now, the same instant Reserve read for its reserve call,
+// so the first reserve sees zero elapsed rather than a negative interval (which
+// would charge a spurious sub-token wait and refuse the first request under a
+// zero MaxWait). It returns nil when the per-host bucket is off. l.mu is held.
+func (l *RunLimiter) hostBucket(key string, now time.Time) *tokenBucket {
 	if l.cap.HostRPS <= 0 {
 		return nil
 	}
@@ -192,7 +221,7 @@ func (l *RunLimiter) hostBucket(key string) *tokenBucket {
 	if len(l.hosts) >= runLimiterHostsMax {
 		l.pruneLocked()
 	}
-	b := &tokenBucket{rps: l.cap.HostRPS, burst: l.cap.HostBurst, tokens: l.cap.HostBurst, last: l.now()}
+	b := &tokenBucket{rps: l.cap.HostRPS, burst: l.cap.HostBurst, tokens: l.cap.HostBurst, last: now}
 	l.hosts[key] = b
 	return b
 }
@@ -260,7 +289,7 @@ func (l *RunLimiter) Reserve(hostKey string) (wait, retryAfter time.Duration, ok
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
-	host := l.hostBucket(hostKey)
+	host := l.hostBucket(hostKey, now)
 	wRun := reserve(l.run, now)
 	wHost := reserve(host, now)
 	wait = wRun
@@ -292,6 +321,41 @@ func (l *RunLimiter) Acquire(ctx context.Context, hostKey string) (retryAfter ti
 	if err := sleep(ctx, wait); err != nil {
 		// The caller left while waiting. Nothing is sent; the reserved token is
 		// left spent, which only makes the cap more conservative.
+		return 0, err
+	}
+	return 0, nil
+}
+
+// ReserveConn asks for one token from the run-wide connection bucket, the same
+// shape as Reserve but for opening a connection rather than sending a request.
+// The connection bucket off (ConnRPS at or below zero): zero, zero, true.
+func (l *RunLimiter) ReserveConn() (wait, retryAfter time.Duration, ok bool) {
+	if l == nil || l.conn == nil {
+		return 0, 0, true
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	wait = reserve(l.conn, l.now())
+	if wait <= l.cap.MaxWait {
+		return wait, 0, true
+	}
+	unreserve(l.conn)
+	return 0, wait, false
+}
+
+// ConnAcquire reserves a connection-open slot and waits the bounded time for it,
+// the connection-bucket counterpart of Acquire. It returns nil to open the
+// connection, ErrRateLimited (with retryAfter) to refuse it, or ctx.Err() when
+// the caller went away. The connection bucket off: nil at once.
+func (l *RunLimiter) ConnAcquire(ctx context.Context) (retryAfter time.Duration, err error) {
+	wait, retryAfter, ok := l.ReserveConn()
+	if !ok {
+		return retryAfter, ErrRateLimited
+	}
+	if wait <= 0 {
+		return 0, nil
+	}
+	if err := sleep(ctx, wait); err != nil {
 		return 0, err
 	}
 	return 0, nil

@@ -45,6 +45,12 @@ func RateCapFromEnv() (ratecap.RateCap, error) {
 	if c.HostBurst, err = envFloat(EnvRateHostBurst); err != nil {
 		return ratecap.RateCap{}, err
 	}
+	if c.ConnRPS, err = envFloat(EnvRateConnRPS); err != nil {
+		return ratecap.RateCap{}, err
+	}
+	if c.ConnBurst, err = envFloat(EnvRateConnBurst); err != nil {
+		return ratecap.RateCap{}, err
+	}
 	if v := strings.TrimSpace(os.Getenv(EnvRateMaxWait)); v != "" {
 		d, err := time.ParseDuration(v)
 		if err != nil {
@@ -72,6 +78,8 @@ func RateCapEnvPairs(c ratecap.RateCap) [][2]string {
 		{EnvRateRunBurst, f(c.RunBurst)},
 		{EnvRateHostRPS, f(c.HostRPS)},
 		{EnvRateHostBurst, f(c.HostBurst)},
+		{EnvRateConnRPS, f(c.ConnRPS)},
+		{EnvRateConnBurst, f(c.ConnBurst)},
 		{EnvRateMaxWait, c.MaxWait.String()},
 	}
 }

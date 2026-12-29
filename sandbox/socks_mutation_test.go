@@ -15,6 +15,113 @@ func mutationGuard() *ratecap.MutationGuard {
 	return ratecap.NewMutationGuard(ratecap.MutationCap{Window: time.Minute, Max: 3, Pause: time.Minute}, nil)
 }
 
+// TestSOCKS5ConnRateServerSpeaksFirst checks that under a connection rate the
+// proxy relays a server that speaks first (a banner) without waiting for the
+// client, and still holds the client's answer to the request rate.
+func TestSOCKS5ConnRateServerSpeaksFirst(t *testing.T) {
+	const banner = "SSH-2.0-test\r\n"
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				_, _ = conn.Write([]byte(banner)) // server speaks first
+				_, _ = io.Copy(conn, conn)        // then echo
+			}()
+		}
+	}()
+	// Connections open freely; the request bucket admits one (host burst 1), so
+	// the first answer is relayed and the second is held.
+	rate := ratecap.NewRunLimiter(ratecap.RateCap{ConnRPS: 100, ConnBurst: 100, HostRPS: 1, HostBurst: 1, MaxWait: 0}, nil)
+	_, _, socksAddr, _, _ := limitedProxy(t, 8, time.Minute, rate)
+
+	// conn1 reads the banner without sending anything: it must arrive.
+	c1, r1 := socksConnect(t, socksAddr, ln.Addr().String())
+	if r1 != 0x00 {
+		t.Fatalf("conn1 reply = %#x, want 0x00", r1)
+	}
+	_ = c1.SetReadDeadline(time.Now().Add(5 * time.Second))
+	got := make([]byte, len(banner))
+	if _, err := io.ReadFull(c1, got); err != nil || string(got) != banner {
+		t.Fatalf("banner must be relayed before the client sends: %q %v", got, err)
+	}
+	// conn1 then answers: it takes the one request token and is echoed.
+	if _, err := c1.Write([]byte("hi")); err != nil {
+		t.Fatalf("conn1 write: %v", err)
+	}
+	echo := make([]byte, 2)
+	if _, err := io.ReadFull(c1, echo); err != nil || string(echo) != "hi" {
+		t.Fatalf("conn1 answer should be relayed and echoed: %q %v", echo, err)
+	}
+
+	// conn2 also gets the banner (server speaks first, no request token), but its
+	// answer finds no request token and the connection is closed.
+	c2, r2 := socksConnect(t, socksAddr, ln.Addr().String())
+	if r2 != 0x00 {
+		t.Fatalf("conn2 reply = %#x, want 0x00", r2)
+	}
+	_ = c2.SetReadDeadline(time.Now().Add(5 * time.Second))
+	got2 := make([]byte, len(banner))
+	if _, err := io.ReadFull(c2, got2); err != nil || string(got2) != banner {
+		t.Fatalf("conn2 banner must still be relayed: %q %v", got2, err)
+	}
+	if _, err := c2.Write([]byte("hi")); err != nil {
+		t.Fatalf("conn2 write: %v", err)
+	}
+	_ = c2.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := io.ReadFull(c2, make([]byte, 2)); err == nil {
+		t.Fatal("conn2 answer must be held to the request rate: no echo, connection closed")
+	}
+}
+
+// TestSOCKS5ConnRateSplitsConnAndRequest checks the connection/request split:
+// opening a SOCKS5 connection takes a connection token, and the first byte the
+// client sends takes a request token. With the request bucket exhausted, a
+// connection opens but its first byte is refused and reaches nothing, while a
+// connection that sends nothing spends no request token.
+func TestSOCKS5ConnRateSplitsConnAndRequest(t *testing.T) {
+	// Connections open freely (burst 100); the request bucket admits one (host
+	// burst 1, no refill in the test window), MaxWait 0 refuses the rest at once.
+	// The limiter is set before the proxy serves, so the handler never races it.
+	rate := ratecap.NewRunLimiter(ratecap.RateCap{ConnRPS: 100, ConnBurst: 100, HostRPS: 1, HostBurst: 1, MaxWait: 0}, nil)
+	_, _, socksAddr, echo, _ := limitedProxy(t, 8, time.Minute, rate)
+
+	// A connection that sends a byte spends the one request token and is relayed.
+	c1, reply1 := socksConnect(t, socksAddr, echo)
+	if reply1 != 0x00 {
+		t.Fatalf("conn1 reply = %#x, want 0x00", reply1)
+	}
+	if _, err := c1.Write([]byte("ping")); err != nil {
+		t.Fatalf("conn1 write: %v", err)
+	}
+	got := make([]byte, 4)
+	if _, err := io.ReadFull(c1, got); err != nil || string(got) != "ping" {
+		t.Fatalf("conn1 should relay once a request token is taken: %q %v", got, err)
+	}
+
+	// A second connection opens (connection token), but its first byte finds no
+	// request token (MaxWait 0) and is cut off: the echo target sees nothing back.
+	c2, reply2 := socksConnect(t, socksAddr, echo)
+	if reply2 != 0x00 {
+		t.Fatalf("conn2 reply = %#x, want 0x00 (connection token still available)", reply2)
+	}
+	if _, err := c2.Write([]byte("ping")); err != nil {
+		t.Fatalf("conn2 write: %v", err)
+	}
+	_ = c2.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := io.ReadFull(c2, make([]byte, 1)); err == nil {
+		t.Fatal("conn2 is held to the request rate: its byte must not be relayed and the connection is closed")
+	}
+}
+
 // closedAddr returns a 127.0.0.1 address that was just freed, so a dial to it is
 // refused: a closed port for the scan.
 func closedAddr(t *testing.T) string {

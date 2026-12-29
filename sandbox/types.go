@@ -122,6 +122,8 @@ const (
 	EnvRateRunBurst  = "ARTEX_RATE_RUN_BURST"  // run-wide bucket size
 	EnvRateHostRPS   = "ARTEX_RATE_HOST_RPS"   // per-host requests per second; <= 0 off
 	EnvRateHostBurst = "ARTEX_RATE_HOST_BURST" // per-host bucket size
+	EnvRateConnRPS   = "ARTEX_RATE_CONN_RPS"   // run-wide connection-open rate, connections per second; <= 0 off
+	EnvRateConnBurst = "ARTEX_RATE_CONN_BURST" // run-wide connection bucket size
 	EnvRateMaxWait   = "ARTEX_RATE_MAX_WAIT"   // Go duration a request waits before refusal; empty is 0, refuse at once
 
 	// Enforced per-run mutation cap (egress.MutationCap): a pause for loops of

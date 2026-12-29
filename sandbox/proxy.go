@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"encoding/base64"
@@ -719,8 +720,19 @@ func (p *EgressProxy) handleSOCKS5Conn(ctx context.Context, c net.Conn) {
 	// The run's rate cap gates opening the SOCKS5 connection. SOCKS5 carries no
 	// verb and no Retry-After, so a refusal is a general failure reply; the
 	// decision in the audit log records the cause. Gated before a tunnel slot is
-	// taken, as the CONNECT path is.
-	if _, err := p.rateAcquire(ctx, host, netip.Addr{}); err != nil {
+	// taken, as the CONNECT path is. When the connection bucket is set, opening
+	// takes a connection token (so a scan that opens many connections is paced by
+	// the connection rate) and the request token is taken on the first byte
+	// below; when it is off, opening takes a request token, as before.
+	if p.Rate.HasConnRate() && !p.FromRecorder {
+		if _, err := p.Rate.ConnAcquire(ctx); err != nil {
+			if errors.Is(err, ratecap.ErrRateLimited) {
+				pol.logDecision(host, port, "", p.proto("socks5"), EgressDecisionRateLimited, 0)
+				_, _ = c.Write([]byte{0x05, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+			}
+			return
+		}
+	} else if _, err := p.rateAcquire(ctx, host, netip.Addr{}); err != nil {
 		if errors.Is(err, ratecap.ErrRateLimited) {
 			pol.logDecision(host, port, "", p.proto("socks5"), EgressDecisionRateLimited, 0)
 			_, _ = c.Write([]byte{0x05, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
@@ -774,6 +786,24 @@ func (p *EgressProxy) handleSOCKS5Conn(ctx context.Context, c net.Conn) {
 		pol.logDecision(host, port, addr.String(), p.proto("socks5"), decision, n)
 		return
 	}
+	if p.Rate.HasConnRate() && !p.FromRecorder {
+		// The connection opened on a connection token. Relay server to client at
+		// once (a server that speaks first, an SSH/SMTP/FTP banner, is not held
+		// waiting for the client); the first byte the client sends takes a request
+		// token (run and host) before it is relayed. A connection that sends
+		// nothing (a scan) spends no request token; a refused token closes the
+		// connection without relaying the client's bytes.
+		n, denied := p.socks5ConnGatedRelay(ctx, c, br, up, host)
+		decision := "allow"
+		switch {
+		case denied:
+			decision = EgressDecisionRateLimited
+		case n == 0:
+			decision = "allow_conn_only"
+		}
+		pol.logDecision(host, port, addr.String(), p.proto("socks5"), decision, n)
+		return
+	}
 	n := p.relay(c, br, up)
 	pol.logDecision(host, port, addr.String(), p.proto("socks5"), "allow", n)
 }
@@ -782,6 +812,60 @@ func (p *EgressProxy) handleSOCKS5Conn(ctx context.Context, c net.Conn) {
 // connection only (under a mutation cap) before it is closed, so an idle client
 // cannot hold a tunnel slot.
 const socksScanOnlyWindow = 15 * time.Second
+
+// socks5ConnGatedRelay relays a SOCKS5 connection whose open spent a connection
+// token, gating only the client-to-server direction on a request token. Server
+// to client relays at once, so a server that speaks first is delivered without
+// waiting for the client. The first byte the client sends takes a request token
+// (run and host) before it is relayed; a client that sends nothing spends no
+// request token, and a refused token closes the connection without relaying the
+// client's bytes. It returns the bytes relayed and whether a token was refused.
+func (p *EgressProxy) socks5ConnGatedRelay(ctx context.Context, c net.Conn, clientBuf io.Reader, up net.Conn, host string) (total int64, denied bool) {
+	idle := proxyguard.WatchIdle(p.tunnelIdle, func() {
+		_ = c.Close()
+		_ = up.Close()
+	})
+	defer idle.Stop()
+	clientR := idle.Reader(clientBuf)
+	upR := idle.Reader(up)
+	key := strings.ToLower(strings.TrimSuffix(host, "."))
+
+	var wg sync.WaitGroup
+	var c2u, u2c int64
+	wg.Add(2)
+	// Server to client: relay at once, no request token.
+	go func() {
+		defer wg.Done()
+		u2c, _ = io.Copy(c, upR)
+		if tc, ok := c.(*net.TCPConn); ok {
+			_ = tc.CloseWrite()
+		}
+	}()
+	// Client to server: the first byte takes a request token before it is sent.
+	go func() {
+		defer wg.Done()
+		var first [1]byte
+		n, _ := io.ReadFull(clientR, first[:])
+		if n == 0 { // the client sent nothing: half-close to the server, keep server to client
+			if tc, ok := up.(interface{ CloseWrite() error }); ok {
+				_ = tc.CloseWrite()
+			}
+			return
+		}
+		if _, err := p.Rate.Acquire(ctx, key); err != nil {
+			denied = true // no request token in time: close the connection, relay nothing
+			_ = c.Close()
+			_ = up.Close()
+			return
+		}
+		c2u, _ = io.Copy(up, io.MultiReader(bytes.NewReader(first[:n]), clientR))
+		if tc, ok := up.(interface{ CloseWrite() error }); ok {
+			_ = tc.CloseWrite()
+		}
+	}()
+	wg.Wait()
+	return c2u + u2c, denied
+}
 
 // socks5ScanOnly keeps a SOCKS5 connection open for the connection only. The
 // caller has already closed the upstream, so no client byte can reach the
