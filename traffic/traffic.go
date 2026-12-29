@@ -2280,16 +2280,20 @@ func (t *Traffic) Page(f PageQuery, page, size int) (rows []ExchangeMeta, total 
 	if strings.EqualFold(strings.TrimSpace(f.Order), "asc") {
 		dir = "ASC"
 	}
-	// ts has whole seconds, so many rows tie. The rowid grows with every insert and
-	// makes the order total, which keeps pagination stable. Sorted by time it
-	// follows the requested direction, so one second reads in the same direction
-	// as the rest of the list. The id cannot do this: it is a hash for HAR imports.
+	// Rows that tie are ordered by time, newest first; sorted by time itself, one
+	// second (the resolution of ts) reads in the requested direction like the rest
+	// of the list. A recorded id is "<second>-<counter>" and gives that order, also
+	// after a restore from an archive, which assigns new rowids. The id of a HAR
+	// import is a hash, so those rows get the same form from ts and rowid. Every
+	// key is unique, which keeps pagination stable. Keep it one term: with two,
+	// SQLite no longer uses the index of the sort column and sorts the whole table.
 	tie := "DESC"
 	if col == "ts" {
 		tie = dir
 	}
+	const key = `CASE WHEN id GLOB 'har-*' THEN printf('%010d- %019d',ts,rowid) ELSE id END`
 	sel := `SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,path,task_id,` + rewrittenExistsSQL + ` FROM exchanges` +
-		where + ` ORDER BY ` + col + ` ` + dir + `, rowid ` + tie + ` LIMIT ? OFFSET ?`
+		where + ` ORDER BY ` + col + ` ` + dir + `, ` + key + ` ` + tie + ` LIMIT ? OFFSET ?`
 	qargs := append(append([]any{}, args...), size, page*size)
 	rs, err := t.db.Query(sel, qargs...)
 	if err != nil {
