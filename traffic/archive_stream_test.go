@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func readTrafficArchive(t *testing.T, dir string) (string, ArchiveSnapshot) {
@@ -225,11 +226,23 @@ func TestImportArchiveReplacesDamagedBlob(t *testing.T) {
 			if err := os.WriteFile(path, []byte(local), 0o600); err != nil {
 				t.Fatal(err)
 			}
+			old := time.Unix(1_000_000_000, 0)
+			if err := os.Chtimes(path, old, old); err != nil {
+				t.Fatal(err)
+			}
 			if n, err := restored.ImportArchive(dir); err != nil || n != 1 {
 				t.Fatalf("ImportArchive = %d, %v", n, err)
 			}
 			if got, err := os.ReadFile(path); err != nil || string(got) != payload {
 				t.Fatalf("blob after the import: %d bytes, %v, want the archived payload", len(got), err)
+			}
+			// Any write changes the old time, also one with the same bytes.
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if kept := info.ModTime().Equal(old); kept != (local == payload) {
+				t.Errorf("local file kept = %v, want %v", kept, local == payload)
 			}
 		})
 	}
