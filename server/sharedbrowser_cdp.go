@@ -88,6 +88,24 @@ func newPipeCDPTransport(w io.WriteCloser, r io.ReadCloser) *pipeCDPTransport {
 func (t *pipeCDPTransport) ReadMessage() ([]byte, error) {
 	var buf []byte
 	for {
+		if len(buf) == maxCDPFrameBytes {
+			// The budget is exactly spent, so the next byte either ends the
+			// frame or overshoots it. Look at that byte before asking for
+			// another slice: ReadSlice waits for a full buffer or the
+			// delimiter, so at this boundary the oversize error would only
+			// arrive after one more buffered read.
+			next, err := t.br.Peek(1)
+			if err != nil {
+				return nil, err
+			}
+			if next[0] != 0 {
+				return nil, errCDPFrameTooLarge
+			}
+			if _, err := t.br.Discard(1); err != nil {
+				return nil, err
+			}
+			return buf, nil
+		}
 		chunk, err := t.br.ReadSlice(0)
 		buf = append(buf, chunk...)
 		if err == nil {

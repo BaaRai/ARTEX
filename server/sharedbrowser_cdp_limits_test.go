@@ -344,3 +344,48 @@ func TestCDPConnSetsTheWriteDeadlineOnItsTransport(t *testing.T) {
 		t.Error("the deadline was not cleared after the write")
 	}
 }
+
+// A frame that reaches the budget and then continues without a delimiter used
+// to be diagnosed only after another buffered read: ReadSlice waits for a full
+// buffer or the delimiter, so the single byte past the budget sat in a partial
+// buffer until 64 KiB more arrived. The byte after the budget is checked
+// directly now, so the oversize frame is reported as soon as it overshoots.
+func TestPipeCDPRejectsFramePastTheBudgetWithoutAnotherRead(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	tr := newPipeCDPTransport(discardWriteCloser{}, pr)
+
+	release := make(chan struct{})
+	go func() {
+		defer close(release)
+		chunk := bytes.Repeat([]byte("a"), 32<<10)
+		for written := 0; written < maxCDPFrameBytes; written += len(chunk) {
+			if _, err := pw.Write(chunk); err != nil {
+				return
+			}
+		}
+		// One byte past the budget and no delimiter: the read has everything it
+		// needs to reject the frame, and nothing more will arrive.
+		if _, err := pw.Write([]byte("b")); err != nil {
+			return
+		}
+		<-release
+	}()
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := tr.ReadMessage()
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, errCDPFrameTooLarge) {
+			t.Fatalf("ReadMessage of a frame one byte past the budget = %v, want errCDPFrameTooLarge", err)
+		}
+	case <-time.After(5 * time.Second):
+		pw.Close()
+		t.Fatal("ReadMessage waited for another buffered read before reporting the oversize frame")
+	}
+	pw.Close()
+}
