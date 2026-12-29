@@ -1140,14 +1140,62 @@ func (b *DockerBackend) createContainer(ctx context.Context, name string, spec m
 			created, e := b.createContainerOnce(attemptCtx, name, spec)
 			if e == nil {
 				id = created
+				return nil
+			}
+			// Normalize across the whole attempt, not just its first request:
+			// the 409 recovery inspects, removes and recreates, and any of
+			// those can be the request that outlives the budget. Reporting
+			// that as an outage would be wrong for the same reason the
+			// initial POST is not one — the daemon answered, it was slow.
+			if errors.Is(attemptCtx.Err(), context.DeadlineExceeded) && errors.Is(e, ErrDockerUnavailable) {
+				return attemptCtx.Err()
 			}
 			return e
 		},
 		retryableStartFailure)
 	if err != nil {
+		// The attempt that committed the container may be the one that also
+		// ran out of budget: the create succeeded at the daemon and its
+		// response never arrived. Nothing owns that container then, and
+		// nothing would remove it until a later create for the same name
+		// reclaimed it through 409 — a leak that outlives the task when the
+		// name is never used again.
+		//
+		// The attempt's context is already expired, so the reconciliation runs
+		// on its own bounded cleanup context. It removes only a container the
+		// inspect proves is ours for this task, by ID, which is the same rule
+		// the 409 reclaim follows.
+		b.reconcileUncommittedCreate(ctx, name, spec)
 		return "", err
 	}
 	return id, nil
+}
+
+// reconcileUncommittedCreate removes a container this runner created but never
+// received the id for. It is the cleanup half of a create whose response was
+// lost, and it is deliberately narrow: the inspect must show the runner's own
+// labels for this exact name and task, and the removal targets the id the
+// inspect returned, never the name.
+func (b *DockerBackend) reconcileUncommittedCreate(ctx context.Context, name string, spec map[string]any) {
+	// A caller that gave up is not a create that failed: leave it alone for the
+	// reclaim path rather than racing a stop that is already in progress.
+	if ctx != nil && ctx.Err() != nil {
+		return
+	}
+	cctx, cancel := cleanupContext(ctx)
+	defer cancel()
+
+	id, err := b.reclaimNameHolder(cctx, name, spec)
+	if err != nil || id == "" {
+		// Nothing provably ours holds the name: a foreign container is left to
+		// the 409 path, which refuses it the same way.
+		return
+	}
+	if rmErr := b.removeContainer(cctx, id); rmErr != nil {
+		log.Printf("[runner] could not remove container %s left by an interrupted create: %v", id, rmErr)
+		return
+	}
+	log.Printf("[runner] removed container %s left by a create whose response was lost", id)
 }
 
 func (b *DockerBackend) createContainerOnce(ctx context.Context, name string, spec map[string]any) (string, error) {
