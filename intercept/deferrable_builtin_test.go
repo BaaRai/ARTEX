@@ -29,6 +29,7 @@ func TestDeferrableBuiltin(t *testing.T) {
 	for name, want := range map[string]struct{ deferrable, noTarget bool }{
 		"ghidra_status":            {true, true},
 		"ghidra_acme":              {false, false}, // a custom tool may have this name
+		"traffic_state_twin":       {true, true},
 		"verify_graphql":           {true, false},
 		"verify_jwt_oidc":          {true, false},
 		"AuthMatrix":               {true, false},

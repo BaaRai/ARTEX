@@ -220,6 +220,7 @@ func TestDeferredBuiltinSchemaByteReduction(t *testing.T) {
 	waveCTools := []string{
 		"code_symbols", "code_callgraph", "code_taint_slice", "code_auth_matrix", "git_diff_surface",
 		"ingest_openapi_surface", "ingest_binary_surface",
+		"traffic_state_twin",
 		"verify_graphql", "verify_jwt_oidc",
 	}
 	coreDailyDrivers := []string{

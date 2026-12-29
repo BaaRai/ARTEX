@@ -165,9 +165,9 @@ func (w *leadWindow) pending() int {
 // leadResult is the last complete fold of one target. Nobody writes to it once it is
 // in results.
 type leadResult struct {
-	version, oob     uint64
-	signals          []PassiveSignal
-	flows, ai, speed []PassiveSignal
+	version, oob, sess uint64
+	signals            []PassiveSignal
+	flows, ai, speed   []PassiveSignal
 }
 
 func newLeadStore(t *Traffic) *leadStore {
@@ -957,7 +957,7 @@ func (r *signalRow) ownSize() int {
 	return leadRowBytes + len(r.id) + len(r.host) + len(r.tmpl) + len(d.path) + len(d.authority) + len(d.headers.server) + len(d.headers.powered) + len(x.login) + len(x.unknown) +
 		8*(len(r.signals)+len(r.stream.signals)+len(d.active)+len(d.unrendered)+len(d.mentioned)+len(d.state.keys)+
 			len(x.authTokens)+len(x.apiKeyTokens)+len(x.cookies)+len(x.set)+len(x.cleared)+len(x.revoked)+len(x.handed)+len(r.leads.own)) +
-		24*(len(r.leads.given)+len(r.leads.named))
+		24*(len(r.leads.given)+len(r.leads.named)) + r.stateTwin.approxSize()
 }
 
 // texts yields the texts that rows share, with the memory each takes once.
@@ -992,7 +992,11 @@ func (st *leadState) result(tgt leadTarget, display string, ticket uint64, oobGe
 	if st.gen != st.store.t.signalCacheGeneration() {
 		return leadResult{signals: oobSignals}, false // the traffic was deleted
 	}
-	res := leadResult{oob: oobGen}
+	sessGen := uint64(0)
+	if v := st.store.t.Sessions(); v != nil {
+		sessGen = v.Generation()
+	}
+	res := leadResult{oob: oobGen, sess: sessGen}
 	ready, heard := !st.reindex && st.covered >= ticket && slices.Contains(st.targets, tgt), true
 	var refs []leadRef
 	for key, w := range st.hosts {
@@ -1005,7 +1009,7 @@ func (st *leadState) result(tgt leadTarget, display string, ticket uint64, oobGe
 		refs = append(refs, w.refs...)
 	}
 	last := st.results[tgt]
-	if last != nil && (!ready || last.version == res.version && last.oob == oobGen) {
+	if last != nil && (!ready || last.version == res.version && last.oob == oobGen && last.sess == sessGen) {
 		return *last, ready && heard
 	}
 	slices.SortFunc(refs, leadRef.newer)
@@ -1018,7 +1022,7 @@ func (st *leadState) result(tgt leadTarget, display string, ticket uint64, oobGe
 			rows = append(rows, r.row)
 		}
 	}
-	fold := foldSignalRows(rows, display, tgt.port, !ready, oobSignals)
+	fold := foldSignalRows(rows, display, tgt.port, !ready, oobSignals, st.store.t.Sessions())
 	res.signals = firstOfEachHost(fold.signals, signalMaxLimit)
 	if ready {
 		res.flows, res.ai, res.speed = objectFlowLeads(rows, fold.access), aiSurfaceLeads(rows, fold.access), twoSpeedLeads(rows, fold.access)

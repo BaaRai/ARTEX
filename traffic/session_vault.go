@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 )
@@ -133,6 +134,16 @@ type SessionVault struct {
 	shortTokenSecrets    map[string]struct{}
 	replacerDirty        bool
 	clock                func() time.Time
+	gen                  atomic.Uint64
+}
+
+// Generation returns a monotonically increasing counter bumped whenever the
+// vault's live sessions change (Upsert, Delete, Clear).
+func (v *SessionVault) Generation() uint64 {
+	if v == nil {
+		return 0
+	}
+	return v.gen.Load()
 }
 
 type vaultRedactors struct {
@@ -552,6 +563,7 @@ func (v *SessionVault) Upsert(in SessionUpsert) (SessionSummary, error) {
 	if changed {
 		v.replacerDirty = true
 	}
+	v.gen.Add(1)
 
 	return sess.summary(), nil
 }
@@ -601,6 +613,7 @@ func (v *SessionVault) Delete(label string) bool {
 	if changed {
 		v.replacerDirty = true
 	}
+	v.gen.Add(1)
 	return true
 }
 
@@ -635,6 +648,7 @@ func (v *SessionVault) Clear() int {
 	if changed {
 		v.replacerDirty = true
 	}
+	v.gen.Add(1)
 	return n
 }
 
