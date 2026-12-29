@@ -46,6 +46,13 @@ type EgressProxy struct {
 	// operator's upstream proxy is answered with failRecorder.
 	FromRecorder bool
 
+	// panelDialMode restricts this EgressProxy instance to authenticated raw
+	// TCP CONNECT tunnels for panel-executed target dialers (NewPanelDialProxy).
+	// Plain HTTP is refused with 405, CaptureChain is never used, and every
+	// connection requires Basic auth (PanelDialUser:panelDialToken).
+	panelDialMode  bool
+	panelDialToken string
+
 	httpServer *http.Server
 	httpLn     net.Listener
 	socksLn    net.Listener
@@ -197,6 +204,10 @@ func NewEgressProxy(policy *EgressPolicy) *EgressProxy {
 
 // ServeHTTP handles both HTTP CONNECT tunnels and plain HTTP proxy requests.
 func (p *EgressProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if p.panelDialMode {
+		p.handlePanelDial(w, r)
+		return
+	}
 	override, err := hostOverride(w, r)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
