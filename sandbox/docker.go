@@ -143,10 +143,6 @@ type taskContainers struct {
 	// reconcile a worker it never created.
 	workerLandlock  string
 	workerModeKnown bool
-	// workerGitEnv is the gitpolicy.Env fingerprint the worker container was
-	// created with, from its label (empty for a worker created before the label
-	// existed). A runner whose environment differs replaces the worker.
-	workerGitEnv    string
 	proxyID         string
 	netName         string
 	scopeHash       string
@@ -162,6 +158,12 @@ type taskContainers struct {
 	workerCapture    bool
 	workerExtraHosts string
 	workerRecovered  bool
+
+	// workerGitEnv is the gitpolicy.Env fingerprint the worker container was
+	// created with, from its label (empty for a worker created before the label
+	// existed). A runner whose environment differs replaces the worker.
+	workerGitEnv string
+
 	// cleanupMu serializes creation, recovery on exec, and cleanup for this task.
 	// Commands may execute concurrently, but lifecycle changes share this lock.
 	cleanupMu sync.Mutex
@@ -2015,7 +2017,6 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 				LabelComponent: ComponentWorker,
 				LabelManagedBy: ManagedByRunner,
 				LabelLandlock:  b.LandlockMode(),
-				LabelGitEnv:    gitEnv,
 			},
 			"HostConfig": map[string]any{
 				"ReadonlyRootfs": true,
@@ -2041,6 +2042,7 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 				"NetworkMode": netName,
 			},
 		}
+		workerSpec["Labels"].(map[string]string)[LabelGitEnv] = gitEnv
 		b.applyTaskExtraHosts(workerSpec["HostConfig"].(map[string]any))
 		if skills := b.workerSkillsBind(ctx); skills != "" {
 			hc := workerSpec["HostConfig"].(map[string]any)
@@ -2079,12 +2081,12 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 		tc.workerID = wid
 		tc.generation = workerGeneration("docker", wid)
 		b.mu.Unlock()
+		tc.workerGitEnv = gitEnv
 		tc.workerCapture = withCapture
 		tc.workerExtraHosts = extraHostsHash
 		tc.workerRecovered = false
 		tc.workerLandlock = b.LandlockMode()
 		tc.workerModeKnown = true
-		tc.workerGitEnv = gitEnv
 	}
 
 	return snapshot()
