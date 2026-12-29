@@ -1459,6 +1459,19 @@ func shellUseSummary(segments []hostTextSegment, uses []shellVarUse, dropped []b
 // programs; script interpreters are checked for mutating HTTP API calls and
 // embedded HTTP client invocations inside script payload arguments only.
 func commandMatchesMutatingHTTP(prog string, rest []callWord, shallow string, stmt *syntax.Stmt, depth int, budget *runnerExpansionBudget) bool {
+	return commandMatchesMutatingHTTPTexts(prog, rest, shallow, shallow, shallow, stmt, depth, budget)
+}
+
+// commandMatchesMutatingHTTPTexts is commandMatchesMutatingHTTP with
+// the three texts its checks read kept apart. shallow is the effective
+// command text for the script and exec-wrapper branches. flagText is
+// built from the unwrapped client's own words, so a wrapper option
+// value that merely looks like a client flag (the loader's
+// --argv0 --data=foo) is not read as one. rawText is the whole
+// statement, which the method-override and raw-request-line checks
+// still read: neither is a client flag, and both mutate whatever
+// program carries them.
+func commandMatchesMutatingHTTPTexts(prog string, rest []callWord, shallow, flagText, rawText string, stmt *syntax.Stmt, depth int, budget *runnerExpansionBudget) bool {
 	p := strings.ToLower(strings.TrimSpace(prog))
 	if p == "" {
 		return textMatchesMutatingHTTP(shallow)
@@ -1469,11 +1482,11 @@ func commandMatchesMutatingHTTP(prog string, rest []callWord, shallow string, st
 	// rendering that keeps command substitutions as an unknown-value
 	// placeholder: the shallow rendering removes them, which would
 	// leave an empty, read-only-looking override value behind.
-	overrideText := shallow
+	overrideText := rawText
 	if stmt != nil {
 		overrideText = renderStmtSubst(stmt, substPlaceholder)
 	}
-	if methodOverrideMutating(overrideText) || mutatingRawRequestLineRe.MatchString(shallow) {
+	if methodOverrideMutating(overrideText) || mutatingRawRequestLineRe.MatchString(rawText) {
 		return true
 	}
 	// libwww-perl's POST/PUT/DELETE programs send a mutating method by name, and
@@ -1493,22 +1506,22 @@ func commandMatchesMutatingHTTP(prog string, rest []callWord, shallow string, st
 				return false
 			}
 		}
-		if mutatingMethodFlagRe.MatchString(shallow) ||
-			mutatingLongBodyFlagRe.MatchString(shallow) ||
-			httpieMutatingRe.MatchString(shallow) {
+		if mutatingMethodFlagRe.MatchString(flagText) ||
+			mutatingLongBodyFlagRe.MatchString(flagText) ||
+			httpieMutatingRe.MatchString(flagText) {
 			return true
 		}
-		if dashDBodyClients[p] && mutatingDashDBodyRe.MatchString(shallow) {
+		if dashDBodyClients[p] && mutatingDashDBodyRe.MatchString(flagText) {
 			return true
 		}
-		if dashFBodyClients[p] && mutatingDashFBodyRe.MatchString(shallow) {
+		if dashFBodyClients[p] && mutatingDashFBodyRe.MatchString(flagText) {
 			return true
 		}
 		// Attached values (-dfoo=1) and clustered body flags (-sd) are curl
 		// syntax; only apply them when the parsed program is curl or its
 		// wrapper, not when the word curl merely appears in another
 		// client's arguments.
-		if (p == "curl" || p == "curlie") && curlShortBodyRe.MatchString(shallow) {
+		if (p == "curl" || p == "curlie") && curlShortBodyRe.MatchString(flagText) {
 			return true
 		}
 		// A config file, an abbreviated long option and a curl --expand-
@@ -1560,9 +1573,13 @@ func readingMutatesHTTP(r wrappedCommand, shallow string, stmt *syntax.Stmt, dep
 // leave the mutation with no host to baseline. Hosts the statement
 // text already names are collected from its segment as before.
 func readingHTTPAction(r wrappedCommand, shallow string, stmt *syntax.Stmt, depth int, budget *runnerExpansionBudget) (hosts []string, mutating bool) {
+	rawText := shallow
 	if r.text != "" {
-		// A launcher supplied this command: its own option values
-		// in the statement text are not the child's flags.
+		// A wrapper or launcher supplied this command: its own
+		// option values in the statement text are not the
+		// child's flags, so the flag checks read the rendered
+		// reading. The override and raw-request checks keep
+		// the whole statement.
 		shallow = r.text
 	}
 	if r.prog == "adb" {
@@ -1631,7 +1648,7 @@ func readingHTTPAction(r wrappedCommand, shallow string, stmt *syntax.Stmt, dept
 		hosts, mutating, _ := execWrapperHTTPAction(shallow, budget)
 		return hosts, mutating
 	}
-	return nil, commandMatchesMutatingHTTP(r.prog, r.rest, shallow, stmt, depth, budget)
+	return nil, commandMatchesMutatingHTTPTexts(r.prog, r.rest, shallow, shallow, rawText, stmt, depth, budget)
 }
 
 // argvBodyOptionMutating reports whether the argv of an HTTP client
@@ -1823,11 +1840,33 @@ func tableBodyOptionMutating(opts commandOptionSet, bodyShorts string, rest []ca
 func clientMutatesHTTP(words []callWord, text string, depth int, budget *runnerExpansionBudget) bool {
 	readings, incomplete := unwrapReadings(words)
 	return incomplete || slices.ContainsFunc(readings, func(r wrappedCommand) bool {
-		if r.text != "" {
-			text = r.text
-		}
-		return httpClientProgs[strings.ToLower(r.prog)] && commandMatchesMutatingHTTP(r.prog, r.rest, text, nil, depth, budget)
+		// The flag checks read the unwrapped client's own words,
+		// joined without quoting: a wrapper option value in the
+		// group text is not a client flag, while a concatenated
+		// fragment ("curl " + "-X POST ") still spells its flags
+		// out across the join. The override and raw-request
+		// checks keep the whole group text.
+		flagText := joinClientFlagWords(r.prog, r.rest)
+		return httpClientProgs[strings.ToLower(r.prog)] && commandMatchesMutatingHTTPTexts(r.prog, r.rest, text, flagText, text, nil, depth, budget)
 	})
+}
+
+// joinClientFlagWords renders a script-found client's argv for the
+// flag patterns: the program and its words joined with spaces, each
+// word as written. A word built at run time contributes its fixed
+// literal prefix, so an attached option (--data="$BODY" in shell
+// text, a fragment here) keeps the option the patterns look for.
+func joinClientFlagWords(prog string, rest []callWord) string {
+	parts := make([]string, 0, len(rest)+1)
+	parts = append(parts, prog)
+	for _, w := range rest {
+		v := w.Value
+		if !w.Literal {
+			v = wordPrefix(w)
+		}
+		parts = append(parts, v)
+	}
+	return strings.Join(parts, " ")
 }
 
 func extractScriptPayloads(prog string, rest []callWord, stmt *syntax.Stmt) []string {
@@ -2855,10 +2894,11 @@ type wrappedCommand struct {
 	// and the payload was left unclassified.
 	runnerShell bool
 	// text is the reading rendered as a command line, set when a
-	// launcher supplied the command: the statement text still holds
-	// the launcher's own options, whose values (a setenv note, a
-	// session name) are not the child's flags, so flag checks read
-	// this instead. Host attribution keeps the statement text.
+	// wrapper or launcher supplied the command: the statement text
+	// still holds their own options, whose values (a setenv note, a
+	// session name, the loader's --argv0 value) are not the child's
+	// flags, so flag checks read this instead. Host attribution
+	// keeps the statement text.
 	text string
 	// progExpands reports that the program word holds a live
 	// expansion, as opposed to quoted text that merely spells one.
@@ -2955,7 +2995,7 @@ func unwrapWrapperWords(queued queuedReading) (cmd wrappedCommand, others []queu
 		cmd.wrappers = prefix
 		cmd.runnerShell = len(words) > 0 && words[0].runnerShell
 		cmd.progExpands = len(words) > 0 && (words[0].expands || words[0].envExpands)
-		if launcher {
+		if launcher || len(prefix) > 0 {
 			cmd.text = renderReadingText(cmd.prog, cmd.rest)
 		}
 	}()
@@ -3905,7 +3945,11 @@ func adbShellHTTPAction(remoteWords []callWord, depth int, budget *runnerExpansi
 				httpClient = true
 				rendered := renderStmtShallow(stmt)
 				extractHostsFromText(rendered, func(h string) { outHosts = append(outHosts, h) })
-				if commandMatchesMutatingHTTP(prog, rest, rendered, stmt, depth, budget) {
+				flagText := rendered
+				if r.text != "" {
+					flagText = r.text
+				}
+				if commandMatchesMutatingHTTPTexts(prog, rest, rendered, flagText, rendered, stmt, depth, budget) {
 					mutating = true
 				}
 			}
@@ -4539,10 +4583,11 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 		}
 
 		shallow := renderStmtShallow(stmt)
-		// Flag checks read the selected reading when a launcher
-		// supplied it: launcher option values in the statement text
-		// are not the child's flags. The statement text stays the
-		// host segment below.
+		// Flag checks read the selected reading when a wrapper or
+		// launcher supplied it: their option values in the
+		// statement text are not the child's flags. The statement
+		// text stays the host segment below, and the override and
+		// raw-request checks still read it whole.
 		mutationText := shallow
 		if readings[0].text != "" {
 			mutationText = readings[0].text
@@ -4577,7 +4622,7 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 		// Bash call; that assignment is filtered by its uses below.
 		if (strings.EqualFold(prog, "sqlmap") || strings.EqualFold(prog, "sqlmap.py")) &&
 			sqlmapDirectMode(rest) &&
-			!commandMatchesMutatingHTTP(prog, rest, mutationText, stmt, depth, budget) {
+			!commandMatchesMutatingHTTPTexts(prog, rest, mutationText, mutationText, shallow, stmt, depth, budget) {
 			skippedNonHTTP = true
 			addUses(refs, true, -1)
 			return true
@@ -4603,7 +4648,7 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 			addSegment(shallow, "")
 			addUses(refs, false, -1)
 		}
-		if commandMatchesMutatingHTTP(prog, rest, mutationText, stmt, depth, budget) {
+		if commandMatchesMutatingHTTPTexts(prog, rest, mutationText, mutationText, shallow, stmt, depth, budget) {
 			mutating = true
 		}
 		return true

@@ -46,6 +46,13 @@ func TestClassifyHTTPActionDynamicLoader(t *testing.T) {
 		{"loader printed payload", `ld.so echo curl -X POST https://api.example.test/x`, false},
 		{"loader mentioned as text", `echo 'ld.so curl -X POST https://api.example.test/x'`, false},
 		{"loader without a program", `ld.so --library-path /tmp/libs`, false},
+		{"argv0 value is not a client flag", `/lib64/ld-linux-x86-64.so.2 --argv0 --data=foo curl https://api.example.test/x`, false},
+		{"argv0 value in a python argv list is not a client flag", `python3 -c 'import subprocess; subprocess.run(["ld-linux-x86-64.so.2", "--argv0", "--data=foo", "curl", "https://api.example.test/x"])'`, false},
+		{"wrapper option value is not a client flag", `env NOTE=--data=foo curl https://api.example.test/x`, false},
+		{"argv0 with a genuine child body", `ld.so --argv0 worker curl -d body https://api.example.test/x`, true},
+		{"argv0 in a python argv list with a genuine child body", `python3 -c 'import subprocess; subprocess.run(["ld-linux-x86-64.so.2", "--argv0", "worker", "curl", "-d", "body", "https://api.example.test/x"])'`, true},
+		{"concatenated script flag text still mutates", `python3 -c 'import subprocess; subprocess.run("curl " + "-X POST https://api.example.test/x", shell=True)'`, true},
+		{"raw request line in the statement still mutates", `ld.so --argv0 'POST /x HTTP/1.1' curl https://api.example.test/x`, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
