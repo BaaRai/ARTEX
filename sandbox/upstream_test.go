@@ -781,10 +781,23 @@ func TestDockerProxyUpstreamProxyEnv(t *testing.T) {
 		if _, err := NewEgressPolicy("n1", nil, ParseCSV(f.envValue("ARTEX_SCOPE_CIDRS")), nil); err == nil || !strings.Contains(err.Error(), EgressNeedsUpstream) {
 			t.Errorf("the scope of an older image: %v, want an error that shows the entry", err)
 		}
+		tokA := ""
+		for _, kv := range direct {
+			if strings.HasPrefix(kv, EnvPanelDialToken+"=") {
+				tokA = strings.TrimPrefix(kv, EnvPanelDialToken+"=")
+			}
+		}
+		tokB := f.envValue(EnvPanelDialToken)
+		if !IsValidPanelDialToken(tokA) || !IsValidPanelDialToken(tokB) || tokA == tokB {
+			t.Errorf("panel dial tokens should be valid and unique per proxy: %q vs %q", tokA, tokB)
+		}
 		want := slices.Clone(direct)
 		for i, kv := range want {
 			if strings.HasPrefix(kv, "ARTEX_SCOPE_CIDRS=") {
 				want[i] = kv + "," + EgressNeedsUpstream
+			}
+			if strings.HasPrefix(kv, EnvPanelDialToken+"=") {
+				want[i] = EnvPanelDialToken + "=" + tokB
 			}
 		}
 		if want = append(want, EnvEgressUpstreamProxy+"="+value); !slices.Equal(f.env, want) {
