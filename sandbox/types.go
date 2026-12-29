@@ -15,6 +15,10 @@ const (
 	ModeRequired = "required"
 	ModeOff      = "off"
 
+	// EnvDockerMemoryObserve enables the read-only configured-memory health
+	// snapshot on the Docker backend. Default false.
+	EnvDockerMemoryObserve = "ARTEX_DOCKER_MEMORY_OBSERVE"
+
 	EnvSandboxMode   = "ARTEX_SANDBOX"
 	EnvRunnerURL     = "ARTEX_RUNNER_URL"
 	EnvRunnerToken   = "ARTEX_RUNNER_TOKEN"
@@ -30,12 +34,16 @@ const (
 	// degrades with a warning where the kernel or runtime cannot enforce it),
 	// "required" (fails such an exec closed) or "off". See docs/SANDBOX.md.
 	EnvLandlockMode = "ARTEX_LANDLOCK"
+	// EnvAllowUnisolatedPodmanBridge explicitly opts in to creating or reusing
+	// Podman task bridges without Docker Engine 28+ isolated gateway options.
+	EnvAllowUnisolatedPodmanBridge = "ARTEX_ALLOW_UNISOLATED_PODMAN_BRIDGE"
 
-	// Docker worker memory limits, in MiB.
-	EnvWorkerMemoryMiB     = "ARTEX_WORKER_MEMORY_MIB"
-	DefaultWorkerMemoryMiB = 2048
-	MinWorkerMemoryMiB     = 512
-	MaxWorkerMemoryMiB     = 32768
+	// Worker memory limits, in MiB.
+	EnvWorkerMemoryMiB      = "ARTEX_WORKER_MEMORY_MIB"
+	EnvWorkerHeavyMemoryMiB = "ARTEX_WORKER_HEAVY_MEMORY_MIB"
+	DefaultWorkerMemoryMiB  = 2048
+	MinWorkerMemoryMiB      = 512
+	MaxWorkerMemoryMiB      = 32768
 
 	BackendDocker     = "docker"
 	BackendKubernetes = "kubernetes"
@@ -111,6 +119,9 @@ const (
 	// with, so a runner started with a different mode replaces the worker (and
 	// the interactive sessions it holds) instead of reusing a weaker one.
 	LabelLandlock = "artex.landlock"
+	// LabelWorkerMemoryProfile records the task-selected worker memory profile
+	// so recovery and reuse verify the same contract.
+	LabelWorkerMemoryProfile = "artex.worker_memory_profile"
 
 	ComponentWorker = "worker"
 	ComponentProxy  = "egress-proxy"
@@ -204,6 +215,35 @@ func (g PathGrant) LandlockRule() (landlock.Rule, error) {
 	return landlock.Rule{}, fmt.Errorf("invalid path grant access %q (want read or write)", g.Access)
 }
 
+// WorkerMemoryProfile selects the memory limit for a task's worker container.
+type WorkerMemoryProfile string
+
+const (
+	WorkerMemoryProfileStandard WorkerMemoryProfile = "standard"
+	WorkerMemoryProfileHeavy    WorkerMemoryProfile = "heavy"
+)
+
+// NormalizeWorkerMemoryProfile validates a profile name; empty means standard.
+func NormalizeWorkerMemoryProfile(raw string) (WorkerMemoryProfile, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", string(WorkerMemoryProfileStandard):
+		return WorkerMemoryProfileStandard, nil
+	case string(WorkerMemoryProfileHeavy):
+		return WorkerMemoryProfileHeavy, nil
+	default:
+		return "", fmt.Errorf("%w: invalid worker memory profile %q (want standard or heavy)", ErrBadRequest, raw)
+	}
+}
+
+// WireWorkerMemoryProfile omits the default profile on the wire so old runners
+// remain compatible when standard tasks execute.
+func WireWorkerMemoryProfile(p WorkerMemoryProfile) WorkerMemoryProfile {
+	if p == WorkerMemoryProfileStandard {
+		return ""
+	}
+	return p
+}
+
 // ExecRequest is the request body for POST /v1/tasks/{id}/exec.
 type ExecRequest struct {
 	Argv []string `json:"argv"`
@@ -224,6 +264,9 @@ type ExecRequest struct {
 	// worker trusts the recording CA; otherwise it only drops the panel's CA
 	// variables, whose paths do not exist in the worker.
 	Capture *ExecCapture `json:"capture,omitempty"`
+	// WorkerMemoryProfile selects the task's worker memory profile; empty means
+	// standard. Heavy is only accepted when configured on the runner.
+	WorkerMemoryProfile WorkerMemoryProfile `json:"worker_memory_profile,omitempty"`
 
 	// droppedScope holds the scope entries ValidateExecRequest dropped as
 	// invalid, for the runner's log.
@@ -299,8 +342,18 @@ const (
 	InventoryIncomplete = "incomplete"
 )
 
+// WorkerMemoryProfilesHealth reports the runner's configured worker memory profiles.
+type WorkerMemoryProfilesHealth struct {
+	StandardMiB  int64 `json:"standard_mib"`
+	HeavyMiB     int64 `json:"heavy_mib,omitempty"`
+	HeavyEnabled bool  `json:"heavy_enabled"`
+}
+
 // HealthResponse is the response body for GET /v1/health.
 type HealthResponse struct {
+	// Memory is the optional read-only Docker memory observation. It is
+	// omitted unless ARTEX_DOCKER_MEMORY_OBSERVE is enabled.
+	Memory *DockerMemorySnapshot `json:"memory,omitempty"`
 	// Configured mode only. An empty value means the backend did not report it.
 	LandlockMode string `json:"landlock_mode"`
 
@@ -318,6 +371,20 @@ type HealthResponse struct {
 	// LandlockPaths lists base grants including inherited policy rights.
 	// Neither this table nor the ABI probe confirms per-worker enforcement.
 	LandlockPaths []PolicyPath `json:"landlock_paths,omitempty"`
+	// EgressUpstreamProxyConfigured reports whether ARTEX_EGRESS_UPSTREAM_PROXY
+	// is configured on the runner without exposing the proxy URL or credentials.
+	EgressUpstreamProxyConfigured bool `json:"egress_upstream_proxy_configured,omitempty"`
+	// NeverCIDRs reports infrastructure hard-deny CIDRs known to this runner
+	// (common hard-deny list plus backend cluster/bridge subnets and gateways)
+	// so panel-side egress policies can enforce the same floor.
+	NeverCIDRs []string `json:"never_cidrs,omitempty"`
+	// NeverCIDRsUnavailable reports that this runner failed to discover
+	// infrastructure hard-deny CIDRs (for example, Docker network listing
+	// errored or timed out), distinguishing discovery failure from a
+	// successful empty NeverCIDRs list.
+	NeverCIDRsUnavailable bool `json:"never_cidrs_unavailable,omitempty"`
+	// WorkerMemoryProfiles reports worker memory profiles when supported.
+	WorkerMemoryProfiles *WorkerMemoryProfilesHealth `json:"worker_memory_profiles,omitempty"`
 }
 
 // PolicyPath is one row of the admin-visible filesystem manifest.

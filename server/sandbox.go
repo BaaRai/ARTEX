@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -65,23 +67,92 @@ func LogSandboxOffBanner() {
 	log.Print("[sandbox] " + bar)
 }
 
-// checkSandboxReady verifies artex-runner is reachable and connected to Docker
-// before starting a task in ARTEX_SANDBOX=required mode.
-func (s *Server) checkSandboxReady(ctx context.Context) error {
-	if s.sandboxMode != sandbox.ModeRequired {
-		return nil
+// A single health response governs both standard and heavy starts in one
+// scheduling pass. A legacy runner can accept only standard tasks.
+type sandboxReadiness struct {
+	required bool
+	health   sandbox.HealthResponse
+	err      error
+}
+
+func probeSandbox(ctx context.Context, mode string, client SandboxClient) sandboxReadiness {
+	if mode != sandbox.ModeRequired {
+		return sandboxReadiness{}
 	}
-	if s.sandboxClient == nil {
-		return fmt.Errorf("%w: ARTEX_SANDBOX=required but no runner client is configured (set ARTEX_RUNNER_URL and ARTEX_RUNNER_TOKEN)", sandbox.ErrRunnerUnavailable)
+	r := sandboxReadiness{required: true}
+	if client == nil {
+		r.err = fmt.Errorf("%w: ARTEX_SANDBOX=required but no runner client is configured (set ARTEX_RUNNER_URL and ARTEX_RUNNER_TOKEN)", sandbox.ErrRunnerUnavailable)
+		return r
 	}
 	hctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	h, err := s.sandboxClient.Health(hctx)
-	if err != nil {
-		return fmt.Errorf("cannot start task: sandbox runner unavailable (%w)", err)
+	h, err := client.Health(hctx)
+	switch {
+	case err != nil:
+		r.err = fmt.Errorf("cannot start task: sandbox runner unavailable (%w)", err)
+	case !h.OK || !h.Docker:
+		r.err = fmt.Errorf("cannot start task: %w (health ok=%v docker=%v)", sandbox.ErrDockerUnavailable, h.OK, h.Docker)
+	default:
+		r.health = h
 	}
-	if !h.OK || !h.Docker {
-		return fmt.Errorf("cannot start task: %w (health ok=%v docker=%v)", sandbox.ErrDockerUnavailable, h.OK, h.Docker)
+	return r
+}
+
+func (r sandboxReadiness) check(profile string) error {
+	if r.err != nil || profile != db.WorkerMemoryProfileHeavy {
+		return r.err
+	}
+	if !r.required {
+		return fmt.Errorf("worker_memory_profile=heavy requires ARTEX_SANDBOX=required")
+	}
+	p := r.health.WorkerMemoryProfiles
+	if p == nil || !p.HeavyEnabled || p.StandardMiB <= 0 || p.HeavyMiB <= p.StandardMiB ||
+		p.HeavyMiB < sandbox.MinWorkerMemoryMiB || p.HeavyMiB > sandbox.MaxWorkerMemoryMiB {
+		return fmt.Errorf("heavy worker memory profile is not enabled on the sandbox runner (set %s)", sandbox.EnvWorkerHeavyMemoryMiB)
+	}
+	return nil
+}
+
+func (s *Server) checkSandboxReady(ctx context.Context) error {
+	return s.checkSandboxWorkerMemoryProfile(ctx, db.WorkerMemoryProfileStandard)
+}
+
+func (s *Server) checkSandboxWorkerMemoryProfile(ctx context.Context, profile string) error {
+	return probeSandbox(ctx, s.sandboxMode, s.sandboxClient).check(profile)
+}
+
+// workerMemoryProfilesResponse reports what the sandbox runner currently accepts
+// so the new-task form only offers an enabled heavy profile.
+type workerMemoryProfilesResponse struct {
+	StandardMiB     int64 `json:"standard_mib,omitempty"`
+	HeavyMiB        int64 `json:"heavy_mib,omitempty"`
+	HeavyAvailable  bool  `json:"heavy_available"`
+	SandboxRequired bool  `json:"sandbox_required"`
+}
+
+func (s *Server) getWorkerMemoryProfiles(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	rdy := probeSandbox(ctx, s.sandboxMode, s.sandboxClient)
+	out := workerMemoryProfilesResponse{SandboxRequired: rdy.required}
+	if p := rdy.health.WorkerMemoryProfiles; p != nil {
+		out.StandardMiB, out.HeavyMiB = p.StandardMiB, p.HeavyMiB
+		out.HeavyAvailable = rdy.check(db.WorkerMemoryProfileHeavy) == nil
+	}
+	writeJSON(w, 200, out)
+}
+
+// A runner rebuilding its inventory can return 404 for a live worker.
+// Both Kill and Delete need proof of absence before freeing a heavy slot.
+func confirmMissingSandbox(ctx context.Context, m *Manager, client SandboxClient, taskID string) error {
+	if m == nil || m.HeavyConcurrencyLimit() == 0 || !m.ResolveTask(taskID).isHeavy() {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	h, err := client.Health(ctx)
+	if err != nil || !h.OK || !h.Docker || !completeSandboxInventory(h) || slices.Contains(h.TaskIDs, taskID) {
+		return errSandboxCleanupPending
 	}
 	return nil
 }
@@ -99,7 +170,13 @@ func (s *Server) releaseTaskSandbox(ctx context.Context, taskID string) error {
 	// Kubernetes cleanup waits for both worker and proxy Pod deletion.
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	if _, err := s.sandboxClient.Delete(ctx, taskID); err != nil && !errors.Is(err, sandbox.ErrNotFound) {
+	resp, err := s.sandboxClient.Delete(ctx, taskID)
+	if errors.Is(err, sandbox.ErrNotFound) {
+		err = confirmMissingSandbox(ctx, s.m, s.sandboxClient, taskID)
+	} else if err == nil && !resp.Deleted {
+		err = errSandboxCleanupPending
+	}
+	if err != nil {
 		return fmt.Errorf("release task %s sandbox: %w", taskID, err)
 	}
 	return nil
@@ -115,7 +192,7 @@ func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo 
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
-		fresh, err := taskSandboxRunInfoChecked(pg, dataDir, taskID)
+		fresh, err := taskSandboxRunInfoCheckedContext(ctx, pg, dataDir, taskID)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -132,7 +209,7 @@ func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo 
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		fresh, err := taskSandboxRunInfoChecked(pg, dataDir, taskID)
+		fresh, err := taskSandboxRunInfoCheckedContext(ctx, pg, dataDir, taskID)
 		if err != nil {
 			return nil, err
 		}
@@ -152,11 +229,11 @@ func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo 
 		}
 		// Declarations must not ask an operator to approve an explicitly blocked
 		// destination even when runtime target-gate enforcement is disabled.
-		rules, err := pg.ListAssetInterceptRules()
+		rules, err := pg.ListAssetInterceptRulesContext(ctx)
 		if err != nil {
 			return nil, err
 		}
-		block, _, err := pg.Assets().TaskInterceptRulesSplit(tid)
+		block, _, err := pg.Assets().TaskInterceptRulesSplitContext(ctx, tid)
 		if err != nil {
 			return nil, err
 		}
@@ -169,9 +246,19 @@ func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo 
 // The returned scope is the same either way; a caller that persists the scope
 // (the egress-guard export) uses the error to refuse a partial result.
 func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.SandboxRunInfo, error) {
+	return taskSandboxRunInfoCheckedContext(context.Background(), pg, dataDir, taskID)
+}
+
+func taskSandboxRunInfoCheckedContext(ctx context.Context, pg *db.DB, dataDir, taskID string) (agent.SandboxRunInfo, error) {
 	info := agent.SandboxRunInfo{
 		TaskID:  taskID,
 		TaskDir: filepath.Join(dataDir, "tasks", taskID),
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return info, err
 	}
 	if pg == nil {
 		return info, errors.New("no database")
@@ -249,7 +336,7 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 	}
 	var companyIDs []int64
 	seenComp := map[int64]bool{}
-	if rows, err := pg.Query(`SELECT kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(value,''), COALESCE(company_id,0) FROM task_scope WHERE task_id=$1 AND approved_by_operator=true AND COALESCE(expanded,false)=false`, tid); err == nil {
+	if rows, err := pg.QueryContext(ctx, `SELECT kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(value,''), COALESCE(company_id,0) FROM task_scope WHERE task_id=$1 AND approved_by_operator=true AND COALESCE(expanded,false)=false`, tid); err == nil {
 		defer rows.Close()
 		for rows.Next() {
 			var kind, dom, netStr, val string
@@ -290,13 +377,24 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 	} else {
 		errs = append(errs, fmt.Errorf("task_scope: %w", err))
 	}
+	if err := ctx.Err(); err != nil {
+		errs = append(errs, err)
+		info.ScopeDomains = nil
+		info.ScopeCIDRs = nil
+		return info, errors.Join(errs...)
+	}
 	// Company grants are frozen at operator-approval time in task_scope_egress.
 	// Reading live company_scope/assets here let the planner's add_company_scope
 	// widen an approved task's egress without a new operator decision.
 	for _, cid := range companyIDs {
-		entries, err := pg.CompanyEgressForTask(tid, cid)
+		entries, err := pg.CompanyEgressForTaskContext(ctx, tid, cid)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("task_scope_egress: %w", err))
+			if ctx.Err() != nil {
+				info.ScopeDomains = nil
+				info.ScopeCIDRs = nil
+				return info, errors.Join(errs...)
+			}
 			continue
 		}
 		for _, e := range entries {
@@ -310,7 +408,7 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 	}
 	// Read both actions in one query so a concurrent edit cannot split the
 	// task's allow and block decisions across two different snapshots.
-	if block, allow, err := pg.Assets().TaskInterceptRulesSplit(tid); err == nil {
+	if block, allow, err := pg.Assets().TaskInterceptRulesSplitContext(ctx, tid); err == nil {
 		for _, r := range allow {
 			if !r.Enabled {
 				continue
@@ -328,10 +426,16 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 	} else {
 		errs = append(errs, fmt.Errorf("task_intercept_rules: %w", err))
 	}
+	if err := ctx.Err(); err != nil {
+		errs = append(errs, err)
+		info.ScopeDomains = nil
+		info.ScopeCIDRs = nil
+		return info, errors.Join(errs...)
+	}
 	// Global asset rules are blocks by definition. Task-level block rules must
 	// reach the same egress policy as the target gate; otherwise worker sockets
 	// can bypass an operator's deny rule (#802).
-	if rules, err := pg.ListAssetInterceptRules(); err == nil {
+	if rules, err := pg.ListAssetInterceptRulesContext(ctx); err == nil {
 		for _, r := range rules {
 			addDeny(r)
 		}

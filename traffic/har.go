@@ -1,6 +1,7 @@
 package traffic
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"database/sql"
@@ -10,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -628,10 +630,50 @@ func sanitizeHARProto(v string) string {
 	return v
 }
 
+// indexHARBody is indexBody for an imported body of the given MIME type.
+// Browsers export the decoded text next to the original Content-Encoding
+// header, so a body that is already text is decoded only when all of it is one
+// deflate stream of text.
+func indexHARBody(headers []HARHeader, contentType string, body []byte) (text string, ok bool) {
+	header := harHeadersToHTTP(headers)
+	header.Set("Content-Type", contentType)
+	if _, enc := encodeHARBody(body); enc != "" {
+		return indexBody(header, body)
+	}
+	if enc, single := singleContentEncoding(header); !single || enc != "deflate" || isBinaryBody(contentType, nil) {
+		return "", false
+	}
+	return inflateWholeText(body)
+}
+
+// inflateWholeText inflates body when it is exactly one complete stream that
+// holds text.
+func inflateWholeText(body []byte) (text string, ok bool) {
+	br := bufio.NewReader(bytes.NewReader(body))
+	zr, err := newDeflateReader(br)
+	if err != nil {
+		return "", false
+	}
+	out, err := io.ReadAll(io.LimitReader(zr, maxIndexBody+1))
+	if err != nil || len(out) == 0 || len(out) > maxIndexBody {
+		return "", false
+	}
+	if _, err := br.Peek(1); err != io.EOF {
+		return "", false
+	}
+	text, enc := encodeHARBody(out)
+	return text, enc == ""
+}
+
 // insertHARExchange inserts one HAR exchange idempotently (INSERT OR IGNORE)
 // through the same spill/blob_refs/FTS path as the recorder and ImportArchive.
 // It never writes to exchange_rewrites.
 func (t *Traffic) insertHARExchange(ex parsedHARExchange) (bool, error) {
+	_, reqHeaders := parseStoredRequestHead(ex.reqHead)
+	_, _, respHeaders := parseStoredResponseHead(ex.respHead)
+	reqIdx, reqDecoded := indexHARBody(reqHeaders, ex.reqCT, ex.reqBody)
+	respIdx, respDecoded := indexHARBody(respHeaders, ex.respCT, ex.respBody)
+
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
 
@@ -644,6 +686,12 @@ func (t *Traffic) insertHARExchange(ex parsedHARExchange) (bool, error) {
 
 	reqB := t.spill(ex.reqBody, ex.reqCT)
 	respB := t.spill(ex.respBody, ex.respCT)
+	if reqDecoded {
+		reqB.index = reqIdx
+	}
+	if respDecoded {
+		respB.index = respIdx
+	}
 
 	tx, err := t.db.Begin()
 	if err != nil {
@@ -691,7 +739,7 @@ VALUES(?,?,?,?,?,?,?)`,
 }
 
 // ExportHAR exports exchanges matching f as a valid HAR 1.2 document in stable
-// chronological order (ts ASC, id ASC), capped by opts.MaxEntries,
+// chronological order (ts ASC, rowid ASC), capped by opts.MaxEntries,
 // opts.MaxTotalBytes (raw headers + bodies), and opts.MaxJSONBytes (marshaled
 // JSON size). Truncation is reported in both HARExportMeta and the HAR 1.2
 // custom fields _truncated / _truncatedReason / _totalMatched.
@@ -731,8 +779,11 @@ func (t *Traffic) ExportHAR(f PageQuery, opts HARExportOptions) (HAR, HARExportM
 	}
 
 	// Fetch at most MaxEntries+1 rows so we know whether the entry cap fired.
+	// ts has a resolution of one second, so the rowid keeps the order inside it.
+	// The id cannot: an imported entry has a hash, and the counter in a recorded
+	// one rolls over.
 	sel := `SELECT id,ts,host,method,url,status,content_type,path FROM exchanges` +
-		where + ` ORDER BY ts ASC, id ASC LIMIT ?`
+		where + ` ORDER BY ts ASC, rowid ASC LIMIT ?`
 	qargs := append(append([]any{}, args...), opts.MaxEntries+1)
 	rows, err := t.db.Query(sel, qargs...)
 	if err != nil {
@@ -765,12 +816,18 @@ func (t *Traffic) ExportHAR(f PageQuery, opts HARExportOptions) (HAR, HARExportM
 
 	entries := make([]HAREntry, 0, len(matched))
 	for _, r := range matched {
-		reqHead, reqBytes, respHead, respBytes, err := t.loadFullExchange(r.id, r.legacyPath)
+		remaining := opts.MaxTotalBytes - meta.TotalBytes
+		reqHead, reqBytes, respHead, respBytes, tooLarge, err := t.loadFullExchangeWithin(r.id, r.legacyPath, remaining)
 		if err != nil {
 			return HAR{}, HARExportMeta{}, err
 		}
+		if tooLarge {
+			meta.Truncated = true
+			meta.TruncatedReason = "max_bytes"
+			break
+		}
 		entryRawBytes := int64(len(reqHead) + len(reqBytes) + len(respHead) + len(respBytes))
-		if meta.TotalBytes+entryRawBytes > opts.MaxTotalBytes {
+		if entryRawBytes > remaining {
 			meta.Truncated = true
 			meta.TruncatedReason = "max_bytes"
 			break
@@ -865,46 +922,204 @@ func (t *Traffic) ExportHAR(f PageQuery, opts HARExportOptions) (HAR, HARExportM
 }
 
 func (t *Traffic) loadFullExchange(id, legacyPath string) (reqHead string, reqBody []byte, respHead string, respBody []byte, err error) {
-	var reqBlob, respBlob sql.NullString
-	err = t.db.QueryRow(`SELECT req_head,req_body,req_blob,resp_head,resp_body,resp_blob
-FROM exchange_bodies WHERE id=?`, id).Scan(&reqHead, &reqBody, &reqBlob, &respHead, &respBody, &respBlob)
-	if errors.Is(err, sql.ErrNoRows) && strings.TrimSpace(legacyPath) != "" {
-		rb, readErr := os.ReadFile(filepath.Join(t.dir, legacyPath, "request.http"))
-		if readErr != nil && !os.IsNotExist(readErr) {
-			return "", nil, "", nil, readErr
-		}
-		pb, readErr := os.ReadFile(filepath.Join(t.dir, legacyPath, "response.http"))
-		if readErr != nil && !os.IsNotExist(readErr) {
-			return "", nil, "", nil, readErr
-		}
-		reqHead, reqBody = splitLegacyHTTP(rb)
-		respHead, respBody = splitLegacyHTTP(pb)
-		return reqHead, reqBody, respHead, respBody, nil
+	reqHead, reqBody, respHead, respBody, _, err = t.loadFullExchangeWithin(id, legacyPath, -1)
+	return reqHead, reqBody, respHead, respBody, err
+}
+
+func fileSizeIfPresent(path string) (int64, error) {
+	fi, err := os.Stat(path)
+	if os.IsNotExist(err) {
+		return 0, nil
 	}
 	if err != nil {
-		return "", nil, "", nil, err
+		return 0, err
 	}
-	if reqBlob.Valid && reqBlob.String != "" {
-		p, err := t.blobPath(reqBlob.String)
-		if err != nil {
-			return "", nil, "", nil, err
+	return fi.Size(), nil
+}
+
+func exceedsLimit(limit, a, b int64) bool {
+	return limit < 0 || a > limit || b > limit-a
+}
+
+func addCapOverflowSafe(a, b int64) int64 {
+	if a < 0 {
+		return -1
+	}
+	if a > math.MaxInt64-b {
+		return math.MaxInt64
+	}
+	return a + b
+}
+
+// readFileBounded reads at most maxBytes bytes (using a maxBytes+1 sentinel when
+// below math.MaxInt64) so a file growing after os.Stat cannot exceed the budget.
+func readFileBounded(path string, maxBytes int64) ([]byte, bool, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, false, err
+	}
+	defer f.Close()
+	if maxBytes < 0 {
+		data, err := io.ReadAll(f)
+		return data, false, err
+	}
+	limit := maxBytes
+	if maxBytes < math.MaxInt64 {
+		limit = maxBytes + 1
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit))
+	if err != nil {
+		return nil, false, err
+	}
+	if maxBytes < math.MaxInt64 && int64(len(data)) > maxBytes {
+		return nil, true, nil
+	}
+	return data, false, nil
+}
+
+// loadFullExchangeWithin checks inline lengths, blob sizes, and legacy file
+// sizes before loading bodies when maxBytes >= 0, and caps every file read at
+// the remaining budget so files growing after os.Stat cannot over-allocate.
+func (t *Traffic) loadFullExchangeWithin(id, legacyPath string, maxBytes int64) (reqHead string, reqBody []byte, respHead string, respBody []byte, tooLarge bool, err error) {
+	tx, err := t.db.Begin()
+	if err != nil {
+		return "", nil, "", nil, false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var reqBlob, respBlob sql.NullString
+	var reqInlineLen, respInlineLen int64
+	err = tx.QueryRow(`SELECT req_head,COALESCE(LENGTH(req_body),0),req_blob,resp_head,COALESCE(LENGTH(resp_body),0),resp_blob
+FROM exchange_bodies WHERE id=?`, id).Scan(&reqHead, &reqInlineLen, &reqBlob, &respHead, &respInlineLen, &respBlob)
+	if errors.Is(err, sql.ErrNoRows) && strings.TrimSpace(legacyPath) != "" {
+		const legacyFrameAllowance = int64(8)
+		const singleLegacyFrame = int64(4)
+		reqPath := filepath.Join(t.dir, legacyPath, "request.http")
+		respPath := filepath.Join(t.dir, legacyPath, "response.http")
+		legacyCap := maxBytes
+		if maxBytes >= 0 {
+			reqSize, statErr := fileSizeIfPresent(reqPath)
+			if statErr != nil {
+				return "", nil, "", nil, false, statErr
+			}
+			respSize, statErr := fileSizeIfPresent(respPath)
+			if statErr != nil {
+				return "", nil, "", nil, false, statErr
+			}
+			legacyCap = addCapOverflowSafe(maxBytes, legacyFrameAllowance)
+			if maxBytes < math.MaxInt64-legacyFrameAllowance && exceedsLimit(legacyCap, reqSize, respSize) {
+				return "", nil, "", nil, true, nil
+			}
 		}
-		reqBody, err = os.ReadFile(p)
+		reqCap := maxBytes
+		if maxBytes >= 0 {
+			reqCap = addCapOverflowSafe(maxBytes, singleLegacyFrame)
+		}
+		rb, over, readErr := readFileBounded(reqPath, reqCap)
+		if readErr != nil && !os.IsNotExist(readErr) {
+			return "", nil, "", nil, false, readErr
+		}
+		if over {
+			return "", nil, "", nil, true, nil
+		}
+		reqHead, reqBody = splitLegacyHTTP(rb)
+		respCap := maxBytes
+		if maxBytes >= 0 {
+			rem := maxBytes - int64(len(reqHead)) - int64(len(reqBody))
+			if rem < 0 {
+				return "", nil, "", nil, true, nil
+			}
+			respCap = addCapOverflowSafe(rem, singleLegacyFrame)
+		}
+		pb, over, readErr := readFileBounded(respPath, respCap)
+		if readErr != nil && !os.IsNotExist(readErr) {
+			return "", nil, "", nil, false, readErr
+		}
+		if over {
+			return "", nil, "", nil, true, nil
+		}
+		respHead, respBody = splitLegacyHTTP(pb)
+		if maxBytes >= 0 && exceedsLimit(maxBytes-int64(len(reqHead))-int64(len(reqBody)), int64(len(respHead)), int64(len(respBody))) {
+			return "", nil, "", nil, true, nil
+		}
+		return reqHead, reqBody, respHead, respBody, false, nil
+	}
+	if err != nil {
+		return "", nil, "", nil, false, err
+	}
+	var reqPath, respPath string
+	reqSize, respSize := reqInlineLen, respInlineLen
+	if reqBlob.Valid && reqBlob.String != "" {
+		reqPath, err = t.blobPath(reqBlob.String)
 		if err != nil {
-			return "", nil, "", nil, err
+			return "", nil, "", nil, false, err
+		}
+		if maxBytes >= 0 {
+			fi, statErr := os.Stat(reqPath)
+			if statErr != nil {
+				return "", nil, "", nil, false, statErr
+			}
+			reqSize = fi.Size()
 		}
 	}
 	if respBlob.Valid && respBlob.String != "" {
-		p, err := t.blobPath(respBlob.String)
+		respPath, err = t.blobPath(respBlob.String)
 		if err != nil {
-			return "", nil, "", nil, err
+			return "", nil, "", nil, false, err
 		}
-		respBody, err = os.ReadFile(p)
-		if err != nil {
-			return "", nil, "", nil, err
+		if maxBytes >= 0 {
+			fi, statErr := os.Stat(respPath)
+			if statErr != nil {
+				return "", nil, "", nil, false, statErr
+			}
+			respSize = fi.Size()
 		}
 	}
-	return reqHead, reqBody, respHead, respBody, nil
+	bodyBudget := int64(-1)
+	if maxBytes >= 0 {
+		bodyBudget = maxBytes - int64(len(reqHead)) - int64(len(respHead))
+		if exceedsLimit(bodyBudget, reqSize, respSize) {
+			return "", nil, "", nil, true, nil
+		}
+	}
+	if reqPath != "" {
+		var over bool
+		reqBody, over, err = readFileBounded(reqPath, bodyBudget)
+		if err != nil {
+			return "", nil, "", nil, false, err
+		}
+		if over {
+			return "", nil, "", nil, true, nil
+		}
+	} else if reqInlineLen > 0 {
+		if err = tx.QueryRow(`SELECT req_body FROM exchange_bodies WHERE id=?`, id).Scan(&reqBody); err != nil {
+			return "", nil, "", nil, false, err
+		}
+	}
+	respBudget := bodyBudget
+	if maxBytes >= 0 {
+		respBudget = bodyBudget - int64(len(reqBody))
+		if respBudget < 0 {
+			return "", nil, "", nil, true, nil
+		}
+	}
+	if respPath != "" {
+		var over bool
+		respBody, over, err = readFileBounded(respPath, respBudget)
+		if err != nil {
+			return "", nil, "", nil, false, err
+		}
+		if over {
+			return "", nil, "", nil, true, nil
+		}
+	} else if respInlineLen > 0 {
+		if maxBytes >= 0 && respInlineLen > respBudget {
+			return "", nil, "", nil, true, nil
+		}
+		if err = tx.QueryRow(`SELECT resp_body FROM exchange_bodies WHERE id=?`, id).Scan(&respBody); err != nil {
+			return "", nil, "", nil, false, err
+		}
+	}
+	return reqHead, reqBody, respHead, respBody, false, nil
 }
 
 func splitLegacyHTTP(raw []byte) (string, []byte) {
