@@ -460,7 +460,11 @@ var (
 	reJavaPathAttrVal = regexp.MustCompile(`(?:path|value)\s*=\s*(?:\{\s*)?"([^"]*)"`)
 
 	// PHP: Laravel / Slim Route::verb.
-	rePHPRoute = regexp.MustCompile(`\bRoute::(get|post|put|delete|patch|any|match)\s*\(\s*["']([^"']+)["']([^;\n]*)`)
+	rePHPRoute = regexp.MustCompile(`\bRoute::(get|post|put|delete|patch|any)\s*\(\s*["']([^"']+)["']([^;\n]*)`)
+	// Route::match(['get', 'post'], '/path', ...): the methods come first.
+	rePHPMatchRoute = regexp.MustCompile(`\bRoute::match\s*\(\s*(\[[^\]]*\]|array\s*\([^)]*\)|["'][^"']*["'])\s*,\s*["']([^"']+)["']([^;\n]*)`)
+	// A comment, or a quoted string with the => that makes it an array key.
+	rePHPMethodToken = regexp.MustCompile(`/\*.*?(?:\*/|$)|["']([^"']*)["'](\s*=>)?`)
 	// [UserController::class, 'show']
 	rePHPAction = regexp.MustCompile(`\[\s*(?:\w*\\)*(\w+)::class\s*,\s*["'](\w+)["']\s*\]`)
 	// 'UserController@show'
@@ -1344,7 +1348,21 @@ func extractPHPRoutes(relPath string, lines []string) []SourceRoute {
 		if strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
-		if m := rePHPRoute.FindStringSubmatch(line); m != nil {
+		var methods []string
+		m := rePHPRoute.FindStringSubmatch(line)
+		if m != nil {
+			methods = []string{m[1]}
+		} else if m = rePHPMatchRoute.FindStringSubmatch(line); m != nil {
+			for _, w := range rePHPMethodToken.FindAllStringSubmatch(m[1], -1) {
+				if w[1] != "" && w[2] == "" {
+					methods = append(methods, w[1])
+				}
+			}
+			if len(methods) == 0 { // a constant or a variable
+				methods = []string{"any"}
+			}
+		}
+		if m != nil {
 			rpath := normalizeRoutePath(m[2])
 			ctx := phpRouteAuthContext(lines, i)
 			handler := extractLastHandlerArg(m[3])
@@ -1355,14 +1373,17 @@ func extractPHPRoutes(relPath string, lines []string) []SourceRoute {
 			} else if a == nil {
 				handler = inlineHandler(handler, m[3])
 			}
-			routes = append(routes, SourceRoute{
-				Method:   normalizeHTTPMethod(m[1]),
-				Path:     rpath,
-				File:     relPath,
-				Line:     i + 1,
-				Handler:  handler,
-				AuthHint: classifyAuthHint(rpath, ctx),
-			})
+			authHint := classifyAuthHint(rpath, ctx)
+			for _, method := range methods {
+				routes = append(routes, SourceRoute{
+					Method:   normalizeHTTPMethod(method),
+					Path:     rpath,
+					File:     relPath,
+					Line:     i + 1,
+					Handler:  handler,
+					AuthHint: authHint,
+				})
+			}
 		}
 	}
 	return routes
