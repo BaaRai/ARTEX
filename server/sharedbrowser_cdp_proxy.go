@@ -225,7 +225,7 @@ func (p *cdpProxy) handleWS(w http.ResponseWriter, r *http.Request, token, holde
 		return
 	}
 	defer ws.Close()
-	ws.SetReadLimit(32 << 20)
+	ws.SetReadLimit(maxCDPFrameBytes)
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	p.mu.Lock()
