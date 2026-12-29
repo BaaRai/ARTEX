@@ -44,6 +44,11 @@ func TestClassifyHTTPActionNumactlRunconAaExecChpst(t *testing.T) {
 		{"aa-exec long verbose namespace delete", `aa-exec --verbose --immediate --namespace=ns --profile=unconfined curl -X DELETE https://api.example.test/x`, true},
 		{"chpst argv0 post", `chpst -b worker curl -X POST https://api.example.test/x`, true},
 		{"chpst chdir lock delete", `chpst -C /tmp -L /tmp/lock curl -X DELETE https://api.example.test/x`, true},
+		{"numactl c post", `numactl -c 0 curl -X POST https://api.example.test/x`, true},
+		{"numactl w post", `numactl -w 0 curl -X POST https://api.example.test/x`, true},
+		{"runcon abbreviated type post", `runcon --ty=httpd_t curl -X POST https://api.example.test/x`, true},
+		{"runcon abbreviated type separate post", `runcon --ty httpd_t curl -X POST https://api.example.test/x`, true},
+		{"runcon ambiguous r colon command post", `runcon --r=system_r ./a:b:c curl -X POST https://api.example.test/x`, true},
 		{"numactl read-only command", `numactl --cpunodebind=0 curl https://api.example.test/x`, false},
 		{"numactl show runs no command", `numactl --show`, false},
 		{"numactl hardware runs no command", `numactl --hardware`, false},
@@ -67,6 +72,15 @@ func TestClassifyHTTPActionNumactlRunconAaExecChpst(t *testing.T) {
 		{"chpst argv0 printed payload", `chpst -b curl echo -X POST https://api.example.test/x`, false},
 		{"chpst chdir printed payload", `chpst -C/tmp echo curl -X POST https://api.example.test/x`, false},
 		{"chpst lock printed payload", `chpst -L /tmp/lock echo curl -X POST https://api.example.test/x`, false},
+		{"numactl c printed payload", `numactl -c0 echo curl -X POST https://api.example.test/x`, false},
+		{"numactl w printed payload", `numactl -w0 echo curl -X POST https://api.example.test/x`, false},
+		{"numactl shared memory file runs no command", `numactl --length 4096 --file /tmp/shared-memory --dump curl -X POST https://api.example.test/x`, false},
+		{"numactl shared memory shm runs no command", `numactl --length 4096 --shm /tmp/shared-memory --dump curl -X POST https://api.example.test/x`, false},
+		{"runcon abbreviated type colon command printed payload", `runcon --ty=httpd_t ./a:b:c curl -X POST https://api.example.test/x`, false},
+		{"runcon abbreviated type separate colon command printed payload", `runcon --ty httpd_t ./a:b:c curl -X POST https://api.example.test/x`, false},
+		{"runcon abbreviated role colon command printed payload", `runcon --ro=system_r ./a:b:c curl -X POST https://api.example.test/x`, false},
+		{"runcon abbreviated range colon command printed payload", `runcon --ra=s0 ./a:b:c curl -X POST https://api.example.test/x`, false},
+		{"runcon abbreviated compute colon command printed payload", `runcon --comp ./a:b:c curl -X POST https://api.example.test/x`, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

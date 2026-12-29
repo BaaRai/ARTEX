@@ -2656,14 +2656,15 @@ var wrapperSpecs = map[string]wrapperSpec{
 	// them runs a command.
 	"numactl": {
 		shortNoArg: "lab",
-		shortArg:   "ipmNCP",
+		shortArg:   "ipmNCPcw",
 		stopShort:  "sH",
 		longNoArg: strSet("localalloc", "all", "balancing", "strict", "touch", "huge",
 			"verify", "dump", "dumpshm"),
 		longArg: strSet("interleave", "preferred", "preferred-many", "membind",
-			"cpunodebind", "physcpubind", "offset", "length", "shmmode", "shmid",
-			"file", "shm"),
-		stopLong: strSet("show", "hardware"),
+			"cpunodebind", "physcpubind", "offset", "length", "shmmode", "shmid"),
+		// --file and --shm select a shared-memory segment: that
+		// path returns without executing any trailing words.
+		stopLong: strSet("show", "hardware", "file", "shm"),
 	},
 	// runcon runs the rest of its argv in a SELinux context, given
 	// either by the -u/-r/-t/-l options or as a leading CONTEXT
@@ -2690,6 +2691,31 @@ var wrapperSpecs = map[string]wrapperSpec{
 		shortArg:   "uUemdopfcrslt/nbCL",
 		stopShort:  "h",
 	},
+}
+
+// runconContextOption resolves a runcon long-option name to the
+// context option it names. GNU getopt_long accepts any unique prefix
+// (--ty for --type), so matching exact names only would miss the
+// abbreviated forms. An ambiguous prefix such as --r (role or range)
+// resolves to nothing and falls through to the unknown-option
+// handling, which keeps both readings.
+func runconContextOption(base string) (string, bool) {
+	if base == "" {
+		return "", false
+	}
+	match := ""
+	for _, opt := range []string{"compute", "user", "role", "type", "range"} {
+		if opt == base {
+			return opt, true
+		}
+		if strings.HasPrefix(opt, base) {
+			if match != "" {
+				return "", false
+			}
+			match = opt
+		}
+	}
+	return match, match != ""
 }
 
 // stripOneWrapperCandidates returns the possible wrapped-command slices after
@@ -2779,11 +2805,22 @@ func stripOneWrapperCandidates(prog string, args []callWord) (out [][]callWord, 
 					// CONTEXT reading at the end of the walk:
 					// the first positional word is then the
 					// command itself, however many colons its
-					// name carries.
-					base, _, _ := strings.Cut(name, "=")
-					switch base {
-					case "compute", "user", "role", "type", "range":
+					// name carries. Abbreviated forms count
+					// too, and their value is consumed here so
+					// the separate form (--ty httpd_t) does not
+					// fall into the unknown-option fallback.
+					base, _, hasValue := strings.Cut(name, "=")
+					if opt, ok := runconContextOption(base); ok {
 						contextOpt = true
+						if opt == "compute" || hasValue {
+							i++
+							continue
+						}
+						if i+1 >= len(args) {
+							return
+						}
+						i += 2
+						continue
 					}
 				}
 				if flagName, _, ok := strings.Cut(name, "="); ok {
