@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 )
 
@@ -32,6 +34,83 @@ func isolateBedrockProfileAWSCredentials(t *testing.T) {
 	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(dir, "credentials"))
 	t.Setenv("AWS_CONFIG_FILE", filepath.Join(dir, "config"))
 	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+}
+
+func TestHasAWSCredentialEnvIgnoresBlankValues(t *testing.T) {
+	for _, key := range awsCredentialEnv {
+		t.Setenv(key, "")
+	}
+	if hasAWSCredentialEnv() {
+		t.Error("empty AWS variables counted as credentials")
+	}
+	t.Setenv("AWS_WEB_IDENTITY_TOKEN_FILE", " 	 ")
+	if hasAWSCredentialEnv() {
+		t.Error("whitespace-only AWS variable counted as credentials")
+	}
+	t.Setenv("AWS_ACCESS_KEY_ID", "synthetic-key")
+	if !hasAWSCredentialEnv() {
+		t.Error("non-empty AWS credential was ignored")
+	}
+}
+
+func TestCaptureAndScrubBedrockAWSEnv(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		provider string
+		profiles []*db.LLMProfile
+		listErr  error
+		blank    bool
+		capture  bool
+	}{
+		{name: "other provider", provider: "openai", profiles: []*db.LLMProfile{{Format: "openai", IsDefault: true}}},
+		{name: "env Bedrock", provider: " Bedrock ", capture: true},
+		{name: "env Bedrock with blank credentials", provider: "bedrock", blank: true},
+		{name: "env Bedrock with saved default", provider: "bedrock", profiles: []*db.LLMProfile{{Format: "openai", IsDefault: true}}, capture: true},
+		{name: "active profile", profiles: []*db.LLMProfile{{Format: "bedrock", IsDefault: true}}, capture: true},
+		{name: "standby profile", provider: "openai", profiles: []*db.LLMProfile{{Format: "openai", IsDefault: true}, {Format: "bedrock"}}, capture: true},
+		{name: "pool-excluded profile", profiles: []*db.LLMProfile{{Format: "bedrock", PoolExclude: true}}, capture: true},
+		{name: "gateway", provider: "bedrock-gateway", profiles: []*db.LLMProfile{{Format: "bedrock-gateway"}}},
+		{name: "profile lookup failed", provider: "bedrock", listErr: errors.New("profile lookup failed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateBedrockProfileAWSCredentials(t)
+			t.Setenv("ARTEX_LLM_PROVIDER", tc.provider)
+			t.Setenv("AWS_REGION", "us-east-1")
+			if !tc.blank {
+				t.Setenv("AWS_ACCESS_KEY_ID", "synthetic-key")
+				t.Setenv("AWS_SECRET_ACCESS_KEY", "synthetic-secret")
+			}
+			t.Setenv("AWS_WEB_IDENTITY_TOKEN_FILE", " 	 ")
+			t.Setenv("AWS_ROLE_SESSION_NAME", " ")
+
+			captured := captureAndScrubBedrockAWSEnv(t.Context(), func(context.Context) ([]*db.LLMProfile, error) {
+				if tc.blank {
+					t.Error("blank credentials triggered a profile lookup")
+				}
+				return tc.profiles, tc.listErr
+			})
+			if _, present := os.LookupEnv("AWS_ROLE_SESSION_NAME"); tc.capture && present {
+				t.Error("blank AWS_ROLE_SESSION_NAME remains set for the credential provider")
+			}
+			if (captured != nil) != tc.capture {
+				t.Errorf("captured AWS credentials = %v, want %v", captured != nil, tc.capture)
+			}
+			for _, key := range awsCredentialEnv {
+				if _, present := os.LookupEnv(key); present {
+					t.Errorf("%s remains set", key)
+				}
+			}
+
+			cfg := agent.ConfigFrom("bedrock", "test.model", "", "", "").WithBedrockAWSCredentials(captured)
+			_, err := cfg.NewProviderWithContext(t.Context())
+			if tc.capture && err != nil {
+				t.Fatalf("Bedrock could not use captured credentials after scrub: %v", err)
+			}
+			if !tc.capture && (err == nil || !strings.Contains(err.Error(), "restart ARTEX")) {
+				t.Fatalf("Bedrock without captured credentials: got %v, want restart hint", err)
+			}
+		})
+	}
 }
 
 func TestBedrockProfileRejectsAPIKey(t *testing.T) {

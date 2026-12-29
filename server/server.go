@@ -306,11 +306,11 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	for _, o := range opts {
 		o(s)
 	}
-	if s.scrubSecrets && hasAWSCredentialEnv() {
-		s.bedrockAWSCredentials, err = agent.LoadBedrockAWSCredentials(ctx)
-		if err != nil {
-			log.Printf("[engine] capture AWS credentials for Bedrock failed: %v", err)
-		}
+	// The archive store can also use the AWS default chain. Build it before
+	// dropping AWS credential variables, then build LLM providers after the scrub.
+	s.initTaskArchiveStore()
+	if s.scrubSecrets {
+		s.bedrockAWSCredentials = captureAndScrubBedrockAWSEnv(ctx, m.pg.ListProfilesContext)
 	}
 	if s.sharedBrowserOn && s.sharedBrowserHeaded && strings.TrimSpace(os.Getenv("DISPLAY")) == "" {
 		log.Fatalf("[browser] %v", errSharedBrowserHeadedNoDisplay)
@@ -458,7 +458,6 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	} else {
 		log.Printf("[engine] no LLM provider configured — engine idle until set via /api/llm or env")
 	}
-	s.initTaskArchiveStore()
 	// Startup env readers have now run (NewManager for the DSN, the LLM provider
 	// and archive store for their credentials). Drop the secrets before anything
 	// below can spawn a child process:

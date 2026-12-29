@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"os"
 	"testing"
 
 	"github.com/Autumn-27/norma/llm"
@@ -44,6 +45,21 @@ func TestFromEnvBedrockIAMDoesNotRequireBearerToken(t *testing.T) {
 	c, ok := FromEnv()
 	if !ok || c.Format != FormatBedrock || c.APIKey != "" || c.NeedsAPIKey() {
 		t.Fatalf("config=%+v ok=%v", c, ok)
+	}
+}
+
+func TestBedrockIAMEmptyEnvUsesSharedConfig(t *testing.T) {
+	isolateBedrockAWSCredentials(t)
+	if err := os.WriteFile(os.Getenv("AWS_CONFIG_FILE"), []byte("[default]\nregion=us-east-1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("AWS_SHARED_CREDENTIALS_FILE"), []byte("[default]\naws_access_key_id=fixture-key\naws_secret_access_key=fixture-secret\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := ConfigFrom("bedrock", "test.model", "", "", "")
+	if _, err := cfg.NewProviderWithContext(t.Context()); err != nil {
+		t.Fatalf("empty AWS environment variables interfered with shared config: %v", err)
 	}
 }
 

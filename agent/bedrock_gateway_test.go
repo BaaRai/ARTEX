@@ -209,7 +209,7 @@ func TestBedrockIAMFailsClosed(t *testing.T) {
 		t.Fatalf("mismatched endpoint region error=%v", err)
 	}
 	_, err = ConfigFrom("bedrock", "model", "http://localhost:1", "", "").NewProvider()
-	if err == nil || err.Error() != `resolve AWS credentials for Bedrock in region "us-east-1" failed` {
+	if err == nil || err.Error() != `resolve AWS credentials for Bedrock in region "us-east-1" failed. If using environment credentials, set ARTEX_LLM_PROVIDER=bedrock and restart ARTEX` {
 		t.Fatalf("missing credentials error=%v", err)
 	}
 }

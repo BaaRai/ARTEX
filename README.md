@@ -747,6 +747,23 @@ AWS secrets are never stored in an LLM profile. For environment setup use
 `ARTEX_LLM_PROVIDER=bedrock`, `ARTEX_LLM_MODEL`, and the standard AWS variables. Do not set
 `ARTEX_LLM_API_KEY` or custom gateway headers for this provider.
 
+To forward AWS environment variables into Compose, add the opt-in
+`docker-compose.bedrock.yml` override. Download the override alongside your Compose file
+if you installed from the prebuilt image.
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.bedrock.yml up -d
+docker compose -f docker-compose.ghcr.yml -f docker-compose.bedrock.yml up -d
+```
+
+ARTEX captures AWS environment credentials at startup when `ARTEX_LLM_PROVIDER=bedrock`
+is set or a direct Bedrock profile is already saved. If neither was the case at startup and
+you add Bedrock in the UI with environment credentials, set `ARTEX_LLM_PROVIDER=bedrock` and
+restart ARTEX before saving or testing the profile. With Compose, rerun the applicable `up -d`
+command above to apply the updated environment. Shared credentials files, AWS profiles,
+SSO, and EC2 instance metadata (IMDS) can supply credentials without an ARTEX restart.
+For a container, make any required AWS config, credentials, and token files available inside it.
+
 **Bedrock gateway**: select **Bedrock gateway** in System → LLM for a gateway that
 exposes the Bedrock `InvokeModel` and `InvokeModelWithResponseStream` paths and accepts
 bearer-token authentication. Enter the gateway's base URL (for example,

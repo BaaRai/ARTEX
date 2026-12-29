@@ -3099,5 +3099,13 @@
   "Heavy worker memory profile is no longer available. Switched to standard.": "Das Speicherprofil „Erhöht“ ist nicht mehr verfügbar. Es wurde auf „Standard“ umgestellt.",
   "Could not verify the worker memory profile. Switched to standard.": "Das Speicherprofil des Workers konnte nicht überprüft werden. Es wurde auf „Standard“ umgestellt.",
   "Task creation could not be confirmed. Check the task list before retrying.": "Die Erstellung der Aufgabe konnte nicht bestätigt werden. Prüfe die Aufgabenliste, bevor du es erneut versuchst.",
-  "The server did not confirm the heavy profile. Check the task list before retrying.": "Der Server hat das Profil „Erhöht“ nicht bestätigt. Prüfe die Aufgabenliste, bevor du es erneut versuchst."
+  "The server did not confirm the heavy profile. Check the task list before retrying.": "Der Server hat das Profil „Erhöht“ nicht bestätigt. Prüfe die Aufgabenliste, bevor du es erneut versuchst.",
+  "Amazon Bedrock (AWS IAM)": "Amazon Bedrock (AWS IAM)",
+  "AWS credentials": "AWS-Zugangsdaten",
+  "Bearer token": "Bearer-Token",
+  "Bedrock gateway": "Bedrock-Gateway",
+  "Gateway base URL (required)": "Gateway-Basis-URL (erforderlich)",
+  "Resolved from the AWS SDK default credential chain": "Ermittelt über die Standard-Zugangsdatenkette des AWS SDK",
+  "Bedrock Runtime endpoint (optional)": "Bedrock-Runtime-Endpunkt (optional)",
+  "Uses AWS_REGION/AWS_PROFILE and the standard environment, shared-config, ECS, EC2, or IRSA credential chain. Role profiles and IRSA obtain temporary credentials through STS.": "Verwendet AWS_REGION/AWS_PROFILE und die Standard-Zugangsdatenkette mit Umgebungsvariablen, gemeinsamer AWS-Konfiguration, ECS, EC2 oder IRSA. Rollenprofile und IRSA beziehen temporäre Zugangsdaten über STS."
 }

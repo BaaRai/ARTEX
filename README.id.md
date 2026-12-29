@@ -709,6 +709,25 @@ Kubernetes didukung. Kredensial sementara tetap dapat di-refresh dan secret AWS 
 disimpan di profil LLM. Untuk setup environment gunakan `ARTEX_LLM_PROVIDER=bedrock`,
 `ARTEX_LLM_MODEL`, dan variabel AWS standar.
 
+Untuk meneruskan variabel environment AWS ke container, tambahkan overlay opsional
+`docker-compose.bedrock.yml`. Jika memakai image siap pakai, unduh overlay ini dan simpan
+bersama file Compose.
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.bedrock.yml up -d
+docker compose -f docker-compose.ghcr.yml -f docker-compose.bedrock.yml up -d
+```
+
+ARTEX mengambil kredensial AWS dari environment saat startup jika
+`ARTEX_LLM_PROVIDER=bedrock` disetel atau sudah ada profil Bedrock langsung yang tersimpan.
+Jika keduanya tidak berlaku saat startup dan Anda menambahkan Bedrock lewat UI dengan
+kredensial environment, setel `ARTEX_LLM_PROVIDER=bedrock` lalu mulai ulang ARTEX sebelum menyimpan atau menguji
+profil. Jika memakai Compose, jalankan kembali perintah `up -d` yang sesuai di atas untuk
+menerapkan perubahan environment. File kredensial bersama, profil AWS, SSO, dan metadata
+instans EC2 (IMDS) dapat menyediakan kredensial tanpa perlu memulai ulang ARTEX.
+Untuk instalasi dalam container,
+pastikan file konfigurasi, kredensial, dan token AWS yang diperlukan tersedia di dalamnya.
+
 **Gateway Bedrock**: pilih **Bedrock gateway** di System → LLM untuk gateway yang
 mengekspos path Bedrock `InvokeModel` dan `InvokeModelWithResponseStream` dan menerima
 autentikasi bearer token. Masukkan base URL gateway (misalnya,

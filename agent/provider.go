@@ -560,7 +560,11 @@ func (c Config) NewProviderWithContext(ctx context.Context) (llm.Provider, error
 		// instead of producing a provider that fails only after work starts. The
 		// provider remains refreshable for STS, IRSA, ECS and EC2 credentials.
 		if _, err := awsCfg.Credentials.Retrieve(ctx); err != nil {
-			return nil, bedrockAWSError("resolve AWS credentials for Bedrock", awsCfg.Region, err)
+			safeErr := bedrockAWSError("resolve AWS credentials for Bedrock", awsCfg.Region, err)
+			if c.bedrockAWSCredentials == nil {
+				return nil, fmt.Errorf("%w. If using environment credentials, set ARTEX_LLM_PROVIDER=bedrock and restart ARTEX", safeErr)
+			}
+			return nil, safeErr
 		}
 		wireFormat = llm.FormatAnthropic
 		apiKey = "aws-iam" // prevents Norma from consulting ANTHROPIC_API_KEY
