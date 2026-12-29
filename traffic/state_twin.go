@@ -33,6 +33,7 @@ const (
 	stMaxObjectsInReport     = 30
 	stMaxCandidateFields     = 16
 	stMaxStateTokenLen       = 32
+	stMaxSchemaKeyLen        = 64
 	stDefaultRaceConcurrency = 8
 	stMaxProbeRelatedIDs     = 4
 	stMaxProbeSessionJars    = 8
@@ -139,6 +140,7 @@ type StateTwinReport struct {
 
 var (
 	stSafeEnumRe      = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,32}$`)
+	stSafeSchemaKeyRe = regexp.MustCompile(`^[a-z0-9_.-]{1,64}$`)
 	stNumericScalarRe = regexp.MustCompile(`^-?[0-9]+(?:\.[0-9]+)?$`)
 	stFormKeyRe       = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.\-\[\]]{0,63}$`)
 	stHexOnlyRe       = regexp.MustCompile(`^[0-9a-fA-F]{16,}$`)
@@ -854,6 +856,25 @@ func stUnwrapResourceEnvelope(m map[string]any, vault *SessionVault) (map[string
 	return cur, envSegs
 }
 
+func stIsSafeSchemaKey(rawKey, normKey string, vault *SessionVault) bool {
+	if rawKey == "" || normKey == "" || len(rawKey) > stMaxSchemaKeyLen || len(normKey) > stMaxSchemaKeyLen {
+		return false
+	}
+	if pcIsSecretKey(rawKey) || pcIsSecretKey(normKey) {
+		return false
+	}
+	if !stSafeSchemaKeyRe.MatchString(normKey) {
+		return false
+	}
+	if redactSignalText(rawKey) != rawKey || redactSignalText(normKey) != normKey {
+		return false
+	}
+	if vault != nil && (string(vault.RedactBytes([]byte(rawKey))) != rawKey || string(vault.RedactBytes([]byte(normKey))) != normKey) {
+		return false
+	}
+	return true
+}
+
 // stExtractDirectResource extracts identity and state fields strictly from m's
 // own level (after optional envelope unwrapping), preferring the owning
 // resource's primary ID ("id" or "<noun>_id") over foreign keys and preventing
@@ -914,7 +935,7 @@ func stExtractDirectResource(m map[string]any, routePattern string, vault *Sessi
 				}
 			}
 		}
-		if stStateKeys[norm] && len(item.state) < stMaxStateFieldsPerSnap {
+		if stStateKeys[norm] && stIsSafeSchemaKey(k, norm, vault) && len(item.state) < stMaxStateFieldsPerSnap {
 			if clean, ok := stSanitizeStateScalar(norm, child, vault); ok {
 				if _, exists := item.state[norm]; !exists {
 					item.state[norm] = clean
@@ -928,9 +949,10 @@ func stExtractDirectResource(m map[string]any, routePattern string, vault *Sessi
 	return item, true
 }
 
-// stCollectResourceKeys records non-secret normalized keys belonging to the
-// owning resource (unwrapping response envelopes or list items, without
-// bleeding unrelated nested sub-object attributes into the parent schema).
+// stCollectResourceKeys records safe, bounded, non-secret normalized keys
+// belonging to the owning resource (unwrapping response envelopes or list
+// items, without bleeding unrelated nested sub-object attributes or vault/signal
+// secrets into the parent schema).
 func stCollectResourceKeys(parsed any, vault *SessionVault, onKey func(normKey string)) {
 	if onKey == nil || parsed == nil {
 		return
@@ -938,11 +960,8 @@ func stCollectResourceKeys(parsed any, vault *SessionVault, onKey func(normKey s
 	collectMap := func(m map[string]any) {
 		target, _ := stUnwrapResourceEnvelope(m, vault)
 		for _, k := range slices.Sorted(maps.Keys(target)) {
-			if pcIsSecretKey(k) {
-				continue
-			}
 			norm := stNormalizeKey(k)
-			if norm == "" || pcIsSecretKey(norm) {
+			if !stIsSafeSchemaKey(k, norm, vault) {
 				continue
 			}
 			onKey(norm)
@@ -1122,6 +1141,7 @@ type stStepEndpointHit struct {
 	sampleID   string
 	objectID   string
 	actor      string
+	status     int
 }
 
 type stRaceHit struct {
@@ -1167,6 +1187,7 @@ type stParsedRow struct {
 	host                 string
 	method               string
 	status               int
+	sessGen              uint64
 	actor                string
 	origin               string
 	routeTmpl            string
@@ -1180,6 +1201,7 @@ type stParsedRow struct {
 	bodyObjField         string
 	locObjID             string
 	hasStructuredReqBody bool
+	hasReqKeys           bool
 	reqKeys              []string
 	reqState             map[string]string
 	respKeys             []string
@@ -1191,37 +1213,55 @@ func (p *stParsedRow) approxSize() int {
 	if p == nil {
 		return 0
 	}
-	n := 256 + len(p.origin) + len(p.routeTmpl) + len(p.routePattern) + len(p.parentPath) +
-		len(p.pathObjID) + len(p.queryObjID) + len(p.bodyObjID) + len(p.locObjID)
-	n += 24 * (len(p.reqKeys) + len(p.respKeys) + len(p.reqState))
+	n := 256 +
+		len(p.id) + len(p.host) + len(p.method) + len(p.actor) +
+		len(p.origin) + len(p.routeTmpl) + len(p.routePattern) + len(p.parentPath) +
+		len(p.pathObjID) + len(p.stepAction) +
+		len(p.queryObjID) + len(p.queryObjField) +
+		len(p.bodyObjID) + len(p.bodyObjField) +
+		len(p.locObjID)
+	for _, k := range p.reqKeys {
+		n += 16 + len(k)
+	}
+	for _, k := range p.respKeys {
+		n += 16 + len(k)
+	}
+	for k, v := range p.reqState {
+		n += 48 + len(k) + len(v)
+	}
 	for _, it := range p.respItems {
-		n += 64 + len(it.objectID) + len(it.idField) + 32*len(it.state)
+		n += 64 + len(it.objectID) + len(it.idField)
+		for k, v := range it.state {
+			n += 48 + len(k) + len(v)
+		}
 	}
 	return n
 }
 
 type stAnalyzer struct {
-	vault            *SessionVault
-	scanned          int
-	actorSet         map[string]bool
-	authActorSet     map[string]bool
-	observedHosts    map[string]bool
-	objects          map[stObjectKey]*stObjectAcc
-	objectsTruncated bool
-	families         map[stFamilyKey]*stRouteFamilyAcc
-	raceHits         map[string]*stRaceHit // key: origin + "|" + routePattern + "|" + route
-	directJumpCands  []stTaggedCandidate
+	vault              *SessionVault
+	scanned            int
+	actorSet           map[string]bool
+	authActorsByOrigin map[string]map[string]bool
+	sampleStatus       map[string]int
+	observedHosts      map[string]bool
+	objects            map[stObjectKey]*stObjectAcc
+	objectsTruncated   bool
+	families           map[stFamilyKey]*stRouteFamilyAcc
+	raceHits           map[string]*stRaceHit // key: origin + "|" + routePattern + "|" + route
+	directJumpCands    []stTaggedCandidate
 }
 
 func newStateTwinAnalyzer(vault *SessionVault) *stAnalyzer {
 	return &stAnalyzer{
-		vault:         vault,
-		actorSet:      map[string]bool{},
-		authActorSet:  map[string]bool{},
-		observedHosts: map[string]bool{},
-		objects:       map[stObjectKey]*stObjectAcc{},
-		families:      map[stFamilyKey]*stRouteFamilyAcc{},
-		raceHits:      map[string]*stRaceHit{},
+		vault:              vault,
+		actorSet:           map[string]bool{},
+		authActorsByOrigin: map[string]map[string]bool{},
+		sampleStatus:       map[string]int{},
+		observedHosts:      map[string]bool{},
+		objects:            map[stObjectKey]*stObjectAcc{},
+		families:           map[stFamilyKey]*stRouteFamilyAcc{},
+		raceHits:           map[string]*stRaceHit{},
 	}
 }
 
@@ -1392,9 +1432,13 @@ func stParseRowData(id, rowHost, method, tmpl, rawURL string, status int, reqHea
 		}
 	}
 	var bodyObjID, bodyObjField string
+	hasReqKeys := false
 	if parsedReq != nil {
 		stCollectResourceKeys(parsedReq, vault, func(normKey string) {
-			reqKeySet[normKey] = true
+			hasReqKeys = true
+			if stMassAssignPrivilegedFields[normKey] {
+				reqKeySet[normKey] = true
+			}
 		})
 		if reqMap, ok := parsedReq.(map[string]any); ok {
 			if item, ok := stExtractDirectResource(reqMap, routePattern, vault); ok {
@@ -1436,9 +1480,11 @@ func stParseRowData(id, rowHost, method, tmpl, rawURL string, status int, reqHea
 		if parsedResp, ok := identityJSON(decodedResp); ok {
 			respAsyncOrRejected = stResponseIsAsyncOrRejected(parsedResp)
 			respKeySet = map[string]bool{}
-			// Record non-secret response keys belonging to the owning resource for mass assignment.
+			// Record non-secret privileged response keys belonging to the owning resource for mass assignment.
 			stCollectResourceKeys(parsedResp, vault, func(normKey string) {
-				respKeySet[normKey] = true
+				if stMassAssignPrivilegedFields[normKey] {
+					respKeySet[normKey] = true
+				}
 			})
 			respItems = stExtractObjectItems(parsedResp, routePattern, vault)
 		}
@@ -1477,6 +1523,7 @@ func stParseRowData(id, rowHost, method, tmpl, rawURL string, status int, reqHea
 			bodyObjID:            bodyObjID,
 			locObjID:             locObjID,
 			hasStructuredReqBody: hasStructuredReqBody,
+			hasReqKeys:           hasReqKeys,
 			reqKeys:              stCloneStrings(reqKeys),
 			reqState:             stCloneMap(reqState),
 			respKeys:             stCloneStrings(respKeys),
@@ -1503,6 +1550,7 @@ func stParseRowData(id, rowHost, method, tmpl, rawURL string, status int, reqHea
 		bodyObjField:         bodyObjField,
 		locObjID:             locObjID,
 		hasStructuredReqBody: hasStructuredReqBody,
+		hasReqKeys:           hasReqKeys,
 		reqKeys:              reqKeys,
 		reqState:             reqState,
 		respKeys:             respKeys,
@@ -1515,7 +1563,12 @@ func stParseSignalRow(x signalExchange, reqHeaders, respHeaders []HARHeader, dec
 	if len(decodedResp) > stBodyReadCap {
 		decodedResp = decodedResp[:stBodyReadCap]
 	}
-	return stParseRowData(x.id, x.host, x.method, x.tmpl, x.url, x.status, x.reqHead, reqHeaders, x.reqBody, respHeaders, decodedResp, vault, true)
+	// Capture the SessionVault generation BEFORE parsing so any concurrent vault
+	// update during parsing advances past sessGen and triggers re-parsing.
+	sessGen := vault.Generation()
+	row := stParseRowData(x.id, x.host, x.method, x.tmpl, x.url, x.status, x.reqHead, reqHeaders, x.reqBody, respHeaders, decodedResp, vault, true)
+	row.sessGen = sessGen
+	return row
 }
 
 func (a *stAnalyzer) ingest(r stExchangeRow) {
@@ -1547,9 +1600,13 @@ func (a *stAnalyzer) ingestParsed(p *stParsedRow) {
 	is2xx := status >= 200 && status < 300
 
 	a.scanned++
+	a.sampleStatus[id] = status
 	a.actorSet[actor] = true
-	if actor != "anon" {
-		a.authActorSet[actor] = true
+	if actor != "anon" && origin != "" {
+		if a.authActorsByOrigin[origin] == nil {
+			a.authActorsByOrigin[origin] = map[string]bool{}
+		}
+		a.authActorsByOrigin[origin][actor] = true
 	}
 	if rowHost != "" {
 		a.observedHosts[rowHost] = true
@@ -1557,7 +1614,7 @@ func (a *stAnalyzer) ingestParsed(p *stParsedRow) {
 	fam := a.getFamily(origin, routePattern)
 
 	// Record mutating request body schema for mass_assignment_candidate.
-	if (method == "POST" || method == "PUT" || method == "PATCH") && p.hasStructuredReqBody && len(p.reqKeys) > 0 {
+	if (method == "POST" || method == "PUT" || method == "PATCH") && p.hasStructuredReqBody && (p.hasReqKeys || len(p.reqKeys) > 0) {
 		ms, ok := fam.mutReqRoutes[route]
 		if !ok {
 			ms = &stMutRouteSchema{
@@ -1593,8 +1650,10 @@ func (a *stAnalyzer) ingestParsed(p *stParsedRow) {
 	}
 
 	// Record exposed step-action mutating endpoints (even if response had no JSON body).
+	// Prefer a non-4xx sample when both refused and accepted samples exist on the same route.
 	if isMut && stepAction != "" && status >= 200 && status < 500 {
-		if _, exists := fam.stepEndpoints[route]; !exists {
+		prev, exists := fam.stepEndpoints[route]
+		if !exists || (prev.status >= 400 && status < 400) {
 			fam.stepEndpoints[route] = stStepEndpointHit{
 				host:       rowHost,
 				route:      route,
@@ -1602,6 +1661,7 @@ func (a *stAnalyzer) ingestParsed(p *stParsedRow) {
 				sampleID:   id,
 				objectID:   reqTargetID,
 				actor:      actor,
+				status:     status,
 			}
 		}
 	}
@@ -1811,7 +1871,10 @@ func (a *stAnalyzer) finish(displayHost string, limit int, scanTruncated bool) (
 	// scoped task's scanned exchanges (strict host & task isolation, metadata only).
 	liveJars, jarsByHost := stMatchingSessionJars(a.vault, a.observedHosts)
 	allActors := sortedStrings(a.actorSet)
-	allAuthActors := sortedStrings(a.authActorSet)
+	authActorsByOrigin := make(map[string][]string, len(a.authActorsByOrigin))
+	for orig, set := range a.authActorsByOrigin {
+		authActorsByOrigin[orig] = sortedStrings(set)
+	}
 
 	// Assemble candidates from all 4 deterministic detectors, deduplicated cleanly.
 	type candDedupKey struct {
@@ -1823,7 +1886,7 @@ func (a *stAnalyzer) finish(displayHost string, limit int, scanTruncated bool) (
 	}
 	candMap := map[candDedupKey]stTaggedCandidate{}
 	addCand := func(origin, host string, c StateTwinCandidate) {
-		stAttachSuggestedProbe(&c, jarsByHost[host], allAuthActors, a.vault)
+		stAttachSuggestedProbe(&c, jarsByHost[host], authActorsByOrigin[origin], a.sampleStatus[c.SampleID], a.vault)
 		k := candDedupKey{
 			origin:       origin,
 			kind:         c.Kind,
@@ -2120,9 +2183,10 @@ func (a *stAnalyzer) finish(displayHost string, limit int, scanTruncated bool) (
 			})
 			continue
 		}
-		if len(allAuthActors) >= 2 {
+		originAuthActors := authActorsByOrigin[acc.key.origin]
+		if len(originAuthActors) >= 2 {
 			var untested []string
-			for _, act := range allAuthActors {
+			for _, act := range originAuthActors {
 				if !acc.mutTriedAuth[act] && !acc.mutActors2xx[act] {
 					untested = append(untested, act)
 				}
@@ -2609,7 +2673,7 @@ func stBoundedSafeStrings(items []string, maxN int, vault *SessionVault) []strin
 
 // stAttachSuggestedProbe populates a deterministic, secret-free, ready-to-execute
 // follow-up probe specification on actionable StateTwinCandidates.
-func stAttachSuggestedProbe(c *StateTwinCandidate, hostJars, allAuthActors []string, vault *SessionVault) {
+func stAttachSuggestedProbe(c *StateTwinCandidate, hostJars, originAuthActors []string, sampleStatus int, vault *SessionVault) {
 	if c == nil || c.SampleID == "" {
 		return
 	}
@@ -2647,7 +2711,10 @@ func stAttachSuggestedProbe(c *StateTwinCandidate, hostJars, allAuthActors []str
 		}
 		jars := stBoundedSafeStrings(hostJars, stMaxProbeSessionJars, vault)
 		tool := "RawHTTP"
-		if len(jars) >= 2 || len(allAuthActors) >= 2 || len(c.Actors) >= 2 || (len(jars) >= 1 && len(allAuthActors) >= 1) {
+		// AuthMatrix skips mutating samples whose source response was refused (4xx)
+		// as owner_was_refused; keep those on RawHTTP.
+		canUseAuthMatrix := sampleStatus == 0 || (sampleStatus >= 200 && sampleStatus < 400)
+		if canUseAuthMatrix && (len(jars) >= 2 || len(originAuthActors) >= 2 || len(c.Actors) >= 2 || (len(jars) >= 1 && len(originAuthActors) >= 1)) {
 			tool = "AuthMatrix"
 		}
 		c.RecommendedTool = tool

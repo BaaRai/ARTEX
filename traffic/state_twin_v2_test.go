@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -499,5 +500,329 @@ func TestStateTwinPassiveSignalsBoundedDeterministicAndZeroFalsePositives(t *tes
 		if s.Context == "state_twin" {
 			t.Fatalf("benign traffic produced false-positive state_twin signal: %+v", s)
 		}
+	}
+}
+
+func dumpLeadStateStrings(st *leadState) (string, int) {
+	var dump strings.Builder
+	maxLen := 0
+	seen := map[uintptr]bool{}
+	var walk func(v reflect.Value)
+	walk = func(v reflect.Value) {
+		switch v.Kind() {
+		case reflect.Pointer:
+			if v.IsNil() || seen[v.Pointer()] || v.Type() == reflect.TypeFor[*leadStore]() {
+				return
+			}
+			seen[v.Pointer()] = true
+			walk(v.Elem())
+		case reflect.Interface:
+			if !v.IsNil() {
+				walk(v.Elem())
+			}
+		case reflect.Struct:
+			for i := range v.NumField() {
+				walk(v.Field(i))
+			}
+		case reflect.Slice, reflect.Array:
+			for i := range v.Len() {
+				walk(v.Index(i))
+			}
+		case reflect.Map:
+			for _, k := range v.MapKeys() {
+				walk(k)
+				walk(v.MapIndex(k))
+			}
+		case reflect.String:
+			s := v.String()
+			if len(s) > maxLen {
+				maxLen = len(s)
+			}
+			dump.WriteString(s)
+			dump.WriteByte('\n')
+		}
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	walk(reflect.ValueOf(st))
+	return dump.String(), maxLen
+}
+
+func TestStateTwinParsedRowBoundsKeysCountsSizeAndExcludesVaultSecrets(t *testing.T) {
+	t.Parallel()
+
+	// 1. Direct approxSize() accounting must include actual string byte lengths
+	// across reqKeys, respKeys, reqState, and respItems.
+	hugeReqKey := strings.Repeat("a", 100000)
+	hugeRespKey := strings.Repeat("b", 100000)
+	synthetic := &stParsedRow{
+		reqKeys:  []string{hugeReqKey},
+		respKeys: []string{hugeRespKey},
+		reqState: map[string]string{"status": strings.Repeat("c", 1000)},
+		respItems: []stExtractedItem{{
+			objectID: "h_1",
+			state:    map[string]string{"role": strings.Repeat("d", 1000)},
+		}},
+	}
+	if got := synthetic.approxSize(); got < 202000 {
+		t.Fatalf("stParsedRow.approxSize() = %d, want >= 202000 to reflect retained string bytes", got)
+	}
+
+	// 2. Live TaskLeads pipeline must reject huge (100 KB) property names and
+	// registered SessionVault disposable cookie values used as JSON property names.
+	tr, _ := openTraffic(t)
+	const (
+		disposableCookie = "DISPOSABLE_COOKIE_KEY_987654321"
+		privNameCookie   = "role"
+	)
+	if _, err := tr.Sessions().Upsert(SessionUpsert{
+		Label: "disp_jar", Jar: "normal", Sites: []string{"api.keys.test"},
+		Cookies: []SessionCookie{
+			{Name: "sid", Value: disposableCookie, HTTPOnly: true, Domain: "api.keys.test", Path: "/", HostOnly: true},
+			{Name: "short_sid", Value: privNameCookie, HTTPOnly: true, Domain: "api.keys.test", Path: "/", HostOnly: true},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	hugeProp := strings.Repeat("k", 100000)
+	auth := http.Header{"Authorization": {"Bearer alice-keys-token"}, "Content-Type": {"application/json"}}
+	reqBody := []byte(fmt.Sprintf(`{"name":"alice",%q:"1",%q:"2",%q:"3"}`, hugeProp, disposableCookie, privNameCookie))
+	respBody := []byte(fmt.Sprintf(`{"id":7,"name":"alice","is_admin":false,%q:"1",%q:"2",%q:"member"}`, hugeProp, disposableCookie, privNameCookie))
+	seedStateExchange(t, tr, "7", "PATCH", "https://api.keys.test/v1/users/7", auth, reqBody, 200, nil, respBody)
+
+	sigs, unfinished, err := tr.TaskLeads(context.Background(), 7, []SignalTarget{{Host: "api.keys.test"}}, 50)
+	if err != nil || unfinished != 0 {
+		t.Fatalf("TaskLeads: unfinished=%d err=%v", unfinished, err)
+	}
+	var sawMassAssign bool
+	for _, s := range sigs {
+		if s.Context == "state_twin" && s.Kind == "STATEFUL_MASS_ASSIGNMENT_CANDIDATE" {
+			sawMassAssign = true
+			if !strings.Contains(s.Detail, "is_admin") {
+				t.Errorf("expected is_admin in mass assignment detail, got %q", s.Detail)
+			}
+			if strings.Contains(s.Detail, privNameCookie) || strings.Contains(s.Detail, disposableCookie) {
+				t.Errorf("vault secret leaked into signal detail: %q", s.Detail)
+			}
+		}
+	}
+	if !sawMassAssign {
+		t.Fatalf("expected STATEFUL_MASS_ASSIGNMENT_CANDIDATE for is_admin, got %+v", sigs)
+	}
+
+	st := tr.leads.states[7]
+	if st == nil {
+		t.Fatal("missing leadState for task 7")
+	}
+	checkSize(t, st)
+	dumped, maxStrLen := dumpLeadStateStrings(st)
+	if maxStrLen >= 1000 {
+		t.Fatalf("leadState retained oversized string of %d bytes (expected 100 KB property name dropped)", maxStrLen)
+	}
+	if strings.Contains(dumped, disposableCookie) {
+		t.Fatalf("leadState retained disposable SessionVault cookie key %q", disposableCookie)
+	}
+	if strings.Contains(dumped, hugeProp[:64]) {
+		t.Fatalf("leadState retained prefix of 100 KB property name")
+	}
+	// Verify stateTwin parsed row did not retain privNameCookie ("role") either.
+	st.mu.Lock()
+	for _, w := range st.hosts {
+		for _, r := range w.refs {
+			if r.row == nil || r.row.stateTwin == nil {
+				continue
+			}
+			if slices.Contains(r.row.stateTwin.reqKeys, privNameCookie) || slices.Contains(r.row.stateTwin.respKeys, privNameCookie) {
+				t.Errorf("stParsedRow retained vault-matched key %q: reqKeys=%v respKeys=%v",
+					privNameCookie, r.row.stateTwin.reqKeys, r.row.stateTwin.respKeys)
+			}
+			if _, ok := r.row.stateTwin.reqState[privNameCookie]; ok {
+				t.Errorf("stParsedRow.reqState retained vault-matched key %q", privNameCookie)
+			}
+			for _, it := range r.row.stateTwin.respItems {
+				if _, ok := it.state[privNameCookie]; ok {
+					t.Errorf("stParsedRow.respItems retained vault-matched key %q", privNameCookie)
+				}
+			}
+		}
+	}
+	st.mu.Unlock()
+}
+
+func TestStateTwinTaskLeadsReparsesOnSessionVaultChange(t *testing.T) {
+	t.Parallel()
+	tr, _ := openTraffic(t)
+
+	auth := http.Header{"Authorization": {"Bearer alice-vault-sync"}, "Content-Type": {"application/json"}}
+	seedStateExchange(t, tr, "7", "POST", "https://api.vaultsync.test/v1/orders",
+		auth, []byte(`{"item":"laptop"}`),
+		201, nil, []byte(`{"order_id":"ord_1","status":"draft"}`))
+	seedStateExchange(t, tr, "7", "PATCH", "https://api.vaultsync.test/v1/orders/ord_1",
+		auth, []byte(`{"status":"shipped"}`),
+		200, nil, []byte(`{"order_id":"ord_1","status":"shipped"}`))
+
+	filterStateTwin := func(sigs []PassiveSignal) []PassiveSignal {
+		var out []PassiveSignal
+		for _, s := range sigs {
+			if s.Context == "state_twin" {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+
+	// 1. Warm TaskLeads before vault update -> workflow skip candidate is surfaced.
+	warmLeads, unfinished, err := tr.TaskLeads(context.Background(), 7, []SignalTarget{{Host: "api.vaultsync.test"}}, 50)
+	if err != nil || unfinished != 0 {
+		t.Fatalf("warm TaskLeads: unfinished=%d err=%v", unfinished, err)
+	}
+	var sawWarmSkip bool
+	for _, s := range filterStateTwin(warmLeads) {
+		if s.Kind == "STATEFUL_WORKFLOW_SKIP_CANDIDATE" {
+			sawWarmSkip = true
+		}
+	}
+	if !sawWarmSkip {
+		t.Fatalf("expected warm TaskLeads to surface STATEFUL_WORKFLOW_SKIP_CANDIDATE, got %+v", warmLeads)
+	}
+
+	// 2. Register an HTTP-only cookie whose disposable value equals "shipped".
+	if _, err := tr.Sessions().Upsert(SessionUpsert{
+		Label: "shipped_jar", Jar: "normal", Sites: []string{"other.invalid"},
+		Cookies: []SessionCookie{{Name: "sid", Value: "shipped", HTTPOnly: true, Domain: "other.invalid", Path: "/", HostOnly: true}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. TaskLeads must invalidate and reparse vault-dependent stateTwin rows so
+	// it agrees with a fresh SignalsForTasks scan under the updated vault.
+	afterLeads, unfinished, err := tr.TaskLeads(context.Background(), 7, []SignalTarget{{Host: "api.vaultsync.test"}}, 50)
+	if err != nil || unfinished != 0 {
+		t.Fatalf("after-vault TaskLeads: unfinished=%d err=%v", unfinished, err)
+	}
+	freshRep, err := tr.SignalsForTasks(context.Background(), SignalOptions{Host: "api.vaultsync.test", Limit: 50}, []int64{7})
+	if err != nil {
+		t.Fatalf("SignalsForTasks: %v", err)
+	}
+
+	leadST := filterStateTwin(afterLeads)
+	freshST := filterStateTwin(freshRep.Signals)
+	for _, s := range freshST {
+		if s.Kind == "STATEFUL_WORKFLOW_SKIP_CANDIDATE" {
+			t.Fatalf("expected fresh SignalsForTasks to emit 0 STATEFUL_WORKFLOW_SKIP_CANDIDATE after redacting 'shipped', got %+v", freshST)
+		}
+	}
+	for _, s := range leadST {
+		if s.Kind == "STATEFUL_WORKFLOW_SKIP_CANDIDATE" {
+			t.Fatalf("TaskLeads kept stale STATEFUL_WORKFLOW_SKIP_CANDIDATE after SessionVault update: %+v", leadST)
+		}
+	}
+	if !slices.Equal(leadST, freshST) {
+		t.Fatalf("TaskLeads disagreed with fresh SignalsForTasks after SessionVault update:\nTaskLeads=%+v\nSignals=%+v", leadST, freshST)
+	}
+	checkSize(t, tr.leads.states[7])
+}
+
+func TestStateTwinSuggestedProbeScopesActorsToCandidateOrigin(t *testing.T) {
+	t.Parallel()
+	tr, _ := openTraffic(t)
+
+	alice := http.Header{"Authorization": {"Bearer alice-origin-only"}, "Content-Type": {"application/json"}}
+	bob := http.Header{"Authorization": {"Bearer bob-other-origin"}, "Content-Type": {"application/json"}}
+
+	// Origin A has ONLY actor alice (direct terminal jump).
+	seedStateExchange(t, tr, "1", "POST", "https://a.example.test/v1/orders",
+		alice, []byte(`{"item":"chair"}`),
+		201, nil, []byte(`{"order_id":"ord_1","status":"draft"}`))
+	jumpEx := seedStateExchange(t, tr, "1", "PATCH", "https://a.example.test/v1/orders/ord_1",
+		alice, []byte(`{"status":"shipped"}`),
+		200, nil, []byte(`{"order_id":"ord_1","status":"shipped"}`))
+
+	// Origin B has ONLY actor bob (different origin under same parent domain).
+	seedStateExchange(t, tr, "1", "GET", "https://b.example.test/v1/profile",
+		bob, nil, 200, nil, []byte(`{"id":2,"status":"active"}`))
+
+	for _, host := range []string{"a.example.test", "example.test"} {
+		rep, err := tr.StateTwin(context.Background(), StateTwinOptions{Host: host, TaskIDs: []int64{1}})
+		if err != nil {
+			t.Fatalf("StateTwin(%s): %v", host, err)
+		}
+		var sawJump bool
+		for _, c := range rep.Candidates {
+			if c.Kind == "workflow_step_skip" && c.SampleID == jumpEx {
+				sawJump = true
+				if c.RecommendedTool != "RawHTTP" {
+					t.Errorf("host=%s: RecommendedTool = %q, want RawHTTP (only 1 actor on a.example.test)", host, c.RecommendedTool)
+				}
+				if c.SuggestedProbe == nil || c.SuggestedProbe.Tool != "RawHTTP" {
+					t.Errorf("host=%s: SuggestedProbe = %+v, want Tool=RawHTTP", host, c.SuggestedProbe)
+				}
+			}
+			if c.Kind == "cross_actor_state_mutation" && c.SampleID == jumpEx {
+				t.Errorf("host=%s: unexpected cross-origin cross_actor_state_mutation candidate: %+v", host, c)
+			}
+		}
+		if !sawJump {
+			t.Fatalf("host=%s: missing workflow_step_skip candidate for %s in %+v", host, jumpEx, rep.Candidates)
+		}
+	}
+}
+
+func TestStateTwinSuggestedProbeKeeps4xxWorkflowSampleOnRawHTTP(t *testing.T) {
+	t.Parallel()
+	tr, _ := openTraffic(t)
+
+	if _, err := tr.Sessions().Upsert(SessionUpsert{
+		Label: "alice_jar", Jar: "normal", Sites: []string{"api.refused.test"},
+		Cookies: []SessionCookie{{Name: "sid", Value: "ALICE_REFUSED_COOKIE_11111", Domain: "api.refused.test", Path: "/", HostOnly: true}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tr.Sessions().Upsert(SessionUpsert{
+		Label: "bob_jar", Jar: "incognito", Sites: []string{"api.refused.test"},
+		Cookies: []SessionCookie{{Name: "sid", Value: "BOB_REFUSED_COOKIE_22222", Domain: "api.refused.test", Path: "/", HostOnly: true}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	alice := http.Header{"Authorization": {"Bearer alice-refused-token"}, "Content-Type": {"application/json"}}
+	// 1. Only a 403 Forbidden sample on /orders/{id}/approve -> must stay on RawHTTP
+	//    (AuthMatrix skips mutating 4xx samples as owner_was_refused).
+	refusedApprove := seedStateExchange(t, tr, "1", "POST", "https://api.refused.test/v1/orders/101/approve",
+		alice, []byte(`{}`), 403, nil, []byte(`{"error":"forbidden"}`))
+
+	// 2. A 403 followed by a 200 on /orders/{id}/confirm -> prefers the 200 sample
+	//    and can recommend AuthMatrix with the two live session jars.
+	seedStateExchange(t, tr, "1", "POST", "https://api.refused.test/v1/orders/101/confirm",
+		alice, []byte(`{}`), 403, nil, []byte(`{"error":"forbidden"}`))
+	acceptedConfirm := seedStateExchange(t, tr, "1", "POST", "https://api.refused.test/v1/orders/101/confirm",
+		alice, []byte(`{}`), 200, nil, []byte(`{"order_id":"101","status":"confirmed"}`))
+
+	rep, err := tr.StateTwin(context.Background(), StateTwinOptions{Host: "api.refused.test", TaskIDs: []int64{1}})
+	if err != nil {
+		t.Fatalf("StateTwin: %v", err)
+	}
+
+	var sawApprove, sawConfirm bool
+	for _, c := range rep.Candidates {
+		if c.Kind != "workflow_step_skip" || c.Subtype != "step_endpoint_exposed" {
+			continue
+		}
+		switch c.Route {
+		case "POST /v1/orders/{id}/approve":
+			sawApprove = true
+			if c.SampleID != refusedApprove || c.RecommendedTool != "RawHTTP" || c.SuggestedProbe == nil || c.SuggestedProbe.Tool != "RawHTTP" {
+				t.Errorf("403 step_endpoint_exposed must stay on RawHTTP: %+v probe=%+v", c, c.SuggestedProbe)
+			}
+		case "POST /v1/orders/{id}/confirm":
+			sawConfirm = true
+			if c.SampleID != acceptedConfirm || c.RecommendedTool != "AuthMatrix" || c.SuggestedProbe == nil || c.SuggestedProbe.Tool != "AuthMatrix" {
+				t.Errorf("200 step_endpoint_exposed should prefer accepted sample and use AuthMatrix: %+v probe=%+v", c, c.SuggestedProbe)
+			}
+		}
+	}
+	if !sawApprove || !sawConfirm {
+		t.Fatalf("missing step_endpoint_exposed assertions: approve=%v confirm=%v cands=%+v", sawApprove, sawConfirm, rep.Candidates)
 	}
 }
