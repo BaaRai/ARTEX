@@ -210,6 +210,7 @@ services:
       ARTEX_STATEFUL_GUARD: ${ARTEX_STATEFUL_GUARD:-on}
       ARTEX_STATEFUL_LEASE_TTL_S: ${ARTEX_STATEFUL_LEASE_TTL_S:-}
       ARTEX_PUCT_SCHEDULER: ${ARTEX_PUCT_SCHEDULER:-on}
+      ARTEX_EXPGRAPH: ${ARTEX_EXPGRAPH:-on}
       # Opt-in tmux-backed interactive PTY sessions inside worker containers (off by default).
       # Note: container isolation, egress proxy, and target gate remain active, but Bash-only
       # argv rules and the built-in "Pipe into a shell" rule do not inspect shell_send input.

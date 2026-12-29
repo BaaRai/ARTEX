@@ -388,6 +388,9 @@ worker remains confined to the intent it claimed.
 - **Optional Ghidra static analysis**: a self-hosted sidecar gives the agent `ghidra_*` tools to
   decompile functions, extract strings and rank attack surface in native binaries; see
   [`docs/ghidra.md`](docs/ghidra.md).
+- **Metadata of compiled programs**: `ingest_binary_surface` reads architecture, hardening checks,
+  imports and embedded addresses of ELF, PE and Mach-O files without a sidecar and without running
+  them; see [`docs/binary-surface.md`](docs/binary-surface.md).
 - **Web search**: the agent's search tool uses Brave, Tavily or the opt-in Keenable backend,
   configured in **System → Settings** with the key encrypted at rest; search can also egress
   through its own proxy.

@@ -713,6 +713,7 @@ func renderWorkerGraphOverview(data map[string]any, env dataEnvelope) string {
 	delete(data, "planning_continuations_error")
 	delete(data, "stagnation_warning")
 	delete(data, "unlocked_chains")
+	delete(data, "gap_chains")
 	delete(data, "hypothesis_reassessment")
 	delete(data, "host_cooldowns")
 	delete(data, "host_budget")
