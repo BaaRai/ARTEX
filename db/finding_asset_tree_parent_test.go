@@ -268,3 +268,97 @@ func TestFindingAssetTreeFetchedServiceKeepsLoadedOneOnSamePort(t *testing.T) {
 		})
 	}
 }
+
+// A row can lack the port although its URL has one, for example restored data.
+// It still belongs to the port in the URL: a second service on that port is not
+// fetched and cannot take the endpoint, in the tree and in the coverage graph.
+func TestServiceWithoutStoredPortUsesPortOfURL(t *testing.T) {
+	d := openTargetDB(t)
+	task := targetTask(t, d, TaskCreateOptions{})
+	const root = "url-port.example"
+	const host = "api.url-port.example"
+	t.Cleanup(func() { cleanupTreeFixtures(d, task.ID, root) })
+
+	if _, err := d.Exec(`INSERT INTO task_scope(task_id,kind,domain,source) VALUES ($1,'subdomain',$2,'manual')`, task.ID, host); err != nil {
+		t.Fatal(err)
+	}
+
+	seed := func(kind, url string, port any) int64 {
+		cols := map[string]any{"domain": host, "root_domain": root, "url": url, "port": port}
+		if kind == "service" {
+			cols["service_type"] = "http"
+		} else {
+			cols["method"] = "GET"
+		}
+		return seedTreeAsset(t, d, kind, cols)
+	}
+	standard := seed("service", "https://"+host, nil)
+	seed("service", "http://"+host+":8443", 8443) // has no finding, and the graph prefers the higher ID
+	loaded := seed("service", "https://"+host+":8443", nil)
+	other := seed("service", "https://"+host+":9443", 9443)
+	parents := map[int64]int64{
+		seed("endpoint", "https://"+host+"/page", 443):        standard,
+		seed("endpoint", "https://"+host+":8443/login", 8443): loaded,
+		seed("endpoint", "https://"+host+":8443/admin", nil):  loaded,
+		seed("endpoint", "https://"+host+":9443/", 9443):      other,
+	}
+	found := []int64{standard, loaded, other}
+	for endpoint := range parents {
+		found = append(found, endpoint)
+	}
+	for _, id := range found {
+		if _, err := d.AddFinding(task.ID, 0, "Info", "finding "+strconv.FormatInt(id, 10), "low", "s", "e", "w", []int64{id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	tree, err := d.BuildFindingAssetTree(FindingFilter{TaskID: strconv.FormatInt(task.ID, 10)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	graph, err := d.Assets().BuildCoverageGraph(task.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inGraph := map[string]string{}
+	for _, e := range graph.Edges {
+		inGraph[e.Src] = e.Dst
+	}
+	for endpoint, service := range parents {
+		if got := nodeByKey(tree, assetKey(endpoint)).Parent; got != assetKey(service) {
+			t.Errorf("tree: parent of %s = %s, want %s", assetKey(endpoint), got, assetKey(service))
+		}
+		if got := inGraph[assetKey(endpoint)]; got != assetKey(service) {
+			t.Errorf("coverage graph: parent of %s = %q, want %s", assetKey(endpoint), got, assetKey(service))
+		}
+	}
+}
+
+func TestHostPortOf(t *testing.T) {
+	for _, tc := range []struct {
+		domain, ip, url string
+		port            int
+		wantHost        string
+		wantPort        int
+	}{
+		{"a.example", "", "https://a.example:8443", 8443, "a.example", 8443},
+		{"a.example", "", "https://a.example:8443", 0, "a.example", 8443},
+		{"a.example", "", "https://a.example/x", 0, "a.example", 443},
+		{"a.example", "", "http://a.example", 0, "a.example", 80},
+		{"a.example", "", "https://a.example:8443", 9000, "a.example", 9000}, // the stored port wins
+		{"a.example", "192.0.2.1", "https://192.0.2.1:8443", 0, "a.example", 8443},
+		{"a.example", "", "wss://a.example/x", 0, "a.example", 0},
+		{"a.example", "", "wss://a.example:8443/x", 0, "a.example", 8443},
+		{"a.example", "", "https://a.example:bad", 0, "a.example", 0},
+		{"a.example", "", "", 0, "a.example", 0},
+		{"", "", "https://A.example:8443", 0, "a.example", 8443},
+		{"", "", "https://[2001:db8::1]:8443", 0, "2001:db8::1", 8443},
+		{"", "192.0.2.1", "", 22, "192.0.2.1", 22},
+		{"", "192.0.2.1", "", 0, "192.0.2.1", 0},
+	} {
+		host, port := hostPortOf(&CoverageGraphNode{Domain: tc.domain, IP: tc.ip, URL: tc.url, Port: tc.port})
+		if host != tc.wantHost || port != tc.wantPort {
+			t.Errorf("hostPortOf(%q, %q, %q, %d) = %q, %d, want %q, %d", tc.domain, tc.ip, tc.url, tc.port, host, port, tc.wantHost, tc.wantPort)
+		}
+	}
+}
