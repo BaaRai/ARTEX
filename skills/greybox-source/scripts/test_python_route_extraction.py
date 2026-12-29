@@ -14,6 +14,49 @@ SCRIPT = (
 
 
 class PythonRouteExtractionTest(unittest.TestCase):
+    def test_middleware_auth_is_preserved_but_signature_strings_are_masked(self):
+        source = '''
+from flask import Flask
+
+app = Flask(__name__)
+
+@middleware("auth")
+@app.route("/private")
+def private():
+    pass
+
+@app.route("/default")
+def default(subject: str = "current_user"):
+    pass
+'''
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "app.py").write_text(source, encoding="utf-8")
+            completed = subprocess.run(
+                ["python3", str(SCRIPT), str(root)],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+
+        self.assertEqual(
+            completed.returncode,
+            0,
+            msg=(
+                "extract_source_surface.py failed\\n"
+                f"stdout:\\n{completed.stdout}\\n"
+                f"stderr:\\n{completed.stderr}"
+            ),
+        )
+        result = json.loads(completed.stdout)
+        routes = {route["path"]: route for route in result.get("routes", [])}
+
+        self.assertEqual(routes["/private"]["auth_hint"], "protected")
+        self.assertIn("authn_authz", routes["/private"].get("risk_hints", []))
+        self.assertEqual(routes["/default"]["auth_hint"], "unknown")
+        self.assertNotIn("authn_authz", routes["/default"].get("risk_hints", []))
+
     def test_fastapi_api_route_extraction(self):
         source = r'''
 from fastapi import FastAPI, Depends
