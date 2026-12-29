@@ -276,10 +276,13 @@ func TestStagnationWarningExemptsStructuredWireAndWritebackTools(t *testing.T) {
 	}
 
 	// Target health warnings still block structured wire probes, while allowing
-	// write-back tools so the worker can record the outage.
+	// write-back and read-only local inspection tools (including oob_check).
 	e.WarnTask("7", "[Target health] Target host 10.0.0.1:80 returned 15 consecutive gateway/failure responses.")
 	if blocked, msg, _ := h.PreToolUse(context.Background(), "record_fact", []byte(`{"facts":[{"summary":"target down"}]}`)); blocked {
 		t.Fatalf("target health warning must not block record_fact, got: %q", msg)
+	}
+	if blocked, msg, _ := h.PreToolUse(context.Background(), "oob_check", []byte(`{}`)); blocked {
+		t.Fatalf("target health warning must not block oob_check, got: %q", msg)
 	}
 	if blocked, msg, _ := h.PreToolUse(context.Background(), "RawHTTP", []byte(`{"desync_probe":{"carrier":{"url":"http://10.0.0.1/login"}}}`)); !blocked || !strings.HasPrefix(msg, "[Target health] ") {
 		t.Fatalf("target health warning must still block RawHTTP desync_probe, got blocked=%v msg=%q", blocked, msg)

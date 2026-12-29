@@ -46,8 +46,10 @@ const (
 	maxCallbackPathInput   = 2048
 	maxCallbackPathBytes   = 256
 	maxCallbackMethodBytes = 16
-	maxDNSDomainLength     = 253
-	maxDNSDomainLabelLen   = 63
+	maxDNSFQDNLength       = 253
+	// Leave room for "<dns_token>." (37 chars) so CallbackDomain stays <= 253 chars (255 wire bytes).
+	maxDNSDomainLength   = maxDNSFQDNLength - (len(dnsTokenPrefix) + tokenHexLength) - 1
+	maxDNSDomainLabelLen = 63
 )
 
 var (
@@ -1054,12 +1056,31 @@ func RedactCallbackPath(rawPath, token string) string {
 	return limitUTF8Bytes("/"+strings.Join(kept, "/"), maxCallbackPathBytes)
 }
 
+func asciiLowerString(s string) string {
+	var b []byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			if b == nil {
+				b = []byte(s)
+			}
+			b[i] = c + ('a' - 'A')
+		}
+	}
+	if b == nil {
+		return s
+	}
+	return string(b)
+}
+
 func replaceCaseInsensitive(s, needle, replacement string) string {
 	if needle == "" || len(s) < len(needle) {
 		return s
 	}
-	lowerS := strings.ToLower(s)
-	lowerN := strings.ToLower(needle)
+	// ASCII-only lowercasing preserves 1:1 byte offsets even when s contains
+	// multibyte Unicode characters whose strings.ToLower expansion changes byte length.
+	lowerS := asciiLowerString(s)
+	lowerN := asciiLowerString(needle)
 	var b strings.Builder
 	for pos := 0; pos < len(s); {
 		idx := strings.Index(lowerS[pos:], lowerN)

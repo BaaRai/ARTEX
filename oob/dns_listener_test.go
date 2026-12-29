@@ -2,6 +2,7 @@ package oob
 
 import (
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -426,11 +427,15 @@ func TestDNSListenerHandlesMalformedPacketsPointerLoopsQR1AndOversizedTCP(t *tes
 		binary.BigEndian.PutUint16(hdr[:], frameLen)
 		_, _ = conn.Write(hdr[:])
 		var tmp [1]byte
-		if _, err := conn.Read(tmp[:]); err == nil {
-			conn.Close()
+		_, err = conn.Read(tmp[:])
+		conn.Close()
+		if err == nil {
 			t.Fatalf("frameLen=%d expected connection close, got data", frameLen)
 		}
-		conn.Close()
+		var netErr net.Error
+		if errors.As(err, &netErr) && netErr.Timeout() {
+			t.Fatalf("frameLen=%d timed out instead of server closing connection: %v", frameLen, err)
+		}
 	}
 
 	// 3. Listener stays healthy and responsive after adversarial traffic + concurrent queries.
@@ -490,5 +495,69 @@ func TestDNSListenerCloseInterruptsIdleTCPConnections(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("Close hung on idle TCP connection")
+	}
+}
+
+func TestDNSListenerValidatesSectionsAndSupportsEDNS0(t *testing.T) {
+	st, err := NewStoreWithOptions(StoreOptions{DNSDomain: "oob.example.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dl, err := StartDNS(st, Config{
+		DNSAddr:   "127.0.0.1:0",
+		DNSDomain: "oob.example.test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dl.Close()
+
+	p, err := st.Allocate("99", 1, "edns-check")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. QDCOUNT=2 with truncated second question must return FORMERR without recording.
+	qd2Trunc := buildTestDNSQuery(0x9101, p.CallbackDomain, dnsTypeA, dnsClassIN)
+	binary.BigEndian.PutUint16(qd2Trunc[4:6], 2)
+	rep := parseTestDNSReply(t, sendUDPQuery(t, dl.Addr(), qd2Trunc))
+	if rep.rcode != dnsRcodeFormErr {
+		t.Fatalf("QDCOUNT=2 truncated rcode = %d, want FORMERR (%d)", rep.rcode, dnsRcodeFormErr)
+	}
+
+	// 2. ARCOUNT=1 with truncated additional RR must return FORMERR without recording.
+	ar1Trunc := buildTestDNSQuery(0x9102, p.CallbackDomain, dnsTypeA, dnsClassIN)
+	binary.BigEndian.PutUint16(ar1Trunc[10:12], 1)
+	ar1Trunc = append(ar1Trunc, 0x00, 0x00, 0x29, 0x10, 0x00) // incomplete 10-byte RR header
+	rep = parseTestDNSReply(t, sendUDPQuery(t, dl.Addr(), ar1Trunc))
+	if rep.rcode != dnsRcodeFormErr {
+		t.Fatalf("ARCOUNT=1 truncated header rcode = %d, want FORMERR (%d)", rep.rcode, dnsRcodeFormErr)
+	}
+
+	// 3. ARCOUNT=1 with RDLENGTH exceeding packet bounds must return FORMERR without recording.
+	ar1BadRDLen := buildTestDNSQuery(0x9103, p.CallbackDomain, dnsTypeA, dnsClassIN)
+	binary.BigEndian.PutUint16(ar1BadRDLen[10:12], 1)
+	// Root name (0x00), TYPE=OPT(41), CLASS=4096, TTL=0, RDLENGTH=10, only 2 bytes present.
+	ar1BadRDLen = append(ar1BadRDLen, 0x00, 0x00, 0x29, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0A, 0xAA, 0xBB)
+	rep = parseTestDNSReply(t, sendUDPQuery(t, dl.Addr(), ar1BadRDLen))
+	if rep.rcode != dnsRcodeFormErr {
+		t.Fatalf("ARCOUNT=1 truncated RDATA rcode = %d, want FORMERR (%d)", rep.rcode, dnsRcodeFormErr)
+	}
+
+	if got := len(st.Interactions("99")); got != 0 {
+		t.Fatalf("malformed multi-section queries recorded %d interactions, want 0", got)
+	}
+
+	// 4. Valid query carrying an EDNS0 OPT record (with option payload) must succeed with NOERROR and record.
+	ednsQuery := buildTestDNSQuery(0x9104, p.CallbackDomain, dnsTypeA, dnsClassIN)
+	binary.BigEndian.PutUint16(ednsQuery[10:12], 1) // ARCOUNT=1
+	// OPT RR: root(0x00), TYPE=41, UDP size=4096, extRCODE/flags=0, RDLENGTH=4, 4-byte option payload.
+	ednsQuery = append(ednsQuery, 0x00, 0x00, 0x29, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x0A, 0x00, 0x00)
+	rep = parseTestDNSReply(t, sendUDPQuery(t, dl.Addr(), ednsQuery))
+	if rep.rcode != dnsRcodeNoError || rep.ancount != 1 || rep.rtype != dnsTypeA {
+		t.Fatalf("valid EDNS0 query reply = %+v, want NOERROR with 1 A record", rep)
+	}
+	if got := len(st.Interactions("99")); got != 1 {
+		t.Fatalf("valid EDNS0 query interactions = %d, want 1", got)
 	}
 }

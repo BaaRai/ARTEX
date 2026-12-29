@@ -383,7 +383,10 @@ func parseDNSQuery(pkt []byte) (dnsQuestion, error) {
 	flags := binary.BigEndian.Uint16(pkt[2:4])
 	opcode := (flags >> 11) & 0x0F
 	qdcount := binary.BigEndian.Uint16(pkt[4:6])
-	if opcode != 0 || qdcount == 0 {
+	ancount := binary.BigEndian.Uint16(pkt[6:8])
+	nscount := binary.BigEndian.Uint16(pkt[8:10])
+	arcount := binary.BigEndian.Uint16(pkt[10:12])
+	if opcode != 0 || qdcount != 1 {
 		return dnsQuestion{}, errDNSFormErr
 	}
 	labels, nextOffset, err := parseDNSName(pkt, dnsHeaderLen)
@@ -395,6 +398,29 @@ func parseDNSQuery(pkt []byte) (dnsQuestion, error) {
 	}
 	qtype := binary.BigEndian.Uint16(pkt[nextOffset : nextOffset+2])
 	qclass := binary.BigEndian.Uint16(pkt[nextOffset+2 : nextOffset+4])
+
+	// Validate all declared resource records (including EDNS0 OPT in ARCOUNT)
+	// before accepting the query so truncated or malformed packets return FORMERR
+	// without recording an interaction.
+	pos := nextOffset + 4
+	totalRRs := int(ancount) + int(nscount) + int(arcount)
+	if totalRRs > maxDNSUDPPacketBytes/11 {
+		return dnsQuestion{}, errDNSFormErr
+	}
+	for range totalRRs {
+		_, afterName, err := parseDNSName(pkt, pos)
+		if err != nil {
+			return dnsQuestion{}, errDNSFormErr
+		}
+		if afterName+10 > len(pkt) {
+			return dnsQuestion{}, errDNSFormErr
+		}
+		rdlen := int(binary.BigEndian.Uint16(pkt[afterName+8 : afterName+10]))
+		pos = afterName + 10 + rdlen
+		if pos > len(pkt) {
+			return dnsQuestion{}, errDNSFormErr
+		}
+	}
 	return dnsQuestion{
 		id:     id,
 		flags:  flags,

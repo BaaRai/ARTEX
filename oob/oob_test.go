@@ -1,8 +1,10 @@
 package oob
 
 import (
+	"bufio"
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -488,5 +490,99 @@ func TestRedactDNSQueryNameNeverLeaksSecretsOrMidLabels(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("RedactDNSQueryName(%q) = %q, want %q", tc.qname, got, tc.want)
 		}
+	}
+}
+
+func TestDNSDomainLengthBoundaryAllows216AndRejects217(t *testing.T) {
+	// 63 + 1 + 63 + 1 + 63 + 1 + 20 + 1 + 3 = 216 chars -> CallbackDomain = 36 + 1 + 216 = 253 chars (255 wire bytes).
+	dom216 := strings.Repeat("a", 63) + "." + strings.Repeat("b", 63) + "." + strings.Repeat("c", 63) + "." + strings.Repeat("d", 20) + ".com"
+	if len(dom216) != 216 {
+		t.Fatalf("dom216 len = %d, want 216", len(dom216))
+	}
+	got, err := normalizeDNSDomain(dom216)
+	if err != nil || got != dom216 {
+		t.Fatalf("normalizeDNSDomain(216-byte domain) = (%q, %v), want valid", got, err)
+	}
+	st, err := NewStoreWithOptions(StoreOptions{DNSDomain: dom216})
+	if err != nil {
+		t.Fatalf("NewStoreWithOptions(216-byte domain): %v", err)
+	}
+	p, err := st.Allocate("216", 1, "max-zone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.CallbackDomain) != maxDNSFQDNLength {
+		t.Fatalf("CallbackDomain len = %d, want %d", len(p.CallbackDomain), maxDNSFQDNLength)
+	}
+
+	// 217 chars would yield a 254-char CallbackDomain (256 wire bytes > RFC 1035 255-byte limit).
+	dom217 := strings.Repeat("a", 63) + "." + strings.Repeat("b", 63) + "." + strings.Repeat("c", 63) + "." + strings.Repeat("d", 21) + ".com"
+	if len(dom217) != 217 {
+		t.Fatalf("dom217 len = %d, want 217", len(dom217))
+	}
+	if _, err := normalizeDNSDomain(dom217); err == nil {
+		t.Fatal("normalizeDNSDomain accepted 217-byte zone that exceeds RFC 1035 FQDN limit with token prefix")
+	}
+}
+
+func TestRedactCallbackPathUnicodeExpandingCaseDoesNotPanic(t *testing.T) {
+	// U+023A ('Ⱥ', 2 UTF-8 bytes) lowercases to U+2C65 ('ⱥ', 3 UTF-8 bytes) under
+	// strings.ToLower; repeating it before the token must never panic or leak the token.
+	st, err := NewStore("http://cb.example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := Start(st, "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+
+	p, err := st.Allocate("314", 1, "unicode-case")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix := strings.Repeat("\u023a", 40) // 40 * 2 = 80 bytes -> strings.ToLower would expand to 120 bytes
+
+	// Direct RecordCallback check with both canonical and uppercase DNS token forms.
+	for _, tokForm := range []string{strings.ToUpper(p.Token), strings.ToUpper(DNSToken(p.Token))} {
+		rawPath := "/" + prefix + "/" + tokForm + "/tail"
+		ev, ok := st.RecordCallback(tokForm, "GET", rawPath, "203.0.113.15:9000")
+		if !ok {
+			t.Fatalf("RecordCallback rejected %q", tokForm)
+		}
+		if !strings.Contains(ev.CallbackPath, "[token]") ||
+			strings.Contains(strings.ToLower(ev.CallbackPath), p.Token) ||
+			strings.Contains(strings.ToLower(ev.CallbackPath), DNSToken(p.Token)) {
+			t.Fatalf("unexpected redacted callback path for %q: %q", tokForm, ev.CallbackPath)
+		}
+	}
+
+	// End-to-end through the live HTTP callback listener using raw UTF-8 bytes
+	// on the wire so ServeHTTP receives unescaped Ⱥ characters before the token.
+	conn, err := net.Dial("tcp", l.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	rawReq := "GET /" + prefix + "/" + strings.ToUpper(p.Token) + "/hit HTTP/1.1\r\nHost: cb.example.test\r\nConnection: close\r\n\r\n"
+	if _, err := io.WriteString(conn, rawReq); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("live HTTP callback with expanding Unicode status = %d, want 204", resp.StatusCode)
+	}
+	evs := st.Interactions("314")
+	if len(evs) != 3 {
+		t.Fatalf("expected 3 recorded interactions, got %d: %+v", len(evs), evs)
+	}
+	if !strings.Contains(evs[2].CallbackPath, "[token]") || strings.Contains(strings.ToLower(evs[2].CallbackPath), p.Token) {
+		t.Fatalf("live HTTP callback did not redact token: %q", evs[2].CallbackPath)
 	}
 }
