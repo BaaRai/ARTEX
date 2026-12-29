@@ -1266,6 +1266,10 @@ func (s *Server) apiRoutes() *apiMux {
 	// Older panels ignore unknown JSON fields. A distinct route makes a
 	// heavy create fail closed during a mixed-version rollout.
 	s.handle(mux, "POST /api/tasks-heavy", perm.Authenticated, s.createTask)
+	// #1679: the operator path for a task's company scope.
+	s.handle(mux, "GET /api/tasks/{id}/companies", perm.Authenticated, s.taskCompanyLinks)
+	s.handle(mux, "POST /api/tasks/{id}/companies", perm.Authenticated, s.linkTaskCompany)
+	s.handle(mux, "DELETE /api/tasks/{id}/companies/{cid}", perm.Authenticated, s.unlinkTaskCompany)
 	s.handle(mux, "GET /api/skill-gaps", perm.Authenticated, s.skillGaps)
 	s.handle(mux, "GET /api/task-categories", perm.Authenticated, s.pgListTaskCategories)
 	s.handle(mux, "POST /api/task-categories", perm.Authenticated, s.pgCreateTaskCategory)
