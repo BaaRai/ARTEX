@@ -726,8 +726,25 @@ def python_auth_ctx(
         return ""
 
     start_line = idx
-    while start_line > 0 and lines[start_line - 1].lstrip().startswith("@"):
-        start_line -= 1
+    code_only_lines = code_only_source.splitlines()
+    paren_balance = 0
+    while start_line > 0:
+        previous_line = code_only_lines[start_line - 1]
+        stripped = previous_line.strip()
+
+        if not stripped:
+            if paren_balance > 0:
+                start_line -= 1
+                continue
+            break
+
+        # Scan backwards through multiline decorator calls. Masked source
+        # keeps parentheses inside strings and comments from affecting depth.
+        paren_balance += previous_line.count(")") - previous_line.count("(")
+        if stripped.startswith("@") or paren_balance > 0:
+            start_line -= 1
+            continue
+        break
 
     def_match = re.search(
         r"(?m)^[ \t]*(?:async[ \t]+)?def[ \t]+"
