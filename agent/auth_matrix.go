@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -91,10 +92,12 @@ type authMatrixRow struct {
 	Owner            *authMatrixAnswer `json:"owner,omitempty"`
 	Results          []authMatrixCell  `json:"results,omitempty"`
 
-	source  traffic.AccessExchange
-	carried []traffic.HARHeader
-	owner   authMatrixIdentity
-	object  bool
+	source          traffic.AccessExchange
+	carried         []traffic.HARHeader
+	csrf            traffic.AccessCookieCSRF
+	owner           authMatrixIdentity
+	ownerOverridden bool
+	object          bool
 }
 
 func authMatrixPrincipalSchema(description string, required ...any) map[string]any {
@@ -310,10 +313,13 @@ func planAuthMatrix(ctx context.Context, out *authMatrixOutput, owner *authMatri
 		credentials, carried := traffic.SplitAccessHeaders(row.source.Headers)
 		row.carried = carried
 		row.owner = authMatrixIdentity{label: "owner", credentials: credentials}
+		allOwner := credentials
 		if owner != nil {
 			row.owner = *owner
+			row.ownerOverridden = true
+			allOwner = slices.Concat(credentials, row.owner.credentials)
 		}
-		refusal, mutates := traffic.AccessReplayRefusal(row.source, append(credentials, row.owner.credentials...))
+		refusal, mutates := traffic.AccessReplayRefusal(row.source, allOwner)
 		row.Mutation = mutates
 		switch {
 		case refusal != "":
@@ -328,6 +334,7 @@ func planAuthMatrix(ctx context.Context, out *authMatrixOutput, owner *authMatri
 		if row.NotSent != "" {
 			continue
 		}
+		row.csrf = traffic.AnalyzeAccessCookieCSRF(row.source, credentials)
 		row.OwnerPrincipal = authMatrixPrincipalOf(row.owner.credentials)
 		requests += len(identities)
 		if mutates {
@@ -347,8 +354,21 @@ func planAuthMatrix(ctx context.Context, out *authMatrixOutput, owner *authMatri
 }
 
 func (row *authMatrixRow) request(as authMatrixIdentity) wire.RawHTTPRequest {
+	req, _ := row.requestFor(as, true)
+	return req
+}
+
+func (row *authMatrixRow) requestFor(as authMatrixIdentity, owner bool) (wire.RawHTTPRequest, bool) {
 	req := wire.RawHTTPRequest{Method: row.source.Method, URL: row.source.URL, Body: row.source.Body, TimeoutMS: authMatrixTimeoutMS}
-	for _, headers := range [][]traffic.HARHeader{row.carried, as.credentials} {
+	var extra []traffic.HARHeader
+	if row.csrf.HasCSRF() && !(owner && !row.ownerOverridden) {
+		var ok bool
+		extra, req.Body, ok = traffic.ApplyAccessCookieCSRF(row.csrf, row.carried, as.credentials, row.source.Body)
+		if !ok {
+			return req, false
+		}
+	}
+	for _, headers := range [][]traffic.HARHeader{row.carried, as.credentials, extra} {
 		for _, h := range headers {
 			req.Headers = append(req.Headers, wire.Header(h))
 		}
@@ -357,7 +377,7 @@ func (row *authMatrixRow) request(as authMatrixIdentity) wire.RawHTTPRequest {
 	if n := len(req.Body); n > 0 || req.Method == http.MethodPost || req.Method == http.MethodPut || req.Method == http.MethodPatch {
 		req.Headers = append(req.Headers, wire.Header{Name: "Content-Length", Value: strconv.Itoa(n)})
 	}
-	return req
+	return req, true
 }
 
 // authMatrixSender sends one request at a time, for AuthMatrix and for the probe
@@ -393,7 +413,11 @@ func (s *authMatrixSender) row(row *authMatrixRow, identities []authMatrixIdenti
 		// The owner's request is not repeated: the recorded answer stands for it.
 		row.Owner = &authMatrixAnswer{Status: baseline.Status, Bytes: len(baseline.Body), ExchangeID: row.SourceExchangeID}
 	} else {
-		answer, shown := s.send(row, row.owner)
+		answer, shown, ok := s.send(row, row.owner, true)
+		if !ok {
+			row.Owner = &authMatrixAnswer{Error: "missing_csrf_cookie"}
+			return
+		}
 		row.Owner = &shown
 		baseline = answer
 		if s.stopped != "" || shown.Error != "" {
@@ -412,7 +436,12 @@ func (s *authMatrixSender) row(row *authMatrixRow, identities []authMatrixIdenti
 			row.Results = append(row.Results, cell)
 			continue
 		}
-		got, shown := s.send(row, as)
+		got, shown, ok := s.send(row, as, false)
+		if !ok {
+			cell.Reasons = []string{"missing_csrf_cookie"}
+			row.Results = append(row.Results, cell)
+			continue
+		}
 		cell.authMatrixAnswer = shown
 		if shown.Error != "" {
 			cell.Reasons = []string{shown.Error}
@@ -450,9 +479,15 @@ func authMatrixMayHaveApplied(d traffic.AccessDelta, got traffic.AccessAnswer) b
 	return d.Outcome == "accepted" || d.Outcome == "unclear" && !rejected
 }
 
-// send sends the request of a row as one identity.
-func (s *authMatrixSender) send(row *authMatrixRow, as authMatrixIdentity) (traffic.AccessAnswer, authMatrixAnswer) {
-	return s.deliver(row.request(as), row.Mutation)
+// send sends the request of a row as one identity. ok is false when the
+// identity lacks a CSRF cookie that the request double-submits.
+func (s *authMatrixSender) send(row *authMatrixRow, as authMatrixIdentity, owner bool) (traffic.AccessAnswer, authMatrixAnswer, bool) {
+	req, ok := row.requestFor(as, owner)
+	if !ok {
+		return traffic.AccessAnswer{}, authMatrixAnswer{}, false
+	}
+	answer, shown := s.deliver(req, row.Mutation)
+	return answer, shown, true
 }
 
 // deliver sends one request and records it. Errors are fixed words: the text of
