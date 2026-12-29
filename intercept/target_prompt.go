@@ -595,9 +595,9 @@ func networkWrapperOptionsSupported(program string, args []callWord) bool {
 		if value == "--" || value == "-" || !strings.HasPrefix(value, "-") {
 			return true
 		}
-		// A faketime relative timestamp (-1, -2d) is the positional
-		// before the command, not an option cluster.
-		if program == "faketime" && len(value) >= 2 && value[1] >= '0' && value[1] <= '9' {
+		// A faketime relative timestamp (-1, -2d, -.5) is the
+		// positional before the command, not an option cluster.
+		if program == "faketime" && isFaketimeRelativeTimestamp(value) {
 			return true
 		}
 		if strings.HasPrefix(value, "--") {

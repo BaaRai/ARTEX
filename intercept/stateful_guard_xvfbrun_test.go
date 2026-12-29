@@ -36,6 +36,7 @@ func TestClassifyHTTPActionXvfbRunDbusEatmydataChronicFaketime(t *testing.T) {
 		{"faketime advanced format put", `faketime -f '+2d' curl -X PUT https://api.example.test/x`, true},
 		{"faketime multithreaded delete", `faketime -m '2026-01-01' curl -X DELETE https://api.example.test/x`, true},
 		{"faketime one digit negative post", `faketime -1 curl -X POST https://api.example.test/x`, true},
+		{"faketime fractional negative post", `faketime -f '-.5' curl -X POST https://api.example.test/x`, true},
 		{"faketime freeze patch", `faketime --freeze 'last friday' curl -X PATCH https://api.example.test/x`, true},
 		{"faketime date prog post", `faketime --date-prog /bin/date '2026-01-01' curl -X POST https://api.example.test/x`, true},
 		{"xvfb-run behind a wrapper", `timeout 5 xvfb-run -a curl -X POST https://api.example.test/x`, true},
@@ -54,6 +55,7 @@ func TestClassifyHTTPActionXvfbRunDbusEatmydataChronicFaketime(t *testing.T) {
 		{"faketime advanced format printed payload", `faketime -f '+2d' echo curl -X POST https://api.example.test/x`, false},
 		{"faketime multithreaded printed payload", `faketime -m '2026-01-01' echo curl -X POST https://api.example.test/x`, false},
 		{"faketime one digit negative printed payload", `faketime -1 echo curl -X POST https://api.example.test/x`, false},
+		{"faketime fractional negative printed payload", `faketime -f '-.5' echo curl -X POST https://api.example.test/x`, false},
 		{"mentioned as text", `echo 'xvfb-run curl -X POST https://api.example.test/x'`, false},
 	}
 	for _, tc := range cases {
@@ -81,6 +83,7 @@ func TestShellConnectionDestinationBehindXvfbRunWrappers(t *testing.T) {
 		`faketime -2d curl -X POST https://api.example.test/x`,
 		`faketime -1 curl -X POST https://api.example.test/x`,
 		`faketime -f '+2d' curl -X POST https://api.example.test/x`,
+		`faketime -f '-.5' curl -X POST https://api.example.test/x`,
 	} {
 		got := shellConnectionDestination(command, promptRequest("api.example.test", 443))
 		if !got.flagged || got.indeterminate {

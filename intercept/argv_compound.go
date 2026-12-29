@@ -2369,6 +2369,21 @@ func strSet(names ...string) map[string]bool {
 	return m
 }
 
+// isFaketimeRelativeTimestamp reports whether tok is a faketime relative
+// offset that starts with a dash: -1, -2d, or a fractional offset with no
+// leading zero such as -.5. libfaketime parses the offset with strtod, so
+// -.5 is the same number as -0.5. Such a token is the timestamp positional,
+// not an option cluster.
+func isFaketimeRelativeTimestamp(tok string) bool {
+	if len(tok) < 2 || tok[0] != '-' {
+		return false
+	}
+	if tok[1] >= '0' && tok[1] <= '9' {
+		return true
+	}
+	return len(tok) >= 3 && tok[1] == '.' && tok[2] >= '0' && tok[2] <= '9'
+}
+
 var wrapperSpecs = map[string]wrapperSpec{
 	"env": {
 		shortNoArg:   "i0v",
@@ -2886,10 +2901,9 @@ func stripOneWrapperCandidates(prog string, args []callWord) (out [][]callWord, 
 				return
 			}
 
-			// A faketime relative timestamp (-1, -2d, -10m) starts
-			// with a dash and a digit; it is the positional, not an
-			// option cluster.
-			if prog == "faketime" && len(tok) >= 2 && tok[1] >= '0' && tok[1] <= '9' {
+			// A faketime relative timestamp (-1, -2d, -.5) is the
+			// positional, not an option cluster.
+			if prog == "faketime" && isFaketimeRelativeTimestamp(tok) {
 				break
 			}
 
