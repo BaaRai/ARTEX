@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -245,5 +246,174 @@ func TestImportArchiveReplacesDamagedBlob(t *testing.T) {
 				t.Errorf("local file kept = %v, want %v", kept, local == payload)
 			}
 		})
+	}
+}
+
+// A message that refers to a blob the archive does not list would leave a
+// transcript that nobody can read. The import refuses the whole archive before it
+// writes anything, and a complete archive can still be imported afterwards.
+func TestImportArchiveRefusesUnlistedStreamBlob(t *testing.T) {
+	src, _ := openTraffic(t)
+	// The exchange with the broken message is the last one, so an import that
+	// checks too late has already written the first one and its blob.
+	hosts := []string{"first.example.com", "last.example.com"}
+	first, last := strings.Repeat("F", maxStreamInline+1), strings.Repeat("L", maxStreamInline+1)
+	for i, payload := range []string{first, last} {
+		src.record(newFlow(hosts[i], "GET", "/events", nil, nil, withRespType("text/event-stream")))
+		var id string
+		if err := src.DB().QueryRow(`SELECT id FROM exchanges WHERE host=?`, hosts[i]).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := src.DB().Exec(`UPDATE exchanges SET ts=? WHERE id=?`, i+1, id); err != nil {
+			t.Fatal(err)
+		}
+		src.persistStream(&streamState{id: id}, []streamRow{
+			{ts: 1, direction: "s2c", size: 5, payload: []byte("hello"), ctype: "text/plain"},
+			{ts: 2, direction: "s2c", size: len(payload), payload: []byte(payload), ctype: "text/plain"},
+		})
+	}
+	good := filepath.Join(t.TempDir(), "traffic")
+	if n, err := src.ExportHosts(hosts, good); err != nil || n != 2 {
+		t.Fatalf("ExportHosts = %d, %v", n, err)
+	}
+	firstHash, lastHash := archiveTestHash([]byte(first)), archiveTestHash([]byte(last))
+
+	refer := func(hash string) func(*ArchiveSnapshot) {
+		return func(s *ArchiveSnapshot) { s.Exchanges[1].StreamMessages[1].PayloadBlob = hash }
+	}
+	unlist := func(s *ArchiveSnapshot) { s.Blobs = []string{firstHash} }
+	for _, tc := range []struct {
+		name   string
+		breaks func(*ArchiveSnapshot)
+		local  func(*testing.T, *Traffic)
+		want   string // "" means the error about the unlisted blob
+	}{
+		{name: "blob missing from the list", breaks: unlist},
+		{name: "empty list", breaks: func(s *ArchiveSnapshot) { s.Blobs = nil }},
+		{name: "unknown hash", breaks: refer(archiveTestHash([]byte("other")))},
+		{name: "short hash", breaks: refer(lastHash[:10])},
+		{name: "upper case hash", breaks: refer(strings.ToUpper(lastHash))},
+		{name: "path", breaks: refer("../../" + lastHash)},
+		{name: "listed path", want: "invalid archived traffic blob", breaks: func(s *ArchiveSnapshot) {
+			refer("../../x")(s)
+			s.Blobs = append(s.Blobs, "../../x")
+		}},
+		{name: "blob only in the local store", breaks: unlist, local: func(t *testing.T, tr *Traffic) {
+			if stored := tr.spillAt([]byte(last), "text/plain", maxStreamInline); stored.hash != lastHash {
+				t.Fatalf("local blob = %q, want %q", stored.hash, lastHash)
+			}
+		}},
+		{name: "exchange already in the local store", breaks: unlist, local: func(t *testing.T, tr *Traffic) {
+			dir := filepath.Join(t.TempDir(), "traffic")
+			if _, err := src.ExportHosts(hosts[1:], dir); err != nil {
+				t.Fatal(err)
+			}
+			if n, err := tr.ImportArchive(dir); err != nil || n != 1 {
+				t.Fatalf("ImportArchive = %d, %v", n, err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr, store := openTraffic(t)
+			tr.spillAt([]byte(strings.Repeat("U", maxStreamInline+1)), "text/plain", maxStreamInline)
+			if tc.local != nil {
+				tc.local(t, tr)
+			}
+			state := func() []string {
+				t.Helper()
+				files, err := filepath.Glob(filepath.Join(store, "_blobs", "sha256", "*", "*"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, table := range []string{"exchanges", "exchange_bodies", "stream_messages", "blob_refs"} {
+					var n int
+					if err := tr.DB().QueryRow(`SELECT count(*) FROM ` + table).Scan(&n); err != nil {
+						t.Fatal(err)
+					}
+					files = append(files, fmt.Sprint(table, " ", n))
+				}
+				return files
+			}
+			before := state()
+
+			broken := filepath.Join(t.TempDir(), "traffic")
+			if err := os.CopyFS(broken, os.DirFS(good)); err != nil {
+				t.Fatal(err)
+			}
+			_, snapshot := readTrafficArchive(t, broken)
+			tc.breaks(&snapshot)
+			if err := os.WriteFile(filepath.Join(broken, "traffic.json"), []byte(mustJSON(t, snapshot)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			want := tc.want
+			if want == "" {
+				want = "which the archive does not list"
+			}
+			if n, err := tr.ImportArchive(broken); n != 0 || err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("importing the broken archive = %d, %v, want 0 and an error with %q", n, err, want)
+			}
+			if after := state(); !reflect.DeepEqual(after, before) {
+				t.Errorf("store after the refused import:\n%q\nwant:\n%q", after, before)
+			}
+
+			if _, err := tr.ImportArchive(good); err != nil {
+				t.Fatalf("importing the complete archive: %v", err)
+			}
+			for i, payload := range []string{first, last} {
+				_, s2c, ok, err := tr.StreamTranscript(context.Background(), snapshot.Exchanges[i].ID)
+				if err != nil || !ok || !strings.Contains(string(s2c), payload) {
+					t.Errorf("transcript of %s: %d bytes, found=%v, %v", hosts[i], len(s2c), ok, err)
+				}
+			}
+		})
+	}
+}
+
+// Every blob that an exported message refers to is in the blob list, so the
+// import never refuses an archive that ExportHosts wrote.
+func TestExportedStreamBlobsAreAlwaysListed(t *testing.T) {
+	const host = "stream.example.com"
+	tr, _ := openTraffic(t)
+	body := strings.Repeat("S", maxInlineBody+1)
+	tr.record(newFlow(host, "GET", "/events", nil, []byte(body), withRespType("text/event-stream")))
+	id := onlyExchangeID(t, tr)
+	twice, lost := strings.Repeat("T", maxStreamInline+1), strings.Repeat("L", maxStreamInline+1)
+	var rows []streamRow
+	for i, payload := range []string{
+		"inline",
+		strings.Repeat("C", maxStreamPayload+1), // cut at the recording limit
+		twice, twice,
+		body, // one blob for the message and the response body
+		lost, lost,
+	} {
+		rows = append(rows, streamRow{ts: int64(i + 1), direction: "s2c", size: len(payload), payload: []byte(payload), ctype: "text/plain"})
+	}
+	tr.persistStream(&streamState{id: id}, rows)
+	path, err := tr.blobPath(archiveTestHash([]byte(lost)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+
+	dir := filepath.Join(t.TempDir(), "traffic")
+	if n, err := tr.ExportHosts([]string{host}, dir); err != nil || n != 1 {
+		t.Fatalf("ExportHosts = %d, %v", n, err)
+	}
+	_, snapshot := readTrafficArchive(t, dir)
+	var refers []bool
+	for _, m := range snapshot.Exchanges[0].StreamMessages {
+		refers = append(refers, m.PayloadBlob != "")
+	}
+	if want := []bool{false, true, true, true, true, false, false}; !reflect.DeepEqual(refers, want) || len(snapshot.Blobs) != 3 {
+		t.Fatalf("messages with a blob = %v and %d blobs, want %v and 3", refers, len(snapshot.Blobs), want)
+	}
+	restored, _ := openTraffic(t)
+	if n, err := restored.ImportArchive(dir); err != nil || n != 1 {
+		t.Fatalf("ImportArchive = %d, %v", n, err)
+	}
+	if _, s2c, ok, err := restored.StreamTranscript(context.Background(), id); err != nil || !ok || len(s2c) == 0 {
+		t.Fatalf("transcript after the import: %d bytes, found=%v, %v", len(s2c), ok, err)
 	}
 }

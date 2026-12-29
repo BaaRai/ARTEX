@@ -334,6 +334,9 @@ func (t *Traffic) ImportArchive(dir string) (int64, error) {
 	if snapshot.Version < archiveVersionV1 || snapshot.Version > archiveVersionV3 {
 		return 0, fmt.Errorf("unsupported traffic archive version %d", snapshot.Version)
 	}
+	if err := checkArchivedStreamBlobs(snapshot); err != nil {
+		return 0, err
+	}
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
 	createdBlobs := make(map[string]struct{})
@@ -448,6 +451,28 @@ VALUES(?,?,?,?,?,?,?)`, item.ID, item.ReqHead, reqB.inline, nullIfEmpty(reqB.has
 	}
 	committed = true
 	return imported, nil
+}
+
+// checkArchivedStreamBlobs refuses an archive with a message whose blob is not in
+// its blob list. The import checks only the listed blobs, and one missing payload
+// makes the whole transcript unreadable. A copy in the local store does not count,
+// because the archive has to be complete on its own.
+func checkArchivedStreamBlobs(snapshot ArchiveSnapshot) error {
+	listed := make(map[string]struct{}, len(snapshot.Blobs))
+	for _, hash := range snapshot.Blobs {
+		listed[hash] = struct{}{}
+	}
+	for _, item := range snapshot.Exchanges {
+		for _, m := range item.StreamMessages {
+			if m.PayloadBlob == "" {
+				continue
+			}
+			if _, ok := listed[m.PayloadBlob]; !ok {
+				return fmt.Errorf("stream message %d of archived exchange %q refers to blob %q, which the archive does not list", m.Seq, item.ID, m.PayloadBlob)
+			}
+		}
+	}
+	return nil
 }
 
 func archiveBodyHeaders(item ArchiveExchange) (http.Header, http.Header) {

@@ -277,7 +277,8 @@ Task archives export captured traffic into `traffic/traffic.json` using **format
   base64, because they need not be UTF-8. The blob of a large payload is listed in `blobs` and its
   preview stays in the message. A message whose blob is missing or damaged is exported with
   `truncated: true` and the preview only, a binary one without payload. Builds that only know
-  version 2 refuse such an archive instead of dropping the messages.
+  version 2 refuse such an archive instead of dropping the messages. `ImportArchive` refuses an
+  archive with a message that refers to a blob missing from `blobs`, before it writes anything.
 - `ImportArchive` accepts versions 1 to 3 and refuses any other version. Version 1 entries import
   as unrewritten with no rule IDs. Version 2 entries marked `rewritten: true` reconstruct minimal
   applied rows in `exchange_rewrites` (`phase = 'archived'`, `outcome = 'applied'`,
