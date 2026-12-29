@@ -136,3 +136,13 @@ Single-run results are noisy (the fork of VulnHunter measured a 14x spread in
 findings across runs of the same commit); replicate before believing a delta.
 The judge is an LLM and can misjudge; every verdict carries a reason and the
 full findings JSON is saved next to the report for hand audit.
+
+## External nightly evaluation reports
+
+An external prototype tracked in [#1301](https://github.com/BaaRai/ARTEX/issues/1301) builds upstream `main` nightly and publishes public-safe evaluation summaries and history:
+
+- [Nightly report dashboard](https://renaesop.github.io/free-ds-gw/) — scheduled nightly runs
+- [All runs / validation history](https://renaesop.github.io/free-ds-gw/all-runs.html) — manual, validation and rerun records
+- [Prototype repository](https://github.com/renaesop/free-ds-gw) · [Nightly methodology and stack](https://github.com/renaesop/free-ds-gw/blob/main/nightly/README.md)
+
+The prototype currently evaluates a 19-challenge Juice Shop truth-delta suite and keeps its GitHub Actions workflow in the prototype repository while upstream placement is discussed. It is not part of ARTEX's benchmark harness or CI, and its scores are not directly comparable with the L3 corpus results in this document. See [#1301](https://github.com/BaaRai/ARTEX/issues/1301) for the proposal and status.
