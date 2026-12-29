@@ -98,6 +98,13 @@ func (rs *RunnerServer) handleEgressUpstream(w http.ResponseWriter, r *http.Requ
 		err = setter.SetEgressUpstreamProxy(r.Context(), req.Proxy)
 	}
 	if err != nil {
+		// The value is already active for new proxies; only the removal of an
+		// old task proxy failed, which a retry can finish.
+		if errors.Is(err, errEgressRemovalPending) {
+			log.Printf("[runner] egress upstream updated, but an old task proxy could not be removed")
+			writeRunnerErr(w, http.StatusServiceUnavailable, "the egress upstream proxy was saved, but an old task proxy could not be removed")
+			return
+		}
 		log.Printf("[runner] egress upstream proxy was not applied")
 		writeRunnerErr(w, http.StatusBadRequest, "the egress upstream proxy was not applied")
 		return

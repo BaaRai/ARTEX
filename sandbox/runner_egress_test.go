@@ -181,3 +181,47 @@ func TestEgressUpstreamRefusedWhenBackendCannotChangeIt(t *testing.T) {
 		t.Fatalf("status %d, want 409: %s", rec.Code, rec.Body.String())
 	}
 }
+
+// A proxy that could not be removed is not a validation failure: the new
+// upstream is already active for new proxies, so the runner answers 503 with
+// a message that separates the saved value from the pending removal.
+func TestEgressUpstreamRemovalFailureIsNotABadRequest(t *testing.T) {
+	f := &fakeDocker{deleteCode: map[string]int{"artex-egress-t1": http.StatusInternalServerError}}
+	b := newFakeDockerBackend(t, f)
+	seedTask(b, "t1", "worker-1", "proxy-1", "artex-task-t1")
+	rs, err := NewRunnerServer("tok-egress", "test", b)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodPut, "/v1/egress-upstream-proxy",
+		strings.NewReader(`{"proxy":"socks5://proxy.example:1080"}`))
+	req.Header.Set("Authorization", "Bearer tok-egress")
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	rs.Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status %d, want 503: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "was saved") {
+		t.Fatalf("the message does not say the value was saved: %s", rec.Body.String())
+	}
+	if !b.EgressUpstreamProxyConfigured() {
+		t.Fatal("the upstream was not applied for new proxies")
+	}
+	if !b.egressRemovalPending {
+		t.Fatal("the pending removal was not recorded")
+	}
+
+	// A validation failure is still a 400.
+	req = httptest.NewRequest(http.MethodPut, "/v1/egress-upstream-proxy",
+		strings.NewReader(`{"proxy":"http://127.0.0.1:8080"}`))
+	req.Header.Set("Authorization", "Bearer tok-egress")
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	rs.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("validation status %d, want 400: %s", rec.Code, rec.Body.String())
+	}
+}

@@ -868,6 +868,11 @@ func upstreamFingerprint(raw string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// errEgressRemovalPending reports that the new egress upstream is active but
+// an old task proxy could not be removed yet. The call did apply the value, so
+// it is not a validation failure.
+var errEgressRemovalPending = errors.New("the egress upstream proxy was applied, but an old task proxy could not be removed")
+
 // SetEgressUpstreamProxy replaces the upstream of task egress. An empty value
 // makes new proxies dial targets directly. Existing task proxies are removed
 // so the next command recreates them; a proxy that cannot be removed fails
@@ -903,7 +908,7 @@ func (b *DockerBackend) SetEgressUpstreamProxy(ctx context.Context, raw string) 
 		// that another task rebuilt for this upstream.
 		if tc.proxyID != "" && (tc.proxyUpstreamUnknown || tc.proxyUpstream != want) {
 			if err := b.removeContainer(ctx, ProxyName(tc.taskID)); err != nil {
-				kept = errors.Join(kept, errors.New("a task egress proxy could not be replaced"))
+				kept = errors.Join(kept, errEgressRemovalPending)
 			} else {
 				tc.retireProxyAddr()
 				tc.proxyID = ""
