@@ -53,7 +53,7 @@ import { t } from "@/i18n";
 import { ApiError, api } from "@/lib/api";
 import { OPENED_RECORD, POLL, refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
-import { useFreshRead } from "@/lib/query/use-fresh-read";
+import { useFreshRead, useReadState } from "@/lib/query/use-fresh-read";
 import type { InterceptPendingSummary, LLMProfile, Stats, Task } from "@/lib/types";
 
 import { ScopeApprovalBanner } from "./_components/scope-approval-banner";
@@ -289,9 +289,12 @@ function TaskLLMControl({
 }
 
 function TaskDetailInner() {
+  const id = useSearchParams().get("id") ?? "";
+  return <TaskDetail key={id} id={id} />;
+}
+
+function TaskDetail({ id }: { id: string }) {
   const router = useRouter();
-  const searchParams = useSearchParams();
-  const id = searchParams.get("id") ?? "";
   const [tab, setTab] = useQueryState(
     "tab",
     "sessions",
@@ -315,7 +318,8 @@ function TaskDetailInner() {
   const statsQuery = useQuery({ queryKey: queryKeys.stats(id), queryFn: () => api.stats(id), ...poll });
   const loaded = !taskQuery.isPending;
   const taskMissing = taskQuery.error instanceof ApiError && taskQuery.error.status === 404;
-  const stats = statsQuery.isError ? undefined : statsQuery.data;
+  const statsSeen = useReadState(queryKeys.stats(id), { silent: true }).seen;
+  const stats = statsQuery.isError || !statsSeen ? undefined : statsQuery.data;
   const task = taskQuery.data && !taskMissing ? withActiveTask(taskQuery.data, stats) : null;
   const paused = task ? task.status === "paused" || !!task.paused : false;
 
@@ -499,7 +503,7 @@ function TaskDetailInner() {
                   size="sm"
                   variant="outline"
                   onClick={() => resumePlanning.mutate(id)}
-                  disabled={resumingPlanning}
+                  disabled={resumingPlanning || !taskFresh}
                 >
                   {resumingPlanning ? <Spinner data-icon="inline-start" /> : <PlayIcon data-icon="inline-start" />}
                   {t("Resume planning")}

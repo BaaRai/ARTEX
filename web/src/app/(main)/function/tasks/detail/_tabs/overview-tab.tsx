@@ -167,6 +167,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   const stats = useQuery({ queryKey: queryKeys.stats(taskId), queryFn: () => api.stats(taskId), ...poll }).data ?? null;
   const intents =
     useQuery({ queryKey: queryKeys.intents(taskId), queryFn: () => api.intents(taskId), ...poll }).data ?? NO_INTENTS;
+  const intentsSeen = useReadState(queryKeys.intents(taskId), { silent: true }).seen;
   const findings =
     useQuery({ queryKey: queryKeys.findings(taskId), queryFn: () => api.findings(taskId), ...poll }).data ??
     NO_FINDINGS;
@@ -188,13 +189,20 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   const coverage =
     useQuery({ queryKey: queryKeys.taskCoverage(taskId), queryFn: () => api.taskCoverage(taskId), ...poll }).data ??
     null;
+  const coverageSeen = useReadState(queryKeys.taskCoverage(taskId), { silent: true }).seen;
+  const fallbackEnabled = coverage != null && !coverage.frontier && taskQuery.data?.task_mode === "coverage";
   const fallbackFrontier = useQuery({
     queryKey: queryKeys.taskCoverageFrontier(taskId),
     queryFn: () => api.taskCoverageFrontier(taskId),
-    enabled: coverage != null && !coverage.frontier && taskQuery.data?.task_mode === "coverage",
+    enabled: fallbackEnabled,
     ...poll,
   }).data;
+  const fallbackSeen = useReadState(queryKeys.taskCoverageFrontier(taskId), {
+    enabled: fallbackEnabled,
+    silent: true,
+  }).seen;
   const frontier = coverage?.frontier ?? fallbackFrontier ?? null;
+  const frontierSeen = coverage?.frontier ? coverageSeen : fallbackSeen;
   const modelTokens =
     useQuery({
       queryKey: queryKeys.tokensByModel(taskId),
@@ -408,7 +416,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   const waiveBusy = waive.isPending;
   const waiveErr = waive.error?.message ?? "";
   const submitFrontierWaive = () => {
-    if (!waiveCell || !canSubmitWaiver(waiveReason)) return;
+    if (!waiveCell || !frontierSeen || !canSubmitWaiver(waiveReason)) return;
     waive.mutate({ task: taskId, cell: waiveCell, reason: waiveReason.trim() });
   };
   const openFrontierWaive = (cell: FrontierCell) => {
@@ -866,7 +874,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                             size="sm"
                             variant="outline"
                             className="h-6 px-2 text-xs"
-                            disabled={waiveBusy}
+                            disabled={waiveBusy || !frontierSeen}
                             onClick={() => openFrontierWaive(cell)}
                           >
                             {t("Waive")}
@@ -1272,7 +1280,12 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                 {t("({count} in total, re-runnable)", { count: blocked.length })}
               </span>
             </CardTitle>
-            <Button size="sm" variant="outline" disabled={rerunning.has("__all__")} onClick={() => void rerunAll()}>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={rerunning.has("__all__") || !intentsSeen}
+              onClick={() => void rerunAll()}
+            >
               <RefreshCwIcon className={`size-3.5 ${rerunning.has("__all__") ? "animate-spin" : ""}`} />
               {t("Re-run all")}
             </Button>
@@ -1286,7 +1299,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                   size="sm"
                   variant="ghost"
                   className="h-7 shrink-0 px-2 text-xs"
-                  disabled={rerunning.has(i.id)}
+                  disabled={rerunning.has(i.id) || !intentsSeen}
                   onClick={() => void rerunOne(i.id)}
                 >
                   <RefreshCwIcon className={`size-3 ${rerunning.has(i.id) ? "animate-spin" : ""}`} />
