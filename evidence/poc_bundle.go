@@ -1513,16 +1513,16 @@ def main():
                 active_sock = conn.sock
                 if active_sock is not None:
                     active_sock.settimeout(rem)
-                timed_out = [False]
-                def _abort_on_deadline():
-                    timed_out[0] = True
-                    if active_sock is not None:
+                step_timed_out = [False]
+                def _abort_on_deadline(sock=active_sock, flag=step_timed_out):
+                    flag[0] = True
+                    if sock is not None:
                         try:
-                            active_sock.shutdown(socket.SHUT_RDWR)
+                            sock.shutdown(socket.SHUT_RDWR)
                         except OSError:
                             pass
                         try:
-                            active_sock.close()
+                            sock.close()
                         except OSError:
                             pass
                 watchdog = threading.Timer(max(0.0, rem), _abort_on_deadline)
@@ -1531,10 +1531,10 @@ def main():
                 try:
                     resp = conn.getresponse()
                     raw = read_response_bounded(conn, resp, deadline)
-                    if timed_out[0] or time.monotonic() > deadline:
+                    if step_timed_out[0] or time.monotonic() > deadline:
                         raise RequestDeadlineExceeded("request_timeout")
                 except Exception:
-                    if timed_out[0]:
+                    if step_timed_out[0]:
                         raise RequestDeadlineExceeded("request_timeout")
                     raise
                 finally:
@@ -2509,7 +2509,11 @@ func sanitizeRequestBodyBytes(raw []byte, rawContentType, contentType string, st
 	// JSON request body: preserve duplicate keys / NDJSON if secret-free,
 	// parameterize string, numeric, and boolean secrets, and fail closed on any
 	// uninspectable/malformed JSON so escaped sensitive keys can never bypass sanitization.
-	if strings.Contains(contentType, "json") || looksLikeJSONBody(trimmed) {
+	// Only apply JSON shape heuristics for empty or generic media types so declared
+	// non-JSON types (such as application/graphql) stay replayable as text.
+	isDeclaredJSON := strings.Contains(contentType, "json")
+	isGenericCT := contentType == "" || contentType == "text/plain" || contentType == "application/octet-stream"
+	if isDeclaredJSON || (isGenericCT && looksLikeJSONBody(trimmed)) {
 		hasDupOrTrailing, hasSensitiveToken, validJSON := inspectJSONStructure(body)
 		if !validJSON {
 			return sanitizedBodyResult{withheldReason: "json_parse_failed"}
@@ -3063,15 +3067,16 @@ func inspectJSONStructure(body string) (hasDupOrTrailing, hasSensitive, valid bo
 		return false, hasSensitive, false
 	}
 	// Inspect any trailing JSON values (e.g. NDJSON) so secrets in trailing
-	// documents are also detected cleanly.
+	// documents are also detected cleanly; fail closed if any trailing value
+	// fails to parse so unread trailing bytes cannot bypass sanitization.
 	for dec.More() {
 		hasDupOrTrailing = true
 		if err := walk(1, ""); err != nil {
-			break
+			return true, hasSensitive, false
 		}
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		hasDupOrTrailing = true
+		return true, hasSensitive, false
 	}
 	return hasDupOrTrailing, hasSensitive, true
 }

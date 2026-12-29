@@ -41,6 +41,8 @@ const (
 
 type verifyReplayStepMetaKey struct{}
 
+type verifyReplayDialMarkerKey struct{}
+
 type verifyReplayStepMeta struct {
 	host      string
 	scheme    string
@@ -775,12 +777,16 @@ func executeVerifyReplay(
 	}
 
 	stepTimeout := time.Duration(req.TimeoutSeconds) * time.Second
-	var currentStepDialed atomic.Bool
-	var emittedTrafficSteps atomic.Int32
+	stepDialedFlags := make([]*atomic.Bool, len(bundle.Steps))
+	for i := range stepDialedFlags {
+		stepDialedFlags[i] = &atomic.Bool{}
+	}
 	trackedDial := func(dctx context.Context, network, addr string) (net.Conn, error) {
 		conn, derr := dialer(dctx, network, addr)
-		if derr == nil && currentStepDialed.CompareAndSwap(false, true) {
-			emittedTrafficSteps.Add(1)
+		if derr == nil {
+			if marker, ok := dctx.Value(verifyReplayDialMarkerKey{}).(*atomic.Bool); ok && marker != nil {
+				marker.Store(true)
+			}
 		}
 		return conn, derr
 	}
@@ -813,7 +819,6 @@ func executeVerifyReplay(
 	results := make([]evidence.StepEvalResult, 0, len(bundle.Steps))
 
 	for i, step := range bundle.Steps {
-		currentStepDialed.Store(false)
 		stepStart := time.Now()
 		var bodyReader io.Reader
 		if len(resolvedBodies[i]) > 0 {
@@ -826,6 +831,7 @@ func executeVerifyReplay(
 			scheme:    step.Scheme,
 			targetURL: resolvedURLs[i],
 		})
+		stepCtx = context.WithValue(stepCtx, verifyReplayDialMarkerKey{}, stepDialedFlags[i])
 		httpReq, err := http.NewRequestWithContext(stepCtx, step.Method, resolvedURLs[i], bodyReader)
 		if err != nil {
 			cancel()
@@ -864,7 +870,12 @@ func executeVerifyReplay(
 					LatencyMS: time.Since(stepStart).Milliseconds(),
 					Error:     "blocked by task egress policy or block rule",
 				}))
-				emitted := emittedTrafficSteps.Load()
+				var emitted int
+				for j := range i {
+					if stepDialedFlags[j].Load() {
+						emitted++
+					}
+				}
 				summary := fmt.Sprintf("step %d blocked by task egress policy or block rule after %d earlier failed attempt(s) (no traffic sent)", step.Index, i)
 				if emitted > 0 {
 					summary = fmt.Sprintf("step %d blocked by task egress policy or block rule after %d earlier step(s) already sent traffic", step.Index, emitted)

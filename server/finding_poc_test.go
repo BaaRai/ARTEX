@@ -961,4 +961,46 @@ func TestR2Minors37_38_39BlockRuleExactURLPartialTrafficAndMultiIdentityOverride
 	if resp44.PartialTrafficSent || resp44.Verdict != evidence.PoCVerdictInconclusive || len(resp44.Steps) != 2 || !strings.Contains(resp44.Summary, "no traffic sent") {
 		t.Fatalf("#44 expected PartialTrafficSent=false when step 0 never dialed: %+v", resp44)
 	}
+
+	// #48: Per-step dial markers in context prevent an overlapping late dial callback
+	// from step 0 from colliding with step 1's dial marker when step 2 is blocked.
+	step1Entered := make(chan struct{})
+	step0Returning := make(chan struct{})
+	var stepIdx atomic.Int32
+	overlapDial := func(dctx context.Context, network, addr string) (net.Conn, error) {
+		n := stepIdx.Add(1)
+		switch n {
+		case 1:
+			// Hold step 0's dial until step 0 times out and step 1 enters dial concurrently.
+			<-step1Entered
+			c1, c2 := net.Pipe()
+			_ = c2.Close()
+			close(step0Returning)
+			return c1, nil
+		case 2:
+			close(step1Entered)
+			<-step0Returning
+			time.Sleep(20 * time.Millisecond)
+			return directDial(dctx, network, addr)
+		default:
+			return nil, errVerifyReplayBlocked
+		}
+	}
+	threeStep := &evidence.PoCBundle{
+		Schema:       evidence.PoCBundleSchema,
+		FindingID:    748,
+		Completeness: evidence.PoCCompletenessExecutable,
+		Steps: []evidence.PoCStep{
+			{Index: 0, Role: "baseline", Method: "GET", Scheme: "http", Host: "127.0.0.1", Port: port, Path: "/s0", RawTarget: ts.URL + "/s0", Expected: evidence.PoCAssertion{StatusCode: 200}},
+			{Index: 1, Role: "proof", Method: "GET", Scheme: "http", Host: "127.0.0.1", Port: port, Path: "/s1", RawTarget: ts.URL + "/s1", Expected: evidence.PoCAssertion{StatusCode: 200}},
+			{Index: 2, Role: "proof", Method: "GET", Scheme: "http", Host: "127.0.0.1", Port: port, Path: "/s2", RawTarget: ts.URL + "/s2", Expected: evidence.PoCAssertion{StatusCode: 200}},
+		},
+	}
+	resp48, code48, msg48 := executeVerifyReplay(t.Context(), threeStep, verifyReplayRequest{TimeoutSeconds: 1}, overlapDial, nil)
+	if code48 != 0 || resp48 == nil {
+		t.Fatalf("#48 expected preserved response, got code=%d msg=%q", code48, msg48)
+	}
+	if !resp48.PartialTrafficSent || !strings.Contains(resp48.Summary, "after 2 earlier step(s) already sent traffic") {
+		t.Fatalf("#48 expected 2 earlier emitted steps counted independently, got: %+v", resp48)
+	}
 }

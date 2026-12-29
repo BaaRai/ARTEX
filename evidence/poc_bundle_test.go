@@ -1804,3 +1804,60 @@ func TestR3Major41AndMinors40_42_43(t *testing.T) {
 		}
 	}
 }
+
+// Regression tests for CodeRabbit R4 Major #47 and Minors #45, #46.
+func TestR4Major47AndMinors45_46(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	store := New(nil, nil, dir)
+
+	// #47: Trailing malformed JSON document after valid '{}' must fail closed (json_parse_failed)
+	// and never leak escaped sensitive key/value.
+	trailingMalformed := []byte(`{} {"broken": invalid, "pass\u0077ord":"probe-password"}`)
+	b47 := makePoCBinding(t, dir, 747, 1, "proof", "POST", "https://r4.example.test/trail",
+		"POST /trail HTTP/1.1\r\nHost: r4.example.test\r\nContent-Type: application/json\r\n\r\n",
+		"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n",
+		200, "text/plain", trailingMalformed, []byte("ok marker"))
+	bun47, err := BuildPoCBundle(&db.DBFinding{ID: 747, Name: "R4 #47", Severity: "high", TrafficBindings: []db.FindingTrafficBinding{b47}}, store, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw47, _ := MarshalPoCBundleJSON(bun47)
+	if !bun47.Steps[0].NonReplayable || !slices.Contains(bun47.Steps[0].NonReplayableReasons, "json_parse_failed") || strings.Contains(string(raw47), "probe-password") {
+		t.Fatalf("#47 trailing malformed JSON leaked or not withheld: step=%+v", bun47.Steps[0])
+	}
+
+	// #47b: Fully valid secret-free NDJSON remains replayable verbatim!
+	validNDJSON := []byte("{\"a\":1}\n{\"b\":2}")
+	b47Clean := makePoCBinding(t, dir, 748, 1, "proof", "POST", "https://r4.example.test/ndjson",
+		"POST /ndjson HTTP/1.1\r\nHost: r4.example.test\r\nContent-Type: application/json\r\n\r\n",
+		"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n",
+		200, "text/plain", validNDJSON, []byte("ok marker"))
+	bun47Clean, err := BuildPoCBundle(&db.DBFinding{ID: 748, Name: "R4 #47b", Severity: "low", TrafficBindings: []db.FindingTrafficBinding{b47Clean}}, store, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bun47Clean.Steps[0].NonReplayable || bun47Clean.Steps[0].BodyText != string(validNDJSON) {
+		t.Fatalf("#47b valid secret-free NDJSON was altered or withheld: %+v", bun47Clean.Steps[0])
+	}
+
+	// #46: Declared application/graphql request body stays replayable as text.
+	gqlBody := []byte(`{ user(id: "1") { id name } }`)
+	b46 := makePoCBinding(t, dir, 746, 1, "proof", "POST", "https://r4.example.test/graphql",
+		"POST /graphql HTTP/1.1\r\nHost: r4.example.test\r\nContent-Type: application/graphql\r\n\r\n",
+		"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n",
+		200, "application/json", gqlBody, []byte(`{"data":{"user":{"id":"1","name":"alice"}}}`))
+	bun46, err := BuildPoCBundle(&db.DBFinding{ID: 746, Name: "R4 #46", Severity: "high", TrafficBindings: []db.FindingTrafficBinding{b46}}, store, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bun46.Steps[0].NonReplayable || bun46.Steps[0].BodyText != string(gqlBody) || bun46.Steps[0].BodyEncoding != "text" {
+		t.Fatalf("#46 GraphQL request body was incorrectly withheld or modified: %+v", bun46.Steps[0])
+	}
+
+	// #45: Watchdog callback in repro.py binds per-step sock & flag via default args.
+	py := RenderReproPython(bun46)
+	if !strings.Contains(py, "def _abort_on_deadline(sock=active_sock, flag=step_timed_out):") {
+		t.Fatal("#45 repro.py watchdog callback must bind per-step sock and flag defaults")
+	}
+}
