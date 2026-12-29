@@ -23,6 +23,7 @@ function createHarness({
   rejectExtraHeaders = false,
   attachFailCount = 0,
   onAttach = null,
+  onSendCommand = null,
   onGetAllCookieStores = null,
   onFetch = null,
   timerWrap = null,
@@ -114,8 +115,13 @@ function createHarness({
       detach: async (target) => {
         detachCalls.push({ target });
       },
-      sendCommand: async (_t, method) =>
-        method === "Network.getResponseBody" ? { body: '{"cdp":true}', base64Encoded: false } : {},
+      sendCommand: async (target, method, params) => {
+        if (onSendCommand) {
+          const custom = await onSendCommand(target, method, params);
+          if (custom !== undefined) return custom;
+        }
+        return method === "Network.getResponseBody" ? { body: '{"cdp":true}', base64Encoded: false } : {};
+      },
       onEvent: { addListener: (fn) => (listeners.debuggerEvent = fn) },
       onDetach: { addListener: (fn) => (listeners.debuggerDetach = fn) },
     },
@@ -2861,5 +2867,526 @@ test("top-level tab navigation and service-worker restoration refresh partition 
   assert.equal(legacyState.capturing, true);
   assert.equal(legacyState.jars.normal.partitionHost, "a.example");
   await vmLegacy.send({ type: "stop" });
+});
+
+test("active flush and failed-stop retry stay pinned to the capture session's destination when serverUrl changes mid-capture", async () => {
+  let failServerA = true;
+  const serverAAttempts = [];
+  const serverBAttempts = [];
+
+  const h = createHarness({
+    serverUrl: "https://artex-a.example",
+    token: "token-a",
+    tabs: [{ id: 10, url: "https://app.example.com/", incognito: false }],
+    cookies: [{ name: "sid", value: "s1", domain: "app.example.com", path: "/", hostOnly: true, storeId: "0" }],
+    onFetch: async (url, init, defaultFetch) => {
+      if (url === "https://artex-a.example/api/traffic/ingest") {
+        serverAAttempts.push({ url, auth: init.headers?.Authorization, body: JSON.parse(init.body) });
+        if (failServerA) {
+          return { ok: false, status: 503, text: async () => "server A down", json: async () => ({}) };
+        }
+      }
+      if (url === "https://artex-b.example/api/traffic/ingest") {
+        serverBAttempts.push({ url, auth: init.headers?.Authorization, body: JSON.parse(init.body) });
+      }
+      return defaultFetch(url, init);
+    },
+  });
+
+  // Start capture on Server A and queue one exchange.
+  assert.equal((await h.send({ type: "start", label: "pin_dest" })).ok, true);
+  emitCdpSimple(h.cdpEvent, 10, "a-1", "GET", "https://app.example.com/api/one");
+  await new Promise((r) => setTimeout(r, 20));
+
+  // Switch configured destination to valid Server B mid-capture before pressing Stop.
+  h.store.serverUrl = "https://artex-b.example";
+  h.store.token = "token-b";
+
+  // Attempt 1 (Stop) MUST still target Server A with token-a (never jumping to Server B).
+  assert.equal((await h.send({ type: "stop" })).ok, true);
+  assert.equal(serverAAttempts.length, 1);
+  assert.equal(serverAAttempts[0].auth, "Bearer token-a");
+  assert.equal(serverBAttempts.length, 0, "active Stop flush must not jump to Server B");
+  assert.equal((await h.send({ type: "getState" })).queued, 1);
+
+  // Bring Server A back up and retry via flushNow: Attempt 2 ALSO targets Server A with token-a.
+  failServerA = false;
+  const flushed = await h.send({ type: "flushNow" });
+  assert.equal(flushed.queued, 0);
+  assert.equal(serverAAttempts.length, 2);
+  assert.equal(serverAAttempts[1].auth, "Bearer token-a");
+  assert.equal(serverBAttempts.length, 0, "retained retry must stay pinned to Server A");
+  assert.deepEqual(
+    h.ingestCalls.map((c) => `${c.url}|${c.headers.Authorization}`),
+    ["https://artex-a.example/api/traffic/ingest|Bearer token-a"]
+  );
+});
+
+test("retained work adopts a replacement token for the same destination without sending another server's token", async () => {
+  const attempts = [];
+  const h = createHarness({
+    serverUrl: "https://artex-a.example:443",
+    token: "expired-jwt-a",
+    tabs: [{ id: 10, url: "https://app.example.com/", incognito: false }],
+    cookies: [{ name: "sid", value: "s1", domain: "app.example.com", path: "/", hostOnly: true, storeId: "0" }],
+    onFetch: async (url, init, defaultFetch) => {
+      if (url.endsWith("/api/traffic/ingest")) {
+        attempts.push({ url, auth: init.headers?.Authorization });
+        if (init.headers?.Authorization !== "Bearer fresh-jwt-a") {
+          return { ok: false, status: 401, text: async () => "token expired", json: async () => ({}) };
+        }
+      }
+      return defaultFetch(url, init);
+    },
+  });
+
+  // Session 1 captures an exchange and Stop fails with HTTP 401 due to expired token.
+  assert.equal((await h.send({ type: "start", label: "rot_tok" })).ok, true);
+  emitCdpSimple(h.cdpEvent, 10, "r-1", "GET", "https://app.example.com/api/item1");
+  await new Promise((r) => setTimeout(r, 20));
+  await h.send({ type: "stop" });
+  assert.equal(attempts.length, 1);
+  assert.equal(attempts[0].auth, "Bearer expired-jwt-a");
+  assert.equal((await h.send({ type: "getState" })).queued, 1);
+
+  // 1. Different server B + token B saved -> retry MUST NOT send token B to Server A.
+  h.store.serverUrl = "https://artex-b.example";
+  h.store.token = "secret-jwt-b";
+  const stillFailed = await h.send({ type: "flushNow" });
+  assert.equal(stillFailed.queued, 1);
+  assert.equal(attempts.length, 2);
+  assert.equal(attempts[1].url, "https://artex-a.example:443/api/traffic/ingest");
+  assert.equal(attempts[1].auth, "Bearer expired-jwt-a");
+
+  // 2. Same canonical destination with empty token -> keeps using retained token (does not wipe it).
+  h.store.serverUrl = "https://ARTEX-A.example/";
+  h.store.token = "";
+  await h.send({ type: "flushNow" });
+  assert.equal(attempts.length, 3);
+  assert.equal(attempts[2].auth, "Bearer expired-jwt-a");
+
+  // 3. Same canonical destination (different casing/trailing slash/default port) with fresh token -> succeeds!
+  h.store.serverUrl = "https://ARTEX-A.example/";
+  h.store.token = "fresh-jwt-a";
+  const recovered = await h.send({ type: "flushNow" });
+  assert.equal(recovered.queued, 0);
+  assert.equal(recovered.lastError, "");
+  assert.equal(attempts.length, 4);
+  assert.equal(attempts[3].url, "https://artex-a.example:443/api/traffic/ingest");
+  assert.equal(attempts[3].auth, "Bearer fresh-jwt-a");
+
+  // 4. Same replacement-token recovery also unblocks start() after a 401 failed stop.
+  h.store.serverUrl = "https://artex-a.example:443";
+  h.store.token = "expired-jwt-a";
+  assert.equal((await h.send({ type: "start", label: "rot_tok2" })).ok, true);
+  emitCdpSimple(h.cdpEvent, 10, "r-2", "GET", "https://app.example.com/api/item2");
+  await new Promise((r) => setTimeout(r, 20));
+  await h.send({ type: "stop" });
+  assert.equal((await h.send({ type: "getState" })).queued, 1);
+
+  h.store.serverUrl = "https://artex-a.example/";
+  h.store.token = "fresh-jwt-a";
+  const restarted = await h.send({ type: "start", label: "rot_tok3" });
+  assert.equal(restarted.ok, true);
+  assert.equal(h.ingestCalls.length, 2);
+  assert.equal(h.ingestCalls[1].headers.Authorization, "Bearer fresh-jwt-a");
+  assert.deepEqual(h.ingestCalls[1].body.exchanges.map((e) => e.url), ["https://app.example.com/api/item2"]);
+  await h.send({ type: "stop" });
+});
+
+test("flushing retained work strips current config panel origin and ARTEX JWT before posting to previous destination", async () => {
+  const h = createHarness({
+    serverUrl: "https://panel-a.example.com",
+    token: "jwt-panel-a-secret",
+    allowedHosts: "*.example.com",
+    redactHeaders: false,
+    tabs: [{ id: 10, url: "https://app.example.com/", incognito: false }],
+    cookies: [{ name: "sid", value: "s1", domain: ".example.com", path: "/", hostOnly: false, storeId: "0" }],
+  });
+
+  // Start capture on Server A with wildcard *.example.com and redactHeaders: false.
+  assert.equal((await h.send({ type: "start", label: "panel_filter" })).ok, true);
+
+  // Mid-capture, switch popup config to Server B (also under *.example.com) + JWT B.
+  h.store.serverUrl = "https://panel-b.example.com";
+  h.store.token = "jwt-panel-b-secret";
+
+  // Capture: (1) request to Server B panel carrying JWT B, (2) target request carrying JWT B, (3) legitimate request.
+  emitCdpSimple(h.cdpEvent, 10, "b-panel", "GET", "https://panel-b.example.com/api/tasks", {
+    Authorization: "Bearer jwt-panel-b-secret",
+  });
+  emitCdpSimple(h.cdpEvent, 10, "b-jwt", "GET", "https://app.example.com/api/leak-b", {
+    Authorization: "Bearer jwt-panel-b-secret",
+  });
+  emitCdpSimple(h.cdpEvent, 10, "ok-req", "GET", "https://app.example.com/api/safe", {
+    Authorization: "Bearer target-app-token",
+  });
+  await new Promise((r) => setTimeout(r, 20));
+
+  // Debugger detaches while exchanges are queued; retainedIngest pins destination to Server A.
+  h.listeners.debuggerDetach({ tabId: 10 });
+  await new Promise((r) => setTimeout(r, 10));
+
+  // Flush retained work: must post ONLY to Server A and strip BOTH Server B panel traffic AND JWT B!
+  const flushed = await h.send({ type: "flushNow" });
+  assert.equal(flushed.queued, 0);
+  assert.equal(flushed.dropped, 2);
+  assert.equal(h.ingestCalls.length, 1);
+  assert.equal(h.ingestCalls[0].url, "https://panel-a.example.com/api/traffic/ingest");
+  assert.equal(h.ingestCalls[0].headers.Authorization, "Bearer jwt-panel-a-secret");
+  assert.deepEqual(
+    h.postedExchanges.map((e) => e.url),
+    ["https://app.example.com/api/safe"]
+  );
+  const postedDump = JSON.stringify(h.ingestCalls);
+  assert.equal(postedDump.includes("panel-b.example.com"), false, "Server B panel exchange must never be posted to A");
+  assert.equal(postedDump.includes("jwt-panel-b-secret"), false, "Server B JWT must never be posted to A");
+});
+
+test("debugger detach during an in-flight manual flush retains ingest context for retries and clears it once idle work drains", async () => {
+  // Part 1: In-flight manual flush fails after detach -> retainedIngest survives detach so retry targets A, not B.
+  let gateFetch = true;
+  let releaseFetch = null;
+  let failA = true;
+  const serverAAttempts = [];
+  const serverBAttempts = [];
+
+  const h = createHarness({
+    serverUrl: "https://artex-a.example",
+    token: "token-a",
+    tabs: [{ id: 10, url: "https://app.example.com/", incognito: false }],
+    cookies: [{ name: "sid", value: "s1", domain: "app.example.com", path: "/", hostOnly: true, storeId: "0" }],
+    onFetch: async (url, init, defaultFetch) => {
+      if (url === "https://artex-a.example/api/traffic/ingest") {
+        serverAAttempts.push({ auth: init.headers?.Authorization, body: JSON.parse(init.body) });
+        if (gateFetch) {
+          gateFetch = false;
+          await new Promise((resolve) => {
+            releaseFetch = resolve;
+          });
+        }
+        if (failA) {
+          return { ok: false, status: 503, text: async () => "transient failure", json: async () => ({}) };
+        }
+      }
+      if (url === "https://artex-b.example/api/traffic/ingest") {
+        serverBAttempts.push({ auth: init.headers?.Authorization, body: JSON.parse(init.body) });
+      }
+      return defaultFetch(url, init);
+    },
+  });
+
+  assert.equal((await h.send({ type: "start", label: "detach_inflight" })).ok, true);
+  emitCdpSimple(h.cdpEvent, 10, "inf-1", "GET", "https://app.example.com/api/inflight");
+  await new Promise((r) => setTimeout(r, 20));
+
+  // Kick off manual flushNow; queue is spliced to length 0 while flushInFlight is active!
+  const flushP = h.send({ type: "flushNow" });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(serverAAttempts.length, 1);
+  assert.equal(typeof releaseFetch, "function");
+
+  // Debugger detaches WHILE queue.length === 0, pending.size === 0, and flushInFlight !== null.
+  h.listeners.debuggerDetach({ tabId: 10 });
+  await new Promise((r) => setTimeout(r, 10));
+
+  // Switch configured destination to Server B before the in-flight flush settles with 503.
+  h.store.serverUrl = "https://artex-b.example";
+  h.store.token = "token-b";
+
+  releaseFetch();
+  const afterFail = await flushP;
+  assert.equal(afterFail.capturing, false);
+  assert.equal(afterFail.queued, 1, "failed in-flight flush must re-queue exchange");
+
+  // Retry via flushNow: retainedIngest survived detach during flushInFlight, so retry goes to A (not B)!
+  failA = false;
+  const afterRetry = await h.send({ type: "flushNow" });
+  assert.equal(afterRetry.queued, 0);
+  assert.equal(serverAAttempts.length, 2);
+  assert.equal(serverAAttempts[1].auth, "Bearer token-a");
+  assert.equal(serverBAttempts.length, 0, "retry after detach during flushInFlight must never leak to Server B");
+
+  // Part 2: In-flight manual flush SUCCEEDS after detach -> idle state drains and clears retainedIngest cleanly.
+  h.store.serverUrl = "https://artex-a.example";
+  h.store.token = "token-a";
+  gateFetch = true;
+  releaseFetch = null;
+  assert.equal((await h.send({ type: "start", label: "detach_inflight_ok" })).ok, true);
+  emitCdpSimple(h.cdpEvent, 10, "inf-2", "GET", "https://app.example.com/api/inflight-ok");
+  await new Promise((r) => setTimeout(r, 20));
+
+  const flushOkP = h.send({ type: "flushNow" });
+  await new Promise((r) => setTimeout(r, 15));
+  h.listeners.debuggerDetach({ tabId: 10 });
+  await new Promise((r) => setTimeout(r, 10));
+  h.store.serverUrl = "https://artex-b.example";
+  h.store.token = "token-b";
+  releaseFetch();
+  const afterOk = await flushOkP;
+  assert.equal(afterOk.capturing, false);
+  assert.equal(afterOk.queued, 0);
+
+  // Starting a new capture on Server B succeeds immediately with zero stale calls to Server A.
+  const countABeforeB = serverAAttempts.length;
+  assert.equal((await h.send({ type: "start", label: "fresh_b" })).ok, true);
+  emitCdpSimple(h.cdpEvent, 10, "b-1", "GET", "https://app.example.com/api/on-b");
+  await new Promise((r) => setTimeout(r, 20));
+  await h.send({ type: "stop" });
+  assert.equal(serverAAttempts.length, countABeforeB);
+  assert.equal(serverBAttempts.length, 1);
+  assert.equal(serverBAttempts[0].auth, "Bearer token-b");
+});
+
+test("start drains pending accepted exchanges alongside retained queue work before replacing the previous owner", async () => {
+  let gateBodyFor = "pending-1";
+  let releaseBody = null;
+  let failOld = false;
+
+  const h = createHarness({
+    serverUrl: "https://artex-old.example",
+    token: "old-panel-jwt",
+    tabs: [{ id: 10, url: "https://app.example.com/", incognito: false }],
+    cookies: [{ name: "sid", value: "s1", domain: "app.example.com", path: "/", hostOnly: true, storeId: "0" }],
+    onSendCommand: async (_target, method, params) => {
+      if (method === "Network.getResponseBody" && params?.requestId === gateBodyFor) {
+        gateBodyFor = "";
+        await new Promise((resolve) => {
+          releaseBody = resolve;
+        });
+        return { body: '{"pending":true}', base64Encoded: false };
+      }
+      return undefined;
+    },
+    onFetch: async (url, init, defaultFetch) => {
+      if (url === "https://artex-old.example/api/traffic/ingest" && failOld) {
+        return { ok: false, status: 503, text: async () => "old server busy", json: async () => ({}) };
+      }
+      return defaultFetch(url, init);
+    },
+  });
+
+  // Part 1: Success path — 1 queued + 1 pending exchange when detach happens; start() waits for pending and flushes both to old server.
+  assert.equal((await h.send({ type: "start", label: "sess_old" })).ok, true);
+  assert.equal(h.attachCalls.length, 1);
+
+  emitCdpSimple(h.cdpEvent, 10, "queued-1", "GET", "https://app.example.com/api/queued");
+  await new Promise((r) => setTimeout(r, 20));
+  emitCdpSimple(h.cdpEvent, 10, "pending-1", "GET", "https://app.example.com/api/pending");
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(typeof releaseBody, "function", "pending-1 should be awaiting Network.getResponseBody");
+
+  h.listeners.debuggerDetach({ tabId: 10 });
+  await new Promise((r) => setTimeout(r, 10));
+
+  h.store.serverUrl = "https://artex-new.example";
+  h.store.token = "new-panel-jwt";
+
+  const startNewP = h.send({ type: "start", label: "sess_new" });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(h.attachCalls.length, 1, "start must wait for existing.pending before attaching new capture");
+
+  releaseBody();
+  const startedNew = await startNewP;
+  assert.equal(startedNew.ok, true);
+  assert.equal(h.attachCalls.length, 2);
+  assert.equal(h.ingestCalls.length, 1);
+  assert.equal(h.ingestCalls[0].url, "https://artex-old.example/api/traffic/ingest");
+  assert.equal(h.ingestCalls[0].headers.Authorization, "Bearer old-panel-jwt");
+  assert.deepEqual(
+    h.ingestCalls[0].body.exchanges.map((e) => `${e.url}|${e.responseBody}`),
+    [
+      'https://app.example.com/api/queued|{"cdp":true}',
+      'https://app.example.com/api/pending|{"pending":true}',
+    ]
+  );
+  await h.send({ type: "stop" });
+
+  // Part 2: Failure path — pending exchange resolves into queue, flush to old server fails -> start aborts keeping both exchanges intact.
+  h.store.serverUrl = "https://artex-old.example";
+  h.store.token = "old-panel-jwt";
+  gateBodyFor = "pending-2";
+  releaseBody = null;
+  failOld = true;
+
+  assert.equal((await h.send({ type: "start", label: "sess_old2" })).ok, true);
+  const attachesBeforeRestart = h.attachCalls.length;
+  emitCdpSimple(h.cdpEvent, 10, "queued-2", "GET", "https://app.example.com/api/queued2");
+  await new Promise((r) => setTimeout(r, 20));
+  emitCdpSimple(h.cdpEvent, 10, "pending-2", "GET", "https://app.example.com/api/pending2");
+  await new Promise((r) => setTimeout(r, 15));
+  h.listeners.debuggerDetach({ tabId: 10 });
+  await new Promise((r) => setTimeout(r, 10));
+
+  h.store.serverUrl = "https://artex-new.example";
+  h.store.token = "new-panel-jwt";
+  const failedRestartP = h.send({ type: "start", label: "sess_blocked" });
+  await new Promise((r) => setTimeout(r, 15));
+  releaseBody();
+  const failedRestart = await failedRestartP;
+  assert.equal(failedRestart.ok, false);
+  assert.match(failedRestart.error, /Could not flush 2 retained queued/);
+  assert.equal(h.attachCalls.length, attachesBeforeRestart, "must not replace owner or attach on flush failure");
+  assert.equal((await h.send({ type: "getState" })).queued, 2);
+
+  // Recovery succeeds and flushes both retained exchanges to old server.
+  failOld = false;
+  assert.equal((await h.send({ type: "start", label: "sess_recovered" })).ok, true);
+  assert.deepEqual(
+    h.ingestCalls.at(-1).body.exchanges.map((e) => e.url),
+    ["https://app.example.com/api/queued2", "https://app.example.com/api/pending2"]
+  );
+  await h.send({ type: "stop" });
+});
+
+test("service-worker restart reports lost queued exchanges in lastError instead of silently resetting queued to 0", async () => {
+  const sharedLocalStore = {
+    serverUrl: "http://127.0.0.1:8787",
+    token: "artex-panel-jwt-secret",
+    allowedHosts: "app.example.com",
+    redactHeaders: false,
+    syncSession: true,
+  };
+  const sharedTabs = [
+    { id: 10, url: "https://app.example.com/normal", incognito: false },
+    { id: 20, url: "https://app.example.com/incog", incognito: true },
+  ];
+
+  // 1. Idle failed-stop with queued exchanges before SW restart.
+  const failedStopSessionStore = {};
+  const vm1 = createHarness({
+    localStore: sharedLocalStore,
+    sessionStore: failedStopSessionStore,
+    tabs: sharedTabs,
+    withTabsGet: true,
+    onFetch: async (url, init, defaultFetch) => {
+      if (url.endsWith("/api/traffic/ingest")) {
+        return { ok: false, status: 503, text: async () => "ingest offline", json: async () => ({}) };
+      }
+      return defaultFetch(url, init);
+    },
+  });
+  assert.equal((await vm1.send({ type: "start", label: "lost_idle" })).ok, true);
+  emitCdpSimple(vm1.cdpEvent, 10, "l1", "GET", "https://app.example.com/api/1");
+  emitCdpSimple(vm1.cdpEvent, 10, "l2", "GET", "https://app.example.com/api/2");
+  await new Promise((r) => setTimeout(r, 20));
+  await vm1.send({ type: "stop" });
+  assert.equal(failedStopSessionStore.jars.normal.capturing, false);
+  assert.equal(failedStopSessionStore.jars.normal.queued, 2);
+
+  // Restart VM: must stay idle with queued: 0 AND surface the lost count in lastError and persisted state!
+  const vm2 = createHarness({
+    localStore: sharedLocalStore,
+    sessionStore: failedStopSessionStore,
+    tabs: sharedTabs,
+    withTabsGet: true,
+  });
+  const idleAfterRestart = await vm2.send({ type: "getState" });
+  assert.equal(idleAfterRestart.capturing, false);
+  assert.equal(idleAfterRestart.mode, "idle");
+  assert.equal(idleAfterRestart.queued, 0);
+  assert.match(idleAfterRestart.lastError, /Lost 2 queued exchanges after extension restart/);
+  assert.match(idleAfterRestart.lastError, /HTTP 503/);
+  assert.equal(failedStopSessionStore.jars.normal.queued, 0);
+  assert.match(failedStopSessionStore.jars.normal.lastError, /Lost 2 queued exchanges after extension restart/);
+
+  // 2. Incognito-only idle queue loss before SW restart surfaces on jars.incognito and top-level storage.
+  const incogLossStore = {
+    jars: {
+      normal: { jar: "normal", capturing: false, mode: "idle", queued: 0, lastError: "" },
+      incognito: { jar: "incognito", capturing: false, mode: "idle", queued: 1, lastError: "" },
+    },
+  };
+  const vmIncog = createHarness({
+    localStore: sharedLocalStore,
+    sessionStore: incogLossStore,
+    tabs: sharedTabs,
+    withTabsGet: true,
+  });
+  const incogState = await vmIncog.send({ type: "getState", jar: "incognito" });
+  assert.equal(incogState.capturing, false);
+  assert.equal(incogState.queued, 0);
+  assert.equal(incogState.lastError, "Lost 1 queued exchange after extension restart");
+  assert.equal(incogLossStore.lastError, "Lost 1 queued exchange after extension restart");
+  assert.equal(incogLossStore.jars.incognito.queued, 0);
+
+  // 3. Restored active webRequest fallback with queued exchanges before SW restart reports the loss in lastError.
+  const wrLossStore = {
+    jars: {
+      normal: {
+        jar: "normal",
+        storeId: "0",
+        label: "wr_loss",
+        capturing: true,
+        mode: "webRequest",
+        tabId: 10,
+        allowedHosts: ["app.example.com"],
+        partitionScheme: "https:",
+        partitionHost: "app.example.com",
+        redactHeaders: false,
+        syncSession: false,
+        syncEpoch: 1,
+        sessionSynced: false,
+        syncedCookieCount: 0,
+        syncedTokenHeaders: [],
+        lastSyncAt: "",
+        lastSyncError: "",
+        ingested: 4,
+        failed: 0,
+        dropped: 0,
+        queued: 3,
+        lastError: "",
+      },
+      incognito: { jar: "incognito", capturing: false, mode: "idle", queued: 0, lastError: "" },
+    },
+  };
+  const vmWr = createHarness({
+    localStore: sharedLocalStore,
+    sessionStore: wrLossStore,
+    tabs: sharedTabs,
+    withTabsGet: true,
+  });
+  const wrState = await vmWr.send({ type: "getState" });
+  assert.equal(wrState.capturing, true);
+  assert.equal(wrState.mode, "webRequest");
+  assert.equal(wrState.queued, 0);
+  assert.equal(wrState.ingested, 4);
+  assert.equal(wrState.lastError, "Lost 3 queued exchanges after extension restart");
+  assert.equal(wrLossStore.jars.normal.queued, 0);
+  assert.equal(wrLossStore.jars.normal.lastError, "Lost 3 queued exchanges after extension restart");
+  await vmWr.send({ type: "stop" });
+
+  // 4. Non-restorable active debugger session with queued exchanges before SW restart revokes session and reports loss.
+  const dbgLossStore = {
+    jars: {
+      normal: {
+        jar: "normal",
+        storeId: "0",
+        label: "dbg_loss",
+        capturing: true,
+        mode: "debugger",
+        tabId: 10,
+        allowedHosts: ["app.example.com"],
+        syncSession: true,
+        queued: 2,
+        lastError: "",
+      },
+      incognito: { jar: "incognito", capturing: false, mode: "idle", queued: 0, lastError: "" },
+    },
+  };
+  const vmDbg = createHarness({
+    localStore: sharedLocalStore,
+    sessionStore: dbgLossStore,
+    tabs: sharedTabs,
+    withTabsGet: true,
+  });
+  const dbgState = await vmDbg.send({ type: "getState" });
+  assert.equal(dbgState.capturing, false);
+  assert.equal(dbgState.mode, "idle");
+  assert.equal(dbgState.queued, 0);
+  assert.equal(dbgState.lastError, "Lost 2 queued exchanges after extension restart");
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(vmDbg.sessionDeletes.length, 1);
+  assert.equal(vmDbg.sessionDeletes[0].url, "http://127.0.0.1:8787/api/traffic/sessions/dbg_loss");
 });
 

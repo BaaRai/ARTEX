@@ -282,6 +282,31 @@ function parseHttpUrl(raw) {
   return { protocol, hostname, port: port === defaultPort ? "" : port, effectivePort, hasUserinfo };
 }
 
+function canonicalServerUrl(raw) {
+  const cleaned = String(raw || "").trim().replace(/\/+$/, "");
+  const parsed = parseHttpUrl(cleaned);
+  if (!parsed) return "";
+  let pathname = "";
+  let search = "";
+  if (typeof URL === "function") {
+    try {
+      const u = new URL(cleaned);
+      pathname = u.pathname.replace(/\/+$/, "");
+      search = u.search || "";
+    } catch (_) {
+      return "";
+    }
+  } else {
+    const m = /^https?:\/\/[^/?#]+([^?#]*)(\?[^#]*)?/i.exec(cleaned);
+    if (m) {
+      pathname = (m[1] || "").replace(/\/+$/, "");
+      search = m[2] || "";
+    }
+  }
+  const host = parsed.hostname.includes(":") ? `[${parsed.hostname}]` : parsed.hostname;
+  return `${parsed.protocol}//${host}:${parsed.effectivePort}${pathname}${search}`;
+}
+
 function validateServerUrl(raw) {
   const cleaned = String(raw || "").trim().replace(/\/+$/, "");
   const parsed = parseHttpUrl(cleaned);
@@ -717,6 +742,19 @@ function revokeStaleLabel(label, serverUrl, token) {
   trackLabelOp(label, run);
 }
 
+function lostQueuedCount(saved) {
+  return saved && typeof saved.queued === "number" && Number.isFinite(saved.queued) && saved.queued > 0
+    ? Math.floor(saved.queued)
+    : 0;
+}
+
+function formatRestartQueueLossError(lostQueued, priorError) {
+  const base = `Lost ${lostQueued} queued exchange${lostQueued === 1 ? "" : "s"} after extension restart`;
+  const prior = String(priorError || "").trim();
+  if (!prior || prior.startsWith("Lost ")) return base;
+  return `${base} (previous error: ${prior})`;
+}
+
 function restoreStateOnce() {
   if (stateReady) return readyPromise || Promise.resolve();
   if (readyPromise) return readyPromise;
@@ -729,11 +767,19 @@ function restoreStateOnce() {
       const anySavedCapturing = ["normal", "incognito"].some(
         (j) => savedJars[j] && savedJars[j].capturing
       );
-      if (!anySavedCapturing) return;
+      const anySavedQueued = ["normal", "incognito"].some(
+        (j) => lostQueuedCount(savedJars[j]) > 0
+      );
+      if (!anySavedCapturing && !anySavedQueued) return;
 
-      const cfg = await getConfig();
-      const serverCheck = cfg.serverUrl ? validateServerUrl(cfg.serverUrl) : { ok: false };
-      const configValid = Boolean(cfg.serverUrl && cfg.token && serverCheck.ok);
+      let cfg = null;
+      let serverCheck = { ok: false };
+      let configValid = false;
+      if (anySavedCapturing) {
+        cfg = await getConfig();
+        serverCheck = cfg.serverUrl ? validateServerUrl(cfg.serverUrl) : { ok: false };
+        configValid = Boolean(cfg.serverUrl && cfg.token && serverCheck.ok);
+      }
 
       let restoredAny = false;
       let needsSave = false;
@@ -741,9 +787,30 @@ function restoreStateOnce() {
       const claimedTabs = new Set();
       const claimedLabels = new Set();
 
+      const applyIdleQueueLoss = (jar, saved, lostQueued) => {
+        if (!(lostQueued > 0)) return;
+        const owner = sessionsByJar[jar];
+        if (owner.capturing || owner.stopping || pendingStarts.has(jar)) return;
+        owner.ingested =
+          typeof saved.ingested === "number" && Number.isFinite(saved.ingested) ? saved.ingested : owner.ingested;
+        owner.failed =
+          typeof saved.failed === "number" && Number.isFinite(saved.failed) ? saved.failed : owner.failed;
+        owner.dropped =
+          typeof saved.dropped === "number" && Number.isFinite(saved.dropped) ? saved.dropped : owner.dropped;
+        owner.lastError = formatRestartQueueLossError(lostQueued, saved.lastError);
+        needsSave = true;
+      };
+
       for (const jar of ["normal", "incognito"]) {
         const saved = savedJars[jar];
-        if (!saved || !saved.capturing) continue;
+        if (!saved) continue;
+        const lostQueued = lostQueuedCount(saved);
+        if (!saved.capturing) {
+          if (lostQueued > 0) {
+            applyIdleQueueLoss(jar, saved, lostQueued);
+          }
+          continue;
+        }
         if (sessionsByJar[jar].capturing || sessionsByJar[jar].stopping || pendingStarts.has(jar)) {
           continue;
         }
@@ -755,6 +822,7 @@ function restoreStateOnce() {
           if (saved.syncSession && configValid && labelCheck.ok) {
             revokeStaleLabel(label, serverCheck.url, cfg.token);
           }
+          applyIdleQueueLoss(jar, saved, lostQueued);
           needsSave = true;
           continue;
         }
@@ -764,6 +832,7 @@ function restoreStateOnce() {
           if (saved.syncSession && labelCheck.ok && !claimedLabels.has(normLabel)) {
             revokeStaleLabel(label, serverCheck.url, cfg.token);
           }
+          applyIdleQueueLoss(jar, saved, lostQueued);
           needsSave = true;
           continue;
         }
@@ -775,6 +844,7 @@ function restoreStateOnce() {
               if (saved.syncSession && labelCheck.ok) {
                 revokeStaleLabel(label, serverCheck.url, cfg.token);
               }
+              applyIdleQueueLoss(jar, saved, lostQueued);
               needsSave = true;
               continue;
             }
@@ -782,6 +852,7 @@ function restoreStateOnce() {
             if (saved.syncSession && labelCheck.ok) {
               revokeStaleLabel(label, serverCheck.url, cfg.token);
             }
+            applyIdleQueueLoss(jar, saved, lostQueued);
             needsSave = true;
             continue;
           }
@@ -833,13 +904,16 @@ function restoreStateOnce() {
           typeof saved.failed === "number" && Number.isFinite(saved.failed) ? saved.failed : 0;
         restored.dropped =
           typeof saved.dropped === "number" && Number.isFinite(saved.dropped) ? saved.dropped : 0;
-        restored.lastError = String(saved.lastError || "");
+        restored.lastError =
+          lostQueued > 0
+            ? formatRestartQueueLossError(lostQueued, saved.lastError)
+            : String(saved.lastError || "");
 
         sessionsByJar[jar] = restored;
         claimedTabs.add(tabId);
         claimedLabels.add(normLabel);
         restoredAny = true;
-        if (saved.queued || saved.sessionSynced || partitionUpdated) needsSave = true;
+        if (lostQueued > 0 || saved.queued || saved.sessionSynced || partitionUpdated) needsSave = true;
         if (partitionUpdated && restored.syncSession) {
           toSyncAfterRestore.push(restored);
         }
@@ -852,6 +926,10 @@ function restoreStateOnce() {
         const primary = sessionsByJar.normal.capturing
           ? sessionsByJar.normal
           : sessionsByJar.incognito.capturing
+          ? sessionsByJar.incognito
+          : sessionsByJar.normal.lastError
+          ? sessionsByJar.normal
+          : sessionsByJar.incognito.lastError
           ? sessionsByJar.incognito
           : sessionsByJar.normal;
         await saveState(primary);
@@ -1461,11 +1539,23 @@ async function start(msg) {
   let next = null;
 
   try {
+    // When the previous owner already has retained queued or in-flight flush work,
+    // drain any accepted pending exchanges and flush them to the previous owner's
+    // destination before replacing it. When the previous owner has ONLY post-detach
+    // pending exchanges (no queued or flushing batch), start() intentionally
+    // supersedes them so an exchange waiting across a detach stays out of the next
+    // capture (extra_info.test.mjs), while flushNow/stop still deliver them
+    // (scope.test.mjs).
     if (sessionsByJar[jar] === existing && (existing.queue.length > 0 || existing.flushInFlight)) {
       let canFlush = true;
-      while (canFlush && isCurrentOwner(existing) && (existing.queue.length > 0 || existing.flushInFlight)) {
+      const MAX_DRAIN_ITERS = 32;
+      for (let iter = 0; iter < MAX_DRAIN_ITERS && isCurrentOwner(existing); iter++) {
         if (pendingStarts.get(jar) !== reservation || reservation.cancelled) {
           return { ok: false, error: "Capture start was cancelled." };
+        }
+        if (existing.pending.size > 0) {
+          await Promise.allSettled([...existing.pending]);
+          continue;
         }
         if (existing.flushInFlight) {
           const failBeforeWait = existing.flushFailCount;
@@ -1475,6 +1565,7 @@ async function start(msg) {
           if (existing.flushFailCount !== failBeforeWait) canFlush = false;
           continue;
         }
+        if (!canFlush || existing.queue.length === 0) break;
         const before = existing.queue.length;
         const ok = await flush(existing);
         if (!ok || existing.queue.length >= before) break;
@@ -1482,15 +1573,20 @@ async function start(msg) {
       if (pendingStarts.get(jar) !== reservation || reservation.cancelled) {
         return { ok: false, error: "Capture start was cancelled." };
       }
-      if (isCurrentOwner(existing) && (existing.queue.length > 0 || existing.flushInFlight)) {
+      if (
+        isCurrentOwner(existing) &&
+        (existing.queue.length > 0 || existing.pending.size > 0 || existing.flushInFlight)
+      ) {
         await saveState(existing);
         const detail = existing.lastError ? ` (${existing.lastError})` : "";
+        const pendingNote =
+          existing.pending.size > 0 ? ` and ${existing.pending.size} pending exchange(s)` : "";
         return {
           ok: false,
-          error: `Could not flush ${existing.queue.length} retained queued exchange(s) from the previous capture${detail}; retry once the previous destination is reachable.`,
+          error: `Could not flush ${existing.queue.length} retained queued exchange(s)${pendingNote} from the previous capture${detail}; retry once the previous destination is reachable.`,
         };
       }
-      if (isCurrentOwner(existing) && existing.pending.size === 0) {
+      if (isCurrentOwner(existing)) {
         existing.retainedIngest = null;
       }
     }
@@ -1550,6 +1646,9 @@ async function start(msg) {
     next.syncSession = syncSession;
 
     // Atomically transfer ownership from pendingStarts to sessionsByJar[jar].
+    if (sessionsByJar[jar] === existing) {
+      existing.retainedIngest = null;
+    }
     sessionsByJar[jar] = next;
     if (pendingStarts.get(jar) === reservation) {
       pendingStarts.delete(jar);
@@ -1632,7 +1731,9 @@ async function stopJar(jar) {
     if (isCurrentOwner(owner)) {
       cancelTimer(owner.flushTimer);
       owner.flushTimer = null;
-      if (owner.queue.length > 0 || owner.pending.size > 0) {
+      const hasRetainedWork =
+        owner.queue.length > 0 || owner.pending.size > 0 || Boolean(owner.flushInFlight);
+      if (hasRetainedWork) {
         if (!owner.retainedIngest && owner.serverUrl && owner.token) {
           owner.retainedIngest = { serverUrl: owner.serverUrl, token: owner.token };
         }
@@ -1877,6 +1978,19 @@ function extractWebRequestBody(requestBody) {
   return "";
 }
 
+function clearRetainedIngestIfDrained(owner) {
+  if (!owner) return;
+  if (
+    !owner.capturing &&
+    !owner.stopping &&
+    owner.queue.length === 0 &&
+    owner.pending.size === 0 &&
+    !owner.flushInFlight
+  ) {
+    owner.retainedIngest = null;
+  }
+}
+
 function track(owner, exchange) {
   const { pending } = owner;
   const done = exchange
@@ -1885,7 +1999,10 @@ function track(owner, exchange) {
       owner.lastError = e.message;
       saveState(owner);
     })
-    .finally(() => pending.delete(done));
+    .finally(() => {
+      pending.delete(done);
+      clearRetainedIngestIfDrained(owner);
+    });
   pending.add(done);
   return done;
 }
@@ -2046,9 +2163,13 @@ async function flush(owner) {
   while (owner.flushInFlight) {
     await Promise.allSettled([owner.flushInFlight]);
   }
-  if (owner.queue.length === 0) return true;
+  if (owner.queue.length === 0) {
+    clearRetainedIngestIfDrained(owner);
+    return true;
+  }
   const run = flushOnce(owner).finally(() => {
     if (owner.flushInFlight === run) owner.flushInFlight = null;
+    clearRetainedIngestIfDrained(owner);
   });
   owner.flushInFlight = run;
   return run;
@@ -2056,35 +2177,112 @@ async function flush(owner) {
 
 async function flushOnce(owner) {
   if (!owner || owner.queue.length === 0) return true;
-  const retained = !owner.capturing && owner.retainedIngest ? owner.retainedIngest : null;
-  const { serverUrl, token } = retained || (await getConfig());
-  if (!serverUrl || !token) {
+  const currentCfg = await getConfig();
+  const currentServerParsed = currentCfg.serverUrl ? parseHttpUrl(currentCfg.serverUrl) : null;
+  const currentServerCheck = currentCfg.serverUrl ? validateServerUrl(currentCfg.serverUrl) : null;
+
+  // Fail closed during active capture if stored serverUrl was downgraded to an
+  // insecure or invalid URL (preserves security invariant tested by scope.test.mjs).
+  if (owner.capturing && currentServerCheck && !currentServerCheck.ok) {
+    owner.lastError = currentServerCheck.error;
+    owner.flushFailCount++;
+    await saveState(owner);
+    return false;
+  }
+
+  // Pin active submissions and retained retries to one consistent destination:
+  // retainedIngest -> startup owner.serverUrl -> currentCfg.serverUrl.
+  const pinnedIngest =
+    owner.retainedIngest ||
+    (owner.serverUrl ? { serverUrl: owner.serverUrl, token: owner.token } : null);
+  const destUrl = pinnedIngest ? pinnedIngest.serverUrl : currentCfg.serverUrl;
+  if (!destUrl) {
     owner.lastError = "missing server URL or token";
     owner.flushFailCount++;
     await saveState(owner);
     return false;
   }
-  const serverCheck = validateServerUrl(serverUrl);
+  const serverCheck = validateServerUrl(destUrl);
   if (!serverCheck.ok) {
     owner.lastError = serverCheck.error;
     owner.flushFailCount++;
     await saveState(owner);
     return false;
   }
+
+  const priorOwnerToken = owner.token || "";
+  const priorRetainedToken = (owner.retainedIngest && owner.retainedIngest.token) || "";
+  const destCanonical = canonicalServerUrl(serverCheck.url);
+  const sameDestAsCurrent = Boolean(
+    currentServerCheck &&
+      currentServerCheck.ok &&
+      destCanonical &&
+      canonicalServerUrl(currentServerCheck.url) === destCanonical
+  );
+
+  // Adopt a replacement credential from currentCfg ONLY when currentCfg points
+  // to the same canonical destination as destUrl; never send a different server's
+  // token to destUrl.
+  let submitToken = "";
+  if (sameDestAsCurrent && currentCfg.token) {
+    submitToken = currentCfg.token;
+    if (
+      owner.retainedIngest &&
+      canonicalServerUrl(owner.retainedIngest.serverUrl) === destCanonical
+    ) {
+      owner.retainedIngest.token = submitToken;
+    }
+    if (owner.serverUrl && canonicalServerUrl(owner.serverUrl) === destCanonical) {
+      owner.token = submitToken;
+    }
+  } else if (pinnedIngest) {
+    submitToken = pinnedIngest.token || "";
+  } else {
+    submitToken = currentCfg.token || "";
+  }
+  if (!submitToken) {
+    owner.lastError = "missing server URL or token";
+    owner.flushFailCount++;
+    await saveState(owner);
+    return false;
+  }
+
+  // Exclude panel origins and ARTEX JWTs across BOTH the pinned/submission
+  // destination and the current configuration so switching settings mid-capture
+  // or before a retained flush never leaks another panel's traffic or JWT.
+  const excludedOrigins = [];
+  if (serverCheck.parsed) excludedOrigins.push(serverCheck.parsed);
+  if (owner.serverOrigin) excludedOrigins.push(owner.serverOrigin);
+  if (owner.retainedIngest && owner.retainedIngest.serverUrl) {
+    const retainedParsed = parseHttpUrl(owner.retainedIngest.serverUrl);
+    if (retainedParsed) excludedOrigins.push(retainedParsed);
+  }
+  if (currentServerParsed) excludedOrigins.push(currentServerParsed);
+
+  const excludedTokens = new Set();
+  for (const tok of [submitToken, priorOwnerToken, priorRetainedToken, currentCfg.token]) {
+    const trimmed = String(tok || "").trim();
+    if (trimmed) excludedTokens.add(trimmed);
+  }
+
   const rawBatch = owner.queue.splice(0, FLUSH_AT);
   const batch = rawBatch.filter((ex) => {
     const parsed = parseHttpUrl(ex.url);
-    if (!parsed || sameOriginAsServer(parsed, serverCheck.parsed)) return false;
-    if (headersCarryToken(ex.requestHeaders, token) || headersCarryToken(ex.responseHeaders, token)) return false;
+    if (!parsed) return false;
+    for (const origin of excludedOrigins) {
+      if (sameOriginAsServer(parsed, origin)) return false;
+    }
+    for (const tok of excludedTokens) {
+      if (headersCarryToken(ex.requestHeaders, tok) || headersCarryToken(ex.responseHeaders, tok)) {
+        return false;
+      }
+    }
     return true;
   });
   if (batch.length < rawBatch.length) {
     owner.dropped += rawBatch.length - batch.length;
   }
   if (batch.length === 0) {
-    if (!owner.capturing && !owner.stopping && owner.queue.length === 0 && owner.pending.size === 0) {
-      owner.retainedIngest = null;
-    }
     await saveState(owner);
     return true;
   }
@@ -2097,7 +2295,7 @@ async function flushOnce(owner) {
       `${serverCheck.url}/api/traffic/ingest`,
       {
         method: "POST",
-        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        headers: { Authorization: `Bearer ${submitToken}`, "Content-Type": "application/json" },
         body: JSON.stringify({ exchanges: batch }),
       },
       INGEST_FLUSH_TIMEOUT_MS,
@@ -2126,9 +2324,6 @@ async function flushOnce(owner) {
     if (abortHandle && owner.flushAbort === abortHandle) {
       owner.flushAbort = null;
     }
-  }
-  if (!owner.capturing && !owner.stopping && owner.queue.length === 0 && owner.pending.size === 0) {
-    owner.retainedIngest = null;
   }
   await saveState(owner);
   if (
@@ -2262,7 +2457,9 @@ function handleDebuggerDetach(source) {
   // accepted keep their snapshotted filtering context until they settle.
   cancelTimer(owner.flushTimer);
   owner.flushTimer = null;
-  if (owner.queue.length > 0 || owner.pending.size > 0) {
+  const hasRetainedWork =
+    owner.queue.length > 0 || owner.pending.size > 0 || Boolean(owner.flushInFlight);
+  if (hasRetainedWork) {
     if (!owner.retainedIngest && owner.serverUrl && owner.token) {
       owner.retainedIngest = { serverUrl: owner.serverUrl, token: owner.token };
     }
