@@ -3,6 +3,7 @@ package db
 import "testing"
 
 func TestNormalizeWorkerMemoryProfile(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		in   string
 		want string

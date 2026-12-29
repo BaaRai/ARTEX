@@ -15,6 +15,7 @@ import (
 )
 
 func TestCheckSandboxWorkerMemoryProfile(t *testing.T) {
+	t.Parallel()
 	stub := &stubSandboxClient{health: memoryHeavyHealth()}
 	s := &Server{sandboxMode: sandbox.ModeRequired, sandboxClient: stub}
 	if err := s.checkSandboxWorkerMemoryProfile(context.Background(), "standard"); err != nil {
@@ -48,6 +49,7 @@ func TestHeavyConcurrencyLimitEnv(t *testing.T) {
 }
 
 func TestGetWorkerMemoryProfilesEndpoint(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name                string
 		resp                sandbox.HealthResponse
