@@ -112,6 +112,10 @@ func main() {
 		direct := sandbox.NewEgressProxy(policy)
 		direct.LogPrefix = "capture-"
 		direct.FromRecorder = true
+		// Every request the recording proxy sends to the direct leg carries this
+		// token; the direct leg refuses one without it, so a worker that opens the
+		// direct-leg port itself gets no egress past it.
+		direct.CaptureDirectToken = token
 		directAddr := fmt.Sprintf(":%d", directPort)
 		go func() {
 			if err := direct.ListenAndServe(ctx, directAddr, ""); err != nil {
