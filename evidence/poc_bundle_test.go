@@ -2318,3 +2318,128 @@ func TestR7GraphQLTokenCheckJSFailClosedAndLinearBraceDecode(t *testing.T) {
 		t.Fatalf("strict decodeUnicodeEscapes must fail closed on unclosed \\u{")
 	}
 }
+
+func TestR8GraphQLCommentEscapesAndCredentialAliases(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	store := New(nil, nil, dir)
+
+	// 1a. GraphQL comment containing backslash Unicode escape is withheld with zero leak.
+	commentEscaped := "# {\"pass\\u0077ord\":\"probe-comment-value\"}\n{ user(id: \"1\") { id } }"
+	bEscComment := makePoCBinding(t, dir, 800, 1, "proof", "POST", "https://r8.example.test/graphql",
+		"POST /graphql HTTP/1.1\r\nHost: r8.example.test\r\nContent-Type: application/graphql\r\n\r\n",
+		"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n",
+		200, "application/json", []byte(commentEscaped), []byte(`{"data":{"user":{"id":"1"}}}`))
+	bunEscComment, err := BuildPoCBundle(&db.DBFinding{ID: 800, Name: "R8 escaped comment", Severity: "high", TrafficBindings: []db.FindingTrafficBinding{bEscComment}}, store, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawEsc, _ := MarshalPoCBundleJSON(bunEscComment)
+	pyEsc := RenderReproPython(bunEscComment)
+	shEsc := RenderReproShell(bunEscComment)
+	if !bunEscComment.Steps[0].NonReplayable {
+		t.Fatalf("GraphQL comment with \\u escape must be withheld; got step=%+v", bunEscComment.Steps[0])
+	}
+	for label, doc := range map[string]string{"poc.json": string(rawEsc), "repro.py": pyEsc, "repro.sh": shEsc} {
+		if strings.Contains(doc, "probe-comment-value") {
+			t.Fatalf("leaked comment secret into %s", label)
+		}
+	}
+
+	// 1b. Harmless GraphQL comment stays replayable.
+	harmlessComment := "# fetch user\n{ user(id: \"\\u0031\") { id } }"
+	bHarmless := makePoCBinding(t, dir, 801, 1, "proof", "POST", "https://r8.example.test/graphql",
+		"POST /graphql HTTP/1.1\r\nHost: r8.example.test\r\nContent-Type: application/graphql\r\n\r\n",
+		"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n",
+		200, "application/json", []byte(harmlessComment), []byte(`{"data":{"user":{"id":"1"}}}`))
+	bunHarmless, err := BuildPoCBundle(&db.DBFinding{ID: 801, Name: "R8 harmless comment", Severity: "medium", TrafficBindings: []db.FindingTrafficBinding{bHarmless}}, store, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bunHarmless.Steps[0].NonReplayable || bunHarmless.Steps[0].BodyText != harmlessComment || bunHarmless.Steps[0].BodyEncoding != "text" {
+		t.Fatalf("harmless GraphQL comment should remain replayable; got step=%+v", bunHarmless.Steps[0])
+	}
+
+	// 2. Credential aliases (apiToken, apiSecret, pw) caught across GraphQL, JSON, and form bodies;
+	// non-credential counters/policies (tokenCount, maxTokens, passwordPolicy, passwordMinLength,
+	// secretCount, keyCount) remain non-sensitive.
+	for _, nonSensitive := range []string{"tokenCount", "maxTokens", "passwordPolicy", "passwordMinLength", "secretCount", "keyCount", "hasToken", "primaryKey", "tokenizer", "keyword"} {
+		if isSensitiveFieldName(nonSensitive) {
+			t.Fatalf("isSensitiveFieldName(%q) = true, want false", nonSensitive)
+		}
+	}
+	for _, sensitive := range []string{"apiToken", "apiSecret", "pw", "oauth_token", "jwtToken", "signingKey", "masterKey", "encryptionKey"} {
+		if !isSensitiveFieldName(sensitive) {
+			t.Fatalf("isSensitiveFieldName(%q) = false, want true", sensitive)
+		}
+	}
+
+	for i, tc := range []struct {
+		name           string
+		ct             string
+		body           string
+		wantWithheld   bool
+		wantKeepSubstr string
+	}{
+		{
+			name:           "json_aliases_and_non_sensitive_counters",
+			ct:             "application/json",
+			body:           `{"apiToken":"probe-api-token","apiSecret":"probe-api-secret","pw":"probe-pw-val","tokenCount":5,"maxTokens":100}`,
+			wantWithheld:   false,
+			wantKeepSubstr: `"tokenCount":5`,
+		},
+		{
+			name:           "form_aliases_and_non_sensitive_counters",
+			ct:             "application/x-www-form-urlencoded",
+			body:           "apiToken=probe-api-token&apiSecret=probe-api-secret&pw=probe-pw-val&tokenCount=5&maxTokens=100",
+			wantWithheld:   false,
+			wantKeepSubstr: "tokenCount=5&maxTokens=100",
+		},
+		{
+			name:         "graphql_apiToken",
+			ct:           "application/graphql",
+			body:         `{ login(apiToken: "probe-api-token") { ok } }`,
+			wantWithheld: true,
+		},
+		{
+			name:         "graphql_apiSecret",
+			ct:           "application/graphql",
+			body:         `{ login(apiSecret: "probe-api-secret") { ok } }`,
+			wantWithheld: true,
+		},
+		{
+			name:         "graphql_pw",
+			ct:           "application/graphql",
+			body:         `{ login(pw: "probe-pw-val") { ok } }`,
+			wantWithheld: true,
+		},
+	} {
+		b := makePoCBinding(t, dir, int64(802+i), 1, "proof", "POST", "https://r8.example.test/alias",
+			"POST /alias HTTP/1.1\r\nHost: r8.example.test\r\nContent-Type: "+tc.ct+"\r\n\r\n",
+			"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n",
+			200, "application/json", []byte(tc.body), []byte(`{"status":"ok_marker"}`))
+		bun, err := BuildPoCBundle(&db.DBFinding{ID: int64(802 + i), Name: tc.name, Severity: "high", TrafficBindings: []db.FindingTrafficBinding{b}}, store, time.Now())
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		raw, _ := MarshalPoCBundleJSON(bun)
+		py := RenderReproPython(bun)
+		sh := RenderReproShell(bun)
+		for _, secret := range []string{"probe-api-token", "probe-api-secret", "probe-pw-val"} {
+			for label, doc := range map[string]string{"poc.json": string(raw), "repro.py": py, "repro.sh": sh} {
+				if strings.Contains(doc, secret) {
+					t.Fatalf("%s: leaked %q into %s", tc.name, secret, label)
+				}
+			}
+		}
+		if bun.Steps[0].NonReplayable != tc.wantWithheld {
+			t.Fatalf("%s: NonReplayable=%v, want %v (step=%+v)", tc.name, bun.Steps[0].NonReplayable, tc.wantWithheld, bun.Steps[0])
+		}
+		if !tc.wantWithheld && len(bun.Parameters) != 3 {
+			t.Fatalf("%s: expected 3 parameterized credentials (apiToken, apiSecret, pw); got %d (%+v)", tc.name, len(bun.Parameters), bun.Parameters)
+		}
+		if tc.wantKeepSubstr != "" && !strings.Contains(bun.Steps[0].BodyText, tc.wantKeepSubstr) {
+			t.Fatalf("%s: expected non-sensitive %q preserved in %q", tc.name, tc.wantKeepSubstr, bun.Steps[0].BodyText)
+		}
+	}
+}

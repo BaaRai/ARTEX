@@ -2467,7 +2467,7 @@ func queryParamPrefix(field string) string {
 		return "ARTEX_POC_API_KEY"
 	case strings.Contains(lower, "csrf") || strings.Contains(lower, "xsrf"):
 		return "ARTEX_POC_CSRF_TOKEN"
-	case strings.Contains(lower, "pass") || lower == "pwd":
+	case strings.Contains(lower, "pass") || lower == "pwd" || lower == "pw":
 		return "ARTEX_POC_PASSWORD"
 	case strings.Contains(lower, "cookie") || strings.Contains(lower, "session") || lower == "sid":
 		return "ARTEX_POC_SESSION"
@@ -2478,32 +2478,53 @@ func queryParamPrefix(field string) string {
 	}
 }
 
+var sensitiveNameReplacer = strings.NewReplacer("_", "", "-", "")
+
 func isSensitiveFieldName(name string) bool {
-	lower := strings.ToLower(strings.TrimSpace(name))
+	trimmed := strings.TrimSpace(name)
+	lower := strings.ToLower(trimmed)
 	if lower == "" {
 		return false
 	}
-	// Exact matches for sensitive keys (avoids false positives on e.g. "tokenizer" or "keyword").
-	switch lower {
-	case "password", "passwords", "passwd", "pwd", "pass", "passphrase", "new_password", "old_password", "current_password", "confirm_password",
-		"newpassword", "oldpassword", "currentpassword", "confirmpassword",
-		"secret", "secrets", "client_secret", "clientsecret", "app_secret", "appsecret", "webhook_secret", "shared_secret", "sharedsecret", "signing_secret",
-		"api_key", "apikey", "x-api-key", "access_key", "accesskey", "secret_key", "secretkey", "private_key", "privatekey", "subscription_key",
-		"token", "tokens", "access_token", "accesstoken", "refresh_token", "refreshtoken", "id_token", "idtoken", "auth_token", "authtoken",
-		"session_token", "sessiontoken", "bearer_token", "reset_token", "verify_token",
-		"csrf", "xsrf", "csrf_token", "csrftoken", "xsrf_token", "xsrftoken", "_csrf", "authenticity_token",
-		"cookie", "cookies", "session", "session_id", "sessionid", "sid", "phpsessid", "jsessionid",
+	compact := lower
+	if strings.ContainsAny(lower, "_-") {
+		compact = sensitiveNameReplacer.Replace(lower)
+	}
+	// Exact matches on separator-normalized names (covers camelCase, snake_case,
+	// and kebab-case credential aliases without false positives on counters/policies
+	// like tokenCount, maxTokens, passwordPolicy, passwordMinLength, secretCount, keyCount).
+	switch compact {
+	case "password", "passwords", "passwd", "pwd", "pw", "pass", "passphrase",
+		"newpassword", "oldpassword", "currentpassword", "confirmpassword", "userpassword", "adminpassword",
+		"secret", "secrets", "apisecret", "clientsecret", "appsecret", "webhooksecret", "sharedsecret", "signingsecret", "authsecret",
+		"apikey", "xapikey", "accesskey", "secretkey", "privatekey", "subscriptionkey", "signingkey", "masterkey", "encryptionkey",
+		"token", "tokens", "apitoken", "accesstoken", "refreshtoken", "idtoken", "authtoken",
+		"sessiontoken", "bearertoken", "resettoken", "verifytoken", "oauthtoken", "jwttoken",
+		"csrf", "xsrf", "csrftoken", "xsrftoken", "authenticitytoken",
+		"cookie", "cookies", "session", "sessionid", "sid", "phpsessid", "jsessionid",
 		"authorization", "auth", "jwt", "credential", "credentials",
-		"x-amz-signature", "x-amz-security-token", "x-amz-credential", "sig", "signature":
+		"xamzsignature", "xamzsecuritytoken", "xamzcredential", "sig", "signature":
 		return true
 	}
-	for _, suffix := range []string{"_password", "_passwd", "_secret", "_token", "_api_key", "_apikey", "_jwt", "_cookie", "_session_id", "_private_key", "_credential"} {
+	for _, suffix := range []string{"_password", "_passwd", "_pwd", "_pw", "_secret", "_token", "_api_key", "_apikey", "_jwt", "_cookie", "_session_id", "_private_key", "_secret_key", "_access_key", "_signing_key", "_master_key", "_encryption_key", "_credential", "_credentials"} {
 		if strings.HasSuffix(lower, suffix) {
 			return true
 		}
 	}
-	for _, suffix := range []string{"-password", "-secret", "-token", "-api-key", "-apikey", "-cookie", "-session", "-signature"} {
+	for _, suffix := range []string{"-password", "-passwd", "-pwd", "-pw", "-secret", "-token", "-api-key", "-apikey", "-jwt", "-cookie", "-session", "-session-id", "-private-key", "-secret-key", "-access-key", "-signing-key", "-master-key", "-encryption-key", "-credential", "-credentials", "-signature"} {
 		if strings.HasSuffix(lower, suffix) {
+			return true
+		}
+	}
+	// CamelCase credential suffixes (e.g. myApiToken, userPassword, serviceSecretKey),
+	// excluding boolean/counter prefixes (has*, is*, max*, min*, num*, require*, etc.).
+	for _, camelSuffix := range []string{"Password", "Passwd", "Secret", "Token", "ApiKey", "APIKey", "PrivateKey", "SecretKey", "AccessKey", "SigningKey", "MasterKey", "EncryptionKey", "Credential", "Credentials"} {
+		if len(trimmed) > len(camelSuffix) && strings.HasSuffix(trimmed, camelSuffix) {
+			prefixLower := strings.ToLower(trimmed[:len(trimmed)-len(camelSuffix)])
+			switch prefixLower {
+			case "has", "is", "no", "min", "max", "num", "count", "allow", "enable", "require", "use", "show":
+				return false
+			}
 			return true
 		}
 	}
@@ -3474,13 +3495,16 @@ func graphqlBodyHasSensitiveOrUnsafeContent(body string) bool {
 	for i := 0; i < len(body); {
 		c := body[i]
 
-		// GraphQL #... line comments outside string literals.
+		// GraphQL #... line comments outside string literals: fail closed on any
+		// backslash escape, sensitive identifier token, or secret pattern in the
+		// comment while keeping harmless comments (e.g. `# fetch user`) replayable.
 		if c == '#' {
 			start := i
 			for i < len(body) && body[i] != '\n' && body[i] != '\r' {
 				i++
 			}
-			if decodedTextHasSensitiveKeyOrSecret(body[start:i]) {
+			comment := body[start:i]
+			if strings.ContainsRune(comment, '\\') || decodedTextHasSensitiveKeyOrSecret(comment) || hasSensitiveIdentifierToken(comment) {
 				return true
 			}
 			decodedDoc.WriteByte(' ')
@@ -3581,6 +3605,24 @@ func graphqlBodyHasSensitiveOrUnsafeContent(body string) bool {
 	}
 
 	return decodedTextHasSensitiveKeyOrSecret(decodedDoc.String())
+}
+
+func hasSensitiveIdentifierToken(s string) bool {
+	for i := 0; i < len(s); {
+		if isGraphQLIdentStart(s[i]) {
+			start := i
+			i++
+			for i < len(s) && (isGraphQLIdentPart(s[i]) || s[i] == '-') {
+				i++
+			}
+			if isSensitiveFieldName(s[start:i]) {
+				return true
+			}
+			continue
+		}
+		i++
+	}
+	return false
 }
 
 func decodedTextHasSensitiveKeyOrSecret(decoded string) bool {
