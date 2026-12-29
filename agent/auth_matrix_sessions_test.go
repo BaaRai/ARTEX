@@ -1206,7 +1206,7 @@ func TestRecordBlindWireExchangeRedactsMultiSegmentAndCrossDelimiterURLs(t *test
 			if strings.Contains(respHead, segSecret) {
 				t.Errorf("ResponseHead leaked %q:\n%s", segSecret, respHead)
 			}
-			if !strings.Contains(respHead, "Content-Type: text/plain; echo=[hidden]\r\n") {
+			if !strings.Contains(respHead, "Content-Type: text/plain; echo=\"[hidden]\"\r\n") {
 				t.Errorf("ResponseHead Content-Type param not redacted:\n%s", respHead)
 			}
 			if !strings.Contains(respHead, "Connection: [hidden]\r\n") {

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"mime"
 	"net/url"
 	"slices"
 	"strings"
@@ -902,7 +903,7 @@ func TestSessionVaultRedactHeadTightensPreservedHeaders(t *testing.T) {
 		t.Fatalf("RedactHead leaked secret %q in header values:\n%s", secret, gotLeaky)
 	}
 	for _, want := range []string{
-		"Content-Type: text/plain; echo=[hidden]\r\n",
+		"Content-Type: text/plain; echo=\"[hidden]\"\r\n",
 		"Connection: [hidden]\r\n",
 		"Transfer-Encoding: chunked; ext=[hidden]\r\n",
 		"Content-Encoding: gzip; x=[hidden]\r\n",
@@ -927,11 +928,235 @@ func TestSessionVaultRedactHeadTightensPreservedHeaders(t *testing.T) {
 	for _, want := range []string{
 		"Host: [hidden]\r\n",
 		"Connection: keep-alive, [hidden]\r\n",
-		"Content-Type: text/plain; charset=[hidden]\r\n",
+		"Content-Type: text/plain; charset=\"[hidden]\"\r\n",
 		"Content-Type: invalid;;; [hidden]\r\n",
 	} {
 		if !strings.Contains(gotExtra, want) {
 			t.Errorf("expected %q in redacted extra head:\n%s", want, gotExtra)
+		}
+	}
+}
+
+func TestSessionVaultRedactURLMixedEncodedQueryFailClosed(t *testing.T) {
+	t.Parallel()
+	v := NewSessionVault()
+	const (
+		mixedSecret  = "alpha=beta&session987"
+		mixedWithOne = "gamma=delta&session123"
+	)
+	if _, err := v.Upsert(SessionUpsert{
+		Label: "mixed_query",
+		Jar:   "normal",
+		Sites: []string{"app.example.com"},
+		Cookies: []SessionCookie{
+			{Name: "sid", Value: mixedSecret, Domain: "app.example.com", HostOnly: true, HTTPOnly: true},
+			{Name: "sid2", Value: mixedWithOne, Domain: "app.example.com", HostOnly: true, HTTPOnly: true},
+			{Name: "seen", Value: "1", Domain: "app.example.com", HostOnly: true, HTTPOnly: true},
+			{Name: "eq", Value: "=", Domain: "app.example.com", HostOnly: true, HTTPOnly: true},
+			{Name: "amp", Value: "&", Domain: "app.example.com", HostOnly: true, HTTPOnly: true},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, raw := range []string{
+		"/next?alpha=beta%26session987",
+		"/next?alpha%3Dbeta&session987",
+		"/next?x=ok&alpha=beta%26session987&y=2",
+		"/next?bad=%ZZ&alpha=beta%26session987",
+		"/next?gamma=delta%26session123",
+	} {
+		got := v.RedactURL(raw)
+		if got != "/next?%5Bhidden%5D" {
+			t.Errorf("RedactURL(%q) = %q, want /next?%%5Bhidden%%5D", raw, got)
+		}
+		if _, err := url.Parse(got); err != nil {
+			t.Errorf("RedactURL(%q) = %q is invalid URL: %v", raw, got, err)
+		}
+		for _, leak := range []string{"alpha", "beta", "session987", "gamma", "delta", "session123"} {
+			if strings.Contains(got, leak) {
+				t.Errorf("RedactURL(%q) leaked %q in %q", raw, leak, got)
+			}
+		}
+	}
+
+	// Verify RedactHead (Location and request line) also scrubs mixed-encoded query credentials.
+	respHead := "HTTP/1.1 302 Found\r\nLocation: https://app.example.com/next?alpha=beta%26session987\r\n\r\n"
+	gotResp := string(v.RedactHead([]byte(respHead)))
+	if !strings.Contains(gotResp, "Location: https://app.example.com/next?%5Bhidden%5D\r\n") {
+		t.Errorf("RedactHead(Location) did not fail-closed on mixed-encoded query:\n%s", gotResp)
+	}
+	if strings.Contains(gotResp, "session987") || strings.Contains(gotResp, "alpha=beta") {
+		t.Errorf("RedactHead(Location) leaked mixed-encoded query credential:\n%s", gotResp)
+	}
+
+	// Normal query with 1-char delimiter credentials (=, &, 1) preserves valid query structure.
+	gotNormal := v.RedactURL("/next?page=1&sort=asc")
+	if gotNormal != "/next?page=%5Bhidden%5D&sort=asc" {
+		t.Errorf("RedactURL(/next?page=1&sort=asc) = %q, want /next?page=%%5Bhidden%%5D&sort=asc", gotNormal)
+	}
+	if u, err := url.Parse(gotNormal); err != nil || u.Query().Get("sort") != "asc" {
+		t.Errorf("normal query structure broken: %q (err=%v)", gotNormal, err)
+	}
+}
+
+func TestSessionVaultRedactHeadR6ContentLengthHostAndContentType(t *testing.T) {
+	t.Parallel()
+	v := NewSessionVault()
+	const (
+		secret      = "opaque-session-1234"
+		shortLabel  = "qx"
+		sampleJWT   = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.sig1234567890"
+		boundaryVal = "abc/def"
+	)
+	if _, err := v.Upsert(SessionUpsert{
+		Label: "r6_headers",
+		Jar:   "normal",
+		Sites: []string{"app.example.com", "127.0.0.1"},
+		Cookies: []SessionCookie{
+			{Name: "sid", Value: secret, Domain: "app.example.com", HostOnly: true, HTTPOnly: true},
+			{Name: "seen", Value: "1", Domain: "127.0.0.1", HostOnly: true, HTTPOnly: true},
+			{Name: "sid_short", Value: shortLabel, Domain: "app.example.com", HostOnly: true, HTTPOnly: true},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Direct redactTokenSafe checks: long secret replaced with "hidden", 1-char secret untouched.
+	if got, changed := v.redactTokenSafe("echo."+secret+".example", 4, "hidden"); !changed || got != "echo.hidden.example" {
+		t.Errorf("redactTokenSafe(host) = (%q, %v), want (echo.hidden.example, true)", got, changed)
+	}
+	if got, changed := v.redactTokenSafe("127.0.0.1:8080", 4, "hidden"); changed || got != "127.0.0.1:8080" {
+		t.Errorf("redactTokenSafe(ip) = (%q, %v), want (127.0.0.1:8080, false)", got, changed)
+	}
+
+	// #20: Repeated equal Content-Length values ("15, 15") preserved; unequal/malformed redacted.
+	clHead := "HTTP/1.1 200 OK\r\n" +
+		"Content-Length: 15, 15\r\n" +
+		"Content-Length: 15, 16\r\n" +
+		"Content-Length: 15, bad\r\n" +
+		"Content-Length: " + secret + "\r\n\r\n"
+	gotCL := string(v.RedactHead([]byte(clHead)))
+	for _, want := range []string{
+		"Content-Length: 15, 15\r\n",
+		"Content-Length: [hidden]5, [hidden]6\r\n",
+		"Content-Length: [hidden]5, bad\r\n",
+		"Content-Length: [hidden]\r\n",
+	} {
+		if !strings.Contains(gotCL, want) {
+			t.Errorf("Content-Length head missing %q:\n%s", want, gotCL)
+		}
+	}
+	if strings.Contains(gotCL, secret) {
+		t.Errorf("Content-Length head leaked %q:\n%s", secret, gotCL)
+	}
+
+	// #21: Host header preserves clean hosts & literal IPs while scrubbing embedded secrets/JWTs to DNS-safe "hidden".
+	hostCases := []struct {
+		in   string
+		want string
+	}{
+		{"GET / HTTP/1.1\r\nHost: app.example.com\r\n\r\n", "Host: app.example.com\r\n"},
+		{"GET / HTTP/1.1\r\nHost: app.example.com:443\r\n\r\n", "Host: app.example.com:443\r\n"},
+		{"GET / HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n", "Host: 127.0.0.1:8080\r\n"},
+		{"GET / HTTP/1.1\r\nHost: qxapp.example.com\r\n\r\n", "Host: qxapp.example.com\r\n"},
+		{"GET / HTTP/1.1\r\nHost: echo." + secret + ".example\r\n\r\n", "Host: echo.hidden.example\r\n"},
+		{"GET / HTTP/1.1\r\nHost: echo." + secret + ".example:8443\r\n\r\n", "Host: echo.hidden.example:8443\r\n"},
+		{"GET / HTTP/1.1\r\nHost: " + shortLabel + ".example.com\r\n\r\n", "Host: hidden.example.com\r\n"},
+		{"GET / HTTP/1.1\r\nHost: echo." + sampleJWT + ".example\r\n\r\n", "Host: echo.hidden.example\r\n"},
+		{"CONNECT echo." + secret + ".example:443 HTTP/1.1\r\n\r\n", "CONNECT echo.hidden.example:443 HTTP/1.1\r\n"},
+	}
+	for _, tc := range hostCases {
+		got := string(v.RedactHead([]byte(tc.in)))
+		if !strings.Contains(got, tc.want) {
+			t.Errorf("RedactHead(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+		if strings.Contains(got, secret) || strings.Contains(got, sampleJWT) {
+			t.Errorf("RedactHead(%q) leaked credential in %q", tc.in, got)
+		}
+	}
+
+	// #22 & #23: Content-Type uses mime.FormatMediaType and scrubs embedded credentials in custom media types.
+	ctCases := []struct {
+		in            string
+		wantHeader    string
+		wantMediaType string
+		wantParams    map[string]string
+	}{
+		{
+			in:            "application/json",
+			wantHeader:    "application/json",
+			wantMediaType: "application/json",
+		},
+		{
+			in:            "text/plain",
+			wantHeader:    "text/plain",
+			wantMediaType: "text/plain",
+		},
+		{
+			in:            "multipart/form-data",
+			wantHeader:    "multipart/form-data",
+			wantMediaType: "multipart/form-data",
+		},
+		{
+			in:            `multipart/form-data; boundary="` + boundaryVal + `"`,
+			wantHeader:    `multipart/form-data; boundary="abc/def"`,
+			wantMediaType: "multipart/form-data",
+			wantParams:    map[string]string{"boundary": boundaryVal},
+		},
+		{
+			in:            "text/plain; echo=" + secret,
+			wantHeader:    `text/plain; echo="[hidden]"`,
+			wantMediaType: "text/plain",
+			wantParams:    map[string]string{"echo": "[hidden]"},
+		},
+		{
+			in:            "application/vnd." + secret + "+json",
+			wantHeader:    "application/vnd.hidden+json",
+			wantMediaType: "application/vnd.hidden+json",
+		},
+		{
+			in:            "application/vnd." + secret + "+json; charset=utf-8",
+			wantHeader:    "application/vnd.hidden+json; charset=utf-8",
+			wantMediaType: "application/vnd.hidden+json",
+			wantParams:    map[string]string{"charset": "utf-8"},
+		},
+		{
+			in:            "application/vnd." + secret + "+json; echo=" + secret,
+			wantHeader:    `application/vnd.hidden+json; echo="[hidden]"`,
+			wantMediaType: "application/vnd.hidden+json",
+			wantParams:    map[string]string{"echo": "[hidden]"},
+		},
+		{
+			in:            "application/vnd." + secret + "+json; charset=utf-8; echo=" + secret,
+			wantHeader:    `application/vnd.hidden+json; charset=utf-8; echo="[hidden]"`,
+			wantMediaType: "application/vnd.hidden+json",
+			wantParams:    map[string]string{"charset": "utf-8", "echo": "[hidden]"},
+		},
+	}
+	for _, tc := range ctCases {
+		head := "HTTP/1.1 200 OK\r\nContent-Type: " + tc.in + "\r\n\r\n"
+		got := string(v.RedactHead([]byte(head)))
+		if strings.Contains(got, secret) {
+			t.Fatalf("Content-Type %q leaked secret in:\n%s", tc.in, got)
+		}
+		wantLine := "Content-Type: " + tc.wantHeader + "\r\n"
+		if !strings.Contains(got, wantLine) {
+			t.Errorf("Content-Type %q:\ngot:  %q\nwant: %q", tc.in, got, wantLine)
+			continue
+		}
+		mt, params, err := mime.ParseMediaType(tc.wantHeader)
+		if err != nil {
+			t.Errorf("mime.ParseMediaType(%q) failed: %v", tc.wantHeader, err)
+			continue
+		}
+		if mt != tc.wantMediaType {
+			t.Errorf("parsed mediaType for %q = %q, want %q", tc.in, mt, tc.wantMediaType)
+		}
+		for k, wantV := range tc.wantParams {
+			if params[k] != wantV {
+				t.Errorf("parsed param[%q] for %q = %q, want %q", k, tc.in, params[k], wantV)
+			}
 		}
 	}
 }

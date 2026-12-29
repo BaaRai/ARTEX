@@ -21,14 +21,17 @@ import (
 )
 
 const (
-	maxVaultSessions          = 16
-	maxVaultSitesPerSession   = 64
-	maxVaultCookiesPerSession = 256
-	maxVaultTokensPerSession  = 64
-	maxVaultRedactionValues   = 5000
-	minVaultSecretLen         = 8
-	vaultRedactedPlaceholder  = "[hidden]"
-	maxVaultHostLen           = 253
+	maxVaultSessions                = 16
+	maxVaultSitesPerSession         = 64
+	maxVaultCookiesPerSession       = 256
+	maxVaultTokensPerSession        = 64
+	maxVaultRedactionValues         = 5000
+	minVaultSecretLen               = 8
+	minTokenSafeSecretLen           = 4
+	vaultRedactedPlaceholder        = "[hidden]"
+	vaultEncodedRedactedPlaceholder = "%5Bhidden%5D"
+	vaultTokenSafePlaceholder       = "hidden"
+	maxVaultHostLen                 = 253
 )
 
 var (
@@ -114,18 +117,34 @@ func (s *storedSession) summary() SessionSummary {
 //   - activeSecrets: every secret variant from currently live sessions (never evicted)
 //   - historicalSecrets: bounded LRU ring of rotated/deleted session secrets
 type SessionVault struct {
-	mu                sync.RWMutex
-	sessions          map[string]*storedSession
-	activeSecrets     map[string]int
-	historicalSecrets map[string]*list.Element
-	historicalLRU     *list.List
-	knownTokenHeaders map[string]struct{}
-	sortedSecrets     []string
-	replacer          *strings.Replacer
-	pathReplacer      *strings.Replacer
-	queryReplacer     *strings.Replacer
-	replacerDirty     bool
-	clock             func() time.Time
+	mu                   sync.RWMutex
+	sessions             map[string]*storedSession
+	activeSecrets        map[string]int
+	historicalSecrets    map[string]*list.Element
+	historicalLRU        *list.List
+	knownTokenHeaders    map[string]struct{}
+	sortedSecrets        []string
+	replacer             *strings.Replacer
+	multiReplacer        *strings.Replacer
+	pathReplacer         *strings.Replacer
+	queryReplacer        *strings.Replacer
+	queryDecodedReplacer *strings.Replacer
+	tokenSafeReplacer    *strings.Replacer
+	shortTokenSecrets    map[string]struct{}
+	replacerDirty        bool
+	clock                func() time.Time
+}
+
+type vaultRedactors struct {
+	repl             *strings.Replacer
+	multiRepl        *strings.Replacer
+	pathRepl         *strings.Replacer
+	queryRepl        *strings.Replacer
+	queryDecodedRepl *strings.Replacer
+	tokenSafeRepl    *strings.Replacer
+	shortTokenSecret map[string]struct{}
+	sortedSecrets    []string
+	knownTokens      map[string]struct{}
 }
 
 // NewSessionVault constructs an empty RAM-only session vault.
@@ -1190,8 +1209,12 @@ func (v *SessionVault) rebuildReplacerLocked() {
 	if total == 0 {
 		v.sortedSecrets = nil
 		v.replacer = nil
+		v.multiReplacer = nil
 		v.pathReplacer = nil
 		v.queryReplacer = nil
+		v.queryDecodedReplacer = nil
+		v.tokenSafeReplacer = nil
+		v.shortTokenSecrets = nil
 		v.replacerDirty = false
 		return
 	}
@@ -1214,11 +1237,32 @@ func (v *SessionVault) rebuildReplacerLocked() {
 		return strings.Compare(a, b)
 	})
 	pairs := make([]string, 0, len(keys)*2)
+	hasSingleByte := false
 	for _, k := range keys {
 		pairs = append(pairs, k, vaultRedactedPlaceholder)
+		if isSingleByteSecretVariant(k) {
+			hasSingleByte = true
+		}
 	}
 	v.sortedSecrets = keys
 	v.replacer = strings.NewReplacer(pairs...)
+
+	if hasSingleByte {
+		multiPairs := make([]string, 0, len(pairs))
+		for _, k := range keys {
+			if isSingleByteSecretVariant(k) {
+				continue
+			}
+			multiPairs = append(multiPairs, k, vaultRedactedPlaceholder)
+		}
+		if len(multiPairs) == 0 {
+			v.multiReplacer = nil
+		} else {
+			v.multiReplacer = strings.NewReplacer(multiPairs...)
+		}
+	} else {
+		v.multiReplacer = v.replacer
+	}
 
 	hasKey := func(target string) bool {
 		if v.activeSecrets[target] > 0 {
@@ -1259,6 +1303,45 @@ func (v *SessionVault) rebuildReplacerLocked() {
 	} else {
 		v.queryReplacer = v.replacer
 	}
+
+	queryDecodedPairs := make([]string, 0, len(pairs))
+	tokenSafePairs := make([]string, 0, len(pairs))
+	seenTokenLower := make(map[string]struct{}, len(keys))
+	var shortTokens map[string]struct{}
+	for _, k := range keys {
+		if isQueryDecodedCheckSecret(k) {
+			// Mapping every >=2-byte secret to "" guarantees Replace(s) strictly
+			// shortens s iff any secret matched, even if a secret equals "[hidden]".
+			queryDecodedPairs = append(queryDecodedPairs, k, "")
+		}
+		if len(k) >= minTokenSafeSecretLen {
+			if !isExcludedTokenSafeSecret(k) {
+				lk := strings.ToLower(k)
+				if lk != vaultTokenSafePlaceholder {
+					if _, dup := seenTokenLower[lk]; !dup {
+						seenTokenLower[lk] = struct{}{}
+						tokenSafePairs = append(tokenSafePairs, lk, vaultTokenSafePlaceholder)
+					}
+				}
+			}
+		} else if len(k) >= 2 && !isExcludedTokenSafeSecret(k) {
+			if shortTokens == nil {
+				shortTokens = make(map[string]struct{})
+			}
+			shortTokens[strings.ToLower(k)] = struct{}{}
+		}
+	}
+	if len(queryDecodedPairs) == 0 {
+		v.queryDecodedReplacer = nil
+	} else {
+		v.queryDecodedReplacer = strings.NewReplacer(queryDecodedPairs...)
+	}
+	if len(tokenSafePairs) == 0 {
+		v.tokenSafeReplacer = nil
+	} else {
+		v.tokenSafeReplacer = strings.NewReplacer(tokenSafePairs...)
+	}
+	v.shortTokenSecrets = shortTokens
 	v.replacerDirty = false
 }
 
@@ -1280,28 +1363,35 @@ func (v *SessionVault) getReplacer() *strings.Replacer {
 	return repl
 }
 
-func (v *SessionVault) getRedactors() (repl, pathRepl, queryRepl *strings.Replacer, knownTokens map[string]struct{}) {
+func (v *SessionVault) getRedactors() vaultRedactors {
 	if v == nil {
-		return nil, nil, nil, nil
+		return vaultRedactors{}
 	}
-	copyTokens := func() map[string]struct{} {
-		if len(v.knownTokenHeaders) == 0 {
-			return nil
+	snapshot := func() vaultRedactors {
+		var knownTokens map[string]struct{}
+		if len(v.knownTokenHeaders) > 0 {
+			knownTokens = make(map[string]struct{}, len(v.knownTokenHeaders))
+			for k := range v.knownTokenHeaders {
+				knownTokens[k] = struct{}{}
+			}
 		}
-		out := make(map[string]struct{}, len(v.knownTokenHeaders))
-		for k := range v.knownTokenHeaders {
-			out[k] = struct{}{}
+		return vaultRedactors{
+			repl:             v.replacer,
+			multiRepl:        v.multiReplacer,
+			pathRepl:         v.pathReplacer,
+			queryRepl:        v.queryReplacer,
+			queryDecodedRepl: v.queryDecodedReplacer,
+			tokenSafeRepl:    v.tokenSafeReplacer,
+			shortTokenSecret: v.shortTokenSecrets,
+			sortedSecrets:    v.sortedSecrets,
+			knownTokens:      knownTokens,
 		}
-		return out
 	}
 	v.mu.RLock()
 	if !v.replacerDirty {
-		repl = v.replacer
-		pathRepl = v.pathReplacer
-		queryRepl = v.queryReplacer
-		knownTokens = copyTokens()
+		r := snapshot()
 		v.mu.RUnlock()
-		return repl, pathRepl, queryRepl, knownTokens
+		return r
 	}
 	v.mu.RUnlock()
 
@@ -1309,12 +1399,118 @@ func (v *SessionVault) getRedactors() (repl, pathRepl, queryRepl *strings.Replac
 	if v.replacerDirty {
 		v.rebuildReplacerLocked()
 	}
-	repl = v.replacer
-	pathRepl = v.pathReplacer
-	queryRepl = v.queryReplacer
-	knownTokens = copyTokens()
+	r := snapshot()
 	v.mu.Unlock()
-	return repl, pathRepl, queryRepl, knownTokens
+	return r
+}
+
+func isSingleByteSecretVariant(s string) bool {
+	if len(s) <= 1 {
+		return true
+	}
+	return len(s) == 3 && s[0] == '%' && isHexDigit(s[1]) && isHexDigit(s[2])
+}
+
+func isQueryDecodedCheckSecret(s string) bool {
+	if isSingleByteSecretVariant(s) {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '=', '&', '?', '+', '%':
+			continue
+		default:
+			return true
+		}
+	}
+	return false
+}
+
+func isExcludedTokenSafeSecret(s string) bool {
+	if s == "" {
+		return true
+	}
+	allDigitsDotsColons := true
+	hasDotOrColon := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= '0' && c <= '9' {
+			continue
+		}
+		if c == '.' || c == ':' {
+			hasDotOrColon = true
+			continue
+		}
+		allDigitsDotsColons = false
+		break
+	}
+	if !allDigitsDotsColons {
+		return false
+	}
+	return hasDotOrColon || len(s) < minVaultSecretLen
+}
+
+// redactTokenSafe replaces any registered vault secret of length >= minLen
+// (excluding short numeric/IP-shaped fragments so literal IPs and ports are
+// never broken) or JWT inside s with a syntax-safe token replacement such as
+// "hidden" for DNS hostnames and MIME media types.
+func (v *SessionVault) redactTokenSafe(s string, minLen int, replacement string) (string, bool) {
+	r := v.getRedactors()
+	return redactTokenSafeWith(s, minLen, replacement, r.tokenSafeRepl, r.sortedSecrets)
+}
+
+func redactTokenSafeWith(s string, minLen int, replacement string, prebuilt *strings.Replacer, sortedSecrets []string) (string, bool) {
+	if s == "" {
+		return "", false
+	}
+	if minLen < 1 {
+		minLen = 1
+	}
+	cur := s
+	changed := false
+	if jwts := accessJWTs(cur); len(jwts) > 0 {
+		for _, tok := range jwts {
+			cur = strings.ReplaceAll(cur, tok, replacement)
+		}
+		changed = true
+	}
+	if minLen == minTokenSafeSecretLen && replacement == vaultTokenSafePlaceholder {
+		if prebuilt != nil {
+			lower := strings.ToLower(cur)
+			if red := prebuilt.Replace(lower); red != lower {
+				return red, true
+			}
+		}
+		return cur, changed
+	}
+	if len(sortedSecrets) == 0 {
+		return cur, changed
+	}
+	seenLower := make(map[string]struct{}, len(sortedSecrets))
+	pairs := make([]string, 0, len(sortedSecrets)*2)
+	replLower := strings.ToLower(replacement)
+	for _, k := range sortedSecrets {
+		if len(k) < minLen || isExcludedTokenSafeSecret(k) {
+			continue
+		}
+		lk := strings.ToLower(k)
+		if lk == replLower {
+			continue
+		}
+		if _, dup := seenLower[lk]; dup {
+			continue
+		}
+		seenLower[lk] = struct{}{}
+		pairs = append(pairs, lk, replacement)
+	}
+	if len(pairs) == 0 {
+		return cur, changed
+	}
+	lower := strings.ToLower(cur)
+	if red := strings.NewReplacer(pairs...).Replace(lower); red != lower {
+		return red, true
+	}
+	return cur, changed
 }
 
 func redactPlainTextWith(s string, repl *strings.Replacer) string {
@@ -1347,33 +1543,32 @@ func (v *SessionVault) RedactBytes(raw []byte) []byte {
 // secrets and cross-delimiter query secrets) and JWTs from URL userinfo, path,
 // query, and fragment while preserving Scheme, Host, and valid URL syntax.
 func (v *SessionVault) RedactURL(rawURL string) string {
-	repl, pathRepl, queryRepl, _ := v.getRedactors()
-	return redactURLWithRedactors(rawURL, repl, pathRepl, queryRepl)
+	return redactURLWithRedactors(rawURL, v.getRedactors())
 }
 
-func redactURLWithRedactors(rawURL string, repl, pathRepl, queryRepl *strings.Replacer) string {
+func redactURLWithRedactors(rawURL string, r vaultRedactors) string {
 	trimmed := strings.TrimSpace(rawURL)
 	if trimmed == "" {
 		return ""
 	}
 	u, err := url.Parse(trimmed)
 	if err != nil {
-		return redactPlainTextWith(redactURLUserinfo(trimmed), repl)
+		return redactPlainTextWith(redactURLUserinfo(trimmed), r.repl)
 	}
 	// Non-hierarchical opaque URIs (e.g. "secret:tok" or "mailto:a@b") carry no
 	// host to preserve; redact the whole value so secrets spanning ':' are caught.
 	if u.Host == "" && u.Opaque != "" {
-		return redactPlainTextWith(trimmed, repl)
+		return redactPlainTextWith(trimmed, r.repl)
 	}
 	if u.User != nil {
 		u.User = url.User(vaultRedactedPlaceholder)
 	}
 
-	redactURLPath(u, pathRepl, repl)
+	redactURLPath(u, r.pathRepl, r.repl)
 	if u.RawQuery != "" {
-		u.RawQuery = redactURLQuery(u.RawQuery, queryRepl, repl)
+		u.RawQuery = redactURLQuery(u.RawQuery, r)
 	}
-	redactURLFragment(u, repl)
+	redactURLFragment(u, r.repl)
 
 	res := u.String()
 	if _, err := url.Parse(res); err != nil {
@@ -1638,16 +1833,98 @@ func unescapeQueryNonDelimiters(s string) string {
 	return b.String()
 }
 
-func redactURLQuery(rawQuery string, queryRepl, fullRepl *strings.Replacer) string {
-	if rawQuery == "" {
+func applyOutsidePlaceholders(s string, fn func(string) string) string {
+	if s == "" {
 		return ""
 	}
-	cur := rawQuery
+	if !strings.Contains(s, vaultEncodedRedactedPlaceholder) {
+		return applyOutsidePlaceholder(s, fn)
+	}
+	parts := strings.Split(s, vaultEncodedRedactedPlaceholder)
+	for i, part := range parts {
+		if part != "" {
+			parts[i] = applyOutsidePlaceholder(part, fn)
+		}
+	}
+	return strings.Join(parts, vaultEncodedRedactedPlaceholder)
+}
+
+// unescapeQueryLenient decodes every valid %XX sequence (and '+' -> ' ' when
+// plusAsSpace is true) while leaving malformed '%' literals intact so invalid
+// escapes earlier in a query cannot defeat decoded secret inspection.
+func unescapeQueryLenient(s string, plusAsSpace bool) string {
+	if !strings.ContainsRune(s, '%') && (!plusAsSpace || !strings.ContainsRune(s, '+')) {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if plusAsSpace && c == '+' {
+			b.WriteByte(' ')
+			continue
+		}
+		if c == '%' && i+2 < len(s) && isHexDigit(s[i+1]) && isHexDigit(s[i+2]) {
+			b.WriteByte((unhexDigit(s[i+1]) << 4) | unhexDigit(s[i+2]))
+			i += 2
+			continue
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
+}
+
+func hasDecodedQuerySecretLeak(cur string, queryDecodedRepl *strings.Replacer) bool {
+	if cur == "" {
+		return false
+	}
+	checkChunk := func(chunk string) bool {
+		if chunk == "" {
+			return false
+		}
+		decPath := unescapeQueryLenient(chunk, false)
+		if queryDecodedRepl != nil && len(queryDecodedRepl.Replace(decPath)) < len(decPath) {
+			return true
+		}
+		if len(accessJWTs(decPath)) > 0 {
+			return true
+		}
+		if strings.ContainsRune(chunk, '+') {
+			decQuery := unescapeQueryLenient(chunk, true)
+			if queryDecodedRepl != nil && len(queryDecodedRepl.Replace(decQuery)) < len(decQuery) {
+				return true
+			}
+			if len(accessJWTs(decQuery)) > 0 {
+				return true
+			}
+		}
+		return false
+	}
+	for _, part := range strings.Split(cur, vaultEncodedRedactedPlaceholder) {
+		for _, chunk := range strings.Split(part, vaultRedactedPlaceholder) {
+			if checkChunk(chunk) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func redactURLQueryPasses(cur string, queryRepl, fullRepl *strings.Replacer) (string, bool) {
 	changed := false
 
 	// Pass 1: run whole-query redaction on rawQuery first to catch cross-'=' and
 	// cross-'&' secrets (e.g. "alpha=beta-session987", "foo&bar-secret").
-	if q1 := redactPlainTextWith(rawQuery, queryRepl); q1 != rawQuery && hasValidPercentEscapes(q1) {
+	p1Changed := false
+	q1 := applyOutsidePlaceholders(cur, func(chunk string) string {
+		r := redactPlainTextWith(chunk, queryRepl)
+		if r != chunk && hasValidPercentEscapes(r) {
+			p1Changed = true
+			return r
+		}
+		return chunk
+	})
+	if p1Changed {
 		cur = q1
 		changed = true
 	}
@@ -1655,7 +1932,7 @@ func redactURLQuery(rawQuery string, queryRepl, fullRepl *strings.Replacer) stri
 	// Pass 2: run whole-query redaction on non-delimiter-unescaped text outside
 	// existing placeholders to catch cross-delimiter secrets with arbitrary %XX.
 	decChanged := false
-	q2 := applyOutsidePlaceholder(cur, func(chunk string) string {
+	q2 := applyOutsidePlaceholders(cur, func(chunk string) string {
 		dec := unescapeQueryNonDelimiters(chunk)
 		red := redactPlainTextWith(dec, queryRepl)
 		if red != dec {
@@ -1678,7 +1955,7 @@ func redactURLQuery(rawQuery string, queryRepl, fullRepl *strings.Replacer) stri
 		if tok == "" {
 			return ""
 		}
-		return applyOutsidePlaceholder(tok, func(chunk string) string {
+		return applyOutsidePlaceholders(tok, func(chunk string) string {
 			if dec, err := url.QueryUnescape(chunk); err == nil {
 				if red := redactPlainTextWith(dec, fullRepl); red != dec {
 					pairChanged = true
@@ -1709,6 +1986,42 @@ func redactURLQuery(rawQuery string, queryRepl, fullRepl *strings.Replacer) stri
 	if pairChanged {
 		cur = strings.Join(pairs, "&")
 		changed = true
+	}
+	return cur, changed
+}
+
+func redactURLQuery(rawQuery string, r vaultRedactors) string {
+	if rawQuery == "" {
+		return ""
+	}
+	cur := rawQuery
+	changed := false
+
+	// Run multi-char secrets before 1-char secrets when both exist so a 1-char
+	// credential (e.g. HttpOnly seen=1) cannot split a mixed-encoded multi-char
+	// secret before the decoded fail-closed check inspects it.
+	if r.multiRepl != r.repl {
+		var c1 bool
+		cur, c1 = redactURLQueryPasses(cur, r.multiRepl, r.multiRepl)
+		changed = changed || c1
+	} else {
+		var c1 bool
+		cur, c1 = redactURLQueryPasses(cur, r.queryRepl, r.repl)
+		changed = changed || c1
+	}
+
+	// Pass 4 (fail-closed): build fully decoded comparison copies (PathUnescape
+	// and QueryUnescape semantics) outside already-redacted placeholders. If any
+	// multi-char non-delimiter secret (e.g. alpha=beta&session987 encoded as
+	// alpha=beta%26session987) or JWT still matches, replace the entire query.
+	if hasDecodedQuerySecretLeak(cur, r.queryDecodedRepl) {
+		return vaultEncodedRedactedPlaceholder
+	}
+
+	if r.multiRepl != r.repl {
+		var c2 bool
+		cur, c2 = redactURLQueryPasses(cur, r.queryRepl, r.repl)
+		changed = changed || c2
 	}
 
 	if !changed {
@@ -1751,12 +2064,15 @@ func (v *SessionVault) RedactHead(rawHead []byte) []byte {
 	if len(rawHead) == 0 {
 		return append([]byte(nil), rawHead...)
 	}
-	repl, pathRepl, queryRepl, knownTokens := v.getRedactors()
+	r := v.getRedactors()
 	redactValue := func(s string) string {
-		return redactPlainTextWith(s, repl)
+		return redactPlainTextWith(s, r.repl)
 	}
 	redactURL := func(raw string) string {
-		return redactURLWithRedactors(raw, repl, pathRepl, queryRepl)
+		return redactURLWithRedactors(raw, r)
+	}
+	redactHost := func(raw string) string {
+		return redactHostHeaderValue(raw, redactValue, r)
 	}
 
 	s := string(rawHead)
@@ -1781,7 +2097,7 @@ func (v *SessionVault) RedactHead(rawHead []byte) []byte {
 			s = s[nl+1:]
 		}
 		if lineIdx == 0 {
-			out.WriteString(redactHeadStartLine(line, redactValue, redactURL))
+			out.WriteString(redactHeadStartLine(line, redactValue, redactURL, redactHost))
 			out.WriteString(eol)
 			lineIdx++
 			continue
@@ -1802,7 +2118,7 @@ func (v *SessionVault) RedactHead(rawHead []byte) []byte {
 			out.WriteString(eol)
 			continue
 		}
-		if isRedactedHeadHeader(name, knownTokens) {
+		if isRedactedHeadHeader(name, r.knownTokens) {
 			out.WriteString(name)
 			out.WriteString(": ")
 			out.WriteString(vaultRedactedPlaceholder)
@@ -1821,11 +2137,7 @@ func (v *SessionVault) RedactHead(rawHead []byte) []byte {
 		val := rest[wsLen:]
 		switch lower {
 		case "host":
-			if hostHeaderValueSafe(val, redactValue) {
-				out.WriteString(val)
-			} else {
-				out.WriteString(redactValue(val))
-			}
+			out.WriteString(redactHost(val))
 		case "content-length":
 			if isValidContentLengthValue(val) {
 				out.WriteString(val)
@@ -1845,7 +2157,7 @@ func (v *SessionVault) RedactHead(rawHead []byte) []byte {
 				out.WriteString(redactValue(val))
 			}
 		case "content-type":
-			out.WriteString(redactContentTypeValue(val, redactValue))
+			out.WriteString(redactContentTypeValue(val, redactValue, r))
 		case "location":
 			out.WriteString(redactURL(val))
 		default:
@@ -1857,7 +2169,24 @@ func (v *SessionVault) RedactHead(rawHead []byte) []byte {
 }
 
 func isValidContentLengthValue(rawVal string) bool {
-	return isAllDecimalDigits(strings.TrimSpace(rawVal))
+	trimmed := strings.TrimSpace(rawVal)
+	if trimmed == "" {
+		return false
+	}
+	parts := strings.Split(trimmed, ",")
+	first := ""
+	for i, part := range parts {
+		elem := strings.TrimSpace(part)
+		if !isAllDecimalDigits(elem) {
+			return false
+		}
+		if i == 0 {
+			first = elem
+		} else if elem != first {
+			return false
+		}
+	}
+	return true
 }
 
 func isValidHostPort(port string) bool {
@@ -1868,53 +2197,136 @@ func isValidHostPort(port string) bool {
 	return err == nil && n >= 1 && n <= 65535
 }
 
-func hostHeaderValueSafe(rawVal string, redactValue func(string) string) bool {
+func redactDotSeparatedJWTs(s, replacement string) (string, bool) {
+	if strings.Count(s, ".") < 2 {
+		return s, false
+	}
+	parts := strings.Split(s, ".")
+	out := make([]string, 0, len(parts))
+	changed := false
+	for i := 0; i < len(parts); {
+		if i+2 < len(parts) && looksLikeJWTSegment(parts[i]+"."+parts[i+1]+"."+parts[i+2]) {
+			out = append(out, replacement)
+			changed = true
+			i += 3
+			continue
+		}
+		out = append(out, parts[i])
+		i++
+	}
+	if !changed {
+		return s, false
+	}
+	return strings.Join(out, "."), true
+}
+
+func redactMediaTokenJWTs(tok, replacement string) (string, bool) {
+	if !strings.ContainsRune(tok, '.') {
+		return tok, false
+	}
+	parts := strings.Split(tok, "+")
+	changed := false
+	for i, part := range parts {
+		if red, c := redactDotSeparatedJWTs(part, replacement); c {
+			parts[i] = red
+			changed = true
+		}
+	}
+	if !changed {
+		return tok, false
+	}
+	return strings.Join(parts, "+"), true
+}
+
+func sanitizeDNSHostTokens(rawHost string, r vaultRedactors) (string, bool) {
+	cur := rawHost
+	changed := false
+
+	// Check 3-label JWT runs before lowercasing (base64url is case-sensitive).
+	if red, c := redactDotSeparatedJWTs(cur, vaultTokenSafePlaceholder); c {
+		cur = red
+		changed = true
+	}
+
+	if red, c := redactTokenSafeWith(cur, minTokenSafeSecretLen, vaultTokenSafePlaceholder, r.tokenSafeRepl, r.sortedSecrets); c {
+		cur = red
+		changed = true
+	}
+
+	if len(r.shortTokenSecret) > 0 {
+		labels := strings.Split(cur, ".")
+		labelChanged := false
+		for i, label := range labels {
+			if len(label) < 2 || len(label) >= minTokenSafeSecretLen || isAllDecimalDigits(label) {
+				continue
+			}
+			if _, ok := r.shortTokenSecret[strings.ToLower(label)]; ok {
+				labels[i] = vaultTokenSafePlaceholder
+				labelChanged = true
+			}
+		}
+		if labelChanged {
+			cur = strings.Join(labels, ".")
+			changed = true
+		}
+	}
+
+	return cur, changed
+}
+
+func redactHostHeaderValue(rawVal string, redactValue func(string) string, r vaultRedactors) string {
 	trimmed := strings.TrimSpace(rawVal)
 	if trimmed == "" || hasForbiddenHostChars(trimmed) {
-		return false
+		return redactValue(rawVal)
 	}
-	var rawHost, host string
 	if strings.HasPrefix(trimmed, "[") {
 		end := strings.IndexByte(trimmed, ']')
 		if end < 0 {
-			return false
+			return redactValue(rawVal)
 		}
 		hostBracket := trimmed[:end+1]
 		normHost, err := NormalizeSessionHost(hostBracket)
 		if err != nil {
-			return false
+			return redactValue(rawVal)
 		}
 		rest := trimmed[end+1:]
-		if rest != "" {
-			if !strings.HasPrefix(rest, ":") || !isValidHostPort(rest[1:]) {
-				return false
-			}
+		if rest != "" && (!strings.HasPrefix(rest, ":") || !isValidHostPort(rest[1:])) {
+			return redactValue(rawVal)
 		}
-		rawHost = hostBracket
-		host = normHost
-	} else {
-		if strings.ContainsAny(trimmed, "[]") {
-			return false
+		if redactValue(trimmed) == vaultRedactedPlaceholder ||
+			redactValue(hostBracket) == vaultRedactedPlaceholder ||
+			redactValue(normHost) == vaultRedactedPlaceholder {
+			return redactValue(rawVal)
 		}
-		h, port, hasColon := strings.Cut(trimmed, ":")
-		if hasColon {
-			if !isValidHostPort(port) {
-				return false
-			}
-		}
-		normHost, err := NormalizeSessionHost(h)
-		if err != nil {
-			return false
-		}
-		rawHost = h
-		host = normHost
+		return rawVal
+	}
+	if strings.ContainsAny(trimmed, "[]") {
+		return redactValue(rawVal)
+	}
+	rawHost, port, hasColon := strings.Cut(trimmed, ":")
+	if hasColon && !isValidHostPort(port) {
+		return redactValue(rawVal)
+	}
+	normHost, err := NormalizeSessionHost(rawHost)
+	if err != nil {
+		return redactValue(rawVal)
 	}
 	if redactValue(trimmed) == vaultRedactedPlaceholder ||
 		redactValue(rawHost) == vaultRedactedPlaceholder ||
-		redactValue(host) == vaultRedactedPlaceholder {
-		return false
+		redactValue(normHost) == vaultRedactedPlaceholder {
+		return redactValue(rawVal)
 	}
-	return true
+	if isVaultIP(normHost) {
+		return rawVal
+	}
+	sanitizedHost, changed := sanitizeDNSHostTokens(rawHost, r)
+	if !changed {
+		return rawVal
+	}
+	if hasColon {
+		return sanitizedHost + ":" + port
+	}
+	return sanitizedHost
 }
 
 func isAllowedEncodingHeaderValue(rawVal string) bool {
@@ -1975,20 +2387,7 @@ func isSafeMediaTypeToken(s string) bool {
 	return true
 }
 
-func needsContentTypeParamQuotes(s string) bool {
-	if s == "" {
-		return true
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c <= 0x20 || c >= 0x7f || c == ';' || c == '"' || c == '\\' {
-			return true
-		}
-	}
-	return false
-}
-
-func redactContentTypeValue(rawVal string, redactValue func(string) string) string {
+func redactContentTypeValue(rawVal string, redactValue func(string) string, r vaultRedactors) string {
 	mediaType, params, err := mime.ParseMediaType(rawVal)
 	if err != nil {
 		return redactValue(rawVal)
@@ -1997,52 +2396,72 @@ func redactContentTypeValue(rawVal string, redactValue func(string) string) stri
 	if !ok || !isSafeMediaTypeToken(typ) || !isSafeMediaTypeToken(sub) {
 		return redactValue(rawVal)
 	}
-	if redactValue(mediaType) == vaultRedactedPlaceholder ||
-		redactValue(typ) == vaultRedactedPlaceholder ||
-		redactValue(sub) == vaultRedactedPlaceholder {
+
+	// Scrub case-sensitive JWTs from raw type/subtype before operating on the
+	// lowercased mediaType returned by mime.ParseMediaType.
+	rawMT, _, _ := strings.Cut(strings.TrimSpace(rawVal), ";")
+	if rawTyp, rawSub, hasSlash := strings.Cut(strings.TrimSpace(rawMT), "/"); hasSlash {
+		if redTyp, c := redactMediaTokenJWTs(strings.TrimSpace(rawTyp), vaultTokenSafePlaceholder); c {
+			typ = strings.ToLower(redTyp)
+		}
+		if redSub, c := redactMediaTokenJWTs(strings.TrimSpace(rawSub), vaultTokenSafePlaceholder); c {
+			sub = strings.ToLower(redSub)
+		}
+	}
+
+	sanitizeMediaPart := func(part string) string {
+		if red, c := redactTokenSafeWith(part, minTokenSafeSecretLen, vaultTokenSafePlaceholder, r.tokenSafeRepl, r.sortedSecrets); c {
+			return red
+		}
+		if _, ok := r.shortTokenSecret[part]; ok || redactValue(part) == vaultRedactedPlaceholder {
+			return vaultTokenSafePlaceholder
+		}
+		return part
+	}
+	cleanTyp := sanitizeMediaPart(typ)
+	cleanSub := sanitizeMediaPart(sub)
+	cleanMediaType := cleanTyp + "/" + cleanSub
+
+	// Also catch secrets spanning the "/" between type and subtype.
+	if redWhole, c := redactTokenSafeWith(cleanMediaType, minTokenSafeSecretLen, vaultTokenSafePlaceholder, r.tokenSafeRepl, r.sortedSecrets); c {
+		if wt, ws, hasSlash := strings.Cut(redWhole, "/"); hasSlash && isSafeMediaTypeToken(wt) && isSafeMediaTypeToken(ws) {
+			cleanMediaType = redWhole
+		} else {
+			cleanMediaType = vaultTokenSafePlaceholder + "/" + vaultTokenSafePlaceholder
+		}
+	} else if redactValue(cleanMediaType) == vaultRedactedPlaceholder {
+		cleanMediaType = vaultTokenSafePlaceholder + "/" + vaultTokenSafePlaceholder
+	}
+
+	if len(params) == 0 {
+		if formatted := mime.FormatMediaType(cleanMediaType, nil); formatted != "" {
+			return formatted
+		}
 		return redactValue(rawVal)
 	}
-	if len(params) == 0 {
-		return mediaType
-	}
-	keys := make([]string, 0, len(params))
-	for k := range params {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
 
-	var b strings.Builder
-	b.Grow(len(rawVal))
-	b.WriteString(mediaType)
-	for _, k := range keys {
-		b.WriteString("; ")
-		v := params[k]
+	sanitizedParams := make(map[string]string, len(params))
+	for k, v := range params {
 		if k == "charset" && isStandardCharset(v) {
-			b.WriteString("charset=")
-			b.WriteString(v)
+			sanitizedParams[k] = v
 			continue
 		}
 		rk := k
 		if k != "charset" {
-			rk = redactValue(k)
-		}
-		rv := redactValue(v)
-		b.WriteString(rk)
-		b.WriteByte('=')
-		if needsContentTypeParamQuotes(rv) {
-			b.WriteByte('"')
-			for i := 0; i < len(rv); i++ {
-				if rv[i] == '"' || rv[i] == '\\' {
-					b.WriteByte('\\')
-				}
-				b.WriteByte(rv[i])
+			if redK, c := redactTokenSafeWith(k, minTokenSafeSecretLen, vaultTokenSafePlaceholder, r.tokenSafeRepl, r.sortedSecrets); c {
+				rk = redK
+			} else if _, ok := r.shortTokenSecret[k]; ok {
+				rk = vaultTokenSafePlaceholder
+			} else if red := redactValue(k); red != k {
+				rk = strings.ReplaceAll(red, vaultRedactedPlaceholder, vaultTokenSafePlaceholder)
 			}
-			b.WriteByte('"')
-		} else {
-			b.WriteString(rv)
 		}
+		sanitizedParams[rk] = redactValue(v)
 	}
-	return b.String()
+	if formatted := mime.FormatMediaType(cleanMediaType, sanitizedParams); formatted != "" {
+		return formatted
+	}
+	return redactValue(rawVal)
 }
 
 func isHTTPVersion(s string) bool {
@@ -2107,7 +2526,7 @@ func splitHTTPRequestLine(line string) (method, target, version string, ok bool)
 	return method, line[sp1+1 : sp2], version, true
 }
 
-func redactHeadStartLine(line string, redactValue, redactURL func(string) string) string {
+func redactHeadStartLine(line string, redactValue, redactURL, redactHost func(string) string) string {
 	if line == "" {
 		return ""
 	}
@@ -2127,10 +2546,11 @@ func redactHeadStartLine(line string, redactValue, redactURL func(string) string
 			return line
 		}
 		if strings.EqualFold(method, "CONNECT") {
-			if hostHeaderValueSafe(target, redactValue) {
+			redTarget := redactHost(target)
+			if redTarget == target {
 				return line
 			}
-			return method + " " + redactValue(target) + " " + version
+			return method + " " + redTarget + " " + version
 		}
 		return method + " " + redactURL(target) + " " + version
 	}
