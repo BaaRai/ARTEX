@@ -839,6 +839,7 @@ and `off` turns the detection off.
 **CTF / lab mode (opt-in per task)**: `"task_mode": "ctf"`, or **CTF / lab** in the task form, turns
 the pacing rules for production targets off for one task on an isolated target you own. Scope,
 network policy, credential handling and the sandbox stay. See [docs/ctf-mode.md](docs/ctf-mode.md).
+For a reusable blind CTF task checklist, see [docs/ctf-task-preset/README.md](docs/ctf-task-preset/README.md).
 
 **Tool hints (on by default, with traffic capture)**: when a worker does by hand in Bash what a
 compiled tool does exactly, the result of the command names the tool. Three different requests that
