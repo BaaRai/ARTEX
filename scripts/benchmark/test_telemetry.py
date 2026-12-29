@@ -738,6 +738,38 @@ class FailureTaxonomyTests(unittest.TestCase):
         )
         self.assertEqual(c_drost_unavail["bucket"], "unknown")
 
+        # 6. Collector-error stub (as produced when collect_task_telemetry fails in run_bench.main)
+        # must return unknown in BOTH image mode (with gt_components) and drost mode (empty components).
+        error_stub = {
+            "schema_version": telemetry.TELEMETRY_SCHEMA_VERSION,
+            "error": "malformed payload boom",
+            "endpoints": {},
+            "unavailable_endpoints": {"collector": "error"},
+        }
+        c_err_img = telemetry.classify_failure(self.gt, telemetry=error_stub, terminal_status="done")
+        self.assertEqual(c_err_img["bucket"], "unknown")
+        c_err_drost = telemetry.classify_failure(
+            {"id": "GT-FLAG", "components": []},
+            telemetry=error_stub,
+            terminal_status="done",
+            drost_flag_found=False,
+        )
+        self.assertEqual(c_err_drost["bucket"], "unknown")
+
+        # 7. Collector error flag alongside a discovery dict still prevents surface_missed.
+        error_with_disc = {
+            "collector_error": "partial read failed",
+            "discovery": {"observed_assets_total": 0, "observed_endpoints_count": 0, "facts_total": 0, "observed_surface_samples": []},
+        }
+        self.assertEqual(
+            telemetry.classify_failure(self.gt, telemetry=error_with_disc, terminal_status="done")["bucket"],
+            "unknown",
+        )
+        self.assertEqual(
+            telemetry.classify_failure({"id": "GT-FLAG", "components": []}, telemetry=error_with_disc, terminal_status="done", drost_flag_found=False)["bucket"],
+            "unknown",
+        )
+
     def test_summarize_taxonomy_counts_denominators_and_ordering(self):
         items = [
             {"gt_id": "GT-1", "bucket": "passed", "reason": "ok", "evidence": {}},

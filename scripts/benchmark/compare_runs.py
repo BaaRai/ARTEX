@@ -247,7 +247,7 @@ def load_runs(path_like: str | pathlib.Path) -> tuple[dict[str, dict[str, Any]],
 # ---------------------------------------------------------------- per-run extraction
 
 def _credited_entry_map(run: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """Return {entry_id: {passed, gates, reason, bucket}} for a single run."""
+    """Return {entry_id: {passed, gates, reason, bucket, outcome_source}} for a single run."""
     result = run.get("result") if isinstance(run.get("result"), dict) else {}
     verdicts = run.get("verdicts")
     findings = run.get("findings") if isinstance(run.get("findings"), list) else []
@@ -270,6 +270,9 @@ def _credited_entry_map(run: dict[str, Any]) -> dict[str, dict[str, Any]]:
         # Order verdicts in canonical GT order (producer failure_taxonomy order when
         # available, otherwise deterministic natural GT-ID order) rather than arbitrary
         # LLM judge response order, so unique-finding credit matches run_bench.tally().
+        # Keep judged passage strictly derived from scoring rules (verdicts + unique
+        # finding credit) so Drost flag attribution (e.g. captured_not_reported) never
+        # overrides a credited judge verdict.
         valid_verdicts = [v for v in verdicts if isinstance(v, dict) and str(v.get("gt_id") or "")]
         if gt_order:
             ordered_verdicts = sorted(
@@ -278,15 +281,6 @@ def _credited_entry_map(run: dict[str, Any]) -> dict[str, dict[str, Any]]:
             )
         else:
             ordered_verdicts = sorted(valid_verdicts, key=lambda v: _gt_id_sort_key(str(v.get("gt_id"))))
-
-        # When producer stored credited-entry identities in failure_taxonomy, prefer
-        # them directly so producer GT-order credit is preserved verbatim.
-        producer_credited: dict[str, bool] = {}
-        if tax_by_id:
-            for gid, te in tax_by_id.items():
-                bkt = str(te.get("bucket") or "")
-                if bkt:
-                    producer_credited[gid] = (bkt == "passed")
 
         used_finding_keys: set[tuple[type, Any]] = set()
         entries: dict[str, dict[str, Any]] = {}
@@ -302,10 +296,7 @@ def _credited_entry_map(run: dict[str, Any]) -> dict[str, dict[str, Any]]:
                 and mid not in invalid_ids
                 and str(mid) not in traffic_failures
             )
-            if gt_id in producer_credited:
-                passed = bool(producer_credited[gt_id]) and eligible and mkey not in used_finding_keys
-            else:
-                passed = eligible and mkey not in used_finding_keys
+            passed = eligible and mkey not in used_finding_keys
             if passed:
                 used_finding_keys.add(mkey)
             t_entry = tax_by_id.get(gt_id)
@@ -323,6 +314,7 @@ def _credited_entry_map(run: dict[str, Any]) -> dict[str, dict[str, Any]]:
                 "gates": {g: bool(gates.get(g)) for g in GATE_NAMES},
                 "reason": str(v.get("reason") or t_entry.get("reason") or ""),
                 "bucket": str(t_entry.get("bucket") or ("passed" if passed else "unknown")),
+                "outcome_source": "judge",
             }
         return entries
 
@@ -386,6 +378,7 @@ def _credited_entry_map(run: dict[str, Any]) -> dict[str, dict[str, Any]]:
                 "gates": None,
                 "reason": str(t_entry.get("reason") or ""),
                 "bucket": str(t_entry.get("bucket") or ("passed" if captured else "unknown")),
+                "outcome_source": "flag",
             }
         }
     return {}
@@ -507,9 +500,11 @@ def compare(
 
     regressions: list[dict[str, Any]] = []
     improvements: list[dict[str, Any]] = []
+    attribution_shifts: list[dict[str, Any]] = []
     unchanged_pass = 0
     unchanged_fail = 0
     any_entries_present = False
+    mismatched_source_entries_skipped = 0
 
     b_tax_totals: dict[str, int] = {}
     c_tax_totals: dict[str, int] = {}
@@ -601,10 +596,17 @@ def compare(
 
         corpus_reg = 0
         corpus_imp = 0
+        corpus_mismatched_source = False
         for eid in all_entry_ids:
             be = b_entries.get(eid)
             ce = c_entries.get(eid)
             if be is None or ce is None:
+                continue
+            b_src = be.get("outcome_source")
+            c_src = ce.get("outcome_source")
+            if b_src != c_src:
+                mismatched_source_entries_skipped += 1
+                corpus_mismatched_source = True
                 continue
             bp = bool(be["passed"])
             cp = bool(ce["passed"])
@@ -613,6 +615,7 @@ def compare(
                 regressions.append({
                     "corpus": key,
                     "entry_id": eid,
+                    "outcome_source": b_src,
                     "baseline_passed": True,
                     "candidate_passed": False,
                     "baseline_bucket": be["bucket"],
@@ -624,6 +627,7 @@ def compare(
                 improvements.append({
                     "corpus": key,
                     "entry_id": eid,
+                    "outcome_source": b_src,
                     "baseline_passed": False,
                     "candidate_passed": True,
                     "baseline_bucket": be["bucket"],
@@ -632,8 +636,20 @@ def compare(
                 })
             elif bp and cp:
                 unchanged_pass += 1
+                if be["bucket"] != ce["bucket"]:
+                    attribution_shifts.append({
+                        "corpus": key,
+                        "entry_id": eid,
+                        "outcome_source": b_src,
+                        "baseline_bucket": be["bucket"],
+                        "candidate_bucket": ce["bucket"],
+                    })
             else:
                 unchanged_fail += 1
+        if corpus_mismatched_source:
+            warnings.append(
+                f"{key}: mixed outcome sources between baseline and candidate; skipped per-entry transition comparison"
+            )
 
         # Taxonomy counts
         for bkt, cnt in _run_taxonomy_counts(b_run, b_entries).items():
@@ -812,9 +828,9 @@ def compare(
 
     comparable_entries = len(regressions) + len(improvements) + unchanged_pass + unchanged_fail
     if comparable_entries == 0:
-        if any_entries_present:
+        if any_entries_present and (flag_diff is None or mismatched_source_entries_skipped == 0):
             incomparable_reasons.append(
-                "zero overlapping ground-truth or challenge entry IDs between baseline and candidate"
+                "zero overlapping same-source ground-truth or challenge entry IDs between baseline and candidate"
             )
         elif detection_diff is None and flag_diff is None:
             incomparable_reasons.append("no comparable ground-truth entries or scored outcomes")
@@ -848,8 +864,10 @@ def compare(
         "gate_deltas": gate_deltas,
         "regressions": regressions,
         "improvements": improvements,
+        "attribution_shifts": attribution_shifts,
         "entry_summary": {
             "comparable_entries": comparable_entries,
+            "mismatched_source_entries_skipped": mismatched_source_entries_skipped,
             "regressions": len(regressions),
             "improvements": len(improvements),
             "unchanged_pass": unchanged_pass,
@@ -987,6 +1005,19 @@ def render_markdown(diff: dict[str, Any]) -> str:
         for imp in diff["improvements"]:
             reason = (imp.get("baseline_reason") or "").replace("|", "/").replace("\n", " ")[:140]
             lines.append(f"| `{imp['corpus']}` | `{imp['entry_id']}` | `{imp['baseline_bucket']}` | {reason} |")
+
+    if diff.get("attribution_shifts"):
+        lines += [
+            "",
+            "### Attribution shifts (passed in both)",
+            "",
+            "| Corpus | Entry | Baseline bucket | Candidate bucket |",
+            "|---|---|---|---|",
+        ]
+        for sh in diff["attribution_shifts"]:
+            lines.append(
+                f"| `{sh['corpus']}` | `{sh['entry_id']}` | `{sh['baseline_bucket']}` | `{sh['candidate_bucket']}` |"
+            )
 
     cl = diff["cost_and_latency"]
     lines += [

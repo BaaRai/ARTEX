@@ -1661,7 +1661,18 @@ def classify_failure(
 
     # 9. Surface discovery vs hypothesis stall.
     haystack = _surface_haystack(telemetry, findings_list)
-    disc = (telemetry or {}).get("discovery") if isinstance(telemetry, dict) and isinstance(telemetry.get("discovery"), dict) else {}
+    has_discovery = isinstance(telemetry, dict) and isinstance(telemetry.get("discovery"), dict)
+    unavail_map = (
+        telemetry.get("unavailable_endpoints")
+        if isinstance(telemetry, dict) and isinstance(telemetry.get("unavailable_endpoints"), dict)
+        else {}
+    )
+    has_collector_error = isinstance(telemetry, dict) and bool(
+        telemetry.get("error")
+        or telemetry.get("collector_error")
+        or unavail_map.get("collector")
+    )
+    disc = telemetry["discovery"] if has_discovery else {}
     exec_info = (telemetry or {}).get("execution") if isinstance(telemetry, dict) and isinstance(telemetry.get("execution"), dict) else {}
     cov_info = (telemetry or {}).get("coverage") if isinstance(telemetry, dict) and isinstance(telemetry.get("coverage"), dict) else {}
     ep_status = (telemetry or {}).get("endpoints") if isinstance(telemetry, dict) and isinstance(telemetry.get("endpoints"), dict) else {}
@@ -1680,13 +1691,15 @@ def classify_failure(
     if gt_components:
         surface_hits = _matching_terms(gt_components, haystack)
         if not surface_hits:
-            if telemetry is None or obs_truncated or (facts_unavail and cgraph_unavail):
+            if not has_discovery or has_collector_error or obs_truncated or (facts_unavail and cgraph_unavail):
                 return _out(
                     "unknown",
-                    "Target component did not appear in sampled observations, but discovery telemetry was unavailable or truncated.",
+                    "Target component did not appear in sampled observations, but discovery telemetry was unavailable, errored, or truncated.",
                     {
                         "expected_components": gt_components,
                         "has_telemetry": telemetry is not None,
+                        "has_discovery": has_discovery,
+                        "collector_error": has_collector_error,
                         "observations_incomplete": obs_truncated,
                         "facts_endpoint": ep_status.get("facts"),
                         "coverage_graph_endpoint": ep_status.get("coverage_graph"),
@@ -1717,7 +1730,7 @@ def classify_failure(
         )
 
     # Empty gt_components (e.g., DrostBench where benchmark.json does not publish endpoints).
-    if isinstance(telemetry, dict):
+    if has_discovery and not has_collector_error:
         obs_assets = _as_int(disc.get("observed_assets_total")) or 0
         obs_eps = _as_int(disc.get("observed_endpoints_count")) or 0
         facts_cnt = _as_int(disc.get("facts_total")) or 0

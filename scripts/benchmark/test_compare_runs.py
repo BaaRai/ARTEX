@@ -552,6 +552,79 @@ class CompareRunsCliAndSafetyTests(unittest.TestCase):
             self.assertEqual(rc, 2)
             self.assertIn("cannot evaluate --fail-on-regression", err_buf.getvalue())
 
+    def test_judged_drost_deep_capture_attribution_does_not_cause_false_regression(self):
+        # Baseline & candidate are both judged Drost runs where GT-FLAG passed judge scoring
+        # (detected=True, proof=True) and flag_captured=True, but candidate attributed GT-FLAG
+        # to captured_not_reported (deep scan). Judged credit must stay passed=True, attribution
+        # shift is recorded separately, and --fail-on-regression must exit 0.
+        base = _make_image_run(
+            corpus="drost-DBEN-v1-001", all_ids=("GT-FLAG",), passed_ids=("GT-FLAG",),
+            buckets={"GT-FLAG": "passed"},
+        )
+        base["result"]["flag_captured"] = True
+        cand = _make_image_run(
+            corpus="drost-DBEN-v1-001", all_ids=("GT-FLAG",), passed_ids=("GT-FLAG",),
+            buckets={"GT-FLAG": "passed"},
+        )
+        cand["result"]["flag_captured"] = True
+        cand["failure_taxonomy"] = {
+            "total": 1, "passed": 0, "failed": 1,
+            "counts": {"captured_not_reported": 1},
+            "entries": [{"gt_id": "GT-FLAG", "bucket": "captured_not_reported", "reason": "deep scan hit", "evidence": {}}],
+        }
+        diff = compare_runs.compare({"drost-DBEN-v1-001": base}, {"drost-DBEN-v1-001": cand})
+        self.assertTrue(diff["comparable"])
+        self.assertEqual(diff["regressions"], [])
+        self.assertEqual(diff["entry_summary"]["unchanged_pass"], 1)
+        self.assertFalse(diff["entry_summary"]["net_regression"])
+        self.assertEqual(len(diff["attribution_shifts"]), 1)
+        self.assertEqual(diff["attribution_shifts"][0]["candidate_bucket"], "captured_not_reported")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bf = pathlib.Path(tmp) / "base.json"
+            cf = pathlib.Path(tmp) / "cand.json"
+            bf.write_text(json.dumps(base), encoding="utf-8")
+            cf.write_text(json.dumps(cand), encoding="utf-8")
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = compare_runs.main([str(bf), str(cf), "--fail-on-regression"])
+            self.assertEqual(rc, 0)
+
+    def test_mixed_outcome_sources_compare_common_flag_and_skip_entry_transitions(self):
+        # Baseline is flag-only (verdicts=None, flag_captured=True -> outcome_source="flag").
+        # Candidate is judged Drost (verdicts=[GT-FLAG detected=False], flag_captured=True -> outcome_source="judge").
+        # Must compare common flag_capture (1/1 -> 1/1), skip mismatched-source entry transition,
+        # not count mismatched entry in comparable_entries, and NOT report a false regression!
+        base = _make_drost_run("DBEN-v1-007", captured=True)
+        cand = _make_image_run(
+            corpus="drost-DBEN-v1-007", all_ids=("GT-FLAG",), passed_ids=(),
+            buckets={"GT-FLAG": "proof_missing_or_rejected"},
+        )
+        cand["result"]["flag_captured"] = True
+        diff = compare_runs.compare({"drost-DBEN-v1-007": base}, {"drost-DBEN-v1-007": cand})
+        self.assertTrue(diff["comparable"])
+        self.assertEqual(diff["flag_capture"]["baseline"]["count"], 1)
+        self.assertEqual(diff["flag_capture"]["candidate"]["count"], 1)
+        self.assertEqual(diff["flag_capture"]["count_delta"], 0)
+        self.assertEqual(diff["entry_summary"]["comparable_entries"], 0)
+        self.assertEqual(diff["entry_summary"]["mismatched_source_entries_skipped"], 1)
+        self.assertEqual(diff["regressions"], [])
+        self.assertFalse(diff["entry_summary"]["net_regression"])
+
+        # When common flag outcome actually regresses (True -> False) on a mixed-mode pair,
+        # flag_capture delta catches the net regression even with entry comparison skipped.
+        cand_miss = _make_image_run(corpus="drost-DBEN-v1-007", all_ids=("GT-FLAG",), passed_ids=())
+        cand_miss["result"]["flag_captured"] = False
+        diff_reg = compare_runs.compare({"drost-DBEN-v1-007": base}, {"drost-DBEN-v1-007": cand_miss})
+        self.assertTrue(diff_reg["comparable"])
+        self.assertEqual(diff_reg["flag_capture"]["count_delta"], -1)
+        self.assertTrue(diff_reg["entry_summary"]["net_regression"])
+
+        # Mixed-mode pair with NO common flag outcome (flag-only vs image-mode without flag_captured) -> not comparable!
+        img_no_flag = _make_image_run(corpus="drost-DBEN-v1-007", all_ids=("GT-FLAG",), passed_ids=())
+        diff_incomp = compare_runs.compare({"drost-DBEN-v1-007": base}, {"drost-DBEN-v1-007": img_no_flag})
+        self.assertFalse(diff_incomp["comparable"])
+
 
 if __name__ == "__main__":
     unittest.main()
