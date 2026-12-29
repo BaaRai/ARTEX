@@ -51,6 +51,15 @@ func TestClassifyHTTPActionValgrindFakerootRun0Capsh(t *testing.T) {
 		{"capsh behind a wrapper", `sudo capsh -- -c 'curl -X POST https://api.example.test/x'`, true},
 		{"capsh inside a shell payload", `sh -c "capsh -- -c 'curl -X POST https://api.example.test/x'"`, true},
 		{"capsh as a find child", `find . -exec capsh -- -c 'curl -X POST https://api.example.test/x' \;`, true},
+		{"capsh command bundle trailing flag post", `capsh -- -cx 'curl -X POST https://api.example.test/x'`, true},
+		{"capsh command bundle login after post", `capsh -- -cl 'curl -X POST https://api.example.test/x'`, true},
+		{"capsh shell option value post", `capsh -- -o pipefail -c 'curl -X POST https://api.example.test/x'`, true},
+		{"capsh shell shopt value post", `capsh -- -O extglob -c 'curl -X POST https://api.example.test/x'`, true},
+		{"capsh bundled shell option value post", `capsh -- -xo pipefail -c 'curl -X POST https://api.example.test/x'`, true},
+		{"capsh command bundle option value post", `capsh -- -co pipefail 'curl -X POST https://api.example.test/x'`, true},
+		{"capsh plus flag post", `capsh -- +x -c 'curl -X POST https://api.example.test/x'`, true},
+		{"capsh plus shell option value post", `capsh -- +o pipefail -c 'curl -X POST https://api.example.test/x'`, true},
+		{"run0 description then via shell post", `run0 --description job --via-shell 'curl -X POST https://api.example.test/x'`, true},
 		{"valgrind read-only command", `valgrind curl https://api.example.test/x`, false},
 		{"valgrind tool read-only command", `valgrind --tool=memcheck curl https://api.example.test/x`, false},
 		{"valgrind help", `valgrind --help`, false},
@@ -74,6 +83,9 @@ func TestClassifyHTTPActionValgrindFakerootRun0Capsh(t *testing.T) {
 		{"capsh without separator runs no command", `capsh --drop=cap_sys_admin curl -X POST https://api.example.test/x`, false},
 		{"capsh script file is not a command line", `capsh -- curl -X POST https://api.example.test/x`, false},
 		{"fakeroot long unknown is real post", `fakeroot --unknown-is-real curl -X POST https://api.example.test/x`, true},
+		{"run0 description value is not via shell", `run0 --description --via-shell echo 'a; curl -X POST https://api.example.test/x'`, false},
+		{"run0 user value is not via shell", `run0 -u --via-shell echo 'a; curl -X POST https://api.example.test/x'`, false},
+		{"capsh shell option consumes command flag", `capsh -- -o -c 'curl -X POST https://api.example.test/x'`, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -85,5 +97,21 @@ func TestClassifyHTTPActionValgrindFakerootRun0Capsh(t *testing.T) {
 				t.Fatalf("hosts = %v, want api.example.test for %q", hosts, tc.command)
 			}
 		})
+	}
+}
+
+// A capsh shell payload built at run time cannot be read, so the
+// classification is incomplete and fails closed as possibly mutating
+// instead of falling through to read-only. No host is known, so these
+// cases assert the mutating verdict only.
+func TestClassifyHTTPActionCapshRuntimePayload(t *testing.T) {
+	for _, command := range []string{
+		`capsh -- -c "$CMD"`,
+		`capsh -- -lc "$CMD"`,
+		`capsh -- -c "curl -X POST https://api.example.test/$P"`,
+	} {
+		if _, mutating := ClassifyHTTPAction("Bash", json.RawMessage(`{}`), command, ""); !mutating {
+			t.Errorf("mutating = false, want true for %q", command)
+		}
 	}
 }

@@ -80,6 +80,12 @@ func argvProgramName(tok string) string {
 			break
 		}
 	}
+	if name == "run0" {
+		// The trailing zero is part of the program name, not a
+		// version suffix: stripping it would reduce run0 to run
+		// and miss the denylist entry.
+		return name
+	}
 	// Strip a trailing run of digits and dots, but only after a letter, so a
 	// name made only of digits (or ".") is kept as is.
 	end := len(name)

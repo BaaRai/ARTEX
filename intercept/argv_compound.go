@@ -1799,6 +1799,72 @@ func sgMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
 	return false
 }
 
+// capshMatchesArgv handles capsh [options] -- [shell arguments], which
+// launches a shell (bash unless --shell names another) with the words
+// after the separator as its arguments, so a -c among them carries the
+// command line. Without the separator capsh runs no command: it prints
+// capability state or exits after applying its options.
+func capshMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
+	payload, _, found, blocked := capshCommandPayload(args)
+	if blocked {
+		w.possible = true
+		return false
+	}
+	if !found {
+		return false
+	}
+	return nestedMatches(w, payload, depth)
+}
+
+// run0UsesViaShell reports whether the run0 options before the command
+// select the login-shell mode: --via-shell, or -i alone or in a bundle
+// of no-argument short options. Option values are skipped using the
+// wrapper spec arities, so a --via-shell consumed as the value of
+// --description (or of -u) is not read as the mode flag.
+func run0UsesViaShell(opts []callWord) bool {
+	spec := wrapperSpecs["run0"]
+	for i := 0; i < len(opts); i++ {
+		if !opts[i].Literal {
+			continue
+		}
+		tok := opts[i].Value
+		switch {
+		case tok == "--":
+			return false
+		case tok == "--via-shell":
+			return true
+		case strings.HasPrefix(tok, "--"):
+			name, _, hasVal := strings.Cut(tok[2:], "=")
+			if !hasVal && spec.longArg[name] {
+				i++
+			}
+		case strings.HasPrefix(tok, "-") && tok != "-":
+			for j := 1; j < len(tok); j++ {
+				ch := tok[j]
+				if ch == 'i' {
+					return true
+				}
+				if strings.IndexByte(spec.shortArg, ch) >= 0 {
+					// The rest of the bundle is the
+					// value, or the next word is.
+					if j+1 == len(tok) {
+						i++
+					}
+					break
+				}
+				if strings.IndexByte(spec.shortNoArg, ch) < 0 {
+					break
+				}
+			}
+		default:
+			// A bare word here is an option value the spec
+			// does not know about: the command words are
+			// not part of opts, so keep scanning.
+		}
+	}
+	return false
+}
+
 // tmuxMatchesArgv unwraps tmux global options (including -c shell-command) and
 // command-executing subcommands (separated by literal ";"), failing closed on
 // non-literal subcommands, unknown options, or runtime payloads.

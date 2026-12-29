@@ -3365,8 +3365,15 @@ func runnerCommandReadings(prog string, rest []callWord) (next [][]callWord, tru
 			return [][]callWord{shellCommandWords(payload)}, false, true
 		}
 	case "capsh":
-		if payload, shellArgs, found, _ := capshCommandPayload(rest); found {
+		if payload, shellArgs, found, blocked := capshCommandPayload(rest); found {
 			return [][]callWord{shellCommandWords(payload, shellArgs...)}, false, true
+		} else if blocked {
+			// The shell payload is built at run time, so it
+			// cannot be read: report the reading as left
+			// out (truncated), which marks the
+			// classification incomplete and possibly
+			// mutating instead of read-only.
+			return [][]callWord{shellCommandWords("")}, true, true
 		}
 	case "run0":
 		// Without --via-shell or -i, run0 runs its argv directly
@@ -3644,13 +3651,16 @@ func sgCommandPayload(args []callWord) (string, bool) {
 // capshCommandPayload finds the shell command line of a capsh
 // invocation: capsh [options] -- [shell arguments]. The words after
 // the separator are the shell's own arguments, so the payload is the
-// word after a -c flag, alone or in a bundle such as -lc, with the
-// words after it as the shell's positional arguments. Shell options
-// before the -c are skipped, the value-taking --rcfile and
-// --init-file with their values. A first non-option word is a script
-// file the shell reads, not a command line, and without the separator
-// capsh runs no command at all. blocked reports a -c whose payload is
-// built at run time or missing.
+// word after the complete option bundle that carries -c, alone or in
+// a bundle such as -lc or -cx, with the words after it as the shell's
+// positional arguments. Shell options before the -c are skipped with
+// their values: --rcfile and --init-file, and the -o and -O option
+// names in either sign, attached to the bundle or as the next word,
+// so -o pipefail, +x and -co pipefail all reach the command word. A
+// first non-option word is a script file the shell reads, not a
+// command line, and without the separator capsh runs no command at
+// all. blocked reports a -c whose payload is built at run time or
+// missing.
 func capshCommandPayload(args []callWord) (payload string, shellArgs []callWord, found, blocked bool) {
 	i := 0
 	seenSep := false
@@ -3670,32 +3680,53 @@ func capshCommandPayload(args []callWord) (payload string, shellArgs []callWord,
 	if !seenSep {
 		return "", nil, false, false
 	}
-	for ; i < len(args); i++ {
+	for i < len(args) {
 		if !args[i].Literal {
 			return "", nil, false, true
 		}
 		tok := args[i].Value
 		switch {
+		case tok == "--":
+			// The shell's own separator: the next word is
+			// a script file, not a command line.
+			return "", nil, false, false
 		case tok == "--rcfile" || tok == "--init-file":
-			i++
+			i += 2
 		case strings.HasPrefix(tok, "--"):
 			// A long shell option with no separate value:
 			// --login, --noprofile, --norc, --posix, and the
 			// --rcfile=FILE form.
-		case strings.HasPrefix(tok, "-") && tok != "-":
+			i++
+		case len(tok) >= 2 && (tok[0] == '-' || tok[0] == '+'):
+			// A short-option bundle in either sign. The
+			// command word follows the whole bundle, so
+			// -cx and -cl both take it from the next word.
+			// An o or O takes an option name as its value:
+			// the rest of the bundle when attached, the
+			// next word when it ends the bundle, which is
+			// also how -co pipefail puts the command word
+			// after the option name.
+			command := false
+			next := i + 1
 			for j := 1; j < len(tok); j++ {
-				if tok[j] != 'c' {
-					continue
+				switch tok[j] {
+				case 'c':
+					command = true
+				case 'o', 'O':
+					if j+1 == len(tok) {
+						next++
+					}
+					j = len(tok)
 				}
-				if j+1 < len(tok) {
-					return tok[j+1:], args[i+1:], true, false
-				}
-				if i+1 < len(args) && args[i+1].Literal {
-					payload, consumed := joinQuotedPayloadFragments(args[i+1].Value, args, i+1)
+			}
+			if command {
+				if next < len(args) && args[next].Literal {
+					payload, consumed := joinQuotedPayloadFragments(args[next].Value, args, next)
 					return payload, args[consumed+1:], true, false
 				}
 				return "", nil, false, true
 			}
+			i = next
 		default:
 			return "", nil, false, false
 		}
