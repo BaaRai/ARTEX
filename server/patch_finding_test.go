@@ -28,9 +28,10 @@ func TestPatchFindingValidatesEveryFieldBeforeWriting(t *testing.T) {
 		{"valid severity, NUL in vulnclass", `{"severity":"high","vulnclass":"xss\u0000"}`},
 		{"valid name, malformed parent", `{"name":"renamed","parent_finding_id":"abc"}`},
 		{"valid name, boolean parent", `{"name":"renamed","parent_finding_id":true}`},
-		{"valid name, zero parent", `{"name":"renamed","parent_finding_id":0}`},
-		{"valid name, negative parent", `{"name":"renamed","parent_finding_id":-3}`},
-		{"valid name, self parent", `{"name":"renamed","parent_finding_id":7}`},
+		{"valid name, numeric parent type", `{"name":"renamed","parent_finding_id":7}`},
+		{"valid name, zero parent", `{"name":"renamed","parent_finding_id":"0"}`},
+		{"valid name, negative parent", `{"name":"renamed","parent_finding_id":"-3"}`},
+		{"valid name, self parent", `{"name":"renamed","parent_finding_id":"7"}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -68,8 +69,9 @@ func TestPatchFindingRequestValidation(t *testing.T) {
 		{"unknown report_state", `{"report_state":"confirmed"}`, http.StatusBadRequest},
 		{"unknown severity", `{"severity":"bogus"}`, http.StatusBadRequest},
 		{"malformed parent", `{"parent_finding_id":"abc"}`, http.StatusBadRequest},
-		{"non-positive parent", `{"parent_finding_id":0}`, http.StatusBadRequest},
-		{"self parent", `{"parent_finding_id":7}`, http.StatusBadRequest},
+		{"numeric parent type rejected", `{"parent_finding_id":7}`, http.StatusBadRequest},
+		{"non-positive parent", `{"parent_finding_id":"0"}`, http.StatusBadRequest},
+		{"self parent", `{"parent_finding_id":"7"}`, http.StatusBadRequest},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -219,7 +221,7 @@ func TestPatchFindingUnknownParentLeavesFieldsUnchanged(t *testing.T) {
 	defer func() { _, _ = m.pg.Exec(`DELETE FROM findings WHERE id=$1`, id) }()
 
 	s := &Server{m: m}
-	req := httptest.NewRequest(http.MethodPatch, "/api/exploration/findings/x", strings.NewReader(`{"name":"renamed","status":"confirmed","parent_finding_id":999999999}`))
+	req := httptest.NewRequest(http.MethodPatch, "/api/exploration/findings/x", strings.NewReader(`{"name":"renamed","status":"confirmed","parent_finding_id":"999999999"}`))
 	req.SetPathValue("id", strconv.FormatInt(id, 10))
 	rec := httptest.NewRecorder()
 	s.patchFinding(rec, req)

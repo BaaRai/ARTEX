@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -343,5 +344,25 @@ func TestDeepenAdmissionFailureDiscardsFollowUpIntent(t *testing.T) {
 	}
 	if activitiesAfter != activitiesBefore {
 		t.Fatalf("failed admission left an orphan audit: before=%d after=%d", activitiesBefore, activitiesAfter)
+	}
+}
+func TestFindingFilterFromQueryMapsParentFindingID(t *testing.T) {
+	q := url.Values{}
+	q.Set("parent_finding_id", "42")
+	f := findingFilterFromQuery(q)
+	if f.ParentFindingID != "42" {
+		t.Fatalf("parent_finding_id=42: got %q", f.ParentFindingID)
+	}
+
+	q.Set("parent_finding_id", "__none__")
+	f = findingFilterFromQuery(q)
+	if f.ParentFindingID != "__none__" {
+		t.Fatalf("parent_finding_id=__none__: got %q", f.ParentFindingID)
+	}
+
+	q.Set("parent_finding_id", "all")
+	f = findingFilterFromQuery(q)
+	if f.ParentFindingID != "" {
+		t.Fatalf("parent_finding_id=all should normalize to empty: got %q", f.ParentFindingID)
 	}
 }
