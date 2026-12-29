@@ -463,7 +463,8 @@ export const api = {
       company_id: companyId,
       approved_by_operator: approvedByOperator,
     }).then((r) => arr(r.companies)),
-  unlinkTaskCompany: (id: string, companyId: number) => del<{ deleted: boolean }>(`/tasks/${id}/companies/${companyId}`),
+  unlinkTaskCompany: (id: string, companyId: number) =>
+    del<{ deleted: boolean }>(`/tasks/${id}/companies/${companyId}`),
   createTask: async (input: {
     name?: string;
     categoryId?: number;
