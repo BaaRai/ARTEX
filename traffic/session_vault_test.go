@@ -1485,9 +1485,18 @@ func TestSessionVaultRedactURLCredentialEmbeddingPlaceholder(t *testing.T) {
 		t.Fatalf("RedactURL leaked mixed-encoded placeholder credential: %q", mixedURL)
 	}
 
-	// Both credentials together in one query string.
-	bothURL := v.RedactURL("https://app.example.com/next?x=alpha%5Bhidden%5Dbeta987&y=gamma=delta%26%5Bhidden%5D999")
-	if strings.Contains(bothURL, "alpha") || strings.Contains(bothURL, "beta987") || strings.Contains(bothURL, "gamma") || strings.Contains(bothURL, "999") {
-		t.Fatalf("RedactURL leaked one of two placeholder credentials: %q", bothURL)
+	// Both credentials together in one query string (encoded + encoded, and encoded + literal).
+	for _, rawQ := range []string{
+		"x=alpha%5Bhidden%5Dbeta987&y=gamma=delta%26%5Bhidden%5D999",
+		"x=alpha%5Bhidden%5Dbeta987&y=gamma=delta%26[hidden]999",
+	} {
+		bothURL := v.RedactURL("https://app.example.com/next?" + rawQ)
+		if strings.Contains(bothURL, "alpha") || strings.Contains(bothURL, "beta987") || strings.Contains(bothURL, "gamma") || strings.Contains(bothURL, "999") {
+			t.Fatalf("RedactURL(%q) leaked one of two placeholder credentials: %q", rawQ, bothURL)
+		}
+		locHead := string(v.RedactHead([]byte("HTTP/1.1 302 Found\r\nLocation: /next?" + rawQ + "\r\n\r\n")))
+		if strings.Contains(locHead, "alpha") || strings.Contains(locHead, "beta987") || strings.Contains(locHead, "gamma") || strings.Contains(locHead, "999") {
+			t.Fatalf("RedactHead Location(%q) leaked credential: %q", rawQ, locHead)
+		}
 	}
 }

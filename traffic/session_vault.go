@@ -2000,45 +2000,25 @@ func redactURLQuery(rawQuery string, r vaultRedactors) string {
 	// Pass 0 (pre-placeholder protection): if the original rawQuery already
 	// contains literal "[hidden]" or "%5Bhidden%5D" (for example, a registered
 	// credential whose own value embeds "[hidden]", such as
-	// "alpha[hidden]beta987"), match complete multi-char credentials on the
-	// unsplit original query and its decoded forms before later passes protect
-	// replacement markers.
+	// "alpha[hidden]beta987"), check complete multi-char credentials on BOTH the
+	// unsplit original query and its leniently decoded forms BEFORE any pass
+	// inserts replacement markers. Failing closed to "%5Bhidden%5D" guarantees
+	// mixed literal+encoded credentials can never survive, while normal queries
+	// without literal placeholders skip this branch completely.
 	if strings.Contains(cur, vaultRedactedPlaceholder) || strings.Contains(cur, vaultEncodedRedactedPlaceholder) {
-		if r.multiRepl != nil {
-			if red := redactPlainTextWith(cur, r.multiRepl); red != cur && hasValidPercentEscapes(red) {
-				cur = red
-				changed = true
-			}
-		}
-		// Check unsplit decoded forms for any remaining credential that spans
-		// an embedded "[hidden]" / "%5Bhidden%5D" (e.g. mixed-encoded query
-		// delimiters alongside a literal placeholder). When Pass 0 already
-		// replaced something, check only the unsplit decoded query if it still
-		// contains another placeholder-bearing chunk besides a bare "[hidden]".
-		checkUnsplit := func(q string) bool {
-			if r.queryDecodedRepl == nil {
-				return false
-			}
-			decPath := unescapeQueryLenient(q, false)
-			if len(r.queryDecodedRepl.Replace(decPath)) < len(decPath) {
-				return true
-			}
-			if strings.ContainsRune(q, '+') {
-				decQuery := unescapeQueryLenient(q, true)
-				if len(r.queryDecodedRepl.Replace(decQuery)) < len(decQuery) {
-					return true
-				}
-			}
-			return false
-		}
-		if !changed && checkUnsplit(cur) {
+		if r.multiRepl != nil && redactPlainTextWith(cur, r.multiRepl) != cur {
 			return vaultEncodedRedactedPlaceholder
 		}
-		if changed && (strings.Contains(cur, vaultEncodedRedactedPlaceholder) || strings.Count(cur, vaultRedactedPlaceholder) > 0) {
-			// Also inspect any remaining segments around an embedded encoded
-			// placeholder that Pass 0's raw replacement did not already absorb.
-			if strings.Contains(cur, vaultEncodedRedactedPlaceholder) && checkUnsplit(strings.ReplaceAll(cur, vaultRedactedPlaceholder, "\x00")) {
+		if r.queryDecodedRepl != nil {
+			decPath := unescapeQueryLenient(cur, false)
+			if len(r.queryDecodedRepl.Replace(decPath)) < len(decPath) || len(accessJWTs(decPath)) > 0 {
 				return vaultEncodedRedactedPlaceholder
+			}
+			if strings.ContainsRune(cur, '+') {
+				decQuery := unescapeQueryLenient(cur, true)
+				if len(r.queryDecodedRepl.Replace(decQuery)) < len(decQuery) || len(accessJWTs(decQuery)) > 0 {
+					return vaultEncodedRedactedPlaceholder
+				}
 			}
 		}
 	}
