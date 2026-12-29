@@ -368,15 +368,35 @@ else
   # .env is Compose data, not shell code: sourcing it would run a value such as
   # abc&def. Read only the key asked for. As in Compose, a variable already in
   # the environment wins over the file.
+  # Succeeds if $1 holds an unescaped quote character $2.
+  closes_quote() {
+    local bs='\' rest
+    rest="${1//"$bs$bs"/}"
+    rest="${rest//"$bs$2"/}"
+    [[ "$rest" == *"$2"* ]]
+  }
+  # The result goes to REPLY: $(...) would drop trailing newlines.
   env_value() {
-    local key="$1" line v="" re
-    if [[ -n "${!key:-}" ]]; then printf '%s' "${!key}"; return 0; fi
+    local key="$1" line v="" re quoted open="" q
+    REPLY=""
+    if [[ -n "${!key+x}" ]]; then REPLY="${!key}"; return 0; fi
     [[ -f .env ]] || return 0
     re="^[[:space:]]*(export[[:space:]]+)?${key}[[:space:]]*=[[:space:]]*(.*)$"
+    quoted="^[[:space:]]*(export[[:space:]]+)?[^#=:[:space:]]+[[:space:]]*[=:][[:space:]]*([\"'])(.*)$"
     while IFS= read -r line || [[ -n "$line" ]]; do
       line="${line%$'\r'}"
-      [[ "$line" =~ $re ]] && v="${BASH_REMATCH[2]}"
-    done < .env
+      # Lines inside a multiline quoted value are data, not assignments.
+      if [[ -n "$open" ]]; then
+        if closes_quote "$line" "$open"; then open=""; fi
+        continue
+      fi
+      if [[ "$line" =~ $re ]]; then v="${BASH_REMATCH[2]}"; fi
+      if [[ "$line" =~ $quoted ]]; then
+        q="${BASH_REMATCH[2]}"
+        if ! closes_quote "${BASH_REMATCH[3]}" "$q"; then open="$q"; fi
+      fi
+    done < .env || return 1
+    [[ -z "$open" ]] || return 1
     if [[ "$v" =~ ^\'([^\']*)\'[[:space:]]*(#.*)?$ ]]; then
       v="${BASH_REMATCH[1]}"
     else
@@ -390,19 +410,25 @@ else
       # Interpolation and escapes are not expanded here.
       [[ "$v" != *[\$\\]* ]] || return 1
     fi
-    printf '%s' "$v"
+    REPLY="$v"
   }
   unreadable() { die "cannot read $1 from .env; pass $2 instead"; }
   DUSER="$USER"
-  [[ -n "$DUSER" ]] || DUSER="$(env_value POSTGRES_USER)" || unreadable POSTGRES_USER -U
+  if [[ -z "$DUSER" ]]; then
+    env_value POSTGRES_USER || unreadable POSTGRES_USER -U
+    DUSER="$REPLY"
+  fi
   DUSER="${DUSER:-artex}"
   DNAME="$DBNAME"
-  [[ -n "$DNAME" ]] || DNAME="$(env_value POSTGRES_DB)" || unreadable POSTGRES_DB -d
+  if [[ -z "$DNAME" ]]; then
+    env_value POSTGRES_DB || unreadable POSTGRES_DB -d
+    DNAME="$REPLY"
+  fi
   DNAME="${DNAME:-artex}"
   [[ -n "$DBPASS" ]] && export PGPASSWORD="$DBPASS"
   if [[ -z "${PGPASSWORD:-}" ]]; then
-    envpass="$(env_value POSTGRES_PASSWORD)" || unreadable POSTGRES_PASSWORD -W
-    [[ -z "$envpass" ]] || export PGPASSWORD="$envpass"
+    env_value POSTGRES_PASSWORD || unreadable POSTGRES_PASSWORD -W
+    [[ -z "$REPLY" ]] || export PGPASSWORD="$REPLY"
   fi
   # Like in local mode, PGDATABASE keeps a name holding "=" a plain name.
   export PGDATABASE="$DNAME"
