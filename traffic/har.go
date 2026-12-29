@@ -739,7 +739,7 @@ VALUES(?,?,?,?,?,?,?)`,
 }
 
 // ExportHAR exports exchanges matching f as a valid HAR 1.2 document in stable
-// chronological order (ts ASC, id ASC), capped by opts.MaxEntries,
+// chronological order (ts ASC, rowid ASC), capped by opts.MaxEntries,
 // opts.MaxTotalBytes (raw headers + bodies), and opts.MaxJSONBytes (marshaled
 // JSON size). Truncation is reported in both HARExportMeta and the HAR 1.2
 // custom fields _truncated / _truncatedReason / _totalMatched.
@@ -779,8 +779,11 @@ func (t *Traffic) ExportHAR(f PageQuery, opts HARExportOptions) (HAR, HARExportM
 	}
 
 	// Fetch at most MaxEntries+1 rows so we know whether the entry cap fired.
+	// ts has a resolution of one second, so the rowid keeps the order inside it.
+	// The id cannot: an imported entry has a hash, and the counter in a recorded
+	// one rolls over.
 	sel := `SELECT id,ts,host,method,url,status,content_type,path FROM exchanges` +
-		where + ` ORDER BY ts ASC, id ASC LIMIT ?`
+		where + ` ORDER BY ts ASC, rowid ASC LIMIT ?`
 	qargs := append(append([]any{}, args...), opts.MaxEntries+1)
 	rows, err := t.db.Query(sel, qargs...)
 	if err != nil {

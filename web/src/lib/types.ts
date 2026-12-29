@@ -45,6 +45,7 @@ export interface Task {
   company_ids?: number[]; // associated company scopes; current company assets join the task at creation
   coverage_enabled?: boolean; // asset coverage feature switch (fixed at creation, on by default); false = do not compute/show coverage
   task_mode?: TaskMode | string; // "goal" (default), "coverage" (Active-SLAM frontier mode) or "ctf" (isolated lab)
+  worker_memory_profile?: "standard" | "heavy" | string; // immutable worker memory profile (standard default; heavy opt-in)
   coverage_profile?: string; // built-in coverage profile name when in coverage mode
   coverage_risk_classes?: string[]; // normalized risk classes tracked in coverage mode
   planning?: TaskPlanning; // planner recovery state; task detail only, absent without a planner_progress row

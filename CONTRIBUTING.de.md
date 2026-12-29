@@ -18,6 +18,8 @@
 - **Jeder PR erhält eine erste Rückmeldung.** Zurückgestellte PRs bleiben offen. Teile die Änderung wie vorgeschlagen auf und bitte erneut um ein Review. Wenn wir einen doppelten oder überholten PR schließen, nennen wir den Grund und die Nummer des PRs, der ihn ersetzt.
 - **Bei Überschneidungen hat der früheste PR Vorrang.** Wenn mehrere PRs dasselbe Problem lösen, poste die Ergebnisse des Reviews im ersten PR und gib der Person, die ihn eingereicht hat, Zeit für Korrekturen. Erst wenn sie den PR aufgegeben hat oder er sich nicht korrigieren lässt, kommt ein späterer PR oder ein Ersatz durch das Maintainer-Team infrage. Erkläre den Wechsel im Abschlusskommentar und würdige den ursprünglichen Beitrag.
 - **Beschreibe die Änderung.** Erläutere das Problem, das geänderte Verhalten und deine Tests. Fehlt die Beschreibung, bitten wir dich, sie nachzureichen.
+- **Lass „Allow edits by maintainers“ aktiviert.** Wenn du einen PR aus deinem persönlichen Fork erstellst, können die Maintainer so kleinere Konflikte lösen oder kleine Korrekturen direkt in deinem Branch vornehmen, ohne dass ihr dafür extra Rücksprache halten müsst.
+- **Ändere `CHANGELOG.md` nicht.** Die Maintainer aktualisieren das Änderungsprotokoll beim Release. So vermeidest du unnötige Merge-Konflikte, während sich `main` schnell weiterentwickelt.
 - **Gestalte die Anbindung anbieterneutral.** Jeder mit OpenAI oder Anthropic kompatible Endpunkt lässt sich über ein Modellprofil nutzen. Erleichtere die Einrichtung einzelner Anbieter durch eine neutrale Voreinstellung (Name und Basis-URL) oder ein Beispiel in der Dokumentation. Verzichte auf Anbieterlogos, Aktionscodes, fest im Code hinterlegte Anbieterendpunkte und anbieterspezifische Umgebungsvariablen. Für ein neues Übertragungsformat sind eine Schemamigration, ein Test zum Speichern und Laden des Profils und ein Verbindungstest mit einem echten Endpunkt erforderlich.
 
 ## Webanwendung prüfen
@@ -49,6 +51,16 @@ Zeigt der erste Befehl Unterschiede an, führe `go mod tidy` mit der Go-Version
 des Projekts aus und prüfe die Änderungen an `go.mod` und `go.sum` gemeinsam.
 Falls in einem bestehenden Windows-Checkout jede Zeile von `go.sum` als geändert
 erscheint, speichere die Datei mit LF-Zeilenenden und wiederhole die Prüfung.
+
+Wenn `go` oder `gofmt` in Git Bash oder WSL nicht im `PATH` zu finden ist,
+versucht `scripts/verify.sh` es für das fehlende Programm mit `go.exe` bzw.
+`gofmt.exe`. Mit `GO_CMD` und `GOFMT_CMD` kannst du beide Programme unabhängig
+voneinander auswählen. Gib jeweils den Programmnamen oder Pfad ohne Argumente
+an. So wählst du ausdrücklich die Windows-Programme aus:
+
+```bash
+GO_CMD=go.exe GOFMT_CMD=gofmt.exe bash scripts/verify.sh --go-only
+```
 
 ## Festgelegte Versionen von Docker-Images aktualisieren
 

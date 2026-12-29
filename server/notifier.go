@@ -422,6 +422,7 @@ func (n *Notifier) send(ctx context.Context, channel notify.Channel, cfg map[str
 	// opposite of the intent of "don't let old rows sink new rows".
 	leaseUntil := deliveries[0].NextAttemptAt
 	permanent := notify.IsPermanent(err)
+	retryAfter := notify.RetryAfter(err)
 	var failIDs, exhaustedIDs []int64
 	byDelay := map[time.Duration][]int64{}
 	for _, dl := range deliveries {
@@ -431,7 +432,7 @@ func (n *Notifier) send(ctx context.Context, channel notify.Channel, cfg map[str
 		case dl.Attempts >= db.MaxNotifyAttempts:
 			exhaustedIDs = append(exhaustedIDs, dl.ID)
 		default:
-			delay := notifyBackoff[min(dl.Attempts, len(notifyBackoff)-1)]
+			delay := max(retryAfter, notifyBackoff[min(dl.Attempts, len(notifyBackoff)-1)])
 			byDelay[delay] = append(byDelay[delay], dl.ID)
 		}
 	}

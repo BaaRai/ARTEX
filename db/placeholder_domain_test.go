@@ -7,6 +7,7 @@ import (
 )
 
 func TestIsPlaceholderExampleDomain(t *testing.T) {
+	t.Parallel()
 	shouldMatch := []string{
 		"example.com",
 		"EXAMPLE.COM",
@@ -100,6 +101,7 @@ func TestIsPlaceholderExampleDomain(t *testing.T) {
 }
 
 func TestShouldRejectPlaceholderDomainFastPaths(t *testing.T) {
+	t.Parallel()
 	var nilStore *AssetStore
 	if reject, err := nilStore.ShouldRejectPlaceholderDomain(7, "subdomain.example.com"); err != nil || reject {
 		t.Fatalf("nil store: reject=%v err=%v, want false, nil", reject, err)
@@ -114,11 +116,8 @@ func TestShouldRejectPlaceholderDomainFastPaths(t *testing.T) {
 }
 
 func TestShouldRejectPlaceholderDomainPG(t *testing.T) {
-	d, err := Open(scratchDSN(t, "placeholder_domain"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
+	t.Parallel()
+	d := openScratchMigratedDB(t, "placeholder_domain")
 	as := d.Assets()
 	cs := d.Companies()
 
