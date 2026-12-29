@@ -403,7 +403,7 @@ func (s *AssetStore) TaskCoverageConfigContext(ctx context.Context, taskID int64
 		return TaskModeGoal, "", nil, nil
 	}
 	var rawClasses []byte
-	err = s.coverageDB().QueryRow(`SELECT COALESCE(task_mode,'goal'), COALESCE(coverage_profile,''), COALESCE(coverage_risk_classes,'[]'::jsonb)
+	err = s.coverageDB().QueryRowContext(ctx, `SELECT COALESCE(task_mode,'goal'), COALESCE(coverage_profile,''), COALESCE(coverage_risk_classes,'[]'::jsonb)
 FROM tasks WHERE id=$1`, taskID).Scan(&mode, &profile, &rawClasses)
 	if err == sql.ErrNoRows {
 		return TaskModeGoal, "", nil, nil
@@ -431,6 +431,7 @@ type frontierSurface struct {
 // Public callers still use the store's pool; request transactions use WithTx.
 type coverageQuerier interface {
 	contextQuerier
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 	QueryRow(query string, args ...any) *sql.Row
 	Query(query string, args ...any) (*sql.Rows, error)
 	Exec(query string, args ...any) (sql.Result, error)
