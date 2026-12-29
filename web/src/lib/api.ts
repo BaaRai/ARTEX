@@ -15,6 +15,12 @@ import { ApiError, apiFetch, errorMessage, getToken } from "@/lib/api-fetch";
 import { clearSession } from "@/lib/auth";
 import type { ChatMention } from "@/lib/chat-mentions";
 import { shouldUseChunkedUpload, type UploadOptions, uploadFilesChunked } from "@/lib/chunked-upload";
+import {
+  findingPoCBundlePath,
+  findingVerifyReplayPath,
+  type PoCDownloadFormat,
+  pocDownloadFilename,
+} from "@/lib/finding-poc";
 import { MOCK } from "@/lib/mock/enabled";
 import { mockHandle } from "@/lib/mock/handler";
 import { SSEStream } from "@/lib/sse";
@@ -88,6 +94,7 @@ import type {
   NotificationDelivery,
   NotificationFilter,
   NotificationMeta,
+  PoCBundleResponse,
   PromptVar,
   PromptVersion,
   ProxyPoolEntry,
@@ -139,6 +146,8 @@ import type {
   TrafficStreamDirection,
   TrafficStreamPage,
   UsageStats,
+  VerifyReplayRequest,
+  VerifyReplayResponse,
   WorkspaceFile,
   WorkspaceListing,
 } from "@/lib/types";
@@ -712,9 +721,14 @@ export const api = {
   taskEgress: (id: string) => get<TaskEgressView>(`/tasks/${id}/egress`),
   // World model status, counters, calibration and latest surprises of this task (read-only, always 200).
   taskJepa: (id: string) => get<TaskJepaView>(`/tasks/${id}/jepa`),
-  // Manually add one test scope row (kind=company/root_domain/subdomain/ip/cidr).
-  addTaskScope: (id: string, kind: string, value: string, reason?: string) =>
-    post<TaskScopeRow>(`/tasks/${id}/scope`, { kind, value, reason }),
+  // Manually add one test scope row (kind=company/root_domain/subdomain/exact_host/ip/cidr/icp/keyword; optional port 1..65535).
+  addTaskScope: (id: string, kind: string, value: string, reason?: string, port?: number) =>
+    post<TaskScopeRow>(`/tasks/${id}/scope`, {
+      kind,
+      value,
+      ...(port !== undefined && port > 0 ? { port } : {}),
+      reason,
+    }),
   // Delete one test scope row of this task.
   deleteTaskScope: (id: string, scopeId: number) => del<{ ok: boolean }>(`/tasks/${id}/scope/${scopeId}`),
   // Intents / facts / findings of an asset within this task (for the coverage graph node drawer).
@@ -1024,6 +1038,39 @@ export const api = {
     get<{ retests: FindingRetest[] }>(`/exploration/findings/${encodeURIComponent(id)}/retests`).then((r) =>
       arr(r.retests),
     ),
+  findingPoCBundle: (id: string, contextTask?: string) =>
+    get<PoCBundleResponse>(findingPoCBundlePath(id, "json", contextTask)),
+  downloadFindingPoC: async (id: string, format: PoCDownloadFormat, contextTask?: string) => {
+    const path = findingPoCBundlePath(id, format, contextTask);
+    let blob: Blob;
+    let filename: string;
+    if (MOCK) {
+      const res = await mockHandle<{ content: string | Uint8Array<ArrayBuffer>; mime: string; filename: string }>(
+        "GET",
+        path,
+      );
+      blob = new Blob([res.content], { type: res.mime });
+      filename = res.filename || pocDownloadFilename(id, format);
+    } else {
+      const r = await apiFetch(path);
+      if (!r.ok) {
+        throw new ApiError(await errorMessage(r, t("Download failed: {error}", { error: r.status })), r.status);
+      }
+      blob = await r.blob();
+      filename = pocDownloadFilename(id, format, r.headers.get("Content-Disposition"));
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    return { filename };
+  },
+  verifyFindingReplay: (id: string, req: VerifyReplayRequest, contextTask?: string) =>
+    post<VerifyReplayResponse>(findingVerifyReplayPath(id, contextTask), req),
   activeFindingRetests: () =>
     get<{ retests: ActiveFindingRetest[] }>("/exploration/findings/retests/active").then((r) => arr(r.retests)),
   startFindingRetest: (id: string, notes: string) =>

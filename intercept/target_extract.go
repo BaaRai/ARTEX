@@ -21,6 +21,7 @@ const executeExtraTool = "ExecuteExtraTool"
 // that is not listed here is scanned, so a tool added later is gated by default.
 var noTargetTools = strSet(
 	"dnslog",
+	"oob_probe", "oob_check",
 	"web_search",
 	"network_access", // explicit intent/approval request; never performs a connection
 	"path_access",    // filesystem grant request; the path is not a network target
@@ -35,9 +36,12 @@ var noTargetTools = strSet(
 	"insert_assets", "add_company_scope", "add_task_scope", "list_assets",
 	"list_untested_assets", "list_companies", "report_finding", "record_fact",
 	"save_task_credential", "list_task_credentials", "ingest_bbot", "ingest_scan_output", "ingest_android_surface", "ingest_source_surface", "record_coverage",
+	"ingest_binary_surface",
 	// taxonomy lookup: the input is an id or a keyword, never a connection
 	"knowledge_lookup",
 	"cve_lookup",
+	// reads a saved or recorded API description: target_url says what it is about, nothing is sent
+	"ingest_openapi_surface",
 	// cross-task orchestration, findings and retests (server)
 	"list_tasks", "list_llm_profiles", "spawn_task", "pause_task", "get_task_graph",
 	"list_task_findings", "add_task_hint", "get_task_worker_trace",
@@ -50,13 +54,15 @@ var noTargetTools = strSet(
 	"ghidra_status", "ghidra_analyze", "ghidra_job", "ghidra_functions",
 	"ghidra_decompile", "ghidra_strings", "ghidra_attack_surface",
 	"ghidra_summary", "ghidra_imports", "ghidra_xrefs", "ghidra_jobs", "ghidra_cancel",
+	// source trees and git repositories in the working directory: only files are read
+	"code_symbols", "code_callgraph", "code_taint_slice", "code_auth_matrix", "git_diff_surface",
 	// the operator runs the command, not the platform
 	"ask_operator",
 	// noa context compaction: the input is a summary of the block, and the hosts
 	// it mentions are the ones the task already worked with, not a request.
 	"Compress",
 	// recorded traffic
-	"traffic_search", "traffic_get", "traffic_blob", "traffic_messages", "diff_identity", "traffic_surface", "traffic_object_flow", "traffic_blind_diff", "traffic_ai_surface", "traffic_signals",
+	"traffic_search", "traffic_get", "traffic_blob", "traffic_messages", "diff_identity", "traffic_surface", "traffic_object_flow", "traffic_blind_diff", "traffic_ai_surface", "traffic_signals", "traffic_state_twin",
 )
 
 // ExtractTargets returns the network targets a tool call declares in its

@@ -1,6 +1,6 @@
 # ARTEX installieren
 
-[English](INSTALL.md) · [Bahasa Indonesia](INSTALL.id.md) · [Deutsch](INSTALL.de.md) · [日本語](INSTALL.ja.md) · [Русский](INSTALL.ru.md)
+[English](INSTALL.md) · [Bahasa Indonesia](INSTALL.id.md) · [Deutsch](INSTALL.de.md) · [日本語](INSTALL.ja.md) · [Русский](INSTALL.ru.md) · [简体中文](INSTALL.zh-CN.md)
 
 > Deutsche Übersetzung von [INSTALL.md](INSTALL.md). Bei Abweichungen ist die englische Fassung die offizielle Referenz.
 

@@ -51,7 +51,7 @@ func (s *Server) hostTools(ctx context.Context) ([]actool.CoreTool, map[string][
 	tools := append(s.m.HostTools(), s.orchestrationTools()...)
 	tools = append(tools, s.dnslogTool())
 	if s.m != nil && s.m.oob != nil && s.m.oob.store != nil {
-		tools = append(tools, s.oobProbeTool())
+		tools = append(tools, s.oobProbeTool(), s.oobCheckTool())
 	}
 	tools = append(tools, s.findingRetestTools()...)
 	tools = append(tools, s.platformTools()...) // platform operation tools (create/edit skills/tools/MCP, for Auto)
@@ -384,12 +384,14 @@ func hostCoveredByScopeDomains(host string, scopeDomains []string) bool {
 	}
 	for _, entry := range scopeDomains {
 		if exact, ok := strings.CutPrefix(entry, "="); ok {
+			exact, _ = splitWireDomainPort(exact)
 			if h == db.DomainKey(exact) {
 				return true
 			}
 			continue
 		}
-		d := db.DomainKey(entry)
+		bare, _ := splitWireDomainPort(entry)
+		d := db.DomainKey(bare)
 		if d != "" && (h == d || strings.HasSuffix(h, "."+d)) {
 			return true
 		}

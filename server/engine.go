@@ -991,17 +991,17 @@ func isWritebackTool(name string) bool {
 // and coordination tools are never blocked so workers can always persist
 // conclusions or inspect traffic. Stagnation warnings also exempt the file tools,
 // which send no request, and compiled protocol/concurrency tools (RaceHTTP,
-// AuthMatrix, verify_sqli, verify_timing, oob_probe, and RawHTTP desync_probe / waf_differential) because switching to
+// AuthMatrix, verify_sqli, verify_timing, verify_graphql, verify_jwt_oidc, oob_probe, and RawHTTP desync_probe / waf_differential) because switching to
 // them is itself an angle pivot. An exempted call leaves the warning queued.
 func warningAppliesToTool(msg, name string, input []byte) bool {
-	if inner, _, ok := intercept.UnwrapExtraTool(name, input); ok && intercept.DeferrableBuiltin(inner) {
-		name = inner
+	if inner, innerInput, ok := intercept.UnwrapExtraTool(name, input); ok && intercept.DeferrableBuiltin(inner) {
+		name, input = inner, innerInput
 	}
 	if isWritebackTool(name) {
 		return false
 	}
 	switch name {
-	case "node_detail", "lease_status", "wait_for_lease", "SearchExtraTools":
+	case "node_detail", "lease_status", "wait_for_lease", "SearchExtraTools", "oob_check":
 		return false
 	}
 	if strings.HasPrefix(name, "traffic_") || strings.HasPrefix(name, "list_") ||
@@ -1012,7 +1012,7 @@ func warningAppliesToTool(msg, name string, input []byte) bool {
 		return true
 	}
 	switch name {
-	case "RaceHTTP", "AuthMatrix", "verify_sqli", "verify_timing", "oob_probe", "Read", "Write", "Edit", "MultiEdit", "LS", "Glob", "Grep":
+	case "RaceHTTP", "AuthMatrix", "verify_sqli", "verify_timing", "verify_graphql", "verify_jwt_oidc", "oob_probe", "Read", "Write", "Edit", "MultiEdit", "LS", "Glob", "Grep":
 		return false
 	case "RawHTTP":
 		if rawHTTPUsesStructuredCompiler(input) {
