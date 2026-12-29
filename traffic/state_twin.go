@@ -1207,6 +1207,7 @@ type stParsedRow struct {
 	respKeys             []string
 	respItems            []stExtractedItem
 	respAsyncOrRejected  bool
+	sampleURL            string
 }
 
 func (p *stParsedRow) approxSize() int {
@@ -1219,7 +1220,7 @@ func (p *stParsedRow) approxSize() int {
 		len(p.pathObjID) + len(p.stepAction) +
 		len(p.queryObjID) + len(p.queryObjField) +
 		len(p.bodyObjID) + len(p.bodyObjField) +
-		len(p.locObjID)
+		len(p.locObjID) + len(p.sampleURL)
 	for _, k := range p.reqKeys {
 		n += 16 + len(k)
 	}
@@ -1238,12 +1239,18 @@ func (p *stParsedRow) approxSize() int {
 	return n
 }
 
+type stSampleMeta struct {
+	status int
+	actor  string
+	url    string
+}
+
 type stAnalyzer struct {
 	vault              *SessionVault
 	scanned            int
 	actorSet           map[string]bool
 	authActorsByOrigin map[string]map[string]bool
-	sampleStatus       map[string]int
+	sampleMeta         map[string]stSampleMeta
 	observedHosts      map[string]bool
 	objects            map[stObjectKey]*stObjectAcc
 	objectsTruncated   bool
@@ -1257,7 +1264,7 @@ func newStateTwinAnalyzer(vault *SessionVault) *stAnalyzer {
 		vault:              vault,
 		actorSet:           map[string]bool{},
 		authActorsByOrigin: map[string]map[string]bool{},
-		sampleStatus:       map[string]int{},
+		sampleMeta:         map[string]stSampleMeta{},
 		observedHosts:      map[string]bool{},
 		objects:            map[stObjectKey]*stObjectAcc{},
 		families:           map[stFamilyKey]*stRouteFamilyAcc{},
@@ -1556,7 +1563,22 @@ func stParseRowData(id, rowHost, method, tmpl, rawURL string, status int, reqHea
 		respKeys:             respKeys,
 		respItems:            respItems,
 		respAsyncOrRejected:  respAsyncOrRejected,
+		sampleURL:            stSampleCredentialURL(rawURL, origin, routeTmpl),
 	}
+}
+
+func stSampleCredentialURL(rawURL, origin, routeTmpl string) string {
+	if u, err := url.Parse(strings.TrimSpace(rawURL)); err == nil && u.Scheme != "" && u.Host != "" {
+		path := u.EscapedPath()
+		if path == "" {
+			path = "/"
+		}
+		return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host) + path
+	}
+	if origin != "" {
+		return origin + routeTmpl
+	}
+	return ""
 }
 
 func stParseSignalRow(x signalExchange, reqHeaders, respHeaders []HARHeader, decodedResp []byte, vault *SessionVault) *stParsedRow {
@@ -1600,7 +1622,15 @@ func (a *stAnalyzer) ingestParsed(p *stParsedRow) {
 	is2xx := status >= 200 && status < 300
 
 	a.scanned++
-	a.sampleStatus[id] = status
+	sampleURL := p.sampleURL
+	if sampleURL == "" && origin != "" {
+		sampleURL = origin + routeTmpl
+	}
+	a.sampleMeta[id] = stSampleMeta{
+		status: status,
+		actor:  actor,
+		url:    sampleURL,
+	}
 	a.actorSet[actor] = true
 	if actor != "anon" && origin != "" {
 		if a.authActorsByOrigin[origin] == nil {
@@ -1886,7 +1916,9 @@ func (a *stAnalyzer) finish(displayHost string, limit int, scanTruncated bool) (
 	}
 	candMap := map[candDedupKey]stTaggedCandidate{}
 	addCand := func(origin, host string, c StateTwinCandidate) {
-		stAttachSuggestedProbe(&c, jarsByHost[host], authActorsByOrigin[origin], a.sampleStatus[c.SampleID], a.vault)
+		meta := a.sampleMeta[c.SampleID]
+		sampleJars := stJarsForSampleURL(a.vault, jarsByHost[host], meta.url)
+		stAttachSuggestedProbe(&c, sampleJars, authActorsByOrigin[origin], meta.status, meta.actor, a.vault)
 		k := candDedupKey{
 			origin:       origin,
 			kind:         c.Kind,
@@ -2129,13 +2161,14 @@ func (a *stAnalyzer) finish(displayHost string, limit int, scanTruncated bool) (
 		}
 		hostJars := jarsByHost[acc.host]
 		if len(acc.mutActors2xx) >= 2 && acc.crossActorID != "" {
+			sampleJars := stJarsForSampleURL(a.vault, hostJars, a.sampleMeta[acc.crossActorID].url)
 			var related []string
 			if acc.creatorSampleID != "" && acc.creatorSampleID != acc.crossActorID {
 				related = []string{acc.creatorSampleID}
 			}
 			next := fmt.Sprintf("verify object ownership between %s (sample %s) and %s (sample %s) via traffic_get and diff_identity", acc.creatorActor, acc.creatorSampleID, acc.crossActorWho, acc.crossActorID)
-			if len(hostJars) > 0 {
-				next += fmt.Sprintf("; re-verify with AuthMatrix using live SessionVault jar(s) [%s]", strings.Join(hostJars, ", "))
+			if len(sampleJars) > 0 {
+				next += fmt.Sprintf("; re-verify with AuthMatrix using live SessionVault jar(s) [%s]", strings.Join(sampleJars, ", "))
 			}
 			addCand(acc.key.origin, acc.host, StateTwinCandidate{
 				Kind:            "cross_actor_state_mutation",
@@ -2147,7 +2180,7 @@ func (a *stAnalyzer) finish(displayHost string, limit int, scanTruncated bool) (
 				SampleID:        acc.crossActorID,
 				RelatedIDs:      related,
 				Actors:          sortedStrings(acc.mutActors2xx),
-				SessionJars:     hostJars,
+				SessionJars:     sampleJars,
 				Detail:          fmt.Sprintf("object %s on %s was created/mutated by %s and also mutated with 2xx by %s via %s", acc.key.objectID, acc.key.routePattern, acc.creatorActor, acc.crossActorWho, acc.crossActorRte),
 				RecommendedTool: "AuthMatrix",
 				NextStep:        next,
@@ -2156,8 +2189,8 @@ func (a *stAnalyzer) finish(displayHost string, limit int, scanTruncated bool) (
 		}
 
 		// Object-targeting mutation: recommend AuthMatrix with live SessionVault jars
-		// (whenever host-matching jars are available, since jar credentials are never
-		// compared to recorded actors) or untested recorded actors.
+		// whose credentials actually match the sample URL (scheme, host, path, expiry)
+		// or untested recorded actors on the same origin.
 		if acc.firstObjMutID == "" {
 			continue
 		}
@@ -2165,7 +2198,8 @@ func (a *stAnalyzer) finish(displayHost string, limit int, scanTruncated bool) (
 		if acc.creatorSampleID != "" && acc.creatorSampleID != acc.firstObjMutID {
 			related = []string{acc.creatorSampleID}
 		}
-		if len(hostJars) > 0 {
+		sampleJars := stJarsForSampleURL(a.vault, hostJars, a.sampleMeta[acc.firstObjMutID].url)
+		if len(sampleJars) > 0 {
 			addCand(acc.key.origin, acc.host, StateTwinCandidate{
 				Kind:            "cross_actor_state_mutation",
 				Subtype:         "live_session_untested",
@@ -2176,10 +2210,10 @@ func (a *stAnalyzer) finish(displayHost string, limit int, scanTruncated bool) (
 				SampleID:        acc.firstObjMutID,
 				RelatedIDs:      related,
 				Actors:          sortedStrings(acc.mutActors2xx),
-				SessionJars:     hostJars,
-				Detail:          fmt.Sprintf("stateful mutation %s on object %s has live SessionVault jar(s) [%s] available on %s for cross-actor write authorization testing (jar credentials are not matched against recorded actors)", acc.firstObjMutRte, acc.key.objectID, strings.Join(hostJars, ", "), acc.host),
+				SessionJars:     sampleJars,
+				Detail:          fmt.Sprintf("stateful mutation %s on object %s has live SessionVault jar(s) [%s] available on %s for cross-actor write authorization testing (jar credentials are not matched against recorded actors)", acc.firstObjMutRte, acc.key.objectID, strings.Join(sampleJars, ", "), acc.host),
 				RecommendedTool: "AuthMatrix",
-				NextStep:        fmt.Sprintf("run AuthMatrix on endpoints=[%q] with allow_mutations=true and live SessionVault jar(s) [%s] (via identities[].session / owner.session) on a dedicated test object to verify cross-actor write authorization", acc.firstObjMutID, strings.Join(hostJars, ", ")),
+				NextStep:        fmt.Sprintf("run AuthMatrix on endpoints=[%q] with allow_mutations=true and live SessionVault jar(s) [%s] (via identities[].session / owner.session) on a dedicated test object to verify cross-actor write authorization", acc.firstObjMutID, strings.Join(sampleJars, ", ")),
 			})
 			continue
 		}
@@ -2671,9 +2705,35 @@ func stBoundedSafeStrings(items []string, maxN int, vault *SessionVault) []strin
 	return out
 }
 
+func stJarsForSampleURL(vault *SessionVault, hostJars []string, sampleURL string) []string {
+	if vault == nil || len(hostJars) == 0 || sampleURL == "" {
+		return nil
+	}
+	var out []string
+	for _, label := range hostJars {
+		if vault.HasCredentialsForURL(label, sampleURL) {
+			out = append(out, label)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func stCountAuthActors(actors []string) int {
+	n := 0
+	for _, a := range actors {
+		if a != "" && a != "anon" {
+			n++
+		}
+	}
+	return n
+}
+
 // stAttachSuggestedProbe populates a deterministic, secret-free, ready-to-execute
 // follow-up probe specification on actionable StateTwinCandidates.
-func stAttachSuggestedProbe(c *StateTwinCandidate, hostJars, originAuthActors []string, sampleStatus int, vault *SessionVault) {
+func stAttachSuggestedProbe(c *StateTwinCandidate, sampleJars, originAuthActors []string, sampleStatus int, sampleActor string, vault *SessionVault) {
 	if c == nil || c.SampleID == "" {
 		return
 	}
@@ -2684,7 +2744,7 @@ func stAttachSuggestedProbe(c *StateTwinCandidate, hostJars, originAuthActors []
 	case "cross_actor_state_mutation":
 		jars := stBoundedSafeStrings(c.SessionJars, stMaxProbeSessionJars, vault)
 		if len(jars) == 0 {
-			jars = stBoundedSafeStrings(hostJars, stMaxProbeSessionJars, vault)
+			jars = stBoundedSafeStrings(sampleJars, stMaxProbeSessionJars, vault)
 		}
 		var obj string
 		switch c.Subtype {
@@ -2709,12 +2769,13 @@ func stAttachSuggestedProbe(c *StateTwinCandidate, hostJars, originAuthActors []
 		if c.RecommendedTool == "" {
 			return
 		}
-		jars := stBoundedSafeStrings(hostJars, stMaxProbeSessionJars, vault)
+		jars := stBoundedSafeStrings(sampleJars, stMaxProbeSessionJars, vault)
 		tool := "RawHTTP"
 		// AuthMatrix skips mutating samples whose source response was refused (4xx)
-		// as owner_was_refused; keep those on RawHTTP.
-		canUseAuthMatrix := sampleStatus == 0 || (sampleStatus >= 200 && sampleStatus < 400)
-		if canUseAuthMatrix && (len(jars) >= 2 || len(originAuthActors) >= 2 || len(c.Actors) >= 2 || (len(jars) >= 1 && len(originAuthActors) >= 1)) {
+		// as owner_was_refused and skips samples whose owner has no credentials
+		// (anon) as no_owner_credentials; keep those on RawHTTP.
+		canUseAuthMatrix := sampleActor != "anon" && (sampleStatus == 0 || (sampleStatus >= 200 && sampleStatus < 400))
+		if canUseAuthMatrix && (len(jars) >= 2 || len(originAuthActors) >= 2 || stCountAuthActors(c.Actors) >= 2 || (len(jars) >= 1 && len(originAuthActors) >= 1)) {
 			tool = "AuthMatrix"
 		}
 		c.RecommendedTool = tool

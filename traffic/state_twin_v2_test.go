@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestStateTwinSuggestedProbeAllCandidateKinds(t *testing.T) {
@@ -824,5 +825,245 @@ func TestStateTwinSuggestedProbeKeeps4xxWorkflowSampleOnRawHTTP(t *testing.T) {
 	}
 	if !sawApprove || !sawConfirm {
 		t.Fatalf("missing step_endpoint_exposed assertions: approve=%v confirm=%v cands=%+v", sawApprove, sawConfirm, rep.Candidates)
+	}
+}
+
+func TestStateTwinTaskLeadsReparsesOnPinCredentials(t *testing.T) {
+	t.Parallel()
+	tr, _ := openTraffic(t)
+
+	auth := http.Header{"Authorization": {"Bearer alice-pin-token"}, "Content-Type": {"application/json"}}
+	seedStateExchange(t, tr, "7", "POST", "https://api.pin.test/v1/privateroute/101/approve",
+		auth, []byte(`{}`), 200, nil, []byte(`{"id":101,"status":"approved"}`))
+
+	filterStateTwin := func(sigs []PassiveSignal) []PassiveSignal {
+		var out []PassiveSignal
+		for _, s := range sigs {
+			if s.Context == "state_twin" {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+
+	// 1. Warm TaskLeads before pinning -> path segment "privateroute" appears in Template/Key.
+	warmLeads, unfinished, err := tr.TaskLeads(context.Background(), 7, []SignalTarget{{Host: "api.pin.test"}}, 50)
+	if err != nil || unfinished != 0 {
+		t.Fatalf("warm TaskLeads: unfinished=%d err=%v", unfinished, err)
+	}
+	warmST := filterStateTwin(warmLeads)
+	if len(warmST) == 0 {
+		t.Fatalf("expected warm state_twin signals, got %+v", warmLeads)
+	}
+	var sawBefore bool
+	for _, s := range warmST {
+		if strings.Contains(s.Template, "privateroute") || strings.Contains(s.Key, "privateroute") {
+			sawBefore = true
+		}
+	}
+	if !sawBefore {
+		t.Fatalf("expected unredacted 'privateroute' before PinSessionCredentials, got %+v", warmST)
+	}
+
+	// 2. Pin a disposable credential whose value equals "privateroute" via PinSessionCredentials.
+	genBefore := tr.Sessions().Generation()
+	release := tr.PinSessionCredentials([]HARHeader{{Name: "Cookie", Value: "sid=privateroute"}})
+	defer release()
+	if tr.Sessions().Generation() <= genBefore {
+		t.Fatalf("PinSessionCredentials did not advance SessionVault.Generation() (before=%d after=%d)", genBefore, tr.Sessions().Generation())
+	}
+
+	// 3. TaskLeads must invalidate cached stateTwin rows and redact "privateroute"
+	// from Key/Template/Detail, agreeing identically with fresh SignalsForTasks & StateTwin.
+	afterLeads, unfinished, err := tr.TaskLeads(context.Background(), 7, []SignalTarget{{Host: "api.pin.test"}}, 50)
+	if err != nil || unfinished != 0 {
+		t.Fatalf("after-pin TaskLeads: unfinished=%d err=%v", unfinished, err)
+	}
+	freshRep, err := tr.SignalsForTasks(context.Background(), SignalOptions{Host: "api.pin.test", Limit: 50}, []int64{7})
+	if err != nil {
+		t.Fatalf("SignalsForTasks: %v", err)
+	}
+	afterST := filterStateTwin(afterLeads)
+	freshST := filterStateTwin(freshRep.Signals)
+	if len(afterST) == 0 {
+		t.Fatalf("expected redacted state_twin signals after PinSessionCredentials, got %+v", afterLeads)
+	}
+	for _, s := range afterST {
+		if strings.Contains(s.Key, "privateroute") || strings.Contains(s.Template, "privateroute") || strings.Contains(s.Detail, "privateroute") {
+			t.Fatalf("TaskLeads retained pinned credential 'privateroute': %+v", s)
+		}
+		if !strings.Contains(s.Template, "{redacted}") {
+			t.Errorf("expected redacted path segment in Template, got %+v", s)
+		}
+	}
+	if !slices.Equal(afterST, freshST) {
+		t.Fatalf("TaskLeads disagreed with fresh SignalsForTasks after PinSessionCredentials:\nTaskLeads=%+v\nSignals=%+v", afterST, freshST)
+	}
+	stRep, err := tr.StateTwin(context.Background(), StateTwinOptions{Host: "api.pin.test", TaskIDs: []int64{7}})
+	if err != nil {
+		t.Fatalf("StateTwin: %v", err)
+	}
+	rawST, _ := json.Marshal(stRep)
+	if strings.Contains(string(rawST), "privateroute") {
+		t.Fatalf("StateTwin leaked pinned credential: %s", string(rawST))
+	}
+	checkSize(t, tr.leads.states[7])
+}
+
+func TestStateTwinSuggestedProbeFiltersSessionJarsBySampleURL(t *testing.T) {
+	t.Parallel()
+	tr, _ := openTraffic(t)
+
+	alice := http.Header{"Authorization": {"Bearer alice-jarurl-token"}, "Content-Type": {"application/json"}}
+
+	// Host 1 (api.pathmismatch.test): 1 actor + unusable jars (cookie Path=/admin,
+	// expired cookie, and token bound to a different subdomain).
+	if _, err := tr.Sessions().Upsert(SessionUpsert{
+		Label: "admin_path_jar", Jar: "normal", Sites: []string{"api.pathmismatch.test"},
+		Cookies: []SessionCookie{{
+			Name: "sid", Value: "ADMIN_PATH_COOKIE_111111", Domain: "api.pathmismatch.test", Path: "/admin", HostOnly: true,
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tr.Sessions().Upsert(SessionUpsert{
+		Label: "expired_jar", Jar: "incognito", Sites: []string{"api.pathmismatch.test"},
+		Cookies: []SessionCookie{{
+			Name: "sid", Value: "EXPIRED_COOKIE_222222", Domain: "api.pathmismatch.test", Path: "/", HostOnly: true,
+			Expires: float64(time.Now().Add(-time.Hour).Unix()),
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tr.Sessions().Upsert(SessionUpsert{
+		Label: "other_sub_token_jar", Jar: "normal", Sites: []string{"*.pathmismatch.test"},
+		Tokens: []SessionToken{{
+			Host: "other.pathmismatch.test", Name: "Authorization", Value: "Bearer OTHER_SUB_TOKEN_333333",
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	mismatchApprove := seedStateExchange(t, tr, "1", "POST", "https://api.pathmismatch.test/v1/orders/101/approve",
+		alice, []byte(`{}`), 200, nil, []byte(`{"order_id":"101","status":"approved"}`))
+
+	mismatchRep, err := tr.StateTwin(context.Background(), StateTwinOptions{Host: "api.pathmismatch.test", TaskIDs: []int64{1}})
+	if err != nil {
+		t.Fatalf("mismatch StateTwin: %v", err)
+	}
+	var sawMismatchApprove bool
+	for _, c := range mismatchRep.Candidates {
+		if c.Kind == "cross_actor_state_mutation" && c.Subtype == "live_session_untested" {
+			t.Errorf("unusable jars must not emit live_session_untested: %+v", c)
+		}
+		if c.Kind == "workflow_step_skip" && c.SampleID == mismatchApprove {
+			sawMismatchApprove = true
+			if c.RecommendedTool != "RawHTTP" || c.SuggestedProbe == nil || c.SuggestedProbe.Tool != "RawHTTP" {
+				t.Errorf("unusable /admin & expired jars must keep RawHTTP: %+v probe=%+v", c, c.SuggestedProbe)
+			}
+			if len(c.SuggestedProbe.SessionJars) != 0 {
+				t.Errorf("unusable jars must not appear in SuggestedProbe.SessionJars: %+v", c.SuggestedProbe.SessionJars)
+			}
+		}
+	}
+	if !sawMismatchApprove {
+		t.Fatalf("missing mismatch approve candidate in %+v", mismatchRep.Candidates)
+	}
+
+	// Host 2 (api.pathmatch.test): same 1 actor + usable jar with cookie Path=/.
+	if _, err := tr.Sessions().Upsert(SessionUpsert{
+		Label: "root_path_jar", Jar: "normal", Sites: []string{"api.pathmatch.test"},
+		Cookies: []SessionCookie{{
+			Name: "sid", Value: "ROOT_PATH_COOKIE_444444", Domain: "api.pathmatch.test", Path: "/", HostOnly: true,
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	matchApprove := seedStateExchange(t, tr, "1", "POST", "https://api.pathmatch.test/v1/orders/101/approve",
+		alice, []byte(`{}`), 200, nil, []byte(`{"order_id":"101","status":"approved"}`))
+
+	matchRep, err := tr.StateTwin(context.Background(), StateTwinOptions{Host: "api.pathmatch.test", TaskIDs: []int64{1}})
+	if err != nil {
+		t.Fatalf("match StateTwin: %v", err)
+	}
+	var sawMatchApprove bool
+	for _, c := range matchRep.Candidates {
+		if c.Kind == "workflow_step_skip" && c.SampleID == matchApprove {
+			sawMatchApprove = true
+			if c.RecommendedTool != "AuthMatrix" || c.SuggestedProbe == nil || c.SuggestedProbe.Tool != "AuthMatrix" {
+				t.Errorf("matching Path=/ jar should select AuthMatrix: %+v probe=%+v", c, c.SuggestedProbe)
+			}
+			if !slices.Equal(c.SuggestedProbe.SessionJars, []string{"root_path_jar"}) {
+				t.Errorf("SuggestedProbe.SessionJars = %v, want [root_path_jar]", c.SuggestedProbe.SessionJars)
+			}
+		}
+	}
+	if !sawMatchApprove {
+		t.Fatalf("missing match approve candidate in %+v", matchRep.Candidates)
+	}
+}
+
+func TestStateTwinSuggestedProbeKeepsAnonymousWorkflowSampleOnRawHTTP(t *testing.T) {
+	t.Parallel()
+	tr, _ := openTraffic(t)
+
+	alice := http.Header{"Authorization": {"Bearer alice-anonwf-token"}, "Content-Type": {"application/json"}}
+	noAuth := http.Header{"Content-Type": {"application/json"}}
+
+	// Case 1: Authenticated creator + anonymous mutating sample + usable session jar.
+	// AuthMatrix skips anonymous samples with no_owner_credentials -> must stay RawHTTP.
+	if _, err := tr.Sessions().Upsert(SessionUpsert{
+		Label: "anonwf_jar", Jar: "normal", Sites: []string{"api.anonwf.test"},
+		Cookies: []SessionCookie{{
+			Name: "sid", Value: "ANONWF_COOKIE_111111", Domain: "api.anonwf.test", Path: "/", HostOnly: true,
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	seedStateExchange(t, tr, "1", "POST", "https://api.anonwf.test/v1/orders",
+		alice, []byte(`{"item":"desk"}`), 201, nil, []byte(`{"order_id":"ord_1","status":"draft"}`))
+	anonMutEx := seedStateExchange(t, tr, "1", "PATCH", "https://api.anonwf.test/v1/orders/ord_1",
+		noAuth, []byte(`{"status":"shipped"}`), 200, nil, []byte(`{"order_id":"ord_1","status":"shipped"}`))
+
+	rep1, err := tr.StateTwin(context.Background(), StateTwinOptions{Host: "api.anonwf.test", TaskIDs: []int64{1}})
+	if err != nil {
+		t.Fatalf("anonwf StateTwin: %v", err)
+	}
+	var sawAnonSample bool
+	for _, c := range rep1.Candidates {
+		if c.Kind == "workflow_step_skip" && c.SampleID == anonMutEx {
+			sawAnonSample = true
+			if c.RecommendedTool != "RawHTTP" || c.SuggestedProbe == nil || c.SuggestedProbe.Tool != "RawHTTP" {
+				t.Errorf("anonymous workflow sample must stay on RawHTTP: %+v probe=%+v", c, c.SuggestedProbe)
+			}
+		}
+	}
+	if !sawAnonSample {
+		t.Fatalf("missing anonymous workflow sample candidate in %+v", rep1.Candidates)
+	}
+
+	// Case 2: Anonymous creator + single authenticated mutator + 0 jars -> c.Actors has
+	// ["anon", "hdr:..."] (only 1 non-anon actor) -> must stay RawHTTP.
+	seedStateExchange(t, tr, "1", "POST", "https://api.anonwf2.test/v1/orders",
+		noAuth, []byte(`{"item":"lamp"}`), 201, nil, []byte(`{"order_id":"ord_2","status":"draft"}`))
+	authMutEx := seedStateExchange(t, tr, "1", "PATCH", "https://api.anonwf2.test/v1/orders/ord_2",
+		alice, []byte(`{"status":"shipped"}`), 200, nil, []byte(`{"order_id":"ord_2","status":"shipped"}`))
+
+	rep2, err := tr.StateTwin(context.Background(), StateTwinOptions{Host: "api.anonwf2.test", TaskIDs: []int64{1}})
+	if err != nil {
+		t.Fatalf("anonwf2 StateTwin: %v", err)
+	}
+	var sawMultiStep bool
+	for _, c := range rep2.Candidates {
+		if c.Kind == "workflow_step_skip" && c.SampleID == authMutEx {
+			sawMultiStep = true
+			if c.RecommendedTool != "RawHTTP" || c.SuggestedProbe == nil || c.SuggestedProbe.Tool != "RawHTTP" {
+				t.Errorf("c.Actors with anon + 1 auth actor must stay on RawHTTP: %+v probe=%+v", c, c.SuggestedProbe)
+			}
+		}
+	}
+	if !sawMultiStep {
+		t.Fatalf("missing authMutEx workflow candidate in %+v", rep2.Candidates)
 	}
 }

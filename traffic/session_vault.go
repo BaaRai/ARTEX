@@ -138,7 +138,8 @@ type SessionVault struct {
 }
 
 // Generation returns a monotonically increasing counter bumped whenever the
-// vault's live sessions change (Upsert, Delete, Clear).
+// vault's live sessions or redaction set change (Upsert, Delete, Clear, or
+// active/historical secret pin/release mutations).
 func (v *SessionVault) Generation() uint64 {
 	if v == nil {
 		return 0
@@ -676,6 +677,14 @@ func (v *SessionVault) CredentialsForURL(label, rawURL string) ([]HARHeader, err
 	return matchSessionCredentialsForURL(sites, cookies, tokens, now, rawURL)
 }
 
+// HasCredentialsForURL reports whether the live session identified by label has
+// at least one non-expired cookie (matching scheme, domain, and path) or
+// host-exact token header usable for rawURL. It never returns secret values.
+func (v *SessionVault) HasCredentialsForURL(label, rawURL string) bool {
+	creds, err := v.CredentialsForURL(label, rawURL)
+	return err == nil && len(creds) > 0
+}
+
 // ResolveSessionCredentials resolves RFC 6265 matching cookies and host-matched
 // token headers for label across rawURLs from a single consistent snapshot of
 // the session while atomically pinning all secret variants of that snapshot in
@@ -706,6 +715,7 @@ func (v *SessionVault) ResolveSessionCredentials(label string, rawURLs []string)
 	}
 	if changed {
 		v.replacerDirty = true
+		v.gen.Add(1)
 	}
 	v.mu.Unlock()
 
@@ -769,6 +779,7 @@ func (v *SessionVault) PinSessionSecrets(labels ...string) func() {
 	}
 	if changed {
 		v.replacerDirty = true
+		v.gen.Add(1)
 	}
 	v.mu.Unlock()
 	return v.releasePinnedFunc(pinned)
@@ -812,6 +823,7 @@ func (v *SessionVault) pinVariants(variants []string) func() {
 	}
 	if changed {
 		v.replacerDirty = true
+		v.gen.Add(1)
 	}
 	v.mu.Unlock()
 	return v.releasePinnedFunc(pinned)
@@ -833,6 +845,7 @@ func (v *SessionVault) releasePinnedFunc(pinned []string) func() {
 			}
 			if changed {
 				v.replacerDirty = true
+				v.gen.Add(1)
 			}
 			v.mu.Unlock()
 		})
