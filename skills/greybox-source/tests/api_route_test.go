@@ -1,3 +1,11 @@
+import (
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+)
+
 func TestFastAPIAPIRouteExtraction(t *testing.T) {
 	tmp := t.TempDir()
 
