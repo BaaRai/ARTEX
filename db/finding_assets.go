@@ -81,6 +81,9 @@ type assetRow struct {
 	port        int
 	serviceType string
 	appName     string
+	// ownPortOnly marks a service that was fetched although another service of its
+	// host was loaded: it is the parent for endpoints on its port and no others.
+	ownPortOnly bool
 }
 
 func (a *assetRow) coverageNode() CoverageGraphNode {
@@ -351,6 +354,7 @@ func missingParents(byID map[int64]*assetRow) missingHosts {
 		switch a.kind {
 		case "service":
 			if host, port := a.hostPort(); host != "" {
+				haveService[host] = true
 				haveService[host+"|"+strconv.Itoa(port)] = true
 			}
 		case "subdomain":
@@ -370,10 +374,15 @@ func missingParents(byID map[int64]*assetRow) missingHosts {
 		case "service", "endpoint":
 			host, port := a.hostPort()
 			// An endpoint first looks for the service on its own host and port.
-			// Another service of the host being loaded is not enough. All services
-			// of the host are fetched; one whose port does not match ends up with
-			// Total=0 and is filtered out at the end, so it never pollutes the tree.
-			if a.kind == "endpoint" && host != "" && !haveService[host+"|"+strconv.Itoa(port)] {
+			// Another service of the host being loaded is not enough, unless the
+			// port is unknown. All services of the host are fetched (see ownPortOnly);
+			// one that gets no endpoint ends up with Total=0 and is filtered out at
+			// the end, so it never pollutes the tree.
+			service := host
+			if port > 0 {
+				service += "|" + strconv.Itoa(port)
+			}
+			if a.kind == "endpoint" && host != "" && !haveService[service] {
 				wantService[host] = true
 			}
 			if host != "" && !haveDomain[host] && !haveIP[host] && !haveRoot[host] {
@@ -434,6 +443,13 @@ func isIPLiteral(host string) bool {
 // loadAssetsByHost backfills asset rows in bulk by host identifier, returning
 // the number of rows added in this round.
 func (d *DB) loadAssetsByHost(want missingHosts, byID map[int64]*assetRow) (int, error) {
+	hadService := map[string]bool{}
+	for _, a := range byID {
+		if a.kind == "service" {
+			host, _ := a.hostPort()
+			hadService[host] = true
+		}
+	}
 	added := 0
 	load := func(q string, arg []string) error {
 		if len(arg) == 0 {
@@ -450,6 +466,10 @@ func (d *DB) loadAssetsByHost(want missingHosts, byID map[int64]*assetRow) (int,
 		for _, a := range found {
 			if _, ok := byID[a.id]; ok {
 				continue
+			}
+			if a.kind == "service" {
+				host, _ := a.hostPort()
+				a.ownPortOnly = hadService[host]
 			}
 			byID[a.id] = a
 			added++
@@ -515,7 +535,9 @@ func (d *DB) assembleFindingAssetNodes(byID map[int64]*assetRow) (map[string]*Fi
 			}
 		case "service":
 			if host, port := a.hostPort(); host != "" {
-				svcByHost[host] = key
+				if !a.ownPortOnly {
+					svcByHost[host] = key
+				}
 				svcByHostPort[host+"|"+strconv.Itoa(port)] = key
 			}
 		}

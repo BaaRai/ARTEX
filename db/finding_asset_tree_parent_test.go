@@ -13,13 +13,17 @@ func TestFindingAssetScopeStableForHostWithTwoRecordTypes(t *testing.T) {
 	task := targetTask(t, d, TaskCreateOptions{})
 	const root = "two-records.example"
 	const host = "api.two-records.example"
-	t.Cleanup(func() { cleanupTreeFixtures(d, task.ID, root) })
+	t.Cleanup(func() {
+		cleanupTreeFixtures(d, task.ID, root)
+		d.Exec(`DELETE FROM assets WHERE type='ip' AND ip='192.0.2.10' AND bound_domains <@ ARRAY[$1]::text[]`, host) //nolint:errcheck
+	})
 
 	store := d.Assets()
 	if _, err := store.UpsertSubdomain(UpsertSubdomainReq{Domain: host, RecordType: "A", RecordValue: []string{"192.0.2.10"}, TaskID: task.ID}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.UpsertSubdomain(UpsertSubdomainReq{Domain: host, RecordType: "CNAME", RecordValue: []string{"edge.two-records.example"}, TaskID: task.ID}); err != nil {
+	highest, err := store.UpsertSubdomain(UpsertSubdomainReq{Domain: host, RecordType: "CNAME", RecordValue: []string{"edge.two-records.example"}, TaskID: task.ID})
+	if err != nil {
 		t.Fatal(err)
 	}
 	service := seedTreeAsset(t, d, "service", map[string]any{
@@ -40,6 +44,9 @@ func TestFindingAssetScopeStableForHostWithTwoRecordTypes(t *testing.T) {
 		node := nodeByKey(tree, nodeByKey(tree, assetKey(service)).Parent)
 		if node == nil || node.Label != host || node.Total != 1 {
 			t.Fatalf("host node = %+v, want %s with one finding", node, host)
+		}
+		if node.Key != assetKey(highest) {
+			t.Fatalf("host node = %s, want the row with the highest ID, %s", node.Key, assetKey(highest))
 		}
 		clicked := filter
 		clicked.AssetScope = node.Key
@@ -101,5 +108,56 @@ func TestFindingAssetTreeKeepsEndpointUnderItsOwnPort(t *testing.T) {
 	}
 	if nodeByKey(tree, assetKey(admin)) == nil {
 		t.Errorf("service on 8443 is missing from the tree")
+	}
+}
+
+// An endpoint without a service on its own port stays under the service that a
+// finding already loaded. Fetching the other services of the host for one
+// endpoint must not move the others.
+func TestFindingAssetTreeKeepsLoadedServiceAsFallback(t *testing.T) {
+	d := openTargetDB(t)
+	task := targetTask(t, d, TaskCreateOptions{})
+	const root = "fallback.example"
+	const host = "api.fallback.example"
+	t.Cleanup(func() { cleanupTreeFixtures(d, task.ID, root) })
+
+	service := func(port int) int64 {
+		return seedTreeAsset(t, d, "service", map[string]any{
+			"domain": host, "root_domain": root, "url": "https://" + host + ":" + strconv.Itoa(port), "port": port, "service_type": "http",
+		})
+	}
+	endpoint := func(url string, port any) int64 {
+		return seedTreeAsset(t, d, "endpoint", map[string]any{
+			"domain": host, "root_domain": root, "url": url, "port": port, "method": "GET",
+		})
+	}
+	loaded, own, highest := service(443), service(8443), service(9443)
+	socket := endpoint("wss://"+host+"/socket", nil) // the port stays unknown
+	plain := endpoint("http://"+host+"/plain", 80)   // no service on this port
+	login := endpoint("https://"+host+":8443/login", 8443)
+
+	parents := map[int64]int64{}
+	for _, step := range []struct{ asset, parent int64 }{{socket, loaded}, {plain, loaded}, {login, own}} {
+		if len(parents) == 0 {
+			if _, err := d.AddFinding(task.ID, 0, "Info", "banner", "low", "s", "e", "w", []int64{loaded}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := d.AddFinding(task.ID, 0, "Info", "finding "+strconv.FormatInt(step.asset, 10), "low", "s", "e", "w", []int64{step.asset}); err != nil {
+			t.Fatal(err)
+		}
+		parents[step.asset] = step.parent
+		tree, err := d.BuildFindingAssetTree(FindingFilter{TaskID: strconv.FormatInt(task.ID, 10)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for asset, parent := range parents {
+			if got := nodeByKey(tree, assetKey(asset)).Parent; got != assetKey(parent) {
+				t.Errorf("%d endpoints: parent of %s = %s, want %s", len(parents), assetKey(asset), got, assetKey(parent))
+			}
+		}
+		if nodeByKey(tree, assetKey(highest)) != nil {
+			t.Errorf("%d endpoints: the service on 9443 has no finding and must not be in the tree", len(parents))
+		}
 	}
 }
