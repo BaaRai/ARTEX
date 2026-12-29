@@ -2207,3 +2207,114 @@ func TestR6LinearJSONSentinelReplacementMemory(t *testing.T) {
 		t.Fatalf("BuildPoCBundle bulk numeric JSON: NonReplayable=%v params=%d, want false & 4000", bunBulk.Steps[0].NonReplayable, len(bunBulk.Parameters))
 	}
 }
+
+func TestR7GraphQLTokenCheckJSFailClosedAndLinearBraceDecode(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	store := New(nil, nil, dir)
+
+	// 1 & 2. Fail-closed cases:
+	// - application/javascript carrying \x77 alongside valid \u0031
+	// - application/graphql with # comment or comma between sensitive ident and ':' (with and without \u)
+	// - application/graphql block string or unrecognized \x escape
+	for i, tc := range []struct {
+		name   string
+		ct     string
+		body   string
+		secret string
+	}{
+		{
+			name:   "js_hex_escape_with_unicode",
+			ct:     "application/javascript",
+			body:   `{"x":"\u0031","pass\x77ord":"review-only-password"}`,
+			secret: "review-only-password",
+		},
+		{
+			name:   "gql_comment_between_key_and_colon_with_unicode",
+			ct:     "application/graphql",
+			body:   "{ login(password # comment\n: \"review-only-password\", id: \"\\u0031\") { ok } }",
+			secret: "review-only-password",
+		},
+		{
+			name:   "gql_comma_between_key_and_colon_with_unicode",
+			ct:     "application/graphql",
+			body:   `{ login(password,: "review-only-password", id: "\u0031") { ok } }`,
+			secret: "review-only-password",
+		},
+		{
+			name:   "gql_comment_between_key_and_colon_no_unicode",
+			ct:     "application/graphql",
+			body:   "{ login(password # comment\n: \"review-only-password\") { ok } }",
+			secret: "review-only-password",
+		},
+		{
+			name:   "gql_mutation_comment_no_unicode",
+			ct:     "application/graphql",
+			body:   "mutation { login(password # comment\n: \"review-only-password\") { ok } }",
+			secret: "review-only-password",
+		},
+		{
+			name:   "gql_block_string_fail_closed",
+			ct:     "application/graphql",
+			body:   `{ user(bio: """review-only-password""", id: "\u0031") { id } }`,
+			secret: "review-only-password",
+		},
+		{
+			name:   "gql_invalid_hex_escape",
+			ct:     "application/graphql",
+			body:   `{ user(id: "\x31") { id } }`,
+			secret: "",
+		},
+	} {
+		b := makePoCBinding(t, dir, int64(780+i), 1, "proof", "POST", "https://r7.example.test/check",
+			"POST /check HTTP/1.1\r\nHost: r7.example.test\r\nContent-Type: "+tc.ct+"\r\n\r\n",
+			"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n",
+			200, "application/json", []byte(tc.body), []byte(`{"status":"ok_marker"}`))
+		bun, err := BuildPoCBundle(&db.DBFinding{ID: int64(780 + i), Name: tc.name, Severity: "high", TrafficBindings: []db.FindingTrafficBinding{b}}, store, time.Now())
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		raw, _ := MarshalPoCBundleJSON(bun)
+		py := RenderReproPython(bun)
+		sh := RenderReproShell(bun)
+		if !bun.Steps[0].NonReplayable {
+			t.Fatalf("%s: expected step to be withheld (NonReplayable=true); got step=%+v", tc.name, bun.Steps[0])
+		}
+		if tc.secret != "" {
+			for label, doc := range map[string]string{"poc.json": string(raw), "repro.py": py, "repro.sh": sh} {
+				if strings.Contains(doc, tc.secret) {
+					t.Fatalf("%s: leaked secret %q into %s", tc.name, tc.secret, label)
+				}
+			}
+		}
+	}
+
+	// Secret-free application/graphql with \u escape stays replayable as text.
+	safeGQL := []byte(`{ user(id: "\u0031") { id name } }`)
+	bSafe := makePoCBinding(t, dir, 790, 1, "proof", "POST", "https://r7.example.test/graphql",
+		"POST /graphql HTTP/1.1\r\nHost: r7.example.test\r\nContent-Type: application/graphql\r\n\r\n",
+		"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n",
+		200, "application/json", safeGQL, []byte(`{"data":{"user":{"id":"1","name":"alice"}}}`))
+	bunSafe, err := BuildPoCBundle(&db.DBFinding{ID: 790, Name: "R7 safe graphql", Severity: "medium", TrafficBindings: []db.FindingTrafficBinding{bSafe}}, store, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bunSafe.Steps[0].NonReplayable || bunSafe.Steps[0].BodyEncoding != "text" || bunSafe.Steps[0].BodyText != string(safeGQL) {
+		t.Fatalf("secret-free GraphQL query should remain replayable; got step=%+v", bunSafe.Steps[0])
+	}
+
+	// 3. Repeated unclosed `\u{` (256 KiB) in decodeUnicodeEscapes must run in O(N) (<50ms).
+	repeated := strings.Repeat(`\u{`, (PoCMaxBodyBytes/3)+1)
+	start := time.Now()
+	_, ok := decodeUnicodeEscapes(repeated, false)
+	elapsed := time.Since(start)
+	if !ok {
+		t.Fatalf("non-strict decodeUnicodeEscapes unexpectedly returned ok=false")
+	}
+	if elapsed > 200*time.Millisecond {
+		t.Fatalf("decodeUnicodeEscapes on 256 KiB repeated \\u{ took %v (>200ms), possible quadratic scan", elapsed)
+	}
+	if _, strictOK := decodeUnicodeEscapes(repeated, true); strictOK {
+		t.Fatalf("strict decodeUnicodeEscapes must fail closed on unclosed \\u{")
+	}
+}

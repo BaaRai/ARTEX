@@ -2548,22 +2548,26 @@ func sanitizeRequestBodyBytes(raw []byte, rawContentType, contentType string, st
 	// Content-Type so mislabelled JSON payloads (e.g. application/javascript with
 	// \uXXXX-escaped keys) still go through JSON sanitization. If structural
 	// inspection fails, fail closed for declared JSON, empty/generic media types,
-	// or bodies carrying sensitive tokens; for explicitly non-JSON types carrying
-	// \u escapes (such as GraphQL queries), decode \u escapes on a scratch copy
-	// and allow fallthrough only when every escape is valid and secret-free.
+	// bodies carrying sensitive tokens, or non-GraphQL types with escape sequences
+	// (e.g. application/javascript carrying \x77 or \u). Only application/graphql
+	// uses the token-level GraphQL Unicode/comment/identifier safety check before
+	// falling through to text sanitization.
 	isDeclaredJSON := strings.Contains(contentType, "json")
 	isGenericCT := contentType == "" || contentType == "text/plain" || contentType == "application/octet-stream"
+	graphqlChecked := false
 	if isDeclaredJSON || looksLikeJSONBody(trimmed) {
 		hasDupOrTrailing, hasSensitiveToken, validJSON := inspectJSONStructure(body)
 		if !validJSON {
 			if isDeclaredJSON || isGenericCT || hasSensitiveToken {
 				return sanitizedBodyResult{withheldReason: "json_parse_failed"}
 			}
-			if strings.Contains(body, `\u`) {
-				decoded, ok := decodeUnicodeEscapes(body, true)
-				if !ok || decodedTextHasSensitiveKeyOrSecret(decoded) {
+			if contentType == "application/graphql" {
+				if graphqlBodyHasSensitiveOrUnsafeContent(body) {
 					return sanitizedBodyResult{withheldReason: "json_parse_failed"}
 				}
+				graphqlChecked = true
+			} else if strings.Contains(body, `\`) || strings.Contains(contentType, "javascript") || decodedTextHasSensitiveKeyOrSecret(body) {
+				return sanitizedBodyResult{withheldReason: "json_parse_failed"}
 			}
 		} else {
 			var parsed any
@@ -2642,9 +2646,16 @@ func sanitizeRequestBodyBytes(raw []byte, rawContentType, contentType string, st
 	}
 
 	// Generic text body fallback (GraphQL, plain text, etc.).
-	if strings.Contains(body, `\u`) {
-		strictUnicode := contentType == "application/graphql" || strings.Contains(contentType, "javascript")
-		decoded, ok := decodeUnicodeEscapes(body, strictUnicode)
+	if contentType == "application/graphql" {
+		if !graphqlChecked && graphqlBodyHasSensitiveOrUnsafeContent(body) {
+			return sanitizedBodyResult{withheldReason: "unparameterizable_secret"}
+		}
+	} else if strings.Contains(contentType, "javascript") {
+		if strings.Contains(body, `\`) {
+			return sanitizedBodyResult{withheldReason: "unparameterizable_secret"}
+		}
+	} else if strings.Contains(body, `\u`) {
+		decoded, ok := decodeUnicodeEscapes(body, false)
 		if !ok || decodedTextHasSensitiveKeyOrSecret(decoded) {
 			return sanitizedBodyResult{withheldReason: "unparameterizable_secret"}
 		}
@@ -3373,6 +3384,41 @@ func parseHexUint(s string) (uint32, bool) {
 	return v, true
 }
 
+// decodeSingleUnicodeEscape decodes a \uXXXX (including UTF-16 surrogate pair)
+// or braced \u{H...} escape starting at s[i] (where s[i:i+2] == `\u`). The
+// closing-brace search is bounded to 7 bytes (at most 6 hex digits + '}') so
+// malformed repeated `\u{` input remains strictly O(N).
+func decodeSingleUnicodeEscape(s string, i int) (r rune, next int, ok bool) {
+	if i+2 < len(s) && s[i+2] == '{' {
+		searchEnd := min(len(s), i+3+7)
+		closeRel := strings.IndexByte(s[i+3:searchEnd], '}')
+		if closeRel > 0 && closeRel <= 6 {
+			if v, valid := parseHexUint(s[i+3 : i+3+closeRel]); valid && v != 0 && v <= utf8.MaxRune && !(v >= 0xD800 && v <= 0xDFFF) {
+				return rune(v), i + 3 + closeRel + 1, true
+			}
+		}
+		return 0, 0, false
+	}
+	if i+6 <= len(s) {
+		if v1, valid := parseHexUint(s[i+2 : i+6]); valid && v1 != 0 {
+			r1 := rune(v1)
+			if utf16.IsSurrogate(r1) {
+				if r1 >= 0xD800 && r1 <= 0xDBFF && i+12 <= len(s) && s[i+6] == '\\' && s[i+7] == 'u' {
+					if v2, valid2 := parseHexUint(s[i+8 : i+12]); valid2 {
+						r2 := rune(v2)
+						if r2 >= 0xDC00 && r2 <= 0xDFFF {
+							return utf16.DecodeRune(r1, r2), i + 12, true
+						}
+					}
+				}
+				return 0, 0, false
+			}
+			return r1, i + 6, true
+		}
+	}
+	return 0, 0, false
+}
+
 // decodeUnicodeEscapes decodes \uXXXX (including UTF-16 surrogate pairs) and
 // braced \u{H...} escapes on a temporary copy for secret inspection. When
 // strict is true, any malformed \u escape, lone surrogate, or \u0000 returns
@@ -3388,47 +3434,10 @@ func decodeUnicodeEscapes(s string, strict bool) (string, bool) {
 				continue
 			}
 			if s[i+1] == 'u' {
-				if i+2 < len(s) && s[i+2] == '{' {
-					closeRel := strings.IndexByte(s[i+3:], '}')
-					if closeRel > 0 && closeRel <= 6 {
-						if v, ok := parseHexUint(s[i+3 : i+3+closeRel]); ok && v != 0 && v <= utf8.MaxRune && !(v >= 0xD800 && v <= 0xDFFF) {
-							out.WriteRune(rune(v))
-							i += 3 + closeRel + 1
-							continue
-						}
-					}
-					if strict {
-						return "", false
-					}
-					out.WriteString(`\u`)
-					i += 2
+				if r, next, ok := decodeSingleUnicodeEscape(s, i); ok {
+					out.WriteRune(r)
+					i = next
 					continue
-				}
-				if i+6 <= len(s) {
-					if v1, ok := parseHexUint(s[i+2 : i+6]); ok && v1 != 0 {
-						r1 := rune(v1)
-						if utf16.IsSurrogate(r1) {
-							if r1 >= 0xD800 && r1 <= 0xDBFF && i+12 <= len(s) && s[i+6] == '\\' && s[i+7] == 'u' {
-								if v2, ok2 := parseHexUint(s[i+8 : i+12]); ok2 {
-									r2 := rune(v2)
-									if r2 >= 0xDC00 && r2 <= 0xDFFF {
-										out.WriteRune(utf16.DecodeRune(r1, r2))
-										i += 12
-										continue
-									}
-								}
-							}
-							if strict {
-								return "", false
-							}
-							out.WriteString(`\u`)
-							i += 2
-							continue
-						}
-						out.WriteRune(r1)
-						i += 6
-						continue
-					}
 				}
 				if strict {
 					return "", false
@@ -3442,6 +3451,136 @@ func decodeUnicodeEscapes(s string, strict bool) (string, bool) {
 		i++
 	}
 	return out.String(), true
+}
+
+func isGraphQLIdentStart(b byte) bool {
+	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || b == '_'
+}
+
+func isGraphQLIdentPart(b byte) bool {
+	return isGraphQLIdentStart(b) || (b >= '0' && b <= '9')
+}
+
+// graphqlBodyHasSensitiveOrUnsafeContent inspects an application/graphql body at
+// the token level. It fails closed (returns true) on block strings ("""), invalid
+// or non-GraphQL escapes (such as \x), backslashes or non-GraphQL quotes outside
+// double-quoted strings, unterminated strings, any identifier token matching
+// isSensitiveFieldName (regardless of intervening # comments, commas, or
+// whitespace), or any secret in decoded strings, comments, or the document.
+func graphqlBodyHasSensitiveOrUnsafeContent(body string) bool {
+	var decodedDoc strings.Builder
+	decodedDoc.Grow(len(body))
+
+	for i := 0; i < len(body); {
+		c := body[i]
+
+		// GraphQL #... line comments outside string literals.
+		if c == '#' {
+			start := i
+			for i < len(body) && body[i] != '\n' && body[i] != '\r' {
+				i++
+			}
+			if decodedTextHasSensitiveKeyOrSecret(body[start:i]) {
+				return true
+			}
+			decodedDoc.WriteByte(' ')
+			continue
+		}
+
+		// Double-quoted strings ("...") and block strings (""").
+		if c == '"' {
+			if i+2 < len(body) && body[i+1] == '"' && body[i+2] == '"' {
+				return true
+			}
+			i++ // skip opening '"'
+			var strVal strings.Builder
+			closed := false
+			for i < len(body) {
+				sc := body[i]
+				if sc == '"' {
+					i++
+					closed = true
+					break
+				}
+				if sc == '\r' || sc == '\n' {
+					return true
+				}
+				if sc == '\\' {
+					if i+1 >= len(body) {
+						return true
+					}
+					switch body[i+1] {
+					case '"', '\\', '/':
+						strVal.WriteByte(body[i+1])
+						i += 2
+					case 'b':
+						strVal.WriteByte('\b')
+						i += 2
+					case 'f':
+						strVal.WriteByte('\f')
+						i += 2
+					case 'n':
+						strVal.WriteByte('\n')
+						i += 2
+					case 'r':
+						strVal.WriteByte('\r')
+						i += 2
+					case 't':
+						strVal.WriteByte('\t')
+						i += 2
+					case 'u':
+						r, next, ok := decodeSingleUnicodeEscape(body, i)
+						if !ok {
+							return true
+						}
+						strVal.WriteRune(r)
+						i = next
+					default:
+						return true
+					}
+					continue
+				}
+				strVal.WriteByte(sc)
+				i++
+			}
+			if !closed {
+				return true
+			}
+			s := strVal.String()
+			if decodedTextHasSensitiveKeyOrSecret(s) {
+				return true
+			}
+			decodedDoc.WriteByte('"')
+			decodedDoc.WriteString(s)
+			decodedDoc.WriteByte('"')
+			continue
+		}
+
+		// Disallow backslashes or non-GraphQL quotes outside string literals.
+		if c == '\\' || c == '\'' || c == '`' {
+			return true
+		}
+
+		// GraphQL identifier tokens.
+		if isGraphQLIdentStart(c) {
+			start := i
+			i++
+			for i < len(body) && isGraphQLIdentPart(body[i]) {
+				i++
+			}
+			ident := body[start:i]
+			if isSensitiveFieldName(ident) {
+				return true
+			}
+			decodedDoc.WriteString(ident)
+			continue
+		}
+
+		decodedDoc.WriteByte(c)
+		i++
+	}
+
+	return decodedTextHasSensitiveKeyOrSecret(decodedDoc.String())
 }
 
 func decodedTextHasSensitiveKeyOrSecret(decoded string) bool {
