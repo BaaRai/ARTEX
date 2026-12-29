@@ -178,7 +178,9 @@ func (rs *RunnerServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 	}
 	if reporter, ok := rs.backend.(workerMemoryProfilesReporter); ok {
 		standard, heavy := reporter.WorkerMemoryProfiles()
-		resp.WorkerMemoryProfiles = &WorkerMemoryProfilesHealth{StandardMiB: standard, HeavyMiB: heavy, HeavyEnabled: heavy > 0}
+		if standard > 0 {
+			resp.WorkerMemoryProfiles = &WorkerMemoryProfilesHealth{StandardMiB: standard, HeavyMiB: heavy, HeavyEnabled: heavy > 0}
+		}
 	}
 	if reporter, ok := rs.backend.(interface{ EgressUpstreamProxyConfigured() bool }); ok {
 		resp.EgressUpstreamProxyConfigured = reporter.EgressUpstreamProxyConfigured()

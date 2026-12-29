@@ -454,6 +454,7 @@ func TestInsertAssetsRejectsHostnameIPPerItem(t *testing.T) {
 }
 
 func TestInsertAssetsRuleLoadFailure(t *testing.T) {
+	t.Parallel()
 	if out, refused := insertAssetsRuleLoadFailure(nil); refused || out.IsError {
 		t.Fatalf("nil error must not refuse: refused=%v IsError=%v %q", refused, out.IsError, out.Flatten())
 	}
@@ -503,6 +504,7 @@ func TestInsertAssetsRefusesWhenInterceptRulesUnavailable(t *testing.T) {
 // in any spelling, zone-qualified or not, is an IP candidate, so exact_ip,
 // fuzzy_ip and cidr rules see it.
 func TestAssetInterceptCandidatesIPv6URLHost(t *testing.T) {
+	t.Parallel()
 	for _, u := range []string{"http://[fe80::1%25eth0]:8080/x", "http://[FE80:0:0:0:0:0:0:1]/"} {
 		_, ips, _ := assetInterceptCandidates(assetInputItem{Type: "service", URL: u})
 		for _, r := range []db.AssetInterceptRule{
@@ -573,6 +575,7 @@ func (s *stubPlaceholderChecker) ShouldRejectPlaceholderDomain(_ int64, raw stri
 }
 
 func TestCheckAssetPlaceholderDomains(t *testing.T) {
+	t.Parallel()
 	// Fast path: non-placeholder hosts never hit the checker.
 	st := &stubPlaceholderChecker{reject: true}
 	host, err := checkAssetPlaceholderDomains(st, 7, assetInputItem{

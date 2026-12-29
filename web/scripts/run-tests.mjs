@@ -2,7 +2,7 @@
 // `node --test` invocation instead of spawning one npm + node process per suite.
 //
 // Usage:
-//   node scripts/run-tests.mjs [--concurrency=N] [--test-*...]
+//   node scripts/run-tests.mjs [--concurrency=N] [--keep-going] [--test-*...]
 
 import { spawnSync } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
@@ -380,6 +380,7 @@ function parseConcurrencyValue(raw) {
  */
 export function parseCliArgs(argv) {
   let help = false;
+  let keepGoing = false;
   let concurrency;
   const passthrough = [];
 
@@ -387,6 +388,10 @@ export function parseCliArgs(argv) {
     const arg = argv[i];
     if (arg === "-h" || arg === "--help") {
       help = true;
+      continue;
+    }
+    if (arg === "--keep-going") {
+      keepGoing = true;
       continue;
     }
     if (arg === "--concurrency" || arg === "--test-concurrency") {
@@ -408,7 +413,7 @@ export function parseCliArgs(argv) {
     throw new Error(`Unknown argument: ${arg}`);
   }
 
-  return { help, concurrency, passthrough };
+  return { help, keepGoing, concurrency, passthrough };
 }
 
 /**
@@ -446,7 +451,7 @@ function exitCodeOf(result) {
 }
 
 function printUsage() {
-  console.log("Usage: node scripts/run-tests.mjs [--concurrency=N] [--test-<option>=<value>...]");
+  console.log("Usage: node scripts/run-tests.mjs [--concurrency=N] [--keep-going] [--test-<option>=<value>...]");
 }
 
 /**
@@ -482,6 +487,13 @@ export function runTests(argv = process.argv.slice(2), options = {}) {
     return 1;
   }
 
+  let firstFailure = 0;
+  const recordFailure = (code) => {
+    if (code !== 0 && firstFailure === 0) {
+      firstFailure = code;
+    }
+  };
+
   for (const validator of plan.validators) {
     const result = spawnSync(process.execPath, validator.args, {
       cwd: webDir,
@@ -489,7 +501,10 @@ export function runTests(argv = process.argv.slice(2), options = {}) {
       stdio,
     });
     const code = exitCodeOf(result);
-    if (code !== 0) return code;
+    if (code !== 0) {
+      recordFailure(code);
+      if (!cli.keepGoing) return code;
+    }
   }
 
   for (const extra of plan.extraCommands) {
@@ -500,7 +515,10 @@ export function runTests(argv = process.argv.slice(2), options = {}) {
       stdio,
     });
     const code = exitCodeOf(result);
-    if (code !== 0) return code;
+    if (code !== 0) {
+      recordFailure(code);
+      if (!cli.keepGoing) return code;
+    }
   }
 
   if (plan.testTargets.length > 0) {
@@ -511,10 +529,10 @@ export function runTests(argv = process.argv.slice(2), options = {}) {
       stdio,
     });
     const code = exitCodeOf(result);
-    if (code !== 0) return code;
+    recordFailure(code);
   }
 
-  return 0;
+  return firstFailure;
 }
 
 function isMainModule(metaUrl, argv1 = process.argv[1]) {

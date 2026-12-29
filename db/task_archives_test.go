@@ -38,6 +38,7 @@ func (r *archiveJSONTestRows) Scan(dest ...any) error {
 func (r *archiveJSONTestRows) Err() error { return nil }
 
 func TestQueryArchiveRowsStreamsJSON(t *testing.T) {
+	t.Parallel()
 	payload := strings.Repeat("large request/response payload ", 64*1024)
 	values := make([][]byte, 2)
 	var err error
@@ -72,6 +73,7 @@ func TestQueryArchiveRowsStreamsJSON(t *testing.T) {
 }
 
 func TestWriteArchiveRowsProducesJSONSequence(t *testing.T) {
+	t.Parallel()
 	values := [][]byte{
 		json.RawMessage(`{"id":1,"body":"first"}`),
 		json.RawMessage(`{"id":2,"body":"second\\nline"}`),
@@ -99,6 +101,7 @@ func TestWriteArchiveRowsProducesJSONSequence(t *testing.T) {
 }
 
 func TestTaskArchiveFormatCompatibility(t *testing.T) {
+	t.Parallel()
 	for _, version := range []int{TaskArchiveLegacyFormatVersion, TaskArchiveFormatVersion} {
 		if !IsTaskArchiveFormatSupported(version) {
 			t.Fatalf("archive format %d should be supported", version)
@@ -689,6 +692,7 @@ func assertArchiveGlobalStats(t *testing.T, d *DB, profileName, skillName, toolN
 // An archive written before report_state existed restores with the column's
 // default instead of failing on the NOT NULL constraint.
 func TestFillArchiveDefaults(t *testing.T) {
+	t.Parallel()
 	raw := json.RawMessage(`[{"id":1,"summary":"old"},{"id":2,"report_state":null},{"id":3,"report_state":"submitted"}]`)
 	out, err := fillArchiveDefaults("findings", raw)
 	if err != nil {

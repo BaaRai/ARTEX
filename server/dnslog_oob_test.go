@@ -520,6 +520,7 @@ func TestDNSLogOOBWakesPlannerLoopUnderQuietModePG(t *testing.T) {
 }
 
 func TestDNSLogDrainTriggersIfNoOOBPreservesConcurrentOOB(t *testing.T) {
+	t.Parallel()
 	task := &Task{
 		ID:     "901",
 		notify: make(chan struct{}, 1),
@@ -902,6 +903,7 @@ func TestDNSLogFailedCreateClosesSessionForConcurrentPollWaiters(t *testing.T) {
 }
 
 func TestDNSLogUTF8SafeTruncation(t *testing.T) {
+	t.Parallel()
 	// 3-byte CJK runes and 4-byte emoji straddling dnslogMaxAttrField (256 bytes).
 	cjk := strings.Repeat("漢", 100) // 300 bytes
 	gotAttr := sanitizeDNSLogAttrField(cjk)
