@@ -1,0 +1,261 @@
+package ratecap
+
+import (
+	"context"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// fakeClock is a clock the test moves by hand, so a limiter's waits are exact
+// and no test sleeps.
+type fakeClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func newClock() *fakeClock { return &fakeClock{t: time.Unix(0, 0)} }
+
+func (c *fakeClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *fakeClock) advance(d time.Duration) {
+	c.mu.Lock()
+	c.t = c.t.Add(d)
+	c.mu.Unlock()
+}
+
+func TestRateCapOffIsNoOp(t *testing.T) {
+	l := NewRunLimiter(RateCap{}, newClock().now)
+	if !l.Off() {
+		t.Fatal("zero cap should be off")
+	}
+	for i := 0; i < 1000; i++ {
+		wait, retry, ok := l.Reserve("example.com")
+		if !ok || wait != 0 || retry != 0 {
+			t.Fatalf("off cap refused or paced: wait=%v retry=%v ok=%v", wait, retry, ok)
+		}
+	}
+	if retry, err := l.Acquire(context.Background(), "example.com"); err != nil || retry != 0 {
+		t.Fatalf("off cap Acquire: retry=%v err=%v", retry, err)
+	}
+}
+
+func TestNilLimiterAllows(t *testing.T) {
+	var l *RunLimiter
+	if !l.Off() {
+		t.Fatal("nil limiter should be off")
+	}
+	if _, _, ok := l.Reserve("h"); !ok {
+		t.Fatal("nil limiter should allow")
+	}
+	if _, err := l.Acquire(context.Background(), "h"); err != nil {
+		t.Fatalf("nil limiter Acquire err=%v", err)
+	}
+}
+
+func TestHostBucketBurstThenRefill(t *testing.T) {
+	c := newClock()
+	// One per second per host, burst of 2, willing to wait up to 5s.
+	l := NewRunLimiter(RateCap{HostRPS: 1, HostBurst: 2, MaxWait: 5 * time.Second}, c.now)
+
+	// Burst: the first two go at once.
+	for i := 0; i < 2; i++ {
+		wait, _, ok := l.Reserve("a")
+		if !ok || wait != 0 {
+			t.Fatalf("burst req %d: wait=%v ok=%v, want wait 0 ok true", i, wait, ok)
+		}
+	}
+	// Third waits one second for the next token (bucket now one token in deficit).
+	wait, _, ok := l.Reserve("a")
+	if !ok || wait != time.Second {
+		t.Fatalf("third req: wait=%v ok=%v, want wait 1s ok true", wait, ok)
+	}
+	// Two seconds cover the deficit and refill one token, so the next reservation
+	// is immediate again.
+	c.advance(2 * time.Second)
+	wait, _, ok = l.Reserve("a")
+	if !ok || wait != 0 {
+		t.Fatalf("after refill: wait=%v ok=%v, want wait 0 ok true", wait, ok)
+	}
+}
+
+func TestRefuseOverMaxWaitAndRollBack(t *testing.T) {
+	c := newClock()
+	// burst 1, no willingness to wait: the second concurrent request is refused.
+	l := NewRunLimiter(RateCap{HostRPS: 1, HostBurst: 1, MaxWait: 0}, c.now)
+
+	if wait, _, ok := l.Reserve("a"); !ok || wait != 0 {
+		t.Fatalf("first: wait=%v ok=%v", wait, ok)
+	}
+	wait, retry, ok := l.Reserve("a")
+	if ok {
+		t.Fatalf("second should be refused, got ok wait=%v", wait)
+	}
+	if retry != time.Second {
+		t.Fatalf("retryAfter=%v, want 1s", retry)
+	}
+	// The refusal must not have spent a token: after the retry-after passes, the
+	// next request goes at once.
+	c.advance(time.Second)
+	if wait, _, ok := l.Reserve("a"); !ok || wait != 0 {
+		t.Fatalf("after retry-after: wait=%v ok=%v, want wait 0 ok true (refusal leaked a token)", wait, ok)
+	}
+}
+
+func TestTwoRunsDoNotShareABucket(t *testing.T) {
+	c := newClock()
+	cp := RateCap{HostRPS: 1, HostBurst: 1, MaxWait: 0}
+	run1 := NewRunLimiter(cp, c.now)
+	run2 := NewRunLimiter(cp, c.now)
+
+	if _, _, ok := run1.Reserve("a"); !ok {
+		t.Fatal("run1 first should pass")
+	}
+	if _, _, ok := run1.Reserve("a"); ok {
+		t.Fatal("run1 second should be refused")
+	}
+	// run2 is untouched by run1 exhausting its bucket.
+	if _, _, ok := run2.Reserve("a"); !ok {
+		t.Fatal("run2 first should pass, buckets are not shared across runs")
+	}
+}
+
+func TestTwoHostsAreIndependent(t *testing.T) {
+	c := newClock()
+	l := NewRunLimiter(RateCap{HostRPS: 1, HostBurst: 1, MaxWait: 0}, c.now)
+	if _, _, ok := l.Reserve("a"); !ok {
+		t.Fatal("host a first should pass")
+	}
+	if _, _, ok := l.Reserve("a"); ok {
+		t.Fatal("host a second should be refused")
+	}
+	if _, _, ok := l.Reserve("b"); !ok {
+		t.Fatal("host b should have its own bucket")
+	}
+}
+
+func TestRunWideBucketSharedAcrossHosts(t *testing.T) {
+	c := newClock()
+	// Run-wide burst of 2, no per-host bucket.
+	l := NewRunLimiter(RateCap{RunRPS: 1, RunBurst: 2, MaxWait: 0}, c.now)
+	if _, _, ok := l.Reserve("a"); !ok {
+		t.Fatal("run req 1 (host a) should pass")
+	}
+	if _, _, ok := l.Reserve("b"); !ok {
+		t.Fatal("run req 2 (host b) should pass")
+	}
+	// The run-wide burst is spent regardless of which host is next.
+	if _, _, ok := l.Reserve("c"); ok {
+		t.Fatal("run req 3 (host c) should be refused: the run-wide bucket is shared")
+	}
+}
+
+func TestRunAndHostBucketsBothApply(t *testing.T) {
+	c := newClock()
+	// Run-wide allows 3 at once; each host allows 1.
+	l := NewRunLimiter(RateCap{RunRPS: 1, RunBurst: 3, HostRPS: 1, HostBurst: 1, MaxWait: 0}, c.now)
+	if _, _, ok := l.Reserve("a"); !ok {
+		t.Fatal("host a first should pass")
+	}
+	// The host bucket for a is empty even though the run-wide bucket has tokens.
+	if _, _, ok := l.Reserve("a"); ok {
+		t.Fatal("host a second should be refused by its per-host bucket")
+	}
+}
+
+func TestParallelNeverAdmitsOverBurst(t *testing.T) {
+	c := newClock() // frozen: no tokens accrue during the test
+	const burst = 50
+	l := NewRunLimiter(RateCap{RunRPS: 1, RunBurst: burst, MaxWait: 0}, c.now)
+
+	var admitted atomic.Int64
+	var wg sync.WaitGroup
+	for i := 0; i < 500; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, _, ok := l.Reserve("a"); ok {
+				admitted.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if got := admitted.Load(); got != burst {
+		t.Fatalf("admitted %d, want exactly %d: the limiter admitted over its burst under concurrency", got, burst)
+	}
+}
+
+func TestAcquireProceedsAndRefuses(t *testing.T) {
+	c := newClock()
+	l := NewRunLimiter(RateCap{HostRPS: 1, HostBurst: 1, MaxWait: 0}, c.now)
+	if retry, err := l.Acquire(context.Background(), "a"); err != nil || retry != 0 {
+		t.Fatalf("first Acquire: retry=%v err=%v", retry, err)
+	}
+	retry, err := l.Acquire(context.Background(), "a")
+	if err != ErrRateLimited {
+		t.Fatalf("second Acquire err=%v, want ErrRateLimited", err)
+	}
+	if retry != time.Second {
+		t.Fatalf("second Acquire retry=%v, want 1s", retry)
+	}
+}
+
+func TestAcquireContextCancelDuringWait(t *testing.T) {
+	c := newClock()
+	// burst 1, but willing to wait a long time; the second request would wait.
+	l := NewRunLimiter(RateCap{HostRPS: 1, HostBurst: 1, MaxWait: time.Hour}, c.now)
+	if _, err := l.Acquire(context.Background(), "a"); err != nil {
+		t.Fatalf("first Acquire err=%v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // already cancelled: the bounded wait returns at once
+	_, err := l.Acquire(ctx, "a")
+	if err != context.Canceled {
+		t.Fatalf("Acquire on cancelled ctx err=%v, want context.Canceled", err)
+	}
+}
+
+func TestValidate(t *testing.T) {
+	ok := []RateCap{
+		{},
+		{RunRPS: 5, RunBurst: 10, MaxWait: time.Second},
+		{HostRPS: 2, HostBurst: 2},
+		{RunRPS: 1, RunBurst: 1, HostRPS: 1, HostBurst: 1, MaxWait: 30 * time.Second},
+	}
+	for i, cp := range ok {
+		if err := cp.Validate(); err != nil {
+			t.Errorf("ok[%d] %+v: unexpected error %v", i, cp, err)
+		}
+	}
+	bad := []RateCap{
+		{RunRPS: 5, RunBurst: 0},              // burst below 1 admits nothing
+		{HostRPS: 5, HostBurst: 0.5},          // same per host
+		{RunRPS: 1, RunBurst: 1, MaxWait: -1}, // negative wait
+	}
+	for i, cp := range bad {
+		if err := cp.Validate(); err == nil {
+			t.Errorf("bad[%d] %+v: want an error, got nil", i, cp)
+		}
+	}
+}
+
+func TestRetryAfterSeconds(t *testing.T) {
+	cases := map[time.Duration]string{
+		0:                       "0",
+		-time.Second:            "0",
+		time.Millisecond:        "1", // rounds up to at least 1
+		time.Second:             "1",
+		1500 * time.Millisecond: "2",
+		10 * time.Second:        "10",
+	}
+	for d, want := range cases {
+		if got := RetryAfterSeconds(d); got != want {
+			t.Errorf("RetryAfterSeconds(%v)=%q, want %q", d, got, want)
+		}
+	}
+}

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/internal/proxyguard"
+	"github.com/Autumn-27/artex/internal/ratecap"
 )
 
 // clientIdleTimeout closes a keep-alive client connection of the HTTP proxy
@@ -53,6 +54,11 @@ type EgressProxy struct {
 	// and is refused. The token is compared in constant time, never forwarded to
 	// the target, and never logged.
 	CaptureDirectToken string
+	// Rate, when set, is the enforced per-run rate cap. The front proxy of a run
+	// holds one; the direct leg leaves it nil, because the recording proxy behind
+	// it already caps each request and a second cap here would charge the same
+	// request twice. Off (nil, or an off cap) leaves every path unchanged.
+	Rate *ratecap.RunLimiter
 
 	// panelDialMode restricts this EgressProxy instance to authenticated raw
 	// TCP CONNECT tunnels for panel-executed target dialers (NewPanelDialProxy).
@@ -195,6 +201,22 @@ func (c *bufferedConn) CloseWrite() error {
 }
 
 func (p *EgressProxy) proto(name string) string { return p.LogPrefix + name }
+
+// rateAcquire waits for the run's rate cap to admit a request to host:port, or
+// decides to refuse it. It returns nil to forward the request, ratecap.ErrRateLimited
+// (with retryAfter set, for a Retry-After header) to refuse it, or ctx.Err()
+// when the client went away during the bounded wait. A nil cap, an off cap, or
+// the direct leg of a chained proxy admits at once: the direct leg's requests
+// come from the recording proxy, which already caps each one. The bucket key is
+// the host and port together, so a run's bucket for a host is its own within
+// this proxy; the recording proxy keeps its own buckets for the same run.
+func (p *EgressProxy) rateAcquire(ctx context.Context, host string, port int) (retryAfter time.Duration, err error) {
+	if p.Rate == nil || p.FromRecorder {
+		return 0, nil
+	}
+	key := net.JoinHostPort(strings.ToLower(strings.TrimSuffix(host, ".")), strconv.Itoa(port))
+	return p.Rate.Acquire(ctx, key)
+}
 
 // NewEgressProxy creates an EgressProxy bound to Policy.
 func NewEgressProxy(policy *EgressPolicy) *EgressProxy {
@@ -347,6 +369,19 @@ func (p *EgressProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "egress denied: ADB endpoints are only reachable over filtered SOCKS5", http.StatusForbidden)
 		return
 	}
+	// The run's rate cap gates opening the tunnel. One tunnel can carry many
+	// requests, so this is a coarse per-connection brake; the recording proxy
+	// caps each request inside the tunnel. Gated here, before a tunnel slot is
+	// taken, so a waiting connection holds no slot.
+	if retry, err := p.rateAcquire(r.Context(), host, port); err != nil {
+		if errors.Is(err, ratecap.ErrRateLimited) {
+			pol.logDecision(host, port, addr.String(), p.proto("https-connect"), EgressDecisionRateLimited, 0)
+			w.Header().Set("Retry-After", ratecap.RetryAfterSeconds(retry))
+			http.Error(w, "egress rate cap exceeded, retry later", http.StatusTooManyRequests)
+		}
+		// A cancelled context means the client left; answer nothing.
+		return
+	}
 	release, ok := p.tunnels.Acquire(p.maxTunnels)
 	if !ok {
 		pol.logDecision(host, port, addr.String(), p.proto("https-connect"), EgressDecisionBusy, 0)
@@ -439,6 +474,19 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request, ov
 			fail(err.Error(), egressErrorStatus(err))
 			return
 		}
+	}
+	// The run's rate cap gates the request. The egress proxy sees the verb for
+	// plain HTTP, so this path carries the cap for plain-HTTP requests; HTTPS and
+	// SOCKS5 are gated at the connection instead. The direct leg does not gate
+	// (rateAcquire returns at once there): its requests already passed the
+	// recording proxy's per-request cap.
+	if retry, err := p.rateAcquire(r.Context(), host, port); err != nil {
+		if errors.Is(err, ratecap.ErrRateLimited) {
+			p.Policy.logDecision(host, port, "", p.proto("http"), EgressDecisionRateLimited, 0)
+			w.Header().Set("Retry-After", ratecap.RetryAfterSeconds(retry))
+			fail("egress rate cap exceeded, retry later", http.StatusTooManyRequests)
+		}
+		return
 	}
 	outReq := r.Clone(r.Context())
 	outReq.RequestURI = ""
@@ -639,6 +687,17 @@ func (p *EgressProxy) handleSOCKS5Conn(ctx context.Context, c net.Conn) {
 		// 0x02 would read as "not allowed by ruleset".
 		p.Policy.logDecision(host, port, "", p.proto("socks5"), EgressDecisionError, 0)
 		_, _ = c.Write([]byte{0x05, socksReplyCode(err), 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		return
+	}
+	// The run's rate cap gates opening the SOCKS5 connection. SOCKS5 carries no
+	// verb and no Retry-After, so a refusal is a general failure reply; the
+	// decision in the audit log records the cause. Gated before a tunnel slot is
+	// taken, as the CONNECT path is.
+	if _, err := p.rateAcquire(ctx, host, port); err != nil {
+		if errors.Is(err, ratecap.ErrRateLimited) {
+			pol.logDecision(host, port, "", p.proto("socks5"), EgressDecisionRateLimited, 0)
+			_, _ = c.Write([]byte{0x05, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		}
 		return
 	}
 	release, ok := p.tunnels.Acquire(p.maxTunnels)

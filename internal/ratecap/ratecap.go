@@ -1,0 +1,256 @@
+// Package ratecap is an enforced per-run rate cap for ARTEX's egress and
+// recording proxies. It is deliberately a leaf with no ARTEX dependencies, so
+// both the sandbox egress proxy and the traffic recording proxy can hold one
+// without an import cycle. A caller passes an opaque host key string; this
+// package does not parse URLs.
+package ratecap
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"strconv"
+	"sync"
+	"time"
+)
+
+// RateCap is an enforced rate cap for one task run. Unlike a best-effort pacer
+// that sends a request unpaced once its wait grows too long, a RateCap is set
+// per run from outside the agent and never lets a request through over the cap:
+// a request that cannot take a token within MaxWait is refused.
+//
+// Two token buckets gate each request: one for the whole run (RunRPS, RunBurst)
+// and one per target host (HostRPS, HostBurst). A request takes a token from
+// each active bucket. Either bucket is off on its own when its RPS is zero or
+// less; the whole cap is off when both are, and then Acquire and Reserve allow
+// every request at once and count nothing.
+type RateCap struct {
+	RunRPS    float64       // run-wide refill, requests per second; <= 0 turns the run-wide bucket off
+	RunBurst  float64       // run-wide bucket size, the most that may go at once
+	HostRPS   float64       // per-host refill, requests per second; <= 0 turns the per-host bucket off
+	HostBurst float64       // per-host bucket size
+	MaxWait   time.Duration // the longest a request waits for a token before it is refused; 0 refuses unless a token is free now
+}
+
+// off reports whether neither bucket constrains anything.
+func (c RateCap) off() bool { return c.RunRPS <= 0 && c.HostRPS <= 0 }
+
+// Off reports whether the cap constrains nothing, so callers can keep the
+// default path byte for byte unchanged.
+func (c RateCap) Off() bool { return c.off() }
+
+// Validate reports the first value that would make the cap meaningless or
+// unbounded, so a proxy can stop at startup rather than enforce a cap nobody
+// set on purpose. An off cap is valid.
+func (c RateCap) Validate() error {
+	if c.off() {
+		return nil
+	}
+	for _, f := range []struct {
+		name string
+		v    float64
+	}{{"RunRPS", c.RunRPS}, {"RunBurst", c.RunBurst}, {"HostRPS", c.HostRPS}, {"HostBurst", c.HostBurst}} {
+		if math.IsNaN(f.v) || math.IsInf(f.v, 0) {
+			return fmt.Errorf("rate cap %s is not a finite number", f.name)
+		}
+	}
+	if c.RunRPS > 0 && c.RunBurst < 1 {
+		return fmt.Errorf("rate cap RunRPS is %g but RunBurst is %g: a burst below 1 can never admit a request", c.RunRPS, c.RunBurst)
+	}
+	if c.HostRPS > 0 && c.HostBurst < 1 {
+		return fmt.Errorf("rate cap HostRPS is %g but HostBurst is %g: a burst below 1 can never admit a request", c.HostRPS, c.HostBurst)
+	}
+	if c.MaxWait < 0 {
+		return fmt.Errorf("rate cap MaxWait is negative (%s)", c.MaxWait)
+	}
+	return nil
+}
+
+// ErrRateLimited is returned by Acquire when a request is refused because the
+// run or host bucket would make it wait longer than MaxWait.
+var ErrRateLimited = errors.New("ratecap: run rate cap exceeded")
+
+// runLimiterHostsMax bounds the per-host buckets one run keeps. A scan of many
+// hosts would otherwise keep a bucket for each for the life of the run. The
+// bound is generous: a single run rarely touches this many hosts.
+const runLimiterHostsMax = 4096
+
+// RunLimiter enforces a RateCap for one run. One RunLimiter belongs to one run:
+// the egress proxy of a task holds its own, and the recording proxy holds one
+// per task, so two runs never share a bucket. It is safe for concurrent use.
+type RunLimiter struct {
+	cap RateCap
+	now func() time.Time // injected clock; nil uses time.Now
+
+	mu    sync.Mutex
+	run   *tokenBucket // nil when the run-wide bucket is off
+	hosts map[string]*tokenBucket
+}
+
+// tokenBucket is a classic token bucket. Reservations may drive tokens below
+// zero: the deficit is how many token-times a waiting request must still wait,
+// which keeps concurrent waiters in order.
+type tokenBucket struct {
+	rps    float64
+	burst  float64
+	tokens float64
+	last   time.Time
+}
+
+// NewRunLimiter builds a limiter for c. now is the clock, nil for time.Now;
+// tests inject their own. An off cap still yields a usable limiter whose Acquire
+// and Reserve are no-ops, so callers need not special-case it.
+func NewRunLimiter(c RateCap, now func() time.Time) *RunLimiter {
+	if now == nil {
+		now = time.Now
+	}
+	l := &RunLimiter{cap: c, now: now, hosts: map[string]*tokenBucket{}}
+	if c.RunRPS > 0 {
+		l.run = &tokenBucket{rps: c.RunRPS, burst: c.RunBurst, tokens: c.RunBurst, last: now()}
+	}
+	return l
+}
+
+// Cap returns the cap the limiter enforces.
+func (l *RunLimiter) Cap() RateCap {
+	if l == nil {
+		return RateCap{}
+	}
+	return l.cap
+}
+
+// Off reports whether the limiter constrains nothing.
+func (l *RunLimiter) Off() bool { return l == nil || l.cap.off() }
+
+// hostBucket returns the per-host bucket for key, making it on first use. It
+// returns nil when the per-host bucket is off. l.mu is held.
+func (l *RunLimiter) hostBucket(key string) *tokenBucket {
+	if l.cap.HostRPS <= 0 {
+		return nil
+	}
+	if b := l.hosts[key]; b != nil {
+		return b
+	}
+	if len(l.hosts) >= runLimiterHostsMax {
+		l.pruneLocked()
+	}
+	b := &tokenBucket{rps: l.cap.HostRPS, burst: l.cap.HostBurst, tokens: l.cap.HostBurst, last: l.now()}
+	l.hosts[key] = b
+	return b
+}
+
+// pruneLocked drops per-host buckets that have refilled to full and carry no
+// waiting reservation, so a run that touches very many hosts does not grow its
+// map without bound. A bucket a request is waiting on has tokens below burst and
+// is kept. l.mu is held.
+func (l *RunLimiter) pruneLocked() {
+	now := l.now()
+	for key, b := range l.hosts {
+		filled := b.tokens + now.Sub(b.last).Seconds()*b.rps
+		if filled >= b.burst {
+			delete(l.hosts, key)
+		}
+	}
+}
+
+// reserve takes one token from b at now and returns the wait until that token is
+// free. A nil bucket is off: no wait, nothing taken. l.mu is held.
+func reserve(b *tokenBucket, now time.Time) time.Duration {
+	if b == nil {
+		return 0
+	}
+	b.tokens = math.Min(b.burst, b.tokens+now.Sub(b.last).Seconds()*b.rps)
+	b.last = now
+	b.tokens--
+	if b.tokens >= 0 {
+		return 0
+	}
+	return time.Duration(-b.tokens / b.rps * float64(time.Second))
+}
+
+// unreserve gives back the token reserve took, exactly, since no other
+// goroutine runs between the two under l.mu. A nil bucket took nothing.
+func unreserve(b *tokenBucket) {
+	if b != nil {
+		b.tokens++
+	}
+}
+
+// Reserve asks for one token from each active bucket for hostKey. When both are
+// free within MaxWait it takes them and returns the wait the caller must sleep
+// before sending (zero when a token was free at once) with ok true. When the
+// combined wait is longer than MaxWait it takes nothing and returns ok false
+// with retryAfter, the wait a later caller would have faced. Off: zero, zero,
+// true. Reserve does not sleep; Acquire wraps it with the bounded sleep.
+func (l *RunLimiter) Reserve(hostKey string) (wait, retryAfter time.Duration, ok bool) {
+	if l == nil || l.cap.off() {
+		return 0, 0, true
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.now()
+	host := l.hostBucket(hostKey)
+	wRun := reserve(l.run, now)
+	wHost := reserve(host, now)
+	wait = wRun
+	if wHost > wait {
+		wait = wHost
+	}
+	if wait <= l.cap.MaxWait {
+		return wait, 0, true
+	}
+	// Refused: return both tokens so the next caller is not charged for this one.
+	unreserve(l.run)
+	unreserve(host)
+	return 0, wait, false
+}
+
+// Acquire reserves a slot for hostKey and waits the bounded time for it. It
+// returns nil to send the request, ErrRateLimited (with retryAfter set, for a
+// Retry-After header) to refuse it, or ctx.Err() when the caller went away
+// during the wait. On a refusal or a cancellation the request is never sent, so
+// a capped run never sends over the cap. Off: nil at once.
+func (l *RunLimiter) Acquire(ctx context.Context, hostKey string) (retryAfter time.Duration, err error) {
+	wait, retryAfter, ok := l.Reserve(hostKey)
+	if !ok {
+		return retryAfter, ErrRateLimited
+	}
+	if wait <= 0 {
+		return 0, nil
+	}
+	if err := sleep(ctx, wait); err != nil {
+		// The caller left while waiting. Nothing is sent; the reserved token is
+		// left spent, which only makes the cap more conservative.
+		return 0, err
+	}
+	return 0, nil
+}
+
+// sleep waits for d or until ctx ends, whichever is first.
+func sleep(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// RetryAfterSeconds renders d for a Retry-After header: whole seconds, rounded
+// up, and at least 1 when d is positive. A zero or negative d renders "0".
+func RetryAfterSeconds(d time.Duration) string {
+	if d <= 0 {
+		return "0"
+	}
+	secs := int64((d + time.Second - 1) / time.Second)
+	if secs < 1 {
+		secs = 1
+	}
+	return strconv.FormatInt(secs, 10)
+}

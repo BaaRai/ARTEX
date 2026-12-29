@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Autumn-27/artex/internal/ratecap"
 	"github.com/Autumn-27/artex/sandbox"
 )
 
@@ -99,6 +100,17 @@ func main() {
 		policy.TunnelsPath = filepath.Join(filepath.Dir(named), sandbox.TunnelsFile)
 	}
 	proxy := sandbox.NewEgressProxy(policy)
+
+	// Enforced per-run rate cap, set by the runner from the task's scope. An
+	// invalid value stops the proxy, as the other settings above do. An off cap
+	// (every value unset) leaves the proxy a strict passthrough.
+	rateCap, err := sandbox.RateCapFromEnv()
+	if err != nil {
+		log.Fatalf("[egress-proxy] invalid rate cap: %v", err)
+	}
+	if !rateCap.Off() {
+		proxy.Rate = ratecap.NewRunLimiter(rateCap, nil)
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

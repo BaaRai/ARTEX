@@ -111,6 +111,18 @@ const (
 	MinPanelDialTokenLen    = 32
 	MaxPanelDialTokenLen    = 128
 
+	// Enforced per-run rate cap (egress.RateCap), set by the runner from the
+	// task's scope and read by the egress proxy. All unset or empty leaves the
+	// proxy a strict passthrough, so a run with no cap behaves as before. A value
+	// that is present but malformed stops the proxy, as the other settings here
+	// do. The agent cannot change them: they are in the proxy's environment, set
+	// by the runner, not in the sandbox the agent runs in.
+	EnvRateRunRPS    = "ARTEX_RATE_RUN_RPS"    // run-wide requests per second; <= 0 off
+	EnvRateRunBurst  = "ARTEX_RATE_RUN_BURST"  // run-wide bucket size
+	EnvRateHostRPS   = "ARTEX_RATE_HOST_RPS"   // per-host requests per second; <= 0 off
+	EnvRateHostBurst = "ARTEX_RATE_HOST_BURST" // per-host bucket size
+	EnvRateMaxWait   = "ARTEX_RATE_MAX_WAIT"   // Go duration a request waits before refusal; empty is 0, refuse at once
+
 	DefaultTimeoutMS = 600000
 	MaxTimeoutMS     = 3600000
 	MaxOutputBytes   = 1 << 20 // 1 MiB per stream

@@ -1463,6 +1463,11 @@ const (
 	// EgressDecisionBusy records a tunnel refused because the proxy already
 	// relays its maximum. It is neither a scope refusal nor a target failure.
 	EgressDecisionBusy = "proxy_busy"
+	// EgressDecisionRateLimited records a request or connection refused because
+	// the run's enforced rate cap would make it wait longer than allowed. It is
+	// not a scope refusal and not a target failure, so a run record can count the
+	// cap's effect on its own.
+	EgressDecisionRateLimited = "rate_limited"
 )
 
 // resolve looks up the spelling DNS knows: Go's resolver does not map Unicode

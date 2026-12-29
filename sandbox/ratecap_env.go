@@ -1,0 +1,59 @@
+package sandbox
+
+import (
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Autumn-27/artex/internal/ratecap"
+)
+
+// envFloat reads name as a float. An empty or unset value is 0 with no error; a
+// value that is present but not a number is an error, so a malformed setting
+// stops the proxy rather than being read as off.
+func envFloat(name string) (float64, error) {
+	v := strings.TrimSpace(os.Getenv(name))
+	if v == "" {
+		return 0, nil
+	}
+	f, err := strconv.ParseFloat(v, 64)
+	if err != nil {
+		return 0, fmt.Errorf("%s: %q is not a number", name, v)
+	}
+	return f, nil
+}
+
+// RateCapFromEnv reads the enforced per-run rate cap from the environment
+// (EnvRate*). With every value unset the cap is off and the proxy stays a strict
+// passthrough. MaxWait defaults to zero, which refuses a request the moment a
+// bucket is empty rather than waiting. A present but malformed value, or a
+// semantically invalid combination (see ratecap.RateCap.Validate), is an error.
+func RateCapFromEnv() (ratecap.RateCap, error) {
+	var c ratecap.RateCap
+	var err error
+	if c.RunRPS, err = envFloat(EnvRateRunRPS); err != nil {
+		return ratecap.RateCap{}, err
+	}
+	if c.RunBurst, err = envFloat(EnvRateRunBurst); err != nil {
+		return ratecap.RateCap{}, err
+	}
+	if c.HostRPS, err = envFloat(EnvRateHostRPS); err != nil {
+		return ratecap.RateCap{}, err
+	}
+	if c.HostBurst, err = envFloat(EnvRateHostBurst); err != nil {
+		return ratecap.RateCap{}, err
+	}
+	if v := strings.TrimSpace(os.Getenv(EnvRateMaxWait)); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			return ratecap.RateCap{}, fmt.Errorf("%s: %q is not a duration", EnvRateMaxWait, v)
+		}
+		c.MaxWait = d
+	}
+	if err := c.Validate(); err != nil {
+		return ratecap.RateCap{}, err
+	}
+	return c, nil
+}
