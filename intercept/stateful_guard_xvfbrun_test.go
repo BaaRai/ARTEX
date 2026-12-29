@@ -33,7 +33,11 @@ func TestClassifyHTTPActionXvfbRunDbusEatmydataChronicFaketime(t *testing.T) {
 		{"chronic verbose delete", `chronic -v curl -d a=1 https://api.example.test/x`, true},
 		{"faketime post", `faketime '2026-01-01 00:00:00' curl -X POST https://api.example.test/x`, true},
 		{"faketime relative delete", `faketime -2d curl -X DELETE https://api.example.test/x`, true},
-		{"faketime file put", `faketime -f /tmp/clock '2026-01-01' curl -X PUT https://api.example.test/x`, true},
+		{"faketime advanced format put", `faketime -f '+2d' curl -X PUT https://api.example.test/x`, true},
+		{"faketime multithreaded delete", `faketime -m '2026-01-01' curl -X DELETE https://api.example.test/x`, true},
+		{"faketime one digit negative post", `faketime -1 curl -X POST https://api.example.test/x`, true},
+		{"faketime freeze patch", `faketime --freeze 'last friday' curl -X PATCH https://api.example.test/x`, true},
+		{"faketime date prog post", `faketime --date-prog /bin/date '2026-01-01' curl -X POST https://api.example.test/x`, true},
 		{"xvfb-run behind a wrapper", `timeout 5 xvfb-run -a curl -X POST https://api.example.test/x`, true},
 		{"eatmydata inside a shell payload", `sh -c 'eatmydata curl -X POST https://api.example.test/x'`, true},
 		{"xvfb-run read-only command", `xvfb-run -a curl https://api.example.test/x`, false},
@@ -47,6 +51,9 @@ func TestClassifyHTTPActionXvfbRunDbusEatmydataChronicFaketime(t *testing.T) {
 		{"chronic printed payload", `chronic echo curl -X POST https://api.example.test/x`, false},
 		{"faketime read-only command", `faketime '2026-01-01' curl https://api.example.test/x`, false},
 		{"faketime printed payload", `faketime '2026-01-01' echo curl -X POST https://api.example.test/x`, false},
+		{"faketime advanced format printed payload", `faketime -f '+2d' echo curl -X POST https://api.example.test/x`, false},
+		{"faketime multithreaded printed payload", `faketime -m '2026-01-01' echo curl -X POST https://api.example.test/x`, false},
+		{"faketime one digit negative printed payload", `faketime -1 echo curl -X POST https://api.example.test/x`, false},
 		{"mentioned as text", `echo 'xvfb-run curl -X POST https://api.example.test/x'`, false},
 	}
 	for _, tc := range cases {
@@ -59,5 +66,25 @@ func TestClassifyHTTPActionXvfbRunDbusEatmydataChronicFaketime(t *testing.T) {
 				t.Fatalf("hosts = %v, want api.example.test for %q", hosts, tc.command)
 			}
 		})
+	}
+}
+
+// The approval prompt must name the same destination the classifier
+// sees: unwrapping stops at these launchers, so the prompt fell back
+// to unknown-destination wording for a plain wrapped curl.
+func TestShellConnectionDestinationBehindXvfbRunWrappers(t *testing.T) {
+	for _, command := range []string{
+		`xvfb-run -a curl -X POST https://api.example.test/x`,
+		`dbus-run-session -- curl -X POST https://api.example.test/x`,
+		`eatmydata curl -X POST https://api.example.test/x`,
+		`chronic -v curl -X POST https://api.example.test/x`,
+		`faketime -2d curl -X POST https://api.example.test/x`,
+		`faketime -1 curl -X POST https://api.example.test/x`,
+		`faketime -f '+2d' curl -X POST https://api.example.test/x`,
+	} {
+		got := shellConnectionDestination(command, promptRequest("api.example.test", 443))
+		if !got.flagged || got.indeterminate {
+			t.Fatalf("flagged=%v indeterminate=%v for %q, want flagged destination", got.flagged, got.indeterminate, command)
+		}
 	}
 }

@@ -2715,12 +2715,13 @@ var wrapperSpecs = map[string]wrapperSpec{
 		stopShort:  "h",
 	},
 	// faketime runs the command after its timestamp positional under
-	// a faked clock.
+	// a faked clock. -f selects the advanced timestamp format and -m
+	// the multithreaded library; neither takes a value, so the next
+	// word is still the timestamp.
 	"faketime": {
-		shortNoArg:   "x",
-		shortArg:     "fm",
-		longNoArg:    strSet("exclude-monotonic"),
-		longArg:      strSet("file", "multi"),
+		shortNoArg:   "fmx",
+		longNoArg:    strSet("exclude-monotonic", "freeze", "disable-shm"),
+		longArg:      strSet("date-prog"),
 		posBeforeCmd: 1, // TIMESTAMP
 	},
 }
@@ -2885,10 +2886,10 @@ func stripOneWrapperCandidates(prog string, args []callWord) (out [][]callWord, 
 				return
 			}
 
-			// A faketime relative timestamp (-2d, -10m) starts with
-			// a dash and a digit; it is the positional, not an
+			// A faketime relative timestamp (-1, -2d, -10m) starts
+			// with a dash and a digit; it is the positional, not an
 			// option cluster.
-			if prog == "faketime" && len(tok) > 2 && tok[1] >= '0' && tok[1] <= '9' {
+			if prog == "faketime" && len(tok) >= 2 && tok[1] >= '0' && tok[1] <= '9' {
 				break
 			}
 
