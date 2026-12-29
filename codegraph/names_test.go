@@ -3,9 +3,11 @@ package codegraph
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // targetLines shows the calls of each line as "file:line name=target", with ~ for targets
@@ -2467,5 +2469,103 @@ func TestPackageVariableAfterBuild(t *testing.T) {
 		if strings.Join(got, " ") != want {
 			t.Errorf("%s: %q, want %s", ix.Files[file].Path, got, want)
 		}
+	}
+}
+
+func TestRubyPrependFibonacciAndTruncation(t *testing.T) {
+	// 30-module Fibonacci prepend hierarchy: Mi prepends Mi-1 and Mi-2.
+	var fib strings.Builder
+	fib.WriteString("-- fib.rb --\nmodule M0\n  def hit; end\nend\nmodule M1\n  def hit; end\nend\n")
+	for i := 2; i < 30; i++ {
+		fmt.Fprintf(&fib, "module M%d\n  prepend M%d\n  prepend M%d\n", i, i-1, i-2)
+		if i == 29 {
+			fib.WriteString("  def go; hit; end\n")
+		}
+		fib.WriteString("end\n")
+	}
+	src := tree(fib.String())
+	var before, after runtime.MemStats
+	start := time.Now()
+	runtime.ReadMemStats(&before)
+	ix := Build(context.Background(), src, Limits{})
+	runtime.ReadMemStats(&after)
+	took := time.Since(start)
+	if took > 2*time.Second*slowdown {
+		t.Errorf("Fibonacci Ruby prepend took %v", took)
+	}
+	// Buggy expansion allocated ~24.3 MB (1.66M entries); bounded expansion stays small.
+	if alloc := after.TotalAlloc - before.TotalAlloc; alloc > 8<<20 {
+		t.Errorf("Fibonacci Ruby prepend allocated %d bytes", alloc)
+	}
+	if len(ix.Truncated) != 0 {
+		t.Errorf("30 distinct ancestors should not truncate: %q", ix.Truncated)
+	}
+	var m29 *class
+	for _, c := range ix.tables.classes {
+		if len(c.order) > 30 {
+			t.Errorf("%s has %d ancestors, want <= 30", c.name, len(c.order))
+		}
+		seen := map[int32]bool{}
+		for _, id := range c.order {
+			if seen[id] {
+				t.Errorf("%s has duplicate ancestor %s", c.name, ix.tables.classes[id].name)
+			}
+			seen[id] = true
+		}
+		if c.name == "M29" {
+			m29 = c
+		}
+	}
+	if m29 == nil || len(m29.order) != 30 {
+		t.Fatalf("M29 order len = %v, want 30", m29)
+	}
+	// Ruby MRO for Mi prepending Mi-1 then Mi-2 places M0 first and M29 last.
+	if got0, gotLast := ix.tables.classes[m29.order[0]].name, ix.tables.classes[m29.order[29]].name; got0 != "M0" || gotLast != "M29" {
+		t.Errorf("M29 order starts with %s and ends with %s, want M0..M29", got0, gotLast)
+	}
+	hitResolved := false
+	for _, c := range ix.Calls {
+		if c.Name == "hit" {
+			hitResolved = true
+			if c.Certainty != Exact || len(c.Targets) != 1 || ix.Symbols[c.Targets[0]].Owner != "M0" {
+				t.Errorf("hit resolved to %s %v, want exact M0.hit", c.Certainty, c.Targets)
+			}
+		}
+	}
+	if !hitResolved {
+		t.Error("expected call to hit in M29.go")
+	}
+
+	// Distinct ancestors exceeding maxAbove must stay bounded, keep self, and report truncation.
+	var deep strings.Builder
+	deep.WriteString("-- deep.rb --\nmodule D0\n  def base; end\nend\n")
+	for i := 1; i <= maxAbove+10; i++ {
+		fmt.Fprintf(&deep, "module D%d\n  prepend D%d\n", i, i-1)
+		if i == maxAbove+10 {
+			deep.WriteString("  def own; end\n  def run; own; end\n")
+		}
+		deep.WriteString("end\n")
+	}
+	ixDeep := build(t, deep.String())
+	for _, c := range ixDeep.tables.classes {
+		if len(c.order) > maxAbove {
+			t.Errorf("%s has %d ancestors, want <= %d", c.name, len(c.order), maxAbove)
+		}
+	}
+	if !slices.ContainsFunc(ixDeep.Truncated, func(s string) bool { return strings.Contains(s, "ancestors") }) {
+		t.Errorf("expected ancestor truncation note, got %q", ixDeep.Truncated)
+	}
+	ownResolved := false
+	for _, c := range ixDeep.Calls {
+		if c.Name == "own" {
+			ownResolved = true
+			wantOwner := fmt.Sprintf("D%d", maxAbove+10)
+			if c.Certainty != Exact || len(c.Targets) != 1 || ixDeep.Symbols[c.Targets[0]].Owner != wantOwner {
+				t.Errorf("own resolved to %s %v, want exact %s.own", c.Certainty, c.Targets, wantOwner)
+			}
+		}
+	}
+	if !ownResolved {
+		t.Error("expected own method call to resolve on truncated class")
 	}
 }

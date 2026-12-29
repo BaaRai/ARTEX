@@ -109,6 +109,9 @@ func Build(ctx context.Context, src *Source, lim Limits) *Index {
 	for _, i := range ix.tables.failed {
 		notes[readerFailed] = append(notes[readerFailed], ix.Files[i].Path)
 	}
+	for _, i := range ix.tables.cut {
+		notes[fmt.Sprintf("limit of %d ancestors", maxAbove)] = append(notes[fmt.Sprintf("limit of %d ancestors", maxAbove)], ix.Files[i].Path)
+	}
 	resolved := make([][]Call, len(all))
 	for _, i := range parallel(len(all), func(i int) { resolved[i] = resolveCalls(ix, all, i, stop) }) {
 		notes[readerFailed] = append(notes[readerFailed], ix.Files[i].Path)

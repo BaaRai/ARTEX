@@ -112,7 +112,7 @@ type leadSource struct {
 
 // surfaceKey names the source of a surface. workOf is the directory that its root is seen from.
 func surfaceKey(baseURL, workOf string, surf *sourceintel.Surface) string {
-	return strings.Join([]string{baseURL, workOf, cmp.Or(surf.RootHint, surf.RepoName, surf.SurfaceHash())}, " ")
+	return strings.Join([]string{baseURL, workOf, cmp.Or(surf.RootHint, surf.RepoName, surf.SurfaceHash())}, "\x00")
 }
 
 // noteLeads keeps the leads of a surface, instead of the ones an earlier scan of the

@@ -181,6 +181,9 @@ func (d *diffRun) compare() {
 		if !c.code {
 			continue
 		}
+		if d.stop() {
+			return
+		}
 		c.was, c.is = newDiffSide(d.base, c.oldPath), newDiffSide(d.head, c.Path)
 		// A file that a limit kept out of an index is noted there.
 		if c.was.f == nil && c.old != "" || c.is.f == nil && c.now != "" {
@@ -195,14 +198,55 @@ func (d *diffRun) compare() {
 			}
 		}
 		d.compareFile(c)
+		if d.halted {
+			return
+		}
 	}
 	d.pairMoved()
 	d.countFunctions()
 	d.findSinks()
 }
 
+// innerFuncs reports which functions lie strictly inside another function of the same file.
+func innerFuncs(funcs []*Symbol) map[int]bool {
+	if len(funcs) < 2 {
+		return nil
+	}
+	sorted := slices.Clone(funcs)
+	slices.SortFunc(sorted, func(a, b *Symbol) int { return cmp.Compare(a.from, b.from) })
+	var inner map[int]bool
+	hasPrev := false
+	var maxTo int32
+	for i := 0; i < len(sorted); {
+		from := sorted[i].from
+		j := i + 1
+		for j < len(sorted) && sorted[j].from == from {
+			j++
+		}
+		if hasPrev {
+			for _, old := range sorted[i:j] {
+				if old.to < maxTo {
+					if inner == nil {
+						inner = map[int]bool{}
+					}
+					inner[old.ID] = true
+				}
+			}
+		}
+		for _, s := range sorted[i:j] {
+			if !hasPrev || s.to > maxTo {
+				maxTo = s.to
+				hasPrev = true
+			}
+		}
+		i = j
+	}
+	return inner
+}
+
 func (d *diffRun) compareFile(c *diffChange) {
-	pairs := diffPairs(c.was.functions(), c.is.functions())
+	wasFuncs, isFuncs := c.was.functions(), c.is.functions()
+	pairs := diffPairs(wasFuncs, isFuncs)
 	counts := func(s *diffSide) map[int]int {
 		n := map[int]int{}
 		for line, changed := range s.changed {
@@ -220,7 +264,10 @@ func (d *diffRun) compareFile(c *diffChange) {
 		return t
 	}
 	partner := map[int]int{} // old function -> new one
-	for _, now := range c.is.functions() {
+	for _, now := range isFuncs {
+		if d.stop() {
+			return
+		}
 		old := pairs[now]
 		if old == nil {
 			_, code := c.is.own(now)
@@ -242,13 +289,20 @@ func (d *diffRun) compareFile(c *diffChange) {
 			touched[now.ID] = t
 		}
 	}
-	for _, old := range c.was.functions() {
+	var inner map[int]bool
+	if len(partner) < len(wasFuncs) {
+		inner = innerFuncs(wasFuncs)
+	}
+	for _, old := range wasFuncs {
+		if d.stop() {
+			return
+		}
 		if _, ok := partner[old.ID]; !ok {
 			_, code := c.was.own(old)
 			t := add(old, DiffRemoved, code)
 			t.id, t.Removed = -1, removed[old.ID]
 			touched[-1-old.ID] = t
-			if slices.ContainsFunc(c.was.functions(), func(s *Symbol) bool { return s.from < old.from && old.to < s.to }) {
+			if inner[old.ID] {
 				t.inner = c.Path
 			}
 		}
@@ -372,6 +426,9 @@ func (d *diffRun) countFunctions() {
 	}
 	calls := d.head.ix.Calls
 	for i := range calls {
+		if d.stop() {
+			return
+		}
 		c := &calls[i]
 		if len(c.Targets) > 0 || c.Recv != "" && commonNames[c.Name] {
 			continue

@@ -62,7 +62,7 @@ func (t *ToolSet) runCodeDiff(ctx context.Context, dir string, in codeDiffInput,
 	if err != nil {
 		return codeAnswer{}, err
 	}
-	res, from, err := t.codeDiff(ctx, dir, in)
+	res, from, absRepo, err := t.codeDiff(ctx, dir, in)
 	if err != nil {
 		return codeAnswer{}, err
 	}
@@ -86,13 +86,13 @@ func (t *ToolSet) runCodeDiff(ctx context.Context, dir string, in codeDiffInput,
 		out.Error = "the time was over before all callers were followed, so nothing is ingested"
 	case len(res.Surface.Routes)+len(res.Surface.Sinks) == 0:
 		// The leads of an earlier change of this source are gone with it.
-		sourceExposures.keepLeads(t.taskID, leadSource{key: surfaceKey(base, "", res.Surface)})
+		sourceExposures.keepLeads(t.taskID, leadSource{key: surfaceKey(base, absRepo, res.Surface)})
 	default:
 		// The fact keeps this name, which tells that it is about a change only.
 		res.Surface.RepoName = clipRunes(repo, 100) + " " + from
 		surface, _ := json.Marshal(res.Surface)
 		call, _ := json.Marshal(map[string]string{"target_host": in.TargetHost, "surface_json": redactJSONStrings(string(surface))})
-		r, err := t.runIngestSourceSurfaceWithBackend(ctx, call, nil, backend)
+		r, err := t.runIngestSourceSurfaceWithBackend(ctx, call, &actool.ToolContext{WorkingDir: absRepo}, backend)
 		switch {
 		case err != nil:
 			out.Error = err.Error()
@@ -110,7 +110,7 @@ func (t *ToolSet) runCodeDiff(ctx context.Context, dir string, in codeDiffInput,
 // placeSurface names the files of a surface as they are seen from the working directory.
 // Its leads must not take the place of those of the whole source, see surfaceKey.
 func placeSurface(s *sourceintel.Surface, dir string) {
-	s.RootHint = sourceintel.RedactSecrets("change of " + dir)
+	s.RootHint = sourceintel.RedactSecrets(strings.TrimSpace("change of " + dir))
 	for i := range s.Routes {
 		s.Routes[i].File = path.Join(dir, s.Routes[i].File)
 	}
@@ -122,24 +122,25 @@ func placeSurface(s *sourceintel.Surface, dir string) {
 	}
 }
 
-// codeDiff compares two commits or reads a patch. from says which.
-func (t *ToolSet) codeDiff(ctx context.Context, dir string, in codeDiffInput) (res *codegraph.DiffResult, from string, err error) {
+// codeDiff compares two commits or reads a patch. from says which, and absRepo is the
+// resolved directory of repo_dir.
+func (t *ToolSet) codeDiff(ctx context.Context, dir string, in codeDiffInput) (res *codegraph.DiffResult, from, absRepo string, err error) {
 	var patch []byte
 	if in.PatchFile != "" { // before the wait: nobody else has to wait for this file
 		if patch, err = t.readCodePatch(dir, in.PatchFile); err != nil {
-			return nil, "", err
+			return nil, "", "", err
 		}
 	}
 	release, err := codeIndexes.hold(ctx)
 	if err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
 	defer release()
 	deadline, _ := ctx.Deadline()
 	lim, q := codegraph.Limits{Deadline: deadline}, codegraph.DiffQuery{Base: in.BaseRef, Head: in.HeadRef, MaxDepth: in.MaxDepth}
 	if in.PatchFile == "" {
 		var finish func() *codegraph.DiffResult
-		_, err := t.inCodeDir(dir, "repo_dir", in.RepoDir, func(root *os.Root) error {
+		absRepo, err = t.inCodeDir(dir, "repo_dir", in.RepoDir, func(root *os.Root) error {
 			repo, err := gitobj.Open(root, gitobj.Limits{Deadline: deadline})
 			if err != nil {
 				return fmt.Errorf("repo_dir: %w", err)
@@ -149,24 +150,24 @@ func (t *ToolSet) codeDiff(ctx context.Context, dir string, in codeDiffInput) (r
 			return err
 		})
 		if err != nil {
-			return nil, "", err
+			return nil, "", "", err
 		}
 		res = finish()
-		return res, fmt.Sprintf("diff %s..%s", cmp.Or(res.MergeBase, res.Base), res.Head), nil
+		return res, fmt.Sprintf("diff %s..%s", cmp.Or(res.MergeBase, res.Base), res.Head), absRepo, nil
 	}
 
 	var src *codegraph.Source
-	if _, err := t.inCodeDir(dir, "repo_dir", in.RepoDir, func(root *os.Root) (err error) {
+	if absRepo, err = t.inCodeDir(dir, "repo_dir", in.RepoDir, func(root *os.Root) (err error) {
 		src, err = codegraph.Load(ctx, root, lim)
 		return err
 	}); err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
 	if res, err = codegraph.PatchSurface(ctx, src, patch, q, lim); err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
 	res.Truncated = append(res.Truncated, skippedFiles(src)...)
-	return res, fmt.Sprintf("patch sha256:%x", sha256.Sum256(patch))[:len("patch sha256:")+12], nil
+	return res, fmt.Sprintf("patch sha256:%x", sha256.Sum256(patch))[:len("patch sha256:")+12], absRepo, nil
 }
 
 func (t *ToolSet) readCodePatch(workingDir, path string) ([]byte, error) {

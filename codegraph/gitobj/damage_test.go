@@ -102,7 +102,9 @@ func TestPropertyDamage(t *testing.T) {
 			t.Fatal(err)
 		}
 		n := allocated(func() {
-			got := ask(s.open(Limits{MaxObject: 1 << 20, MaxTotal: 8 << 20}), mainCommit, sideCommit, f3)
+			r, closeRepo := s.openCloser(Limits{MaxObject: 1 << 20, MaxTotal: 8 << 20})
+			defer closeRepo()
+			got := ask(r, mainCommit, sideCommit, f3)
 			for i, v := range got {
 				if v == nil {
 					failed++

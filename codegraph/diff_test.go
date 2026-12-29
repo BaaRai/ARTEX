@@ -14,8 +14,10 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -873,5 +875,119 @@ func TestDiffHostile(t *testing.T) {
 			}
 			t.Log(time.Since(start), res.EntriesTotal, res.FunctionsTotal, res.Truncated)
 		})
+	}
+}
+
+type cancelAfterContext struct {
+	context.Context
+	left atomic.Int64
+}
+
+func (c *cancelAfterContext) Err() error {
+	if c.left.Add(-1) < 0 {
+		return context.Canceled
+	}
+	return nil
+}
+
+func TestDiffLargeFileDeletionAndCancel(t *testing.T) {
+	// Verify innerFuncs matches brute-force strict containment across edge-case spans.
+	spans := []*Symbol{
+		{ID: 0, from: 0, to: 100},
+		{ID: 1, from: 10, to: 50},  // strictly inside 0
+		{ID: 2, from: 10, to: 120}, // shares from with 1, not inside 0
+		{ID: 3, from: 20, to: 40},  // inside 0, 1, 2
+		{ID: 4, from: 50, to: 100}, // shares to with 0, inside 2
+		{ID: 5, from: 50, to: 120}, // shares to with 2, not strictly inside any
+		{ID: 6, from: 120, to: 150},
+	}
+	gotInner := innerFuncs(spans)
+	for _, old := range spans {
+		want := slices.ContainsFunc(spans, func(s *Symbol) bool { return s.from < old.from && old.to < s.to })
+		if gotInner[old.ID] != want {
+			t.Errorf("innerFuncs(%d) = %v, want %v", old.ID, gotInner[old.ID], want)
+		}
+	}
+
+	// Delete a file with 2,500 top-level functions plus nested functions while another file
+	// calls both a removed top-level function and a removed nested function.
+	const topCount = 2500
+	var deleted strings.Builder
+	deleted.WriteString("function top0() {\n  function nested0() { return 1; }\n  return nested0();\n}\n")
+	for i := 1; i < topCount; i++ {
+		fmt.Fprintf(&deleted, "function top%d() { return %d; }\n", i, i)
+	}
+	const caller = "function run() {\n  top0();\n  nested0();\n}\n"
+	oldFiles := map[string]string{"big.js": deleted.String(), "caller.js": caller}
+	nowFiles := map[string]string{"caller.js": caller}
+	patch := []byte(diffPatch(oldFiles, nowFiles, false))
+
+	var before, after runtime.MemStats
+	start := time.Now()
+	runtime.ReadMemStats(&before)
+	res, err := PatchSurface(context.Background(), diffSource(nowFiles), patch, DiffQuery{}, Limits{})
+	runtime.ReadMemStats(&after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(start); took > 5*time.Second*slowdown {
+		t.Errorf("deleting %d functions took %v", topCount+1, took)
+	}
+	// Buggy O(N^2) removal allocated hundreds of MBs / GBs; linear sweep stays bounded.
+	// Under -race, Go intentionally drops sync.Pool entries (regexp bitState in file scanning),
+	// so scale the full PatchSurface memory bound by slowdown and assert a tight bound on compare().
+	if alloc := after.TotalAlloc - before.TotalAlloc; slowdown == 1 && alloc > 32<<20 {
+		t.Errorf("deleting %d functions allocated %d bytes", topCount+1, alloc)
+	}
+	if res.FunctionsTotal != topCount+1 {
+		t.Errorf("FunctionsTotal = %d, want %d", res.FunctionsTotal, topCount+1)
+	}
+	var top0, nested0 *DiffFunction
+	for i := range res.Functions {
+		switch res.Functions[i].Name {
+		case "top0":
+			top0 = &res.Functions[i]
+		case "top0.nested0", "nested0":
+			nested0 = &res.Functions[i]
+		}
+	}
+	if top0 == nil || !slices.Equal(top0.StillCalled, []string{"caller.js:2"}) {
+		t.Errorf("top0 = %+v, want StillCalled [caller.js:2]", top0)
+	}
+	if nested0 != nil && len(nested0.StillCalled) != 0 {
+		t.Errorf("nested0 should not match cross-file caller: %+v", nested0)
+	}
+
+	// Verify compare() aborts promptly when context is already cancelled or cancels mid-loop.
+	headIx := Build(context.Background(), diffSource(nowFiles), Limits{})
+	baseIx := Build(context.Background(), diffSource(map[string]string{"big.js": deleted.String()}), Limits{})
+	makeRun := func(ctx context.Context) *diffRun {
+		d := newDiffRun(ctx, DiffQuery{}, Limits{})
+		d.head = newDiffGraph(headIx, true, d.late)
+		d.base = newDiffGraph(baseIx, false, d.late)
+		d.files = []*diffChange{{
+			DiffFile: DiffFile{Status: gitobj.Deleted, Path: "big.js", OldPath: "big.js"},
+			oldPath:  "big.js",
+			old:      deleted.String(),
+			code:     true,
+			hunks:    []gitobj.Hunk{{OldStart: 1, OldLines: topCount + 3, NewStart: 1, NewLines: 0}},
+		}}
+		return d
+	}
+
+	cancelledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	dCanceled := makeRun(cancelledCtx)
+	dCanceled.compare()
+	if !dCanceled.halted || !dCanceled.res.Partial || len(dCanceled.touched) != 0 {
+		t.Errorf("already-cancelled compare: halted=%v partial=%v touched=%d", dCanceled.halted, dCanceled.res.Partial, len(dCanceled.touched))
+	}
+
+	midCtx := &cancelAfterContext{Context: context.Background()}
+	midCtx.left.Store(1) // allow first stop check, cancel on the next check (at step 1025)
+	dMid := makeRun(midCtx)
+	dMid.compare()
+	if !dMid.halted || !dMid.res.Partial || len(dMid.touched) >= topCount {
+		t.Errorf("mid-loop cancelled compare: halted=%v partial=%v touched=%d", dMid.halted, dMid.res.Partial, len(dMid.touched))
 	}
 }

@@ -52,16 +52,28 @@ func (s *store) write(name, content string) {
 	}
 }
 
-func (s *store) tryOpen(lim Limits) (*Repo, error) {
+func (s *store) tryOpenCloser(lim Limits) (*Repo, func(), error) {
 	s.t.Helper()
 	root, err := os.OpenRoot(s.top)
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	s.t.Cleanup(func() { root.Close() })
 	r, err := Open(root, lim)
+	if err != nil {
+		root.Close()
+		return nil, nil, err
+	}
+	return r, func() {
+		r.Close()
+		root.Close()
+	}, nil
+}
+
+func (s *store) tryOpen(lim Limits) (*Repo, error) {
+	s.t.Helper()
+	r, closeRepo, err := s.tryOpenCloser(lim)
 	if err == nil {
-		s.t.Cleanup(func() { r.Close() })
+		s.t.Cleanup(closeRepo)
 	}
 	return r, err
 }
@@ -73,6 +85,15 @@ func (s *store) open(lim Limits) *Repo {
 		s.t.Fatal(err)
 	}
 	return r
+}
+
+func (s *store) openCloser(lim Limits) (*Repo, func()) {
+	s.t.Helper()
+	r, closeRepo, err := s.tryOpenCloser(lim)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	return r, closeRepo
 }
 
 func hashOf(k kind, data []byte) ID {

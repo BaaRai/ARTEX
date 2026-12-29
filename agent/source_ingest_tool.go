@@ -607,6 +607,9 @@ func (t *ToolSet) runIngestSourceSurfaceWithBackend(_ context.Context, in json.R
 
 	var surf *sourceintel.Surface
 	sourceDir, workOf := "", "" // what stands in front of the file names of surf, and where that is
+	if strings.TrimSpace(workingDir) != "" {
+		workOf = filepath.Clean(workingDir)
+	}
 	switch {
 	case strings.TrimSpace(a.SurfaceJSON) != "":
 		surf, err = sourceintel.ParseSurfaceJSON([]byte(a.SurfaceJSON))
@@ -637,7 +640,7 @@ func (t *ToolSet) runIngestSourceSurfaceWithBackend(_ context.Context, in json.R
 		if err != nil {
 			return actool.Errorf("extract source_dir: " + err.Error()), nil
 		}
-		sourceDir, workOf = surf.RootHint, workingDir
+		sourceDir = surf.RootHint
 		sourceExposures.noteSurface(t.taskID, surf, func(string) bool { return true })
 	}
 	surfaceHash := surf.SurfaceHash()

@@ -64,6 +64,7 @@ type tables struct {
 	aliases []map[string][]int32
 	inner   []bool // for each file: a function of it has a class or an import of its own
 	failed  []int  // files that the tables could not be made of
+	cut     []int  // files with a class whose ancestors exceeded maxAbove
 }
 
 func newTables(ix *Index, all []*parsed, stop func() bool) *tables {
@@ -176,19 +177,31 @@ func (t *tables) lineUp(id int32, depth int) []int32 {
 	if c.order != nil || depth > maxDepth { // or a class is above itself
 		return t.line(id)
 	}
-	parents := slices.Clone(c.parents[:min(len(c.parents), maxAbove)])
 	if c.lang == "go" {
 		order := []int32{id}
-		for i := 0; i < min(len(order), maxAbove); i++ {
+		truncated := false
+		for i := 0; i < len(order); i++ {
 			for _, p := range t.classes[order[i]].parents {
 				if !slices.Contains(order, p) {
+					if len(order) >= maxAbove {
+						truncated = true
+						break
+					}
 					order = append(order, p)
 				}
 			}
+			if truncated {
+				break
+			}
+		}
+		if truncated && c.file >= 0 {
+			t.cut = append(t.cut, int(c.file))
 		}
 		c.order = order
 		return order
 	}
+	truncated := len(c.parents) > maxAbove
+	parents := slices.Clone(c.parents[:min(len(c.parents), maxAbove)])
 	if c.lang == "ruby" {
 		slices.Reverse(parents)
 	}
@@ -204,32 +217,53 @@ func (t *tables) lineUp(id int32, depth int) []int32 {
 		slices.SortStableFunc(parents, func(a, b int32) int { return mixed(a) - mixed(b) })
 	}
 	var order []int32
-	var lists [][]int32 // what has to keep its order
+	var front, lists [][]int32 // what has to keep its order, before and after the class itself
 	for _, p := range parents {
 		if above := t.lineUp(p, depth+1); slices.Contains(c.front, p) {
-			order = append(order, above...)
+			front = append(front, above)
 		} else {
 			lists = append(lists, above)
 		}
 	}
-	if order = append(order, id); c.lang == "python" {
+	merge := func(src [][]int32, reserveSelf bool) bool {
+		for {
+			for n := range src {
+				for len(src[n]) > 0 && slices.Contains(order, src[n][0]) {
+					src[n] = src[n][1:]
+				}
+			}
+			src = slices.DeleteFunc(src, func(l []int32) bool { return len(l) == 0 })
+			if len(src) == 0 {
+				return false
+			}
+			limit := maxAbove
+			if reserveSelf && !slices.Contains(order, id) {
+				limit = maxAbove - 1
+			}
+			if len(order) >= limit {
+				return true
+			}
+			// The first one that has to stand behind no other.
+			n := slices.IndexFunc(src, func(l []int32) bool {
+				return !slices.ContainsFunc(src, func(o []int32) bool { return slices.Index(o, l[0]) > 0 })
+			})
+			order = append(order, src[max(n, 0)][0])
+		}
+	}
+	if merge(front, true) {
+		truncated = true
+	}
+	if !slices.Contains(order, id) && len(order) < maxAbove {
+		order = append(order, id)
+	}
+	if c.lang == "python" {
 		lists = append(lists, parents)
 	}
-	for len(order) < maxAbove {
-		for n := range lists {
-			for len(lists[n]) > 0 && slices.Contains(order, lists[n][0]) {
-				lists[n] = lists[n][1:]
-			}
-		}
-		lists = slices.DeleteFunc(lists, func(l []int32) bool { return len(l) == 0 })
-		if len(lists) == 0 {
-			break
-		}
-		// The first one that has to stand behind no other.
-		n := slices.IndexFunc(lists, func(l []int32) bool {
-			return !slices.ContainsFunc(lists, func(o []int32) bool { return slices.Index(o, l[0]) > 0 })
-		})
-		order = append(order, lists[max(n, 0)][0])
+	if merge(lists, false) {
+		truncated = true
+	}
+	if truncated && c.file >= 0 {
+		t.cut = append(t.cut, int(c.file))
 	}
 	c.order = order
 	return order
