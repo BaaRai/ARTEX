@@ -2480,6 +2480,31 @@ func queryParamPrefix(field string) string {
 
 var sensitiveNameReplacer = strings.NewReplacer("_", "", "-", "")
 
+func isPaginationTokenPrefix(prefixLower string) bool {
+	switch prefixLower {
+	case "next", "prev", "previous", "page", "nextpage", "prevpage", "previouspage",
+		"next_page", "prev_page", "previous_page", "next-page", "prev-page", "previous-page",
+		"cursor", "continuation", "resume", "sync", "scroll", "offset", "batch":
+		return true
+	}
+	return false
+}
+
+func isPaginationTokenField(name string) bool {
+	trimmed := strings.TrimSpace(name)
+	lower := strings.ToLower(trimmed)
+	if strings.HasSuffix(lower, "_token") {
+		return isPaginationTokenPrefix(lower[:len(lower)-len("_token")])
+	}
+	if strings.HasSuffix(lower, "-token") {
+		return isPaginationTokenPrefix(lower[:len(lower)-len("-token")])
+	}
+	if len(trimmed) > len("Token") && strings.HasSuffix(trimmed, "Token") {
+		return isPaginationTokenPrefix(strings.ToLower(trimmed[:len(trimmed)-len("Token")]))
+	}
+	return false
+}
+
 func isSensitiveFieldName(name string) bool {
 	trimmed := strings.TrimSpace(name)
 	lower := strings.ToLower(trimmed)
@@ -2506,23 +2531,32 @@ func isSensitiveFieldName(name string) bool {
 		"xamzsignature", "xamzsecuritytoken", "xamzcredential", "sig", "signature":
 		return true
 	}
-	for _, suffix := range []string{"_password", "_passwd", "_pwd", "_pw", "_secret", "_token", "_api_key", "_apikey", "_jwt", "_cookie", "_session_id", "_private_key", "_secret_key", "_access_key", "_signing_key", "_master_key", "_encryption_key", "_credential", "_credentials"} {
+	for _, suffix := range []string{"_password", "_passwd", "_pwd", "_pw", "_pass", "_secret", "_token", "_api_key", "_apikey", "_jwt", "_cookie", "_session_id", "_private_key", "_secret_key", "_access_key", "_signing_key", "_master_key", "_encryption_key", "_credential", "_credentials"} {
 		if strings.HasSuffix(lower, suffix) {
+			if suffix == "_token" && isPaginationTokenPrefix(lower[:len(lower)-len(suffix)]) {
+				return false
+			}
 			return true
 		}
 	}
-	for _, suffix := range []string{"-password", "-passwd", "-pwd", "-pw", "-secret", "-token", "-api-key", "-apikey", "-jwt", "-cookie", "-session", "-session-id", "-private-key", "-secret-key", "-access-key", "-signing-key", "-master-key", "-encryption-key", "-credential", "-credentials", "-signature"} {
+	for _, suffix := range []string{"-password", "-passwd", "-pwd", "-pw", "-pass", "-secret", "-token", "-api-key", "-apikey", "-jwt", "-cookie", "-session", "-session-id", "-private-key", "-secret-key", "-access-key", "-signing-key", "-master-key", "-encryption-key", "-credential", "-credentials", "-signature"} {
 		if strings.HasSuffix(lower, suffix) {
+			if suffix == "-token" && isPaginationTokenPrefix(lower[:len(lower)-len(suffix)]) {
+				return false
+			}
 			return true
 		}
 	}
-	// CamelCase credential suffixes (e.g. myApiToken, userPassword, serviceSecretKey),
-	// excluding boolean/counter prefixes (has*, is*, max*, min*, num*, require*, etc.).
-	for _, camelSuffix := range []string{"Password", "Passwd", "Secret", "Token", "ApiKey", "APIKey", "PrivateKey", "SecretKey", "AccessKey", "SigningKey", "MasterKey", "EncryptionKey", "Credential", "Credentials"} {
+	// CamelCase credential suffixes (e.g. myApiToken, userPassword, userPass, serviceSecretKey),
+	// excluding boolean/counter/pagination prefixes (has*, is*, max*, nextToken, pageToken, etc.).
+	for _, camelSuffix := range []string{"Password", "Passwd", "Pass", "Secret", "Token", "ApiKey", "APIKey", "PrivateKey", "SecretKey", "AccessKey", "SigningKey", "MasterKey", "EncryptionKey", "Credential", "Credentials"} {
 		if len(trimmed) > len(camelSuffix) && strings.HasSuffix(trimmed, camelSuffix) {
 			prefixLower := strings.ToLower(trimmed[:len(trimmed)-len(camelSuffix)])
 			switch prefixLower {
-			case "has", "is", "no", "min", "max", "num", "count", "allow", "enable", "require", "use", "show":
+			case "has", "is", "no", "min", "max", "num", "count", "allow", "can", "skip", "enable", "require", "use", "show", "by":
+				return false
+			}
+			if camelSuffix == "Token" && isPaginationTokenPrefix(prefixLower) {
 				return false
 			}
 			return true
@@ -2618,12 +2652,12 @@ func sanitizeRequestBodyBytes(raw []byte, rawContentType, contentType string, st
 					return sanitizedBodyResult{withheldReason: "unparameterizable_secret"}
 				}
 				encoded := replaceJSONRawSentinels(strings.TrimRight(buf.String(), "\n"), sentinelPrefix, rawPlaceholders)
-				if hasResidualSecret(encoded) {
+				if hasResidualSecretInJSON(encoded, sanitized, sentinelPrefix, rawPlaceholders) {
 					return sanitizedBodyResult{withheldReason: "unparameterizable_secret"}
 				}
 				return sanitizedBodyResult{text: encoded, encoding: "json", paramHit: true}
 			}
-			if hasResidualSecret(body) {
+			if hasResidualSecretInJSON(body, parsed, "", nil) {
 				return sanitizedBodyResult{withheldReason: "unparameterizable_secret"}
 			}
 			return sanitizedBodyResult{text: body, encoding: "json"}
@@ -2633,6 +2667,8 @@ func sanitizeRequestBodyBytes(raw []byte, rawContentType, contentType string, st
 	// Form-urlencoded request body: parameterize sensitive keys preserving order.
 	if contentType == "application/x-www-form-urlencoded" || looksLikeFormBody(trimmed) {
 		parts := strings.Split(body, "&")
+		probeParts := make([]string, len(parts))
+		copy(probeParts, parts)
 		changed := false
 		for i, part := range parts {
 			kRaw, vRaw, hasEq := strings.Cut(part, "=")
@@ -2651,11 +2687,14 @@ func sanitizeRequestBodyBytes(raw []byte, rawContentType, contentType string, st
 				prefix := queryParamPrefix(kDec)
 				envName := params.register(prefix, "body_field", "", kDec, "", "form", fmt.Sprintf("Secret value for form field %q", kDec), vDec, stepIdx)
 				parts[i] = kRaw + "={{" + envName + "}}"
+				probeParts[i] = parts[i]
 				changed = true
+			} else if isPaginationTokenField(kDec) && !hasResidualSecret(vDec) && !reInlineAuthScheme.MatchString(vDec) {
+				probeParts[i] = kRaw + "="
 			}
 		}
 		out := strings.Join(parts, "&")
-		if hasResidualSecret(out) {
+		if hasResidualSecret(strings.Join(probeParts, "&")) {
 			return sanitizedBodyResult{withheldReason: "unparameterizable_secret"}
 		}
 		return sanitizedBodyResult{text: out, encoding: "form", paramHit: changed}
@@ -2671,7 +2710,9 @@ func sanitizeRequestBodyBytes(raw []byte, rawContentType, contentType string, st
 		if !graphqlChecked && graphqlBodyHasSensitiveOrUnsafeContent(body) {
 			return sanitizedBodyResult{withheldReason: "unparameterizable_secret"}
 		}
-	} else if strings.Contains(contentType, "javascript") {
+		return sanitizedBodyResult{text: body, encoding: "text"}
+	}
+	if strings.Contains(contentType, "javascript") {
 		if strings.Contains(body, `\`) {
 			return sanitizedBodyResult{withheldReason: "unparameterizable_secret"}
 		}
@@ -2698,6 +2739,62 @@ func hasResidualSecret(s string) bool {
 	}
 	probe := rePlaceholderTok.ReplaceAllString(s, "")
 	return redactText(probe) != probe
+}
+
+// hasResidualSecretInJSON runs hasResidualSecret on encoded while masking benign
+// pagination-token fields (e.g. nextToken/pageToken with non-secret cursor values)
+// so sourceintel.RedactSecrets' broad *token key heuristic does not false-positive
+// on harmless pagination cursors.
+func hasResidualSecretInJSON(encoded string, parsed any, sentinelPrefix string, rawPlaceholders map[string]struct{}) bool {
+	if !hasResidualSecret(encoded) {
+		return false
+	}
+	masked, changed := maskBenignPaginationFields(parsed)
+	if !changed {
+		return true
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(masked); err != nil {
+		return true
+	}
+	maskedEncoded := replaceJSONRawSentinels(strings.TrimRight(buf.String(), "\n"), sentinelPrefix, rawPlaceholders)
+	return hasResidualSecret(maskedEncoded)
+}
+
+func maskBenignPaginationFields(v any) (any, bool) {
+	switch tv := v.(type) {
+	case map[string]any:
+		changed := false
+		out := make(map[string]any, len(tv))
+		for k, val := range tv {
+			if s, ok := val.(string); ok && isPaginationTokenField(k) && !hasResidualSecret(s) && !looksLikeSecretValue(s) && !reInlineAuthScheme.MatchString(s) {
+				out[k] = ""
+				changed = true
+				continue
+			}
+			mv, ch := maskBenignPaginationFields(val)
+			out[k] = mv
+			if ch {
+				changed = true
+			}
+		}
+		return out, changed
+	case []any:
+		changed := false
+		out := make([]any, len(tv))
+		for i, elem := range tv {
+			mv, ch := maskBenignPaginationFields(elem)
+			out[i] = mv
+			if ch {
+				changed = true
+			}
+		}
+		return out, changed
+	default:
+		return v, false
+	}
 }
 
 // isBinaryBodySafe conservatively verifies that a raw binary body does not
@@ -3491,20 +3588,22 @@ func isGraphQLIdentPart(b byte) bool {
 func graphqlBodyHasSensitiveOrUnsafeContent(body string) bool {
 	var decodedDoc strings.Builder
 	decodedDoc.Grow(len(body))
+	lastIdent := ""
+	afterColon := false
 
 	for i := 0; i < len(body); {
 		c := body[i]
 
 		// GraphQL #... line comments outside string literals: fail closed on any
-		// backslash escape, sensitive identifier token, or secret pattern in the
-		// comment while keeping harmless comments (e.g. `# fetch user`) replayable.
+		// backslash escape (e.g. `# {"pass\u0077ord":"..."}`) or secret/assignment
+		// pattern while allowing harmless prose comments (e.g. `# refresh the token`).
 		if c == '#' {
 			start := i
 			for i < len(body) && body[i] != '\n' && body[i] != '\r' {
 				i++
 			}
 			comment := body[start:i]
-			if strings.ContainsRune(comment, '\\') || decodedTextHasSensitiveKeyOrSecret(comment) || hasSensitiveIdentifierToken(comment) {
+			if strings.ContainsRune(comment, '\\') || decodedTextHasSensitiveKeyOrSecret(comment) {
 				return true
 			}
 			decodedDoc.WriteByte(' ')
@@ -3575,8 +3674,12 @@ func graphqlBodyHasSensitiveOrUnsafeContent(body string) bool {
 				return true
 			}
 			decodedDoc.WriteByte('"')
-			decodedDoc.WriteString(s)
+			if !(afterColon && isPaginationTokenField(lastIdent)) {
+				decodedDoc.WriteString(s)
+			}
 			decodedDoc.WriteByte('"')
+			lastIdent = ""
+			afterColon = false
 			continue
 		}
 
@@ -3597,32 +3700,22 @@ func graphqlBodyHasSensitiveOrUnsafeContent(body string) bool {
 				return true
 			}
 			decodedDoc.WriteString(ident)
+			lastIdent = ident
+			afterColon = false
 			continue
 		}
 
+		if c == ':' {
+			afterColon = true
+		} else if c != ' ' && c != '\t' && c != '\n' && c != '\r' && c != ',' {
+			lastIdent = ""
+			afterColon = false
+		}
 		decodedDoc.WriteByte(c)
 		i++
 	}
 
 	return decodedTextHasSensitiveKeyOrSecret(decodedDoc.String())
-}
-
-func hasSensitiveIdentifierToken(s string) bool {
-	for i := 0; i < len(s); {
-		if isGraphQLIdentStart(s[i]) {
-			start := i
-			i++
-			for i < len(s) && (isGraphQLIdentPart(s[i]) || s[i] == '-') {
-				i++
-			}
-			if isSensitiveFieldName(s[start:i]) {
-				return true
-			}
-			continue
-		}
-		i++
-	}
-	return false
 }
 
 func decodedTextHasSensitiveKeyOrSecret(decoded string) bool {
