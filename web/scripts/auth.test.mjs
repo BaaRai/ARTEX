@@ -272,6 +272,17 @@ for (const [name, call] of Object.entries(callers)) {
   });
 }
 
+test("a late 401 from a worker profile check leaves a newer login intact", async () => {
+  const b = browser(() => ({ status: 401 }));
+  const pending = b.api.workerMemoryProfiles();
+  assert.equal(b.requests[0].init.headers.Authorization, "Bearer synthetic-session");
+  b.auth.setToken("new-session");
+  await assert.rejects(pending, { name: "ApiError", status: 401, message: "Unauthorized" });
+  assert.equal(b.storage.get("artex_token"), "new-session");
+  assert.ok(b.document.cookie.startsWith("artex_token=1;"));
+  assert.equal(b.window.location.href, "/tasks");
+});
+
 test("a 403 without a JSON body keeps the status-based message http() used", async () => {
   const b = browser(() => ({ status: 403, body: "" }));
   await assert.rejects(b.http("/tasks", { method: "POST", body: "{}" }), (e) => {

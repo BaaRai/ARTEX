@@ -8,6 +8,7 @@ import (
 )
 
 func TestWebhookContentTypeOverridesNonCanonicalHeader(t *testing.T) {
+	t.Parallel()
 	var gotCT, gotCustom string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotCT = r.Header.Get("Content-Type")

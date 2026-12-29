@@ -8,6 +8,7 @@ import (
 // This catches stale posture, incorrect terminal filtering, and confusion
 // between an implicit open gate and an explicit operator opt-out.
 func TestTargetGatePostureCountsCurrentUnfinishedTasks(t *testing.T) {
+	t.Parallel()
 	d := openScratchMigratedDB(t, "target_gate_posture")
 
 	check := func(label string, ungated, optedOut int) {
