@@ -77,6 +77,16 @@ func notifyWireTransportError(ctx context.Context, req wire.RawHTTPRequest) {
 const wireToolsRule = "\n- Race conditions (a coupon, a transfer, a vote, a balance checked and then changed): use RaceHTTP, never parallel curl, xargs -P or threads, which miss the window." +
 	"\n- Request smuggling and framing differences (Transfer-Encoding against Content-Length, a proxy in front of the server): use RawHTTP desync_probe, or raw_wire for exact bytes, never nc, a socket or curl. An [ARTEX tool hint] in a Bash result names the tool that fits what you just did; it blocks nothing."
 
+// WorkerWireTools returns the per-run wire, access-control, and protocol-verifier
+// built-in tools attached to a worker when traffic capture is enabled.
+func (t *ToolSet) WorkerWireTools() []actool.CoreTool {
+	return []actool.CoreTool{
+		t.rawHTTPTool(), t.raceHTTPTool(), t.authMatrixTool(),
+		t.verifySQLiTool(), t.verifyTimingTool(), t.batchProbeTool(), t.probeBodyContractTool(),
+		t.verifyGraphQLTool(), t.verifyJWTTool(),
+	}
+}
+
 // withWireTools adds RawHTTP, RaceHTTP, AuthMatrix and the probe tools to an agent's tool list when a task
 // traffic recorder is attached to the run. Like WebFetch they are execution
 // tools, not domain tools, so they are assembled per run instead of living in
