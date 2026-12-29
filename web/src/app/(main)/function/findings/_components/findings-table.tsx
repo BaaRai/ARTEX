@@ -231,9 +231,114 @@ export function FindingsTable({
     headerChecked = "indeterminate";
   }
 
+  // Shared by the desktop row and the phone card: retest / deepen / delete.
+  const actionsFor = (f: Finding) => {
+    const retest = f.finding_id ? activeRetests[f.finding_id] : undefined;
+    return (
+      <div className="flex items-center gap-1">
+        {retest ? (
+          <Button asChild size="sm" variant="ghost">
+            <Link href={`/chat?c=${retest.conversation_id}`} title={t("View the retest in progress")}>
+              <Spinner data-icon="inline-start" />
+              {t("Retesting")}
+            </Link>
+          </Button>
+        ) : null}
+        {!retest && f.finding_id && !f.inherited ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => onRetest(f)}
+            title={t("Retest this vulnerability in a separate conversation")}
+          >
+            <RotateCcwIcon data-icon="inline-start" />
+            {t("Retest")}
+          </Button>
+        ) : null}
+        {f.finding_id && f.task_id && (
+          <Button size="sm" variant="ghost" onClick={() => onDeepen(f)}>
+            <FlaskConicalIcon data-icon="inline-start" />
+            {t("Deepen")}
+          </Button>
+        )}
+        {f.finding_id && (
+          <AlertDialog>
+            <AlertDialogTrigger asChild>
+              <Button
+                size="icon"
+                variant="ghost"
+                className="size-7 text-muted-foreground hover:text-destructive"
+                aria-label={t("Delete vulnerability")}
+              >
+                <Trash2Icon className="size-4" />
+              </Button>
+            </AlertDialogTrigger>
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>{t("Delete this vulnerability?")}</AlertDialogTitle>
+                <AlertDialogDescription className="[overflow-wrap:anywhere]">
+                  {t(
+                    '"{name}" will be permanently deleted and removed from the findings list, the task findings tab, and the exploration graph. This action cannot be undone.',
+                    { name: f.name || f.vulnclass || f.summary || `#${f.finding_id}` },
+                  )}
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>{t("Cancel")}</AlertDialogCancel>
+                <AlertDialogAction onClick={() => onDelete(f)}>{t("Delete")}</AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
+        )}
+      </div>
+    );
+  };
+
   return (
-    /* Fixed column widths keep expanded content from stretching the table; narrow screens scroll horizontally inside the table only. */
-    <Table className="min-w-[68rem] table-fixed">
+    <>
+      {/* Phones: one card per finding; the body links to the detail page, where the
+          full report and inline edit live (the table's expanded row stays desktop-only). */}
+      <div className="flex flex-col gap-2 md:hidden">
+        {items.map((f) => (
+          <div key={findingRowKey(f)} className="rounded-lg border bg-card p-3">
+            <div className="flex items-center gap-2">
+              <StatusBadge domain="severity" value={f.severity} dot />
+              {f.finding_id ? (
+                <Link
+                  href={`/function/findings/detail?id=${f.finding_id}`}
+                  className="line-clamp-2 flex-1 text-sm font-medium hover:text-primary hover:underline"
+                >
+                  {f.name || f.vulnclass || t("Uncategorized")}
+                </Link>
+              ) : (
+                <span className="line-clamp-2 flex-1 text-sm font-medium">{f.name || f.vulnclass || t("Uncategorized")}</span>
+              )}
+            </div>
+            <div className="mt-1.5 flex flex-wrap items-center gap-1">
+              <ReportStateBadge state={f.report_state} />
+              {(f.assets ?? []).slice(0, 2).map((a) => (
+                <code
+                  key={a.id}
+                  className="truncate rounded bg-muted px-1.5 py-0.5 font-mono text-xs"
+                  title={`${a.type} · ${a.label}`}
+                >
+                  {a.label}
+                </code>
+              ))}
+              <span className="text-xs text-muted-foreground tabular-nums">
+                {formatShortDateTime(f.ts, { seconds: false })}
+              </span>
+            </div>
+            <div className="mt-2 flex items-center gap-1">{actionsFor(f)}</div>
+          </div>
+        ))}
+        {items.length === 0 && (
+          <p className="py-8 text-center text-sm text-muted-foreground">{t("No matching findings.")}</p>
+        )}
+      </div>
+      {/* Fixed column widths keep expanded content from stretching the table; narrow screens scroll horizontally inside the table only. */}
+      <div className="hidden md:block">
+        <Table className="min-w-[68rem] table-fixed">
       <TableHeader>
         <TableRow>
           <TableHead className="w-8">
@@ -260,7 +365,6 @@ export function FindingsTable({
           const open = expandedKey === rowKey;
           const rep = reports[rowKey];
           const report = open && rep?.status === "done" ? findingReportMarkdown(rep) : "";
-          const retest = f.finding_id ? activeRetests[f.finding_id] : undefined;
           return (
             <React.Fragment key={rowKey}>
               <TableRow
@@ -403,64 +507,7 @@ export function FindingsTable({
                 <TableCell className="text-xs text-muted-foreground tabular-nums">
                   {formatShortDateTime(f.ts, { seconds: false })}
                 </TableCell>
-                <TableCell onClick={(e) => e.stopPropagation()}>
-                  <div className="flex items-center gap-1">
-                    {retest ? (
-                      <Button asChild size="sm" variant="ghost">
-                        <Link href={`/chat?c=${retest.conversation_id}`} title={t("View the retest in progress")}>
-                          <Spinner data-icon="inline-start" />
-                          {t("Retesting")}
-                        </Link>
-                      </Button>
-                    ) : null}
-                    {!retest && f.finding_id && !f.inherited ? (
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => onRetest(f)}
-                        title={t("Retest this vulnerability in a separate conversation")}
-                      >
-                        <RotateCcwIcon data-icon="inline-start" />
-                        {t("Retest")}
-                      </Button>
-                    ) : null}
-                    {f.finding_id && f.task_id && (
-                      <Button size="sm" variant="ghost" onClick={() => onDeepen(f)}>
-                        <FlaskConicalIcon data-icon="inline-start" />
-                        {t("Deepen")}
-                      </Button>
-                    )}
-                    {f.finding_id && (
-                      <AlertDialog>
-                        <AlertDialogTrigger asChild>
-                          <Button
-                            size="icon"
-                            variant="ghost"
-                            className="size-7 text-muted-foreground hover:text-destructive"
-                            aria-label={t("Delete vulnerability")}
-                          >
-                            <Trash2Icon className="size-4" />
-                          </Button>
-                        </AlertDialogTrigger>
-                        <AlertDialogContent>
-                          <AlertDialogHeader>
-                            <AlertDialogTitle>{t("Delete this vulnerability?")}</AlertDialogTitle>
-                            <AlertDialogDescription className="[overflow-wrap:anywhere]">
-                              {t(
-                                '"{name}" will be permanently deleted and removed from the findings list, the task findings tab, and the exploration graph. This action cannot be undone.',
-                                { name: f.name || f.vulnclass || f.summary || `#${f.finding_id}` },
-                              )}
-                            </AlertDialogDescription>
-                          </AlertDialogHeader>
-                          <AlertDialogFooter>
-                            <AlertDialogCancel>{t("Cancel")}</AlertDialogCancel>
-                            <AlertDialogAction onClick={() => onDelete(f)}>{t("Delete")}</AlertDialogAction>
-                          </AlertDialogFooter>
-                        </AlertDialogContent>
-                      </AlertDialog>
-                    )}
-                  </div>
-                </TableCell>
+                <TableCell onClick={(e) => e.stopPropagation()}>{actionsFor(f)}</TableCell>
               </TableRow>
               {open && (
                 <TableRow className="hover:bg-transparent">
@@ -596,6 +643,8 @@ export function FindingsTable({
           </TableRow>
         )}
       </TableBody>
-    </Table>
+        </Table>
+      </div>
+    </>
   );
 }

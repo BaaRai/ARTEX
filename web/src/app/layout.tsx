@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 
 import { AppDirectionProvider } from "@/components/app-direction-provider";
 import { QueryProvider } from "@/components/query-provider";
@@ -17,6 +17,16 @@ import "./globals.css";
 export const metadata: Metadata = {
   title: APP_CONFIG.meta.title,
   description: APP_CONFIG.meta.description,
+};
+
+// interactiveWidget resizes-content: the layout shrinks when the Android keyboard
+// opens, so the sticky message composer stays above it. viewportFit cover lets us
+// honor safe-area insets on notched devices.
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  interactiveWidget: "resizes-content",
+  viewportFit: "cover",
 };
 
 export default function RootLayout({ children }: Readonly<{ children: ReactNode }>) {

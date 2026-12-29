@@ -980,6 +980,7 @@ export default function TasksPage() {
                 {searchNote || t("No matching tasks.")}
               </div>
             ) : (
+              <div className="hidden md:block">
               <Table className="**:data-[slot='table-cell']:px-4 **:data-[slot='table-head']:px-4">
                 <TableHeader className="[&_tr]:border-t">
                   <TableRow>
@@ -1057,14 +1058,45 @@ export default function TasksPage() {
                   ))}
                 </TableBody>
               </Table>
+              </div>
             )}
-            <TablePagination
-              page={page}
-              pageSize={pageSize}
-              total={filtered.length}
-              onPageChange={(nextPage) => dispatch({ type: "pagination/pageChanged", page: nextPage })}
-              onPageSizeChange={(nextPageSize) => dispatch({ type: "pagination/sizeChanged", size: nextPageSize })}
-            />
+            {tasks.length > 0 && filtered.length > 0 && (
+              <div className="flex flex-col gap-2 md:hidden">
+                {paginated.map((task) => (
+                  <TaskCard
+                    key={task.id}
+                    task={task}
+                    nowSec={task.status === "running" ? nowSec : 0}
+                    onDelete={deleteTask}
+                    onControl={controlTask}
+                    onTogglePinned={toggleTaskPinned}
+                    onArchive={queueTaskArchive}
+                  />
+                ))}
+              </div>
+            )}
+            <div className="hidden md:block">
+              <TablePagination
+                page={page}
+                pageSize={pageSize}
+                total={filtered.length}
+                onPageChange={(nextPage) => dispatch({ type: "pagination/pageChanged", page: nextPage })}
+                onPageSizeChange={(nextPageSize) => dispatch({ type: "pagination/sizeChanged", size: nextPageSize })}
+              />
+            </div>
+            {tasks.length > 0 && filtered.length > 0 && page * pageSize < filtered.length && (
+              <div className="md:hidden">
+                <Button
+                  variant="outline"
+                  className="w-full"
+                  onClick={() =>
+                    dispatch({ type: "pagination/sizeChanged", size: pageSize + 20 })
+                  }
+                >
+                  {t("Show more")}
+                </Button>
+              </div>
+            )}
           </CardContent>
         </Card>
       </TabsContent>
@@ -1418,6 +1450,69 @@ const TaskRow = React.memo(function TaskRow({
   );
 });
 
+// Phone rendering of the task list: the desktop table cannot shrink to 360px, so
+// below `md` each task becomes a card whose body links to the detail page.
+const TaskCard = React.memo(function TaskCard({
+  task,
+  nowSec,
+  onDelete,
+  onControl,
+  onTogglePinned,
+  onArchive,
+}: {
+  task: Task;
+  nowSec: number;
+  onDelete: (id: string, options: DeleteTaskOptions) => Promise<void>;
+  onControl: (id: string, action: "pause" | "resume") => Promise<void>;
+  onTogglePinned: (task: Task) => Promise<void>;
+  onArchive: (task: Task) => Promise<void>;
+}) {
+  const f = task.findings;
+  const findingsTotal = f ? f.critical + f.high + f.medium + f.low : 0;
+  const secs = taskDuration(task, nowSec);
+  return (
+    <div className="rounded-lg border bg-card p-3">
+      <div className="flex items-center gap-2">
+        <StatusBadge domain="task" value={task.status} dot />
+        <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{task.id}</code>
+        {task.active && <StarIcon className="size-4 shrink-0 fill-amber-400 text-amber-400" />}
+        {taskIsPinned(task) && <PinIcon className="size-4 shrink-0 text-primary" aria-label={t("Pinned")} />}
+        <span className="flex-1" />
+        {task.in_flight && task.in_flight > 0 ? (
+          <span className="text-xs tabular-nums text-muted-foreground">
+            {task.in_flight} {t("Running workers")}
+          </span>
+        ) : null}
+        {secs > 0 ? <span className="text-xs tabular-nums text-muted-foreground">{fmtDuration(secs)}</span> : null}
+      </div>
+      <Link
+        href={`/function/tasks/detail?id=${encodeURIComponent(task.id)}`}
+        className="mt-2 block rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <span className="line-clamp-2 block text-sm font-medium">{task.name || task.description}</span>
+        <span className="mt-0.5 line-clamp-1 block text-xs text-muted-foreground">{task.description}</span>
+      </Link>
+      {findingsTotal > 0 && f ? (
+        <p className="mt-1 text-xs tabular-nums" title={t("Critical / High / Medium / Low")}>
+          <span className="text-rose-600 dark:text-rose-400">{f.critical}</span>
+          <span className="text-muted-foreground">/</span>
+          <span className="text-red-600 dark:text-red-400">{f.high}</span>
+          <span className="text-muted-foreground">/</span>
+          <span className="text-amber-600 dark:text-amber-400">{f.medium}</span>
+          <span className="text-muted-foreground">/</span>
+          <span className="text-slate-600 dark:text-slate-400">{f.low}</span>
+        </p>
+      ) : null}
+      <div className="mt-2 flex items-center gap-1">
+        <TaskControlButton task={task} onControl={onControl} showLabel className="h-11 flex-1" />
+        <TaskPinAction task={task} onTogglePinned={onTogglePinned} />
+        <TaskArchiveAction task={task} onArchive={onArchive} />
+        <DeleteTaskDialog task={task} onDelete={onDelete} />
+      </div>
+    </div>
+  );
+});
+
 function TaskNameEditor({ task, onRename }: { task: Task; onRename: (task: Task, name: string) => Promise<void> }) {
   const [editing, setEditing] = React.useState(false);
   const [name, setName] = React.useState(task.name ?? "");
@@ -1565,18 +1660,23 @@ function TaskControlButton({
   task,
   disabled,
   onControl,
+  showLabel = false,
+  className,
 }: {
   task: Task;
   disabled: boolean;
   onControl: (id: string, action: "pause" | "resume") => Promise<void>;
+  showLabel?: boolean;
+  className?: string;
 }) {
   const [pending, setPending] = React.useState(false);
   const action = taskControlAction(task.status);
   const label = action === "resume" ? t("Resume task") : t("Pause task");
   return (
     <Button
-      size="icon"
-      variant="ghost"
+      size={showLabel ? "default" : "icon"}
+      variant={showLabel ? "outline" : "ghost"}
+      className={className}
       aria-label={label}
       title={action ? label : t("Cannot pause or resume in this state")}
       disabled={disabled || !action || pending}
@@ -1591,6 +1691,7 @@ function TaskControlButton({
       }}
     >
       {taskControlIcon(pending, action)}
+      {showLabel && <span>{label}</span>}
     </Button>
   );
 }

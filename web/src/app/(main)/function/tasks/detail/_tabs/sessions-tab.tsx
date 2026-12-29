@@ -1528,9 +1528,9 @@ export function SessionsTab({
         would waste 3rem of transcript height. The floor keeps the composer usable under a tall header. */}
       <div
         className={cn(
-          "grid h-[calc(100svh-var(--task-header-h,7.5rem)-2.5rem)] min-h-[20rem] grid-cols-1 gap-4",
+          "grid h-full min-h-[20rem] grid-cols-1 gap-4",
           listOpen ? "grid-rows-[minmax(0,40svh)_minmax(0,1fr)]" : "grid-rows-[auto_minmax(0,1fr)]",
-          "lg:h-[calc(100svh-var(--task-header-h,7.5rem)-5.5rem)] lg:grid-cols-[18rem_1fr] lg:grid-rows-[minmax(0,1fr)]",
+          "lg:grid-cols-[18rem_1fr] lg:grid-rows-[minmax(0,1fr)]",
         )}
       >
         {/* Left: session list */}
