@@ -529,7 +529,7 @@ func (c *Client) wrap(rt remoteTool) actool.CoreTool {
 					break
 				}
 			}
-			if s := string(res.Structured); !hasText && s != "null" && b.Len()+len(s) <= mcpMaxRPCBytes {
+			if s := string(res.Structured); !hasText && s != "null" {
 				b.addNote(s)
 			}
 			// Sanitize BEFORE Capture so both the inline result returned to the model
@@ -624,8 +624,9 @@ func (w *contentWriter) add(blk contentBlock) {
 }
 
 // addNote writes a note, or structured content, on its own line.
+// One that does not fit in the size limit is left out.
 func (w *contentWriter) addNote(note string) {
-	if note == "" {
+	if note == "" || w.Len()+1+len(note) > mcpMaxRPCBytes {
 		return
 	}
 	if w.Len() > 0 {

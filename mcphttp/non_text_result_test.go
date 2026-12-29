@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -66,5 +67,17 @@ func TestWrappedToolNamesNonTextResults(t *testing.T) {
 				t.Errorf("Call returned %q, %v; want %q", got, err, tc.call)
 			}
 		})
+	}
+}
+
+func TestNotesStayWithinTheSizeLimit(t *testing.T) {
+	var w contentWriter
+	w.add(contentBlock{Text: strings.Repeat("a", mcpMaxRPCBytes-10)})
+	w.addNote("does not fit")
+	if w.Len() != mcpMaxRPCBytes-10 {
+		t.Errorf("a note over the limit was added: %d bytes", w.Len())
+	}
+	if w.addNote("fits"); !strings.HasSuffix(w.String(), "a\nfits") {
+		t.Errorf("a note within the limit is missing: %d bytes", w.Len())
 	}
 }
