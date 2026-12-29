@@ -994,8 +994,8 @@ func isWritebackTool(name string) bool {
 // AuthMatrix, verify_sqli, verify_timing, verify_graphql, verify_jwt_oidc, oob_probe, and RawHTTP desync_probe / waf_differential) because switching to
 // them is itself an angle pivot. An exempted call leaves the warning queued.
 func warningAppliesToTool(msg, name string, input []byte) bool {
-	if inner, _, ok := intercept.UnwrapExtraTool(name, input); ok && intercept.DeferrableBuiltin(inner) {
-		name = inner
+	if inner, innerInput, ok := intercept.UnwrapExtraTool(name, input); ok && intercept.DeferrableBuiltin(inner) {
+		name, input = inner, innerInput
 	}
 	if isWritebackTool(name) {
 		return false
