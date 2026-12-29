@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -1234,9 +1235,17 @@ func TestVerifyGraphQLAsksBeforeAPost(t *testing.T) {
 		{"POST", "api/orders", "", true, false},
 		{"POST", "api", `{"query":"# all\n query A { me { id } }"}`, false, false},
 		{"POST", "api", `{"query":" { me { id } }"}`, false, false},
+		{"POST", "graphql", `{"query":"{ me { id } }"}`, false, false},
 		{"POST", "v1/GraphQL/", "", false, false},
 		{"POST", "gql", "", false, false},
 		{"GET", "api/list", "", false, false},
+		{"POST", "graphql/delete", `{"query":"{ me { id } }"}`, false, true},
+		{"POST", "graphql/delete", "", false, true},
+		{"POST", "graphql/remove", `{"query":"{ me { id } }"}`, false, true},
+		{"GET", "graphql/delete", "", false, true},
+		{"POST", "graphql?action=delete", `{"query":"{ me { id } }"}`, false, true},
+		{"POST", "graphql/delete", `{"query":"{ me { id } }"}`, true, false},
+		{"POST", "graphql?action=delete", `{"query":"{ me { id } }"}`, true, false},
 	} {
 		in := map[string]any{"request": map[string]any{"method": c.method, "url": plain + c.url, "body": c.body}, "checks": []string{"suggestions"}}
 		if c.consent {
@@ -1273,6 +1282,84 @@ func TestVerifyGraphQLKeepsTheQuery(t *testing.T) {
 		for i, w := range map[int]string{0: want[0], 3: want[1]} {
 			if got := strings.TrimPrefix(sent[i].URL, s.url); got != w {
 				t.Errorf("%s: request %d went to %s, want %s", method, i, got, w)
+			}
+		}
+	}
+	// Percent-encoded, case-variant, semicolon-delimited, or malformed GraphQL
+	// parameter names are stripped before any probe is sent so a mutation cannot
+	// survive alongside the safe read query.
+	for name, tc := range map[string]struct {
+		method, rawQuery, want string
+	}{
+		"encoded query": {
+			method:   "GET",
+			rawQuery: "?%71uery=mutation%7BdeleteAll%7D&keep=1",
+			want:     "?keep=1&query=%7B__typename%7D",
+		},
+		"encoded mixed params": {
+			method:   "GET",
+			rawQuery: "?%51uery=mutation%7BdeleteAll%7D&%76ariables=%7B%22a%22%3A1%7D&%6fperationName=Del&%65xtensions=%7B%7D&keep=1",
+			want:     "?keep=1&query=%7B__typename%7D",
+		},
+		"malformed percent param": {
+			method:   "GET",
+			rawQuery: "?%7query=mutation%7BdeleteAll%7D&keep=1",
+			want:     "?keep=1&query=%7B__typename%7D",
+		},
+		"semicolon encoded query": {
+			method:   "GET",
+			rawQuery: "?keep=1;%71uery=mutation%7BdeleteAll%7D",
+			want:     "?keep=1&query=%7B__typename%7D",
+		},
+		"post encoded query": {
+			method:   "POST",
+			rawQuery: "?%71uery=mutation%7BdeleteAll%7D&%51uery=mutation%7Bdrop%7D&keep=1",
+			want:     "?keep=1",
+		},
+	} {
+		before := len(s.tr.exchanges)
+		in := map[string]any{
+			"request": map[string]any{
+				"method":  tc.method,
+				"url":     s.url + tc.rawQuery,
+				"headers": []wire.Header{session(aliceSession)},
+			},
+			"checks": []string{"suggestions"},
+		}
+		out, text := s.try(in)
+		if out.Endpoint.GraphQL != "yes" {
+			t.Fatalf("%s: %s", name, text)
+		}
+		sent := s.tr.exchanges[before:]
+		if len(sent) == 0 {
+			t.Fatalf("%s: expected requests to be sent", name)
+		}
+		if got := strings.TrimPrefix(sent[0].URL, s.url); got != tc.want {
+			t.Errorf("%s: first request went to %s, want %s", name, got, tc.want)
+		}
+		for i, e := range sent {
+			lower := strings.ToLower(e.URL)
+			for _, forbidden := range []string{"%71uery", "%51uery", "%76ariables", "%6fperationname", "%65xtensions", "%7query", "mutation%7b", "mutation{", "deleteall"} {
+				if strings.Contains(lower, forbidden) {
+					t.Errorf("%s: request %d leaked %q in URL %s", name, i, forbidden, e.URL)
+				}
+			}
+			parsed, err := url.Parse(e.URL)
+			if err != nil {
+				t.Fatalf("%s: parse %q: %v", name, e.URL, err)
+			}
+			q := parsed.Query()
+			if !slices.Equal(q["keep"], []string{"1"}) {
+				t.Errorf("%s: request %d query keep=%v in URL %s", name, i, q["keep"], e.URL)
+			}
+			if tc.method == "POST" {
+				if parsed.RawQuery != "keep=1" {
+					t.Errorf("%s: POST request %d raw query=%q, want keep=1", name, i, parsed.RawQuery)
+				}
+			} else {
+				if len(q["query"]) != 1 || len(q) != 2 {
+					t.Errorf("%s: GET request %d unexpected query params %v in URL %s", name, i, q, e.URL)
+				}
 			}
 		}
 	}
@@ -1380,8 +1467,86 @@ func TestVerifyGraphQLHidesTheSession(t *testing.T) {
 			t.Errorf("%q is not a secret of %q", want, got)
 		}
 	}
-	if slices.Contains(got, "Bearer") || slices.Contains(got, "a=1") {
+	if slices.Contains(got, "Bearer") || slices.Contains(got, "a=1") || slices.Contains(got, "1") {
 		t.Errorf("secrets %q", got)
+	}
+	// Short known credentials (<6 bytes) must still be retained and never leak into said,
+	// while ordinary error messages without credentials remain intact.
+	for name, tc := range map[string]struct {
+		header   wire.Header
+		secret   string
+		echoed   string
+		wantSaid string
+	}{
+		"bearer 5 bytes": {
+			header:   wire.Header{Name: "Authorization", Value: "Bearer abcde"},
+			secret:   "abcde",
+			echoed:   "Rejected value (abcde)",
+			wantSaid: "Rejected value (<redacted>)",
+		},
+		"bearer 4 bytes": {
+			header:   wire.Header{Name: "Authorization", Value: "Bearer abcd"},
+			secret:   "abcd",
+			echoed:   "Rejected value (abcd)",
+			wantSaid: "Rejected value (<redacted>)",
+		},
+		"bearer 3 bytes": {
+			header:   wire.Header{Name: "Authorization", Value: "Bearer abc"},
+			secret:   "abc",
+			echoed:   "Rejected value (abc)",
+			wantSaid: "<redacted>",
+		},
+		"bearer 3 bytes full header": {
+			header:   wire.Header{Name: "Authorization", Value: "Bearer abc"},
+			secret:   "abc",
+			echoed:   "Rejected header (Bearer abc)",
+			wantSaid: "Rejected header (<redacted>)",
+		},
+		"api key 5 bytes": {
+			header:   wire.Header{Name: "X-API-Key", Value: "k1234"},
+			secret:   "k1234",
+			echoed:   "Rejected value (k1234)",
+			wantSaid: "Rejected value (<redacted>)",
+		},
+		"session cookie 5 bytes": {
+			header:   wire.Header{Name: "Cookie", Value: "a=1; sid=s1234"},
+			secret:   "s1234",
+			echoed:   "Rejected value (s1234)",
+			wantSaid: "Rejected value (<redacted>)",
+		},
+		"session cookie 3 bytes": {
+			header:   wire.Header{Name: "Cookie", Value: "a=1; sid=xyz"},
+			secret:   "xyz",
+			echoed:   "Rejected value (xyz)",
+			wantSaid: "<redacted>",
+		},
+		"basic 3 byte password": {
+			header:   wire.Header{Name: "Authorization", Value: "Basic YTpiY2Q="}, // a:bcd
+			secret:   "bcd",
+			echoed:   "Rejected value (bcd)",
+			wantSaid: "<redacted>",
+		},
+	} {
+		s.c.suggest = func(string, []string) string { return tc.echoed }
+		req := map[string]any{
+			"request": map[string]any{
+				"url":     s.url,
+				"headers": []wire.Header{tc.header},
+				"body":    graphqlBody("{me{name}}", nil),
+			},
+			"checks": []string{"suggestions"},
+		}
+		out, text := s.try(req)
+		if out.Suggestions == nil || out.Suggestions.Said != tc.wantSaid || strings.Contains(text, tc.secret) {
+			t.Errorf("%s echoed: said=%q want=%q full=%s", name, out.Suggestions.Said, tc.wantSaid, text)
+		}
+		// Ordinary error message without the credential stays intact.
+		const ordinary = `Cannot query field "mex" on type "Query".`
+		s.c.suggest = func(string, []string) string { return ordinary }
+		out, text = s.try(req)
+		if out.Suggestions == nil || out.Suggestions.Said != ordinary {
+			t.Errorf("%s ordinary: said=%q want=%q full=%s", name, out.Suggestions.Said, ordinary, text)
+		}
 	}
 }
 

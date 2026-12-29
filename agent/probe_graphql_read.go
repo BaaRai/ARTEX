@@ -429,6 +429,8 @@ func graphqlSuggested(text string) []string {
 	return out
 }
 
+const graphqlMinDirectSecret = 4
+
 // graphqlRedact makes a text of the target fit to show: one line, no session
 // secret or mail address, at most 4 KiB.
 func graphqlRedact(text string, secrets []string) string {
@@ -438,45 +440,197 @@ func graphqlRedact(text string, secrets []string) string {
 		}
 		return r
 	}, graphqlHide(text, secrets))
-	text = jwtMailRe.ReplaceAllString(clipRunes(strings.Join(strings.Fields(text), " "), 4096), "<mail>")
+	text = graphqlHide(strings.Join(strings.Fields(text), " "), secrets)
+	text = jwtMailRe.ReplaceAllString(clipRunes(text, 4096), "<mail>")
 	return sourceintel.RedactSecrets(text)
 }
 
 func graphqlHide(text string, secrets []string) string {
 	for _, s := range secrets {
-		text = traffic.RedactProbeSecret(text, s, redactedProbeValue)
+		if len(s) < graphqlMinDirectSecret {
+			continue
+		}
+		parts := strings.Split(text, redactedProbeValue)
+		for i, part := range parts {
+			if part != "" {
+				parts[i] = traffic.RedactProbeSecret(part, s, redactedProbeValue)
+			}
+		}
+		text = strings.Join(parts, redactedProbeValue)
+	}
+	for _, s := range secrets {
+		if s == "" || len(s) >= graphqlMinDirectSecret {
+			continue
+		}
+		for _, part := range strings.Split(text, redactedProbeValue) {
+			if part != "" && traffic.RedactProbeSecret(part, s, redactedProbeValue) != part {
+				return redactedProbeValue
+			}
+		}
 	}
 	return text
 }
 
-// graphqlSessionSecrets returns what must not be shown of credential headers: each
-// value, and the parts of it that are long enough to be a secret, with the name and
-// the password of Basic.
+var (
+	graphqlAuthSchemes       = map[string]bool{"bearer": true, "basic": true, "digest": true, "negotiate": true, "token": true, "apikey": true, "api-key": true, "jwt": true, "oauth": true, "hoba": true, "mutual": true, "scram-sha-1": true, "scram-sha-256": true, "vapid": true, "aws4-hmac-sha256": true}
+	graphqlSecretHeaderRe    = regexp.MustCompile(`(?i)auth|token|sess|sid|key|secret|credential|jwt|csrf|xsrf|signature|passw|bearer|api`)
+	graphqlSecretCookieRe    = regexp.MustCompile(`(?i)sess|sid|auth|jwt|login|sso|remember|access|refresh|id[_-]?token|api|passw|secret|bearer|credential|csrf|xsrf|signature|(?:^|[_.-])pwd(?:$|[_.-])|^_?token$`)
+	graphqlAuthSecretParamRe = regexp.MustCompile(`(?i)^(?:response|nonce|cnonce|opaque|signature|oauth_token|oauth_signature|token|secret|key|credential|password)$`)
+)
+
+func unquoteGraphQLSecret(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+		return s[1 : len(s)-1]
+	}
+	return s
+}
+
+// graphqlSessionSecrets returns what must not be shown of credential headers:
+// known credential values of any non-empty length (Bearer/Basic/API-key tokens
+// and session/credential cookie values), plus generic header fragments of at
+// least six bytes.
 func graphqlSessionSecrets(credentials []traffic.HARHeader) []string {
 	var out []string
-	add := func(s string) {
-		if s = strings.Trim(s, `"`); len(s) >= 6 && !slices.Contains([]string{"bearer", "digest", "negotiate"}, strings.ToLower(s)) {
-			out = append(out, s)
-			if plain, err := url.QueryUnescape(s); err == nil && plain != s && len(plain) >= 6 {
-				out = append(out, plain)
-			}
+	seen := map[string]bool{}
+	push := func(s string) {
+		if s == "" || seen[s] {
+			return
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	add := func(s string, minLen int, skipSchemes bool) {
+		s = unquoteGraphQLSecret(s)
+		if len(s) < minLen || skipSchemes && graphqlAuthSchemes[strings.ToLower(s)] {
+			return
+		}
+		push(s)
+		if plain, err := url.QueryUnescape(s); err == nil && plain != s && len(plain) >= minLen {
+			push(plain)
+		}
+		if plain, err := url.PathUnescape(s); err == nil && plain != s && len(plain) >= minLen {
+			push(plain)
 		}
 	}
-	for _, h := range credentials {
-		add(strings.TrimSpace(h.Value))
-		for _, f := range strings.FieldsFunc(h.Value, func(r rune) bool { return strings.ContainsRune(" ;,", r) }) {
-			add(f)
-			if _, v, ok := strings.Cut(f, "="); ok {
-				add(v)
-			}
-			if b, err := base64.StdEncoding.DecodeString(f); err == nil && utf8.Valid(b) {
+	addKnown := func(s string) { add(s, 1, false) }
+	addGeneric := func(s string) { add(s, 6, true) }
+	addBasic := func(tok string) {
+		tok = unquoteGraphQLSecret(tok)
+		for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding} {
+			if b, err := enc.DecodeString(tok); err == nil && utf8.Valid(b) {
 				if _, password, ok := strings.Cut(string(b), ":"); ok {
-					add(string(b))
-					add(password)
+					addKnown(string(b))
+					addKnown(password)
+					return
 				}
 			}
 		}
 	}
+	splitScheme := func(v string) (scheme, rest string, ok bool) {
+		i := strings.IndexFunc(v, unicode.IsSpace)
+		if i < 0 {
+			return "", "", false
+		}
+		return v[:i], strings.TrimSpace(v[i+1:]), true
+	}
+	addGenericFragments := func(v string, checkAuthParams bool) {
+		for _, f := range strings.FieldsFunc(v, func(r rune) bool { return strings.ContainsRune(" ;,", r) }) {
+			addGeneric(f)
+			if k, val, ok := strings.Cut(f, "="); ok {
+				if checkAuthParams && graphqlAuthSecretParamRe.MatchString(strings.TrimSpace(k)) {
+					addKnown(val)
+				} else {
+					addGeneric(val)
+				}
+			}
+			addBasic(f)
+		}
+	}
+	for _, h := range credentials {
+		name := strings.ToLower(strings.TrimSpace(h.Name))
+		val := strings.TrimSpace(h.Value)
+		if val == "" {
+			continue
+		}
+		switch {
+		case name == "cookie":
+			addGeneric(val)
+			for _, part := range strings.Split(val, ";") {
+				part = strings.TrimSpace(part)
+				if part == "" {
+					continue
+				}
+				if k, v, ok := strings.Cut(part, "="); ok {
+					k, v = strings.TrimSpace(k), strings.TrimSpace(v)
+					unquoted := unquoteGraphQLSecret(v)
+					kClean := strings.TrimPrefix(strings.TrimPrefix(strings.ToLower(k), "__host-"), "__secure-")
+					if graphqlSecretCookieRe.MatchString(kClean) && unquoted != "" {
+						addKnown(unquoted)
+						if v != unquoted {
+							addKnown(v)
+						}
+						addKnown(part)
+					} else {
+						addGeneric(part)
+						addGeneric(v)
+					}
+					addBasic(unquoted)
+					addGenericFragments(v, false)
+				} else {
+					addGeneric(part)
+					addBasic(part)
+				}
+			}
+		case name == "authorization" || name == "proxy-authorization":
+			addGeneric(val)
+			scheme, rest, hasSpace := splitScheme(val)
+			switch {
+			case !hasSpace:
+				if !graphqlAuthSchemes[strings.ToLower(val)] {
+					addKnown(val)
+				}
+				addBasic(val)
+			case graphqlAuthSchemes[strings.ToLower(scheme)]:
+				if strings.EqualFold(scheme, "basic") {
+					addKnown(rest)
+					addBasic(rest)
+				} else if !strings.ContainsAny(rest, " ;,") {
+					addKnown(rest)
+					addBasic(rest)
+				} else {
+					addGeneric(rest)
+					addGenericFragments(rest, true)
+				}
+			default:
+				addKnown(val)
+				if !strings.ContainsAny(rest, " ;,") {
+					addKnown(rest)
+					addBasic(rest)
+				} else {
+					addGenericFragments(val, true)
+				}
+			}
+		case graphqlSecretHeaderRe.MatchString(name):
+			scheme, rest, hasSpace := splitScheme(val)
+			if hasSpace && graphqlAuthSchemes[strings.ToLower(scheme)] {
+				addGeneric(val)
+				if !strings.ContainsAny(rest, " ;,") {
+					addKnown(rest)
+				} else {
+					addGeneric(rest)
+				}
+				addBasic(rest)
+			} else {
+				addKnown(val)
+			}
+			addGenericFragments(val, true)
+		default:
+			addGeneric(val)
+			addGenericFragments(val, false)
+		}
+	}
+	slices.SortStableFunc(out, func(a, b string) int { return len(b) - len(a) })
 	return out
 }
 

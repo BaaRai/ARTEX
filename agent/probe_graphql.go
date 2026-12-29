@@ -145,7 +145,7 @@ func (t *ToolSet) verifyGraphQLTool() actool.CoreTool {
 	props := schema["properties"].(map[string]any)
 	delete(props, "param")
 	delete(props, "in")
-	props["allow_mutations"] = map[string]any{"type": "boolean", "description": "only needed for a URL without graphql in its path and a request without a GraphQL document"}
+	props["allow_mutations"] = map[string]any{"type": "boolean", "description": "needed for routes that look changing, or when neither the path nor the document shows GraphQL"}
 	props["request"].(map[string]any)["properties"].(map[string]any)["method"] = map[string]any{"type": "string", "description": "default POST"}
 	schema["required"] = []any{}
 	return probeTool(verifyGraphQLTool,
@@ -183,6 +183,62 @@ type graphqlRefusal struct {
 // Parameters of a GraphQL request over GET.
 var graphqlURLParams = []string{"query", "variables", "operationName", "extensions"}
 
+func isGraphQLURLParam(rawName string) bool {
+	isParam := func(s string) bool {
+		s = strings.TrimSpace(s)
+		return slices.ContainsFunc(graphqlURLParams, func(p string) bool { return strings.EqualFold(p, s) })
+	}
+	if isParam(rawName) {
+		return true
+	}
+	decoded, err := url.QueryUnescape(rawName)
+	if err != nil {
+		return true // fail closed on malformed percent-encoding in parameter names
+	}
+	if isParam(decoded) {
+		return true
+	}
+	if strings.ContainsAny(decoded, "%+") {
+		if again, err := url.QueryUnescape(decoded); err == nil && isParam(again) {
+			return true
+		}
+	}
+	return false
+}
+
+func stripGraphQLURLParams(rawQuery string) string {
+	if rawQuery == "" {
+		return ""
+	}
+	var kept []string
+	for _, pair := range strings.Split(rawQuery, "&") {
+		if pair == "" {
+			continue
+		}
+		if strings.ContainsRune(pair, ';') {
+			var sub []string
+			for _, part := range strings.Split(pair, ";") {
+				if part == "" {
+					continue
+				}
+				name, _, _ := strings.Cut(part, "=")
+				if !isGraphQLURLParam(name) {
+					sub = append(sub, part)
+				}
+			}
+			if len(sub) > 0 {
+				kept = append(kept, strings.Join(sub, ";"))
+			}
+			continue
+		}
+		name, _, _ := strings.Cut(pair, "=")
+		if !isGraphQLURLParam(name) {
+			kept = append(kept, pair)
+		}
+	}
+	return strings.Join(kept, "&")
+}
+
 func runVerifyGraphQL(ctx context.Context, in verifyGraphQLInput) (any, error) {
 	for _, c := range in.Checks {
 		if !slices.Contains(graphqlChecks, c) {
@@ -199,8 +255,9 @@ func runVerifyGraphQL(ctx context.Context, in verifyGraphQLInput) (any, error) {
 	if in.Request != nil && strings.TrimSpace(in.Request.Method) == "" {
 		in.Request.Method = http.MethodPost
 	}
-	// A query over POST changes nothing, so no consent is asked for once the
-	// request is known to go to GraphQL. The host baseline and the lease stay.
+	// A query over POST changes nothing on a non-mutating route, so no consent is
+	// asked for once the request is known to go to GraphQL. Changing routes still
+	// require allow_mutations, and the host baseline and lease stay.
 	consent := in.AllowMutations
 	in.AllowMutations = true
 	p, err := newProber(ctx, verifyGraphQLTool, in.probeRequest)
@@ -216,15 +273,20 @@ func runVerifyGraphQL(ctx context.Context, in verifyGraphQLInput) (any, error) {
 	}
 	g := &graphqlProbe{prober: p, request: readGraphQLRequest(p.x), out: &graphqlOutput{}}
 	g.get = p.x.Method == http.MethodGet && (in.Request != nil || g.request.Query != "" && p.x.Answer.Status >= 200 && p.x.Answer.Status < 300)
-	if !consent && (p.mutation || !g.get) && !graphqlPathRe.MatchString(u.Path) && !graphqlDocumentRe.MatchString(g.request.Query) {
-		return nil, errors.New("nothing shows that this URL is a GraphQL endpoint, and a request there may change the target: set allow_mutations if sending {__typename} to it is acceptable")
-	}
-	u.RawQuery = strings.Join(slices.DeleteFunc(strings.Split(u.RawQuery, "&"), func(pair string) bool {
-		name, _, _ := strings.Cut(pair, "=")
-		return slices.Contains(graphqlURLParams, name)
-	}), "&")
+	u.RawQuery = stripGraphQLURLParams(u.RawQuery)
 	u.ForceQuery, u.Fragment = false, ""
 	g.endpoint = u.String()
+	routeCheck := p.x
+	routeCheck.Method, routeCheck.URL = http.MethodGet, g.endpoint
+	_, routeMutates := traffic.AccessReplayRefusal(routeCheck, nil)
+	if !consent {
+		if routeMutates {
+			return nil, errors.New("this route may change the target: set allow_mutations if repeating requests to it is acceptable")
+		}
+		if (p.mutation || !g.get) && !graphqlPathRe.MatchString(u.Path) && !graphqlDocumentRe.MatchString(g.request.Query) {
+			return nil, errors.New("nothing shows that this URL is a GraphQL endpoint, and a request there may change the target: set allow_mutations if sending {__typename} to it is acceptable")
+		}
+	}
 	g.owner.label, g.anon.label = "session", "anon"
 	if g.owner.credentials, g.carried = traffic.SplitAccessHeaders(p.x.Headers); len(g.owner.credentials) == 0 {
 		g.owner.label = g.anon.label

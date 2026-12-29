@@ -120,7 +120,8 @@ GraphQL answers, `checks` decides what follows; by default everything that
 applies. Only queries are sent. A recorded mutation or subscription, a batch, or
 a persisted query without its text is left out, with the reason. A `POST` needs
 the baseline and the lease of the host, but no `allow_mutations` when the path or
-the recorded document shows that the URL is a GraphQL endpoint. Other parameters
+the recorded document shows that the URL is a GraphQL endpoint and the route
+itself does not look changing. Other parameters
 in the URL are kept.
 
 | Check | Verdicts |
@@ -185,7 +186,8 @@ key is tried in one PEM form.
   a bot check or two transport failures in a row end the call.
 - The target gate, the egress policy and the per-host lease apply to every
   request, and every request that gets a response is recorded.
-- `POST`, `PUT`, `PATCH`, `DELETE` and `GET` routes that change something need
-  `allow_mutations`, since every probe repeats them. A query to an endpoint that is
-  known to be GraphQL does not.
+- `POST`, `PUT`, `PATCH`, `DELETE` and routes whose path or query looks changing
+  need `allow_mutations`, since every probe repeats them. A `POST` query to an
+  endpoint that is known to be GraphQL does not, unless the route itself looks
+  changing.
 - Logout routes, method overrides and another `Host` are refused: use `RawHTTP`.
