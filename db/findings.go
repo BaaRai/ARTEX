@@ -1012,26 +1012,6 @@ func (d *DB) DeleteFindingsByTask(taskID int64) (int64, error) {
 var ErrFindingParentNotFound = errors.New("parent finding not found")
 
 var ErrFindingParentSelf = errors.New("finding cannot be its own parent")
-
-// SetFindingParent sets or clears a finding's parent. parentID nil clears.
-// Returns rows affected (0 = finding not found).
-func (d *DB) SetFindingParent(id int64, parentID *int64) (int64, error) {
-	if parentID != nil {
-		var ok bool
-		if err := d.QueryRow(`SELECT EXISTS(SELECT 1 FROM findings WHERE id=$1)`, *parentID).Scan(&ok); err != nil {
-			return 0, err
-		}
-		if !ok {
-			return 0, ErrFindingParentNotFound
-		}
-	}
-	res, err := d.Exec(`UPDATE findings SET parent_finding_id=$1 WHERE id=$2`, parentID, id)
-	if err != nil {
-		return 0, err
-	}
-	return res.RowsAffected()
-}
-
 // SetFindingStatus updates one finding's triage state and mirrors it onto the
 // originating exploration node's payload under "status" (same path as
 // setFindingColTx). Agents read that node; the findings row alone is not enough.
