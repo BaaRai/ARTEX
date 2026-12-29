@@ -4,7 +4,7 @@ import * as React from "react";
 
 import Link from "next/link";
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowUpIcon,
   BrainIcon,
@@ -620,7 +620,7 @@ export function SessionsTab({
     onError: (e) => toast.error(t("Failed to create session: {error}", { error: e.message })),
     onSettled: () => dispatch({ type: "mainChanged", patch: { confirmNew: false } }),
   });
-  const creatingMain = createMainRequest.isPending;
+  const creatingMain = useIsMutating({ mutationKey: ["createMainSession", taskId] }) > 0;
 
   function createMainSession() {
     if (creatingMain) return;
