@@ -2194,9 +2194,46 @@ func isIdentityEncoding(ce string) bool {
 	return true
 }
 
+// trimTruncatedUTF8 drops an incomplete trailing multibyte UTF-8 rune split by
+// a byte cap while leaving NUL-containing buffers and genuinely invalid UTF-8
+// (binary payloads, stray 0xFF/0x80 bytes, or invalid bytes earlier in b)
+// untouched.
 func trimTruncatedUTF8(b []byte) []byte {
-	for i := 0; i < utf8.UTFMax-1 && len(b) > 0 && !utf8.Valid(b); i++ {
-		b = b[:len(b)-1]
+	if len(b) == 0 || bytes.IndexByte(b, 0) >= 0 || utf8.Valid(b) {
+		return b
+	}
+	cut := len(b) - 1
+	for cut > 0 && len(b)-cut < utf8.UTFMax && (b[cut]&0xC0) == 0x80 {
+		cut--
+	}
+	tail := b[cut:]
+	if len(tail) >= utf8.UTFMax || !utf8.RuneStart(tail[0]) || utf8.FullRune(tail) {
+		return b
+	}
+	b0 := tail[0]
+	var expectedLen int
+	switch {
+	case b0 >= 0xC2 && b0 <= 0xDF:
+		expectedLen = 2
+	case b0 >= 0xE0 && b0 <= 0xEF:
+		expectedLen = 3
+	case b0 >= 0xF0 && b0 <= 0xF4:
+		expectedLen = 4
+	default:
+		return b
+	}
+	if len(tail) >= expectedLen {
+		return b
+	}
+	if len(tail) >= 2 {
+		b1 := tail[1]
+		if (b0 == 0xE0 && b1 < 0xA0) || (b0 == 0xED && b1 >= 0xA0) ||
+			(b0 == 0xF0 && b1 < 0x90) || (b0 == 0xF4 && b1 >= 0x90) {
+			return b
+		}
+	}
+	if cut > 0 && utf8.Valid(b[:cut]) {
+		return b[:cut]
 	}
 	return b
 }
@@ -2506,57 +2543,62 @@ func sanitizeRequestBodyBytes(raw []byte, rawContentType, contentType string, st
 		return sanitizedBodyResult{text: body, encoding: "text"}
 	}
 
-	// JSON request body: preserve duplicate keys / NDJSON if secret-free,
-	// parameterize string, numeric, and boolean secrets, and fail closed on any
-	// uninspectable/malformed JSON so escaped sensitive keys can never bypass sanitization.
-	// Only apply JSON shape heuristics for empty or generic media types so declared
-	// non-JSON types (such as application/graphql) stay replayable as text.
+	// JSON request body: always inspect JSON-shaped bodies regardless of declared
+	// Content-Type so mislabelled JSON payloads (e.g. application/javascript with
+	// \uXXXX-escaped keys) still go through JSON sanitization. If structural
+	// inspection fails, fail closed for declared JSON, empty/generic media types,
+	// or bodies carrying sensitive tokens / \u escapes; only explicitly non-JSON
+	// types without \u escapes (such as application/graphql queries) fall through
+	// to text sanitization.
 	isDeclaredJSON := strings.Contains(contentType, "json")
 	isGenericCT := contentType == "" || contentType == "text/plain" || contentType == "application/octet-stream"
-	if isDeclaredJSON || (isGenericCT && looksLikeJSONBody(trimmed)) {
+	if isDeclaredJSON || looksLikeJSONBody(trimmed) {
 		hasDupOrTrailing, hasSensitiveToken, validJSON := inspectJSONStructure(body)
 		if !validJSON {
-			return sanitizedBodyResult{withheldReason: "json_parse_failed"}
-		}
-		var parsed any
-		dec := json.NewDecoder(strings.NewReader(body))
-		dec.UseNumber()
-		if err := dec.Decode(&parsed); err != nil {
-			return sanitizedBodyResult{withheldReason: "json_parse_failed"}
-		}
-		// If duplicate keys or trailing JSON values exist alongside any
-		// sensitive key (even across shadowed/escaped duplicates) or secret,
-		// fail closed rather than silently rewriting the payload.
-		if hasDupOrTrailing {
-			if hasSensitiveToken || jsonContainsSensitiveData(body, parsed) || hasResidualSecret(body) {
-				return sanitizedBodyResult{withheldReason: "duplicate_or_multi_value_json"}
+			if isDeclaredJSON || isGenericCT || hasSensitiveToken || strings.Contains(body, `\u`) {
+				return sanitizedBodyResult{withheldReason: "json_parse_failed"}
+			}
+		} else {
+			var parsed any
+			dec := json.NewDecoder(strings.NewReader(body))
+			dec.UseNumber()
+			if err := dec.Decode(&parsed); err != nil {
+				return sanitizedBodyResult{withheldReason: "json_parse_failed"}
+			}
+			// If duplicate keys or trailing JSON values exist alongside any
+			// sensitive key (even across shadowed/escaped duplicates) or secret,
+			// fail closed rather than silently rewriting the payload.
+			if hasDupOrTrailing {
+				if hasSensitiveToken || jsonContainsSensitiveData(body, parsed) || hasResidualSecret(body) {
+					return sanitizedBodyResult{withheldReason: "duplicate_or_multi_value_json"}
+				}
+				return sanitizedBodyResult{text: body, encoding: "json"}
+			}
+			sentinelPrefix := uniqueJSONSentinelPrefix(body, parsed)
+			changed := false
+			var rawPlaceholders []string
+			sanitized := sanitizeJSONValue(parsed, "", stepIdx, params, sentinelPrefix, &changed, &rawPlaceholders)
+			if changed {
+				var buf bytes.Buffer
+				enc := json.NewEncoder(&buf)
+				enc.SetEscapeHTML(false)
+				if err := enc.Encode(sanitized); err != nil {
+					return sanitizedBodyResult{withheldReason: "unparameterizable_secret"}
+				}
+				encoded := strings.TrimRight(buf.String(), "\n")
+				for _, name := range rawPlaceholders {
+					encoded = strings.ReplaceAll(encoded, `"`+sentinelPrefix+name+`__"`, "{{"+name+"}}")
+				}
+				if hasResidualSecret(encoded) {
+					return sanitizedBodyResult{withheldReason: "unparameterizable_secret"}
+				}
+				return sanitizedBodyResult{text: encoded, encoding: "json", paramHit: true}
+			}
+			if hasResidualSecret(body) {
+				return sanitizedBodyResult{withheldReason: "unparameterizable_secret"}
 			}
 			return sanitizedBodyResult{text: body, encoding: "json"}
 		}
-		sentinelPrefix := uniqueJSONSentinelPrefix(body, parsed)
-		changed := false
-		var rawPlaceholders []string
-		sanitized := sanitizeJSONValue(parsed, "", stepIdx, params, sentinelPrefix, &changed, &rawPlaceholders)
-		if changed {
-			var buf bytes.Buffer
-			enc := json.NewEncoder(&buf)
-			enc.SetEscapeHTML(false)
-			if err := enc.Encode(sanitized); err != nil {
-				return sanitizedBodyResult{withheldReason: "unparameterizable_secret"}
-			}
-			encoded := strings.TrimRight(buf.String(), "\n")
-			for _, name := range rawPlaceholders {
-				encoded = strings.ReplaceAll(encoded, `"`+sentinelPrefix+name+`__"`, "{{"+name+"}}")
-			}
-			if hasResidualSecret(encoded) {
-				return sanitizedBodyResult{withheldReason: "unparameterizable_secret"}
-			}
-			return sanitizedBodyResult{text: encoded, encoding: "json", paramHit: true}
-		}
-		if hasResidualSecret(body) {
-			return sanitizedBodyResult{withheldReason: "unparameterizable_secret"}
-		}
-		return sanitizedBodyResult{text: body, encoding: "json"}
 	}
 
 	// Form-urlencoded request body: parameterize sensitive keys preserving order.
@@ -3135,8 +3177,11 @@ func looksLikeJSONBody(trimmed string) bool {
 		}
 		return strings.Contains(trimmed, `"`) && strings.Contains(trimmed, ":")
 	}
-	if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
-		return strings.Contains(trimmed, `"`) || strings.Contains(trimmed, "{") || strings.Contains(trimmed, `\u`)
+	if strings.HasPrefix(trimmed, "[") {
+		if strings.HasSuffix(trimmed, "]") {
+			return strings.Contains(trimmed, `"`) || strings.Contains(trimmed, "{") || strings.Contains(trimmed, `\u`)
+		}
+		return (strings.Contains(trimmed, `"`) && strings.Contains(trimmed, ":")) || strings.Contains(trimmed, `\u`)
 	}
 	return false
 }

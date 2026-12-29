@@ -24,6 +24,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
 )
@@ -1855,9 +1856,164 @@ func TestR4Major47AndMinors45_46(t *testing.T) {
 		t.Fatalf("#46 GraphQL request body was incorrectly withheld or modified: %+v", bun46.Steps[0])
 	}
 
-	// #45: Watchdog callback in repro.py binds per-step sock & flag via default args.
+	// #45 & #49: Watchdog callback in repro.py binds per-step sock & flag via
+	// default args and uses only those bound parameters inside its body.
 	py := RenderReproPython(bun46)
-	if !strings.Contains(py, "def _abort_on_deadline(sock=active_sock, flag=step_timed_out):") {
+	const watchdogDef = "def _abort_on_deadline(sock=active_sock, flag=step_timed_out):"
+	const watchdogNext = "watchdog = threading.Timer("
+	startIdx := strings.Index(py, watchdogDef)
+	if startIdx < 0 {
 		t.Fatal("#45 repro.py watchdog callback must bind per-step sock and flag defaults")
+	}
+	afterDef := py[startIdx+len(watchdogDef):]
+	endIdx := strings.Index(afterDef, watchdogNext)
+	if endIdx < 0 {
+		t.Fatal("#49 missing watchdog Timer setup after _abort_on_deadline definition")
+	}
+	watchdogBody := afterDef[:endIdx]
+	if !strings.Contains(watchdogBody, "flag[0] = True") ||
+		!strings.Contains(watchdogBody, "sock.shutdown(socket.SHUT_RDWR)") ||
+		!strings.Contains(watchdogBody, "sock.close()") {
+		t.Fatalf("#49 _abort_on_deadline body must use bound flag and sock parameters; got:\n%s", watchdogBody)
+	}
+	if strings.Contains(watchdogBody, "step_timed_out") || strings.Contains(watchdogBody, "active_sock") {
+		t.Fatalf("#49 _abort_on_deadline body must not reference outer loop variables step_timed_out or active_sock; got:\n%s", watchdogBody)
+	}
+}
+
+func TestR5Major50AndMinor1(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	store := New(nil, nil, dir)
+
+	// #50a: Non-JSON Content-Type (application/javascript) with JSON-shaped body
+	// and \uXXXX-escaped sensitive key must be sanitized through the JSON path.
+	escapedJSBody := []byte(`{"pass\u0077ord":"review-only-password","action":"login"}`)
+	bJS := makePoCBinding(t, dir, 750, 1, "proof", "POST", "https://r5.example.test/js-login",
+		"POST /js-login HTTP/1.1\r\nHost: r5.example.test\r\nContent-Type: application/javascript\r\n\r\n",
+		"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n",
+		200, "application/json", escapedJSBody, []byte(`{"status":"authenticated_marker"}`))
+	bunJS, err := BuildPoCBundle(&db.DBFinding{ID: 750, Name: "R5 #50a", Severity: "high", TrafficBindings: []db.FindingTrafficBinding{bJS}}, store, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawJS, _ := MarshalPoCBundleJSON(bunJS)
+	pyJS := RenderReproPython(bunJS)
+	shJS := RenderReproShell(bunJS)
+	for label, doc := range map[string]string{"poc.json": string(rawJS), "repro.py": pyJS, "repro.sh": shJS} {
+		if strings.Contains(doc, "review-only-password") {
+			t.Fatalf("#50a leaked secret into %s", label)
+		}
+	}
+	if bunJS.Steps[0].NonReplayable || bunJS.Steps[0].BodyEncoding != "json" || !strings.Contains(bunJS.Steps[0].BodyText, "{{ARTEX_POC_PASSWORD_1}}") {
+		t.Fatalf("#50a expected parameterized JSON body for application/javascript payload; got step=%+v", bunJS.Steps[0])
+	}
+
+	// #50b: Non-JSON Content-Type (application/graphql) carrying a valid JSON body
+	// with an escaped sensitive key is also parameterized with zero leak.
+	bGQLJSON := makePoCBinding(t, dir, 751, 1, "proof", "POST", "https://r5.example.test/gql-json",
+		"POST /gql-json HTTP/1.1\r\nHost: r5.example.test\r\nContent-Type: application/graphql\r\n\r\n",
+		"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n",
+		200, "application/json", escapedJSBody, []byte(`{"status":"authenticated_marker"}`))
+	bunGQLJSON, err := BuildPoCBundle(&db.DBFinding{ID: 751, Name: "R5 #50b", Severity: "high", TrafficBindings: []db.FindingTrafficBinding{bGQLJSON}}, store, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawGQLJSON, _ := MarshalPoCBundleJSON(bunGQLJSON)
+	if strings.Contains(string(rawGQLJSON), "review-only-password") || !strings.Contains(bunGQLJSON.Steps[0].BodyText, "{{ARTEX_POC_PASSWORD_1}}") {
+		t.Fatalf("#50b expected parameterized JSON body for application/graphql JSON payload; got step=%+v", bunGQLJSON.Steps[0])
+	}
+
+	// #50c: Non-JSON Content-Type (application/javascript) with malformed JSON
+	// containing \u escapes must fail closed (json_parse_failed) with zero leak.
+	malformedJS := []byte(`{"broken": invalid, "pass\u0077ord":"review-only-password"}`)
+	bJSMal := makePoCBinding(t, dir, 752, 1, "proof", "POST", "https://r5.example.test/js-malformed",
+		"POST /js-malformed HTTP/1.1\r\nHost: r5.example.test\r\nContent-Type: application/javascript\r\n\r\n",
+		"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n",
+		200, "text/plain", malformedJS, []byte("ok marker"))
+	bunJSMal, err := BuildPoCBundle(&db.DBFinding{ID: 752, Name: "R5 #50c", Severity: "high", TrafficBindings: []db.FindingTrafficBinding{bJSMal}}, store, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawJSMal, _ := MarshalPoCBundleJSON(bunJSMal)
+	if !bunJSMal.Steps[0].NonReplayable || !slices.Contains(bunJSMal.Steps[0].NonReplayableReasons, "json_parse_failed") || strings.Contains(string(rawJSMal), "review-only-password") {
+		t.Fatalf("#50c expected malformed JSON-shaped application/javascript payload to fail closed; got step=%+v", bunJSMal.Steps[0])
+	}
+
+	// #50d: Declared application/graphql with a GraphQL query (non-JSON, no \u)
+	// continues to fall through cleanly and stay replayable as text.
+	gqlQuery := []byte(`{ user(id: "1") { id name } }`)
+	bGQL := makePoCBinding(t, dir, 753, 1, "proof", "POST", "https://r5.example.test/graphql",
+		"POST /graphql HTTP/1.1\r\nHost: r5.example.test\r\nContent-Type: application/graphql\r\n\r\n",
+		"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n",
+		200, "application/json", gqlQuery, []byte(`{"data":{"user":{"id":"1","name":"alice"}}}`))
+	bunGQL, err := BuildPoCBundle(&db.DBFinding{ID: 753, Name: "R5 #50d", Severity: "high", TrafficBindings: []db.FindingTrafficBinding{bGQL}}, store, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bunGQL.Steps[0].NonReplayable || bunGQL.Steps[0].BodyEncoding != "text" || bunGQL.Steps[0].BodyText != string(gqlQuery) {
+		t.Fatalf("#50d expected application/graphql query to remain replayable as text; got step=%+v", bunGQL.Steps[0])
+	}
+
+	// #1: trimTruncatedUTF8 trims only genuine split multibyte UTF-8 runes (2/3/4 bytes)
+	// and never strips invalid trailing binary bytes (e.g. 0xFF) or NUL buffers.
+	for _, tc := range []struct {
+		name      string
+		in        []byte
+		wantValid bool
+		wantLen   int
+	}{
+		{name: "split_2byte", in: []byte{'o', 'k', 0xC3}, wantValid: true, wantLen: 2},
+		{name: "split_3byte_1", in: []byte{'o', 'k', 0xE2}, wantValid: true, wantLen: 2},
+		{name: "split_3byte_2", in: []byte{'o', 'k', 0xE2, 0x82}, wantValid: true, wantLen: 2},
+		{name: "split_4byte_3", in: []byte{'o', 'k', 0xF0, 0x9F, 0x98}, wantValid: true, wantLen: 2},
+		{name: "invalid_0xff_tail", in: []byte{'o', 'k', 0xFF}, wantValid: false, wantLen: 3},
+		{name: "stray_continuation", in: []byte{'o', 'k', 0x80}, wantValid: false, wantLen: 3},
+		{name: "nul_with_split_rune", in: []byte{'o', 0x00, 0xE2}, wantValid: false, wantLen: 3},
+		{name: "invalid_mid_plus_split", in: []byte{0xFF, 'o', 'k', 0xE2}, wantValid: false, wantLen: 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := trimTruncatedUTF8(tc.in)
+			if len(got) != tc.wantLen {
+				t.Fatalf("len(trimTruncatedUTF8(%x)) = %d, want %d", tc.in, len(got), tc.wantLen)
+			}
+			if tc.wantValid && !utf8.Valid(got) {
+				t.Fatalf("expected valid UTF-8 after trim, got %x", got)
+			}
+			if !tc.wantValid && bytes.IndexByte(got, 0) < 0 && utf8.Valid(got) {
+				t.Fatalf("expected binary/invalid UTF-8 to remain invalid, got %x", got)
+			}
+		})
+	}
+
+	// #1b: Truncated response ending in invalid binary byte 0xFF remains classified as binary
+	// (no text markers extracted), whereas a split 4-byte UTF-8 rune retains its markers.
+	respPrefix := "SQL syntax error marker line here\n"
+	binTruncResp := append([]byte(respPrefix), bytes.Repeat([]byte("z"), PoCMaxBodyBytes-len(respPrefix)-1)...)
+	binTruncResp = append(binTruncResp, 0xFF, 'x') // byte PoCMaxBodyBytes-1 is 0xFF (not a UTF-8 prefix)
+	bBinResp := makePoCBinding(t, dir, 754, 1, "proof", "GET", "https://r5.example.test/bin-resp",
+		"GET /bin-resp HTTP/1.1\r\nHost: r5.example.test\r\n\r\n",
+		"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n\r\n",
+		200, "application/octet-stream", nil, binTruncResp)
+	bunBinResp, err := BuildPoCBundle(&db.DBFinding{ID: 754, Name: "R5 #1b-bin", Severity: "medium", TrafficBindings: []db.FindingTrafficBinding{bBinResp}}, store, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bunBinResp.Steps[0].Expected.BodyContains) != 0 {
+		t.Fatalf("#1b truncated binary response ending in 0xFF should remain binary with no text markers; got %v", bunBinResp.Steps[0].Expected.BodyContains)
+	}
+
+	utf8Split4Resp := append([]byte(respPrefix), bytes.Repeat([]byte("z"), PoCMaxBodyBytes-len(respPrefix)-3)...)
+	utf8Split4Resp = append(utf8Split4Resp, []byte("😀tail")...) // 4-byte rune split across 256 KiB cap
+	bUTF8Resp := makePoCBinding(t, dir, 755, 1, "proof", "GET", "https://r5.example.test/utf8-resp",
+		"GET /utf8-resp HTTP/1.1\r\nHost: r5.example.test\r\n\r\n",
+		"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n",
+		200, "text/plain", nil, utf8Split4Resp)
+	bunUTF8Resp, err := BuildPoCBundle(&db.DBFinding{ID: 755, Name: "R5 #1b-utf8", Severity: "high", TrafficBindings: []db.FindingTrafficBinding{bUTF8Resp}}, store, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(bunUTF8Resp.Steps[0].Expected.BodyContains, func(m string) bool { return strings.Contains(m, "SQL syntax") }) {
+		t.Fatalf("#1b truncated 4-byte UTF-8 response lost markers: %v", bunUTF8Resp.Steps[0].Expected.BodyContains)
 	}
 }
