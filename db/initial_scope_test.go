@@ -5,6 +5,7 @@ import (
 )
 
 func TestSeedInitialGoalOperatorScopeExactHostAndGuardrails(t *testing.T) {
+	t.Parallel()
 	d := openScratchMigratedDB(t, "initial_goal_scope")
 
 	as := d.Assets()

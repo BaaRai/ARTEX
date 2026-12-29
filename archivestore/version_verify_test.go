@@ -17,6 +17,7 @@ import (
 )
 
 func TestS3UploadVerifiesUploadedVersionID(t *testing.T) {
+	t.Parallel()
 	uploaded := bytes.Repeat([]byte{0x11}, 128)
 	otherVersion := bytes.Repeat([]byte{0x99}, 128)
 	sum := sha256.Sum256(uploaded)
@@ -77,6 +78,7 @@ func TestS3UploadVerifiesUploadedVersionID(t *testing.T) {
 }
 
 func TestS3MultipartUploadRetriesRangeWithVersionID(t *testing.T) {
+	t.Parallel()
 	uploaded := append(bytes.Repeat([]byte{0x22}, int(archiveReadChunkSize)), bytes.Repeat([]byte{0x33}, 1024)...)
 	otherVersion := bytes.Repeat([]byte{0x88}, len(uploaded))
 	sum := sha256.Sum256(uploaded)

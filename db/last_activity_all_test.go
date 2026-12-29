@@ -6,6 +6,7 @@ import (
 )
 
 func TestLastActivityAllReturnsNewestPerExplorationWithActivity(t *testing.T) {
+	t.Parallel()
 	d := openScratchMigratedDB(t, "last_activity_all")
 
 	withActivity, err := d.CreateTask("active", "goal", nil, 0, 0)

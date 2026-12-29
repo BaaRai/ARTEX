@@ -38,7 +38,7 @@ const (
 	// Podman task bridges without Docker Engine 28+ isolated gateway options.
 	EnvAllowUnisolatedPodmanBridge = "ARTEX_ALLOW_UNISOLATED_PODMAN_BRIDGE"
 
-	// Docker worker memory limits, in MiB.
+	// Worker memory limits, in MiB.
 	EnvWorkerMemoryMiB      = "ARTEX_WORKER_MEMORY_MIB"
 	EnvWorkerHeavyMemoryMiB = "ARTEX_WORKER_HEAVY_MEMORY_MIB"
 	DefaultWorkerMemoryMiB  = 2048
@@ -383,7 +383,7 @@ type HealthResponse struct {
 	// errored or timed out), distinguishing discovery failure from a
 	// successful empty NeverCIDRs list.
 	NeverCIDRsUnavailable bool `json:"never_cidrs_unavailable,omitempty"`
-	// WorkerMemoryProfiles reports Docker worker memory profiles when supported.
+	// WorkerMemoryProfiles reports worker memory profiles when supported.
 	WorkerMemoryProfiles *WorkerMemoryProfilesHealth `json:"worker_memory_profiles,omitempty"`
 }
 

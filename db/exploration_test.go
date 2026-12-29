@@ -301,6 +301,7 @@ func TestNodesPageQueryMatchesID(t *testing.T) {
 }
 
 func TestMissingAnchorAssetIDs(t *testing.T) {
+	t.Parallel()
 	found := map[int64]bool{2: true, 5: true}
 	if got := missingAnchorAssetIDs([]int64{2, 5, 2}, found); len(got) != 0 {
 		t.Fatalf("expected no missing IDs, got %v", got)

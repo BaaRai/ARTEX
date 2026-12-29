@@ -45,6 +45,7 @@ func gateColumns(t *testing.T, d *DB, id int64) string {
 // repeat or another field, and never touches the gate columns. A task created
 // in Turbo mode stores it and records the activity; the default is off.
 func TestTurboSwitchActivity(t *testing.T) {
+	t.Parallel()
 	d := openScratchMigratedDB(t, "turbo_activity")
 
 	plain, err := d.CreateTaskWithOptions("turbo default", "goal", TaskCreateOptions{})
@@ -119,6 +120,7 @@ func TestTurboSwitchActivity(t *testing.T) {
 // with the gate explicitly off it is in all three counts; finished and deleted
 // Turbo tasks are not counted.
 func TestTurboPosture(t *testing.T) {
+	t.Parallel()
 	d := openScratchMigratedDB(t, "turbo_posture")
 	check := func(label string, ungated, optOut, turbo int) {
 		t.Helper()
@@ -159,6 +161,7 @@ func TestTurboPosture(t *testing.T) {
 // The two deciding functions accept only a pending request of a task whose
 // row says Turbo, never a human-only one, and record turbo with no approver.
 func TestTurboResolveFunctions(t *testing.T) {
+	t.Parallel()
 	d := openScratchMigratedDB(t, "turbo_resolve")
 	on := true
 	newTask := func(turbo bool) (int64, string) {
@@ -269,6 +272,7 @@ func TestTurboResolveFunctions(t *testing.T) {
 }
 
 func TestConversationTurboResolveFunctions(t *testing.T) {
+	t.Parallel()
 	d := openScratchMigratedDB(t, "conv_turbo")
 
 	// Default conversation has Turbo ON.
@@ -358,6 +362,7 @@ func TestConversationTurboResolveFunctions(t *testing.T) {
 }
 
 func TestTurboScopeAutoPromotionAndHardDenies(t *testing.T) {
+	t.Parallel()
 	d := openScratchMigratedDB(t, "turbo_scope_auto")
 
 	on := true
@@ -585,6 +590,7 @@ func TestTurboScopeAutoPromotionAndHardDenies(t *testing.T) {
 }
 
 func TestTurboAutoScopePreservesSourceAndExcludesOutOfRootCoverage(t *testing.T) {
+	t.Parallel()
 	d := openScratchMigratedDB(t, "turbo_auto_cov")
 
 	on := true
@@ -673,6 +679,7 @@ func TestTurboAutoScopePreservesSourceAndExcludesOutOfRootCoverage(t *testing.T)
 }
 
 func TestTurboPromoteSingleHostIPPreservesManualCIDRAndReturnSource(t *testing.T) {
+	t.Parallel()
 	d := openScratchMigratedDB(t, "turbo_manual_preserve")
 
 	on := true
@@ -721,6 +728,7 @@ func TestTurboPromoteSingleHostIPPreservesManualCIDRAndReturnSource(t *testing.T
 }
 
 func TestTurboAgentRepeatDoesNotRefreshManualCompanySnapshot(t *testing.T) {
+	t.Parallel()
 	d := openScratchMigratedDB(t, "turbo_company_snapshot")
 
 	coID, _, _, _, _, err := d.Companies().CreateCompanyWithScope("Frozen Co", "", []ScopeInput{{Kind: "domain", Value: "initial.example.test"}}, "test", true)
@@ -781,6 +789,7 @@ func TestTurboAgentRepeatDoesNotRefreshManualCompanySnapshot(t *testing.T) {
 }
 
 func TestSpawnDoesNotInheritTurboPromotedCompanyGrant(t *testing.T) {
+	t.Parallel()
 	d := openScratchMigratedDB(t, "turbo_no_inherit")
 
 	coID, _, _, _, _, err := d.Companies().CreateCompanyWithScope("TurboParent Co", "", []ScopeInput{{Kind: "domain", Value: "inherit-guard.example.test"}}, "test", true)
@@ -858,6 +867,7 @@ func TestSpawnDoesNotInheritTurboPromotedCompanyGrant(t *testing.T) {
 }
 
 func TestDeleteConversationConcurrentWithResolveTargetRequestTurbo(t *testing.T) {
+	t.Parallel()
 	d := openScratchMigratedDB(t, "conv_delete_lock_order")
 
 	for i := 0; i < 15; i++ {
@@ -924,6 +934,7 @@ func TestDeleteConversationConcurrentWithResolveTargetRequestTurbo(t *testing.T)
 // when it carried source='manual' without the operator's approval (a row
 // restored from an archive older than approved_by_operator).
 func TestTurboApprovedRowIsNotAnOperatorAnchor(t *testing.T) {
+	t.Parallel()
 	d := openScratchMigratedDB(t, "turbo_no_cascade")
 
 	plain, err := d.CreateTaskWithOptions("no cascade", "goal", TaskCreateOptions{Turbo: false})
@@ -984,6 +995,7 @@ func TestTurboApprovedRowIsNotAnOperatorAnchor(t *testing.T) {
 // icp, keyword and app entries steer which assets count as in scope, so
 // Turbo approves them only when the operator approved the same entry.
 func TestTurboValueScopeNeedsOperatorEntry(t *testing.T) {
+	t.Parallel()
 	d := openScratchMigratedDB(t, "turbo_value_scope")
 
 	task, err := d.CreateTaskWithOptions("value scope", "goal", TaskCreateOptions{Turbo: true})
@@ -1017,6 +1029,7 @@ func TestTurboValueScopeNeedsOperatorEntry(t *testing.T) {
 // entries on their ground: only snapshot entries that still match an
 // operator-approved company_scope rule anchor a Turbo approval.
 func TestTurboGrandfatheredCompanyEgressIsNotAnAnchor(t *testing.T) {
+	t.Parallel()
 	d := openScratchMigratedDB(t, "turbo_grandfathered_egress")
 
 	coID, _, _, _, _, err := d.Companies().CreateCompanyWithScope("Legacy Co", "", []ScopeInput{{Kind: "domain", Value: "acme.example.test"}}, "test", true)
@@ -1068,6 +1081,7 @@ func TestTurboGrandfatheredCompanyEgressIsNotAnAnchor(t *testing.T) {
 // transaction, so Turbo never commits an approval on a grant whose deletion
 // has already been reported; upserts on the same grant row do not wait.
 func TestTurboGrantReadHoldsOffOperatorDelete(t *testing.T) {
+	t.Parallel()
 	d := openScratchMigratedDB(t, "turbo_grant_delete_race")
 
 	task, err := d.CreateTaskWithOptions("turbo grant race", "goal", TaskCreateOptions{Turbo: true})
@@ -1149,6 +1163,7 @@ func TestTurboGrantReadHoldsOffOperatorDelete(t *testing.T) {
 // with a one-connection pool, an agent proposal on a task with declared scope
 // must still finish instead of waiting for a second connection.
 func TestAgentScopeWriteNeedsOneConnection(t *testing.T) {
+	t.Parallel()
 	d := openScratchMigratedDB(t, "scope_one_conn")
 
 	task, err := d.CreateTaskWithOptions("one conn", "goal", TaskCreateOptions{Turbo: false})
@@ -1178,6 +1193,7 @@ func TestAgentScopeWriteNeedsOneConnection(t *testing.T) {
 // The company rule that qualifies a snapshot entry is held with the grant: an
 // operator replacing the company's rules waits for Turbo's decision to commit.
 func TestTurboGrantReadHoldsOffCompanyRuleReplacement(t *testing.T) {
+	t.Parallel()
 	d := openScratchMigratedDB(t, "turbo_company_rule_race")
 
 	coID, _, _, _, _, err := d.Companies().CreateCompanyWithScope("Race Co", "", []ScopeInput{{Kind: "domain", Value: "acme.example.test"}}, "test", true)
@@ -1239,6 +1255,7 @@ func TestTurboGrantReadHoldsOffCompanyRuleReplacement(t *testing.T) {
 // Turbo switch waits as well, so a switch-off is never followed by a decision
 // that read the old flag.
 func TestTurboScopeDecisionsSerializePerTask(t *testing.T) {
+	t.Parallel()
 	d := openScratchMigratedDB(t, "turbo_decision_lock")
 
 	as := d.Assets()
@@ -1330,6 +1347,7 @@ func TestTurboScopeDecisionsSerializePerTask(t *testing.T) {
 // cidr /32 twin of a pending ip row, both complete: each deletes its own twin
 // and neither holds a lock the other one needs.
 func TestTurboWritersOnLegacyTwinsDoNotDeadlock(t *testing.T) {
+	t.Parallel()
 	d := openScratchMigratedDB(t, "turbo_twin_pairs")
 
 	for round := 0; round < 5; round++ {
@@ -1379,6 +1397,7 @@ func TestTurboWritersOnLegacyTwinsDoNotDeadlock(t *testing.T) {
 // read) is rolled back to the decision's savepoint: Turbo approves nothing and
 // the caller's transaction stays usable for the pending write.
 func TestTurboFailedDecisionLeavesTransactionUsable(t *testing.T) {
+	t.Parallel()
 	d := openScratchMigratedDB(t, "turbo_decision_savepoint")
 
 	task, err := d.CreateTaskWithOptions("turbo savepoint", "goal", TaskCreateOptions{Turbo: true})
@@ -1415,6 +1434,7 @@ func TestTurboFailedDecisionLeavesTransactionUsable(t *testing.T) {
 // When the company rules cannot be read for the expansion check, an agent
 // proposal on a task without Turbo is still stored, marked expanded.
 func TestAgentScopeCompanyCoverageErrorMarksExpanded(t *testing.T) {
+	t.Parallel()
 	d := openScratchMigratedDB(t, "scope_company_cov_err")
 
 	coID, _, _, _, _, err := d.Companies().CreateCompanyWithScope("Cov Co", "", []ScopeInput{{Kind: "domain", Value: "cov.example.test"}}, "test", true)
@@ -1449,6 +1469,7 @@ func TestAgentScopeCompanyCoverageErrorMarksExpanded(t *testing.T) {
 // A repeat of an entry Turbo approved earlier reports the stored row, even
 // when Turbo no longer covers it and the repeat writes nothing.
 func TestAgentRepeatReportsStoredTurboRow(t *testing.T) {
+	t.Parallel()
 	d := openScratchMigratedDB(t, "turbo_repeat_readback")
 
 	task, err := d.CreateTaskWithOptions("turbo repeat", "goal", TaskCreateOptions{Turbo: true})
@@ -1493,6 +1514,7 @@ func TestAgentRepeatReportsStoredTurboRow(t *testing.T) {
 // pending row, so a transaction holding that pending row (as the bulk
 // promotion does) can still delete the legacy cidr twin.
 func TestTurboWriterLocksPendingRowBeforeGrants(t *testing.T) {
+	t.Parallel()
 	d := openScratchMigratedDB(t, "turbo_twin_order")
 
 	task, err := d.CreateTaskWithOptions("turbo twin order", "goal", TaskCreateOptions{Turbo: true})
@@ -1546,6 +1568,7 @@ func TestTurboWriterLocksPendingRowBeforeGrants(t *testing.T) {
 // operator's scope covers it, on the agent, auto, target and switch-on paths.
 // A covered entry outside them is approved, so each control fails on its own.
 func TestTurboHardDeniesApplyInsideOperatorScope(t *testing.T) {
+	t.Parallel()
 	d := openScratchMigratedDB(t, "turbo_deny_inside_scope")
 
 	// Operator scope that covers the hard-denied test targets and control IP
@@ -1669,6 +1692,7 @@ func TestTurboHardDeniesApplyInsideOperatorScope(t *testing.T) {
 // A write that reads Turbo off keeps the tasks row until it commits, so a
 // switch-on waits for it and its bulk promotion then approves the row.
 func TestTurboSwitchOnWaitsForPendingWrite(t *testing.T) {
+	t.Parallel()
 	d := openScratchMigratedDB(t, "turbo_switch_on_race")
 
 	task, err := d.CreateTaskWithOptions("switch on race", "goal", TaskCreateOptions{Turbo: false})
@@ -1734,6 +1758,7 @@ func TestTurboSwitchOnWaitsForPendingWrite(t *testing.T) {
 
 // A retarget waiting for the decision lock returns when its context ends.
 func TestRetargetDecisionLockWaitHonorsContext(t *testing.T) {
+	t.Parallel()
 	d := openScratchMigratedDB(t, "retarget_lock_ctx")
 
 	task, err := d.CreateTaskWithOptions("retarget ctx", "goal https://old.example.com", TaskCreateOptions{Turbo: true})
@@ -1775,6 +1800,7 @@ func TestRetargetDecisionLockWaitHonorsContext(t *testing.T) {
 // task_scope row, so a deletion holding the decision lock is not left waiting
 // for that company row while a retarget or Turbo switch holds the tasks row.
 func TestOperatorCompanyApprovalLocksTaskFirst(t *testing.T) {
+	t.Parallel()
 	d := openScratchMigratedDB(t, "operator_company_lock_order")
 
 	coID, _, _, _, _, err := d.Companies().CreateCompanyWithScope("Order Co", "", []ScopeInput{{Kind: "domain", Value: "order.example.test"}}, "test", true)
