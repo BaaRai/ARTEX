@@ -1,6 +1,6 @@
 # Instal ARTEX
 
-[English](INSTALL.md) · [Bahasa Indonesia](INSTALL.id.md) · [Deutsch](INSTALL.de.md) · [日本語](INSTALL.ja.md) · [Русский](INSTALL.ru.md)
+[English](INSTALL.md) · [Bahasa Indonesia](INSTALL.id.md) · [Deutsch](INSTALL.de.md) · [日本語](INSTALL.ja.md) · [Русский](INSTALL.ru.md) · [简体中文](INSTALL.zh-CN.md)
 
 > Terjemahan bahasa Indonesia dari [INSTALL.md](INSTALL.md). Versi bahasa Inggris adalah rujukan resmi jika ada perbedaan.
 
