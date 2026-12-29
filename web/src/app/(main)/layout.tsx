@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import * as React from "react";
 
 import { AppSidebar } from "@/app/(main)/_components/sidebar/app-sidebar";
+import { MobileNav } from "@/components/mobile-nav";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { auth } from "@/lib/auth";
 import { getClientCookie } from "@/lib/cookie.client";
@@ -77,10 +78,13 @@ export default function Layout({ children }: Readonly<{ children: ReactNode }>) 
           "peer-data-[variant=inset]:border",
           "[--dashboard-header-height:--spacing(12)]",
           "min-w-0 overflow-x-clip",
+          // Room for the fixed phone bottom bar (56px + safe-area), hidden from md up.
+          "pb-[calc(3.5rem+env(safe-area-inset-bottom))] md:pb-0",
         )}
       >
         <MainContent>{children}</MainContent>
       </SidebarInset>
+      <MobileNav />
     </SidebarProvider>
   );
 }

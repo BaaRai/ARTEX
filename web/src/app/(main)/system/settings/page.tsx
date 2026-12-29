@@ -16,7 +16,7 @@ import { toast } from "sonner";
 
 import { ReadErrorNotice } from "@/components/read-error-notice";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -48,6 +48,7 @@ import {
 } from "./_state/system-settings-page.reducer";
 import { NoiseProfileCard } from "./noise-profile-card";
 import { ProxyPoolCard } from "./proxy-pool-card";
+import { SettingsDescription } from "./settings-description";
 import { SSRFVerificationCard } from "./ssrf-verification-card";
 
 // Renders a translated string, turning <b>…</b> and <code>…</code> spans into elements, so a sentence with emphasis stays one key.
@@ -425,7 +426,7 @@ export default function SystemSettingsPage() {
               <RadioTowerIcon className="size-4" />
               {t("Traffic capture")}
             </CardTitle>
-            <CardDescription>
+            <SettingsDescription>
               {t(
                 "When enabled, every agent's HTTP traffic is stored in full through the recording proxy, and agents are injected with the traffic_search / traffic_get tools and proxy configuration (the prompt includes proxy notes).",
               )}
@@ -435,11 +436,11 @@ export default function SystemSettingsPage() {
                   "On by default. Turning this off stops agent and proxy recording. The agent does <b>not</b> receive proxy configuration or traffic tools, and the prompt contains <b>no</b> proxy-related content. Agents are rebuilt immediately after switching. If you started a capture in the browser extension, press Stop in the extension as well.",
                 ),
               )}
-            </CardDescription>
+            </SettingsDescription>
           </CardHeader>
           <CardContent className="space-y-2.5">
             <div className="flex items-center justify-between gap-4">
-              <Label htmlFor="traffic-capture" className="text-sm font-normal text-muted-foreground">
+              <Label htmlFor="traffic-capture" className="flex-1 text-sm font-normal text-muted-foreground">
                 {trafficCapture
                   ? t("On · recording traffic and injecting proxy")
                   : t("Off · no agent or proxy recording, no proxy injection")}
@@ -467,11 +468,11 @@ export default function SystemSettingsPage() {
               <EraserIcon className="size-4" />
               {t("Traffic retention")}
             </CardTitle>
-            <CardDescription>
+            <SettingsDescription>
               {t(
                 "Delete recorded HTTP traffic older than the retention window to bound disk growth. Findings keep their bound evidence copies. 0 keeps traffic forever.",
               )}
-            </CardDescription>
+            </SettingsDescription>
           </CardHeader>
           <CardContent className="space-y-3">
             <div className="flex items-end gap-2">
@@ -511,7 +512,7 @@ export default function SystemSettingsPage() {
               <RadioTowerIcon className="size-4" />
               {t("Automatic agent traffic binding")}
             </CardTitle>
-            <CardDescription id="agent-traffic-binding-description">
+            <SettingsDescription id="agent-traffic-binding-description">
               {rich(
                 t(
                   "On by default. When enabled, the report agent triggered on vulnerability creation reviews existing HTTP requests/responses and links the matching traffic before writing the report. <b>Reading packets and the extra tool calls increase token consumption.</b>",
@@ -521,10 +522,10 @@ export default function SystemSettingsPage() {
               {t(
                 "Reporting still works for TCP, uncaptured traffic, or when no traffic matches. This switch does not affect traffic capture, manual binding, or viewing saved evidence. It takes effect for the next round of agents; once disabled, new automatic bindings are rejected immediately.",
               )}
-            </CardDescription>
+            </SettingsDescription>
           </CardHeader>
           <CardContent className="flex items-center justify-between gap-4">
-            <Label htmlFor="agent-traffic-binding" className="text-sm font-normal text-muted-foreground">
+            <Label htmlFor="agent-traffic-binding" className="flex-1 text-sm font-normal text-muted-foreground">
               {agentTrafficBinding ? t("On · increases token consumption") : t("Off · manual binding still available")}
             </Label>
             <Switch
@@ -543,7 +544,7 @@ export default function SystemSettingsPage() {
               <RadioTowerIcon className="size-4" />
               {t("Global proxy")}
             </CardTitle>
-            <CardDescription>
+            <SettingsDescription>
               {rich(
                 t(
                   "All agents' <b>target traffic</b> egresses through this proxy (hide the source IP / use a jump host). Supports <b>http / https / socks5</b>, optionally with <code>user:pass</code> authentication. Empty = direct connection.",
@@ -561,10 +562,10 @@ export default function SystemSettingsPage() {
                   "<b>Note</b>: with <b>capture off</b>, socks5 relies on each CLI tool honoring <code>ALL_PROXY</code> (curl works; some tools may ignore it). If you mainly use socks5, enable traffic capture — on that path the MITM does the dialing itself, invisible to tools and reliably effective.",
                 ),
               )}
-            </CardDescription>
+            </SettingsDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-2">
-            <Label htmlFor="global-proxy" className="text-sm font-normal text-muted-foreground">
+            <Label htmlFor="global-proxy" className="flex-1 text-sm font-normal text-muted-foreground">
               {t("Proxy address")}
             </Label>
             <div className="flex items-center gap-2">
@@ -678,7 +679,7 @@ export default function SystemSettingsPage() {
               <ShieldAlertIcon className="size-4" />
               {t("Operation constraint injection")}
             </CardTitle>
-            <CardDescription>
+            <SettingsDescription>
               {rich(
                 t(
                   'When enabled, each task\'s <b>operation constraints</b> (the allow/deny entries maintained under "Operation constraints" in the task overview) are spliced into the corresponding agent\'s system prompt to bound the exploration scope (e.g. "only test the current port", "no brute forcing").',
@@ -690,11 +691,11 @@ export default function SystemSettingsPage() {
                   "You can control injection into the <b>planner</b> and the <b>worker</b> separately; both are on by default. Switching takes effect immediately (read on the next turn) without rebuilding agents. When off, the agent no longer sees the constraints.",
                 ),
               )}
-            </CardDescription>
+            </SettingsDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-4">
             <div className="flex items-center justify-between gap-4">
-              <Label htmlFor="inject-planner" className="text-sm font-normal text-muted-foreground">
+              <Label htmlFor="inject-planner" className="flex-1 text-sm font-normal text-muted-foreground">
                 {injectPlanner ? t("Inject into planner · On") : t("Inject into planner · Off")}
               </Label>
               <Switch
@@ -705,7 +706,7 @@ export default function SystemSettingsPage() {
               />
             </div>
             <div className="flex items-center justify-between gap-4">
-              <Label htmlFor="inject-worker" className="text-sm font-normal text-muted-foreground">
+              <Label htmlFor="inject-worker" className="flex-1 text-sm font-normal text-muted-foreground">
                 {injectWorker ? t("Inject into worker · On") : t("Inject into worker · Off")}
               </Label>
               <Switch
@@ -724,7 +725,7 @@ export default function SystemSettingsPage() {
               <FlaskConicalIcon className="size-4" />
               {t("Experimental features")}
             </CardTitle>
-            <CardDescription>
+            <SettingsDescription>
               {t(
                 "Mechanisms still being validated, off by default. They may change agent behavior or affect stability; enable only after understanding the impact.",
               )}
@@ -734,10 +735,10 @@ export default function SystemSettingsPage() {
                   "<b>noa context compaction</b>: the model actively compacts long conversation history (norma v0.4.0). When enabled, the four agent types integrated into the platform (<b>planner / worker / main agent / chat</b>) switch to noa-managed context in place of the built-in compaction, and the pre-compaction originals are archived under the task working directory for later review. Switching takes effect immediately (for runs started afterwards) without rebuilding agents; when disabled, the built-in compaction is restored immediately.",
                 ),
               )}
-            </CardDescription>
+            </SettingsDescription>
           </CardHeader>
           <CardContent className="flex items-center justify-between gap-4">
-            <Label htmlFor="noa-compaction" className="text-sm font-normal text-muted-foreground">
+            <Label htmlFor="noa-compaction" className="flex-1 text-sm font-normal text-muted-foreground">
               {noaCompaction ? t("noa context compaction · On") : t("noa context compaction · Off")}
             </Label>
             <Switch
@@ -755,7 +756,7 @@ export default function SystemSettingsPage() {
               <SearchIcon className="size-4" />
               {t("Web search")}
             </CardTitle>
-            <CardDescription>
+            <SettingsDescription>
               {rich(
                 t(
                   "This is the web search <b>master switch + source config</b>. Only when it is enabled can <b>each agent's config</b> separately choose whether to enable <b>web_search</b> (returns only titles/links/snippets without fetching bodies; fetching is handled by WebFetch). Web search does <b>not</b> go through the recording proxy and is independent of traffic capture.",
@@ -767,11 +768,11 @@ export default function SystemSettingsPage() {
                   "Sources: <b>DuckDuckGo (ddgs)</b> (no key needed), <b>Brave</b> (requires a Brave API Key), <b>Tavily</b> (requires a Tavily API Key), <b>Keenable</b> (no key needed; a key raises the limit) or <b>DeepSeek</b> (reuses the current LLM config). When the master switch is off, the per-agent web search switches are unavailable.",
                 ),
               )}
-            </CardDescription>
+            </SettingsDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-4">
             <div className="flex items-center justify-between gap-4">
-              <Label htmlFor="web-search" className="text-sm font-normal text-muted-foreground">
+              <Label htmlFor="web-search" className="flex-1 text-sm font-normal text-muted-foreground">
                 {webSearch
                   ? t("Master switch on · can be enabled per agent config")
                   : t("Off · agents cannot enable web search")}
@@ -789,7 +790,7 @@ export default function SystemSettingsPage() {
 
             {webSearch && (
               <div className="flex items-center justify-between gap-4">
-                <Label className="text-sm font-normal text-muted-foreground">{t("Search source")}</Label>
+                <Label className="flex-1 text-sm font-normal text-muted-foreground">{t("Search source")}</Label>
                 <Select
                   value={backend}
                   disabled={!loaded || saving}
@@ -919,7 +920,7 @@ export default function SystemSettingsPage() {
 
             {webSearch && backend === "keenable" && (
               <div className="flex flex-col gap-2">
-                <Label htmlFor="keenable-key" className="text-sm font-normal text-muted-foreground">
+                <Label htmlFor="keenable-key" className="flex-1 text-sm font-normal text-muted-foreground">
                   {t("Keenable Search API Key (optional)")}
                   {keenableKeySet && <span className="ms-2 text-xs text-emerald-500">{t("Configured")}</span>}
                 </Label>
@@ -959,7 +960,7 @@ export default function SystemSettingsPage() {
 
             {webSearch && (
               <div className="flex flex-col gap-2">
-                <Label htmlFor="ws-proxy" className="text-sm font-normal text-muted-foreground">
+                <Label htmlFor="ws-proxy" className="flex-1 text-sm font-normal text-muted-foreground">
                   {t("Egress proxy (optional)")}
                 </Label>
                 <div className="flex items-center gap-2">
@@ -1008,13 +1009,13 @@ export default function SystemSettingsPage() {
               <RadioTowerIcon className="size-4" />
               {t("Custom scripts · Python interpreter")}
             </CardTitle>
-            <CardDescription>
+            <SettingsDescription>
               {rich(
                 t(
                   "Custom <b>script</b> tools run Python with it. Auto-detected at startup (python3 first); you can enter an absolute path to a venv / specific version here; leave empty to auto-detect at runtime.",
                 ),
               )}
-            </CardDescription>
+            </SettingsDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-3">
             <div className="flex items-center gap-2">
@@ -1041,13 +1042,13 @@ export default function SystemSettingsPage() {
               <CpuIcon className="size-4" />
               {t("Work concurrency · worker agent count")}
             </CardTitle>
-            <CardDescription>
+            <SettingsDescription>
               {rich(
                 t(
                   "The number of worker agents running concurrently per task (default 3). Higher values mean more parallel probing and higher consumption. Changes <b>apply to tasks started afterwards</b>; running tasks are unaffected.",
                 ),
               )}
-            </CardDescription>
+            </SettingsDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-3">
             <div className="flex items-center gap-2">
@@ -1073,7 +1074,7 @@ export default function SystemSettingsPage() {
               <KeyboardIcon className="size-4" />
               {t("Chat input send key binding")}
             </CardTitle>
-            <CardDescription>
+            <SettingsDescription>
               {t(
                 "Shared by the main-agent chat inputs on the chat page and task details; takes effect immediately on selection, no saving needed.",
               )}
@@ -1083,10 +1084,10 @@ export default function SystemSettingsPage() {
                   "This preference <b>lives only in this browser</b>, does not sync with the account, and must be set again after switching browsers or clearing site data.",
                 ),
               )}
-            </CardDescription>
+            </SettingsDescription>
           </CardHeader>
           <CardContent className="flex items-center justify-between gap-4">
-            <Label htmlFor="chat-send-mode" className="text-sm font-normal text-muted-foreground">
+            <Label htmlFor="chat-send-mode" className="flex-1 text-sm font-normal text-muted-foreground">
               {t("Send mode")}
             </Label>
             <Select value={sendMode} onValueChange={(v) => setChatSendMode(v as ChatSendMode)}>

@@ -5,11 +5,13 @@ import * as React from "react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+
+import { SettingsDescription } from "./settings-description";
 
 export function SSRFVerificationCard() {
   const [url, setURL] = React.useState("");
@@ -50,11 +52,11 @@ export function SSRFVerificationCard() {
     <Card data-testid="ssrf-verification-settings">
       <CardHeader>
         <CardTitle>{t("SSRF verification")}</CardTitle>
-        <CardDescription>
+        <SettingsDescription>
           {t(
             "Use the exact HTTP(S) verification URL required by your SRC program. This global setting applies to new agent runs, including tasks for other programs. Clear it to restore default behavior.",
           )}
-        </CardDescription>
+        </SettingsDescription>
       </CardHeader>
       <CardContent className="space-y-3">
         <Label htmlFor="ssrf-verification-url">{t("Verification URL")}</Label>

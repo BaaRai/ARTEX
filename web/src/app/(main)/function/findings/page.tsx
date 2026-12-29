@@ -211,6 +211,18 @@ export default function FindingsPage() {
   const view = urlView as FindingView;
   const { filters, asset, grouped, exportDialog, deepen, retest, expandedRow } = state;
   const { severity, status, reportState, verificationStatus, vulnclass, task, sort, search, query } = filters;
+  const filtersRef = React.useRef(filters);
+  filtersRef.current = filters;
+  // Phones open on the approval queue ("Not submitted"): there the eight stat cards
+  // and the desktop selects are hidden, so the default filter has to carry it.
+  React.useEffect(() => {
+    const id = window.setTimeout(() => {
+      if (filtersRef.current.reportState === "all" && window.matchMedia("(max-width: 767px)").matches) {
+        dispatch({ type: "filterChanged", patch: { reportState: "none" } });
+      }
+    }, 400);
+    return () => window.clearTimeout(id);
+  }, []);
   const { page: flatPage, size: flatPageSize } = state.pagination;
   const { scope: assetScope } = asset;
   const { expanded: expandedGroups, pages: groupPages } = grouped;
@@ -662,15 +674,21 @@ export default function FindingsPage() {
     ]);
   };
 
+  // Light theme uses the -700 tones (>= 4.5:1 on white); -400/-500 stay for dark mode.
   const statCards = [
     { label: t("Total findings"), value: stats.total, icon: BugIcon },
-    { label: t("Pending"), value: stats.pending, tone: "text-amber-500", icon: ClockIcon },
-    { label: t("Submitted"), value: stats.submitted, tone: "text-amber-500", icon: FileUpIcon },
-    { label: t("Accepted"), value: stats.accepted, tone: "text-emerald-500", icon: CircleCheckIcon },
-    { label: t("Critical"), value: stats.critical, tone: "text-rose-600", icon: ShieldAlertIcon },
-    { label: t("High"), value: stats.high, tone: "text-red-500", icon: TriangleAlertIcon },
-    { label: t("Medium"), value: stats.medium, tone: "text-amber-500", icon: TriangleAlertIcon },
-    { label: t("Low"), value: stats.low, tone: "text-slate-500", icon: InfoIcon },
+    { label: t("Pending"), value: stats.pending, tone: "text-amber-700 dark:text-amber-400", icon: ClockIcon },
+    { label: t("Submitted"), value: stats.submitted, tone: "text-amber-700 dark:text-amber-400", icon: FileUpIcon },
+    {
+      label: t("Accepted"),
+      value: stats.accepted,
+      tone: "text-emerald-700 dark:text-emerald-400",
+      icon: CircleCheckIcon,
+    },
+    { label: t("Critical"), value: stats.critical, tone: "text-rose-700 dark:text-rose-400", icon: ShieldAlertIcon },
+    { label: t("High"), value: stats.high, tone: "text-red-700 dark:text-red-400", icon: TriangleAlertIcon },
+    { label: t("Medium"), value: stats.medium, tone: "text-amber-700 dark:text-amber-400", icon: TriangleAlertIcon },
+    { label: t("Low"), value: stats.low, tone: "text-slate-600 dark:text-slate-400", icon: InfoIcon },
   ];
 
   // The "current filter" count in the export dialog: both views share the same filters, only the counting source differs.
@@ -758,7 +776,7 @@ export default function FindingsPage() {
         </Tabs>
       </div>
       <div className="flex flex-1 flex-col gap-4 md:gap-6">
-        <div className="grid grid-cols-2 gap-4 sm:grid-cols-4 lg:grid-cols-8">
+        <div className="hidden grid-cols-2 gap-4 sm:grid-cols-4 md:grid lg:grid-cols-8">
           {statCards.map((stat) => {
             const StatIcon = stat.icon;
             return (
@@ -773,6 +791,61 @@ export default function FindingsPage() {
               </Card>
             );
           })}
+        </div>
+
+        {/* Phones: the stat cards collapse into two tap-to-filter chip rows with counts. */}
+        <div className="flex flex-col gap-2 md:hidden">
+          <ToggleGroup
+            type="single"
+            value={reportState}
+            onValueChange={(value) =>
+              value && dispatch({ type: "filterChanged", patch: { reportState: value as "all" | FindingReportState } })
+            }
+            variant="outline"
+            size="sm"
+            spacing={0}
+            className="flex w-full flex-wrap"
+          >
+            <ToggleGroupItem value="all" className="min-w-[45%] flex-1">
+              {t("All")} {stats.total}
+            </ToggleGroupItem>
+            <ToggleGroupItem value="none" className="min-w-[45%] flex-1">
+              {t("Pending")} {stats.pending}
+            </ToggleGroupItem>
+            <ToggleGroupItem value="submitted" className="min-w-[45%] flex-1">
+              {t("Submitted")} {stats.submitted}
+            </ToggleGroupItem>
+            <ToggleGroupItem value="accepted" className="min-w-[45%] flex-1">
+              {t("Accepted")} {stats.accepted}
+            </ToggleGroupItem>
+          </ToggleGroup>
+          <ToggleGroup
+            type="single"
+            value={severity}
+            onValueChange={(value) =>
+              value && dispatch({ type: "filterChanged", patch: { severity: value as "all" | Severity } })
+            }
+            variant="outline"
+            size="sm"
+            spacing={0}
+            className="flex w-full flex-wrap"
+          >
+            <ToggleGroupItem value="all" className="min-w-[30%] flex-1">
+              {t("All")} {stats.total}
+            </ToggleGroupItem>
+            <ToggleGroupItem value="critical" className="min-w-[30%] flex-1">
+              {t("Critical")} {stats.critical}
+            </ToggleGroupItem>
+            <ToggleGroupItem value="high" className="min-w-[30%] flex-1">
+              {t("High")} {stats.high}
+            </ToggleGroupItem>
+            <ToggleGroupItem value="medium" className="min-w-[30%] flex-1">
+              {t("Medium")} {stats.medium}
+            </ToggleGroupItem>
+            <ToggleGroupItem value="low" className="min-w-[30%] flex-1">
+              {t("Low")} {stats.low}
+            </ToggleGroupItem>
+          </ToggleGroup>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -798,6 +871,7 @@ export default function FindingsPage() {
             variant="outline"
             size="sm"
             spacing={0}
+            className="hidden md:inline-flex"
           >
             {(
               [

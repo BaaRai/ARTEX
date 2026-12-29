@@ -322,6 +322,8 @@ export default function TasksPage() {
   const { tasks, nowSec, selectedIds } = state;
   const { items: categories, loaded: categoriesLoaded } = state.categories;
   const { query, status: statusFilter, category: categoryFilter, hydrated: filtersHydrated } = state.filters;
+  const [filtersOpen, setFiltersOpen] = React.useState(false);
+  const activeFilterCount = (statusFilter !== "all" ? 1 : 0) + (categoryFilter !== "all" ? 1 : 0);
   const { page, size: pageSize } = state.pagination;
   const batchControlling = bulkControlling(state.bulk);
   const movingCategory = state.bulk.moveCategory.pending;
@@ -826,6 +828,49 @@ export default function TasksPage() {
     [movingCategory, refreshCategoriesAndTasks, selectedIds],
   );
 
+  // Reused inline on desktop and inside the phone filter sheet.
+  const statusSelect = (
+    <Select
+      value={statusFilter}
+      onValueChange={(v) => dispatch({ type: "filtersChanged", patch: { status: v as TaskStatus | "all" } })}
+    >
+      <SelectTrigger className="w-full">
+        <SelectValue placeholder={t("Status")} />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectGroup>
+          <SelectItem value="all">{t("All statuses")}</SelectItem>
+          {STATUS_OPTIONS.map((s) => (
+            <SelectItem key={s.value} value={s.value}>
+              {s.label}
+            </SelectItem>
+          ))}
+        </SelectGroup>
+      </SelectContent>
+    </Select>
+  );
+  const categorySelect = (
+    <Select
+      value={categoryFilter}
+      onValueChange={(category) => dispatch({ type: "filtersChanged", patch: { category } })}
+    >
+      <SelectTrigger className="w-full">
+        <SelectValue placeholder={t("Task category")} />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectGroup>
+          <SelectItem value="all">{t("All categories")}</SelectItem>
+          <SelectItem value={UNCATEGORIZED_VALUE}>{t("Uncategorized")}</SelectItem>
+          {categories.map((category) => (
+            <SelectItem key={category.id} value={String(category.id)}>
+              {category.name}
+            </SelectItem>
+          ))}
+        </SelectGroup>
+      </SelectContent>
+    </Select>
+  );
+
   return (
     <Tabs value={activeTab} onValueChange={setActiveTab} className="gap-4">
       <TabsList className="mx-4 lg:mx-6">
@@ -836,62 +881,35 @@ export default function TasksPage() {
         <Card>
           <CardContent className="flex flex-col gap-4 px-0 pt-6">
             <div className="flex flex-wrap items-center gap-2 px-4 lg:px-6">
-              <div className="relative w-full sm:max-w-xs">
-                <SearchIcon className="pointer-events-none absolute top-1/2 start-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
-                <Input
-                  placeholder={t("Search description / goal / ID")}
-                  value={query}
-                  onChange={(e) => dispatch({ type: "filtersChanged", patch: { query: e.target.value } })}
-                  className="ps-8"
-                />
-                {query && (
-                  <button
-                    type="button"
-                    onClick={() => dispatch({ type: "filtersChanged", patch: { query: "" } })}
-                    aria-label={t("Clear search")}
-                    className="absolute top-1/2 end-2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                  >
-                    <XIcon className="size-4" />
-                  </button>
-                )}
+              {/* Phone: search + "Filters (n)" on one row; selects and management live in the sheet. */}
+              <div className="flex w-full items-center gap-2 sm:w-auto">
+                <div className="relative min-w-0 flex-1 sm:w-72 sm:flex-none">
+                  <SearchIcon className="pointer-events-none absolute top-1/2 start-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+                  <Input
+                    placeholder={t("Search description / goal / ID")}
+                    value={query}
+                    onChange={(e) => dispatch({ type: "filtersChanged", patch: { query: e.target.value } })}
+                    className="ps-8"
+                  />
+                  {query && (
+                    <button
+                      type="button"
+                      onClick={() => dispatch({ type: "filtersChanged", patch: { query: "" } })}
+                      aria-label={t("Clear search")}
+                      className="absolute top-1/2 end-2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                    >
+                      <XIcon className="size-4" />
+                    </button>
+                  )}
+                </div>
+                <Button variant="outline" className="shrink-0 md:hidden" onClick={() => setFiltersOpen(true)}>
+                  <SlidersHorizontalIcon />
+                  {t("Filters")}
+                  {activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}
+                </Button>
               </div>
-              <Select
-                value={statusFilter}
-                onValueChange={(v) => dispatch({ type: "filtersChanged", patch: { status: v as TaskStatus | "all" } })}
-              >
-                <SelectTrigger className="w-36">
-                  <SelectValue placeholder={t("Status")} />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectGroup>
-                    <SelectItem value="all">{t("All statuses")}</SelectItem>
-                    {STATUS_OPTIONS.map((s) => (
-                      <SelectItem key={s.value} value={s.value}>
-                        {s.label}
-                      </SelectItem>
-                    ))}
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
-              <Select
-                value={categoryFilter}
-                onValueChange={(category) => dispatch({ type: "filtersChanged", patch: { category } })}
-              >
-                <SelectTrigger className="w-40">
-                  <SelectValue placeholder={t("Task category")} />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectGroup>
-                    <SelectItem value="all">{t("All categories")}</SelectItem>
-                    <SelectItem value={UNCATEGORIZED_VALUE}>{t("Uncategorized")}</SelectItem>
-                    {categories.map((category) => (
-                      <SelectItem key={category.id} value={String(category.id)}>
-                        {category.name}
-                      </SelectItem>
-                    ))}
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
+              <span className="hidden w-36 md:inline-flex">{statusSelect}</span>
+              <span className="hidden w-40 md:inline-flex">{categorySelect}</span>
               <span className="text-muted-foreground text-xs tabular-nums">
                 {t("{shown}/{total} tasks", { shown: filtered.length, total: tasks.length })}
               </span>
@@ -956,13 +974,17 @@ export default function TasksPage() {
                   <BulkDeleteTasksDialog ids={[...selectedIds]} disabled={selectionLocked} onDelete={deleteTasks} />
                 </>
               )}
-              <ConcurrencySettingsDialog />
-              <CategoryManagementSheet
-                categories={categories}
-                tasks={tasks}
-                onChanged={refreshCategoriesAndTasks}
-                onTaskMoved={applyTaskCategoryMove}
-              />
+              <span className="hidden md:inline-flex">
+                <ConcurrencySettingsDialog />
+              </span>
+              <span className="hidden md:inline-flex">
+                <CategoryManagementSheet
+                  categories={categories}
+                  tasks={tasks}
+                  onChanged={refreshCategoriesAndTasks}
+                  onTaskMoved={applyTaskCategoryMove}
+                />
+              </span>
               <CreateTaskSheet
                 tasks={tasks}
                 categories={categories}
@@ -970,6 +992,33 @@ export default function TasksPage() {
                 onCategoriesChanged={refreshCategoriesAndTasks}
               />
             </div>
+
+            {/* Phone filter sheet: the two selects and the two management triggers, which
+                no longer fit on the toolbar line. */}
+            <Sheet open={filtersOpen} onOpenChange={setFiltersOpen}>
+              <SheetContent side="bottom" className="max-h-[75svh] overflow-y-auto">
+                <SheetHeader>
+                  <SheetTitle>{t("Filters")}</SheetTitle>
+                </SheetHeader>
+                <div className="flex flex-col gap-3 px-4 pb-6">
+                  <div className="flex flex-col gap-1">
+                    <Label className="text-muted-foreground text-xs">{t("Status")}</Label>
+                    {statusSelect}
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    <Label className="text-muted-foreground text-xs">{t("Task category")}</Label>
+                    {categorySelect}
+                  </div>
+                  <ConcurrencySettingsDialog />
+                  <CategoryManagementSheet
+                    categories={categories}
+                    tasks={tasks}
+                    onChanged={refreshCategoriesAndTasks}
+                    onTaskMoved={applyTaskCategoryMove}
+                  />
+                </div>
+              </SheetContent>
+            </Sheet>
 
             {tasks.length === 0 ? (
               <div className="mx-4 flex items-center justify-center rounded-lg border border-dashed py-20 text-muted-foreground text-sm lg:mx-6">
@@ -980,91 +1029,122 @@ export default function TasksPage() {
                 {searchNote || t("No matching tasks.")}
               </div>
             ) : (
-              <Table className="**:data-[slot='table-cell']:px-4 **:data-[slot='table-head']:px-4">
-                <TableHeader className="[&_tr]:border-t">
-                  <TableRow>
-                    <TableHead className="w-10">
-                      <Checkbox
-                        checked={headerChecked}
-                        disabled={selectionLocked}
-                        onCheckedChange={(checked) => toggleSelectedPage(checked === true)}
-                        aria-label={t("Select all tasks on this page")}
+              <div className="hidden md:block">
+                <Table className="**:data-[slot='table-cell']:px-4 **:data-[slot='table-head']:px-4">
+                  <TableHeader className="[&_tr]:border-t">
+                    <TableRow>
+                      <TableHead className="w-10">
+                        <Checkbox
+                          checked={headerChecked}
+                          disabled={selectionLocked}
+                          onCheckedChange={(checked) => toggleSelectedPage(checked === true)}
+                          aria-label={t("Select all tasks on this page")}
+                        />
+                      </TableHead>
+                      <SortableTaskHead
+                        field="id"
+                        label="ID"
+                        activeField={sortField}
+                        direction={sortDirection}
+                        className="font-mono"
+                        onSort={sortTasksBy}
                       />
-                    </TableHead>
-                    <SortableTaskHead
-                      field="id"
-                      label="ID"
-                      activeField={sortField}
-                      direction={sortDirection}
-                      className="font-mono"
-                      onSort={sortTasksBy}
-                    />
-                    <TableHead>{t("Name")}</TableHead>
-                    <TableHead>{t("Description")}</TableHead>
-                    <TableHead>{t("Goal")}</TableHead>
-                    <SortableTaskHead
-                      field="status"
-                      label={t("Status")}
-                      activeField={sortField}
-                      direction={sortDirection}
-                      onSort={sortTasksBy}
-                    />
-                    <TableHead className="text-center">{t("Goal progress")}</TableHead>
-                    <TableHead className="text-center" title={t("Critical / High / Medium / Low")}>
-                      {t("Findings")} <span className="font-normal text-muted-foreground">{t("C/H/M/L")}</span>
-                    </TableHead>
-                    <TableHead className="text-center">{t("Running workers")}</TableHead>
-                    <SortableTaskHead
-                      field="created"
-                      label={t("Created at")}
-                      activeField={sortField}
-                      direction={sortDirection}
-                      align="right"
-                      onSort={sortTasksBy}
-                    />
-                    <SortableTaskHead
-                      field="duration"
-                      label={t("Duration")}
-                      activeField={sortField}
-                      direction={sortDirection}
-                      align="right"
-                      onSort={sortTasksBy}
-                    />
-                    <TableHead className="text-end">{t("Token")}</TableHead>
-                    <TableHead className="sticky end-0 z-10 bg-card text-end shadow-[-1px_0_0_0_hsl(var(--border))] rtl:shadow-[1px_0_0_0_hsl(var(--border))]">
-                      {t("Actions")}
-                    </TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {paginated.map((task) => (
-                    <TaskRow
-                      key={task.id}
-                      task={task}
-                      // only running tasks consume nowSec; other rows get 0 — with unchanged props, memo blocks the per-second tick's
-                      // whole-table re-render and only the running rows advance their duration.
-                      nowSec={task.status === "running" ? nowSec : 0}
-                      onDelete={deleteTask}
-                      onControl={controlTask}
-                      onRename={renameTask}
-                      onTogglePinned={toggleTaskPinned}
-                      onArchive={queueTaskArchive}
-                      stale={rowsStale}
-                      selected={selectedIds.has(task.id)}
-                      selectionLocked={selectionLocked}
-                      onSelectedChange={toggleSelected}
-                    />
-                  ))}
-                </TableBody>
-              </Table>
+                      <TableHead>{t("Name")}</TableHead>
+                      <TableHead>{t("Description")}</TableHead>
+                      <TableHead>{t("Goal")}</TableHead>
+                      <SortableTaskHead
+                        field="status"
+                        label={t("Status")}
+                        activeField={sortField}
+                        direction={sortDirection}
+                        onSort={sortTasksBy}
+                      />
+                      <TableHead className="text-center">{t("Goal progress")}</TableHead>
+                      <TableHead className="text-center" title={t("Critical / High / Medium / Low")}>
+                        {t("Findings")} <span className="font-normal text-muted-foreground">{t("C/H/M/L")}</span>
+                      </TableHead>
+                      <TableHead className="text-center">{t("Running workers")}</TableHead>
+                      <SortableTaskHead
+                        field="created"
+                        label={t("Created at")}
+                        activeField={sortField}
+                        direction={sortDirection}
+                        align="right"
+                        onSort={sortTasksBy}
+                      />
+                      <SortableTaskHead
+                        field="duration"
+                        label={t("Duration")}
+                        activeField={sortField}
+                        direction={sortDirection}
+                        align="right"
+                        onSort={sortTasksBy}
+                      />
+                      <TableHead className="text-end">{t("Token")}</TableHead>
+                      <TableHead className="sticky end-0 z-10 bg-card text-end shadow-[-1px_0_0_0_hsl(var(--border))] rtl:shadow-[1px_0_0_0_hsl(var(--border))]">
+                        {t("Actions")}
+                      </TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {paginated.map((task) => (
+                      <TaskRow
+                        key={task.id}
+                        task={task}
+                        // only running tasks consume nowSec; other rows get 0 — with unchanged props, memo blocks the per-second tick's
+                        // whole-table re-render and only the running rows advance their duration.
+                        nowSec={task.status === "running" ? nowSec : 0}
+                        onDelete={deleteTask}
+                        onControl={controlTask}
+                        onRename={renameTask}
+                        onTogglePinned={toggleTaskPinned}
+                        onArchive={queueTaskArchive}
+                        stale={rowsStale}
+                        selected={selectedIds.has(task.id)}
+                        selectionLocked={selectionLocked}
+                        onSelectedChange={toggleSelected}
+                      />
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
             )}
-            <TablePagination
-              page={page}
-              pageSize={pageSize}
-              total={filtered.length}
-              onPageChange={(nextPage) => dispatch({ type: "pagination/pageChanged", page: nextPage })}
-              onPageSizeChange={(nextPageSize) => dispatch({ type: "pagination/sizeChanged", size: nextPageSize })}
-            />
+            {tasks.length > 0 && filtered.length > 0 && (
+              <div className="flex flex-col gap-2 md:hidden">
+                {paginated.map((task) => (
+                  <TaskCard
+                    key={task.id}
+                    task={task}
+                    nowSec={task.status === "running" ? nowSec : 0}
+                    onDelete={deleteTask}
+                    onControl={controlTask}
+                    onTogglePinned={toggleTaskPinned}
+                    onArchive={queueTaskArchive}
+                    stale={rowsStale}
+                  />
+                ))}
+              </div>
+            )}
+            <div className="hidden md:block">
+              <TablePagination
+                page={page}
+                pageSize={pageSize}
+                total={filtered.length}
+                onPageChange={(nextPage) => dispatch({ type: "pagination/pageChanged", page: nextPage })}
+                onPageSizeChange={(nextPageSize) => dispatch({ type: "pagination/sizeChanged", size: nextPageSize })}
+              />
+            </div>
+            {tasks.length > 0 && filtered.length > 0 && page * pageSize < filtered.length && (
+              <div className="md:hidden">
+                <Button
+                  variant="outline"
+                  className="w-full"
+                  onClick={() => dispatch({ type: "pagination/sizeChanged", size: pageSize + 20 })}
+                >
+                  {t("Show more")}
+                </Button>
+              </div>
+            )}
           </CardContent>
         </Card>
       </TabsContent>
@@ -1418,6 +1498,73 @@ const TaskRow = React.memo(function TaskRow({
   );
 });
 
+// Phone rendering of the task list: the desktop table cannot shrink to 360px, so
+// below `md` each task becomes a card whose body links to the detail page.
+const TaskCard = React.memo(function TaskCard({
+  task,
+  nowSec,
+  onDelete,
+  onControl,
+  onTogglePinned,
+  onArchive,
+  stale,
+}: {
+  task: Task;
+  nowSec: number;
+  onDelete: (id: string, options: DeleteTaskOptions) => Promise<void>;
+  onControl: (id: string, action: "pause" | "resume") => Promise<void>;
+  onTogglePinned: (task: Task) => Promise<void>;
+  onArchive: (task: Task) => Promise<void>;
+  stale: boolean;
+}) {
+  const f = task.findings;
+  const findingsTotal = f ? f.critical + f.high + f.medium + f.low : 0;
+  const secs = taskDuration(task, nowSec);
+  return (
+    <div className="rounded-lg border bg-card p-3">
+      <div className="flex items-center gap-2">
+        <StatusBadge domain="task" value={task.status} dot />
+        <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{task.id}</code>
+        {task.active && <StarIcon className="size-4 shrink-0 fill-amber-400 text-amber-400" />}
+        {taskIsPinned(task) && <PinIcon className="size-4 shrink-0 text-primary" aria-label={t("Pinned")} />}
+        <span className="flex-1" />
+        {task.in_flight && task.in_flight > 0 ? (
+          <span className="text-xs tabular-nums text-muted-foreground">
+            {task.in_flight} {t("Running workers")}
+          </span>
+        ) : null}
+        {secs > 0 ? <span className="text-xs tabular-nums text-muted-foreground">{fmtDuration(secs)}</span> : null}
+      </div>
+      <Link
+        href={`/function/tasks/detail?id=${encodeURIComponent(task.id)}`}
+        className="mt-2 block rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        {/* No `block` here: line-clamp-* needs display:-webkit-box, and a later
+            display utility would cancel the clamp. */}
+        <span className="line-clamp-2 text-sm font-medium">{task.name?.trim() ? task.name : task.description}</span>
+        <span className="mt-0.5 line-clamp-1 text-xs text-muted-foreground">{task.description}</span>
+      </Link>
+      {findingsTotal > 0 && f ? (
+        <p className="mt-1 text-xs tabular-nums" title={t("Critical / High / Medium / Low")}>
+          <span className="text-rose-600 dark:text-rose-400">{f.critical}</span>
+          <span className="text-muted-foreground">/</span>
+          <span className="text-red-600 dark:text-red-400">{f.high}</span>
+          <span className="text-muted-foreground">/</span>
+          <span className="text-amber-600 dark:text-amber-400">{f.medium}</span>
+          <span className="text-muted-foreground">/</span>
+          <span className="text-slate-600 dark:text-slate-400">{f.low}</span>
+        </p>
+      ) : null}
+      <div className="mt-2 flex items-center gap-1">
+        <TaskControlButton task={task} disabled={stale} onControl={onControl} showLabel className="h-11 flex-1" />
+        <TaskPinAction task={task} disabled={stale} onTogglePinned={onTogglePinned} />
+        <TaskArchiveAction task={task} disabled={stale} onArchive={onArchive} explainOnTap />
+        <DeleteTaskDialog task={task} disabled={stale} onDelete={onDelete} />
+      </div>
+    </div>
+  );
+});
+
 function TaskNameEditor({ task, onRename }: { task: Task; onRename: (task: Task, name: string) => Promise<void> }) {
   const [editing, setEditing] = React.useState(false);
   const [name, setName] = React.useState(task.name ?? "");
@@ -1565,18 +1712,23 @@ function TaskControlButton({
   task,
   disabled,
   onControl,
+  showLabel = false,
+  className,
 }: {
   task: Task;
   disabled: boolean;
   onControl: (id: string, action: "pause" | "resume") => Promise<void>;
+  showLabel?: boolean;
+  className?: string;
 }) {
   const [pending, setPending] = React.useState(false);
   const action = taskControlAction(task.status);
   const label = action === "resume" ? t("Resume task") : t("Pause task");
   return (
     <Button
-      size="icon"
-      variant="ghost"
+      size={showLabel ? "default" : "icon"}
+      variant={showLabel ? "outline" : "ghost"}
+      className={className}
       aria-label={label}
       title={action ? label : t("Cannot pause or resume in this state")}
       disabled={disabled || !action || pending}
@@ -1591,6 +1743,7 @@ function TaskControlButton({
       }}
     >
       {taskControlIcon(pending, action)}
+      {showLabel && <span>{label}</span>}
     </Button>
   );
 }
@@ -1657,12 +1810,31 @@ function TaskArchiveAction({
   task,
   disabled,
   onArchive,
+  explainOnTap = false,
 }: {
   task: Task;
   disabled: boolean;
   onArchive: (task: Task) => Promise<void>;
+  explainOnTap?: boolean;
 }) {
   const reason = archiveBlockReason(task);
+  if ((reason || disabled) && explainOnTap) {
+    // Touch has no hover: a disabled icon explains nothing, so the button stays
+    // tappable and surfaces the reason as a toast.
+    const message = reason ?? t("Searching…");
+    return (
+      <Button
+        size="icon"
+        variant="ghost"
+        className="text-muted-foreground"
+        aria-disabled="true"
+        aria-label={message}
+        onClick={() => toast(message)}
+      >
+        <ArchiveIcon />
+      </Button>
+    );
+  }
   const trigger = (
     <Button
       size="icon"

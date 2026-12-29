@@ -8,6 +8,7 @@ import {
   ActivityIcon,
   ArrowUpRightIcon,
   BugIcon,
+  ChevronDownIcon,
   ClockIcon,
   NetworkIcon,
   ShieldCheckIcon,
@@ -18,8 +19,10 @@ import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts";
 
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { type ChartConfig, ChartContainer, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Progress } from "@/components/ui/progress";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
@@ -73,10 +76,10 @@ const ASSET_COLORS: Record<string, string> = {
 };
 
 function statusColor(code: number): string {
-  if (code < 300) return "text-emerald-500";
-  if (code < 400) return "text-blue-400";
-  if (code < 500) return "text-amber-400";
-  return "text-red-400";
+  if (code < 300) return "text-emerald-700 dark:text-emerald-400";
+  if (code < 400) return "text-blue-700 dark:text-blue-400";
+  if (code < 500) return "text-amber-700 dark:text-amber-400";
+  return "text-red-700 dark:text-red-400";
 }
 
 function statusBg(code: number): string {
@@ -309,6 +312,14 @@ export default function DashboardPage() {
   const activeProfile = llmProfiles.find((p) => p.is_default);
   const enabledTools = tools.filter((t) => t.enabled);
   const pendingCount = pending.length;
+  // Findings still on the "not submitted" report stage = the approval queue the owner
+  // clears from the phone. Same definition findings/page.tsx uses for its "Pending" chip.
+  const pendingFindings = findings.filter((f) => (f.report_state ?? "none") === "none").length;
+  // Tokens are secondary: collapsed on phones, open by default from md up.
+  const [metricsOpen, setMetricsOpen] = React.useState(false);
+  React.useEffect(() => {
+    if (window.matchMedia("(min-width: 768px)").matches) setMetricsOpen(true);
+  }, []);
 
   // ── token stats per LLM profile ──────────────────────────────────────────
   // tasks whose llm_profile_id is null/undefined used the active default profile
@@ -425,15 +436,15 @@ export default function DashboardPage() {
   }
 
   function workerColor(w: string): string {
-    if (w === "planner") return "text-violet-400";
-    if (w === "mainagent") return "text-cyan-400";
-    return "text-blue-400";
+    if (w === "planner") return "text-violet-700 dark:text-violet-400";
+    if (w === "mainagent") return "text-cyan-700 dark:text-cyan-400";
+    return "text-blue-700 dark:text-blue-400";
   }
 
   function workerBg(w: string): string {
-    if (w === "planner") return "bg-violet-500/10 text-violet-400 border-violet-500/20";
-    if (w === "mainagent") return "bg-cyan-500/10 text-cyan-400 border-cyan-500/20";
-    return "bg-blue-500/10 text-blue-400 border-blue-500/20";
+    if (w === "planner") return "bg-violet-500/10 text-violet-700 dark:text-violet-400 border-violet-500/20";
+    if (w === "mainagent") return "bg-cyan-500/10 text-cyan-700 dark:text-cyan-400 border-cyan-500/20";
+    return "bg-blue-500/10 text-blue-700 dark:text-blue-400 border-blue-500/20";
   }
 
   // ── render ────────────────────────────────────────────────────────────────
@@ -448,8 +459,44 @@ export default function DashboardPage() {
         </div>
       </div>
 
-      {/* ── Row 1: 5 stat cards ── */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+      {/* ── Phone: one "attention now" card; the stat-card row below stays md+ ── */}
+      <Card className="gap-0 p-3 md:hidden">
+        <div className="mb-2 flex items-center gap-1.5 text-[10px] text-muted-foreground">
+          <ClockIcon className="size-3" /> {t("Attention now")}
+        </div>
+        <div className="grid grid-cols-3 gap-2">
+          <Link href="/function/tasks" className="flex flex-col gap-0.5 rounded-lg border p-2.5">
+            <span className="text-2xl font-semibold tabular-nums">{tasksByStatus.running ?? 0}</span>
+            <span className="text-[10px] text-muted-foreground">{t("running")}</span>
+            {((tasksByStatus.paused ?? 0) > 0 || (tasksByStatus.done ?? 0) > 0) && (
+              <span className="text-[10px] text-amber-700 dark:text-amber-400">
+                {t("{paused} paused · {done} done", {
+                  paused: tasksByStatus.paused ?? 0,
+                  done: tasksByStatus.done ?? 0,
+                })}
+              </span>
+            )}
+          </Link>
+          <Link href="/function/findings" className="flex flex-col gap-0.5 rounded-lg border p-2.5">
+            <span className="text-2xl font-semibold tabular-nums">{pendingFindings}</span>
+            <span className="text-[10px] text-muted-foreground">{t("pending findings")}</span>
+          </Link>
+          <Link href="/system/intercept/approvals" className="flex flex-col gap-0.5 rounded-lg border p-2.5">
+            <span
+              className={cn(
+                "text-2xl font-semibold tabular-nums",
+                pendingCount > 0 && "text-amber-700 dark:text-amber-400",
+              )}
+            >
+              {pendingCount}
+            </span>
+            <span className="text-[10px] text-muted-foreground">{t("pending approvals")}</span>
+          </Link>
+        </div>
+      </Card>
+
+      {/* ── Row 1: stat cards (md+) ── */}
+      <div className="hidden gap-3 md:grid md:grid-cols-4">
         {/* Active tasks */}
         <Card className="gap-1">
           <CardHeader className="pb-0">
@@ -463,13 +510,19 @@ export default function DashboardPage() {
           </CardHeader>
           <CardContent className="flex flex-wrap gap-x-2.5 gap-y-0.5 text-[10px]">
             {(tasksByStatus.running ?? 0) > 0 && (
-              <span className="text-blue-400">{t("Exploring {count}", { count: tasksByStatus.running })}</span>
+              <span className="text-blue-700 dark:text-blue-400">
+                {t("Exploring {count}", { count: tasksByStatus.running })}
+              </span>
             )}
             {(tasksByStatus.paused ?? 0) > 0 && (
-              <span className="text-amber-400">{t("Paused {count}", { count: tasksByStatus.paused })}</span>
+              <span className="text-amber-700 dark:text-amber-400">
+                {t("Paused {count}", { count: tasksByStatus.paused })}
+              </span>
             )}
             {(tasksByStatus.done ?? 0) > 0 && (
-              <span className="text-emerald-400">{t("Completed {count}", { count: tasksByStatus.done })}</span>
+              <span className="text-emerald-700 dark:text-emerald-400">
+                {t("Completed {count}", { count: tasksByStatus.done })}
+              </span>
             )}
             {tasks.length === 0 && <span className="text-muted-foreground">{t("No tasks")}</span>}
           </CardContent>
@@ -484,10 +537,14 @@ export default function DashboardPage() {
             <div className="text-2xl font-semibold tabular-nums">{findings.length}</div>
           </CardHeader>
           <CardContent className="flex flex-wrap gap-2.5 text-[10px]">
-            <span className="text-rose-500">{t("Critical {count}", { count: findingsBySev.critical })}</span>
-            <span className="text-red-400">{t("High {count}", { count: findingsBySev.high })}</span>
-            <span className="text-amber-400">{t("Medium {count}", { count: findingsBySev.medium })}</span>
-            <span className="text-slate-400">{t("Low {count}", { count: findingsBySev.low })}</span>
+            <span className="text-rose-700 dark:text-rose-400">
+              {t("Critical {count}", { count: findingsBySev.critical })}
+            </span>
+            <span className="text-red-700 dark:text-red-400">{t("High {count}", { count: findingsBySev.high })}</span>
+            <span className="text-amber-700 dark:text-amber-400">
+              {t("Medium {count}", { count: findingsBySev.medium })}
+            </span>
+            <span className="text-slate-600 dark:text-slate-400">{t("Low {count}", { count: findingsBySev.low })}</span>
           </CardContent>
         </Card>
 
@@ -517,300 +574,298 @@ export default function DashboardPage() {
                 <span>{t("Recording")}</span>
               </>
             ) : (
-              <Link href="/system/settings" className="text-amber-500 hover:underline">
+              <Link href="/system/settings" className="text-amber-700 dark:text-amber-400 hover:underline">
                 {t("Capture is off · required for provable findings")}
               </Link>
             )}
           </CardContent>
         </Card>
-
-        {/* LLM usage */}
-        <Card className="gap-1">
-          <CardHeader className="pb-0">
-            <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
-              <ZapIcon className="size-3" /> {t("Token usage")}
-            </div>
-            <div className="text-2xl font-semibold tabular-nums">
-              {formatTokens(displayedTokens.input + displayedTokens.output) || "—"}
-            </div>
-          </CardHeader>
-          <CardContent className="text-[10px] text-muted-foreground">
-            {t("In {input} (incl. cache {cache}) · Out {output}", {
-              input: formatTokens(displayedTokens.input),
-              cache: formatTokens(displayedTokens.cacheRead),
-              output: formatTokens(displayedTokens.output),
-            })}
-          </CardContent>
-        </Card>
       </div>
 
-      {/* ── Row 2: LLM token usage ── */}
-      <Card className="p-4">
-        {/* Header */}
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 text-xs font-semibold">
-            <ZapIcon className="size-3.5 text-muted-foreground" />
-            {t("LLM token usage")}
-            {/* Data source toggle: old = activity stats (includes historical tasks), new = the llm_usage metering ledger (more accurate, only covers data since it was enabled) */}
-            <div className="ms-1 flex gap-0.5 rounded-md border bg-muted/30 p-0.5">
-              {(
-                [
-                  { v: "old", label: t("Old") },
-                  { v: "new", label: t("New") },
-                ] as const
-              ).map(({ v, label }) => (
-                <button
-                  type="button"
-                  key={v}
-                  aria-pressed={tokenVersion === v}
-                  onClick={() => dispatch({ type: "tokenViewChanged", patch: { version: v } })}
-                  title={
-                    v === "new"
-                      ? t(
-                          "New: from the llm_usage metering ledger, exact per call and including aborted runs; only covers data since it was enabled",
-                        )
-                      : t(
-                          "Old: from activity stats (includes historical tasks); aborted runs are not counted and it cannot break down by model",
-                        )
-                  }
-                  className={cn(
-                    "rounded px-2 py-0.5 text-[9px] font-medium transition-colors",
-                    tokenVersion === v
-                      ? "bg-background text-foreground shadow-sm"
-                      : "text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-            <span className="text-[10px] font-normal text-muted-foreground">
-              {tokenVersion === "new" ? "llm_usage" : "activity"}
-            </span>
-          </div>
-          {/* Profile tabs */}
-          <div className="flex flex-wrap items-center gap-1">
-            <button
-              type="button"
-              aria-pressed={tokenTab === "all"}
-              onClick={() => dispatch({ type: "tokenViewChanged", patch: { tab: "all" } })}
-              className={cn(
-                "rounded-md px-2.5 py-1 text-[10px] font-medium transition-colors",
-                tokenTab === "all"
-                  ? "bg-foreground text-background"
-                  : "bg-muted/30 text-muted-foreground hover:text-foreground",
-              )}
-            >
-              {t("All")}
-            </button>
-            {llmProfiles.map((p) => {
-              const key = Number(p.id);
-              const hasData = tokenByProfile.has(key) || (p.is_default && tokenByProfile.has(defaultProfileId));
-              const resolvedKey = tokenByProfile.has(key) ? key : p.is_default ? defaultProfileId : key;
-              return (
-                <button
-                  type="button"
-                  key={p.id}
-                  aria-pressed={tokenTab === resolvedKey}
-                  onClick={() => dispatch({ type: "tokenViewChanged", patch: { tab: resolvedKey } })}
-                  className={cn(
-                    "flex items-center gap-1 rounded-md px-2.5 py-1 text-[10px] font-medium transition-colors",
-                    tokenTab === resolvedKey
-                      ? "bg-foreground text-background"
-                      : "bg-muted/30 text-muted-foreground hover:text-foreground",
-                    !hasData && "opacity-40",
-                  )}
-                >
-                  {p.name}
-                  {p.is_default && (
-                    <span
+      {/* ── Row 2: LLM token usage — collapsed on phones behind "More metrics" ── */}
+      <Collapsible open={metricsOpen} onOpenChange={setMetricsOpen} className="flex flex-col gap-2">
+        <CollapsibleTrigger asChild>
+          <Button variant="outline" size="sm" className="self-start">
+            <ChevronDownIcon className={cn("size-4 transition-transform", metricsOpen && "rotate-180")} />
+            {metricsOpen ? t("Hide metrics") : t("More metrics")}
+          </Button>
+        </CollapsibleTrigger>
+        <CollapsibleContent>
+          <Card className="p-4">
+            {/* Header */}
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-semibold">
+                <ZapIcon className="size-3.5 text-muted-foreground" />
+                {t("LLM token usage")}
+                {/* Data source toggle: old = activity stats (includes historical tasks), new = the llm_usage metering ledger (more accurate, only covers data since it was enabled) */}
+                <div className="ms-1 flex gap-0.5 rounded-md border bg-muted/30 p-0.5">
+                  {(
+                    [
+                      { v: "old", label: t("Old") },
+                      { v: "new", label: t("New") },
+                    ] as const
+                  ).map(({ v, label }) => (
+                    <button
+                      type="button"
+                      key={v}
+                      aria-pressed={tokenVersion === v}
+                      onClick={() => dispatch({ type: "tokenViewChanged", patch: { version: v } })}
+                      title={
+                        v === "new"
+                          ? t(
+                              "New: from the llm_usage metering ledger, exact per call and including aborted runs; only covers data since it was enabled",
+                            )
+                          : t(
+                              "Old: from activity stats (includes historical tasks); aborted runs are not counted and it cannot break down by model",
+                            )
+                      }
                       className={cn(
-                        "rounded px-1 py-0 text-[8px]",
-                        tokenTab === resolvedKey
-                          ? "bg-background/20 text-background"
-                          : "bg-emerald-500/20 text-emerald-400",
+                        "rounded px-2 py-0.5 text-[9px] font-medium transition-colors",
+                        tokenVersion === v
+                          ? "bg-background text-foreground shadow-sm"
+                          : "text-muted-foreground hover:text-foreground",
                       )}
                     >
-                      {t("Default")}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Body: metrics left + bar chart right */}
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-[220px_1fr]">
-          {/* Left: key metrics */}
-          <div className="flex flex-col gap-4">
-            {/* Total */}
-            <div>
-              <div className="text-[10px] text-muted-foreground">{t("Total (input+output)")}</div>
-              <div className="mt-0.5 text-3xl font-bold tabular-nums tracking-tight">
-                {formatTokens(displayedTokens.input + displayedTokens.output) || "—"}
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <span className="text-[10px] font-normal text-muted-foreground">
+                  {tokenVersion === "new" ? "llm_usage" : "activity"}
+                </span>
               </div>
-              <div className="mt-0.5 text-[10px] text-muted-foreground">
-                {t("{count} tasks", { count: displayedTokens.taskCount })}
+              {/* Profile tabs */}
+              <div className="flex flex-wrap items-center gap-1">
+                <button
+                  type="button"
+                  aria-pressed={tokenTab === "all"}
+                  onClick={() => dispatch({ type: "tokenViewChanged", patch: { tab: "all" } })}
+                  className={cn(
+                    "rounded-md px-2.5 py-1 text-[10px] font-medium transition-colors",
+                    tokenTab === "all"
+                      ? "bg-foreground text-background"
+                      : "bg-muted/30 text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {t("All")}
+                </button>
+                {llmProfiles.map((p) => {
+                  const key = Number(p.id);
+                  const hasData = tokenByProfile.has(key) || (p.is_default && tokenByProfile.has(defaultProfileId));
+                  const resolvedKey = tokenByProfile.has(key) ? key : p.is_default ? defaultProfileId : key;
+                  return (
+                    <button
+                      type="button"
+                      key={p.id}
+                      aria-pressed={tokenTab === resolvedKey}
+                      onClick={() => dispatch({ type: "tokenViewChanged", patch: { tab: resolvedKey } })}
+                      className={cn(
+                        "flex items-center gap-1 rounded-md px-2.5 py-1 text-[10px] font-medium transition-colors",
+                        tokenTab === resolvedKey
+                          ? "bg-foreground text-background"
+                          : "bg-muted/30 text-muted-foreground hover:text-foreground",
+                        !hasData && "opacity-40",
+                      )}
+                    >
+                      {p.name}
+                      {p.is_default && (
+                        <span
+                          className={cn(
+                            "rounded px-1 py-0 text-[8px]",
+                            tokenTab === resolvedKey
+                              ? "bg-background/20 text-background"
+                              : "bg-emerald-500/20 text-emerald-700 dark:text-emerald-400",
+                          )}
+                        >
+                          {t("Default")}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
-            {/* Per-type bars */}
-            <div className="space-y-3">
-              {(() => {
-                // input already includes cache; split into three non-overlapping segments: uncached input + cache hits + output = total.
-                const total = displayedTokens.input + displayedTokens.output;
-                return [
-                  {
-                    label: t("Input (uncached)"),
-                    value: displayedTokens.input - displayedTokens.cacheRead,
-                    barColor: dailyTrendConfig.input.color!,
-                    text: "text-blue-400",
-                  },
-                  {
-                    label: t("Cache hits"),
-                    value: displayedTokens.cacheRead,
-                    barColor: dailyTrendConfig.cacheRead.color!,
-                    text: "text-emerald-400",
-                  },
-                  {
-                    label: t("Output"),
-                    value: displayedTokens.output,
-                    barColor: dailyTrendConfig.output.color!,
-                    text: "text-violet-400",
-                  },
-                ].map(({ label, value, barColor, text }) => {
-                  const pct = total > 0 ? (value / total) * 100 : 0;
+            {/* Body: metrics left + bar chart right */}
+            <div className="grid grid-cols-1 gap-6 lg:grid-cols-[220px_1fr]">
+              {/* Left: key metrics */}
+              <div className="flex flex-col gap-4">
+                {/* Total */}
+                <div>
+                  <div className="text-[10px] text-muted-foreground">{t("Total (input+output)")}</div>
+                  <div className="mt-0.5 text-3xl font-bold tabular-nums tracking-tight">
+                    {formatTokens(displayedTokens.input + displayedTokens.output) || "—"}
+                  </div>
+                  <div className="mt-0.5 text-[10px] text-muted-foreground">
+                    {t("{count} tasks", { count: displayedTokens.taskCount })}
+                  </div>
+                </div>
+
+                {/* Per-type bars */}
+                <div className="space-y-3">
+                  {(() => {
+                    // input already includes cache; split into three non-overlapping segments: uncached input + cache hits + output = total.
+                    const total = displayedTokens.input + displayedTokens.output;
+                    return [
+                      {
+                        label: t("Input (uncached)"),
+                        value: displayedTokens.input - displayedTokens.cacheRead,
+                        barColor: dailyTrendConfig.input.color!,
+                        text: "text-blue-700 dark:text-blue-400",
+                      },
+                      {
+                        label: t("Cache hits"),
+                        value: displayedTokens.cacheRead,
+                        barColor: dailyTrendConfig.cacheRead.color!,
+                        text: "text-emerald-700 dark:text-emerald-400",
+                      },
+                      {
+                        label: t("Output"),
+                        value: displayedTokens.output,
+                        barColor: dailyTrendConfig.output.color!,
+                        text: "text-violet-700 dark:text-violet-400",
+                      },
+                    ].map(({ label, value, barColor, text }) => {
+                      const pct = total > 0 ? (value / total) * 100 : 0;
+                      return (
+                        <div key={label}>
+                          <div className="mb-1 flex items-center justify-between text-[10px]">
+                            <span className="text-muted-foreground">{label}</span>
+                            <span className={cn("font-mono font-semibold tabular-nums", text)}>
+                              {formatTokens(value)}
+                            </span>
+                          </div>
+                          <div className="h-1.5 overflow-hidden rounded-full bg-muted">
+                            <div
+                              className="h-full rounded-full transition-all duration-500"
+                              style={{ width: `${pct}%`, background: barColor }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    });
+                  })()}
+                </div>
+
+                {/* Cache hit rate */}
+                {(() => {
+                  // input already includes cache → hit rate = cache hits / total input.
+                  const denominator = displayedTokens.input;
+                  const hitPct = denominator > 0 ? Math.round((displayedTokens.cacheRead / denominator) * 100) : 0;
                   return (
-                    <div key={label}>
-                      <div className="mb-1 flex items-center justify-between text-[10px]">
-                        <span className="text-muted-foreground">{label}</span>
-                        <span className={cn("font-mono font-semibold tabular-nums", text)}>{formatTokens(value)}</span>
-                      </div>
-                      <div className="h-1.5 overflow-hidden rounded-full bg-muted">
-                        <div
-                          className="h-full rounded-full transition-all duration-500"
-                          style={{ width: `${pct}%`, background: barColor }}
-                        />
-                      </div>
+                    <div className="flex items-center justify-between rounded-lg border bg-muted/20 px-3 py-2 text-[10px]">
+                      <span className="text-muted-foreground">{t("Cache hit rate")}</span>
+                      <span
+                        className={cn(
+                          "font-semibold tabular-nums",
+                          hitPct > 50 ? "text-emerald-700 dark:text-emerald-400" : "text-amber-700 dark:text-amber-400",
+                        )}
+                      >
+                        {hitPct}%
+                      </span>
                     </div>
                   );
-                });
-              })()}
-            </div>
-
-            {/* Cache hit rate */}
-            {(() => {
-              // input already includes cache → hit rate = cache hits / total input.
-              const denominator = displayedTokens.input;
-              const hitPct = denominator > 0 ? Math.round((displayedTokens.cacheRead / denominator) * 100) : 0;
-              return (
-                <div className="flex items-center justify-between rounded-lg border bg-muted/20 px-3 py-2 text-[10px]">
-                  <span className="text-muted-foreground">{t("Cache hit rate")}</span>
-                  <span
-                    className={cn("font-semibold tabular-nums", hitPct > 50 ? "text-emerald-400" : "text-amber-400")}
-                  >
-                    {hitPct}%
-                  </span>
-                </div>
-              );
-            })()}
-          </div>
-
-          {/* Right: daily bar chart */}
-          <div className="flex min-h-0 flex-col">
-            <div className="mb-2 flex items-center justify-between">
-              <div className="flex gap-3 text-[9px] text-muted-foreground">
-                {(["input", "output", "cacheRead"] as const).map((k) => (
-                  <span key={k} className="flex items-center gap-1">
-                    <span
-                      className="inline-block size-2 rounded-sm"
-                      style={{ background: dailyTrendConfig[k].color }}
-                    />
-                    {dailyTrendConfig[k].label}
-                  </span>
-                ))}
+                })()}
               </div>
-              <div className="flex gap-0.5 rounded-md border bg-muted/30 p-0.5">
-                {(
-                  [
-                    { days: 7, label: t("7d") },
-                    { days: 30, label: t("30d") },
-                    { days: 90, label: t("3mo") },
-                    { days: 180, label: t("6mo") },
-                    { days: 365, label: t("1y") },
-                  ] as const
-                ).map(({ days, label }) => (
-                  <button
-                    type="button"
-                    key={days}
-                    aria-pressed={tokenDays === days}
-                    onClick={() => dispatch({ type: "tokenViewChanged", patch: { days } })}
-                    className={cn(
-                      "rounded px-2.5 py-0.5 text-[9px] font-medium transition-colors",
-                      tokenDays === days
-                        ? "bg-background text-foreground shadow-sm"
-                        : "text-muted-foreground hover:text-foreground",
-                    )}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </div>
 
-            {dailyTokenData.length === 0 ? (
-              <div
-                className="flex flex-1 items-center justify-center rounded-lg border bg-muted/10 text-xs text-muted-foreground"
-                style={{ minHeight: 180 }}
-              >
-                {t("No data")}
-              </div>
-            ) : (
-              <ChartContainer config={dailyTrendConfig} className="h-[200px] w-full">
-                <BarChart data={dailyTokenData} margin={{ top: 4, right: 4, bottom: 0, left: 0 }} maxBarSize={40}>
-                  <CartesianGrid vertical={false} />
-                  <XAxis
-                    dataKey="date"
-                    tickLine={false}
-                    axisLine={false}
-                    tick={{ fontSize: 10 }}
-                    tickMargin={6}
-                    interval="preserveStartEnd"
-                  />
-                  <YAxis
-                    tickFormatter={(v) => formatTokens(Number(v))}
-                    tickLine={false}
-                    axisLine={false}
-                    tick={{ fontSize: 10 }}
-                    width={44}
-                  />
-                  <ChartTooltip
-                    cursor={false}
-                    content={
-                      <ChartTooltipContent
-                        indicator="line"
-                        formatter={(value, name) => (
-                          <div className="flex w-full items-center justify-between gap-4">
-                            <span>
-                              {(dailyTrendConfig as Record<string, { label: string }>)[String(name)]?.label ??
-                                String(name)}
-                            </span>
-                            <span className="font-mono font-semibold tabular-nums">{formatTokens(Number(value))}</span>
-                          </div>
+              {/* Right: daily bar chart */}
+              <div className="flex min-h-0 flex-col">
+                <div className="mb-2 flex items-center justify-between">
+                  <div className="flex gap-3 text-[9px] text-muted-foreground">
+                    {(["input", "output", "cacheRead"] as const).map((k) => (
+                      <span key={k} className="flex items-center gap-1">
+                        <span
+                          className="inline-block size-2 rounded-sm"
+                          style={{ background: dailyTrendConfig[k].color }}
+                        />
+                        {dailyTrendConfig[k].label}
+                      </span>
+                    ))}
+                  </div>
+                  <div className="flex gap-0.5 rounded-md border bg-muted/30 p-0.5">
+                    {(
+                      [
+                        { days: 7, label: t("7d") },
+                        { days: 30, label: t("30d") },
+                        { days: 90, label: t("3mo") },
+                        { days: 180, label: t("6mo") },
+                        { days: 365, label: t("1y") },
+                      ] as const
+                    ).map(({ days, label }) => (
+                      <button
+                        type="button"
+                        key={days}
+                        aria-pressed={tokenDays === days}
+                        onClick={() => dispatch({ type: "tokenViewChanged", patch: { days } })}
+                        className={cn(
+                          "rounded px-2.5 py-0.5 text-[9px] font-medium transition-colors",
+                          tokenDays === days
+                            ? "bg-background text-foreground shadow-sm"
+                            : "text-muted-foreground hover:text-foreground",
                         )}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {dailyTokenData.length === 0 ? (
+                  <div
+                    className="flex flex-1 items-center justify-center rounded-lg border bg-muted/10 text-xs text-muted-foreground"
+                    style={{ minHeight: 180 }}
+                  >
+                    {t("No data")}
+                  </div>
+                ) : (
+                  <ChartContainer config={dailyTrendConfig} className="h-[200px] w-full">
+                    <BarChart data={dailyTokenData} margin={{ top: 4, right: 4, bottom: 0, left: 0 }} maxBarSize={40}>
+                      <CartesianGrid vertical={false} />
+                      <XAxis
+                        dataKey="date"
+                        tickLine={false}
+                        axisLine={false}
+                        tick={{ fontSize: 10 }}
+                        tickMargin={6}
+                        interval="preserveStartEnd"
                       />
-                    }
-                  />
-                  <Bar dataKey="input" stackId="1" fill="var(--color-input)" radius={[0, 0, 0, 0]} />
-                  <Bar dataKey="output" stackId="1" fill="var(--color-output)" radius={[0, 0, 0, 0]} />
-                  <Bar dataKey="cacheRead" stackId="1" fill="var(--color-cacheRead)" radius={[4, 4, 0, 0]} />
-                </BarChart>
-              </ChartContainer>
-            )}
-          </div>
-        </div>
-      </Card>
+                      <YAxis
+                        tickFormatter={(v) => formatTokens(Number(v))}
+                        tickLine={false}
+                        axisLine={false}
+                        tick={{ fontSize: 10 }}
+                        width={44}
+                      />
+                      <ChartTooltip
+                        cursor={false}
+                        content={
+                          <ChartTooltipContent
+                            indicator="line"
+                            formatter={(value, name) => (
+                              <div className="flex w-full items-center justify-between gap-4">
+                                <span>
+                                  {(dailyTrendConfig as Record<string, { label: string }>)[String(name)]?.label ??
+                                    String(name)}
+                                </span>
+                                <span className="font-mono font-semibold tabular-nums">
+                                  {formatTokens(Number(value))}
+                                </span>
+                              </div>
+                            )}
+                          />
+                        }
+                      />
+                      <Bar dataKey="input" stackId="1" fill="var(--color-input)" radius={[0, 0, 0, 0]} />
+                      <Bar dataKey="output" stackId="1" fill="var(--color-output)" radius={[0, 0, 0, 0]} />
+                      <Bar dataKey="cacheRead" stackId="1" fill="var(--color-cacheRead)" radius={[4, 4, 0, 0]} />
+                    </BarChart>
+                  </ChartContainer>
+                )}
+              </div>
+            </div>
+          </Card>
+        </CollapsibleContent>
+      </Collapsible>
 
       {/* ── Row 3: Activity feed | Findings ── */}
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
@@ -1076,8 +1131,8 @@ export default function DashboardPage() {
                         className={cn(
                           "shrink-0 rounded border px-1 py-0 font-mono text-[9px]",
                           e.method === "GET"
-                            ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-400"
-                            : "border-blue-500/30 bg-blue-500/10 text-blue-400",
+                            ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+                            : "border-blue-500/30 bg-blue-500/10 text-blue-700 dark:text-blue-400",
                         )}
                       >
                         {e.method}
@@ -1107,8 +1162,8 @@ export default function DashboardPage() {
                 className={cn(
                   "text-[10px]",
                   stats?.llm_configured
-                    ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-400"
-                    : "border-red-500/30 bg-red-500/10 text-red-400",
+                    ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+                    : "border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-400",
                 )}
               >
                 {stats?.llm_configured ? t("Configured") : t("Not configured")}
@@ -1123,15 +1178,15 @@ export default function DashboardPage() {
                   className={cn(
                     "text-[10px]",
                     settings?.traffic_capture
-                      ? "border-violet-500/30 bg-violet-500/10 text-violet-400"
-                      : "border-amber-500/30 bg-amber-500/10 text-amber-500",
+                      ? "border-violet-500/30 bg-violet-500/10 text-violet-700 dark:text-violet-400"
+                      : "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400",
                   )}
                 >
                   {settings?.traffic_capture ? t("On") : t("Off")}
                 </Badge>
               </div>
               {settings && !settings.traffic_capture && (
-                <p className="mt-1.5 text-[10px] leading-relaxed text-amber-500">
+                <p className="mt-1.5 text-[10px] leading-relaxed text-amber-700 dark:text-amber-400">
                   {t(
                     "Traffic capture is off: findings stay recorded, but captured HTTP traffic is required for provable findings.",
                   )}{" "}
@@ -1153,7 +1208,7 @@ export default function DashboardPage() {
           {/* pending approvals */}
           {pendingCount > 0 && (
             <div className="mt-3">
-              <div className="mb-1.5 text-[10px] font-medium text-amber-400">
+              <div className="mb-1.5 text-[10px] font-medium text-amber-700 dark:text-amber-400">
                 {t("Pending approvals ({count})", { count: pendingCount })}
               </div>
               <div className="flex flex-col gap-1.5">
@@ -1167,7 +1222,7 @@ export default function DashboardPage() {
                       <div className="text-[10px] font-medium">{p.tool_name}</div>
                       <div className="text-[9px] text-muted-foreground">{p.agent_name}</div>
                     </div>
-                    <ArrowUpRightIcon className="size-3 shrink-0 text-amber-400" />
+                    <ArrowUpRightIcon className="size-3 shrink-0 text-amber-700 dark:text-amber-400" />
                   </Link>
                 ))}
                 {pendingCount > 3 && (
@@ -1184,7 +1239,7 @@ export default function DashboardPage() {
 
           {pendingCount === 0 && (
             <div className="mt-3 rounded-lg border bg-muted/10 px-3 py-3 text-center text-[10px] text-muted-foreground">
-              <ShieldCheckIcon className="mx-auto mb-1 size-4 text-emerald-500/50" />
+              <ShieldCheckIcon className="mx-auto mb-1 size-4 text-emerald-700 dark:text-emerald-400/50" />
               {t("No pending interception approvals")}
             </div>
           )}

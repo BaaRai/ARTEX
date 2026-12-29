@@ -42,6 +42,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { Separator } from "@/components/ui/separator";
+import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -81,6 +82,9 @@ const TABS = [
   { value: "intercept", label: t("Interception approval") },
   { value: "report", label: t("Report") },
 ];
+
+// On phones the tabs bar keeps only these four; the rest lives in the "More" sheet.
+const MOBILE_TABS = ["sessions", "overview", "findings", "report"];
 
 function taskProfileIDs(task: Task): string[] {
   if (task.llm_profile_ids && task.llm_profile_ids.length > 0) {
@@ -259,6 +263,7 @@ function TaskDetailInner() {
   const interceptPendingCount = pendingSummary.total;
   const archiving = state.requests.archive.pending;
   const resumingPlanning = state.requests.resumePlanning.pending;
+  const [moreOpen, setMoreOpen] = React.useState(false);
 
   React.useEffect(() => {
     api
@@ -438,9 +443,91 @@ function TaskDetailInner() {
       {archiving ? <Spinner /> : <ArchiveIcon />}
     </Button>
   );
+  // Rendered twice (desktop row and phone row / sheet) so the pause control and the
+  // status never depend on how many other controls fit on a 360px line.
+  const statusNode = (
+    <StatusBadge domain={terminal ? "task" : "engine"} value={terminal ? task.status : engineMode} dot />
+  );
+  const planningNode = planning ? (
+    <>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <span className="inline-flex">
+            <StatusBadge domain="planning" value={planning.state} dot />
+          </span>
+        </TooltipTrigger>
+        <TooltipContent className="max-w-sm break-words">{planning.reason}</TooltipContent>
+      </Tooltip>
+      {/* A paused task has the normal resume in the control button. */}
+      {!paused && (
+        <Button size="sm" variant="outline" onClick={() => void resumePlanning()} disabled={resumingPlanning}>
+          {resumingPlanning ? <Spinner data-icon="inline-start" /> : <PlayIcon data-icon="inline-start" />}
+          {t("Resume planning")}
+        </Button>
+      )}
+    </>
+  ) : null;
+  const taskFilesNode = (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button asChild size="icon-sm" variant="ghost">
+          <Link
+            href={`/function/workspace?path=${encodeURIComponent(`tasks/${task.id}`)}`}
+            aria-label={t("Task files")}
+          >
+            <FolderOpenIcon />
+          </Link>
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent>{t("Task files")}</TooltipContent>
+    </Tooltip>
+  );
+  const archiveNode = canArchive ? (
+    <AlertDialog>
+      <AlertDialogTrigger asChild>{archiveTrigger}</AlertDialogTrigger>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{t("Archive task #{id}?", { id: task.id })}</AlertDialogTitle>
+          <AlertDialogDescription>
+            {t(
+              'The task graph, related records, exclusive assets and traffic, working files, and LLM history will be compressed into cold storage. Once archiving completes, restore it from the "Archived" tab of the task list.',
+            )}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>{t("Cancel")}</AlertDialogCancel>
+          <AlertDialogAction onClick={() => void archiveTask()}>{t("Confirm archive")}</AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  ) : (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span className="inline-flex">{archiveTrigger}</span>
+      </TooltipTrigger>
+      <TooltipContent>{archiveDisabledReason}</TooltipContent>
+    </Tooltip>
+  );
+  const plus15Node = (
+    <Button
+      size="sm"
+      variant="outline"
+      onClick={() => void extendTaskTimeout(900)}
+      disabled={terminal}
+      title={t("Extend task timeout by 15 minutes")}
+    >
+      {t("+15m")}
+    </Button>
+  );
+  const controlNode = (
+    <Button size="sm" variant={controlVariant} onClick={togglePause} disabled={terminal}>
+      {controlIcon}
+      {controlLabel}
+    </Button>
+  );
 
   return (
-    <Tabs value={tab} onValueChange={setTab} className="flex flex-1 flex-col gap-0">
+    <Tabs value={tab} onValueChange={setTab} className="flex min-h-0 flex-1 flex-col gap-0">
       {/* Top fixed area */}
       <header
         ref={publishHeaderHeight}
@@ -453,92 +540,38 @@ function TaskDetailInner() {
               <ArrowLeftIcon />
             </Link>
           </Button>
-          <h1 className="min-w-0 flex-1 truncate text-sm font-semibold" title={task.name || task.description}>
+          <h1
+            className="line-clamp-2 min-w-0 flex-1 text-sm font-semibold md:truncate"
+            title={task.name || task.description}
+          >
             {task.name || task.description}
           </h1>
           <code className="hidden rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground sm:inline">
             {task.id}
           </code>
-          <Separator orientation="vertical" className="mx-1 hidden h-4 sm:block" />
-          <TaskLLMControl task={task} profiles={profiles} onUpdated={load} />
-          <StatusBadge domain={terminal ? "task" : "engine"} value={terminal ? task.status : engineMode} dot />
-          {planning && (
-            <>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <span className="inline-flex">
-                    <StatusBadge domain="planning" value={planning.state} dot />
-                  </span>
-                </TooltipTrigger>
-                <TooltipContent className="max-w-sm break-words">{planning.reason}</TooltipContent>
-              </Tooltip>
-              {/* A paused task has the normal resume in the control button. */}
-              {!paused && (
-                <Button size="sm" variant="outline" onClick={() => void resumePlanning()} disabled={resumingPlanning}>
-                  {resumingPlanning ? <Spinner data-icon="inline-start" /> : <PlayIcon data-icon="inline-start" />}
-                  {t("Resume planning")}
-                </Button>
-              )}
-            </>
-          )}
-          {/* The task's working files live under tasks/<id> in the shared workspace. */}
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button asChild size="icon-sm" variant="ghost">
-                <Link
-                  href={`/function/workspace?path=${encodeURIComponent(`tasks/${task.id}`)}`}
-                  aria-label={t("Task files")}
-                >
-                  <FolderOpenIcon />
-                </Link>
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>{t("Task files")}</TooltipContent>
-          </Tooltip>
-          {canArchive ? (
-            <AlertDialog>
-              <AlertDialogTrigger asChild>{archiveTrigger}</AlertDialogTrigger>
-              <AlertDialogContent>
-                <AlertDialogHeader>
-                  <AlertDialogTitle>{t("Archive task #{id}?", { id: task.id })}</AlertDialogTitle>
-                  <AlertDialogDescription>
-                    {t(
-                      'The task graph, related records, exclusive assets and traffic, working files, and LLM history will be compressed into cold storage. Once archiving completes, restore it from the "Archived" tab of the task list.',
-                    )}
-                  </AlertDialogDescription>
-                </AlertDialogHeader>
-                <AlertDialogFooter>
-                  <AlertDialogCancel>{t("Cancel")}</AlertDialogCancel>
-                  <AlertDialogAction onClick={() => void archiveTask()}>{t("Confirm archive")}</AlertDialogAction>
-                </AlertDialogFooter>
-              </AlertDialogContent>
-            </AlertDialog>
-          ) : (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <span className="inline-flex">{archiveTrigger}</span>
-              </TooltipTrigger>
-              <TooltipContent>{archiveDisabledReason}</TooltipContent>
-            </Tooltip>
-          )}
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => void extendTaskTimeout(900)}
-            disabled={terminal}
-            title={t("Extend task timeout by 15 minutes")}
-          >
-            {t("+15m")}
-          </Button>
-          <Button size="sm" variant={controlVariant} onClick={togglePause} disabled={terminal}>
-            {controlIcon}
-            {controlLabel}
-          </Button>
+          {/* Secondary controls: inline on desktop; in the "More" sheet on phones. */}
+          <span className="hidden md:contents">
+            <Separator orientation="vertical" className="mx-1 h-4" />
+            <TaskLLMControl task={task} profiles={profiles} onUpdated={load} />
+            {statusNode}
+            {planningNode}
+            {taskFilesNode}
+            {archiveNode}
+            {plus15Node}
+            {controlNode}
+          </span>
+        </div>
+        {/* Phones: status + the pause control stay on screen. */}
+        <div className="flex items-center gap-2 md:hidden">
+          {statusNode}
+          {planningNode}
+          {controlNode}
+          {plus15Node}
         </div>
         <p className="truncate text-xs text-muted-foreground">{task.goal}</p>
         <ScopeApprovalBanner key={id} taskId={id} />
-        {/* Tabs */}
-        <div className="no-scrollbar min-w-0 overflow-x-auto">
+        {/* Tabs: all of them on desktop; four + a "More" sheet on phones. */}
+        <div className="hidden min-w-0 md:block">
           <TabsList variant="default" className="min-w-max">
             {TABS.map((tabItem) => (
               <TabsTrigger key={tabItem.value} value={tabItem.value}>
@@ -552,11 +585,91 @@ function TaskDetailInner() {
             ))}
           </TabsList>
         </div>
+        <div className="md:hidden">
+          <TabsList variant="default" className="no-scrollbar w-full justify-start overflow-x-auto">
+            {TABS.filter((tabItem) => MOBILE_TABS.includes(tabItem.value)).map((tabItem) => (
+              <TabsTrigger key={tabItem.value} value={tabItem.value} className="px-1 text-xs">
+                {tabItem.label}
+              </TabsTrigger>
+            ))}
+            <Button size="sm" variant="ghost" className="shrink-0 gap-1 px-2 text-xs" onClick={() => setMoreOpen(true)}>
+              {t("More")}
+              {interceptPendingCount > 0 && (
+                <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-semibold leading-none text-white">
+                  {interceptPendingCount > 99 ? "99+" : interceptPendingCount}
+                </span>
+              )}
+            </Button>
+          </TabsList>
+        </div>
+        <Sheet open={moreOpen} onOpenChange={setMoreOpen}>
+          <SheetContent side="bottom" className="max-h-[85svh] overflow-y-auto">
+            <SheetHeader>
+              <SheetTitle>{task.name || task.description}</SheetTitle>
+            </SheetHeader>
+            <div className="flex flex-col gap-2 px-4 pb-6">
+              <p className="text-xs font-medium text-muted-foreground">{t("Sections")}</p>
+              {TABS.filter((tabItem) => !MOBILE_TABS.includes(tabItem.value)).map((tabItem) => (
+                <Button
+                  key={tabItem.value}
+                  variant={tab === tabItem.value ? "secondary" : "ghost"}
+                  className="w-full justify-between"
+                  onClick={() => {
+                    setTab(tabItem.value);
+                    setMoreOpen(false);
+                  }}
+                >
+                  {tabItem.label}
+                  {tabItem.value === "intercept" && interceptPendingCount > 0 && (
+                    <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-semibold leading-none text-white">
+                      {interceptPendingCount > 99 ? "99+" : interceptPendingCount}
+                    </span>
+                  )}
+                </Button>
+              ))}
+              <Separator />
+              <TaskLLMControl task={task} profiles={profiles} onUpdated={load} />
+              <Button asChild variant="outline" className="w-full justify-start gap-2">
+                <Link
+                  href={`/function/workspace?path=${encodeURIComponent(`tasks/${task.id}`)}`}
+                  onClick={() => setMoreOpen(false)}
+                >
+                  <FolderOpenIcon /> {t("Task files")}
+                </Link>
+              </Button>
+              {canArchive ? (
+                <AlertDialog>
+                  <AlertDialogTrigger asChild>
+                    <Button variant="outline" className="w-full justify-start gap-2">
+                      <ArchiveIcon /> {t("Archive task")}
+                    </Button>
+                  </AlertDialogTrigger>
+                  <AlertDialogContent>
+                    <AlertDialogHeader>
+                      <AlertDialogTitle>{t("Archive task #{id}?", { id: task.id })}</AlertDialogTitle>
+                      <AlertDialogDescription>
+                        {t(
+                          'The task graph, related records, exclusive assets and traffic, working files, and LLM history will be compressed into cold storage. Once archiving completes, restore it from the "Archived" tab of the task list.',
+                        )}
+                      </AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <AlertDialogFooter>
+                      <AlertDialogCancel>{t("Cancel")}</AlertDialogCancel>
+                      <AlertDialogAction onClick={() => void archiveTask()}>{t("Confirm archive")}</AlertDialogAction>
+                    </AlertDialogFooter>
+                  </AlertDialogContent>
+                </AlertDialog>
+              ) : (
+                <p className="text-xs text-muted-foreground">{archiveDisabledReason}</p>
+              )}
+            </div>
+          </SheetContent>
+        </Sheet>
       </header>
 
       {/* Tab content */}
-      <div className="flex-1 p-4 lg:p-6">
-        <TabsContent value="sessions" className="mt-0">
+      <div className="min-h-0 flex-1 p-4 lg:p-6">
+        <TabsContent value="sessions" className="mt-0 min-h-0">
           <SessionsTab taskId={id} taskPaused={task?.status === "paused"} pendingIntercepts={pendingSummary.agents} />
         </TabsContent>
         <TabsContent value="overview" className="mt-0">

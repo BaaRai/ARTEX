@@ -3,6 +3,7 @@
 import * as React from "react";
 
 import {
+  ArrowLeftIcon,
   ArrowUpIcon,
   Bot,
   ChevronDownIcon,
@@ -1173,6 +1174,19 @@ export default function ChatPage() {
     },
     [setSelectedId],
   );
+  // Phones: list and conversation are two screens. Picking a conversation (or
+  // "New conversation" -> draft) opens the chat pane; its back arrow returns to the list.
+  const [mobilePane, setMobilePane] = React.useState<"list" | "chat">("list");
+  React.useEffect(() => {
+    if (selectedId !== null) setMobilePane("chat");
+  }, [selectedId]);
+  const openConversation = React.useCallback(
+    (id: number | null) => {
+      selectConversation(id);
+      setMobilePane("chat");
+    },
+    [selectConversation],
+  );
 
   const saveDraft = React.useCallback((id: number, draft: ComposerDraft) => {
     dispatch({ type: "draftChanged", id, draft });
@@ -1434,15 +1448,17 @@ export default function ChatPage() {
   const cancelRename = React.useCallback(() => dispatch({ type: "renameChanged", patch: { id: null } }), []);
 
   return (
-    <div
-      data-content-padding="false"
-      className="flex h-[calc(100svh-3rem)] min-w-0 flex-col overflow-hidden p-3 sm:p-4 md:h-[calc(100svh-4rem)] md:p-6"
-    >
-      <div className="grid min-h-0 min-w-0 flex-1 grid-cols-1 grid-rows-[minmax(10rem,15rem)_minmax(0,1fr)] gap-3 md:grid-cols-[18rem_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)] md:gap-4">
-        {/* left: conversation list */}
-        <div className="bg-card flex flex-col overflow-hidden rounded-lg border">
+    <div data-content-padding="false" className="flex h-full min-w-0 flex-col overflow-hidden p-3 sm:p-4 md:p-6">
+      <div className="grid min-h-0 min-w-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)] gap-3 md:grid-cols-[18rem_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)] md:gap-4">
+        {/* left: conversation list (a full screen on phones until one is picked) */}
+        <div
+          className={cn(
+            "bg-card flex min-w-0 flex-col overflow-hidden rounded-lg border",
+            mobilePane === "chat" && "hidden md:flex",
+          )}
+        >
           <div className="flex flex-col gap-2 border-b p-2">
-            <Button size="sm" className="w-full" onClick={() => selectConversation(null)}>
+            <Button size="sm" className="w-full" onClick={() => openConversation(null)}>
               <PlusIcon /> {t("New conversation")}
             </Button>
             <Select
@@ -1531,7 +1547,7 @@ export default function ChatPage() {
                   active={selectedId === c.id}
                   renaming={renamingId === c.id}
                   renameText={renamingId === c.id ? renameText : ""}
-                  onSelect={selectConversation}
+                  onSelect={openConversation}
                   onStartRename={startRename}
                   onRenameText={setRenameText}
                   onCommitRename={commitRename}
@@ -1563,7 +1579,7 @@ export default function ChatPage() {
                           active={selectedId === c.id}
                           renaming={renamingId === c.id}
                           renameText={renamingId === c.id ? renameText : ""}
-                          onSelect={selectConversation}
+                          onSelect={openConversation}
                           onStartRename={startRename}
                           onRenameText={setRenameText}
                           onCommitRename={commitRename}
@@ -1593,8 +1609,30 @@ export default function ChatPage() {
           </ScrollArea>
         </div>
 
-        {/* right: chat view */}
-        <div className="bg-card flex min-w-0 flex-col overflow-hidden rounded-lg border">
+        {/* right: chat view (hidden on phones while the list is the active pane) */}
+        <div
+          className={cn(
+            "bg-card flex min-w-0 flex-col overflow-hidden rounded-lg border",
+            mobilePane === "list" && "hidden md:flex",
+          )}
+        >
+          <div className="flex items-center gap-2 border-b p-1.5 md:hidden">
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label={t("Back to conversations")}
+              onClick={() => setMobilePane("list")}
+            >
+              <ArrowLeftIcon />
+            </Button>
+            <span className="min-w-0 flex-1 truncate font-medium text-sm">
+              {selected
+                ? selected.title || `#${selected.id}`
+                : sourceRequested
+                  ? t("Conversation")
+                  : t("New conversation")}
+            </span>
+          </div>
           {selected ? (
             <ChatView
               key={selected.id}
