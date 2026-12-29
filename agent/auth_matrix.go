@@ -334,7 +334,7 @@ func planAuthMatrix(ctx context.Context, out *authMatrixOutput, owner *authMatri
 		if row.NotSent != "" {
 			continue
 		}
-		row.csrf = traffic.AnalyzeAccessCookieCSRF(row.source, credentials)
+		row.csrf = traffic.AnalyzeAccessCookieCSRF(row.source, allOwner)
 		row.OwnerPrincipal = authMatrixPrincipalOf(row.owner.credentials)
 		requests += len(identities)
 		if mutates {

@@ -970,4 +970,94 @@ func TestAuthMatrixDoubleSubmitCSRF(t *testing.T) {
 			t.Errorf("owner missing csrf cookie: owner=%+v hits=%+v", row.Owner, getHits())
 		}
 	})
+
+	t.Run("owner override-only CSRF cookie admitted in refusal is also planned for swap", func(t *testing.T) {
+		const overrideOnlyCSRF = "csrf-override-only-9988"
+		// Recorded request has only sid in Cookie (no csrftoken cookie), while the
+		// owner override supplies csrftoken matching the body's _csrf value.
+		reqBody := "order_id=1001&_csrf=" + overrideOnlyCSRF
+		overrideExchID, recErr := tr.RecordWireExchange(traffic.WireExchange{
+			TaskID:       "7",
+			IntentID:     99,
+			Method:       "POST",
+			URL:          srv.URL + "/api/orders/1001/cancel-form",
+			Status:       200,
+			RequestHead:  []byte(fmt.Sprintf("POST /api/orders/1001/cancel-form HTTP/1.1\r\nHost: %s\r\nCookie: sid=%s\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: %d\r\n\r\n", strings.TrimPrefix(srv.URL, "http://"), aliceSession, len(reqBody))),
+			RequestBody:  []byte(reqBody),
+			ResponseHead: []byte("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"),
+			ResponseBody: []byte(`{"cancelled":true,"order_id":1001}`),
+		})
+		if recErr != nil {
+			t.Fatalf("RecordWireExchange: %v", recErr)
+		}
+		out, text := callMatrix(map[string]any{
+			"endpoints":       []string{overrideExchID},
+			"allow_mutations": true,
+			"owner": map[string]any{
+				"headers": []wire.Header{{Name: "Cookie", Value: "sid=" + aliceSession + "; csrftoken=" + overrideOnlyCSRF}},
+			},
+			"identities": []any{
+				map[string]any{"label": "charlie", "exchange_id": charlieGET},
+				map[string]any{"label": "bob", "exchange_id": bobGET},
+			},
+		})
+		row := out.Endpoints[0]
+		if got := row.classes(); got != "anon=denied charlie=inconclusive bob=access_gap" {
+			t.Fatalf("classes = %q, want anon=denied charlie=inconclusive bob=access_gap (%s)", got, text)
+		}
+		if !slices.Equal(row.Results[1].Reasons, []string{"missing_csrf_cookie"}) || row.Results[1].ExchangeID != "" {
+			t.Errorf("charlie cell = %+v, want missing_csrf_cookie without sending", row.Results[1])
+		}
+		gotHits := getHits()
+		if len(gotHits) != 2 {
+			t.Fatalf("server hits = %+v, want 2 (anon and bob)", gotHits)
+		}
+		for _, h := range gotHits {
+			if strings.Contains(h.body, overrideOnlyCSRF) {
+				t.Errorf("hit leaked override-only owner CSRF token: %+v", h)
+			}
+			if h.who == "charlie" {
+				t.Errorf("charlie must not be sent without CSRF cookie: %+v", h)
+			}
+		}
+		if gotHits[0].who != "anon" || gotHits[0].body != "order_id=1001&_csrf=" {
+			t.Errorf("anon hit = %+v, want blanked _csrf", gotHits[0])
+		}
+		if gotHits[1].who != "bob" || gotHits[1].body != "order_id=1001&_csrf="+bobFormCSRF {
+			t.Errorf("bob hit = %+v, want swapped _csrf=%q", gotHits[1], bobFormCSRF)
+		}
+	})
+
+	t.Run("identity with existing CSRF header but missing backing CSRF cookie is skipped", func(t *testing.T) {
+		aliceCancel := record("POST", "/api/orders/1001/cancel", `{"reason":"dup"}`,
+			wire.Header{Name: "Cookie", Value: "sid=" + aliceSession + "; XSRF-TOKEN=" + aliceXSRF},
+			wire.Header{Name: "X-XSRF-TOKEN", Value: aliceXSRFDec},
+			wire.Header{Name: "Content-Type", Value: "application/json"},
+		)
+		out, text := callMatrix(map[string]any{
+			"endpoints":       []string{aliceCancel},
+			"allow_mutations": true,
+			"identities": []any{
+				map[string]any{
+					"label": "charlie",
+					"headers": []wire.Header{
+						{Name: "Cookie", Value: "sid=" + charlieSession},
+						{Name: "X-XSRF-TOKEN", Value: "stale-charlie-token-1234"},
+					},
+				},
+				map[string]any{"label": "bob", "exchange_id": bobGET},
+			},
+		})
+		row := out.Endpoints[0]
+		if got := row.classes(); got != "anon=denied charlie=inconclusive bob=access_gap" {
+			t.Fatalf("classes = %q, want anon=denied charlie=inconclusive bob=access_gap (%s)", got, text)
+		}
+		if !slices.Equal(row.Results[1].Reasons, []string{"missing_csrf_cookie"}) || row.Results[1].ExchangeID != "" {
+			t.Errorf("charlie cell = %+v, want missing_csrf_cookie without sending", row.Results[1])
+		}
+		gotHits := getHits()
+		if len(gotHits) != 2 || gotHits[0].who != "anon" || gotHits[1].who != "bob" {
+			t.Fatalf("server hits = %+v, want only anon and bob", gotHits)
+		}
+	})
 }
