@@ -1348,6 +1348,24 @@ func hostPortOf(n *CoverageGraphNode) (string, int) {
 	return host, port
 }
 
+// servicePort returns the port of the service that an endpoint belongs to. A ws or
+// wss URL without a port is stored without one, because defaultPort knows only http
+// and https, but its endpoint belongs to port 80 or 443. hostPortOf does not add
+// that port, because it is used for services too: a wss service would then take
+// endpoints of the https service.
+func servicePort(n *CoverageGraphNode) int {
+	_, port := hostPortOf(n)
+	if port == 0 {
+		switch _, _, scheme := parseURL(normalizeURL(n.URL)); scheme {
+		case "WS":
+			return 80
+		case "WSS":
+			return 443
+		}
+	}
+	return port
+}
+
 // BuildCoverageGraph assembles the full coverage graph for a task and its direct
 // read-only sources: every in-scope asset plus connector root domains/companies,
 // with current-or-source fact anchors reflected in Tested. The legacy expID
@@ -1550,7 +1568,8 @@ WHERE type='root_domain' AND domain=ANY($1::text[]) ORDER BY id`, roots)
 		case "endpoint":
 			host, port := hostPortOf(n)
 			parent := firstOf(
-				svcByHostPort[host+"|"+strconv.Itoa(port)], svcByHost[host],
+				svcByHostPort[host+"|"+strconv.Itoa(port)],
+				svcByHostPort[host+"|"+strconv.Itoa(servicePort(n))], svcByHost[host],
 				subByDomain[host], subByDomain[n.Domain], ipByAddr[host], ipByAddr[n.IP],
 				rootByDomain[n.RootDomain])
 			link(n.Key, parent)
