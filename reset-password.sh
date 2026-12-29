@@ -365,14 +365,45 @@ else
   fi
 
   # psql credentials inside the container: command line first, then POSTGRES_* from .env, then compose defaults (artex)
-  if [[ -f .env ]]; then
-    # shellcheck disable=SC1091
-    set -a; . ./.env; set +a
-  fi
-  DUSER="${USER:-${POSTGRES_USER:-artex}}"
-  DNAME="${DBNAME:-${POSTGRES_DB:-artex}}"
+  # .env is Compose data, not shell code: sourcing it would run a value such as
+  # abc&def. Read only the key asked for. As in Compose, a variable already in
+  # the environment wins over the file.
+  env_value() {
+    local key="$1" line v="" re
+    if [[ -n "${!key:-}" ]]; then printf '%s' "${!key}"; return 0; fi
+    [[ -f .env ]] || return 0
+    re="^[[:space:]]*(export[[:space:]]+)?${key}[[:space:]]*=[[:space:]]*(.*)$"
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      line="${line%$'\r'}"
+      [[ "$line" =~ $re ]] && v="${BASH_REMATCH[2]}"
+    done < .env
+    if [[ "$v" =~ ^\'([^\']*)\'[[:space:]]*(#.*)?$ ]]; then
+      v="${BASH_REMATCH[1]}"
+    else
+      if [[ "$v" =~ ^\"([^\"]*)\"[[:space:]]*(#.*)?$ ]]; then
+        v="${BASH_REMATCH[1]}"
+      else
+        v="${v%%[[:space:]]#*}"
+        v="${v%"${v##*[![:space:]]}"}"
+        [[ "$v" != [\'\"]* ]] || return 1
+      fi
+      # Interpolation and escapes are not expanded here.
+      [[ "$v" != *[\$\\]* ]] || return 1
+    fi
+    printf '%s' "$v"
+  }
+  unreadable() { die "cannot read $1 from .env; pass $2 instead"; }
+  DUSER="$USER"
+  [[ -n "$DUSER" ]] || DUSER="$(env_value POSTGRES_USER)" || unreadable POSTGRES_USER -U
+  DUSER="${DUSER:-artex}"
+  DNAME="$DBNAME"
+  [[ -n "$DNAME" ]] || DNAME="$(env_value POSTGRES_DB)" || unreadable POSTGRES_DB -d
+  DNAME="${DNAME:-artex}"
   [[ -n "$DBPASS" ]] && export PGPASSWORD="$DBPASS"
-  [[ -z "${PGPASSWORD:-}" && -n "${POSTGRES_PASSWORD:-}" ]] && export PGPASSWORD="$POSTGRES_PASSWORD"
+  if [[ -z "${PGPASSWORD:-}" ]]; then
+    envpass="$(env_value POSTGRES_PASSWORD)" || unreadable POSTGRES_PASSWORD -W
+    [[ -z "$envpass" ]] || export PGPASSWORD="$envpass"
+  fi
   # Like in local mode, PGDATABASE keeps a name holding "=" a plain name.
   export PGDATABASE="$DNAME"
 
