@@ -1581,8 +1581,13 @@ func (i *Interceptor) Match(toolName string, input []byte) (Decision, bool) {
 		}
 		if m == argvMatched && (possible == nil || r.Action == "deny") {
 			d := persistenceDecision(r)
-			if matched, _ := ruleMatchText(r, &ms); matched != "" {
-				d.Message = appendMatchedText(d.Message, matched)
+			// Only a deny refusal names the matched text: ask messages
+			// persist in approval records and allow messages in audit
+			// records, and both stay exactly as configured.
+			if r.Action == "deny" {
+				if matched, _ := ruleMatchText(r, &ms); matched != "" {
+					d.Message = appendMatchedText(d.Message, matched)
+				}
 			}
 			if r.Action == "ask" {
 				// Turbo never answers for a deny rule: an ask that outranks a
@@ -1792,10 +1797,17 @@ func ruleMatchesState(r compiledRule, ms *matchState) bool {
 	return ruleMatchState(r, ms) != argvNoMatch
 }
 
-// fileContentTools write file data. They run nothing, so a seeded
-// destructive-command deny rule (rm -rf, mkfs, shutdown, ...) does not judge
-// their content: a report or helper script that mentions the command is data,
-// and the command is still refused when a later call actually runs it.
+// isFileContentTool reports the tools that write file data. They run
+// nothing, so a seeded destructive-command deny rule (rm -rf, mkfs,
+// shutdown, ...) does not judge their content: a report or helper script
+// that mentions the command is data (#2588). A later call that runs the
+// command in its own command text is still refused; a later call that
+// invokes a written script by name (sh cleanup.sh) is judged on that
+// command text only, not on the script body, which this matcher cannot
+// read. That trade is deliberate: the rules are a tripwire on command
+// text, and the boundary that keeps a script from deleting outside the
+// workspace is the Landlock worker policy (landlock.WorkerPolicy), not a
+// content scan that downloaded or generated scripts would bypass anyway.
 // Custom rules and operator-edited rows keep matching the raw input.
 func isFileContentTool(toolName string) bool {
 	switch toolName {

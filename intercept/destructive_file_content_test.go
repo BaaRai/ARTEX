@@ -83,3 +83,64 @@ func TestEditedOrCustomDestructiveRuleStillScansFileContent(t *testing.T) {
 		}
 	}
 }
+
+// The matched-text suffix belongs to deny refusals only: ask messages persist
+// in approval records and allow messages in audit records, and this change
+// leaves both exactly as configured.
+func TestMatchedTextSuffixOnlyOnDeny(t *testing.T) {
+	t.Parallel()
+	for _, action := range []string{"ask", "allow", "deny"} {
+		ic := &Interceptor{}
+		ic.SetRulesForTest([]db.InterceptRule{{
+			Name: "operator rm rule", Enabled: true, Priority: 100,
+			MatchTarget: "tool_input", MatchType: "regex",
+			Pattern: `\brm\s+-rf\b`, Action: action, Message: "configured message",
+		}})
+		dec, ok := ic.Match("Bash", []byte(`{"command":"rm -rf /etc"}`))
+		if !ok || dec.Action != action {
+			t.Fatalf("%s: got %+v ok=%v, want %s match", action, dec, ok, action)
+		}
+		if action == "deny" {
+			if !strings.Contains(dec.Message, `(matched "rm -rf")`) {
+				t.Errorf("deny: message %q does not name the matched text", dec.Message)
+			}
+		} else if dec.Message != "configured message" {
+			t.Errorf("%s: message %q, want the configured message unchanged", action, dec.Message)
+		}
+	}
+}
+
+// Write-then-invoke is the accepted trade of #2588, stated plainly so a
+// maintainer can flip it in one place: file content is not scanned, and a
+// later `sh cleanup.sh` is judged on its command text only, not on the
+// script body. The destructive-command rules are a tripwire on command
+// text; the boundary that keeps `rm -rf /etc` inside a script from touching
+// /etc is the Landlock worker policy (landlock.WorkerPolicy: /etc read-only,
+// writable only /workspace, /tmp and /home/exec) on a read-only rootfs.
+// Scanning script bodies at invocation would need filesystem access, path
+// resolution and interpreter coverage this matcher does not have, and the
+// pre-existing routes around a content scan (downloaded or generated
+// scripts) would remain.
+func TestScriptInvocationJudgedOnCommandTextOnly(t *testing.T) {
+	t.Parallel()
+	patterns := db.BuiltinDestructiveCommandPatterns()
+	var rules []db.InterceptRule
+	for name, pattern := range patterns {
+		rules = append(rules, db.InterceptRule{
+			Name: name, Enabled: true, Priority: 100,
+			MatchTarget: "tool_input", MatchType: "regex",
+			Pattern: pattern, Action: "deny", Message: "blocked by " + name,
+		})
+	}
+	ic := &Interceptor{}
+	ic.SetRulesForTest(rules)
+	if dec, ok := ic.Match("Write", []byte(`{"file_path":"cleanup.sh","content":"#!/bin/sh\nrm -rf /etc\n"}`)); ok {
+		t.Errorf("Write cleanup.sh: matched %q, want no match", dec.RuleName)
+	}
+	if dec, ok := ic.Match("Bash", []byte(`{"command":"sh cleanup.sh"}`)); ok {
+		t.Errorf("Bash sh cleanup.sh: matched %q, want command-text-only judging", dec.RuleName)
+	}
+	if dec, ok := ic.Match("Bash", []byte(`{"command":"rm -rf /etc"}`)); !ok || dec.Action != "deny" {
+		t.Errorf("Bash rm -rf /etc: got %+v ok=%v, want deny", dec, ok)
+	}
+}
