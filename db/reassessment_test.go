@@ -654,6 +654,16 @@ func TestRequestReassessmentRevokedScopeDoesNotReusePendingPlanPG(t *testing.T) 
 	if planCount != 1 {
 		t.Fatalf("revoked scope changed the saved plan rows: %d, want original plan only", planCount)
 	}
+	if _, _, _, err := as.DeliverReassessmentHint(task.ID, "REASSESSMENT REQUESTED revoked", nil, "", plan.RequestedAt); !errors.Is(err, ErrReassessmentInvalid) {
+		t.Fatalf("revoked pending plan delivered a hint: %v", err)
+	}
+	if _, err := as.AddOperatorScope(task.ID, "root_domain", root, "restored test scope"); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := as.RequestReassessment(task.ID, "operator", 5)
+	if err != nil || restored.RequestedAt.Before(plan.RequestedAt) || restored.HintID != 0 || len(restored.Items) == 0 {
+		t.Fatalf("valid scope did not rebuild revoked pending plan: %+v err=%v", restored, err)
+	}
 }
 
 func TestRequestReassessmentKeepsOmittedNewAssetSelectablePG(t *testing.T) {

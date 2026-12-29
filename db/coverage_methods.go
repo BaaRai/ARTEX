@@ -104,7 +104,7 @@ func (s *AssetStore) surfacesWithMethods(surfaces []frontierSurface) ([]frontier
 	for _, sf := range surfaces {
 		ids = append(ids, sf.AssetID)
 	}
-	rows, err := s.db.Query(`SELECT id, method FROM assets WHERE id = ANY($1::bigint[]) AND type='endpoint' AND COALESCE(method,'') <> ''`, ids)
+	rows, err := s.coverageDB().Query(`SELECT id, method FROM assets WHERE id = ANY($1::bigint[]) AND type='endpoint' AND COALESCE(method,'') <> ''`, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -138,7 +138,7 @@ func (s *AssetStore) surfacesWithMethods(surfaces []frontierSurface) ([]frontier
 func (s *AssetStore) settleSharedMethodCells(taskID int64, deleteLegacyUntested bool) error {
 	const sameCell = `m.task_id=$1 AND g.task_id=$1 AND g.vector='' AND m.vector LIKE 'http:%'
   AND m.surface=g.surface AND m.risk_area=g.risk_area AND m.actor=g.actor`
-	if _, err := s.db.Exec(`UPDATE coverage_frontier m
+	if _, err := s.coverageDB().Exec(`UPDATE coverage_frontier m
 SET state='waived', waiver_reason=g.waiver_reason, waived_by=g.waived_by, updated_at=now()
 FROM coverage_frontier g
 WHERE `+sameCell+` AND g.state='waived' AND m.state IN ('untested','running')`, taskID); err != nil {
@@ -147,11 +147,15 @@ WHERE `+sameCell+` AND g.state='waived' AND m.state IN ('untested','running')`, 
 	if !deleteLegacyUntested {
 		return nil
 	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
+	tx := s.tx
+	if tx == nil {
+		var err error
+		tx, err = s.db.Begin()
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback() //nolint:errcheck
 	}
-	defer tx.Rollback() //nolint:errcheck
 	// The older cell takes the method and keeps its id: replaced by a newer one it
 	// would leave its coverage epoch (coverage_epochs.go) untested.
 	successors, err := queryList(tx, func(rows *sql.Rows) (c struct {
@@ -176,6 +180,9 @@ WHERE d.id=s.new RETURNING s.old, d.vector, COALESCE(d.asset_id,0)`, taskID)
 	if _, err := tx.Exec(`DELETE FROM coverage_frontier g USING coverage_frontier m
 WHERE `+sameCell+` AND g.state='untested'`, taskID); err != nil {
 		return err
+	}
+	if s.tx != nil {
+		return nil
 	}
 	return tx.Commit()
 }

@@ -56,7 +56,7 @@ func (s *Server) requestTaskReassessment(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var req taskReassessmentRequest
-	dec := json.NewDecoder(r.Body)
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
 	if err := dec.Decode(&req); err != nil && !errors.Is(err, io.EOF) {
 		writeErr(w, 400, "bad json: "+err.Error())
 		return

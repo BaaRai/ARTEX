@@ -174,6 +174,9 @@ func (s *AssetStore) DeliverReassessmentHint(taskID int64, text string, anchors 
 	if plan.Items == nil {
 		plan.Items = []ReassessmentItem{}
 	}
+	if err := validateReassessmentPlanScope(tx, taskID, expID, plan.Items); err != nil {
+		return nil, false, false, err
+	}
 	if len(plan.Items) == 0 {
 		return &plan, false, false, tx.Commit()
 	}
@@ -414,7 +417,6 @@ type reassessmentScopeMatcher struct {
 	domains        []string
 	exactHosts     []string
 	nets           []*net.IPNet
-	keywords       []string
 	companyDomains []string
 	apps           []string
 }
@@ -486,11 +488,6 @@ func (m *reassessmentScopeMatcher) allowsSurface(surface string) bool {
 			}
 		}
 	}
-	for _, k := range m.keywords {
-		if k != "" && strings.Contains(low, k) {
-			return true
-		}
-	}
 	return false
 }
 
@@ -498,7 +495,7 @@ func loadReassessmentScopeMatcher(tx *sql.Tx, taskID, expID int64) (*reassessmen
 	m := &reassessmentScopeMatcher{}
 	rows, err := tx.Query(`WITH `+covTargetCTE+`
 SELECT ts.kind, COALESCE(ts.domain,''), COALESCE(ts.net::text,''), COALESCE(ts.company_id,0), COALESCE(ts.value,'')
-FROM scope_rows ts`, taskID, expID)
+FROM scope_rows ts WHERE ts.approved_by_operator = true`, taskID, expID)
 	if err != nil {
 		return nil, err
 	}
@@ -512,11 +509,11 @@ FROM scope_rows ts`, taskID, expID)
 		}
 		m.hasScopeRows = true
 		switch kind {
-		case "root_domain", "subdomain":
+		case "root_domain":
 			if d := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(domain)), "."); d != "" {
 				m.domains = append(m.domains, d)
 			}
-		case "exact_host":
+		case "subdomain", "exact_host":
 			if d := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(domain)), "."); d != "" {
 				m.exactHosts = append(m.exactHosts, d)
 			}
@@ -529,10 +526,6 @@ FROM scope_rows ts`, taskID, expID)
 					bits = 32
 				}
 				m.nets = append(m.nets, &net.IPNet{IP: ip, Mask: net.CIDRMask(bits, bits)})
-			}
-		case "icp", "keyword":
-			if v := strings.ToLower(strings.TrimSpace(value)); v != "" {
-				m.keywords = append(m.keywords, v)
 			}
 		case "app":
 			if p, err := NormalizeAndroidPackage(value); err == nil {
@@ -551,7 +544,7 @@ FROM scope_rows ts`, taskID, expID)
 	rows.Close()
 	if len(companyIDs) > 0 {
 		crows, err := tx.Query(`SELECT domain FROM company_scope
-WHERE company_id = ANY($1::bigint[]) AND kind = 'domain' AND domain IS NOT NULL`, companyIDs)
+WHERE company_id = ANY($1::bigint[]) AND kind = 'domain' AND domain IS NOT NULL AND approved_by_operator = true`, companyIDs)
 		if err != nil {
 			return nil, err
 		}
@@ -574,6 +567,53 @@ WHERE company_id = ANY($1::bigint[]) AND kind = 'domain' AND domain IS NOT NULL`
 	return m, nil
 }
 
+// validateReassessmentPlanScope rechecks a saved plan while its task is locked.
+// Asset IDs are authoritative for ICP and other attribute-only scope kinds. An
+// asset-less item has no such evidence for ICP/keyword/company rules, so only
+// the scope kinds that can be proved from its normalized surface are allowed.
+func validateReassessmentPlanScope(tx *sql.Tx, taskID, expID int64, items []ReassessmentItem) error {
+	assetIDs := make([]int64, 0, len(items))
+	matcher, err := loadReassessmentScopeMatcher(tx, taskID, expID)
+	if err != nil {
+		return err
+	}
+	for _, item := range items {
+		if item.AssetID > 0 {
+			assetIDs = append(assetIDs, item.AssetID)
+			continue
+		}
+		if !matcher.allowsSurface(item.Surface) {
+			return fmt.Errorf("%w: saved reassessment target %q is no longer in task scope", ErrReassessmentInvalid, item.Surface)
+		}
+	}
+	if len(assetIDs) == 0 {
+		return nil
+	}
+	rows, err := tx.Query(`WITH `+covTargetCTE+`
+SELECT id FROM target WHERE id = ANY($3::bigint[])`, taskID, expID, assetIDs)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	inScope := make(map[int64]bool, len(assetIDs))
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		inScope[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, id := range assetIDs {
+		if !inScope[id] {
+			return fmt.Errorf("%w: saved reassessment asset %d is no longer in task scope", ErrReassessmentInvalid, id)
+		}
+	}
+	return nil
+}
+
 // RequestReassessment builds and persists a bounded reassessment plan. In
 // coverage mode it also reopens matching completed frontier cells so the
 // planner's normal frontier flow picks them up; goal-mode targets are returned
@@ -594,31 +634,6 @@ func (s *AssetStore) RequestReassessment(taskID int64, reason string, limit int)
 	}
 	if limit > MaxReassessmentLimit {
 		limit = MaxReassessmentLimit
-	}
-	if _, _, err := s.RefreshFrontierFromTaskAssets(taskID); err != nil {
-		return nil, err
-	}
-	var pending *ReassessmentPlan
-	var pendingRaw string
-	if err := s.db.QueryRow(`SELECT value FROM settings WHERE key=$1`, reassessmentPlanKey(taskID)).Scan(&pendingRaw); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, err
-	} else if err == nil {
-		var prev ReassessmentPlan
-		if json.Unmarshal([]byte(pendingRaw), &prev) == nil && len(prev.Items) > 0 && prev.HintID == 0 {
-			pending = &prev
-		}
-	}
-	if pending != nil {
-		for _, item := range pending.Items {
-			inScope, err := s.HostInDeclaredScope(taskID, hostFromReassessmentSurface(item.Surface))
-			if err != nil {
-				return nil, err
-			}
-			if !inScope {
-				return nil, fmt.Errorf("%w: saved reassessment target %q is no longer in task scope", ErrReassessmentInvalid, item.Surface)
-			}
-		}
-		return pending, nil
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -651,24 +666,19 @@ FROM tasks WHERE id=$1 FOR UPDATE`, taskID).Scan(&mode, &expID, &created); err !
 		if json.Unmarshal([]byte(rawPrev), &prev) == nil && !prev.RequestedAt.IsZero() {
 			prevPlan = &prev
 			if len(prev.Items) > 0 && prev.HintID == 0 {
-				for _, item := range prev.Items {
-					if item.AssetID > 0 {
-						inScope, err := s.HostInDeclaredScope(taskID, hostFromReassessmentSurface(item.Surface))
-						if err != nil {
-							return nil, err
-						}
-						if !inScope {
-							return nil, fmt.Errorf("%w: saved reassessment target %q is no longer in task scope", ErrReassessmentInvalid, item.Surface)
-						}
-					}
+				if err := validateReassessmentPlanScope(tx, taskID, expID, prev.Items); err != nil {
+					return nil, err
 				}
-				if prev.Items == nil {
-					prev.Items = []ReassessmentItem{}
+				if _, _, err := s.WithTx(tx).RefreshFrontierFromTaskAssets(taskID); err != nil {
+					return nil, err
 				}
 				return &prev, nil // pending handoff: reuse it instead of replacing selected work
 			}
 			baseline = prev.RequestedAt
 		}
+	}
+	if _, _, err := s.WithTx(tx).RefreshFrontierFromTaskAssets(taskID); err != nil {
+		return nil, err
 	}
 	omittedNewIDs := map[int64]bool{}
 	if prevPlan != nil {

@@ -91,7 +91,7 @@ func TestTaskReassessmentAPIPG(t *testing.T) {
 	if resp := request("POST", "/api/tasks/"+created.ID+"/reassessment", `{"reason":"`+strings.Repeat("x", db.MaxReassessmentReason+1)+`"}`); resp.Code != http.StatusBadRequest {
 		t.Fatalf("long reason status = %d, want 400: %s", resp.Code, resp.Body.String())
 	}
-	for _, body := range []string{`{"limit":1} junk`, `{"limit":1} {"limit":2}`} {
+	for _, body := range []string{`{"limit":1} junk`, `{"limit":1} {"limit":2}`, `{"reason":"` + strings.Repeat("x", 64<<10) + `"}`} {
 		resp := request("POST", "/api/tasks/"+created.ID+"/reassessment", body)
 		if resp.Code != http.StatusBadRequest {
 			t.Fatalf("trailing JSON %q status = %d, want 400: %s", body, resp.Code, resp.Body.String())

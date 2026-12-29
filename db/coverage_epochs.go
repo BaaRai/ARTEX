@@ -74,11 +74,15 @@ func (e coverageEpochs) next(inputs string, newest int64, open, lateOpen int) co
 // current one is covered. It runs after each refresh, so every reader of the
 // frontier sees the same bar.
 func (s *AssetStore) advanceCoverageEpoch(taskID int64, riskAreas []string) error {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
+	tx := s.tx
+	if tx == nil {
+		var err error
+		tx, err = s.db.Begin()
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback() //nolint:errcheck
 	}
-	defer tx.Rollback() //nolint:errcheck
 	// The lock that seeding takes: no cell is added in between.
 	if _, err := tx.Exec(`SELECT 1 FROM tasks WHERE id=$1 FOR UPDATE`, taskID); err != nil {
 		return err
@@ -105,7 +109,10 @@ FROM coverage_frontier WHERE task_id=$1`, taskID, old.last()).Scan(&scope, &newe
 	inputs := fmt.Sprintf("scope=%s risk=%s", scope, strings.Join(riskAreas, ","))
 	now := old.next(inputs, newest, open, lateOpen)
 	if slices.Equal(now.Bounds, old.Bounds) && now.Inputs == old.Inputs {
-		return nil
+		if s.tx != nil {
+			return nil
+		}
+		return tx.Commit()
 	}
 	raw, err := json.Marshal(now)
 	if err != nil {
@@ -113,6 +120,9 @@ FROM coverage_frontier WHERE task_id=$1`, taskID, old.last()).Scan(&scope, &newe
 	}
 	if _, err := tx.Exec(insertSettings+"($1, $2)"+updateSettings, coverageEpochKey(taskID), string(raw)); err != nil {
 		return err
+	}
+	if s.tx != nil {
+		return nil
 	}
 	return tx.Commit()
 }
