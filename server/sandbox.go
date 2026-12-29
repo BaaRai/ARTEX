@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -339,6 +340,16 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 		log.Printf("[sandbox] task %s: read global block rules: %v", taskID, err)
 		errs = append(errs, fmt.Errorf("asset_intercept_rules: %w", err))
 	}
+	// Trusted-infrastructure egress (e.g. the read-only Loci sidecar): applied to
+	// every task from ARTEX_BASELINE_EGRESS, with no task_scope row and no operator
+	// approval. Before the error wipe below, so a scope-read failure still fails closed.
+	bh, bc := baselineEgressScope(os.Getenv("ARTEX_BASELINE_EGRESS"))
+	for _, h := range bh {
+		addExact(h)
+	}
+	for _, c := range bc {
+		addCIDR(c)
+	}
 	if len(errs) != 0 {
 		// The initial caller can use this value without consulting the error.
 		// Never expose partial grants if reading or validating the policy failed.
@@ -371,4 +382,22 @@ func emptyEgressScopeWarning(pg *db.DB, tid int64, info agent.SandboxRunInfo) st
 		return ""
 	}
 	return fmt.Sprintf("sandbox egress empty: this task has %d scope row(s), but none currently grant egress, so every connection from the sandbox will be denied. Agent-added scope is coverage-only until an operator approves it; once the scope is approved, the egress proxy is recreated with the new allowlist without restarting the task.", n)
+}
+
+// baselineEgressScope parses ARTEX_BASELINE_EGRESS (comma-separated) into exact
+// hostnames and CIDRs. An entry containing "/" is a CIDR; any other non-empty entry
+// is an exact hostname. Whitespace around entries is ignored.
+func baselineEgressScope(raw string) (hosts, cidrs []string) {
+	for _, e := range strings.Split(raw, ",") {
+		e = strings.TrimSpace(e)
+		if e == "" {
+			continue
+		}
+		if strings.Contains(e, "/") {
+			cidrs = append(cidrs, e)
+		} else {
+			hosts = append(hosts, e)
+		}
+	}
+	return hosts, cidrs
 }
