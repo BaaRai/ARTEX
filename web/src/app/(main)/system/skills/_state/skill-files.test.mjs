@@ -8,7 +8,11 @@ const { mockHandle } = await import("@/lib/mock/handler");
 test("skill file requests carry the whole file name", async (t) => {
   let sent;
   t.mock.method(globalThis, "fetch", async (url, init) => {
-    sent = { url: new URL(url, "https://fixture.invalid"), method: init?.method ?? "GET" };
+    sent = {
+      url: new URL(url, "https://fixture.invalid"),
+      method: init?.method ?? "GET",
+      body: init?.body && JSON.parse(init.body),
+    };
     return Response.json({});
   });
   const calls = {
@@ -28,6 +32,9 @@ test("skill file requests carry the whole file name", async (t) => {
         assert.deepEqual(segments.map(decodeURIComponent), file.split("/"));
       }
     }
+    // Without the flag the server would replace an existing file with an empty one.
+    await api.createSkillFile("demo", file);
+    assert.deepEqual(sent.body, { content: "", create: true });
   }
 });
 
