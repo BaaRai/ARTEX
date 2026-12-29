@@ -107,7 +107,7 @@ function DetailedReport({ report }: { report: string }) {
   return (
     <Card className="mx-auto max-w-5xl">
       <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
-        <h2 className="font-semibold">{t("Detailed report")}</h2>
+        <h2 className="font-semibold text-base">{t("Detailed report")}</h2>
         {report && (
           <Button size="sm" variant="outline" onClick={() => setRaw(!raw)}>
             {raw ? <BookOpenIcon /> : <CodeIcon />}
