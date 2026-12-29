@@ -327,6 +327,32 @@ func expandWordQuoteFree(w *syntax.Word, printer *syntax.Printer) (expanded []st
 	return out, true
 }
 
+// braceExpandedWords is expandWordQuoteFree for argv checks: it keeps
+// empty expanded words, because an empty word still takes an option
+// value slot (curl -H {,-d} sends a body, the -d is not the header),
+// and reports false when w holds no brace group bash would expand.
+func braceExpandedWords(w *syntax.Word) ([]string, bool) {
+	cw := cloneSyntaxWord(w)
+	if !syntax.SplitBraces(cw) {
+		return nil, false
+	}
+	printer := syntax.NewPrinter()
+	out := make([]string, 0, 4)
+	for ew, err := range expand.BracesSeq(nil, cw) {
+		if err != nil {
+			break
+		}
+		out = append(out, renderWordQuoteFree(ew, printer))
+		if len(out) >= maxBracePerWord {
+			break
+		}
+	}
+	if len(out) == 0 {
+		return nil, false
+	}
+	return out, true
+}
+
 // decodedCommandsFromAST renders the commands of f for deny/ask text rules and
 // risk scoring. Each word is brace-expanded (bounded) and rendered quote-free.
 // Returns up to two forms: the flat Bash-expanded command line (what Bash

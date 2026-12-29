@@ -71,6 +71,27 @@ func TestClassifyHTTPActionDynamicLoader(t *testing.T) {
 		{"wrapped find child quoted glob method", `find /dev/null -exec sudo curl -X 'P*' https://api.example.test/x \;`, false},
 		{"wrapped parallel child read-only", `parallel sudo curl https://api.example.test/x ::: a`, false},
 		{"argv0 value in a find child is not a client flag", `find /dev/null -exec ld.so --argv0 --data=foo curl https://api.example.test/x \;`, false},
+		// Brace expansion builds the body flag as its own word:
+		// {{a},-d=1} expands to {a} and -d=1, {-d,x=1} to -d and
+		// x=1. The check must see each expanded word, in a find or
+		// parallel child and on the direct path alike. A brace
+		// group bash does not expand ({a},-d=1, {}) stays literal.
+		{"find child nested brace body", `find . -exec curl {{a},-d=1} https://api.example.test/x \;`, true},
+		{"parallel child nested brace body", `parallel curl {{a},-d=1} https://api.example.test/x ::: a`, true},
+		{"find child flat brace body", `find . -exec curl {-d,x=1} https://api.example.test/x \;`, true},
+		{"parallel child flat brace body", `parallel curl {-d,x=1} https://api.example.test/x ::: a`, true},
+		{"direct flat brace body", `curl {-d,x=1} https://api.example.test/x`, true},
+		{"direct nested brace body", `curl {{a},-d=1} https://api.example.test/x`, true},
+		{"find child unexpanded brace group", `find . -exec curl {a},-d=1 https://api.example.test/x \;`, false},
+		{"direct unexpanded brace group", `curl {a},-d=1 https://api.example.test/x`, false},
+		{"find child literal empty braces", `find . -exec curl {} https://api.example.test/x \;`, false},
+		{"direct literal empty braces", `curl {} https://api.example.test/x`, false},
+		// GNU parallel without -q runs its child through a shell
+		// that expands the words again, so a quoted glob method
+		// is unknown there. With -q the word stays literal.
+		{"parallel child quoted glob method second expansion", `parallel sudo curl -X 'P*' https://api.example.test/x ::: a`, true},
+		{"parallel quoted child quoted glob method", `parallel -q sudo curl -X 'P*' https://api.example.test/x ::: a`, false},
+		{"parallel long quote child quoted glob method", `parallel --quote sudo curl -X 'P*' https://api.example.test/x ::: a`, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

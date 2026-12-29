@@ -4,6 +4,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"mvdan.cc/sh/v3/syntax"
 )
 
 // parallelValueOpts are the GNU parallel options with a required operand that
@@ -136,7 +138,7 @@ func execWrapperHTTPAction(cmd string, budget *runnerExpansionBudget) (hosts []s
 		// quoted value spread over several fragments included,
 		// so the wrapper program is the one classified.
 		for len(words) > 0 {
-			decoded, _, next := shellWordAt(words, 0)
+			decoded, _, _, next := shellWordAt(words, 0)
 			if !hasAssignPrefix(decoded) || next >= len(words) {
 				break
 			}
@@ -210,11 +212,98 @@ func decodeRenderedWords(words []callWord) []callWord {
 	}
 	decoded := make([]callWord, 0, len(words))
 	for i := 0; i < len(words); {
-		text, expands, next := shellWordAt(words, i)
+		text, expands, brace, next := shellWordAt(words, i)
+		if brace {
+			// A brace group is several argv words, not one:
+			// {-d,x=1} reaches the program as -d and x=1, so
+			// the decoded argv carries each expanded word
+			// and the flag checks see the -d. A word whose
+			// decoded text does not parse back as one word
+			// (a quoted space or operator inside the group)
+			// keeps its single-word reading.
+			if expanded, ok := braceExpandedTextWords(text); ok {
+				for _, e := range expanded {
+					decoded = append(decoded, callWord{Value: e, Literal: true, AssignLike: hasAssignPrefix(e), expands: expandedWordExpands(e)})
+				}
+				i = next
+				continue
+			}
+		}
 		decoded = append(decoded, callWord{Value: text, Literal: true, AssignLike: hasAssignPrefix(text), expands: expands})
 		i = next
 	}
 	return decoded
+}
+
+// braceExpandedTextWords brace-expands decoded word text, parsing it
+// back as the one shell word it came from. It reports false when the
+// text is not one plain word or holds no brace group bash expands.
+func braceExpandedTextWords(text string) ([]string, bool) {
+	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(text), "")
+	if err != nil || len(f.Stmts) != 1 {
+		return nil, false
+	}
+	stmt := f.Stmts[0]
+	call, ok := stmt.Cmd.(*syntax.CallExpr)
+	if !ok || stmt.Background || stmt.Coprocess || len(stmt.Redirs) > 0 ||
+		len(call.Assigns) > 0 || len(call.Args) != 1 {
+		return nil, false
+	}
+	return braceExpandedWords(call.Args[0])
+}
+
+// expandedWordExpands reports whether one brace-expanded word still
+// holds an expansion the shell settles at run time, as opposed to
+// fixed text: a parameter or command substitution, a glob, or a
+// leading tilde. The decoded text has no quote syntax left, so a
+// quoted spelling inside the group reads as expanding too, which
+// only fails closed.
+func expandedWordExpands(s string) bool {
+	if strings.ContainsAny(s, "`*?[]") || strings.HasPrefix(s, "~") {
+		return true
+	}
+	for i := 0; i+1 < len(s); i++ {
+		if s[i] != '$' {
+			continue
+		}
+		c := s[i+1]
+		if c == '_' || c == '{' || c == '(' ||
+			(c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+			(c >= '0' && c <= '9') || strings.IndexByte("@*#?-$!", c) >= 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// expandBraceCallWords returns rest with each brace-expansion word
+// replaced by the words bash passes for it, so a client flag built
+// by a group ({-d,x=1}, {{a},-d=1}) is read as the flag it is. A
+// parsed word expands through its syntax tree; a decoded word whose
+// expansion state is recorded expands through its text. Words bash
+// does not brace-expand ({a},-d=1, {}) pass through unchanged.
+func expandBraceCallWords(rest []callWord) ([]callWord, bool) {
+	changed := false
+	out := make([]callWord, 0, len(rest))
+	for _, w := range rest {
+		var expanded []string
+		var ok bool
+		switch {
+		case w.word != nil:
+			expanded, ok = braceExpandedWords(w.word)
+		case w.Literal && w.expands:
+			expanded, ok = braceExpandedTextWords(w.Value)
+		}
+		if !ok {
+			out = append(out, w)
+			continue
+		}
+		changed = true
+		for _, e := range expanded {
+			out = append(out, callWord{Value: e, Literal: true, AssignLike: hasAssignPrefix(e), expands: expandedWordExpands(e)})
+		}
+	}
+	return out, changed
 }
 
 // findExecChildren returns the commands find runs, one per exec predicate: the
@@ -261,16 +350,26 @@ func findArgValue(w callWord) string {
 // parallelChildren returns the words GNU parallel runs: its own options come
 // first, and the inputs follow the ':::' separator. When only the running shell
 // knows whether a word is an option's number or already the command, as in
-// `-l $N curl`, both readings are returned.
+// `-l $N curl`, both readings are returned. Without -q/--quote the
+// child runs through a shell that expands its words a second time,
+// so the child words carry that expansion state; with -q each word
+// reaches the child exactly as written.
 func parallelChildren(rest []callWord) [][]callWord {
 	var children [][]callWord
 	pending := parallelNoOperand
+	quoted := false
+	child := func(words []callWord) []callWord {
+		if quoted {
+			return words
+		}
+		return parallelSecondExpansionWords(words)
+	}
 	for _, w := range parallelWords(rest) {
 		word, expands := w.text, w.expands
 		option := strings.HasPrefix(word, "-") && word != "-"
 		switch {
 		case pending == parallelOptionalNumber && expands && !option:
-			children = append(children, rest[w.start:w.inputs])
+			children = append(children, child(rest[w.start:w.inputs]))
 			pending = parallelNoOperand
 		case pending == parallelRequiredOperand,
 			pending == parallelOptionalString && !option,
@@ -287,12 +386,65 @@ func parallelChildren(rest []callWord) [][]callWord {
 			// Only the options with an operand can consume the next word.
 			// -k/--keep-order and the other flags do not, so
 			// `parallel -k curl -d …` keeps curl as the command.
+			if parallelQuoteOption(word) {
+				quoted = true
+			}
 			pending = parallelNextOperand(word)
 		default:
-			return append(children, rest[w.start:w.inputs])
+			return append(children, child(rest[w.start:w.inputs]))
 		}
 	}
 	return children
+}
+
+// parallelQuoteOption reports whether a GNU parallel option word
+// carries -q/--quote. In a short bundle the q counts only where it
+// is still an option letter: after a letter that takes an attached
+// value (-P2q, -iq) it is part of that value, while -l takes only a
+// number from the bundle, so -l1q still quotes.
+func parallelQuoteOption(opt string) bool {
+	if opt == "--quote" {
+		return true
+	}
+	if strings.HasPrefix(opt, "--") {
+		return false
+	}
+	spec := wrapperSpecs["parallel"]
+	for i := 1; i < len(opt); i++ {
+		switch {
+		case opt[i] == 'q':
+			return true
+		case opt[i] == 'l':
+			i += len(parallelNumber.FindString(opt[i+1:]))
+		case strings.IndexByte(spec.shortArg, opt[i]) >= 0,
+			parallelValueOpts["-"+opt[i:i+1]],
+			parallelOptionalOpts["-"+opt[i:i+1]] == parallelOptionalString:
+			return false
+		}
+	}
+	return false
+}
+
+// parallelSecondExpansionWords decodes a parallel child the way its
+// shell receives it without -q: parallel joins the words unquoted,
+// so text the first shell quoted ('P*', '$METHOD', '{-d,x=1}') is
+// expansion syntax again in the child shell. Each decoded word
+// therefore carries the expansion state of its decoded text, and a
+// brace group in it expands into its words.
+func parallelSecondExpansionWords(words []callWord) []callWord {
+	decoded := decodeRenderedWords(words)
+	out := make([]callWord, 0, len(decoded))
+	for _, w := range decoded {
+		if expanded, ok := braceExpandedTextWords(w.Value); ok {
+			for _, e := range expanded {
+				out = append(out, callWord{Value: e, Literal: true, AssignLike: hasAssignPrefix(e), expands: expandedWordExpands(e)})
+			}
+			continue
+		}
+		w.expands = w.expands || expandedWordExpands(w.Value)
+		out = append(out, w)
+	}
+	return out
 }
 
 // parallelWord is one shell word of a GNU parallel command line.
@@ -317,7 +469,7 @@ func parallelWords(rest []callWord) []parallelWord {
 			i++
 			continue
 		}
-		text, expands, next := shellWordAt(rest, i)
+		text, expands, _, next := shellWordAt(rest, i)
 		words = append(words, parallelWord{text: text, expands: expands, start: i})
 		i = next
 	}
@@ -332,23 +484,25 @@ func parallelWords(rest []callWord) []parallelWord {
 }
 
 // shellWordAt returns the shell word that starts at words[i], without its quotes
-// and escapes, whether it holds an expansion, and the index after it.
+// and escapes, whether it holds an expansion, whether a brace group
+// in it expands, and the index after it.
 // An unquoted glob, tilde or brace group is an expansion the same way
 // a parameter or command substitution is, as the parsed path reads
 // it, so a decoded word keeps that state for the checks that render
 // or classify it. Quoted or escaped spellings stay literal text.
+// Brace groups nest: {{a},-d=1} expands on the outer comma even
+// though the inner group closes first, while {a},-d=1 and {} hold
+// no group bash would expand, so each open brace keeps its own
+// separator state on a stack.
 // wrapperWords splits on every space, so a quoted or escaped space spreads one
 // shell word over several of its words.
-func shellWordAt(words []callWord, i int) (word string, expands bool, next int) {
+func shellWordAt(words []callWord, i int) (word string, expands, brace bool, next int) {
 	var sb strings.Builder
 	var quote byte
-	ansi := false // inside $'…', where a backslash escapes
-	cut := false  // a NUL drops the rest of that $'…'
-	braceOpen, braceClose, braceList := false, false, false
+	ansi := false         // inside $'…', where a backslash escapes
+	cut := false          // a NUL drops the rest of that $'…'
+	var braceStack []bool // per open brace: a comma or .. seen inside it
 	var lastUnquoted byte
-	wordExpands := func() bool {
-		return expands || (braceOpen && braceClose && braceList)
-	}
 	for ; i < len(words); i++ {
 		v := words[i].Value
 		escaped := false
@@ -391,13 +545,22 @@ func shellWordAt(words []callWord, i int) (word string, expands bool, next int) 
 					case '*', '?', '[', ']', '~':
 						expands = true
 					case '{':
-						braceOpen = true
+						braceStack = append(braceStack, false)
 					case '}':
-						braceClose = true
+						if n := len(braceStack); n > 0 {
+							if braceStack[n-1] {
+								brace = true
+							}
+							braceStack = braceStack[:n-1]
+						}
 					case ',':
-						braceList = braceList || (braceOpen && !braceClose)
+						if n := len(braceStack); n > 0 {
+							braceStack[n-1] = true
+						}
 					case '.':
-						braceList = braceList || (braceOpen && !braceClose && lastUnquoted == '.')
+						if n := len(braceStack); n > 0 && lastUnquoted == '.' {
+							braceStack[n-1] = true
+						}
 					}
 					lastUnquoted = c
 				}
@@ -405,7 +568,7 @@ func shellWordAt(words []callWord, i int) (word string, expands bool, next int) 
 			}
 		}
 		if quote == 0 && !escaped {
-			return sb.String(), wordExpands(), i + 1
+			return sb.String(), expands || brace, brace, i + 1
 		}
 		if escaped && quote != 0 {
 			sb.WriteByte('\\')
@@ -414,7 +577,7 @@ func shellWordAt(words []callWord, i int) (word string, expands bool, next int) 
 			sb.WriteByte(' ')
 		}
 	}
-	return sb.String(), wordExpands(), i
+	return sb.String(), expands || brace, brace, i
 }
 
 // ansiCEscape decodes the $'…' escape in s, which starts after the backslash,
@@ -768,7 +931,7 @@ func firstWordRunsHTTP(text string) bool {
 	decoded := ""
 	for i := 0; i < len(fields); {
 		var next int
-		decoded, _, next = shellWordAt(fields, i)
+		decoded, _, _, next = shellWordAt(fields, i)
 		if !hasAssignPrefix(decoded) || next >= len(fields) {
 			break
 		}
@@ -822,7 +985,7 @@ func decodedShellWordText(payload string) (string, bool) {
 	if len(fields) == 0 {
 		return "", false
 	}
-	decoded, _, next := shellWordAt(fields, 0)
+	decoded, _, _, next := shellWordAt(fields, 0)
 	raw := make([]string, 0, next)
 	for _, f := range fields[:next] {
 		raw = append(raw, f.Value)

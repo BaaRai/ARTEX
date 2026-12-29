@@ -1495,6 +1495,16 @@ func commandMatchesMutatingHTTPTexts(prog string, rest []callWord, shallow, flag
 		return true
 	}
 	if httpClientProgs[p] {
+		// A brace group builds its words before the client runs:
+		// {-d,x=1} arrives as -d and x=1, {{a},-d=1} as {a} and
+		// -d=1. Expand it in the argv the checks read, and in a
+		// rendering of that argv for the flag patterns, so each
+		// expanded word is seen as the word it is. A group bash
+		// does not expand ({a},-d=1, {}) stays one literal word.
+		if expanded, changed := expandBraceCallWords(rest); changed {
+			rest = expanded
+			flagText += "\n" + renderReadingText(p, rest)
+		}
 		if httpieClientProgs[p] {
 			if mutating, localOnly := httpieArgsMutating(p, rest); mutating {
 				return true

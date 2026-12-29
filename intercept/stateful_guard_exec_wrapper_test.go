@@ -495,7 +495,10 @@ func TestParallelOptionOperandIsNotTheCommand(t *testing.T) {
 		{`--maxlines $'\c@x'1`, post, true},
 		{`--max-lines "1$(true)"`, post, true},
 		{"-l 1$X", post, true},
-		{"-l '$x'", post, false},
+		// '$x' is the command, not the -l operand, and without
+		// -q the child shell expands it: an empty x leaves curl
+		// as the command, so the POST counts.
+		{"-l '$x'", post, true},
 		// An optional string operand can be ::: or a lone dash.
 		{`-i ":::"`, post, true},
 		{"--eof :::", post, true},
