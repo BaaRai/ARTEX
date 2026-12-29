@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1876,5 +1877,364 @@ func TestAuthMatrixBlindRecordRedactsQuotedPrintableCSRFBody(t *testing.T) {
 		if !strings.Contains(reqHead, wantCL) {
 			t.Errorf("%s: req_head missing %q: %q", tc.name, wantCL, reqHead)
 		}
+	}
+}
+
+func TestAuthMatrixBlindRecordRedactsAdaptedHeadersAndEchoedJSON(t *testing.T) {
+	t.Parallel()
+	const (
+		seedAliceSID = "seed-alice-blind-sid-1111"
+
+		// Custom header percent-encoded spelling: cookie has space and '+', header uses %20 and %2B.
+		seedAliceSpaceCookie = "alice token+1234"
+		seedAliceSpaceHeader = "alice%20token%2B1234"
+		liveAliceSpaceSID    = "live-alice-space-sid-2222"
+		liveAliceSpaceCookie = "alice live+4321"
+		liveAliceSpaceHeader = "alice%20live%2B4321"
+		liveBobSpaceSID      = "live-bob-space-sid-3333"
+		liveBobSpaceCookie   = "bob token+5678"
+		liveBobSpaceHeader   = "bob%20token%2B5678"
+
+		// JSON-escaped decoded target cookie echoed in JSON response body and response header.
+		seedAliceJSONCookie = "alice%22token%5C123"
+		seedAliceJSONRaw    = `alice"token\123`
+		seedAliceJSONEsc    = `alice\"token\\123`
+		liveAliceJSONSID    = "live-alice-json-sid-4444"
+		liveAliceJSONCookie = "alice%22live%5C987"
+		liveAliceJSONRaw    = `alice"live\987`
+		liveAliceJSONEsc    = `alice\"live\\987`
+		liveBobJSONSID      = "live-bob-json-sid-5555"
+		liveBobJSONCookie   = "bob%22token%5C123"
+		liveBobJSONRaw      = `bob"token\123`
+		liveBobJSONEsc      = `bob\"token\\123`
+
+		// HTML-special decoded target cookie echoed by Go json.Marshal as \u003c / \u003e / \u0026 inside gzip.
+		liveCarolHTMLSID    = "live-carol-html-sid-6666"
+		liveCarolHTMLCookie = "carol%3Ctok%3E%26123"
+		liveCarolHTMLRaw    = "carol<tok>&123"
+		liveCarolHTMLGoJSON = `carol\u003ctok\u003e\u0026123`
+	)
+
+	type wireHit struct {
+		path    string
+		who     string
+		nonce   string
+		rawBody string
+	}
+	var (
+		mu   sync.Mutex
+		hits []wireHit
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		cookieMap := map[string]string{}
+		for _, c := range r.Cookies() {
+			cookieMap[c.Name] = c.Value
+		}
+		who := "anon"
+		switch cookieMap["sid"] {
+		case seedAliceSID:
+			who = "seed_alice"
+		case liveAliceSpaceSID, liveAliceJSONSID:
+			who = "alice"
+		case liveBobSpaceSID, liveBobJSONSID:
+			who = "bob"
+		case liveCarolHTMLSID:
+			who = "carol"
+		}
+		mu.Lock()
+		hits = append(hits, wireHit{
+			path:    r.URL.Path,
+			who:     who,
+			nonce:   r.Header.Get("X-Nonce"),
+			rawBody: string(body),
+		})
+		mu.Unlock()
+
+		w.Header().Set("X-Normal-Header", "keep-me")
+		w.Header().Set("Content-Type", "application/json")
+
+		switch r.URL.Path {
+		case "/api/orders/1001/nonce":
+			if who == "anon" {
+				http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+				return
+			}
+			expectedNonce := strings.ReplaceAll(url.QueryEscape(cookieMap["XSRF-TOKEN"]), "+", "%20")
+			gotNonce := r.Header.Get("X-Nonce")
+			if expectedNonce == "" || gotNonce != expectedNonce {
+				http.Error(w, `{"error":"invalid_nonce"}`, http.StatusForbidden)
+				return
+			}
+			// Echo adapted percent-encoded nonce in response header and JSON body alongside ordinary fields.
+			w.Header().Set("X-Echo-Nonce", gotNonce)
+			fmt.Fprintf(w, `{"id":1001,"owner":"alice","email":"alice@shop.test","street":"12 Mill Lane","status":"ok","echo_nonce":%q}`, gotNonce)
+
+		case "/api/orders/1001/json-echo", "/api/orders/1002/json-echo-gzip":
+			if who == "anon" {
+				http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+				return
+			}
+			decCookie, err := url.PathUnescape(cookieMap["XSRF-TOKEN"])
+			if err != nil || decCookie == "" {
+				http.Error(w, `{"error":"missing_csrf"}`, http.StatusForbidden)
+				return
+			}
+			var payload struct {
+				OrderID int    `json:"order_id"`
+				CSRF    string `json:"_csrf"`
+				Status  string `json:"status"`
+			}
+			if json.Unmarshal(body, &payload) != nil || payload.CSRF != decCookie {
+				http.Error(w, `{"error":"invalid_csrf"}`, http.StatusForbidden)
+				return
+			}
+			respPayload, _ := json.Marshal(struct {
+				Cancelled bool   `json:"cancelled"`
+				Status    string `json:"status"`
+				Echo      string `json:"echo"`
+			}{
+				Cancelled: true,
+				Status:    "ok",
+				Echo:      payload.CSRF,
+			})
+			// Echo JSON-escaped representation in a custom response header too.
+			var escBuf bytes.Buffer
+			enc := json.NewEncoder(&escBuf)
+			enc.SetEscapeHTML(false)
+			_ = enc.Encode(payload.CSRF)
+			escInner := strings.TrimSuffix(escBuf.String(), "\n")
+			w.Header().Set("X-Echo-Json", `{"v":`+escInner+`}`)
+
+			if r.URL.Path == "/api/orders/1002/json-echo-gzip" {
+				var gzBuf bytes.Buffer
+				gz := gzip.NewWriter(&gzBuf)
+				_, _ = gz.Write(respPayload)
+				_ = gz.Close()
+				w.Header().Set("Content-Encoding", "gzip")
+				_, _ = w.Write(gzBuf.Bytes())
+				return
+			}
+			_, _ = w.Write(respPayload)
+
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	m := newMatrixRun(t)
+	record := func(method, path, body string, headers ...wire.Header) string {
+		t.Helper()
+		if body != "" {
+			headers = append(slices.Clone(headers), wire.Header{Name: "Content-Length", Value: strconv.Itoa(len(body))})
+		}
+		return m.record(method, srv.URL+path, body, headers...)
+	}
+
+	seedNonce := record("GET", "/api/orders/1001/nonce", "",
+		wire.Header{Name: "Cookie", Value: "sid=" + seedAliceSID + "; XSRF-TOKEN=" + seedAliceSpaceCookie},
+		wire.Header{Name: "X-Nonce", Value: seedAliceSpaceHeader},
+	)
+	seedJSON := record("POST", "/api/orders/1001/json-echo", `{"order_id":1001,"_csrf":"`+seedAliceJSONEsc+`","status":"ok"}`,
+		wire.Header{Name: "Cookie", Value: "sid=" + seedAliceSID + "; XSRF-TOKEN=" + seedAliceJSONCookie},
+		wire.Header{Name: "Content-Type", Value: "application/json"},
+	)
+	seedJSONGzip := record("POST", "/api/orders/1002/json-echo-gzip", `{"order_id":1002,"_csrf":"`+seedAliceJSONEsc+`","status":"ok"}`,
+		wire.Header{Name: "Cookie", Value: "sid=" + seedAliceSID + "; XSRF-TOKEN=" + seedAliceJSONCookie},
+		wire.Header{Name: "Content-Type", Value: "application/json"},
+	)
+
+	for _, up := range []traffic.SessionUpsert{
+		{
+			Label: "alice_space",
+			Jar:   "normal",
+			Sites: []string{"127.0.0.1"},
+			Cookies: []traffic.SessionCookie{
+				{Name: "sid", Value: liveAliceSpaceSID, Domain: "127.0.0.1", Path: "/", HostOnly: true, HTTPOnly: true},
+				{Name: "XSRF-TOKEN", Value: liveAliceSpaceCookie, Domain: "127.0.0.1", Path: "/", HostOnly: true},
+			},
+		},
+		{
+			Label: "bob_space",
+			Jar:   "incognito",
+			Sites: []string{"127.0.0.1"},
+			Cookies: []traffic.SessionCookie{
+				{Name: "sid", Value: liveBobSpaceSID, Domain: "127.0.0.1", Path: "/", HostOnly: true, HTTPOnly: true},
+				{Name: "XSRF-TOKEN", Value: liveBobSpaceCookie, Domain: "127.0.0.1", Path: "/", HostOnly: true},
+			},
+		},
+		{
+			Label: "alice_json",
+			Jar:   "normal",
+			Sites: []string{"127.0.0.1"},
+			Cookies: []traffic.SessionCookie{
+				{Name: "sid", Value: liveAliceJSONSID, Domain: "127.0.0.1", Path: "/", HostOnly: true, HTTPOnly: true},
+				{Name: "XSRF-TOKEN", Value: liveAliceJSONCookie, Domain: "127.0.0.1", Path: "/", HostOnly: true},
+			},
+		},
+		{
+			Label: "bob_json",
+			Jar:   "incognito",
+			Sites: []string{"127.0.0.1"},
+			Cookies: []traffic.SessionCookie{
+				{Name: "sid", Value: liveBobJSONSID, Domain: "127.0.0.1", Path: "/", HostOnly: true, HTTPOnly: true},
+				{Name: "XSRF-TOKEN", Value: liveBobJSONCookie, Domain: "127.0.0.1", Path: "/", HostOnly: true},
+			},
+		},
+		{
+			Label: "carol_html",
+			Jar:   "incognito",
+			Sites: []string{"127.0.0.1"},
+			Cookies: []traffic.SessionCookie{
+				{Name: "sid", Value: liveCarolHTMLSID, Domain: "127.0.0.1", Path: "/", HostOnly: true, HTTPOnly: true},
+				{Name: "XSRF-TOKEN", Value: liveCarolHTMLCookie, Domain: "127.0.0.1", Path: "/", HostOnly: true},
+			},
+		},
+	} {
+		if _, err := m.tr.Sessions().Upsert(up); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	mu.Lock()
+	hits = nil
+	mu.Unlock()
+
+	// Run 1: Custom adapted header X-Nonce (percent-encoded %20 / %2B spelling).
+	outNonce, textNonce := m.call(m.ctx, map[string]any{
+		"endpoints":  []string{seedNonce},
+		"owner":      map[string]any{"session": "alice_space"},
+		"identities": []any{map[string]any{"label": "bob", "session": "bob_space"}},
+	})
+	if len(outNonce.Endpoints) != 1 || outNonce.Endpoints[0].classes() != "anon=denied bob=access_gap" {
+		t.Fatalf("nonce classes = %q, want anon=denied bob=access_gap (%s)", outNonce.Endpoints[0].classes(), textNonce)
+	}
+
+	// Run 2: JSON-escaped decoded target cookie echoed in JSON response body and response header.
+	outJSON, textJSON := m.call(m.ctx, map[string]any{
+		"endpoints":       []string{seedJSON},
+		"allow_mutations": true,
+		"owner":           map[string]any{"session": "alice_json"},
+		"identities":      []any{map[string]any{"label": "bob", "session": "bob_json"}},
+	})
+	if len(outJSON.Endpoints) != 1 || outJSON.Endpoints[0].classes() != "anon=denied bob=access_gap" {
+		t.Fatalf("json classes = %q, want anon=denied bob=access_gap (%s)", outJSON.Endpoints[0].classes(), textJSON)
+	}
+
+	// Run 3: Gzipped JSON response echoing HTML-escaped json.Marshal (\u003c / \u003e / \u0026) target cookie.
+	outGzip, textGzip := m.call(m.ctx, map[string]any{
+		"endpoints":       []string{seedJSONGzip},
+		"allow_mutations": true,
+		"owner":           map[string]any{"session": "alice_json"},
+		"identities":      []any{map[string]any{"label": "carol", "session": "carol_html"}},
+	})
+	if len(outGzip.Endpoints) != 1 || outGzip.Endpoints[0].classes() != "anon=denied carol=access_gap" {
+		t.Fatalf("gzip classes = %q, want anon=denied carol=access_gap (%s)", outGzip.Endpoints[0].classes(), textGzip)
+	}
+
+	// Verify live wire requests received exact adapted headers and bodies unchanged.
+	mu.Lock()
+	gotHits := slices.Clone(hits)
+	mu.Unlock()
+	if len(gotHits) != 7 {
+		t.Fatalf("gotHits (%d) = %+v, want 7", len(gotHits), gotHits)
+	}
+	if gotHits[0].who != "alice" || gotHits[0].nonce != liveAliceSpaceHeader {
+		t.Errorf("alice nonce hit = %+v, want nonce=%q", gotHits[0], liveAliceSpaceHeader)
+	}
+	if gotHits[1].who != "anon" || gotHits[1].nonce != "" {
+		t.Errorf("anon nonce hit = %+v", gotHits[1])
+	}
+	if gotHits[2].who != "bob" || gotHits[2].nonce != liveBobSpaceHeader {
+		t.Errorf("bob nonce hit = %+v, want nonce=%q", gotHits[2], liveBobSpaceHeader)
+	}
+	wantBobJSONBody := `{"order_id":1001,"_csrf":"` + liveBobJSONEsc + `","status":"ok"}`
+	if gotHits[4].who != "bob" || gotHits[4].rawBody != wantBobJSONBody {
+		t.Errorf("bob json hit = %+v, want rawBody=%q", gotHits[4], wantBobJSONBody)
+	}
+	wantCarolJSONBody := `{"order_id":1002,"_csrf":"` + liveCarolHTMLRaw + `","status":"ok"}`
+	if gotHits[6].who != "carol" || gotHits[6].rawBody != wantCarolJSONBody {
+		t.Errorf("carol gzip hit = %+v, want rawBody=%q", gotHits[6], wantCarolJSONBody)
+	}
+
+	// Verify ZERO live secret spellings exist in tool output or anywhere in SQLite.
+	allSecrets := []string{
+		liveAliceSpaceSID, liveAliceSpaceCookie, liveAliceSpaceHeader,
+		liveBobSpaceSID, liveBobSpaceCookie, liveBobSpaceHeader,
+		liveAliceJSONSID, liveAliceJSONCookie, liveAliceJSONRaw, liveAliceJSONEsc,
+		liveBobJSONSID, liveBobJSONCookie, liveBobJSONRaw, liveBobJSONEsc,
+		liveCarolHTMLSID, liveCarolHTMLCookie, liveCarolHTMLRaw, liveCarolHTMLGoJSON,
+	}
+	for _, secret := range allSecrets {
+		if strings.Contains(textNonce, secret) || strings.Contains(textJSON, secret) || strings.Contains(textGzip, secret) {
+			t.Fatalf("AuthMatrix output leaked secret %q", secret)
+		}
+	}
+	assertNoSQLiteSecretLeak(t, m.tr, allSecrets)
+
+	// Inspect Bob's custom-header blind record: X-Nonce and X-Echo-Nonce redacted, ordinary fields intact.
+	bobNonceID := outNonce.Endpoints[0].Results[1].ExchangeID
+	var reqHead, respHead string
+	var reqBody, respBody []byte
+	if err := m.tr.DB().QueryRow(`SELECT req_head, req_body, resp_head, resp_body FROM exchange_bodies WHERE id = ?`, bobNonceID).Scan(&reqHead, &reqBody, &respHead, &respBody); err != nil {
+		t.Fatalf("query bob nonce exchange: %v", err)
+	}
+	if !strings.Contains(reqHead, "Cookie: [hidden]") || !strings.Contains(reqHead, "X-Nonce: [hidden]") {
+		t.Errorf("bob nonce req_head did not redact Cookie and X-Nonce:\n%s", reqHead)
+	}
+	if !strings.Contains(respHead, "X-Echo-Nonce: [hidden]") || !strings.Contains(respHead, "X-Normal-Header: keep-me") {
+		t.Errorf("bob nonce resp_head unexpected:\n%s", respHead)
+	}
+	if !strings.Contains(string(respBody), `"echo_nonce":"[hidden]"`) || !strings.Contains(string(respBody), `"status":"ok"`) {
+		t.Errorf("bob nonce resp_body unexpected: %q", respBody)
+	}
+
+	// Inspect Bob's JSON-echo blind record: req_body, resp_body, and resp_head redacted; ordinary fields intact.
+	bobJSONID := outJSON.Endpoints[0].Results[1].ExchangeID
+	if err := m.tr.DB().QueryRow(`SELECT req_head, req_body, resp_head, resp_body FROM exchange_bodies WHERE id = ?`, bobJSONID).Scan(&reqHead, &reqBody, &respHead, &respBody); err != nil {
+		t.Fatalf("query bob json exchange: %v", err)
+	}
+	wantRedReqBody := `{"order_id":1001,"_csrf":"[hidden]","status":"ok"}`
+	if string(reqBody) != wantRedReqBody {
+		t.Errorf("bob json req_body = %q, want %q", reqBody, wantRedReqBody)
+	}
+	if !strings.Contains(reqHead, "Content-Length: "+strconv.Itoa(len(wantRedReqBody))) {
+		t.Errorf("bob json req_head missing updated Content-Length:\n%s", reqHead)
+	}
+	if string(respBody) != `{"cancelled":true,"status":"ok","echo":"[hidden]"}` {
+		t.Errorf("bob json resp_body = %q", respBody)
+	}
+	if !strings.Contains(respHead, `X-Echo-Json: {"v":"[hidden]"}`) || !strings.Contains(respHead, "X-Normal-Header: keep-me") {
+		t.Errorf("bob json resp_head unexpected:\n%s", respHead)
+	}
+
+	// Inspect Carol's gzipped HTML-escaped JSON echo blind record: decoded, redacted, Content-Encoding stripped.
+	carolGzipID := outGzip.Endpoints[0].Results[1].ExchangeID
+	if err := m.tr.DB().QueryRow(`SELECT resp_head, resp_body FROM exchange_bodies WHERE id = ?`, carolGzipID).Scan(&respHead, &respBody); err != nil {
+		t.Fatalf("query carol gzip exchange: %v", err)
+	}
+	if string(respBody) != `{"cancelled":true,"status":"ok","echo":"[hidden]"}` {
+		t.Errorf("carol gzip resp_body = %q", respBody)
+	}
+	if strings.Contains(strings.ToLower(respHead), "content-encoding:") {
+		t.Errorf("carol gzip resp_head kept Content-Encoding after decoding:\n%s", respHead)
+	}
+	if !strings.Contains(respHead, `X-Echo-Json: {"v":"[hidden]"}`) || !strings.Contains(respHead, "X-Normal-Header: keep-me") {
+		t.Errorf("carol gzip resp_head unexpected:\n%s", respHead)
+	}
+
+	// Verify redactAuthMatrixCellAdapted scrubs adapted spellings from Location and ChangedFields while leaving ordinary items intact.
+	cell := authMatrixCell{
+		Location:      "/orders/" + liveBobSpaceHeader,
+		ChangedFields: []string{"echo_" + liveBobJSONEsc, "status"},
+	}
+	redactAuthMatrixCellAdapted(&cell, []string{liveBobSpaceHeader, liveBobJSONEsc})
+	if cell.Location != "/orders/[hidden]" {
+		t.Errorf("cell.Location = %q, want /orders/[hidden]", cell.Location)
+	}
+	if !slices.Equal(cell.ChangedFields, []string{"echo_[hidden]", "status"}) {
+		t.Errorf("cell.ChangedFields = %+v", cell.ChangedFields)
 	}
 }

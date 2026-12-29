@@ -760,15 +760,14 @@ func (c AccessCookieCSRF) StripCarried(carried []HARHeader) []HARHeader {
 
 func isAccessAlwaysSkippedHeader(name string) bool {
 	lower := strings.ToLower(strings.TrimSpace(name))
-	return accessNonCSRFHeaderRe.MatchString(lower) ||
-		lower == "content-type" ||
-		strings.HasPrefix(lower, "sec-fetch-") ||
-		strings.HasPrefix(lower, "sec-ch-")
+	return accessNonCSRFHeaderRe.MatchString(lower)
 }
 
 func isAccessProtocolMetadataHeader(name string) bool {
 	lower := strings.ToLower(strings.TrimSpace(name))
-	return accessProtocolMetadataHeaders[lower] && lower != "content-type"
+	return accessProtocolMetadataHeaders[lower] ||
+		strings.HasPrefix(lower, "sec-fetch-") ||
+		strings.HasPrefix(lower, "sec-ch-")
 }
 
 func accessHeaderContainsCSRFCookie(val string, ownerCookies []HARHeader, csrfNamedOnly bool) bool {
@@ -1738,25 +1737,566 @@ func applyAccessBodySpans(body []byte, spans []accessCookieCSRFBodySpan, targetC
 	})
 }
 
-// ApplyAccessCookieCSRFForBlindRecord returns a copy of origBody with every
-// validated CSRF body span replaced by "[hidden]" for blind traffic recording.
-// The live wire request is unaffected; this ensures adapted CSRF values (such
-// as quoted-printable multipart tokens or soft-wrapped encodings) are always
-// redacted in persisted recordings regardless of their wire encoding.
-func ApplyAccessCookieCSRFForBlindRecord(csrf AccessCookieCSRF, origBody []byte) []byte {
-	if !csrf.HasBody() {
-		return origBody
+// AccessCookieCSRFBlindRecord holds the blind-recording redactions for one
+// CSRF-adapted request:
+//   - Body: origBody with every validated CSRF body span replaced by "[hidden]"
+//     (nil when csrf has no body spans).
+//   - RedactedHeaders: names of CSRF headers whose values must be replaced with
+//     "[hidden]" in the recorded request head (including custom carried headers
+//     such as X-Nonce that are not covered by SessionVault's credential-header
+//     patterns).
+//   - AdaptedSecrets: deduplicated, longest-first wire spellings and encoded or
+//     escaped variants of every adapted target CSRF token, for scrubbing echoed
+//     values from recorded heads, bodies, URLs, errors, and matrix cells.
+type AccessCookieCSRFBlindRecord struct {
+	Body            []byte
+	RedactedHeaders []string
+	AdaptedSecrets  []string
+}
+
+// HasRedactions reports whether r carries any body, header, or adapted-secret
+// blind redactions.
+func (r AccessCookieCSRFBlindRecord) HasRedactions() bool {
+	return r.Body != nil || len(r.RedactedHeaders) > 0 || len(r.AdaptedSecrets) > 0
+}
+
+func lowerASCII(b byte) byte {
+	if b >= 'A' && b <= 'Z' {
+		return b + ('a' - 'A')
 	}
-	if len(csrf.bodySpans) == 0 {
+	return b
+}
+
+func upperASCII(b byte) byte {
+	if b >= 'a' && b <= 'z' {
+		return b - ('a' - 'A')
+	}
+	return b
+}
+
+func lowerPercentHex(s string) string {
+	if !strings.ContainsRune(s, '%') {
+		return s
+	}
+	var b strings.Builder
+	changed := false
+	for i := 0; i < len(s); i++ {
+		if s[i] == '%' && i+2 < len(s) && isHexDigit(s[i+1]) && isHexDigit(s[i+2]) {
+			l1, l2 := lowerASCII(s[i+1]), lowerASCII(s[i+2])
+			if l1 != s[i+1] || l2 != s[i+2] {
+				if !changed {
+					b.Grow(len(s))
+					b.WriteString(s[:i])
+					changed = true
+				}
+				b.WriteByte('%')
+				b.WriteByte(l1)
+				b.WriteByte(l2)
+				i += 2
+				continue
+			}
+			if changed {
+				b.WriteString(s[i : i+3])
+			}
+			i += 2
+			continue
+		}
+		if changed {
+			b.WriteByte(s[i])
+		}
+	}
+	if !changed {
+		return s
+	}
+	return b.String()
+}
+
+func upperJSONUnicodeEscapes(s string) string {
+	if !strings.Contains(s, `\u`) {
+		return s
+	}
+	var b strings.Builder
+	changed := false
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			if s[i+1] == 'u' && i+5 < len(s) &&
+				isHexDigit(s[i+2]) && isHexDigit(s[i+3]) && isHexDigit(s[i+4]) && isHexDigit(s[i+5]) {
+				u2, u3, u4, u5 := upperASCII(s[i+2]), upperASCII(s[i+3]), upperASCII(s[i+4]), upperASCII(s[i+5])
+				if u2 != s[i+2] || u3 != s[i+3] || u4 != s[i+4] || u5 != s[i+5] {
+					if !changed {
+						b.Grow(len(s))
+						b.WriteString(s[:i])
+						changed = true
+					}
+					b.WriteString(`\u`)
+					b.WriteByte(u2)
+					b.WriteByte(u3)
+					b.WriteByte(u4)
+					b.WriteByte(u5)
+					i += 5
+					continue
+				}
+				if changed {
+					b.WriteString(s[i : i+6])
+				}
+				i += 5
+				continue
+			}
+			if changed {
+				b.WriteString(s[i : i+2])
+			}
+			i++
+			continue
+		}
+		if changed {
+			b.WriteByte(s[i])
+		}
+	}
+	if !changed {
+		return s
+	}
+	return b.String()
+}
+
+func addAdaptedCSRFSecretForms(add func(string), v string, includeDecoded bool) {
+	if len(strings.TrimSpace(v)) < accessMinSessionSecretLen {
+		return
+	}
+	addSingle := func(s string) {
+		add(s)
+		if lp := lowerPercentHex(s); lp != s {
+			add(lp)
+		}
+	}
+	addSerialized := func(s string) {
+		if len(strings.TrimSpace(s)) < accessMinSessionSecretLen {
+			return
+		}
+		addSingle(s)
+		if utf8.ValidString(s) {
+			if noHTML := encodeJSONStringInner(s); noHTML != "" {
+				add(noHTML)
+				if strings.ContainsRune(noHTML, '/') {
+					add(strings.ReplaceAll(noHTML, "/", `\/`))
+				}
+			}
+			if jb, err := json.Marshal(s); err == nil && len(jb) >= 2 {
+				htmlJSON := string(jb[1 : len(jb)-1])
+				add(htmlJSON)
+				if up := upperJSONUnicodeEscapes(htmlJSON); up != htmlJSON {
+					add(up)
+				}
+				if strings.ContainsRune(htmlJSON, '/') {
+					sl := strings.ReplaceAll(htmlJSON, "/", `\/`)
+					add(sl)
+					if up := upperJSONUnicodeEscapes(sl); up != sl {
+						add(up)
+					}
+				}
+			}
+		}
+		hEnc := html.EscapeString(s)
+		add(hEnc)
+		if strings.Contains(hEnc, "&#34;") {
+			add(strings.ReplaceAll(hEnc, "&#34;", "&quot;"))
+		}
+		if strings.Contains(hEnc, "&#39;") {
+			add(strings.ReplaceAll(hEnc, "&#39;", "&apos;"))
+		}
+		qEnc := url.QueryEscape(s)
+		addSingle(qEnc)
+		if pEnc := strings.ReplaceAll(qEnc, "+", "%20"); pEnc != qEnc {
+			addSingle(pEnc)
+		}
+		if pathEnc := url.PathEscape(s); pathEnc != qEnc {
+			addSingle(pathEnc)
+		}
+		if qp, ok := encodeQuotedPrintableValue(s); ok && qp != "" {
+			add(qp)
+			if qp != s && utf8.ValidString(qp) {
+				if qpJSON := encodeJSONStringInner(qp); qpJSON != "" {
+					add(qpJSON)
+				}
+			}
+		}
+	}
+
+	addSerialized(v)
+	if includeDecoded && strings.ContainsAny(v, "%+") {
+		if dec, err := url.PathUnescape(v); err == nil && dec != v {
+			addSerialized(dec)
+		}
+		if dec, err := url.QueryUnescape(v); err == nil && dec != v {
+			addSerialized(dec)
+		}
+	}
+}
+
+func normalizeAdaptedSecrets(adapted []string) []string {
+	if len(adapted) == 0 {
 		return nil
 	}
-	redacted, reason := replaceAccessBodySpans(origBody, csrf.bodySpans, func(accessCookieCSRFBodySpan) (string, string) {
-		return "[hidden]", ""
+	seen := make(map[string]struct{}, len(adapted))
+	out := make([]string, 0, len(adapted))
+	for _, s := range adapted {
+		if len(strings.TrimSpace(s)) < accessMinSessionSecretLen {
+			continue
+		}
+		if _, exists := seen[s]; exists {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	slices.SortFunc(out, func(a, b string) int {
+		if d := cmp.Compare(len(b), len(a)); d != 0 {
+			return d
+		}
+		return cmp.Compare(a, b)
 	})
-	if reason != "" {
+	return out
+}
+
+// MergeBlindAdaptedSecrets merges multiple adapted-secret slices into a single
+// deduplicated, longest-first slice.
+func MergeBlindAdaptedSecrets(groups ...[]string) []string {
+	total := 0
+	for _, g := range groups {
+		total += len(g)
+	}
+	if total == 0 {
 		return nil
 	}
-	return redacted
+	combined := make([]string, 0, total)
+	for _, g := range groups {
+		combined = append(combined, g...)
+	}
+	return normalizeAdaptedSecrets(combined)
+}
+
+func newAdaptedSecretVault(adapted []string) *SessionVault {
+	norm := normalizeAdaptedSecrets(adapted)
+	if len(norm) == 0 {
+		return nil
+	}
+	v := NewSessionVault()
+	for _, s := range norm {
+		v.activeSecrets[s] = 1
+	}
+	v.replacerDirty = true
+	return v
+}
+
+// RedactBlindAdaptedText replaces every adapted CSRF secret spelling in s
+// (longest-first) with "[hidden]".
+func RedactBlindAdaptedText(s string, adapted []string) string {
+	if s == "" || len(adapted) == 0 {
+		return s
+	}
+	v := newAdaptedSecretVault(adapted)
+	if v == nil {
+		return s
+	}
+	repl := v.getReplacer()
+	if repl == nil {
+		return s
+	}
+	return repl.Replace(s)
+}
+
+// RedactBlindAdaptedBytes replaces every adapted CSRF secret spelling in raw
+// (longest-first) with "[hidden]".
+func RedactBlindAdaptedBytes(raw []byte, adapted []string) []byte {
+	if len(raw) == 0 || len(adapted) == 0 {
+		return append([]byte(nil), raw...)
+	}
+	return []byte(RedactBlindAdaptedText(string(raw), adapted))
+}
+
+// RedactBlindAdaptedURL scrubs adapted CSRF secret spellings from rawURL while
+// preserving Scheme, Host, and valid URL syntax.
+func RedactBlindAdaptedURL(rawURL string, adapted []string) string {
+	if rawURL == "" || len(adapted) == 0 {
+		return rawURL
+	}
+	v := newAdaptedSecretVault(adapted)
+	if v == nil {
+		return rawURL
+	}
+	return redactURLWithRedactors(rawURL, v.getRedactors())
+}
+
+// RedactBlindAdaptedHead replaces header values for any header listed in
+// redactedHeaders with "[hidden]" and scrubs every adapted CSRF secret spelling
+// from remaining header values, Location targets, and start-line targets while
+// preserving HTTP framing (start line, header names, Host, Content-Length,
+// Content-Type media type, Transfer-Encoding, Content-Encoding, Connection).
+func RedactBlindAdaptedHead(rawHead []byte, redactedHeaders []string, adapted []string) []byte {
+	if len(rawHead) == 0 {
+		return append([]byte(nil), rawHead...)
+	}
+	var redactSet map[string]struct{}
+	if len(redactedHeaders) > 0 {
+		redactSet = make(map[string]struct{}, len(redactedHeaders))
+		for _, h := range redactedHeaders {
+			if lower := strings.ToLower(strings.TrimSpace(h)); lower != "" {
+				redactSet[lower] = struct{}{}
+			}
+		}
+	}
+	v := newAdaptedSecretVault(adapted)
+	if len(redactSet) == 0 && v == nil {
+		return append([]byte(nil), rawHead...)
+	}
+	var r vaultRedactors
+	if v != nil {
+		r = v.getRedactors()
+	}
+	redactValue := func(s string) string {
+		if r.repl == nil {
+			return s
+		}
+		return r.repl.Replace(s)
+	}
+	redactURL := func(raw string) string {
+		if v == nil {
+			return raw
+		}
+		return redactURLWithRedactors(raw, r)
+	}
+	redactHost := func(raw string) string {
+		if v == nil {
+			return raw
+		}
+		return redactHostHeaderValue(raw, redactValue, r)
+	}
+
+	s := string(rawHead)
+	var out strings.Builder
+	out.Grow(len(s))
+	lineIdx := 0
+	inHeaders := true
+	for len(s) > 0 {
+		nl := strings.IndexByte(s, '\n')
+		var line, eol string
+		if nl < 0 {
+			line = s
+			s = ""
+		} else {
+			if nl > 0 && s[nl-1] == '\r' {
+				line = s[:nl-1]
+				eol = "\r\n"
+			} else {
+				line = s[:nl]
+				eol = "\n"
+			}
+			s = s[nl+1:]
+		}
+		if lineIdx == 0 {
+			out.WriteString(redactHeadStartLine(line, redactValue, redactURL, redactHost))
+			out.WriteString(eol)
+			lineIdx++
+			continue
+		}
+		if !inHeaders {
+			out.WriteString(redactValue(line))
+			out.WriteString(eol)
+			continue
+		}
+		if line == "" {
+			inHeaders = false
+			out.WriteString(eol)
+			continue
+		}
+		name, rest, ok := strings.Cut(line, ":")
+		if !ok || strings.TrimSpace(name) == "" {
+			out.WriteString(redactValue(line))
+			out.WriteString(eol)
+			continue
+		}
+		lower := strings.ToLower(strings.TrimSpace(name))
+		if _, match := redactSet[lower]; match {
+			out.WriteString(name)
+			out.WriteString(": ")
+			out.WriteString(vaultRedactedPlaceholder)
+			out.WriteString(eol)
+			continue
+		}
+		wsLen := 0
+		for wsLen < len(rest) && (rest[wsLen] == ' ' || rest[wsLen] == '\t') {
+			wsLen++
+		}
+		out.WriteString(name)
+		out.WriteByte(':')
+		out.WriteString(rest[:wsLen])
+		val := rest[wsLen:]
+		switch lower {
+		case "host":
+			out.WriteString(redactHost(val))
+		case "content-length":
+			if isValidContentLengthValue(val) {
+				out.WriteString(val)
+			} else {
+				out.WriteString(redactValue(val))
+			}
+		case "transfer-encoding", "content-encoding":
+			if isAllowedEncodingHeaderValue(val) {
+				out.WriteString(val)
+			} else {
+				out.WriteString(redactValue(val))
+			}
+		case "connection":
+			if isAllowedConnectionHeaderValue(val) {
+				out.WriteString(val)
+			} else {
+				out.WriteString(redactValue(val))
+			}
+		case "content-type":
+			if v != nil {
+				out.WriteString(redactContentTypeValue(val, redactValue, r))
+			} else {
+				out.WriteString(val)
+			}
+		case "location":
+			out.WriteString(redactURL(val))
+		default:
+			out.WriteString(redactValue(val))
+		}
+		out.WriteString(eol)
+	}
+	return []byte(out.String())
+}
+
+// ApplyAccessCookieCSRFForBlindRecord builds the blind-recording redaction plan
+// for a CSRF-adapted request without altering the live wire payload:
+//   - Every adapted or carried-over CSRF header name is listed in
+//     RedactedHeaders so its value becomes "[hidden]" in the recorded request
+//     head (even for custom headers like X-Nonce).
+//   - Every validated CSRF body span in origBody is replaced by "[hidden]" in
+//     Body.
+//   - Every emitted wire header/body token spelling and its decoded, URL,
+//     JSON (both non-HTML-escaped and json.Marshal HTML-escaped, plus \/ slash
+//     escapes), HTML, and quoted-printable variants are returned in
+//     AdaptedSecrets (deduplicated, longest-first) so echoed target tokens are
+//     scrubbed from recorded responses, headers, URLs, errors, and cell
+//     metadata.
+func ApplyAccessCookieCSRFForBlindRecord(csrf AccessCookieCSRF, carried, targetCreds []HARHeader, origBody []byte) (AccessCookieCSRFBlindRecord, string) {
+	if !csrf.HasCSRF() || len(targetCreds) == 0 {
+		return AccessCookieCSRFBlindRecord{}, ""
+	}
+	targetCookies := accessCookieMap(parseAccessCSRFCookies(targetCreds))
+	rawTargetCookies := accessCookieMap(parseAccessCookies(targetCreds))
+	for _, h := range csrf.Headers {
+		if targetCookies[h.CookieName] == "" {
+			return AccessCookieCSRFBlindRecord{}, "missing_csrf_cookie"
+		}
+	}
+	for _, b := range csrf.Bodies {
+		if targetCookies[b.CookieName] == "" {
+			return AccessCookieCSRFBlindRecord{}, "missing_csrf_cookie"
+		}
+	}
+
+	var (
+		rec             AccessCookieCSRFBlindRecord
+		seenHeaders     = make(map[string]struct{}, len(csrf.Headers))
+		seenSecrets     = make(map[string]struct{}, 16)
+		collectedSecret []string
+	)
+	addSecret := func(s string) {
+		if len(strings.TrimSpace(s)) < accessMinSessionSecretLen {
+			return
+		}
+		if _, exists := seenSecrets[s]; exists {
+			return
+		}
+		seenSecrets[s] = struct{}{}
+		collectedSecret = append(collectedSecret, s)
+	}
+
+	for _, h := range csrf.Headers {
+		lower := strings.ToLower(strings.TrimSpace(h.HeaderName))
+		if lower != "" {
+			if _, exists := seenHeaders[lower]; !exists {
+				seenHeaders[lower] = struct{}{}
+				rec.RedactedHeaders = append(rec.RedactedHeaders, h.HeaderName)
+			}
+		}
+		tv := targetCookies[h.CookieName]
+		addAdaptedCSRFSecretForms(addSecret, tv, true)
+		if raw := rawTargetCookies[h.CookieName]; raw != "" && raw != tv {
+			addAdaptedCSRFSecretForms(addSecret, raw, true)
+		}
+		if hasAccessHeader(targetCreds, h.HeaderName) {
+			for _, th := range targetCreds {
+				if strings.EqualFold(strings.TrimSpace(th.Name), strings.TrimSpace(h.HeaderName)) {
+					if v := strings.TrimSpace(th.Value); v != "" {
+						addAdaptedCSRFSecretForms(addSecret, v, true)
+					}
+				}
+			}
+			continue
+		}
+		if hasAccessHeader(carried, h.HeaderName) {
+			continue
+		}
+		formatted, fmtOK := formatAccessCookieValue(tv, h.form)
+		if !fmtOK || strings.ContainsAny(formatted, "\r\n\x00") {
+			return AccessCookieCSRFBlindRecord{}, "csrf_encoding_ambiguous"
+		}
+		addAdaptedCSRFSecretForms(addSecret, formatted, true)
+	}
+
+	if len(csrf.Bodies) > 0 {
+		if len(csrf.bodySpans) == 0 {
+			return AccessCookieCSRFBlindRecord{}, "csrf_encoding_ambiguous"
+		}
+		blindBody, reason := replaceAccessBodySpans(origBody, csrf.bodySpans, func(sp accessCookieCSRFBodySpan) (string, string) {
+			tv, ok := targetCookies[sp.cookieName]
+			if !ok || tv == "" {
+				return "", "missing_csrf_cookie"
+			}
+			addAdaptedCSRFSecretForms(addSecret, tv, true)
+			if raw := rawTargetCookies[sp.cookieName]; raw != "" && raw != tv {
+				addAdaptedCSRFSecretForms(addSecret, raw, true)
+			}
+			if tv == sp.ownerValue {
+				wireVal := string(origBody[sp.start:sp.end])
+				addAdaptedCSRFSecretForms(addSecret, wireVal, false)
+				if formatted, fmtOK := formatAccessCookieValue(tv, sp.form); fmtOK {
+					addAdaptedCSRFSecretForms(addSecret, formatted, true)
+				} else if sp.decodedValue != "" {
+					addAdaptedCSRFSecretForms(addSecret, sp.decodedValue, true)
+				}
+				return vaultRedactedPlaceholder, ""
+			}
+			formatted, fmtOK := formatAccessCookieValue(tv, sp.form)
+			if !fmtOK {
+				return "", "csrf_encoding_ambiguous"
+			}
+			wireVal, encOK := encodeAccessBodyCSRFValue(formatted, sp.encoding)
+			if !encOK {
+				return "", "csrf_encoding_ambiguous"
+			}
+			if (sp.encoding == accessCookieCSRFBodyMultipartRaw || sp.encoding == accessCookieCSRFBodyMultipartQuotedPrintable) &&
+				multipartReplacementCollidesWithBoundary(origBody, sp, wireVal, csrf.MultipartBoundary) {
+				return "", "csrf_encoding_ambiguous"
+			}
+			addAdaptedCSRFSecretForms(addSecret, formatted, true)
+			addAdaptedCSRFSecretForms(addSecret, wireVal, false)
+			return vaultRedactedPlaceholder, ""
+		})
+		if reason != "" {
+			return AccessCookieCSRFBlindRecord{}, reason
+		}
+		rec.Body = blindBody
+	}
+
+	rec.AdaptedSecrets = normalizeAdaptedSecrets(collectedSecret)
+	return rec, ""
 }
 
 // ApplyAccessCookieCSRF adapts double-submit CSRF headers and body tokens for

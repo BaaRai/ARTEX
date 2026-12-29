@@ -1160,7 +1160,8 @@ func TestAnalyzeAndApplyAccessCookieCSRF(t *testing.T) {
 			t.Fatalf("Referer must not be treated as a replaceable CSRF header: %+v", csrf)
 		}
 
-		// Percent-encoded owner cookie value embedded decoded in Referer, and raw value embedded in Origin/User-Agent.
+		// Percent-encoded owner cookie value embedded decoded in Referer, and raw value embedded in
+		// Origin, User-Agent, Content-Type, Sec-Fetch-*, and Sec-CH-*.
 		encOwner := []HARHeader{{Name: "Cookie", Value: "sid=sess-alice-9f8e7d6c5b4a; __Host-XSRF-TOKEN=alice%2Ftoken1234"}}
 		for _, tc := range []struct {
 			name    string
@@ -1192,6 +1193,38 @@ func TestAnalyzeAndApplyAccessCookieCSRF(t *testing.T) {
 				},
 			},
 			{
+				name:  "bodyless GET with raw XSRF-TOKEN in Content-Type",
+				owner: owner,
+				headers: []HARHeader{
+					owner[0],
+					{Name: "Content-Type", Value: "text/plain; tok=alice-token-1234"},
+				},
+			},
+			{
+				name:  "bodyless GET with decoded __Host-XSRF-TOKEN in Content-Type",
+				owner: encOwner,
+				headers: []HARHeader{
+					encOwner[0],
+					{Name: "Content-Type", Value: "text/plain; tok=alice/token1234"},
+				},
+			},
+			{
+				name:  "bodyless GET with raw XSRF-TOKEN in Sec-Fetch-Site",
+				owner: owner,
+				headers: []HARHeader{
+					owner[0],
+					{Name: "Sec-Fetch-Site", Value: "alice-token-1234"},
+				},
+			},
+			{
+				name:  "bodyless GET with raw XSRF-TOKEN in Sec-CH-UA",
+				owner: owner,
+				headers: []HARHeader{
+					owner[0],
+					{Name: "Sec-CH-UA", Value: `"Chromium";v="alice-token-1234"`},
+				},
+			},
+			{
 				name:  "non-CSRF-named matched cookie also embedded in Referer",
 				owner: []HARHeader{{Name: "Cookie", Value: "sid=sess-alice-9f8e7d6c5b4a; nonce=alice-nonce-1234"}},
 				headers: []HARHeader{
@@ -1200,40 +1233,82 @@ func TestAnalyzeAndApplyAccessCookieCSRF(t *testing.T) {
 					{Name: "Referer", Value: "https://app.example/alice-nonce-1234/page"},
 				},
 			},
+			{
+				name:  "non-CSRF-named matched cookie also embedded in Content-Type",
+				owner: []HARHeader{{Name: "Cookie", Value: "sid=sess-alice-9f8e7d6c5b4a; nonce=alice-nonce-1234"}},
+				headers: []HARHeader{
+					{Name: "Cookie", Value: "sid=sess-alice-9f8e7d6c5b4a; nonce=alice-nonce-1234"},
+					{Name: "X-Nonce", Value: "alice-nonce-1234"},
+					{Name: "Content-Type", Value: "text/plain; tok=alice-nonce-1234"},
+				},
+			},
+			{
+				name:  "non-CSRF-named matched cookie also embedded in Sec-CH-UA",
+				owner: []HARHeader{{Name: "Cookie", Value: "sid=sess-alice-9f8e7d6c5b4a; nonce=alice-nonce-1234"}},
+				headers: []HARHeader{
+					{Name: "Cookie", Value: "sid=sess-alice-9f8e7d6c5b4a; nonce=alice-nonce-1234"},
+					{Name: "X-Nonce", Value: "alice-nonce-1234"},
+					{Name: "Sec-CH-UA", Value: `"App";v="alice-nonce-1234"`},
+				},
+			},
 		} {
 			x := AccessExchange{Method: "GET", URL: "https://app.example/dashboard", Headers: tc.headers}
 			if refusal, _ := AccessReplayRefusal(x, tc.owner); refusal != "credential_in_body" {
 				t.Errorf("%s: refusal = %q, want credential_in_body", tc.name, refusal)
 			}
+			if csrf := AnalyzeAccessCookieCSRF(x, tc.owner); len(csrf.Headers) != 0 {
+				// Non-CSRF-named matched cookie cases have X-Nonce matched before Content-Type/Referer/Sec-CH-UA check fails;
+				// verify none of the protocol metadata headers themselves were added as replaceable CSRF headers.
+				for _, h := range csrf.Headers {
+					lower := strings.ToLower(h.HeaderName)
+					if lower == "content-type" || lower == "referer" || lower == "origin" || lower == "user-agent" ||
+						strings.HasPrefix(lower, "sec-fetch-") || strings.HasPrefix(lower, "sec-ch-") {
+						t.Errorf("%s: metadata header %q must not be treated as replaceable CSRF header", tc.name, h.HeaderName)
+					}
+				}
+			}
 		}
 
-		// Preference cookie matching Content-Type still passes with Content-Type preserved.
-		prefOwner := []HARHeader{{Name: "Cookie", Value: "sid=alice-session-1234; format=application/json"}}
-		prefHeaders := []HARHeader{
-			prefOwner[0],
-			{Name: "Content-Type", Value: "application/json"},
-		}
-		prefExchange := AccessExchange{
-			Method:  "POST",
-			URL:     "https://app.example/api/orders",
-			Headers: prefHeaders,
-			Body:    []byte(`{"quantity":3}`),
-		}
-		if refusal, _ := AccessReplayRefusal(prefExchange, prefOwner); refusal != "" {
-			t.Fatalf("POST with format=application/json cookie refusal = %q, want empty", refusal)
-		}
-		csrfPref := AnalyzeAccessCookieCSRF(prefExchange, prefOwner)
-		if csrfPref.HasCSRF() {
-			t.Fatalf("Content-Type wrongly matched as CSRF: %+v", csrfPref)
-		}
-		_, carriedPref := SplitAccessHeaders(prefHeaders)
-		if !hasAccessHeader(csrfPref.StripCarried(carriedPref), "Content-Type") {
-			t.Fatalf("Content-Type not preserved: %+v", carriedPref)
+		// Preference cookies matching Content-Type (format=application/json, enc=text/html) still pass
+		// with Content-Type preserved.
+		for _, tc := range []struct {
+			name        string
+			cookie      string
+			contentType string
+			method      string
+			body        string
+		}{
+			{"format=application/json on POST", "sid=alice-session-1234; format=application/json", "application/json", "POST", `{"quantity":3}`},
+			{"enc=text/html on GET", "sid=alice-session-1234; enc=text/html", "text/html", "GET", ""},
+		} {
+			prefOwner := []HARHeader{{Name: "Cookie", Value: tc.cookie}}
+			prefHeaders := []HARHeader{
+				prefOwner[0],
+				{Name: "Content-Type", Value: tc.contentType},
+			}
+			prefExchange := AccessExchange{
+				Method:  tc.method,
+				URL:     "https://app.example/api/orders",
+				Headers: prefHeaders,
+				Body:    []byte(tc.body),
+			}
+			if refusal, _ := AccessReplayRefusal(prefExchange, prefOwner); refusal != "" {
+				t.Fatalf("%s: refusal = %q, want empty", tc.name, refusal)
+			}
+			csrfPref := AnalyzeAccessCookieCSRF(prefExchange, prefOwner)
+			if csrfPref.HasCSRF() {
+				t.Fatalf("%s: Content-Type wrongly matched as CSRF: %+v", tc.name, csrfPref)
+			}
+			_, carriedPref := SplitAccessHeaders(prefHeaders)
+			if !hasAccessHeader(csrfPref.StripCarried(carriedPref), "Content-Type") {
+				t.Fatalf("%s: Content-Type not preserved: %+v", tc.name, carriedPref)
+			}
 		}
 	})
 
-	t.Run("ApplyAccessCookieCSRFForBlindRecord redacts all validated CSRF body spans", func(t *testing.T) {
+	t.Run("ApplyAccessCookieCSRFForBlindRecord redacts body spans, custom headers, and adapted secret variants", func(t *testing.T) {
 		owner := []HARHeader{{Name: "Cookie", Value: "sid=sess-alice-9f8e7d6c5b4a; XSRF-TOKEN=alice-token%3D1234"}}
+		bobQP := []HARHeader{{Name: "Cookie", Value: "sid=sess-bob-1a2b3c4d5e6f; XSRF-TOKEN=bob-token%3D5678"}}
 		qpHeaders := []HARHeader{
 			owner[0],
 			{Name: "Content-Type", Value: "multipart/form-data; boundary=b"},
@@ -1247,17 +1322,110 @@ func TestAnalyzeAndApplyAccessCookieCSRF(t *testing.T) {
 		if !csrfQP.HasBody() {
 			t.Fatalf("expected csrfQP.HasBody(), got %+v", csrfQP)
 		}
-		redactedQP := ApplyAccessCookieCSRFForBlindRecord(csrfQP, qpBody)
+		_, carriedQP := SplitAccessHeaders(qpHeaders)
+		blindQP, reason := ApplyAccessCookieCSRFForBlindRecord(csrfQP, csrfQP.StripCarried(carriedQP), bobQP, qpBody)
+		if reason != "" {
+			t.Fatalf("blindQP reason = %q, want empty", reason)
+		}
 		wantQP := "--b\r\nContent-Disposition: form-data; name=\"_csrf\"\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n[hidden]\r\n--b\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nhello\r\n--b--"
-		if string(redactedQP) != wantQP {
-			t.Errorf("redactedQP = %q, want %q", redactedQP, wantQP)
+		if string(blindQP.Body) != wantQP {
+			t.Errorf("blindQP.Body = %q, want %q", blindQP.Body, wantQP)
+		}
+		if !slices.Contains(blindQP.AdaptedSecrets, "bob-token=3D5678") || !slices.Contains(blindQP.AdaptedSecrets, "bob-token=5678") {
+			t.Errorf("blindQP.AdaptedSecrets missing QP/decoded variants: %+v", blindQP.AdaptedSecrets)
 		}
 
-		jsonHeaders := []HARHeader{owner[0], {Name: "Content-Type", Value: "application/json"}}
-		jsonBody := []byte(`{"_csrf":"alice-token=1234","note":"ok"}`)
-		csrfJSON := AnalyzeAccessCookieCSRF(AccessExchange{Method: "POST", URL: "https://a.test/x", Headers: jsonHeaders, Body: jsonBody}, owner)
-		if got := string(ApplyAccessCookieCSRFForBlindRecord(csrfJSON, jsonBody)); got != `{"_csrf":"[hidden]","note":"ok"}` {
-			t.Errorf("redactedJSON = %q", got)
+		// Custom header percent-encoded spelling (X-Nonce: bob%20token%2B5678 from cookie bob token+5678).
+		ownerNonce := []HARHeader{{Name: "Cookie", Value: "sid=sess-alice-9f8e7d6c5b4a; XSRF-TOKEN=alice token+1234"}}
+		nonceHeaders := []HARHeader{
+			ownerNonce[0],
+			{Name: "X-Nonce", Value: "alice%20token%2B1234"},
+		}
+		xNonce := AccessExchange{Method: "GET", URL: "https://a.test/items", Headers: nonceHeaders}
+		if refusal, _ := AccessReplayRefusal(xNonce, ownerNonce); refusal != "" {
+			t.Fatalf("xNonce refusal = %q, want empty", refusal)
+		}
+		csrfNonce := AnalyzeAccessCookieCSRF(xNonce, ownerNonce)
+		_, carriedNonce := SplitAccessHeaders(nonceHeaders)
+		bobNonce := []HARHeader{{Name: "Cookie", Value: "sid=sess-bob-1a2b3c4d5e6f; XSRF-TOKEN=bob token+5678"}}
+		extraLive, _, liveReason := ApplyAccessCookieCSRFWithReason(csrfNonce, csrfNonce.StripCarried(carriedNonce), bobNonce, nil)
+		if liveReason != "" || len(extraLive) != 1 || extraLive[0].Name != "X-Nonce" || extraLive[0].Value != "bob%20token%2B5678" {
+			t.Fatalf("live custom header = %+v reason=%q", extraLive, liveReason)
+		}
+		blindNonce, blindReason := ApplyAccessCookieCSRFForBlindRecord(csrfNonce, csrfNonce.StripCarried(carriedNonce), bobNonce, nil)
+		if blindReason != "" {
+			t.Fatalf("blindNonce reason = %q", blindReason)
+		}
+		if !slices.Equal(blindNonce.RedactedHeaders, []string{"X-Nonce"}) {
+			t.Errorf("blindNonce.RedactedHeaders = %+v, want [X-Nonce]", blindNonce.RedactedHeaders)
+		}
+		if !slices.Contains(blindNonce.AdaptedSecrets, "bob%20token%2B5678") || !slices.Contains(blindNonce.AdaptedSecrets, "bob token+5678") {
+			t.Errorf("blindNonce.AdaptedSecrets missing expected spellings: %+v", blindNonce.AdaptedSecrets)
+		}
+		for i := 1; i < len(blindNonce.AdaptedSecrets); i++ {
+			if len(blindNonce.AdaptedSecrets[i-1]) < len(blindNonce.AdaptedSecrets[i]) {
+				t.Errorf("AdaptedSecrets not sorted longest-first at %d: %+v", i, blindNonce.AdaptedSecrets)
+			}
+		}
+
+		// RedactBlindAdaptedHead redacts X-Nonce and echoed spellings while preserving framing and ordinary headers.
+		rawReqHead := []byte("GET /items HTTP/1.1\r\nHost: a.test\r\nX-Nonce: bob%20token%2B5678\r\nX-Normal: ok\r\n\r\n")
+		redReqHead := string(RedactBlindAdaptedHead(rawReqHead, blindNonce.RedactedHeaders, blindNonce.AdaptedSecrets))
+		if !strings.Contains(redReqHead, "X-Nonce: [hidden]\r\n") || !strings.Contains(redReqHead, "X-Normal: ok\r\n") || !strings.Contains(redReqHead, "Host: a.test\r\n") {
+			t.Errorf("redReqHead = %q", redReqHead)
+		}
+		if strings.Contains(redReqHead, "bob%20token%2B5678") {
+			t.Errorf("redReqHead leaked adapted nonce: %q", redReqHead)
+		}
+		rawRespHead := []byte("HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: 42\r\nTransfer-Encoding: chunked\r\nX-Echo-Nonce: bob%20token%2B5678\r\nLocation: https://a.test/done?n=bob%20token%2B5678\r\nX-Status: ok\r\n\r\n")
+		redRespHead := string(RedactBlindAdaptedHead(rawRespHead, nil, blindNonce.AdaptedSecrets))
+		for _, want := range []string{
+			"HTTP/1.1 200 OK\r\n",
+			"Content-Type: application/json; charset=utf-8\r\n",
+			"Content-Length: 42\r\n",
+			"Transfer-Encoding: chunked\r\n",
+			"X-Echo-Nonce: [hidden]\r\n",
+			"Location: https://a.test/done?n=%5Bhidden%5D\r\n",
+			"X-Status: ok\r\n",
+		} {
+			if !strings.Contains(redRespHead, want) {
+				t.Errorf("redRespHead missing %q:\n%s", want, redRespHead)
+			}
+		}
+		if strings.Contains(redRespHead, "bob%20token%2B5678") || strings.Contains(redRespHead, "bob token+5678") {
+			t.Errorf("redRespHead leaked adapted nonce: %q", redRespHead)
+		}
+
+		// JSON-escaped decoded target cookie (quotes, backslashes, HTML chars, slashes).
+		ownerJSON := []HARHeader{{Name: "Cookie", Value: "sid=sess-alice-9f8e7d6c5b4a; XSRF-TOKEN=alice%22token%5C123"}}
+		jsonHeaders := []HARHeader{ownerJSON[0], {Name: "Content-Type", Value: "application/json"}}
+		jsonBody := []byte(`{"_csrf":"alice\"token\\123","note":"ok"}`)
+		csrfJSON := AnalyzeAccessCookieCSRF(AccessExchange{Method: "POST", URL: "https://a.test/x", Headers: jsonHeaders, Body: jsonBody}, ownerJSON)
+		_, carriedJSON := SplitAccessHeaders(jsonHeaders)
+		bobJSON := []HARHeader{{Name: "Cookie", Value: "sid=sess-bob-1a2b3c4d5e6f; XSRF-TOKEN=bob%22token%5C123"}}
+		blindJSON, jsonReason := ApplyAccessCookieCSRFForBlindRecord(csrfJSON, csrfJSON.StripCarried(carriedJSON), bobJSON, jsonBody)
+		if jsonReason != "" {
+			t.Fatalf("blindJSON reason = %q", jsonReason)
+		}
+		if string(blindJSON.Body) != `{"_csrf":"[hidden]","note":"ok"}` {
+			t.Errorf("blindJSON.Body = %q", blindJSON.Body)
+		}
+		echoed := `{"echo":"bob\"token\\123","raw":"bob"token\123","enc":"bob%22token%5C123","status":"ok"}`
+		scrubbed := RedactBlindAdaptedText(echoed, blindJSON.AdaptedSecrets)
+		if scrubbed != `{"echo":"[hidden]","raw":"[hidden]","enc":"[hidden]","status":"ok"}` {
+			t.Errorf("scrubbed JSON = %q", scrubbed)
+		}
+
+		// HTML-escaped json.Marshal (\u003c, \u003e, \u0026) and slash-escaped (\/) decoded target cookies.
+		bobHTML := []HARHeader{{Name: "Cookie", Value: "sid=sess-bob-1a2b3c4d5e6f; XSRF-TOKEN=bob%3Ctok%3E%26%2F123"}}
+		blindHTML, htmlReason := ApplyAccessCookieCSRFForBlindRecord(csrfJSON, csrfJSON.StripCarried(carriedJSON), bobHTML, jsonBody)
+		if htmlReason != "" {
+			t.Fatalf("blindHTML reason = %q", htmlReason)
+		}
+		echoedHTML := `{"go_json":"bob\u003ctok\u003e\u0026/123","php_json":"bob<tok>&\/123","plain":"bob<tok>&/123","html":"bob&lt;tok&gt;&amp;/123","status":"ok"}`
+		scrubbedHTML := RedactBlindAdaptedText(echoedHTML, blindHTML.AdaptedSecrets)
+		if scrubbedHTML != `{"go_json":"[hidden]","php_json":"[hidden]","plain":"[hidden]","html":"[hidden]","status":"ok"}` {
+			t.Errorf("scrubbedHTML = %q", scrubbedHTML)
 		}
 	})
 }
