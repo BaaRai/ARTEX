@@ -912,6 +912,7 @@
   "Enter a valid IP": "Nhập một IP hợp lệ",
   "Enter Brave API Key": "Nhập Brave API Key",
   "Enter Tavily API Key (tvly-…)": "Nhập Tavily API Key (tvly-…)",
+  "Enter it as KEY=VALUE": "Hãy nhập theo dạng KEY=VALUE",
   "Enter the password again": "Nhập lại mật khẩu",
   "Enter the test scope directly. Domains and IPs create or reuse global assets; CIDRs, ICP records, and keywords act as agent scope context.": "Nhập trực tiếp phạm vi kiểm thử. Tên miền và IP sẽ tạo mới hoặc dùng lại tài sản toàn cục; CIDR, bản ghi ICP và từ khóa đóng vai trò ngữ cảnh phạm vi cho agent.",
   "Enter to send, Shift+Enter for newline": "Enter để gửi, Shift+Enter để xuống dòng",
@@ -3091,5 +3092,15 @@
   "sandbox egress proxy": "proxy đi ra của sandbox",
   "With <b>traffic capture</b> on, it acts as the recording proxy's <b>upstream</b> (traffic is still stored in full, then egresses through this proxy); with capture off, it is injected directly into the agent's bash / WebFetch egress. Sandboxed task commands use it too. Independent of the web search proxy and the LLM proxy.": "Khi <b>ghi lưu lượng</b> bật, nó đóng vai trò <b>upstream</b> của proxy ghi (lưu lượng vẫn được lưu đầy đủ, rồi đi ra qua proxy này); khi ghi tắt, nó được chèn trực tiếp vào đường đi ra bash / WebFetch của agent. Lệnh của tác vụ trong sandbox cũng dùng proxy này. Độc lập với proxy tìm kiếm web và proxy LLM.",
   "Stored candidates for the global proxy. Activating an entry makes its address the global proxy, so the pool covers exactly the traffic the global proxy covers, sandboxed task commands included. If the active entry fails its check, the following enabled entries are tried in list order, wrapping to the start, and the first that passes becomes the global proxy. Saving the global proxy by hand deactivates the pool.": "Các ứng viên đã lưu cho proxy toàn cục. Kích hoạt một mục sẽ đặt địa chỉ của nó làm proxy toàn cục, nên nhóm chỉ bao phủ đúng lưu lượng mà proxy toàn cục bao phủ, kể cả lệnh tác vụ trong sandbox. Nếu mục đang dùng không qua kiểm tra, các mục đang bật tiếp theo được thử theo thứ tự danh sách, quay lại đầu danh sách, và mục đầu tiên đạt sẽ thành proxy toàn cục. Lưu proxy toàn cục thủ công sẽ vô hiệu hóa nhóm.",
-  "Sandbox mode is required, and the runner is not sending task commands through the global proxy. Those commands keep the runner's current route until that proxy is applied.": "Chế độ sandbox là bắt buộc và runner chưa gửi lệnh của tác vụ qua proxy toàn cục. Các lệnh trong sandbox vẫn đi theo tuyến hiện tại của runner cho đến khi proxy đó được áp dụng."
+  "Sandbox mode is required, and the runner is not sending task commands through the global proxy. Those commands keep the runner's current route until that proxy is applied.": "Chế độ sandbox là bắt buộc và runner chưa gửi lệnh của tác vụ qua proxy toàn cục. Các lệnh trong sandbox vẫn đi theo tuyến hiện tại của runner cho đến khi proxy đó được áp dụng.",
+  "Worker memory profile": "Hồ sơ bộ nhớ worker",
+  "Standard": "Tiêu chuẩn",
+  "Heavy": "Nặng",
+  "Standard ({memory} MiB)": "Tiêu chuẩn ({memory} MiB)",
+  "Heavy ({memory} MiB)": "Nặng ({memory} MiB)",
+  "Heavy tasks request a larger worker memory limit and may wait for a heavy task slot. Tools are unchanged. Standard is the default.": "Tác vụ nặng yêu cầu giới hạn bộ nhớ worker lớn hơn và có thể chờ một suất tác vụ nặng. Công cụ không thay đổi. Mặc định là tiêu chuẩn.",
+  "Heavy worker memory profile is no longer available. Switched to standard.": "Hồ sơ bộ nhớ worker nặng không còn khả dụng. Đã chuyển sang tiêu chuẩn.",
+  "Could not verify the worker memory profile. Switched to standard.": "Không thể xác minh hồ sơ bộ nhớ worker. Đã chuyển sang tiêu chuẩn.",
+  "Task creation could not be confirmed. Check the task list before retrying.": "Không thể xác nhận việc tạo tác vụ. Hãy kiểm tra danh sách tác vụ trước khi thử lại.",
+  "The server did not confirm the heavy profile. Check the task list before retrying.": "Máy chủ chưa xác nhận cấu hình nặng. Hãy kiểm tra danh sách tác vụ trước khi thử lại."
 }

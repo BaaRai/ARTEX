@@ -912,6 +912,7 @@
   "Enter a valid IP": "請輸入有效 IP",
   "Enter Brave API Key": "輸入 Brave API Key",
   "Enter Tavily API Key (tvly-…)": "輸入 Tavily API Key（tvly-…）",
+  "Enter it as KEY=VALUE": "請按 KEY=VALUE 格式填寫",
   "Enter the password again": "再次輸入密碼",
   "Enter the test scope directly. Domains and IPs create or reuse global assets; CIDRs, ICP records, and keywords act as agent scope context.": "直接填寫測試範圍。域名和 IP 會建立或複用全域性資產；CIDR、ICP 和關鍵詞作為 Agent 範圍上下文。",
   "Enter to send, Shift+Enter for newline": "Enter 傳送，Shift+Enter 換行",
@@ -3091,5 +3092,15 @@
   "sandbox egress proxy": "沙箱出站代理",
   "With <b>traffic capture</b> on, it acts as the recording proxy's <b>upstream</b> (traffic is still stored in full, then egresses through this proxy); with capture off, it is injected directly into the agent's bash / WebFetch egress. Sandboxed task commands use it too. Independent of the web search proxy and the LLM proxy.": "開啟<b>流量捕獲</b>時，它作為錄製代理的<b>上游</b>（流量仍完整儲存，然後通過此代理出站）；關閉捕獲時，則直接注入 Agent 的 Bash / WebFetch 出站配置。沙箱中的任務命令也使用它。與網頁搜尋代理、LLM 代理相互獨立。",
   "Stored candidates for the global proxy. Activating an entry makes its address the global proxy, so the pool covers exactly the traffic the global proxy covers, sandboxed task commands included. If the active entry fails its check, the following enabled entries are tried in list order, wrapping to the start, and the first that passes becomes the global proxy. Saving the global proxy by hand deactivates the pool.": "全域性代理的候選列表。將某個條目設為生效，會把它的地址設為全域性代理，因此代理池覆蓋的流量與全域性代理完全相同，沙箱任務命令也包括在內。若目前條目未通過檢查，則按列表順序嘗試其後已啟用的條目，並回到列表開頭，第一個通過的條目成為全域性代理。手動儲存全域性代理會使代理池條目不再生效。",
-  "Sandbox mode is required, and the runner is not sending task commands through the global proxy. Those commands keep the runner's current route until that proxy is applied.": "目前沙箱模式為必填，但 runner 尚未讓任務命令通過全域代理。在該代理生效之前，沙箱命令仍使用 runner 目前的出站路徑。"
+  "Sandbox mode is required, and the runner is not sending task commands through the global proxy. Those commands keep the runner's current route until that proxy is applied.": "目前沙箱模式為必填，但 runner 尚未讓任務命令通過全域代理。在該代理生效之前，沙箱命令仍使用 runner 目前的出站路徑。",
+  "Worker memory profile": "Worker 記憶體檔位",
+  "Standard": "標準",
+  "Heavy": "重型",
+  "Standard ({memory} MiB)": "標準（{memory} MiB）",
+  "Heavy ({memory} MiB)": "重型（{memory} MiB）",
+  "Heavy tasks request a larger worker memory limit and may wait for a heavy task slot. Tools are unchanged. Standard is the default.": "重型任務會申請更大的 worker 記憶體上限，並可能等待重型任務名額。工具能力不變。預設為標準檔位。",
+  "Heavy worker memory profile is no longer available. Switched to standard.": "重型 worker 記憶體檔位已無法使用，已切換為標準檔位。",
+  "Could not verify the worker memory profile. Switched to standard.": "無法驗證 worker 記憶體檔位，已切換為標準檔位。",
+  "Task creation could not be confirmed. Check the task list before retrying.": "無法確認任務是否已建立。請先查看任務清單，再決定是否重試。",
+  "The server did not confirm the heavy profile. Check the task list before retrying.": "伺服器未確認重型記憶體檔位。請先查看任務清單，再決定是否重試。"
 }

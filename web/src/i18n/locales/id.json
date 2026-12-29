@@ -912,6 +912,7 @@
   "Enter a valid IP": "Masukkan IP yang valid",
   "Enter Brave API Key": "Masukkan Brave API Key",
   "Enter Tavily API Key (tvly-…)": "Masukkan Tavily API Key (tvly-…)",
+  "Enter it as KEY=VALUE": "Tulis sebagai KEY=VALUE",
   "Enter the password again": "Masukkan kata sandi lagi",
   "Enter the test scope directly. Domains and IPs create or reuse global assets; CIDRs, ICP records, and keywords act as agent scope context.": "Masukkan cakupan pengujian secara langsung. Domain dan IP membuat atau menggunakan kembali aset global; CIDR, catatan ICP, dan kata kunci berperan sebagai konteks cakupan agen.",
   "Enter to send, Shift+Enter for newline": "Enter untuk mengirim, Shift+Enter untuk baris baru",
@@ -3091,5 +3092,15 @@
   "sandbox egress proxy": "proxy keluar sandbox",
   "With <b>traffic capture</b> on, it acts as the recording proxy's <b>upstream</b> (traffic is still stored in full, then egresses through this proxy); with capture off, it is injected directly into the agent's bash / WebFetch egress. Sandboxed task commands use it too. Independent of the web search proxy and the LLM proxy.": "Dengan <b>penangkapan lalu lintas</b> aktif, bertindak sebagai <b>upstream</b> recording proxy (lalu lintas tetap disimpan penuh, lalu keluar melalui proxy ini); dengan penangkapan nonaktif, disuntikkan langsung ke egress bash / WebFetch agen. Perintah tugas di sandbox juga menggunakannya. Independen dari proxy pencarian web dan proxy LLM.",
   "Stored candidates for the global proxy. Activating an entry makes its address the global proxy, so the pool covers exactly the traffic the global proxy covers, sandboxed task commands included. If the active entry fails its check, the following enabled entries are tried in list order, wrapping to the start, and the first that passes becomes the global proxy. Saving the global proxy by hand deactivates the pool.": "Kandidat tersimpan untuk proxy global. Menjadikan entri aktif membuat alamatnya menjadi proxy global, jadi kumpulan ini mencakup tepat lalu lintas yang dicakup proxy global, termasuk perintah tugas di sandbox. Jika entri aktif gagal pemeriksaannya, entri aktif berikutnya dicoba menurut urutan daftar, kembali ke awal, dan yang pertama lulus menjadi proxy global. Menyimpan proxy global secara manual menonaktifkan kumpulan.",
-  "Sandbox mode is required, and the runner is not sending task commands through the global proxy. Those commands keep the runner's current route until that proxy is applied.": "Mode sandbox diwajibkan, dan runner belum mengirim perintah tugas melalui proxy global. Perintah dalam sandbox tetap memakai rute runner saat ini sampai proxy itu diterapkan."
+  "Sandbox mode is required, and the runner is not sending task commands through the global proxy. Those commands keep the runner's current route until that proxy is applied.": "Mode sandbox diwajibkan, dan runner belum mengirim perintah tugas melalui proxy global. Perintah dalam sandbox tetap memakai rute runner saat ini sampai proxy itu diterapkan.",
+  "Worker memory profile": "Profil memori worker",
+  "Standard": "Standar",
+  "Heavy": "Berat",
+  "Standard ({memory} MiB)": "Standar ({memory} MiB)",
+  "Heavy ({memory} MiB)": "Berat ({memory} MiB)",
+  "Heavy tasks request a larger worker memory limit and may wait for a heavy task slot. Tools are unchanged. Standard is the default.": "Tugas berat meminta batas memori worker yang lebih besar dan mungkin menunggu slot tugas berat. Alat tidak berubah. Standar adalah default.",
+  "Heavy worker memory profile is no longer available. Switched to standard.": "Profil memori worker berat tidak lagi tersedia. Beralih ke standar.",
+  "Could not verify the worker memory profile. Switched to standard.": "Tidak dapat memverifikasi profil memori worker. Beralih ke standar.",
+  "Task creation could not be confirmed. Check the task list before retrying.": "Pembuatan tugas tidak dapat dikonfirmasi. Periksa daftar tugas sebelum mencoba lagi.",
+  "The server did not confirm the heavy profile. Check the task list before retrying.": "Server tidak mengonfirmasi profil berat. Periksa daftar tugas sebelum mencoba lagi."
 }

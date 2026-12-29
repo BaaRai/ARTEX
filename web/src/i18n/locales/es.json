@@ -912,6 +912,7 @@
   "Enter a valid IP": "Introduzca una IP válida",
   "Enter Brave API Key": "Introduzca la clave de API de Brave",
   "Enter Tavily API Key (tvly-…)": "Introduzca la clave de API de Tavily (tvly-…)",
+  "Enter it as KEY=VALUE": "Introdúzcalo como KEY=VALUE",
   "Enter the password again": "Introduzca de nuevo la contraseña",
   "Enter the test scope directly. Domains and IPs create or reuse global assets; CIDRs, ICP records, and keywords act as agent scope context.": "Introduzca el alcance de la prueba directamente. Los dominios y las IP crean o reutilizan activos globales; las CIDR, los registros ICP y las palabras clave actúan como contexto de alcance del agente.",
   "Enter to send, Shift+Enter for newline": "Enter para enviar, Shift+Enter para salto de línea",
@@ -3091,5 +3092,15 @@
   "sandbox egress proxy": "proxy de salida del sandbox",
   "With <b>traffic capture</b> on, it acts as the recording proxy's <b>upstream</b> (traffic is still stored in full, then egresses through this proxy); with capture off, it is injected directly into the agent's bash / WebFetch egress. Sandboxed task commands use it too. Independent of the web search proxy and the LLM proxy.": "Con la <b>captura de tráfico</b> activada, actúa como el <b>upstream</b> del proxy de grabación (el tráfico se almacena íntegro y luego sale a través de este proxy); con la captura desactivada, se inyecta directamente en la salida bash / WebFetch del agente. Los comandos de las tareas en sandbox también lo usan. Es independiente del proxy de búsqueda web y del proxy LLM.",
   "Stored candidates for the global proxy. Activating an entry makes its address the global proxy, so the pool covers exactly the traffic the global proxy covers, sandboxed task commands included. If the active entry fails its check, the following enabled entries are tried in list order, wrapping to the start, and the first that passes becomes the global proxy. Saving the global proxy by hand deactivates the pool.": "Candidatos guardados para el proxy global. Activar una entrada convierte su dirección en el proxy global, así que el pool cubre exactamente el tráfico que cubre el proxy global, incluidos los comandos de las tareas en sandbox. Si la entrada activa falla su comprobación, se prueban las siguientes entradas habilitadas en el orden de la lista, volviendo al inicio, y la primera que pase se convierte en el proxy global. Guardar el proxy global a mano desactiva el pool.",
-  "Sandbox mode is required, and the runner is not sending task commands through the global proxy. Those commands keep the runner's current route until that proxy is applied.": "El modo sandbox es obligatorio y el runner todavía no envía los comandos de las tareas a través del proxy global. Esos comandos siguen la ruta actual del runner hasta que se aplique ese proxy."
+  "Sandbox mode is required, and the runner is not sending task commands through the global proxy. Those commands keep the runner's current route until that proxy is applied.": "El modo sandbox es obligatorio y el runner todavía no envía los comandos de las tareas a través del proxy global. Esos comandos siguen la ruta actual del runner hasta que se aplique ese proxy.",
+  "Worker memory profile": "Perfil de memoria del worker",
+  "Standard": "Estándar",
+  "Heavy": "Pesado",
+  "Standard ({memory} MiB)": "Estándar ({memory} MiB)",
+  "Heavy ({memory} MiB)": "Pesado ({memory} MiB)",
+  "Heavy tasks request a larger worker memory limit and may wait for a heavy task slot. Tools are unchanged. Standard is the default.": "Las tareas pesadas solicitan un límite de memoria del worker mayor y pueden esperar un turno de tareas pesadas. Las herramientas no cambian. El valor predeterminado es estándar.",
+  "Heavy worker memory profile is no longer available. Switched to standard.": "El perfil de memoria del worker pesado ya no está disponible. Se cambió a estándar.",
+  "Could not verify the worker memory profile. Switched to standard.": "No se pudo verificar el perfil de memoria del worker. Se cambió a estándar.",
+  "Task creation could not be confirmed. Check the task list before retrying.": "No se pudo confirmar la creación de la tarea. Revisa la lista de tareas antes de volver a intentarlo.",
+  "The server did not confirm the heavy profile. Check the task list before retrying.": "El servidor no confirmó el perfil pesado. Revisa la lista de tareas antes de volver a intentarlo."
 }

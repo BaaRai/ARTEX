@@ -396,10 +396,24 @@ func (t *Traffic) PanelProxyURL() string {
 	return u.String()
 }
 
+// recordingProxyRequireAuthDefault reports whether loopback clients must
+// present authenticated recording proxy credentials by default. On by default;
+// only ARTEX_RECORDING_PROXY_REQUIRE_AUTH set to "0", "false", "off", or "no"
+// (case- and space-insensitive) opts out for local external tools.
+func recordingProxyRequireAuthDefault() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("ARTEX_RECORDING_PROXY_REQUIRE_AUTH"))) {
+	case "0", "false", "off", "no":
+		return false
+	}
+	return true
+}
+
 // SetRequireAuth controls whether loopback clients without Proxy-Authorization
 // (or with the legacy unsigned pace marker) are refused with HTTP 407.
-// Non-loopback peers and invalid/unknown credentials are always refused
-// regardless of this setting.
+// Loopback authentication is enabled by default unless explicitly disabled via
+// ARTEX_RECORDING_PROXY_REQUIRE_AUTH=0 or SetRequireAuth(false). Non-loopback
+// peers and invalid/unknown credentials are always refused regardless of this
+// setting.
 func (t *Traffic) SetRequireAuth(required bool) {
 	if t == nil {
 		return
@@ -452,8 +466,9 @@ func isLegacyPaceMarker(proxyAuthorization string) bool {
 // so non-sandbox connections to the recording proxy carry verified task_id
 // attribution. When paced is true, egress.PaceUser is used so the recording
 // proxy also paces the connection; when false, TaskMarkerUser is used.
-// rawURL is returned unchanged if it cannot be parsed, already carries
-// userinfo, or taskID is invalid.
+// An existing PanelMarkerUser credential on this recording proxy is upgraded to
+// per-task credentials; rawURL is returned unchanged if it cannot be parsed,
+// carries any other userinfo, or taskID is invalid.
 func (t *Traffic) TaskProxyURL(rawURL, taskID string, paced bool) string {
 	if t == nil || len(t.taskAuthKey) == 0 {
 		return rawURL
@@ -463,8 +478,18 @@ func (t *Traffic) TaskProxyURL(rawURL, taskID string, paced bool) string {
 		return rawURL
 	}
 	u, err := url.Parse(rawURL)
-	if err != nil || u.Host == "" || u.User != nil {
+	if err != nil || u.Host == "" {
 		return rawURL
+	}
+	if u.User != nil {
+		if u.User.Username() != PanelMarkerUser {
+			return rawURL
+		}
+		if t.addr != "" {
+			if own, perr := url.Parse(t.ProxyAddr()); perr == nil && own.Host != "" && !strings.EqualFold(u.Host, own.Host) {
+				return rawURL
+			}
+		}
 	}
 	user := TaskMarkerUser
 	if paced {
@@ -499,7 +524,7 @@ func (t *Traffic) BashCallProxyURL(rawURL, taskID, callToken string) string {
 	}
 	if u.User != nil {
 		user := u.User.Username()
-		if user != egress.PaceUser && user != TaskMarkerUser {
+		if user != egress.PaceUser && user != TaskMarkerUser && user != PanelMarkerUser {
 			return rawURL
 		}
 	}

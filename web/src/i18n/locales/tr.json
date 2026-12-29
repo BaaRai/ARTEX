@@ -912,6 +912,7 @@
   "Enter a valid IP": "Geçerli bir IP girin",
   "Enter Brave API Key": "Brave API Key girin",
   "Enter Tavily API Key (tvly-…)": "Tavily API Key girin (tvly-…)",
+  "Enter it as KEY=VALUE": "KEY=VALUE biçiminde girin",
   "Enter the password again": "Parolayı yeniden girin",
   "Enter the test scope directly. Domains and IPs create or reuse global assets; CIDRs, ICP records, and keywords act as agent scope context.": "Test kapsamını doğrudan girin. Alan adları ve IP'ler genel varlıklar oluşturur veya mevcut olanları yeniden kullanır; CIDR'ler, ICP kayıtları ve anahtar kelimeler ajan için kapsam bağlamı işlevi görür.",
   "Enter to send, Shift+Enter for newline": "Enter ile gönder, Shift+Enter ile yeni satır",
@@ -3091,5 +3092,15 @@
   "sandbox egress proxy": "sandbox çıkış proxy'si",
   "With <b>traffic capture</b> on, it acts as the recording proxy's <b>upstream</b> (traffic is still stored in full, then egresses through this proxy); with capture off, it is injected directly into the agent's bash / WebFetch egress. Sandboxed task commands use it too. Independent of the web search proxy and the LLM proxy.": "<b>Trafik kaydı</b> açıkken kayıt proxy'sinin <b>üst akışı</b> olarak çalışır (trafik yine eksiksiz saklanır, ardından bu proxy üzerinden çıkar); kayıt kapalıyken doğrudan ajanın bash / WebFetch çıkışına eklenir. Korumalı alandaki görev komutları da bunu kullanır. Web araması proxy'sinden ve LLM proxy'sinden bağımsızdır.",
   "Stored candidates for the global proxy. Activating an entry makes its address the global proxy, so the pool covers exactly the traffic the global proxy covers, sandboxed task commands included. If the active entry fails its check, the following enabled entries are tried in list order, wrapping to the start, and the first that passes becomes the global proxy. Saving the global proxy by hand deactivates the pool.": "Genel proxy için kayıtlı adaylar. Bir girdiyi etkinleştirmek adresini genel proxy yapar; böylece havuz tam olarak genel proxy'nin kapsadığı trafiği, korumalı alan görev komutları dahil, kapsar. Etkin girdi denetimi geçemezse, etkin sonraki girdiler liste sırasıyla denenir, başa dönülür ve geçen ilk girdi genel proxy olur. Genel proxy'yi elle kaydetmek havuzu devre dışı bırakır.",
-  "Sandbox mode is required, and the runner is not sending task commands through the global proxy. Those commands keep the runner's current route until that proxy is applied.": "Sandbox modu zorunludur ve runner görev komutlarını henüz genel proxy üzerinden göndermiyor. Bu komutlar, o proxy uygulanana kadar runner'ın mevcut rotasını kullanır."
+  "Sandbox mode is required, and the runner is not sending task commands through the global proxy. Those commands keep the runner's current route until that proxy is applied.": "Sandbox modu zorunludur ve runner görev komutlarını henüz genel proxy üzerinden göndermiyor. Bu komutlar, o proxy uygulanana kadar runner'ın mevcut rotasını kullanır.",
+  "Worker memory profile": "Worker bellek profili",
+  "Standard": "Standart",
+  "Heavy": "Ağır",
+  "Standard ({memory} MiB)": "Standart ({memory} MiB)",
+  "Heavy ({memory} MiB)": "Ağır ({memory} MiB)",
+  "Heavy tasks request a larger worker memory limit and may wait for a heavy task slot. Tools are unchanged. Standard is the default.": "Ağır görevler daha büyük bir worker bellek sınırı ister ve ağır görev yuvası bekleyebilir. Araçlar değişmez. Varsayılan standarttır.",
+  "Heavy worker memory profile is no longer available. Switched to standard.": "Ağır worker bellek profili artık kullanılamıyor. Standarda geçildi.",
+  "Could not verify the worker memory profile. Switched to standard.": "Worker bellek profili doğrulanamadı. Standarda geçildi.",
+  "Task creation could not be confirmed. Check the task list before retrying.": "Görevin oluşturulduğu doğrulanamadı. Tekrar denemeden önce görev listesini kontrol edin.",
+  "The server did not confirm the heavy profile. Check the task list before retrying.": "Sunucu ağır profili doğrulamadı. Tekrar denemeden önce görev listesini kontrol edin."
 }
