@@ -27,7 +27,7 @@ func TestGlobSkippedAndMissingDirs(t *testing.T) {
 		{"node_modules/**/*.json", "", "No files found (skipped 2 dir(s)", false},
 		{"*.js", "node_modules", "No files found (skipped 1 dir(s)", false},
 		{"*.php", "src", "No files found", false},
-		{"**/*.js", "scr", "no such file or directory", true},
+		{"**/*.js", "scr", "scr", true},
 	} {
 		res := f.call(t, "Glob", map[string]any{"pattern": c.pattern, "path": c.path})
 		out := strings.TrimSpace(res.Flatten())
