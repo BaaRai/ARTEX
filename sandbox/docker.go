@@ -2677,6 +2677,15 @@ func (b *DockerBackend) EnsureEgressDial(ctx context.Context, taskID string, req
 	if tc.capture {
 		sh += "|capture=" + b.cfg.CaptureUpstream + "|" + b.cfg.CaptureNet + "|" + tc.captureToken
 	}
+	// Keep the cap in the fingerprint the same way the task-exec path does, so a
+	// capped task's panel dial does not recompute a different hash and recreate
+	// the proxy. The caps themselves ride on tc and are rendered by ensureProxyLocked.
+	if !tc.rateCap.Off() {
+		sh += "|rate=" + tc.rateCap.Fingerprint()
+	}
+	if !tc.mutationCap.Off() {
+		sh += "|mutation=" + tc.mutationCap.Fingerprint()
+	}
 	if err := b.ensureProxyLocked(ctx, tc, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, sh, extraHostsHash, true); err != nil {
 		return EgressDialResponse{}, err
 	}
