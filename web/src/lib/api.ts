@@ -114,6 +114,7 @@ import type {
   TaskAssetMutation,
   TaskAssetScopeMutation,
   TaskCategory,
+  TaskCompanyLink,
   TaskConstraint,
   TaskCredential,
   TaskCredentialInput,
