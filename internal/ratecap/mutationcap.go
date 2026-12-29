@@ -202,22 +202,41 @@ func (g *MutationGuard) Check(host, method, path string) (retryAfter time.Durati
 	return 0, true
 }
 
-// pruneLocked drops endpoints with no live hits and no running pause. It counts
-// without mutating the endpoints it keeps. g.mu held.
+// pruneLocked makes room for one more endpoint. It drops every endpoint with no
+// live hits and no running pause. If none is droppable (every endpoint is
+// active or paused), it still drops one, the least recently seen, so the map is
+// always bounded. It counts without mutating the endpoints it keeps. g.mu held.
 func (g *MutationGuard) pruneLocked(now time.Time) {
 	cutoff := now.Add(-g.cap.Window)
+	freed := false
+	var lruKey string
+	var lruSeen time.Time
+	have := false
 	for key, st := range g.keys {
-		if now.Before(st.pausedUntil) {
-			continue
-		}
 		live := 0
+		var last time.Time
 		for _, t := range st.events {
 			if t.After(cutoff) {
 				live++
 			}
+			if t.After(last) {
+				last = t
+			}
 		}
-		if live == 0 {
+		if live == 0 && !now.Before(st.pausedUntil) {
 			delete(g.keys, key)
+			freed = true
+			continue
 		}
+		seen := last
+		if st.pausedUntil.After(seen) {
+			seen = st.pausedUntil
+		}
+		if !have || seen.Before(lruSeen) {
+			lruKey, lruSeen, have = key, seen, true
+		}
+	}
+	if !freed && have {
+		delete(g.keys, lruKey)
 	}
 }

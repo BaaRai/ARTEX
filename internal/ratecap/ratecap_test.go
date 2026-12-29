@@ -2,11 +2,26 @@ package ratecap
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func TestRunLimiterHostMapBounded(t *testing.T) {
+	c := newClock() // frozen: buckets stay in deficit, so none prunes as "full"
+	l := NewRunLimiter(RateCap{HostRPS: 1, HostBurst: 1, MaxWait: 0}, c.now)
+	for i := 0; i < runLimiterHostsMax+200; i++ {
+		l.Reserve(fmt.Sprintf("host-%d", i))
+	}
+	l.mu.Lock()
+	n := len(l.hosts)
+	l.mu.Unlock()
+	if n > runLimiterHostsMax {
+		t.Fatalf("host map grew to %d, over the bound %d: every bucket saturated and none evicted", n, runLimiterHostsMax)
+	}
+}
 
 // fakeClock is a clock the test moves by hand, so a limiter's waits are exact
 // and no test sleeps.

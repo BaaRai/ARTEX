@@ -197,17 +197,30 @@ func (l *RunLimiter) hostBucket(key string) *tokenBucket {
 	return b
 }
 
-// pruneLocked drops per-host buckets that have refilled to full and carry no
-// waiting reservation, so a run that touches very many hosts does not grow its
-// map without bound. A bucket a request is waiting on has tokens below burst and
-// is kept. l.mu is held.
+// pruneLocked makes room for one more per-host bucket, so a run that touches
+// very many hosts does not grow its map without bound. It drops every bucket
+// that has refilled to full. If none has (every host is saturated and in
+// deficit), it still drops one, the least recently used, so the map is always
+// bounded; that host gets a fresh bucket on its next request, at worst
+// momentarily looser for that one host. l.mu is held.
 func (l *RunLimiter) pruneLocked() {
 	now := l.now()
+	freed := false
+	var lruKey string
+	var lruLast time.Time
+	have := false
 	for key, b := range l.hosts {
-		filled := b.tokens + now.Sub(b.last).Seconds()*b.rps
-		if filled >= b.burst {
+		if b.tokens+now.Sub(b.last).Seconds()*b.rps >= b.burst {
 			delete(l.hosts, key)
+			freed = true
+			continue
 		}
+		if !have || b.last.Before(lruLast) {
+			lruKey, lruLast, have = key, b.last, true
+		}
+	}
+	if !freed && have {
+		delete(l.hosts, lruKey)
 	}
 }
 

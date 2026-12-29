@@ -1,11 +1,27 @@
 package ratecap
 
 import (
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func TestMutationGuardKeyMapBounded(t *testing.T) {
+	c := newClock()
+	g := NewMutationGuard(MutationCap{Window: time.Hour, Max: 5, Pause: time.Minute}, c.now)
+	for i := 0; i < mutationGuardKeysMax+200; i++ {
+		// /seg<i> stays literal (not a numeric id), so each i is its own endpoint.
+		g.Check("h", "DELETE", fmt.Sprintf("/seg%d", i))
+	}
+	g.mu.Lock()
+	n := len(g.keys)
+	g.mu.Unlock()
+	if n > mutationGuardKeysMax {
+		t.Fatalf("endpoint map grew to %d, over the bound %d", n, mutationGuardKeysMax)
+	}
+}
 
 func mcap() MutationCap {
 	return MutationCap{Window: time.Minute, Max: 2, Pause: 5 * time.Minute}
