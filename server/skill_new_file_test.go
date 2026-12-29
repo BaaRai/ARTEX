@@ -28,6 +28,9 @@ func TestFSWriteFileCreateKeepsExistingFile(t *testing.T) {
 	}{
 		{"create on an existing file", "SKILL.md", "", true, http.StatusConflict, "ORIGINAL"},
 		{"create a new file", "scripts/run.sh", "", true, http.StatusOK, ""},
+		{"save the new file", "scripts/run.sh", "echo ok", false, http.StatusOK, "echo ok"},
+		{"create again after saving", "scripts/run.sh", "", true, http.StatusConflict, "echo ok"},
+		{"create with content", "SKILL.md", "CONTENT", true, http.StatusBadRequest, "ORIGINAL"},
 		{"save an existing file", "SKILL.md", "EDITED", false, http.StatusOK, "EDITED"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

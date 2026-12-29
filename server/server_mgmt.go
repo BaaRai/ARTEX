@@ -2175,11 +2175,17 @@ func (s *Server) fsWriteFile(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		Content string `json:"content"`
-		// Create asks for a new file: an existing one is refused, not overwritten.
+		// Create asks for a new, empty file: an existing one is refused, not
+		// overwritten. Content is saved by a second request, so a failed write
+		// cannot leave a partial file that the next attempt trips over.
 		Create bool `json:"create"`
 	}
 	if err := decode(w, r, &body); err != nil {
 		writeErr(w, 400, err.Error())
+		return
+	}
+	if body.Create && body.Content != "" {
+		writeErr(w, 400, "create makes an empty file, save the content afterwards")
 		return
 	}
 	skillExists, cp, err := resolveSkillFile(s.skillDir, name, file)
@@ -2200,29 +2206,29 @@ func (s *Server) fsWriteFile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, safeFSErr(err))
 		return
 	}
-	write := os.WriteFile
 	if body.Create {
-		write = writeNewFile
+		err = createEmptyFile(cp.realPath, 0o644)
+	} else {
+		err = os.WriteFile(cp.realPath, []byte(body.Content), 0o644)
 	}
-	if err := write(cp.realPath, []byte(body.Content), 0o644); err != nil {
-		if body.Create && errors.Is(err, fs.ErrExist) {
-			writeErr(w, 409, "file already exists")
-			return
-		}
+	if body.Create && errors.Is(err, fs.ErrExist) {
+		writeErr(w, 409, "file already exists")
+		return
+	}
+	if err != nil {
 		writeErr(w, 500, safeFSErr(err))
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
-// writeNewFile is os.WriteFile for a file that must not exist yet.
-func writeNewFile(path string, data []byte, perm os.FileMode) error {
+// createEmptyFile creates a file that must not exist yet.
+func createEmptyFile(path string, perm os.FileMode) error {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
 	if err != nil {
 		return err
 	}
-	_, err = f.Write(data)
-	return errors.Join(err, f.Close())
+	return f.Close()
 }
 
 func (s *Server) fsCreateDir(w http.ResponseWriter, r *http.Request) {
