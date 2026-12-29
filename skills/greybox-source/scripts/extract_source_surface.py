@@ -737,11 +737,17 @@ def python_auth_ctx(
     if not def_match:
         return code_only_source[line_offsets[start_line]:]
 
+    def_start = line_offsets[idx] + def_match.start()
     open_paren = line_offsets[idx] + def_match.end() - 1
     close_paren = find_python_call_end(source, open_paren)
     end = close_paren + 1 if close_paren is not None else len(source)
 
-    return code_only_source[line_offsets[start_line]:end]
+    # Keep decorator arguments intact for middleware/auth classification, but
+    # use the masked source for the function signature so defaults and other
+    # string values cannot create false authentication matches.
+    decorator_context = source[line_offsets[start_line]:def_start]
+    signature_context = code_only_source[def_start:end]
+    return decorator_context + signature_context
 
 
 def java_auth_ctx(lines: list[str], idx: int) -> str:
