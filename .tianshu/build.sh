@@ -92,6 +92,20 @@ rm -rf "$ROOTFS/usr/lib/x86_64-linux-gnu/openblas-openmp" "$ROOTFS/usr/lib/x86_6
        "$ROOTFS/usr/share/doc" "$ROOTFS/usr/share/man" "$ROOTFS/usr/share/locale" "$ROOTFS/usr/share/perl" "$ROOTFS/usr/share/perl5" \
        "$ROOTFS/usr/share/info" "$ROOTFS/usr/share/gitweb" "$ROOTFS/usr/share/git-gui"
 
+# 平台打包制品时不保留符号链接（libcurl.so.4 -> libcurl.so.4.8.0 等），全部解引用成实体文件
+find "$ROOTFS" -type l | while IFS= read -r l; do
+  t="$l"; i=0
+  while [ -L "$t" ] && [ "$i" -lt 8 ]; do
+    link="$(readlink "$t")"
+    case "$link" in /*) t="$ROOTFS$link" ;; *) t="$(dirname "$t")/$link" ;; esac
+    i=$((i+1))
+  done
+  if [ -f "$t" ]; then
+    ln -f "$t" "$l" 2>/dev/null || true
+  fi
+done
+find "$ROOTFS" -type l -delete 2>/dev/null || true
+
 # 为 rootfs 里的可执行文件生成 wrapper（运行时在 /app）
 LD_PATH_EXPORT='export LD_LIBRARY_PATH="/app/rootfs/usr/lib/x86_64-linux-gnu:/app/rootfs/lib/x86_64-linux-gnu:${LD_LIBRARY_PATH:-}"'
 for d in usr/bin bin usr/sbin sbin; do
