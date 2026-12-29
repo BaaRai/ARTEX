@@ -136,7 +136,9 @@ func TestUpsertIPPortServiceUpdate(t *testing.T) {
 		{"tcpwrapped", "ssh"},
 		{"UNKNOWN", "ssh"},
 		{" TcpWrapped ", "ssh"},
+		{"\tunknown\r\n", "ssh"},
 		{" ", "ssh"},
+		{" \t\n", "ssh"},
 		{"", "ssh"},
 		{"X11", "X11"}, // a real name keeps its case
 	} {
