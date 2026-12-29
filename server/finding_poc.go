@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
@@ -774,8 +775,17 @@ func executeVerifyReplay(
 	}
 
 	stepTimeout := time.Duration(req.TimeoutSeconds) * time.Second
+	var currentStepDialed atomic.Bool
+	var emittedTrafficSteps atomic.Int32
+	trackedDial := func(dctx context.Context, network, addr string) (net.Conn, error) {
+		conn, derr := dialer(dctx, network, addr)
+		if derr == nil && currentStepDialed.CompareAndSwap(false, true) {
+			emittedTrafficSteps.Add(1)
+		}
+		return conn, derr
+	}
 	transport := &http.Transport{
-		DialContext:           dialer,
+		DialContext:           trackedDial,
 		DisableCompression:    true,
 		DisableKeepAlives:     true,
 		MaxConnsPerHost:       4,
@@ -803,6 +813,7 @@ func executeVerifyReplay(
 	results := make([]evidence.StepEvalResult, 0, len(bundle.Steps))
 
 	for i, step := range bundle.Steps {
+		currentStepDialed.Store(false)
 		stepStart := time.Now()
 		var bodyReader io.Reader
 		if len(resolvedBodies[i]) > 0 {
@@ -853,11 +864,16 @@ func executeVerifyReplay(
 					LatencyMS: time.Since(stepStart).Milliseconds(),
 					Error:     "blocked by task egress policy or block rule",
 				}))
+				emitted := emittedTrafficSteps.Load()
+				summary := fmt.Sprintf("step %d blocked by task egress policy or block rule after %d earlier failed attempt(s) (no traffic sent)", step.Index, i)
+				if emitted > 0 {
+					summary = fmt.Sprintf("step %d blocked by task egress policy or block rule after %d earlier step(s) already sent traffic", step.Index, emitted)
+				}
 				return &verifyReplayResponse{
 					FindingID:          bundle.FindingID,
 					Verdict:            evidence.PoCVerdictInconclusive,
-					Summary:            fmt.Sprintf("step %d blocked by task egress policy or block rule after %d earlier step(s) already sent traffic", step.Index, i),
-					PartialTrafficSent: true,
+					Summary:            summary,
+					PartialTrafficSent: emitted > 0,
 					VerifiedAt:         time.Now().UTC(),
 					DurationMS:         time.Since(started).Milliseconds(),
 					Steps:              results,

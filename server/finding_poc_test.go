@@ -944,4 +944,21 @@ func TestR2Minors37_38_39BlockRuleExactURLPartialTrafficAndMultiIdentityOverride
 	if !resp.PartialTrafficSent || resp.Verdict != evidence.PoCVerdictInconclusive || len(resp.Steps) != 2 || !resp.Steps[0].Passed || resp.Steps[1].Error == "" {
 		t.Fatalf("#38 unexpected partial response: %+v", resp)
 	}
+
+	// #44: When step 0 failed dial (e.g., DNS failure, no socket opened) and step 1
+	// is blocked at dial time, preserve results WITHOUT falsely setting PartialTrafficSent.
+	var failThenBlockStep atomic.Int32
+	failThenBlockDial := func(_ context.Context, _, _ string) (net.Conn, error) {
+		if failThenBlockStep.Add(1) == 1 {
+			return nil, &net.DNSError{Err: "no such host", Name: "missing.example.test", IsNotFound: true}
+		}
+		return nil, errVerifyReplayBlocked
+	}
+	resp44, code44, msg44 := executeVerifyReplay(t.Context(), twoStep, verifyReplayRequest{TimeoutSeconds: 5}, failThenBlockDial, nil)
+	if code44 != 0 || resp44 == nil {
+		t.Fatalf("#44 expected preserved response, got code=%d msg=%q", code44, msg44)
+	}
+	if resp44.PartialTrafficSent || resp44.Verdict != evidence.PoCVerdictInconclusive || len(resp44.Steps) != 2 || !strings.Contains(resp44.Summary, "no traffic sent") {
+		t.Fatalf("#44 expected PartialTrafficSent=false when step 0 never dialed: %+v", resp44)
+	}
 }

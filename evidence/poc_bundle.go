@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"mime"
 	"mime/multipart"
 	"net"
@@ -1015,6 +1016,7 @@ func RenderReproPython(b *PoCBundle) string {
 	out.WriteString("import socket\n")
 	out.WriteString("import ssl\n")
 	out.WriteString("import sys\n")
+	out.WriteString("import threading\n")
 	out.WriteString("import time\n")
 	out.WriteString("import urllib.parse\n")
 	out.WriteString("import zlib\n\n")
@@ -1508,10 +1510,35 @@ def main():
                 rem = deadline - time.monotonic()
                 if rem <= 0:
                     raise RequestDeadlineExceeded("request_timeout")
-                if conn.sock is not None:
-                    conn.sock.settimeout(rem)
-                resp = conn.getresponse()
-                raw = read_response_bounded(conn, resp, deadline)
+                active_sock = conn.sock
+                if active_sock is not None:
+                    active_sock.settimeout(rem)
+                timed_out = [False]
+                def _abort_on_deadline():
+                    timed_out[0] = True
+                    if active_sock is not None:
+                        try:
+                            active_sock.shutdown(socket.SHUT_RDWR)
+                        except OSError:
+                            pass
+                        try:
+                            active_sock.close()
+                        except OSError:
+                            pass
+                watchdog = threading.Timer(max(0.0, rem), _abort_on_deadline)
+                watchdog.daemon = True
+                watchdog.start()
+                try:
+                    resp = conn.getresponse()
+                    raw = read_response_bounded(conn, resp, deadline)
+                    if timed_out[0] or time.monotonic() > deadline:
+                        raise RequestDeadlineExceeded("request_timeout")
+                except Exception:
+                    if timed_out[0]:
+                        raise RequestDeadlineExceeded("request_timeout")
+                    raise
+                finally:
+                    watchdog.cancel()
                 ct = resp.getheader("Content-Type", "")
                 ce = resp.getheader("Content-Encoding", "")
                 loc = resp.getheader("Location", "")
@@ -2480,52 +2507,52 @@ func sanitizeRequestBodyBytes(raw []byte, rawContentType, contentType string, st
 	}
 
 	// JSON request body: preserve duplicate keys / NDJSON if secret-free,
-	// parameterize string, numeric, and boolean secrets, and withhold if secrets
-	// appear alongside duplicate keys, multi-value streams, or malformed JSON.
-	if strings.Contains(contentType, "json") || (strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}")) || (strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]")) {
+	// parameterize string, numeric, and boolean secrets, and fail closed on any
+	// uninspectable/malformed JSON so escaped sensitive keys can never bypass sanitization.
+	if strings.Contains(contentType, "json") || looksLikeJSONBody(trimmed) {
 		hasDupOrTrailing, hasSensitiveToken, validJSON := inspectJSONStructure(body)
-		if validJSON {
-			var parsed any
-			dec := json.NewDecoder(strings.NewReader(body))
-			dec.UseNumber()
-			if err := dec.Decode(&parsed); err == nil {
-				// If duplicate keys or trailing JSON values exist alongside any
-				// sensitive key (even across shadowed/escaped duplicates) or secret,
-				// fail closed rather than silently rewriting the payload.
-				if hasDupOrTrailing {
-					if hasSensitiveToken || jsonContainsSensitiveData(body, parsed) || hasResidualSecret(body) {
-						return sanitizedBodyResult{withheldReason: "duplicate_or_multi_value_json"}
-					}
-					return sanitizedBodyResult{text: body, encoding: "json"}
-				}
-				sentinelPrefix := uniqueJSONSentinelPrefix(body)
-				changed := false
-				var rawPlaceholders []string
-				sanitized := sanitizeJSONValue(parsed, "", stepIdx, params, sentinelPrefix, &changed, &rawPlaceholders)
-				if changed {
-					var buf bytes.Buffer
-					enc := json.NewEncoder(&buf)
-					enc.SetEscapeHTML(false)
-					if err := enc.Encode(sanitized); err != nil {
-						return sanitizedBodyResult{withheldReason: "unparameterizable_secret"}
-					}
-					encoded := strings.TrimRight(buf.String(), "\n")
-					for _, name := range rawPlaceholders {
-						encoded = strings.ReplaceAll(encoded, `"`+sentinelPrefix+name+`__"`, "{{"+name+"}}")
-					}
-					if hasResidualSecret(encoded) {
-						return sanitizedBodyResult{withheldReason: "unparameterizable_secret"}
-					}
-					return sanitizedBodyResult{text: encoded, encoding: "json", paramHit: true}
-				}
-				if hasResidualSecret(body) {
-					return sanitizedBodyResult{withheldReason: "unparameterizable_secret"}
-				}
-				return sanitizedBodyResult{text: body, encoding: "json"}
+		if !validJSON {
+			return sanitizedBodyResult{withheldReason: "json_parse_failed"}
+		}
+		var parsed any
+		dec := json.NewDecoder(strings.NewReader(body))
+		dec.UseNumber()
+		if err := dec.Decode(&parsed); err != nil {
+			return sanitizedBodyResult{withheldReason: "json_parse_failed"}
+		}
+		// If duplicate keys or trailing JSON values exist alongside any
+		// sensitive key (even across shadowed/escaped duplicates) or secret,
+		// fail closed rather than silently rewriting the payload.
+		if hasDupOrTrailing {
+			if hasSensitiveToken || jsonContainsSensitiveData(body, parsed) || hasResidualSecret(body) {
+				return sanitizedBodyResult{withheldReason: "duplicate_or_multi_value_json"}
 			}
-		} else if hasSensitiveToken || (strings.Contains(contentType, "json") && hasResidualSecret(body)) {
+			return sanitizedBodyResult{text: body, encoding: "json"}
+		}
+		sentinelPrefix := uniqueJSONSentinelPrefix(body, parsed)
+		changed := false
+		var rawPlaceholders []string
+		sanitized := sanitizeJSONValue(parsed, "", stepIdx, params, sentinelPrefix, &changed, &rawPlaceholders)
+		if changed {
+			var buf bytes.Buffer
+			enc := json.NewEncoder(&buf)
+			enc.SetEscapeHTML(false)
+			if err := enc.Encode(sanitized); err != nil {
+				return sanitizedBodyResult{withheldReason: "unparameterizable_secret"}
+			}
+			encoded := strings.TrimRight(buf.String(), "\n")
+			for _, name := range rawPlaceholders {
+				encoded = strings.ReplaceAll(encoded, `"`+sentinelPrefix+name+`__"`, "{{"+name+"}}")
+			}
+			if hasResidualSecret(encoded) {
+				return sanitizedBodyResult{withheldReason: "unparameterizable_secret"}
+			}
+			return sanitizedBodyResult{text: encoded, encoding: "json", paramHit: true}
+		}
+		if hasResidualSecret(body) {
 			return sanitizedBodyResult{withheldReason: "unparameterizable_secret"}
 		}
+		return sanitizedBodyResult{text: body, encoding: "json"}
 	}
 
 	// Form-urlencoded request body: parameterize sensitive keys preserving order.
@@ -2720,7 +2747,8 @@ func sanitizeMultipartBody(raw []byte, rawContentType string, stepIdx int, param
 		}
 
 		hdr := textproto.MIMEHeader{}
-		for k, vals := range part.Header {
+		for _, k := range slices.Sorted(maps.Keys(part.Header)) {
+			vals := part.Header[k]
 			lower := strings.ToLower(strings.TrimSpace(k))
 			cleanVals := make([]string, 0, len(vals))
 			for _, v := range vals {
@@ -3095,13 +3123,46 @@ func looksLikeFormBody(s string) bool {
 	return true
 }
 
-func uniqueJSONSentinelPrefix(body string) string {
+func looksLikeJSONBody(trimmed string) bool {
+	if strings.HasPrefix(trimmed, "{") {
+		if strings.HasSuffix(trimmed, "}") {
+			return strings.Contains(trimmed, `"`) || strings.Contains(trimmed, `\u`) || strings.Contains(trimmed, ":")
+		}
+		return strings.Contains(trimmed, `"`) && strings.Contains(trimmed, ":")
+	}
+	if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+		return strings.Contains(trimmed, `"`) || strings.Contains(trimmed, "{") || strings.Contains(trimmed, `\u`)
+	}
+	return false
+}
+
+func jsonContainsSubstring(v any, sub string) bool {
+	switch tv := v.(type) {
+	case map[string]any:
+		for k, val := range tv {
+			if strings.Contains(k, sub) || jsonContainsSubstring(val, sub) {
+				return true
+			}
+		}
+	case []any:
+		for _, elem := range tv {
+			if jsonContainsSubstring(elem, sub) {
+				return true
+			}
+		}
+	case string:
+		return strings.Contains(tv, sub)
+	}
+	return false
+}
+
+func uniqueJSONSentinelPrefix(body string, decoded any) string {
 	for i := 0; ; i++ {
 		cand := jsonRawSentinelPrefix
 		if i > 0 {
 			cand = fmt.Sprintf("%s%d_", jsonRawSentinelPrefix, i)
 		}
-		if !strings.Contains(body, cand) {
+		if !strings.Contains(body, cand) && !jsonContainsSubstring(decoded, cand) {
 			return cand
 		}
 	}

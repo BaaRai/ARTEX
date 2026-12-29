@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1688,5 +1689,118 @@ func TestR2Minors27_28ReproPythonFramingAndSkipAutoHeaders(t *testing.T) {
 	}
 	if gotHostCount != 1 || gotAECount != 1 {
 		t.Fatalf("#27 duplicate auto headers: hostCount=%d aeCount=%d, want 1 and 1", gotHostCount, gotAECount)
+	}
+}
+
+// Regression tests for CodeRabbit R3 Major #41 and Minors #40, #42, #43.
+func TestR3Major41AndMinors40_42_43(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	store := New(nil, nil, dir)
+
+	// #41: Uninspectable malformed JSON with escaped sensitive key AFTER syntax error
+	// must fail closed (json_parse_failed, non_replayable) and never leak probe-password.
+	malformedAfterErr := []byte(`{"broken": invalid, "pass\u0077ord":"probe-password"}`)
+	for _, ct := range []string{"application/json", "text/plain"} {
+		b := makePoCBinding(t, dir, 641, 1, "proof", "POST", "https://r3.example.test/broken",
+			fmt.Sprintf("POST /broken HTTP/1.1\r\nHost: r3.example.test\r\nContent-Type: %s\r\n\r\n", ct),
+			"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n",
+			200, "text/plain", malformedAfterErr, []byte("ok marker"))
+		bun, err := BuildPoCBundle(&db.DBFinding{ID: 641, Name: "R3 #41 " + ct, Severity: "high", TrafficBindings: []db.FindingTrafficBinding{b}}, store, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := MarshalPoCBundleJSON(bun)
+		if !bun.Steps[0].NonReplayable || !slices.Contains(bun.Steps[0].NonReplayableReasons, "json_parse_failed") || strings.Contains(string(raw), "probe-password") {
+			t.Fatalf("#41 (%s) malformed JSON leaked or not withheld: step=%+v", ct, bun.Steps[0])
+		}
+	}
+
+	// #42: Multipart part headers must be registered in deterministic sorted key order.
+	mpTwoHdrs := []byte("--b42\r\nContent-Disposition: form-data; name=\"doc\"\r\nX-Auth-Token: AUTH_VAL_A\r\nX-Access-Token: ACCESS_VAL_B\r\n\r\nhello\r\n--b42--\r\n")
+	b42 := makePoCBinding(t, dir, 642, 1, "proof", "POST", "https://r3.example.test/mp",
+		"POST /mp HTTP/1.1\r\nHost: r3.example.test\r\nContent-Type: multipart/form-data; boundary=b42\r\n\r\n",
+		"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n",
+		200, "text/plain", mpTwoHdrs, []byte("ok marker"))
+	for i := range 40 {
+		bun, err := BuildPoCBundle(&db.DBFinding{ID: 642, Name: "R3 #42", Severity: "high", TrafficBindings: []db.FindingTrafficBinding{b42}}, store, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(bun.Parameters) != 2 || bun.Parameters[0].FieldName != "X-Access-Token" || bun.Parameters[1].FieldName != "X-Auth-Token" {
+			t.Fatalf("#42 non-deterministic multipart header param order on iter %d: %+v", i, bun.Parameters)
+		}
+	}
+
+	// #43: Unicode-escaped sentinel string in JSON must not collide with generated raw-JSON sentinel.
+	escapedSentinel := []byte(`{"password":123456,"role":"\u005f\u005fARTEX_RAW_JSON_PARAM\u005f\u005fARTEX_POC_PASSWORD_1\u005f\u005f"}`)
+	b43 := makePoCBinding(t, dir, 643, 1, "proof", "POST", "https://r3.example.test/esc",
+		"POST /esc HTTP/1.1\r\nHost: r3.example.test\r\nContent-Type: application/json\r\n\r\n",
+		"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n",
+		200, "application/json", escapedSentinel, []byte(`{"ok":true}`))
+	bun43, err := BuildPoCBundle(&db.DBFinding{ID: 643, Name: "R3 #43", Severity: "high", TrafficBindings: []db.FindingTrafficBinding{b43}}, store, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayed43, err := SubstitutePoCBody(bun43.Steps[0].BodyText, bun43.Steps[0].BodyEncoding, bun43.Parameters, map[string]string{bun43.Parameters[0].Name: "654321"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var obj43 map[string]any
+	dec43 := json.NewDecoder(strings.NewReader(replayed43))
+	dec43.UseNumber()
+	if err := dec43.Decode(&obj43); err != nil {
+		t.Fatalf("#43 invalid JSON: %q (%v)", replayed43, err)
+	}
+	if obj43["role"] != "__ARTEX_RAW_JSON_PARAM__ARTEX_POC_PASSWORD_1__" {
+		t.Fatalf("#43 escaped sentinel string was corrupted: %#v", obj43["role"])
+	}
+	if num, ok := obj43["password"].(json.Number); !ok || num.String() != "654321" {
+		t.Fatalf("#43 numeric password mismatch: %#v", obj43["password"])
+	}
+
+	// #40: Absolute monotonic deadline enforced during slow-drip response headers in repro.py.
+	if pyBin, err := exec.LookPath("python3"); err == nil {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		go func() {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			buf := make([]byte, 1024)
+			_, _ = conn.Read(buf)
+			_, _ = conn.Write([]byte("HTTP/1.1 200 OK\r\n"))
+			for i := range 15 {
+				time.Sleep(120 * time.Millisecond)
+				if _, werr := fmt.Fprintf(conn, "X-Drip-%d: ok\r\n", i); werr != nil {
+					return
+				}
+			}
+			_, _ = conn.Write([]byte("Content-Length: 2\r\n\r\nok"))
+		}()
+
+		b40 := makePoCBinding(t, dir, 640, 1, "proof", "GET", "https://orig.example.test/drip-headers",
+			"GET /drip-headers HTTP/1.1\r\nHost: orig.example.test\r\n\r\n",
+			"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n",
+			200, "text/plain", nil, []byte("expected response marker"))
+		bun40, _ := BuildPoCBundle(&db.DBFinding{ID: 640, Name: "R3 #40", Severity: "low", TrafficBindings: []db.FindingTrafficBinding{b40}}, store, time.Now())
+		py40 := filepath.Join(t.TempDir(), "drip_hdr.py")
+		_ = os.WriteFile(py40, []byte(RenderReproPython(bun40)), 0o700)
+
+		start := time.Now()
+		out, err := exec.Command(pyBin, py40, "--base-url", "http://"+ln.Addr().String(), "--timeout", "0.4", "--json").CombinedOutput()
+		elapsed := time.Since(start)
+		var ee *exec.ExitError
+		if !errors.As(err, &ee) || ee.ExitCode() != 2 || !strings.Contains(string(out), `"request_timeout"`) {
+			t.Fatalf("#40 slow-drip header deadline failed: err=%v elapsed=%v out=%s", err, elapsed, out)
+		}
+		if elapsed > 1*time.Second {
+			t.Fatalf("#40 watchdog did not bound slow-drip headers: elapsed=%v", elapsed)
+		}
 	}
 }
