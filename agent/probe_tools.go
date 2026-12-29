@@ -248,7 +248,7 @@ func (p *prober) deliver(step, shownVal string, x traffic.AccessExchange) (traff
 		p.sender.stopped = "blocked_by_policy"
 		return traffic.AccessAnswer{}, probeStep{Step: step, Value: shownVal, authMatrixAnswer: authMatrixAnswer{Error: "not_sent"}}, nil
 	}
-	answer, shown := p.sender.deliverExchange(req, mutation, p.blind)
+	answer, shown := p.sender.deliverExchange(req, mutation, p.blind, traffic.AccessCookieCSRFBlindRecord{})
 	return answer, probeStep{Step: step, Value: shownVal, authMatrixAnswer: shown, MS: shown.ms, SQLError: traffic.SQLErrorIn(answer.Body)}, nil
 }
 
