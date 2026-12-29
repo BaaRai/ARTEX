@@ -26,7 +26,12 @@ curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 "$JAR_URL" -o "$TMP/pg.j
 echo "${JAR_SHA256}  ${TMP}/pg.jar" | sha256sum -c -
 
 ( cd "$TMP" && unzip -q pg.jar postgres-linux-x86_64.txz )
-tar -xJf "$TMP/postgres-linux-x86_64.txz" -C "$ARTIFACT_DIR/pg"
+mkdir -p "$TMP/pg"
+tar -xJf "$TMP/postgres-linux-x86_64.txz" -C "$TMP/pg"
+# 平台打包制品时不保留符号链接（libpq.so.5 -> libpq.so.5.16 等），这里解引用成实体文件
+cp -aL "$TMP/pg/." "$ARTIFACT_DIR/pg/"
+rm -rf "$ARTIFACT_DIR/pg/share/doc" "$ARTIFACT_DIR/pg/share/man" "$ARTIFACT_DIR/pg/lib/pkgconfig"
+find "$ARTIFACT_DIR/pg/lib" -maxdepth 1 -name '*.a' -delete
 chmod 0755 "$ARTIFACT_DIR/pg/bin/"*
 
 if [ "$(uname -m)" = "x86_64" ]; then
