@@ -27,6 +27,7 @@ const WEBREQUEST_FLUSH_RETRY_MS = 5000; // retry delay when a webRequest auto-fl
 const SESSION_SYNC_DEBOUNCE_MS = 400; // debounce window for cookie/token re-sync
 const SESSION_SYNC_TIMEOUT_MS = 5000; // max wait for POST /api/traffic/sessions
 const SESSION_REVOKE_TIMEOUT_MS = 3000; // max wait for DELETE /api/traffic/sessions/<label>
+const INGEST_FLUSH_TIMEOUT_MS = 5000; // max wait for POST /api/traffic/ingest
 const SKIP_MIME = ["image/", "font/", "audio/", "video/", "application/octet-stream"];
 const SENSITIVE_HEADERS = new Set(["authorization", "proxy-authorization", "cookie", "set-cookie"]);
 const REDACTED_MARKER = "[REDACTED]";
@@ -50,7 +51,12 @@ function scheduleTimer(fn, ms) {
 }
 
 function cancelTimer(id) {
-  if (id != null && typeof clearTimeout === "function") clearTimeout(id);
+  if (id == null) return;
+  if (typeof clearTimeout === "function") {
+    clearTimeout(id);
+  } else if (typeof id.unref === "function") {
+    id.unref();
+  }
 }
 
 function createAbortHandle() {
@@ -98,6 +104,7 @@ async function fetchBounded(url, init, timeoutMs, abortHandle = null) {
   const fetchInit = handle.signal ? { ...init, signal: handle.signal } : { ...init };
   let timer = null;
   let timedOut = false;
+  let settled = false;
   let unsubAbort = null;
   const fetchPromise = Promise.resolve().then(() => fetch(url, fetchInit));
   fetchPromise.catch(() => {});
@@ -108,6 +115,7 @@ async function fetchBounded(url, init, timeoutMs, abortHandle = null) {
     });
     if (timeoutMs > 0 && typeof setTimeout === "function") {
       timer = setTimeout(() => {
+        if (settled) return;
         timedOut = true;
         handle.abort();
       }, timeoutMs);
@@ -118,6 +126,7 @@ async function fetchBounded(url, init, timeoutMs, abortHandle = null) {
   try {
     return await Promise.race([fetchPromise, guardPromise]);
   } finally {
+    settled = true;
     cancelTimer(timer);
     if (unsubAbort) unsubAbort();
   }
@@ -126,13 +135,20 @@ async function fetchBounded(url, init, timeoutMs, abortHandle = null) {
 function raceTimeout(promise, timeoutMs) {
   if (!(timeoutMs > 0) || typeof setTimeout !== "function") return promise;
   let timer = null;
+  let settled = false;
   const p = Promise.resolve(promise);
   p.catch(() => {});
   const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`request timed out after ${timeoutMs}ms`)), timeoutMs);
+    timer = setTimeout(() => {
+      if (settled) return;
+      reject(new Error(`request timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
   });
   timeout.catch(() => {});
-  return Promise.race([p, timeout]).finally(() => cancelTimer(timer));
+  return Promise.race([p, timeout]).finally(() => {
+    settled = true;
+    cancelTimer(timer);
+  });
 }
 
 function hasCookiesApi() {
@@ -411,12 +427,39 @@ function cookieMatchesScope(cookie, allowedHosts) {
   return false;
 }
 
+function cookiePartitionId(cookie) {
+  if (!cookie || !cookie.partitionKey || !cookie.partitionKey.topLevelSite) return "";
+  const parsed = parseHttpUrl(cookie.partitionKey.topLevelSite);
+  const site = parsed
+    ? `${parsed.protocol}//${parsed.hostname}${parsed.port ? ":" + parsed.port : ""}`
+    : String(cookie.partitionKey.topLevelSite).trim().toLowerCase();
+  const crossSite =
+    cookie.partitionKey.hasCrossSiteAncestor == null
+      ? ""
+      : cookie.partitionKey.hasCrossSiteAncestor
+      ? "|cs1"
+      : "|cs0";
+  return site + crossSite;
+}
+
+function cookiePartitionMatchesTab(topParsed, owner) {
+  if (!owner || !owner.partitionHost) return true;
+  if (owner.partitionScheme && topParsed.protocol !== owner.partitionScheme) return false;
+  const topHost = topParsed.hostname;
+  const tabHost = owner.partitionHost;
+  if (topHost === tabHost) return true;
+  // Chrome CHIPS sets topLevelSite to the registrable site (eTLD+1), which can
+  // be a multi-label parent domain of the captured tab's hostname.
+  return !isIpLiteral(tabHost) && !isIpLiteral(topHost) && topHost.includes(".") && tabHost.endsWith("." + topHost);
+}
+
 function cookiePartitionAllowed(cookie, owner) {
   if (!cookie || !cookie.partitionKey || !cookie.partitionKey.topLevelSite) return true;
   const topParsed = parseHttpUrl(cookie.partitionKey.topLevelSite);
   if (!topParsed) return false;
   if (sameOriginAsServer(topParsed, owner.serverOrigin)) return false;
-  return hostnameMatchesScope(topParsed.hostname, owner.allowedHosts);
+  if (!hostnameMatchesScope(topParsed.hostname, owner.allowedHosts)) return false;
+  return cookiePartitionMatchesTab(topParsed, owner);
 }
 
 function cookieCarriesToken(cookie, token) {
@@ -461,6 +504,8 @@ function createJarSession(jar) {
     fallbackReason: "",
     tabId: null,
     allowedHosts: [],
+    partitionScheme: "",
+    partitionHost: "",
     serverOrigin: null,
     token: "",
     redactHeaders: false,
@@ -482,7 +527,9 @@ function createJarSession(jar) {
     pendingTokenInfos: new Set(), // in-flight queueExchange infos awaiting token observation
     queue: [], // pending ExternalExchange objects
     flushTimer: null, // auto-flush timer in webRequest fallback mode
+    flushAbort: null, // active AbortHandle for POST /api/traffic/ingest
     flushInFlight: null, // serializes concurrent flush() calls
+    flushFailCount: 0, // counts failed flushOnce attempts so stop never retries a fresh timeout
     requests: new Map(), // debugger requestId -> partial request info
     extras: new Map(), // debugger requestId -> headers from *ExtraInfo events, one entry per hop
     webRequests: new Map(), // webRequest requestId -> partial request info
@@ -563,6 +610,8 @@ function jarSummary(owner) {
     fallbackReason: owner.fallbackReason,
     tabId: owner.tabId,
     allowedHosts: [...owner.allowedHosts],
+    partitionScheme: owner.partitionScheme,
+    partitionHost: owner.partitionHost,
     redactHeaders: Boolean(owner.redactHeaders),
     syncSession: owner.syncSession,
     syncEpoch: owner.syncEpoch,
@@ -701,10 +750,11 @@ function restoreStateOnce() {
           needsSave = true;
           continue;
         }
+        let tabObj = null;
         if (chrome.tabs && typeof chrome.tabs.get === "function") {
           try {
-            const tab = await chrome.tabs.get(tabId);
-            if (!tab || jarForTab(tab) !== jar) {
+            tabObj = await chrome.tabs.get(tabId);
+            if (!tabObj || jarForTab(tabObj) !== jar) {
               if (saved.syncSession && labelCheck.ok) {
                 revokeStaleLabel(label, serverCheck.url, cfg.token);
               }
@@ -724,6 +774,7 @@ function restoreStateOnce() {
         }
 
         const restored = createJarSession(jar);
+        const fallbackTabParsed = tabObj ? parseHttpUrl(tabObj.url || "") : null;
         restored.storeId =
           typeof saved.storeId === "string" && saved.storeId ? saved.storeId : defaultStoreIdForJar(jar);
         restored.label = label;
@@ -732,13 +783,25 @@ function restoreStateOnce() {
         restored.fallbackReason = String(saved.fallbackReason || "");
         restored.tabId = tabId;
         restored.allowedHosts = allowedHosts;
+        restored.partitionScheme =
+          typeof saved.partitionScheme === "string" && saved.partitionScheme
+            ? saved.partitionScheme
+            : fallbackTabParsed
+            ? fallbackTabParsed.protocol
+            : "";
+        restored.partitionHost =
+          typeof saved.partitionHost === "string" && saved.partitionHost
+            ? normalizeHost(saved.partitionHost)
+            : fallbackTabParsed
+            ? fallbackTabParsed.hostname
+            : "";
         restored.serverOrigin = serverCheck.parsed;
         restored.token = cfg.token;
         restored.redactHeaders = Boolean(saved.redactHeaders);
         restored.syncSession = Boolean(saved.syncSession) && hasCookiesApi();
         restored.syncEpoch =
           typeof saved.syncEpoch === "number" && Number.isFinite(saved.syncEpoch) ? saved.syncEpoch : 0;
-        restored.sessionSynced = Boolean(saved.sessionSynced);
+        restored.sessionSynced = false;
         restored.syncedCookieCount =
           typeof saved.syncedCookieCount === "number" && Number.isFinite(saved.syncedCookieCount)
             ? saved.syncedCookieCount
@@ -760,7 +823,7 @@ function restoreStateOnce() {
         claimedTabs.add(tabId);
         claimedLabels.add(normLabel);
         restoredAny = true;
-        if (saved.queued) needsSave = true;
+        if (saved.queued || saved.sessionSynced) needsSave = true;
       }
 
       if (restoredAny || needsSave) {
@@ -881,7 +944,12 @@ async function getAllCookiesForDomain(domain, storeId) {
 async function readScopedCookies(owner, currentToken) {
   if (!hasCookiesApi() || !owner || !owner.allowedHosts.length) return [];
   const domains = queryDomainsForScope(owner.allowedHosts);
-  const dedup = new Map();
+  // Key strictly by the server SessionVault's flat RFC 6265 key:
+  // (name, normalizedDomain, path, hostOnly).
+  // Unpartitioned cookies always win over partitioned cookies for the same key;
+  // conflicting partitioned cookies from distinct partitions with no unpartitioned
+  // cookie fail closed (dropped) so one partition can never overwrite another.
+  const byVaultKey = new Map();
   const nowSec = Date.now() / 1000;
   for (const domain of domains) {
     const rawList = await getAllCookiesForDomain(domain, owner.storeId);
@@ -896,28 +964,45 @@ async function readScopedCookies(owner, currentToken) {
       if (cookieBelongsToServer(c, owner.serverOrigin)) continue;
       if (!cookieMatchesScope(c, owner.allowedHosts)) continue;
       if (cookieCarriesToken(c, owner.token) || cookieCarriesToken(c, currentToken)) continue;
-      const partSite = (c.partitionKey && c.partitionKey.topLevelSite) || "";
-      const key = `${c.name}\0${c.domain || ""}\0${c.path || "/"}\0${c.hostOnly ? "1" : "0"}\0${partSite}`;
-      if (!dedup.has(key)) {
-        const hostOnly = c.hostOnly != null ? Boolean(c.hostOnly) : !String(c.domain || "").startsWith(".");
-        const expires =
-          typeof c.expirationDate === "number" && Number.isFinite(c.expirationDate) && c.expirationDate > 0
-            ? Math.floor(c.expirationDate)
-            : 0;
-        dedup.set(key, {
-          name: String(c.name),
-          value: String(c.value ?? ""),
-          domain: String(c.domain || ""),
-          path: String(c.path || "/"),
-          secure: Boolean(c.secure),
-          httpOnly: Boolean(c.httpOnly),
-          hostOnly,
-          expires,
-        });
+      const rawDomain = String(c.domain || "").trim();
+      const hostOnly = c.hostOnly != null ? Boolean(c.hostOnly) : !rawDomain.startsWith(".");
+      const bareDomain = cookieDomainHost(rawDomain);
+      if (!bareDomain) continue;
+      const normDomain = hostOnly ? bareDomain : "." + bareDomain;
+      const normPath = String(c.path || "/");
+      const vaultKey = `${String(c.name)}\0${normDomain}\0${normPath}\0${hostOnly ? "1" : "0"}`;
+      const partId = cookiePartitionId(c);
+      const expires =
+        typeof c.expirationDate === "number" && Number.isFinite(c.expirationDate) && c.expirationDate > 0
+          ? Math.floor(c.expirationDate)
+          : 0;
+      const record = {
+        name: String(c.name),
+        value: String(c.value ?? ""),
+        domain: String(c.domain || ""),
+        path: normPath,
+        secure: Boolean(c.secure),
+        httpOnly: Boolean(c.httpOnly),
+        hostOnly,
+        expires,
+      };
+      const existing = byVaultKey.get(vaultKey);
+      if (!partId) {
+        if (!existing || existing.kind !== "unpartitioned") {
+          byVaultKey.set(vaultKey, { kind: "unpartitioned", partId: "", cookie: record });
+        }
+      } else if (!existing) {
+        byVaultKey.set(vaultKey, { kind: "partitioned", partId, cookie: record });
+      } else if (existing.kind === "partitioned" && existing.partId !== partId) {
+        byVaultKey.set(vaultKey, { kind: "ambiguous", partId: "", cookie: null });
       }
     }
   }
-  return Array.from(dedup.values());
+  const out = [];
+  for (const entry of byVaultKey.values()) {
+    if (entry.cookie) out.push(entry.cookie);
+  }
+  return out;
 }
 
 function getUnobservedTokenState(owner) {
@@ -1014,8 +1099,13 @@ function observeRequestTokens(owner, rawUrl, headers, reqSeq = null) {
   return changed;
 }
 
-function tryObserveCdpRequestTokens(owner, info, extraReqHeaders) {
-  if (!owner || !info || info.tokensObserved) return;
+function tryObserveCdpRequestTokens(owner, info) {
+  if (!owner || !info || info.tokensObserved || !info.responseReceived) return;
+  let extraReqHeaders = null;
+  if (info.hasExtra) {
+    extraReqHeaders = info.extras && info.extras.request ? info.extras.request[info.hop] : null;
+    if (!extraReqHeaders) return;
+  }
   const merged = oneLineHeaders(mergeHeaders(info.headers || {}, extraReqHeaders));
   info.tokensObserved = true;
   if (!isUrlInScope(info.url, owner) || headersCarryToken(merged, owner.token)) {
@@ -1395,6 +1485,8 @@ async function start(msg) {
     next.fallbackReason = fallbackReason;
     next.tabId = tabId;
     next.allowedHosts = allowedHosts;
+    next.partitionScheme = tabParsed.protocol;
+    next.partitionHost = tabParsed.hostname;
     next.serverOrigin = serverCheck.parsed;
     next.token = cfg.token;
     next.redactHeaders = redactHeaders;
@@ -1450,13 +1542,20 @@ async function stopJar(jar) {
     owner.syncAbort.abort();
     owner.syncAbort = null;
   }
+  const stopFlushFailBase = owner.flushFailCount;
   try {
     while (owner.pending.size) await Promise.allSettled(owner.pending);
     if (isCurrentOwner(owner)) {
-      while (owner.queue.length > 0) {
+      let canFlush = owner.flushFailCount === stopFlushFailBase;
+      while (owner.flushInFlight) {
+        const priorOk = await owner.flushInFlight.catch(() => false);
+        if (priorOk === false) canFlush = false;
+      }
+      if (owner.flushFailCount !== stopFlushFailBase) canFlush = false;
+      while (canFlush && owner.queue.length > 0) {
         const before = owner.queue.length;
-        await flush(owner);
-        if (owner.queue.length >= before) break;
+        const ok = await flush(owner);
+        if (!ok || owner.queue.length >= before) break;
       }
     }
     if (tabId != null && wasDebugger) {
@@ -1482,6 +1581,8 @@ async function stopJar(jar) {
       owner.fallbackReason = "";
       owner.tabId = null;
       owner.allowedHosts = [];
+      owner.partitionScheme = "";
+      owner.partitionHost = "";
       owner.serverOrigin = null;
       owner.token = "";
       owner.tokens.clear();
@@ -1812,7 +1913,7 @@ async function queueExchange(owner, info, response, includeBody = true) {
       responseHeaders: finalRespHeaders,
       responseBody: respBody,
     });
-    if (owner.queue.length >= FLUSH_AT) await flush(owner);
+    if (!owner.stopping && owner.queue.length >= FLUSH_AT) await flush(owner);
   } finally {
     if (trackPendingToken) owner.pendingTokenInfos.delete(info);
   }
@@ -1865,22 +1966,22 @@ function queueWebRequestExchange(owner, info, statusCode, rawResponseHeaders) {
     responseHeaders: respHeaders,
     responseBody: "",
   });
-  if (owner.queue.length >= FLUSH_AT) {
+  if (!owner.stopping && owner.queue.length >= FLUSH_AT) {
     cancelTimer(owner.flushTimer);
     owner.flushTimer = null;
     track(owner, flush(owner));
-  } else if (owner.mode === "webRequest") {
+  } else if (!owner.stopping && owner.mode === "webRequest") {
     scheduleWebRequestFlush(owner);
     saveState(owner);
   }
 }
 
 async function flush(owner) {
-  if (!owner) return;
+  if (!owner) return false;
   while (owner.flushInFlight) {
     await Promise.allSettled([owner.flushInFlight]);
   }
-  if (owner.queue.length === 0) return;
+  if (owner.queue.length === 0) return true;
   const run = flushOnce(owner).finally(() => {
     if (owner.flushInFlight === run) owner.flushInFlight = null;
   });
@@ -1889,18 +1990,20 @@ async function flush(owner) {
 }
 
 async function flushOnce(owner) {
-  if (!owner || owner.queue.length === 0) return;
+  if (!owner || owner.queue.length === 0) return true;
   const { serverUrl, token } = await getConfig();
   if (!serverUrl || !token) {
     owner.lastError = "missing server URL or token";
+    owner.flushFailCount++;
     await saveState(owner);
-    return;
+    return false;
   }
   const serverCheck = validateServerUrl(serverUrl);
   if (!serverCheck.ok) {
     owner.lastError = serverCheck.error;
+    owner.flushFailCount++;
     await saveState(owner);
-    return;
+    return false;
   }
   const rawBatch = owner.queue.splice(0, FLUSH_AT);
   const batch = rawBatch.filter((ex) => {
@@ -1914,24 +2017,46 @@ async function flushOnce(owner) {
   }
   if (batch.length === 0) {
     await saveState(owner);
-    return;
+    return true;
   }
+  let ok = false;
+  let abortHandle = null;
   try {
-    const res = await fetch(`${serverCheck.url}/api/traffic/ingest`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ exchanges: batch }),
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}: ${(await res.text()).slice(0, 200)}`);
-    const out = await res.json();
+    abortHandle = createAbortHandle();
+    owner.flushAbort = abortHandle;
+    const res = await fetchBounded(
+      `${serverCheck.url}/api/traffic/ingest`,
+      {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ exchanges: batch }),
+      },
+      INGEST_FLUSH_TIMEOUT_MS,
+      abortHandle
+    );
+    if (!res.ok) {
+      const text =
+        typeof res.text === "function"
+          ? (await raceTimeout(res.text(), INGEST_FLUSH_TIMEOUT_MS)).slice(0, 200)
+          : "";
+      throw new Error(`HTTP ${res.status}: ${text}`);
+    }
+    const out = await raceTimeout(res.json(), INGEST_FLUSH_TIMEOUT_MS);
     owner.ingested += out.ingested || 0;
     owner.failed += out.failed || 0;
     owner.lastError = out.failed ? `${out.failed} entries rejected by the server` : "";
+    ok = true;
   } catch (e) {
+    if (abortHandle) abortHandle.abort();
     // put the batch back (oldest first) but cap the queue so a dead server
     // cannot grow memory unbounded
     owner.queue = batch.concat(owner.queue).slice(0, 200);
     owner.lastError = e.message;
+    owner.flushFailCount++;
+  } finally {
+    if (abortHandle && owner.flushAbort === abortHandle) {
+      owner.flushAbort = null;
+    }
   }
   await saveState(owner);
   if (
@@ -1943,6 +2068,7 @@ async function flushOnce(owner) {
   ) {
     scheduleWebRequestFlush(owner, owner.lastError ? WEBREQUEST_FLUSH_RETRY_MS : 0);
   }
+  return ok;
 }
 
 function handleDebuggerEvent(source, method, params) {
@@ -1954,8 +2080,8 @@ function handleDebuggerEvent(source, method, params) {
     extras.request.push(params.headers || {});
     if (!owner.stopping) {
       const info = owner.requests.get(params.requestId);
-      if (info && !info.tokensObserved && extras.request[info.hop]) {
-        tryObserveCdpRequestTokens(owner, info, extras.request[info.hop]);
+      if (info && info.responseReceived && info.hasExtra) {
+        tryObserveCdpRequestTokens(owner, info);
       }
     }
   } else if (method === "Network.responseReceivedExtraInfo") {
@@ -1973,6 +2099,8 @@ function handleDebuggerEvent(source, method, params) {
         // CDP keeps the same requestId across a redirect and reports the hop
         // through redirectResponse; there is no retrievable redirect body.
         prior.hasExtra = priorHasExtra;
+        prior.responseReceived = true;
+        tryObserveCdpRequestTokens(owner, prior);
         if (priorHasExtra) extras.nextHop++;
         trackCapture(owner, reqId, extras, queueExchange(owner, prior, params.redirectResponse, false));
       } else if (priorHasExtra) {
@@ -1989,8 +2117,9 @@ function handleDebuggerEvent(source, method, params) {
       saveState(owner);
       return;
     }
-    // Defer CDP token observation until complete ExtraInfo headers arrive
-    // (or responseReceived confirms hasExtraInfo is false) and pass the JWT filter.
+    // Defer CDP token observation until responseReceived or redirectResponse
+    // confirms whether this hop owns extras.request[hop] (and any ExtraInfo
+    // passes the extension-JWT filter).
     const tokenSeq = owner.nextTokenSeq++;
     const parsedReqUrl = parseHttpUrl(params.request.url);
     const postData = truncate(params.request.postData || "");
@@ -2009,21 +2138,19 @@ function handleDebuggerEvent(source, method, params) {
       previousHop, // keeps accepted hops in a redirect chain in order across excluded hops
       tokenSeq,
       tokenHost: parsedReqUrl ? parsedReqUrl.hostname : "",
+      responseReceived: false,
+      hasExtra: false,
       tokensObserved: false,
       jwtRejected: false,
     };
     owner.requests.set(reqId, info);
-    if (extras.request[hop]) {
-      tryObserveCdpRequestTokens(owner, info, extras.request[hop]);
-    }
   } else if (method === "Network.responseReceived") {
     const info = owner.requests.get(params.requestId);
     if (info) {
       info.response = params.response;
+      info.responseReceived = true;
       info.hasExtra = !!params.hasExtraInfo;
-      if (!info.hasExtra && !info.tokensObserved) {
-        tryObserveCdpRequestTokens(owner, info, null);
-      }
+      tryObserveCdpRequestTokens(owner, info);
     }
   } else if (method === "Network.loadingFailed") {
     const reqId = params.requestId;
@@ -2068,6 +2195,8 @@ function handleDebuggerDetach(source) {
   owner.fallbackReason = "";
   owner.tabId = null;
   owner.allowedHosts = [];
+  owner.partitionScheme = "";
+  owner.partitionHost = "";
   owner.serverOrigin = null;
   owner.token = "";
   owner.evictedTokenSeq.clear();

@@ -27,8 +27,10 @@ the LLM.
      (defaults to the active tab's host).
    - **Sync live browser session for AuthMatrix (RAM-only)**: enabled by default.
    - **Redact Authorization / Cookie / Set-Cookie in recorded traffic**
-     (optional): redacts credentials written to recorded traffic while keeping
-     the RAM-only session vault functional.
+     (optional, recommended when using live browser sessions): strips
+     `Authorization`, `Proxy-Authorization`, `Cookie`, and `Set-Cookie` from
+     recorded traffic stored in SQLite while keeping the RAM-only session vault
+     functional.
 
 ## Two-Account Workflow with `AuthMatrix`
 
@@ -75,13 +77,19 @@ the LLM.
 
 ## Security and Privacy Guarantees
 
-- **Zero cookies or tokens exposed to the LLM (RAM-only blind recording)**:
-  Synced credentials live in ARTEX server memory only and are injected inside
-  the replay engine. The read-only `browser_sessions` tool exposes only
-  `{label, jar, sites, cookie_count, token_headers, updated_at}`, `AuthMatrix`
-  results show only labels, counts, header names, and opaque hashes, and
-  session-backed replay exchanges are redacted before being recorded to task
-  evidence.
+- **RAM-only session vault and blind `AuthMatrix` replay**: The RAM-only
+  storage guarantee applies to the live session vault (`/api/traffic/sessions`)
+  and session-backed `AuthMatrix` replay. Vault credentials live in ARTEX server
+  memory only and are injected inside the replay engine: the read-only
+  `browser_sessions` tool exposes only `{label, jar, sites, cookie_count,
+  token_headers, updated_at}`, `AuthMatrix` results show only labels, counts,
+  header names, and opaque hashes, and session-backed replay exchanges are
+  redacted before being recorded to task evidence. Recorded browser traffic
+  sent to `/api/traffic/ingest` follows a separate path and is persisted to
+  SQLite; check **Redact Authorization / Cookie / Set-Cookie in recorded
+  traffic** (`redactHeaders`) in the popup (recommended whenever using live
+  browser sessions) to strip `Authorization`, `Proxy-Authorization`, `Cookie`,
+  and `Set-Cookie` from recorded traffic before it is stored in SQLite.
 - **RAM-only in the extension**: Synced cookies and observed credential headers
   are never written to `chrome.storage.local` or `chrome.storage.session`
   (`chrome.storage.local` holds only your server URL, ARTEX token, host scope,
@@ -89,13 +97,21 @@ the LLM.
   ownership metadata so `webRequest` fallback survives MV3 service-worker
   suspension).
 - **Strict scoping**: Only cookies and token headers belonging to
-  `allowedHosts` are synced. Partitioned cookies require a matching
-  `partitionKey.topLevelSite`. Cookies and requests for the ARTEX panel origin
-  or carrying the extension's own ARTEX JWT are always excluded.
-- **Redaction separation**: Turning on **Redact Authorization / Cookie /
-  Set-Cookie in recorded traffic** redacts recorded exchanges sent to
-  `/api/traffic/ingest` while still syncing live cookies and auth/CSRF headers
-  to the ephemeral `/api/traffic/sessions` vault.
+  `allowedHosts` are synced. Partitioned cookies must match both `allowedHosts`
+  and the captured tab's top-level site, with unpartitioned cookies preferred
+  and ambiguous cross-partition collisions excluded rather than overwriting each
+  other in the flat session vault. Cookies and requests for the ARTEX panel
+  origin or carrying the extension's own ARTEX JWT are always excluded.
+- **Redaction separation and limits**: Turning on **Redact Authorization /
+  Cookie / Set-Cookie in recorded traffic** (`redactHeaders`, off by default and
+  recommended whenever using live browser sessions) replaces `Authorization`,
+  `Proxy-Authorization`, `Cookie`, and `Set-Cookie` with `[REDACTED]` in
+  recorded exchanges sent to `/api/traffic/ingest` before they are written to
+  SQLite, while still syncing live cookies and auth/CSRF headers to the
+  ephemeral `/api/traffic/sessions` vault. `redactHeaders` only strips those
+  four headers on the ingest path; custom headers (such as `X-CSRF-Token` or
+  `X-Api-Key`) and request/response bodies in recorded traffic are not
+  automatically redacted.
 - **Label rules**: Labels must match `^[A-Za-z0-9_-]{1,24}$`, cannot use
   reserved names (`anon`, `signed_out`, `signed-out`), and must be distinct
   between concurrent Normal and Incognito captures.

@@ -1886,6 +1886,13 @@ test("MV3 service-worker restart restores webRequest fallback capture and upgrad
   assert.equal(restoredState.mode, "webRequest");
   assert.equal(restoredState.tabId, 10);
   assert.equal(restoredState.label, "sso_user");
+  assert.equal(restoredState.syncSession, true);
+  assert.equal(
+    restoredState.sessionSynced,
+    false,
+    "restored webRequest state must clear sessionSynced until a fresh sync succeeds"
+  );
+  assert.equal(restoredState.syncedCookieCount, 1, "historical syncedCookieCount metadata is preserved");
   assert.equal(vm2.badgeHistory[0], "WR");
 
   // Wait for scaled auto-flush + debounced session sync on VM 2.
@@ -1900,6 +1907,8 @@ test("MV3 service-worker restart restores webRequest fallback capture and upgrad
     vm2.sessionPosts.at(-1).body.tokens.map((t) => `${t.name}=${t.value}`),
     ["Authorization=Bearer secret-wr2-tok"]
   );
+  const syncedAfterRestart = await vm2.send({ type: "getState" });
+  assert.equal(syncedAfterRestart.sessionSynced, true, "sessionSynced becomes true once post-restart sync succeeds");
 
   // Confirm storage still has zero secrets after restart capture.
   const sessionDump2 = JSON.stringify(sharedSessionStore);
@@ -2043,12 +2052,18 @@ test("CDP observes approved token headers on open streaming requests as soon as 
     "JWT-bearing ExtraInfo must reject all companion headers"
   );
 
-  // Finishing sse-jwt later still drops it from recorded traffic.
+  // Finishing sse-jwt later still drops it from recorded traffic and rejects tokens on responseReceived.
   h.cdpEvent(10, "Network.responseReceived", {
     requestId: "sse-jwt",
     hasExtraInfo: true,
     response: { status: 200, headers: { "content-type": "text/plain" } },
   });
+  await h.send({ type: "syncNow" });
+  assert.deepEqual(
+    h.sessionPosts.at(-1).body.tokens.map((t) => `${t.name}=${t.value}`).sort(),
+    ["Authorization=Bearer sse-live-token", "X-CSRF-Token=sse-csrf-1"],
+    "JWT-bearing ExtraInfo must stay rejected on responseReceived"
+  );
   h.cdpEvent(10, "Network.responseReceivedExtraInfo", {
     requestId: "sse-jwt",
     headers: { "content-type": "text/plain" },
@@ -2083,7 +2098,8 @@ test("CDP observes approved token headers on open streaming requests as soon as 
     "hasExtraInfo: false stream must observe tokens immediately on responseReceived"
   );
 
-  // 4. Early ExtraInfo arriving before requestWillBeSent on an open stream (no loadingFinished!).
+  // 4. Early ExtraInfo arriving before requestWillBeSent on an open stream (no loadingFinished!):
+  // must wait for responseReceived to confirm hop ownership, then observe immediately.
   h.cdpEvent(10, "Network.requestWillBeSentExtraInfo", {
     requestId: "sse-early",
     headers: { "X-Session-Token": "early-stream-tok" },
@@ -2094,12 +2110,381 @@ test("CDP observes approved token headers on open streaming requests as soon as 
   });
   await h.send({ type: "syncNow" });
   assert.equal(
+    h.sessionPosts.at(-1).body.tokens.some((t) => t.name === "X-Session-Token"),
+    false,
+    "early ExtraInfo must not be admitted before responseReceived confirms hop ownership"
+  );
+  h.cdpEvent(10, "Network.responseReceived", {
+    requestId: "sse-early",
+    hasExtraInfo: true,
+    response: { status: 200, headers: { "content-type": "text/event-stream" } },
+  });
+  await h.send({ type: "syncNow" });
+  assert.equal(
     h.sessionPosts.at(-1).body.tokens.some((t) => t.name === "X-Session-Token" && t.value === "early-stream-tok"),
     true,
-    "early ExtraInfo followed by requestWillBeSent must observe tokens immediately"
+    "early ExtraInfo followed by responseReceived must observe tokens immediately without loadingFinished"
+  );
+
+  // 5. Late ExtraInfo arriving after responseReceived (hasExtraInfo: true) on an open stream (no loadingFinished!).
+  h.cdpEvent(10, "Network.requestWillBeSent", {
+    requestId: "sse-late-extra",
+    request: { method: "GET", url: "https://app.example.com/stream-late", headers: {} },
+  });
+  h.cdpEvent(10, "Network.responseReceived", {
+    requestId: "sse-late-extra",
+    hasExtraInfo: true,
+    response: { status: 200, headers: { "content-type": "text/event-stream" } },
+  });
+  h.cdpEvent(10, "Network.requestWillBeSentExtraInfo", {
+    requestId: "sse-late-extra",
+    headers: { "X-Auth-Token": "late-extra-stream-tok" },
+  });
+  await h.send({ type: "syncNow" });
+  assert.equal(
+    h.sessionPosts.at(-1).body.tokens.some((t) => t.name === "X-Auth-Token" && t.value === "late-extra-stream-tok"),
+    true,
+    "ExtraInfo arriving after responseReceived must observe tokens immediately without loadingFinished"
   );
 
   await h.send({ type: "stop" });
   assert.deepEqual(h.postedExchanges, [], "JWT-bearing request must not be ingested");
+});
+
+test("partitioned cookies never emit duplicate (name, domain, path, hostOnly) records or overwrite across partitions", async () => {
+  // 1. Captured tab is https://a.example/ with both a.example and b.example in scope:
+  // sid=a-session (partitioned under https://a.example) and sid=b-session (partitioned under https://b.example)
+  // share the exact same (name, domain, path, hostOnly). Only a-session matches the captured tab's partition.
+  const hTabA = createHarness({
+    allowedHosts: "a.example, b.example, shared.example",
+    tabs: [{ id: 10, url: "https://a.example/home", incognito: false }],
+    cookies: [
+      {
+        name: "sid",
+        value: "a-session",
+        domain: "shared.example",
+        path: "/",
+        hostOnly: true,
+        partitionKey: { topLevelSite: "https://a.example" },
+        storeId: "0",
+      },
+      {
+        name: "sid",
+        value: "b-session",
+        domain: "shared.example",
+        path: "/",
+        hostOnly: true,
+        partitionKey: { topLevelSite: "https://b.example" },
+        storeId: "0",
+      },
+    ],
+  });
+  assert.equal((await hTabA.send({ type: "start", label: "part_a" })).ok, true);
+  assert.deepEqual(
+    hTabA.sessionPosts[0].body.cookies.map((c) => `${c.name}=${c.value}`),
+    ["sid=a-session"],
+    "only the captured tab's partition cookie should be posted; b-session must never overwrite a-session"
+  );
+  await hTabA.send({ type: "stop" });
+
+  // 2. Captured tab is https://other.example/ (neither a.example nor b.example):
+  // neither foreign partition cookie is admitted.
+  const hOther = createHarness({
+    allowedHosts: "other.example, a.example, b.example, shared.example",
+    tabs: [{ id: 10, url: "https://other.example/home", incognito: false }],
+    cookies: [
+      {
+        name: "sid",
+        value: "a-session",
+        domain: "shared.example",
+        path: "/",
+        hostOnly: true,
+        partitionKey: { topLevelSite: "https://a.example" },
+        storeId: "0",
+      },
+      {
+        name: "sid",
+        value: "b-session",
+        domain: "shared.example",
+        path: "/",
+        hostOnly: true,
+        partitionKey: { topLevelSite: "https://b.example" },
+        storeId: "0",
+      },
+    ],
+  });
+  assert.equal((await hOther.send({ type: "start", label: "part_other" })).ok, true);
+  assert.deepEqual(hOther.sessionPosts[0].body.cookies, []);
+  await hOther.send({ type: "stop" });
+
+  // 3. Ambiguous cross-partition collision on the SAME vault key (name, domain, path, hostOnly)
+  // even when both partitions match the captured tab (e.g. sub.a.example vs parent a.example, or
+  // hasCrossSiteAncestor false vs true): fail closed and drop BOTH conflicting entries, while
+  // preserving unpartitioned winners and non-colliding partitioned cookies (including duplicates from
+  // overlapping domain queries).
+  const hAmbiguous = createHarness({
+    allowedHosts: "sub.a.example, a.example, api.shared.example",
+    tabs: [{ id: 10, url: "https://sub.a.example/app", incognito: false }],
+    cookies: [
+      // Colliding partitioned cookies (different topLevelSite matching tab): both dropped!
+      {
+        name: "sid",
+        value: "sub-part-val",
+        domain: "api.shared.example",
+        path: "/",
+        hostOnly: true,
+        partitionKey: { topLevelSite: "https://sub.a.example" },
+        storeId: "0",
+      },
+      {
+        name: "sid",
+        value: "parent-part-val",
+        domain: "api.shared.example",
+        path: "/",
+        hostOnly: true,
+        partitionKey: { topLevelSite: "https://a.example" },
+        storeId: "0",
+      },
+      // Colliding hasCrossSiteAncestor partitions: both dropped!
+      {
+        name: "csrf",
+        value: "cs-false",
+        domain: "api.shared.example",
+        path: "/",
+        hostOnly: true,
+        partitionKey: { topLevelSite: "https://a.example", hasCrossSiteAncestor: false },
+        storeId: "0",
+      },
+      {
+        name: "csrf",
+        value: "cs-true",
+        domain: "api.shared.example",
+        path: "/",
+        hostOnly: true,
+        partitionKey: { topLevelSite: "https://a.example", hasCrossSiteAncestor: true },
+        storeId: "0",
+      },
+      // Partitioned first, then unpartitioned for same vault key: unpartitioned MUST win!
+      {
+        name: "pref",
+        value: "part-pref",
+        domain: "api.shared.example",
+        path: "/",
+        hostOnly: true,
+        partitionKey: { topLevelSite: "https://sub.a.example" },
+        storeId: "0",
+      },
+      {
+        name: "pref",
+        value: "unpart-pref",
+        domain: "api.shared.example",
+        path: "/",
+        hostOnly: true,
+        storeId: "0",
+      },
+      // Single unambiguous partitioned cookie (returned across both api.shared.example & shared.example queries): kept once!
+      {
+        name: "single_part",
+        value: "only-one",
+        domain: "api.shared.example",
+        path: "/",
+        hostOnly: true,
+        partitionKey: { topLevelSite: "https://a.example" },
+        storeId: "0",
+      },
+    ],
+  });
+  assert.equal((await hAmbiguous.send({ type: "start", label: "part_ambig" })).ok, true);
+  assert.deepEqual(
+    hAmbiguous.sessionPosts[0].body.cookies.map((c) => `${c.name}=${c.value}`).sort(),
+    ["pref=unpart-pref", "single_part=only-one"],
+    "ambiguous cross-partition collisions must fail closed while unpartitioned cookies win and unique partitions survive"
+  );
+  await hAmbiguous.send({ type: "stop" });
+});
+
+test("stalled /api/traffic/ingest during stop times out cleanly, wipes tokens, revokes session, and allows restart", async () => {
+  const scheduledTimeouts = [];
+  const scaledTimers = (realSetTimeout) => (fn, ms) => {
+    scheduledTimeouts.push(ms);
+    return realSetTimeout(fn, ms >= 1000 ? 35 : ms);
+  };
+
+  let stallIngest = true;
+  let ingestSignals = [];
+
+  const h = createHarness({
+    tabs: [{ id: 10, url: "https://app.example.com/", incognito: false }],
+    cookies: [{ name: "sid", value: "s1", domain: "app.example.com", path: "/", hostOnly: true, storeId: "0" }],
+    timerWrap: scaledTimers,
+    onFetch: async (url, init) => {
+      if (url.endsWith("/api/traffic/ingest") && stallIngest) {
+        ingestSignals.push(init.signal);
+        return new Promise(() => {}); // stalled ingest server
+      }
+      return undefined;
+    },
+  });
+
+  assert.equal((await h.send({ type: "start", label: "ingest_stall" })).ok, true);
+  emitCdpSimple(h.cdpEvent, 10, "req-1", "GET", "https://app.example.com/api/me", {
+    Authorization: "Bearer live-secret-tok",
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  await h.send({ type: "syncNow" });
+  assert.deepEqual(
+    h.sessionPosts.at(-1).body.tokens.map((t) => `${t.name}=${t.value}`),
+    ["Authorization=Bearer live-secret-tok"]
+  );
+
+  // Stop while /api/traffic/ingest stalls: must finish promptly via INGEST_FLUSH_TIMEOUT_MS,
+  // re-queue the failed batch, revoke the server session, and finalize local state.
+  const stopRes = await h.send({ type: "stop" });
+  assert.equal(stopRes.ok, true);
+  assert.ok(scheduledTimeouts.includes(5000), `expected 5000ms ingest timeout in ${JSON.stringify(scheduledTimeouts)}`);
+  assert.equal(ingestSignals.length, 1, "stop must exit flush loop after single bounded ingest timeout");
+  assert.ok(ingestSignals[0] && ingestSignals[0].aborted, "stalled ingest AbortController must be aborted");
+  assert.equal(h.sessionDeletes.length, 1, "stop must still call DELETE /api/traffic/sessions/<label>");
+  assert.equal(h.sessionDeletes[0].url, "http://127.0.0.1:8787/api/traffic/sessions/ingest_stall");
+  assert.equal(h.detachCalls.length, 1);
+
+  const stAfter = await h.send({ type: "getState" });
+  assert.equal(stAfter.capturing, false);
+  assert.equal(stAfter.mode, "idle");
+  assert.equal(stAfter.sessionSynced, false);
+  assert.equal(stAfter.queued, 1, "failed batch must be preserved in queue");
+  assert.match(stAfter.lastError, /timed out/i);
+
+  // Subsequent start succeeds immediately (not stuck in "currently stopping") and tokens were wiped.
+  stallIngest = false;
+  const restarted = await h.send({ type: "start", label: "ingest_stall" });
+  assert.equal(restarted.ok, true);
+  assert.deepEqual(h.sessionPosts.at(-1).body.tokens, [], "in-memory tokens must be wiped on stop");
+
+  // Also test stop while an ingest flush is ALREADY stalled in flight (must exit after that single timeout, not retry!).
+  stallIngest = true;
+  ingestSignals = [];
+  emitCdpSimple(h.cdpEvent, 10, "req-2", "GET", "https://app.example.com/api/me2", {
+    Authorization: "Bearer live-secret-tok-2",
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  const flushInFlight = h.send({ type: "flushNow" });
+  await new Promise((r) => setTimeout(r, 5));
+  const stopWhileFlushing = await h.send({ type: "stop" });
+  await flushInFlight;
+  assert.equal(stopWhileFlushing.ok, true);
+  assert.equal(ingestSignals.length, 1, "stop must not start a second stalled ingest flush after in-flight timeout");
+  assert.equal(h.sessionDeletes.length, 2, "stop must revoke session after in-flight ingest times out");
+  assert.equal((await h.send({ type: "getState" })).capturing, false);
+});
+
+test("cached redirect hop without ExtraInfo never steals early ExtraInfo tokens from the next redirect hop", async () => {
+  const h = createHarness({
+    allowedHosts: "a.example.com, b.example.com",
+    tabs: [{ id: 10, url: "https://a.example.com/", incognito: false }],
+    cookies: [{ name: "sid", value: "s1", domain: "a.example.com", path: "/", hostOnly: true, storeId: "0" }],
+  });
+
+  await h.send({ type: "start", label: "redir_hop" });
+
+  // 1. Exact regression probe:
+  // Hop A (a.example.com) starts and will return a cached redirect with redirectHasExtraInfo: false.
+  // Hop B (b.example.com)'s requestWillBeSentExtraInfo arrives BEFORE hop B's requestWillBeSent redirect event!
+  h.cdpEvent(10, "Network.requestWillBeSent", {
+    requestId: "r-cached",
+    request: { method: "GET", url: "https://a.example.com/start", headers: {} },
+  });
+  h.cdpEvent(10, "Network.requestWillBeSentExtraInfo", {
+    requestId: "r-cached",
+    headers: { Authorization: "Bearer b-secret" },
+  });
+
+  // Before the redirect event confirms hop ownership, b-secret MUST NOT be stored under a.example.com!
+  await h.send({ type: "syncNow" });
+  assert.deepEqual(
+    h.sessionPosts.at(-1).body.tokens,
+    [],
+    "early hop B ExtraInfo must never be attributed to hop A before hop confirmation"
+  );
+
+  // Now hop B's redirect event arrives confirming hop A had redirectHasExtraInfo: false.
+  h.cdpEvent(10, "Network.requestWillBeSent", {
+    requestId: "r-cached",
+    redirectHasExtraInfo: false,
+    redirectResponse: { status: 302, headers: { location: "https://b.example.com/dest" } },
+    request: { method: "GET", url: "https://b.example.com/dest", headers: {} },
+  });
+
+  // Before hop B's responseReceived confirms hasExtraInfo: true, neither host has b-secret yet.
+  await h.send({ type: "syncNow" });
+  assert.equal(
+    h.sessionPosts.at(-1).body.tokens.some((t) => t.host === "a.example.com"),
+    false,
+    "a.example.com must never receive hop B's token"
+  );
+
+  // Hop B's responseReceived arrives (hasExtraInfo: true) — even BEFORE loadingFinished (streaming!),
+  // b-secret is stored ONLY under b.example.com and NEVER under a.example.com!
+  h.cdpEvent(10, "Network.responseReceived", {
+    requestId: "r-cached",
+    hasExtraInfo: true,
+    response: { status: 200, headers: { "content-type": "text/event-stream" } },
+  });
+  await h.send({ type: "syncNow" });
+  assert.deepEqual(
+    h.sessionPosts.at(-1).body.tokens.map((t) => `${t.host}|${t.name}=${t.value}`),
+    ["b.example.com|Authorization=Bearer b-secret"],
+    "b-secret must be stored ONLY under b.example.com immediately on responseReceived"
+  );
+
+  // Finishing the request keeps attribution exclusively under b.example.com.
+  h.cdpEvent(10, "Network.responseReceivedExtraInfo", {
+    requestId: "r-cached",
+    headers: { "content-type": "text/event-stream" },
+  });
+  h.cdpEvent(10, "Network.loadingFinished", { requestId: "r-cached" });
+  await new Promise((r) => setTimeout(r, 30));
+  await h.send({ type: "syncNow" });
+  assert.deepEqual(
+    h.sessionPosts.at(-1).body.tokens.map((t) => `${t.host}|${t.name}=${t.value}`),
+    ["b.example.com|Authorization=Bearer b-secret"]
+  );
+
+  // 2. Redirect where hop A DOES have redirectHasExtraInfo: true observes hop A's token under A
+  // and hop B's token under B cleanly without cross-contamination.
+  h.cdpEvent(10, "Network.requestWillBeSent", {
+    requestId: "r-both",
+    request: { method: "GET", url: "https://a.example.com/auth", headers: {} },
+  });
+  h.cdpEvent(10, "Network.requestWillBeSentExtraInfo", {
+    requestId: "r-both",
+    headers: { "X-CSRF-Token": "a-csrf" },
+  });
+  h.cdpEvent(10, "Network.requestWillBeSent", {
+    requestId: "r-both",
+    redirectHasExtraInfo: true,
+    redirectResponse: { status: 302, headers: { location: "https://b.example.com/after" } },
+    request: { method: "GET", url: "https://b.example.com/after", headers: {} },
+  });
+  h.cdpEvent(10, "Network.requestWillBeSentExtraInfo", {
+    requestId: "r-both",
+    headers: { "X-CSRF-Token": "b-csrf" },
+  });
+  h.cdpEvent(10, "Network.responseReceived", {
+    requestId: "r-both",
+    hasExtraInfo: true,
+    response: { status: 200, headers: { "content-type": "application/json" } },
+  });
+  await h.send({ type: "syncNow" });
+  assert.deepEqual(
+    h.sessionPosts.at(-1).body.tokens.map((t) => `${t.host}|${t.name}=${t.value}`).sort(),
+    [
+      "a.example.com|X-CSRF-Token=a-csrf",
+      "b.example.com|Authorization=Bearer b-secret",
+      "b.example.com|X-CSRF-Token=b-csrf",
+    ]
+  );
+
+  await h.send({ type: "stop" });
 });
 
