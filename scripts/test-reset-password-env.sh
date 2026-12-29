@@ -1,4 +1,4 @@
-# !/usr/bin/env bash
+#!/usr/bin/env bash
 # Regression test: docker mode must read .env as data, never run it as shell.
 # Needs no Docker or database: a stand-in `docker` records what it receives.
 #
@@ -50,5 +50,51 @@ check "unrelated value, spaces" 'ARTEX_NOTE=my home server'       ''
 check "command substitution"    'ARTEX_NOTE=$(touch executed)'    ''
 check "single-quoted dollar"    "POSTGRES_PASSWORD='pa\$word'"    'pa$word'
 check "CRLF line ending"        $'POSTGRES_PASSWORD=secret123\r' 'secret123'
+
+# review NAME EXPECTED_EXIT_OK EXPECTED_TEXT [VAR=VALUE...]
+# Runs against the .env already written; checks the status and the output.
+review() {
+  local name="$1" ok="$2" want="$3" rc=0
+  shift 3
+  rm -f "$TMP/seen"
+  (
+    cd "$TMP" || exit 1
+    unset POSTGRES_USER POSTGRES_DB POSTGRES_PASSWORD PGPASSWORD PGDATABASE
+    env PATH="$TMP/bin:$PATH" SEEN="$TMP/seen" "$@" bash ./reset-password.sh \
+      -m docker --exec docker -p 'New-Passphrase-1' -y </dev/null
+  ) > "$TMP/out" 2>&1 || rc=$?
+  if [[ $((rc == 0)) -eq $ok ]] && grep -qF -- "$want" "$TMP/out"; then
+    echo "PASS: $name"
+  else
+    echo "FAIL: $name (exit=$rc)"
+    sed 's/^/      /' "$TMP/out"
+    failed=1
+  fi
+}
+
+printf 'POSTGRES_DB=fromfile\n' > "$TMP/.env"
+review "empty override skips .env" 1 '-d artex ' POSTGRES_DB=
+
+printf 'NOTE="first\nPOSTGRES_USER=injected\nlast"\n' > "$TMP/.env"
+review "text inside a multiline value is ignored" 1 '-U artex '
+
+printf "NOTE='first\nPOSTGRES_USER=injected\nlast'\nPOSTGRES_USER=real\n" > "$TMP/.env"
+review "assignment after a multiline value is read" 1 '-U real '
+
+printf 'NOTE="never closed\nPOSTGRES_USER=injected\n' > "$TMP/.env"
+review "unterminated quote is refused" 0 'cannot read POSTGRES_USER'
+
+: > "$TMP/.env"
+review "trailing newline in the password is kept" 1 'target:' POSTGRES_PASSWORD=$'pw\n'
+printf 'pw\n' | cmp -s - "$TMP/seen" || { echo "FAIL: the newline was dropped"; failed=1; }
+
+printf 'POSTGRES_USER=real\n' > "$TMP/.env"
+chmod 000 "$TMP/.env"
+if [[ -r "$TMP/.env" ]]; then
+  echo "SKIP: unreadable .env (this user can read any file)"
+else
+  review "unreadable .env is refused" 0 'cannot read POSTGRES_USER'
+fi
+chmod 600 "$TMP/.env"
 
 exit "$failed"
