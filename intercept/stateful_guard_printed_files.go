@@ -123,8 +123,8 @@ func (s *printedFileState) nextSeq() int {
 // from the statement that invoked it: the printed files of its
 // filesystem, the request text already on its stdin (a heredoc, a
 // here-string or a redirected file, resolved by the caller), and
-// whether the invocation itself is conditional, so writes inside it
-// merge with what may already be in a file instead of replacing it.
+// whether the invocation itself may not run, so writes inside it
+// are only possible contents instead of replacing what is there.
 type shellClassifyContext struct {
 	files                     *printedFileState
 	stdinHosts                []string
@@ -272,7 +272,12 @@ func (s *printedFileState) lookup(name string) []printedFileRecord {
 	}
 	var matches []match
 	if hasExact {
-		matches = append(matches, match{rec: exact, exact: true})
+		// The same unresolved spelling is not the same file:
+		// $DIR/urls.txt written under one DIR value and read
+		// under another keys identically here, so that match
+		// stays possible. A mutating consumer still charges
+		// it; a read-only one does not credit it.
+		matches = append(matches, match{rec: exact, exact: !unresolved})
 	}
 	for k, rec := range s.files {
 		if k == key || !printedMayMatch(key, unresolved, uncertain, k, rec) {
@@ -343,7 +348,13 @@ func mergePrintedRecord(old printedFileRecord, hosts, possibleHosts, vars, possi
 		old.vars = map[string]printedVarRef{}
 	}
 	for _, v := range vars {
-		if _, ok := old.vars[v]; !ok {
+		// A later write reading the same variable copies the
+		// value it holds then, which may come from a newer
+		// assignment than the first write captured. Refresh
+		// the reference to this write so capture runs again
+		// for the appended value; hosts captured from the
+		// earlier value stay on the record.
+		if ref, ok := old.vars[v]; !ok || ref.seq < seq {
 			old.vars[v] = printedVarRef{seq: seq, parentDepth: -1}
 		}
 	}
@@ -351,7 +362,7 @@ func mergePrintedRecord(old printedFileRecord, hosts, possibleHosts, vars, possi
 		old.possibleVars = map[string]printedVarRef{}
 	}
 	for _, v := range possibleVars {
-		if _, ok := old.possibleVars[v]; !ok {
+		if ref, ok := old.possibleVars[v]; !ok || ref.seq < seq {
 			old.possibleVars[v] = printedVarRef{seq: seq, parentDepth: -1}
 		}
 	}
@@ -392,6 +403,21 @@ func mergePrintedRecord(old printedFileRecord, hosts, possibleHosts, vars, possi
 // replaces the exact record and supersedes earlier alias and
 // uncertain records for that exact consumer.
 func (s *printedFileState) write(name string, hosts, possibleHosts, vars, possibleVars []string, externalVars, possibleExternalVars []printedVarUse, appendOnly, conditional bool) {
+	if conditional {
+		// The write may not run, so what it would print is
+		// only possible contents: a mutating consumer still
+		// charges it, and a read-only consumer does not credit
+		// a host the skipped print never sent a request to.
+		// Contents already recorded as certain stay certain;
+		// only this write's inputs demote, external
+		// dependencies included.
+		possibleHosts = append(possibleHosts, hosts...)
+		hosts = nil
+		possibleVars = append(possibleVars, vars...)
+		vars = nil
+		possibleExternalVars = append(possibleExternalVars, externalVars...)
+		externalVars = nil
+	}
 	key, unresolved, uncertain := s.resolvePrintedPath(name)
 	seq := s.nextSeq()
 	if uncertain {
@@ -488,6 +514,205 @@ func redirectFileName(r *syntax.Redirect) (string, bool) {
 	}
 	text = strings.Trim(text, `"'`)
 	return text, text != ""
+}
+
+// stdoutDest is where a statement's descriptor 1 ends up after its
+// redirects are applied in order: a file (appending or truncating),
+// the pipe or terminal it started on, or somewhere the guard cannot
+// read (closed, duplicated from an inherited descriptor, or replaced
+// by a read side).
+type stdoutDest struct {
+	file   string
+	append bool
+	pipe   bool
+}
+
+// lookupContents returns the recorded contents of name split the way
+// a stdin source carries them: certain and possible hosts, variables
+// this shell may still supply, and external variable dependencies
+// captured at an earlier write.
+func (s *printedFileState) lookupContents(name string) (hosts, possibleHosts, vars, possibleVars []string, externalVars, possibleExternalVars []printedVarUse) {
+	for _, rec := range s.lookup(name) {
+		hosts = append(hosts, rec.hosts...)
+		possibleHosts = append(possibleHosts, rec.possibleHosts...)
+		for v, ref := range rec.vars {
+			if ref.parentDepth >= 0 {
+				externalVars = append(externalVars,
+					printedVarUse{name: v, parentDepth: ref.parentDepth, resolved: ref.resolved})
+			} else {
+				vars = append(vars, v)
+			}
+		}
+		for v, ref := range rec.possibleVars {
+			if ref.parentDepth >= 0 {
+				possibleExternalVars = append(possibleExternalVars,
+					printedVarUse{name: v, parentDepth: ref.parentDepth, resolved: ref.resolved})
+			} else {
+				possibleVars = append(possibleVars, v)
+			}
+		}
+	}
+	return hosts, possibleHosts, vars, possibleVars, externalVars, possibleExternalVars
+}
+
+// statementStdout resolves descriptor 1 through a statement's output
+// redirects in shell order, following descriptor duplication: in
+// echo text 3>req.cfg 1>&3 the print lands in req.cfg, and a later
+// >other.cfg moves it again. truncated lists every file a truncating
+// redirect opened, in order, including files descriptor 1 no longer
+// points at: opening them emptied them even when the output went
+// elsewhere.
+func statementStdout(stmt *syntax.Stmt) (dest stdoutDest, truncated []string) {
+	dests := map[string]stdoutDest{"1": {pipe: true}}
+	if stmt == nil {
+		return dests["1"], nil
+	}
+	fdOf := func(redir *syntax.Redirect) string {
+		if redir.N != nil && redir.N.Value != "" {
+			return redir.N.Value
+		}
+		switch redir.Op {
+		case syntax.RdrIn, syntax.RdrInOut, syntax.Hdoc,
+			syntax.DashHdoc, syntax.WordHdoc, syntax.DplIn:
+			return "0"
+		default:
+			return "1"
+		}
+	}
+	for _, redir := range stmt.Redirs {
+		fd := fdOf(redir)
+		switch redir.Op {
+		case syntax.RdrOut, syntax.ClbOut:
+			if name, ok := redirectFileName(redir); ok {
+				dests[fd] = stdoutDest{file: name}
+				truncated = append(truncated, name)
+			} else {
+				dests[fd] = stdoutDest{}
+			}
+		case syntax.AppOut:
+			if name, ok := redirectFileName(redir); ok {
+				dests[fd] = stdoutDest{file: name, append: true}
+			} else {
+				dests[fd] = stdoutDest{}
+			}
+		case syntax.RdrAll:
+			if name, ok := redirectFileName(redir); ok {
+				dests["1"] = stdoutDest{file: name}
+				dests["2"] = stdoutDest{file: name}
+				truncated = append(truncated, name)
+			} else {
+				dests["1"] = stdoutDest{}
+				dests["2"] = stdoutDest{}
+			}
+		case syntax.AppAll:
+			if name, ok := redirectFileName(redir); ok {
+				dests["1"] = stdoutDest{file: name, append: true}
+				dests["2"] = stdoutDest{file: name, append: true}
+			} else {
+				dests["1"] = stdoutDest{}
+				dests["2"] = stdoutDest{}
+			}
+		case syntax.DplOut:
+			target, ok := redirectFileName(redir)
+			switch {
+			case !ok || target == "-":
+				dests[fd] = stdoutDest{}
+			case isAllDigits(target):
+				// 1>&3 copies wherever descriptor 3
+				// points now; a descriptor the guard
+				// has no destination for is inherited
+				// and unreadable.
+				dests[fd] = dests[target]
+			case redir.N == nil:
+				// >&file sends both descriptors to
+				// the file, like &>file.
+				dests["1"] = stdoutDest{file: target}
+				dests["2"] = stdoutDest{file: target}
+				truncated = append(truncated, target)
+			default:
+				dests[fd] = stdoutDest{}
+			}
+		case syntax.RdrIn, syntax.RdrInOut, syntax.Hdoc,
+			syntax.DashHdoc, syntax.WordHdoc, syntax.DplIn:
+			// An input redirect of descriptor 1 replaces
+			// stdout with a read side.
+			if fd == "1" {
+				dests["1"] = stdoutDest{}
+			}
+		}
+	}
+	return dests["1"], truncated
+}
+
+// teeOperands returns the files a tee invocation writes its stdin to
+// and whether it appends. Options are consumed in tee's own grammar;
+// an option tee does not have makes it exit before opening any file,
+// so no operands are reported then. A lone - operand is stdout.
+func teeOperands(rest []callWord) (files []string, appendMode bool) {
+	endOpts := false
+	for _, w := range rest {
+		tok := commandWordText(w)
+		switch {
+		case endOpts:
+			if tok != "-" && tok != "" {
+				files = append(files, tok)
+			}
+		case tok == "--":
+			endOpts = true
+		case tok == "--append":
+			appendMode = true
+		case tok == "--ignore-interrupts" || tok == "--output-error" ||
+			strings.HasPrefix(tok, "--output-error="):
+		case strings.HasPrefix(tok, "--"):
+			return nil, false
+		case len(tok) > 1 && tok[0] == '-':
+			for j := 1; j < len(tok); j++ {
+				switch tok[j] {
+				case 'a':
+					appendMode = true
+				case 'i', 'p':
+				default:
+					return nil, false
+				}
+			}
+		case tok != "-" && tok != "":
+			files = append(files, tok)
+		}
+	}
+	return files, appendMode
+}
+
+// catOperands returns the files a cat invocation reads, with "-" for
+// its stdin. ok is false when an option cat does not have makes it
+// exit without reading anything.
+func catOperands(rest []callWord) (files []string, ok bool) {
+	endOpts := false
+	for _, w := range rest {
+		tok := commandWordText(w)
+		switch {
+		case endOpts:
+			files = append(files, tok)
+		case tok == "--":
+			endOpts = true
+		case strings.HasPrefix(tok, "--"):
+			switch tok {
+			case "--show-all", "--number-nonblank", "--show-ends",
+				"--number", "--squeeze-blank", "--show-tabs",
+				"--show-nonprinting":
+			default:
+				return nil, false
+			}
+		case len(tok) > 1 && tok[0] == '-':
+			for j := 1; j < len(tok); j++ {
+				if strings.IndexByte("AbeEnsTuv", tok[j]) < 0 {
+					return nil, false
+				}
+			}
+		default:
+			files = append(files, tok)
+		}
+	}
+	return files, true
 }
 
 // stdinSource resolves what a statement's stdin carries, applying

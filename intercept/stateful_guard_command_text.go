@@ -553,9 +553,17 @@ func makeCommandPayloads(rest []callWord) (payloads []string, truncated bool, di
 			// whatever the operator does with the value.
 			addShellBodies(name)
 			if shell {
+				// Expansion runs before the value executes
+				// as shell text, so a $(shell ...) inside
+				// a != value is read first. The trailing
+				// space stands for the whitespace after
+				// the trimmed value, so a value ending
+				// in an unclosed $(shell opener still
+				// counts against the extraction budget.
+				addShellBodies(value + " ")
 				payloads = append(payloads, value)
 			} else {
-				addShellBodies(value)
+				addShellBodies(value + " ")
 			}
 		}
 	}
@@ -563,14 +571,47 @@ func makeCommandPayloads(rest []callWord) (payloads []string, truncated bool, di
 		// A comment runs nothing: strip it before looking for
 		// $(shell ...) bodies, != assignments or recipes, so
 		// comment text cannot classify as a command.
+		//
+		// Assignments are read in source order, as make
+		// executes them while reading the fragment: a !=
+		// producer on an earlier line feeds a $(shell ...)
+		// consumer in a later assignment, and the reverse
+		// order does not. Within one assignment, expansion
+		// of the name and value runs before a != value
+		// executes. Recipes run after the fragment is read,
+		// so they stay last, each preceded by the $(shell ...)
+		// expansion of its own text.
 		clean := stripMakeComments(fragment)
-		addShellBodies(clean)
-		for line := range strings.SplitSeq(clean, "\n") {
-			if _, value, shell, ok := makeEvalAssignment(line); ok && shell {
+		for _, chunk := range makeEvalChunks(clean) {
+			if strings.HasPrefix(chunk, "\t") {
+				continue
+			}
+			name, value, shell, ok := makeEvalAssignment(chunk)
+			if !ok {
+				// A rule head expands while make reads
+				// it; its recipe after the semicolon
+				// does not, so only the head is read
+				// here.
+				head := chunk
+				if semi := strings.IndexByte(chunk, ';'); semi >= 0 &&
+					strings.Contains(chunk[:semi], ":") {
+					head = chunk[:semi]
+				}
+				addShellBodies(head + " ")
+				continue
+			}
+			addShellBodies(name)
+			// The trailing space stands for the whitespace
+			// after the trimmed value, as in addAssignment.
+			addShellBodies(value + " ")
+			if shell {
 				payloads = append(payloads, value)
 			}
 		}
-		payloads = append(payloads, makeEvalRecipes(clean)...)
+		for _, recipe := range makeEvalRecipes(clean) {
+			addShellBodies(recipe + " ")
+			payloads = append(payloads, recipe)
+		}
 	}
 	endOpts := false
 	pendingOperand := false
@@ -963,6 +1004,47 @@ func stripMakeComments(fragment string) string {
 		}
 	}
 	return strings.Join(lines, "\n")
+}
+
+// makeEvalChunks splits an --eval fragment into logical lines in source
+// order. A line whose $(...) or ${...} reference is still open, and a
+// line ending in a continuation backslash, continues on the next line,
+// so a multiline $(shell ...) body stays one chunk with its assignment
+// instead of being parsed as independent physical lines.
+func makeEvalChunks(fragment string) []string {
+	var chunks []string
+	var cur strings.Builder
+	depth := 0
+	flush := func() {
+		chunks = append(chunks, cur.String())
+		cur.Reset()
+	}
+	for _, line := range strings.SplitAfter(fragment, "\n") {
+		cur.WriteString(line)
+		for i := 0; i < len(line); i++ {
+			switch {
+			case line[i] == '$' && i+1 < len(line) &&
+				(line[i+1] == '(' || line[i+1] == '{'):
+				depth++
+				i++
+			case depth > 0 && (line[i] == '(' || line[i] == '{'):
+				depth++
+			case depth > 0 && (line[i] == ')' || line[i] == '}'):
+				depth--
+			}
+		}
+		trimmed := strings.TrimRight(line, "\n")
+		continued := strings.HasSuffix(trimmed, `\`) &&
+			!strings.HasSuffix(trimmed, `\\`)
+		if depth <= 0 && !continued {
+			depth = 0
+			flush()
+		}
+	}
+	if cur.Len() > 0 {
+		flush()
+	}
+	return chunks
 }
 
 // makeEvalRecipes returns the recipe texts an --eval fragment defines: the

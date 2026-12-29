@@ -2,6 +2,7 @@ package intercept
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -319,10 +320,65 @@ func TestClassifyHTTPActionCommandTextMutations(t *testing.T) {
 		{name: "absolute_producer_relative_consumer_get_stays_excluded", command: `echo https://target.lab.local/api > /work/urls.txt; wget -i urls.txt`, wantMut: false, wantHosts: noHosts},
 		{name: "relative_producer_absolute_consumer_post", command: `echo 'url=https://target.lab.local/api' > req.cfg; curl -X POST -K /work/req.cfg`, wantMut: true, wantHosts: target},
 		{name: "relative_producer_absolute_consumer_get_stays_excluded", command: `echo https://target.lab.local/api > urls.txt; wget -i /work/urls.txt`, wantMut: false, wantHosts: noHosts},
-		{name: "same_indeterminate_dir_get_credits", command: `echo https://target.lab.local/api > $DIR/urls.txt; wget -i $DIR/urls.txt`, wantMut: false, wantHosts: target},
+		{name: "same_indeterminate_dir_get_stays_excluded", command: `echo https://target.lab.local/api > $DIR/urls.txt; wget -i $DIR/urls.txt`, wantMut: false, wantHosts: noHosts},
 		{name: "gdb_cd_unknown_dir_config_post", command: `echo 'url=https://target.lab.local/api' > sub/req.cfg; gdb --cd=$DIR --args curl -X POST -K req.cfg`, wantMut: true, wantHosts: target},
 		{name: "make_directory_eq_write_outer_consumer_post", command: `make --directory=sub --eval='x: ; echo url=https://target.lab.local/api > req.cfg' x; curl -X POST -K sub/req.cfg`, wantMut: true, wantHosts: target},
 		{name: "variable_config_reassigned_other_after_write_post", command: `CFG='url=https://target.lab.local/api'; echo "$CFG" > req.cfg; CFG='url=https://other.lab.local/api'; curl -X POST -K req.cfg`, wantMut: true, wantHosts: target},
+
+		// CodeRabbit round on this PR: make assignments keep source
+		// order, an unresolved exact match stays possible, each
+		// appended write captures its own variable dependency,
+		// conditional writes are possible contents, a depth-exhausted
+		// converted HTTP client is not a confirmed read, raw
+		// transports consume printed requests, upstream pipeline
+		// contents reach a later stage, tee operands and duplicated
+		// stdout descriptors record their files, and a converted
+		// find or parallel child keeps its resolved hosts.
+		{name: "make_eval_bang_producer_before_shell_consumer_post", command: "make --eval='X!=echo url=https://target.lab.local/api > req.cfg\nY:=$(shell curl -X POST -K req.cfg)\nall:;' all", wantMut: true, wantHosts: target},
+		{name: "make_eval_shell_consumer_before_bang_producer_stays_excluded", command: "make --eval='Y:=$(shell curl -X POST -K req.cfg)\nX!=echo url=https://target.lab.local/api > req.cfg\nall:;' all", wantMut: true, wantHosts: noHosts},
+		{name: "make_eval_multiline_shell_producer_post", command: "make --eval='X:=$(shell echo url=https://target.lab.local/api > req.cfg\n)\nY!=curl -X POST -K req.cfg\nall:;' all", wantMut: true, wantHosts: target},
+		{name: "make_eval_multiline_shell_consumer_post", command: "make --eval='X!=echo url=https://target.lab.local/api > req.cfg\nY:=$(shell curl -X POST -K req.cfg;\necho done)\nall:;' all", wantMut: true, wantHosts: target},
+		{name: "make_eval_bang_shell_expansion_producer_post", command: "make --eval='X!=$(shell echo url=https://target.lab.local/api > req.cfg) curl -X POST -K req.cfg\nall:;' all", wantMut: true, wantHosts: target},
+		{name: "make_eval_recipe_after_assignment_producer_post", command: "make --eval='X!=echo url=https://target.lab.local/api > req.cfg\nall: ; curl -X POST -K req.cfg' all", wantMut: true, wantHosts: target},
+		{name: "indeterminate_dir_reassigned_get_stays_excluded", command: `DIR=a; echo 'url=https://target.lab.local/api' > $DIR/urls.txt; DIR=b; wget -i $DIR/urls.txt`, wantMut: false, wantHosts: noHosts},
+		{name: "same_indeterminate_dir_post_charges", command: `echo 'url=https://target.lab.local/api' > $DIR/req.cfg; curl -X POST -K $DIR/req.cfg`, wantMut: true, wantHosts: target},
+		{name: "variable_config_appended_second_value_post", command: `CFG='url=https://first.lab.local/api'; echo "$CFG" > req.cfg; CFG='url=https://target.lab.local/api'; echo "$CFG" >> req.cfg; CFG=''; curl -X POST -K req.cfg`, wantMut: true, wantHosts: []string{"first.lab.local", "target.lab.local"}},
+		{name: "variable_config_conditional_appended_second_value_post", command: `CFG='url=https://first.lab.local/api'; false && echo "$CFG" > req.cfg; CFG='url=https://target.lab.local/api'; false && echo "$CFG" >> req.cfg; CFG=''; curl -X POST -K req.cfg`, wantMut: true, wantHosts: []string{"first.lab.local", "target.lab.local"}},
+		{name: "conditional_print_get_stays_excluded", command: `false && printf 'url=https://target.lab.local/api\n' > urls.txt; wget -i urls.txt`, wantMut: false, wantHosts: noHosts},
+		{name: "conditional_print_post_charges", command: `false && printf 'url=https://target.lab.local/api\n' > req.cfg; curl -X POST -K req.cfg`, wantMut: true, wantHosts: target},
+		{name: "conditional_print_keeps_certain_get", command: `echo https://target.lab.local/api > urls.txt; false && echo https://other.lab.local/api > urls.txt; wget -i urls.txt`, wantMut: false, wantHosts: target},
+		{name: "conditional_stdin_copy_variable_get_stays_excluded", command: `URL=https://target.lab.local/api; false && cat <<< "$URL" > urls.txt; wget -i urls.txt`, wantMut: false, wantHosts: noHosts},
+		{name: "conditional_nested_stdin_copy_external_get_stays_excluded", command: `URL=https://target.lab.local/api; sh -c 'false && cat > urls.txt' <<< "$URL"; wget -i urls.txt`, wantMut: false, wantHosts: noHosts},
+		{name: "conditional_nested_stdin_copy_external_post_charges", command: `URL=https://target.lab.local/api; sh -c 'false && cat > req.cfg' <<< "$URL"; curl -X POST -K req.cfg`, wantMut: true, wantHosts: target},
+		{name: "nested_ssh_httpie_body_item_mutates", command: `ssh jump1.lab.local ssh jump2.lab.local ssh jump3.lab.local ssh jump4.lab.local https target.lab.local/api name=x`, wantMut: true, wantHosts: target},
+		{name: "nested_ssh_printed_httpie_stays_read", command: `ssh jump1.lab.local ssh jump2.lab.local ssh jump3.lab.local ssh jump4.lab.local echo https target.lab.local/api name=x`, wantMut: false, wantHosts: noHosts},
+		{name: "nested_ssh_no_command_stays_read", command: `ssh jump1.lab.local ssh jump2.lab.local ssh jump3.lab.local ssh jump4.lab.local ssh jump5.lab.local`, wantMut: false, wantHosts: noHosts},
+		{name: "nested_ssh_httpie_offline_stays_read", command: `ssh jump1.lab.local ssh jump2.lab.local ssh jump3.lab.local ssh jump4.lab.local https --offline target.lab.local/api name=x`, wantMut: false, wantHosts: noHosts},
+		{name: "printed_raw_request_nc_post", command: `printf 'POST http://target.lab.local/api HTTP/1.1\r\nHost: target.lab.local\r\nContent-Length: 0\r\n\r\n' | nc 127.0.0.1 8080`, wantMut: true, wantHosts: []string{"target.lab.local", "127.0.0.1"}},
+		{name: "printed_raw_request_socat_post", command: `printf 'POST http://target.lab.local/api HTTP/1.1\r\nHost: target.lab.local\r\nContent-Length: 0\r\n\r\n' | socat - TCP:127.0.0.1:8080`, wantMut: true, wantHosts: []string{"target.lab.local", "127.0.0.1"}},
+		{name: "printed_raw_request_openssl_post", command: `printf 'POST http://target.lab.local/api HTTP/1.1\r\nHost: target.lab.local\r\nContent-Length: 0\r\n\r\n' | openssl s_client -connect 127.0.0.1:443`, wantMut: true, wantHosts: []string{"target.lab.local", "127.0.0.1"}},
+		{name: "printed_raw_request_standalone_host_stays_excluded", command: `printf 'POST http://target.lab.local/api HTTP/1.1\r\nHost: target.lab.local\r\n\r\n'`, wantMut: true, wantHosts: noHosts},
+		{name: "pipeline_print_cat_config_post", command: `printf 'url=https://target.lab.local/api\n' | cat > req.cfg; curl -X POST -K req.cfg`, wantMut: true, wantHosts: target},
+		{name: "pipeline_print_cat_urls_get", command: `printf 'https://target.lab.local/api\n' | cat > urls.txt; wget -i urls.txt`, wantMut: false, wantHosts: target},
+		{name: "pipeline_print_cat_cat_config_post", command: `printf 'url=https://target.lab.local/api\n' | cat | cat > req.cfg; curl -X POST -K req.cfg`, wantMut: true, wantHosts: target},
+		{name: "pipeline_cat_file_cat_config_post", command: `printf 'url=https://target.lab.local/api\n' > input.cfg; cat input.cfg | cat > req.cfg; curl -X POST -K req.cfg`, wantMut: true, wantHosts: target},
+		{name: "pipeline_print_redirected_file_downstream_stays_excluded", command: `printf 'url=https://target.lab.local/api\n' > input.cfg | cat > req.cfg; curl -X POST -K req.cfg`, wantMut: true, wantHosts: noHosts},
+		{name: "tee_operand_config_post", command: `printf 'url=https://target.lab.local/api\n' | tee req.cfg /dev/null; curl -X POST -K req.cfg`, wantMut: true, wantHosts: target},
+		{name: "tee_stdin_file_operand_config_post", command: `printf 'url=https://target.lab.local/api\n' > input.cfg; tee req.cfg < input.cfg; curl -X POST -K req.cfg`, wantMut: true, wantHosts: target},
+		{name: "tee_append_operand_config_post", command: `echo 'url=https://first.lab.local/api' > req.cfg; printf 'url=https://target.lab.local/api\n' | tee -a req.cfg > /dev/null; curl -X POST -K req.cfg`, wantMut: true, wantHosts: []string{"first.lab.local", "target.lab.local"}},
+		{name: "tee_operand_urls_get", command: `printf 'https://target.lab.local/api\n' | tee urls.txt > /dev/null; wget -i urls.txt`, wantMut: false, wantHosts: target},
+		{name: "tee_downstream_cat_config_post", command: `printf 'url=https://target.lab.local/api\n' | tee input.cfg | cat > req.cfg; curl -X POST -K req.cfg`, wantMut: true, wantHosts: target},
+		{name: "stdout_dup_fd3_config_post", command: `echo 'url=https://target.lab.local/api' 3>req.cfg 1>&3; curl -X POST -K req.cfg`, wantMut: true, wantHosts: target},
+		{name: "stdout_dup_fd3_append_config_post", command: `echo 'url=https://first.lab.local/api' > req.cfg; echo 'url=https://target.lab.local/api' 3>>req.cfg 1>&3; curl -X POST -K req.cfg`, wantMut: true, wantHosts: []string{"first.lab.local", "target.lab.local"}},
+		{name: "stdout_dup_then_redirect_other_stays_excluded", command: `echo 'url=https://target.lab.local/api' 3>req.cfg 1>&3 >other.cfg; curl -X POST -K req.cfg`, wantMut: true, wantHosts: noHosts},
+		{name: "stdout_dup_then_redirect_other_post", command: `echo 'url=https://target.lab.local/api' 3>req.cfg 1>&3 >other.cfg; curl -X POST -K other.cfg`, wantMut: true, wantHosts: target},
+		{name: "cat_stdout_dup_fd3_config_post", command: `printf 'url=https://target.lab.local/api\n' > input.cfg; cat < input.cfg 3>req.cfg 1>&3; curl -X POST -K req.cfg`, wantMut: true, wantHosts: target},
+		{name: "find_exec_gdb_config_post", command: `echo 'url=https://target.lab.local/api' > req.cfg; find . -exec gdb --args curl -X POST -K req.cfg \;`, wantMut: true, wantHosts: target},
+		{name: "parallel_gdb_config_post", command: `echo 'url=https://target.lab.local/api' > req.cfg; parallel gdb --args curl -X POST -K req.cfg ::: x`, wantMut: true, wantHosts: target},
+		{name: "find_exec_make_config_post", command: `echo 'url=https://target.lab.local/api' > req.cfg; find . -exec make --eval='x: ; curl -X POST -K req.cfg' x \;`, wantMut: true, wantHosts: target},
+		{name: "pipeline_prefix_assignment_print_cat_config_post", command: `CFG='url=https://target.lab.local/api' printf '%s' "$CFG" | cat > req.cfg; curl -X POST -K req.cfg`, wantMut: true, wantHosts: target},
+		{name: "pipeline_print_variable_cat_config_post", command: `CFG='url=https://target.lab.local/api'; printf '%s' "$CFG" | cat > req.cfg; CFG=''; curl -X POST -K req.cfg`, wantMut: true, wantHosts: target},
+		{name: "make_command_line_bang_shell_expansion_producer_post", command: `make 'X!=$(shell echo url=https://target.lab.local/api > req.cfg) curl -X POST -K req.cfg' all`, wantMut: true, wantHosts: target},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -415,5 +471,27 @@ func TestClassifyShellCommandLongPipelineStaysFast(t *testing.T) {
 	hosts, mutating, _, ok, _, _, _ = classifyShellCommand(cmd, 0)
 	if !ok || !mutating || len(hosts) != 1 || hosts[0] != "target.lab.local" {
 		t.Fatalf("classifyShellCommand(long pipeline to curl) = hosts %v, mutating %v, ok %v; want [target.lab.local], mutating, ok", hosts, mutating, ok)
+	}
+}
+
+// TestClassifyShellCommandRepeatedAssignmentRefsStaysFast pins assignment
+// dependency resolution to memoized work: each assignment below references
+// the previous one twice, so resolving every reference from scratch doubles
+// the work per assignment and a 407 byte command took seconds. The bound is
+// far above the memoized scan and far below the exponential one.
+func TestClassifyShellCommandRepeatedAssignmentRefsStaysFast(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("V0=x\n")
+	for i := 1; i <= 16; i++ {
+		fmt.Fprintf(&b, "V%d=${V%d:+x}${V%d:+x}\n", i, i-1, i-1)
+	}
+	b.WriteString("echo \"$V16\" > req.cfg\ncurl -X POST -K req.cfg\n")
+	start := time.Now()
+	_, mutating, _, ok, _, _, _ := classifyShellCommand(b.String(), 0)
+	if !ok || !mutating {
+		t.Fatalf("classifyShellCommand(repeated refs) = mutating %v, ok %v; want mutating, ok", mutating, ok)
+	}
+	if elapsed := time.Since(start); elapsed > 250*time.Millisecond {
+		t.Fatalf("classifyShellCommand(repeated refs) took %v, want under 250ms", elapsed)
 	}
 }
