@@ -377,7 +377,7 @@ else
   }
   # The result goes to REPLY: $(...) would drop trailing newlines.
   env_value() {
-    local key="$1" line v="" re bare quoted open="" q
+    local key="$1" line v="" re bare quoted open="" q first=1 rest dd='$$' d='$'
     REPLY=""
     if [[ -n "${!key+x}" ]]; then REPLY="${!key}"; return 0; fi
     [[ -f .env ]] || return 0
@@ -387,6 +387,8 @@ else
     quoted="^[[:space:]]*(export[[:space:]]+)?[^#=:[:space:]]+[[:space:]]*[=:][[:space:]]*([\"'])(.*)$"
     while IFS= read -r line || [[ -n "$line" ]]; do
       line="${line%$'\r'}"
+      # Compose skips a UTF-8 byte order mark at the start of the file.
+      if [[ -n "$first" ]]; then line="${line#$'\xef\xbb\xbf'}"; first=""; fi
       # Lines inside a multiline quoted value are data, not assignments.
       if [[ -n "$open" ]]; then
         if closes_quote "$line" "$open"; then open=""; fi
@@ -411,8 +413,10 @@ else
         v="${v%"${v##*[![:space:]]}"}"
         [[ "$v" != [\'\"]* ]] || return 1
       fi
-      # Interpolation and escapes are not expanded here.
-      [[ "$v" != *[\$\\]* ]] || return 1
+      # $$ is a literal $. Interpolation and backslash escapes are refused.
+      rest="${v//"$dd"/}"
+      [[ "$rest" != *[\$\\]* ]] || return 1
+      v="${v//"$dd"/$d}"
     fi
     REPLY="$v"
   }
