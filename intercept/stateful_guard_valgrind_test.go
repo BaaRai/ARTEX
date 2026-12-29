@@ -60,6 +60,12 @@ func TestClassifyHTTPActionValgrindFakerootRun0Capsh(t *testing.T) {
 		{"capsh plus flag post", `capsh -- +x -c 'curl -X POST https://api.example.test/x'`, true},
 		{"capsh plus shell option value post", `capsh -- +o pipefail -c 'curl -X POST https://api.example.test/x'`, true},
 		{"run0 description then via shell post", `run0 --description job --via-shell 'curl -X POST https://api.example.test/x'`, true},
+		{"capsh option after command flag post", `capsh -- -c +x 'curl -X POST https://api.example.test/x'`, true},
+		{"capsh shell option after command flag post", `capsh -- -c -o pipefail 'curl -X POST https://api.example.test/x'`, true},
+		{"capsh separator after command flag post", `capsh -- -c -- 'curl -X POST https://api.example.test/x'`, true},
+		{"capsh trace after command flag post", `capsh -- -c -x 'curl -X POST https://api.example.test/x'`, true},
+		{"capsh bare dash after command flag post", `capsh -- -c - 'curl -X POST https://api.example.test/x'`, true},
+		{"capsh option after command flag behind a wrapper", `sudo capsh -- -c +x 'curl -X POST https://api.example.test/x'`, true},
 		{"valgrind read-only command", `valgrind curl https://api.example.test/x`, false},
 		{"valgrind tool read-only command", `valgrind --tool=memcheck curl https://api.example.test/x`, false},
 		{"valgrind help", `valgrind --help`, false},
@@ -86,6 +92,9 @@ func TestClassifyHTTPActionValgrindFakerootRun0Capsh(t *testing.T) {
 		{"run0 description value is not via shell", `run0 --description --via-shell echo 'a; curl -X POST https://api.example.test/x'`, false},
 		{"run0 user value is not via shell", `run0 -u --via-shell echo 'a; curl -X POST https://api.example.test/x'`, false},
 		{"capsh shell option consumes command flag", `capsh -- -o -c 'curl -X POST https://api.example.test/x'`, false},
+		{"capsh option after command flag printed payload", `capsh -- -c +x 'echo curl -X POST https://api.example.test/x'`, false},
+		{"capsh separator without command flag is a script", `capsh -- -- 'curl -X POST https://api.example.test/x'`, false},
+		{"capsh long option after command flag runs nothing", `capsh -- -c --login 'echo curl -X POST https://api.example.test/x'`, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -100,15 +109,24 @@ func TestClassifyHTTPActionValgrindFakerootRun0Capsh(t *testing.T) {
 	}
 }
 
-// A capsh shell payload built at run time cannot be read, so the
+// A shell payload built at run time cannot be read, so the
 // classification is incomplete and fails closed as possibly mutating
 // instead of falling through to read-only. No host is known, so these
-// cases assert the mutating verdict only.
+// cases assert the mutating verdict only. The run0 and watch readings
+// join their words into a shell command line the same way, so a
+// runtime word there must keep the same incomplete signal instead of
+// looking like a fully inspected command.
 func TestClassifyHTTPActionCapshRuntimePayload(t *testing.T) {
 	for _, command := range []string{
 		`capsh -- -c "$CMD"`,
 		`capsh -- -lc "$CMD"`,
 		`capsh -- -c "curl -X POST https://api.example.test/$P"`,
+		`run0 --via-shell "$CMD"`,
+		`run0 -i "$CMD"`,
+		`run0 --via-shell "curl -X POST https://api.example.test/$P"`,
+		`run0 -i "curl -X POST https://api.example.test/$P"`,
+		`watch "$CMD"`,
+		`watch "curl -X POST https://api.example.test/$P"`,
 	} {
 		if _, mutating := ClassifyHTTPAction("Bash", json.RawMessage(`{}`), command, ""); !mutating {
 			t.Errorf("mutating = false, want true for %q", command)

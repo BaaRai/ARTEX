@@ -3386,7 +3386,14 @@ func runnerCommandReadings(prog string, rest []callWord) (next [][]callWord, tru
 			if len(candidate) == 0 || !run0UsesViaShell(rest[:len(rest)-len(candidate)]) {
 				continue
 			}
-			payload, _ := evalPayload(candidate)
+			payload, opaque := evalPayload(candidate)
+			// A runtime word in the joined command line
+			// means part of it cannot be read: keep the
+			// literal part for host collection, but report
+			// the reading as left out (truncated), as the
+			// capsh branch does, so it is not treated as
+			// fully inspected.
+			more = more || opaque
 			next = append(next, shellCommandWords(payload))
 		}
 		if len(next) > 0 {
@@ -3402,7 +3409,11 @@ func runnerCommandReadings(prog string, rest []callWord) (next [][]callWord, tru
 				next = append(next, candidate)
 				continue
 			}
-			payload, _ := evalPayload(candidate)
+			payload, opaque := evalPayload(candidate)
+			// Same incomplete signal as run0 above: a
+			// runtime word in the joined command line is
+			// not a fully inspected command.
+			more = more || opaque
 			next = append(next, shellCommandWords(payload))
 		}
 		if len(next) > 0 {
@@ -3650,17 +3661,22 @@ func sgCommandPayload(args []callWord) (string, bool) {
 
 // capshCommandPayload finds the shell command line of a capsh
 // invocation: capsh [options] -- [shell arguments]. The words after
-// the separator are the shell's own arguments, so the payload is the
-// word after the complete option bundle that carries -c, alone or in
-// a bundle such as -lc or -cx, with the words after it as the shell's
-// positional arguments. Shell options before the -c are skipped with
-// their values: --rcfile and --init-file, and the -o and -O option
-// names in either sign, attached to the bundle or as the next word,
-// so -o pipefail, +x and -co pipefail all reach the command word. A
-// first non-option word is a script file the shell reads, not a
-// command line, and without the separator capsh runs no command at
-// all. blocked reports a -c whose payload is built at run time or
-// missing.
+// the separator are the shell's own arguments. Option parsing does
+// not stop at the bundle that carries -c: the shell keeps reading
+// options after it, so the payload is the first non-option word once
+// -c has been seen, with the words after it as the shell's
+// positional arguments. That covers -lc and -cx, options before the
+// -c (-o pipefail, +x), options after it (-c +x, -c -o pipefail),
+// and a separator after it (-c -- payload). The same separator
+// without a preceding -c ends option parsing instead: the next word
+// is a script file, not a command line. The -o and -O option names
+// are skipped in either sign, attached to the bundle or as the next
+// word, which is also how -co pipefail puts the payload after the
+// option name. Long options (--login, --rcfile FILE) are only read
+// before -c; the shell rejects them after it. A first non-option
+// word without -c is a script file, and without the separator capsh
+// runs no command at all. blocked reports a -c whose payload is
+// built at run time or missing.
 func capshCommandPayload(args []callWord) (payload string, shellArgs []callWord, found, blocked bool) {
 	i := 0
 	seenSep := false
@@ -3680,6 +3696,7 @@ func capshCommandPayload(args []callWord) (payload string, shellArgs []callWord,
 	if !seenSep {
 		return "", nil, false, false
 	}
+	command := false
 	for i < len(args) {
 		if !args[i].Literal {
 			return "", nil, false, true
@@ -3687,26 +3704,50 @@ func capshCommandPayload(args []callWord) (payload string, shellArgs []callWord,
 		tok := args[i].Value
 		switch {
 		case tok == "--":
-			// The shell's own separator: the next word is
-			// a script file, not a command line.
+			if !command {
+				// The shell's own separator before any
+				// -c: the next word is a script file,
+				// not a command line.
+				return "", nil, false, false
+			}
+			// After -c the separator only ends option
+			// parsing: the next word is the payload.
+			i++
+			if i < len(args) && args[i].Literal {
+				payload, consumed := joinQuotedPayloadFragments(args[i].Value, args, i)
+				return payload, args[consumed+1:], true, false
+			}
+			return "", nil, false, true
+		case tok == "-" && !command:
+			// A bare dash before -c is the shell reading
+			// its script from stdin: option parsing has
+			// ended and no command line follows.
 			return "", nil, false, false
+		case tok == "-" || tok == "+":
+			// A bare sign is skipped by the shell, before
+			// -c and after it alike.
+			i++
 		case tok == "--rcfile" || tok == "--init-file":
+			if command {
+				return "", nil, false, false
+			}
 			i += 2
 		case strings.HasPrefix(tok, "--"):
 			// A long shell option with no separate value:
 			// --login, --noprofile, --norc, --posix, and the
-			// --rcfile=FILE form.
+			// --rcfile=FILE form. Only before -c.
+			if command {
+				return "", nil, false, false
+			}
 			i++
 		case len(tok) >= 2 && (tok[0] == '-' || tok[0] == '+'):
-			// A short-option bundle in either sign. The
-			// command word follows the whole bundle, so
-			// -cx and -cl both take it from the next word.
-			// An o or O takes an option name as its value:
-			// the rest of the bundle when attached, the
-			// next word when it ends the bundle, which is
-			// also how -co pipefail puts the command word
-			// after the option name.
-			command := false
+			// A short-option bundle in either sign. Seeing
+			// c sets command mode, but parsing continues:
+			// later bundles are still options, not the
+			// payload. An o or O takes an option name as
+			// its value: the rest of the bundle when
+			// attached, the next word when it ends the
+			// bundle.
 			next := i + 1
 			for j := 1; j < len(tok); j++ {
 				switch tok[j] {
@@ -3719,19 +3760,18 @@ func capshCommandPayload(args []callWord) (payload string, shellArgs []callWord,
 					j = len(tok)
 				}
 			}
-			if command {
-				if next < len(args) && args[next].Literal {
-					payload, consumed := joinQuotedPayloadFragments(args[next].Value, args, next)
-					return payload, args[consumed+1:], true, false
-				}
-				return "", nil, false, true
-			}
 			i = next
 		default:
-			return "", nil, false, false
+			if !command {
+				return "", nil, false, false
+			}
+			payload, consumed := joinQuotedPayloadFragments(tok, args, i)
+			return payload, args[consumed+1:], true, false
 		}
 	}
-	return "", nil, false, false
+	// Options ran out: with -c seen the payload is missing, which
+	// fails closed like a runtime-built one.
+	return "", nil, false, command
 }
 
 // renderReadingText renders one reading as a command line for the flag
