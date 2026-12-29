@@ -2328,10 +2328,7 @@ func overrideEntryTerminator(rest string, consumed int) bool {
 				j++
 			}
 		case j+1 < len(rest) && rest[j] == '/' && rest[j+1] == '*':
-			limit := consumed + maxOverrideValueScan
-			if limit > len(rest) {
-				limit = len(rest)
-			}
+			limit := min(consumed+maxOverrideValueScan, len(rest))
 			if j+2 > limit {
 				return false
 			}
@@ -2615,10 +2612,7 @@ func bracketGlobLen(s string) (n int, overflow bool) {
 // overrideEntryContext establishes a mapping or brace-expansion
 // entry.
 func dictOverrideValueToken(rest string) (value string, unknown, literal bool, consumed int) {
-	limit := len(rest)
-	if limit > maxOverrideValueScan {
-		limit = maxOverrideValueScan
-	}
+	limit := min(len(rest), maxOverrideValueScan)
 	var buf strings.Builder
 	i := 0
 	segments := 0

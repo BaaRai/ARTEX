@@ -1450,10 +1450,6 @@ func (b *KubernetesBackend) cleanupTask(ctx context.Context, hash string, pendin
 	return found, nil
 }
 
-func (b *KubernetesBackend) ensureTask(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, denyRules []DenyRule) (*kubeTask, error) {
-	return b.ensureTaskCapture(ctx, taskID, scopeDomains, scopeCIDRs, denyRules, nil, WorkerMemoryProfileStandard)
-}
-
 func (b *KubernetesBackend) ensureTaskCapture(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, capture *captureRequest, profile WorkerMemoryProfile) (*kubeTask, error) {
 	unlock, stopped := b.lockTask(taskID)
 	defer unlock()

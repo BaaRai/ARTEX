@@ -291,10 +291,7 @@ type findingOutcomePlan struct {
 func negativeLessonAction(label, reason string) string {
 	prefix := "Do not re-report without new mechanics: "
 	suffix := " (prior " + reason + ")"
-	room := lessonActionMax - utf8.RuneCountInString(prefix) - utf8.RuneCountInString(suffix)
-	if room < 0 {
-		room = 0
-	}
+	room := max(lessonActionMax-utf8.RuneCountInString(prefix)-utf8.RuneCountInString(suffix), 0)
 	return lessonText(prefix+lessonText(label, room)+suffix, lessonActionMax)
 }
 

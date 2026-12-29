@@ -17,6 +17,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
@@ -1176,7 +1177,7 @@ func (h steerHooks) Stop(ctx context.Context, messages []llm.Message) (bool, []s
 	// the model did not think and forget to act. A rerun resends the same
 	// conversation and is refused again, so let the run end and be reported as a
 	// refusal (terminalText) instead.
-	if stop := agent.LastStopReason(ctx); agent.IsRefusalStop(stop) {
+	if stop := agent.LastStopReason(ctx); llmpolicy.IsRefusalStop(stop) {
 		log.Printf("[work %s] provider refused the turn (stop_reason=%s), not injecting an idle-turn rerun", h.label, stop)
 		return prevent, blocking, msg
 	}

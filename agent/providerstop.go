@@ -4,18 +4,8 @@ import (
 	"context"
 	"sync"
 
-	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/artex/llmrec"
 )
-
-// IsRefusalStop reports whether a provider stop reason means the provider's
-// safety system declined the request rather than the model ending its turn.
-// Anthropic returns stop_reason "refusal" with an empty or partial message;
-// OpenAI-compatible endpoints return finish_reason "content_filter", which Norma
-// passes through unmapped.
-func IsRefusalStop(stopReason string) bool {
-	return llmpolicy.IsRefusalStop(stopReason)
-}
 
 // stopTracker keeps the stop reason of the latest model call of one run. The
 // harness does not expose it: a refused turn has no text and no tool calls, so it

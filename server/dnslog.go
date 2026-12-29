@@ -17,9 +17,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/internal/managementnet"
-	actool "github.com/Autumn-27/norma/tool"
 	"io"
 	"net"
 	"net/http"
@@ -31,6 +28,10 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/internal/managementnet"
+	actool "github.com/Autumn-27/norma/tool"
 )
 
 type dnslogConfigValue struct {
@@ -87,7 +88,7 @@ type dnslogAttribution struct {
 	Param        string    `json:"param,omitempty"`
 	PayloadClass string    `json:"payload_class,omitempty"`
 	Note         string    `json:"note,omitempty"`
-	CreatedAt    time.Time `json:"created_at,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
 }
 
 func truncateDNSLogUTF8(s string, maxBytes int) string {

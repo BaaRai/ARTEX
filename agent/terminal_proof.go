@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/compaction"
 	"github.com/Autumn-27/norma/harness"
@@ -101,7 +102,7 @@ func (p *terminalProof) describe(r db.Activity, tsx *ToolSet) db.Activity {
 }
 
 func (p *terminalProof) observe(stop string) {
-	if stop == "max_tokens" || IsRefusalStop(stop) {
+	if stop == "max_tokens" || llmpolicy.IsRefusalStop(stop) {
 		p.cutShort.Store(true)
 	}
 }
