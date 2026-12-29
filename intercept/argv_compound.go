@@ -587,7 +587,7 @@ func callMatchesArgv(w *argvWalk, argv []callWord, depth int) bool {
 	if argv[0].Value == "" {
 		return false
 	}
-	prog := path.Base(argv[0].Value)
+	prog := canonicalWrapperProg(path.Base(argv[0].Value))
 	rest := argv[1:]
 
 	switch {
@@ -2792,6 +2792,16 @@ var wrapperSpecs = map[string]wrapperSpec{
 	"pgrphack": {
 		noOptions: true,
 	},
+	// The dynamic loader runs the program named after its options,
+	// under any of its names (ld.so, ld-linux-x86-64.so.2,
+	// ld-musl-x86_64.so.1); canonicalWrapperProg folds those names
+	// to this entry. The list and verify modes inspect a program
+	// without running it.
+	"ld.so": {
+		longNoArg: strSet("inhibit-cache"),
+		longArg:   strSet("library-path", "preload", "argv0", "inhibit-rpath", "audit"),
+		stopLong:  strSet("list", "verify", "list-diagnostics", "list-tunables"),
+	},
 }
 
 // runconContextOption resolves a runcon long-option name to the
@@ -2817,6 +2827,18 @@ func runconContextOption(base string) (string, bool) {
 		}
 	}
 	return match, match != ""
+}
+
+// canonicalWrapperProg folds the dynamic loader's many names to the
+// one wrapperSpecs entry, using the same normalisation as the
+// always-allow denylist, and returns every other program name
+// unchanged.
+func canonicalWrapperProg(prog string) string {
+	switch argvProgramName(prog) {
+	case "ld.so", "ld-linux", "ld-musl":
+		return "ld.so"
+	}
+	return prog
 }
 
 // stripOneWrapperCandidates returns the possible wrapped-command slices after

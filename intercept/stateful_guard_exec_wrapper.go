@@ -753,7 +753,7 @@ func firstWordRunsHTTP(text string) bool {
 	if decoded == "" {
 		return false
 	}
-	prog := strings.ToLower(wrapperProgramBase(decoded))
+	prog := canonicalWrapperProg(strings.ToLower(wrapperProgramBase(decoded)))
 	if httpClientProgs[prog] || isShellWrapper(prog) || isScriptInterpreter(prog) {
 		return true
 	}

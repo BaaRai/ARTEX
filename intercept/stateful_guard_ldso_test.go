@@ -1,0 +1,58 @@
+package intercept
+
+import (
+	"encoding/json"
+	"slices"
+	"testing"
+)
+
+// The dynamic loader runs the program named after its options, under
+// whichever of its names the path carries: ld.so, ld-linux-x86-64.so.2,
+// ld-musl-x86_64.so.1 and the rest. The always-allow denylist already
+// normalises those names, but the mutation classification never
+// stepped past the loader, so a mutating request behind one was
+// classified read-only: it needed no baseline, took no mutation
+// lease, and its completion could be recorded as the read-only
+// baseline for the host.
+func TestClassifyHTTPActionDynamicLoader(t *testing.T) {
+	cases := []struct {
+		name    string
+		command string
+		want    bool
+	}{
+		{"ld.so post", `ld.so curl -X POST https://api.example.test/x`, true},
+		{"ld-linux path post", `/lib64/ld-linux-x86-64.so.2 curl -X POST https://api.example.test/x`, true},
+		{"ld-musl path post", `/lib/ld-musl-x86_64.so.1 curl -d a=1 https://api.example.test/x`, true},
+		{"ld.so versioned post", `/lib/ld-2.39.so curl -X DELETE https://api.example.test/x`, true},
+		{"library path option post", `ld.so --library-path /tmp/libs curl -X PUT https://api.example.test/x`, true},
+		{"library path attached post", `ld.so --library-path=/tmp/libs curl -X PATCH https://api.example.test/x`, true},
+		{"preload option post", `ld.so --preload /tmp/hook.so curl -X POST https://api.example.test/x`, true},
+		{"argv0 option post", `ld.so --argv0 curl curl -X POST https://api.example.test/x`, true},
+		{"inhibit cache post", `ld.so --inhibit-cache curl -X POST https://api.example.test/x`, true},
+		{"audit option post", `ld.so --audit /tmp/audit.so curl -d a=1 https://api.example.test/x`, true},
+		{"loader shell payload post", `ld.so sh -c 'curl -X POST https://api.example.test/x'`, true},
+		{"loader behind a wrapper", `sudo /lib64/ld-linux-x86-64.so.2 curl -X POST https://api.example.test/x`, true},
+		{"loader inside a shell payload", `sh -c '/lib64/ld-linux-x86-64.so.2 curl -X POST https://api.example.test/x'`, true},
+		{"loader as a find child", `find . -exec /lib64/ld-linux-x86-64.so.2 curl -X POST https://api.example.test/x \;`, true},
+		{"loader as a parallel child", `parallel /lib64/ld-linux-x86-64.so.2 curl -X POST https://api.example.test/x ::: a`, true},
+		{"ld.so read-only command", `ld.so curl https://api.example.test/x`, false},
+		{"ld-linux read-only command", `/lib64/ld-linux-x86-64.so.2 curl https://api.example.test/x`, false},
+		{"ld.so list runs no program", `ld.so --list curl -X POST https://api.example.test/x`, false},
+		{"ld.so verify runs no program", `ld.so --verify curl -X POST https://api.example.test/x`, false},
+		{"ld.so help", `ld.so --help`, false},
+		{"loader printed payload", `ld.so echo curl -X POST https://api.example.test/x`, false},
+		{"loader mentioned as text", `echo 'ld.so curl -X POST https://api.example.test/x'`, false},
+		{"loader without a program", `ld.so --library-path /tmp/libs`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			hosts, mutating := ClassifyHTTPAction("Bash", json.RawMessage(`{}`), tc.command, "")
+			if mutating != tc.want {
+				t.Fatalf("mutating = %v, want %v for %q", mutating, tc.want, tc.command)
+			}
+			if tc.want && !slices.Contains(hosts, "api.example.test") {
+				t.Fatalf("hosts = %v, want api.example.test for %q", hosts, tc.command)
+			}
+		})
+	}
+}

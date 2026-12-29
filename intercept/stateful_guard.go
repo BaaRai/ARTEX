@@ -2972,7 +2972,7 @@ func unwrapWrapperWords(queued queuedReading) (cmd wrappedCommand, others []queu
 			}
 			return wrappedCommand{prog: base, rest: words[1:]}, others, truncated
 		}
-		prog := path.Base(words[0].Value)
+		prog := canonicalWrapperProg(path.Base(words[0].Value))
 		rest := words[1:]
 		if next, more, ok := runnerCommandReadings(prog, rest); ok {
 			// The runner takes its command as text, or watch joins its
