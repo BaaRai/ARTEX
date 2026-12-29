@@ -366,3 +366,65 @@ func TestFindingFilterFromQueryMapsParentFindingID(t *testing.T) {
 		t.Fatalf("parent_finding_id=all should normalize to empty: got %q", f.ParentFindingID)
 	}
 }
+
+func TestTaskFindingsIncludeParentFindingID(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	defer m.Close()
+
+	task, err := m.CreateTask("parent finding task view", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	taskID, _ := strconv.ParseInt(task.ID, 10, 64)
+	defer m.pg.DeleteTask(taskID)
+
+	parentNodeID, err := task.Store.AddNode(db.KindFinding, map[string]any{"summary": "parent"}, 5, "confirmed", "worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	childNodeID, err := task.Store.AddNode(db.KindFinding, map[string]any{"summary": "child"}, 5, "confirmed", "worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parentID, err := m.pg.AddFinding(taskID, parentNodeID, "test", "parent", db.SeverityHigh, "parent", "", "worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	childID, err := m.pg.AddFindingWithParent(taskID, childNodeID, parentID, "test", "child", db.SeverityHigh, "child", "", "worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s := &Server{m: m}
+	req := httptest.NewRequest(http.MethodGet, "/api/exploration/findings?task="+task.ID, nil)
+	rec := httptest.NewRecorder()
+	s.findings(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var got []FindingDTO
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("unmarshal: %v body=%s", err, rec.Body.String())
+	}
+	byID := map[string]FindingDTO{}
+	for _, f := range got {
+		byID[f.FindingID] = f
+	}
+	parent, ok := byID[strconv.FormatInt(parentID, 10)]
+	if !ok {
+		t.Fatalf("parent finding %d missing from task findings: %+v", parentID, got)
+	}
+	if parent.ParentFindingID != "" {
+		t.Fatalf("root parent_finding_id = %q, want empty", parent.ParentFindingID)
+	}
+	child, ok := byID[strconv.FormatInt(childID, 10)]
+	if !ok {
+		t.Fatalf("child finding %d missing from task findings: %+v", childID, got)
+	}
+	if child.ParentFindingID != strconv.FormatInt(parentID, 10) {
+		t.Fatalf("child parent_finding_id = %q, want %d", child.ParentFindingID, parentID)
+	}
+}
