@@ -38,6 +38,8 @@ var noTargetTools = strSet(
 	// taxonomy lookup: the input is an id or a keyword, never a connection
 	"knowledge_lookup",
 	"cve_lookup",
+	// reads a saved or recorded API description: target_url says what it is about, nothing is sent
+	"ingest_openapi_surface",
 	// cross-task orchestration, findings and retests (server)
 	"list_tasks", "list_llm_profiles", "spawn_task", "pause_task", "get_task_graph",
 	"list_task_findings", "add_task_hint", "get_task_worker_trace",

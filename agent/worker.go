@@ -825,6 +825,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// phase, Bash is hidden via Settlement.DisabledTools (no local gating needed).
 	base := append(tsx.DropUnconfiguredGhidraTools(tsx.DropCoverageTools(tsx.WorkerTools())), w.extraTools...)
 	base = withWireTools(ctx, tsx, base)
+	base = withProtocolVerifiers(ctx, tsx, base)
 	// Keep Glob and MultiEdit excluded. Grep uses the same root as Read.
 	base = append(base, workerDefaultTools(w.workDir)...)
 	base = dropUnavailablePyExec(ctx, base)
