@@ -349,7 +349,12 @@ func planAuthMatrix(ctx context.Context, out *authMatrixOutput, owner *authMatri
 			continue
 		}
 		row.OwnerPrincipal = authMatrixPrincipalOf(row.owner.credentials)
-		requests += len(identities)
+		for _, as := range identities {
+			if as.fromSession && len(as.forURL(row.source.URL).credentials) == 0 {
+				continue
+			}
+			requests++
+		}
 		if mutates {
 			mutations++
 		} else {
@@ -428,6 +433,11 @@ func (s *authMatrixSender) row(row *authMatrixRow, identities []authMatrixIdenti
 	for i, as := range identities {
 		as = as.forURL(row.source.URL)
 		cell := authMatrixCell{Identity: as.label, Class: "inconclusive"}
+		if as.fromSession && len(as.credentials) == 0 {
+			cell.Reasons = []string{"no_session_credentials_for_url"}
+			row.Results = append(row.Results, cell)
+			continue
+		}
 		if traffic.SameAccessAccount(as.credentials, row.owner.credentials) {
 			cell.Reasons = []string{"same_account_as_owner"}
 			row.Results = append(row.Results, cell)
@@ -457,6 +467,9 @@ func (s *authMatrixSender) row(row *authMatrixRow, identities []authMatrixIdenti
 		}
 		cell.SamePercent, cell.ChangedFields = d.SamePercent, d.ChangedFields
 		cell.Location = traffic.AccessRedirect(row.source.URL, got)
+		if row.usesSession || as.fromSession {
+			redactAuthMatrixCell(s.ctx, &cell)
+		}
 		row.Results = append(row.Results, cell)
 		if s.stopped != "" || row.Mutation && authMatrixMayHaveApplied(d, got) {
 			return

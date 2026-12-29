@@ -446,3 +446,461 @@ func TestAuthMatrixSessionValidationErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestRecordBlindWireExchangeFailClosedEncodedBody(t *testing.T) {
+	t.Parallel()
+	m := newMatrixRun(t)
+	const secret = "vault-gzip-overflow-secret-999"
+	if _, err := m.tr.Sessions().Upsert(traffic.SessionUpsert{
+		Label: "alice",
+		Jar:   "normal",
+		Sites: []string{"127.0.0.1"},
+		Cookies: []traffic.SessionCookie{
+			{Name: "sid", Value: secret, Domain: "127.0.0.1", Path: "/", HostOnly: true, HTTPOnly: true},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Build a gzip body reflecting the vault cookie that expands beyond 1 MiB.
+	var gzBig bytes.Buffer
+	gzw := gzip.NewWriter(&gzBig)
+	_, _ = gzw.Write(bytes.Repeat([]byte("A"), (1<<20)+4096))
+	_, _ = gzw.Write([]byte(" leaked=" + secret))
+	if err := gzw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	gzBigBytes := gzBig.Bytes()
+
+	// Build a small valid gzip stream, then truncate it for the truncated-gzip case.
+	var gzSmall bytes.Buffer
+	gzw2 := gzip.NewWriter(&gzSmall)
+	_, _ = gzw2.Write([]byte(`{"cookie":"` + secret + `"}`))
+	if err := gzw2.Close(); err != nil {
+		t.Fatal(err)
+	}
+	gzTrunc := gzSmall.Bytes()[:len(gzSmall.Bytes())/2]
+
+	failClosedCases := []struct {
+		name      string
+		headers   []wire.Header
+		respHead  string
+		respBody  []byte
+		truncated bool
+	}{
+		{
+			name: "gzip expanding beyond 1 MiB",
+			headers: []wire.Header{
+				{Name: "Content-Encoding", Value: "gzip"},
+				{Name: "Content-Length", Value: fmt.Sprintf("%d", len(gzBigBytes))},
+			},
+			respHead: fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: %d\r\n\r\n", len(gzBigBytes)),
+			respBody: gzBigBytes,
+		},
+		{
+			name: "truncated gzip stream",
+			headers: []wire.Header{
+				{Name: "Content-Encoding", Value: "gzip"},
+				{Name: "Content-Length", Value: fmt.Sprintf("%d", len(gzTrunc))},
+			},
+			respHead: fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: %d\r\n\r\n", len(gzTrunc)),
+			respBody: gzTrunc,
+		},
+		{
+			name: "unsupported content encoding",
+			headers: []wire.Header{
+				{Name: "Content-Encoding", Value: "lzma"},
+				{Name: "Content-Length", Value: "32"},
+			},
+			respHead: "HTTP/1.1 200 OK\r\nContent-Encoding: lzma\r\nContent-Length: 32\r\n\r\n",
+			respBody: []byte("opaque-lzma-" + secret),
+		},
+		{
+			name: "truncated chunked transfer encoding",
+			headers: []wire.Header{
+				{Name: "Transfer-Encoding", Value: "chunked"},
+			},
+			respHead: "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n",
+			respBody: []byte("ff\r\n" + secret),
+		},
+	}
+
+	for _, tc := range failClosedCases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := wire.RawHTTPRequest{
+				Method: "GET",
+				URL:    "http://127.0.0.1/encoded",
+				Headers: []wire.Header{
+					{Name: "Cookie", Value: "sid=" + secret},
+				},
+			}
+			res := wire.RawHTTPResult{
+				StatusCode:   200,
+				Headers:      tc.headers,
+				RequestHead:  []byte("GET /encoded HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: sid=" + secret + "\r\n\r\n"),
+				ResponseHead: []byte(tc.respHead),
+				ResponseBody: tc.respBody,
+				Truncated:    tc.truncated,
+			}
+			before := len(m.tr.exchanges)
+			id, err := recordBlindWireExchange(m.ctx, req, res, "")
+			if err != nil || id == "" {
+				t.Fatalf("recordBlindWireExchange: id=%q err=%v", id, err)
+			}
+			if len(m.tr.exchanges) != before+1 {
+				t.Fatalf("expected 1 recorded exchange, got %d", len(m.tr.exchanges)-before)
+			}
+			rec := m.tr.exchanges[len(m.tr.exchanges)-1]
+			if string(rec.ResponseBody) != blindOmittedEncodedBodyMarker {
+				t.Fatalf("recorded ResponseBody = %q, want %q", rec.ResponseBody, blindOmittedEncodedBodyMarker)
+			}
+			if bytes.Contains(rec.ResponseBody, tc.respBody) || bytes.Contains(rec.ResponseBody, []byte(secret)) {
+				t.Fatalf("compressed/encoded secret bytes reached recorder: %x", rec.ResponseBody)
+			}
+			headLower := strings.ToLower(string(rec.ResponseHead))
+			if strings.Contains(headLower, "content-encoding:") || strings.Contains(headLower, "transfer-encoding:") {
+				t.Fatalf("ResponseHead still has encoding headers:\n%s", rec.ResponseHead)
+			}
+			if strings.Contains(strings.ToLower(tc.respHead), "content-length:") {
+				wantCL := fmt.Sprintf("Content-Length: %d\r\n", len(blindOmittedEncodedBodyMarker))
+				if !strings.Contains(string(rec.ResponseHead), wantCL) {
+					t.Fatalf("ResponseHead missing updated %q:\n%s", wantCL, rec.ResponseHead)
+				}
+			}
+			if !rec.Incomplete || strings.TrimSpace(rec.Error) == "" {
+				t.Fatalf("expected Incomplete=true and failure note, got incomplete=%v err=%q", rec.Incomplete, rec.Error)
+			}
+			var storedIncomplete int
+			var storedBody []byte
+			if err := m.tr.DB().QueryRow(
+				`SELECT e.incomplete, b.resp_body FROM exchanges e JOIN exchange_bodies b ON b.id = e.id WHERE e.id = ?`, id,
+			).Scan(&storedIncomplete, &storedBody); err != nil {
+				t.Fatal(err)
+			}
+			if storedIncomplete != 1 || string(storedBody) != blindOmittedEncodedBodyMarker {
+				t.Fatalf("SQLite row incomplete=%d body=%q", storedIncomplete, storedBody)
+			}
+		})
+	}
+
+	// Valid chunked response within 1 MiB MUST cleanly decode and scrub secrets without failing closed.
+	validChunkedPayload := `{"ok":true,"echo":"` + secret + `"}`
+	chunkedWire := fmt.Sprintf("%x\r\n%s\r\n0\r\n\r\n", len(validChunkedPayload), validChunkedPayload)
+	id, err := recordBlindWireExchange(m.ctx, wire.RawHTTPRequest{
+		Method: "GET",
+		URL:    "http://127.0.0.1/chunked-ok",
+	}, wire.RawHTTPResult{
+		StatusCode:   200,
+		Headers:      []wire.Header{{Name: "Transfer-Encoding", Value: "chunked"}},
+		RequestHead:  []byte("GET /chunked-ok HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: sid=" + secret + "\r\n\r\n"),
+		ResponseHead: []byte("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"),
+		ResponseBody: []byte(chunkedWire),
+	}, "")
+	if err != nil || id == "" {
+		t.Fatalf("valid chunked recordBlindWireExchange: id=%q err=%v", id, err)
+	}
+	rec := m.tr.exchanges[len(m.tr.exchanges)-1]
+	if rec.Incomplete || string(rec.ResponseBody) != `{"ok":true,"echo":"[hidden]"}` {
+		t.Fatalf("valid chunked exchange incomplete=%v body=%q", rec.Incomplete, rec.ResponseBody)
+	}
+	if strings.Contains(strings.ToLower(string(rec.ResponseHead)), "transfer-encoding:") {
+		t.Fatalf("valid chunked ResponseHead still has Transfer-Encoding:\n%s", rec.ResponseHead)
+	}
+}
+
+func TestRecordBlindWireExchangeRedactsErrors(t *testing.T) {
+	t.Parallel()
+	m := newMatrixRun(t)
+	const secret = "opaque-session-value-1234"
+	if _, err := m.tr.Sessions().Upsert(traffic.SessionUpsert{
+		Label: "alice",
+		Jar:   "normal",
+		Sites: []string{"127.0.0.1"},
+		Cookies: []traffic.SessionCookie{
+			{Name: "sid", Value: secret, Domain: "127.0.0.1", Path: "/", HostOnly: true, HTTPOnly: true},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name    string
+		resErr  string
+		failure string
+	}{
+		{
+			name:   "redacts res.Error",
+			resErr: fmt.Sprintf(`invalid Content-Length %q`, secret),
+		},
+		{
+			name:    "redacts failure string",
+			failure: fmt.Sprintf(`malformed header echoing %q`, secret),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			id, err := recordBlindWireExchange(m.ctx, wire.RawHTTPRequest{
+				Method: "GET",
+				URL:    "http://127.0.0.1/err",
+			}, wire.RawHTTPResult{
+				StatusCode:   200,
+				RequestHead:  []byte("GET /err HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: sid=" + secret + "\r\n\r\n"),
+				ResponseHead: []byte("HTTP/1.1 200 OK\r\nContent-Length: " + secret + "\r\n\r\n"),
+				Error:        tc.resErr,
+			}, tc.failure)
+			if err != nil || id == "" {
+				t.Fatalf("recordBlindWireExchange: id=%q err=%v", id, err)
+			}
+			var wireErr string
+			if err := m.tr.DB().QueryRow(`SELECT wire_error FROM exchanges WHERE id = ?`, id).Scan(&wireErr); err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(wireErr, secret) {
+				t.Fatalf("exchanges.wire_error leaked secret %q: %q", secret, wireErr)
+			}
+			if !strings.Contains(wireErr, "[hidden]") {
+				t.Fatalf("exchanges.wire_error missing [hidden] replacement: %q", wireErr)
+			}
+		})
+	}
+}
+
+func TestAuthMatrixRedactsSessionSecretsInCellLocationAndChangedFields(t *testing.T) {
+	t.Parallel()
+	// Purely alphabetic + hyphen secrets so db.TemplatePath does NOT template
+	// them away in Location — proving redactAuthMatrixCell actively scrubs them.
+	const (
+		alphaAliceSecret = "vault-alpha-secret-alice"
+		alphaBobSecret   = "vault-alpha-secret-bob"
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cookie := r.Header.Get("Cookie")
+		who := "anon"
+		switch {
+		case strings.Contains(cookie, alphaAliceSecret):
+			who = "alice"
+		case strings.Contains(cookie, alphaBobSecret):
+			who = "bob"
+		}
+		switch r.URL.Path {
+		case "/api/redirect":
+			if who == "alice" {
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, `{"ok":true,"owner":"alice"}`)
+				return
+			}
+			if who == "bob" {
+				http.Redirect(w, r, "/profile/"+alphaBobSecret, http.StatusFound)
+				return
+			}
+			http.Redirect(w, r, "/profile/"+alphaAliceSecret, http.StatusFound)
+		case "/api/jsonkeys":
+			w.Header().Set("Content-Type", "application/json")
+			switch who {
+			case "alice":
+				fmt.Fprintf(w, `{"%s":"active","role":"owner"}`, alphaAliceSecret)
+			case "bob":
+				fmt.Fprintf(w, `{"%s":"active","role":"guest"}`, alphaBobSecret)
+			default:
+				fmt.Fprint(w, `{"role":"anon"}`)
+			}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	m := newMatrixRun(t)
+	redirectEx := m.record("GET", srv.URL+"/api/redirect", "", wire.Header{Name: "Accept", Value: "application/json"})
+	jsonKeysEx := m.record("GET", srv.URL+"/api/jsonkeys", "", wire.Header{Name: "Accept", Value: "application/json"})
+
+	for _, s := range []struct{ label, val string }{
+		{"alice_alpha", alphaAliceSecret},
+		{"bob_alpha", alphaBobSecret},
+	} {
+		if _, err := m.tr.Sessions().Upsert(traffic.SessionUpsert{
+			Label: s.label,
+			Jar:   "normal",
+			Sites: []string{"127.0.0.1"},
+			Cookies: []traffic.SessionCookie{
+				{Name: "sid", Value: s.val, Domain: "127.0.0.1", Path: "/", HostOnly: true, HTTPOnly: true},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	out, text := m.call(m.ctx, map[string]any{
+		"endpoints": []string{redirectEx, jsonKeysEx},
+		"owner":     map[string]any{"session": "alice_alpha"},
+		"identities": []any{
+			map[string]any{"label": "bob", "session": "bob_alpha"},
+		},
+	})
+	for _, secret := range []string{alphaAliceSecret, alphaBobSecret} {
+		if strings.Contains(text, secret) {
+			t.Fatalf("AuthMatrix public output leaked session secret %q:\n%s", secret, text)
+		}
+	}
+	if len(out.Endpoints) != 2 {
+		t.Fatalf("endpoints = %d, want 2", len(out.Endpoints))
+	}
+
+	// Row 0 (/api/redirect): both anon and bob Location must be redacted to /profile/[hidden].
+	for _, cell := range out.Endpoints[0].Results {
+		if cell.Location != "/profile/[hidden]" {
+			t.Errorf("redirect cell %s Location = %q, want /profile/[hidden]", cell.Identity, cell.Location)
+		}
+	}
+	// Row 1 (/api/jsonkeys): ChangedFields must have [hidden] instead of raw session keys.
+	var sawHiddenField bool
+	for _, cell := range out.Endpoints[1].Results {
+		for _, f := range cell.ChangedFields {
+			if strings.Contains(f, alphaAliceSecret) || strings.Contains(f, alphaBobSecret) {
+				t.Errorf("jsonkeys cell %s ChangedFields leaked secret: %v", cell.Identity, cell.ChangedFields)
+			}
+			if strings.Contains(f, "[hidden]") {
+				sawHiddenField = true
+			}
+		}
+	}
+	if !sawHiddenField {
+		t.Fatalf("expected redacted [hidden] entry in ChangedFields, got row=%+v", out.Endpoints[1])
+	}
+}
+
+func TestAuthMatrixPathScopedSessionInconclusiveAndNoOwnerCredentials(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	var hits []string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cookie := r.Header.Get("Cookie")
+		who := "anon"
+		switch {
+		case strings.Contains(cookie, vaultAliceCookie):
+			who = "alice"
+		case strings.Contains(cookie, vaultAliceAdmin):
+			who = "alice_admin"
+		case strings.Contains(cookie, vaultBobCookie):
+			who = "bob_admin"
+		}
+		mu.Lock()
+		hits = append(hits, r.Method+" "+r.URL.Path+" "+who)
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json")
+		if who == "anon" {
+			http.Error(w, `{"error":"forbidden"}`, http.StatusForbidden)
+			return
+		}
+		fmt.Fprintf(w, `{"path":%q,"who":%q,"secret_order":42}`, r.URL.Path, who)
+	}))
+	t.Cleanup(srv.Close)
+
+	m := newMatrixRun(t)
+	orderEx := m.record("GET", srv.URL+"/api/orders/1001", "", wire.Header{Name: "Accept", Value: "application/json"})
+	adminEx := m.record("GET", srv.URL+"/admin/audit", "", wire.Header{Name: "Accept", Value: "application/json"})
+
+	if _, err := m.tr.Sessions().Upsert(traffic.SessionUpsert{
+		Label: "alice_all",
+		Jar:   "normal",
+		Sites: []string{"127.0.0.1"},
+		Cookies: []traffic.SessionCookie{
+			{Name: "sid", Value: vaultAliceCookie, Domain: "127.0.0.1", Path: "/", HostOnly: true, HTTPOnly: true},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.tr.Sessions().Upsert(traffic.SessionUpsert{
+		Label: "alice_admin_only",
+		Jar:   "normal",
+		Sites: []string{"127.0.0.1"},
+		Cookies: []traffic.SessionCookie{
+			{Name: "admin_k", Value: vaultAliceAdmin, Domain: "127.0.0.1", Path: "/admin", HostOnly: true, HTTPOnly: true},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.tr.Sessions().Upsert(traffic.SessionUpsert{
+		Label: "bob_admin_only",
+		Jar:   "incognito",
+		Sites: []string{"127.0.0.1"},
+		Cookies: []traffic.SessionCookie{
+			{Name: "admin_k", Value: vaultBobCookie, Domain: "127.0.0.1", Path: "/admin", HostOnly: true, HTTPOnly: true},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Case 1: bob_admin_only has NO credentials for /api/orders/1001 -> must be
+	// marked inconclusive (no_session_credentials_for_url) WITHOUT sending a request.
+	mu.Lock()
+	hits = nil
+	mu.Unlock()
+	out, text := m.call(m.ctx, map[string]any{
+		"endpoints": []string{orderEx, adminEx},
+		"owner":     map[string]any{"session": "alice_all"},
+		"identities": []any{
+			map[string]any{"label": "bob", "session": "bob_admin_only"},
+		},
+	})
+	if len(out.Endpoints) != 2 {
+		t.Fatalf("endpoints = %d, want 2: %s", len(out.Endpoints), text)
+	}
+	orderBob := out.Endpoints[0].Results[1]
+	if orderBob.Identity != "bob" || orderBob.Class != "inconclusive" ||
+		!slices.Equal(orderBob.Reasons, []string{"no_session_credentials_for_url"}) ||
+		orderBob.ExchangeID != "" {
+		t.Fatalf("order bob cell = %+v, want inconclusive no_session_credentials_for_url without exchange", orderBob)
+	}
+	if out.RequestsSent != 5 {
+		t.Fatalf("RequestsSent = %d, want 5 (bob skipped on /api/orders/1001)", out.RequestsSent)
+	}
+	mu.Lock()
+	gotHits := slices.Clone(hits)
+	mu.Unlock()
+	wantHits := []string{
+		"GET /api/orders/1001 alice",
+		"GET /api/orders/1001 anon",
+		"GET /admin/audit alice",
+		"GET /admin/audit anon",
+		"GET /admin/audit bob_admin",
+	}
+	if !slices.Equal(gotHits, wantHits) {
+		t.Fatalf("hits =\n%v\nwant:\n%v", gotHits, wantHits)
+	}
+
+	// Case 2: owner alice_admin_only has NO credentials for /api/orders/1001 ->
+	// row.NotSent must be "no_owner_credentials" and zero requests sent for that row.
+	mu.Lock()
+	hits = nil
+	mu.Unlock()
+	out2, text2 := m.call(m.ctx, map[string]any{
+		"endpoints": []string{orderEx, adminEx},
+		"owner":     map[string]any{"session": "alice_admin_only"},
+		"identities": []any{
+			map[string]any{"label": "bob", "session": "bob_admin_only"},
+		},
+	})
+	if len(out2.Endpoints) != 2 {
+		t.Fatalf("endpoints = %d, want 2: %s", len(out2.Endpoints), text2)
+	}
+	if out2.Endpoints[0].NotSent != "no_owner_credentials" {
+		t.Fatalf("order row NotSent = %q, want no_owner_credentials", out2.Endpoints[0].NotSent)
+	}
+	if out2.Endpoints[1].NotSent != "" || out2.RequestsSent != 3 {
+		t.Fatalf("admin row = %+v, RequestsSent = %d, want sent with 3 requests", out2.Endpoints[1], out2.RequestsSent)
+	}
+	mu.Lock()
+	gotHits2 := slices.Clone(hits)
+	mu.Unlock()
+	wantHits2 := []string{
+		"GET /admin/audit alice_admin",
+		"GET /admin/audit anon",
+		"GET /admin/audit bob_admin",
+	}
+	if !slices.Equal(gotHits2, wantHits2) {
+		t.Fatalf("owner-scoped hits =\n%v\nwant:\n%v", gotHits2, wantHits2)
+	}
+}

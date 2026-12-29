@@ -213,8 +213,36 @@ func TestTrafficSessionsRejectsPanelHostCallerJWTAndOversizedBody(t *testing.T) 
 			fmt.Sprintf(`{"label":"acct","jar":"normal","sites":["app.example.com"],"cookies":[{"name":"sid","value":%q,"domain":"app.example.com","hostOnly":true}]}`, url.QueryEscape(tok)),
 		},
 		{
+			"query-escaped bearer jwt in cookie",
+			fmt.Sprintf(`{"label":"acct","jar":"normal","sites":["app.example.com"],"cookies":[{"name":"sid","value":%q,"domain":"app.example.com","hostOnly":true}]}`, url.QueryEscape("Bearer "+tok)),
+		},
+		{
+			"path-escaped bearer jwt in cookie",
+			fmt.Sprintf(`{"label":"acct","jar":"normal","sites":["app.example.com"],"cookies":[{"name":"sid","value":%q,"domain":"app.example.com","hostOnly":true}]}`, url.PathEscape("Bearer "+tok)),
+		},
+		{
+			"query-escaped k=v jwt in cookie",
+			fmt.Sprintf(`{"label":"acct","jar":"normal","sites":["app.example.com"],"cookies":[{"name":"sid","value":%q,"domain":"app.example.com","hostOnly":true}]}`, url.QueryEscape("sid="+tok)),
+		},
+		{
+			"path-escaped k=v jwt in cookie",
+			fmt.Sprintf(`{"label":"acct","jar":"normal","sites":["app.example.com"],"cookies":[{"name":"sid","value":%q,"domain":"app.example.com","hostOnly":true}]}`, url.PathEscape("sid="+tok)),
+		},
+		{
+			"semicolon k=v url-encoded jwt in cookie",
+			fmt.Sprintf(`{"label":"acct","jar":"normal","sites":["app.example.com"],"cookies":[{"name":"sid","value":%q,"domain":"app.example.com","hostOnly":true}]}`, "a=1;sid="+url.QueryEscape(tok)),
+		},
+		{
 			"bearer jwt in token",
 			fmt.Sprintf(`{"label":"acct","jar":"normal","sites":["app.example.com"],"tokens":[{"host":"app.example.com","name":"Authorization","value":"Bearer %s"}]}`, tok),
+		},
+		{
+			"query-escaped bearer jwt in token",
+			fmt.Sprintf(`{"label":"acct","jar":"normal","sites":["app.example.com"],"tokens":[{"host":"app.example.com","name":"Authorization","value":%q}]}`, url.QueryEscape("Bearer "+tok)),
+		},
+		{
+			"query-escaped k=v jwt in token",
+			fmt.Sprintf(`{"label":"acct","jar":"normal","sites":["app.example.com"],"tokens":[{"host":"app.example.com","name":"X-Auth-Token","value":%q}]}`, url.QueryEscape("sid="+tok)),
 		},
 		{
 			"raw jwt in custom token",

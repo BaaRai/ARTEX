@@ -23,6 +23,7 @@ const (
 	maxVaultCookiesPerSession = 256
 	maxVaultTokensPerSession  = 64
 	maxVaultRedactionValues   = 5000
+	minVaultSecretLen         = 8
 	vaultRedactedPlaceholder  = "[hidden]"
 	maxVaultHostLen           = 253
 )
@@ -79,13 +80,14 @@ type SessionSummary struct {
 }
 
 type storedSession struct {
-	label        string
-	jar          string
-	sites        []string
-	cookies      []SessionCookie
-	tokens       []SessionToken
-	tokenHeaders []string
-	updatedAt    time.Time
+	label          string
+	jar            string
+	sites          []string
+	cookies        []SessionCookie
+	tokens         []SessionToken
+	tokenHeaders   []string
+	secretVariants []string
+	updatedAt      time.Time
 }
 
 func (s *storedSession) summary() SessionSummary {
@@ -104,15 +106,20 @@ func (s *storedSession) summary() SessionSummary {
 }
 
 // SessionVault holds live multi-account browser session jars exclusively in RAM
-// and maintains a bounded redaction dictionary so blind replay exchanges never
-// persist live cookies or token values to disk.
+// and maintains a two-layer redaction dictionary so blind replay exchanges never
+// persist live cookies or token values to disk:
+//   - activeSecrets: every secret variant from currently live sessions (never evicted)
+//   - historicalSecrets: bounded LRU ring of rotated/deleted session secrets
 type SessionVault struct {
 	mu                sync.RWMutex
 	sessions          map[string]*storedSession
-	redactionMap      map[string]*list.Element
-	redactionLRU      *list.List
+	activeSecrets     map[string]int
+	historicalSecrets map[string]*list.Element
+	historicalLRU     *list.List
 	knownTokenHeaders map[string]struct{}
+	sortedSecrets     []string
 	replacer          *strings.Replacer
+	replacerDirty     bool
 	clock             func() time.Time
 }
 
@@ -120,8 +127,9 @@ type SessionVault struct {
 func NewSessionVault() *SessionVault {
 	return &SessionVault{
 		sessions:          make(map[string]*storedSession),
-		redactionMap:      make(map[string]*list.Element),
-		redactionLRU:      list.New(),
+		activeSecrets:     make(map[string]int),
+		historicalSecrets: make(map[string]*list.Element),
+		historicalLRU:     list.New(),
 		knownTokenHeaders: make(map[string]struct{}),
 		clock:             time.Now,
 	}
@@ -476,44 +484,49 @@ func (v *SessionVault) Upsert(in SessionUpsert) (SessionSummary, error) {
 	slices.Sort(tokenHeaders)
 
 	now := v.now().UTC().Truncate(time.Second)
+	variants := collectSessionSecretVariants(cookies, tokens)
 
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if _, exists := v.sessions[label]; !exists && len(v.sessions) >= maxVaultSessions {
+	oldSess, exists := v.sessions[label]
+	if !exists && len(v.sessions) >= maxVaultSessions {
 		return SessionSummary{}, fmt.Errorf("session vault is full (max %d sessions)", maxVaultSessions)
 	}
 
 	sess := &storedSession{
-		label:        label,
-		jar:          jar,
-		sites:        sites,
-		cookies:      cookies,
-		tokens:       tokens,
-		tokenHeaders: tokenHeaders,
-		updatedAt:    now,
+		label:          label,
+		jar:            jar,
+		sites:          sites,
+		cookies:        cookies,
+		tokens:         tokens,
+		tokenHeaders:   tokenHeaders,
+		secretVariants: variants,
+		updatedAt:      now,
 	}
 	v.sessions[label] = sess
 
-	// Remember secret values in the redaction dictionary; they survive
-	// rotation/deletion until process restart so recorded exchanges stay scrubbed.
-	changed := false
-	for _, c := range cookies {
-		if looksSecretCookie(c) {
-			if v.rememberSecretLocked(c.Value) {
-				changed = true
-			}
-		}
-	}
 	for _, tok := range tokens {
 		v.knownTokenHeaders[strings.ToLower(tok.Name)] = struct{}{}
-		for _, cand := range secretTokenCandidates(tok.Value) {
-			if v.rememberSecretLocked(cand) {
+	}
+
+	// Register live session secrets in activeSecrets FIRST so rotated-out values
+	// from oldSess move into historicalSecrets only when no live session holds
+	// them, and active secrets can never be evicted by historical LRU churn.
+	changed := false
+	for _, s := range sess.secretVariants {
+		if v.addActiveSecretLocked(s) {
+			changed = true
+		}
+	}
+	if oldSess != nil {
+		for _, s := range oldSess.secretVariants {
+			if v.releaseActiveSecretLocked(s) {
 				changed = true
 			}
 		}
 	}
 	if changed {
-		v.rebuildReplacerLocked()
+		v.replacerDirty = true
 	}
 
 	return sess.summary(), nil
@@ -537,8 +550,9 @@ func (v *SessionVault) List() []SessionSummary {
 	return out
 }
 
-// Delete removes one live session by label from RAM. Remembered redaction
-// values are intentionally retained until process restart.
+// Delete removes one live session by label from RAM. Its secrets move into the
+// bounded historical redaction LRU so already-recorded exchanges stay scrubbed
+// until process restart.
 func (v *SessionVault) Delete(label string) bool {
 	if v == nil {
 		return false
@@ -549,15 +563,26 @@ func (v *SessionVault) Delete(label string) bool {
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if _, ok := v.sessions[key]; !ok {
+	oldSess, ok := v.sessions[key]
+	if !ok {
 		return false
 	}
 	delete(v.sessions, key)
+	changed := false
+	for _, s := range oldSess.secretVariants {
+		if v.releaseActiveSecretLocked(s) {
+			changed = true
+		}
+	}
+	if changed {
+		v.replacerDirty = true
+	}
 	return true
 }
 
 // Clear removes all live sessions from RAM and returns how many were deleted.
-// Remembered redaction values are intentionally retained until process restart.
+// Their secrets move into the bounded historical redaction LRU so recorded
+// exchanges stay scrubbed until process restart.
 func (v *SessionVault) Clear() int {
 	if v == nil {
 		return 0
@@ -565,7 +590,27 @@ func (v *SessionVault) Clear() int {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	n := len(v.sessions)
-	clear(v.sessions)
+	if n == 0 {
+		return 0
+	}
+	labels := make([]string, 0, n)
+	for label := range v.sessions {
+		labels = append(labels, label)
+	}
+	slices.Sort(labels)
+	changed := false
+	for _, label := range labels {
+		oldSess := v.sessions[label]
+		delete(v.sessions, label)
+		for _, s := range oldSess.secretVariants {
+			if v.releaseActiveSecretLocked(s) {
+				changed = true
+			}
+		}
+	}
+	if changed {
+		v.replacerDirty = true
+	}
 	return n
 }
 
@@ -605,7 +650,7 @@ func (v *SessionVault) CredentialsForURL(label, rawURL string) ([]HARHeader, err
 	if !HostMatchesSites(reqHost, sites) {
 		return nil, ErrSessionScopeMismatch
 	}
-	reqPath := u.Path
+	reqPath := u.EscapedPath()
 	if reqPath == "" {
 		reqPath = "/"
 	}
@@ -750,8 +795,18 @@ func isMixedAlnum(s string) bool {
 	return false
 }
 
-func eligibleSecretString(s string) bool {
-	if len(s) < 8 {
+// eligibleKnownCredential applies to known credentials (token headers,
+// credential-named cookies, and HttpOnly cookies): skip only tiny values (< 8)
+// so common short strings aren't mangled, without applying pure-digit or "@"
+// non-secret exclusions.
+func eligibleKnownCredential(s string) bool {
+	return len(s) >= minVaultSecretLen
+}
+
+// eligibleHeuristicSecret applies to generic non-credential, non-HttpOnly
+// cookies so numeric IDs and email addresses remain visible for IDOR detection.
+func eligibleHeuristicSecret(s string) bool {
+	if len(s) < minVaultSecretLen {
 		return false
 	}
 	if isAllDecimalDigits(s) {
@@ -763,18 +818,21 @@ func eligibleSecretString(s string) bool {
 	return true
 }
 
-func looksSecretCookie(c SessionCookie) bool {
+// cookieSecret classifies whether a cookie value should be registered for
+// redaction and whether it is a known credential (bypassing pure-digit and "@"
+// exclusions) or a heuristic secret.
+func cookieSecret(c SessionCookie) (val string, known bool, ok bool) {
 	v := strings.TrimSpace(c.Value)
-	if !eligibleSecretString(v) {
-		return false
+	if len(v) < minVaultSecretLen {
+		return "", false, false
 	}
-	if c.HTTPOnly {
-		return true
+	if c.HTTPOnly || vaultSecretNameRe.MatchString(c.Name) {
+		return v, true, true
 	}
-	if vaultSecretNameRe.MatchString(c.Name) {
-		return true
+	if eligibleHeuristicSecret(v) && len(v) >= 24 && isMixedAlnum(v) {
+		return v, false, true
 	}
-	return len(v) >= 24 && isMixedAlnum(v)
+	return "", false, false
 }
 
 func secretTokenCandidates(raw string) []string {
@@ -783,27 +841,31 @@ func secretTokenCandidates(raw string) []string {
 		return nil
 	}
 	var out []string
-	if eligibleSecretString(v) {
+	if eligibleKnownCredential(v) {
 		out = append(out, v)
 	}
 	fields := strings.Fields(v)
 	if len(fields) == 2 && (strings.EqualFold(fields[0], "bearer") || strings.EqualFold(fields[0], "token") || strings.EqualFold(fields[0], "basic")) {
-		if eligibleSecretString(fields[1]) {
+		if eligibleKnownCredential(fields[1]) {
 			out = append(out, fields[1])
 		}
 	}
 	return out
 }
 
-func secretVariants(raw string) []string {
+func secretVariants(raw string, known bool) []string {
+	eligible := eligibleHeuristicSecret
+	if known {
+		eligible = eligibleKnownCredential
+	}
 	v := strings.TrimSpace(raw)
-	if !eligibleSecretString(v) {
+	if !eligible(v) {
 		return nil
 	}
 	seen := make(map[string]struct{}, 5)
 	out := make([]string, 0, 5)
 	add := func(cand string) {
-		if !eligibleSecretString(cand) {
+		if !eligible(cand) {
 			return
 		}
 		if _, ok := seen[cand]; ok {
@@ -832,36 +894,104 @@ func secretVariants(raw string) []string {
 	return out
 }
 
-func (v *SessionVault) rememberSecretLocked(raw string) bool {
-	variants := secretVariants(raw)
-	changed := false
-	for _, s := range variants {
-		if el, ok := v.redactionMap[s]; ok {
-			v.redactionLRU.MoveToFront(el)
-			continue
-		}
-		for v.redactionLRU.Len() >= maxVaultRedactionValues {
-			oldest := v.redactionLRU.Back()
-			if oldest == nil {
-				break
+func collectSessionSecretVariants(cookies []SessionCookie, tokens []SessionToken) []string {
+	seen := make(map[string]struct{})
+	var out []string
+	addAll := func(variants []string) {
+		for _, s := range variants {
+			if _, dup := seen[s]; dup {
+				continue
 			}
-			delete(v.redactionMap, oldest.Value.(string))
-			v.redactionLRU.Remove(oldest)
+			seen[s] = struct{}{}
+			out = append(out, s)
 		}
-		el := v.redactionLRU.PushFront(s)
-		v.redactionMap[s] = el
-		changed = true
 	}
-	return changed
+	for _, c := range cookies {
+		if val, known, ok := cookieSecret(c); ok {
+			addAll(secretVariants(val, known))
+		}
+	}
+	for _, tok := range tokens {
+		for _, cand := range secretTokenCandidates(tok.Value) {
+			addAll(secretVariants(cand, true))
+		}
+	}
+	return out
+}
+
+// addActiveSecretLocked increments the live-session reference count for s,
+// removing it from historicalSecrets if present. Returns true iff s was newly
+// added to the redaction union (active ∪ historical).
+func (v *SessionVault) addActiveSecretLocked(s string) bool {
+	if count := v.activeSecrets[s]; count > 0 {
+		v.activeSecrets[s] = count + 1
+		return false
+	}
+	v.activeSecrets[s] = 1
+	if el, ok := v.historicalSecrets[s]; ok {
+		v.historicalLRU.Remove(el)
+		delete(v.historicalSecrets, s)
+		return false
+	}
+	return true
+}
+
+// releaseActiveSecretLocked decrements the live-session reference count for s.
+// When no live session still holds s, it moves into the bounded historical LRU.
+// Returns true iff the redaction union changed (because an older historical
+// entry was evicted).
+func (v *SessionVault) releaseActiveSecretLocked(s string) bool {
+	count := v.activeSecrets[s]
+	if count <= 0 {
+		return false
+	}
+	if count > 1 {
+		v.activeSecrets[s] = count - 1
+		return false
+	}
+	delete(v.activeSecrets, s)
+	_, evicted := v.rememberHistoricalLocked(s)
+	return evicted
+}
+
+// rememberHistoricalLocked inserts s into the bounded historical LRU (unless it
+// is currently live in activeSecrets). Returns whether s was newly added to
+// historicalSecrets and whether an older historical entry was evicted.
+func (v *SessionVault) rememberHistoricalLocked(s string) (added bool, evicted bool) {
+	if v.activeSecrets[s] > 0 {
+		return false, false
+	}
+	if el, ok := v.historicalSecrets[s]; ok {
+		v.historicalLRU.MoveToFront(el)
+		return false, false
+	}
+	for v.historicalLRU.Len() >= maxVaultRedactionValues {
+		oldest := v.historicalLRU.Back()
+		if oldest == nil {
+			break
+		}
+		delete(v.historicalSecrets, oldest.Value.(string))
+		v.historicalLRU.Remove(oldest)
+		evicted = true
+	}
+	el := v.historicalLRU.PushFront(s)
+	v.historicalSecrets[s] = el
+	return true, evicted
 }
 
 func (v *SessionVault) rebuildReplacerLocked() {
-	if len(v.redactionMap) == 0 {
+	total := len(v.activeSecrets) + len(v.historicalSecrets)
+	if total == 0 {
+		v.sortedSecrets = nil
 		v.replacer = nil
+		v.replacerDirty = false
 		return
 	}
-	keys := make([]string, 0, len(v.redactionMap))
-	for k := range v.redactionMap {
+	keys := make([]string, 0, total)
+	for k := range v.activeSecrets {
+		keys = append(keys, k)
+	}
+	for k := range v.historicalSecrets {
 		keys = append(keys, k)
 	}
 	// Longest-first so composite values (e.g. "Bearer <tok>") are scrubbed as one
@@ -879,10 +1009,61 @@ func (v *SessionVault) rebuildReplacerLocked() {
 	for _, k := range keys {
 		pairs = append(pairs, k, vaultRedactedPlaceholder)
 	}
+	v.sortedSecrets = keys
 	v.replacer = strings.NewReplacer(pairs...)
+	v.replacerDirty = false
 }
 
-// RedactBytes replaces all remembered secret values (longest-first) with "[hidden]".
+func (v *SessionVault) getReplacer() *strings.Replacer {
+	v.mu.RLock()
+	if !v.replacerDirty {
+		repl := v.replacer
+		v.mu.RUnlock()
+		return repl
+	}
+	v.mu.RUnlock()
+
+	v.mu.Lock()
+	if v.replacerDirty {
+		v.rebuildReplacerLocked()
+	}
+	repl := v.replacer
+	v.mu.Unlock()
+	return repl
+}
+
+func (v *SessionVault) getReplacerAndTokens() (*strings.Replacer, map[string]struct{}) {
+	copyTokens := func() map[string]struct{} {
+		if len(v.knownTokenHeaders) == 0 {
+			return nil
+		}
+		out := make(map[string]struct{}, len(v.knownTokenHeaders))
+		for k := range v.knownTokenHeaders {
+			out[k] = struct{}{}
+		}
+		return out
+	}
+	v.mu.RLock()
+	if !v.replacerDirty {
+		repl := v.replacer
+		toks := copyTokens()
+		v.mu.RUnlock()
+		return repl, toks
+	}
+	v.mu.RUnlock()
+
+	v.mu.Lock()
+	if v.replacerDirty {
+		v.rebuildReplacerLocked()
+	}
+	repl := v.replacer
+	toks := copyTokens()
+	v.mu.Unlock()
+	return repl, toks
+}
+
+// RedactBytes replaces all active and remembered historical secret values
+// (longest-first) with "[hidden]".
 func (v *SessionVault) RedactBytes(raw []byte) []byte {
 	if len(raw) == 0 {
 		return append([]byte(nil), raw...)
@@ -890,9 +1071,7 @@ func (v *SessionVault) RedactBytes(raw []byte) []byte {
 	if v == nil {
 		return append([]byte(nil), raw...)
 	}
-	v.mu.RLock()
-	repl := v.replacer
-	v.mu.RUnlock()
+	repl := v.getReplacer()
 	if repl == nil {
 		return append([]byte(nil), raw...)
 	}
@@ -910,15 +1089,7 @@ func (v *SessionVault) RedactHead(rawHead []byte) []byte {
 	var repl *strings.Replacer
 	var knownTokens map[string]struct{}
 	if v != nil {
-		v.mu.RLock()
-		repl = v.replacer
-		if len(v.knownTokenHeaders) > 0 {
-			knownTokens = make(map[string]struct{}, len(v.knownTokenHeaders))
-			for k := range v.knownTokenHeaders {
-				knownTokens[k] = struct{}{}
-			}
-		}
-		v.mu.RUnlock()
+		repl, knownTokens = v.getReplacerAndTokens()
 	}
 	redactStr := func(s string) string {
 		if repl == nil || s == "" {

@@ -350,8 +350,58 @@ func TestSessionVaultCredentialsForURLRFC6265(t *testing.T) {
 	if _, err := v.CredentialsForURL("strict", "http://app.example.com/admin"); !errors.Is(err, ErrSessionEmpty) {
 		t.Fatalf("Secure cookie on http err = %v, want ErrSessionEmpty", err)
 	}
-	if _, err := v.CredentialsForURL("strict", "https://app.example.com/other"); !errors.Is(err, ErrSessionEmpty) {
-		t.Fatalf("path mismatch err = %v, want ErrSessionEmpty", err)
+	// RFC 6265 section 5.1.4 path matching MUST operate on EscapedPath(), not decoded Path.
+	_, err = v.Upsert(SessionUpsert{
+		Label: "escaped_paths",
+		Jar:   "normal",
+		Sites: []string{"app.example.com"},
+		Cookies: []SessionCookie{
+			{Name: "root", Value: "r1", Domain: "app.example.com", Path: "/", HostOnly: true},
+			{Name: "adm", Value: "secret-admin-999", Domain: "app.example.com", Path: "/admin", HostOnly: true},
+			{Name: "enc", Value: "secret-encoded-999", Domain: "app.example.com", Path: "/a%2Fb", HostOnly: true},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// /admin must NOT match /admin%2Fa (decoded Path would have been /admin/a).
+	hdrs, err = v.CredentialsForURL("escaped_paths", "https://app.example.com/admin%2Fa")
+	if err != nil {
+		t.Fatalf("https /admin%%2Fa: %v", err)
+	}
+	if len(hdrs) != 1 || hdrs[0].Value != "root=r1" {
+		t.Fatalf("https /admin%%2Fa headers = %#v, want only root=r1", hdrs)
+	}
+	// /admin DOES match /admin/a.
+	hdrs, err = v.CredentialsForURL("escaped_paths", "https://app.example.com/admin/a")
+	if err != nil {
+		t.Fatalf("https /admin/a: %v", err)
+	}
+	if len(hdrs) != 1 || hdrs[0].Value != "adm=secret-admin-999; root=r1" {
+		t.Fatalf("https /admin/a headers = %#v, want adm + root", hdrs)
+	}
+	// /a%2Fb DOES match /a%2Fb/item, and does NOT match /a/b/item.
+	hdrs, err = v.CredentialsForURL("escaped_paths", "https://app.example.com/a%2Fb/item")
+	if err != nil {
+		t.Fatalf("https /a%%2Fb/item: %v", err)
+	}
+	if len(hdrs) != 1 || hdrs[0].Value != "enc=secret-encoded-999; root=r1" {
+		t.Fatalf("https /a%%2Fb/item headers = %#v, want enc + root", hdrs)
+	}
+	hdrs, err = v.CredentialsForURL("escaped_paths", "https://app.example.com/a/b/item")
+	if err != nil {
+		t.Fatalf("https /a/b/item: %v", err)
+	}
+	if len(hdrs) != 1 || hdrs[0].Value != "root=r1" {
+		t.Fatalf("https /a/b/item headers = %#v, want only root=r1", hdrs)
+	}
+	// Empty URL path falls back to "/".
+	hdrs, err = v.CredentialsForURL("escaped_paths", "https://app.example.com")
+	if err != nil {
+		t.Fatalf("https empty path: %v", err)
+	}
+	if len(hdrs) != 1 || hdrs[0].Value != "root=r1" {
+		t.Fatalf("https empty path headers = %#v, want only root=r1", hdrs)
 	}
 }
 
@@ -370,8 +420,8 @@ func TestSessionVaultRedactionHeuristicVariantsAndPersistence(t *testing.T) {
 			{Name: "sid", Value: rawSid, Domain: "app.example.com", HostOnly: true, HTTPOnly: true},
 			{Name: "custom_blob", Value: mixedLong, Domain: "app.example.com", HostOnly: true},
 			{Name: "short", Value: "tiny", Domain: "app.example.com", HostOnly: true, HTTPOnly: true},
-			{Name: "user_id", Value: "123456789012", Domain: "app.example.com", HostOnly: true, HTTPOnly: true},
-			{Name: "email", Value: "alice@shop.test", Domain: "app.example.com", HostOnly: true, HTTPOnly: true},
+			{Name: "user_id", Value: "123456789012", Domain: "app.example.com", HostOnly: true, HTTPOnly: false},
+			{Name: "email", Value: "alice@shop.test", Domain: "app.example.com", HostOnly: true, HTTPOnly: false},
 			{Name: "theme", Value: "dark-mode-preference-enabled", Domain: "app.example.com", HostOnly: true},
 		},
 		Tokens: []SessionToken{
@@ -452,34 +502,192 @@ func TestSessionVaultRedactionHeuristicVariantsAndPersistence(t *testing.T) {
 	}
 }
 
+func TestSessionVaultKnownCredentialRedactionBypassesHeuristics(t *testing.T) {
+	t.Parallel()
+	v := NewSessionVault()
+	_, err := v.Upsert(SessionUpsert{
+		Label: "alice",
+		Jar:   "normal",
+		Sites: []string{"app.example.com"},
+		Cookies: []SessionCookie{
+			// Known credentials: credential-named cookies and HttpOnly cookies bypass
+			// pure-digit and "@" exclusions (while still skipping tiny <8 values).
+			{Name: "sid", Value: "123456789012", Domain: "app.example.com", HostOnly: true, HTTPOnly: false},
+			{Name: "token", Value: "alice@secret-token", Domain: "app.example.com", HostOnly: true, HTTPOnly: false},
+			{Name: "opaque_num", Value: "554433221100", Domain: "app.example.com", HostOnly: true, HTTPOnly: true},
+			{Name: "opaque_at", Value: "ops@internal-sess", Domain: "app.example.com", HostOnly: true, HTTPOnly: true},
+			{Name: "sid_tiny", Value: "1234567", Domain: "app.example.com", HostOnly: true, HTTPOnly: true},
+			// Generic non-credential, non-HttpOnly cookies retain the heuristic so
+			// numeric IDs and emails remain visible for IDOR detection.
+			{Name: "user_id", Value: "123456789", Domain: "app.example.com", HostOnly: true, HTTPOnly: false},
+			{Name: "email", Value: "alice@example.com", Domain: "app.example.com", HostOnly: true, HTTPOnly: false},
+			{Name: "theme", Value: "dark", Domain: "app.example.com", HostOnly: true, HTTPOnly: false},
+		},
+		Tokens: []SessionToken{
+			{Host: "app.example.com", Name: "X-Api-Key", Value: "987654321098"},
+			{Host: "app.example.com", Name: "Authorization", Value: "Bearer 112233445566"},
+			{Host: "app.example.com", Name: "X-Auth-Token", Value: "bob@header-secret"},
+			{Host: "app.example.com", Name: "X-Short-Key", Value: "short77"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	body := strings.Join([]string{
+		"sid=123456789012",
+		"tok=alice@secret-token",
+		"tok_url=" + url.QueryEscape("alice@secret-token"),
+		"opaque_num=554433221100",
+		"opaque_at=ops@internal-sess",
+		"api_key=987654321098",
+		"bearer=Bearer 112233445566",
+		"bearer_bare=112233445566",
+		"hdr_at=bob@header-secret",
+		"user_id=123456789",
+		"email=alice@example.com",
+		"theme=dark",
+		"tiny_sid=1234567",
+		"tiny_hdr=short77",
+	}, " ")
+	got := string(v.RedactBytes([]byte(body)))
+
+	for _, mustRedact := range []string{
+		"123456789012",
+		"alice@secret-token",
+		url.QueryEscape("alice@secret-token"),
+		"554433221100",
+		"ops@internal-sess",
+		"987654321098",
+		"Bearer 112233445566",
+		"112233445566",
+		"bob@header-secret",
+	} {
+		if strings.Contains(got, mustRedact) {
+			t.Errorf("RedactBytes leaked known credential %q in %s", mustRedact, got)
+		}
+	}
+	for _, mustKeep := range []string{
+		"user_id=123456789",
+		"email=alice@example.com",
+		"theme=dark",
+		"tiny_sid=1234567",
+		"tiny_hdr=short77",
+	} {
+		if !strings.Contains(got, mustKeep) {
+			t.Errorf("RedactBytes over-redacted non-secret %q in %s", mustKeep, got)
+		}
+	}
+}
+
 func TestSessionVaultRedactionLRUCap(t *testing.T) {
 	t.Parallel()
 	v := NewSessionVault()
-	// Insert more than maxVaultRedactionValues distinct secret tokens across updates.
+	// Insert more than maxVaultRedactionValues distinct historical secrets.
 	const total = maxVaultRedactionValues + 150
+	v.mu.Lock()
 	for i := range total {
 		val := fmt.Sprintf("tokval_%08d_secret", i)
-		v.mu.Lock()
-		v.rememberSecretLocked(val)
-		v.mu.Unlock()
+		v.rememberHistoricalLocked(val)
 	}
-	v.mu.Lock()
-	v.rebuildReplacerLocked()
-	nMap := len(v.redactionMap)
-	nLRU := v.redactionLRU.Len()
+	v.replacerDirty = true
+	nMap := len(v.historicalSecrets)
+	nLRU := v.historicalLRU.Len()
 	v.mu.Unlock()
 
 	if nMap != maxVaultRedactionValues || nLRU != maxVaultRedactionValues {
-		t.Fatalf("redaction size = map:%d lru:%d, want %d", nMap, nLRU, maxVaultRedactionValues)
+		t.Fatalf("historical redaction size = map:%d lru:%d, want %d", nMap, nLRU, maxVaultRedactionValues)
 	}
 	// Oldest entry evicted, newest retained.
 	oldest := fmt.Sprintf("tokval_%08d_secret", 0)
 	newest := fmt.Sprintf("tokval_%08d_secret", total-1)
 	if got := string(v.RedactBytes([]byte(oldest))); got != oldest {
-		t.Errorf("oldest entry should be evicted, got %q", got)
+		t.Errorf("oldest historical entry should be evicted, got %q", got)
 	}
 	if got := string(v.RedactBytes([]byte(newest))); got != vaultRedactedPlaceholder {
-		t.Errorf("newest entry should be redacted, got %q", got)
+		t.Errorf("newest historical entry should be redacted, got %q", got)
+	}
+}
+
+func TestSessionVaultActiveSecretsNeverEvicted(t *testing.T) {
+	t.Parallel()
+	v := NewSessionVault()
+
+	// 1 live session with the active secret that must NEVER be evicted.
+	_, err := v.Upsert(SessionUpsert{
+		Label: "primary_active",
+		Jar:   "normal",
+		Sites: []string{"app.example.com"},
+		Cookies: []SessionCookie{
+			{Name: "sid", Value: "active-secret-1234", Domain: "app.example.com", HostOnly: true, HTTPOnly: true},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 8 other sessions each with 256 distinct secret cookies containing "&"
+	// (3 variants each: raw, %26, \u0026 => 8 * 256 * 3 = 6,144 > 5,000 variants).
+	for s := range 8 {
+		cookies := make([]SessionCookie, maxVaultCookiesPerSession)
+		for i := range maxVaultCookiesPerSession {
+			cookies[i] = SessionCookie{
+				Name:     fmt.Sprintf("sid_%03d", i),
+				Value:    fmt.Sprintf("noisy-%d-%03d&secret-val", s, i),
+				Domain:   "app.example.com",
+				HostOnly: true,
+				HTTPOnly: true,
+			}
+		}
+		if _, err := v.Upsert(SessionUpsert{
+			Label:   fmt.Sprintf("noisy_%d", s),
+			Jar:     "incognito",
+			Sites:   []string{"app.example.com"},
+			Cookies: cookies,
+		}); err != nil {
+			t.Fatalf("Upsert noisy_%d: %v", s, err)
+		}
+	}
+
+	v.mu.RLock()
+	activeCount := len(v.activeSecrets)
+	v.mu.RUnlock()
+	if activeCount <= maxVaultRedactionValues {
+		t.Fatalf("activeSecrets count = %d, want > %d", activeCount, maxVaultRedactionValues)
+	}
+	if got := string(v.RedactBytes([]byte("body active-secret-1234 tail"))); got != "body [hidden] tail" {
+		t.Fatalf("active secret was evicted while 9 sessions were live: got %q", got)
+	}
+
+	// Deleting all 8 noisy sessions pushes >5,000 variants into historicalSecrets
+	// (triggering historical LRU eviction), while primary_active's secret MUST
+	// remain untouched in activeSecrets and still be redacted.
+	for s := range 8 {
+		if !v.Delete(fmt.Sprintf("noisy_%d", s)) {
+			t.Fatalf("Delete noisy_%d = false", s)
+		}
+	}
+	v.mu.RLock()
+	histCount := len(v.historicalSecrets)
+	activeRef := v.activeSecrets["active-secret-1234"]
+	v.mu.RUnlock()
+	if histCount != maxVaultRedactionValues {
+		t.Fatalf("historicalSecrets count = %d, want capped at %d", histCount, maxVaultRedactionValues)
+	}
+	if activeRef != 1 {
+		t.Fatalf("activeSecrets[active-secret-1234] = %d, want 1", activeRef)
+	}
+	if got := string(v.RedactBytes([]byte("body active-secret-1234 tail"))); got != "body [hidden] tail" {
+		t.Fatalf("active secret was evicted after historical LRU overflow: got %q", got)
+	}
+
+	// After Clear(), active-secret-1234 moves into historicalSecrets as most-recent
+	// and remains redacted for already-recorded exchanges.
+	if n := v.Clear(); n != 1 {
+		t.Fatalf("Clear() = %d, want 1", n)
+	}
+	if got := string(v.RedactBytes([]byte("body active-secret-1234 tail"))); got != "body [hidden] tail" {
+		t.Fatalf("cleared active secret should remain redacted in historical LRU: got %q", got)
 	}
 }
 

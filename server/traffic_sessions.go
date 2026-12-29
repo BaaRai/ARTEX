@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"unicode"
 
 	"github.com/Autumn-27/artex/traffic"
 )
@@ -156,28 +157,64 @@ func valueCarriesCallerToken(raw string, callerTokens []string) bool {
 	if trimmed == "" {
 		return false
 	}
-	if constantTimeTokenMatch(trimmed, callerTokens) || constantTimeTokenMatch(strings.Trim(trimmed, "\""), callerTokens) {
-		return true
+	candidates := []string{trimmed}
+	addCandidate := func(s string) {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return
+		}
+		for _, existing := range candidates {
+			if existing == s {
+				return
+			}
+		}
+		candidates = append(candidates, s)
 	}
-	if unesc, err := url.QueryUnescape(trimmed); err == nil && unesc != trimmed {
-		uTrim := strings.TrimSpace(unesc)
-		if constantTimeTokenMatch(uTrim, callerTokens) || constantTimeTokenMatch(strings.Trim(uTrim, "\""), callerTokens) {
+	if unesc, err := url.QueryUnescape(trimmed); err == nil {
+		addCandidate(unesc)
+	}
+	if unesc, err := url.PathUnescape(trimmed); err == nil {
+		addCandidate(unesc)
+	}
+	for _, cand := range candidates {
+		if candidateCarriesCallerToken(cand, callerTokens) {
 			return true
 		}
+	}
+	return false
+}
+
+func candidateCarriesCallerToken(trimmed string, callerTokens []string) bool {
+	if constantTimeTokenMatch(trimmed, callerTokens) || constantTimeTokenMatch(strings.Trim(trimmed, "\""), callerTokens) {
+		return true
 	}
 	for _, part := range strings.Split(trimmed, ",") {
 		if tok := extractIngestBearerToken(part); constantTimeTokenMatch(tok, callerTokens) {
 			return true
 		}
 	}
-	for _, field := range strings.Fields(trimmed) {
+	fields := strings.FieldsFunc(trimmed, func(r rune) bool {
+		return unicode.IsSpace(r) || r == ';' || r == ',' || r == '&'
+	})
+	for _, field := range fields {
 		clean := strings.Trim(field, "\",;")
 		if constantTimeTokenMatch(clean, callerTokens) {
 			return true
 		}
 		if _, rhs, ok := strings.Cut(clean, "="); ok {
-			if constantTimeTokenMatch(strings.Trim(rhs, "\""), callerTokens) {
+			rhsClean := strings.Trim(rhs, "\"")
+			if constantTimeTokenMatch(rhsClean, callerTokens) {
 				return true
+			}
+			if unesc, err := url.QueryUnescape(rhsClean); err == nil && unesc != rhsClean {
+				if constantTimeTokenMatch(strings.Trim(unesc, "\""), callerTokens) {
+					return true
+				}
+			}
+			if unesc, err := url.PathUnescape(rhsClean); err == nil && unesc != rhsClean {
+				if constantTimeTokenMatch(strings.Trim(unesc, "\""), callerTokens) {
+					return true
+				}
 			}
 		}
 	}
