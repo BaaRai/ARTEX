@@ -360,8 +360,13 @@ func (t *Traffic) ImportArchive(dir string) (int64, error) {
 			return 0, fmt.Errorf("traffic blob checksum mismatch: %s", hash)
 		}
 		destination := filepath.Join(t.dir, "_blobs", "sha256", hash[:2], hash+".bin")
-		if _, err := os.Stat(destination); os.IsNotExist(err) {
-			createdBlobs[destination] = struct{}{}
+		_, statErr := os.Stat(destination)
+		// A local file can be damaged. The archived copy has just been checked, so
+		// it replaces that file, and stays even if the import fails later.
+		if os.IsNotExist(statErr) || !blobMatches(destination, data) {
+			if os.IsNotExist(statErr) {
+				createdBlobs[destination] = struct{}{}
+			}
 			if err := os.MkdirAll(filepath.Dir(destination), 0o700); err != nil {
 				return 0, err
 			}

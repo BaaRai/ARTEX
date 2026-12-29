@@ -189,3 +189,48 @@ func TestArchiveKeepsPreviewOfLostStreamPayload(t *testing.T) {
 		})
 	}
 }
+
+// A damaged local file under the hash of an archived payload is replaced by the
+// checked copy from the archive.
+func TestImportArchiveReplacesDamagedBlob(t *testing.T) {
+	const host = "stream.example.com"
+	tr, _ := openTraffic(t)
+	tr.record(newFlow(host, "GET", "/events", nil, nil, withRespType("text/event-stream")))
+	id := onlyExchangeID(t, tr)
+	payload := strings.Repeat("P", maxStreamInline+1)
+	tr.persistStream(&streamState{id: id}, []streamRow{
+		{ts: 1, direction: "s2c", size: len(payload), payload: []byte(payload), ctype: "text/plain"},
+	})
+	dir := filepath.Join(t.TempDir(), "traffic")
+	if n, err := tr.ExportHosts([]string{host}, dir); err != nil || n != 1 {
+		t.Fatalf("ExportHosts = %d, %v", n, err)
+	}
+	_, snapshot := readTrafficArchive(t, dir)
+	if len(snapshot.Blobs) != 1 {
+		t.Fatalf("archived blobs = %v, want one", snapshot.Blobs)
+	}
+	hash := snapshot.Blobs[0]
+
+	for name, local := range map[string]string{
+		"same length": strings.Repeat("X", len(payload)),
+		"empty":       "",
+		"intact":      payload,
+	} {
+		t.Run(name, func(t *testing.T) {
+			restored, _ := openTraffic(t)
+			path := filepath.Join(restored.dir, "_blobs", "sha256", hash[:2], hash+".bin")
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(local), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if n, err := restored.ImportArchive(dir); err != nil || n != 1 {
+				t.Fatalf("ImportArchive = %d, %v", n, err)
+			}
+			if got, err := os.ReadFile(path); err != nil || string(got) != payload {
+				t.Fatalf("blob after the import: %d bytes, %v, want the archived payload", len(got), err)
+			}
+		})
+	}
+}
