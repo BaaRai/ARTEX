@@ -25,6 +25,15 @@ app = Flask(__name__)
 def private():
     pass
 
+@middleware(
+    "auth"
+)
+@app.route(
+    "/wrapped-private"
+)
+def wrapped_private():
+    pass
+
 @app.route("/default")
 def default(subject: str = "current_user"):
     pass
@@ -54,6 +63,11 @@ def default(subject: str = "current_user"):
 
         self.assertEqual(routes["/private"]["auth_hint"], "protected")
         self.assertIn("authn_authz", routes["/private"].get("risk_hints", []))
+        self.assertEqual(routes["/wrapped-private"]["auth_hint"], "protected")
+        self.assertIn(
+            "authn_authz",
+            routes["/wrapped-private"].get("risk_hints", []),
+        )
         self.assertEqual(routes["/default"]["auth_hint"], "unknown")
         self.assertNotIn("authn_authz", routes["/default"].get("risk_hints", []))
 
