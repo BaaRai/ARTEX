@@ -165,6 +165,12 @@ var (
 		"range", "if-range", "if-match", "if-none-match", "if-modified-since", "if-unmodified-since",
 		"x-http-method-override", "x-http-method", "x-method-override",
 		"forwarded", "x-forwarded-host", "x-original-url", "x-rewrite-url")
+	// Standard protocol metadata headers that are never double-submit CSRF headers.
+	accessProtocolMetadataHeaders = accessSet(
+		"content-type", "accept", "accept-language", "accept-charset",
+		"user-agent", "origin", "referer", "cache-control", "pragma",
+		"dnt", "upgrade-insecure-requests",
+	)
 	// Words of a route that changes something even when it answers a GET.
 	accessActionWords = accessSet("delete", "remove", "destroy", "reset", "revoke", "disable", "enable", "activate",
 		"deactivate", "cancel", "approve", "reject", "transfer", "pay", "purchase", "checkout", "send", "create", "update",
@@ -741,6 +747,72 @@ func (c AccessCookieCSRF) StripCarried(carried []HARHeader) []HARHeader {
 	return out
 }
 
+func isAccessNonCSRFHeader(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	return accessNonCSRFHeaderRe.MatchString(lower) ||
+		accessProtocolMetadataHeaders[lower] ||
+		strings.HasPrefix(lower, "sec-fetch-") ||
+		strings.HasPrefix(lower, "sec-ch-")
+}
+
+func accessHeaderContainsCSRFCookie(val string, ownerCookies []HARHeader) bool {
+	if len(val) < accessMinCSRFDecodedLen {
+		return false
+	}
+	texts := []string{val}
+	if strings.ContainsAny(val, "%+") {
+		if dec, err := url.PathUnescape(val); err == nil && dec != val {
+			texts = append(texts, dec)
+		}
+		if dec, err := url.QueryUnescape(val); err == nil && dec != val && !slices.Contains(texts, dec) {
+			texts = append(texts, dec)
+		}
+	}
+	for _, c := range ownerCookies {
+		if !isAccessCSRFCookieCandidate(c.Name, c.Value) {
+			continue
+		}
+		if accessValueContainsCSRFCookieVariants(texts, c.Value) {
+			return true
+		}
+	}
+	return false
+}
+
+func accessValueContainsCSRFCookieVariants(texts []string, cookieVal string) bool {
+	check := func(needle string, minLen int) bool {
+		if len(needle) < minLen {
+			return false
+		}
+		for _, text := range texts {
+			if strings.Contains(text, needle) {
+				return true
+			}
+		}
+		return false
+	}
+	if check(cookieVal, accessMinCSRFCookieLen) {
+		return true
+	}
+	qEnc := url.QueryEscape(cookieVal)
+	if check(qEnc, accessMinCSRFCookieLen) {
+		return true
+	}
+	if pEnc := strings.ReplaceAll(qEnc, "+", "%20"); pEnc != qEnc && check(pEnc, accessMinCSRFCookieLen) {
+		return true
+	}
+	if pathEnc := url.PathEscape(cookieVal); pathEnc != qEnc && check(pathEnc, accessMinCSRFCookieLen) {
+		return true
+	}
+	if dec, err := url.PathUnescape(cookieVal); err == nil && len(strings.TrimSpace(dec)) >= accessMinCSRFDecodedLen && check(dec, accessMinCSRFDecodedLen) {
+		return true
+	}
+	if dec, err := url.QueryUnescape(cookieVal); err == nil && len(strings.TrimSpace(dec)) >= accessMinCSRFDecodedLen && check(dec, accessMinCSRFDecodedLen) {
+		return true
+	}
+	return false
+}
+
 func analyzeAccessCookieCSRF(x AccessExchange, owner []HARHeader) (AccessCookieCSRF, bool) {
 	ownerCookies := parseAccessCSRFCookies(owner)
 	var csrf AccessCookieCSRF
@@ -748,21 +820,24 @@ func analyzeAccessCookieCSRF(x AccessExchange, owner []HARHeader) (AccessCookieC
 	seenHdr := map[string]bool{}
 	for _, h := range slices.Concat(reqCreds, reqCarried) {
 		name, val := strings.TrimSpace(h.Name), strings.TrimSpace(h.Value)
-		if name == "" || val == "" || accessNonCSRFHeaderRe.MatchString(name) || accessValueHasJWT(val) {
-			continue
-		}
-		lower := strings.ToLower(name)
-		if seenHdr[lower] {
+		if name == "" || val == "" || isAccessNonCSRFHeader(name) || accessValueHasJWT(val) {
 			continue
 		}
 		if cookie, form, ok := matchAccessCSRFCookie(val, ownerCookies); ok {
-			seenHdr[lower] = true
-			csrf.Headers = append(csrf.Headers, AccessCookieCSRFHeader{
-				HeaderName: name,
-				CookieName: cookie.Name,
-				OwnerValue: cookie.Value,
-				form:       form,
-			})
+			lower := strings.ToLower(name)
+			if !seenHdr[lower] {
+				seenHdr[lower] = true
+				csrf.Headers = append(csrf.Headers, AccessCookieCSRFHeader{
+					HeaderName: name,
+					CookieName: cookie.Name,
+					OwnerValue: cookie.Value,
+					form:       form,
+				})
+			}
+			continue
+		}
+		if accessHeaderContainsCSRFCookie(val, ownerCookies) {
+			return csrf, true
 		}
 	}
 	if len(x.Body) == 0 {

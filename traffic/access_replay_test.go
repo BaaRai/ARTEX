@@ -1048,6 +1048,100 @@ func TestAnalyzeAndApplyAccessCookieCSRF(t *testing.T) {
 			t.Fatalf("invalid UTF-8 target reason = %q, want csrf_encoding_ambiguous", reason)
 		}
 	})
+
+	t.Run("protocol metadata headers excluded from CSRF matching while custom headers still adapt", func(t *testing.T) {
+		owner := []HARHeader{{
+			Name: "Cookie",
+			Value: strings.Join([]string{
+				"sid=sess-alice-9f8e7d6c5b4a",
+				"XSRF-TOKEN=alice-token-1234",
+				"format=application/json",
+				"accept_pref=application/json",
+				"lang=en-US,en;q=0.9",
+				"charset=utf-8-standard",
+				"ua=CustomAgent/1.0",
+				"orig=https://a.test",
+				"ref=https://a.test/app",
+				"cc=no-cache, no-store",
+				"pr=no-cache-pragma",
+				"dntpref=11111111",
+				"uir=11111111",
+				"sfs=same-origin",
+				"chua=Chromium-124",
+			}, "; "),
+		}}
+		headers := []HARHeader{
+			owner[0],
+			{Name: "Content-Type", Value: "application/json"},
+			{Name: "Accept", Value: "application/json"},
+			{Name: "Accept-Language", Value: "en-US,en;q=0.9"},
+			{Name: "Accept-Charset", Value: "utf-8-standard"},
+			{Name: "User-Agent", Value: "CustomAgent/1.0"},
+			{Name: "Origin", Value: "https://a.test"},
+			{Name: "Referer", Value: "https://a.test/app"},
+			{Name: "Cache-Control", Value: "no-cache, no-store"},
+			{Name: "Pragma", Value: "no-cache-pragma"},
+			{Name: "DNT", Value: "11111111"},
+			{Name: "Upgrade-Insecure-Requests", Value: "11111111"},
+			{Name: "Sec-Fetch-Site", Value: "same-origin"},
+			{Name: "Sec-CH-UA", Value: "Chromium-124"},
+		}
+		body := []byte(`{"quantity":3}`)
+		x := AccessExchange{Method: "POST", URL: "https://a.test/api/orders", Headers: headers, Body: body}
+		if refusal, _ := AccessReplayRefusal(x, owner); refusal != "" {
+			t.Fatalf("AccessReplayRefusal = %q, want empty", refusal)
+		}
+		csrf := AnalyzeAccessCookieCSRF(x, owner)
+		if csrf.HasCSRF() {
+			t.Fatalf("protocol metadata headers wrongly matched as CSRF: %+v", csrf)
+		}
+		_, carried := SplitAccessHeaders(headers)
+		stripped := csrf.StripCarried(carried)
+		if !hasAccessHeader(stripped, "Content-Type") || !hasAccessHeader(stripped, "Sec-Fetch-Site") || !hasAccessHeader(stripped, "Sec-CH-UA") {
+			t.Fatalf("StripCarried dropped metadata headers: %+v", stripped)
+		}
+		// Content-Type with parameters containing preference cookie substring also stays untouched.
+		headersWithCharset := slices.Clone(headers)
+		headersWithCharset[1] = HARHeader{Name: "Content-Type", Value: "application/json; charset=utf-8"}
+		xWithCharset := AccessExchange{Method: "POST", URL: "https://a.test/api/orders", Headers: headersWithCharset, Body: body}
+		if refusal, _ := AccessReplayRefusal(xWithCharset, owner); refusal != "" {
+			t.Fatalf("Content-Type with charset refusal = %q, want empty", refusal)
+		}
+		// Target with different format or missing format must still succeed with Content-Type preserved.
+		bobDiffFormat := []HARHeader{{Name: "Cookie", Value: "sid=sess-bob-1a2b3c4d5e6f; format=text/plain"}}
+		charlieNoFormat := []HARHeader{{Name: "Cookie", Value: "sid=sess-charlie-00000000"}}
+		for _, target := range [][]HARHeader{nil, bobDiffFormat, charlieNoFormat} {
+			extra, outBody, reason := ApplyAccessCookieCSRFWithReason(csrf, stripped, target, body)
+			if reason != "" || len(extra) != 0 || string(outBody) != string(body) {
+				t.Errorf("target=%+v: extra=%+v body=%q reason=%q", target, extra, outBody, reason)
+			}
+		}
+
+		// Custom CSRF headers (X-Nonce, X-XSRF-TOKEN, Sec-CSRF-Token) remain eligible alongside metadata headers.
+		withCustom := append(slices.Clone(headers),
+			HARHeader{Name: "X-Nonce", Value: "alice-token-1234"},
+			HARHeader{Name: "X-XSRF-TOKEN", Value: "alice-token-1234"},
+			HARHeader{Name: "Sec-CSRF-Token", Value: "alice-token-1234"},
+		)
+		xCustom := AccessExchange{Method: "POST", URL: "https://a.test/api/orders", Headers: withCustom, Body: body}
+		if refusal, _ := AccessReplayRefusal(xCustom, owner); refusal != "" {
+			t.Fatalf("withCustom refusal = %q, want empty", refusal)
+		}
+		csrfCustom := AnalyzeAccessCookieCSRF(xCustom, owner)
+		if len(csrfCustom.Headers) != 3 {
+			t.Fatalf("csrfCustom.Headers = %+v, want 3 custom CSRF headers only", csrfCustom.Headers)
+		}
+		_, carriedCustom := SplitAccessHeaders(withCustom)
+		strippedCustom := csrfCustom.StripCarried(carriedCustom)
+		if !hasAccessHeader(strippedCustom, "Content-Type") || hasAccessHeader(strippedCustom, "X-Nonce") {
+			t.Fatalf("strippedCustom = %+v, want Content-Type preserved and X-Nonce stripped", strippedCustom)
+		}
+		bob := []HARHeader{{Name: "Cookie", Value: "sid=sess-bob-1a2b3c4d5e6f; XSRF-TOKEN=bob-token-9999"}}
+		extraBob, _, reason := ApplyAccessCookieCSRFWithReason(csrfCustom, strippedCustom, bob, body)
+		if reason != "" || len(extraBob) != 3 {
+			t.Fatalf("bob custom headers: extra=%+v reason=%q", extraBob, reason)
+		}
+	})
 }
 
 func TestAccessReplayRefusalCookieCSRFSecurity(t *testing.T) {
@@ -1167,6 +1261,14 @@ func TestAccessReplayRefusalCookieCSRFSecurity(t *testing.T) {
 		{"allowed short percent-encoded csrf alone", "https://a.test/x", jsonType, `{"_csrf":"ab%2Fcdef"}`, []HARHeader{{Name: "Cookie", Value: "XSRF-TOKEN=ab%2Fcdef"}}, ""},
 		{"refused short query-decoded csrf remnant in note", "https://a.test/x", jsonType, `{"_csrf":"ab+cdefg","note":"ab cdefg"}`, []HARHeader{{Name: "Cookie", Value: "XSRF-TOKEN=ab+cdefg"}}, "credential_in_body"},
 		{"allowed short query-encoded csrf alone", "https://a.test/x", jsonType, `{"_csrf":"ab+cdefg"}`, []HARHeader{{Name: "Cookie", Value: "XSRF-TOKEN=ab+cdefg"}}, ""},
+		{"refused decorated carried header containing raw csrf cookie", "https://a.test/x", []HARHeader{{Name: "Content-Type", Value: "application/json"}, {Name: "X-Check", Value: "token=alice-token-1234"}}, `{"_csrf":"alice-token-1234"}`, slashSessOwner, "credential_in_body"},
+		{"refused decorated carried header containing raw csrf cookie with empty body", "https://a.test/x", []HARHeader{{Name: "X-Check", Value: "token=alice-token-1234"}}, "", slashSessOwner, "credential_in_body"},
+		{"refused decorated carried header containing decoded csrf cookie", "https://a.test/x", []HARHeader{{Name: "Content-Type", Value: "application/json"}, {Name: "X-Check", Value: "token=alice/token1234"}}, `{"_csrf":"alice/token1234"}`, []HARHeader{{Name: "Cookie", Value: "sid=sess-alice-9f8e7d6c5b4a; XSRF-TOKEN=alice%2Ftoken1234"}}, "credential_in_body"},
+		{"refused decorated carried header containing encoded csrf cookie", "https://a.test/x", []HARHeader{{Name: "Content-Type", Value: "application/json"}, {Name: "X-Check", Value: "token=alice%2Ftoken1234"}}, `{"_csrf":"alice/token1234"}`, []HARHeader{{Name: "Cookie", Value: "sid=sess-alice-9f8e7d6c5b4a; XSRF-TOKEN=alice/token1234"}}, "credential_in_body"},
+		{"refused decorated carried header containing quoted csrf cookie", "https://a.test/x", []HARHeader{{Name: "Content-Type", Value: "application/json"}, {Name: "X-Check", Value: "token=alice-token-1234"}}, `{"_csrf":"alice-token-1234"}`, []HARHeader{{Name: "Cookie", Value: `sid=sess-alice-9f8e7d6c5b4a; XSRF-TOKEN="alice-token-1234"`}}, "credential_in_body"},
+		{"refused decorated credential header containing csrf cookie", "https://a.test/x", []HARHeader{{Name: "Content-Type", Value: "application/json"}, {Name: "X-CSRF-Context", Value: "token=alice-token-1234"}}, `{"_csrf":"alice-token-1234"}`, slashSessOwner, "credential_in_body"},
+		{"allowed exact carried csrf header alongside body", "https://a.test/x", []HARHeader{{Name: "Content-Type", Value: "application/json"}, {Name: "X-Nonce", Value: "alice-token-1234"}}, `{"_csrf":"alice-token-1234"}`, slashSessOwner, ""},
+		{"allowed preference cookie matching protocol metadata Content-Type", "https://a.test/x", []HARHeader{{Name: "Content-Type", Value: "application/json"}}, `{"quantity":3}`, []HARHeader{{Name: "Cookie", Value: "sid=sess-alice-9f8e7d6c5b4a; format=application/json"}}, ""},
 	} {
 		refusal, _ := AccessReplayRefusal(AccessExchange{Method: "POST", URL: c.url, Headers: c.headers, Body: []byte(c.body)}, c.owner)
 		if refusal != c.want {

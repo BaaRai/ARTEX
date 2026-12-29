@@ -1006,14 +1006,14 @@ func TestAuthMatrixDoubleSubmitCSRF(t *testing.T) {
 		if got := row.classes(); got != "anon=denied bob=access_gap" || row.Owner.Status != 200 {
 			t.Fatalf("fresh owner override: owner=%+v classes=%q (%s)", row.Owner, got, text)
 		}
-		// Override owner missing XSRF-TOKEN cookie must not leak old CSRF token.
+		// Override owner missing XSRF-TOKEN cookie must be planned as NotSent and never leak old CSRF token.
 		out, _ = callMatrix(map[string]any{
 			"endpoints":  []string{aliceRead},
 			"owner":      map[string]any{"headers": []wire.Header{{Name: "Cookie", Value: "sid=" + aliceSession}}},
 			"identities": []any{map[string]any{"label": "bob", "exchange_id": bobGET}},
 		})
-		if row := out.Endpoints[0]; row.Owner == nil || row.Owner.Error != "missing_csrf_cookie" || len(getHits()) != 0 {
-			t.Errorf("owner missing csrf cookie: owner=%+v hits=%+v", row.Owner, getHits())
+		if row := out.Endpoints[0]; row.NotSent != "missing_csrf_cookie" || row.Owner != nil || len(getHits()) != 0 {
+			t.Errorf("owner missing csrf cookie: row=%+v hits=%+v", row, getHits())
 		}
 	})
 
@@ -1176,7 +1176,7 @@ func TestAuthMatrixDoubleSubmitCSRF(t *testing.T) {
 			t.Fatalf("boundary collision hits = %+v, want only anon and bob", gotHits)
 		}
 
-		// Owner override with ambiguous header CSRF encoding reports csrf_encoding_ambiguous on Owner.
+		// Owner override with ambiguous header CSRF encoding reports csrf_encoding_ambiguous during planning.
 		aliceRead := record("GET", "/api/orders/1001/read-csrf", "",
 			wire.Header{Name: "Cookie", Value: "sid=" + aliceSession + "; XSRF-TOKEN=" + aliceXSRF},
 			wire.Header{Name: "X-XSRF-TOKEN", Value: aliceXSRFDec},
@@ -1186,8 +1186,389 @@ func TestAuthMatrixDoubleSubmitCSRF(t *testing.T) {
 			"owner":      map[string]any{"headers": []wire.Header{{Name: "Cookie", Value: "sid=" + aliceSession + "; XSRF-TOKEN=alice+fresh-4455"}}},
 			"identities": []any{map[string]any{"label": "bob", "exchange_id": bobGET}},
 		})
-		if row := out.Endpoints[0]; row.Owner == nil || row.Owner.Error != "csrf_encoding_ambiguous" || len(getHits()) != 0 {
-			t.Errorf("owner ambiguous csrf cookie: owner=%+v hits=%+v", row.Owner, getHits())
+		if row := out.Endpoints[0]; row.NotSent != "csrf_encoding_ambiguous" || row.Owner != nil || len(getHits()) != 0 {
+			t.Errorf("owner ambiguous csrf cookie: row=%+v hits=%+v", row, getHits())
 		}
 	})
+
+	t.Run("unsendable overridden owner mutation does not count toward mutation cap", func(t *testing.T) {
+		var endpoints []string
+		for i := range authMatrixMaxMutations {
+			endpoints = append(endpoints, record("POST", fmt.Sprintf("/api/me?n=%d", i), `{"ok":true}`,
+				wire.Header{Name: "Cookie", Value: "sid=" + aliceSession},
+				wire.Header{Name: "Content-Type", Value: "application/json"},
+			))
+		}
+		// Fifth mutating endpoint requires XSRF-TOKEN, which the overridden owner lacks.
+		fifth := record("POST", "/api/orders/1001/cancel", `{"reason":"dup"}`,
+			wire.Header{Name: "Cookie", Value: "sid=" + aliceSession + "; XSRF-TOKEN=" + aliceXSRF},
+			wire.Header{Name: "X-XSRF-TOKEN", Value: aliceXSRFDec},
+			wire.Header{Name: "Content-Type", Value: "application/json"},
+		)
+		endpoints = append(endpoints, fifth)
+		out, text := callMatrix(map[string]any{
+			"endpoints":       endpoints,
+			"allow_mutations": true,
+			"owner":           map[string]any{"headers": []wire.Header{{Name: "Cookie", Value: "sid=" + aliceSession}}},
+			"identities":      []any{map[string]any{"label": "bob", "exchange_id": bobGET}},
+		})
+		if len(out.Endpoints) != authMatrixMaxMutations+1 {
+			t.Fatalf("expected %d endpoints without tripping mutation cap, got %d: %s", authMatrixMaxMutations+1, len(out.Endpoints), text)
+		}
+		if last := out.Endpoints[authMatrixMaxMutations]; last.NotSent != "missing_csrf_cookie" || last.Owner != nil {
+			t.Errorf("fifth row = %+v, want NotSent=missing_csrf_cookie and nil Owner", last)
+		}
+		for i := range authMatrixMaxMutations {
+			if out.Endpoints[i].NotSent != "" {
+				t.Errorf("row %d unexpectedly NotSent=%q", i, out.Endpoints[i].NotSent)
+			}
+		}
+		for _, h := range getHits() {
+			if h.path == "/api/orders/1001/cancel" {
+				t.Errorf("fifth row should never be sent: %+v", h)
+			}
+		}
+	})
+}
+
+func TestAuthMatrixLiveSessionVaultDoubleSubmitCSRF(t *testing.T) {
+	t.Parallel()
+	const (
+		seedAliceSID   = "seed-alice-sid-00001111"
+		seedAliceXSRF  = "seed-alice-xsrf-0000%3D"
+		seedAliceDec   = "seed-alice-xsrf-0000="
+		liveAliceSID   = "vault-alice-sid-99887766"
+		liveAliceXSRF  = "vault-alice-xsrf-112233%3D"
+		liveAliceDec   = "vault-alice-xsrf-112233="
+		liveBobSID     = "vault-bob-sid-55443322"
+		liveBobXSRF    = "vault-bob-xsrf-667788%3D"
+		liveBobDec     = "vault-bob-xsrf-667788="
+		liveCharlieSID = "vault-charlie-sid-22110099"
+	)
+
+	type hit struct {
+		method, path, who, xsrfHdr, contentLen, body string
+	}
+	var (
+		mu          sync.Mutex
+		hits        []hit
+		echoSecrets bool
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		who := "anon"
+		if c, err := r.Cookie("sid"); err == nil {
+			switch c.Value {
+			case seedAliceSID:
+				who = "seed_alice"
+			case liveAliceSID:
+				who = "alice"
+			case liveBobSID:
+				who = "bob"
+			case liveCharlieSID:
+				who = "charlie"
+			}
+		}
+		mu.Lock()
+		hits = append(hits, hit{
+			method:     r.Method,
+			path:       r.URL.Path,
+			who:        who,
+			xsrfHdr:    r.Header.Get("X-XSRF-TOKEN"),
+			contentLen: r.Header.Get("Content-Length"),
+			body:       string(body),
+		})
+		emit := echoSecrets
+		mu.Unlock()
+
+		if emit {
+			if c, err := r.Cookie("sid"); err == nil {
+				w.Header().Set("X-Echo-Sid", c.Value)
+			}
+			if x := r.Header.Get("X-XSRF-TOKEN"); x != "" {
+				w.Header().Set("X-Echo-XSRF", x)
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+
+		checkXSRF := func() (string, bool) {
+			c, err := r.Cookie("XSRF-TOKEN")
+			if err != nil {
+				return "", false
+			}
+			dec, err := url.PathUnescape(c.Value)
+			if err != nil || dec == "" || r.Header.Get("X-XSRF-TOKEN") != dec {
+				return "", false
+			}
+			return dec, true
+		}
+
+		switch r.URL.Path {
+		case "/api/orders/1001/cancel":
+			if who == "anon" {
+				http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+				return
+			}
+			xsrfDec, ok := checkXSRF()
+			if !ok {
+				http.Error(w, `{"error":"Invalid CSRF"}`, http.StatusForbidden)
+				return
+			}
+			var payload struct {
+				OrderID int    `json:"order_id"`
+				CSRF    string `json:"_csrf"`
+			}
+			if json.Unmarshal(body, &payload) != nil || payload.CSRF != xsrfDec {
+				http.Error(w, `{"error":"Invalid CSRF body"}`, http.StatusForbidden)
+				return
+			}
+			// Missing authorization check: any authenticated user with valid CSRF can cancel Alice's order!
+			fmt.Fprintf(w, `{"cancelled":true,"order_id":1001,"echo_cookie":%q,"echo_xsrf":%q}`, r.Header.Get("Cookie"), xsrfDec)
+		case "/api/orders/1001/read-csrf":
+			if who == "anon" {
+				http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+				return
+			}
+			xsrfDec, ok := checkXSRF()
+			if !ok {
+				http.Error(w, `{"error":"Invalid CSRF"}`, http.StatusForbidden)
+				return
+			}
+			fmt.Fprintf(w, `{"id":1001,"owner":"alice","email":"alice@shop.test","street":"12 Mill Lane","echo_cookie":%q,"echo_xsrf":%q}`, r.Header.Get("Cookie"), xsrfDec)
+		case "/admin/ping":
+			if who == "anon" {
+				http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+				return
+			}
+			fmt.Fprintf(w, `{"ok":true,"viewer":"%s"}`, who)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	m := newMatrixRun(t)
+	record := func(method, path, body string, headers ...wire.Header) string {
+		t.Helper()
+		if body != "" {
+			headers = append(slices.Clone(headers), wire.Header{Name: "Content-Length", Value: strconv.Itoa(len(body))})
+		}
+		return m.record(method, srv.URL+path, body, headers...)
+	}
+
+	// Seed exchanges recorded with an older session before live RAM-only vault sessions are bound.
+	seedCancel := record("POST", "/api/orders/1001/cancel", `{"order_id":1001,"_csrf":"`+seedAliceDec+`"}`,
+		wire.Header{Name: "Cookie", Value: "sid=" + seedAliceSID + "; XSRF-TOKEN=" + seedAliceXSRF},
+		wire.Header{Name: "X-XSRF-TOKEN", Value: seedAliceDec},
+		wire.Header{Name: "Content-Type", Value: "application/json"},
+	)
+	seedRead := record("GET", "/api/orders/1001/read-csrf", "",
+		wire.Header{Name: "Cookie", Value: "sid=" + seedAliceSID + "; XSRF-TOKEN=" + seedAliceXSRF},
+		wire.Header{Name: "X-XSRF-TOKEN", Value: seedAliceDec},
+	)
+	seedAdminPing := record("GET", "/admin/ping", "",
+		wire.Header{Name: "Cookie", Value: "sid=" + seedAliceSID},
+	)
+
+	// Upsert live RAM-only sessions for alice, bob, and path-scoped charlie (/admin only).
+	for _, up := range []traffic.SessionUpsert{
+		{
+			Label: "alice",
+			Jar:   "normal",
+			Sites: []string{"127.0.0.1"},
+			Cookies: []traffic.SessionCookie{
+				{Name: "sid", Value: liveAliceSID, Domain: "127.0.0.1", Path: "/", HostOnly: true, HTTPOnly: true},
+				{Name: "XSRF-TOKEN", Value: liveAliceXSRF, Domain: "127.0.0.1", Path: "/", HostOnly: true},
+			},
+		},
+		{
+			Label: "bob",
+			Jar:   "incognito",
+			Sites: []string{"127.0.0.1"},
+			Cookies: []traffic.SessionCookie{
+				{Name: "sid", Value: liveBobSID, Domain: "127.0.0.1", Path: "/", HostOnly: true, HTTPOnly: true},
+				{Name: "XSRF-TOKEN", Value: liveBobXSRF, Domain: "127.0.0.1", Path: "/", HostOnly: true},
+			},
+		},
+		{
+			Label: "charlie_admin",
+			Jar:   "incognito",
+			Sites: []string{"127.0.0.1"},
+			Cookies: []traffic.SessionCookie{
+				{Name: "sid", Value: liveCharlieSID, Domain: "127.0.0.1", Path: "/admin", HostOnly: true, HTTPOnly: true},
+			},
+		},
+	} {
+		if _, err := m.tr.Sessions().Upsert(up); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	mu.Lock()
+	hits = nil
+	echoSecrets = true
+	mu.Unlock()
+
+	out, text := m.call(m.ctx, map[string]any{
+		"endpoints":       []string{seedCancel, seedRead, seedAdminPing},
+		"allow_mutations": true,
+		"owner":           map[string]any{"session": "alice"},
+		"identities": []any{
+			map[string]any{"label": "charlie", "session": "charlie_admin"},
+			map[string]any{"label": "bob", "session": "bob"},
+		},
+	})
+
+	allLiveSecrets := []string{
+		liveAliceSID, liveAliceXSRF, liveAliceDec,
+		liveBobSID, liveBobXSRF, liveBobDec,
+		liveCharlieSID,
+	}
+	for _, secret := range allLiveSecrets {
+		if strings.Contains(text, secret) {
+			t.Fatalf("AuthMatrix output leaked live vault secret %q: %s", secret, text)
+		}
+	}
+
+	if len(out.Endpoints) != 3 {
+		t.Fatalf("endpoints = %d, want 3: %s", len(out.Endpoints), text)
+	}
+
+	// 1. POST /api/orders/1001/cancel:
+	//    - anon denied (blanked _csrf, no X-XSRF-TOKEN)
+	//    - charlie reports no_session_credentials_for_url (BEFORE CSRF swap, not missing_csrf_cookie!)
+	//    - bob swaps live vault XSRF-TOKEN into X-XSRF-TOKEN + JSON _csrf and finds access_gap!
+	cancelRow := out.Endpoints[0]
+	if got := cancelRow.classes(); got != "anon=denied charlie=inconclusive bob=access_gap" {
+		t.Fatalf("cancel classes = %q, want anon=denied charlie=inconclusive bob=access_gap (%s)", got, text)
+	}
+	if !slices.Equal(cancelRow.Results[1].Reasons, []string{"no_session_credentials_for_url"}) || cancelRow.Results[1].ExchangeID != "" {
+		t.Errorf("charlie cancel cell = %+v, want no_session_credentials_for_url without sending", cancelRow.Results[1])
+	}
+
+	// 2. GET /api/orders/1001/read-csrf:
+	//    - alice live owner swaps X-XSRF-TOKEN and succeeds (200)
+	//    - anon denied without X-XSRF-TOKEN
+	//    - charlie reports no_session_credentials_for_url
+	//    - bob swaps live vault X-XSRF-TOKEN and finds access_gap!
+	readRow := out.Endpoints[1]
+	if readRow.Owner == nil || readRow.Owner.Status != 200 || readRow.Owner.ExchangeID == "" {
+		t.Fatalf("read owner = %+v, want 200 with recorded exchange_id", readRow.Owner)
+	}
+	if got := readRow.classes(); got != "anon=denied charlie=inconclusive bob=access_gap" {
+		t.Fatalf("read classes = %q, want anon=denied charlie=inconclusive bob=access_gap (%s)", got, text)
+	}
+	if !slices.Equal(readRow.Results[1].Reasons, []string{"no_session_credentials_for_url"}) {
+		t.Errorf("charlie read cell = %+v, want no_session_credentials_for_url", readRow.Results[1])
+	}
+
+	// 3. Verify exact wire requests received by target server.
+	mu.Lock()
+	gotHits := slices.Clone(hits)
+	mu.Unlock()
+	var cancelHits, readHits []hit
+	for _, h := range gotHits {
+		switch h.path {
+		case "/api/orders/1001/cancel":
+			cancelHits = append(cancelHits, h)
+		case "/api/orders/1001/read-csrf":
+			readHits = append(readHits, h)
+		}
+	}
+	if len(cancelHits) != 2 {
+		t.Fatalf("cancelHits = %+v, want 2 (anon and bob)", cancelHits)
+	}
+	if cancelHits[0].who != "anon" || cancelHits[0].xsrfHdr != "" || cancelHits[0].body != `{"order_id":1001,"_csrf":""}` || cancelHits[0].contentLen != strconv.Itoa(len(cancelHits[0].body)) {
+		t.Errorf("anon cancel hit = %+v", cancelHits[0])
+	}
+	wantBobBody := `{"order_id":1001,"_csrf":"` + liveBobDec + `"}`
+	if cancelHits[1].who != "bob" || cancelHits[1].xsrfHdr != liveBobDec || cancelHits[1].body != wantBobBody || cancelHits[1].contentLen != strconv.Itoa(len(wantBobBody)) {
+		t.Errorf("bob cancel hit = %+v, want xsrf=%q body=%q", cancelHits[1], liveBobDec, wantBobBody)
+	}
+	if len(readHits) != 3 || readHits[0].who != "alice" || readHits[0].xsrfHdr != liveAliceDec ||
+		readHits[1].who != "anon" || readHits[1].xsrfHdr != "" ||
+		readHits[2].who != "bob" || readHits[2].xsrfHdr != liveBobDec {
+		t.Fatalf("readHits = %+v", readHits)
+	}
+
+	// 4. Verify ZERO live vault secrets (Alice or Bob sid / XSRF-TOKEN raw or decoded) exist anywhere in SQLite.
+	for _, secret := range allLiveSecrets {
+		var bodyHits int
+		if err := m.tr.DB().QueryRow(
+			`SELECT count(*) FROM exchange_bodies WHERE req_head LIKE ? OR req_body LIKE ? OR resp_head LIKE ? OR resp_body LIKE ?`,
+			"%"+secret+"%", "%"+secret+"%", "%"+secret+"%", "%"+secret+"%",
+		).Scan(&bodyHits); err != nil {
+			t.Fatal(err)
+		}
+		if bodyHits != 0 {
+			t.Errorf("SQLite exchange_bodies leaked live secret %q (%d rows)", secret, bodyHits)
+		}
+		var urlHits int
+		if err := m.tr.DB().QueryRow(`SELECT count(*) FROM exchanges WHERE url LIKE ?`, "%"+secret+"%").Scan(&urlHits); err != nil {
+			t.Fatal(err)
+		}
+		if urlHits != 0 {
+			t.Errorf("SQLite exchanges.url leaked live secret %q (%d rows)", secret, urlHits)
+		}
+	}
+
+	// 5. Verify [hidden] redaction in RequestHead, RequestBody, ResponseHead, and ResponseBody for Bob's POST and Alice's GET.
+	bobCancelID := cancelRow.Results[2].ExchangeID
+	if bobCancelID == "" {
+		t.Fatal("missing bob cancel exchange_id")
+	}
+	var reqHead, reqBody, respHead, respBody []byte
+	if err := m.tr.DB().QueryRow(
+		`SELECT req_head, req_body, resp_head, resp_body FROM exchange_bodies WHERE id = ?`,
+		bobCancelID,
+	).Scan(&reqHead, &reqBody, &respHead, &respBody); err != nil {
+		t.Fatalf("query bob cancel exchange_bodies: %v", err)
+	}
+	for label, blob := range map[string]string{
+		"bob RequestHead":  string(reqHead),
+		"bob RequestBody":  string(reqBody),
+		"bob ResponseHead": string(respHead),
+		"bob ResponseBody": string(respBody),
+	} {
+		if !strings.Contains(blob, "[hidden]") {
+			t.Errorf("%s missing [hidden]: %q", label, blob)
+		}
+		for _, secret := range allLiveSecrets {
+			if strings.Contains(blob, secret) {
+				t.Errorf("%s leaked %q: %q", label, secret, blob)
+			}
+		}
+	}
+	if !strings.Contains(string(reqHead), "Cookie: [hidden]") || !strings.Contains(string(reqHead), "X-XSRF-TOKEN: [hidden]") {
+		t.Errorf("bob RequestHead did not redact Cookie and X-XSRF-TOKEN: %q", reqHead)
+	}
+	if string(reqBody) != `{"order_id":1001,"_csrf":"[hidden]"}` {
+		t.Errorf("bob RequestBody = %q, want _csrf redacted to [hidden]", reqBody)
+	}
+
+	aliceReadID := readRow.Owner.ExchangeID
+	if err := m.tr.DB().QueryRow(
+		`SELECT req_head, resp_head, resp_body FROM exchange_bodies WHERE id = ?`,
+		aliceReadID,
+	).Scan(&reqHead, &respHead, &respBody); err != nil {
+		t.Fatalf("query alice read exchange_bodies: %v", err)
+	}
+	for label, blob := range map[string]string{
+		"alice RequestHead":  string(reqHead),
+		"alice ResponseHead": string(respHead),
+		"alice ResponseBody": string(respBody),
+	} {
+		if !strings.Contains(blob, "[hidden]") {
+			t.Errorf("%s missing [hidden]: %q", label, blob)
+		}
+		for _, secret := range allLiveSecrets {
+			if strings.Contains(blob, secret) {
+				t.Errorf("%s leaked %q: %q", label, secret, blob)
+			}
+		}
+	}
+	if !strings.Contains(string(reqHead), "Cookie: [hidden]") || !strings.Contains(string(reqHead), "X-XSRF-TOKEN: [hidden]") {
+		t.Errorf("alice RequestHead did not redact Cookie and X-XSRF-TOKEN: %q", reqHead)
+	}
 }
