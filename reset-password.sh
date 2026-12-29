@@ -47,7 +47,7 @@ ASSUME_YES=0
 die() { echo "error: $*" >&2; exit 1; }
 info() { echo "· $*" >&2; }
 
-usage() { sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'; exit 0; }
+usage() { awk 'NR==1{next} !/^#/{exit} {sub(/^# ?/, ""); print}' "$0"; exit 0; }
 
 # ---- Argument parsing -------------------------------------------------------
 while [[ $# -gt 0 ]]; do

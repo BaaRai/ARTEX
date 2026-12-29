@@ -883,9 +883,12 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// Android APK static surface JSON: app asset, scoped hosts, intel facts
 		// and declared-app frontier candidates.
 		t.ingestAndroidSurface(),
+		// Metadata of a compiled program: facts, in-scope addresses, a few cells.
+		t.ingestBinarySurface(),
 		// Grey-box web source surface JSON/dir: scoped target_host check, framed
 		// source_surface fact, and canonical coverage frontier candidates.
 		t.ingestSourceSurface(),
+		codeSymbols(t), codeCallgraph(t), codeTaintSlice(t), codeAuthMatrix(t), gitDiffSurface(t),
 		// Task credentials (#3): reuse user-declared test accounts, record
 		// self-registered ones so they are not forgotten.
 		t.saveTaskCredential(), t.listTaskCredentials(),
@@ -908,6 +911,7 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// finding or a fact, or look up a test while executing an intent.
 		t.knowledgeLookup(),
 		t.cveLookup(),
+		t.ingestOpenAPISurface(),
 		// lease_status: check live per-host mutation leases before hitting lease conflicts.
 		t.leaseStatus(),
 		t.waitForLease(),

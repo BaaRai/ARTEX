@@ -397,6 +397,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 				Headed:              s.sharedBrowserHeaded,
 				OperatorLockTimeout: s.sharedBrowserLockTimeout,
 				TaskProxy:           s.browserProxyForTask,
+				Harvest:             s.cdpHarvestHooks(),
 			})
 		}
 		wireAgentAugment(m.pg, s.skillDir, s.hostTools, s.execPriv, s.browser, s.browserProxyForTask) // wire visible skills/MCP + traffic/orchestration host tools into the agent toolset
@@ -783,6 +784,7 @@ func configFromProfile(p *db.LLMProfile) (agent.Config, bool) {
 	cfg.UserAgent = p.UserAgent
 	cfg.CustomHeaders = p.CustomHeaders
 	cfg.Options = p.Options
+	agent.ApplyOpenAIDefaults(&cfg)
 	// Ollama profiles run keyless (local server); the other formats need a key.
 	if cfg.APIKey == "" && cfg.NeedsAPIKey() {
 		return cfg, false
@@ -832,6 +834,9 @@ func (s *Server) prepareLegacyLLMProfile(cfg agent.Config) (*db.LLMProfile, erro
 			retry = p.Retry
 			break
 		}
+	}
+	if cfg.MaxTokensField != "" {
+		maxTokensField = cfg.MaxTokensField
 	}
 	return &db.LLMProfile{
 		ID: id, Name: "default", Format: format, Model: cfg.Model, BaseURL: cfg.BaseURL, Proxy: cfg.Proxy,
@@ -1413,6 +1418,10 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/traffic/stream", perm.Authenticated, s.getTrafficStream)
 	s.handle(mux, "GET /api/traffic/blob", perm.Authenticated, s.getTrafficBlob)
 	s.handle(mux, "POST /api/traffic/ingest", perm.Authenticated, s.ingestTraffic)
+	s.handle(mux, "GET /api/traffic/sessions", perm.Authenticated, s.listTrafficSessions)
+	s.handle(mux, "POST /api/traffic/sessions", perm.Authenticated, s.upsertTrafficSession)
+	s.handle(mux, "DELETE /api/traffic/sessions/{label}", perm.Authenticated, s.deleteTrafficSession)
+	s.handle(mux, "DELETE /api/traffic/sessions", perm.Authenticated, s.clearTrafficSessions)
 	s.handle(mux, "POST /api/traffic/replay", perm.Authenticated, s.replayTraffic)
 	s.handle(mux, "POST /api/traffic/import/har", perm.Authenticated, s.importTrafficHAR)
 	s.handle(mux, "GET /api/traffic/export/har", perm.Authenticated, s.exportTrafficHAR)
@@ -2086,6 +2095,7 @@ func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 	cfg.ThinkingType = req.ThinkingType
 	cfg.ReasoningEffort = req.ReasoningEffort
 	cfg.CustomHeaders = req.CustomHeaders
+	agent.ApplyOpenAIDefaults(&cfg)
 	if k := req.ContextWindowK; k > 0 { // 0 = keep default (200K); cap at 1M
 		if k > 1000 {
 			k = 1000
@@ -2252,6 +2262,7 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 	if cfg.Format != llm.FormatOpenAI || cfg.MaxTokensField != llm.MaxTokensFieldCompletion {
 		cfg.MaxTokensField = ""
 	}
+	agent.ApplyOpenAIDefaults(&cfg)
 	cfg.ExtraBody = resolveExtraBody(req.ExtraBody, stored,
 		stored != nil && sameLLMCredentialRoute(cfg, stored.Format, stored.BaseURL, stored.Proxy))
 	extra, err := agent.ParseExtraBody(cfg.ExtraBody)

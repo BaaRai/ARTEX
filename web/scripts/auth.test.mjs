@@ -96,6 +96,7 @@ function browser(respond, protocol = "https:") {
         // Empty base keeps sseUrl same-origin; the test checks the constructor arguments.
         process: { env: { NEXT_PUBLIC_SSE_BASE: "" } },
         document,
+        Headers,
         FormData,
         URLSearchParams,
         URL: class extends URL {
@@ -202,9 +203,26 @@ test("apiFetch sends the bearer token and keeps the caller's headers", async () 
   assert.equal(r.status, 200);
   assert.equal(b.requests[0].url, "/api/intercept/tool-config");
   assert.equal(b.requests[0].init.method, "PUT");
-  assert.equal(b.requests[0].init.headers.Authorization, "Bearer synthetic-session");
-  assert.equal(b.requests[0].init.headers["Content-Type"], "application/json");
+  assert.equal(new Headers(b.requests[0].init.headers).get("Authorization"), "Bearer synthetic-session");
+  assert.equal(new Headers(b.requests[0].init.headers).get("Content-Type"), "application/json");
   assert.equal(b.window.location.href, "/tasks");
+});
+
+test("apiFetch supports every HeadersInit format", async () => {
+  const headerInputs = [
+    new Headers([["X-Trace-Id", "from-headers"]]),
+    [["X-Trace-Id", "from-tuples"]],
+    { "X-Trace-Id": "from-object" },
+  ];
+
+  for (const headers of headerInputs) {
+    const b = browser(() => ({ status: 200, body: "{}" }));
+    await b.apiFetch("/tasks", { headers });
+    const sent = new Headers(b.requests[0].init.headers);
+
+    assert.equal(sent.get("X-Trace-Id"), new Headers(headers).get("X-Trace-Id"));
+    assert.equal(sent.get("Authorization"), "Bearer synthetic-session");
+  }
 });
 
 test("apiFetch keeps credentials same-origin and refuses redirects, even if the caller asks otherwise", async () => {
@@ -251,7 +269,7 @@ for (const [name, call] of Object.entries(callers)) {
     await assert.rejects(call(b), { name: "ApiError", status: 401, message: "Unauthorized" });
     assert.equal(b.requests.length, 1);
     assert.ok(b.requests[0].url.startsWith("/api/"), b.requests[0].url);
-    assert.equal(b.requests[0].init.headers.Authorization, "Bearer synthetic-session");
+    assert.equal(new Headers(b.requests[0].init.headers).get("Authorization"), "Bearer synthetic-session");
     assert.equal(b.storage.has("artex_token"), false);
     assert.ok(b.document.cookie.includes("max-age=0"), b.document.cookie);
     assert.equal(b.window.location.href, "/login");
@@ -275,7 +293,7 @@ for (const [name, call] of Object.entries(callers)) {
 test("a late 401 from a worker profile check leaves a newer login intact", async () => {
   const b = browser(() => ({ status: 401 }));
   const pending = b.api.workerMemoryProfiles();
-  assert.equal(b.requests[0].init.headers.Authorization, "Bearer synthetic-session");
+  assert.equal(new Headers(b.requests[0].init.headers).get("Authorization"), "Bearer synthetic-session");
   b.auth.setToken("new-session");
   await assert.rejects(pending, { name: "ApiError", status: 401, message: "Unauthorized" });
   assert.equal(b.storage.get("artex_token"), "new-session");
@@ -365,9 +383,7 @@ test("FormData uploads leave Content-Type to the browser", async () => {
   }
 });
 
-// Only the shared helper and the SSE client touch the network directly. Everything
-// else goes through apiFetch, so 401 and 403 are handled in one place. The parse
-// ignores comments and string literals; aliases of fetch cannot be detected.
+// Only the shared helper and the SSE client touch the network directly.
 test("no other source file calls the network directly", () => {
   const src = new URL("../src/", import.meta.url);
   const allowed = new Set(["lib/api-fetch.ts", "lib/sse.ts"]);
