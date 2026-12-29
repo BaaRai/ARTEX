@@ -57,3 +57,21 @@ func RateCapFromEnv() (ratecap.RateCap, error) {
 	}
 	return c, nil
 }
+
+// RateCapEnvPairs renders c as the environment the egress proxy reads back with
+// RateCapFromEnv. An off cap renders nothing, so a run with no cap sets no rate
+// variables and the proxy stays a strict passthrough. The runner adds these to
+// the proxy's environment; the agent's sandbox never carries them.
+func RateCapEnvPairs(c ratecap.RateCap) [][2]string {
+	if c.Off() {
+		return nil
+	}
+	f := func(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
+	return [][2]string{
+		{EnvRateRunRPS, f(c.RunRPS)},
+		{EnvRateRunBurst, f(c.RunBurst)},
+		{EnvRateHostRPS, f(c.HostRPS)},
+		{EnvRateHostBurst, f(c.HostBurst)},
+		{EnvRateMaxWait, c.MaxWait.String()},
+	}
+}

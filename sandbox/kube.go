@@ -25,6 +25,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Autumn-27/artex/internal/ratecap"
 	"github.com/Autumn-27/artex/landlock"
 )
 
@@ -161,6 +162,9 @@ type kubeTask struct {
 	// task's current proxy pod and NetworkPolicy.
 	capture      bool
 	captureToken string
+	// rateCap is the enforced per-run rate cap the create request carried, set
+	// into the proxy pod's environment. The zero value is off.
+	rateCap ratecap.RateCap
 	// selinuxStale marks an adopted task with a pod that does not run at the
 	// configured SELinux level: its pods are replaced on first use.
 	selinuxStale bool
@@ -946,6 +950,9 @@ func (b *KubernetesBackend) proxyPodObj(name string, kt *kubeTask, scopeDomains,
 		map[string]any{"name": EnvPanelDialPort, "value": strconv.Itoa(DefaultPanelDialPort)},
 		map[string]any{"name": EnvPanelDialToken, "value": panelToken},
 	}
+	for _, kv := range RateCapEnvPairs(kt.rateCap) {
+		env = append(env, map[string]any{"name": kv[0], "value": kv[1]})
+	}
 	ports := []any{
 		map[string]any{"name": "http-proxy", "containerPort": DefaultProxyPort, "protocol": "TCP"},
 		map[string]any{"name": "socks", "containerPort": DefaultSocksPort, "protocol": "TCP"},
@@ -1563,6 +1570,9 @@ func (b *KubernetesBackend) ensureTaskCapture(ctx context.Context, taskID string
 	kt.verified = false
 	kt.capture = captureOn
 	kt.captureToken = captureToken
+	if capture != nil {
+		kt.rateCap = capture.rate
+	}
 	// A scope, capture or SELinux level change replaces both pods, so the probes
 	// run in a worker no command has touched (a hostile process in a used worker
 	// could fake them).
@@ -2012,6 +2022,9 @@ func (b *KubernetesBackend) Exec(ctx context.Context, taskID string, req ExecReq
 	state := &captureRequest{on: capture}
 	if capture {
 		state.token, state.caPEM = req.Capture.Token, req.Capture.CACertPEM
+	}
+	if req.RateCap != nil {
+		state.rate = *req.RateCap
 	}
 	start := time.Now()
 	kt, err := b.ensureTaskCapture(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, state, req.WorkerMemoryProfile)

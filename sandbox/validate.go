@@ -274,6 +274,13 @@ func ValidateExecRequest(req *ExecRequest) error {
 			return fmt.Errorf("%w: deny_rules[%d]: %v", ErrBadRequest, i, err)
 		}
 	}
+	if req.RateCap != nil {
+		// The same check the egress proxy makes at startup, so an invalid cap is
+		// refused as a bad request here instead of stopping the proxy later.
+		if err := req.RateCap.Validate(); err != nil {
+			return fmt.Errorf("%w: rate_cap: %v", ErrBadRequest, err)
+		}
+	}
 	if len(req.DenyRules) > 0 {
 		raw, err := json.Marshal(req.DenyRules)
 		if err != nil {

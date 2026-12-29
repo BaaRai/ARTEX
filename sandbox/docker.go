@@ -27,6 +27,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Autumn-27/artex/internal/ratecap"
 	"github.com/Autumn-27/artex/landlock"
 )
 
@@ -114,6 +115,10 @@ type captureRequest struct {
 	on    bool
 	token string // ExecCapture.Token
 	caPEM string
+	// rate is the enforced per-run rate cap the create request carried. It is
+	// independent of capture: it gates connections and plain-HTTP requests even
+	// when traffic capture is off. The zero value is off.
+	rate ratecap.RateCap
 }
 
 // labelCaptureCA marks a worker created with the capture CA mount.
@@ -182,6 +187,9 @@ type taskContainers struct {
 	workerCapture        bool
 	workerExtraHosts     string
 	workerRecovered      bool
+	// rateCap is the enforced per-run rate cap the create request carried, set
+	// into the egress proxy's environment. The zero value is off.
+	rateCap ratecap.RateCap
 	// cleanupMu serializes creation, recovery on exec, and cleanup for this task.
 	// Commands may execute concurrently, but lifecycle changes share this lock.
 	cleanupMu sync.Mutex
@@ -2172,6 +2180,7 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 	if capture != nil {
 		tc.capture = capture.on && b.cfg.CaptureUpstream != ""
 		tc.captureToken = capture.token
+		tc.rateCap = capture.rate
 	}
 	// Capture off keeps the fingerprint of before, so the proxy of a task
 	// that never turns capture on is not recreated. A new capture token (the
@@ -2519,6 +2528,9 @@ func (b *DockerBackend) ensureProxyLocked(ctx context.Context, tc *taskContainer
 			EnvCaptureToken+"="+tc.captureToken,
 			fmt.Sprintf("ARTEX_CAPTURE_DIRECT_PORT=%d", DefaultCaptureDirectPort))
 	}
+	for _, kv := range RateCapEnvPairs(tc.rateCap) {
+		proxyEnv = append(proxyEnv, kv[0]+"="+kv[1])
+	}
 	proxySpec := map[string]any{
 		"Image": b.cfg.ProxyImage,
 		"User":  fmt.Sprintf("%d:%d", WorkerUID, WorkerGID),
@@ -2744,6 +2756,9 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 	if capture {
 		state.token = req.Capture.Token
 		state.caPEM = req.Capture.CACertPEM
+	}
+	if req.RateCap != nil {
+		state.rate = *req.RateCap
 	}
 	// The snapshot is read inside the admission hold, not after it: a Kill
 	// that takes cleanupMu next bumps the epoch past the snapshot, so the

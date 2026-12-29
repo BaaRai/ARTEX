@@ -3,6 +3,8 @@ package sandbox
 import (
 	"testing"
 	"time"
+
+	"github.com/Autumn-27/artex/internal/ratecap"
 )
 
 func TestRateCapFromEnvOff(t *testing.T) {
@@ -31,6 +33,49 @@ func TestRateCapFromEnvValid(t *testing.T) {
 	}
 	if c.Off() {
 		t.Fatal("cap should be on")
+	}
+}
+
+func TestRateCapEnvPairsRoundTrip(t *testing.T) {
+	// What the runner renders into the proxy environment is what the proxy reads
+	// back: the two sides share one contract.
+	want := ratecap.RateCap{RunRPS: 5, RunBurst: 10, HostRPS: 2, HostBurst: 4, MaxWait: 2 * time.Second}
+	for _, kv := range RateCapEnvPairs(want) {
+		t.Setenv(kv[0], kv[1])
+	}
+	got, err := RateCapFromEnv()
+	if err != nil {
+		t.Fatalf("round trip parse: %v", err)
+	}
+	if got != want {
+		t.Fatalf("round trip: got %+v, want %+v", got, want)
+	}
+}
+
+func TestRateCapEnvPairsOffRendersNothing(t *testing.T) {
+	if pairs := RateCapEnvPairs(ratecap.RateCap{}); pairs != nil {
+		t.Fatalf("off cap rendered %v, want nothing", pairs)
+	}
+}
+
+func TestValidateExecRequestRateCap(t *testing.T) {
+	base := func() *ExecRequest { return &ExecRequest{Argv: []string{"true"}} }
+
+	// Nil cap is fine.
+	if err := ValidateExecRequest(base()); err != nil {
+		t.Fatalf("nil cap rejected: %v", err)
+	}
+	// A valid cap is fine.
+	ok := base()
+	ok.RateCap = &ratecap.RateCap{RunRPS: 5, RunBurst: 10, MaxWait: time.Second}
+	if err := ValidateExecRequest(ok); err != nil {
+		t.Fatalf("valid cap rejected: %v", err)
+	}
+	// An invalid cap is refused at the door, not left to stop the proxy later.
+	bad := base()
+	bad.RateCap = &ratecap.RateCap{RunRPS: 5, RunBurst: 0}
+	if err := ValidateExecRequest(bad); err == nil {
+		t.Fatal("invalid cap accepted, want a bad-request error")
 	}
 }
 

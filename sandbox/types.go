@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/Autumn-27/artex/internal/ratecap"
 	"github.com/Autumn-27/artex/landlock"
 )
 
@@ -297,6 +298,11 @@ type ExecRequest struct {
 	// WorkerMemoryProfile selects the task's worker memory profile; empty means
 	// standard. Heavy is only accepted when configured on the runner.
 	WorkerMemoryProfile WorkerMemoryProfile `json:"worker_memory_profile,omitempty"`
+	// RateCap is the enforced per-run rate cap. It comes with the create request
+	// and is handed to the egress proxy by the runner; the agent cannot set or
+	// raise it from inside the sandbox. Nil or an off cap leaves the proxy a
+	// strict passthrough. An invalid cap is refused by ValidateExecRequest.
+	RateCap *ratecap.RateCap `json:"rate_cap,omitempty"`
 
 	// droppedScope holds the scope entries ValidateExecRequest dropped as
 	// invalid, for the runner's log.
