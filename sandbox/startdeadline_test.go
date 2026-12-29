@@ -206,7 +206,7 @@ func TestKubeWaitPodReadyUsesStartDeadline(t *testing.T) {
 	}
 	f.mu.Unlock()
 
-	err := b.waitPodReady(context.Background(), name)
+	err := b.waitPodReady(context.Background(), name, "", kubeWorkerMemory{})
 	if err == nil {
 		t.Fatal("waitPodReady = nil, want a deadline error")
 	}
@@ -245,7 +245,7 @@ func TestKubeWaitPodReadyKeepsUnboundedBehaviour(t *testing.T) {
 	}
 	f.mu.Unlock()
 
-	err := b.waitPodReady(context.Background(), name)
+	err := b.waitPodReady(context.Background(), name, "", kubeWorkerMemory{})
 	if err == nil {
 		t.Fatal("waitPodReady = nil, want the PodReadyTimeout error")
 	}
