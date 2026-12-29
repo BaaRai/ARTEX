@@ -428,8 +428,6 @@ VALUES ($1,repeat('a',64),'{"proposals":[{"text":"preserved note"}]}',ARRAY[9007
 			t.Fatalf("incomplete Dreamer archive (missing count=%v): %v", dropCount, err)
 		}
 	}
-	snapshot.DataCounts["task_dreamer_activity"] = 1
-	snapshot.Tables["task_dreamer_activity"] = activityRows
 	// A package produced before review versions existed must still restore.
 	trapRows, err := decodeArchiveRows(snapshot.Tables["task_traps"])
 	if err != nil {
@@ -442,6 +440,8 @@ VALUES ($1,repeat('a',64),'{"proposals":[{"text":"preserved note"}]}',ARRAY[9007
 	if err != nil {
 		t.Fatal(err)
 	}
+	snapshot.DataCounts["task_dreamer_activity"] = 1
+	snapshot.Tables["task_dreamer_activity"] = activityRows
 	warnings, err := d.RestoreTaskArchiveWithLLMRecords(
 		archive.ID, snapshot, int64((10 * time.Minute).Seconds()), bytes.NewReader(llmRecords.Bytes()),
 	)
