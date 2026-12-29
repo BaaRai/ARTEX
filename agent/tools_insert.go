@@ -646,6 +646,7 @@ func (t *ToolSet) addTaskScope() actool.CoreTool {
 			type scopeEntry struct {
 				Kind  string `json:"kind"`
 				Value string `json:"value"`
+				Port  int    `json:"port,omitempty"`
 			}
 			var a struct {
 				Entries    []scopeEntry `json:"entries"`
@@ -689,15 +690,19 @@ func (t *ToolSet) addTaskScope() actool.CoreTool {
 						}
 					}
 				}
-				ts, err := t.as.AddAgentScope(t.taskID, kind, e.Value, a.Reason, "agent")
+				ts, err := t.as.AddAgentScopeWithPort(t.taskID, kind, e.Value, e.Port, a.Reason, "agent")
 				if err != nil {
 					errs[strconv.Itoa(i)] = err.Error()
 					continue
 				}
-				added = append(added, map[string]any{
+				row := map[string]any{
 					"kind": ts.Kind, "domain": ts.Domain, "net": ts.Net, "value": ts.Value,
 					"company_id": ts.CompanyID, "source": ts.Source, "reason": ts.Reason, "expanded": ts.Expanded,
-				})
+				}
+				if ts.Port > 0 {
+					row["port"] = ts.Port
+				}
+				added = append(added, row)
 			}
 			out := map[string]any{"added": added}
 			if len(errs) > 0 {

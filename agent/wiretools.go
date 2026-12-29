@@ -457,7 +457,7 @@ func wirePolicyDialFor(ctx context.Context, toolName, auditTool string) wire.Dia
 		targetHostPort := net.JoinHostPort(host, strconv.Itoa(port))
 		useSandboxProxy := SandboxTaskDialEnabled()
 
-		pinned, err := pol.ResolveAndCheck(dctx, host)
+		pinned, err := pol.ResolveAndCheckPort(dctx, host, port)
 		if err != nil {
 			if useSandboxProxy && errors.Is(err, sandbox.ErrEgressDNS) {
 				if _, ctxScoped := intercept.TargetScopeFromContext(dctx); scoped && !ctxScoped {
@@ -465,7 +465,7 @@ func wirePolicyDialFor(ctx context.Context, toolName, auditTool string) wire.Dia
 					pol.LogDecision(host, port, "", proto, "deny", 0)
 					return nil, wire.WrapLocalError(gateErr)
 				}
-				if !intercept.GateOn(dctx) && pol.AllowsDomain(host) {
+				if !intercept.GateOn(dctx) && pol.AllowsDomainPort(host, port) {
 					conn, derr := SandboxTaskDial(dctx, auditTool, network, targetHostPort)
 					if derr != nil {
 						if errors.Is(derr, sandbox.ErrEgressDenied) {
@@ -484,11 +484,7 @@ func wirePolicyDialFor(ctx context.Context, toolName, auditTool string) wire.Dia
 			if pinned.IsValid() {
 				ipStr = pinned.String()
 			}
-			decision := "deny"
-			if errors.Is(err, sandbox.ErrEgressDNS) {
-				decision = sandbox.EgressDecisionResolveFailed
-			}
-			pol.LogDecision(host, port, ipStr, proto, decision, 0)
+			pol.LogDecision(host, port, ipStr, proto, sandbox.EgressDenyDecision(err), 0)
 			return nil, wire.WrapLocalError(fmt.Errorf("sandbox %s blocked: %w", toolName, err))
 		}
 		dctx = intercept.WithSandboxIdentity(dctx, host, pinned)

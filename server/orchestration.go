@@ -384,12 +384,14 @@ func hostCoveredByScopeDomains(host string, scopeDomains []string) bool {
 	}
 	for _, entry := range scopeDomains {
 		if exact, ok := strings.CutPrefix(entry, "="); ok {
+			exact, _ = splitWireDomainPort(exact)
 			if h == db.DomainKey(exact) {
 				return true
 			}
 			continue
 		}
-		d := db.DomainKey(entry)
+		bare, _ := splitWireDomainPort(entry)
+		d := db.DomainKey(bare)
 		if d != "" && (h == d || strings.HasSuffix(h, "."+d)) {
 			return true
 		}
