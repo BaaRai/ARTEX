@@ -784,6 +784,7 @@ func configFromProfile(p *db.LLMProfile) (agent.Config, bool) {
 	cfg.UserAgent = p.UserAgent
 	cfg.CustomHeaders = p.CustomHeaders
 	cfg.Options = p.Options
+	agent.ApplyOpenAIDefaults(&cfg)
 	// Ollama profiles run keyless (local server); the other formats need a key.
 	if cfg.APIKey == "" && cfg.NeedsAPIKey() {
 		return cfg, false
@@ -833,6 +834,9 @@ func (s *Server) prepareLegacyLLMProfile(cfg agent.Config) (*db.LLMProfile, erro
 			retry = p.Retry
 			break
 		}
+	}
+	if cfg.MaxTokensField != "" {
+		maxTokensField = cfg.MaxTokensField
 	}
 	return &db.LLMProfile{
 		ID: id, Name: "default", Format: format, Model: cfg.Model, BaseURL: cfg.BaseURL, Proxy: cfg.Proxy,
@@ -2091,6 +2095,7 @@ func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 	cfg.ThinkingType = req.ThinkingType
 	cfg.ReasoningEffort = req.ReasoningEffort
 	cfg.CustomHeaders = req.CustomHeaders
+	agent.ApplyOpenAIDefaults(&cfg)
 	if k := req.ContextWindowK; k > 0 { // 0 = keep default (200K); cap at 1M
 		if k > 1000 {
 			k = 1000
@@ -2257,6 +2262,7 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 	if cfg.Format != llm.FormatOpenAI || cfg.MaxTokensField != llm.MaxTokensFieldCompletion {
 		cfg.MaxTokensField = ""
 	}
+	agent.ApplyOpenAIDefaults(&cfg)
 	cfg.ExtraBody = resolveExtraBody(req.ExtraBody, stored,
 		stored != nil && sameLLMCredentialRoute(cfg, stored.Format, stored.BaseURL, stored.Proxy))
 	extra, err := agent.ParseExtraBody(cfg.ExtraBody)

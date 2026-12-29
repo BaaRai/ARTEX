@@ -3099,5 +3099,9 @@
   "Heavy worker memory profile is no longer available. Switched to standard.": "重型 worker 内存档位已不可用，已切换为标准档位。",
   "Could not verify the worker memory profile. Switched to standard.": "无法验证 worker 内存档位，已切换为标准档位。",
   "Task creation could not be confirmed. Check the task list before retrying.": "无法确认任务是否已创建。请先查看任务列表，再决定是否重试。",
-  "The server did not confirm the heavy profile. Check the task list before retrying.": "服务端未确认重型内存档位。请先查看任务列表，再决定是否重试。"
+  "The server did not confirm the heavy profile. Check the task list before retrying.": "服务端未确认重型内存档位。请先查看任务列表，再决定是否重试。",
+  "Default (none for gpt-6-luna)": "默认（gpt-6-luna 为 none）",
+  "max_completion_tokens (default for gpt-6-luna)": "max_completion_tokens（gpt-6-luna 默认）",
+  "For gpt-6-luna, leaving this unset sends reasoning_effort=none: the model otherwise defaults to medium, which /v1/chat/completions rejects with function tools. Pick a value to override it.": "对于 gpt-6-luna，留空会发送 reasoning_effort=none：否则模型默认使用 medium，而 /v1/chat/completions 在带函数工具时会拒绝该值。选择其他值即可覆盖。",
+  "Which key carries the cap. gpt-6-luna only accepts max_completion_tokens and rejects max_tokens with unsupported_parameter, so an unset value resolves to max_completion_tokens.": "上限发哪个键。gpt-6-luna 只接受 max_completion_tokens，收到 max_tokens 会报 unsupported_parameter，因此留空会解析为 max_completion_tokens。"
 }
