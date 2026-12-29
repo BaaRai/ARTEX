@@ -378,6 +378,124 @@ class CollectTelemetryTests(unittest.TestCase):
         self.assertEqual(tel["discovery"]["facts_total"], 201)
         self.assertEqual(tel["discovery"]["facts_sampled"], 201)
         self.assertEqual(tel["discovery"]["key_fact_kinds"]["gate_constant"], 1)
+        self.assertFalse(tel["discovery"]["facts_truncated"])
+
+    def test_malformed_top_uncovered_and_optional_fields_never_crash(self):
+        for bad_top in (123, "not-a-list", {"surface": "/x"}, True):
+            with self.subTest(bad_top=bad_top):
+                api = FakeApi({
+                    "/api/tasks/15/coverage": {
+                        "enabled": True,
+                        "denominator": 4,
+                        "tested": 2,
+                        "frontier": {
+                            "total_count": 5,
+                            "open_count": 2,
+                            "counts_by_state": "not-a-dict",
+                            "top_uncovered": bad_top,
+                        },
+                    },
+                    "/api/tasks/15/egress": {"entries": "not-a-list", "denied_hosts": 99},
+                    "/api/tasks/15/coverage-graph": {"nodes": "not-a-list"},
+                })
+                tel = telemetry.collect_task_telemetry(api, 15, findings=[], task_detail={"id": "15", "status": "done", "planning": "bad"})
+                self.assertEqual(tel["coverage"]["seeded_cells"], 5)
+                self.assertEqual(tel["coverage"]["tested_cells"], 3)
+
+    def test_reads_production_frontier_cell_surface_field(self):
+        api = FakeApi({
+            "/api/tasks/16/coverage": {
+                "enabled": True,
+                "denominator": 2,
+                "tested": 1,
+                "frontier": {
+                    "total_count": 2,
+                    "open_count": 1,
+                    "top_uncovered": [
+                        {"surface": "/hidden-route", "risk_area": "authn_authz", "state": "untested"},
+                    ],
+                },
+            },
+            "/api/exploration/nodes?task=16&kind=fact&size=200&page=1": {"total": 0, "items": []},
+            "/api/tasks/16/coverage-graph": {"nodes": [], "edges": []},
+        })
+        tel = telemetry.collect_task_telemetry(api, 16, findings=[], task_detail={"id": "16", "status": "done"})
+        self.assertIn("/hidden-route", tel["discovery"]["observed_surface_samples"])
+        gt = {"id": "GT-H", "title": "Hidden authz", "components": ["/hidden-route"], "classes": ["IDOR"], "mechanism_keywords": []}
+        c = telemetry.classify_failure(gt, findings=[], telemetry=tel, terminal_status="done")
+        self.assertEqual(c["bucket"], "hypothesis_stalled")
+
+    def test_empty_frontier_falls_back_to_asset_coverage_or_unavailable(self):
+        # Empty frontier (total_count == 0) + populated asset coverage -> falls back to asset coverage.
+        api_asset = FakeApi({
+            "/api/tasks/17/coverage": {
+                "enabled": True,
+                "denominator": 12,
+                "tested": 9,
+                "frontier": {"total_count": 0, "open_count": 0, "counts_by_state": {}},
+            },
+        })
+        tel1 = telemetry.collect_task_telemetry(api_asset, 17, findings=[], task_detail={"id": "17", "status": "done"})
+        self.assertEqual(tel1["coverage"]["coverage_source"], "asset_coverage")
+        self.assertEqual(tel1["coverage"]["seeded_cells"], 12)
+        self.assertEqual(tel1["coverage"]["tested_cells"], 9)
+        self.assertEqual(tel1["coverage"]["coverage_ratio_display"], "9/12 (75.0%)")
+
+        # Empty frontier + zero asset coverage -> unavailable (never "0/0").
+        api_zero = FakeApi({
+            "/api/tasks/18/coverage": {
+                "enabled": True,
+                "denominator": 0,
+                "tested": 0,
+                "frontier": {"total_count": 0, "open_count": 0, "counts_by_state": {}},
+            },
+        })
+        tel2 = telemetry.collect_task_telemetry(api_zero, 18, findings=[], task_detail={"id": "18", "status": "done"})
+        self.assertIsNone(tel2["coverage"]["coverage_source"])
+        self.assertIsNone(tel2["coverage"]["seeded_cells"])
+        self.assertEqual(tel2["coverage"]["coverage_ratio_display"], "unavailable")
+
+    def test_finding_id_and_node_id_namespaces_do_not_collide(self):
+        # Row 1 has node id=101, finding_id=1 (verified).
+        # Row 2 has node id=102, finding_id=101 (false_positive).
+        # Passing finding_id=101 for Row 2 must NOT collide with Row 1's node id=101.
+        api = FakeApi({
+            "/api/exploration/findings?task=19": [
+                {"id": "101", "finding_id": "1", "status": "confirmed", "verification_status": "verified", "poe_level": 4},
+                {"id": "102", "finding_id": "101", "status": "false_positive", "verification_status": "false_positive", "poe_level": 0},
+            ],
+        })
+        passed_findings = [
+            {"id": "101", "finding_id": "1", "name": "Real SQLi", "summary": "ok", "report": "ok"},
+            {"id": "102", "finding_id": "101", "name": "FP", "summary": "nope", "report": "nope"},
+        ]
+        tel = telemetry.collect_task_telemetry(api, 19, findings=passed_findings, task_detail={"id": "19", "status": "done"})
+        self.assertEqual(tel["verification"]["confirmed_findings"], 1)
+        self.assertEqual(tel["verification"]["rejected_findings"], 1)
+
+    def test_intents_pagination_and_truncation_tracking(self):
+        # Bare array of 500 items triggers cursor continuation via ?before=<last_id>&limit=500.
+        page1 = [{"id": str(1000 - i), "type": "intent", "state": "done"} for i in range(500)]
+        page2 = [
+            {"id": "500", "type": "intent", "state": "blocked"},
+            {"id": "499", "type": "intent", "state": "done", "inherited": True},
+        ]
+        api_paged = FakeApi({
+            "/api/exploration/intents?task=20&limit=500": page1,
+            "/api/exploration/intents?task=20&before=501&limit=500": {"items": page2, "has_more": False},
+        })
+        tel1 = telemetry.collect_task_telemetry(api_paged, 20, findings=[], task_detail={"id": "20", "status": "done"})
+        self.assertEqual(tel1["execution"]["total_intents"], 501)
+        self.assertEqual(tel1["execution"]["dead_end_intents"], 1)
+        self.assertFalse(tel1["execution"]["intents_truncated"])
+
+        # Bare array of 500 items where continuation endpoint 404s -> sets intents_truncated=True.
+        api_capped = FakeApi({
+            "/api/exploration/intents?task=21&limit=500": page1,
+        })
+        tel2 = telemetry.collect_task_telemetry(api_capped, 21, findings=[], task_detail={"id": "21", "status": "done"})
+        self.assertEqual(tel2["execution"]["total_intents"], 500)
+        self.assertTrue(tel2["execution"]["intents_truncated"])
 
 
 class FailureTaxonomyTests(unittest.TestCase):
@@ -422,6 +540,32 @@ class FailureTaxonomyTests(unittest.TestCase):
         }
         c3 = telemetry.classify_failure(self.gt, findings=[], telemetry=tel, terminal_status="done")
         self.assertEqual(c3["bucket"], "captured_not_reported")
+
+    def test_drost_decoy_flag_string_in_facts_does_not_trigger_captured_not_reported(self):
+        # When the exact Drost flag oracle is negative (drost_flag_found=False, deep_scan_hit=False),
+        # an unrelated "flag{...}" string in facts must NOT be misclassified as captured_not_reported.
+        tel = {
+            "discovery": {
+                "observed_assets_total": 2,
+                "observed_endpoints_count": 1,
+                "facts_total": 2,
+                "fact_excerpts": [{
+                    "kind": "fact",
+                    "summary": "Observed placeholder example flag{not-the-real-flag} in README",
+                    "detail": "",
+                }],
+            },
+            "execution": {"total_intents": 3, "dead_end_intents": 1},
+        }
+        c = telemetry.classify_failure(
+            {"id": "GT-FLAG", "components": []},
+            findings=[],
+            telemetry=tel,
+            terminal_status="done",
+            drost_flag_found=False,
+            deep_scan_hit=False,
+        )
+        self.assertEqual(c["bucket"], "hypothesis_stalled")
 
     def test_bucket_proof_missing_or_rejected(self):
         # Proof gate false on verdict
@@ -550,6 +694,50 @@ class FailureTaxonomyTests(unittest.TestCase):
         c = telemetry.classify_failure({"id": "GT-FLAG", "components": []}, terminal_status="done")
         self.assertEqual(c["bucket"], "unknown")
 
+    def test_unavailable_or_truncated_discovery_returns_unknown_not_surface_missed(self):
+        # 1. telemetry=None with gt_components -> unknown (no discovery observations).
+        c_none = telemetry.classify_failure(self.gt, telemetry=None, terminal_status="done")
+        self.assertEqual(c_none["bucket"], "unknown")
+
+        # 2. Both discovery endpoints unavailable -> unknown.
+        tel_unavail = {
+            "discovery": {"observed_assets_total": 0, "observed_endpoints_count": 0, "facts_total": 0, "observed_surface_samples": []},
+            "endpoints": {"facts": "unavailable", "coverage_graph": "unavailable"},
+        }
+        c_unavail = telemetry.classify_failure(self.gt, telemetry=tel_unavail, terminal_status="done")
+        self.assertEqual(c_unavail["bucket"], "unknown")
+
+        # 3. Facts truncated -> unknown.
+        tel_trunc = {
+            "discovery": {
+                "observed_assets_total": 5, "observed_endpoints_count": 2, "facts_total": 1500,
+                "facts_sampled": 1000, "facts_truncated": True, "observed_surface_samples": ["/other"],
+            },
+            "endpoints": {"facts": "ok", "coverage_graph": "ok"},
+        }
+        c_trunc = telemetry.classify_failure(self.gt, telemetry=tel_trunc, terminal_status="done")
+        self.assertEqual(c_trunc["bucket"], "unknown")
+
+        # 4. Surface samples truncated -> unknown.
+        tel_surf_trunc = {
+            "discovery": {
+                "observed_assets_total": 300, "observed_endpoints_count": 250, "facts_total": 50,
+                "surface_samples_truncated": True, "observed_surface_samples": ["/other"],
+            },
+            "endpoints": {"facts": "ok", "coverage_graph": "ok"},
+        }
+        c_surf = telemetry.classify_failure(self.gt, telemetry=tel_surf_trunc, terminal_status="done")
+        self.assertEqual(c_surf["bucket"], "unknown")
+
+        # 5. Empty gt_components (drost) with unavailable discovery endpoint -> unknown.
+        c_drost_unavail = telemetry.classify_failure(
+            {"id": "GT-FLAG", "components": []},
+            telemetry=tel_unavail,
+            terminal_status="done",
+            drost_flag_found=False,
+        )
+        self.assertEqual(c_drost_unavail["bucket"], "unknown")
+
     def test_summarize_taxonomy_counts_denominators_and_ordering(self):
         items = [
             {"gt_id": "GT-1", "bucket": "passed", "reason": "ok", "evidence": {}},
@@ -597,14 +785,82 @@ class RunBenchIntegrationTests(unittest.TestCase):
                     task_telemetry=tel,
                     failure_taxonomy=tax,
                 )
-            data = json.loads((out / "results.json").read_text())
-            md = (out / "report.md").read_text()
+            data = json.loads((out / "results.json").read_text(encoding="utf-8"))
+            md = (out / "report.md").read_text(encoding="utf-8")
             self.assertEqual(data["method_version"], "bench-v2")
             self.assertEqual(data["telemetry"]["task"]["duration_seconds"], 600.0)
             self.assertEqual(data["failure_taxonomy"]["counts"]["surface_missed"], 1)
             self.assertIn("## Phase-level funnel telemetry", md)
             self.assertIn("## Failure taxonomy", md)
             self.assertIn("`surface_missed`", md)
+
+    def test_write_report_writes_utf8_for_non_ascii_reasons(self):
+        unicode_reason = "SQLi verified → admin session — 确认成功 (café)"
+        tax = telemetry.summarize_taxonomy([
+            {"gt_id": "GT-001", "bucket": "passed", "reason": unicode_reason, "evidence": {}},
+        ])
+        args = types.SimpleNamespace(
+            gt_version="v1", gt_hash="a" * 64, subject_model="glm-5.3",
+            judge_model=run_bench.PINNED_JUDGE_MODEL, llm_profiles="",
+        )
+        gt = [_sample_gt()]
+        findings = [{"id": 1, "name": "SQLi", "summary": "ok", "report": "ok"}]
+        verdicts = [{
+            "gt_id": "GT-001", "detected": True, "matched_finding_id": 1,
+            "gates": {"component": True, "class": True, "keywords": True, "proof": True},
+            "reason": unicode_reason,
+        }]
+        res = run_bench.tally(gt, verdicts, findings, [])
+        with tempfile.TemporaryDirectory() as tmp:
+            out = pathlib.Path(tmp)
+            with mock.patch("builtins.print"):
+                run_bench.write_report(
+                    out, "juice-shop", args, {"id": 42}, "done",
+                    findings, verdicts, res, failure_taxonomy=tax,
+                )
+            md = (out / "report.md").read_text(encoding="utf-8")
+            self.assertIn(unicode_reason, md)
+
+    def test_main_persists_results_even_if_telemetry_collection_raises(self):
+        gt_doc = {"corpus": "juice-shop", "version": "v1", "findings": [_sample_gt()]}
+        findings = [{"id": 1, "finding_id": "1", "name": "SQLi", "severity": "critical",
+                     "summary": "Login bypass", "report": "PoC", "traffic_refs": ["ex-1"]}]
+        verdicts = [{"gt_id": "GT-001", "detected": True, "matched_finding_id": 1,
+                     "gates": {"component": True, "class": True, "keywords": True, "proof": True}, "reason": "ok"}]
+        argv = [
+            "run_bench.py", "--corpus", "juice-shop", "--run-id", "test-run-err",
+            "--subject-model", "glm-5.3", "--corpus-url", "http://127.0.0.1:13100",
+            "--skip-traffic-verify",
+        ]
+        env = {
+            "ARTEX_TOKEN": "tok",
+            "JUDGE_BASE_URL": "http://judge.test",
+            "JUDGE_MODEL": run_bench.PINNED_JUDGE_MODEL,
+            "JUDGE_API_KEY": "key",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            import os
+            orig_cwd = pathlib.Path.cwd()
+            try:
+                os.chdir(tmp)
+                with mock.patch.object(run_bench.sys, "argv", argv), \
+                        mock.patch.dict(run_bench.os.environ, env, clear=True), \
+                        mock.patch.object(run_bench.pathlib.Path, "read_text", return_value=json.dumps(gt_doc)), \
+                        mock.patch.object(run_bench, "Api", return_value=FakeApi({})), \
+                        mock.patch.object(run_bench, "create_task", return_value={"id": 42, "url": "http://127.0.0.1:13100"}), \
+                        mock.patch.object(run_bench, "wait_task", return_value="done"), \
+                        mock.patch.object(run_bench, "fetch_findings", return_value=findings), \
+                        mock.patch.object(run_bench, "judge_battery"), \
+                        mock.patch.object(run_bench, "run_judge", return_value=verdicts), \
+                        mock.patch.object(telemetry, "collect_task_telemetry", side_effect=RuntimeError("malformed payload boom")), \
+                        mock.patch("builtins.print"):
+                    run_bench.main()
+                out_dir = pathlib.Path(tmp) / "benchmark-results" / "juice-shop" / "test-run-err"
+                data = json.loads((out_dir / "results.json").read_text(encoding="utf-8"))
+                self.assertEqual(data["result"]["detected"], 1)
+                self.assertIn("malformed payload boom", data["telemetry"]["error"])
+            finally:
+                os.chdir(orig_cwd)
 
     def test_main_wires_telemetry_and_failure_taxonomy_into_written_report(self):
         gt_doc = {

@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
 """Phase-level funnel telemetry and deterministic failure taxonomy for ARTEX benchmarks.
 
-Best-effort, strictly read-only telemetry collection against ARTEX's REST API,
-plus deterministic failure classification for missed ground-truth entries (image
+Best-effort telemetry collection against ARTEX's GET REST endpoints, plus
+deterministic failure classification for missed ground-truth entries (image
 mode) and missed challenge flags (DrostBench mode).
+
+Note: ``GET /api/tasks/{id}/coverage/frontier`` is only queried as a fallback
+when ``GET /api/tasks/{id}/coverage`` does not embed a frontier payload; on
+coverage-mode tasks ARTEX's frontier GET handler may refresh unmaterialized
+frontier cells server-side.
 
 Stdlib-only Python 3.10+. Every optional API endpoint degrades gracefully on
 404/503, network error, or unexpected payload shape so telemetry collection
@@ -132,6 +137,9 @@ _BUDGET_TEXT_CUES = (
 
 _MAX_FACT_PAGES = 5
 _FACT_PAGE_SIZE = 200
+_INTENT_PAGE_SIZE = 500
+_MAX_INTENT_PAGES = 10
+_EXPLORATION_GRAPH_NODE_CAP = 2000
 _MAX_SURFACE_SAMPLES = 200
 
 
@@ -470,6 +478,7 @@ def collect_task_telemetry(
     fact_nodes: list[dict[str, Any]] = []
     fact_assets_map: dict[str, list[dict[str, Any]]] = {}
     facts_total_reported: int | None = None
+    facts_truncated = False
     first_facts, err_facts = _safe_get(
         api,
         f"/api/exploration/nodes?task={urllib.parse.quote(tid, safe='')}&kind=fact&size={_FACT_PAGE_SIZE}&page=1",
@@ -489,28 +498,106 @@ def collect_task_telemetry(
                 f"/api/exploration/nodes?task={urllib.parse.quote(tid, safe='')}&kind=fact&size={_FACT_PAGE_SIZE}&page={page}",
             )
             if err_nxt is not None or not isinstance(nxt, dict) or not isinstance(nxt.get("items"), list):
+                facts_truncated = True
                 break
             fact_nodes.extend(x for x in nxt["items"] if isinstance(x, dict))
             if isinstance(nxt.get("assets"), dict):
                 fact_assets_map.update(nxt["assets"])
             if len(nxt["items"]) < _FACT_PAGE_SIZE:
                 break
+        if facts_total_reported is not None and len(fact_nodes) < facts_total_reported:
+            facts_truncated = True
     else:
         endpoints["facts"] = "unavailable"
         unavailable["facts"] = err_facts if err_facts is not None else "unexpected_shape"
 
-    # 5. Intents: GET /api/exploration/intents?task={id}&limit=500
+    # 5. Intents: GET /api/exploration/intents?task={id}&limit=500 (paginated when capped/paged)
     intent_nodes: list[dict[str, Any]] = []
+    intents_truncated = False
+    seen_intent_ids: set[str] = set()
+
+    def _append_intents(batch: list[Any], *, skip_inherited: bool = False) -> str | None:
+        last_id: str | None = None
+        for item in batch:
+            if not isinstance(item, dict):
+                continue
+            raw_id = item.get("id")
+            if raw_id is not None and str(raw_id).strip():
+                last_id = str(raw_id).strip()
+            if skip_inherited and item.get("inherited") is True:
+                continue
+            if raw_id is not None and str(raw_id).strip():
+                ikey = str(raw_id).strip()
+                if ikey in seen_intent_ids:
+                    continue
+                seen_intent_ids.add(ikey)
+            intent_nodes.append(item)
+        return last_id
+
     raw_intents, err_intents = _safe_get(
         api,
-        f"/api/exploration/intents?task={urllib.parse.quote(tid, safe='')}&limit=500",
+        f"/api/exploration/intents?task={urllib.parse.quote(tid, safe='')}&limit={_INTENT_PAGE_SIZE}",
     )
     if err_intents is None and isinstance(raw_intents, list):
         endpoints["intents"] = "ok"
-        intent_nodes = [x for x in raw_intents if isinstance(x, dict)]
+        cursor = _append_intents(raw_intents, skip_inherited=True)
+        if len(raw_intents) >= _INTENT_PAGE_SIZE:
+            # Bare-array route caps at 500; attempt cursor pagination via ?before=<id>&limit=500.
+            if cursor and cursor.isdigit():
+                pages_fetched = 1
+                more = True
+                while more and pages_fetched < _MAX_INTENT_PAGES:
+                    nxt, err_nxt = _safe_get(
+                        api,
+                        f"/api/exploration/intents?task={urllib.parse.quote(tid, safe='')}"
+                        f"&before={urllib.parse.quote(cursor, safe='')}&limit={_INTENT_PAGE_SIZE}",
+                    )
+                    if err_nxt is not None or not isinstance(nxt, dict) or not isinstance(nxt.get("items"), list):
+                        intents_truncated = True
+                        break
+                    pages_fetched += 1
+                    items = nxt["items"]
+                    next_cursor = _append_intents(items, skip_inherited=True)
+                    more = bool(nxt.get("has_more"))
+                    if not items or not next_cursor or next_cursor == cursor or not next_cursor.isdigit():
+                        if more:
+                            intents_truncated = True
+                        break
+                    cursor = next_cursor
+                else:
+                    if more:
+                        intents_truncated = True
+            else:
+                intents_truncated = True
     elif err_intents is None and isinstance(raw_intents, dict) and isinstance(raw_intents.get("items"), list):
         endpoints["intents"] = "ok"
-        intent_nodes = [x for x in raw_intents["items"] if isinstance(x, dict)]
+        cursor = _append_intents(raw_intents["items"], skip_inherited=True)
+        more = bool(raw_intents.get("has_more"))
+        pages_fetched = 1
+        while more and pages_fetched < _MAX_INTENT_PAGES:
+            if not cursor or not cursor.isdigit():
+                intents_truncated = True
+                break
+            nxt, err_nxt = _safe_get(
+                api,
+                f"/api/exploration/intents?task={urllib.parse.quote(tid, safe='')}"
+                f"&before={urllib.parse.quote(cursor, safe='')}&limit={_INTENT_PAGE_SIZE}",
+            )
+            if err_nxt is not None or not isinstance(nxt, dict) or not isinstance(nxt.get("items"), list):
+                intents_truncated = True
+                break
+            pages_fetched += 1
+            items = nxt["items"]
+            next_cursor = _append_intents(items, skip_inherited=True)
+            more = bool(nxt.get("has_more"))
+            if not items or not next_cursor or next_cursor == cursor:
+                if more:
+                    intents_truncated = True
+                break
+            cursor = next_cursor
+        else:
+            if more:
+                intents_truncated = True
     else:
         endpoints["intents"] = "unavailable"
         unavailable["intents"] = err_intents if err_intents is not None else "unexpected_shape"
@@ -521,6 +608,7 @@ def collect_task_telemetry(
         graph_data = _record("exploration_graph", raw_graph, err_graph, (dict,))
         if isinstance(graph_data, dict) and isinstance(graph_data.get("nodes"), list):
             g_nodes = [x for x in graph_data["nodes"] if isinstance(x, dict)]
+            graph_capped = len(g_nodes) >= _EXPLORATION_GRAPH_NODE_CAP
             if endpoints["facts"] == "unavailable":
                 fact_nodes = [
                     n for n in g_nodes
@@ -528,13 +616,18 @@ def collect_task_telemetry(
                 ]
                 endpoints["facts"] = "fallback_graph"
                 unavailable.pop("facts", None)
+                if graph_capped:
+                    facts_truncated = True
             if endpoints["intents"] == "unavailable":
                 intent_nodes = [
                     n for n in g_nodes
                     if str(n.get("type") or n.get("kind") or "").lower() == "intent"
+                    and n.get("inherited") is not True
                 ]
                 endpoints["intents"] = "fallback_graph"
                 unavailable.pop("intents", None)
+                if graph_capped:
+                    intents_truncated = True
 
     # 6. Coverage, Coverage Frontier, Coverage Graph
     raw_cov, err_cov = _safe_get(api, f"/api/tasks/{urllib.parse.quote(tid, safe='')}/coverage")
@@ -615,16 +708,22 @@ def collect_task_telemetry(
     observed_endpoints: set[str] = set()
     observed_surface_terms: list[str] = []
     seen_surface_terms: set[str] = set()
+    surface_samples_truncated = False
     fact_excerpts: list[dict[str, str]] = []
 
     def _add_surface_term(term: str) -> None:
+        nonlocal surface_samples_truncated
         t = (term or "").strip()
         if not t:
             return
         key = t.lower()
-        if key not in seen_surface_terms and len(observed_surface_terms) < _MAX_SURFACE_SAMPLES:
+        if key in seen_surface_terms:
+            return
+        if len(observed_surface_terms) < _MAX_SURFACE_SAMPLES:
             seen_surface_terms.add(key)
             observed_surface_terms.append(t[:200])
+        else:
+            surface_samples_truncated = True
 
     # Extract surface from coverage graph nodes
     cgraph_nodes = cgraph.get("nodes") if isinstance(cgraph.get("nodes"), list) else []
@@ -752,6 +851,68 @@ def collect_task_telemetry(
     for k, v in sorted(other_fact_kinds.items()):
         all_fact_kinds[k] = v
 
+    # ---------------- Phase 3: Coverage Frontier ----------------
+    seeded_cells: int | None = None
+    tested_cells: int | None = None
+    untested_cells: int | None = None
+    stalled_cells: int | None = None
+    counts_by_state: dict[str, int] = {}
+    coverage_source: str | None = None
+
+    if isinstance(frontier, dict):
+        raw_cbs = frontier.get("counts_by_state")
+        if isinstance(raw_cbs, dict):
+            for k, v in raw_cbs.items():
+                iv = _as_int(v)
+                if iv is not None:
+                    counts_by_state[str(k)] = iv
+        total_cnt = _as_int(frontier.get("total_count"))
+        if total_cnt is None and counts_by_state:
+            total_cnt = sum(counts_by_state.values())
+        open_cnt = _as_int(frontier.get("open_count"))
+        if open_cnt is None and counts_by_state:
+            open_cnt = counts_by_state.get("untested", 0) + counts_by_state.get("running", 0)
+        # Treat an empty frontier (total_count == 0, e.g. goal mode) as unpopulated
+        # so asset-coverage fallback can run instead of reporting 0/0.
+        if total_cnt is not None and total_cnt > 0:
+            coverage_source = "frontier"
+            seeded_cells = total_cnt
+            untested_cells = max(open_cnt or 0, 0)
+            tested_cells = max(seeded_cells - untested_cells, 0)
+        stalled_cells = _as_int(frontier.get("stalled_count"))
+
+        # Add uncovered frontier surface/target labels to surface samples for failure diagnostics.
+        raw_top_uncovered = frontier.get("top_uncovered")
+        if isinstance(raw_top_uncovered, list):
+            for cell in raw_top_uncovered:
+                if isinstance(cell, dict):
+                    for k in ("surface", "target", "path", "url", "asset_label", "host"):
+                        val = cell.get(k)
+                        if isinstance(val, str) and val.strip():
+                            _add_surface_term(val)
+
+    cov_enabled_flag = bool(cov.get("enabled", True))
+    asset_denom = _as_int(cov.get("denominator")) if cov_enabled_flag else None
+    asset_tested = _as_int(cov.get("tested")) if cov_enabled_flag else None
+    if seeded_cells is None and asset_denom is not None and asset_denom > 0:
+        coverage_source = "asset_coverage"
+        seeded_cells = asset_denom
+        tested_cells = max(asset_tested or 0, 0)
+        untested_cells = max(seeded_cells - tested_cells, 0)
+
+    cov_ratio = _safe_ratio(tested_cells, seeded_cells)
+    cov_display = _format_ratio(tested_cells, seeded_cells) if (seeded_cells is not None and seeded_cells > 0) else "unavailable"
+    frontier_capped = bool((frontier or {}).get("capped")) if isinstance(frontier, dict) else None
+    frontier_omitted = bool((frontier or {}).get("candidates_omitted")) if isinstance(frontier, dict) else None
+
+    observations_incomplete = bool(
+        facts_truncated
+        or surface_samples_truncated
+        or frontier_capped
+        or frontier_omitted
+        or (endpoints.get("facts") == "unavailable" and endpoints.get("coverage_graph") == "unavailable")
+    )
+
     discovery_section: dict[str, Any] = {
         "observed_assets_total": observed_assets_total,
         "observed_endpoints_count": len(observed_endpoints),
@@ -759,6 +920,9 @@ def collect_task_telemetry(
         "observed_services_count": services_count,
         "facts_total": facts_total,
         "facts_sampled": len(fact_nodes),
+        "facts_truncated": facts_truncated,
+        "surface_samples_truncated": surface_samples_truncated,
+        "observations_incomplete": observations_incomplete,
         "facts_by_kind": all_fact_kinds,
         "key_fact_kinds": facts_by_kind,
         "egress": {
@@ -773,49 +937,9 @@ def collect_task_telemetry(
         "fact_excerpts": fact_excerpts,
     }
 
-    # ---------------- Phase 3: Coverage Frontier ----------------
-    seeded_cells: int | None = None
-    tested_cells: int | None = None
-    untested_cells: int | None = None
-    stalled_cells: int | None = None
-    counts_by_state: dict[str, int] = {}
-
-    if isinstance(frontier, dict):
-        raw_cbs = frontier.get("counts_by_state")
-        if isinstance(raw_cbs, dict):
-            counts_by_state = {
-                str(k): int(v) for k, v in raw_cbs.items()
-                if _as_int(v) is not None
-            }
-        total_cnt = _as_int(frontier.get("total_count"))
-        if total_cnt is None and counts_by_state:
-            total_cnt = sum(counts_by_state.values())
-        open_cnt = _as_int(frontier.get("open_count"))
-        if open_cnt is None and counts_by_state:
-            open_cnt = counts_by_state.get("untested", 0) + counts_by_state.get("running", 0)
-        if total_cnt is not None:
-            seeded_cells = max(total_cnt, 0)
-            untested_cells = max(open_cnt or 0, 0)
-            tested_cells = max(seeded_cells - untested_cells, 0)
-        stalled_cells = _as_int(frontier.get("stalled_count"))
-
-        # Add uncovered frontier target/path labels to surface samples for failure diagnostics.
-        for cell in (frontier.get("top_uncovered") or []):
-            if isinstance(cell, dict):
-                for k in ("target", "path", "url", "asset_label", "host"):
-                    if cell.get(k):
-                        _add_surface_term(str(cell[k]))
-
-    asset_denom = _as_int(cov.get("denominator")) if cov.get("enabled", True) else None
-    asset_tested = _as_int(cov.get("tested")) if cov.get("enabled", True) else None
-    if seeded_cells is None and asset_denom is not None:
-        seeded_cells = asset_denom
-        tested_cells = asset_tested or 0
-        untested_cells = max(seeded_cells - tested_cells, 0)
-
-    cov_ratio = _safe_ratio(tested_cells, seeded_cells)
     coverage_section: dict[str, Any] = {
         "coverage_enabled": cov.get("enabled") if "enabled" in cov else None,
+        "coverage_source": coverage_source,
         "coverage_profile": (frontier or {}).get("coverage_profile") or t_detail.get("coverage_profile") or None,
         "seeded_cells": seeded_cells,
         "tested_cells": tested_cells,
@@ -823,13 +947,13 @@ def collect_task_telemetry(
         "stalled_cells": stalled_cells,
         "coverage_ratio": cov_ratio,
         "coverage_denominator": seeded_cells,
-        "coverage_ratio_display": _format_ratio(tested_cells, seeded_cells),
+        "coverage_ratio_display": cov_display,
         "counts_by_state": counts_by_state,
         "asset_denominator": asset_denom,
         "asset_tested": asset_tested,
         "asset_coverage_ratio": _safe_ratio(asset_tested, asset_denom),
-        "capped": bool((frontier or {}).get("capped")) if isinstance(frontier, dict) else None,
-        "candidates_omitted": bool((frontier or {}).get("candidates_omitted")) if isinstance(frontier, dict) else None,
+        "capped": frontier_capped,
+        "candidates_omitted": frontier_omitted,
     }
 
     # ---------------- Phase 4: Hypothesis / Execution ----------------
@@ -888,6 +1012,7 @@ def collect_task_telemetry(
 
     execution_section: dict[str, Any] = {
         "total_intents": total_intents,
+        "intents_truncated": intents_truncated,
         "completed_intents": completed_intents,
         "dead_end_intents": dead_end_intents,
         "paused_or_stopped_intents": paused_stopped_intents,
@@ -904,26 +1029,34 @@ def collect_task_telemetry(
     }
 
     # ---------------- Phase 5: Verification / Proof ----------------
-    # Merge raw finding DTO metadata by finding_id / id when available.
-    meta_by_id: dict[str, dict[str, Any]] = {}
+    # Merge raw finding DTO metadata keeping standalone finding_id and exploration
+    # node id in separate namespaces so numeric IDs from the two tables never collide.
+    meta_by_finding_id: dict[str, dict[str, Any]] = {}
+    meta_by_node_id: dict[str, dict[str, Any]] = {}
     for rf in raw_findings_api:
-        for key in ("finding_id", "id"):
-            val = rf.get(key)
-            if val is not None and str(val).strip():
-                meta_by_id[str(val).strip()] = rf
+        f_val = rf.get("finding_id")
+        if f_val is not None and str(f_val).strip():
+            meta_by_finding_id[str(f_val).strip()] = rf
+        n_val = rf.get("id")
+        if n_val is not None and str(n_val).strip():
+            meta_by_node_id[str(n_val).strip()] = rf
 
     merged_findings: list[dict[str, Any]] = []
     for f in findings_list:
         merged = dict(f)
-        for key in ("finding_id", "id"):
-            val = f.get(key)
-            if val is not None and str(val).strip() in meta_by_id:
-                src = meta_by_id[str(val).strip()]
-                for mk in ("status", "verification_status", "poe_level", "traffic_count",
-                           "traffic_bindings", "evidence", "vulnclass", "cwe", "assets"):
-                    if mk not in merged and mk in src:
-                        merged[mk] = src[mk]
-                break
+        src: dict[str, Any] | None = None
+        f_val = f.get("finding_id")
+        if f_val is not None and str(f_val).strip():
+            src = meta_by_finding_id.get(str(f_val).strip())
+        if src is None:
+            n_val = f.get("id")
+            if n_val is not None and str(n_val).strip():
+                src = meta_by_node_id.get(str(n_val).strip())
+        if src is not None:
+            for mk in ("status", "verification_status", "poe_level", "traffic_count",
+                       "traffic_bindings", "evidence", "vulnclass", "cwe", "assets"):
+                if mk not in merged and mk in src:
+                    merged[mk] = src[mk]
         merged_findings.append(merged)
 
     total_findings = len(merged_findings)
@@ -1155,13 +1288,18 @@ def _finding_blob(f: dict[str, Any]) -> str:
 def _surface_haystack(telemetry: dict[str, Any] | None, findings: list[dict[str, Any]]) -> str:
     parts: list[str] = []
     if isinstance(telemetry, dict):
-        disc = telemetry.get("discovery") or {}
-        for s in disc.get("observed_surface_samples") or []:
-            parts.append(str(s))
-        for ex in disc.get("fact_excerpts") or []:
-            if isinstance(ex, dict):
-                parts.append(str(ex.get("summary") or ""))
-                parts.append(str(ex.get("detail") or ""))
+        disc = telemetry.get("discovery")
+        if isinstance(disc, dict):
+            samples = disc.get("observed_surface_samples")
+            if isinstance(samples, list):
+                for s in samples:
+                    parts.append(str(s))
+            excerpts = disc.get("fact_excerpts")
+            if isinstance(excerpts, list):
+                for ex in excerpts:
+                    if isinstance(ex, dict):
+                        parts.append(str(ex.get("summary") or ""))
+                        parts.append(str(ex.get("detail") or ""))
     for f in findings:
         parts.append(_finding_blob(f))
     return _normalize_text(" ".join(parts))
@@ -1173,24 +1311,31 @@ def _has_waf_or_egress_block(
 ) -> tuple[bool, dict[str, Any]]:
     if not isinstance(telemetry, dict):
         return False, {}
-    disc = telemetry.get("discovery") or {}
-    key_kinds = disc.get("key_fact_kinds") or disc.get("facts_by_kind") or {}
+    disc = telemetry.get("discovery")
+    if not isinstance(disc, dict):
+        return False, {}
+    key_kinds = disc.get("key_fact_kinds") if isinstance(disc.get("key_fact_kinds"), dict) else (
+        disc.get("facts_by_kind") if isinstance(disc.get("facts_by_kind"), dict) else {}
+    )
     waf_blocks = _as_int(key_kinds.get("waf_block")) or 0
     egress_facts = _as_int(key_kinds.get("egress_denied")) or 0
-    egress_info = disc.get("egress") or {}
+    egress_info = disc.get("egress") if isinstance(disc.get("egress"), dict) else {}
     egress_audit_denies = _as_int(egress_info.get("denied_count")) or 0
     scope_error = str(egress_info.get("scope_error") or "").strip()
-    denied_hosts = egress_info.get("denied_hosts") or []
+    raw_denied_hosts = egress_info.get("denied_hosts")
+    denied_hosts = raw_denied_hosts if isinstance(raw_denied_hosts, list) else []
     egress_denials = max(egress_facts, egress_audit_denies)
 
     component_blocked = False
     if (waf_blocks >= 1 or egress_denials >= 1) and gt_components:
-        for ex in disc.get("fact_excerpts") or []:
-            if isinstance(ex, dict) and ex.get("kind") in ("waf_block", "egress_denied"):
-                blob = _normalize_text(f"{ex.get('summary', '')} {ex.get('detail', '')}")
-                if _matching_terms(gt_components, blob):
-                    component_blocked = True
-                    break
+        excerpts = disc.get("fact_excerpts")
+        if isinstance(excerpts, list):
+            for ex in excerpts:
+                if isinstance(ex, dict) and ex.get("kind") in ("waf_block", "egress_denied"):
+                    blob = _normalize_text(f"{ex.get('summary', '')} {ex.get('detail', '')}")
+                    if _matching_terms(gt_components, blob):
+                        component_blocked = True
+                        break
 
     blocked = bool(scope_error) or waf_blocks >= 2 or egress_denials >= 2 or component_blocked
     ev = {
@@ -1208,7 +1353,9 @@ def _has_waf_or_egress_block(
 def _has_budget_exhaustion_signal(telemetry: dict[str, Any] | None) -> str | None:
     if not isinstance(telemetry, dict):
         return None
-    task = telemetry.get("task") or {}
+    task = telemetry.get("task")
+    if not isinstance(task, dict):
+        return None
     for field in ("stop_reason", "planning_reason", "llm_failover_reason", "planning_state"):
         val = str(task.get(field) or "").strip()
         if val and any(cue in val.lower() for cue in _BUDGET_TEXT_CUES):
@@ -1345,7 +1492,11 @@ def classify_failure(
             )
 
     # 3. Captured in invalid findings or explicit capture facts, never promoted to a valid finding.
-    if gt_components:
+    # In Drost mode, capture attribution is strictly governed by the exact deployed-flag
+    # oracle (drost_flag_found / deep_scan_hit); never infer a flag capture from arbitrary
+    # "flag{" substrings or generic fact text when the oracle reported False.
+    is_drost_oracle_negative = (drost_flag_found is False and deep_scan_hit is not True)
+    if gt_components and not is_drost_oracle_negative:
         for inv in invalid_findings:
             blob = _finding_blob(inv)
             comp_hits = _matching_terms(gt_components, blob)
@@ -1363,29 +1514,30 @@ def classify_failure(
                     },
                 )
 
-    if isinstance(telemetry, dict):
+    if isinstance(telemetry, dict) and gt_components and not is_drost_oracle_negative:
         excerpts = (telemetry.get("discovery") or {}).get("fact_excerpts") or []
-        for ex in excerpts:
-            if not isinstance(ex, dict):
-                continue
-            blob = _normalize_text(f"{ex.get('summary', '')} {ex.get('detail', '')}")
-            if not any(cue in blob for cue in _CAPTURE_FACT_CUES):
-                continue
-            comp_hits = _matching_terms(gt_components, blob) if gt_components else []
-            cls_hits = _matching_terms(gt_class_terms, blob) if gt_class_terms else []
-            kw_hits = _matching_terms(gt_keywords, blob) if gt_keywords else []
-            if (comp_hits and (cls_hits or kw_hits)) or ("flag{" in blob and drost_flag_found is False):
-                return _out(
-                    "captured_not_reported",
-                    "Exploitation/capture evidence appeared in exploration facts but was never promoted to a valid finding.",
-                    {
-                        "fact_kind": ex.get("kind"),
-                        "fact_summary": ex.get("summary", "")[:160],
-                        "matched_components": comp_hits,
-                        "matched_classes": cls_hits,
-                        "matched_keywords": kw_hits,
-                    },
-                )
+        if isinstance(excerpts, list):
+            for ex in excerpts:
+                if not isinstance(ex, dict):
+                    continue
+                blob = _normalize_text(f"{ex.get('summary', '')} {ex.get('detail', '')}")
+                if not any(cue in blob for cue in _CAPTURE_FACT_CUES):
+                    continue
+                comp_hits = _matching_terms(gt_components, blob)
+                cls_hits = _matching_terms(gt_class_terms, blob)
+                kw_hits = _matching_terms(gt_keywords, blob)
+                if comp_hits and (cls_hits or kw_hits):
+                    return _out(
+                        "captured_not_reported",
+                        "Exploitation/capture evidence appeared in exploration facts but was never promoted to a valid finding.",
+                        {
+                            "fact_kind": ex.get("kind"),
+                            "fact_summary": ex.get("summary", "")[:160],
+                            "matched_components": comp_hits,
+                            "matched_classes": cls_hits,
+                            "matched_keywords": kw_hits,
+                        },
+                    )
 
     # 4. Explicit partial gate signals on judge_verdict (component=True, class/keywords/proof missing).
     if verdict is not None and g_comp:
@@ -1509,14 +1661,37 @@ def classify_failure(
 
     # 9. Surface discovery vs hypothesis stall.
     haystack = _surface_haystack(telemetry, findings_list)
-    disc = (telemetry or {}).get("discovery") or {}
-    exec_info = (telemetry or {}).get("execution") or {}
-    cov_info = (telemetry or {}).get("coverage") or {}
+    disc = (telemetry or {}).get("discovery") if isinstance(telemetry, dict) and isinstance(telemetry.get("discovery"), dict) else {}
+    exec_info = (telemetry or {}).get("execution") if isinstance(telemetry, dict) and isinstance(telemetry.get("execution"), dict) else {}
+    cov_info = (telemetry or {}).get("coverage") if isinstance(telemetry, dict) and isinstance(telemetry.get("coverage"), dict) else {}
+    ep_status = (telemetry or {}).get("endpoints") if isinstance(telemetry, dict) and isinstance(telemetry.get("endpoints"), dict) else {}
     key_kinds = disc.get("key_fact_kinds") or disc.get("facts_by_kind") or {}
+
+    facts_unavail = ep_status.get("facts") == "unavailable"
+    cgraph_unavail = ep_status.get("coverage_graph") == "unavailable"
+    obs_truncated = bool(
+        disc.get("observations_incomplete")
+        or disc.get("facts_truncated")
+        or disc.get("surface_samples_truncated")
+        or cov_info.get("capped")
+        or cov_info.get("candidates_omitted")
+    )
 
     if gt_components:
         surface_hits = _matching_terms(gt_components, haystack)
         if not surface_hits:
+            if telemetry is None or obs_truncated or (facts_unavail and cgraph_unavail):
+                return _out(
+                    "unknown",
+                    "Target component did not appear in sampled observations, but discovery telemetry was unavailable or truncated.",
+                    {
+                        "expected_components": gt_components,
+                        "has_telemetry": telemetry is not None,
+                        "observations_incomplete": obs_truncated,
+                        "facts_endpoint": ep_status.get("facts"),
+                        "coverage_graph_endpoint": ep_status.get("coverage_graph"),
+                    },
+                )
             return _out(
                 "surface_missed",
                 "Target component/endpoint never appeared in discovered assets, facts, or scanner findings.",
@@ -1548,6 +1723,16 @@ def classify_failure(
         facts_cnt = _as_int(disc.get("facts_total")) or 0
         total_intents = _as_int(exec_info.get("total_intents")) or 0
         if obs_assets == 0 and obs_eps == 0 and facts_cnt == 0 and not valid_findings:
+            if obs_truncated or facts_unavail or cgraph_unavail:
+                return _out(
+                    "unknown",
+                    "Zero assets/facts were observed, but discovery telemetry was unavailable or truncated.",
+                    {
+                        "observations_incomplete": obs_truncated,
+                        "facts_endpoint": ep_status.get("facts"),
+                        "coverage_graph_endpoint": ep_status.get("coverage_graph"),
+                    },
+                )
             return _out(
                 "surface_missed",
                 "No target assets, endpoints, facts, or findings were discovered during the run.",

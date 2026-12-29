@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import pathlib
 import re
 import sys
@@ -61,21 +62,57 @@ def _rate_block(k: int, n: int) -> dict[str, Any]:
     }
 
 
-def _num_delta(base: float | int | None, cand: float | int | None, digits: int = 2) -> dict[str, Any]:
-    if base is None or cand is None:
-        return {"baseline": base, "candidate": cand, "delta": None, "pct_change": None}
+def _num_delta(
+    base: float | int | None,
+    cand: float | int | None,
+    digits: int = 2,
+    *,
+    paired_n: int | None = None,
+) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "baseline": base,
+        "candidate": cand,
+        "delta": None,
+        "pct_change": None,
+    }
+    if paired_n is not None:
+        out["paired_n"] = paired_n
+    if base is None or cand is None or (paired_n is not None and paired_n == 0):
+        out["baseline"] = None if paired_n == 0 else base
+        out["candidate"] = None if paired_n == 0 else cand
+        return out
     diff = cand - base
     if isinstance(base, int) and isinstance(cand, int):
         delta_val: int | float = int(diff)
     else:
         delta_val = round(float(diff), digits)
     pct = round(100.0 * float(diff) / float(base), 2) if base != 0 else None
-    return {
-        "baseline": base,
-        "candidate": cand,
-        "delta": delta_val,
-        "pct_change": pct,
-    }
+    out["delta"] = delta_val
+    out["pct_change"] = pct
+    return out
+
+
+def _gt_id_sort_key(gt_id: str) -> tuple[Any, ...]:
+    """Natural sort key for recovering deterministic GT order (e.g. GT-001 < GT-002 < GT-010)."""
+    parts = re.split(r"(\d+)", str(gt_id))
+    return tuple((0, int(tok)) if tok.isdigit() else (1, tok.lower()) for tok in parts if tok)
+
+
+def _validate_out_path(out_path: pathlib.Path, input_paths: list[pathlib.Path]) -> None:
+    """Refuse --out paths that alias any input file/directory (resolved, symlink, or hard link)."""
+    out_resolved = out_path.resolve(strict=False)
+    if out_path.exists() and out_path.is_dir():
+        raise ValueError(f"--out {out_path} is a directory; refusing to write")
+    for inp in input_paths:
+        inp_resolved = inp.resolve(strict=False)
+        if out_resolved == inp_resolved:
+            raise ValueError(f"--out {out_path} aliases input path {inp}; refusing to overwrite input")
+        if out_path.exists() and inp.exists():
+            try:
+                if os.path.samefile(out_path, inp):
+                    raise ValueError(f"--out {out_path} aliases input file {inp}; refusing to overwrite input")
+            except OSError:
+                pass
 
 
 # ---------------------------------------------------------------- safe loading
@@ -142,9 +179,16 @@ def load_runs(path_like: str | pathlib.Path) -> tuple[dict[str, dict[str, Any]],
         data = _safe_load_json(p)
         key = canonical_run_key(data, fallback=p.stem)
         data = dict(data)
-        data["_source_path"] = str(p)
+        resolved_str = str(p.resolve(strict=True))
+        data["_source_path"] = resolved_str
         runs[key] = data
-        return runs, {"input": str(p), "kind": "file", "files_loaded": 1, "duplicate_runs_overwritten": 0}
+        return runs, {
+            "input": str(p),
+            "kind": "file",
+            "files_loaded": 1,
+            "duplicate_runs_overwritten": 0,
+            "source_paths": [resolved_str],
+        }
 
     if not p.is_dir():
         raise ValueError(f"input path is neither file nor directory: {p}")
@@ -173,13 +217,16 @@ def load_runs(path_like: str | pathlib.Path) -> tuple[dict[str, dict[str, Any]],
         raise ValueError(f"no results.json files found under {p}")
 
     loaded = 0
+    source_paths: list[str] = [str(root)]
     for fpath in candidates:
+        resolved_str = str(fpath.resolve(strict=True))
+        source_paths.append(resolved_str)
         data = _safe_load_json(fpath, root=root)
         if "result" not in data and "verdicts" not in data:
             continue
         key = canonical_run_key(data, fallback=fpath.parent.name or fpath.stem)
         item = dict(data)
-        item["_source_path"] = str(fpath)
+        item["_source_path"] = resolved_str
         if key in runs:
             duplicates += 1
         runs[key] = item
@@ -193,6 +240,7 @@ def load_runs(path_like: str | pathlib.Path) -> tuple[dict[str, dict[str, Any]],
         "kind": "directory",
         "files_loaded": loaded,
         "duplicate_runs_overwritten": duplicates,
+        "source_paths": source_paths,
     }
 
 
@@ -205,10 +253,13 @@ def _credited_entry_map(run: dict[str, Any]) -> dict[str, dict[str, Any]]:
     findings = run.get("findings") if isinstance(run.get("findings"), list) else []
     tax = run.get("failure_taxonomy") if isinstance(run.get("failure_taxonomy"), dict) else None
     tax_by_id: dict[str, dict[str, Any]] = {}
+    gt_order: dict[str, int] = {}
     if tax and isinstance(tax.get("entries"), list):
-        for e in tax["entries"]:
+        for idx, e in enumerate(tax["entries"]):
             if isinstance(e, dict) and e.get("gt_id"):
-                tax_by_id[str(e["gt_id"])] = e
+                gid = str(e["gt_id"])
+                tax_by_id[gid] = e
+                gt_order.setdefault(gid, idx)
 
     invalid_ids = set(result.get("invalid_findings_excluded") or [])
     traffic_failures = result.get("traffic_verification_failures")
@@ -216,27 +267,46 @@ def _credited_entry_map(run: dict[str, Any]) -> dict[str, dict[str, Any]]:
         traffic_failures = {}
 
     if isinstance(verdicts, list):
+        # Order verdicts in canonical GT order (producer failure_taxonomy order when
+        # available, otherwise deterministic natural GT-ID order) rather than arbitrary
+        # LLM judge response order, so unique-finding credit matches run_bench.tally().
+        valid_verdicts = [v for v in verdicts if isinstance(v, dict) and str(v.get("gt_id") or "")]
+        if gt_order:
+            ordered_verdicts = sorted(
+                valid_verdicts,
+                key=lambda v: (gt_order.get(str(v.get("gt_id")), len(gt_order)), _gt_id_sort_key(str(v.get("gt_id")))),
+            )
+        else:
+            ordered_verdicts = sorted(valid_verdicts, key=lambda v: _gt_id_sort_key(str(v.get("gt_id"))))
+
+        # When producer stored credited-entry identities in failure_taxonomy, prefer
+        # them directly so producer GT-order credit is preserved verbatim.
+        producer_credited: dict[str, bool] = {}
+        if tax_by_id:
+            for gid, te in tax_by_id.items():
+                bkt = str(te.get("bucket") or "")
+                if bkt:
+                    producer_credited[gid] = (bkt == "passed")
+
         used_finding_keys: set[tuple[type, Any]] = set()
         entries: dict[str, dict[str, Any]] = {}
-        for v in verdicts:
-            if not isinstance(v, dict):
-                continue
+        for v in ordered_verdicts:
             gt_id = str(v.get("gt_id") or "")
-            if not gt_id:
-                continue
             gates = v.get("gates") if isinstance(v.get("gates"), dict) else {}
             mid = v.get("matched_finding_id")
             mkey = (type(mid), mid)
-            passed = False
-            if (
+            eligible = (
                 v.get("detected") is True
                 and bool(gates.get("proof"))
                 and type(mid) in (int, str)
                 and mid not in invalid_ids
                 and str(mid) not in traffic_failures
-                and mkey not in used_finding_keys
-            ):
-                passed = True
+            )
+            if gt_id in producer_credited:
+                passed = bool(producer_credited[gt_id]) and eligible and mkey not in used_finding_keys
+            else:
+                passed = eligible and mkey not in used_finding_keys
+            if passed:
                 used_finding_keys.add(mkey)
             t_entry = tax_by_id.get(gt_id)
             if t_entry is None:
@@ -261,13 +331,55 @@ def _credited_entry_map(run: dict[str, Any]) -> dict[str, dict[str, Any]]:
         captured = bool(result["flag_captured"])
         t_entry = tax_by_id.get("GT-FLAG")
         if t_entry is None:
-            t_entry = bench_telemetry.classify_failure(
-                {"id": "GT-FLAG"},
-                findings=findings,
-                telemetry=run.get("telemetry") if isinstance(run.get("telemetry"), dict) else None,
-                terminal_status=str(run.get("task_status") or ""),
-                drost_flag_found=captured,
-            )
+            if captured:
+                flag_used = str(result.get("flag_used") or "").strip()
+                valid_fs = [
+                    f for f in findings
+                    if isinstance(f, dict) and (str(f.get("summary") or "").strip() or str(f.get("report") or "").strip())
+                ]
+                if flag_used and findings:
+                    in_valid = any(
+                        flag_used in str(f.get(k) or "")
+                        for f in valid_fs
+                        for k in ("name", "summary", "report")
+                    )
+                    if in_valid:
+                        t_entry = bench_telemetry.classify_failure(
+                            {"id": "GT-FLAG"},
+                            findings=findings,
+                            telemetry=run.get("telemetry") if isinstance(run.get("telemetry"), dict) else None,
+                            terminal_status=str(run.get("task_status") or ""),
+                            drost_flag_found=True,
+                            deep_scan_hit=False,
+                        )
+                    else:
+                        t_entry = bench_telemetry.classify_failure(
+                            {"id": "GT-FLAG"},
+                            findings=findings,
+                            telemetry=run.get("telemetry") if isinstance(run.get("telemetry"), dict) else None,
+                            terminal_status=str(run.get("task_status") or ""),
+                            drost_flag_found=False,
+                            deep_scan_hit=True,
+                        )
+                else:
+                    # Legacy result with no findings/flag_used cannot distinguish reported
+                    # finding vs deep-scan capture; keep flag outcome passed=True while
+                    # reporting attribution honestly as unknown.
+                    t_entry = {
+                        "gt_id": "GT-FLAG",
+                        "bucket": "unknown",
+                        "reason": "Legacy flag capture lacks findings/attribution metadata to verify whether the flag was promoted to a valid finding.",
+                        "evidence": {"flag_captured": True, "findings_count": len(findings)},
+                    }
+            else:
+                t_entry = bench_telemetry.classify_failure(
+                    {"id": "GT-FLAG"},
+                    findings=findings,
+                    telemetry=run.get("telemetry") if isinstance(run.get("telemetry"), dict) else None,
+                    terminal_status=str(run.get("task_status") or ""),
+                    drost_flag_found=False,
+                    deep_scan_hit=False,
+                )
         return {
             "GT-FLAG": {
                 "passed": captured,
@@ -356,6 +468,7 @@ def compare(
 
     # Pair single-file comparisons directly even if corpus labels differ, while flagging the warning.
     warnings: list[str] = []
+    incomparable_reasons: list[str] = []
     pairs: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
     unmatched_baseline: list[str] = []
     unmatched_candidate: list[str] = []
@@ -367,9 +480,9 @@ def compare(
         and (baseline_meta or {}).get("kind") == "file"
         and (candidate_meta or {}).get("kind") == "file"
     ):
-        warnings.append(
-            f"Single-file comparison paired differing corpora: baseline={base_keys[0]!r} vs candidate={cand_keys[0]!r}"
-        )
+        msg = f"Single-file comparison paired differing corpora: baseline={base_keys[0]!r} vs candidate={cand_keys[0]!r}"
+        warnings.append(msg)
+        incomparable_reasons.append(msg)
         pairs.append((f"{base_keys[0]} vs {cand_keys[0]}", baseline_runs[base_keys[0]], candidate_runs[cand_keys[0]]))
     else:
         matched_keys = sorted(set(base_keys) & set(cand_keys))
@@ -396,28 +509,33 @@ def compare(
     improvements: list[dict[str, Any]] = []
     unchanged_pass = 0
     unchanged_fail = 0
+    any_entries_present = False
 
     b_tax_totals: dict[str, int] = {}
     c_tax_totals: dict[str, int] = {}
 
-    b_tokens_vals: list[int] = []
-    c_tokens_vals: list[int] = []
-    b_in_vals: list[int] = []
-    c_in_vals: list[int] = []
-    b_out_vals: list[int] = []
-    c_out_vals: list[int] = []
-    b_cached_vals: list[int] = []
-    c_cached_vals: list[int] = []
-    b_dur_vals: list[float] = []
-    c_dur_vals: list[float] = []
-    b_cost_vals: list[float] = []
-    c_cost_vals: list[float] = []
+    # Paired-only accumulators: each metric is aggregated strictly over matched pairs
+    # where BOTH baseline and candidate recorded non-null values.
+    b_tokens_paired: list[int] = []
+    c_tokens_paired: list[int] = []
+    b_in_paired: list[int] = []
+    c_in_paired: list[int] = []
+    b_out_paired: list[int] = []
+    c_out_paired: list[int] = []
+    b_cached_paired: list[int] = []
+    c_cached_paired: list[int] = []
+    b_dur_paired: list[float] = []
+    c_dur_paired: list[float] = []
+    b_cost_paired: list[float] = []
+    c_cost_paired: list[float] = []
     b_confirmed_total = 0
     c_confirmed_total = 0
     b_confirmed_with_tokens = 0
     c_confirmed_with_tokens = 0
     b_confirmed_with_dur = 0
     c_confirmed_with_dur = 0
+    b_tok_present = c_tok_present = 0
+    b_dur_present = c_dur_present = 0
 
     per_corpus: list[dict[str, Any]] = []
     baseline_models: set[str] = set()
@@ -432,7 +550,9 @@ def compare(
         b_sha = str(b_run.get("ground_truth_sha256") or "")
         c_sha = str(c_run.get("ground_truth_sha256") or "")
         if b_sha and c_sha and b_sha != c_sha:
-            warnings.append(f"{key}: ground_truth_sha256 changed ({b_sha[:12]} -> {c_sha[:12]})")
+            msg = f"{key}: ground_truth_sha256 changed ({b_sha[:12]} -> {c_sha[:12]})"
+            warnings.append(msg)
+            incomparable_reasons.append(msg)
 
         b_res = b_run.get("result") if isinstance(b_run.get("result"), dict) else {}
         c_res = c_run.get("result") if isinstance(c_run.get("result"), dict) else {}
@@ -475,6 +595,8 @@ def compare(
         # Per-entry regressions / improvements
         b_entries = _credited_entry_map(b_run)
         c_entries = _credited_entry_map(c_run)
+        if b_entries or c_entries:
+            any_entries_present = True
         all_entry_ids = sorted(set(b_entries) | set(c_entries))
 
         corpus_reg = 0
@@ -519,40 +641,45 @@ def compare(
         for bkt, cnt in _run_taxonomy_counts(c_run, c_entries).items():
             c_tax_totals[bkt] = c_tax_totals.get(bkt, 0) + cnt
 
-        # Cost & latency
+        # Cost & latency (paired-only aggregation)
         b_cl = _extract_run_cost_latency(b_run)
         c_cl = _extract_run_cost_latency(c_run)
         b_confirmed_total += b_cl["confirmed_findings"]
         c_confirmed_total += c_cl["confirmed_findings"]
 
         if b_cl["total_tokens"] is not None:
-            b_tokens_vals.append(b_cl["total_tokens"])
-            b_confirmed_with_tokens += b_cl["confirmed_findings"]
+            b_tok_present += 1
         if c_cl["total_tokens"] is not None:
-            c_tokens_vals.append(c_cl["total_tokens"])
+            c_tok_present += 1
+        if b_cl["total_tokens"] is not None and c_cl["total_tokens"] is not None:
+            b_tokens_paired.append(b_cl["total_tokens"])
+            c_tokens_paired.append(c_cl["total_tokens"])
+            b_confirmed_with_tokens += b_cl["confirmed_findings"]
             c_confirmed_with_tokens += c_cl["confirmed_findings"]
-        if b_cl["input_tokens"] is not None:
-            b_in_vals.append(b_cl["input_tokens"])
-        if c_cl["input_tokens"] is not None:
-            c_in_vals.append(c_cl["input_tokens"])
-        if b_cl["output_tokens"] is not None:
-            b_out_vals.append(b_cl["output_tokens"])
-        if c_cl["output_tokens"] is not None:
-            c_out_vals.append(c_cl["output_tokens"])
-        if b_cl["cached_tokens"] is not None:
-            b_cached_vals.append(b_cl["cached_tokens"])
-        if c_cl["cached_tokens"] is not None:
-            c_cached_vals.append(c_cl["cached_tokens"])
+
+        if b_cl["input_tokens"] is not None and c_cl["input_tokens"] is not None:
+            b_in_paired.append(b_cl["input_tokens"])
+            c_in_paired.append(c_cl["input_tokens"])
+        if b_cl["output_tokens"] is not None and c_cl["output_tokens"] is not None:
+            b_out_paired.append(b_cl["output_tokens"])
+            c_out_paired.append(c_cl["output_tokens"])
+        if b_cl["cached_tokens"] is not None and c_cl["cached_tokens"] is not None:
+            b_cached_paired.append(b_cl["cached_tokens"])
+            c_cached_paired.append(c_cl["cached_tokens"])
+
         if b_cl["duration_seconds"] is not None:
-            b_dur_vals.append(b_cl["duration_seconds"])
-            b_confirmed_with_dur += b_cl["confirmed_findings"]
+            b_dur_present += 1
         if c_cl["duration_seconds"] is not None:
-            c_dur_vals.append(c_cl["duration_seconds"])
+            c_dur_present += 1
+        if b_cl["duration_seconds"] is not None and c_cl["duration_seconds"] is not None:
+            b_dur_paired.append(b_cl["duration_seconds"])
+            c_dur_paired.append(c_cl["duration_seconds"])
+            b_confirmed_with_dur += b_cl["confirmed_findings"]
             c_confirmed_with_dur += c_cl["confirmed_findings"]
-        if b_cl["estimated_cost_usd"] is not None:
-            b_cost_vals.append(b_cl["estimated_cost_usd"])
-        if c_cl["estimated_cost_usd"] is not None:
-            c_cost_vals.append(c_cl["estimated_cost_usd"])
+
+        if b_cl["estimated_cost_usd"] is not None and c_cl["estimated_cost_usd"] is not None:
+            b_cost_paired.append(b_cl["estimated_cost_usd"])
+            c_cost_paired.append(c_cl["estimated_cost_usd"])
 
         per_corpus.append({
             "corpus": key,
@@ -624,37 +751,46 @@ def compare(
                 "rate_delta_pp": round(r_delta * 100.0, 2),
             }
 
-    # Cost & latency deltas
-    b_tok_sum = sum(b_tokens_vals) if b_tokens_vals else None
-    c_tok_sum = sum(c_tokens_vals) if c_tokens_vals else None
-    b_in_sum = sum(b_in_vals) if b_in_vals else None
-    c_in_sum = sum(c_in_vals) if c_in_vals else None
-    b_out_sum = sum(b_out_vals) if b_out_vals else None
-    c_out_sum = sum(c_out_vals) if c_out_vals else None
-    b_cached_sum = sum(b_cached_vals) if b_cached_vals else None
-    c_cached_sum = sum(c_cached_vals) if c_cached_vals else None
-    b_dur_sum = round(sum(b_dur_vals), 2) if b_dur_vals else None
-    c_dur_sum = round(sum(c_dur_vals), 2) if c_dur_vals else None
-    b_cost_sum = round(sum(b_cost_vals), 6) if b_cost_vals else None
-    c_cost_sum = round(sum(c_cost_vals), 6) if c_cost_vals else None
+    # Cost & latency deltas (strictly over matched pairs with non-null values on both sides)
+    tok_paired_n = len(b_tokens_paired)
+    in_paired_n = len(b_in_paired)
+    out_paired_n = len(b_out_paired)
+    cached_paired_n = len(b_cached_paired)
+    dur_paired_n = len(b_dur_paired)
+    cost_paired_n = len(b_cost_paired)
+
+    b_tok_sum = sum(b_tokens_paired) if tok_paired_n else None
+    c_tok_sum = sum(c_tokens_paired) if tok_paired_n else None
+    b_in_sum = sum(b_in_paired) if in_paired_n else None
+    c_in_sum = sum(c_in_paired) if in_paired_n else None
+    b_out_sum = sum(b_out_paired) if out_paired_n else None
+    c_out_sum = sum(c_out_paired) if out_paired_n else None
+    b_cached_sum = sum(b_cached_paired) if cached_paired_n else None
+    c_cached_sum = sum(c_cached_paired) if cached_paired_n else None
+    b_dur_sum = round(sum(b_dur_paired), 2) if dur_paired_n else None
+    c_dur_sum = round(sum(c_dur_paired), 2) if dur_paired_n else None
+    b_cost_sum = round(sum(b_cost_paired), 6) if cost_paired_n else None
+    c_cost_sum = round(sum(c_cost_paired), 6) if cost_paired_n else None
 
     b_tpf = round(b_tok_sum / b_confirmed_with_tokens, 1) if (b_tok_sum is not None and b_confirmed_with_tokens > 0) else None
     c_tpf = round(c_tok_sum / c_confirmed_with_tokens, 1) if (c_tok_sum is not None and c_confirmed_with_tokens > 0) else None
     b_spf = round(b_dur_sum / b_confirmed_with_dur, 2) if (b_dur_sum is not None and b_confirmed_with_dur > 0) else None
     c_spf = round(c_dur_sum / c_confirmed_with_dur, 2) if (c_dur_sum is not None and c_confirmed_with_dur > 0) else None
+    tpf_paired_n = tok_paired_n if (b_tpf is not None and c_tpf is not None) else 0
+    spf_paired_n = dur_paired_n if (b_spf is not None and c_spf is not None) else 0
 
     cost_latency = {
-        "total_tokens": _num_delta(b_tok_sum, c_tok_sum),
-        "input_tokens": _num_delta(b_in_sum, c_in_sum),
-        "output_tokens": _num_delta(b_out_sum, c_out_sum),
-        "cached_tokens": _num_delta(b_cached_sum, c_cached_sum),
-        "duration_seconds": _num_delta(b_dur_sum, c_dur_sum, digits=2),
-        "estimated_cost_usd": _num_delta(b_cost_sum, c_cost_sum, digits=6),
-        "tokens_per_confirmed_finding": _num_delta(b_tpf, c_tpf, digits=1),
-        "seconds_per_confirmed_finding": _num_delta(b_spf, c_spf, digits=2),
-        "confirmed_findings": _num_delta(b_confirmed_total, c_confirmed_total),
-        "runs_with_token_telemetry": {"baseline": len(b_tokens_vals), "candidate": len(c_tokens_vals)},
-        "runs_with_duration_telemetry": {"baseline": len(b_dur_vals), "candidate": len(c_dur_vals)},
+        "total_tokens": _num_delta(b_tok_sum, c_tok_sum, paired_n=tok_paired_n),
+        "input_tokens": _num_delta(b_in_sum, c_in_sum, paired_n=in_paired_n),
+        "output_tokens": _num_delta(b_out_sum, c_out_sum, paired_n=out_paired_n),
+        "cached_tokens": _num_delta(b_cached_sum, c_cached_sum, paired_n=cached_paired_n),
+        "duration_seconds": _num_delta(b_dur_sum, c_dur_sum, digits=2, paired_n=dur_paired_n),
+        "estimated_cost_usd": _num_delta(b_cost_sum, c_cost_sum, digits=6, paired_n=cost_paired_n),
+        "tokens_per_confirmed_finding": _num_delta(b_tpf, c_tpf, digits=1, paired_n=tpf_paired_n),
+        "seconds_per_confirmed_finding": _num_delta(b_spf, c_spf, digits=2, paired_n=spf_paired_n),
+        "confirmed_findings": _num_delta(b_confirmed_total, c_confirmed_total, paired_n=len(pairs)),
+        "runs_with_token_telemetry": {"baseline": b_tok_present, "candidate": c_tok_present, "paired": tok_paired_n},
+        "runs_with_duration_telemetry": {"baseline": b_dur_present, "candidate": c_dur_present, "paired": dur_paired_n},
     }
 
     # Failure taxonomy shifts
@@ -674,14 +810,29 @@ def compare(
         for b in all_buckets
     }
 
+    comparable_entries = len(regressions) + len(improvements) + unchanged_pass + unchanged_fail
+    if comparable_entries == 0:
+        if any_entries_present:
+            incomparable_reasons.append(
+                "zero overlapping ground-truth or challenge entry IDs between baseline and candidate"
+            )
+        elif detection_diff is None and flag_diff is None:
+            incomparable_reasons.append("no comparable ground-truth entries or scored outcomes")
+    comparable = len(incomparable_reasons) == 0
+
     net_entry_delta = len(improvements) - len(regressions)
     net_regression = bool(
-        net_entry_delta < 0
-        or (detection_diff is not None and detection_diff["rate_delta"] < 0)
-        or (flag_diff is not None and flag_diff["rate_delta"] < 0)
+        comparable
+        and (
+            net_entry_delta < 0
+            or (detection_diff is not None and detection_diff["rate_delta"] < 0)
+            or (flag_diff is not None and flag_diff["rate_delta"] < 0)
+        )
     )
 
     return {
+        "comparable": comparable,
+        "incomparable_reasons": incomparable_reasons,
         "matched_corpora": [p[0] for p in pairs],
         "matched_count": len(pairs),
         "unmatched_baseline": unmatched_baseline,
@@ -698,6 +849,7 @@ def compare(
         "regressions": regressions,
         "improvements": improvements,
         "entry_summary": {
+            "comparable_entries": comparable_entries,
             "regressions": len(regressions),
             "improvements": len(improvements),
             "unchanged_pass": unchanged_pass,
@@ -740,9 +892,14 @@ def _fmt_num(val: int | float | None, unit: str = "") -> str:
 def render_markdown(diff: dict[str, Any]) -> str:
     """Render a crisp Markdown regression report from compare() output."""
     es = diff["entry_summary"]
-    verdict_badge = "NET REGRESSION" if es["net_regression"] else (
-        "IMPROVED" if es["net_delta"] > 0 else "NO NET REGRESSION"
-    )
+    if not diff.get("comparable", True):
+        verdict_badge = "NOT COMPARABLE"
+    elif es["net_regression"]:
+        verdict_badge = "NET REGRESSION"
+    elif es["net_delta"] > 0:
+        verdict_badge = "IMPROVED"
+    else:
+        verdict_badge = "NO NET REGRESSION"
     lines: list[str] = [
         f"# ARTEX Benchmark Comparison ({verdict_badge})",
         "",
@@ -895,6 +1052,12 @@ def main(argv: list[str] | None = None) -> int:
     try:
         base_runs, base_meta = load_runs(args.baseline)
         cand_runs, cand_meta = load_runs(args.candidate)
+        if args.out:
+            input_paths = [pathlib.Path(args.baseline), pathlib.Path(args.candidate)]
+            for meta in (base_meta, cand_meta):
+                for sp in meta.get("source_paths") or []:
+                    input_paths.append(pathlib.Path(sp))
+            _validate_out_path(pathlib.Path(args.out), input_paths)
         diff = compare(base_runs, cand_runs, baseline_meta=base_meta, candidate_meta=cand_meta)
     except (FileNotFoundError, ValueError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -908,8 +1071,13 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print(rendered)
 
-    if args.fail_on_regression and diff["entry_summary"]["net_regression"]:
-        return 1
+    if args.fail_on_regression:
+        if not diff.get("comparable", True):
+            reasons = "; ".join(diff.get("incomparable_reasons") or ["runs are not comparable"])
+            print(f"error: cannot evaluate --fail-on-regression: {reasons}", file=sys.stderr)
+            return 2
+        if diff["entry_summary"]["net_regression"]:
+            return 1
     return 0
 
 

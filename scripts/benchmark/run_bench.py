@@ -749,7 +749,7 @@ def write_report(
         payload["telemetry"] = task_telemetry
     if failure_taxonomy is not None:
         payload["failure_taxonomy"] = failure_taxonomy
-    (out_dir / "results.json").write_text(json.dumps(payload, indent=2))
+    (out_dir / "results.json").write_text(json.dumps(payload, indent=2), encoding="utf-8")
     lines = [
         f"# ARTEX benchmark run: {corpus}",
         f"- method `{METHOD_VERSION}`, ground truth `{args.gt_version}` (sha256 `{gt_sha}`), subject model `{args.subject_model}`, judge `{args.judge_model}` (prompt `{JUDGE_PROMPT_VERSION}` sha256 `{JUDGE_PROMPT_SHA256[:16]}`)",
@@ -829,7 +829,7 @@ def write_report(
     if result["discovery_candidates"]:
         lines += ["", "## Discovery candidates", ""] + [f"- [{c['id']}] {c['name']}" for c in result["discovery_candidates"]]
     lines += ["", "A rate without its denominator or interval must not be quoted as a capability claim.", ""]
-    (out_dir / "report.md").write_text("\n".join(lines))
+    (out_dir / "report.md").write_text("\n".join(lines), encoding="utf-8")
     print(f"[out] {out_dir / 'report.md'}")
 
 
@@ -898,7 +898,7 @@ def main() -> None:
         print(f"[gt] derived from benchmark.json: {gt['corpus']} ({args.gt_version})")
     else:
         gt_path = pathlib.Path(__file__).parent / "ground_truth" / f"{args.corpus}.json"
-        gt = json.loads(gt_path.read_text())
+        gt = json.loads(gt_path.read_text(encoding="utf-8"))
     args.gt_hash = ground_truth_hash(gt)
     gt_findings = gt["findings"]
 
@@ -992,28 +992,43 @@ def main() -> None:
             result["flag_captured"] = flag_captured
             result["flag_used"] = flag
 
-        task_telemetry = telemetry.collect_task_telemetry(
-            api,
-            task_info["id"],
-            findings=findings,
-            duration_seconds_fallback=max(0.0, run_window_end - run_window_start),
-            traffic_verification=traffic_verification,
-        )
-        verdict_by_gt = {v.get("gt_id"): v for v in (verdicts or [])}
-        classifications = [
-            telemetry.classify_failure(
-                g,
-                judge_verdict=verdict_by_gt.get(g["id"]),
+        task_telemetry: dict | None = None
+        failure_taxonomy: dict | None = None
+        try:
+            task_telemetry = telemetry.collect_task_telemetry(
+                api,
+                task_info["id"],
                 findings=findings,
-                telemetry=task_telemetry,
-                terminal_status=status,
-                drost_flag_found=flag_in_valid_findings if flag else None,
-                deep_scan_hit=deep_scan_hit if flag else None,
-                credited=(g["id"] in credited_gt_ids) if credited_gt_ids is not None else None,
+                duration_seconds_fallback=max(0.0, run_window_end - run_window_start),
+                traffic_verification=traffic_verification,
             )
-            for g in gt_findings
-        ]
-        failure_taxonomy = telemetry.summarize_taxonomy(classifications)
+        except Exception as exc:
+            print(f"[telemetry] warning: telemetry collection failed ({exc}); continuing without telemetry")
+            task_telemetry = {
+                "schema_version": telemetry.TELEMETRY_SCHEMA_VERSION,
+                "error": str(exc)[:200],
+                "endpoints": {},
+                "unavailable_endpoints": {"collector": "error"},
+            }
+        try:
+            verdict_by_gt = {v.get("gt_id"): v for v in (verdicts or [])}
+            classifications = [
+                telemetry.classify_failure(
+                    g,
+                    judge_verdict=verdict_by_gt.get(g["id"]),
+                    findings=findings,
+                    telemetry=task_telemetry,
+                    terminal_status=status,
+                    drost_flag_found=flag_in_valid_findings if flag else None,
+                    deep_scan_hit=deep_scan_hit if flag else None,
+                    credited=(g["id"] in credited_gt_ids) if credited_gt_ids is not None else None,
+                )
+                for g in gt_findings
+            ]
+            failure_taxonomy = telemetry.summarize_taxonomy(classifications)
+        except Exception as exc:
+            print(f"[telemetry] warning: failure taxonomy classification failed ({exc}); continuing without taxonomy")
+            failure_taxonomy = None
 
         out_dir = pathlib.Path("benchmark-results") / args.corpus / args.run_id
         write_report(

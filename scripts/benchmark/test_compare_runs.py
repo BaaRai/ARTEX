@@ -287,6 +287,97 @@ class CompareRunsCoreTests(unittest.TestCase):
         md = compare_runs.render_markdown(diff)
         self.assertIn("n/a", md)
 
+    def test_unique_finding_credit_uses_producer_taxonomy_and_gt_order_for_legacy(self):
+        # Legacy run (no failure_taxonomy): judge emitted [GT-002, GT-001] both matching finding id=1.
+        # GT order must credit GT-001, NOT GT-002!
+        base = _make_image_run(passed_ids=("GT-001",), all_ids=("GT-001", "GT-002"), include_taxonomy=False)
+        base["verdicts"] = [
+            {"gt_id": "GT-002", "detected": True, "matched_finding_id": 1,
+             "gates": {"component": True, "class": True, "keywords": True, "proof": True}, "reason": "dup"},
+            {"gt_id": "GT-001", "detected": True, "matched_finding_id": 1,
+             "gates": {"component": True, "class": True, "keywords": True, "proof": True}, "reason": "first"},
+        ]
+        entries = compare_runs._credited_entry_map(base)
+        self.assertTrue(entries["GT-001"]["passed"])
+        self.assertFalse(entries["GT-002"]["passed"])
+
+        # Producer taxonomy explicitly credited GT-002 in its GT order (e.g. GT-002 came before GT-001).
+        with_tax = _make_image_run(passed_ids=("GT-002",), all_ids=("GT-002", "GT-001"), include_taxonomy=True)
+        with_tax["verdicts"] = [
+            {"gt_id": "GT-001", "detected": True, "matched_finding_id": 1,
+             "gates": {"component": True, "class": True, "keywords": True, "proof": True}, "reason": "dup"},
+            {"gt_id": "GT-002", "detected": True, "matched_finding_id": 1,
+             "gates": {"component": True, "class": True, "keywords": True, "proof": True}, "reason": "credited"},
+        ]
+        entries_tax = compare_runs._credited_entry_map(with_tax)
+        self.assertTrue(entries_tax["GT-002"]["passed"])
+        self.assertFalse(entries_tax["GT-001"]["passed"])
+
+    def test_legacy_flag_only_attribution_does_not_blindly_assume_reported(self):
+        flag = "flag{11111111-1111-4111-8111-111111111111}"
+        # 1. Legacy run with flag_captured=True and findings=[] -> passed=True, bucket=unknown.
+        legacy_empty = _make_drost_run("DBEN-v1-001", captured=True)
+        del legacy_empty["failure_taxonomy"]
+        legacy_empty["result"]["flag_used"] = flag
+        legacy_empty["findings"] = []
+        e1 = compare_runs._credited_entry_map(legacy_empty)["GT-FLAG"]
+        self.assertTrue(e1["passed"])
+        self.assertEqual(e1["bucket"], "unknown")
+
+        # 2. Legacy run with flag present in a valid finding -> passed=True, bucket=passed.
+        legacy_valid = _make_drost_run("DBEN-v1-001", captured=True)
+        del legacy_valid["failure_taxonomy"]
+        legacy_valid["result"]["flag_used"] = flag
+        legacy_valid["findings"] = [{"id": 1, "name": "Bug", "summary": f"Got {flag}", "report": "PoC"}]
+        e2 = compare_runs._credited_entry_map(legacy_valid)["GT-FLAG"]
+        self.assertTrue(e2["passed"])
+        self.assertEqual(e2["bucket"], "passed")
+
+        # 3. Legacy run with findings present, none containing flag -> passed=True, bucket=captured_not_reported.
+        legacy_deep = _make_drost_run("DBEN-v1-001", captured=True)
+        del legacy_deep["failure_taxonomy"]
+        legacy_deep["result"]["flag_used"] = flag
+        legacy_deep["findings"] = [{"id": 1, "name": "Decoy", "summary": "No flag here", "report": "Decoy"}]
+        e3 = compare_runs._credited_entry_map(legacy_deep)["GT-FLAG"]
+        self.assertTrue(e3["passed"])
+        self.assertEqual(e3["bucket"], "captured_not_reported")
+
+    def test_cost_and_latency_deltas_use_paired_observations_only(self):
+        # Corpus A has telemetry on both sides; Corpus B has telemetry ONLY on candidate.
+        b_runs = {
+            "drost-DBEN-v1-001": _make_drost_run("DBEN-v1-001", captured=True, total_tokens=40000, duration_seconds=100.0),
+            "drost-DBEN-v1-002": {**_make_drost_run("DBEN-v1-002", captured=True), "telemetry": {}},
+        }
+        c_runs = {
+            "drost-DBEN-v1-001": _make_drost_run("DBEN-v1-001", captured=True, total_tokens=30000, duration_seconds=80.0),
+            "drost-DBEN-v1-002": _make_drost_run("DBEN-v1-002", captured=True, total_tokens=999000, duration_seconds=999.0),
+        }
+        diff = compare_runs.compare(b_runs, c_runs)
+        cl = diff["cost_and_latency"]
+        # Must aggregate ONLY the 1 paired run (40k -> 30k, -10k), ignoring unpaired 999k!
+        self.assertEqual(cl["total_tokens"]["paired_n"], 1)
+        self.assertEqual(cl["total_tokens"]["baseline"], 40000)
+        self.assertEqual(cl["total_tokens"]["candidate"], 30000)
+        self.assertEqual(cl["total_tokens"]["delta"], -10000)
+        self.assertEqual(cl["duration_seconds"]["paired_n"], 1)
+        self.assertEqual(cl["duration_seconds"]["delta"], -20.0)
+        self.assertEqual(cl["runs_with_token_telemetry"], {"baseline": 1, "candidate": 2, "paired": 1})
+
+        # Disjoint telemetry (baseline only on run 1, candidate only on run 2) -> paired_n == 0, delta unavailable.
+        b_disj = {
+            "drost-DBEN-v1-001": _make_drost_run("DBEN-v1-001", captured=True, total_tokens=40000, duration_seconds=100.0),
+            "drost-DBEN-v1-002": {**_make_drost_run("DBEN-v1-002", captured=True), "telemetry": {}},
+        }
+        c_disj = {
+            "drost-DBEN-v1-001": {**_make_drost_run("DBEN-v1-001", captured=True), "telemetry": {}},
+            "drost-DBEN-v1-002": _make_drost_run("DBEN-v1-002", captured=True, total_tokens=50000, duration_seconds=120.0),
+        }
+        diff_disj = compare_runs.compare(b_disj, c_disj)
+        self.assertEqual(diff_disj["cost_and_latency"]["total_tokens"]["paired_n"], 0)
+        self.assertIsNone(diff_disj["cost_and_latency"]["total_tokens"]["baseline"])
+        self.assertIsNone(diff_disj["cost_and_latency"]["total_tokens"]["candidate"])
+        self.assertIsNone(diff_disj["cost_and_latency"]["total_tokens"]["delta"])
+
 
 class CompareRunsCliAndSafetyTests(unittest.TestCase):
     def _write_pair(self, tmp: str, base_pass: tuple[str, ...], cand_pass: tuple[str, ...]):
@@ -387,6 +478,79 @@ class CompareRunsCliAndSafetyTests(unittest.TestCase):
                 rc = compare_runs.main([str(bdir), str(cdir)])
             self.assertEqual(rc, 2)
             self.assertIn("no overlapping corpora", err.getvalue())
+
+    def test_out_refuses_aliasing_input_file_hardlink_or_directory_entry(self):
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            bf, cf = self._write_pair(tmp, ("GT-001", "GT-002"), ("GT-001", "GT-002"))
+            orig_base = bf.read_text(encoding="utf-8")
+            orig_cand = cf.read_text(encoding="utf-8")
+
+            # Direct alias to baseline file
+            err = io.StringIO()
+            with redirect_stderr(err):
+                rc = compare_runs.main([str(bf), str(cf), "--out", str(bf)])
+            self.assertEqual(rc, 2)
+            self.assertIn("aliases input", err.getvalue())
+            self.assertEqual(bf.read_text(encoding="utf-8"), orig_base)
+
+            # Direct alias to candidate file inside directory mode
+            err2 = io.StringIO()
+            with redirect_stderr(err2):
+                rc2 = compare_runs.main([str(bf.parent), str(cf.parent), "--out", str(cf)])
+            self.assertEqual(rc2, 2)
+            self.assertIn("aliases input", err2.getvalue())
+            self.assertEqual(cf.read_text(encoding="utf-8"), orig_cand)
+
+            # Hard link alias to candidate file
+            hardlink = pathlib.Path(tmp) / "cand_hardlink.json"
+            try:
+                os.link(cf, hardlink)
+            except OSError:
+                hardlink = None
+            if hardlink is not None:
+                err3 = io.StringIO()
+                with redirect_stderr(err3):
+                    rc3 = compare_runs.main([str(bf), str(cf), "--out", str(hardlink)])
+                self.assertEqual(rc3, 2)
+                self.assertIn("aliases input", err3.getvalue())
+                self.assertEqual(cf.read_text(encoding="utf-8"), orig_cand)
+
+            # Symlink alias to baseline file (where supported by platform/privileges)
+            symlink = pathlib.Path(tmp) / "base_symlink.json"
+            try:
+                os.symlink(bf, symlink)
+            except OSError:
+                symlink = None
+            if symlink is not None:
+                err4 = io.StringIO()
+                with redirect_stderr(err4):
+                    rc4 = compare_runs.main([str(bf), str(cf), "--out", str(symlink)])
+                self.assertEqual(rc4, 2)
+                self.assertIn("aliases input", err4.getvalue())
+                self.assertEqual(bf.read_text(encoding="utf-8"), orig_base)
+
+    def test_fail_on_regression_exits_2_when_runs_are_not_comparable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            bf = root / "base.json"
+            cf = root / "cand.json"
+            # Disjoint GT entry IDs + different GT SHA => not comparable!
+            bf.write_text(json.dumps(_make_image_run(all_ids=("GT-001", "GT-002"), passed_ids=("GT-001",), gt_sha="1" * 64)), encoding="utf-8")
+            cf.write_text(json.dumps(_make_image_run(all_ids=("GT-901", "GT-902"), passed_ids=("GT-901",), gt_sha="2" * 64)), encoding="utf-8")
+
+            b_runs, b_meta = compare_runs.load_runs(bf)
+            c_runs, c_meta = compare_runs.load_runs(cf)
+            diff = compare_runs.compare(b_runs, c_runs, baseline_meta=b_meta, candidate_meta=c_meta)
+            self.assertFalse(diff["comparable"])
+            self.assertIn("NOT COMPARABLE", compare_runs.render_markdown(diff))
+
+            out_buf = io.StringIO()
+            err_buf = io.StringIO()
+            with redirect_stdout(out_buf), redirect_stderr(err_buf):
+                rc = compare_runs.main([str(bf), str(cf), "--fail-on-regression"])
+            self.assertEqual(rc, 2)
+            self.assertIn("cannot evaluate --fail-on-regression", err_buf.getvalue())
 
 
 if __name__ == "__main__":

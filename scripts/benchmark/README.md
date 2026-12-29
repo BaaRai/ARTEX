@@ -142,13 +142,16 @@ scoring contract.
 
 ### Funnel telemetry (`telemetry.py`)
 
-`collect_task_telemetry` queries ARTEX's read-only REST endpoints best-effort
+`collect_task_telemetry` queries ARTEX's GET REST endpoints best-effort
 (`/api/tasks/{id}`, `/api/tasks/{id}/outcome`, `/api/tasks/{id}/coverage`,
 `/api/tasks/{id}/coverage/frontier`, `/api/tasks/{id}/coverage-graph`,
 `/api/tasks/{id}/egress`, `/api/exploration/intents`,
 `/api/exploration/nodes?kind=fact`, `/api/exploration/tokens`,
 `/api/llm/records/by-model`, `/api/commands/stats`) and degrades gracefully on
-404/503 or missing fields:
+404/503 or missing/malformed fields (note: `/api/tasks/{id}/coverage/frontier`
+is only queried when `/api/tasks/{id}/coverage` does not already embed a
+frontier payload, and on coverage-mode tasks that GET endpoint may refresh
+unmaterialized frontier cells server-side):
 
 - **Task timing & status**: terminal `status`, `duration_seconds`, `created_at`, `finished_at`.
 - **Discovery / Surface**: observed assets/endpoints/hosts counts, total facts, and key fact kind breakdown (`gate_constant`, `waf_block`, `egress_denied`, `source_surface`, `openapi_surface`, `binary_surface`) plus egress denial counts.
@@ -193,8 +196,9 @@ python3 compare_runs.py a/results.json b/results.json --format json --out diff.j
 - Aggregate detection, flag-capture, and precision deltas with Wilson 95% confidence intervals and explicit denominators
 - Per-gate deltas (`component`, `class`, `keywords`, `proof`)
 - Explicit per-entry regressions (`pass -> fail`) and improvements (`fail -> pass`)
-- Cost & latency deltas (`duration_seconds`, `total_tokens`, `cached_tokens`, `tokens_per_confirmed_finding`)
+- Paired-only cost & latency deltas (`duration_seconds`, `total_tokens`, `cached_tokens`, `tokens_per_confirmed_finding`) with `paired_n`
 - Failure-taxonomy bucket shifts (e.g., `surface_missed: 5 -> 1`)
+- Comparability status (`comparable`); under `--fail-on-regression`, non-comparable runs exit with code 2 instead of falsely passing, and `--out` refuses paths aliasing any input file or directory
 
 ## What this does not measure
 
