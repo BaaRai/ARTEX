@@ -303,6 +303,19 @@ func TestImportArchiveRefusesUnlistedStreamBlob(t *testing.T) {
 				t.Fatalf("local blob = %q, want %q", stored.hash, lastHash)
 			}
 		}},
+		{name: "damaged local copy of a listed blob", breaks: unlist, local: func(t *testing.T, tr *Traffic) {
+			stored := tr.spillAt([]byte(first), "text/plain", maxStreamInline)
+			if stored.hash != firstHash {
+				t.Fatalf("local blob = %q, want %q", stored.hash, firstHash)
+			}
+			path, err := tr.blobPath(firstHash)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte("damaged"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
 		{name: "exchange already in the local store", breaks: unlist, local: func(t *testing.T, tr *Traffic) {
 			dir := filepath.Join(t.TempDir(), "traffic")
 			if _, err := src.ExportHosts(hosts[1:], dir); err != nil {
@@ -324,6 +337,13 @@ func TestImportArchiveRefusesUnlistedStreamBlob(t *testing.T) {
 				files, err := filepath.Glob(filepath.Join(store, "_blobs", "sha256", "*", "*"))
 				if err != nil {
 					t.Fatal(err)
+				}
+				for i, name := range files {
+					data, err := os.ReadFile(name)
+					if err != nil {
+						t.Fatal(err)
+					}
+					files[i] += " " + archiveTestHash(data)
 				}
 				for _, table := range []string{"exchanges", "exchange_bodies", "stream_messages", "blob_refs"} {
 					var n int
