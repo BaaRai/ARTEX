@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { PageHeader } from "@/components/page-header";
 import { ReadErrorNotice } from "@/components/read-error-notice";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -1456,14 +1457,12 @@ export default function LLMPage() {
   return (
     <div className="flex flex-1 flex-col gap-4 md:gap-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="font-semibold text-xl tracking-tight">LLM</h1>
-          <p className="text-muted-foreground text-sm">
-            {t(
-              "Format / model / rate-limit settings shared by all agents. Click a card to edit it; the starred card is the active profile.",
-            )}
-          </p>
-        </div>
+        <PageHeader
+          title="LLM"
+          description={t(
+            "Format / model / rate-limit settings shared by all agents. Click a card to edit it; the starred card is the active profile.",
+          )}
+        />
         <div className="flex items-center gap-2">
           <Button size="sm" variant="outline" onClick={() => setPoolOpen(true)}>
             <ZapIcon /> {t("Pool settings")}
