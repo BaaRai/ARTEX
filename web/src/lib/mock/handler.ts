@@ -2623,11 +2623,14 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (seg[0] === "skills" && seg[2] === "usage") return { calls: D.skillCalls };
   if (path === "/skills" && m === "POST") return { name: String(b.name ?? "new-skill") };
   if (seg[0] === "skills" && seg[2] === "files" && seg.length === 3) return { files: ["SKILL.md"] };
-  if (seg[0] === "skills" && seg[2] === "files" && seg.length >= 4)
+  if (seg[0] === "skills" && seg[2] === "files" && seg.length >= 4) {
+    const file = seg.slice(3).map(decodeURIComponent).join("/");
+    if (m === "PUT" && b.create && file === "SKILL.md") throw new ApiError("file already exists", 409);
     return {
       content: "# SKILL.md\n\n(demo) This is a sample description file for this skill.",
-      file: seg.slice(3).join("/"),
+      file,
     };
+  }
 
   // ── visibility ──
   if (seg[0] === "visibility" && m === "GET") return { agents: [] };

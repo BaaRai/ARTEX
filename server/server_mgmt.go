@@ -2203,6 +2203,10 @@ func (s *Server) fsWriteFile(w http.ResponseWriter, r *http.Request) {
 	}
 	// create parent subdirectory if needed (e.g. scripts/, references/, assets/)
 	if err := os.MkdirAll(filepath.Dir(cp.realPath), 0o755); err != nil {
+		if parentIsFileErr(err) {
+			writeErr(w, 409, "a file exists where a folder is needed")
+			return
+		}
 		writeErr(w, 500, safeFSErr(err))
 		return
 	}
@@ -2220,6 +2224,12 @@ func (s *Server) fsWriteFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+// parentIsFileErr reports whether os.MkdirAll failed on a file in the path. It
+// returns ErrExist when another request creates that file at the same moment.
+func parentIsFileErr(err error) bool {
+	return isNotDirErr(err) || errors.Is(err, fs.ErrExist)
 }
 
 // createEmptyFile creates a file that must not exist yet.
@@ -2263,6 +2273,10 @@ func (s *Server) fsCreateDir(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := os.MkdirAll(cp.realPath, 0o755); err != nil {
+		if parentIsFileErr(err) {
+			writeErr(w, 409, "a file exists where a folder is needed")
+			return
+		}
 		writeErr(w, 500, safeFSErr(err))
 		return
 	}
