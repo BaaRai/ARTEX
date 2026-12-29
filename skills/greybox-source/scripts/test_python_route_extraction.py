@@ -44,9 +44,9 @@ def default(subject: str = "current_user"):
             completed.returncode,
             0,
             msg=(
-                "extract_source_surface.py failed\\n"
-                f"stdout:\\n{completed.stdout}\\n"
-                f"stderr:\\n{completed.stderr}"
+                "extract_source_surface.py failed\n"
+                f"stdout:\n{completed.stdout}\n"
+                f"stderr:\n{completed.stderr}"
             ),
         )
         result = json.loads(completed.stdout)
