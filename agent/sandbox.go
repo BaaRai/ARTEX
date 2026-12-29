@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/internal/ratecap"
 	"github.com/Autumn-27/artex/landlock"
 	"github.com/Autumn-27/artex/sandbox"
 	actool "github.com/Autumn-27/norma/tool"
@@ -689,6 +690,10 @@ type SandboxRunInfo struct {
 	NeverCIDRs []string
 	// WorkerMemoryProfile carries the task's immutable worker memory profile.
 	WorkerMemoryProfile sandbox.WorkerMemoryProfile
+	// RateCap and MutationCap are the task's enforced egress caps, nil = off.
+	// They are passed to the egress proxy with the exec request.
+	RateCap     *ratecap.RateCap
+	MutationCap *ratecap.MutationCap
 }
 
 type sandboxCtxKey struct{}
@@ -814,6 +819,8 @@ func execInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 		Tunnels:             meta.tunnels,
 		Capture:             capCfg,
 		WorkerMemoryProfile: sandbox.WireWorkerMemoryProfile(info.WorkerMemoryProfile),
+		RateCap:             info.RateCap,
+		MutationCap:         info.MutationCap,
 	}
 	if info.PinPathGrants != nil {
 		grants, release, err := info.PinPathGrants(ctx)

@@ -27,6 +27,7 @@ import (
 	"github.com/Autumn-27/artex/enrich"
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/internal/ratecap"
 	"github.com/Autumn-27/artex/jepa"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/traffic"
@@ -79,6 +80,8 @@ type Task struct {
 	WorkerMemoryProfile  string                 `json:"worker_memory_profile"`  // immutable worker memory profile (standard|heavy)
 	CoverageProfile      string                 `json:"coverage_profile,omitempty"`
 	CoverageRiskClasses  []string               `json:"coverage_risk_classes,omitempty"`
+	RateCap              *ratecap.RateCap       `json:"-"` // per-task enforced egress rate cap, nil = off; exposed in API via dto human shape
+	MutationCap          *ratecap.MutationCap   `json:"-"` // per-task enforced mutation (loop) pause, nil = off
 	FirstRunAt           int64                  `json:"first_run_at,omitempty"`
 	DeadlineAt           int64                  `json:"deadline_at,omitempty"`
 	Store                *pgdb.ExplorationStore `json:"-"`
@@ -820,6 +823,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 		m.traffic.BashLoopGuard().SetCaptureEnabled(m.trafficOn)
 		m.traffic.SetTaskLogins(taskLogins(pg))
 		m.traffic.SetRelaxedTasks(m.ctfTask)
+		m.traffic.SetRunCapResolver(m.runCaps)
 		m.traffic.SetPolicyStart(m.constraintPolicyStart)
 	}
 	m.initOOB()
@@ -1509,6 +1513,8 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 		WorkerMemoryProfile: pt.WorkerMemoryProfile,
 		CoverageProfile:     pt.CoverageProfile,
 		CoverageRiskClasses: append([]string(nil), pt.CoverageRiskClasses...),
+		RateCap:             pt.RateCap,
+		MutationCap:         pt.MutationCap,
 		FirstRunAt:          unixOrZero(pt.FirstRunAt), DeadlineAt: unixOrZero(pt.DeadlineAt),
 		Store: store, Guard: guard.NewWithInterceptor(ic), TargetGuard: guard.NewTargetOnly(ic), notify: make(chan struct{}, 1),
 		interceptor: ic,

@@ -1745,6 +1745,9 @@ ALTER TABLE tasks ADD COLUMN IF NOT EXISTS task_mode TEXT NOT NULL DEFAULT 'goal
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS coverage_profile TEXT NOT NULL DEFAULT '';
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS coverage_risk_classes JSONB NOT NULL DEFAULT '[]'::jsonb;
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS coverage_candidates_omitted BOOLEAN NOT NULL DEFAULT FALSE;
+-- Per-task enforced rate cap and mutation (loop) pause, NULL = off (default).
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS rate_cap JSONB;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS mutation_cap JSONB;
 ALTER TABLE coverage_ledger ADD COLUMN IF NOT EXISTS actor TEXT NOT NULL DEFAULT '';
 ALTER TABLE coverage_ledger_history ADD COLUMN IF NOT EXISTS actor TEXT NOT NULL DEFAULT '';
 ALTER TABLE coverage_ledger ADD COLUMN IF NOT EXISTS vector TEXT NOT NULL DEFAULT '';

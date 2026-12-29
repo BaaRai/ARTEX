@@ -454,6 +454,7 @@ func restoreTaskStub(tx *sql.Tx, row map[string]any, taskID, remaining int64) er
  llm_chain_revision=archived.llm_chain_revision,company_id=archived.company_id,parent_ref=archived.parent_ref,
  timeout_seconds=archived.timeout_seconds,plan_heartbeat_seconds=archived.plan_heartbeat_seconds,
  worker_memory_profile=COALESCE(archived.worker_memory_profile,'standard'),
+ rate_cap=archived.rate_cap,mutation_cap=archived.mutation_cap,
  coverage_enabled=archived.coverage_enabled,pinned_at=archived.pinned_at,first_run_at=archived.first_run_at,
  paused_at=archived.paused_at,
  deadline_at=CASE WHEN archived.paused AND archived.paused_at IS NULL AND $3>0 THEN now()+make_interval(secs=>$3::double precision)

@@ -310,6 +310,8 @@ func (e *Engine) withTaskSandbox(ctx context.Context, taskID string) context.Con
 	if e.m != nil {
 		if t, ok := e.m.Task(taskID); ok {
 			info.WorkerMemoryProfile = sandbox.WorkerMemoryProfile(t.WorkerMemoryProfile)
+			info.RateCap = t.RateCap
+			info.MutationCap = t.MutationCap
 		}
 	}
 	if e.m != nil && e.m.interceptor != nil {
