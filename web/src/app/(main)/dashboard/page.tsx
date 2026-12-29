@@ -8,6 +8,7 @@ import {
   ActivityIcon,
   ArrowUpRightIcon,
   BugIcon,
+  ChevronDownIcon,
   ClockIcon,
   NetworkIcon,
   ShieldCheckIcon,
@@ -18,8 +19,10 @@ import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts";
 
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { type ChartConfig, ChartContainer, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Progress } from "@/components/ui/progress";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
@@ -309,6 +312,14 @@ export default function DashboardPage() {
   const activeProfile = llmProfiles.find((p) => p.is_default);
   const enabledTools = tools.filter((t) => t.enabled);
   const pendingCount = pending.length;
+  // Findings still on the "not submitted" report stage = the approval queue the owner
+  // clears from the phone. Same definition findings/page.tsx uses for its "Pending" chip.
+  const pendingFindings = findings.filter((f) => (f.report_state ?? "none") === "none").length;
+  // Tokens are secondary: collapsed on phones, open by default from md up.
+  const [metricsOpen, setMetricsOpen] = React.useState(false);
+  React.useEffect(() => {
+    if (window.matchMedia("(min-width: 768px)").matches) setMetricsOpen(true);
+  }, []);
 
   // ── token stats per LLM profile ──────────────────────────────────────────
   // tasks whose llm_profile_id is null/undefined used the active default profile
@@ -448,8 +459,44 @@ export default function DashboardPage() {
         </div>
       </div>
 
-      {/* ── Row 1: 5 stat cards ── */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+      {/* ── Phone: one "attention now" card; the stat-card row below stays md+ ── */}
+      <Card className="gap-0 p-3 md:hidden">
+        <div className="mb-2 flex items-center gap-1.5 text-[10px] text-muted-foreground">
+          <ClockIcon className="size-3" /> {t("Attention now")}
+        </div>
+        <div className="grid grid-cols-3 gap-2">
+          <Link href="/function/tasks" className="flex flex-col gap-0.5 rounded-lg border p-2.5">
+            <span className="text-2xl font-semibold tabular-nums">{tasksByStatus.running ?? 0}</span>
+            <span className="text-[10px] text-muted-foreground">{t("running")}</span>
+            {((tasksByStatus.paused ?? 0) > 0 || (tasksByStatus.done ?? 0) > 0) && (
+              <span className="text-[10px] text-amber-700 dark:text-amber-400">
+                {t("{paused} paused · {done} done", {
+                  paused: tasksByStatus.paused ?? 0,
+                  done: tasksByStatus.done ?? 0,
+                })}
+              </span>
+            )}
+          </Link>
+          <Link href="/function/findings" className="flex flex-col gap-0.5 rounded-lg border p-2.5">
+            <span className="text-2xl font-semibold tabular-nums">{pendingFindings}</span>
+            <span className="text-[10px] text-muted-foreground">{t("pending findings")}</span>
+          </Link>
+          <Link href="/system/intercept/approvals" className="flex flex-col gap-0.5 rounded-lg border p-2.5">
+            <span
+              className={cn(
+                "text-2xl font-semibold tabular-nums",
+                pendingCount > 0 && "text-amber-700 dark:text-amber-400",
+              )}
+            >
+              {pendingCount}
+            </span>
+            <span className="text-[10px] text-muted-foreground">{t("pending approvals")}</span>
+          </Link>
+        </div>
+      </Card>
+
+      {/* ── Row 1: stat cards (md+) ── */}
+      <div className="hidden gap-3 md:grid md:grid-cols-4">
         {/* Active tasks */}
         <Card className="gap-1">
           <CardHeader className="pb-0">
@@ -524,27 +571,17 @@ export default function DashboardPage() {
           </CardContent>
         </Card>
 
-        {/* LLM usage */}
-        <Card className="gap-1">
-          <CardHeader className="pb-0">
-            <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
-              <ZapIcon className="size-3" /> {t("Token usage")}
-            </div>
-            <div className="text-2xl font-semibold tabular-nums">
-              {formatTokens(displayedTokens.input + displayedTokens.output) || "—"}
-            </div>
-          </CardHeader>
-          <CardContent className="text-[10px] text-muted-foreground">
-            {t("In {input} (incl. cache {cache}) · Out {output}", {
-              input: formatTokens(displayedTokens.input),
-              cache: formatTokens(displayedTokens.cacheRead),
-              output: formatTokens(displayedTokens.output),
-            })}
-          </CardContent>
-        </Card>
       </div>
 
-      {/* ── Row 2: LLM token usage ── */}
+      {/* ── Row 2: LLM token usage — collapsed on phones behind "More metrics" ── */}
+      <Collapsible open={metricsOpen} onOpenChange={setMetricsOpen} className="flex flex-col gap-2">
+        <CollapsibleTrigger asChild>
+          <Button variant="outline" size="sm" className="self-start">
+            <ChevronDownIcon className={cn("size-4 transition-transform", metricsOpen && "rotate-180")} />
+            {metricsOpen ? t("Hide metrics") : t("More metrics")}
+          </Button>
+        </CollapsibleTrigger>
+        <CollapsibleContent>
       <Card className="p-4">
         {/* Header */}
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
@@ -811,6 +848,8 @@ export default function DashboardPage() {
           </div>
         </div>
       </Card>
+        </CollapsibleContent>
+      </Collapsible>
 
       {/* ── Row 3: Activity feed | Findings ── */}
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
