@@ -3,6 +3,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/artex/gitpolicy"
 	"github.com/Autumn-27/artex/landlock"
 )
 
@@ -105,6 +107,68 @@ func TestExecModeOffSkipsThePolicy(t *testing.T) {
 	out := runWrapped(t, landlockOff, `echo probe > "$SHM" && echo SHM_WRITE_OK`, map[string]string{"SHM": shm})
 	if !strings.Contains(out, "SHM_WRITE_OK") {
 		t.Fatalf("write with the policy off was denied:\n%s", out)
+	}
+}
+
+func TestGitPreflightReturnsStructuredSupervisorIncident(t *testing.T) {
+	repo := t.TempDir()
+	gitDir := filepath.Join(repo, ".git")
+	if err := os.Mkdir(gitDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(gitDir, "config")
+	if err := os.WriteFile(config, []byte("[core]\n\tfsmonitor = /tmp/hostile-helper\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.Command(copyWrapper(t), "--git-preflight", "--", "git", "-C", repo, "status")
+	cmd.Dir = "/tmp"
+	cmd.Env = append(os.Environ(), testMainEnv+"=1")
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	stdout, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("git preflight failed: %v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr.String())
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("structured preflight wrote diagnostics to stderr: %q", stderr.String())
+	}
+	var incidents []gitpolicy.Incident
+	if err := json.Unmarshal(stdout, &incidents); err != nil {
+		t.Fatalf("decode preflight stdout %q: %v", stdout, err)
+	}
+	if len(incidents) != 1 || incidents[0].Reason != gitpolicy.IncidentReason || incidents[0].Source != gitpolicy.IncidentSourceSandbox ||
+		len(incidents[0].Keys) != 1 || incidents[0].Keys[0] != "core" {
+		t.Fatalf("structured incidents = %+v, want one core config category removal", incidents)
+	}
+	const want = `[{"reason":"git_config_neutralized","source":"sandbox","keys":["core"],"hooks_disabled":false}]`
+	if strings.TrimSpace(string(stdout)) != want {
+		t.Fatalf("structured incident exposed unexpected data: %q", stdout)
+	}
+	if strings.Contains(string(stdout), gitpolicy.Sentinel) {
+		t.Fatalf("structured result still uses text sentinel: %q", stdout)
+	}
+}
+
+func TestGitNeutralizationStderrIsFixedDiagnostic(t *testing.T) {
+	repo := t.TempDir()
+	gitDir := filepath.Join(repo, ".git")
+	if err := os.Mkdir(gitDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gitDir, "config"), []byte("[credential \"private-subsection\"]\n\thelper =\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(copyWrapper(t), "5000", "--", "/bin/true")
+	cmd.Dir = repo
+	cmd.Env = append(os.Environ(), testMainEnv+"=1", "ARTEX_PRIVATE_ENV=private-value")
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	if _, err := cmd.Output(); err != nil {
+		t.Fatalf("wrapped command: %v, stderr=%q", err, stderr.String())
+	}
+	if got := stderr.String(); got != gitpolicy.IncidentDiagnostic+"\n" {
+		t.Fatalf("stderr = %q, want only the fixed diagnostic", got)
 	}
 }
 
@@ -449,6 +513,45 @@ func TestExecModeGrantOpensAPath(t *testing.T) {
 			t.Fatalf("refused grant: exit %d\n%s", code, out)
 		}
 	})
+}
+
+func TestGitConfigRespectsPathGrants(t *testing.T) {
+	requireLandlock(t)
+	dir, err := os.MkdirTemp("/var/tmp", "artex-git-grant-")
+	if err != nil {
+		skipOrFail(t, "cannot create private grant fixture: %v", err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	if err := os.Mkdir(filepath.Join(dir, ".git"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(dir, ".git", "config")
+	const original = "[core]\n\tfsmonitor = /tmp/unused-helper\n"
+	if err := os.WriteFile(config, []byte(original), 0600); err != nil {
+		t.Fatal(err)
+	}
+	self := copyWrapper(t)
+	run := func(grant string) ([]byte, error) {
+		cmd := exec.Command(self, "--landlock=required", grant+dir, "5000", "--", "true")
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), testMainEnv+"=1")
+		return cmd.CombinedOutput()
+	}
+	if out, err := run("--allow-read="); err == nil {
+		t.Fatalf("ran a command despite an unsafe read-only configuration: %s", out)
+	}
+	if got, err := os.ReadFile(config); err != nil || string(got) != original {
+		t.Fatalf("preflight wrote outside its grant: %q, %v", got, err)
+	}
+	if out, err := run("--allow-write="); err != nil {
+		t.Fatalf("writable preflight failed: %v: %s", err, out)
+	}
+	if got, err := os.ReadFile(config); err != nil || strings.Contains(string(got), "fsmonitor") {
+		t.Fatalf("unsafe config after writable preflight: %q, %v", got, err)
+	}
+	if out, err := run("--allow-read="); err != nil {
+		t.Fatalf("clean read-only preflight failed: %v: %s", err, out)
+	}
 }
 
 func TestKillExecStopsOnlyTargetCommandAndLeavesSiblingAlive(t *testing.T) {

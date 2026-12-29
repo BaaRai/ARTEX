@@ -338,7 +338,11 @@ tasks' workers at their next command on both backends: each worker records the
 mode it was created with (a Docker label, a Kubernetes annotation), and the
 runner replaces a worker created under a different mode, because its background
 processes and interactive tmux sessions were started under the old policy.
-`/workspace` is the volume and survives.
+Workers also record a fingerprint of the Git override environment they were
+started with (`artex.git_env`); a worker created by a runner that injected a
+different set of Git overrides, including one that predates the marker, is
+replaced the same way so it never runs commands without the current Git
+protections. `/workspace` is the volume and survives.
 
 1. Update `artex-worker`, `artex-runner` and `artex-egress-proxy` together as
    described in [SANDBOX.md](SANDBOX.md). For releases with #1506, update
@@ -351,11 +355,11 @@ processes and interactive tmux sessions were started under the old policy.
    annotation, and a new runner against the previous chart would have its worker
    pods rejected by the API server.
 2. Existing workers are replaced automatically at their task's next command: a
-   worker created before the mode was recorded (or by another mode) is not
-   reusable, and `/workspace` survives the replacement. A task's interactive
-   sessions end with the old worker, which is the point: they were started under
-   the old policy. Manual container cleanup is only needed if an operator wants
-   to drop running background work immediately.
+   worker created before the mode or Git environment was recorded (or with a
+   different one) is not reusable, and `/workspace` survives the replacement. A
+   task's interactive sessions end with the old worker, which is the point: they
+   were started under the old policy. Manual container cleanup is only needed if
+   an operator wants to drop running background work immediately.
 3. Check the runner's startup log for its mode and host ABI. Releases with
    #1398 also report `landlock_abi` and `landlock_mode` in `GET /v1/health`.
    Choose `enforce` (default), `required` or `off` for the host.
@@ -367,10 +371,14 @@ for, without the policy flag.
 restore the pre-upgrade dump into an empty database before starting it.
 Changes made after the backup will be absent from the restored database.
 
-**Runner rollback.** A runner that predates this feature neither writes nor updates the
-worker's mode marker (Docker label `artex.landlock`, Kubernetes annotation
-`artex.landlock`), and it starts commands without the policy flag, so the worker
-runs them unconfined. If you roll `artex-runner` back and later upgrade again, a
+**Runner rollback.** Roll `artex-runner` and the Helm chart back together.
+A runner that predates this feature neither writes nor updates the worker's
+mode marker (Docker label `artex.landlock`, Kubernetes annotation
+`artex.landlock`), so an older runner cannot create a worker that satisfies the
+new chart's admission policy. Before resuming task processing, create or replace
+a worker and confirm that it starts a command successfully. The older runner
+starts commands without the policy flag, so that worker runs them unconfined.
+If you roll `artex-runner` back and later upgrade again, a
 marked worker the old runner kept running still shows its original mode: replace
 that task's worker before relying on the stricter policy for sessions it holds.
 Workers the old runner created from scratch carry no marker and are replaced

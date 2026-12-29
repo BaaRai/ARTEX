@@ -43,6 +43,8 @@ COPY cmd/artex-adb-relay/ ./cmd/artex-adb-relay/
 COPY cmd/artex-adb-broker/ ./cmd/artex-adb-broker/
 COPY cmd/artex-adb/ ./cmd/artex-adb/
 COPY cmd/artex-android-surface/ ./cmd/artex-android-surface/
+COPY cmd/artex-git/ ./cmd/artex-git/
+COPY gitpolicy/ ./gitpolicy/
 # Fail closed if BuildKit did not supply the target architecture. An empty
 # TARGETARCH would let Go fall back to the build host architecture, which is
 # how an amd64 binary can end up in a linux/arm64 image (#1458). The
@@ -58,7 +60,8 @@ RUN set -eu; \
     CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-adb-broker ./cmd/artex-adb-broker; \
     CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/adb ./cmd/artex-adb; \
     CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-android-surface ./cmd/artex-android-surface; \
-    for bin in /out/artex-exec-wrap /out/artex-nmap /out/artex-adb-relay /out/artex-adb-broker /out/adb /out/artex-android-surface; do \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-git ./cmd/artex-git; \
+    for bin in /out/artex-exec-wrap /out/artex-nmap /out/artex-adb-relay /out/artex-adb-broker /out/adb /out/artex-android-surface /out/artex-git; do \
       go version -m "$bin" | grep -q "GOARCH=${TARGETARCH}"; \
     done
 
@@ -131,7 +134,25 @@ RUN set -eux; \
     fi
 
 COPY --from=wrap-build /out/artex-exec-wrap /usr/local/bin/artex-exec-wrap
-RUN chmod 0755 /usr/local/bin/artex-exec-wrap
+COPY --from=wrap-build /out/artex-git /usr/local/bin/artex-git
+RUN chmod 0755 /usr/local/bin/artex-exec-wrap /usr/local/bin/artex-git
+# /usr/bin/git and /usr/lib/git-core/git are the paths callers use. Both point
+# at the wrapper. The dashed helpers are hard links of that same binary, so
+# they are replaced too: otherwise git-upload-pack still execs the real git.
+# The real dispatcher is copied aside; the wrapper restores GIT_EXEC_PATH so
+# the remaining helpers still resolve.
+RUN mkdir -p /usr/local/libexec /usr/local/share/artex-no-hooks \
+ && cp -a /usr/lib/git-core/git /usr/local/libexec/git-real \
+ && ln -sfn /usr/local/bin/artex-git /usr/lib/git-core/git \
+ && ln -sfn /usr/local/bin/artex-git /usr/bin/git \
+ && for helper in git-upload-pack git-receive-pack git-upload-archive; do \
+      for dir in /usr/lib/git-core /usr/bin; do \
+        if [ -e "$dir/$helper" ] || [ -L "$dir/$helper" ]; then \
+          ln -sfn /usr/local/bin/artex-git "$dir/$helper"; \
+        fi; \
+      done; \
+    done \
+ && chmod 0755 /usr/local/share/artex-no-hooks
 
 # nmap on the worker PATH is the task-proxy TCP connect scan (cmd/artex-nmap):
 # /usr/local/bin comes before /usr/bin, and the stock /usr/bin/nmap has no route.
