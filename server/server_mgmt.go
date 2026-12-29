@@ -2507,6 +2507,9 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	if p.Format != "openai" || p.MaxTokensField != llm.MaxTokensFieldCompletion {
 		p.MaxTokensField = ""
 	}
+	if p.Format == "openai" && p.Model == agent.DefaultOpenAIModel && p.MaxTokensField == "" {
+		p.MaxTokensField = llm.MaxTokensFieldCompletion
+	}
 	// Custom User-Agent: trim and reject control characters / over-long values so a
 	// bad value can never inject a header or bloat every request. "" = no override.
 	ua, err := agent.ValidateUserAgent(p.UserAgent)

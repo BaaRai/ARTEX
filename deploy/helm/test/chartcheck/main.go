@@ -1557,7 +1557,11 @@ func (c *checker) rendered(docs []doc, reqs []recorded) {
 	// 3129 when recordingProxy is enabled).
 	dns := dnsRule(c.object("networkpolicies", created(reqs, "task-none", "networkpolicies", "egress-proxy")).(*netv1.NetworkPolicy))
 	want = []string{rule(ports(dns.Ports), dns.To), rule("", vn.PanelEgressTo),
-		rule("TCP/8789", []netv1.NetworkPolicyPeer{{PodSelector: find[appsv1.Deployment](docs, "Deployment", "-runner").Spec.Selector}})}
+		rule("TCP/8789", []netv1.NetworkPolicyPeer{{PodSelector: find[appsv1.Deployment](docs, "Deployment", "-runner").Spec.Selector}}),
+		rule("TCP/3130", []netv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{
+			"artex.managed_by": "artex-runner",
+			"artex.component":  "egress-proxy",
+		}}}})}
 	if c.values.Panel.RecordingProxy.Enabled {
 		want = append(want, rule("TCP/3129", []netv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{
 			"artex.managed_by": "artex-runner",

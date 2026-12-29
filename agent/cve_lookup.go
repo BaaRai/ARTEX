@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -135,7 +136,10 @@ func (c *cveLookupClient) requestClient(ctx context.Context, proxy, caCert strin
 				return proxyFor(request)
 			}
 		}
-		dial = sandboxScopeDialContextDynamic("cve_lookup", policyFn, SandboxProxyHop(proxy), dial)
+		baseDial := sandboxScopeDialContextDynamicScoped("cve_lookup", policyFn, SandboxProxyHop(proxy), scoped, dial)
+		dial = func(callCtx context.Context, network, addr string) (net.Conn, error) {
+			return baseDial(inheritSandboxRunInfo(callCtx, ctx), network, addr)
+		}
 	}
 	transport.DialContext = dial
 	client := *c.httpClient
@@ -192,7 +196,7 @@ func (c *cveLookupClient) lookupVia(ctx context.Context, rawID, proxy, caCert st
 		if policy == nil {
 			return "", errors.New("CVE lookup blocked by task sandbox egress policy: missing task policy")
 		}
-		if err := policy.CheckURL(policyCtx, requestURL); err != nil {
+		if err := sandboxCheckURL(policyCtx, policy, requestURL, "cve_lookup"); err != nil {
 			if errors.Is(err, sandbox.ErrEgressDNS) {
 				return "", errors.New("CVE lookup could not resolve the CISA Vulnrichment host")
 			}
@@ -245,7 +249,7 @@ func (c *cveLookupClient) lookupVia(ctx context.Context, rawID, proxy, caCert st
 			// the fixed origin. Other proxy failures remain ordinary upstream errors.
 			if SandboxRequired() && strings.Contains(err.Error(), "proxyconnect tcp: Forbidden") {
 				if policy := SandboxEgressPolicy(request.Context()); policy != nil {
-					if policyErr := policy.CheckURL(request.Context(), requestURL); policyErr != nil {
+					if policyErr := policy.CheckURLProtocol(request.Context(), requestURL, panelDialProtocol("cve_lookup")); policyErr != nil {
 						if errors.Is(policyErr, sandbox.ErrEgressDNS) {
 							return nil, errors.New("CVE lookup could not resolve the CISA Vulnrichment host")
 						}
