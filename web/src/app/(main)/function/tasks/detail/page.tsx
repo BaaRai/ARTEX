@@ -12,7 +12,6 @@ import {
   CheckIcon,
   CircleAlertIcon,
   FolderOpenIcon,
-  MoreIcon,
   PauseIcon,
   PlayIcon,
 } from "lucide-react";
