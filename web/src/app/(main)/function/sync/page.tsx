@@ -60,7 +60,15 @@ export default function AssetSyncPage() {
   );
 }
 
-type SyncMutation = UseMutationResult<Awaited<ReturnType<typeof api.ssSync>>, Error, Parameters<typeof api.ssSync>[0]>;
+type SyncRequest = Parameters<typeof api.ssSync>[0] & { revision: number };
+type SyncMutation = UseMutationResult<Awaited<ReturnType<typeof api.ssSync>>, Error, SyncRequest>;
+
+function useConfigRevision(config: string | null) {
+  const [revision, setRevision] = React.useState({ config, n: 0 });
+  if (config !== null && config !== revision.config) setRevision({ config, n: revision.n + 1 });
+  const bump = React.useCallback(() => setRevision((current) => ({ ...current, n: current.n + 1 })), []);
+  return [revision.n, bump] as const;
+}
 
 function ScopeSentryPanel() {
   const queryClient = useQueryClient();
@@ -75,9 +83,12 @@ function ScopeSentryPanel() {
   const loadingStatus = statusQuery.isFetching;
 
   const ready = statusRead.seen && !!status && status.exists && status.configured && status.enabled;
+  const [revision, bumpRevision] = useConfigRevision(
+    status ? JSON.stringify([source, status.exists, status.configured, status.enabled]) : null,
+  );
 
   const sync = useMutation({
-    mutationFn: api.ssSync,
+    mutationFn: ({ revision: _, ...request }: SyncRequest) => api.ssSync(request),
     onSuccess: (r) => {
       const total = Object.values(r.synced ?? {}).reduce((a, b) => a + b, 0);
       toast.success(t("Sync finished; {count} assets ingested in total", { count: total }));
@@ -94,13 +105,20 @@ function ScopeSentryPanel() {
         error={statusQuery.isError && !status ? statusQuery.error : null}
         onRefresh={() => void refreshQueries(queryClient, { queryKey: queryKeys.ssStatus(), exact: true })}
         onChanged={() => {
+          bumpRevision();
           void refreshQueries(queryClient, { queryKey: queryKeys.ssStatus(), exact: true });
           void queryClient.resetQueries({ queryKey: queryKeys.ssProjectsAll() });
           void queryClient.resetQueries({ queryKey: queryKeys.ssTasksAll() });
         }}
       />
       {ready ? (
-        <SyncWorkbench key={source} source={source} confirmed={statusFresh && !loadingStatus} sync={sync} />
+        <SyncWorkbench
+          key={revision}
+          source={source}
+          revision={revision}
+          confirmed={statusFresh && !loadingStatus}
+          sync={sync}
+        />
       ) : (
         <Card>
           <CardContent className="py-8 text-center text-muted-foreground text-sm">
@@ -304,7 +322,17 @@ function sourceIdentity(url: string) {
   }
 }
 
-function SyncWorkbench({ source, confirmed, sync }: { source: string; confirmed: boolean; sync: SyncMutation }) {
+function SyncWorkbench({
+  source,
+  revision,
+  confirmed,
+  sync,
+}: {
+  source: string;
+  revision: number;
+  confirmed: boolean;
+  sync: SyncMutation;
+}) {
   const [state, dispatch] = React.useReducer(syncWorkbenchReducer, initialSyncWorkbenchState);
   const { dimension, search } = state.browse;
   const { page, size } = state.pagination;
@@ -345,7 +373,7 @@ function SyncWorkbench({ source, confirmed, sync }: { source: string; confirmed:
   const chosenTypes = ASSET_TYPES.filter((t) => assetTypes[t.key]).map((t) => t.key);
 
   const syncing = sync.isPending;
-  const result = sync.data ?? null;
+  const result = sync.data && sync.variables?.revision === revision ? sync.data : null;
 
   const runSync = () => {
     if (!confirmed || !listReady) return;
@@ -353,6 +381,7 @@ function SyncWorkbench({ source, confirmed, sync }: { source: string; confirmed:
       return toast.error(dimension === "project" ? t("Select at least one project") : t("Select at least one task"));
     if (chosenTypes.length === 0) return toast.error(t("Select at least one asset type"));
     sync.mutate({
+      revision,
       dimension,
       targets: [...selected],
       asset_types: chosenTypes,
