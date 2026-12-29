@@ -1,5 +1,8 @@
 import type { MetadataRoute } from "next";
 
+// Required by `output: "export"`: metadata routes must be explicitly static.
+export const dynamic = "force-static";
+
 // PWA manifest. Static export emits this as /manifest.webmanifest and Next adds
 // <link rel="manifest"> on every page. Installation still requires HTTPS (the
 // tailnet deployment is plain HTTP until a certificate is put in front of it).
