@@ -59,12 +59,13 @@ type verifyReplayRequest struct {
 }
 
 type verifyReplayResponse struct {
-	FindingID  int64                     `json:"finding_id"`
-	Verdict    string                    `json:"verdict"`
-	Summary    string                    `json:"summary"`
-	VerifiedAt time.Time                 `json:"verified_at"`
-	DurationMS int64                     `json:"duration_ms"`
-	Steps      []evidence.StepEvalResult `json:"steps"`
+	FindingID          int64                     `json:"finding_id"`
+	Verdict            string                    `json:"verdict"`
+	Summary            string                    `json:"summary"`
+	PartialTrafficSent bool                      `json:"partial_traffic_sent,omitempty"`
+	VerifiedAt         time.Time                 `json:"verified_at"`
+	DurationMS         int64                     `json:"duration_ms"`
+	Steps              []evidence.StepEvalResult `json:"steps"`
 }
 
 type pocBundleJSONResponse struct {
@@ -376,6 +377,18 @@ func preflightVerifyReplayBundle(bundle *evidence.PoCBundle, req verifyReplayReq
 		return http.StatusConflict, fmt.Sprintf("replay refused: bundle contains mutating HTTP step(s) (%s); set allow_mutating=true to opt in", strings.Join(mutating, ", "))
 	}
 
+	headerParams := map[string]int{}
+	for _, p := range bundle.Parameters {
+		if hn := strings.ToLower(strings.TrimSpace(p.HeaderName)); hn != "" {
+			headerParams[hn]++
+		}
+	}
+	for name := range req.Headers {
+		if n := headerParams[strings.ToLower(strings.TrimSpace(name))]; n > 1 {
+			return http.StatusConflict, fmt.Sprintf("replay refused: header %s overrides %d identity parameters; remove the header and supply params", name, n)
+		}
+	}
+
 	resolved, missing := resolveVerifyReplayParams(bundle.Parameters, req.Headers, req.Params)
 	if len(missing) > 0 {
 		return http.StatusConflict, fmt.Sprintf("replay refused: missing required credential parameter(s): %s; supply values via headers or params", strings.Join(missing, ", "))
@@ -588,9 +601,6 @@ func (s *Server) checkVerifyReplayBlockRules(ctx context.Context, tid int64, ori
 		return fmt.Errorf("%w: %w", errVerifyReplayBlocked, err)
 	}
 	rules := append(global, block...)
-	if pinnedIP != "" && probeTargetRuleBlocked(rules, origHost, port, pinnedIP, scheme) {
-		return errVerifyReplayBlocked
-	}
 	domains, ips := []string{}, []string{}
 	if h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(origHost)), "."); h != "" {
 		if net.ParseIP(h) != nil {
@@ -836,7 +846,22 @@ func executeVerifyReplay(
 		if err != nil {
 			cancel()
 			if isVerifyReplayBlockedError(err) {
-				return nil, http.StatusForbidden, "replay blocked by task egress policy or block rule"
+				if i == 0 {
+					return nil, http.StatusForbidden, "replay blocked by task egress policy or block rule"
+				}
+				results = append(results, evidence.EvaluatePoCStep(step, evidence.ObservedHTTPResponse{
+					LatencyMS: time.Since(stepStart).Milliseconds(),
+					Error:     "blocked by task egress policy or block rule",
+				}))
+				return &verifyReplayResponse{
+					FindingID:          bundle.FindingID,
+					Verdict:            evidence.PoCVerdictInconclusive,
+					Summary:            fmt.Sprintf("step %d blocked by task egress policy or block rule after %d earlier step(s) already sent traffic", step.Index, i),
+					PartialTrafficSent: true,
+					VerifiedAt:         time.Now().UTC(),
+					DurationMS:         time.Since(started).Milliseconds(),
+					Steps:              results,
+				}, 0, ""
 			}
 			results = append(results, evidence.EvaluatePoCStep(step, evidence.ObservedHTTPResponse{
 				LatencyMS: time.Since(stepStart).Milliseconds(),

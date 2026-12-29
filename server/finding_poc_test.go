@@ -726,11 +726,56 @@ func TestServerVerifyReplayMajor2_6_10_23NonReplayableAndContextEncoding(t *test
 		t.Fatalf("#10/#23 server replay failed: resp=%+v code=%d msg=%q", resp, code, msg)
 	}
 	rawResp, _ := json.Marshal(resp)
-	for _, sec := range []string{valQuery, valJSONStr, valJSONNum} {
-		if strings.Contains(string(rawResp), sec) {
-			t.Fatalf("secret %q echoed in verify-replay response: %s", sec, rawResp)
+	assertNoSecretInJSON(t, rawResp, valQuery, valJSONStr, valJSONNum)
+}
+
+// assertNoSecretInJSON verifies that none of secrets appear in raw JSON bytes OR
+// in any recursively decoded JSON string/number/key value (catching JSON-escaped
+// secrets such as '&' -> '\u0026' or '"' -> '\"').
+func assertNoSecretInJSON(t *testing.T, raw []byte, secrets ...string) {
+	t.Helper()
+	for _, sec := range secrets {
+		if strings.Contains(string(raw), sec) {
+			t.Fatalf("secret %q leaked in raw JSON: %s", sec, raw)
 		}
 	}
+	var decoded any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&decoded); err != nil {
+		t.Fatalf("failed to decode JSON for leak check: %v", err)
+	}
+	var walk func(v any)
+	walk = func(v any) {
+		switch tv := v.(type) {
+		case map[string]any:
+			for k, val := range tv {
+				for _, sec := range secrets {
+					if strings.Contains(k, sec) {
+						t.Fatalf("secret %q leaked in decoded JSON key %q", sec, k)
+					}
+				}
+				walk(val)
+			}
+		case []any:
+			for _, elem := range tv {
+				walk(elem)
+			}
+		case string:
+			for _, sec := range secrets {
+				if strings.Contains(tv, sec) {
+					t.Fatalf("secret %q leaked in decoded JSON string %q", sec, tv)
+				}
+			}
+		case json.Number:
+			for _, sec := range secrets {
+				if strings.Contains(tv.String(), sec) {
+					t.Fatalf("secret %q leaked in decoded JSON number %q", sec, tv.String())
+				}
+			}
+		}
+	}
+	walk(decoded)
 }
 
 // Regression test for CodeRabbit Major #24:
@@ -817,5 +862,86 @@ func TestMajor25SandboxTunnelEnforcesPinnedIPBlockRules(t *testing.T) {
 	_, _ = allowedDial(t.Context(), "tcp", "127.0.0.1:8080")
 	if tunnelCalls.Load() != 1 || gotPinned != "127.0.0.1" {
 		t.Fatalf("#25 allowed sandbox tunnel expected 1 call with pinned 127.0.0.1, got calls=%d pinned=%q", tunnelCalls.Load(), gotPinned)
+	}
+}
+
+// Regression tests for CodeRabbit R2 Minors #37, #38, and #39.
+func TestR2Minors37_38_39BlockRuleExactURLPartialTrafficAndMultiIdentityOverride(t *testing.T) {
+	t.Parallel()
+
+	// #37: exact_url rule on root "http://example.test:8080/" must NOT match "/proof"
+	// when checked directly via db.MatchAssetInterceptRules without synthetic root probe.
+	rootExactRule := []db.AssetInterceptRule{{Enabled: true, Kind: "exact_url", Pattern: "http://example.test:8080/"}}
+	if _, _, hit := db.MatchAssetInterceptRules(rootExactRule, []string{"example.test"}, []string{"203.0.113.10"}, []string{"http://example.test:8080/proof"}); hit {
+		t.Fatal("#37 exact_url root rule unexpectedly matched /proof")
+	}
+
+	// #39: Header override naming a header bound to 2+ identity params must be refused
+	// with 409 even when explicit params are also supplied.
+	multiID := &evidence.PoCBundle{
+		Schema:       evidence.PoCBundleSchema,
+		FindingID:    539,
+		Completeness: evidence.PoCCompletenessPartial,
+		Parameters: []evidence.PoCParam{
+			{Name: "ARTEX_POC_COOKIE_1", Kind: "cookie", HeaderName: "Cookie", Required: true},
+			{Name: "ARTEX_POC_COOKIE_2", Kind: "cookie", HeaderName: "Cookie", Required: true},
+		},
+		Steps: []evidence.PoCStep{{
+			Index: 0, Role: "proof", Method: "GET", Scheme: "http", Host: "127.0.0.1", Port: 8080,
+			Path: "/a", RawTarget: "http://127.0.0.1:8080/a",
+			Headers:  []evidence.PoCHeader{{Name: "Cookie", Value: "{{ARTEX_POC_COOKIE_1}}"}},
+			Expected: evidence.PoCAssertion{StatusCode: 200},
+		}},
+	}
+	if code, msg := preflightVerifyReplayBundle(multiID, verifyReplayRequest{
+		TimeoutSeconds: 5,
+		Headers:        map[string]string{"Cookie": "sid=override"},
+		Params:         map[string]string{"ARTEX_POC_COOKIE_1": "sid=a", "ARTEX_POC_COOKIE_2": "sid=b"},
+	}); code != http.StatusConflict || !strings.Contains(msg, "overrides 2 identity parameters") {
+		t.Fatalf("#39 expected 409 for multi-identity header override, got code=%d msg=%q", code, msg)
+	}
+
+	// #38: When step 0 already sent traffic and step 1 is blocked at dial time,
+	// preserve step 0's result and report PartialTrafficSent=true with verdict=inconclusive.
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("step zero completed ok"))
+	}))
+	defer ts.Close()
+	u, _ := url.Parse(ts.URL)
+	port, _ := strconv.Atoi(u.Port())
+
+	var dialStep atomic.Int32
+	directDial := (&net.Dialer{Timeout: 5 * time.Second}).DialContext
+	blockOnSecondDial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if dialStep.Add(1) == 2 {
+			return nil, errVerifyReplayBlocked
+		}
+		return directDial(ctx, network, addr)
+	}
+	twoStep := &evidence.PoCBundle{
+		Schema:       evidence.PoCBundleSchema,
+		FindingID:    538,
+		Completeness: evidence.PoCCompletenessExecutable,
+		Steps: []evidence.PoCStep{
+			{
+				Index: 0, Role: "baseline", Method: "GET", Scheme: "http", Host: "127.0.0.1", Port: port,
+				Path: "/base", RawTarget: ts.URL + "/base",
+				Expected: evidence.PoCAssertion{StatusCode: 200, BodyContains: []string{"step zero completed ok"}},
+			},
+			{
+				Index: 1, Role: "proof", Method: "GET", Scheme: "http", Host: "127.0.0.1", Port: port,
+				Path: "/proof", RawTarget: ts.URL + "/proof",
+				Expected: evidence.PoCAssertion{StatusCode: 200},
+			},
+		},
+	}
+	resp, code, msg := executeVerifyReplay(t.Context(), twoStep, verifyReplayRequest{TimeoutSeconds: 5}, blockOnSecondDial, nil)
+	if code != 0 || resp == nil {
+		t.Fatalf("#38 expected preserved partial response, got code=%d msg=%q", code, msg)
+	}
+	if !resp.PartialTrafficSent || resp.Verdict != evidence.PoCVerdictInconclusive || len(resp.Steps) != 2 || !resp.Steps[0].Passed || resp.Steps[1].Error == "" {
+		t.Fatalf("#38 unexpected partial response: %+v", resp)
 	}
 }

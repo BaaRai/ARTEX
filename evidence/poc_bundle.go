@@ -1191,7 +1191,7 @@ def read_response_bounded(conn, resp, deadline):
         if conn.sock is not None:
             conn.sock.settimeout(remaining)
         want = min(8192, cap - total)
-        part = resp.read(want)
+        part = resp.read1(want)
         if not part:
             break
         chunks.append(part)
@@ -1492,12 +1492,18 @@ def main():
             else:
                 conn = http.client.HTTPConnection(host, port, timeout=rem)
             try:
-                conn.putrequest(step.get("method", "GET"), req_path)
-                has_cl = any(n.lower() == "content-length" for n, _ in send_pairs)
+                method = step.get("method", "GET")
+                has_host = any(n.lower() == "host" for n, _ in send_pairs)
+                has_ae = any(n.lower() == "accept-encoding" for n, _ in send_pairs)
+                conn.putrequest(method, req_path, skip_host=has_host, skip_accept_encoding=has_ae)
+                has_framing = any(n.lower() in ("content-length", "transfer-encoding") for n, _ in send_pairs)
                 for hname, hval in send_pairs:
                     conn.putheader(hname, hval)
-                if body_bytes is not None and not has_cl:
-                    conn.putheader("Content-Length", str(len(body_bytes)))
+                if not has_framing:
+                    if body_bytes is not None:
+                        conn.putheader("Content-Length", str(len(body_bytes)))
+                    elif method.upper() in ("POST", "PUT", "PATCH"):
+                        conn.putheader("Content-Length", "0")
                 conn.endheaders(body_bytes)
                 rem = deadline - time.monotonic()
                 if rem <= 0:
@@ -2475,26 +2481,27 @@ func sanitizeRequestBodyBytes(raw []byte, rawContentType, contentType string, st
 
 	// JSON request body: preserve duplicate keys / NDJSON if secret-free,
 	// parameterize string, numeric, and boolean secrets, and withhold if secrets
-	// appear alongside duplicate keys or multi-value streams.
+	// appear alongside duplicate keys, multi-value streams, or malformed JSON.
 	if strings.Contains(contentType, "json") || (strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}")) || (strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]")) {
-		hasDupOrTrailing, validJSON := inspectJSONStructure(body)
+		hasDupOrTrailing, hasSensitiveToken, validJSON := inspectJSONStructure(body)
 		if validJSON {
 			var parsed any
 			dec := json.NewDecoder(strings.NewReader(body))
 			dec.UseNumber()
 			if err := dec.Decode(&parsed); err == nil {
-				// Use a tentative registry check via rawSentinels to detect if any
-				// sensitive values exist; if duplicate keys / trailing JSON also exist,
+				// If duplicate keys or trailing JSON values exist alongside any
+				// sensitive key (even across shadowed/escaped duplicates) or secret,
 				// fail closed rather than silently rewriting the payload.
 				if hasDupOrTrailing {
-					if jsonContainsSensitiveData(body, parsed) || hasResidualSecret(body) {
+					if hasSensitiveToken || jsonContainsSensitiveData(body, parsed) || hasResidualSecret(body) {
 						return sanitizedBodyResult{withheldReason: "duplicate_or_multi_value_json"}
 					}
 					return sanitizedBodyResult{text: body, encoding: "json"}
 				}
+				sentinelPrefix := uniqueJSONSentinelPrefix(body)
 				changed := false
 				var rawPlaceholders []string
-				sanitized := sanitizeJSONValue(parsed, "", stepIdx, params, &changed, &rawPlaceholders)
+				sanitized := sanitizeJSONValue(parsed, "", stepIdx, params, sentinelPrefix, &changed, &rawPlaceholders)
 				if changed {
 					var buf bytes.Buffer
 					enc := json.NewEncoder(&buf)
@@ -2504,7 +2511,7 @@ func sanitizeRequestBodyBytes(raw []byte, rawContentType, contentType string, st
 					}
 					encoded := strings.TrimRight(buf.String(), "\n")
 					for _, name := range rawPlaceholders {
-						encoded = strings.ReplaceAll(encoded, `"`+jsonRawSentinelPrefix+name+`__"`, "{{"+name+"}}")
+						encoded = strings.ReplaceAll(encoded, `"`+sentinelPrefix+name+`__"`, "{{"+name+"}}")
 					}
 					if hasResidualSecret(encoded) {
 						return sanitizedBodyResult{withheldReason: "unparameterizable_secret"}
@@ -2516,7 +2523,7 @@ func sanitizeRequestBodyBytes(raw []byte, rawContentType, contentType string, st
 				}
 				return sanitizedBodyResult{text: body, encoding: "json"}
 			}
-		} else if strings.Contains(contentType, "json") && hasResidualSecret(body) {
+		} else if hasSensitiveToken || (strings.Contains(contentType, "json") && hasResidualSecret(body)) {
 			return sanitizedBodyResult{withheldReason: "unparameterizable_secret"}
 		}
 	}
@@ -2714,7 +2721,46 @@ func sanitizeMultipartBody(raw []byte, rawContentType string, stepIdx int, param
 
 		hdr := textproto.MIMEHeader{}
 		for k, vals := range part.Header {
-			hdr[k] = slices.Clone(vals)
+			lower := strings.ToLower(strings.TrimSpace(k))
+			cleanVals := make([]string, 0, len(vals))
+			for _, v := range vals {
+				if lower == "content-disposition" || lower == "content-type" || lower == "content-transfer-encoding" {
+					if looksLikeSecretValue(v) || hasResidualSecret(v) {
+						return sanitizedBodyResult{withheldReason: "multipart_part_header_withheld"}
+					}
+					cleanVals = append(cleanVals, v)
+					continue
+				}
+				if prefix, _, scheme, sensitive := classifySensitiveHeader(k, v); sensitive {
+					if strings.TrimSpace(v) == "" {
+						continue
+					}
+					if strings.ContainsAny(v, "\r\n\x00") || !utf8.ValidString(v) {
+						return sanitizedBodyResult{withheldReason: "multipart_part_header_withheld"}
+					}
+					desc := fmt.Sprintf("Secret value for multipart part header %s", k)
+					if scheme != "" {
+						desc = fmt.Sprintf("Secret value for multipart part header %s (e.g. %s <token>)", k, scheme)
+					}
+					envName := params.register(prefix, "body_field", "", k, scheme, "literal", desc, v, stepIdx)
+					cleanVals = append(cleanVals, "{{"+envName+"}}")
+					paramHit = true
+					continue
+				}
+				if looksLikeSecretValue(v) || hasResidualSecret(v) {
+					if strings.ContainsAny(v, "\r\n\x00") || !utf8.ValidString(v) {
+						return sanitizedBodyResult{withheldReason: "multipart_part_header_withheld"}
+					}
+					envName := params.register("ARTEX_POC_SECRET_HEADER", "body_field", "", k, "", "literal", fmt.Sprintf("Secret value for multipart part header %s", k), v, stepIdx)
+					cleanVals = append(cleanVals, "{{"+envName+"}}")
+					paramHit = true
+					continue
+				}
+				cleanVals = append(cleanVals, v)
+			}
+			if len(cleanVals) > 0 {
+				hdr[k] = cleanVals
+			}
 		}
 		pw, err := mw.CreatePart(hdr)
 		if err != nil {
@@ -2772,6 +2818,7 @@ func sanitizeXMLBody(body string, stepIdx int, params *paramRegistry) sanitizedB
 	}
 	var repls []spanRepl
 	var stack []string
+	var sensitiveAncestors []string
 	paramHit := false
 
 	for {
@@ -2791,6 +2838,9 @@ func sanitizeXMLBody(body string, stepIdx int, params *paramRegistry) sanitizedB
 		switch t := tok.(type) {
 		case xml.StartElement:
 			stack = append(stack, t.Name.Local)
+			if isSensitiveFieldName(t.Name.Local) {
+				sensitiveAncestors = append(sensitiveAncestors, t.Name.Local)
+			}
 			if len(t.Attr) > 0 {
 				seg := body[prevOff:afterOff]
 				updatedSeg := seg
@@ -2819,7 +2869,11 @@ func sanitizeXMLBody(body string, stepIdx int, params *paramRegistry) sanitizedB
 			if len(stack) == 0 || stack[len(stack)-1] != t.Name.Local {
 				return sanitizedBodyResult{withheldReason: "xml_parse_failed"}
 			}
+			popped := stack[len(stack)-1]
 			stack = stack[:len(stack)-1]
+			if len(sensitiveAncestors) > 0 && isSensitiveFieldName(popped) && sensitiveAncestors[len(sensitiveAncestors)-1] == popped {
+				sensitiveAncestors = sensitiveAncestors[:len(sensitiveAncestors)-1]
+			}
 		case xml.CharData:
 			rawSeg := body[prevOff:afterOff]
 			val := strings.TrimSpace(string(t))
@@ -2830,13 +2884,23 @@ func sanitizeXMLBody(body string, stepIdx int, params *paramRegistry) sanitizedB
 			if len(stack) > 0 {
 				curElem = stack[len(stack)-1]
 			}
-			if isSensitiveFieldName(curElem) || looksLikeSecretValue(val) {
-				prefix := queryParamPrefix(curElem)
-				desc := fmt.Sprintf("Secret value for XML element <%s>", curElem)
-				if curElem == "" {
+			sensitiveField := ""
+			if isSensitiveFieldName(curElem) {
+				sensitiveField = curElem
+			} else if len(sensitiveAncestors) > 0 {
+				sensitiveField = sensitiveAncestors[len(sensitiveAncestors)-1]
+			}
+			if sensitiveField != "" || looksLikeSecretValue(val) {
+				fieldForParam := sensitiveField
+				if fieldForParam == "" {
+					fieldForParam = curElem
+				}
+				prefix := queryParamPrefix(fieldForParam)
+				desc := fmt.Sprintf("Secret value for XML element <%s>", fieldForParam)
+				if fieldForParam == "" {
 					desc = "Secret value in XML body"
 				}
-				envName := params.register(prefix, "body_field", "", curElem, "", "xml_text", desc, val, stepIdx)
+				envName := params.register(prefix, "body_field", "", fieldForParam, "", "xml_text", desc, val, stepIdx)
 				// Preserve surrounding whitespace in rawSeg while replacing inner value.
 				lead := rawSeg[:len(rawSeg)-len(strings.TrimLeft(rawSeg, " \t\r\n"))]
 				trail := rawSeg[len(strings.TrimRight(rawSeg, " \t\r\n")):]
@@ -2858,20 +2922,20 @@ func sanitizeXMLBody(body string, stepIdx int, params *paramRegistry) sanitizedB
 
 	out := body
 	if len(repls) > 0 {
-		sort.Slice(repls, func(i, j int) bool { return repls[i].start > repls[j].start })
-		var b bytes.Buffer
-		cur := out
+		sort.Slice(repls, func(i, j int) bool { return repls[i].start < repls[j].start })
+		var sb strings.Builder
+		sb.Grow(len(body))
+		pos := 0
 		for _, r := range repls {
-			if r.start < 0 || r.end > len(cur) || r.start > r.end {
+			if r.start < pos || r.end > len(body) || r.start > r.end {
 				return sanitizedBodyResult{withheldReason: "xml_parse_failed"}
 			}
-			b.Reset()
-			b.WriteString(cur[:r.start])
-			b.WriteString(r.repl)
-			b.WriteString(cur[r.end:])
-			cur = b.String()
+			sb.WriteString(body[pos:r.start])
+			sb.WriteString(r.repl)
+			pos = r.end
 		}
-		out = cur
+		sb.WriteString(body[pos:])
+		out = sb.String()
 	}
 	if hasResidualSecret(out) {
 		return sanitizedBodyResult{withheldReason: "unparameterizable_secret"}
@@ -2880,21 +2944,22 @@ func sanitizeXMLBody(body string, stepIdx int, params *paramRegistry) sanitizedB
 }
 
 func replaceXMLAttrInSegment(seg, localName, attrVal, placeholder string) (string, bool) {
-	// Match localName="val" or ns:localName='val' (allowing XML-escaped raw form).
+	// Require leading XML whitespace before the optional namespace prefix and
+	// complete localName so a suffix like "cookie" never matches "foocookie".
 	escaped := xmlEscapeText(attrVal)
-	pat := regexp.MustCompile(`(?:\b[A-Za-z0-9_.-]+:)?` + regexp.QuoteMeta(localName) + `\s*=\s*(?:"([^"]*)"|'([^']*)')`)
+	pat := regexp.MustCompile(`([\s]+)(?:[A-Za-z_][A-Za-z0-9_.-]*:)?` + regexp.QuoteMeta(localName) + `\s*=\s*(?:"([^"]*)"|'([^']*)')`)
 	replaced := false
 	out := pat.ReplaceAllStringFunc(seg, func(m string) string {
 		if replaced {
 			return m
 		}
 		sub := pat.FindStringSubmatchIndex(m)
-		if len(sub) < 6 {
+		if len(sub) < 8 {
 			return m
 		}
-		start, end := sub[2], sub[3]
+		start, end := sub[4], sub[5]
 		if start < 0 {
-			start, end = sub[4], sub[5]
+			start, end = sub[6], sub[7]
 		}
 		if start < 0 {
 			return m
@@ -2909,12 +2974,15 @@ func replaceXMLAttrInSegment(seg, localName, attrVal, placeholder string) (strin
 	return out, replaced
 }
 
-// inspectJSONStructure verifies whether body is a valid JSON value and reports
-// if any object contains duplicate keys or if trailing tokens follow the first value.
-func inspectJSONStructure(body string) (hasDupOrTrailing, valid bool) {
+// inspectJSONStructure verifies whether body is a valid JSON value, reports if
+// any object contains duplicate keys or trailing tokens follow the first value,
+// and reports whether any decoded key or scalar token across ALL occurrences
+// (including escaped keys like "pass\u0077ord" and shadowed duplicates) is sensitive.
+func inspectJSONStructure(body string) (hasDupOrTrailing, hasSensitive, valid bool) {
 	dec := json.NewDecoder(strings.NewReader(body))
-	var walk func(depth int) error
-	walk = func(depth int) error {
+	dec.UseNumber()
+	var walk func(depth int, parentKey string) error
+	walk = func(depth int, parentKey string) error {
 		if depth > 256 {
 			return errors.New("too deep")
 		}
@@ -2922,42 +2990,62 @@ func inspectJSONStructure(body string) (hasDupOrTrailing, valid bool) {
 		if err != nil {
 			return err
 		}
-		d, ok := tok.(json.Delim)
-		if !ok {
-			return nil
-		}
-		var seen map[string]bool
-		if d == '{' {
-			seen = map[string]bool{}
-		}
-		for dec.More() {
-			if d == '{' {
-				kt, err := dec.Token()
-				key, isStr := kt.(string)
-				if err != nil || !isStr {
-					return errors.New("invalid object key")
-				}
-				if seen[key] {
-					hasDupOrTrailing = true
-				}
-				seen[key] = true
+		switch tv := tok.(type) {
+		case json.Delim:
+			var seen map[string]bool
+			if tv == '{' {
+				seen = map[string]bool{}
 			}
-			if err := walk(depth + 1); err != nil {
+			for dec.More() {
+				childKey := parentKey
+				if tv == '{' {
+					kt, err := dec.Token()
+					key, isStr := kt.(string)
+					if err != nil || !isStr {
+						return errors.New("invalid object key")
+					}
+					if isSensitiveFieldName(key) {
+						hasSensitive = true
+					}
+					if seen[key] {
+						hasDupOrTrailing = true
+					}
+					seen[key] = true
+					childKey = key
+				}
+				if err := walk(depth+1, childKey); err != nil {
+					return err
+				}
+			}
+			if _, err := dec.Token(); err != nil {
 				return err
 			}
-		}
-		if _, err := dec.Token(); err != nil {
-			return err
+		case string:
+			if tv != "" && (isSensitiveFieldName(parentKey) || looksLikeSecretValue(tv)) {
+				hasSensitive = true
+			}
+		case json.Number, bool:
+			if isSensitiveFieldName(parentKey) {
+				hasSensitive = true
+			}
 		}
 		return nil
 	}
-	if err := walk(1); err != nil {
-		return false, false
+	if err := walk(1, ""); err != nil {
+		return false, hasSensitive, false
+	}
+	// Inspect any trailing JSON values (e.g. NDJSON) so secrets in trailing
+	// documents are also detected cleanly.
+	for dec.More() {
+		hasDupOrTrailing = true
+		if err := walk(1, ""); err != nil {
+			break
+		}
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		hasDupOrTrailing = true
 	}
-	return hasDupOrTrailing, true
+	return hasDupOrTrailing, hasSensitive, true
 }
 
 func jsonContainsSensitiveData(raw string, v any) bool {
@@ -3007,7 +3095,19 @@ func looksLikeFormBody(s string) bool {
 	return true
 }
 
-func sanitizeJSONValue(v any, key string, stepIdx int, params *paramRegistry, changed *bool, rawPlaceholders *[]string) any {
+func uniqueJSONSentinelPrefix(body string) string {
+	for i := 0; ; i++ {
+		cand := jsonRawSentinelPrefix
+		if i > 0 {
+			cand = fmt.Sprintf("%s%d_", jsonRawSentinelPrefix, i)
+		}
+		if !strings.Contains(body, cand) {
+			return cand
+		}
+	}
+}
+
+func sanitizeJSONValue(v any, key string, stepIdx int, params *paramRegistry, sentinelPrefix string, changed *bool, rawPlaceholders *[]string) any {
 	switch tv := v.(type) {
 	case map[string]any:
 		keys := make([]string, 0, len(tv))
@@ -3017,13 +3117,13 @@ func sanitizeJSONValue(v any, key string, stepIdx int, params *paramRegistry, ch
 		sort.Strings(keys)
 		out := make(map[string]any, len(tv))
 		for _, k := range keys {
-			out[k] = sanitizeJSONValue(tv[k], k, stepIdx, params, changed, rawPlaceholders)
+			out[k] = sanitizeJSONValue(tv[k], k, stepIdx, params, sentinelPrefix, changed, rawPlaceholders)
 		}
 		return out
 	case []any:
 		out := make([]any, len(tv))
 		for i, elem := range tv {
-			out[i] = sanitizeJSONValue(elem, key, stepIdx, params, changed, rawPlaceholders)
+			out[i] = sanitizeJSONValue(elem, key, stepIdx, params, sentinelPrefix, changed, rawPlaceholders)
 		}
 		return out
 	case string:
@@ -3047,7 +3147,7 @@ func sanitizeJSONValue(v any, key string, stepIdx int, params *paramRegistry, ch
 			if !slices.Contains(*rawPlaceholders, envName) {
 				*rawPlaceholders = append(*rawPlaceholders, envName)
 			}
-			return jsonRawSentinelPrefix + envName + "__"
+			return sentinelPrefix + envName + "__"
 		}
 		return tv
 	case bool:
@@ -3059,7 +3159,7 @@ func sanitizeJSONValue(v any, key string, stepIdx int, params *paramRegistry, ch
 			if !slices.Contains(*rawPlaceholders, envName) {
 				*rawPlaceholders = append(*rawPlaceholders, envName)
 			}
-			return jsonRawSentinelPrefix + envName + "__"
+			return sentinelPrefix + envName + "__"
 		}
 		return tv
 	default:

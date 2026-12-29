@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -1280,8 +1281,8 @@ func TestMajor14AndMinors9_11_12_13ReproPythonSafetyAndFidelity(t *testing.T) {
 	if !errors.As(err, &ee) || ee.ExitCode() != 2 || !strings.Contains(string(out), `"request_timeout"`) {
 		t.Fatalf("#13 slow drip timeout failed: err=%v elapsed=%v out=%s", err, elapsed, out)
 	}
-	if elapsed > 2*time.Second {
-		t.Fatalf("#13 deadline did not bound slow drip: elapsed=%v", elapsed)
+	if elapsed > 1*time.Second {
+		t.Fatalf("#13/#26 deadline did not bound slow drip: elapsed=%v", elapsed)
 	}
 }
 
@@ -1467,5 +1468,225 @@ func TestMajor22AndMinors19_20_21MultipartXMLHostOverrideAndJSONDupKeys(t *testi
 	dupCleanBundle, _ := BuildPoCBundle(&db.DBFinding{ID: 321, Name: "Dup JSON clean", Severity: "high", TrafficBindings: []db.FindingTrafficBinding{dupCleanBind}}, store, time.Now())
 	if dupCleanBundle.Steps[0].NonReplayable || dupCleanBundle.Steps[0].BodyText != `{"r":"u","r":"admin"}` {
 		t.Fatalf("#20 secret-free duplicate JSON was mutated: %+v", dupCleanBundle.Steps[0])
+	}
+}
+
+// Regression tests for CodeRabbit R2 Majors #29, #31, #32, #33, #34, #35 and Minor #30.
+func TestR2Majors29_31_32_33_34_35AndMinor30SanitizerHardening(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	store := New(nil, nil, dir)
+
+	// #29: Repeated escaped sensitive key whose last value is empty must be withheld.
+	dupEscaped := []byte(`{"pass\u0077ord":"probe-one","pass\u0077ord":""}`)
+	b29 := makePoCBinding(t, dir, 529, 1, "proof", "POST", "https://r2.example.test/dup",
+		"POST /dup HTTP/1.1\r\nHost: r2.example.test\r\nContent-Type: application/json\r\n\r\n",
+		"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n",
+		200, "application/json", dupEscaped, []byte(`{"ok":true}`))
+	bun29, err := BuildPoCBundle(&db.DBFinding{ID: 529, Name: "R2 #29", Severity: "high", TrafficBindings: []db.FindingTrafficBinding{b29}}, store, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw29, _ := MarshalPoCBundleJSON(bun29)
+	if !bun29.Steps[0].NonReplayable || !slices.Contains(bun29.Steps[0].NonReplayableReasons, "duplicate_or_multi_value_json") ||
+		strings.Contains(string(raw29), "probe-one") {
+		t.Fatalf("#29 shadowed escaped sensitive duplicate leaked or not withheld: step=%+v json=%s", bun29.Steps[0], raw29)
+	}
+
+	// #35: Valid huge JSON number (1e999) + escaped sensitive key must still parameterize cleanly;
+	// malformed JSON with escaped sensitive key must fail closed.
+	bigNumJSON := []byte(`{"pass\u0077ord":"probe-password","n":1e999}`)
+	b35 := makePoCBinding(t, dir, 535, 1, "proof", "POST", "https://r2.example.test/bignum",
+		"POST /bignum HTTP/1.1\r\nHost: r2.example.test\r\nContent-Type: application/json\r\n\r\n",
+		"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n",
+		200, "application/json", bigNumJSON, []byte(`{"ok":true}`))
+	bun35, err := BuildPoCBundle(&db.DBFinding{ID: 535, Name: "R2 #35", Severity: "high", TrafficBindings: []db.FindingTrafficBinding{b35}}, store, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw35, _ := MarshalPoCBundleJSON(bun35)
+	if bun35.Steps[0].NonReplayable || strings.Contains(string(raw35), "probe-password") || !strings.Contains(bun35.Steps[0].BodyText, "1e999") || len(bun35.Parameters) != 1 {
+		t.Fatalf("#35 big-number JSON sanitization failed: step=%+v params=%+v", bun35.Steps[0], bun35.Parameters)
+	}
+
+	malformedEsc := []byte(`{"pass\u0077ord":"probe-malformed", broken`)
+	b35Bad := makePoCBinding(t, dir, 536, 1, "proof", "POST", "https://r2.example.test/badjson",
+		"POST /badjson HTTP/1.1\r\nHost: r2.example.test\r\nContent-Type: application/json\r\n\r\n",
+		"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n",
+		200, "text/plain", malformedEsc, []byte("err"))
+	bun35Bad, _ := BuildPoCBundle(&db.DBFinding{ID: 536, Name: "R2 #35 malformed", Severity: "high", TrafficBindings: []db.FindingTrafficBinding{b35Bad}}, store, time.Now())
+	if !bun35Bad.Steps[0].NonReplayable || strings.Contains(bun35Bad.Steps[0].BodyText, "probe-malformed") {
+		t.Fatalf("#35 malformed JSON with escaped secret not withheld: %+v", bun35Bad.Steps[0])
+	}
+
+	// #30: Captured string containing the raw-sentinel prefix must NOT be rewritten.
+	sentinelCollision := []byte(`{"password":123456,"role":"__ARTEX_RAW_JSON_PARAM__ARTEX_POC_PASSWORD_1__"}`)
+	b30 := makePoCBinding(t, dir, 530, 1, "proof", "POST", "https://r2.example.test/sentinel",
+		"POST /sentinel HTTP/1.1\r\nHost: r2.example.test\r\nContent-Type: application/json\r\n\r\n",
+		"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n",
+		200, "application/json", sentinelCollision, []byte(`{"ok":true}`))
+	bun30, err := BuildPoCBundle(&db.DBFinding{ID: 530, Name: "R2 #30", Severity: "high", TrafficBindings: []db.FindingTrafficBinding{b30}}, store, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayed30, err := SubstitutePoCBody(bun30.Steps[0].BodyText, bun30.Steps[0].BodyEncoding, bun30.Parameters, map[string]string{bun30.Parameters[0].Name: "654321"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var obj30 map[string]any
+	dec30 := json.NewDecoder(strings.NewReader(replayed30))
+	dec30.UseNumber()
+	if err := dec30.Decode(&obj30); err != nil {
+		t.Fatalf("#30 invalid JSON: %q (%v)", replayed30, err)
+	}
+	if obj30["role"] != "__ARTEX_RAW_JSON_PARAM__ARTEX_POC_PASSWORD_1__" {
+		t.Fatalf("#30 captured role string was corrupted by sentinel collision: %#v", obj30["role"])
+	}
+	if num, ok := obj30["password"].(json.Number); !ok || num.String() != "654321" {
+		t.Fatalf("#30 numeric password mismatch: %#v", obj30["password"])
+	}
+
+	// #31: Multipart part headers carrying Authorization / X-API-Key must be parameterized.
+	mpHdrBody := []byte("--b31\r\nContent-Disposition: form-data; name=\"doc\"\r\nAuthorization: Bearer PART_BEARER_SECRET_999\r\nX-API-Key: PART_APIKEY_SECRET_999\r\n\r\nhello world\r\n--b31--\r\n")
+	b31 := makePoCBinding(t, dir, 531, 1, "proof", "POST", "https://r2.example.test/mp",
+		"POST /mp HTTP/1.1\r\nHost: r2.example.test\r\nContent-Type: multipart/form-data; boundary=b31\r\n\r\n",
+		"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n",
+		200, "text/plain", mpHdrBody, []byte("ok marker"))
+	bun31, err := BuildPoCBundle(&db.DBFinding{ID: 531, Name: "R2 #31", Severity: "high", TrafficBindings: []db.FindingTrafficBinding{b31}}, store, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw31, _ := MarshalPoCBundleJSON(bun31)
+	py31 := RenderReproPython(bun31)
+	sh31 := RenderReproShell(bun31)
+	for _, sec := range []string{"PART_BEARER_SECRET_999", "PART_APIKEY_SECRET_999"} {
+		if strings.Contains(string(raw31), sec) || strings.Contains(py31, sec) || strings.Contains(sh31, sec) {
+			t.Fatalf("#31 multipart part header secret %q leaked into artifacts", sec)
+		}
+	}
+	if len(bun31.Parameters) != 2 {
+		t.Fatalf("#31 expected 2 parameterized part headers, got %+v", bun31.Parameters)
+	}
+
+	// #32: Nested XML text under sensitive ancestor <password><value>probe-two</value></password>.
+	xmlNested := []byte(`<req><password><value>probe-two</value></password><other>visible</other></req>`)
+	b32 := makePoCBinding(t, dir, 532, 1, "proof", "POST", "https://r2.example.test/xmlnested",
+		"POST /xmlnested HTTP/1.1\r\nHost: r2.example.test\r\nContent-Type: application/xml\r\n\r\n",
+		"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n",
+		200, "text/plain", xmlNested, []byte("ok marker"))
+	bun32, err := BuildPoCBundle(&db.DBFinding{ID: 532, Name: "R2 #32", Severity: "high", TrafficBindings: []db.FindingTrafficBinding{b32}}, store, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(bun32.Steps[0].BodyText, "probe-two") || !strings.Contains(bun32.Steps[0].BodyText, "<other>visible</other>") || len(bun32.Parameters) != 1 {
+		t.Fatalf("#32 sensitive XML ancestor did not parameterize descendant: body=%q params=%+v", bun32.Steps[0].BodyText, bun32.Parameters)
+	}
+
+	// #34: Complete XML attribute name boundary (foocookie must NOT steal replacement from cookie).
+	xmlAttr := []byte(`<x foocookie="benign-val" cookie="benign-val"/>`)
+	b34 := makePoCBinding(t, dir, 534, 1, "proof", "POST", "https://r2.example.test/xmlattr",
+		"POST /xmlattr HTTP/1.1\r\nHost: r2.example.test\r\nContent-Type: application/xml\r\n\r\n",
+		"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n",
+		200, "text/plain", xmlAttr, []byte("ok marker"))
+	bun34, err := BuildPoCBundle(&db.DBFinding{ID: 534, Name: "R2 #34", Severity: "high", TrafficBindings: []db.FindingTrafficBinding{b34}}, store, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(bun34.Steps[0].BodyText, `foocookie="benign-val"`) || !strings.Contains(bun34.Steps[0].BodyText, `cookie="{{ARTEX_POC_`) {
+		t.Fatalf("#34 XML attribute boundary failed: body=%q", bun34.Steps[0].BodyText)
+	}
+
+	// #33: 11,000 sensitive XML elements (~242 KiB) must sanitize cleanly in single O(N) pass.
+	var bigXML bytes.Buffer
+	bigXML.WriteString("<root>")
+	for range 11000 {
+		bigXML.WriteString("<password>x</password>")
+	}
+	bigXML.WriteString("</root>")
+	b33 := makePoCBinding(t, dir, 533, 1, "proof", "POST", "https://r2.example.test/bigxml",
+		"POST /bigxml HTTP/1.1\r\nHost: r2.example.test\r\nContent-Type: application/xml\r\n\r\n",
+		"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n",
+		200, "text/plain", bigXML.Bytes(), []byte("ok marker"))
+	bun33, err := BuildPoCBundle(&db.DBFinding{ID: 533, Name: "R2 #33", Severity: "high", TrafficBindings: []db.FindingTrafficBinding{b33}}, store, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bun33.Steps[0].NonReplayable || strings.Contains(bun33.Steps[0].BodyText, "<password>x</password>") {
+		t.Fatalf("#33 large XML failed: nonReplay=%v reasons=%v", bun33.Steps[0].NonReplayable, bun33.Steps[0].NonReplayableReasons)
+	}
+}
+
+// Non-parallel allocation bound regression test for CodeRabbit R2 Major #33:
+// 11,000 sensitive XML elements (~242 KiB) previously allocated ~3.9 GiB via O(N^2)
+// per-span string rebuilds; single-pass strings.Builder must stay well under 64 MiB.
+func TestR2Major33XMLSinglePassLinearMemory(t *testing.T) {
+	var bigXML bytes.Buffer
+	bigXML.WriteString("<root>")
+	for range 11000 {
+		bigXML.WriteString("<password>x</password>")
+	}
+	bigXML.WriteString("</root>")
+	xmlStr := bigXML.String()
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	res := sanitizeXMLBody(xmlStr, 0, newParamRegistry())
+	runtime.ReadMemStats(&after)
+
+	if res.withheldReason != "" || strings.Contains(res.text, "<password>x</password>") {
+		t.Fatalf("#33 sanitizeXMLBody failed: withheld=%q", res.withheldReason)
+	}
+	allocated := after.TotalAlloc - before.TotalAlloc
+	if allocated > 64<<20 {
+		t.Fatalf("#33 XML replacement allocated %d bytes (>64 MiB); expected single-pass O(N)", allocated)
+	}
+}
+
+// Regression test for CodeRabbit R2 Minors #27 and #28:
+// - #27: Explicit --header Host / Accept-Encoding overrides auto headers without duplicates.
+// - #28: Empty POST/PUT/PATCH sends Content-Length: 0 unless caller supplied framing.
+func TestR2Minors27_28ReproPythonFramingAndSkipAutoHeaders(t *testing.T) {
+	pyBin, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 unavailable")
+	}
+	dir := t.TempDir()
+	store := New(nil, nil, dir)
+
+	var gotCL string
+	var gotHostCount, gotAECount int
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotCL = r.Header.Get("Content-Length")
+		gotHostCount = len(r.Header.Values("Host")) // Go moves single Host to r.Host; extra Host stays in Header
+		if r.Host != "" {
+			gotHostCount++
+		}
+		gotAECount = len(r.Header.Values("Accept-Encoding"))
+		w.Header().Set("Content-Type", "text/plain")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("empty post framed ok"))
+	}))
+	defer ts.Close()
+
+	b := makePoCBinding(t, dir, 527, 1, "proof", "POST", "https://orig.example.test/empty-post",
+		"POST /empty-post HTTP/1.1\r\nHost: orig.example.test\r\n\r\n",
+		"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n",
+		200, "text/plain", nil, []byte("empty post framed ok"))
+	bun, err := BuildPoCBundle(&db.DBFinding{ID: 527, Name: "Empty POST", Severity: "medium", TrafficBindings: []db.FindingTrafficBinding{b}}, store, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pyPath := filepath.Join(t.TempDir(), "framing.py")
+	_ = os.WriteFile(pyPath, []byte(RenderReproPython(bun)), 0o700)
+
+	out, err := exec.Command(pyBin, pyPath, "--base-url", ts.URL, "--allow-mutating", "--header", "Host:override.example", "--header", "Accept-Encoding:identity", "--json").CombinedOutput()
+	if err != nil {
+		t.Fatalf("#27/#28 repro.py failed: %v\n%s", err, out)
+	}
+	if gotCL != "0" {
+		t.Fatalf("#28 empty POST Content-Length = %q, want \"0\"", gotCL)
+	}
+	if gotHostCount != 1 || gotAECount != 1 {
+		t.Fatalf("#27 duplicate auto headers: hostCount=%d aeCount=%d, want 1 and 1", gotHostCount, gotAECount)
 	}
 }
