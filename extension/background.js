@@ -756,7 +756,7 @@ function jarSummary(owner) {
     failed: owner.failed,
     dropped: owner.dropped,
     queued: owner.queue.length,
-    lastError: owner.lastError,
+    lastError: effectiveLastError(owner),
   };
 }
 
@@ -801,7 +801,7 @@ async function saveState(primary = sessionsByJar.normal) {
       ingested: s.ingested,
       failed: s.failed,
       dropped: s.dropped,
-      lastError: s.lastError,
+      lastError: effectiveLastError(s),
       queued: s.queue.length,
       jars: {
         normal: jarSummary(sessionsByJar.normal),
@@ -820,17 +820,56 @@ let stateReady = !(
 );
 let readyPromise = stateReady ? Promise.resolve() : null;
 
-function revokeStaleLabel(label, serverUrl, token) {
-  if (!hasCookiesApi() || !label || !serverUrl || !token) return;
-  const run = fetchBounded(
-    `${serverUrl}/api/traffic/sessions/${encodeURIComponent(label)}`,
-    {
-      method: "DELETE",
-      headers: { Authorization: `Bearer ${token}` },
-    },
-    SESSION_REVOKE_TIMEOUT_MS
-  ).catch(() => {});
+async function revokeStaleLabel(label, serverUrl, token) {
+  if (!hasCookiesApi() || !label || !serverUrl || !token) return false;
+  const run = (async () => {
+    try {
+      const res = await fetchBounded(
+        `${serverUrl}/api/traffic/sessions/${encodeURIComponent(label)}`,
+        {
+          method: "DELETE",
+          headers: { Authorization: `Bearer ${token}` },
+        },
+        SESSION_REVOKE_TIMEOUT_MS
+      );
+      return Boolean(res && (res.ok || res.status === 404));
+    } catch (_) {
+      return false;
+    }
+  })();
   trackLabelOp(label, run);
+  return await run;
+}
+
+function isSyncSlotActivelyOwned(serverUrl, label, excludeOwner = null) {
+  const canon = canonicalServerUrl(serverUrl);
+  const normLabel = String(label || "").trim().toLowerCase();
+  if (!canon || !normLabel) return false;
+  for (const j of ["normal", "incognito"]) {
+    const cur = sessionsByJar[j];
+    if (
+      cur &&
+      cur !== excludeOwner &&
+      cur.capturing &&
+      (cur.syncSession || cur.sessionSynced) &&
+      cur.label.toLowerCase() === normLabel &&
+      canonicalServerUrl(cur.serverUrl || cur.syncedServerUrl) === canon
+    ) {
+      return true;
+    }
+    const pending = pendingStarts.get(j);
+    if (
+      pending &&
+      !pending.cancelled &&
+      !(excludeOwner && j === excludeOwner.jar) &&
+      pending.syncSession &&
+      pending.normalizedLabel === normLabel &&
+      canonicalServerUrl(pending.serverUrl) === canon
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function lostQueuedCount(saved) {
@@ -892,6 +931,21 @@ function stripStaleSyncNotice(lastError, label, serverUrl) {
   return current;
 }
 
+function effectiveLastError(owner) {
+  if (!owner) return "";
+  if (owner.staleSyncServerUrl && owner.staleSyncLabel) {
+    return combineErrorWithStaleSyncNotice(owner.lastError, owner.staleSyncLabel, owner.staleSyncServerUrl);
+  }
+  return owner.lastError || "";
+}
+
+function cleanSavedError(saved) {
+  const raw = saved && typeof saved.lastError === "string" ? saved.lastError.trim() : "";
+  if (!raw) return "";
+  const staleRef = savedStaleSyncRef(saved);
+  return staleRef ? stripStaleSyncNotice(raw, staleRef.label, staleRef.serverUrl) : raw;
+}
+
 function restoreStateOnce() {
   if (stateReady) return readyPromise || Promise.resolve();
   if (readyPromise) return readyPromise;
@@ -929,8 +983,9 @@ function restoreStateOnce() {
       const toSyncAfterRestore = [];
       const claimedTabs = new Set();
       const claimedLabels = new Set();
+      const deferredStale = [];
 
-      const applyIdleQueueLoss = (jar, saved, lostQueued) => {
+      const applyIdleQueueLoss = (jar, saved, lostQueued, cleanPriorError) => {
         if (!(lostQueued > 0)) return;
         const owner = sessionsByJar[jar];
         if (owner.capturing || owner.stopping || pendingStarts.has(jar)) return;
@@ -940,11 +995,11 @@ function restoreStateOnce() {
           typeof saved.failed === "number" && Number.isFinite(saved.failed) ? saved.failed : owner.failed;
         owner.dropped =
           typeof saved.dropped === "number" && Number.isFinite(saved.dropped) ? saved.dropped : owner.dropped;
-        owner.lastError = formatRestartQueueLossError(lostQueued, saved.lastError);
+        owner.lastError = formatRestartQueueLossError(lostQueued, cleanPriorError);
         needsSave = true;
       };
 
-      const restoreIdleQueueLossNotice = (jar, saved) => {
+      const restoreIdleQueueLossNotice = (jar, saved, cleanPriorError) => {
         if (!hasSavedQueueLossNotice(saved)) return;
         const owner = sessionsByJar[jar];
         if (owner.capturing || owner.stopping || pendingStarts.has(jar) || owner.lastError) return;
@@ -954,77 +1009,41 @@ function restoreStateOnce() {
           typeof saved.failed === "number" && Number.isFinite(saved.failed) ? saved.failed : owner.failed;
         owner.dropped =
           typeof saved.dropped === "number" && Number.isFinite(saved.dropped) ? saved.dropped : owner.dropped;
-        owner.lastError = saved.lastError;
+        owner.lastError = cleanPriorError || saved.lastError;
       };
 
-      const handleSavedStaleSync = (jar, saved) => {
-        const staleRef = savedStaleSyncRef(saved);
-        if (!staleRef) return;
-        const owner = sessionsByJar[jar];
-        if (owner.capturing || owner.stopping || pendingStarts.has(jar)) return;
-        const staleCanon = canonicalServerUrl(staleRef.serverUrl);
-        const normStaleLabel = staleRef.label.toLowerCase();
-        const supersededByActive = ["normal", "incognito"].some((j) => {
-          const cur = sessionsByJar[j];
-          return (
-            cur !== owner &&
-            cur.capturing &&
-            cur.syncSession &&
-            cur.label.toLowerCase() === normStaleLabel &&
-            canonicalServerUrl(cur.serverUrl) === staleCanon
-          );
-        });
-        if (supersededByActive) {
-          owner.staleSyncServerUrl = "";
-          owner.staleSyncLabel = "";
-          owner.lastError = stripStaleSyncNotice(owner.lastError, staleRef.label, staleRef.serverUrl);
-          needsSave = true;
-          return;
-        }
-        const canRevokeStale = Boolean(
-          hasCookiesApi() &&
-            configValid &&
-            canonicalServerUrl(serverCheck.url) === staleCanon
-        );
-        if (canRevokeStale) {
-          revokeStaleLabel(staleRef.label, serverCheck.url, cfg.token);
-          owner.staleSyncServerUrl = "";
-          owner.staleSyncLabel = "";
-          owner.lastError = stripStaleSyncNotice(owner.lastError, staleRef.label, staleRef.serverUrl);
-          needsSave = true;
-          return;
-        }
-        owner.ingested =
-          typeof saved.ingested === "number" && Number.isFinite(saved.ingested) ? saved.ingested : owner.ingested;
-        owner.failed =
-          typeof saved.failed === "number" && Number.isFinite(saved.failed) ? saved.failed : owner.failed;
-        owner.dropped =
-          typeof saved.dropped === "number" && Number.isFinite(saved.dropped) ? saved.dropped : owner.dropped;
-        owner.staleSyncServerUrl = staleRef.serverUrl;
-        owner.staleSyncLabel = staleRef.label;
-        owner.lastError = combineErrorWithStaleSyncNotice(
-          owner.lastError || saved.lastError,
-          staleRef.label,
-          staleRef.serverUrl
-        );
-        if (
-          saved.staleSyncServerUrl !== owner.staleSyncServerUrl ||
-          saved.staleSyncLabel !== owner.staleSyncLabel ||
-          saved.lastError !== owner.lastError
-        ) {
-          needsSave = true;
-        }
-      };
-
-      // Pass 1: restore or tear down previously capturing jars so active labels
-      // and tabs are claimed before idle stale-session references are processed.
+      // Phase 1: restore eligible capturing webRequest jars across BOTH jars first
+      // so active (serverUrl, label) ownership is complete before any stale-session
+      // DELETE or reconciliation runs in Phase 2.
       for (const jar of ["normal", "incognito"]) {
         const saved = savedJars[jar];
-        if (!saved || !saved.capturing) continue;
+        if (!saved) continue;
         const lostQueued = lostQueuedCount(saved);
+        const cleanPriorError = cleanSavedError(saved);
+        const priorStaleRef = savedStaleSyncRef(saved);
+
+        if (!saved.capturing) {
+          if (lostQueued > 0) {
+            applyIdleQueueLoss(jar, saved, lostQueued, cleanPriorError);
+          } else if (hasSavedQueueLossNotice(saved)) {
+            restoreIdleQueueLossNotice(jar, saved, cleanPriorError);
+          }
+          if (priorStaleRef) {
+            deferredStale.push({
+              jar,
+              owner: sessionsByJar[jar],
+              saved,
+              refs: [priorStaleRef],
+              isActiveRestored: false,
+            });
+          }
+          continue;
+        }
+
         if (sessionsByJar[jar].capturing || sessionsByJar[jar].stopping || pendingStarts.has(jar)) {
           continue;
         }
+
         const labelCheck = validateLabel(saved.label, jar);
         const label = labelCheck.ok ? labelCheck.label : defaultLabelForJar(jar);
         const normLabel = label.toLowerCase();
@@ -1042,61 +1061,46 @@ function restoreStateOnce() {
           );
         }
 
-        const preserveIdleLoss = () => {
+        const queueTeardown = () => {
+          needsSave = true;
           if (lostQueued > 0) {
-            applyIdleQueueLoss(jar, saved, lostQueued);
+            applyIdleQueueLoss(jar, saved, lostQueued, cleanPriorError);
           } else if (hasSavedQueueLossNotice(saved)) {
-            restoreIdleQueueLossNotice(jar, saved);
+            restoreIdleQueueLossNotice(jar, saved, cleanPriorError);
           }
-        };
-
-        const preserveUnrevokedSync = () => {
-          if (saved.syncSession && labelCheck.ok && savedServerUrl && jarServerCheck.ok) {
-            const owner = sessionsByJar[jar];
-            if (owner.capturing || owner.stopping || pendingStarts.has(jar)) return;
-            owner.ingested =
-              typeof saved.ingested === "number" && Number.isFinite(saved.ingested) ? saved.ingested : owner.ingested;
-            owner.failed =
-              typeof saved.failed === "number" && Number.isFinite(saved.failed) ? saved.failed : owner.failed;
-            owner.dropped =
-              typeof saved.dropped === "number" && Number.isFinite(saved.dropped) ? saved.dropped : owner.dropped;
-            owner.staleSyncServerUrl = jarServerCheck.url;
-            owner.staleSyncLabel = label;
-            owner.lastError = combineErrorWithStaleSyncNotice(owner.lastError, label, jarServerCheck.url);
-            return;
+          const refs = [];
+          if (saved.syncSession && labelCheck.ok && jarServerCheck.ok) {
+            refs.push({ serverUrl: jarServerCheck.url, label });
           }
-          handleSavedStaleSync(jar, saved);
+          if (
+            priorStaleRef &&
+            !refs.some(
+              (r) =>
+                canonicalServerUrl(r.serverUrl) === canonicalServerUrl(priorStaleRef.serverUrl) &&
+                r.label.toLowerCase() === priorStaleRef.label.toLowerCase()
+            )
+          ) {
+            refs.push(priorStaleRef);
+          }
+          if (refs.length > 0) {
+            deferredStale.push({
+              jar,
+              owner: sessionsByJar[jar],
+              saved,
+              refs,
+              isActiveRestored: false,
+            });
+          }
         };
 
         if (saved.mode !== "webRequest" || !hasWebRequestApi() || !jarConfigValid) {
-          if (saved.syncSession && jarConfigValid && hasCookiesApi() && labelCheck.ok) {
-            revokeStaleLabel(label, jarServerCheck.url, cfg.token);
-            preserveIdleLoss();
-            handleSavedStaleSync(jar, saved);
-          } else {
-            preserveIdleLoss();
-            preserveUnrevokedSync();
-          }
-          needsSave = true;
+          queueTeardown();
           continue;
         }
         const tabId = typeof saved.tabId === "number" ? saved.tabId : null;
         const allowedHosts = parseAllowedHosts(saved.allowedHosts);
         if (tabId == null || allowedHosts.length === 0 || claimedTabs.has(tabId) || claimedLabels.has(normLabel)) {
-          if (saved.syncSession && labelCheck.ok && !claimedLabels.has(normLabel)) {
-            if (hasCookiesApi()) {
-              revokeStaleLabel(label, jarServerCheck.url, cfg.token);
-              preserveIdleLoss();
-              handleSavedStaleSync(jar, saved);
-            } else {
-              preserveIdleLoss();
-              preserveUnrevokedSync();
-            }
-          } else {
-            preserveIdleLoss();
-            handleSavedStaleSync(jar, saved);
-          }
-          needsSave = true;
+          queueTeardown();
           continue;
         }
         let tabObj = null;
@@ -1104,37 +1108,11 @@ function restoreStateOnce() {
           try {
             tabObj = await chrome.tabs.get(tabId);
             if (!tabObj || jarForTab(tabObj) !== jar) {
-              if (saved.syncSession && labelCheck.ok) {
-                if (hasCookiesApi()) {
-                  revokeStaleLabel(label, jarServerCheck.url, cfg.token);
-                  preserveIdleLoss();
-                  handleSavedStaleSync(jar, saved);
-                } else {
-                  preserveIdleLoss();
-                  preserveUnrevokedSync();
-                }
-              } else {
-                preserveIdleLoss();
-                handleSavedStaleSync(jar, saved);
-              }
-              needsSave = true;
+              queueTeardown();
               continue;
             }
           } catch (_) {
-            if (saved.syncSession && labelCheck.ok) {
-              if (hasCookiesApi()) {
-                revokeStaleLabel(label, jarServerCheck.url, cfg.token);
-                preserveIdleLoss();
-                handleSavedStaleSync(jar, saved);
-              } else {
-                preserveIdleLoss();
-                preserveUnrevokedSync();
-              }
-            } else {
-              preserveIdleLoss();
-              handleSavedStaleSync(jar, saved);
-            }
-            needsSave = true;
+            queueTeardown();
             continue;
           }
         }
@@ -1189,30 +1167,8 @@ function restoreStateOnce() {
           typeof saved.dropped === "number" && Number.isFinite(saved.dropped) ? saved.dropped : 0;
         restored.lastError =
           lostQueued > 0
-            ? formatRestartQueueLossError(lostQueued, saved.lastError)
-            : String(saved.lastError || "");
-
-        const priorStaleRef = savedStaleSyncRef(saved);
-        if (priorStaleRef) {
-          const sameAsRestored = Boolean(
-            restored.syncSession &&
-              canonicalServerUrl(restored.serverUrl) === canonicalServerUrl(priorStaleRef.serverUrl) &&
-              priorStaleRef.label.toLowerCase() === normLabel
-          );
-          if (sameAsRestored) {
-            needsSave = true;
-          } else if (
-            hasCookiesApi() &&
-            configValid &&
-            canonicalServerUrl(serverCheck.url) === canonicalServerUrl(priorStaleRef.serverUrl)
-          ) {
-            revokeStaleLabel(priorStaleRef.label, serverCheck.url, cfg.token);
-            needsSave = true;
-          } else {
-            restored.staleSyncServerUrl = priorStaleRef.serverUrl;
-            restored.staleSyncLabel = priorStaleRef.label;
-          }
-        }
+            ? formatRestartQueueLossError(lostQueued, cleanPriorError)
+            : cleanPriorError;
 
         sessionsByJar[jar] = restored;
         claimedTabs.add(tabId);
@@ -1222,19 +1178,102 @@ function restoreStateOnce() {
         if (partitionUpdated && restored.syncSession) {
           toSyncAfterRestore.push(restored);
         }
+        if (priorStaleRef) {
+          deferredStale.push({
+            jar,
+            owner: restored,
+            saved,
+            refs: [priorStaleRef],
+            isActiveRestored: true,
+          });
+        }
       }
 
-      // Pass 2: restore idle notices and revoke or preserve any saved stale-session references.
-      for (const jar of ["normal", "incognito"]) {
-        const saved = savedJars[jar];
-        if (!saved || saved.capturing) continue;
-        const lostQueued = lostQueuedCount(saved);
-        if (lostQueued > 0) {
-          applyIdleQueueLoss(jar, saved, lostQueued);
-        } else if (hasSavedQueueLossNotice(saved)) {
-          restoreIdleQueueLossNotice(jar, saved);
+      // Phase 2: reconcile all deferred stale-session and torn-down sync references
+      // now that BOTH jars have completed Phase 1 restoration.
+      for (const item of deferredStale) {
+        const { jar, owner, saved, refs, isActiveRestored } = item;
+        if (!isCurrentOwner(owner)) continue;
+        if (!isActiveRestored && (owner.capturing || owner.stopping || pendingStarts.has(jar))) {
+          continue;
         }
-        handleSavedStaleSync(jar, saved);
+
+        let preservedRef = null;
+        for (const ref of refs) {
+          const staleCanon = canonicalServerUrl(ref.serverUrl);
+          if (isSyncSlotActivelyOwned(ref.serverUrl, ref.label)) {
+            if (saved.staleSyncServerUrl || saved.staleSyncLabel) {
+              needsSave = true;
+            }
+            continue;
+          }
+
+          const canRevoke = Boolean(
+            hasCookiesApi() &&
+              configValid &&
+              canonicalServerUrl(serverCheck.url) === staleCanon
+          );
+          if (canRevoke) {
+            const revoked = await revokeStaleLabel(ref.label, serverCheck.url, cfg.token);
+            if (!isCurrentOwner(owner)) break;
+            if (!isActiveRestored && (owner.capturing || owner.stopping || pendingStarts.has(jar))) {
+              break;
+            }
+            if (revoked) {
+              if (saved.staleSyncServerUrl || saved.staleSyncLabel) {
+                needsSave = true;
+              }
+              continue;
+            }
+          }
+
+          if (!preservedRef) {
+            preservedRef = ref;
+          }
+        }
+
+        if (!isCurrentOwner(owner)) continue;
+        if (!isActiveRestored && (owner.capturing || owner.stopping || pendingStarts.has(jar))) {
+          continue;
+        }
+
+        if (preservedRef) {
+          if (!isActiveRestored) {
+            owner.ingested =
+              typeof saved.ingested === "number" && Number.isFinite(saved.ingested) ? saved.ingested : owner.ingested;
+            owner.failed =
+              typeof saved.failed === "number" && Number.isFinite(saved.failed) ? saved.failed : owner.failed;
+            owner.dropped =
+              typeof saved.dropped === "number" && Number.isFinite(saved.dropped) ? saved.dropped : owner.dropped;
+            if (!saved.capturing && !owner.lastError) {
+              const cleanPrior = cleanSavedError(saved);
+              if (cleanPrior) owner.lastError = cleanPrior;
+            }
+          }
+          owner.staleSyncServerUrl = preservedRef.serverUrl;
+          owner.staleSyncLabel = preservedRef.label;
+          if (
+            saved.staleSyncServerUrl !== owner.staleSyncServerUrl ||
+            saved.staleSyncLabel !== owner.staleSyncLabel ||
+            String(saved.lastError || "") !== effectiveLastError(owner)
+          ) {
+            needsSave = true;
+          }
+        } else {
+          owner.staleSyncServerUrl = "";
+          owner.staleSyncLabel = "";
+          const priorStaleRef = savedStaleSyncRef(saved);
+          if (priorStaleRef) {
+            owner.lastError = stripStaleSyncNotice(owner.lastError, priorStaleRef.label, priorStaleRef.serverUrl);
+          }
+          if (
+            saved.staleSyncServerUrl ||
+            saved.staleSyncLabel ||
+            String(saved.lastError || "") !== effectiveLastError(owner)
+          ) {
+            needsSave = true;
+          }
+        }
       }
 
       if (restoredAny || needsSave) {
@@ -1245,9 +1284,9 @@ function restoreStateOnce() {
           ? sessionsByJar.normal
           : sessionsByJar.incognito.capturing
           ? sessionsByJar.incognito
-          : sessionsByJar.normal.lastError
+          : effectiveLastError(sessionsByJar.normal)
           ? sessionsByJar.normal
-          : sessionsByJar.incognito.lastError
+          : effectiveLastError(sessionsByJar.incognito)
           ? sessionsByJar.incognito
           : sessionsByJar.normal;
         await saveState(primary);
@@ -1884,44 +1923,18 @@ async function revokePendingStaleSync(owner, currentCfg = null) {
     return false;
   }
   const cfg = currentCfg || (await getConfig());
+  if (isSyncSlotActivelyOwned(staleCheck.url, staleLabel, owner)) {
+    owner.staleSyncServerUrl = "";
+    owner.staleSyncLabel = "";
+    owner.lastError = stripStaleSyncNotice(owner.lastError, staleLabel, staleUrl);
+    return true;
+  }
   const cfgCheck = cfg && cfg.serverUrl ? validateServerUrl(cfg.serverUrl) : { ok: false };
   const staleCanon = canonicalServerUrl(staleCheck.url);
   if (!cfg || !cfg.token || !cfgCheck.ok || canonicalServerUrl(cfgCheck.url) !== staleCanon) {
     return false;
   }
-  const normStaleLabel = staleLabel.toLowerCase();
-  for (const j of ["normal", "incognito"]) {
-    const cur = sessionsByJar[j];
-    if (
-      cur !== owner &&
-      cur.capturing &&
-      cur.syncSession &&
-      cur.label.toLowerCase() === normStaleLabel &&
-      canonicalServerUrl(cur.serverUrl) === staleCanon
-    ) {
-      owner.staleSyncServerUrl = "";
-      owner.staleSyncLabel = "";
-      owner.lastError = stripStaleSyncNotice(owner.lastError, staleLabel, staleUrl);
-      return true;
-    }
-  }
-  const run = (async () => {
-    try {
-      const res = await fetchBounded(
-        `${cfgCheck.url}/api/traffic/sessions/${encodeURIComponent(staleLabel)}`,
-        {
-          method: "DELETE",
-          headers: { Authorization: `Bearer ${cfg.token}` },
-        },
-        SESSION_REVOKE_TIMEOUT_MS
-      );
-      return Boolean(res && (res.ok || res.status === 404));
-    } catch (_) {
-      return false;
-    }
-  })();
-  trackLabelOp(staleLabel, run);
-  const revoked = await run;
+  const revoked = await revokeStaleLabel(staleLabel, cfgCheck.url, cfg.token);
   if (revoked && owner.staleSyncServerUrl === staleUrl && owner.staleSyncLabel === staleLabel) {
     owner.staleSyncServerUrl = "";
     owner.staleSyncLabel = "";
@@ -2033,7 +2046,15 @@ async function start(msg) {
   const tabId = tab.id;
   // Synchronously reserve ownership before any await so concurrent starts on
   // either jar cannot collide on jar, tabId, or normalized label.
-  const reservation = { jar, tabId, label, normalizedLabel, cancelled: false };
+  const reservation = {
+    jar,
+    tabId,
+    label,
+    normalizedLabel,
+    serverUrl: serverCheck.url,
+    syncSession,
+    cancelled: false,
+  };
   pendingStarts.set(jar, reservation);
 
   let mode = "debugger";
@@ -2102,6 +2123,17 @@ async function start(msg) {
       }
       if (pendingStarts.get(jar) !== reservation || reservation.cancelled) {
         return { ok: false, error: "Capture start was cancelled." };
+      }
+      if (isCurrentOwner(existing) && existing.staleSyncServerUrl && existing.staleSyncLabel) {
+        const sameStaleSlot =
+          canonicalServerUrl(serverCheck.url) === canonicalServerUrl(existing.staleSyncServerUrl) &&
+          normalizedLabel === existing.staleSyncLabel.toLowerCase();
+        if (syncSession && !sameStaleSlot) {
+          return {
+            ok: false,
+            error: `Unrevoked live session "${existing.staleSyncLabel}" on ${existing.staleSyncServerUrl} is still pending cleanup; switch settings back to that ARTEX server to disconnect/revoke it, or disable "Sync live session" to start an unsynced capture.`,
+          };
+        }
       }
     }
 
@@ -2176,6 +2208,10 @@ async function start(msg) {
 
     // Atomically transfer ownership from pendingStarts to sessionsByJar[jar].
     if (sessionsByJar[jar] === existing) {
+      const superseded = existing.pending.size + existing.queue.length;
+      if (superseded > 0) {
+        next.dropped += superseded;
+      }
       existing.retainedIngest = null;
       existing.excludedTokens.clear();
     }
@@ -3187,7 +3223,7 @@ async function stateSnapshot(owner) {
     failed: owner.failed,
     dropped: owner.dropped,
     queued: owner.queue.length,
-    lastError: owner.lastError,
+    lastError: effectiveLastError(owner),
     jar: owner.jar,
     storeId: owner.storeId,
     label: owner.label,

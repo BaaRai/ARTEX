@@ -4001,3 +4001,448 @@ test("service-worker restart preserves unrevoked stale-session reference across 
   assert.equal(combinedStore.jars.normal.lastError, "Lost 2 queued exchanges after extension restart");
 });
 
+test("service-worker restore keeps stale-session reference and warning until DELETE succeeds", async () => {
+  const sharedLocalStore = {
+    serverUrl: "https://panel-a.example.com",
+    token: "token-a-secret",
+    allowedHosts: "app.example.com",
+    redactHeaders: false,
+    syncSession: true,
+  };
+  const sharedTabs = [{ id: 10, url: "https://app.example.com/home", incognito: false }];
+
+  // Part 1: Torn-down active capture whose DELETE returns HTTP 503 preserves stale ref & warning,
+  // then a subsequent restart retries DELETE and clears only once DELETE returns 200.
+  const tornDownStore = {
+    jars: {
+      normal: {
+        jar: "normal",
+        storeId: "0",
+        label: "acct_503",
+        capturing: true,
+        mode: "debugger",
+        tabId: 10,
+        allowedHosts: ["app.example.com"],
+        serverUrl: "https://panel-a.example.com",
+        syncSession: true,
+        queued: 0,
+        lastError: "",
+      },
+      incognito: { jar: "incognito", capturing: false, mode: "idle", queued: 0, lastError: "" },
+    },
+  };
+
+  let deleteStatus = 503;
+  const deleteAttempts = [];
+  const onFetch = async (url, init, defaultFetch) => {
+    if (url.includes("/api/traffic/sessions/") && (init.method || "").toUpperCase() === "DELETE") {
+      deleteAttempts.push({ url, auth: init.headers?.Authorization, status: deleteStatus });
+      if (deleteStatus === 503) {
+        return { ok: false, status: 503, text: async () => "temporarily unavailable", json: async () => ({}) };
+      }
+      if (deleteStatus === 404) {
+        return { ok: false, status: 404, text: async () => "not found", json: async () => ({}) };
+      }
+      return defaultFetch(url, init);
+    }
+    return defaultFetch(url, init);
+  };
+
+  // Restart #1: torn-down active capture gets HTTP 503 on DELETE -> must preserve stale ref & warning!
+  const vm1 = createHarness({
+    localStore: sharedLocalStore,
+    sessionStore: tornDownStore,
+    tabs: sharedTabs,
+    withTabsGet: true,
+    onFetch,
+  });
+  const st1 = await vm1.send({ type: "getState" });
+  assert.equal(deleteAttempts.length, 1);
+  assert.equal(deleteAttempts[0].url, "https://panel-a.example.com/api/traffic/sessions/acct_503");
+  assert.equal(st1.capturing, false);
+  assert.equal(st1.jars.normal.staleSyncServerUrl, "https://panel-a.example.com");
+  assert.equal(st1.jars.normal.staleSyncLabel, "acct_503");
+  assert.match(st1.lastError, /acct_503/);
+  assert.match(st1.lastError, /https:\/\/panel-a\.example\.com/);
+  assert.equal(tornDownStore.jars.normal.staleSyncServerUrl, "https://panel-a.example.com");
+  assert.equal(tornDownStore.jars.normal.staleSyncLabel, "acct_503");
+  assert.match(tornDownStore.jars.normal.lastError, /acct_503/);
+
+  // Restart #2: still HTTP 503 on idle stale ref -> retries DELETE and STILL keeps stale ref & warning!
+  const vm2 = createHarness({
+    localStore: sharedLocalStore,
+    sessionStore: tornDownStore,
+    tabs: sharedTabs,
+    withTabsGet: true,
+    onFetch,
+  });
+  const st2 = await vm2.send({ type: "getState" });
+  assert.equal(deleteAttempts.length, 2);
+  assert.equal(st2.jars.normal.staleSyncServerUrl, "https://panel-a.example.com");
+  assert.equal(st2.jars.normal.staleSyncLabel, "acct_503");
+  assert.equal(st2.lastError, st1.lastError);
+  assert.equal(vm2.sessionStorageWrites.length, 0, "unchanged 503 preservation must not churn session storage");
+
+  // Restart #3: DELETE now returns HTTP 200 -> clears stale ref & warning!
+  deleteStatus = 200;
+  const vm3 = createHarness({
+    localStore: sharedLocalStore,
+    sessionStore: tornDownStore,
+    tabs: sharedTabs,
+    withTabsGet: true,
+    onFetch,
+  });
+  const st3 = await vm3.send({ type: "getState" });
+  assert.equal(deleteAttempts.length, 3);
+  assert.equal(vm3.sessionDeletes.length, 1);
+  assert.equal(st3.jars.normal.staleSyncServerUrl, "");
+  assert.equal(st3.jars.normal.staleSyncLabel, "");
+  assert.equal(st3.lastError, "");
+  assert.equal(tornDownStore.jars.normal.staleSyncServerUrl, "");
+  assert.equal(tornDownStore.jars.normal.staleSyncLabel, "");
+  assert.equal(tornDownStore.jars.normal.lastError, "");
+
+  // Part 2: HTTP 404 on DELETE is also treated as already revoked and clears the stale ref.
+  deleteStatus = 404;
+  const store404 = {
+    jars: {
+      normal: {
+        jar: "normal",
+        capturing: false,
+        mode: "idle",
+        staleSyncServerUrl: "https://panel-a.example.com",
+        staleSyncLabel: "gone_404",
+        queued: 0,
+        lastError: "",
+      },
+      incognito: { jar: "incognito", capturing: false, mode: "idle", queued: 0, lastError: "" },
+    },
+  };
+  const vm404 = createHarness({
+    localStore: sharedLocalStore,
+    sessionStore: store404,
+    tabs: sharedTabs,
+    withTabsGet: true,
+    onFetch,
+  });
+  const st404 = await vm404.send({ type: "getState" });
+  assert.equal(st404.jars.normal.staleSyncServerUrl, "");
+  assert.equal(st404.jars.normal.staleSyncLabel, "");
+  assert.equal(st404.lastError, "");
+});
+
+test("service-worker restore reconciles both jars before revoking stale labels so normal never deletes incognito's active session", async () => {
+  const sharedLocalStore = {
+    serverUrl: "https://panel-a.example.com",
+    token: "token-a-secret",
+    allowedHosts: "app.example.com",
+    redactHeaders: false,
+    syncSession: true,
+  };
+  const sharedTabs = [
+    { id: 10, url: "https://app.example.com/normal", incognito: false },
+    { id: 20, url: "https://app.example.com/incog", incognito: true },
+  ];
+
+  // Case 1: Normal is actively capturing (unsynced webRequest) carrying a stale ref for "old",
+  // while Incognito is actively capturing (synced webRequest) owning label "old" on the SAME server.
+  const activeCarriedStore = {
+    jars: {
+      normal: {
+        jar: "normal",
+        storeId: "0",
+        label: "normal_unsynced",
+        capturing: true,
+        mode: "webRequest",
+        tabId: 10,
+        allowedHosts: ["app.example.com"],
+        serverUrl: "https://panel-a.example.com",
+        staleSyncServerUrl: "https://panel-a.example.com",
+        staleSyncLabel: "old",
+        syncSession: false,
+        queued: 0,
+        lastError: "",
+      },
+      incognito: {
+        jar: "incognito",
+        storeId: "1",
+        label: "old",
+        capturing: true,
+        mode: "webRequest",
+        tabId: 20,
+        allowedHosts: ["app.example.com"],
+        serverUrl: "https://panel-a.example.com",
+        syncSession: true,
+        queued: 0,
+        lastError: "",
+      },
+    },
+  };
+
+  const vm1 = createHarness({
+    localStore: sharedLocalStore,
+    sessionStore: activeCarriedStore,
+    tabs: sharedTabs,
+    withTabsGet: true,
+  });
+  const stNormal = await vm1.send({ type: "getState", jar: "normal" });
+  const stIncog = await vm1.send({ type: "getState", jar: "incognito" });
+  await new Promise((r) => setTimeout(r, 20));
+
+  assert.equal(stNormal.capturing, true);
+  assert.equal(stNormal.mode, "webRequest");
+  assert.equal(stNormal.jars.normal.staleSyncServerUrl, "", "normal's superseded stale ref should be cleared");
+  assert.equal(stNormal.jars.normal.staleSyncLabel, "");
+  assert.equal(stNormal.lastError, "");
+  assert.equal(stIncog.capturing, true);
+  assert.equal(stIncog.mode, "webRequest");
+  assert.equal(stIncog.label, "old");
+  assert.equal(stIncog.syncSession, true);
+  assert.equal(
+    vm1.sessionDeletes.length,
+    0,
+    "restoring normal first must NEVER send DELETE for label 'old' owned by incognito"
+  );
+  assert.equal(activeCarriedStore.jars.normal.staleSyncServerUrl, "");
+  assert.equal(activeCarriedStore.jars.normal.staleSyncLabel, "");
+
+  // Case 2: Normal is idle carrying a stale ref for "old" (case-insensitive) while Incognito owns "OLD".
+  const idleCarriedStore = {
+    jars: {
+      normal: {
+        jar: "normal",
+        storeId: "0",
+        label: "account_a",
+        capturing: false,
+        mode: "idle",
+        staleSyncServerUrl: "https://panel-a.example.com",
+        staleSyncLabel: "old",
+        queued: 0,
+        lastError: 'Could not revoke live session "old" on https://panel-a.example.com after extension restart; reconnect that ARTEX server to revoke it.',
+      },
+      incognito: {
+        jar: "incognito",
+        storeId: "1",
+        label: "OLD",
+        capturing: true,
+        mode: "webRequest",
+        tabId: 20,
+        allowedHosts: ["app.example.com"],
+        serverUrl: "https://panel-a.example.com",
+        syncSession: true,
+        queued: 0,
+        lastError: "",
+      },
+    },
+  };
+  const vm2 = createHarness({
+    localStore: sharedLocalStore,
+    sessionStore: idleCarriedStore,
+    tabs: sharedTabs,
+    withTabsGet: true,
+  });
+  const st2Normal = await vm2.send({ type: "getState", jar: "normal" });
+  const st2Incog = await vm2.send({ type: "getState", jar: "incognito" });
+  assert.equal(vm2.sessionDeletes.length, 0, "idle normal stale ref must NEVER delete incognito's restored session");
+  assert.equal(st2Normal.jars.normal.staleSyncServerUrl, "");
+  assert.equal(st2Normal.jars.normal.staleSyncLabel, "");
+  assert.equal(st2Normal.lastError, "");
+  assert.equal(st2Incog.capturing, true);
+  assert.equal(st2Incog.label, "OLD");
+});
+
+test("start blocks creating a second unresolved synced session while allowing unsynced captures or reconnecting the same slot", async () => {
+  const sharedLocalStore = {
+    serverUrl: "https://panel-b.example.com",
+    token: "token-b-secret",
+    allowedHosts: "app.example.com",
+    redactHeaders: false,
+    syncSession: true,
+  };
+  const sharedTabs = [{ id: 10, url: "https://app.example.com/home", incognito: false }];
+  const sessionStore = {
+    jars: {
+      normal: {
+        jar: "normal",
+        storeId: "0",
+        label: "old",
+        capturing: false,
+        mode: "idle",
+        staleSyncServerUrl: "https://panel-a.example.com",
+        staleSyncLabel: "old",
+        queued: 0,
+        lastError: "",
+      },
+      incognito: { jar: "incognito", capturing: false, mode: "idle", queued: 0, lastError: "" },
+    },
+  };
+
+  let failDeleteOnA = false;
+  const h = createHarness({
+    localStore: sharedLocalStore,
+    sessionStore,
+    tabs: sharedTabs,
+    withTabsGet: true,
+    onFetch: async (url, init, defaultFetch) => {
+      if (failDeleteOnA && url.includes("/api/traffic/sessions/") && (init.method || "").toUpperCase() === "DELETE") {
+        return { ok: false, status: 503, text: async () => "busy", json: async () => ({}) };
+      }
+      return defaultFetch(url, init);
+    },
+  });
+
+  // 1. Starting a synced capture on (Server B, "new") while carrying unresolved (Server A, "old") is REFUSED.
+  const refused = await h.send({ type: "start", label: "new", syncSession: true });
+  assert.equal(refused.ok, false);
+  assert.match(refused.error, /old/);
+  assert.match(refused.error, /https:\/\/panel-a\.example\.com/);
+  assert.equal(h.attachCalls.length, 0, "refused start must not attach debugger");
+  assert.equal(h.sessionPosts.length, 0, "refused start must not post a second synced session");
+  const stRefused = await h.send({ type: "getState" });
+  assert.equal(stRefused.capturing, false);
+  assert.equal(stRefused.jars.normal.staleSyncServerUrl, "https://panel-a.example.com");
+  assert.equal(stRefused.jars.normal.staleSyncLabel, "old");
+
+  // 2. Starting an unsynced capture (syncSession: false) on (Server B, "new") SUCCEEDS and carries the stale ref.
+  const unsynced = await h.send({ type: "start", label: "new", syncSession: false });
+  assert.equal(unsynced.ok, true);
+  assert.equal(unsynced.syncSession, false);
+  assert.equal(h.attachCalls.length, 1);
+  assert.equal(h.sessionPosts.length, 0);
+  const stUnsynced = await h.send({ type: "getState" });
+  assert.equal(stUnsynced.capturing, true);
+  assert.equal(stUnsynced.jars.normal.staleSyncServerUrl, "https://panel-a.example.com");
+  assert.equal(stUnsynced.jars.normal.staleSyncLabel, "old");
+  await h.send({ type: "stop" });
+
+  // 3. Even on Server A, if DELETE returns 503 and the user tries to start a DIFFERENT synced label ("other"),
+  // it is REFUSED to avoid creating a second unresolved session slot.
+  sharedLocalStore.serverUrl = "https://panel-a.example.com";
+  sharedLocalStore.token = "token-a-secret";
+  failDeleteOnA = true;
+  const refusedOtherOnA = await h.send({ type: "start", label: "other", syncSession: true });
+  assert.equal(refusedOtherOnA.ok, false);
+  assert.match(refusedOtherOnA.error, /old/);
+
+  // 4. Reconnecting the EXACT SAME (Server A, "old") with syncSession: true SUCCEEDS and clears the stale ref
+  // (even if the pre-start DELETE failed with 503, since this start re-establishes the same slot).
+  const reconnected503 = await h.send({ type: "start", label: "OLD", syncSession: true });
+  assert.equal(reconnected503.ok, true);
+  const stReconnected = await h.send({ type: "getState" });
+  assert.equal(stReconnected.capturing, true);
+  assert.equal(stReconnected.jars.normal.staleSyncServerUrl, "");
+  assert.equal(stReconnected.jars.normal.staleSyncLabel, "");
+  assert.equal(stReconnected.lastError, "");
+  assert.equal(h.sessionPosts.at(-1).url, "https://panel-a.example.com/api/traffic/sessions");
+  assert.equal(h.sessionPosts.at(-1).body.label, "OLD");
+  await h.send({ type: "stop" });
+});
+
+test("carried stale-session warning stays visible in getState after unsynced start and after successful flushNow", async () => {
+  const sharedLocalStore = {
+    serverUrl: "https://panel-b.example.com",
+    token: "token-b-secret",
+    allowedHosts: "app.example.com",
+    redactHeaders: false,
+    syncSession: false,
+  };
+  const sharedTabs = [{ id: 10, url: "https://app.example.com/home", incognito: false }];
+  const sessionStore = {
+    jars: {
+      normal: {
+        jar: "normal",
+        storeId: "0",
+        label: "old",
+        capturing: false,
+        mode: "idle",
+        staleSyncServerUrl: "https://panel-a.example.com",
+        staleSyncLabel: "old",
+        queued: 0,
+        lastError: "",
+      },
+      incognito: { jar: "incognito", capturing: false, mode: "idle", queued: 0, lastError: "" },
+    },
+  };
+
+  const h = createHarness({
+    localStore: sharedLocalStore,
+    sessionStore,
+    tabs: sharedTabs,
+    withTabsGet: true,
+  });
+
+  // Start an unsynced capture while carrying the unresolved stale ref for (Server A, "old").
+  const started = await h.send({ type: "start", label: "unsynced_b", syncSession: false });
+  assert.equal(started.ok, true);
+
+  // Immediately after start, getState().lastError MUST display the carried stale-session warning!
+  const stAfterStart = await h.send({ type: "getState" });
+  assert.equal(stAfterStart.capturing, true);
+  assert.match(stAfterStart.lastError, /old/);
+  assert.match(stAfterStart.lastError, /https:\/\/panel-a\.example\.com/);
+  assert.equal(stAfterStart.jars.normal.lastError, stAfterStart.lastError);
+
+  // Capture an exchange and complete a successful flushNow -> flushOnce resets owner.lastError = "",
+  // yet the carried stale-session warning MUST STILL remain visible in both flushNow and getState!
+  emitCdpSimple(h.cdpEvent, 10, "req-flush-1", "GET", "https://app.example.com/api/ping");
+  await new Promise((r) => setTimeout(r, 20));
+  const afterFlush = await h.send({ type: "flushNow" });
+  assert.equal(afterFlush.ingested, 1);
+  assert.equal(afterFlush.queued, 0);
+  assert.match(afterFlush.lastError, /old/);
+  assert.match(afterFlush.lastError, /https:\/\/panel-a\.example\.com/);
+
+  const stAfterFlush = await h.send({ type: "getState" });
+  assert.equal(stAfterFlush.lastError, afterFlush.lastError);
+  assert.equal(stAfterFlush.jars.normal.lastError, afterFlush.lastError);
+
+  // Switching back to Server A and calling disconnectSession revokes the stale ref -> warning vanishes!
+  sharedLocalStore.serverUrl = "https://panel-a.example.com";
+  sharedLocalStore.token = "token-a-secret";
+  await h.send({ type: "disconnectSession" });
+  assert.equal(h.sessionDeletes.length, 1);
+  assert.equal(h.sessionDeletes[0].url, "https://panel-a.example.com/api/traffic/sessions/old");
+  const stCleared = await h.send({ type: "getState" });
+  assert.equal(stCleared.jars.normal.staleSyncServerUrl, "");
+  assert.equal(stCleared.jars.normal.staleSyncLabel, "");
+  assert.equal(stCleared.lastError, "");
+
+  await h.send({ type: "stop" });
+});
+
+test("replacing start supersedes post-detach pending exchange without posting it and counts it in dropped", async () => {
+  const h = createHarness({
+    syncSession: false,
+    tabs: [{ id: 10, url: "https://app.example.com/home", incognito: false }],
+  });
+
+  assert.equal((await h.send({ type: "start", label: "first_cap" })).ok, true);
+
+  // Accept 1 exchange waiting for ExtraInfo (pending.size === 1, queue.length === 0, !flushInFlight).
+  h.cdpEvent(10, "Network.requestWillBeSent", {
+    requestId: "pending-detach-1",
+    request: { method: "GET", url: "https://app.example.com/api/slow", headers: {} },
+  });
+  h.cdpEvent(10, "Network.responseReceived", {
+    requestId: "pending-detach-1",
+    hasExtraInfo: true,
+    response: { status: 200, headers: { "content-type": "application/json" } },
+  });
+  h.cdpEvent(10, "Network.loadingFinished", { requestId: "pending-detach-1" });
+
+  // Detach while the exchange is still waiting in waitForExtras, then immediately start a new capture.
+  h.listeners.debuggerDetach({ tabId: 10 });
+  const restarted = await h.send({ type: "start", label: "second_cap", syncSession: false });
+  assert.equal(restarted.ok, true);
+
+  const stImmediate = await h.send({ type: "getState" });
+  assert.equal(stImmediate.dropped, 1, "superseded pending exchange must be counted in dropped immediately");
+
+  // Wait past EXTRA_WAIT_MS (500ms) and stop: exchange is never posted and dropped stays exactly 1 (never double-counted).
+  await new Promise((r) => setTimeout(r, 650));
+  const stAfterWait = await h.send({ type: "getState" });
+  assert.equal(stAfterWait.dropped, 1, "superseded pending exchange must be counted exactly once");
+  await h.send({ type: "stop" });
+  assert.deepEqual(h.postedExchanges, []);
+});
+
