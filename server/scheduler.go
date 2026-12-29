@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -429,6 +430,9 @@ func (sc *Scheduler) watermark(key string) (id int64, ok bool) {
 	raw, err := sc.pg.GetSchedState(key)
 	if err == nil && raw != "" {
 		id, err = strconv.ParseInt(raw, 10, 64)
+		if err == nil && id < 0 {
+			err = fmt.Errorf("negative watermark %d", id)
+		}
 	}
 	if err != nil {
 		log.Printf("[scheduler] read %s failed, skipping its scan: %v", key, err)
@@ -444,6 +448,9 @@ func (sc *Scheduler) firedSet(key string) (set map[int64]bool, ok bool) {
 	var ids []int64
 	if err == nil && raw != "" {
 		err = json.Unmarshal([]byte(raw), &ids)
+		if err == nil && (ids == nil || slices.ContainsFunc(ids, func(id int64) bool { return id <= 0 })) {
+			err = fmt.Errorf("malformed fired set %s", trunc(raw, 100)) // null or an id no event can have
+		}
 	}
 	if err != nil {
 		log.Printf("[scheduler] read %s failed, skipping its scan: %v", key, err)

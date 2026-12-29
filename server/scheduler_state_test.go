@@ -131,3 +131,25 @@ func TestSchedulerFiresIntervalsBeforeSeeding(t *testing.T) {
 		t.Fatalf("writes = %q, want only the interval trigger's last_fire", store.execs)
 	}
 }
+
+// A malformed state must skip the scan like an unreadable one. A legitimate empty
+// state, 0 or [], must not.
+func TestSchedulerRejectsMalformedState(t *testing.T) {
+	store := &fakeSchedStore{state: map[string]string{}}
+	sc := newFakeScheduler(t, store)
+	for raw, want := range map[string]bool{"0": true, "41": true, "-1": false, "null": false, "x": false} {
+		store.state["watermark"] = raw
+		if _, ok := sc.watermark("watermark"); ok != want {
+			t.Errorf("watermark %s: ok = %v, want %v", raw, ok, want)
+		}
+	}
+	for raw, want := range map[string]bool{
+		"[]": true, "[41]": true,
+		"null": false, "[null]": false, "[0]": false, "[41,-1]": false, "{}": false,
+	} {
+		store.state["fired"] = raw
+		if _, ok := sc.firedSet("fired"); ok != want {
+			t.Errorf("fired set %s: ok = %v, want %v", raw, ok, want)
+		}
+	}
+}
