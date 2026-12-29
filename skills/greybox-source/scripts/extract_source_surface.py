@@ -9,6 +9,7 @@ symlink escape protection. Zero third-party dependencies (Python 3 stdlib only).
 from __future__ import annotations
 
 import argparse
+import ast
 import heapq
 import json
 import os
@@ -104,7 +105,7 @@ RE_GO_ROUTER = re.compile(
 RE_GO_METHOD_PATH = re.compile(r"^(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\s+(/\S*)$")
 
 RE_PY_ROUTE = re.compile(
-    r"@\s*[A-Za-z_][A-Za-z0-9_.]*\.route\s*\(\s*[\"']([^\"']+)[\"']([^)]*)\)"
+    r"@\s*[A-Za-z_][A-Za-z0-9_.]*\.(?:api_)?route\s*\("
 )
 RE_PY_VERB = re.compile(
     r"@\s*[A-Za-z_][A-Za-z0-9_.]*\.(get|post|put|delete|patch|options|head)\s*\(\s*[\"']([^\"']+)[\"']"
@@ -114,6 +115,102 @@ RE_PY_DEF = re.compile(r"^\s*(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(")
 RE_PY_DJANGO = re.compile(
     r"\b(?:re_path|path)\s*\(\s*r?[\"']([^\"']*)[\"']\s*,\s*([A-Za-z0-9_.]+)"
 )
+
+
+def find_python_call_end(source: str, open_paren: int) -> int | None:
+    """Find the closing parenthesis matching open_paren in Python source."""
+    depth = 0
+    quote: str | None = None
+    triple = False
+    escaped = False
+    comment = False
+    i = open_paren
+
+    while i < len(source):
+        char = source[i]
+
+        if comment:
+            if char == "\n":
+                comment = False
+            i += 1
+            continue
+
+        if quote:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif triple and source.startswith(quote * 3, i):
+                quote = None
+                triple = False
+                i += 3
+                continue
+            elif not triple and char == quote:
+                quote = None
+
+            i += 1
+            continue
+
+        if char == "#":
+            comment = True
+        elif char in ("'", '\"'):
+            quote = char
+            triple = source.startswith(char * 3, i)
+            if triple:
+                i += 2
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+
+        i += 1
+
+    return None
+
+
+def parse_python_route_decorator(decorator: str) -> tuple[str, list[str]] | None:
+    """Parse a literal Python route decorator into its path and methods."""
+    try:
+        tree = ast.parse(decorator.lstrip("@").strip(), mode="eval")
+    except SyntaxError:
+        return None
+
+    call = tree.body
+    if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Attribute):
+        return None
+    if call.func.attr not in {"route", "api_route"}:
+        return None
+
+    path = None
+    if call.args and isinstance(call.args[0], ast.Constant):
+        if isinstance(call.args[0].value, str):
+            path = call.args[0].value
+
+    for keyword in call.keywords:
+        if keyword.arg == "path" and isinstance(keyword.value, ast.Constant):
+            if isinstance(keyword.value.value, str):
+                path = keyword.value.value
+
+    if not path:
+        return None
+
+    methods = ["GET"]
+    for keyword in call.keywords:
+        if keyword.arg != "methods":
+            continue
+        value = keyword.value
+        if isinstance(value, (ast.List, ast.Tuple, ast.Set)):
+            parsed = [
+                normalize_method(item.value)
+                for item in value.elts
+                if isinstance(item, ast.Constant) and isinstance(item.value, str)
+            ]
+            if parsed:
+                methods = parsed
+
+    return path, methods
 
 RE_JS_ROUTE = re.compile(
     r"\b(?:app|router|server|fastify|api|v\d+|[a-zA-Z0-9_]*[Rr]outer)\.(get|post|put|delete|patch|all|options|head)\s*\(\s*[\"'`](/[^\"'`]*)[\"'`]([^;\n]*)"
@@ -695,35 +792,42 @@ def extract_routes(lang: str, rel_path: str, lines: list[str]) -> list[dict[str,
                     return dm.group(1)
             return ""
 
+        source = "\n".join(lines)
+
+        for match in RE_PY_ROUTE.finditer(source):
+            line_idx = source.count("\n", 0, match.start())
+            if lines[line_idx].strip().startswith("#"):
+                continue
+
+            open_paren = match.end() - 1
+            close_paren = find_python_call_end(source, open_paren)
+            if close_paren is None:
+                continue
+
+            decorator = source[match.start():close_paren + 1]
+            parsed = parse_python_route_decorator(decorator)
+            if parsed is None:
+                continue
+
+            raw_path, methods = parsed
+            rpath = normalize_route_path(raw_path)
+            handler = find_py_handler(line_idx)
+            auth = classify_auth(rpath, python_auth_ctx(lines, line_idx))
+
+            for meth in methods:
+                routes.append(
+                    {
+                        "method": meth,
+                        "path": rpath,
+                        "file": rel_path,
+                        "line": line_idx + 1,
+                        "handler": handler,
+                        "auth_hint": auth,
+                    }
+                )
+
         for i, line in enumerate(lines):
             if line.strip().startswith("#"):
-                continue
-            m = RE_PY_ROUTE.search(line)
-            if m:
-                rpath = normalize_route_path(m.group(1))
-                methods = ["GET"]
-                mm = RE_PY_METHODS.search(m.group(2))
-                if mm:
-                    parsed = [
-                        normalize_method(tok.strip().strip("\"'"))
-                        for tok in mm.group(1).split(",")
-                        if tok.strip().strip("\"'")
-                    ]
-                    if parsed:
-                        methods = parsed
-                handler = find_py_handler(i)
-                auth = classify_auth(rpath, python_auth_ctx(lines, i))
-                for meth in methods:
-                    routes.append(
-                        {
-                            "method": meth,
-                            "path": rpath,
-                            "file": rel_path,
-                            "line": i + 1,
-                            "handler": handler,
-                            "auth_hint": auth,
-                        }
-                    )
                 continue
             m = RE_PY_VERB.search(line)
             if m:
