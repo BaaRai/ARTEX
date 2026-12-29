@@ -60,14 +60,17 @@ export default function AssetSyncPage() {
   );
 }
 
-type SyncRequest = Parameters<typeof api.ssSync>[0] & { revision: number };
+type SyncRequest = Parameters<typeof api.ssSync>[0] & { source: string };
 type SyncMutation = UseMutationResult<Awaited<ReturnType<typeof api.ssSync>>, Error, SyncRequest>;
 
-function useConfigRevision(config: string | null) {
-  const [revision, setRevision] = React.useState({ config, n: 0 });
-  if (config !== null && config !== revision.config) setRevision({ config, n: revision.n + 1 });
-  const bump = React.useCallback(() => setRevision((current) => ({ ...current, n: current.n + 1 })), []);
-  return [revision.n, bump] as const;
+let sourceSerial = 0;
+const nextSourceToken = () => `s${++sourceSerial}`;
+
+function useSourceToken(config: string | null) {
+  const [state, setState] = React.useState(() => ({ config, token: nextSourceToken() }));
+  if (config !== null && config !== state.config) setState({ config, token: nextSourceToken() });
+  const renew = React.useCallback(() => setState((current) => ({ ...current, token: nextSourceToken() })), []);
+  return [state.token, renew] as const;
 }
 
 function ScopeSentryPanel() {
@@ -79,16 +82,16 @@ function ScopeSentryPanel() {
   const status: SSStatus | null = statusQuery.data ?? null;
   const statusRead = useReadState(queryKeys.ssStatus());
   const statusFresh = statusRead.fresh;
-  const source = sourceIdentity(status?.url ?? "");
   const loadingStatus = statusQuery.isFetching;
 
-  const ready = statusRead.seen && !!status && status.exists && status.configured && status.enabled;
-  const [revision, bumpRevision] = useConfigRevision(
-    status ? JSON.stringify([source, status.exists, status.configured, status.enabled]) : null,
+  const [source, renewSource] = useSourceToken(
+    status ? JSON.stringify([status.url ?? "", status.exists, status.configured, status.enabled]) : null,
   );
+  const [settling, setSettling] = React.useState(false);
+  const ready = !settling && statusRead.seen && !!status && status.exists && status.configured && status.enabled;
 
   const sync = useMutation({
-    mutationFn: ({ revision: _, ...request }: SyncRequest) => api.ssSync(request),
+    mutationFn: ({ source: _, ...request }: SyncRequest) => api.ssSync(request),
     onSuccess: (r) => {
       const total = Object.values(r.synced ?? {}).reduce((a, b) => a + b, 0);
       toast.success(t("Sync finished; {count} assets ingested in total", { count: total }));
@@ -105,20 +108,15 @@ function ScopeSentryPanel() {
         error={statusQuery.isError && !status ? statusQuery.error : null}
         onRefresh={() => void refreshQueries(queryClient, { queryKey: queryKeys.ssStatus(), exact: true })}
         onChanged={() => {
-          bumpRevision();
-          void refreshQueries(queryClient, { queryKey: queryKeys.ssStatus(), exact: true });
-          void queryClient.resetQueries({ queryKey: queryKeys.ssProjectsAll() });
-          void queryClient.resetQueries({ queryKey: queryKeys.ssTasksAll() });
+          setSettling(true);
+          void refreshQueries(queryClient, { queryKey: queryKeys.ssStatus(), exact: true }).finally(() => {
+            renewSource();
+            setSettling(false);
+          });
         }}
       />
       {ready ? (
-        <SyncWorkbench
-          key={revision}
-          source={source}
-          revision={revision}
-          confirmed={statusFresh && !loadingStatus}
-          sync={sync}
-        />
+        <SyncWorkbench key={source} source={source} confirmed={statusFresh && !loadingStatus} sync={sync} />
       ) : (
         <Card>
           <CardContent className="py-8 text-center text-muted-foreground text-sm">
@@ -147,9 +145,10 @@ function DataSourceCard({
   onChanged: () => void;
   onRefresh: () => void;
 }) {
-  const [apiKey, setApiKey] = React.useState("");
-
   const savedUrl = status?.url ?? "";
+  const [keyInput, setKeyInput] = React.useState({ value: "", savedUrl });
+  const apiKey = keyInput.value;
+  const setApiKey = (value: string) => setKeyInput({ value, savedUrl });
   const {
     text: url,
     setText: setUrl,
@@ -158,7 +157,7 @@ function DataSourceCard({
     overwrote,
   } = useSyncedText(savedUrl, { locked: apiKey !== "" });
   const urlConflict = conflict && savedUrl !== "";
-  const keyMissing = urlConflict && !apiKey.trim();
+  const keyMissing = urlConflict && (!apiKey.trim() || keyInput.savedUrl !== savedUrl);
 
   const createMutation = useMutation({
     mutationFn: () => api.ssDatasource({}),
@@ -310,29 +309,7 @@ function StatusBadge({ status, loading, failed }: { status: SSStatus | null; loa
 
 // ── Sync workbench (project / task dimension) ────────────────────────────────────────────────
 
-function sourceIdentity(url: string) {
-  try {
-    const parsed = new URL(url);
-    parsed.username = "";
-    parsed.password = "";
-    parsed.search = "";
-    return parsed.toString();
-  } catch {
-    return url ? "unparsed" : "";
-  }
-}
-
-function SyncWorkbench({
-  source,
-  revision,
-  confirmed,
-  sync,
-}: {
-  source: string;
-  revision: number;
-  confirmed: boolean;
-  sync: SyncMutation;
-}) {
+function SyncWorkbench({ source, confirmed, sync }: { source: string; confirmed: boolean; sync: SyncMutation }) {
   const [state, dispatch] = React.useReducer(syncWorkbenchReducer, initialSyncWorkbenchState);
   const { dimension, search } = state.browse;
   const { page, size } = state.pagination;
@@ -344,11 +321,13 @@ function SyncWorkbench({
     queryFn: () => api.ssProjects(page, size, search),
     select: (r) => r.projects,
     enabled: dimension === "project",
+    gcTime: 0,
   });
   const tasksQuery = useQuery({
     queryKey: queryKeys.ssTasks(page, size, search, source),
     queryFn: () => api.ssTasks(page, size, search),
     enabled: dimension === "task",
+    gcTime: 0,
   });
   const projects = projectsQuery.data ?? [];
   const tasks = tasksQuery.data ?? [];
@@ -373,7 +352,7 @@ function SyncWorkbench({
   const chosenTypes = ASSET_TYPES.filter((t) => assetTypes[t.key]).map((t) => t.key);
 
   const syncing = sync.isPending;
-  const result = sync.data && sync.variables?.revision === revision ? sync.data : null;
+  const result = sync.data && sync.variables?.source === source ? sync.data : null;
 
   const runSync = () => {
     if (!confirmed || !listReady) return;
@@ -381,7 +360,7 @@ function SyncWorkbench({
       return toast.error(dimension === "project" ? t("Select at least one project") : t("Select at least one task"));
     if (chosenTypes.length === 0) return toast.error(t("Select at least one asset type"));
     sync.mutate({
-      revision,
+      source,
       dimension,
       targets: [...selected],
       asset_types: chosenTypes,

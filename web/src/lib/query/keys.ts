@@ -26,10 +26,8 @@ export const queryKeys = {
   llmRecordDetail: (id: number) => ["llmRecordDetail", id] as const,
   llmTasks: () => ["llmTasks"] as const,
   ssStatus: () => ["ssStatus"] as const,
-  ssProjectsAll: () => ["ssProjects"] as const,
   ssProjects: (page: number, size: number, search: string, source: string) =>
     ["ssProjects", source, page, size, search] as const,
-  ssTasksAll: () => ["ssTasks"] as const,
   ssTasks: (page: number, size: number, search: string, source: string) =>
     ["ssTasks", source, page, size, search] as const,
   workspaceList: (path = "") => ["workspaceList", path] as const,
