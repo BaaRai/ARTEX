@@ -257,6 +257,7 @@ func TestStagnationWarningExemptsStructuredWireAndWritebackTools(t *testing.T) {
 		{"RawHTTP", `{"waf_differential":{"benign_baseline":{"url":"http://10.0.0.1/","method":"GET"},"blocked_probe":{"url":"http://10.0.0.1/admin","method":"GET"}}}`},
 		{"RaceHTTP", `{"requests":[{"url":"http://10.0.0.1/transfer","method":"POST"}]}`},
 		{"oob_probe", `{"label":"ssti"}`},
+		{"oob_check", `{}`},
 		{"record_fact", `{"facts":[{"summary":"negative"}]}`},
 		{"report_finding", `{"vulnclass":"sqli","name":"x","severity":"high","summary":"x"}`},
 		{"traffic_search", `{"host":"10.0.0.1"}`},

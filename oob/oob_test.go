@@ -13,6 +13,9 @@ func TestConfigFromEnvDisabledByDefaultAndExplicitOptIn(t *testing.T) {
 	t.Setenv(EnvMode, "")
 	t.Setenv(EnvHTTPAddr, "")
 	t.Setenv(EnvPublicBaseURL, "")
+	t.Setenv(EnvDNSAddr, "")
+	t.Setenv(EnvDNSDomain, "")
+	t.Setenv(EnvDNSAnswerIP, "")
 	if _, enabled, err := ConfigFromEnv(); err != nil || enabled {
 		t.Fatalf("default ConfigFromEnv = enabled=%v err=%v, want disabled", enabled, err)
 	}
@@ -108,6 +111,9 @@ func TestListenerAcceptsOnlyValidTokensAndStaysOffByDefault(t *testing.T) {
 	t.Setenv(EnvMode, "")
 	t.Setenv(EnvHTTPAddr, "")
 	t.Setenv(EnvPublicBaseURL, "")
+	t.Setenv(EnvDNSAddr, "")
+	t.Setenv(EnvDNSDomain, "")
+	t.Setenv(EnvDNSAnswerIP, "")
 	st, err := NewStore("http://public.example.test")
 	if err != nil {
 		t.Fatal(err)
@@ -292,6 +298,195 @@ func TestFullStoreKeepsProbesOfOtherTasks(t *testing.T) {
 	for _, p := range probes[maxTaskProbes:] {
 		if !st.ValidToken(p.Token) {
 			t.Fatalf("releasing task 1 dropped a probe of task %s", p.TaskID)
+		}
+	}
+}
+
+func TestConfigFromEnvMultiProtocolAndValidation(t *testing.T) {
+	clearEnv := func(t *testing.T) {
+		t.Helper()
+		t.Setenv(EnvMode, "")
+		t.Setenv(EnvHTTPAddr, "")
+		t.Setenv(EnvPublicBaseURL, "")
+		t.Setenv(EnvDNSAddr, "")
+		t.Setenv(EnvDNSDomain, "")
+		t.Setenv(EnvDNSAnswerIP, "")
+	}
+
+	t.Run("dns_only", func(t *testing.T) {
+		clearEnv(t)
+		t.Setenv(EnvDNSAddr, "127.0.0.1:0")
+		t.Setenv(EnvDNSDomain, ".OOB.Example.COM.")
+		cfg, enabled, err := ConfigFromEnv()
+		if err != nil || !enabled || cfg.HTTPEnabled() || !cfg.DNSEnabled() {
+			t.Fatalf("dns_only = %+v enabled=%v err=%v", cfg, enabled, err)
+		}
+		if cfg.DNSDomain != "oob.example.com" || cfg.DNSAnswerIPv4.String() != "127.0.0.1" || cfg.DNSAnswerIPv6.String() != "::1" {
+			t.Fatalf("unexpected normalized DNS cfg: %+v", cfg)
+		}
+	})
+
+	t.Run("http_and_dns_combined", func(t *testing.T) {
+		clearEnv(t)
+		t.Setenv(EnvHTTPAddr, "127.0.0.1:0")
+		t.Setenv(EnvPublicBaseURL, "https://oob.example.com/")
+		t.Setenv(EnvDNSAddr, "127.0.0.1:0")
+		t.Setenv(EnvDNSDomain, "oob.example.com")
+		t.Setenv(EnvDNSAnswerIP, "203.0.113.10, 2001:db8::10")
+		cfg, enabled, err := ConfigFromEnv()
+		if err != nil || !enabled || !cfg.HTTPEnabled() || !cfg.DNSEnabled() {
+			t.Fatalf("combined = %+v enabled=%v err=%v", cfg, enabled, err)
+		}
+		if cfg.DNSAnswerIPv4.String() != "203.0.113.10" || cfg.DNSAnswerIPv6.String() != "2001:db8::10" {
+			t.Fatalf("custom answer IPs = %+v", cfg)
+		}
+	})
+
+	t.Run("mode_off_disables_both_http_and_dns", func(t *testing.T) {
+		for _, mode := range []string{"off", "disabled", "false", "0"} {
+			clearEnv(t)
+			t.Setenv(EnvMode, mode)
+			t.Setenv(EnvHTTPAddr, "127.0.0.1:0")
+			t.Setenv(EnvPublicBaseURL, "https://oob.example.com")
+			t.Setenv(EnvDNSAddr, "127.0.0.1:0")
+			t.Setenv(EnvDNSDomain, "oob.example.com")
+			if cfg, enabled, err := ConfigFromEnv(); err != nil || enabled || cfg.HTTPEnabled() || cfg.DNSEnabled() {
+				t.Fatalf("mode=%q must disable both: cfg=%+v enabled=%v err=%v", mode, cfg, enabled, err)
+			}
+		}
+	})
+
+	t.Run("partial_dns_fails_closed", func(t *testing.T) {
+		clearEnv(t)
+		t.Setenv(EnvDNSAddr, "127.0.0.1:5353")
+		if _, _, err := ConfigFromEnv(); err == nil {
+			t.Fatal("DNS addr without domain must fail")
+		}
+		clearEnv(t)
+		t.Setenv(EnvDNSDomain, "oob.example.com")
+		if _, _, err := ConfigFromEnv(); err == nil {
+			t.Fatal("DNS domain without addr must fail")
+		}
+	})
+
+	t.Run("invalid_dns_domains_rejected", func(t *testing.T) {
+		badDomains := []string{
+			".",
+			"..",
+			"oob..example.com",
+			"..oob.example.com",
+			"oob.example.com..",
+			"oob example.com",
+			" oob.example.com",
+			"https://oob.example.com",
+			"oob.example.com:53",
+			"*.oob.example.com",
+			"_oob.example.com",
+			"-oob.example.com",
+			"oob-.example.com",
+			"127.0.0.1",
+			strings.Repeat("a", 64) + ".example.com",
+			strings.Repeat("a.", 127) + "com", // >253 chars
+		}
+		for _, d := range badDomains {
+			if got, err := normalizeDNSDomain(d); err == nil {
+				t.Fatalf("normalizeDNSDomain(%q) = %q, want error", d, got)
+			}
+		}
+	})
+
+	t.Run("invalid_dns_answer_ips_rejected", func(t *testing.T) {
+		for _, raw := range []string{"not-an-ip", "203.0.113.1,", ",203.0.113.1", "203.0.113.1,203.0.113.2", "2001:db8::1,2001:db8::2", "fe80::1%eth0", "::ffff:192.0.2.1"} {
+			if _, _, err := parseDNSAnswerIPs(raw); err == nil {
+				t.Fatalf("parseDNSAnswerIPs(%q) accepted invalid input", raw)
+			}
+		}
+	})
+}
+
+func TestStoreTaskScopedProbesInteractionsForTokenAndConfirmedOrigins(t *testing.T) {
+	st, err := NewStoreWithOptions(StoreOptions{
+		DNSDomain: "oob.example.test",
+		Secret:    []byte("iso-secret"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if protos := strings.Join(st.ProtocolsEnabled(), ","); protos != "dns" {
+		t.Fatalf("ProtocolsEnabled = %q, want dns", protos)
+	}
+	pA, err := st.Allocate("taskA", 1, "ssrf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pB, err := st.Allocate("taskB", 2, "xxe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pA.CallbackURL != "" || pA.CallbackDomain != DNSToken(pA.Token)+".oob.example.test" {
+		t.Fatalf("DNS-only probe fields = %+v", pA)
+	}
+
+	if !st.IndexOutgoing("taskA", "ex-a", "POST", "https://a.test/go", "a.test:443", "/go", nil, []byte(DNSToken(pA.Token))) {
+		t.Fatal("IndexOutgoing failed for DNS token")
+	}
+	if !st.IndexOutgoing("taskB", "ex-b", "POST", "https://b.test/go", "b.test:443", "/go", nil, []byte(pB.Token)) {
+		t.Fatal("IndexOutgoing failed for canonical token")
+	}
+	if _, ok := st.RecordDNSCallback(DNSToken(pA.Token), "A", "secret."+pA.CallbackDomain, "198.51.100.1:5353"); !ok {
+		t.Fatal("RecordDNSCallback failed for taskA")
+	}
+	if _, ok := st.RecordDNSCallback(pB.Token, "TXT", pB.CallbackDomain, "198.51.100.2:5353"); !ok {
+		t.Fatal("RecordDNSCallback failed for taskB")
+	}
+
+	// Strict task isolation: taskA cannot read taskB's token or origins.
+	if got := st.InteractionsForToken("taskA", pB.Token); len(got) != 0 {
+		t.Fatalf("taskA read taskB interactions via canonical token: %+v", got)
+	}
+	if got := st.InteractionsForToken("taskA", DNSToken(pB.Token)); len(got) != 0 {
+		t.Fatalf("taskA read taskB interactions via DNS token: %+v", got)
+	}
+	if _, ok := st.ProbeForToken("taskA", pB.Token); ok {
+		t.Fatal("taskA saw taskB probe via ProbeForToken")
+	}
+	if got := st.ConfirmedOrigins(""); len(got) != 0 {
+		t.Fatalf("ConfirmedOrigins with empty taskID must return nil, got %+v", got)
+	}
+
+	probesA := st.Probes("taskA")
+	if len(probesA) != 1 || probesA[0].Token != pA.Token || probesA[0].InteractionCount != 1 {
+		t.Fatalf("taskA probes = %+v", probesA)
+	}
+	origA := st.ConfirmedOrigins("taskA")
+	if len(origA) != 1 || origA[0].OriginExchangeID != "ex-a" || strings.Join(origA[0].Protocols, ",") != "dns" {
+		t.Fatalf("taskA confirmed origins = %+v", origA)
+	}
+	origB := st.ConfirmedOrigins("taskB")
+	if len(origB) != 1 || origB[0].OriginExchangeID != "ex-b" {
+		t.Fatalf("taskB confirmed origins = %+v", origB)
+	}
+}
+
+func TestRedactDNSQueryNameNeverLeaksSecretsOrMidLabels(t *testing.T) {
+	tok := "oob_0123456789abcdef0123456789abcdef"
+	dnsTok := DNSToken(tok)
+	cases := []struct {
+		qname string
+		want  string
+	}{
+		{dnsTok + ".oob.example.com", "[token].oob.example.com"},
+		{strings.ToUpper(dnsTok) + ".OOB.EXAMPLE.COM.", "[token].oob.example.com"},
+		{"secret-value." + dnsTok + ".oob.example.com", "[sub].[token].oob.example.com"},
+		{"a.b.c." + dnsTok + ".oob.example.com", "[sub:3].[token].oob.example.com"},
+		{"a." + dnsTok + ".leaked.oob.example.com", "[sub].[token].[sub].oob.example.com"},
+		{dnsTok + ".x.y.oob.example.com", "[token].[sub:2].oob.example.com"},
+		{"arbitrary.unmatched.host", "[token].oob.example.com"},
+	}
+	for _, tc := range cases {
+		got := RedactDNSQueryName(tc.qname, tok, "oob.example.com")
+		if got != tc.want {
+			t.Errorf("RedactDNSQueryName(%q) = %q, want %q", tc.qname, got, tc.want)
 		}
 	}
 }

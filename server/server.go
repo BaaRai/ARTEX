@@ -409,8 +409,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			log.Printf("[tools] seed DNSLog failed: %v", err)
 		}
 		if m.oob != nil && m.oob.store != nil {
-			if err := s.seedOOBProbe(); err != nil {
-				log.Printf("[tools] seed oob_probe failed: %v", err)
+			if err := s.seedOOBTools(); err != nil {
+				log.Printf("[tools] seed oob tools failed: %v", err)
 			}
 		}
 		s.seedOrchestrationTools() // seed P2 cross-task orchestration tools into the tools table (bindable per agent)
