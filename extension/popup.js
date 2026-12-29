@@ -83,6 +83,7 @@ function formatJarCompact(j) {
 
 let currentJar = "normal";
 let localError = "";
+let retryError = "";
 
 function updateJarBadge(jar) {
   currentJar = jar === "incognito" ? "incognito" : "normal";
@@ -139,10 +140,14 @@ function renderState(st) {
     summaryEl.hidden = true;
   }
 
+  if (!st.capturing || st.mode === "debugger") {
+    retryError = "";
+  }
+
   $("retryDebugger").hidden = !(st.capturing && st.mode === "webRequest");
   $("notice").textContent = st.capturing && st.mode === "webRequest" && st.fallbackReason ? st.fallbackReason : "";
 
-  const err = localError || st.lastSyncError || st.lastError || "";
+  const err = localError || retryError || st.lastSyncError || st.lastError || "";
   if ($("error").textContent !== err) $("error").textContent = err;
 }
 
@@ -166,7 +171,7 @@ $("save").addEventListener("click", async () => {
     return;
   }
   localError = "";
-  $("error").textContent = "";
+  $("error").textContent = retryError;
   const labelKey = currentJar === "incognito" ? "labelIncognito" : "labelNormal";
   await chrome.storage.local.set({
     serverUrl: check.url,
@@ -201,6 +206,7 @@ $("start").addEventListener("click", async () => {
     $("error").textContent = localError;
   } else {
     localError = "";
+    retryError = "";
     $("error").textContent = "";
   }
   refreshState();
@@ -208,6 +214,7 @@ $("start").addEventListener("click", async () => {
 
 $("stop").addEventListener("click", async () => {
   localError = "";
+  retryError = "";
   await chrome.runtime.sendMessage({ type: "stop", jar: currentJar });
   refreshState();
 });
@@ -220,9 +227,9 @@ $("flush").addEventListener("click", async () => {
 $("retryDebugger").addEventListener("click", async () => {
   const out = await chrome.runtime.sendMessage({ type: "retryDebugger", jar: currentJar });
   if (out && out.ok === false && out.error) {
-    localError = `Debugger retry failed: ${out.error}`;
+    retryError = `Debugger retry failed: ${out.error}`;
   } else {
-    localError = "";
+    retryError = "";
   }
   refreshState();
 });

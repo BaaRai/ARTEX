@@ -20,6 +20,8 @@ const MAX_TRACKED = 500; // unfinished requests kept in memory per jar
 const MAX_LIVE_TOKENS = 200; // live credential/CSRF headers kept in memory per jar
 const EXTRA_WAIT_MS = 500; // longest wait for the headers of an *ExtraInfo event
 const SESSION_SYNC_DEBOUNCE_MS = 400; // debounce window for cookie/token re-sync
+const SESSION_SYNC_TIMEOUT_MS = 5000; // max wait for POST /api/traffic/sessions
+const SESSION_REVOKE_TIMEOUT_MS = 3000; // max wait for DELETE /api/traffic/sessions/<label>
 const SKIP_MIME = ["image/", "font/", "audio/", "video/", "application/octet-stream"];
 const SENSITIVE_HEADERS = new Set(["authorization", "proxy-authorization", "cookie", "set-cookie"]);
 const REDACTED_MARKER = "[REDACTED]";
@@ -44,6 +46,88 @@ function scheduleTimer(fn, ms) {
 
 function cancelTimer(id) {
   if (id != null && typeof clearTimeout === "function") clearTimeout(id);
+}
+
+function createAbortHandle() {
+  const controller = typeof AbortController === "function" ? new AbortController() : null;
+  let aborted = false;
+  const listeners = new Set();
+  return {
+    get aborted() {
+      return aborted;
+    },
+    get signal() {
+      return controller ? controller.signal : undefined;
+    },
+    onAbort(fn) {
+      if (aborted) {
+        fn();
+        return () => {};
+      }
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+    abort() {
+      if (aborted) return;
+      aborted = true;
+      if (controller) {
+        try {
+          controller.abort();
+        } catch (_) {}
+      }
+      for (const fn of listeners) {
+        try {
+          fn();
+        } catch (_) {}
+      }
+      listeners.clear();
+    },
+  };
+}
+
+async function fetchBounded(url, init, timeoutMs, abortHandle = null) {
+  const handle = abortHandle || createAbortHandle();
+  if (handle.aborted) {
+    throw new Error("request aborted");
+  }
+  const fetchInit = handle.signal ? { ...init, signal: handle.signal } : { ...init };
+  let timer = null;
+  let timedOut = false;
+  let unsubAbort = null;
+  const fetchPromise = Promise.resolve().then(() => fetch(url, fetchInit));
+  fetchPromise.catch(() => {});
+
+  const guardPromise = new Promise((_, reject) => {
+    unsubAbort = handle.onAbort(() => {
+      reject(new Error(timedOut ? `request timed out after ${timeoutMs}ms` : "request aborted"));
+    });
+    if (timeoutMs > 0 && typeof setTimeout === "function") {
+      timer = setTimeout(() => {
+        timedOut = true;
+        handle.abort();
+      }, timeoutMs);
+    }
+  });
+  guardPromise.catch(() => {});
+
+  try {
+    return await Promise.race([fetchPromise, guardPromise]);
+  } finally {
+    cancelTimer(timer);
+    if (unsubAbort) unsubAbort();
+  }
+}
+
+function raceTimeout(promise, timeoutMs) {
+  if (!(timeoutMs > 0) || typeof setTimeout !== "function") return promise;
+  let timer = null;
+  const p = Promise.resolve(promise);
+  p.catch(() => {});
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`request timed out after ${timeoutMs}ms`)), timeoutMs);
+  });
+  timeout.catch(() => {});
+  return Promise.race([p, timeout]).finally(() => cancelTimer(timer));
 }
 
 function hasCookiesApi() {
@@ -382,11 +466,13 @@ function createJarSession(jar) {
     lastSyncAt: "",
     lastSyncError: "",
     syncTimer: null,
+    syncAbort: null,
     syncInFlight: null,
     revokeInFlight: null,
     syncDirty: false,
     syncEpoch: 0,
-    tokens: new Map(), // `${host}\0${headerLower}` -> { host, name, value }
+    nextTokenSeq: 1,
+    tokens: new Map(), // `${host}\0${headerLower}` -> { host, parsedUrl, name, value, seq }
     queue: [], // pending ExternalExchange objects
     requests: new Map(), // debugger requestId -> partial request info
     extras: new Map(), // debugger requestId -> headers from *ExtraInfo events, one entry per hop
@@ -405,6 +491,43 @@ const sessionsByJar = {
   normal: createJarSession("normal"),
   incognito: createJarSession("incognito"),
 };
+
+// Synchronously reserved in-progress start() operations keyed by jar so concurrent
+// starts cannot collide on jar, tabId, or normalized label before publishing.
+const pendingStarts = new Map();
+
+// Per-normalized-label set of in-flight session POST/DELETE promises across both
+// jars so label reuse waits until prior sync and revocation work have settled.
+const labelPendingOps = new Map();
+
+function trackLabelOp(label, promise) {
+  const key = String(label || "").trim().toLowerCase();
+  if (!key || !promise) return promise;
+  let set = labelPendingOps.get(key);
+  if (!set) {
+    set = new Set();
+    labelPendingOps.set(key, set);
+  }
+  const settled = Promise.resolve(promise).finally(() => {
+    const cur = labelPendingOps.get(key);
+    if (cur) {
+      cur.delete(settled);
+      if (cur.size === 0) labelPendingOps.delete(key);
+    }
+  });
+  set.add(settled);
+  return promise;
+}
+
+async function waitForLabelOps(label) {
+  const key = String(label || "").trim().toLowerCase();
+  if (!key) return;
+  while (true) {
+    const set = labelPendingOps.get(key);
+    if (!set || set.size === 0) return;
+    await Promise.allSettled([...set]);
+  }
+}
 
 function isCurrentOwner(owner) {
   return Boolean(owner && sessionsByJar[owner.jar] === owner);
@@ -520,8 +643,16 @@ async function getActiveTab() {
   return tab || null;
 }
 
-async function resolveTargetJar(msg) {
+async function resolveTargetJar(msg, preferSoleActive = false) {
   if (msg && VALID_JARS.has(msg.jar)) return msg.jar;
+  if (preferSoleActive) {
+    const active = ["normal", "incognito"].filter((j) => sessionsByJar[j].capturing);
+    if (active.length === 1) return active[0];
+    if (active.length === 0 && msg && msg.type === "stop") {
+      const pending = ["normal", "incognito"].filter((j) => pendingStarts.has(j));
+      if (pending.length === 1) return pending[0];
+    }
+  }
   const tab = await getActiveTab();
   return jarForTab(tab);
 }
@@ -602,7 +733,7 @@ async function readScopedCookies(owner, currentToken) {
   return Array.from(dedup.values());
 }
 
-function observeRequestTokens(owner, rawUrl, headers) {
+function observeRequestTokens(owner, rawUrl, headers, reqSeq = null) {
   if (!owner || !owner.syncSession || !owner.capturing || owner.stopping || !hasCookiesApi()) return false;
   if (!headers) return false;
   const parsed = parseHttpUrl(rawUrl);
@@ -613,6 +744,7 @@ function observeRequestTokens(owner, rawUrl, headers) {
     ? headers.filter((h) => h && h.name != null).map((h) => [String(h.name), h.value])
     : Object.entries(headers);
 
+  const seq = typeof reqSeq === "number" ? reqSeq : owner.nextTokenSeq++;
   let changed = false;
   for (const [rawName, rawVal] of entries) {
     if (!isTokenHeaderName(rawName)) continue;
@@ -622,14 +754,18 @@ function observeRequestTokens(owner, rawUrl, headers) {
     if (headersCarryToken({ [name]: value }, owner.token)) continue;
     const key = `${parsed.hostname}\0${name.toLowerCase()}`;
     const prev = owner.tokens.get(key);
-    if (prev && prev.value === value && prev.name === name) continue;
     if (prev) {
+      if (seq < prev.seq) continue;
+      if (prev.value === value && prev.name === name) {
+        if (seq > prev.seq) prev.seq = seq;
+        continue;
+      }
       owner.tokens.delete(key);
     } else if (owner.tokens.size >= MAX_LIVE_TOKENS) {
       const oldest = owner.tokens.keys().next().value;
       owner.tokens.delete(oldest);
     }
-    owner.tokens.set(key, { host: parsed.hostname, parsedUrl: parsed, name, value });
+    owner.tokens.set(key, { host: parsed.hostname, parsedUrl: parsed, name, value, seq });
     changed = true;
   }
 
@@ -666,6 +802,7 @@ async function syncSessionNow(owner) {
     return owner.syncInFlight;
   }
 
+  const label = owner.label;
   const run = (async () => {
     let lastResult = { ok: false };
     do {
@@ -675,6 +812,9 @@ async function syncSessionNow(owner) {
         return { ok: false, skipped: true };
       }
       const cfg = await getConfig();
+      if (!isCurrentOwner(owner) || !owner.capturing || owner.stopping || !owner.syncSession || owner.syncEpoch !== epoch) {
+        return { ok: false, skipped: true };
+      }
       if (!cfg.serverUrl || !cfg.token) {
         owner.lastSyncError = "missing server URL or token";
         await saveState(owner);
@@ -686,9 +826,10 @@ async function syncSessionNow(owner) {
         await saveState(owner);
         return { ok: false, error: serverCheck.error };
       }
+      let abortHandle = null;
       try {
         const cookies = await readScopedCookies(owner, cfg.token);
-        if (!isCurrentOwner(owner) || !owner.capturing || owner.stopping || owner.syncEpoch !== epoch) {
+        if (!isCurrentOwner(owner) || !owner.capturing || owner.stopping || !owner.syncSession || owner.syncEpoch !== epoch) {
           return { ok: false, skipped: true };
         }
         const tokens = [];
@@ -710,26 +851,41 @@ async function syncSessionNow(owner) {
           cookies,
           tokens,
         };
-        const res = await fetch(`${serverCheck.url}/api/traffic/sessions`, {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${cfg.token}`,
-            "Content-Type": "application/json",
+        abortHandle = createAbortHandle();
+        owner.syncAbort = abortHandle;
+        const res = await fetchBounded(
+          `${serverCheck.url}/api/traffic/sessions`,
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${cfg.token}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify(payload),
           },
-          body: JSON.stringify(payload),
-        });
-        if (!isCurrentOwner(owner) || owner.syncEpoch !== epoch) {
+          SESSION_SYNC_TIMEOUT_MS,
+          abortHandle
+        );
+        if (!isCurrentOwner(owner) || !owner.capturing || owner.stopping || !owner.syncSession || owner.syncEpoch !== epoch) {
           return { ok: false, skipped: true };
         }
         if (!res.ok) {
-          const text = typeof res.text === "function" ? (await res.text()).slice(0, 200) : "";
+          const text =
+            typeof res.text === "function"
+              ? (await raceTimeout(res.text(), SESSION_SYNC_TIMEOUT_MS)).slice(0, 200)
+              : "";
           throw new Error(`session sync HTTP ${res.status}${text ? `: ${text}` : ""}`);
         }
         let body = {};
         try {
-          body = await res.json();
+          body = await raceTimeout(res.json(), SESSION_SYNC_TIMEOUT_MS);
         } catch (_) {
           body = {};
+        }
+        // Recheck ownership and syncEpoch after awaiting res.json() so a disconnect
+        // or stop during body parsing never restores stale sessionSynced state.
+        if (!isCurrentOwner(owner) || !owner.capturing || owner.stopping || !owner.syncSession || owner.syncEpoch !== epoch) {
+          return { ok: false, skipped: true };
         }
         const meta = body && body.session ? body.session : {};
         owner.sessionSynced = true;
@@ -742,12 +898,16 @@ async function syncSessionNow(owner) {
         owner.lastSyncError = "";
         lastResult = { ok: true, session: meta };
       } catch (e) {
-        if (isCurrentOwner(owner) && owner.syncEpoch === epoch) {
+        if (isCurrentOwner(owner) && owner.capturing && !owner.stopping && owner.syncSession && owner.syncEpoch === epoch) {
           owner.lastSyncError = e.message;
         }
         lastResult = { ok: false, error: e.message };
+      } finally {
+        if (abortHandle && owner.syncAbort === abortHandle) {
+          owner.syncAbort = null;
+        }
       }
-      if (isCurrentOwner(owner)) {
+      if (isCurrentOwner(owner) && owner.syncEpoch === epoch) {
         await saveState(owner);
       }
     } while (owner.syncDirty && isCurrentOwner(owner) && owner.capturing && !owner.stopping && owner.syncSession);
@@ -757,6 +917,7 @@ async function syncSessionNow(owner) {
   });
 
   owner.syncInFlight = run;
+  trackLabelOp(label, run);
   return run;
 }
 
@@ -767,8 +928,16 @@ async function revokeSession(owner) {
   owner.syncTimer = null;
   owner.syncDirty = false;
   owner.syncEpoch++;
-  const shouldDelete = Boolean((owner.syncSession || owner.sessionSynced) && hasCookiesApi() && owner.label);
+  if (owner.syncAbort) {
+    owner.syncAbort.abort();
+    owner.syncAbort = null;
+  }
+  const shouldDelete = Boolean(
+    (owner.syncSession || owner.sessionSynced || owner.syncInFlight) && hasCookiesApi() && owner.label
+  );
   const label = owner.label;
+  const normalizedLabel = String(label || "").trim().toLowerCase();
+  const priorSync = owner.syncInFlight;
   owner.tokens.clear();
   owner.syncSession = false;
   owner.sessionSynced = false;
@@ -778,25 +947,31 @@ async function revokeSession(owner) {
   owner.lastSyncError = "";
 
   const run = (async () => {
-    if (owner.syncInFlight) {
-      await Promise.allSettled([owner.syncInFlight]);
+    if (priorSync) {
+      await Promise.allSettled([priorSync]);
     }
     if (!shouldDelete) return;
-    // If a new capture on the same jar already started with the same label,
-    // do not delete the newly synced session with a stale revoke.
-    const current = sessionsByJar[owner.jar];
-    if (current !== owner && current.capturing && current.label.toLowerCase() === label.toLowerCase()) {
-      return;
+    // Defensive cross-jar check: never delete a newly active capture on either jar
+    // with a stale revoke.
+    for (const j of ["normal", "incognito"]) {
+      const current = sessionsByJar[j];
+      if (current !== owner && current.capturing && current.label.toLowerCase() === normalizedLabel) {
+        return;
+      }
     }
     try {
       const cfg = await getConfig();
       if (!cfg.serverUrl || !cfg.token) return;
       const serverCheck = validateServerUrl(cfg.serverUrl);
       if (!serverCheck.ok) return;
-      await fetch(`${serverCheck.url}/api/traffic/sessions/${encodeURIComponent(label)}`, {
-        method: "DELETE",
-        headers: { Authorization: `Bearer ${cfg.token}` },
-      });
+      await fetchBounded(
+        `${serverCheck.url}/api/traffic/sessions/${encodeURIComponent(label)}`,
+        {
+          method: "DELETE",
+          headers: { Authorization: `Bearer ${cfg.token}` },
+        },
+        SESSION_REVOKE_TIMEOUT_MS
+      );
     } catch (_) {
       // best-effort server cleanup
     }
@@ -805,6 +980,9 @@ async function revokeSession(owner) {
   });
 
   owner.revokeInFlight = run;
+  if (normalizedLabel) {
+    trackLabelOp(normalizedLabel, run);
+  }
   return run;
 }
 
@@ -819,15 +997,31 @@ async function start(msg) {
   }
   const tab = await getActiveTab();
   if (!tab || tab.id == null) return { ok: false, error: "No active tab." };
-  const jar = msg && VALID_JARS.has(msg.jar) ? msg.jar : jarForTab(tab);
+  const tabJar = jarForTab(tab);
+  if (msg && VALID_JARS.has(msg.jar) && msg.jar !== tabJar) {
+    return { ok: false, error: "Requested jar does not match the active tab window." };
+  }
+  const jar = tabJar;
   const existing = sessionsByJar[jar];
-  if (existing.capturing) {
+  if (existing.capturing && !existing.stopping) {
     return {
       ok: true,
       jar,
       label: existing.label,
       mode: existing.mode,
       allowedHosts: existing.allowedHosts,
+    };
+  }
+  if (existing.stopping) {
+    return {
+      ok: false,
+      error: `Capture is currently stopping in the ${jar} window; try again.`,
+    };
+  }
+  if (pendingStarts.has(jar)) {
+    return {
+      ok: false,
+      error: `A capture start is already in progress for the ${jar} window.`,
     };
   }
   const tabParsed = parseHttpUrl(tab.url || "");
@@ -856,16 +1050,24 @@ async function start(msg) {
     return { ok: false, error: labelCheck.error };
   }
   const label = labelCheck.label;
+  const normalizedLabel = label.toLowerCase();
 
   const otherJar = jar === "incognito" ? "normal" : "incognito";
   const otherSession = sessionsByJar[otherJar];
-  if (otherSession.capturing && otherSession.tabId === tab.id) {
+  const otherPending = pendingStarts.get(otherJar);
+  if (
+    (otherSession.capturing && otherSession.tabId === tab.id) ||
+    (otherPending && otherPending.tabId === tab.id)
+  ) {
     return {
       ok: false,
       error: `Tab ${tab.id} is already being captured in the ${otherJar} session.`,
     };
   }
-  if (otherSession.capturing && otherSession.label.toLowerCase() === label.toLowerCase()) {
+  if (
+    (otherSession.capturing && otherSession.label.toLowerCase() === normalizedLabel) ||
+    (otherPending && otherPending.normalizedLabel === normalizedLabel)
+  ) {
     return {
       ok: false,
       error: `Account label "${label}" is already active in the ${otherJar} window; use a distinct label.`,
@@ -885,49 +1087,83 @@ async function start(msg) {
   }
 
   const tabId = tab.id;
-  const storeId = await resolveStoreId(tab, jar);
+  // Synchronously reserve ownership before any await so concurrent starts on
+  // either jar cannot collide on jar, tabId, or normalized label.
+  const reservation = { jar, tabId, label, normalizedLabel, cancelled: false };
+  pendingStarts.set(jar, reservation);
 
   let mode = "debugger";
   let fallbackReason = "";
   let attached = false;
+  let next = null;
+
   try {
-    await chrome.debugger.attach({ tabId }, "1.3");
-    attached = true;
-    await chrome.debugger.sendCommand({ tabId }, "Network.enable", {});
-  } catch (e) {
-    if (attached) {
-      try {
-        await chrome.debugger.detach({ tabId });
-      } catch (_) {}
+    const storeId = await resolveStoreId(tab, jar);
+    await waitForLabelOps(normalizedLabel);
+    if (pendingStarts.get(jar) !== reservation || reservation.cancelled) {
+      return { ok: false, error: "Capture start was cancelled." };
     }
-    if (!hasWebRequestApi()) {
-      return { ok: false, error: `attach failed: ${e.message}` };
+
+    try {
+      await chrome.debugger.attach({ tabId }, "1.3");
+      attached = true;
+      await chrome.debugger.sendCommand({ tabId }, "Network.enable", {});
+    } catch (e) {
+      if (attached) {
+        try {
+          await chrome.debugger.detach({ tabId });
+        } catch (_) {}
+        attached = false;
+      }
+      if (!hasWebRequestApi()) {
+        return { ok: false, error: `attach failed: ${e.message}` };
+      }
+      mode = "webRequest";
+      fallbackReason = `debugger unavailable (${e.message}); capturing via webRequest fallback (no response bodies)`;
     }
-    mode = "webRequest";
-    fallbackReason = `debugger unavailable (${e.message}); capturing via webRequest fallback (no response bodies)`;
+
+    await waitForLabelOps(normalizedLabel);
+    if (pendingStarts.get(jar) !== reservation || reservation.cancelled) {
+      if (attached) {
+        try {
+          await chrome.debugger.sendCommand({ tabId }, "Network.disable", {});
+        } catch (_) {}
+        try {
+          await chrome.debugger.detach({ tabId });
+        } catch (_) {}
+        attached = false;
+      }
+      return { ok: false, error: "Capture start was cancelled." };
+    }
+
+    next = createJarSession(jar);
+    next.storeId = storeId;
+    next.label = label;
+    next.capturing = true;
+    next.mode = mode;
+    next.fallbackReason = fallbackReason;
+    next.tabId = tabId;
+    next.allowedHosts = allowedHosts;
+    next.serverOrigin = serverCheck.parsed;
+    next.token = cfg.token;
+    next.redactHeaders = redactHeaders;
+    next.syncSession = syncSession;
+
+    // Atomically transfer ownership from pendingStarts to sessionsByJar[jar].
+    sessionsByJar[jar] = next;
+    if (pendingStarts.get(jar) === reservation) {
+      pendingStarts.delete(jar);
+    }
+  } finally {
+    if (pendingStarts.get(jar) === reservation) {
+      pendingStarts.delete(jar);
+    }
   }
 
-  if (existing.revokeInFlight) {
-    await Promise.allSettled([existing.revokeInFlight]);
-  }
-  const next = createJarSession(jar);
-  next.storeId = storeId;
-  next.label = label;
-  next.capturing = true;
-  next.mode = mode;
-  next.fallbackReason = fallbackReason;
-  next.tabId = tabId;
-  next.allowedHosts = allowedHosts;
-  next.serverOrigin = serverCheck.parsed;
-  next.token = cfg.token;
-  next.redactHeaders = redactHeaders;
-  next.syncSession = syncSession;
-
-  sessionsByJar[jar] = next;
   updateActionBadge();
   await saveState(next);
 
-  if (syncSession) {
+  if (syncSession && isCurrentOwner(next) && next.capturing && !next.stopping) {
     await syncSessionNow(next);
   }
 
@@ -943,41 +1179,64 @@ async function start(msg) {
 }
 
 async function stopJar(jar) {
-  const owner = sessionsByJar[normalizeJar(jar)];
+  const normJar = normalizeJar(jar);
+  const pendingStart = pendingStarts.get(normJar);
+  if (pendingStart) {
+    pendingStart.cancelled = true;
+  }
+  const owner = sessionsByJar[normJar];
   const tabId = owner.capturing ? owner.tabId : null;
   const wasDebugger = owner.mode === "debugger";
   // Take no new exchange, and finish the ones already accepted (including any
   // that were still waiting for ExtraInfo when debugger detach fired).
   owner.stopping = true;
-  while (owner.pending.size) await Promise.allSettled(owner.pending);
-  if (isCurrentOwner(owner)) {
-    await flush(owner);
+  cancelTimer(owner.syncTimer);
+  owner.syncTimer = null;
+  owner.syncDirty = false;
+  if (owner.syncAbort) {
+    owner.syncAbort.abort();
+    owner.syncAbort = null;
   }
-  if (tabId != null && wasDebugger) {
-    try {
-      await chrome.debugger.sendCommand({ tabId }, "Network.disable", {});
-      await chrome.debugger.detach({ tabId });
-    } catch (_) {
-      // tab may already be gone; nothing to do
+  try {
+    while (owner.pending.size) await Promise.allSettled(owner.pending);
+    if (isCurrentOwner(owner)) {
+      await flush(owner);
     }
-  }
-  await revokeSession(owner);
-  if (isCurrentOwner(owner)) {
-    owner.capturing = false;
-    owner.mode = "idle";
-    owner.fallbackReason = "";
-    owner.tabId = null;
-    owner.allowedHosts = [];
-    owner.serverOrigin = null;
-    owner.token = "";
-    owner.requests.clear();
-    owner.webRequests.clear();
-    for (const [id, entry] of owner.extras) {
-      entry.chainOpen = false;
-      cleanupExtras(owner, id, entry);
+    if (tabId != null && wasDebugger) {
+      try {
+        await chrome.debugger.sendCommand({ tabId }, "Network.disable", {});
+      } catch (_) {
+        // tab may already be gone; nothing to do
+      }
+      try {
+        await chrome.debugger.detach({ tabId });
+      } catch (_) {
+        // tab may already be gone; nothing to do
+      }
     }
-    updateActionBadge();
-    await saveState(owner);
+    await revokeSession(owner);
+  } finally {
+    if (isCurrentOwner(owner)) {
+      owner.capturing = false;
+      owner.stopping = false;
+      owner.mode = "idle";
+      owner.fallbackReason = "";
+      owner.tabId = null;
+      owner.allowedHosts = [];
+      owner.serverOrigin = null;
+      owner.token = "";
+      owner.tokens.clear();
+      owner.requests.clear();
+      owner.webRequests.clear();
+      for (const [id, entry] of owner.extras) {
+        entry.chainOpen = false;
+        cleanupExtras(owner, id, entry);
+      }
+      updateActionBadge();
+      try {
+        await saveState(owner);
+      } catch (_) {}
+    }
   }
   return { ok: true, jar: owner.jar };
 }
@@ -1014,7 +1273,8 @@ async function tryUpgradeDebugger(owner) {
     }
     owner.mode = "debugger";
     owner.fallbackReason = "";
-    owner.webRequests.clear();
+    // Retain any already in-flight webRequest entries so they finish cleanly
+    // through onHeadersReceived / onBeforeRedirect / onCompleted / onErrorOccurred.
     updateActionBadge();
     await saveState(owner);
     return { ok: true, upgraded: true, mode: "debugger" };
@@ -1265,7 +1525,7 @@ async function queueExchange(owner, info, response, includeBody = true) {
 
   // Observe live credential/CSRF headers BEFORE redaction so RAM-only session
   // sync still receives fresh tokens even when recorded traffic is redacted.
-  observeRequestTokens(owner, info.url, reqHeaders);
+  observeRequestTokens(owner, info.url, reqHeaders, info.tokenSeq);
 
   if (filterCtx.redactHeaders) {
     reqHeaders = redactSensitiveHeaders(reqHeaders);
@@ -1297,7 +1557,7 @@ function queueWebRequestExchange(owner, info, statusCode, rawResponseHeaders) {
     saveState(owner);
     return;
   }
-  observeRequestTokens(owner, info.url, reqHeaders);
+  observeRequestTokens(owner, info.url, reqHeaders, info.tokenSeq);
   if (owner.redactHeaders) {
     reqHeaders = redactSensitiveHeaders(reqHeaders);
     respHeaders = redactSensitiveHeaders(respHeaders);
@@ -1401,7 +1661,9 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
       saveState(owner);
       return;
     }
-    observeRequestTokens(owner, params.request.url, params.request.headers);
+    // Defer CDP token observation until queueExchange merges complete ExtraInfo
+    // headers and runs the extension-JWT exclusion check.
+    const tokenSeq = owner.nextTokenSeq++;
     const postData = truncate(params.request.postData || "");
     if (!owner.requests.has(reqId) && owner.requests.size >= MAX_TRACKED) {
       const oldest = owner.requests.keys().next().value;
@@ -1416,6 +1678,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
       extras,
       hop, // absolute index into extras; hops without ExtraInfo do not advance it
       previousHop, // keeps accepted hops in a redirect chain in order across excluded hops
+      tokenSeq,
     });
   } else if (method === "Network.responseReceived") {
     const info = owner.requests.get(params.requestId);
@@ -1463,12 +1726,13 @@ chrome.debugger.onDetach.addListener((source) => {
   owner.serverOrigin = null;
   owner.token = "";
   owner.requests.clear();
+  owner.webRequests.clear();
   for (const [id, entry] of owner.extras) {
     entry.chainOpen = false;
     cleanupExtras(owner, id, entry);
   }
   owner.lastError = "debugger detached (DevTools opened?)";
-  if (owner.syncSession || owner.sessionSynced) {
+  if (owner.syncSession || owner.sessionSynced || owner.syncInFlight) {
     revokeSession(owner);
   }
   updateActionBadge();
@@ -1529,6 +1793,7 @@ if (hasWebRequestApi()) {
           postData,
           statusCode: 0,
           responseHeaders: [],
+          headersSent: false,
         });
       },
       ["requestBody"]
@@ -1539,8 +1804,12 @@ if (hasWebRequestApi()) {
     chrome.webRequest.onBeforeSendHeaders,
     (details) => {
       if (!details || details.tabId == null || details.tabId < 0) return;
-      const owner = findSessionByTabId(details.tabId, "webRequest");
+      const owner = findSessionByTabId(details.tabId);
       if (!owner || owner.stopping) return;
+      const prev = owner.webRequests.get(details.requestId);
+      // Once upgraded to debugger mode, ignore new webRequest starts and only
+      // attach headers to an entry already started via onBeforeRequest.
+      if (owner.mode !== "webRequest" && (!prev || prev.headersSent)) return;
       const reqHeaders = headersArrayToObject(details.requestHeaders || [], false);
       if (!isUrlInScope(details.url, owner) || headersCarryToken(reqHeaders, owner.token)) {
         owner.webRequests.delete(details.requestId);
@@ -1548,8 +1817,8 @@ if (hasWebRequestApi()) {
         saveState(owner);
         return;
       }
-      observeRequestTokens(owner, details.url, reqHeaders);
-      const prev = owner.webRequests.get(details.requestId);
+      const tokenSeq = prev && typeof prev.tokenSeq === "number" ? prev.tokenSeq : owner.nextTokenSeq++;
+      observeRequestTokens(owner, details.url, reqHeaders, tokenSeq);
       if (!prev && owner.webRequests.size >= MAX_TRACKED) {
         const oldest = owner.webRequests.keys().next().value;
         owner.webRequests.delete(oldest);
@@ -1562,6 +1831,8 @@ if (hasWebRequestApi()) {
         postData: (prev && prev.postData) || "",
         statusCode: (prev && prev.statusCode) || 0,
         responseHeaders: (prev && prev.responseHeaders) || [],
+        headersSent: true,
+        tokenSeq,
       });
     },
     ["requestHeaders"]
@@ -1572,11 +1843,11 @@ if (hasWebRequestApi()) {
       chrome.webRequest.onBeforeRedirect,
       (details) => {
         if (!details || details.tabId == null || details.tabId < 0) return;
-        const owner = findSessionByTabId(details.tabId, "webRequest");
+        const owner = findSessionByTabId(details.tabId);
         if (!owner || owner.stopping) return;
         const info = owner.webRequests.get(details.requestId);
-        owner.webRequests.delete(details.requestId);
         if (!info) return;
+        owner.webRequests.delete(details.requestId);
         queueWebRequestExchange(owner, info, details.statusCode || 302, details.responseHeaders || []);
       },
       ["responseHeaders"]
@@ -1588,7 +1859,7 @@ if (hasWebRequestApi()) {
       chrome.webRequest.onHeadersReceived,
       (details) => {
         if (!details || details.tabId == null || details.tabId < 0) return;
-        const owner = findSessionByTabId(details.tabId, "webRequest");
+        const owner = findSessionByTabId(details.tabId);
         if (!owner || owner.stopping) return;
         const info = owner.webRequests.get(details.requestId);
         if (info) {
@@ -1605,11 +1876,11 @@ if (hasWebRequestApi()) {
       chrome.webRequest.onCompleted,
       (details) => {
         if (!details || details.tabId == null || details.tabId < 0) return;
-        const owner = findSessionByTabId(details.tabId, "webRequest");
+        const owner = findSessionByTabId(details.tabId);
         if (!owner || owner.stopping) return;
         const info = owner.webRequests.get(details.requestId);
-        owner.webRequests.delete(details.requestId);
         if (!info) return;
+        owner.webRequests.delete(details.requestId);
         const status = details.statusCode || info.statusCode || 0;
         const respHeaders = details.responseHeaders || info.responseHeaders || [];
         queueWebRequestExchange(owner, info, status, respHeaders);
@@ -1623,7 +1894,7 @@ if (hasWebRequestApi()) {
       chrome.webRequest.onErrorOccurred,
       (details) => {
         if (!details || details.tabId == null || details.tabId < 0) return;
-        const owner = findSessionByTabId(details.tabId, "webRequest");
+        const owner = findSessionByTabId(details.tabId);
         if (!owner) return;
         owner.webRequests.delete(details.requestId);
       },
@@ -1696,12 +1967,12 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         sendResponse(await start(msg));
         return;
       case "stop": {
-        const jar = await resolveTargetJar(msg);
+        const jar = await resolveTargetJar(msg, true);
         sendResponse(await stopJar(jar));
         return;
       }
       case "disconnectSession": {
-        const jar = await resolveTargetJar(msg);
+        const jar = await resolveTargetJar(msg, true);
         const owner = sessionsByJar[jar];
         await revokeSession(owner);
         if (isCurrentOwner(owner)) await saveState(owner);
@@ -1709,19 +1980,19 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         return;
       }
       case "retryDebugger": {
-        const jar = await resolveTargetJar(msg);
+        const jar = await resolveTargetJar(msg, true);
         const owner = sessionsByJar[jar];
         sendResponse(await tryUpgradeDebugger(owner));
         return;
       }
       case "syncNow": {
-        const jar = await resolveTargetJar(msg);
+        const jar = await resolveTargetJar(msg, true);
         const owner = sessionsByJar[jar];
         sendResponse(await syncSessionNow(owner));
         return;
       }
       case "flushNow": {
-        const jar = await resolveTargetJar(msg);
+        const jar = await resolveTargetJar(msg, true);
         const owner = sessionsByJar[jar];
         if (!owner.capturing) {
           while (owner.pending.size) await Promise.allSettled(owner.pending);

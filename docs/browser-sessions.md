@@ -47,20 +47,41 @@ the LLM.
      headers) sync continuously to `POST /api/traffic/sessions`.
    - Cookie updates (`chrome.cookies.onChanged`) and rotated auth/CSRF headers
      debounce (~400 ms) and push a fresh snapshot automatically.
-4. **Run authorization checks**: `AuthMatrix` replays recorded endpoints under
-   the synced session labels, swapping per-session cookies, auth headers, and
-   CSRF tokens on mutating routes without ever returning raw credentials to the
-   model. See [docs/identity-diff.md](identity-diff.md) for how `AuthMatrix`
-   classifies responses.
+4. **Discover sessions and run authorization checks**:
+   - Call the read-only `browser_sessions` tool to list synced live sessions as
+     `{label, jar, sites, cookie_count, token_headers, updated_at}` — cookie
+     and token values are never exposed.
+   - Pass session labels into `AuthMatrix` via `owner.session` and
+     `identities[].session`:
+
+     ```json
+     {
+       "endpoints": ["ex_1"],
+       "owner": {"session": "account_a"},
+       "identities": [{"label": "account_b", "session": "account_b"}]
+     }
+     ```
+
+   - `AuthMatrix` replays recorded endpoints under the synced session labels,
+     swapping per-session cookies, auth headers, and double-submit CSRF cookie
+     and header tokens on mutating routes automatically, using RAM-only blind
+     recording so raw vault credentials are redacted from stored replay
+     exchanges and never returned to the model. See
+     [docs/identity-diff.md](identity-diff.md) for how `AuthMatrix` classifies
+     responses.
 5. **Stop when finished**: Press **Stop** in each window. The extension flushes
    queued exchanges, calls `DELETE /api/traffic/sessions/<label>` to revoke the
    session from server RAM, and wipes all in-memory tokens.
 
 ## Security and Privacy Guarantees
 
-- **Zero cookies or tokens exposed to the LLM**: Synced credentials live in
-  ARTEX server memory only and are injected inside the replay engine; tool
-  output shows only labels, counts, header names, and opaque hashes.
+- **Zero cookies or tokens exposed to the LLM (RAM-only blind recording)**:
+  Synced credentials live in ARTEX server memory only and are injected inside
+  the replay engine. The read-only `browser_sessions` tool exposes only
+  `{label, jar, sites, cookie_count, token_headers, updated_at}`, `AuthMatrix`
+  results show only labels, counts, header names, and opaque hashes, and
+  session-backed replay exchanges are redacted before being recorded to task
+  evidence.
 - **RAM-only in the extension**: Synced cookies and observed credential headers
   are never written to `chrome.storage.local` or `chrome.storage.session`
   (extension storage holds only your server URL, ARTEX token, host scope, and
@@ -95,7 +116,12 @@ the extension automatically falls back to **`webRequest` mode**:
 
 ## Server API Contract
 
+- `GET /api/traffic/sessions` (`Authorization: Bearer <token>`) — lists
+  RAM-only session metadata summaries (`{label, jar, sites, cookie_count,
+  token_headers, updated_at}`); never returns cookie or token values.
 - `POST /api/traffic/sessions` (`Authorization: Bearer <token>`) — upserts a
   RAM-only session snapshot (`label`, `jar`, `sites`, `cookies`, `tokens`).
 - `DELETE /api/traffic/sessions/<label>` (`Authorization: Bearer <token>`) —
   revokes and deletes the RAM-only session for `<label>`.
+- `DELETE /api/traffic/sessions` (`Authorization: Bearer <token>`) — clears all
+  RAM-only sessions.
