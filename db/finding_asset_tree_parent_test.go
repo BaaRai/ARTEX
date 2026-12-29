@@ -161,3 +161,44 @@ func TestFindingAssetTreeKeepsLoadedServiceAsFallback(t *testing.T) {
 		}
 	}
 }
+
+// A service fetched for the port of one endpoint may have no known port itself.
+// It must not become the parent of another endpoint whose port is unknown.
+func TestFindingAssetTreeFetchedServiceWithoutPort(t *testing.T) {
+	d := openTargetDB(t)
+	task := targetTask(t, d, TaskCreateOptions{})
+	const root = "no-port.example"
+	const host = "api.no-port.example"
+	t.Cleanup(func() { cleanupTreeFixtures(d, task.ID, root) })
+
+	seed := func(kind, url string, port any) int64 {
+		cols := map[string]any{"domain": host, "root_domain": root, "url": url, "port": port}
+		if kind == "service" {
+			cols["service_type"] = "http"
+		} else {
+			cols["method"] = "GET"
+		}
+		return seedTreeAsset(t, d, kind, cols)
+	}
+	loaded := seed("service", "https://"+host, 443)
+	unknown := seed("service", "tcp://"+host, nil)
+	socket := seed("endpoint", "wss://"+host+"/socket", nil)
+	login := seed("endpoint", "https://"+host+":8443/login", 8443) // its port has no service
+	for _, id := range []int64{loaded, socket, login} {
+		if _, err := d.AddFinding(task.ID, 0, "Info", "finding "+strconv.FormatInt(id, 10), "low", "s", "e", "w", []int64{id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tree, err := d.BuildFindingAssetTree(FindingFilter{TaskID: strconv.FormatInt(task.ID, 10)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []int64{socket, login} {
+		if got := nodeByKey(tree, assetKey(id)).Parent; got != assetKey(loaded) {
+			t.Errorf("parent of %s = %s, want %s", assetKey(id), got, assetKey(loaded))
+		}
+	}
+	if nodeByKey(tree, assetKey(unknown)) != nil {
+		t.Error("the service without a port has no finding and must not be in the tree")
+	}
+}

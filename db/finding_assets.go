@@ -538,7 +538,9 @@ func (d *DB) assembleFindingAssetNodes(byID map[int64]*assetRow) (map[string]*Fi
 				if !a.ownPortOnly {
 					svcByHost[host] = key
 				}
-				svcByHostPort[host+"|"+strconv.Itoa(port)] = key
+				if !a.ownPortOnly || port > 0 {
+					svcByHostPort[host+"|"+strconv.Itoa(port)] = key
+				}
 			}
 		}
 	}
