@@ -121,6 +121,23 @@ func main() {
 		log.Printf("[egress-proxy] task=%s traffic capture via %s, direct leg %s", taskID, upstream, directAddr)
 	}
 
+	panelDialToken := strings.TrimSpace(os.Getenv(sandbox.EnvPanelDialToken))
+	panelDialPortRaw := strings.TrimSpace(os.Getenv(sandbox.EnvPanelDialPort))
+	if panelDialToken != "" || panelDialPortRaw != "" {
+		panelDialPort := envInt(sandbox.EnvPanelDialPort, sandbox.DefaultPanelDialPort)
+		panelProxy, err := sandbox.NewPanelDialProxy(policy, panelDialToken)
+		if err != nil {
+			log.Fatalf("[egress-proxy] %v", err)
+		}
+		panelAddr := fmt.Sprintf(":%d", panelDialPort)
+		go func() {
+			if err := panelProxy.ListenAndServe(ctx, panelAddr, ""); err != nil {
+				log.Fatalf("[egress-proxy] panel dial listener failed: %v", err)
+			}
+		}()
+		log.Printf("[egress-proxy] task=%s panel-dial=%s", taskID, panelAddr)
+	}
+
 	httpAddr := fmt.Sprintf(":%d", httpPort)
 	socksAddr := fmt.Sprintf(":%d", socksPort)
 	log.Printf("[egress-proxy] task=%s http=%s socks5=%s domains=%d cidrs=%d never=%d deny=%d adb=%d adb_serial=%t upstream_proxy=%t", taskID, httpAddr, socksAddr, len(domains), len(cidrs), len(policy.Never), len(deny), len(policy.ADBEndpoints), policy.ADBSerial != "", upstreamProxy != "")

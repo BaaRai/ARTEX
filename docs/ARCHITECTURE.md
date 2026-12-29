@@ -111,6 +111,30 @@ binary via `server/webui_embed.go` when built with `-tags embedui`.
 8. **Completion.** `prove_goal` marks a goal met; the last met goal completes the task.
    `goal_met` is deliberately unbound by default because it bypasses per-goal proof.
 
+### Attack chains the planner is offered
+
+The planner overview holds two lists of next steps. Fixed tables produce both, without a
+model call, and both are data to the planner: neither adds a goal, a target or scope.
+
+- `unlocked_chains` (`agent/chain_perceptor.go`, `agent/capability_chain.go`,
+  `agent/finding_chains.go`): what a proven power or a confirmed finding leads to next.
+- `gap_chains` (`agent/expgraph_planner.go`): steps that need a function of the application,
+  most of them together with a power, for example a single sign-on callback and a signing key.
+  For each open `required` capability of a known kind (the newest eight), or for command
+  execution and an administrator session when there is none, the list has the chains of at
+  most five steps with exactly one missing precondition, or none. A precondition holds when
+  it was shown on that host, a credential also when it was shown on another one, and a power
+  also when the intent that looked for it on that host found it elsewhere. A step that
+  `unlocked_chains` names is not repeated, nor a function that a requirement can do without.
+  Workers record the functions with `functional_gadget` in `record_fact`: `file_upload`,
+  `webhook_callback`, `template_preview`, `export_render`, `sso_callback`, `password_reset`;
+  the same with outcome `negative` says that a host has none. `ARTEX_EXPGRAPH=off` removes
+  the list.
+
+An intent that carries the `chain_id` of an entry mutes it. When that intent ends negative the
+entry stays away until newer evidence for that step appears, or until the intent is no longer
+among the newest 300.
+
 ### Traffic retention
 
 Recorded exchanges can outgrow the disk; bound finding evidence cannot. The

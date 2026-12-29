@@ -83,7 +83,14 @@ See the [Landlock guide](LANDLOCK.md) for the worker filesystem policy and its s
    See [management-network destinations](../SECURITY.md#management-network-destinations).
    `ARTEX_TASK_DNS` can pin the proxy's resolver; the worker never resolves
    names. `ARTEX_EGRESS_UPSTREAM_PROXY` sends the allowed connections through
-   [another proxy](#upstream-proxy-for-task-egress). A `deny_rules` list (`exact_domain`, `domain_suffix`, `fuzzy_domain`,
+   [another proxy](#upstream-proxy-for-task-egress). A dedicated authenticated
+   panel-dial listener (`:3130`, `ARTEX_PANEL_DIAL_PORT`, per-task random
+   `ARTEX_PANEL_DIAL_TOKEN`) relays raw-TCP `CONNECT` tunnels from
+   panel-executed target tools (`RawHTTP`, `RaceHTTP`, `DesyncProbe`,
+   `WAFDifferential`, `AuthMatrix`, `WebFetch`, `verify_graphql`,
+   `verify_jwt_oidc`, `cve_lookup`) under the same canonical policy without
+   routing through `CaptureChain`, logging `panel-*` entries to
+   `/app/data/egress-audit/<id>/egress.jsonl`. A `deny_rules` list (`exact_domain`, `domain_suffix`, `fuzzy_domain`,
    `exact_ip`, `cidr`) is applied **before** the allowlists and to resolved
    addresses, so a rule denies even when the host is in scope. Exec and stdio
    MCP requests both carry the list to the runner, which hands it to the proxy;
@@ -560,6 +567,48 @@ leg), and mounts the task's capture CA directory (`egress-audit/_capture-ca/<id>
 `/etc/artex-capture` in worker pods. Without `ARTEX_CAPTURE_UPSTREAM`, the Kubernetes backend keeps
 proxies unchained and adds no capture NetworkPolicy rules or CA mount.
 
+### Panel-executed target tools (panel-dial channel)
+
+In `ARTEX_SANDBOX=required` mode, target-dialling tools executed in the panel process (`RawHTTP`,
+`RaceHTTP`, `DesyncProbe`, `WAFDifferential`, `AuthMatrix`, `WebFetch`, `verify_graphql`,
+`verify_jwt_oidc`, `cve_lookup`, and other `EgressPolicy` dialers) route their target TCP
+connections through the task's `artex-egress-<id>` proxy rather than dialling target hosts directly
+from the panel network namespace:
+
+1. Before opening a tunnel, the panel calls `POST /v1/tasks/{id}/egress-dial` on `artex-runner`
+   (authenticated with `ARTEX_RUNNER_TOKEN`), sending the task's current `scope_domains`,
+   `scope_cidrs`, `deny_rules`, and capture state. The runner reconciles (or creates)
+   `artex-egress-<id>` with that exact policy — without requiring a worker container — and returns
+   `{addr, token}`.
+2. `artex-egress-<id>` listens on `ARTEX_PANEL_DIAL_PORT` (default `3130`) with a per-task
+   cryptographic random secret (`ARTEX_PANEL_DIAL_TOKEN`, at least 32 lowercase hex characters,
+   verified with constant-time comparison). The listener accepts **only** HTTP `CONNECT host:port
+   HTTP/1.1` tunnels authenticated with `Proxy-Authorization: Basic base64("panel:<token>")` (plain
+   HTTP requests receive `405`; missing or invalid credentials receive `407`/`403`).
+3. Because the tunnel is raw TCP backed directly by `EgressPolicy.DialPinned` (never chained through
+   `CaptureChain`), wire tools preserve byte-for-byte wire fidelity (malformed HTTP, pipelining,
+   smuggling, `TRACE`/`TRACK`, TLS/SNI, last-byte sync) while enforcing the task's canonical
+   allowlists, block rules, never-list, ADB refusal, DNS pinning, and `ARTEX_EGRESS_UPSTREAM_PROXY`.
+4. Each tunnel carries a validated `X-Artex-Tool` header (`[a-z0-9_-]{1,32}`, defaulting to
+   `"panel"`), and every decision and relayed byte count is recorded in
+   `/app/data/egress-audit/<id>/egress.jsonl` with protocol `panel-<tool>` (for example
+   `panel-rawhttp`, `panel-racehttp`, `panel-desync_probe`, `panel-waf_differential`,
+   `panel-auth_matrix`, `panel-webfetch`, `panel-verify_graphql`, `panel-verify_jwt_oidc`).
+5. Network isolation is preserved on both backends:
+   - **Docker**: `artex-egress-<id>` joins the internal `capture-net` (`ARTEX_CAPTURE_NET`,
+     `internal: true`) and returns its `capture-net` address on `:3130`. The panel remains off
+     `egress-net`, workers remain off `capture-net`, and the `capture-net` subnet stays on every
+     proxy's `ARTEX_NEVER_CIDRS`.
+   - **Kubernetes**: the per-task proxy pod and Service expose TCP `3130`, and the per-task proxy
+     NetworkPolicy allows ingress on TCP `3130` strictly from pods matching
+     `ARTEX_KUBE_CAPTURE_LABELS` (the panel pods). The Helm chart sets `ARTEX_KUBE_CAPTURE_LABELS`
+     unconditionally and opens panel egress to `artex.component=egress-proxy` on TCP `3130`.
+6. **Fail-closed & local audit**: in `ARTEX_SANDBOX=required`, if `POST /v1/tasks/{id}/egress-dial`
+   fails or the panel-dial tunnel cannot be established, panel target tools fail closed and never
+   fall back to direct panel dials. Outside sandbox mode (or on pre-dial refusals), panel
+   `EgressPolicy` checks still append structured `panel-*` allow/deny entries to the task's
+   `egress.jsonl` without holding open file descriptors at rest.
+
 ### Docker memory observation
 
 Set `ARTEX_DOCKER_MEMORY_OBSERVE=true` on the Docker runner to include a
@@ -657,10 +706,11 @@ ARTEX_EGRESS_UPSTREAM_PROXY=socks5://user:p%40ssword@10.0.0.5:1080
 What it does not cover:
 
 - The egress proxy still resolves the names of targets with its own resolver (`ARTEX_TASK_DNS`).
-- Tools that the panel runs itself, such as `RawHTTP`, `RaceHTTP` and `WebFetch`, do not pass the egress
-  proxy of a task. They follow the global proxy in Settings, whereas sandboxed Bash and `py_exec`
-  ignore the Settings global proxy and only use `ARTEX_EGRESS_UPSTREAM_PROXY`: set both when all traffic
-  has to come from one address.
+- In `ARTEX_SANDBOX=required` mode, panel-executed target tools (`RawHTTP`, `RaceHTTP`,
+  `DesyncProbe`, `WAFDifferential`, `AuthMatrix`, `WebFetch`, `verify_graphql`, `verify_jwt_oidc`,
+  `cve_lookup`) route through the task's `artex-egress-<id>` proxy on `:3130` and therefore use
+  `ARTEX_EGRESS_UPSTREAM_PROXY` automatically. Outside sandbox mode (`ARTEX_SANDBOX=off`), those
+  panel tools follow the global proxy in Settings instead.
 - An [ADB endpoint](#android-adb-endpoint-worker-and-rea-mcp) is a server of the operator and is reached
   directly.
 - An HTTP proxy must allow `CONNECT` to IP addresses and to every port you test; many allow 443 only.
