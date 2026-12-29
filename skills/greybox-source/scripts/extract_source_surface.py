@@ -105,7 +105,7 @@ RE_GO_ROUTER = re.compile(
 RE_GO_METHOD_PATH = re.compile(r"^(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\s+(/\S*)$")
 
 RE_PY_ROUTE = re.compile(
-    r"@\s*[A-Za-z_][A-Za-z0-9_.]*\.(?:api_)?route\s*\(\s*[\"']([^\"']+)[\"']([^)]*)\)"
+    r"@\s*[A-Za-z_][A-Za-z0-9_.]*\.(?:api_)?route\s*\("
 )
 RE_PY_VERB = re.compile(
     r"@\s*[A-Za-z_][A-Za-z0-9_.]*\.(get|post|put|delete|patch|options|head)\s*\(\s*[\"']([^\"']+)[\"']"
