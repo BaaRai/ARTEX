@@ -512,8 +512,17 @@ func (d *DB) assembleFindingAssetNodes(byID map[int64]*assetRow) (map[string]*Fi
 	// CNAME record. Go through them by ID, so that the highest one always wins as
 	// in BuildCoverageGraph: the list filter rebuilds this tree to resolve the
 	// selected node, and map order could give it another parent than the one the
-	// operator clicked.
-	ordered := slices.SortedFunc(maps.Values(byID), func(a, b *assetRow) int { return cmp.Compare(a.id, b.id) })
+	// operator clicked. Services marked ownPortOnly go first, so that a loaded
+	// service on the same port replaces them whatever their IDs are.
+	ordered := slices.SortedFunc(maps.Values(byID), func(a, b *assetRow) int {
+		if a.ownPortOnly != b.ownPortOnly {
+			if a.ownPortOnly {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(a.id, b.id)
+	})
 	for _, a := range ordered {
 		key := assetKey(a.id)
 		nodes[key] = &FindingAssetNode{

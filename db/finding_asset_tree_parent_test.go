@@ -202,3 +202,69 @@ func TestFindingAssetTreeFetchedServiceWithoutPort(t *testing.T) {
 		t.Error("the service without a port has no finding and must not be in the tree")
 	}
 }
+
+// A host can have an HTTP and an HTTPS service on one port. The endpoint stays
+// under the one that a finding already loaded. A finding on another port fetches
+// the second one, which must not replace it, whichever of the two has the higher
+// ID.
+func TestFindingAssetTreeFetchedServiceKeepsLoadedOneOnSamePort(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		schemes []string // in the order of their IDs
+	}{
+		{"http has the higher ID", []string{"https", "http"}},
+		{"https has the higher ID", []string{"http", "https"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := openTargetDB(t)
+			task := targetTask(t, d, TaskCreateOptions{})
+			const root = "same-port.example"
+			const host = "api.same-port.example"
+			t.Cleanup(func() { cleanupTreeFixtures(d, task.ID, root) })
+
+			seed := func(kind, url string, port int) int64 {
+				cols := map[string]any{"domain": host, "root_domain": root, "url": url, "port": port}
+				if kind == "service" {
+					cols["service_type"] = "http"
+				} else {
+					cols["method"] = "GET"
+				}
+				return seedTreeAsset(t, d, kind, cols)
+			}
+			services := map[string]int64{}
+			for _, scheme := range tc.schemes {
+				services[scheme] = seed("service", scheme+"://"+host+":443", 443)
+			}
+			admin := seed("service", "https://"+host+":8443", 8443)
+			page := seed("endpoint", "https://"+host+"/page", 443)
+			login := seed("endpoint", "https://"+host+":8443/login", 8443)
+
+			check := func(step string, parents map[int64]int64) {
+				t.Helper()
+				tree, err := d.BuildFindingAssetTree(FindingFilter{TaskID: strconv.FormatInt(task.ID, 10)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				for asset, parent := range parents {
+					if got := nodeByKey(tree, assetKey(asset)).Parent; got != assetKey(parent) {
+						t.Errorf("%s: parent of %s = %s, want %s", step, assetKey(asset), got, assetKey(parent))
+					}
+				}
+				if nodeByKey(tree, assetKey(services["http"])) != nil {
+					t.Errorf("%s: the HTTP service has no finding and must not be in the tree", step)
+				}
+			}
+			find := func(id int64) {
+				t.Helper()
+				if _, err := d.AddFinding(task.ID, 0, "Info", "finding "+strconv.FormatInt(id, 10), "low", "s", "e", "w", []int64{id}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			find(services["https"])
+			find(page)
+			check("findings on port 443", map[int64]int64{page: services["https"]})
+			find(login)
+			check("after a finding on port 8443", map[int64]int64{page: services["https"], login: admin})
+		})
+	}
+}
