@@ -1,7 +1,9 @@
 package db
 
 import (
+	"cmp"
 	"encoding/json"
+	"maps"
 	"net"
 	"slices"
 	"sort"
@@ -348,8 +350,8 @@ func missingParents(byID map[int64]*assetRow) missingHosts {
 	for _, a := range byID {
 		switch a.kind {
 		case "service":
-			if host, _ := a.hostPort(); host != "" {
-				haveService[host] = true
+			if host, port := a.hostPort(); host != "" {
+				haveService[host+"|"+strconv.Itoa(port)] = true
 			}
 		case "subdomain":
 			haveDomain[a.domain] = true
@@ -366,11 +368,12 @@ func missingParents(byID map[int64]*assetRow) missingHosts {
 	for _, a := range byID {
 		switch a.kind {
 		case "service", "endpoint":
-			host, _ := a.hostPort()
-			// An endpoint first looks for a service on the same host; a service
-			// whose port does not match ends up with Total=0 and is filtered out
-			// at the end, so it never pollutes the tree.
-			if a.kind == "endpoint" && host != "" && !haveService[host] {
+			host, port := a.hostPort()
+			// An endpoint first looks for the service on its own host and port.
+			// Another service of the host being loaded is not enough. All services
+			// of the host are fetched; one whose port does not match ends up with
+			// Total=0 and is filtered out at the end, so it never pollutes the tree.
+			if a.kind == "endpoint" && host != "" && !haveService[host+"|"+strconv.Itoa(port)] {
 				wantService[host] = true
 			}
 			if host != "" && !haveDomain[host] && !haveIP[host] && !haveRoot[host] {
@@ -485,7 +488,13 @@ func (d *DB) assembleFindingAssetNodes(byID map[int64]*assetRow) (map[string]*Fi
 	svcByHost := map[string]string{}
 	svcByHostPort := map[string]string{}
 
-	for _, a := range byID {
+	// Several rows can share one host, for example a subdomain with an A and a
+	// CNAME record. Go through them by ID, so that the highest one always wins as
+	// in BuildCoverageGraph: the list filter rebuilds this tree to resolve the
+	// selected node, and map order could give it another parent than the one the
+	// operator clicked.
+	ordered := slices.SortedFunc(maps.Values(byID), func(a, b *assetRow) int { return cmp.Compare(a.id, b.id) })
+	for _, a := range ordered {
 		key := assetKey(a.id)
 		nodes[key] = &FindingAssetNode{
 			Key: key, Kind: a.kind, Label: a.label(),
