@@ -24,6 +24,7 @@ type dreamerFixtureProvider struct {
 }
 
 func TestDreamerWorkerStartupContext(t *testing.T) {
+	t.Parallel()
 	for _, canceledAtStart := range []bool{true, false} {
 		t.Run(fmt.Sprintf("canceled_at_start=%t", canceledAtStart), func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
@@ -123,6 +124,7 @@ func TestDreamerGuardedProviderRequest(t *testing.T) {
 }
 
 func TestDreamerRequestConfig(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name           string
 		cfg            agent.Config
@@ -561,6 +563,7 @@ func TestDreamerRepairProviderThinkingErrorDoesNotFallback(t *testing.T) {
 }
 
 func TestDreamerClaimUsageCombinesFallbackAttempts(t *testing.T) {
+	t.Parallel()
 	claim := db.DreamerClaim{}
 	setDreamerClaimUsage(&claim, llm.Usage{InputTokens: 11, OutputTokens: 13}, llm.Usage{InputTokens: 17, OutputTokens: 19})
 	if claim.InputTokens != 28 || claim.OutputTokens != 32 {
@@ -573,6 +576,7 @@ func TestDreamerClaimUsageCombinesFallbackAttempts(t *testing.T) {
 }
 
 func TestDreamerThinkingFieldRejectedClassification(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		err  error
@@ -1726,6 +1730,7 @@ func TestDreamerCutLeavesNoPartOfASecret(t *testing.T) {
 }
 
 func TestDreamerMaskSecretsBoundaryFragments(t *testing.T) {
+	t.Parallel()
 	multiline := "fixture-first-line\nfixture-second-line"
 	if got := dreamerMaskSecrets("safe\nfixture-first-line\nfixtu", []string{multiline}, true); got != "safe\n[redacted]" {
 		t.Fatalf("truncated multiline secret = %q, want %q", got, "safe\n[redacted]")
@@ -1769,6 +1774,7 @@ func TestDreamerMaskSecretsBoundaryFragments(t *testing.T) {
 }
 
 func TestDreamerProjectActivityTextMultilineSecretBoundary(t *testing.T) {
+	t.Parallel()
 	sqlLeft := func(s string, n int) string {
 		r := []rune(s)
 		if len(r) <= n {

@@ -11,6 +11,7 @@ import (
 // them. Unapproved and expanded rows grant nothing, and allow rules are not
 // part of the set.
 func TestTaskEgressGrants(t *testing.T) {
+	t.Parallel()
 	d := openScratchMigratedDB(t, "egress_grants")
 	var companyID, expID, taskID int64
 	if err := d.QueryRow(`INSERT INTO companies(name, nkey) VALUES ('Grant Corp', 'grant corp') RETURNING id`).Scan(&companyID); err != nil {

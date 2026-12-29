@@ -152,6 +152,7 @@ func TestNetworkAccessUnavailablePolicyDoesNotRequest(t *testing.T) {
 }
 
 func TestNetworkScopeRefreshRebuildsDomainPolicy(t *testing.T) {
+	t.Parallel()
 	domain := "old.example"
 	ctx := WithSandboxRunInfo(t.Context(), SandboxRunInfo{TaskID: "7", ScopeDomains: []string{domain}, RefreshScope: func(context.Context) ([]string, []string, error) {
 		return []string{domain}, nil, nil
@@ -188,6 +189,7 @@ func TestNetworkScopeRefreshRebuildsDomainPolicy(t *testing.T) {
 // Upstream retests use ResolveScope; task contexts can carry both callbacks.
 // Neither path may lose refreshes or fall back after a checked refresh fails.
 func TestNetworkScopeRefreshKeepsUpstreamResolver(t *testing.T) {
+	t.Parallel()
 	for _, checked := range []bool{false, true} {
 		t.Run(fmt.Sprint(checked), func(t *testing.T) {
 			cidrs := []string{"198.51.100.7"}
@@ -225,6 +227,7 @@ func TestNetworkScopeRefreshKeepsUpstreamResolver(t *testing.T) {
 }
 
 func TestNetworkScopeReloadForDNSAndHardDenies(t *testing.T) {
+	t.Parallel()
 	approved := []string{"old.example"}
 	var refreshErr error
 	ctx := WithSandboxRunInfo(t.Context(), SandboxRunInfo{TaskID: "7", ScopeDomains: approved, RefreshScope: func(context.Context) ([]string, []string, error) {
