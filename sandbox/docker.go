@@ -1044,12 +1044,17 @@ func (b *DockerBackend) startContainer(ctx context.Context, id string) error {
 // deadline, because a daemon that was merely slow is worth another attempt;
 // every other failure is reported after the first attempt.
 func (b *DockerBackend) startContainerStatus(ctx context.Context, id string) (started bool, err error) {
+	// A start whose response never arrived may still have started the
+	// container, so the retry can come back 304 "already running". That answer
+	// is about the second attempt, not about the container: folding it into
+	// started=false would report a container this call started as one somebody
+	// else did. Once any attempt is known to have started it, it stays started.
 	var wasStarted bool
 	err = retryStart(ctx, b.cfg.Start, PhaseStart, id, "",
 		func(attemptCtx context.Context) error {
 			s, e := b.startContainerOnce(attemptCtx, id)
-			if e == nil {
-				wasStarted = s
+			if e == nil && s {
+				wasStarted = true
 			}
 			return e
 		},
@@ -1118,8 +1123,41 @@ var (
 )
 
 func (b *DockerBackend) createContainer(ctx context.Context, name string, spec map[string]any) (string, error) {
+	// Creating a container is the half of a start that a slow host spends its
+	// time on: the daemon resolves the image, possibly pulls it, and only then
+	// commits the container. It gets the same budget as the start, for the same
+	// reason — without one the only bound was the caller's, and a stalled
+	// create surfaced as the caller's deadline with nothing to say for itself.
+	//
+	// A create that overruns its budget is retried, and the retry is safe by
+	// the same mechanism that already covers a lost response: the name is held
+	// by the container the first attempt committed, so the retry meets HTTP 409
+	// and reclaims it by ID before recreating from the current spec. A lost
+	// response and a timed-out one are the same outcome here.
+	var id string
+	err := retryStart(ctx, b.cfg.Start, PhaseCreate, name, "",
+		func(attemptCtx context.Context) error {
+			created, e := b.createContainerOnce(attemptCtx, name, spec)
+			if e == nil {
+				id = created
+			}
+			return e
+		},
+		retryableStartFailure)
+	if err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+func (b *DockerBackend) createContainerOnce(ctx context.Context, name string, spec map[string]any) (string, error) {
 	resp, err := b.dockerDo(ctx, http.MethodPost, "/containers/create?name="+url.QueryEscape(name), spec)
 	if err != nil {
+		// As in startContainerOnce: a create that used up its own budget says
+		// the host is slow, not that the daemon is unreachable.
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) && errors.Is(err, ErrDockerUnavailable) {
+			return "", ctx.Err()
+		}
 		return "", err
 	}
 	defer resp.Body.Close()
