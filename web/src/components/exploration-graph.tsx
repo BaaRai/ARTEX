@@ -394,7 +394,7 @@ function ExploreNode({ data, selected }: NodeProps<ExploreRFNode>) {
           {showPriority && (
             <span
               className={cn(
-                "shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-semibold tabular-nums",
+                "shrink-0 rounded-md px-1.5 py-0.5 text-2xs font-semibold tabular-nums",
                 toneClasses[prioTone(n.priority)],
               )}
             >
@@ -419,12 +419,12 @@ function ExploreNode({ data, selected }: NodeProps<ExploreRFNode>) {
               domain={n.type === "goal" ? "goal" : "intent"}
               value={n.state}
               dot
-              className="px-1.5 py-0 text-[10px]"
+              className="px-1.5 py-0 text-2xs"
             />
           ) : (
-            <span className="text-[10px] text-neutral-400 dark:text-neutral-500">{meta.label}</span>
+            <span className="text-2xs text-neutral-400 dark:text-neutral-500">{meta.label}</span>
           )}
-          <span className="shrink-0 font-mono text-[10px] text-neutral-400 dark:text-neutral-500">#{n.id}</span>
+          <span className="shrink-0 font-mono text-2xs text-neutral-400 dark:text-neutral-500">#{n.id}</span>
         </div>
         <Handle
           type="source"
@@ -513,7 +513,7 @@ function NodeDetailSheet({
                         domain={node.type === "goal" ? "goal" : "intent"}
                         value={node.state}
                         dot
-                        className="px-1.5 py-0 text-[10px]"
+                        className="px-1.5 py-0 text-2xs"
                       />
                     ) : (
                       <span className="font-mono text-xs">{status}</span>
@@ -595,7 +595,7 @@ function NodeDetailSheet({
                                 <span className="text-foreground line-clamp-2 text-xs leading-snug">
                                   {nodeSummary(m) || mMeta.label}
                                 </span>
-                                <span className="text-muted-foreground block font-mono text-[10px]">
+                                <span className="text-muted-foreground block font-mono text-2xs">
                                   {mMeta.label} · #{m.id}
                                 </span>
                               </span>
@@ -603,7 +603,7 @@ function NodeDetailSheet({
                           );
                         })}
                         {members.length < memberIds.length && (
-                          <span className="text-muted-foreground text-[10px]">
+                          <span className="text-muted-foreground text-2xs">
                             {t("{count} more member nodes not loaded with the current graph", {
                               count: memberIds.length - members.length,
                             })}

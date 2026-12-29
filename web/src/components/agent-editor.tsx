@@ -500,7 +500,7 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
                       className="hover:bg-muted inline-flex items-center gap-1 rounded-md border bg-muted/40 px-2 py-1 font-mono text-xs"
                     >
                       {`{{.${v.name}}}`}
-                      <Badge variant="secondary" className="px-1 py-0 text-[10px]">
+                      <Badge variant="secondary" className="px-1 py-0 text-2xs">
                         {t(v.source)}
                       </Badge>
                     </button>
@@ -903,12 +903,12 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
                 />
                 <span className="font-mono text-xs">{tool.key}</span>
                 {isTraffic && (
-                  <Badge variant="secondary" className="px-1 py-0 text-[9px]">
+                  <Badge variant="secondary" className="px-1 py-0 text-2xs">
                     {t("Traffic")}
                   </Badge>
                 )}
                 {!tool.enabled && (
-                  <Badge variant="outline" className="text-destructive px-1 py-0 text-[9px]">
+                  <Badge variant="outline" className="text-destructive px-1 py-0 text-2xs">
                     {t("Disabled")}
                   </Badge>
                 )}
@@ -1505,7 +1505,7 @@ function AgentTriggersTab({
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="font-medium">{condLabel(trg)}</span>
                 {!trg.enabled && (
-                  <Badge variant="outline" className="text-destructive px-1 py-0 text-[9px]">
+                  <Badge variant="outline" className="text-destructive px-1 py-0 text-2xs">
                     {t("Disabled")}
                   </Badge>
                 )}
