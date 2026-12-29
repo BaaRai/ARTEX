@@ -9,6 +9,7 @@ import (
 	"io"
 	"mime"
 	"mime/multipart"
+	"mime/quotedprintable"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1493,25 +1494,7 @@ func TestAuthMatrixLiveSessionVaultDoubleSubmitCSRF(t *testing.T) {
 	}
 
 	// 4. Verify ZERO live vault secrets (Alice or Bob sid / XSRF-TOKEN raw or decoded) exist anywhere in SQLite.
-	for _, secret := range allLiveSecrets {
-		var bodyHits int
-		if err := m.tr.DB().QueryRow(
-			`SELECT count(*) FROM exchange_bodies WHERE req_head LIKE ? OR req_body LIKE ? OR resp_head LIKE ? OR resp_body LIKE ?`,
-			"%"+secret+"%", "%"+secret+"%", "%"+secret+"%", "%"+secret+"%",
-		).Scan(&bodyHits); err != nil {
-			t.Fatal(err)
-		}
-		if bodyHits != 0 {
-			t.Errorf("SQLite exchange_bodies leaked live secret %q (%d rows)", secret, bodyHits)
-		}
-		var urlHits int
-		if err := m.tr.DB().QueryRow(`SELECT count(*) FROM exchanges WHERE url LIKE ?`, "%"+secret+"%").Scan(&urlHits); err != nil {
-			t.Fatal(err)
-		}
-		if urlHits != 0 {
-			t.Errorf("SQLite exchanges.url leaked live secret %q (%d rows)", secret, urlHits)
-		}
-	}
+	assertNoSQLiteSecretLeak(t, m.tr, allLiveSecrets)
 
 	// 5. Verify [hidden] redaction in RequestHead, RequestBody, ResponseHead, and ResponseBody for Bob's POST and Alice's GET.
 	bobCancelID := cancelRow.Results[2].ExchangeID
@@ -1570,5 +1553,328 @@ func TestAuthMatrixLiveSessionVaultDoubleSubmitCSRF(t *testing.T) {
 	}
 	if !strings.Contains(string(reqHead), "Cookie: [hidden]") || !strings.Contains(string(reqHead), "X-XSRF-TOKEN: [hidden]") {
 		t.Errorf("alice RequestHead did not redact Cookie and X-XSRF-TOKEN: %q", reqHead)
+	}
+}
+
+func assertNoSQLiteSecretLeak(t *testing.T, tr *matrixStore, secrets []string) {
+	t.Helper()
+	bodyRows, err := tr.DB().Query(`SELECT id, req_head, req_body, resp_head, resp_body FROM exchange_bodies`)
+	if err != nil {
+		t.Fatalf("query exchange_bodies: %v", err)
+	}
+	defer bodyRows.Close()
+	bodyCount := 0
+	for bodyRows.Next() {
+		var id, reqHead, respHead string
+		var reqBody, respBody []byte
+		if err := bodyRows.Scan(&id, &reqHead, &reqBody, &respHead, &respBody); err != nil {
+			t.Fatalf("scan exchange_bodies: %v", err)
+		}
+		bodyCount++
+		for _, secret := range secrets {
+			sb := []byte(secret)
+			if strings.Contains(reqHead, secret) {
+				t.Errorf("exchange_bodies[%s].req_head leaked secret %q", id, secret)
+			}
+			if bytes.Contains(reqBody, sb) {
+				t.Errorf("exchange_bodies[%s].req_body leaked secret %q", id, secret)
+			}
+			if strings.Contains(respHead, secret) {
+				t.Errorf("exchange_bodies[%s].resp_head leaked secret %q", id, secret)
+			}
+			if bytes.Contains(respBody, sb) {
+				t.Errorf("exchange_bodies[%s].resp_body leaked secret %q", id, secret)
+			}
+		}
+	}
+	if err := bodyRows.Err(); err != nil {
+		t.Fatalf("iterate exchange_bodies: %v", err)
+	}
+	if bodyCount == 0 {
+		t.Fatal("expected at least one row in exchange_bodies")
+	}
+
+	exRows, err := tr.DB().Query(`SELECT id, url, wire_error FROM exchanges`)
+	if err != nil {
+		t.Fatalf("query exchanges: %v", err)
+	}
+	defer exRows.Close()
+	exCount := 0
+	for exRows.Next() {
+		var id, rawURL, wireErr string
+		if err := exRows.Scan(&id, &rawURL, &wireErr); err != nil {
+			t.Fatalf("scan exchanges: %v", err)
+		}
+		exCount++
+		for _, secret := range secrets {
+			if strings.Contains(rawURL, secret) {
+				t.Errorf("exchanges[%s].url leaked secret %q", id, secret)
+			}
+			if strings.Contains(wireErr, secret) {
+				t.Errorf("exchanges[%s].wire_error leaked secret %q", id, secret)
+			}
+		}
+	}
+	if err := exRows.Err(); err != nil {
+		t.Fatalf("iterate exchanges: %v", err)
+	}
+	if exCount == 0 {
+		t.Fatal("expected at least one row in exchanges")
+	}
+}
+
+func TestAuthMatrixBlindRecordRedactsQuotedPrintableCSRFBody(t *testing.T) {
+	t.Parallel()
+	const (
+		seedAliceSID  = "seed-alice-qp-sid-1111"
+		seedAliceXSRF = "alice-token%3D1234"
+		seedAliceDec  = "alice-token=1234"
+
+		liveAliceSID  = "live-alice-qp-sid-2222"
+		liveAliceXSRF = "alice-live%3D4321"
+		liveAliceDec  = "alice-live=4321"
+
+		liveBobSID  = "live-bob-qp-sid-3333"
+		liveBobXSRF = "bob-token%3D5678"
+		liveBobDec  = "bob-token=5678"
+		liveBobQP   = "bob-token=3D5678"
+
+		liveCarolSID  = "live-carol-plain-sid-4444"
+		liveCarolXSRF = "carol-plain-9999"
+	)
+
+	type qpHit struct {
+		path       string
+		who        string
+		rawCSRF    string
+		decCSRF    string
+		title      string
+		contentLen string
+	}
+	var (
+		mu   sync.Mutex
+		hits []qpHit
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		cookieMap := map[string]string{}
+		for _, c := range r.Cookies() {
+			cookieMap[c.Name] = c.Value
+		}
+		who := "anon"
+		var wantCSRF string
+		switch cookieMap["sid"] {
+		case seedAliceSID:
+			who, wantCSRF = "seed_alice", seedAliceDec
+		case liveAliceSID:
+			who, wantCSRF = "alice", liveAliceDec
+		case liveBobSID:
+			who, wantCSRF = "bob", liveBobDec
+		case liveCarolSID:
+			who, wantCSRF = "carol", liveCarolXSRF
+		}
+
+		mediaType, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if err != nil || !strings.HasPrefix(mediaType, "multipart/") || params["boundary"] == "" {
+			http.Error(w, `{"error":"bad multipart"}`, http.StatusBadRequest)
+			return
+		}
+		mr := multipart.NewReader(bytes.NewReader(body), params["boundary"])
+		var rawCSRF, decCSRF, title string
+		for {
+			p, err := mr.NextRawPart()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				http.Error(w, `{"error":"malformed part"}`, http.StatusBadRequest)
+				return
+			}
+			raw, _ := io.ReadAll(p)
+			_ = p.Close()
+			val := string(raw)
+			if strings.EqualFold(strings.TrimSpace(p.Header.Get("Content-Transfer-Encoding")), "quoted-printable") {
+				dec, decErr := io.ReadAll(quotedprintable.NewReader(bytes.NewReader(raw)))
+				if decErr != nil {
+					http.Error(w, `{"error":"bad qp"}`, http.StatusBadRequest)
+					return
+				}
+				val = string(dec)
+			}
+			switch p.FormName() {
+			case "_csrf":
+				rawCSRF, decCSRF = string(raw), val
+			case "title":
+				title = val
+			}
+		}
+
+		mu.Lock()
+		hits = append(hits, qpHit{
+			path:       r.URL.Path,
+			who:        who,
+			rawCSRF:    rawCSRF,
+			decCSRF:    decCSRF,
+			title:      title,
+			contentLen: r.Header.Get("Content-Length"),
+		})
+		mu.Unlock()
+
+		if who == "anon" || decCSRF == "" || decCSRF != wantCSRF {
+			http.Error(w, `{"error":"csrf_or_auth_failed"}`, http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"updated":true,"title":%q,"actor":%q}`, title, who)
+	}))
+	t.Cleanup(srv.Close)
+
+	m := newMatrixRun(t)
+	recordMultipart := func(path, body string) string {
+		t.Helper()
+		return m.record("POST", srv.URL+path, body,
+			wire.Header{Name: "Cookie", Value: "sid=" + seedAliceSID + "; XSRF-TOKEN=" + seedAliceXSRF},
+			wire.Header{Name: "Content-Type", Value: "multipart/form-data; boundary=b"},
+			wire.Header{Name: "Content-Length", Value: strconv.Itoa(len(body))},
+		)
+	}
+
+	// Endpoint 1: quoted-printable _csrf part (live Bob sends bob-token=3D5678).
+	qpMultipart := "--b\r\nContent-Disposition: form-data; name=\"_csrf\"\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nalice-token=3D1234\r\n--b\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nhello-qp\r\n--b--"
+	seedQP := recordMultipart("/api/notes/1001/qp", qpMultipart)
+
+	// Endpoint 2: ordinary unencoded _csrf part control (live Carol sends carol-plain-9999).
+	plainMultipart := "--b\r\nContent-Disposition: form-data; name=\"_csrf\"\r\n\r\nalice-token=1234\r\n--b\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nhello-plain\r\n--b--"
+	seedPlain := recordMultipart("/api/notes/1002/plain", plainMultipart)
+
+	for _, up := range []traffic.SessionUpsert{
+		{
+			Label: "alice",
+			Jar:   "normal",
+			Sites: []string{"127.0.0.1"},
+			Cookies: []traffic.SessionCookie{
+				{Name: "sid", Value: liveAliceSID, Domain: "127.0.0.1", Path: "/", HostOnly: true, HTTPOnly: true},
+				{Name: "XSRF-TOKEN", Value: liveAliceXSRF, Domain: "127.0.0.1", Path: "/", HostOnly: true},
+			},
+		},
+		{
+			Label: "bob",
+			Jar:   "incognito",
+			Sites: []string{"127.0.0.1"},
+			Cookies: []traffic.SessionCookie{
+				{Name: "sid", Value: liveBobSID, Domain: "127.0.0.1", Path: "/", HostOnly: true, HTTPOnly: true},
+				{Name: "XSRF-TOKEN", Value: liveBobXSRF, Domain: "127.0.0.1", Path: "/", HostOnly: true},
+			},
+		},
+		{
+			Label: "carol",
+			Jar:   "incognito",
+			Sites: []string{"127.0.0.1"},
+			Cookies: []traffic.SessionCookie{
+				{Name: "sid", Value: liveCarolSID, Domain: "127.0.0.1", Path: "/", HostOnly: true, HTTPOnly: true},
+				{Name: "XSRF-TOKEN", Value: liveCarolXSRF, Domain: "127.0.0.1", Path: "/", HostOnly: true},
+			},
+		},
+	} {
+		if _, err := m.tr.Sessions().Upsert(up); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	mu.Lock()
+	hits = nil
+	mu.Unlock()
+
+	// Run 1: QP multipart endpoint with Bob (QP token bob-token%3D5678 -> wire bob-token=3D5678).
+	outQP, textQP := m.call(m.ctx, map[string]any{
+		"endpoints":       []string{seedQP},
+		"allow_mutations": true,
+		"owner":           map[string]any{"session": "alice"},
+		"identities":      []any{map[string]any{"label": "bob", "session": "bob"}},
+	})
+	if len(outQP.Endpoints) != 1 || outQP.Endpoints[0].classes() != "anon=denied bob=access_gap" {
+		t.Fatalf("QP classes = %q, want anon=denied bob=access_gap (%s)", outQP.Endpoints[0].classes(), textQP)
+	}
+
+	// Run 2: plain multipart control with Carol (ordinary unencoded token carol-plain-9999).
+	outPlain, textPlain := m.call(m.ctx, map[string]any{
+		"endpoints":       []string{seedPlain},
+		"allow_mutations": true,
+		"owner":           map[string]any{"session": "alice"},
+		"identities":      []any{map[string]any{"label": "carol", "session": "carol"}},
+	})
+	if len(outPlain.Endpoints) != 1 || outPlain.Endpoints[0].classes() != "anon=denied carol=access_gap" {
+		t.Fatalf("Plain classes = %q, want anon=denied carol=access_gap (%s)", outPlain.Endpoints[0].classes(), textPlain)
+	}
+
+	// Verify exact live wire payloads received by the server.
+	mu.Lock()
+	gotHits := slices.Clone(hits)
+	mu.Unlock()
+	if len(gotHits) != 4 {
+		t.Fatalf("gotHits = %+v, want 4", gotHits)
+	}
+	if gotHits[0].who != "anon" || gotHits[0].rawCSRF != "" || gotHits[0].title != "hello-qp" {
+		t.Errorf("anon qp hit = %+v", gotHits[0])
+	}
+	if gotHits[1].who != "bob" || gotHits[1].rawCSRF != liveBobQP || gotHits[1].decCSRF != liveBobDec || gotHits[1].title != "hello-qp" {
+		t.Errorf("bob qp hit = %+v, want rawCSRF=%q decCSRF=%q", gotHits[1], liveBobQP, liveBobDec)
+	}
+	if gotHits[2].who != "anon" || gotHits[2].rawCSRF != "" || gotHits[2].title != "hello-plain" {
+		t.Errorf("anon plain hit = %+v", gotHits[2])
+	}
+	if gotHits[3].who != "carol" || gotHits[3].rawCSRF != liveCarolXSRF || gotHits[3].decCSRF != liveCarolXSRF || gotHits[3].title != "hello-plain" {
+		t.Errorf("carol plain hit = %+v, want rawCSRF=%q", gotHits[3], liveCarolXSRF)
+	}
+
+	// Verify ZERO live secrets (including quoted-printable bob-token=3D5678 and decoded bob-token=5678) exist in SQLite or tool output.
+	allSecrets := []string{
+		liveAliceSID, liveAliceXSRF, liveAliceDec,
+		liveBobSID, liveBobXSRF, liveBobDec, liveBobQP,
+		liveCarolSID, liveCarolXSRF,
+	}
+	for _, secret := range allSecrets {
+		if strings.Contains(textQP, secret) || strings.Contains(textPlain, secret) {
+			t.Fatalf("AuthMatrix output leaked secret %q", secret)
+		}
+	}
+	assertNoSQLiteSecretLeak(t, m.tr, allSecrets)
+
+	// Verify recorded Bob QP exchange and Carol plain exchange both show [hidden] in req_body and matching Content-Length in req_head.
+	for _, tc := range []struct {
+		name     string
+		id       string
+		wantBody string
+	}{
+		{
+			name:     "bob qp",
+			id:       outQP.Endpoints[0].Results[1].ExchangeID,
+			wantBody: "--b\r\nContent-Disposition: form-data; name=\"_csrf\"\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n[hidden]\r\n--b\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nhello-qp\r\n--b--",
+		},
+		{
+			name:     "carol plain",
+			id:       outPlain.Endpoints[0].Results[1].ExchangeID,
+			wantBody: "--b\r\nContent-Disposition: form-data; name=\"_csrf\"\r\n\r\n[hidden]\r\n--b\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nhello-plain\r\n--b--",
+		},
+	} {
+		if tc.id == "" {
+			t.Fatalf("%s: missing exchange_id", tc.name)
+		}
+		var reqHead string
+		var reqBody []byte
+		if err := m.tr.DB().QueryRow(`SELECT req_head, req_body FROM exchange_bodies WHERE id = ?`, tc.id).Scan(&reqHead, &reqBody); err != nil {
+			t.Fatalf("%s: query exchange_bodies: %v", tc.name, err)
+		}
+		if string(reqBody) != tc.wantBody {
+			t.Errorf("%s: req_body = %q, want %q", tc.name, reqBody, tc.wantBody)
+		}
+		if !strings.Contains(reqHead, "Cookie: [hidden]") {
+			t.Errorf("%s: req_head missing Cookie: [hidden]: %q", tc.name, reqHead)
+		}
+		wantCL := "Content-Length: " + strconv.Itoa(len(tc.wantBody))
+		if !strings.Contains(reqHead, wantCL) {
+			t.Errorf("%s: req_head missing %q: %q", tc.name, wantCL, reqHead)
+		}
 	}
 }

@@ -1142,6 +1142,124 @@ func TestAnalyzeAndApplyAccessCookieCSRF(t *testing.T) {
 			t.Fatalf("bob custom headers: extra=%+v reason=%q", extraBob, reason)
 		}
 	})
+
+	t.Run("protocol metadata headers refuse embedded owner CSRF cookie without becoming replaceable", func(t *testing.T) {
+		owner := []HARHeader{{Name: "Cookie", Value: "sid=sess-alice-9f8e7d6c5b4a; XSRF-TOKEN=alice-token-1234"}}
+		getWithReferer := AccessExchange{
+			Method: "GET",
+			URL:    "https://app.example/dashboard",
+			Headers: []HARHeader{
+				owner[0],
+				{Name: "Referer", Value: "https://app.example/alice-token-1234/page"},
+			},
+		}
+		if refusal, mutates := AccessReplayRefusal(getWithReferer, owner); refusal != "credential_in_body" || mutates {
+			t.Fatalf("GET with CSRF cookie in Referer: refusal=%q mutates=%v, want credential_in_body false", refusal, mutates)
+		}
+		if csrf := AnalyzeAccessCookieCSRF(getWithReferer, owner); len(csrf.Headers) != 0 {
+			t.Fatalf("Referer must not be treated as a replaceable CSRF header: %+v", csrf)
+		}
+
+		// Percent-encoded owner cookie value embedded decoded in Referer, and raw value embedded in Origin/User-Agent.
+		encOwner := []HARHeader{{Name: "Cookie", Value: "sid=sess-alice-9f8e7d6c5b4a; __Host-XSRF-TOKEN=alice%2Ftoken1234"}}
+		for _, tc := range []struct {
+			name    string
+			owner   []HARHeader
+			headers []HARHeader
+		}{
+			{
+				name:  "decoded __Host-XSRF-TOKEN in Referer",
+				owner: encOwner,
+				headers: []HARHeader{
+					encOwner[0],
+					{Name: "Referer", Value: "https://app.example/alice/token1234/page"},
+				},
+			},
+			{
+				name:  "raw XSRF-TOKEN in Origin",
+				owner: owner,
+				headers: []HARHeader{
+					owner[0],
+					{Name: "Origin", Value: "https://alice-token-1234.app.example"},
+				},
+			},
+			{
+				name:  "raw XSRF-TOKEN in User-Agent",
+				owner: owner,
+				headers: []HARHeader{
+					owner[0],
+					{Name: "User-Agent", Value: "App/1.0 (alice-token-1234)"},
+				},
+			},
+			{
+				name:  "non-CSRF-named matched cookie also embedded in Referer",
+				owner: []HARHeader{{Name: "Cookie", Value: "sid=sess-alice-9f8e7d6c5b4a; nonce=alice-nonce-1234"}},
+				headers: []HARHeader{
+					{Name: "Cookie", Value: "sid=sess-alice-9f8e7d6c5b4a; nonce=alice-nonce-1234"},
+					{Name: "X-Nonce", Value: "alice-nonce-1234"},
+					{Name: "Referer", Value: "https://app.example/alice-nonce-1234/page"},
+				},
+			},
+		} {
+			x := AccessExchange{Method: "GET", URL: "https://app.example/dashboard", Headers: tc.headers}
+			if refusal, _ := AccessReplayRefusal(x, tc.owner); refusal != "credential_in_body" {
+				t.Errorf("%s: refusal = %q, want credential_in_body", tc.name, refusal)
+			}
+		}
+
+		// Preference cookie matching Content-Type still passes with Content-Type preserved.
+		prefOwner := []HARHeader{{Name: "Cookie", Value: "sid=alice-session-1234; format=application/json"}}
+		prefHeaders := []HARHeader{
+			prefOwner[0],
+			{Name: "Content-Type", Value: "application/json"},
+		}
+		prefExchange := AccessExchange{
+			Method:  "POST",
+			URL:     "https://app.example/api/orders",
+			Headers: prefHeaders,
+			Body:    []byte(`{"quantity":3}`),
+		}
+		if refusal, _ := AccessReplayRefusal(prefExchange, prefOwner); refusal != "" {
+			t.Fatalf("POST with format=application/json cookie refusal = %q, want empty", refusal)
+		}
+		csrfPref := AnalyzeAccessCookieCSRF(prefExchange, prefOwner)
+		if csrfPref.HasCSRF() {
+			t.Fatalf("Content-Type wrongly matched as CSRF: %+v", csrfPref)
+		}
+		_, carriedPref := SplitAccessHeaders(prefHeaders)
+		if !hasAccessHeader(csrfPref.StripCarried(carriedPref), "Content-Type") {
+			t.Fatalf("Content-Type not preserved: %+v", carriedPref)
+		}
+	})
+
+	t.Run("ApplyAccessCookieCSRFForBlindRecord redacts all validated CSRF body spans", func(t *testing.T) {
+		owner := []HARHeader{{Name: "Cookie", Value: "sid=sess-alice-9f8e7d6c5b4a; XSRF-TOKEN=alice-token%3D1234"}}
+		qpHeaders := []HARHeader{
+			owner[0],
+			{Name: "Content-Type", Value: "multipart/form-data; boundary=b"},
+		}
+		qpBody := []byte("--b\r\nContent-Disposition: form-data; name=\"_csrf\"\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nalice-token=3D=\r\n1234\r\n--b\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nhello\r\n--b--")
+		xQP := AccessExchange{Method: "POST", URL: "https://a.test/upload", Headers: qpHeaders, Body: qpBody}
+		if refusal, _ := AccessReplayRefusal(xQP, owner); refusal != "" {
+			t.Fatalf("qp refusal = %q, want empty", refusal)
+		}
+		csrfQP := AnalyzeAccessCookieCSRF(xQP, owner)
+		if !csrfQP.HasBody() {
+			t.Fatalf("expected csrfQP.HasBody(), got %+v", csrfQP)
+		}
+		redactedQP := ApplyAccessCookieCSRFForBlindRecord(csrfQP, qpBody)
+		wantQP := "--b\r\nContent-Disposition: form-data; name=\"_csrf\"\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n[hidden]\r\n--b\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nhello\r\n--b--"
+		if string(redactedQP) != wantQP {
+			t.Errorf("redactedQP = %q, want %q", redactedQP, wantQP)
+		}
+
+		jsonHeaders := []HARHeader{owner[0], {Name: "Content-Type", Value: "application/json"}}
+		jsonBody := []byte(`{"_csrf":"alice-token=1234","note":"ok"}`)
+		csrfJSON := AnalyzeAccessCookieCSRF(AccessExchange{Method: "POST", URL: "https://a.test/x", Headers: jsonHeaders, Body: jsonBody}, owner)
+		if got := string(ApplyAccessCookieCSRFForBlindRecord(csrfJSON, jsonBody)); got != `{"_csrf":"[hidden]","note":"ok"}` {
+			t.Errorf("redactedJSON = %q", got)
+		}
+	})
 }
 
 func TestAccessReplayRefusalCookieCSRFSecurity(t *testing.T) {
@@ -1269,6 +1387,16 @@ func TestAccessReplayRefusalCookieCSRFSecurity(t *testing.T) {
 		{"refused decorated credential header containing csrf cookie", "https://a.test/x", []HARHeader{{Name: "Content-Type", Value: "application/json"}, {Name: "X-CSRF-Context", Value: "token=alice-token-1234"}}, `{"_csrf":"alice-token-1234"}`, slashSessOwner, "credential_in_body"},
 		{"allowed exact carried csrf header alongside body", "https://a.test/x", []HARHeader{{Name: "Content-Type", Value: "application/json"}, {Name: "X-Nonce", Value: "alice-token-1234"}}, `{"_csrf":"alice-token-1234"}`, slashSessOwner, ""},
 		{"allowed preference cookie matching protocol metadata Content-Type", "https://a.test/x", []HARHeader{{Name: "Content-Type", Value: "application/json"}}, `{"quantity":3}`, []HARHeader{{Name: "Cookie", Value: "sid=sess-alice-9f8e7d6c5b4a; format=application/json"}}, ""},
+		{"refused short 11-byte session cookie leaked in json note alongside csrf", "https://a.test/x", jsonType, `{"_csrf":"alice-token-1234","note":"r4Nd0m8xyZ1"}`, []HARHeader{{Name: "Cookie", Value: "sid=r4Nd0m8xyZ1; XSRF-TOKEN=alice-token-1234"}}, "credential_in_body"},
+		{"refused short 4-byte session cookie leaked in json note alongside csrf", "https://a.test/x", jsonType, `{"_csrf":"alice-token-1234","note":"a1b2"}`, []HARHeader{{Name: "Cookie", Value: "sid=a1b2; XSRF-TOKEN=alice-token-1234"}}, "credential_in_body"},
+		{"refused short quoted session cookie leaked in json note alongside csrf", "https://a.test/x", jsonType, `{"_csrf":"alice-token-1234","note":"r4Nd0m8xyZ1"}`, []HARHeader{{Name: "Cookie", Value: `sid="r4Nd0m8xyZ1"; XSRF-TOKEN=alice-token-1234`}}, "credential_in_body"},
+		{"refused short percent-encoded session cookie leaked decoded in json note", "https://a.test/x", jsonType, `{"_csrf":"alice-token-1234","note":"r4Nd/8xy"}`, []HARHeader{{Name: "Cookie", Value: "sid=r4Nd%2F8xy; XSRF-TOKEN=alice-token-1234"}}, "credential_in_body"},
+		{"refused short __Host-sid session cookie leaked in json note alongside csrf", "https://a.test/x", jsonType, `{"_csrf":"alice-token-1234","note":"r4Nd0m8xyZ1"}`, []HARHeader{{Name: "Cookie", Value: "__Host-sid=r4Nd0m8xyZ1; XSRF-TOKEN=alice-token-1234"}}, "credential_in_body"},
+		{"refused short bearer token leaked in json note alongside csrf", "https://a.test/x", jsonType, `{"_csrf":"alice-token-1234","note":"r4Nd0m8xyZ1"}`, []HARHeader{{Name: "Cookie", Value: "XSRF-TOKEN=alice-token-1234"}, {Name: "Authorization", Value: "Bearer r4Nd0m8xyZ1"}}, "credential_in_body"},
+		{"allowed authorization scheme word in note without leaking short bearer token", "https://a.test/x", jsonType, `{"_csrf":"alice-token-1234","note":"Bearer auth mode"}`, []HARHeader{{Name: "Cookie", Value: "XSRF-TOKEN=alice-token-1234"}, {Name: "Authorization", Value: "Bearer r4Nd0m8xyZ1"}}, ""},
+		{"refused short x-api-key leaked in json note alongside csrf", "https://a.test/x", jsonType, `{"_csrf":"alice-token-1234","note":"k9x8y7z6"}`, []HARHeader{{Name: "Cookie", Value: "XSRF-TOKEN=alice-token-1234"}, {Name: "X-Api-Key", Value: "k9x8y7z6"}}, "credential_in_body"},
+		{"allowed short preference theme cookie alongside short session cookie", "https://a.test/x", jsonType, `{"_csrf":"alice-token-1234","note":"dark mode"}`, []HARHeader{{Name: "Cookie", Value: "sid=r4Nd0m8xyZ1; theme=dark; XSRF-TOKEN=alice-token-1234"}}, ""},
+		{"allowed short preference lang cookie alongside short session cookie", "https://a.test/x", jsonType, `{"_csrf":"alice-token-1234","note":"en-US"}`, []HARHeader{{Name: "Cookie", Value: "sid=r4Nd0m8xyZ1; lang=en-US; XSRF-TOKEN=alice-token-1234"}}, ""},
 	} {
 		refusal, _ := AccessReplayRefusal(AccessExchange{Method: "POST", URL: c.url, Headers: c.headers, Body: []byte(c.body)}, c.owner)
 		if refusal != c.want {

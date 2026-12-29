@@ -537,17 +537,25 @@ func (s *authMatrixSender) send(row *authMatrixRow, as authMatrixIdentity, owner
 	if reason != "" {
 		return traffic.AccessAnswer{}, authMatrixAnswer{}, reason
 	}
-	answer, shown := s.deliverExchange(req, row.Mutation, row.usesSession || as.fromSession)
+	blind := row.usesSession || as.fromSession
+	var blindReqBody []byte
+	if blind && len(as.credentials) > 0 && row.csrf.HasBody() && !(owner && !row.ownerOverridden) {
+		blindReqBody = traffic.ApplyAccessCookieCSRFForBlindRecord(row.csrf, row.source.Body)
+		if blindReqBody == nil {
+			return traffic.AccessAnswer{}, authMatrixAnswer{}, "csrf_encoding_ambiguous"
+		}
+	}
+	answer, shown := s.deliverExchange(req, row.Mutation, blind, blindReqBody)
 	return answer, shown, ""
 }
 
 // deliver sends one request and records it. Errors are fixed words: the text of
 // a transport error can hold a part of the request.
 func (s *authMatrixSender) deliver(req wire.RawHTTPRequest, mutation bool) (traffic.AccessAnswer, authMatrixAnswer) {
-	return s.deliverExchange(req, mutation, false)
+	return s.deliverExchange(req, mutation, false, nil)
 }
 
-func (s *authMatrixSender) deliverExchange(req wire.RawHTTPRequest, mutation, blind bool) (traffic.AccessAnswer, authMatrixAnswer) {
+func (s *authMatrixSender) deliverExchange(req wire.RawHTTPRequest, mutation, blind bool, blindReqBody []byte) (traffic.AccessAnswer, authMatrixAnswer) {
 	if s.stopped != "" {
 		return traffic.AccessAnswer{}, authMatrixAnswer{Error: "not_sent"}
 	}
@@ -576,7 +584,24 @@ func (s *authMatrixSender) deliverExchange(req wire.RawHTTPRequest, mutation, bl
 	if len(res.ResponseHead) > 0 && res.StatusCode > 0 {
 		var recErr error
 		if blind {
-			shown.ExchangeID, recErr = recordBlindWireExchange(s.ctx, req, res, wireErrString(err), policyStart)
+			recReq, recRes := req, res
+			if blindReqBody != nil {
+				recReq.Body = blindReqBody
+				if len(recRes.RequestHead) > 0 {
+					if len(blindReqBody) != len(recRes.RequestBody) {
+						recRes.RequestHead = rewriteHeadHeaders(recRes.RequestHead, false, len(blindReqBody))
+					}
+				} else {
+					recReq.Headers = slices.Clone(recReq.Headers)
+					for i := range recReq.Headers {
+						if strings.EqualFold(strings.TrimSpace(recReq.Headers[i].Name), "content-length") {
+							recReq.Headers[i].Value = strconv.Itoa(len(blindReqBody))
+						}
+					}
+				}
+				recRes.RequestBody = blindReqBody
+			}
+			shown.ExchangeID, recErr = recordBlindWireExchange(s.ctx, recReq, recRes, wireErrString(err), policyStart)
 		} else {
 			shown.ExchangeID, recErr = recordWireExchange(s.ctx, req, res, wireErrString(err), policyStart)
 		}
