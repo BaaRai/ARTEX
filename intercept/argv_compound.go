@@ -36,12 +36,18 @@ type callWord struct {
 	Value       string
 	Literal     bool
 	AssignLike  bool
-	envExpands  bool         // env -S expands a ${NAME} in the word; Value keeps the reference
-	runnerShell bool         // the word is the sh a runner reading supplied, not a shell in the source
-	bounded     bool         // the word boundary is already known, as env -S split it, so it is no raw fragment
-	rendered    bool         // the word is a whitespace fragment of rendered text, quotes still on
-	expands     bool         // a decoded rendered word holds a live expansion, not quoted text
-	word        *syntax.Word // the parsed word; nil for a word the matcher made up
+	envExpands  bool // env -S expands a ${NAME} in the word; Value keeps the reference
+	runnerShell bool // the word is the sh a runner reading supplied, not a shell in the source
+	bounded     bool // the word boundary is already known, as env -S split it, so it is no raw fragment
+	rendered    bool // the word is a whitespace fragment of rendered text, quotes still on
+	expands     bool // a decoded rendered word holds a live expansion, not quoted text
+	// braceTruncated marks the synthetic word that stands for the
+	// remainder of a brace expansion past the per-word bound: those
+	// words exist in the argv but were not enumerated, so a check
+	// that reads the retained prefix as the complete argv would
+	// authorise words it never saw.
+	braceTruncated bool
+	word           *syntax.Word // the parsed word; nil for a word the matcher made up
 }
 
 // argvMatch is the result of matching a deny or ask argv rule.
@@ -303,22 +309,14 @@ func renderWordQuoteFree(w *syntax.Word, printer *syntax.Printer) string {
 // expandWordQuoteFree brace-expands w (bounded to maxBracePerWord) and renders
 // each expanded word quote-free.
 func expandWordQuoteFree(w *syntax.Word, printer *syntax.Printer) (expanded []string, hadBrace bool) {
-	cw := cloneSyntaxWord(w)
-	if !syntax.SplitBraces(cw) {
+	words, ok, _ := braceExpandedWords(w)
+	if !ok {
 		return []string{renderWordQuoteFree(w, printer)}, false
 	}
-	out := make([]string, 0, 4)
-	yielded := 0
-	for ew, err := range expand.BracesSeq(nil, cw) {
-		if err != nil {
-			break
-		}
-		if s := renderWordQuoteFree(ew, printer); s != "" {
-			out = append(out, s)
-		}
-		yielded++
-		if yielded >= maxBracePerWord {
-			break
+	out := make([]string, 0, len(words))
+	for _, word := range words {
+		if word.Value != "" {
+			out = append(out, word.Value)
 		}
 	}
 	if len(out) == 0 {
@@ -327,30 +325,88 @@ func expandWordQuoteFree(w *syntax.Word, printer *syntax.Printer) (expanded []st
 	return out, true
 }
 
-// braceExpandedWords is expandWordQuoteFree for argv checks: it keeps
-// empty expanded words, because an empty word still takes an option
-// value slot (curl -H {,-d} sends a body, the -d is not the header),
-// and reports false when w holds no brace group bash would expand.
-func braceExpandedWords(w *syntax.Word) ([]string, bool) {
+// braceExpandedWords brace-expands w for argv checks, bounded to
+// maxBracePerWord words. It keeps empty expanded words, because an
+// empty word still takes an option value slot (curl -H {,-d} sends
+// a body, the -d is not the header), and reports false when w holds
+// no brace group bash would expand. truncated reports that the
+// expansion holds more words than the bound retained: the prefix is
+// not the complete argv, and a caller that reads it as complete
+// would miss a body flag or body item in the remainder. Each word
+// carries whether it still holds a live expansion, read from its
+// syntax parts so a quoted spelling ('$ITEM', 'P*') stays literal
+// text while the unquoted form stays unknown until it runs.
+func braceExpandedWords(w *syntax.Word) (words []callWord, ok, truncated bool) {
 	cw := cloneSyntaxWord(w)
 	if !syntax.SplitBraces(cw) {
-		return nil, false
+		return nil, false, false
 	}
 	printer := syntax.NewPrinter()
-	out := make([]string, 0, 4)
+	out := make([]callWord, 0, 4)
 	for ew, err := range expand.BracesSeq(nil, cw) {
 		if err != nil {
+			truncated = true
 			break
 		}
-		out = append(out, renderWordQuoteFree(ew, printer))
 		if len(out) >= maxBracePerWord {
+			truncated = true
 			break
 		}
+		value := renderWordQuoteFree(ew, printer)
+		out = append(out, callWord{
+			Value:      value,
+			Literal:    true,
+			AssignLike: hasAssignPrefix(value),
+			expands:    syntaxWordExpands(ew.Parts, true),
+		})
 	}
 	if len(out) == 0 {
-		return nil, false
+		return nil, false, truncated
 	}
-	return out, true
+	return out, true, truncated
+}
+
+// syntaxWordExpands reports whether the parts of one expanded word
+// still hold an expansion the shell settles at run time: a parameter
+// or command substitution, an unquoted glob, or a leading tilde.
+// Quoted and escaped spellings are fixed text. atStart reports that
+// the parts begin the word, where a tilde expands; a brace group
+// bash left unexpanded passes it to each of its elements, because
+// {~,x} tilde-expands the ~ the group produces.
+func syntaxWordExpands(parts []syntax.WordPart, atStart bool) bool {
+	for i, part := range parts {
+		switch p := part.(type) {
+		case *syntax.Lit:
+			if i == 0 && atStart && strings.HasPrefix(p.Value, "~") {
+				return true
+			}
+			for j := 0; j < len(p.Value); j++ {
+				switch p.Value[j] {
+				case '\\':
+					j++
+				case '*', '?', '[':
+					return true
+				}
+			}
+		case *syntax.SglQuoted:
+			// Fixed text, $'...' included once decoded.
+		case *syntax.DblQuoted:
+			for _, q := range p.Parts {
+				if _, isLit := q.(*syntax.Lit); !isLit {
+					return true
+				}
+			}
+		case *syntax.BraceExp:
+			for _, elem := range p.Elems {
+				if syntaxWordExpands(elem.Parts, atStart && i == 0) {
+					return true
+				}
+			}
+		default:
+			return true
+		}
+	}
+	return false
 }
 
 // decodedCommandsFromAST renders the commands of f for deny/ask text rules and

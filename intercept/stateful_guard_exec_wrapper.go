@@ -2,6 +2,7 @@ package intercept
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -152,15 +153,43 @@ func execWrapperHTTPAction(cmd string, budget *runnerExpansionBudget) (hosts []s
 			mutating = true
 		}
 		for _, r := range readings {
-			var children [][]callWord
+			var children []execChild
+			execWrapper := true
 			switch strings.ToLower(wrapperProgramBase(r.prog)) {
 			case "find":
 				children = findExecChildren(r.rest)
 			case "parallel":
 				children = parallelChildren(r.rest)
+			default:
+				execWrapper = false
+			}
+			// A truncated brace expansion outside every child
+			// clause stands for wrapper arguments that were not
+			// enumerated: the remainder may hold another exec
+			// clause or an option that changes the child, so
+			// the retained words do not prove a read. A marker
+			// inside a child is that child's to judge, where an
+			// offline preview keeps its verdict.
+			for i, w := range r.rest {
+				if !execWrapper {
+					break
+				}
+				if !w.braceTruncated {
+					continue
+				}
+				inside := false
+				for _, child := range children {
+					if i >= child.start && i < child.end {
+						inside = true
+						break
+					}
+				}
+				if !inside {
+					mutating = true
+				}
 			}
 			for _, child := range children {
-				childHosts, childMutating, childExcluded := childHTTPAction(child, budget)
+				childHosts, childMutating, childExcluded := childHTTPAction(child.words, budget)
 				hosts = append(hosts, childHosts...)
 				if childMutating {
 					mutating = true
@@ -212,19 +241,35 @@ func decodeRenderedWords(words []callWord) []callWord {
 	}
 	decoded := make([]callWord, 0, len(words))
 	for i := 0; i < len(words); {
+		if !words[i].rendered {
+			// Already one argv word, with its expansion state
+			// recorded: regrouping it as a fragment would
+			// lose that state, and a truncated-expansion
+			// marker would lose its mark.
+			decoded = append(decoded, words[i])
+			i++
+			continue
+		}
 		text, expands, brace, next := shellWordAt(words, i)
 		if brace {
 			// A brace group is several argv words, not one:
 			// {-d,x=1} reaches the program as -d and x=1, so
 			// the decoded argv carries each expanded word
-			// and the flag checks see the -d. A word whose
-			// decoded text does not parse back as one word
-			// (a quoted space or operator inside the group)
-			// keeps its single-word reading.
-			if expanded, ok := braceExpandedTextWords(text); ok {
-				for _, e := range expanded {
-					decoded = append(decoded, callWord{Value: e, Literal: true, AssignLike: hasAssignPrefix(e), expands: expandedWordExpands(e)})
-				}
+			// and the flag checks see the -d. The raw
+			// fragments are reparsed, not the decoded text:
+			// {a" b",-d=1} decodes to {a b,-d=1}, which
+			// parses back as two words and loses the -d,
+			// while the raw word still spells the group the
+			// shell expands, quoted space and all. The raw
+			// parse also keeps a quoted spelling inside the
+			// group ('$ITEM') literal, where the decoded
+			// text cannot tell it from a live expansion.
+			raw := make([]string, 0, next-i)
+			for _, f := range words[i:next] {
+				raw = append(raw, f.Value)
+			}
+			if expanded, ok, truncated := braceExpandedTextWords(strings.Join(raw, " ")); ok {
+				decoded = appendBraceWords(decoded, expanded, truncated)
 				i = next
 				continue
 			}
@@ -235,19 +280,58 @@ func decodeRenderedWords(words []callWord) []callWord {
 	return decoded
 }
 
-// braceExpandedTextWords brace-expands decoded word text, parsing it
-// back as the one shell word it came from. It reports false when the
-// text is not one plain word or holds no brace group bash expands.
-func braceExpandedTextWords(text string) ([]string, bool) {
+// appendBraceWords appends one brace expansion to dst, with the
+// truncated-expansion marker after the retained prefix when the
+// expansion holds more words than the bound kept.
+func appendBraceWords(dst, expanded []callWord, truncated bool) []callWord {
+	dst = append(dst, expanded...)
+	if truncated {
+		dst = append(dst, callWord{Literal: true, braceTruncated: true})
+	}
+	return dst
+}
+
+// braceTruncatedMutating reports whether a truncated brace expansion
+// in a client's argv makes the request a possible mutation: the
+// remainder may hold a body flag or body item the retained prefix
+// does not show. HTTPie reads the marker as an unknown request
+// item, so an explicit read-only method and offline mode keep
+// their verdicts there. For the other clients a marker after --
+// stands for operands, not options, and does not mutate by itself.
+func braceTruncatedMutating(prog string, rest []callWord) bool {
+	marker := false
+	endOfOptions := false
+	for _, w := range rest {
+		if w.Literal && !w.expands && w.Value == "--" {
+			endOfOptions = true
+		}
+		if w.braceTruncated && (httpieClientProgs[prog] || !endOfOptions) {
+			marker = true
+		}
+	}
+	if !marker {
+		return false
+	}
+	if httpieClientProgs[prog] {
+		mutating, _ := httpieArgsMutating(prog, rest)
+		return mutating
+	}
+	return true
+}
+
+// braceExpandedTextWords brace-expands word text, parsing it as the
+// one shell word it came from. It reports false when the text is
+// not one plain word or holds no brace group bash expands.
+func braceExpandedTextWords(text string) ([]callWord, bool, bool) {
 	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(text), "")
 	if err != nil || len(f.Stmts) != 1 {
-		return nil, false
+		return nil, false, false
 	}
 	stmt := f.Stmts[0]
 	call, ok := stmt.Cmd.(*syntax.CallExpr)
 	if !ok || stmt.Background || stmt.Coprocess || len(stmt.Redirs) > 0 ||
 		len(call.Assigns) > 0 || len(call.Args) != 1 {
-		return nil, false
+		return nil, false, false
 	}
 	return braceExpandedWords(call.Args[0])
 }
@@ -286,24 +370,31 @@ func expandBraceCallWords(rest []callWord) ([]callWord, bool) {
 	changed := false
 	out := make([]callWord, 0, len(rest))
 	for _, w := range rest {
-		var expanded []string
-		var ok bool
+		var expanded []callWord
+		var ok, truncated bool
 		switch {
 		case w.word != nil:
-			expanded, ok = braceExpandedWords(w.word)
+			expanded, ok, truncated = braceExpandedWords(w.word)
 		case w.Literal && w.expands:
-			expanded, ok = braceExpandedTextWords(w.Value)
+			expanded, ok, truncated = braceExpandedTextWords(w.Value)
 		}
 		if !ok {
 			out = append(out, w)
 			continue
 		}
 		changed = true
-		for _, e := range expanded {
-			out = append(out, callWord{Value: e, Literal: true, AssignLike: hasAssignPrefix(e), expands: expandedWordExpands(e)})
-		}
+		out = appendBraceWords(out, expanded, truncated)
 	}
 	return out, changed
+}
+
+// execChild is one command a find or parallel invocation runs, with
+// the span of the wrapper arguments it came from, so a caller can
+// tell a truncated brace expansion inside the child from one in the
+// wrapper's own arguments.
+type execChild struct {
+	words      []callWord
+	start, end int
 }
 
 // findExecChildren returns the commands find runs, one per exec predicate: the
@@ -311,8 +402,8 @@ func expandBraceCallWords(rest []callWord) ([]callWord, bool) {
 // right after {} (one command with every file appended). Any other '+' is an
 // argument. find runs every clause, so a read-only first clause must not hide a
 // mutating one after it. It returns nil when the segment has no such predicate.
-func findExecChildren(rest []callWord) [][]callWord {
-	var children [][]callWord
+func findExecChildren(rest []callWord) []execChild {
+	var children []execChild
 	for i := 0; i < len(rest); i++ {
 		w := rest[i]
 		if !w.Literal {
@@ -328,7 +419,7 @@ func findExecChildren(rest []callWord) [][]callWord {
 				}
 			}
 			if j > i+1 {
-				children = append(children, rest[i+1:j:j])
+				children = append(children, execChild{words: rest[i+1 : j : j], start: i + 1, end: j})
 			}
 			i = j
 		}
@@ -354,22 +445,31 @@ func findArgValue(w callWord) string {
 // child runs through a shell that expands its words a second time,
 // so the child words carry that expansion state; with -q each word
 // reaches the child exactly as written.
-func parallelChildren(rest []callWord) [][]callWord {
-	var children [][]callWord
+func parallelChildren(rest []callWord) []execChild {
+	var children []execChild
 	pending := parallelNoOperand
 	quoted := false
-	child := func(words []callWord) []callWord {
-		if quoted {
-			return words
+	child := func(w parallelWord) execChild {
+		words := rest[w.start:w.inputs]
+		if !quoted {
+			words = parallelSecondExpansionWords(words)
 		}
-		return parallelSecondExpansionWords(words)
+		return execChild{words: words, start: w.start, end: w.inputs}
 	}
 	for _, w := range parallelWords(rest) {
 		word, expands := w.text, w.expands
 		option := strings.HasPrefix(word, "-") && word != "-"
 		switch {
+		case w.truncated:
+			// The remainder of a truncated brace expansion
+			// sits where parallel's own options are read:
+			// it may hold options or the command itself, so
+			// the words after it are read as a possible
+			// child as well as in their own positions.
+			children = append(children, child(w))
+			pending = parallelNoOperand
 		case pending == parallelOptionalNumber && expands && !option:
-			children = append(children, child(rest[w.start:w.inputs]))
+			children = append(children, child(w))
 			pending = parallelNoOperand
 		case pending == parallelRequiredOperand,
 			pending == parallelOptionalString && !option,
@@ -391,7 +491,7 @@ func parallelChildren(rest []callWord) [][]callWord {
 			}
 			pending = parallelNextOperand(word)
 		default:
-			return append(children, child(rest[w.start:w.inputs]))
+			return append(children, child(w))
 		}
 	}
 	return children
@@ -435,10 +535,8 @@ func parallelSecondExpansionWords(words []callWord) []callWord {
 	decoded := decodeRenderedWords(words)
 	out := make([]callWord, 0, len(decoded))
 	for _, w := range decoded {
-		if expanded, ok := braceExpandedTextWords(w.Value); ok {
-			for _, e := range expanded {
-				out = append(out, callWord{Value: e, Literal: true, AssignLike: hasAssignPrefix(e), expands: expandedWordExpands(e)})
-			}
+		if expanded, ok, truncated := braceExpandedTextWords(w.Value); ok {
+			out = appendBraceWords(out, expanded, truncated)
 			continue
 		}
 		w.expands = w.expands || expandedWordExpands(w.Value)
@@ -449,10 +547,11 @@ func parallelSecondExpansionWords(words []callWord) []callWord {
 
 // parallelWord is one shell word of a GNU parallel command line.
 type parallelWord struct {
-	text    string
-	expands bool
-	start   int // index of its first callWord
-	inputs  int // index of the first ':::' at or after it, or the end
+	text      string
+	expands   bool
+	truncated bool // the word is a truncated brace expansion remainder
+	start     int  // index of its first callWord
+	inputs    int  // index of the first ':::' at or after it, or the end
 }
 
 // parallelWords splits rest into shell words once and records where the inputs
@@ -465,7 +564,7 @@ func parallelWords(rest []callWord) []parallelWord {
 			// Already decoded argv: the word is whole, and its
 			// expansion state was recorded when its quotes came
 			// off, so a quoted '$x' stays literal text.
-			words = append(words, parallelWord{text: rest[i].Value, expands: rest[i].expands, start: i})
+			words = append(words, parallelWord{text: rest[i].Value, expands: rest[i].expands, truncated: rest[i].braceTruncated, start: i})
 			i++
 			continue
 		}
@@ -700,6 +799,17 @@ func childHTTPAction(words []callWord, budget *runnerExpansionBudget) (hosts []s
 		mutating = true
 	}
 	for _, r := range readings {
+		marker := func(w callWord) bool { return w.braceTruncated }
+		if slices.ContainsFunc(words, marker) && !slices.ContainsFunc(r.rest, marker) {
+			// The truncated remainder was consumed where the
+			// child program or a wrapper option is read, so
+			// the program itself may be among the words that
+			// were not enumerated.
+			mutating = true
+			extractHostsFromText(joinPayloadWords(words, -1), func(h string) {
+				hosts = append(hosts, h)
+			})
+		}
 		readingHosts, readingMutating, readingExcluded := childProgramHTTPAction(r, words, budget)
 		hosts = append(hosts, readingHosts...)
 		if readingMutating {
@@ -889,11 +999,13 @@ func childProgramHTTPAction(r wrappedCommand, words []callWord, budget *runnerEx
 	}
 	child := r.text
 	if child == "" {
-		text := make([]string, 0, len(words))
-		for _, w := range words {
-			text = append(text, w.Value)
-		}
-		child = strings.Join(text, " ")
+		// Render the reading argv, not the bare word values:
+		// joining values would spell a quoted literal ('$ITEM',
+		// '{q==1,body=1}') as live syntax again and classify a
+		// read-only child as a possible mutation, while a word
+		// carrying a live expansion renders with its unknown
+		// remainder marked.
+		child = renderReadingText(p, rest)
 	}
 	skipped := false
 	if subHosts, mut, subSkipped, ok, incomplete, _, _ := classifyShellCommandWithBudget(child, 1, budget); ok {
@@ -907,6 +1019,12 @@ func childProgramHTTPAction(r wrappedCommand, words []callWord, budget *runnerEx
 	// or prefixed in the rendered child text, where the text
 	// patterns cannot see the option; the reading argv spells it.
 	if argvBodyOptionMutating(p, rest) {
+		mutating = true
+	}
+	// The child text carries only the retained prefix of a
+	// truncated brace expansion, so it cannot show a body flag or
+	// body item in the remainder; the reading argv marks it.
+	if braceTruncatedMutating(p, rest) {
 		mutating = true
 	}
 	// The child text names the destination of a read-only request

@@ -846,6 +846,29 @@ func httpieDataItem(tok string) bool {
 	return false
 }
 
+// httpieWordUnknown reports whether a word's value is only settled
+// when it runs, so HTTPie receives something the classifier cannot
+// read as fixed text: a parsed expansion, an env -S reference, a
+// decoded word carrying a live expansion (a brace-expanded $ITEM
+// keeps Literal set, with expands recording the live part), or the
+// remainder of a truncated brace expansion. A quoted spelling
+// ('$ITEM') carries none of these and stays literal.
+func httpieWordUnknown(w callWord) bool {
+	return !w.Literal || w.envExpands || w.expands || w.braceTruncated
+}
+
+// httpieLocalOnly reports whether an HTTPie invocation only builds
+// its request locally, reading the argv after brace expansion so a
+// group that builds --offline ({--offline,q==1}) counts the same as
+// the plain flag.
+func httpieLocalOnly(prog string, rest []callWord) bool {
+	if expanded, changed := expandBraceCallWords(rest); changed {
+		rest = expanded
+	}
+	mutating, localOnly := httpieArgsMutating(prog, rest)
+	return localOnly && !mutating
+}
+
 // httpieArgsMutating reports whether an HTTPie or xh invocation sends a
 // mutating request. The syntax is http [options] [METHOD] URL [items]: an
 // explicit mutating method mutates, and so do body items or --raw when the
@@ -874,7 +897,7 @@ func httpieArgsMutating(prog string, rest []callWord) (mutating bool, localOnlyM
 	endOfOptions := false
 	for i := 0; i < len(rest); i++ {
 		w := rest[i]
-		if endOfOptions || !w.Literal || w.envExpands {
+		if endOfOptions || httpieWordUnknown(w) {
 			// A word built at run time still occupies a positional slot, so
 			// a literal item after it is not read as the method or URL.
 			positionals = append(positionals, w)
@@ -925,14 +948,14 @@ func httpieArgsMutating(prog string, rest []callWord) (mutating bool, localOnlyM
 		}
 	}
 
-	if len(positionals) >= 2 && (!positionals[0].Literal || positionals[0].envExpands) && httpieURLLike(positionals[1]) {
+	if len(positionals) >= 2 && httpieWordUnknown(positionals[0]) && httpieURLLike(positionals[1]) {
 		// The URL comes second, so the expanded word before it is the
 		// method, and it may be a mutating one.
 		return !localOnly(), localOnly()
 	}
 
 	items := positionals
-	if len(positionals) >= 2 && positionals[0].Literal && !positionals[0].envExpands {
+	if len(positionals) >= 2 && !httpieWordUnknown(positionals[0]) {
 		if isMutatingHTTPMethod(positionals[0].Value) {
 			return true, localOnly()
 		}
@@ -958,7 +981,7 @@ func httpieArgsMutating(prog string, rest []callWord) (mutating bool, localOnlyM
 		return true, false
 	}
 	for _, item := range items {
-		if item.Literal && !item.envExpands {
+		if !httpieWordUnknown(item) {
 			if httpieDataItem(item.Value) {
 				return true, false
 			}
@@ -987,8 +1010,13 @@ func httpieArgsMutating(prog string, rest []callWord) (mutating bool, localOnlyM
 // JSON body item count:=3, while Authorization:"Bearer $TOKEN" keeps
 // its fixed header prefix.
 func httpieExpandedItemClearlyNonBody(item callWord) bool {
+	if item.braceTruncated {
+		// The remainder of a truncated brace expansion may
+		// hold a body item; no prefix fixes its kind.
+		return false
+	}
 	tok := item.Value
-	if !item.envExpands {
+	if !item.envExpands && !item.expands {
 		if item.word == nil {
 			return false
 		}
@@ -1515,6 +1543,13 @@ func commandMatchesMutatingHTTPTexts(prog string, rest []callWord, shallow, flag
 				// returned true above.
 				return false
 			}
+		}
+		// A truncated brace expansion leaves the rest of the argv
+		// unenumerated: the retained prefix is not a complete
+		// read-only argv, because the remainder may hold the body
+		// flag or body item.
+		if braceTruncatedMutating(p, rest) {
+			return true
 		}
 		if mutatingMethodFlagRe.MatchString(flagText) ||
 			mutatingLongBodyFlagRe.MatchString(flagText) ||
@@ -3010,6 +3045,21 @@ func unwrapWrapperWords(queued queuedReading) (cmd wrappedCommand, others []queu
 		}
 	}()
 	for len(words) > 0 {
+		if words[0].word != nil {
+			// A brace group in command position expands before
+			// the program runs: {curl,-d} URL runs curl with
+			// -d, {echo,curl} -d URL only prints. Expand it
+			// when the first word it produces is fixed text,
+			// so the reading names the program that runs and
+			// a truncated remainder stays marked in the rest.
+			// A first word built at run time ({$CMD,curl},
+			// {P*,curl}) keeps the unknown-program reading.
+			if expanded, ok, braceTruncated := braceExpandedWords(words[0].word); ok &&
+				len(expanded) > 0 && expanded[0].Value != "" && !expanded[0].expands {
+				words = slices.Concat(appendBraceWords(nil, expanded, braceTruncated), words[1:])
+				continue
+			}
+		}
 		if !words[0].Literal {
 			if words[0].word != nil && len(words[0].word.Parts) == 1 {
 				if lit, ok := words[0].word.Parts[0].(*syntax.Lit); ok && path.Base(lit.Value) == "[" {
@@ -3966,10 +4016,8 @@ func adbShellHTTPAction(remoteWords []callWord, depth int, budget *runnerExpansi
 				continue
 			}
 			if adbRemoteHTTPClients[prog] {
-				if httpieClientProgs[strings.ToLower(prog)] {
-					if mut, localOnly := httpieArgsMutating(strings.ToLower(prog), rest); localOnly && !mut {
-						continue
-					}
+				if httpieClientProgs[strings.ToLower(prog)] && httpieLocalOnly(strings.ToLower(prog), rest) {
+					continue
 				}
 				httpClient = true
 				rendered := renderStmtShallow(stmt)
@@ -4662,12 +4710,10 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 		// completing it is not evidence of an HTTP read and records no
 		// baseline. An explicit mutating method keeps its result and
 		// is not skipped.
-		if httpieClientProgs[strings.ToLower(prog)] {
-			if mut, localOnly := httpieArgsMutating(strings.ToLower(prog), rest); localOnly && !mut {
-				skippedNonHTTP = true
-				addUses(refs, true, -1)
-				return true
-			}
+		if httpieClientProgs[strings.ToLower(prog)] && httpieLocalOnly(strings.ToLower(prog), rest) {
+			skippedNonHTTP = true
+			addUses(refs, true, -1)
+			return true
 		}
 		if isAssignmentBuiltin(words) {
 			addAssignmentSegments(call, words, stmt)

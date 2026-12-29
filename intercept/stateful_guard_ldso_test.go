@@ -1,8 +1,10 @@
 package intercept
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -101,6 +103,85 @@ func TestClassifyHTTPActionDynamicLoader(t *testing.T) {
 			}
 			if tc.want && !slices.Contains(hosts, "api.example.test") {
 				t.Fatalf("hosts = %v, want api.example.test for %q", hosts, tc.command)
+			}
+		})
+	}
+}
+
+// Brace expansion is bounded per word, so the words past the bound
+// are unknown, not absent: a body item or body flag in the remainder
+// must not let the retained prefix pass as a complete read-only argv.
+// The same completeness rule covers a quoted space inside a brace
+// group in a rendered child, which the decoded text alone reparses
+// as two words, and a runtime expansion among the expanded words,
+// which stays unknown until the shell settles it. Quoted literal
+// spellings, an explicit read-only method and offline mode keep
+// their read-only verdicts.
+func TestClassifyHTTPActionBraceExpansionCompleteness(t *testing.T) {
+	q16 := strings.Repeat("q==1,", 16)
+	s16 := strings.Repeat("-s,", 16)
+	cases := []struct {
+		name    string
+		command string
+		want    bool
+	}{
+		{"httpie body past brace bound", `http https://api.example.test/x {` + q16 + `body=1}`, true},
+		{"httpie brace bound exactly complete", `http https://api.example.test/x {` + strings.TrimSuffix(q16, ",") + `}`, false},
+		{"curl body past brace bound", `curl {` + s16 + `-d=1} https://api.example.test/x`, true},
+		{"find child httpie body past brace bound", `find . -exec http https://api.example.test/x {` + q16 + `body=1} \;`, true},
+		{"parallel child httpie body past brace bound", `parallel http https://api.example.test/x {` + q16 + `body=1} ::: a`, true},
+		{"httpie offline body past brace bound", `http --offline https://api.example.test/x {` + q16 + `body=1}`, false},
+		{"find child quoted space brace body", `find . -exec curl {a" b",-d=1} https://api.example.test/x \;`, true},
+		{"parallel child quoted space brace body", `parallel curl {a" b",-d=1} https://api.example.test/x ::: a`, true},
+		{"direct quoted space brace body", `curl {a" b",-d=1} https://api.example.test/x`, true},
+		{"find child single quoted space brace body", `find . -exec curl {'a b',-d=1} https://api.example.test/x \;`, true},
+		{"find child escaped space brace body", `find . -exec curl {a\ b,-d=1} https://api.example.test/x \;`, true},
+		{"find child quoted space brace read-only", `find . -exec curl {a" b",-s} https://api.example.test/x \;`, false},
+		{"httpie expanded item in brace group", `ITEM=body=1; http https://api.example.test/x {q==1,$ITEM}`, true},
+		{"find child httpie expanded item in brace group", `find . -exec http https://api.example.test/x {q==1,$ITEM} \;`, true},
+		{"parallel child httpie expanded item in brace group", `parallel http https://api.example.test/x {q==1,$ITEM} ::: a`, true},
+		{"httpie literal item in brace group", `http https://api.example.test/x {q==1,body=1}`, true},
+		{"httpie quoted literal item in brace group", `http https://api.example.test/x {q==1,'$ITEM'}`, false},
+		{"find child httpie quoted literal item in brace group", `find . -exec http https://api.example.test/x {q==1,'$ITEM'} \;`, false},
+		{"httpie explicit get expanded item in brace group", `http GET https://api.example.test/x {q==1,$ITEM}`, false},
+		{"httpie offline expanded item in brace group", `http --offline https://api.example.test/x {q==1,$ITEM}`, false},
+		{"parallel second expansion brace body", `parallel http https://api.example.test/x '{q==1,body=1}' ::: a`, true},
+		{"parallel second expansion expanded item", `parallel http https://api.example.test/x '{q==1,$ITEM}' ::: a`, true},
+		{"parallel quoted brace body stays literal", `parallel -q http https://api.example.test/x '{q==1,body=1}' ::: a`, false},
+		{"brace program body", `{curl,-d=1} https://api.example.test/x`, true},
+		{"brace program echo prints request", `{echo,curl} -d a=1 https://api.example.test/x`, false},
+		{"brace program truncated", `{curl,` + s16 + `-s} https://api.example.test/x`, true},
+		{"brace program echo truncated prints request", `{echo,` + s16 + `-s} curl -d a=1 https://api.example.test/x`, false},
+		{"brace wrapper program post", `{sudo,env} curl -X POST https://api.example.test/x`, true},
+		{"curl truncated operands after end of options", `curl -- https://api.example.test/x {` + s16 + `-d=1}`, false},
+		{"find child httpie offline truncated", `find . -exec http --offline https://api.example.test/x {` + q16 + `body=1} \;`, false},
+		{"parallel child httpie offline truncated", `parallel http --offline https://api.example.test/x {` + q16 + `body=1} ::: a`, false},
+		{"httpie offline built by brace group", `http {--offline,q==1} https://api.example.test/x body=1`, false},
+		{"xh curl mode truncated", `xh --curl https://api.example.test/x {` + q16 + `body=1}`, false},
+		{"curl brace product past bound", `curl {-s,-v}{a,b,c,d,e,f,g,h,i} https://api.example.test/x`, true},
+		{"httpie glob query item in brace group", `http https://api.example.test/x {q==*,x==1}`, false},
+		{"httpie expanded header item in brace group", `http https://api.example.test/x {Authorization:Bearer$TOKEN,q==1}`, false},
+		{"httpie raw built by brace group", `http {--raw,q==1} https://api.example.test/x`, true},
+		{"parallel truncated options", `parallel {-k,` + s16 + `-s} curl -s https://api.example.test/x ::: a`, true},
+		{"find truncated predicate area", `find . {-name,` + strings.Repeat("x,", 16) + `y} -exec curl -s https://api.example.test/x \;`, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			input, _ := json.Marshal(map[string]string{"command": tc.command})
+			hosts, mutating := ClassifyHTTPAction("Bash", input, tc.command, "")
+			if mutating != tc.want {
+				t.Fatalf("mutating = %v, want %v for %q", mutating, tc.want, tc.command)
+			}
+			if tc.want && !slices.Contains(hosts, "api.example.test") {
+				t.Fatalf("hosts = %v, want api.example.test for %q", hosts, tc.command)
+			}
+			ctx := WithStatefulActor(WithStatefulGuard(context.Background(), NewStatefulTargetGuard()), "task-1", 7)
+			err := CheckStatefulTool(ctx, "Bash", input, tc.command, "")
+			if tc.want && (err == nil || !strings.Contains(err.Error(), "pre-mutation baseline required")) {
+				t.Fatalf("CheckStatefulTool err = %v, want a missing baseline for %q", err, tc.command)
+			}
+			if !tc.want && err != nil {
+				t.Fatalf("CheckStatefulTool err = %v, want nil for a read %q", err, tc.command)
 			}
 		})
 	}
