@@ -2410,21 +2410,41 @@ func TestR8GraphQLCommentEscapesAndCredentialAliases(t *testing.T) {
 	}
 	assertNoSecretInBundleArtifacts(t, "R8 escaped comment", bunEscComment, "probe-comment-value")
 
-	// 1b. Harmless GraphQL prose comments (including words like "token" without assignment) stay replayable.
-	for i, harmlessComment := range []string{
-		"# fetch user\n{ user(id: \"\\u0031\") { id } }",
-		"# refresh the token\n{ user { id } }",
+	// 1b. GraphQL # comments are stripped from exported bodies so harmless prose
+	// queries stay replayable AND whitespace-separated secrets in comments
+	// (e.g. `# password review-comment-value`) can never leak into artifacts.
+	for i, tc := range []struct {
+		body      string
+		wantText  string
+		forbidden string
+	}{
+		{
+			body:     "# fetch user\n{ user(id: \"\\u0031\") { id } }",
+			wantText: `{ user(id: "\u0031") { id } }`,
+		},
+		{
+			body:     "# refresh the token\n{ user { id } }",
+			wantText: `{ user { id } }`,
+		},
+		{
+			body:      "# password review-comment-value\n{ user { id } }",
+			wantText:  `{ user { id } }`,
+			forbidden: "review-comment-value",
+		},
 	} {
 		bHarmless := makePoCBinding(t, dir, int64(801+i*20), 1, "proof", "POST", "https://r8.example.test/graphql",
 			"POST /graphql HTTP/1.1\r\nHost: r8.example.test\r\nContent-Type: application/graphql\r\n\r\n",
 			"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n",
-			200, "application/json", []byte(harmlessComment), []byte(`{"data":{"user":{"id":"1"}}}`))
-		bunHarmless, err := BuildPoCBundle(&db.DBFinding{ID: int64(801 + i*20), Name: "R8 harmless comment", Severity: "medium", TrafficBindings: []db.FindingTrafficBinding{bHarmless}}, store, time.Now())
+			200, "application/json", []byte(tc.body), []byte(`{"data":{"user":{"id":"1"}}}`))
+		bunHarmless, err := BuildPoCBundle(&db.DBFinding{ID: int64(801 + i*20), Name: "R8 graphql comment strip", Severity: "medium", TrafficBindings: []db.FindingTrafficBinding{bHarmless}}, store, time.Now())
 		if err != nil {
 			t.Fatal(err)
 		}
-		if bunHarmless.Steps[0].NonReplayable || bunHarmless.Steps[0].BodyText != harmlessComment || bunHarmless.Steps[0].BodyEncoding != "text" {
-			t.Fatalf("harmless GraphQL comment %q should remain replayable; got step=%+v", harmlessComment, bunHarmless.Steps[0])
+		if bunHarmless.Steps[0].NonReplayable || bunHarmless.Steps[0].BodyText != tc.wantText || bunHarmless.Steps[0].BodyEncoding != "text" {
+			t.Fatalf("GraphQL comment %q expected replayable BodyText=%q; got step=%+v", tc.body, tc.wantText, bunHarmless.Steps[0])
+		}
+		if tc.forbidden != "" {
+			assertNoSecretInBundleArtifacts(t, "R8 comment stripped secret", bunHarmless, tc.forbidden)
 		}
 	}
 

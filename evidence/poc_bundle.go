@@ -2609,7 +2609,6 @@ func sanitizeRequestBodyBytes(raw []byte, rawContentType, contentType string, st
 	// falling through to text sanitization.
 	isDeclaredJSON := strings.Contains(contentType, "json")
 	isGenericCT := contentType == "" || contentType == "text/plain" || contentType == "application/octet-stream"
-	graphqlChecked := false
 	if isDeclaredJSON || looksLikeJSONBody(trimmed) {
 		hasDupOrTrailing, hasSensitiveToken, validJSON := inspectJSONStructure(body)
 		if !validJSON {
@@ -2617,10 +2616,11 @@ func sanitizeRequestBodyBytes(raw []byte, rawContentType, contentType string, st
 				return sanitizedBodyResult{withheldReason: "json_parse_failed"}
 			}
 			if contentType == "application/graphql" {
-				if graphqlBodyHasSensitiveOrUnsafeContent(body) {
+				cleaned, unsafe := sanitizeGraphQLBody(body)
+				if unsafe {
 					return sanitizedBodyResult{withheldReason: "json_parse_failed"}
 				}
-				graphqlChecked = true
+				return sanitizedBodyResult{text: cleaned, encoding: "text"}
 			} else if strings.Contains(body, `\`) || strings.Contains(contentType, "javascript") || decodedTextHasSensitiveKeyOrSecret(body) {
 				return sanitizedBodyResult{withheldReason: "json_parse_failed"}
 			}
@@ -2707,10 +2707,11 @@ func sanitizeRequestBodyBytes(raw []byte, rawContentType, contentType string, st
 
 	// Generic text body fallback (GraphQL, plain text, etc.).
 	if contentType == "application/graphql" {
-		if !graphqlChecked && graphqlBodyHasSensitiveOrUnsafeContent(body) {
+		cleaned, unsafe := sanitizeGraphQLBody(body)
+		if unsafe {
 			return sanitizedBodyResult{withheldReason: "unparameterizable_secret"}
 		}
-		return sanitizedBodyResult{text: body, encoding: "text"}
+		return sanitizedBodyResult{text: cleaned, encoding: "text"}
 	}
 	if strings.Contains(contentType, "javascript") {
 		if strings.Contains(body, `\`) {
@@ -3579,24 +3580,28 @@ func isGraphQLIdentPart(b byte) bool {
 	return isGraphQLIdentStart(b) || (b >= '0' && b <= '9')
 }
 
-// graphqlBodyHasSensitiveOrUnsafeContent inspects an application/graphql body at
-// the token level. It fails closed (returns true) on block strings ("""), invalid
-// or non-GraphQL escapes (such as \x), backslashes or non-GraphQL quotes outside
-// double-quoted strings, unterminated strings, any identifier token matching
-// isSensitiveFieldName (regardless of intervening # comments, commas, or
-// whitespace), or any secret in decoded strings, comments, or the document.
-func graphqlBodyHasSensitiveOrUnsafeContent(body string) bool {
+// sanitizeGraphQLBody inspects an application/graphql body at the token level
+// and strips ignored `# ...` comments outside string literals so comment prose
+// can never leak into exported bundles. It fails closed (unsafe=true) on block
+// strings ("""), invalid or non-GraphQL escapes (such as \x), backslashes or
+// non-GraphQL quotes outside double-quoted strings, unterminated strings, any
+// identifier token matching isSensitiveFieldName, backslashes or secret patterns
+// inside comments, or any secret in decoded strings or the document.
+func sanitizeGraphQLBody(body string) (string, bool) {
 	var decodedDoc strings.Builder
 	decodedDoc.Grow(len(body))
+	var out strings.Builder
+	out.Grow(len(body))
+	strippedComment := false
 	lastIdent := ""
 	afterColon := false
 
 	for i := 0; i < len(body); {
 		c := body[i]
 
-		// GraphQL #... line comments outside string literals: fail closed on any
-		// backslash escape (e.g. `# {"pass\u0077ord":"..."}`) or secret/assignment
-		// pattern while allowing harmless prose comments (e.g. `# refresh the token`).
+		// GraphQL #... line comments outside string literals are ignored tokens:
+		// fail closed on backslash escapes or secret patterns, and omit the
+		// comment text from the sanitized body while preserving line breaks.
 		if c == '#' {
 			start := i
 			for i < len(body) && body[i] != '\n' && body[i] != '\r' {
@@ -3604,8 +3609,9 @@ func graphqlBodyHasSensitiveOrUnsafeContent(body string) bool {
 			}
 			comment := body[start:i]
 			if strings.ContainsRune(comment, '\\') || decodedTextHasSensitiveKeyOrSecret(comment) {
-				return true
+				return "", true
 			}
+			strippedComment = true
 			decodedDoc.WriteByte(' ')
 			continue
 		}
@@ -3613,8 +3619,9 @@ func graphqlBodyHasSensitiveOrUnsafeContent(body string) bool {
 		// Double-quoted strings ("...") and block strings (""").
 		if c == '"' {
 			if i+2 < len(body) && body[i+1] == '"' && body[i+2] == '"' {
-				return true
+				return "", true
 			}
+			strStart := i
 			i++ // skip opening '"'
 			var strVal strings.Builder
 			closed := false
@@ -3626,11 +3633,11 @@ func graphqlBodyHasSensitiveOrUnsafeContent(body string) bool {
 					break
 				}
 				if sc == '\r' || sc == '\n' {
-					return true
+					return "", true
 				}
 				if sc == '\\' {
 					if i+1 >= len(body) {
-						return true
+						return "", true
 					}
 					switch body[i+1] {
 					case '"', '\\', '/':
@@ -3654,12 +3661,12 @@ func graphqlBodyHasSensitiveOrUnsafeContent(body string) bool {
 					case 'u':
 						r, next, ok := decodeSingleUnicodeEscape(body, i)
 						if !ok {
-							return true
+							return "", true
 						}
 						strVal.WriteRune(r)
 						i = next
 					default:
-						return true
+						return "", true
 					}
 					continue
 				}
@@ -3667,17 +3674,18 @@ func graphqlBodyHasSensitiveOrUnsafeContent(body string) bool {
 				i++
 			}
 			if !closed {
-				return true
+				return "", true
 			}
 			s := strVal.String()
 			if decodedTextHasSensitiveKeyOrSecret(s) {
-				return true
+				return "", true
 			}
 			decodedDoc.WriteByte('"')
 			if !(afterColon && isPaginationTokenField(lastIdent)) {
 				decodedDoc.WriteString(s)
 			}
 			decodedDoc.WriteByte('"')
+			out.WriteString(body[strStart:i])
 			lastIdent = ""
 			afterColon = false
 			continue
@@ -3685,7 +3693,7 @@ func graphqlBodyHasSensitiveOrUnsafeContent(body string) bool {
 
 		// Disallow backslashes or non-GraphQL quotes outside string literals.
 		if c == '\\' || c == '\'' || c == '`' {
-			return true
+			return "", true
 		}
 
 		// GraphQL identifier tokens.
@@ -3697,9 +3705,10 @@ func graphqlBodyHasSensitiveOrUnsafeContent(body string) bool {
 			}
 			ident := body[start:i]
 			if isSensitiveFieldName(ident) {
-				return true
+				return "", true
 			}
 			decodedDoc.WriteString(ident)
+			out.WriteString(ident)
 			lastIdent = ident
 			afterColon = false
 			continue
@@ -3712,10 +3721,21 @@ func graphqlBodyHasSensitiveOrUnsafeContent(body string) bool {
 			afterColon = false
 		}
 		decodedDoc.WriteByte(c)
+		out.WriteByte(c)
 		i++
 	}
 
-	return decodedTextHasSensitiveKeyOrSecret(decodedDoc.String())
+	if decodedTextHasSensitiveKeyOrSecret(decodedDoc.String()) {
+		return "", true
+	}
+	if !strippedComment {
+		return body, false
+	}
+	cleaned := out.String()
+	if strings.HasPrefix(strings.TrimLeft(body, " \t"), "#") {
+		cleaned = strings.TrimLeft(cleaned, "\r\n")
+	}
+	return cleaned, false
 }
 
 func decodedTextHasSensitiveKeyOrSecret(decoded string) bool {
