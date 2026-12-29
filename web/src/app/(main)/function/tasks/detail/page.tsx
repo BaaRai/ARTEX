@@ -593,11 +593,11 @@ function TaskDetailInner() {
         <div className="md:hidden">
           <TabsList variant="default" className="no-scrollbar w-full justify-start overflow-x-auto">
             {TABS.filter((tabItem) => MOBILE_TABS.includes(tabItem.value)).map((tabItem) => (
-              <TabsTrigger key={tabItem.value} value={tabItem.value}>
+              <TabsTrigger key={tabItem.value} value={tabItem.value} className="px-1 text-xs">
                 {tabItem.label}
               </TabsTrigger>
             ))}
-            <Button size="sm" variant="ghost" className="shrink-0 gap-1" onClick={() => setMoreOpen(true)}>
+            <Button size="sm" variant="ghost" className="shrink-0 gap-1 px-2 text-xs" onClick={() => setMoreOpen(true)}>
               {t("More")}
               {interceptPendingCount > 0 && (
                 <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-semibold leading-none text-white">

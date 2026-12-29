@@ -674,15 +674,21 @@ export default function FindingsPage() {
     ]);
   };
 
+  // Light theme uses the -700 tones (>= 4.5:1 on white); -400/-500 stay for dark mode.
   const statCards = [
     { label: t("Total findings"), value: stats.total, icon: BugIcon },
-    { label: t("Pending"), value: stats.pending, tone: "text-amber-500", icon: ClockIcon },
-    { label: t("Submitted"), value: stats.submitted, tone: "text-amber-500", icon: FileUpIcon },
-    { label: t("Accepted"), value: stats.accepted, tone: "text-emerald-500", icon: CircleCheckIcon },
-    { label: t("Critical"), value: stats.critical, tone: "text-rose-600", icon: ShieldAlertIcon },
-    { label: t("High"), value: stats.high, tone: "text-red-500", icon: TriangleAlertIcon },
-    { label: t("Medium"), value: stats.medium, tone: "text-amber-500", icon: TriangleAlertIcon },
-    { label: t("Low"), value: stats.low, tone: "text-slate-500", icon: InfoIcon },
+    { label: t("Pending"), value: stats.pending, tone: "text-amber-700 dark:text-amber-400", icon: ClockIcon },
+    { label: t("Submitted"), value: stats.submitted, tone: "text-amber-700 dark:text-amber-400", icon: FileUpIcon },
+    {
+      label: t("Accepted"),
+      value: stats.accepted,
+      tone: "text-emerald-700 dark:text-emerald-400",
+      icon: CircleCheckIcon,
+    },
+    { label: t("Critical"), value: stats.critical, tone: "text-rose-700 dark:text-rose-400", icon: ShieldAlertIcon },
+    { label: t("High"), value: stats.high, tone: "text-red-700 dark:text-red-400", icon: TriangleAlertIcon },
+    { label: t("Medium"), value: stats.medium, tone: "text-amber-700 dark:text-amber-400", icon: TriangleAlertIcon },
+    { label: t("Low"), value: stats.low, tone: "text-slate-600 dark:text-slate-400", icon: InfoIcon },
   ];
 
   // The "current filter" count in the export dialog: both views share the same filters, only the counting source differs.
