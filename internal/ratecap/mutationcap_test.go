@@ -181,6 +181,7 @@ func TestMutationValidate(t *testing.T) {
 		{Window: -1, Max: 5, Pause: time.Minute},           // negative window
 		{Window: time.Minute, Max: -1, Pause: time.Minute}, // negative max
 		{Window: time.Minute, Max: 5, Pause: -1},           // negative pause
+		{Window: -1, Pause: -1},                            // negative-only, Max 0: not off, must be rejected
 	}
 	for i, c := range bad {
 		if err := c.Validate(); err == nil {

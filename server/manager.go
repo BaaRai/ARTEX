@@ -2576,6 +2576,9 @@ func rollbackTaskDelete(cause error, trafficStage *traffic.HostDeleteStage, file
 
 func (m *Manager) forgetTask(id string, numericID int64) {
 	agent.DropRaceBatches(numericID)
+	if m.traffic != nil {
+		m.traffic.ForgetRun(id) // drop the recording proxy's cached per-run cap enforcer
+	}
 	if m.oob != nil {
 		m.oob.store.ReleaseTask(strconv.FormatInt(numericID, 10))
 	}

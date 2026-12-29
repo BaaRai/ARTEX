@@ -425,7 +425,7 @@ type Traffic struct {
 	// server sets it from the task's stored caps. runEnforcers caches the
 	// per-task enforcer built from it, so the resolver is asked at most once per
 	// task and a run's buckets persist across its requests (run_cap.go).
-	runCaps      atomic.Pointer[func(taskID string) (ratecap.RateCap, ratecap.MutationCap)]
+	runCaps      atomic.Pointer[func(taskID string) (ratecap.RateCap, ratecap.MutationCap, bool)]
 	runEnforcers sync.Map // taskID -> *runEnforcer
 	// hints points an intent to RawHTTP and RaceHTTP (wire_hints.go).
 	hints *hintTracker

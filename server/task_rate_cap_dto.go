@@ -75,11 +75,9 @@ func mutationCapInputFrom(c *ratecap.MutationCap) *taskMutationCapInput {
 	}
 }
 
-// secondsToDuration converts a non-negative seconds value to a Duration; a
-// value of zero or less is no wait/window/pause.
+// secondsToDuration converts a seconds value to a Duration. A negative value is
+// kept negative (not clamped to zero) so Validate rejects it rather than reading
+// it as off.
 func secondsToDuration(s float64) time.Duration {
-	if s <= 0 {
-		return 0
-	}
 	return time.Duration(s * float64(time.Second))
 }

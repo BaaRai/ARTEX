@@ -697,15 +697,17 @@ func scanTask(sc interface{ Scan(...any) error }) (*Task, error) {
 	}
 	if len(rawRateCap) > 0 {
 		var rc ratecap.RateCap
-		if json.Unmarshal(rawRateCap, &rc) == nil {
-			t.RateCap = &rc
+		if err := json.Unmarshal(rawRateCap, &rc); err != nil {
+			return nil, fmt.Errorf("task %d: unreadable rate_cap: %w", t.ID, err)
 		}
+		t.RateCap = &rc
 	}
 	if len(rawMutationCap) > 0 {
 		var mc ratecap.MutationCap
-		if json.Unmarshal(rawMutationCap, &mc) == nil {
-			t.MutationCap = &mc
+		if err := json.Unmarshal(rawMutationCap, &mc); err != nil {
+			return nil, fmt.Errorf("task %d: unreadable mutation_cap: %w", t.ID, err)
 		}
+		t.MutationCap = &mc
 	}
 	if t.TaskMode == "" {
 		t.TaskMode = TaskModeGoal

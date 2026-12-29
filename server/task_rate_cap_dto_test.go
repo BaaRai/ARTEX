@@ -41,8 +41,12 @@ func TestTaskRateCapInputConversion(t *testing.T) {
 		t.Fatalf("mutation cap round-trip = %+v, want %+v", got, wantMut)
 	}
 
-	// A non-positive seconds value is no wait.
-	if secondsToDuration(0) != 0 || secondsToDuration(-5) != 0 {
-		t.Fatal("non-positive seconds should be zero duration")
+	// Zero seconds is no wait; a negative value is kept negative (not clamped to
+	// zero) so Validate rejects it rather than reading it as off.
+	if secondsToDuration(0) != 0 {
+		t.Fatal("zero seconds should be zero duration")
+	}
+	if secondsToDuration(-5) != -5*time.Second {
+		t.Fatalf("a negative seconds value must stay negative, got %s", secondsToDuration(-5))
 	}
 }

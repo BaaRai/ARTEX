@@ -62,8 +62,10 @@ type EgressProxy struct {
 	Rate *ratecap.RunLimiter
 	// Mutation, when set, is the enforced per-run pause for loops of
 	// state-changing requests. The egress proxy applies it to plain HTTP, where
-	// it sees the verb; HTTPS verbs are the recording proxy's part, and SOCKS5 is
-	// closed for a run with a mutation cap. Nil or an off cap changes nothing.
+	// it sees the verb; HTTPS verbs are the recording proxy's part. SOCKS5 carries
+	// no verb, so under a mutation cap it stays open for the connection only: the
+	// dial answers a scan, but no client payload reaches the target. Nil or an off
+	// cap changes nothing.
 	Mutation *ratecap.MutationGuard
 
 	// panelDialMode restricts this EgressProxy instance to authenticated raw
@@ -757,8 +759,40 @@ func (p *EgressProxy) handleSOCKS5Conn(ctx context.Context, c net.Conn) {
 
 	_ = c.SetDeadline(time.Time{})
 	_, _ = c.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+	if p.Mutation != nil && !p.FromRecorder {
+		// A run with a mutation cap keeps SOCKS5 open for the connection only.
+		// The dial above already answered the scanner with the reply code
+		// (open/closed); close the upstream now so no client byte can reach the
+		// target, then wait for the client's first byte (a dropped payload) or
+		// its close. A no-payload scan works; any request over SOCKS5 is cut off.
+		up.Close()
+		n := p.socks5ScanOnly(c, br)
+		decision := "allow_scan_only"
+		if n > 0 {
+			decision = "deny_mutation_payload" // the client tried to send over SOCKS5; dropped
+		}
+		pol.logDecision(host, port, addr.String(), p.proto("socks5"), decision, n)
+		return
+	}
 	n := p.relay(c, br, up)
 	pol.logDecision(host, port, addr.String(), p.proto("socks5"), "allow", n)
+}
+
+// socksScanOnlyWindow bounds how long a SOCKS5 connection is kept open for the
+// connection only (under a mutation cap) before it is closed, so an idle client
+// cannot hold a tunnel slot.
+const socksScanOnlyWindow = 15 * time.Second
+
+// socks5ScanOnly keeps a SOCKS5 connection open for the connection only. The
+// caller has already closed the upstream, so no client byte can reach the
+// target. It returns once the client sends its first byte (a payload attempt,
+// which reaches nothing) or closes, bounded by a read deadline. The return is
+// the number of client bytes seen (0 for a no-payload scan), for the audit log.
+func (p *EgressProxy) socks5ScanOnly(c net.Conn, br io.Reader) int64 {
+	_ = c.SetReadDeadline(time.Now().Add(socksScanOnlyWindow))
+	var buf [1]byte
+	n, _ := br.Read(buf[:])
+	return int64(n)
 }
 
 // relay is relayBidirectional for one tunnel, closed once neither side has sent

@@ -33,11 +33,13 @@ func (c MutationCap) Off() bool { return c.off() }
 // silent off. The zero cap is off and valid; a configured cap needs a positive
 // Max, Window and Pause, and no negative value.
 func (c MutationCap) Validate() error {
-	if c.off() {
-		return nil
-	}
+	// A negative value is never off: check it before the off() early-return, so
+	// a value like {window:-1, pause:-1} is an error rather than a silent off.
 	if c.Window < 0 || c.Pause < 0 || c.Max < 0 {
 		return fmt.Errorf("mutation cap has a negative value (window %s, max %d, pause %s)", c.Window, c.Max, c.Pause)
+	}
+	if c.off() {
+		return nil
 	}
 	if c.Max <= 0 {
 		return fmt.Errorf("mutation cap Window is %s but Max is %d: a window with no count holds nothing", c.Window, c.Max)

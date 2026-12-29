@@ -72,6 +72,28 @@ func TestTaskRateCapInvalidRejected(t *testing.T) {
 	}
 }
 
+// TestTaskRateCapUnreadableIsAnError checks that a stored cap that is valid
+// JSONB but cannot be read into the cap type is an error, not a silent off.
+func TestTaskRateCapUnreadableIsAnError(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+	task, err := d.CreateTaskWithOptions("unreadable cap", "goal", TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteTask(task.ID)
+	// Valid JSONB (an array), but it does not unmarshal into a RateCap struct.
+	if _, err := d.Exec(`UPDATE tasks SET rate_cap='[1,2,3]'::jsonb WHERE id=$1`, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.GetTask(task.ID); err == nil {
+		t.Fatal("an unreadable stored rate_cap must be an error, not a silent off")
+	}
+}
+
 func taskByID(t *testing.T, d *DB, id int64) *Task {
 	t.Helper()
 	task, err := d.GetTask(id)

@@ -24,10 +24,13 @@ type runEnforcer struct {
 }
 
 // SetRunCapResolver installs the function the recording proxy asks for a task's
-// enforced per-run caps. The server sets it from the task's stored caps. Until
-// it is set, and for a task it answers with off caps, the recording proxy
-// enforces nothing new and the request path is unchanged.
-func (t *Traffic) SetRunCapResolver(fn func(taskID string) (ratecap.RateCap, ratecap.MutationCap)) {
+// enforced per-run caps. The server sets it from the task's stored caps. The
+// third return reports whether the resolver knows the task: a task it does not
+// know (yet) is not cached, so the caps are read once the task is known rather
+// than fixed to off for the life of the process. Until the resolver is set, and
+// for a known task with off caps, the recording proxy enforces nothing new and
+// the request path is unchanged.
+func (t *Traffic) SetRunCapResolver(fn func(taskID string) (ratecap.RateCap, ratecap.MutationCap, bool)) {
 	if t == nil {
 		return
 	}
@@ -35,9 +38,11 @@ func (t *Traffic) SetRunCapResolver(fn func(taskID string) (ratecap.RateCap, rat
 }
 
 // runEnforcerFor returns the enforcer for taskID, building it once from the
-// resolver and caching it. A task with off caps, or no resolver, caches a nil
-// enforcer, so the resolver is asked at most once per task. The returned pointer
-// may be nil; its enforce method is nil-safe.
+// resolver and caching it. A known task with off caps caches a nil enforcer, so
+// the resolver is asked at most once for it. A task the resolver does not know
+// is NOT cached: the next request asks again, so a task whose caps are not yet
+// visible is not fixed to off. The returned pointer may be nil; its enforce
+// method is nil-safe. ForgetRun drops a finished task's entry.
 func (t *Traffic) runEnforcerFor(taskID string) *runEnforcer {
 	if t == nil || taskID == "" {
 		return nil
@@ -45,21 +50,35 @@ func (t *Traffic) runEnforcerFor(taskID string) *runEnforcer {
 	if v, ok := t.runEnforcers.Load(taskID); ok {
 		return v.(*runEnforcer)
 	}
+	fnp := t.runCaps.Load()
+	if fnp == nil {
+		return nil // no resolver yet: do not cache, so a later resolver is used
+	}
+	rate, mut, known := (*fnp)(taskID)
+	if !known {
+		return nil // unknown task: do not cache, ask again on the next request
+	}
 	var e *runEnforcer
-	if fnp := t.runCaps.Load(); fnp != nil {
-		rate, mut := (*fnp)(taskID)
-		if !rate.Off() || !mut.Off() {
-			e = &runEnforcer{}
-			if !rate.Off() {
-				e.rate = ratecap.NewRunLimiter(rate, nil)
-			}
-			if !mut.Off() {
-				e.mut = ratecap.NewMutationGuard(mut, nil)
-			}
+	if !rate.Off() || !mut.Off() {
+		e = &runEnforcer{}
+		if !rate.Off() {
+			e.rate = ratecap.NewRunLimiter(rate, nil)
+		}
+		if !mut.Off() {
+			e.mut = ratecap.NewMutationGuard(mut, nil)
 		}
 	}
 	v, _ := t.runEnforcers.LoadOrStore(taskID, e)
 	return v.(*runEnforcer)
+}
+
+// ForgetRun drops a task's cached enforcer when the task is finished or deleted,
+// so the map does not keep an entry per task for the life of the process.
+func (t *Traffic) ForgetRun(taskID string) {
+	if t == nil || taskID == "" {
+		return
+	}
+	t.runEnforcers.Delete(taskID)
 }
 
 // enforce applies the run's caps to one request the recording proxy is about to

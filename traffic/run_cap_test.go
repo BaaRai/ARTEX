@@ -25,11 +25,17 @@ func mustURL(t *testing.T, raw string) *url.URL {
 
 func TestRunEnforcerFromResolverAndCache(t *testing.T) {
 	tr := &Traffic{}
-	tr.SetRunCapResolver(func(taskID string) (ratecap.RateCap, ratecap.MutationCap) {
-		if taskID == "t1" {
-			return ratecap.RateCap{HostRPS: 1, HostBurst: 1}, ratecap.MutationCap{}
+	calls := map[string]int{}
+	tr.SetRunCapResolver(func(taskID string) (ratecap.RateCap, ratecap.MutationCap, bool) {
+		calls[taskID]++
+		switch taskID {
+		case "t1":
+			return ratecap.RateCap{HostRPS: 1, HostBurst: 1}, ratecap.MutationCap{}, true
+		case "t2":
+			return ratecap.RateCap{}, ratecap.MutationCap{}, true // known, off
+		default:
+			return ratecap.RateCap{}, ratecap.MutationCap{}, false // not known to the resolver
 		}
-		return ratecap.RateCap{}, ratecap.MutationCap{}
 	})
 	e1 := tr.runEnforcerFor("t1")
 	if e1 == nil || e1.rate == nil {
@@ -38,8 +44,27 @@ func TestRunEnforcerFromResolverAndCache(t *testing.T) {
 	if tr.runEnforcerFor("t1") != e1 {
 		t.Fatal("the enforcer should be cached per task")
 	}
+	if calls["t1"] != 1 {
+		t.Fatalf("a known task is resolved once, got %d", calls["t1"])
+	}
 	if e := tr.runEnforcerFor("t2"); e != nil {
 		t.Fatalf("t2 has off caps, want a nil enforcer, got %v", e)
+	}
+	// A task the resolver does not know is not cached: it is asked again each
+	// time, so its caps are read once the task becomes known.
+	if tr.runEnforcerFor("t3") != nil || tr.runEnforcerFor("t3") != nil {
+		t.Fatal("an unknown task should get no enforcer")
+	}
+	if calls["t3"] != 2 {
+		t.Fatalf("an unknown task should be re-resolved, not cached; got %d calls", calls["t3"])
+	}
+	// ForgetRun drops a finished task's cached entry, so it is resolved afresh.
+	tr.ForgetRun("t1")
+	if tr.runEnforcerFor("t1") == nil {
+		t.Fatal("t1 should resolve again after ForgetRun")
+	}
+	if calls["t1"] != 2 {
+		t.Fatalf("after ForgetRun t1 should be resolved again, got %d", calls["t1"])
 	}
 	// An empty task id and a Traffic with no resolver enforce nothing.
 	if tr.runEnforcerFor("") != nil {

@@ -2639,11 +2639,19 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, "invalid rate_cap: "+err.Error())
 			return
 		}
+		if rateCap.Off() { // a rate_cap object was sent but every value is zero
+			writeErr(w, http.StatusBadRequest, "rate_cap is set but empty: every value is zero; omit it to leave the cap off")
+			return
+		}
 	}
 	mutationCap := req.MutationCap.toCap()
 	if mutationCap != nil {
 		if err := mutationCap.Validate(); err != nil {
 			writeErr(w, http.StatusBadRequest, "invalid mutation_cap: "+err.Error())
+			return
+		}
+		if mutationCap.Off() { // a mutation_cap object was sent but every value is zero
+			writeErr(w, http.StatusBadRequest, "mutation_cap is set but empty: every value is zero; omit it to leave the cap off")
 			return
 		}
 	}

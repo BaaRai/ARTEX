@@ -116,8 +116,9 @@ func main() {
 	// The egress proxy enforces it on plain HTTP, where it sees the verb. HTTPS
 	// request verbs are visible only to the recording proxy, so a mutation cap
 	// needs traffic capture on; without it the proxy stops rather than run with a
-	// cap that cannot see HTTPS. SOCKS5 carries no verb, so it is closed for a run
-	// with a mutation cap (see socksAddr below).
+	// cap that cannot see HTTPS. SOCKS5 carries no verb, so it stays open for the
+	// connection only under a mutation cap: the dial answers a scan, but no client
+	// payload reaches the target (see handleSOCKS5Conn and socksAddr below).
 	mutationCap, err := sandbox.MutationCapFromEnv()
 	if err != nil {
 		log.Fatalf("[egress-proxy] invalid mutation cap: %v", err)
@@ -181,12 +182,15 @@ func main() {
 	httpAddr := fmt.Sprintf(":%d", httpPort)
 	socksAddr := fmt.Sprintf(":%d", socksPort)
 	if mutationOn {
-		// SOCKS5 carries no request verb, so the mutation cap cannot see its
-		// traffic. Close it for this run rather than run with a cap blind to a
-		// whole path. The run reaches targets over HTTP and HTTPS, where the cap
-		// and the recording proxy see the verb.
-		socksAddr = ""
-		log.Printf("[egress-proxy] task=%s mutation cap on: SOCKS5 is closed for this run (no request verb on SOCKS5)", taskID)
+		// SOCKS5 carries no request verb, so the mutation cap cannot pace it by
+		// verb. SOCKS5 stays open for the connection only: the proxy dials the
+		// target and answers with the reply code (so a connect scan still reads
+		// open or closed), then forwards no client byte to the target and closes
+		// as soon as the client sends one. A no-payload scan (the nmap wrapper)
+		// works; any tool that sends a request over SOCKS5 is cut off, and the
+		// target sees nothing. This is enforced in handleSOCKS5Conn when
+		// proxy.Mutation is set. ADB endpoints keep their own filter.
+		log.Printf("[egress-proxy] task=%s mutation cap on: SOCKS5 stays open for the connection only (no client payload reaches the target)", taskID)
 	}
 	log.Printf("[egress-proxy] task=%s http=%s socks5=%s domains=%d cidrs=%d never=%d deny=%d adb=%d adb_serial=%t upstream_proxy=%t", taskID, httpAddr, socksAddr, len(domains), len(cidrs), len(policy.Never), len(deny), len(policy.ADBEndpoints), policy.ADBSerial != "", upstreamProxy != "")
 	if err := proxy.ListenAndServe(ctx, httpAddr, socksAddr); err != nil {
