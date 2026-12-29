@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Autumn-27/artex/gitpolicy"
 )
 
 func newTestKubeBackend(t *testing.T, f *fakeKubeAPI, srv *httptest.Server, mods ...func(*KubeConfig)) *KubernetesBackend {
@@ -346,6 +348,30 @@ func TestKubeNAT64FormsOfDeniedRangesAreNeverReachable(t *testing.T) {
 	}
 }
 
+func TestWorkerBaseEnvGitOverridesMatchAdmissionOrder(t *testing.T) {
+	env := workerBaseEnv("127.0.0.1")
+	var names []string
+	for _, kv := range env {
+		names = append(names, kv[0])
+	}
+	idx := slices.Index(names, "GIT_EXEC_PATH")
+	if idx < 1 || names[idx-1] != "PYTHONNOUSERSITE" {
+		t.Fatalf("GIT_EXEC_PATH is not after PYTHONNOUSERSITE: %v", names)
+	}
+	if names[idx+1] != "HTTP_PROXY" {
+		t.Fatalf("HTTP_PROXY is not after GIT_EXEC_PATH: %v", names)
+	}
+	got := names[slices.Index(names, "GIT_CONFIG_NOSYSTEM"):]
+	var want []string
+	for _, kv := range gitpolicy.Env() {
+		k, _, _ := strings.Cut(kv, "=")
+		want = append(want, k)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("git env order = %v, want %v", got, want)
+	}
+}
+
 func TestKubeWorkerPythonBytecodeEnvAndPycacheMounts(t *testing.T) {
 	f, srv := newFakeKubeAPI(t)
 	b := newTestKubeBackend(t, f, srv)
@@ -356,6 +382,11 @@ func TestKubeWorkerPythonBytecodeEnvAndPycacheMounts(t *testing.T) {
 		"PYTHONPYCACHEPREFIX":     "/usr/local/lib/artex-pycache",
 		"PYTHONDONTWRITEBYTECODE": "1",
 		"PYTHONNOUSERSITE":        "1",
+		"GIT_EXEC_PATH":           gitpolicy.ExecPath,
+	}
+	for _, kv := range gitpolicy.Env() {
+		k, v, _ := strings.Cut(kv, "=")
+		want[k] = v
 	}
 	pod := f.obj("pods", b.getTask("t1").workerPod)
 	ctr := dig(pod, "spec", "containers", 0)

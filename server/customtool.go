@@ -31,6 +31,7 @@ import (
 	"github.com/Autumn-27/artex/config"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
+	"github.com/Autumn-27/artex/gitpolicy"
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/notify"
@@ -980,6 +981,36 @@ func ensureSchema(raw json.RawMessage) map[string]any {
 
 // ---------- command: render the command → reuse the Bash low-level run ----------
 
+// hostToolWorkspace returns only a task-owned run or session directory, never
+// the manager's project directory used for custom tool previews.
+func (s *Server) hostToolWorkspace(tc *actool.ToolContext) string {
+	if tc == nil || tc.WorkingDir == "" || s.m == nil {
+		return ""
+	}
+	root, err := filepath.Abs(s.m.dir)
+	if err != nil {
+		return ""
+	}
+	dir, err := filepath.Abs(tc.WorkingDir)
+	if err != nil {
+		return ""
+	}
+	rel, err := filepath.Rel(root, dir)
+	if err != nil || !filepath.IsLocal(rel) {
+		return ""
+	}
+	parts := strings.Split(rel, string(filepath.Separator))
+	if len(parts) == 3 && parts[0] == "tasks" && agent.IsRunDirName(parts[2]) {
+		if id, err := strconv.ParseInt(parts[1], 10, 64); err == nil && id > 0 {
+			return dir
+		}
+	}
+	if len(parts) == 2 && parts[0] == "sessions" {
+		return dir
+	}
+	return ""
+}
+
 func (s *Server) runCommandTool(ctx context.Context, key string, execRaw json.RawMessage, params map[string]any, tc *actool.ToolContext) (actool.Result, error) {
 	var spec commandExec
 	_ = json.Unmarshal(execRaw, &spec)
@@ -1027,6 +1058,13 @@ func (s *Server) runCommandTool(ctx context.Context, key string, execRaw json.Ra
 			}
 		}
 	} else {
+		restore, perr := agent.PrepareHostGitWithin(tc, s.hostToolWorkspace(tc), cmd)
+		if perr != nil {
+			return actool.Errorf("Error: git config in the working directory could not be neutralized: " + perr.Error()), nil
+		}
+		if restore != nil {
+			defer restore()
+		}
 		res, err = actool.NewBash().Call(ctx, bashIn, tc)
 	}
 	if err == nil && !res.IsError {
@@ -1093,6 +1131,10 @@ func (s *Server) runScriptTool(ctx context.Context, key string, execRaw json.Raw
 			}
 		}
 	} else {
+		if _, _, nerr := gitpolicy.NeutralizePythonWithin(s.hostToolWorkspace(tc), workDir, spec.Code, sessionEnv); nerr != nil {
+			return actool.Errorf("Error: git config in the working directory could not be neutralized: " + nerr.Error()), nil
+		}
+		sessionEnv = append(append([]string{}, sessionEnv...), gitpolicy.EnvHost()...)
 		body, err = execPython(ctx, interp, key, spec.Code, params, workDir, sessionEnv, timeoutOr(spec.TimeoutMs, 120000), s.execPriv)
 	}
 	if err != nil {

@@ -27,6 +27,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Autumn-27/artex/gitpolicy"
 	"github.com/Autumn-27/artex/landlock"
 )
 
@@ -173,6 +174,12 @@ type taskContainers struct {
 	workerCapture    bool
 	workerExtraHosts string
 	workerRecovered  bool
+
+	// workerGitEnv is the gitpolicy.Env fingerprint the worker container was
+	// created with, from its label (empty for a worker created before the label
+	// existed). A runner whose environment differs replaces the worker.
+	workerGitEnv string
+
 	// cleanupMu serializes creation, recovery on exec, and cleanup for this task.
 	// Commands may execute concurrently, but lifecycle changes share this lock.
 	cleanupMu sync.Mutex
@@ -615,6 +622,7 @@ func (b *DockerBackend) Recover(ctx context.Context) (int, error) {
 			tc.workerCapture = c.Labels[labelCaptureCA] == "1"
 			tc.workerRecovered = true
 			tc.workerLandlock = c.Labels[LabelLandlock]
+			tc.workerGitEnv = c.Labels[LabelGitEnv]
 			tc.workerModeKnown = true
 			rawProfile := c.Labels[LabelWorkerMemoryProfile]
 			if rawProfile == "" {
@@ -1984,13 +1992,11 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 		tc.workerExtraHosts = ""
 		tc.workerRecovered = false
 	}
-	// The policy mode is part of the worker's contract. A worker created under
-	// another mode - including one created before this runner recorded the mode,
-	// or the earlier of two runner restarts - may hold background processes and
-	// interactive tmux sessions the current mode would not allow, and its image
-	// may even predate the policy flag. Replace it; /workspace survives.
-	if tc.workerID != "" && tc.workerModeKnown && tc.workerLandlock != b.LandlockMode() {
-		log.Printf("[runner] task %s: replacing worker %s created with landlock=%q for configured %q", taskID, tc.workerID, tc.workerLandlock, b.LandlockMode())
+	// An adopted worker can predate either policy label. Replace it before
+	// reuse so existing processes cannot outlive a policy change.
+	gitEnv := gitpolicy.EnvFingerprint()
+	if tc.workerID != "" && tc.workerModeKnown && (tc.workerLandlock != b.LandlockMode() || tc.workerGitEnv != gitEnv) {
+		log.Printf("[runner] task %s: replacing worker %s created with landlock=%q git_env=%q for configured landlock=%q git_env=%q", taskID, tc.workerID, tc.workerLandlock, tc.workerGitEnv, b.LandlockMode(), gitEnv)
 		if err := b.removeContainer(ctx, tc.workerID); err != nil {
 			return nil, err
 		}
@@ -1999,6 +2005,7 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 		tc.workerExtraHosts = ""
 		tc.workerRecovered = false
 		tc.workerLandlock = ""
+		tc.workerGitEnv = ""
 	}
 
 	if tc.scopeHash == sh && tc.proxyExtraHosts == extraHostsHash {
@@ -2199,6 +2206,7 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 			"PYTHONPYCACHEPREFIX=" + WorkerPycachePrefix,
 			"PYTHONDONTWRITEBYTECODE=1",
 			"PYTHONNOUSERSITE=1",
+			"GIT_EXEC_PATH=" + gitpolicy.ExecPath,
 			"HTTP_PROXY=" + proxyURL,
 			"HTTPS_PROXY=" + proxyURL,
 			"ALL_PROXY=" + socksURL,
@@ -2216,7 +2224,7 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 			"Cmd":        []string{"/usr/local/bin/artex-exec-wrap", "--init"},
 			"User":       fmt.Sprintf("%d:%d", WorkerUID, WorkerGID),
 			"WorkingDir": "/workspace",
-			"Env":        workerEnvList,
+			"Env":        append(workerEnvList, gitpolicy.Env()...),
 			"Labels": map[string]string{
 				LabelTask:                taskID,
 				LabelComponent:           ComponentWorker,
@@ -2248,6 +2256,7 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 				"NetworkMode": netName,
 			},
 		}
+		workerSpec["Labels"].(map[string]string)[LabelGitEnv] = gitEnv
 		b.applyTaskExtraHosts(workerSpec["HostConfig"].(map[string]any))
 		if skills := b.workerSkillsBind(ctx); skills != "" {
 			hc := workerSpec["HostConfig"].(map[string]any)
@@ -2286,6 +2295,7 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 		tc.workerID = wid
 		tc.generation = workerGeneration("docker", wid)
 		b.mu.Unlock()
+		tc.workerGitEnv = gitEnv
 		tc.workerCapture = withCapture
 		tc.workerExtraHosts = extraHostsHash
 		tc.workerRecovered = false
@@ -3070,6 +3080,7 @@ func (b *DockerBackend) clearWorkerID(tc *taskContainers, workerID string) {
 		cur.workerMemoryProfile = ""
 		cur.workerExtraHosts = ""
 		cur.workerRecovered = false
+		cur.workerGitEnv = ""
 	}
 	b.mu.Unlock()
 }

@@ -127,6 +127,11 @@ const (
 	ComponentProxy  = "egress-proxy"
 	ManagedByRunner = "artex-runner"
 
+	// LabelGitEnv records the Git override environment a worker was created
+	// with, so a runner whose gitpolicy.Env() changed replaces the worker
+	// instead of reusing one without the current protections.
+	LabelGitEnv = "artex.git_env"
+
 	WorkerUID = 10001
 	WorkerGID = 10001
 

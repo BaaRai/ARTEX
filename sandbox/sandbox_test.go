@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/artex/gitpolicy"
 	"gopkg.in/yaml.v3"
 )
 
@@ -779,11 +780,12 @@ func TestDockerBackendWorkerPythonBytecodeEnv(t *testing.T) {
 	env := workerEnv
 	tmpfs := workerTmpfs
 	mu.Unlock()
-	for _, want := range []string{
+	for _, want := range append([]string{
 		"PYTHONPYCACHEPREFIX=/usr/local/lib/artex-pycache",
 		"PYTHONDONTWRITEBYTECODE=1",
 		"PYTHONNOUSERSITE=1",
-	} {
+		"GIT_EXEC_PATH=" + gitpolicy.ExecPath,
+	}, gitpolicy.Env()...) {
 		found := false
 		for _, kv := range env {
 			if kv == want {
