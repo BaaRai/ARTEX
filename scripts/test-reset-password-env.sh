@@ -97,4 +97,17 @@ else
 fi
 chmod 600 "$TMP/.env"
 
+for key in POSTGRES_USER POSTGRES_DB; do
+  flag='-U'; [[ $key == POSTGRES_DB ]] && flag='-d'
+  for line in "$key: real" "export $key : real"; do
+    printf '%s\n' "$line" > "$TMP/.env"
+    review "colon record: $line" 1 "$flag real "
+  done
+  printf '%s:real\n' "$key" > "$TMP/.env"
+  review "colon without space is refused: $key" 0 "cannot read $key"
+done
+check "colon record: password" 'POSTGRES_PASSWORD: secret123' 'secret123'
+printf 'POSTGRES_PASSWORD:secret123\n' > "$TMP/.env"
+review "colon without space is refused: password" 0 'cannot read POSTGRES_PASSWORD'
+
 exit "$failed"
