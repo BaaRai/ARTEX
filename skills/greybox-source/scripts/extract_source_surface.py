@@ -215,47 +215,124 @@ def mask_python_non_code(source: str) -> str:
     return "".join(masked)
 
 
-def parse_python_route_decorator(decorator: str) -> tuple[str, list[str]] | None:
-    """Parse a literal Python route decorator into its path and methods."""
+def parse_python_route_decorator(
+    decorator: str,
+    python_constants: dict[str, str] | None = None,
+) -> tuple[str | None, list[str]]:
+    """
+    Parse a Python route decorator and return its path and HTTP methods.
+
+    Supports:
+      @app.get("/users")
+      @app.route("/users")
+      @app.route(path="/users", methods=["GET", "POST"])
+      @app.route("/users", methods=[POST])
+      @app.route("/users", methods=("/GET",))
+      @app.route("/api" + "/users")
+
+    Unresolved explicit methods return ["ANY"] rather than incorrectly
+    defaulting to GET or reporting an incomplete method list.
+    """
+    python_constants = python_constants or {}
+
     try:
-        tree = ast.parse(decorator.lstrip("@").strip(), mode="eval")
+        decorator_source = decorator.strip()
+
+        if decorator_source.startswith("@"):
+            decorator_source = decorator_source[1:].strip()
+
+        tree = ast.parse(decorator_source)
+
     except (SyntaxError, ValueError):
+        return None, ["ANY"]
+
+    call = None
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            call = node
+            break
+
+    if call is None:
+        return None, ["ANY"]
+
+    def resolve_string(node: ast.AST) -> str | None:
+        """Resolve a literal string or a supported module-level constant."""
+        value = get_literal_python_string(node)
+
+        if value is not None:
+            return value
+
+        if isinstance(node, ast.Name):
+            constant_value = python_constants.get(node.id)
+            if isinstance(constant_value, str):
+                return constant_value
+
         return None
 
-    call = tree.body
-    if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Attribute):
-        return None
-    if call.func.attr not in {"route", "api_route"}:
-        return None
+    # Resolve the route path.
+    path = None
 
-    path = get_literal_python_string(call.args[0]) if call.args else None
+    if call.args:
+        path = resolve_string(call.args[0])
 
-    for keyword in call.keywords:
-        if keyword.arg == "path":
-            path = get_literal_python_string(keyword.value)
+    if path is None:
+        for keyword in call.keywords:
+            if keyword.arg == "path":
+                path = resolve_string(keyword.value)
+                break
 
-    if not path:
-        return None
+    if path is None:
+        return None, ["ANY"]
 
-    methods = ["GET"]
-    for keyword in call.keywords:
-        if keyword.arg != "methods":
+    # No explicit methods argument means the decorator's default is GET.
+    methods_keyword = next(
+        (
+            keyword
+            for keyword in call.keywords
+            if keyword.arg == "methods"
+        ),
+        None,
+    )
+
+    if methods_keyword is None:
+        return path, ["GET"]
+
+    # An explicit methods argument must be a supported collection.
+    methods_node = methods_keyword.value
+
+    if not isinstance(methods_node, (ast.List, ast.Tuple, ast.Set)):
+        return path, ["ANY"]
+
+    if not methods_node.elts:
+        return path, ["ANY"]
+
+    parsed_methods = []
+    unresolved_method = False
+
+    for item in methods_node.elts:
+        method_value = resolve_string(item)
+
+        if method_value is None:
+            unresolved_method = True
             continue
 
-        value = keyword.value
-        if isinstance(value, (ast.List, ast.Tuple, ast.Set)):
-            parsed = [
-                normalize_method(item.value)
-                for item in value.elts
-                if isinstance(item, ast.Constant) and isinstance(item.value, str)
-            ]
-            methods = parsed if parsed else ["ANY"]
-        else:
-            # The expression may be a constant, enum, or imported variable.
-            # Do not guess GET when an explicit methods value is unresolved.
-            methods = ["ANY"]
+        normalized = normalize_method(method_value)
 
-    return path, methods
+        if not normalized:
+            unresolved_method = True
+            continue
+
+        parsed_methods.append(normalized)
+
+    # Never present a partially resolved method collection as complete.
+    if unresolved_method or not parsed_methods:
+        return path, ["ANY"]
+
+    # Remove duplicates while preserving order.
+    parsed_methods = list(dict.fromkeys(parsed_methods))
+
+    return path, parsed_methods
 
 
 RE_JS_ROUTE = re.compile(
