@@ -424,6 +424,7 @@ jobs:
       - run: bash scripts/test-backup-env.sh
       - run: bash scripts/test-rotate-secrets.sh
       - run: bash scripts/test-reset-password.sh
+      - run: bash scripts/test-reset-password-env.sh
       - run: bash scripts/test-extract-changelog-section.sh
       # start.sh is the Docker ENTRYPOINT and runs under dash there, as /bin/sh does here.
       - run: bash scripts/test-start-sh.sh
