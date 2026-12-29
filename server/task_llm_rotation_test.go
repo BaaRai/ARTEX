@@ -16,6 +16,7 @@ import (
 )
 
 func TestLLMProfilePinRoundTrip(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	if _, ok := llmProfilePinFrom(ctx); ok {
 		t.Fatal("empty context must carry no pin")
@@ -158,6 +159,7 @@ func TestRotationConcurrentProvidersAndPrecedence(t *testing.T) {
 }
 
 func TestRotationConcurrentDispatchAndUpdates(t *testing.T) {
+	t.Parallel()
 	task := &Task{LLMProfileIDs: []int64{1, 2}, LLMRotate: true}
 	const workers = 100
 	counts := make(chan int64, workers)
@@ -195,6 +197,7 @@ func TestRotationConcurrentDispatchAndUpdates(t *testing.T) {
 }
 
 func TestNextRotatedProfileRoundRobin(t *testing.T) {
+	t.Parallel()
 	tk := &Task{LLMProfileIDs: []int64{3, 1, 2}, LLMRotate: true}
 	want := []int64{3, 1, 2, 3, 1}
 	for i, w := range want {
@@ -251,6 +254,7 @@ func (p *pinCaptureProvider) Complete(ctx context.Context, _ llm.CompletionReque
 // planner does) must not drop the per-intent LLM profile pin on subsequent
 // worker intents, and a paused/deleting rollback must not advance rotation.
 func TestIntentWorkContextRotatesWithCachedExecCtx(t *testing.T) {
+	t.Parallel()
 	const (
 		taskID   = "77"
 		profileA = int64(101)

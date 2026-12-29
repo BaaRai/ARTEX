@@ -66,6 +66,7 @@ func dockerfileRunBody(inst string) (string, bool) {
 // --require-hashes, every requirement entry in that lockfile is exact-pinned
 // with SHA-256 digests, and no unhashed pip install exists in Dockerfile.
 func TestDockerfileSystemPythonInstallUsesHashedLock(t *testing.T) {
+	t.Parallel()
 	dfRaw, err := os.ReadFile(filepath.Join("..", "Dockerfile"))
 	if err != nil {
 		t.Fatalf("read Dockerfile: %v", err)
@@ -168,6 +169,7 @@ func TestDockerfileSystemPythonInstallUsesHashedLock(t *testing.T) {
 // with npm ci --ignore-scripts, that every locked package carries resolved and
 // SRI integrity metadata, and that locked versions match Dockerfile ARG pins.
 func TestDockerfilePlaywrightUsesLockedNpmCi(t *testing.T) {
+	t.Parallel()
 	pins := dockerfilePlaywrightPins(t)
 	wantPkgs := map[string]string{
 		"@playwright/mcp": pins["PLAYWRIGHT_MCP_VERSION"],

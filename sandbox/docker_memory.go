@@ -109,7 +109,7 @@ type memoryFields map[string]memoryFields
 
 var memoryResponseFields = memoryFields{
 	"Id": nil, "Labels": nil,
-	"Config": {"Labels": nil}, "HostConfig": {"Memory": nil}, "State": {"Running": nil},
+	"Config": {"Labels": nil}, "HostConfig": {"Memory": nil, "MemorySwap": nil}, "State": {"Running": nil},
 }
 
 func rejectDuplicateJSONKeys(data []byte) error {

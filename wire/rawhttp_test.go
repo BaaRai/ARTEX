@@ -15,6 +15,7 @@ import (
 )
 
 func TestBuildRequestPreservesRawHeaders(t *testing.T) {
+	t.Parallel()
 	req := RawHTTPRequest{
 		Method: "POST",
 		URL:    "http://app.example.test:8080/a/b?x=1",
@@ -46,6 +47,7 @@ func TestBuildRequestPreservesRawHeaders(t *testing.T) {
 }
 
 func TestDoRawHTTPPreservesWireBytesAndResponseHeaders(t *testing.T) {
+	t.Parallel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -132,6 +134,7 @@ func rawRaceServer(t *testing.T, n int) (string, <-chan []byte, func()) {
 }
 
 func TestRaceHTTPLastByteMixedPOSTAndGET(t *testing.T) {
+	t.Parallel()
 	addr, got, cleanup := rawRaceServer(t, 2)
 	defer cleanup()
 	base := "http://" + addr
@@ -173,6 +176,7 @@ func TestRaceHTTPLastByteMixedPOSTAndGET(t *testing.T) {
 }
 
 func TestRaceHTTPH2SinglePacket(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	seen := map[string]int{}
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -227,6 +231,7 @@ func TestRaceHTTPH2SinglePacket(t *testing.T) {
 }
 
 func TestRaceH2RejectsHeterogeneousAuthority(t *testing.T) {
+	t.Parallel()
 	req := RaceHTTPRequest{
 		Mode: ModeH2SinglePacket,
 		Requests: []RawHTTPRequest{
@@ -241,6 +246,7 @@ func TestRaceH2RejectsHeterogeneousAuthority(t *testing.T) {
 }
 
 func TestRaceLastByteRejectsInvalidShape(t *testing.T) {
+	t.Parallel()
 	dialed := false
 	dial := func(context.Context, string, string) (net.Conn, error) {
 		dialed = true
@@ -303,6 +309,7 @@ func TestRaceLastByteCancellationClosesStalledConnections(t *testing.T) {
 }
 
 func TestChunkedProgressAtResumesIncompleteTrailer(t *testing.T) {
+	t.Parallel()
 	firstChunk := "4\r\ntest\r\n"
 	partial := []byte(firstChunk + "0\r\nX-Trailer: v")
 	complete, next := chunkedProgressAt(partial, 0)

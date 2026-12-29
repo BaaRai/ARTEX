@@ -26,11 +26,12 @@ var mcpNameRE = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 // MCPProfile is read only from the runner administrator's file. It is never
 // accepted from the panel, a task, or a tool invocation.
 type MCPProfile struct {
-	Image     string            `json:"image"`
-	Command   string            `json:"command"`
-	Args      []string          `json:"args,omitempty"`
-	Env       map[string]string `json:"env,omitempty"`
-	MemoryMiB int64             `json:"memory_mib"`
+	Image          string            `json:"image"`
+	Command        string            `json:"command"`
+	Args           []string          `json:"args,omitempty"`
+	Env            map[string]string `json:"env,omitempty"`
+	MemoryMiB      int64             `json:"memory_mib"`
+	HeavyMemoryMiB int64             `json:"heavy_memory_mib,omitempty"`
 }
 
 func LoadMCPProfiles(path string) (map[string]MCPProfile, error) {
@@ -57,6 +58,9 @@ func LoadMCPProfiles(path string) (map[string]MCPProfile, error) {
 	for name, p := range profiles {
 		if !mcpNameRE.MatchString(name) || p.Image == "" || !filepath.IsAbs(p.Command) || p.MemoryMiB < 128 || p.MemoryMiB > 32768 {
 			return nil, fmt.Errorf("invalid MCP profile: require name, image, absolute command and memory_mib (128..32768)")
+		}
+		if n := p.HeavyMemoryMiB; n != 0 && (n <= p.MemoryMiB || n > 32768) {
+			return nil, fmt.Errorf("MCP profile %s: heavy_memory_mib must exceed memory_mib and be at most 32768", name)
 		}
 		for _, value := range append([]string{p.Image, p.Command}, p.Args...) {
 			if strings.ContainsFunc(value, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }) {

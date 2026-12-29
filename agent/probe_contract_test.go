@@ -150,6 +150,7 @@ func contractLabels(rows []*contractRow) string {
 }
 
 func TestProbeBodyContract(t *testing.T) {
+	t.Parallel()
 	const body = `{"email":"bob@example.test","age":30,"note":null}`
 	for _, c := range []struct {
 		name, path, body   string
@@ -213,6 +214,7 @@ func TestProbeBodyContract(t *testing.T) {
 // What an answer says is shown without the values that were sent, and a server
 // error and an accepted type stand out.
 func TestProbeBodyContractAnswers(t *testing.T) {
+	t.Parallel()
 	s := contractShop(t)
 	var out contractOutput
 	s.call(NewToolSet(nil, "worker").probeBodyContractTool(), s.ctx,
@@ -244,6 +246,7 @@ func TestProbeBodyContractAnswers(t *testing.T) {
 }
 
 func TestProbeBodyContractNested(t *testing.T) {
+	t.Parallel()
 	s := contractShop(t)
 	var out contractOutput
 	s.call(NewToolSet(nil, "worker").probeBodyContractTool(), s.ctx,
@@ -260,6 +263,7 @@ func TestProbeBodyContractNested(t *testing.T) {
 
 // Everything that is refused is refused before a request is sent.
 func TestProbeBodyContractRefuses(t *testing.T) {
+	t.Parallel()
 	s := contractShop(t)
 	tool := NewToolSet(nil, "worker").probeBodyContractTool()
 	many := make([]string, contractMaxCandidates+1)
@@ -300,6 +304,7 @@ func TestProbeBodyContractRefuses(t *testing.T) {
 }
 
 func TestProbeBodyContractStops(t *testing.T) {
+	t.Parallel()
 	s := contractShop(t)
 	tool := NewToolSet(nil, "worker").probeBodyContractTool()
 	var out contractOutput
@@ -322,6 +327,7 @@ func TestProbeBodyContractStops(t *testing.T) {
 
 // A credential in the body never comes back in the result, wherever it stands.
 func TestProbeBodyContractHidesSecrets(t *testing.T) {
+	t.Parallel()
 	s := contractShop(t)
 	var out contractOutput
 	text := s.call(NewToolSet(nil, "worker").probeBodyContractTool(), s.ctx, contractRequest(s, "/leaky",
@@ -338,6 +344,7 @@ func TestProbeBodyContractHidesSecrets(t *testing.T) {
 }
 
 func TestProbeBodyContractEdgeCases(t *testing.T) {
+	t.Parallel()
 	t.Run("echoed error field is not a refusal and type probe values are masked", func(t *testing.T) {
 		s := &probeShop{matrixRun: newMatrixRun(t)}
 		s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

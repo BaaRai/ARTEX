@@ -82,11 +82,16 @@ const wireToolsRule = "\n- Race conditions (a coupon, a transfer, a vote, a bala
 // tools, not domain tools, so they are assembled per run instead of living in
 // the domain tool catalog.
 func withWireTools(ctx context.Context, tsx *ToolSet, tools []actool.CoreTool) []actool.CoreTool {
-	if WireRecorderFrom(ctx) == nil {
+	rec := WireRecorderFrom(ctx)
+	if rec == nil {
 		return tools
 	}
-	return append(tools, tsx.rawHTTPTool(), tsx.raceHTTPTool(), tsx.authMatrixTool(),
+	tools = append(tools, tsx.rawHTTPTool(), tsx.raceHTTPTool(), tsx.authMatrixTool(),
 		tsx.verifySQLiTool(), tsx.verifyTimingTool(), tsx.batchProbeTool(), tsx.probeBodyContractTool())
+	if _, ok := rec.(sessionVaultReader); ok {
+		tools = append(tools, tsx.browserSessionsTool())
+	}
+	return tools
 }
 
 type wireRecorderKey struct{}

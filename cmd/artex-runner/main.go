@@ -204,6 +204,15 @@ func buildBackend() (sandbox.Backend, error) {
 		if err != nil {
 			return nil, fmt.Errorf("load MCP profiles: %w", err)
 		}
+		budget, err := strconv.ParseInt(envOr("ARTEX_MCP_MEMORY_BUDGET_MIB", "0"), 10, 32)
+		if err != nil || budget < 0 || (budget > 0 && budget < 128) {
+			return nil, fmt.Errorf("ARTEX_MCP_MEMORY_BUDGET_MIB must be zero or at least 128 MiB")
+		}
+		for name, p := range profiles {
+			if budget > 0 && max(p.MemoryMiB, p.HeavyMemoryMiB) > budget {
+				return nil, fmt.Errorf("MCP profile %s exceeds ARTEX_MCP_MEMORY_BUDGET_MIB", name)
+			}
+		}
 		sock := envOr("DOCKER_SOCK", "/var/run/docker.sock")
 		if dh := strings.TrimSpace(os.Getenv("DOCKER_HOST")); strings.HasPrefix(dh, "unix://") {
 			sock = strings.TrimPrefix(dh, "unix://")
@@ -243,6 +252,7 @@ func buildBackend() (sandbox.Backend, error) {
 			Landlock:             landlockMode,
 			SocketPath:           sock,
 			MCPProfiles:          profiles,
+			MCPMemoryBudgetMiB:   budget,
 			WorkerImage:          workerImage,
 			ProxyImage:           proxyImage,
 			WorkspaceRoot:        wsRoot,

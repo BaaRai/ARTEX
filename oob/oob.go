@@ -302,6 +302,27 @@ func (s *Store) Allocate(taskID string, intentID int64, label string) (Probe, er
 	return p, nil
 }
 
+// ReleaseTask forgets the probes and callbacks of a task that is deleted or
+// archived, so they no longer count against the store limit. A later request to
+// one of its callback URLs is an unknown token.
+func (s *Store) ReleaseTask(taskID string) {
+	if s == nil {
+		return
+	}
+	taskID = strings.TrimSpace(taskID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	probes := s.byTask[taskID]
+	if len(probes) == 0 {
+		return
+	}
+	for token := range probes {
+		delete(s.probes, token)
+	}
+	delete(s.byTask, taskID)
+	s.gen.Add(1)
+}
+
 // ValidToken reports whether token is an allocated OOB token.
 func (s *Store) ValidToken(token string) bool {
 	if s == nil {

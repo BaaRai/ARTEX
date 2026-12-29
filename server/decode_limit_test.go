@@ -11,6 +11,7 @@ import (
 )
 
 func TestDecodeAcceptsSmallBody(t *testing.T) {
+	t.Parallel()
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"x":"ok"}`))
 	var v map[string]string
@@ -20,6 +21,7 @@ func TestDecodeAcceptsSmallBody(t *testing.T) {
 }
 
 func TestDecodeCapsBody(t *testing.T) {
+	t.Parallel()
 	w := httptest.NewRecorder()
 	body := strings.NewReader(`{"x":"` + strings.Repeat("a", decodeMaxBytes) + `"}`)
 	r := httptest.NewRequest(http.MethodPost, "/", body)
@@ -31,6 +33,7 @@ func TestDecodeCapsBody(t *testing.T) {
 }
 
 func TestRawJSONBodyOverTheCapIs413(t *testing.T) {
+	t.Parallel()
 	h := limitRequestBody(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var v map[string]string
 		if err := json.NewDecoder(r.Body).Decode(&v); err != nil {
@@ -53,6 +56,7 @@ func TestRawJSONBodyOverTheCapIs413(t *testing.T) {
 }
 
 func TestMultipartLabelDoesNotUncapTheBody(t *testing.T) {
+	t.Parallel()
 	// A JSON handler reading r.Body directly, reached with a multipart
 	// Content-Type, must still hit a cap rather than read without limit.
 	var readErr error
@@ -70,6 +74,7 @@ func TestMultipartLabelDoesNotUncapTheBody(t *testing.T) {
 }
 
 func TestMultipartCapCoversEveryUploadHandler(t *testing.T) {
+	t.Parallel()
 	for name, limit := range map[string]int64{
 		"chat upload":      maxChatUpload + chatUploadMultipartOverhead,
 		"workspace upload": maxWorkspaceUpload,
@@ -89,6 +94,7 @@ func (zeroReader) Read(p []byte) (int, error) {
 }
 
 func TestInsertAssetsCapsMultipartBody(t *testing.T) {
+	t.Parallel()
 	s := &Server{m: &Manager{}}
 	h := limitRequestBody(http.HandlerFunc(s.insertAssets))
 
@@ -110,6 +116,7 @@ func TestInsertAssetsCapsMultipartBody(t *testing.T) {
 }
 
 func TestMultipartBodyIsNotGivenTheJSONCap(t *testing.T) {
+	t.Parallel()
 	h := limitRequestBody(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := r.Body.(*limitedBody); ok {
 			t.Errorf("multipart body was given the JSON cap")

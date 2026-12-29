@@ -174,6 +174,11 @@ sandbox:
   worker:
     cpuLimit: "2"
     memoryLimit: 2Gi
+    # Zero disables heavy workers. Otherwise set a limit in 512..32768 MiB
+    # greater than memoryLimit (whole Mi or Gi). See Optional heavy workers.
+    heavyMemoryMiB: 0
+    # Placement request for heavy pods. Increase independently up to their limit.
+    heavyMemoryRequestMiB: 128
   # Required. The cluster's pod, service and node CIDRs (IPv4 and IPv6,
   # network address form). No task scope can open them, nor their NAT64 forms,
   # and the panel's egress excepts them. List the node CIDR too: without it a
