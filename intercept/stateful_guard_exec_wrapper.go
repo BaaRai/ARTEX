@@ -1148,12 +1148,14 @@ func finishShellWord(words []callWord, start, end int, sb *strings.Builder, expa
 
 // dollarExpansionStart reports whether the byte after a $ makes it an
 // expansion: a name, a positional or special parameter ($0 to $9, $@,
-// $*, $#, $?, $-, $$, $!), or a braced or command form (${, $(). Any
-// other byte, and a $ at the end of a fragment (the next character is
-// the space that split the fragments, or the word simply ends), leaves
-// the $ literal text, as in a trailing $ or $/ and $. in a path.
+// $*, $#, $?, $-, $$, $!), a braced or command form (${, $(), or the
+// legacy arithmetic form ($[expr], which bash evaluates like
+// $((expr))). Any other byte, and a $ at the end of a fragment (the
+// next character is the space that split the fragments, or the word
+// simply ends), leaves the $ literal text, as in a trailing $ or $/
+// and $. in a path.
 func dollarExpansionStart(c byte) bool {
-	return c == '_' || c == '{' || c == '(' ||
+	return c == '_' || c == '{' || c == '(' || c == '[' ||
 		(c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
 		(c >= '0' && c <= '9') ||
 		strings.IndexByte("@*#?-$!", c) >= 0

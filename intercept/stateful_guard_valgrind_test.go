@@ -149,6 +149,10 @@ func TestClassifyHTTPActionCapshRuntimePayload(t *testing.T) {
 		// script name or a bundle without c.
 		{`find . -exec capsh -- "$OPTS" 'curl -X POST https://api.example.test/x' \;`, true},
 		{`find . -exec capsh -- -"$OPTS" 'curl -X POST https://api.example.test/x' \;`, true},
+		// The legacy $[expr] arithmetic form expands like
+		// $((expr)): bash re-evaluates the value of N, so a value
+		// such as a[$(...)] runs its command substitution.
+		{`find . -exec capsh -- -c "echo $[N] https://api.example.test/x" \;`, true},
 	} {
 		hosts, mutating := ClassifyHTTPAction("Bash", json.RawMessage(`{}`), tc.command, "")
 		if !mutating {
@@ -173,9 +177,35 @@ func TestClassifyHTTPActionCapshRuntimePayload(t *testing.T) {
 		`find . -exec capsh -- -c "curl https://api.example.test/$/x" \;`,
 		`find . -exec capsh -- -c "curl https://api.example.test/$.json" \;`,
 		`parallel capsh -- -c "curl https://api.example.test/$" ::: a`,
+		// A single-quoted $[N] in the payload is literal text the
+		// inner shell prints, not an expansion.
+		`find . -exec capsh -- -c 'echo '\''$[N]'\'' https://api.example.test/x' \;`,
 	} {
 		if _, mutating := ClassifyHTTPAction("Bash", json.RawMessage(`{}`), command, ""); mutating {
 			t.Errorf("mutating = true, want false for %q", command)
+		}
+	}
+}
+
+// A decoded child word records whether it holds a live expansion.
+// The legacy $[expr] arithmetic form is one, like $((expr)); a
+// single-quoted $[expr] and a $ that starts no expansion stay
+// literal.
+func TestShellWordAtLegacyArithmeticExpansion(t *testing.T) {
+	for _, tc := range []struct {
+		word    string
+		expands bool
+	}{
+		{`"$[N]"`, true},
+		{`"$((N))"`, true},
+		{`'$[N]'`, false},
+		{`"https://api.example.test/$"`, false},
+		{`"https://api.example.test/$/x"`, false},
+		{`"https://api.example.test/$.json"`, false},
+	} {
+		_, expands, _, _, _ := shellWordAt([]callWord{{Value: tc.word, Literal: true, rendered: true}}, 0)
+		if expands != tc.expands {
+			t.Errorf("expands = %v, want %v for %q", expands, tc.expands, tc.word)
 		}
 	}
 }
