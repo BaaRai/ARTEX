@@ -397,6 +397,54 @@ func TestPrivateRecordProjectionMixedJSONText(t *testing.T) {
 	}
 }
 
+func TestPrivateRecordProjectionMasksNumericCredentialEchoes(t *testing.T) {
+	const credential = "842739"
+	const short = "73"
+	record := db.LLMRecord{
+		RequestBody:  `{"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"numeric-fixture","name":"fixture_tool","input":{"password":"` + credential + `","token":"` + short + `"}}]}],"max_tokens":` + credential + `}`,
+		ResponseBody: `{"text":"echo {\"result\":` + credential + `,\"short\":` + short + `,\"safe\":1098}","stop_reason":"end_turn","usage":{"output_tokens":` + credential + `}}`,
+	}
+	projectPrivateRecord(&record, nil)
+	var response struct {
+		Text  string         `json:"text"`
+		Usage map[string]int `json:"usage"`
+	}
+	if err := json.Unmarshal([]byte(record.ResponseBody), &response); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(response.Text, credential) || !strings.Contains(response.Text, `"result":"`+privacyMask+`"`) || !strings.Contains(response.Text, `"short":"`+privacyMask+`"`) || !strings.Contains(response.Text, `"safe":1098`) {
+		t.Fatal("numeric credential echo was retained or ordinary numeric data was changed")
+	}
+	if response.Usage["output_tokens"] != 842739 || !strings.Contains(record.RequestBody, `"max_tokens":`+credential) {
+		t.Fatal("code-owned numeric statistics or options were changed")
+	}
+}
+
+func TestPrivateRecordProjectionMasksCredentialAcrossJSONBoundaries(t *testing.T) {
+	const secret = "fixture-{}-secret"
+	const second = "fixture-[]-middle-{}-credential"
+	request, err := json.Marshal(map[string]any{"messages": []any{map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "tool_use", "id": "boundary-fixture", "name": "fixture_tool", "input": map[string]string{"password": secret, "token": second}}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := json.Marshal(map[string]string{"text": "echo " + secret + " and " + second + `; result: {"api_key":"xy","other":123} done`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := db.LLMRecord{RequestBody: string(request), ResponseBody: string(response)}
+	projectPrivateRecord(&record, nil)
+	var decoded struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal([]byte(record.ResponseBody), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	text := decoded.Text
+	if strings.Contains(text, secret) || strings.Contains(text, second) || strings.Contains(text, `"api_key":"xy"`) || strings.Count(text, privacyMask) != 3 || !strings.Contains(text, `"other":123`) || !strings.HasPrefix(text, "echo ") || !strings.HasSuffix(text, " done") {
+		t.Fatal("cross-boundary echo or structured field was not masked while retaining ordinary content")
+	}
+}
+
 func TestPrivateRecordProjectionBoundsMixedJSONScan(t *testing.T) {
 	const secret = "fixture-mixed-secret-after-scan-limit"
 	message := strings.Repeat("[invalid] ", maxEmbeddedJSONCandidates+1) + `{"api_key":"` + secret + `"}`

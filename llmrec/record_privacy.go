@@ -540,14 +540,32 @@ func (p *recordRedactor) finish(value any, replacer *strings.Replacer, position 
 		if p.incomplete {
 			return privacyIncomplete
 		}
+		if _, known := p.secrets[v.original]; known {
+			return privacyMask
+		}
 		var text strings.Builder
 		for _, part := range v.parts {
 			text.WriteString(p.renderEncodedObject(part, replacer))
 		}
 		text.WriteString(p.maskText(v.suffix, replacer))
-		return text.String()
+		// A known credential can cross the boundary between prose and a
+		// rendered JSON fragment. Match the reconstructed text as well.
+		return p.maskText(text.String(), replacer)
 	case encodedObject:
-		return p.renderEncodedObject(v, replacer)
+		if _, known := p.secrets[v.original]; known {
+			return privacyMask
+		}
+		return p.maskText(p.renderEncodedObject(v, replacer), replacer)
+	case json.Number:
+		if position == genericPosition {
+			if p.incomplete {
+				return privacyIncomplete
+			}
+			if p.maskText(v.String(), replacer) != v.String() {
+				return privacyMask
+			}
+		}
+		return v
 	case string:
 		if position == toolNamesPosition {
 			return v
@@ -564,6 +582,9 @@ func (p *recordRedactor) finish(value any, replacer *strings.Replacer, position 
 func (p *recordRedactor) renderEncodedObject(v encodedObject, replacer *strings.Replacer) string {
 	if p.incomplete {
 		return privacyIncomplete
+	}
+	if _, known := p.secrets[v.original]; known {
+		return p.maskText(v.prefix, replacer) + privacyMask + p.maskText(v.suffix, replacer)
 	}
 	raw, err := json.Marshal(p.finish(v.value, replacer, genericPosition))
 	if err != nil {

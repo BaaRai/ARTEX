@@ -35,8 +35,9 @@ the existing recording toggle remains off by default.
   (such as passwords, API keys, and bearer tokens) are masked. JSON-encoded
   objects and arrays are scanned within text values, including within surrounding
   prose or matching tool-output frames. Known credentials from the same record
-  are also masked in textual echoes. Short values are matched only when an
-  entire text value equals the credential.
+  are also masked in textual echoes, including JSON numeric values and text
+  spanning embedded JSON boundaries. Short values are matched only when an
+  entire string or numeric value equals the credential.
   Recognized header aliases, header name/value pairs, textual echoes using the
   standard Go JSON/string-quoted spellings, and generic payload keys are
   covered. Other arbitrary escape spellings in free text may remain. Structured
