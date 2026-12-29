@@ -114,6 +114,7 @@ import type {
   TaskAssetMutation,
   TaskAssetScopeMutation,
   TaskCategory,
+  TaskCompanyLink,
   TaskConstraint,
   TaskCredential,
   TaskCredentialInput,
@@ -455,6 +456,16 @@ export const api = {
   searchTaskGoals: (query: string, signal?: AbortSignal) =>
     http<{ ids: string[] | null }>(`/tasks/search?q=${encodeURIComponent(query)}`, { signal }).then((r) => arr(r.ids)),
   task: (id: string) => get<Task>(`/tasks/${encodeURIComponent(id)}`),
+  // #1679: a task's company scope, and the operator path to change it.
+  taskCompanies: (id: string) =>
+    get<{ companies: TaskCompanyLink[] }>(`/tasks/${id}/companies`).then((r) => arr(r.companies)),
+  linkTaskCompany: (id: string, companyId: number, approvedByOperator = true) =>
+    post<{ companies: TaskCompanyLink[]; created: boolean }>(`/tasks/${id}/companies`, {
+      company_id: companyId,
+      approved_by_operator: approvedByOperator,
+    }).then((r) => arr(r.companies)),
+  unlinkTaskCompany: (id: string, companyId: number) =>
+    del<{ deleted: boolean }>(`/tasks/${id}/companies/${companyId}`),
   createTask: async (input: {
     name?: string;
     categoryId?: number;
