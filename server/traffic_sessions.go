@@ -152,7 +152,13 @@ func sessionUpsertCarriesToken(req traffic.SessionUpsert, callerTokens []string)
 	return false
 }
 
+const maxCallerTokenDecodeDepth = 4
+
 func valueCarriesCallerToken(raw string, callerTokens []string) bool {
+	return valueCarriesCallerTokenDepth(raw, callerTokens, maxCallerTokenDecodeDepth)
+}
+
+func valueCarriesCallerTokenDepth(raw string, callerTokens []string, depth int) bool {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return false
@@ -177,15 +183,63 @@ func valueCarriesCallerToken(raw string, callerTokens []string) bool {
 		addCandidate(unesc)
 	}
 	for _, cand := range candidates {
-		if candidateCarriesCallerToken(cand, callerTokens) {
+		if candidateCarriesCallerTokenDepth(cand, callerTokens, depth) {
 			return true
 		}
 	}
 	return false
 }
 
+func jsonCarriesCallerToken(raw string, callerTokens []string, depth int) bool {
+	if depth <= 0 || len(raw) < 2 {
+		return false
+	}
+	switch raw[0] {
+	case '{', '[', '"':
+	default:
+		return false
+	}
+	var decoded any
+	if err := json.Unmarshal([]byte(raw), &decoded); err != nil {
+		return false
+	}
+	var walk func(v any) bool
+	walk = func(v any) bool {
+		switch x := v.(type) {
+		case string:
+			if len(x) < len(raw) && valueCarriesCallerTokenDepth(x, callerTokens, depth-1) {
+				return true
+			}
+		case []any:
+			for _, elem := range x {
+				if walk(elem) {
+					return true
+				}
+			}
+		case map[string]any:
+			for k, val := range x {
+				if len(k) < len(raw) && valueCarriesCallerTokenDepth(k, callerTokens, depth-1) {
+					return true
+				}
+				if walk(val) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return walk(decoded)
+}
+
 func candidateCarriesCallerToken(trimmed string, callerTokens []string) bool {
+	return candidateCarriesCallerTokenDepth(trimmed, callerTokens, maxCallerTokenDecodeDepth)
+}
+
+func candidateCarriesCallerTokenDepth(trimmed string, callerTokens []string, depth int) bool {
 	if constantTimeTokenMatch(trimmed, callerTokens) || constantTimeTokenMatch(strings.Trim(trimmed, "\""), callerTokens) {
+		return true
+	}
+	if jsonCarriesCallerToken(trimmed, callerTokens, depth) {
 		return true
 	}
 	for _, part := range strings.Split(trimmed, ",") {
@@ -201,18 +255,27 @@ func candidateCarriesCallerToken(trimmed string, callerTokens []string) bool {
 		if constantTimeTokenMatch(clean, callerTokens) {
 			return true
 		}
-		if _, rhs, ok := strings.Cut(clean, "="); ok {
+		if _, rhs, ok := strings.Cut(strings.Trim(field, ",;"), "="); ok {
 			rhsClean := strings.Trim(rhs, "\"")
 			if constantTimeTokenMatch(rhsClean, callerTokens) {
+				return true
+			}
+			if len(rhs) < len(trimmed) && jsonCarriesCallerToken(strings.TrimSpace(rhs), callerTokens, depth-1) {
 				return true
 			}
 			if unesc, err := url.QueryUnescape(rhsClean); err == nil && unesc != rhsClean {
 				if constantTimeTokenMatch(strings.Trim(unesc, "\""), callerTokens) {
 					return true
 				}
+				if len(unesc) < len(trimmed) && jsonCarriesCallerToken(strings.TrimSpace(unesc), callerTokens, depth-1) {
+					return true
+				}
 			}
 			if unesc, err := url.PathUnescape(rhsClean); err == nil && unesc != rhsClean {
 				if constantTimeTokenMatch(strings.Trim(unesc, "\""), callerTokens) {
+					return true
+				}
+				if len(unesc) < len(trimmed) && jsonCarriesCallerToken(strings.TrimSpace(unesc), callerTokens, depth-1) {
 					return true
 				}
 			}

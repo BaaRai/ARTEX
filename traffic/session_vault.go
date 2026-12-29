@@ -635,6 +635,173 @@ func (v *SessionVault) CredentialsForURL(label, rawURL string) ([]HARHeader, err
 	now := v.now()
 	v.mu.RUnlock()
 
+	return matchSessionCredentialsForURL(sites, cookies, tokens, now, rawURL)
+}
+
+// ResolveSessionCredentials resolves RFC 6265 matching cookies and host-matched
+// token headers for label across rawURLs from a single consistent snapshot of
+// the session while atomically pinning all secret variants of that snapshot in
+// activeSecrets until the returned release function is called.
+// On error, any acquired pin is released before returning.
+func (v *SessionVault) ResolveSessionCredentials(label string, rawURLs []string) (map[string][]HARHeader, func(), error) {
+	if v == nil {
+		return nil, func() {}, ErrSessionNotFound
+	}
+	key := strings.ToLower(strings.TrimSpace(label))
+
+	v.mu.Lock()
+	sess, ok := v.sessions[key]
+	if !ok {
+		v.mu.Unlock()
+		return nil, func() {}, ErrSessionNotFound
+	}
+	sites := sess.sites
+	cookies := sess.cookies
+	tokens := sess.tokens
+	variants := sess.secretVariants
+	now := v.now()
+	changed := false
+	for _, s := range variants {
+		if v.addActiveSecretLocked(s) {
+			changed = true
+		}
+	}
+	if changed {
+		v.replacerDirty = true
+	}
+	v.mu.Unlock()
+
+	release := v.releasePinnedFunc(variants)
+	credsByURL := make(map[string][]HARHeader, len(rawURLs))
+	matchedAny := false
+	for _, rawURL := range rawURLs {
+		if _, already := credsByURL[rawURL]; already {
+			continue
+		}
+		creds, err := matchSessionCredentialsForURL(sites, cookies, tokens, now, rawURL)
+		if err != nil {
+			if errors.Is(err, ErrSessionEmpty) {
+				credsByURL[rawURL] = nil
+				continue
+			}
+			release()
+			return nil, func() {}, err
+		}
+		matchedAny = true
+		credsByURL[rawURL] = creds
+	}
+	if !matchedAny {
+		release()
+		return nil, func() {}, ErrSessionEmpty
+	}
+	return credsByURL, release, nil
+}
+
+// PinSessionSecrets increments activeSecrets ref-counts for every secret
+// variant of the currently live sessions matching labels and returns an
+// idempotent release function that decrements them (moving a variant to the
+// bounded historicalSecrets LRU only when its ref-count drops to 0).
+func (v *SessionVault) PinSessionSecrets(labels ...string) func() {
+	if v == nil || len(labels) == 0 {
+		return func() {}
+	}
+	v.mu.Lock()
+	seen := make(map[string]struct{})
+	var pinned []string
+	changed := false
+	for _, rawLabel := range labels {
+		key := strings.ToLower(strings.TrimSpace(rawLabel))
+		if key == "" {
+			continue
+		}
+		sess, ok := v.sessions[key]
+		if !ok {
+			continue
+		}
+		for _, s := range sess.secretVariants {
+			if _, dup := seen[s]; dup {
+				continue
+			}
+			seen[s] = struct{}{}
+			pinned = append(pinned, s)
+			if v.addActiveSecretLocked(s) {
+				changed = true
+			}
+		}
+	}
+	if changed {
+		v.replacerDirty = true
+	}
+	v.mu.Unlock()
+	return v.releasePinnedFunc(pinned)
+}
+
+// PinCredentials increments activeSecrets ref-counts for every secret variant
+// derived from resolved credential headers (Cookie and token headers) and
+// returns an idempotent release function that decrements them.
+func (v *SessionVault) PinCredentials(creds []HARHeader) func() {
+	if v == nil || len(creds) == 0 {
+		return func() {}
+	}
+	return v.pinVariants(collectHeaderSecretVariants(creds))
+}
+
+func (v *SessionVault) pinVariants(variants []string) func() {
+	if v == nil || len(variants) == 0 {
+		return func() {}
+	}
+	seen := make(map[string]struct{}, len(variants))
+	pinned := make([]string, 0, len(variants))
+	for _, s := range variants {
+		if s == "" {
+			continue
+		}
+		if _, dup := seen[s]; dup {
+			continue
+		}
+		seen[s] = struct{}{}
+		pinned = append(pinned, s)
+	}
+	if len(pinned) == 0 {
+		return func() {}
+	}
+	v.mu.Lock()
+	changed := false
+	for _, s := range pinned {
+		if v.addActiveSecretLocked(s) {
+			changed = true
+		}
+	}
+	if changed {
+		v.replacerDirty = true
+	}
+	v.mu.Unlock()
+	return v.releasePinnedFunc(pinned)
+}
+
+func (v *SessionVault) releasePinnedFunc(pinned []string) func() {
+	if v == nil || len(pinned) == 0 {
+		return func() {}
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			v.mu.Lock()
+			changed := false
+			for _, s := range pinned {
+				if v.releaseActiveSecretLocked(s) {
+					changed = true
+				}
+			}
+			if changed {
+				v.replacerDirty = true
+			}
+			v.mu.Unlock()
+		})
+	}
+}
+
+func matchSessionCredentialsForURL(sites []string, cookies []SessionCookie, tokens []SessionToken, now time.Time, rawURL string) ([]HARHeader, error) {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
 		return nil, ErrSessionScopeMismatch
@@ -796,15 +963,15 @@ func isMixedAlnum(s string) bool {
 }
 
 // eligibleKnownCredential applies to known credentials (token headers,
-// credential-named cookies, and HttpOnly cookies): skip only tiny values (< 8)
-// so common short strings aren't mangled, without applying pure-digit or "@"
-// non-secret exclusions.
+// credential-named cookies, and HttpOnly cookies): redact any non-empty
+// credential regardless of length, pure-digit, or "@" heuristics.
 func eligibleKnownCredential(s string) bool {
-	return len(s) >= minVaultSecretLen
+	return strings.TrimSpace(s) != ""
 }
 
 // eligibleHeuristicSecret applies to generic non-credential, non-HttpOnly
-// cookies so numeric IDs and email addresses remain visible for IDOR detection.
+// cookies so numeric IDs, short preferences, and email addresses remain
+// visible for IDOR detection.
 func eligibleHeuristicSecret(s string) bool {
 	if len(s) < minVaultSecretLen {
 		return false
@@ -819,11 +986,11 @@ func eligibleHeuristicSecret(s string) bool {
 }
 
 // cookieSecret classifies whether a cookie value should be registered for
-// redaction and whether it is a known credential (bypassing pure-digit and "@"
-// exclusions) or a heuristic secret.
+// redaction and whether it is a known credential (bypassing length, pure-digit,
+// and "@" exclusions) or a heuristic secret.
 func cookieSecret(c SessionCookie) (val string, known bool, ok bool) {
 	v := strings.TrimSpace(c.Value)
-	if len(v) < minVaultSecretLen {
+	if v == "" {
 		return "", false, false
 	}
 	if c.HTTPOnly || vaultSecretNameRe.MatchString(c.Name) {
@@ -862,8 +1029,8 @@ func secretVariants(raw string, known bool) []string {
 	if !eligible(v) {
 		return nil
 	}
-	seen := make(map[string]struct{}, 5)
-	out := make([]string, 0, 5)
+	seen := make(map[string]struct{}, 7)
+	out := make([]string, 0, 7)
 	add := func(cand string) {
 		if !eligible(cand) {
 			return
@@ -877,6 +1044,10 @@ func secretVariants(raw string, known bool) []string {
 	add(v)
 	add(url.QueryEscape(v))
 	if unescaped, err := url.QueryUnescape(v); err == nil {
+		add(unescaped)
+	}
+	add(url.PathEscape(v))
+	if unescaped, err := url.PathUnescape(v); err == nil {
 		add(unescaped)
 	}
 	if jb, err := json.Marshal(v); err == nil && len(jb) >= 2 {
@@ -917,6 +1088,36 @@ func collectSessionSecretVariants(cookies []SessionCookie, tokens []SessionToken
 		}
 	}
 	return out
+}
+
+func collectHeaderSecretVariants(creds []HARHeader) []string {
+	var cookies []SessionCookie
+	var tokens []SessionToken
+	for _, h := range creds {
+		name := strings.TrimSpace(h.Name)
+		if name == "" {
+			continue
+		}
+		if strings.EqualFold(name, "cookie") {
+			for _, part := range strings.Split(h.Value, ";") {
+				k, v, ok := strings.Cut(part, "=")
+				if !ok {
+					continue
+				}
+				k = strings.TrimSpace(k)
+				v = strings.TrimSpace(v)
+				if k == "" || v == "" {
+					continue
+				}
+				cookies = append(cookies, SessionCookie{Name: k, Value: v})
+			}
+			continue
+		}
+		if strings.TrimSpace(h.Value) != "" {
+			tokens = append(tokens, SessionToken{Name: name, Value: h.Value})
+		}
+	}
+	return collectSessionSecretVariants(cookies, tokens)
 }
 
 // addActiveSecretLocked increments the live-session reference count for s,
@@ -1175,4 +1376,32 @@ func redactHeadNonCredentialLine(line string) string {
 		line = strings.ReplaceAll(line, tok, vaultRedactedPlaceholder)
 	}
 	return line
+}
+
+// ResolveSessionCredentials resolves live browser session credentials for label
+// across rawURLs from a single consistent snapshot while pinning its secret
+// variants in activeSecrets until the returned release function is called.
+func (t *Traffic) ResolveSessionCredentials(label string, rawURLs []string) (map[string][]HARHeader, func(), error) {
+	if t == nil {
+		return nil, func() {}, ErrSessionNotFound
+	}
+	return t.Sessions().ResolveSessionCredentials(label, rawURLs)
+}
+
+// PinSessionSecrets keeps every secret variant of the live sessions matching
+// labels pinned in activeSecrets until the returned release function is called.
+func (t *Traffic) PinSessionSecrets(labels ...string) func() {
+	if t == nil {
+		return func() {}
+	}
+	return t.Sessions().PinSessionSecrets(labels...)
+}
+
+// PinSessionCredentials keeps every secret variant derived from creds pinned in
+// activeSecrets until the returned release function is called.
+func (t *Traffic) PinSessionCredentials(creds []HARHeader) func() {
+	if t == nil {
+		return func() {}
+	}
+	return t.Sessions().PinCredentials(creds)
 }

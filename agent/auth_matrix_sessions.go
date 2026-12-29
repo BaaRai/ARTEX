@@ -28,6 +28,9 @@ const (
 // *traffic.Traffic through WireRecorderFrom(ctx).
 type sessionVaultReader interface {
 	SessionCredentialsForURL(label, rawURL string) ([]traffic.HARHeader, error)
+	ResolveSessionCredentials(label string, rawURLs []string) (map[string][]traffic.HARHeader, func(), error)
+	PinSessionSecrets(labels ...string) func()
+	PinSessionCredentials(creds []traffic.HARHeader) func()
 	SessionSummaries() []traffic.SessionSummary
 	RedactSessionHead(raw []byte) []byte
 	RedactSessionBytes(raw []byte) []byte
@@ -36,42 +39,44 @@ type sessionVaultReader interface {
 var _ sessionVaultReader = (*traffic.Traffic)(nil)
 
 // resolveAuthMatrixSessionIdentity resolves a live browser session label for
-// every endpoint URL in the AuthMatrix call so RFC 6265 path-scoped cookies
-// match each endpoint accurately.
-func resolveAuthMatrixSessionIdentity(ctx context.Context, endpoints []*authMatrixRow, id authMatrixIdentity, rawSession string) (authMatrixIdentity, error) {
+// every endpoint URL in the AuthMatrix call from a single consistent snapshot
+// while pinning its secret variants in activeSecrets until the returned
+// release function is called.
+func resolveAuthMatrixSessionIdentity(ctx context.Context, endpoints []*authMatrixRow, id authMatrixIdentity, rawSession string) (authMatrixIdentity, func(), error) {
 	vault, ok := WireRecorderFrom(ctx).(sessionVaultReader)
 	if !ok {
-		return id, errors.New("live browser sessions are not available in this run")
+		return id, nil, errors.New("live browser sessions are not available in this run")
 	}
 	sessionLabel := strings.TrimSpace(rawSession)
 	if sessionLabel == "" {
-		return id, fmt.Errorf("identity %s has an empty session label", id.label)
+		return id, nil, fmt.Errorf("identity %s has an empty session label", id.label)
 	}
-	credsByURL := make(map[string][]traffic.HARHeader, len(endpoints))
-	var combined []traffic.HARHeader
-	seenCombined := make(map[string]struct{})
-	matchedAny := false
+	urls := make([]string, 0, len(endpoints))
 	for _, row := range endpoints {
-		if _, already := credsByURL[row.source.URL]; already {
+		urls = append(urls, row.source.URL)
+	}
+	credsByURL, release, err := vault.ResolveSessionCredentials(sessionLabel, urls)
+	if err != nil {
+		switch {
+		case errors.Is(err, traffic.ErrSessionNotFound):
+			return id, nil, fmt.Errorf("session %q for identity %s was not found: check browser_sessions", sessionLabel, id.label)
+		case errors.Is(err, traffic.ErrSessionScopeMismatch):
+			return id, nil, fmt.Errorf("session %q for identity %s does not cover the endpoint host", sessionLabel, id.label)
+		case errors.Is(err, traffic.ErrSessionEmpty):
+			return id, nil, fmt.Errorf("session %q for identity %s matched no cookies or tokens for these endpoints", sessionLabel, id.label)
+		default:
+			return id, nil, fmt.Errorf("session %q for identity %s: %w", sessionLabel, id.label, err)
+		}
+	}
+	var combined []traffic.HARHeader
+	seenURLs := make(map[string]struct{}, len(endpoints))
+	seenCombined := make(map[string]struct{})
+	for _, row := range endpoints {
+		if _, dupURL := seenURLs[row.source.URL]; dupURL {
 			continue
 		}
-		creds, err := vault.SessionCredentialsForURL(sessionLabel, row.source.URL)
-		if err != nil {
-			switch {
-			case errors.Is(err, traffic.ErrSessionNotFound):
-				return id, fmt.Errorf("session %q for identity %s was not found: check browser_sessions", sessionLabel, id.label)
-			case errors.Is(err, traffic.ErrSessionScopeMismatch):
-				return id, fmt.Errorf("session %q for identity %s does not cover the endpoint host", sessionLabel, id.label)
-			case errors.Is(err, traffic.ErrSessionEmpty):
-				credsByURL[row.source.URL] = nil
-				continue
-			default:
-				return id, fmt.Errorf("session %q for identity %s: %w", sessionLabel, id.label, err)
-			}
-		}
-		matchedAny = true
-		credsByURL[row.source.URL] = creds
-		for _, h := range creds {
+		seenURLs[row.source.URL] = struct{}{}
+		for _, h := range credsByURL[row.source.URL] {
 			key := strings.ToLower(h.Name) + "\x00" + h.Value
 			if _, dup := seenCombined[key]; !dup {
 				seenCombined[key] = struct{}{}
@@ -79,14 +84,15 @@ func resolveAuthMatrixSessionIdentity(ctx context.Context, endpoints []*authMatr
 			}
 		}
 	}
-	if !matchedAny {
-		return id, fmt.Errorf("session %q for identity %s matched no cookies or tokens for these endpoints", sessionLabel, id.label)
+	if len(combined) == 0 {
+		release()
+		return id, nil, fmt.Errorf("session %q for identity %s matched no cookies or tokens for these endpoints", sessionLabel, id.label)
 	}
 	id.fromSession = true
 	id.credsByURL = credsByURL
 	id.credentials = combined
 	id.principal = authMatrixPrincipalOf(combined)
-	return id, nil
+	return id, release, nil
 }
 
 // forURL returns a shallow copy of id whose credentials are bound to rawURL

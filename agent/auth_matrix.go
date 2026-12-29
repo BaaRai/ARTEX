@@ -212,8 +212,18 @@ func runAuthMatrix(ctx context.Context, in authMatrixInput) (*authMatrixOutput, 
 		out.Origin = origin
 		out.Endpoints = append(out.Endpoints, &authMatrixRow{SourceExchangeID: id, source: x})
 	}
+	var releases []func()
+	defer func() {
+		for _, release := range releases {
+			release()
+		}
+	}()
 	resolve := func(p authMatrixPrincipal) (authMatrixIdentity, error) {
-		return resolveAuthMatrixIdentity(ctx, store, taskID, out.Origin, out.Endpoints, p)
+		id, release, err := resolveAuthMatrixIdentity(ctx, store, taskID, out.Origin, out.Endpoints, p)
+		if release != nil {
+			releases = append(releases, release)
+		}
+		return id, err
 	}
 	var owner *authMatrixIdentity
 	if in.Owner != nil && (in.Owner.ExchangeID != "" || len(in.Owner.Headers) > 0 || strings.TrimSpace(in.Owner.Session) != "") {
@@ -254,10 +264,10 @@ var (
 	authMatrixHeaderRe = regexp.MustCompile("^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}$")
 )
 
-func resolveAuthMatrixIdentity(ctx context.Context, store accessExchangeReader, taskID int64, origin string, endpoints []*authMatrixRow, p authMatrixPrincipal) (authMatrixIdentity, error) {
+func resolveAuthMatrixIdentity(ctx context.Context, store accessExchangeReader, taskID int64, origin string, endpoints []*authMatrixRow, p authMatrixPrincipal) (authMatrixIdentity, func(), error) {
 	id := authMatrixIdentity{label: strings.TrimSpace(p.Label)}
 	if !authMatrixLabelRe.MatchString(id.label) || strings.EqualFold(id.label, "anon") {
-		return id, errors.New("an identity needs a label of 1 to 24 letters, digits, _ or -, other than anon")
+		return id, nil, errors.New("an identity needs a label of 1 to 24 letters, digits, _ or -, other than anon")
 	}
 	sources := 0
 	if p.ExchangeID != "" {
@@ -270,7 +280,7 @@ func resolveAuthMatrixIdentity(ctx context.Context, store accessExchangeReader, 
 		sources++
 	}
 	if sources != 1 {
-		return id, fmt.Errorf("identity %s needs either exchange_id, headers, or session", id.label)
+		return id, nil, fmt.Errorf("identity %s needs either exchange_id, headers, or session", id.label)
 	}
 	if strings.TrimSpace(p.Session) != "" {
 		return resolveAuthMatrixSessionIdentity(ctx, endpoints, id, p.Session)
@@ -278,30 +288,30 @@ func resolveAuthMatrixIdentity(ctx context.Context, store accessExchangeReader, 
 	if p.ExchangeID != "" {
 		x, err := store.AccessExchange(ctx, taskID, p.ExchangeID)
 		if err != nil {
-			return id, fmt.Errorf("the exchange of identity %s cannot be read: it has to be a complete exchange of this task", id.label)
+			return id, nil, fmt.Errorf("the exchange of identity %s cannot be read: it has to be a complete exchange of this task", id.label)
 		}
 		if traffic.AccessOrigin(x.URL) != origin {
-			return id, fmt.Errorf("the exchange of identity %s is on another origin than the endpoints", id.label)
+			return id, nil, fmt.Errorf("the exchange of identity %s is on another origin than the endpoints", id.label)
 		}
 		if id.credentials, _ = traffic.SplitAccessHeaders(x.Headers); len(id.credentials) == 0 {
-			return id, fmt.Errorf("the exchange of identity %s carries no credential header", id.label)
+			return id, nil, fmt.Errorf("the exchange of identity %s carries no credential header", id.label)
 		}
 	}
 	if len(p.Headers) > authMatrixMaxHeaders {
-		return id, fmt.Errorf("identity %s has more than %d headers", id.label, authMatrixMaxHeaders)
+		return id, nil, fmt.Errorf("identity %s has more than %d headers", id.label, authMatrixMaxHeaders)
 	}
 	for _, h := range p.Headers {
 		if !authMatrixHeaderRe.MatchString(h.Name) || strings.ContainsAny(h.Value, "\r\n\x00") {
-			return id, fmt.Errorf("identity %s has a header that cannot be sent", id.label)
+			return id, nil, fmt.Errorf("identity %s has a header that cannot be sent", id.label)
 		}
 		credential, _ := traffic.SplitAccessHeaders([]traffic.HARHeader{traffic.HARHeader(h)})
 		if len(credential) == 0 {
-			return id, fmt.Errorf("identity %s has a header that is no credential: give headers such as Cookie, Authorization or X-Api-Key only", id.label)
+			return id, nil, fmt.Errorf("identity %s has a header that is no credential: give headers such as Cookie, Authorization or X-Api-Key only", id.label)
 		}
 		id.credentials = append(id.credentials, credential...)
 	}
 	id.principal = authMatrixPrincipalOf(id.credentials)
-	return id, nil
+	return id, nil, nil
 }
 
 // authMatrixPrincipalOf labels credentials as the verified scopes of a fact do.

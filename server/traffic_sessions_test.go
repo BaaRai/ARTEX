@@ -248,6 +248,38 @@ func TestTrafficSessionsRejectsPanelHostCallerJWTAndOversizedBody(t *testing.T) 
 			"raw jwt in custom token",
 			fmt.Sprintf(`{"label":"acct","jar":"normal","sites":["app.example.com"],"tokens":[{"host":"app.example.com","name":"X-Auth-Token","value":%q}]}`, tok),
 		},
+		{
+			"json-wrapped jwt in cookie",
+			fmt.Sprintf(`{"label":"acct","jar":"normal","sites":["app.example.com"],"cookies":[{"name":"sid","value":%q,"domain":"app.example.com","hostOnly":true}]}`, fmt.Sprintf(`{"token":%q}`, tok)),
+		},
+		{
+			"query-escaped json-wrapped jwt in cookie",
+			fmt.Sprintf(`{"label":"acct","jar":"normal","sites":["app.example.com"],"cookies":[{"name":"sid","value":%q,"domain":"app.example.com","hostOnly":true}]}`, url.QueryEscape(fmt.Sprintf(`{"token":%q}`, tok))),
+		},
+		{
+			"path-escaped json-wrapped jwt in cookie",
+			fmt.Sprintf(`{"label":"acct","jar":"normal","sites":["app.example.com"],"cookies":[{"name":"sid","value":%q,"domain":"app.example.com","hostOnly":true}]}`, url.PathEscape(fmt.Sprintf(`{"token":%q}`, tok))),
+		},
+		{
+			"nested json bearer jwt in cookie",
+			fmt.Sprintf(`{"label":"acct","jar":"normal","sites":["app.example.com"],"cookies":[{"name":"sid","value":%q,"domain":"app.example.com","hostOnly":true}]}`, fmt.Sprintf(`{"auth":{"tokens":["Bearer %s"]}}`, tok)),
+		},
+		{
+			"json map key jwt in cookie",
+			fmt.Sprintf(`{"label":"acct","jar":"normal","sites":["app.example.com"],"cookies":[{"name":"sid","value":%q,"domain":"app.example.com","hostOnly":true}]}`, fmt.Sprintf(`{%q:true}`, tok)),
+		},
+		{
+			"kv json-wrapped jwt in cookie",
+			fmt.Sprintf(`{"label":"acct","jar":"normal","sites":["app.example.com"],"cookies":[{"name":"sid","value":%q,"domain":"app.example.com","hostOnly":true}]}`, fmt.Sprintf(`a=1;data={"token":%q}`, tok)),
+		},
+		{
+			"json-wrapped jwt in token header",
+			fmt.Sprintf(`{"label":"acct","jar":"normal","sites":["app.example.com"],"tokens":[{"host":"app.example.com","name":"X-Auth-Token","value":%q}]}`, fmt.Sprintf(`{"token":%q}`, tok)),
+		},
+		{
+			"query-escaped json-wrapped jwt in token header",
+			fmt.Sprintf(`{"label":"acct","jar":"normal","sites":["app.example.com"],"tokens":[{"host":"app.example.com","name":"X-Auth-Token","value":%q}]}`, url.QueryEscape(fmt.Sprintf(`{"token":%q}`, tok))),
+		},
 	}
 	for _, tc := range jwtCases {
 		if w := post("panel.corp", tc.body); w.Code != http.StatusBadRequest {
@@ -259,6 +291,13 @@ func TestTrafficSessionsRejectsPanelHostCallerJWTAndOversizedBody(t *testing.T) 
 	if got := tr.Sessions().List(); len(got) != 0 {
 		t.Fatalf("vault holds %d sessions after rejected requests, want 0", len(got))
 	}
+
+	// Legitimate JSON cookie without the caller's panel JWT is accepted.
+	benignJSON := `{"label":"acct_json","jar":"normal","sites":["app.example.com"],"cookies":[{"name":"sid","value":"{\"token\":\"unrelated-app-token-12345\"}","domain":"app.example.com","hostOnly":true}]}`
+	if w := post("panel.corp", benignJSON); w.Code != http.StatusOK {
+		t.Fatalf("benign JSON cookie status = %d body=%s, want 200", w.Code, w.Body.String())
+	}
+	tr.Sessions().Clear()
 
 	// Body larger than 512 KiB is rejected with 413.
 	huge := `{"label":"acct","jar":"normal","sites":["app.example.com"],"cookies":[{"name":"sid","value":"` +

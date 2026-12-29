@@ -904,3 +904,246 @@ func TestAuthMatrixPathScopedSessionInconclusiveAndNoOwnerCredentials(t *testing
 		t.Fatalf("owner-scoped hits =\n%v\nwant:\n%v", gotHits2, wantHits2)
 	}
 }
+
+func TestRecordBlindWireExchangeRedactsPathEscapedSecret(t *testing.T) {
+	t.Parallel()
+	m := newMatrixRun(t)
+	const secret = "opaque+session/token999"
+	pathEsc := url.PathEscape(secret)
+	if pathEsc != "opaque+session%2Ftoken999" {
+		t.Fatalf("unexpected url.PathEscape(%q) = %q", secret, pathEsc)
+	}
+	if _, err := m.tr.Sessions().Upsert(traffic.SessionUpsert{
+		Label: "alice",
+		Jar:   "normal",
+		Sites: []string{"127.0.0.1"},
+		Cookies: []traffic.SessionCookie{
+			{Name: "sid", Value: secret, Domain: "127.0.0.1", Path: "/", HostOnly: true, HTTPOnly: true},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	id, err := recordBlindWireExchange(m.ctx, wire.RawHTTPRequest{
+		Method: "GET",
+		URL:    "http://127.0.0.1/reflect/" + pathEsc,
+	}, wire.RawHTTPResult{
+		StatusCode:   200,
+		RequestHead:  []byte("GET /reflect/" + pathEsc + " HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: sid=" + secret + "\r\n\r\n"),
+		ResponseHead: []byte("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Reflected: /u/" + pathEsc + "\r\n\r\n"),
+		ResponseBody: []byte(`{"id":42,"reflected":"` + pathEsc + `"}`),
+	}, "")
+	if err != nil || id == "" {
+		t.Fatalf("recordBlindWireExchange: id=%q err=%v", id, err)
+	}
+
+	reqText, respText, err := m.tr.Get(id)
+	if err != nil {
+		t.Fatalf("Traffic.Get(%s): %v", id, err)
+	}
+	combined := reqText + "\n" + respText
+	for _, leak := range []string{secret, pathEsc} {
+		if strings.Contains(combined, leak) {
+			t.Fatalf("Traffic.Get(%s) leaked %q:\n%s", id, leak, combined)
+		}
+	}
+	if !strings.Contains(respText, `"reflected":"[hidden]"`) {
+		t.Fatalf("expected path-escaped secret replaced with [hidden] in response body:\n%s", respText)
+	}
+	if !strings.Contains(respText, "X-Reflected: /u/[hidden]") {
+		t.Fatalf("expected path-escaped secret replaced with [hidden] in response header:\n%s", respText)
+	}
+}
+
+func TestAuthMatrixMidFlightDeleteAndHistoricalLRUOverflowStillRedacts(t *testing.T) {
+	t.Parallel()
+	const (
+		aliceCookie = "midflight-alice-alpha-secret"
+		aliceOpaque = "887766554433"
+		bobCookie   = "midflight-bob-alpha-secret"
+		bobToken    = "midflight-bob-token-secret"
+	)
+
+	var m *matrixRun
+	var churnOnce sync.Once
+	var triggerChurn bool
+	var mu sync.Mutex
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cookie := r.Header.Get("Cookie")
+		auth := r.Header.Get("Authorization")
+		who := "anon"
+		switch {
+		case strings.Contains(cookie, aliceCookie):
+			who = "alice"
+		case strings.Contains(cookie, bobCookie) && auth == "Bearer "+bobToken:
+			who = "bob"
+		}
+
+		mu.Lock()
+		emit := triggerChurn
+		shouldChurn := triggerChurn && who != "anon"
+		mu.Unlock()
+		if shouldChurn {
+			churnOnce.Do(func() {
+				// Delete BOTH active sessions mid-flight, then upsert+delete 8
+				// noisy 256-cookie sessions (>5,000 variants) to overflow the
+				// bounded historicalSecrets LRU while AuthMatrix is mid-request.
+				m.tr.Sessions().Delete("alice_midflight")
+				m.tr.Sessions().Delete("bob_midflight")
+				for s := range 8 {
+					cookies := make([]traffic.SessionCookie, 256)
+					for i := range 256 {
+						cookies[i] = traffic.SessionCookie{
+							Name:     fmt.Sprintf("sid_%03d", i),
+							Value:    fmt.Sprintf("overflow-%d-%03d&secret", s, i),
+							Domain:   "127.0.0.1",
+							Path:     "/",
+							HostOnly: true,
+							HTTPOnly: true,
+						}
+					}
+					label := fmt.Sprintf("overflow_%d", s)
+					if _, err := m.tr.Sessions().Upsert(traffic.SessionUpsert{
+						Label:   label,
+						Jar:     "incognito",
+						Sites:   []string{"127.0.0.1"},
+						Cookies: cookies,
+					}); err != nil {
+						t.Errorf("mid-flight Upsert %s: %v", label, err)
+						return
+					}
+					m.tr.Sessions().Delete(label)
+				}
+			})
+		}
+
+		switch r.URL.Path {
+		case "/api/orders/1001":
+			w.Header().Set("Content-Type", "application/json")
+			if who == "anon" {
+				http.Error(w, `{"error":"forbidden"}`, http.StatusForbidden)
+				return
+			}
+			// Reflect cookies, HttpOnly numeric cookie, and token in body + JSON key.
+			fmt.Fprintf(w, `{"id":1001,"email":"alice@shop.test","%s":"k","cookie":%q,"opaque":%q,"auth":%q}`,
+				bobCookie, cookie, aliceOpaque, auth)
+		case "/api/redirect":
+			if !emit {
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, `{"ok":true}`)
+				return
+			}
+			if who == "alice" {
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(w, `{"ok":true,"echo":%q}`, aliceCookie)
+				return
+			}
+			if who == "bob" {
+				http.Redirect(w, r, "/profile/"+bobToken, http.StatusFound)
+				return
+			}
+			http.Redirect(w, r, "/profile/"+aliceCookie, http.StatusFound)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	m = newMatrixRun(t)
+	orderEx := m.record("GET", srv.URL+"/api/orders/1001", "", wire.Header{Name: "Accept", Value: "application/json"})
+	redirEx := m.record("GET", srv.URL+"/api/redirect", "", wire.Header{Name: "Accept", Value: "application/json"})
+
+	if _, err := m.tr.Sessions().Upsert(traffic.SessionUpsert{
+		Label: "alice_midflight",
+		Jar:   "normal",
+		Sites: []string{"127.0.0.1"},
+		Cookies: []traffic.SessionCookie{
+			{Name: "sid", Value: aliceCookie, Domain: "127.0.0.1", Path: "/", HostOnly: true, HTTPOnly: true},
+			{Name: "opaque_num", Value: aliceOpaque, Domain: "127.0.0.1", Path: "/", HostOnly: true, HTTPOnly: true},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.tr.Sessions().Upsert(traffic.SessionUpsert{
+		Label: "bob_midflight",
+		Jar:   "incognito",
+		Sites: []string{"127.0.0.1"},
+		Cookies: []traffic.SessionCookie{
+			{Name: "sid", Value: bobCookie, Domain: "127.0.0.1", Path: "/", HostOnly: true, HTTPOnly: true},
+		},
+		Tokens: []traffic.SessionToken{
+			{Host: "127.0.0.1", Name: "Authorization", Value: "Bearer " + bobToken},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	mu.Lock()
+	triggerChurn = true
+	mu.Unlock()
+
+	out, text := m.call(m.ctx, map[string]any{
+		"endpoints": []string{orderEx, redirEx},
+		"owner":     map[string]any{"session": "alice_midflight"},
+		"identities": []any{
+			map[string]any{"label": "bob", "session": "bob_midflight"},
+		},
+	})
+
+	// Confirm the mid-flight delete actually happened (0 live sessions remain).
+	if got := m.tr.Sessions().List(); len(got) != 0 {
+		t.Fatalf("expected 0 live sessions after mid-flight delete, got %+v", got)
+	}
+
+	allSecrets := []string{aliceCookie, aliceOpaque, bobCookie, bobToken}
+	for _, secret := range allSecrets {
+		if strings.Contains(text, secret) {
+			t.Fatalf("AuthMatrix public output leaked %q after mid-flight LRU overflow:\n%s", secret, text)
+		}
+	}
+
+	// Verify redactAuthMatrixCell scrubbed Location on /api/redirect even after LRU overflow.
+	if len(out.Endpoints) != 2 {
+		t.Fatalf("endpoints = %d, want 2: %s", len(out.Endpoints), text)
+	}
+	for _, cell := range out.Endpoints[1].Results {
+		if cell.Location != "/profile/[hidden]" {
+			t.Errorf("redirect cell %s Location = %q, want /profile/[hidden]", cell.Identity, cell.Location)
+		}
+	}
+
+	// Verify SQLite has ZERO leaked secrets and recorded bodies show [hidden].
+	for _, secret := range allSecrets {
+		var bodyHits int
+		if err := m.tr.DB().QueryRow(
+			`SELECT count(*) FROM exchange_bodies WHERE req_head LIKE ? OR req_body LIKE ? OR resp_head LIKE ? OR resp_body LIKE ?`,
+			"%"+secret+"%", "%"+secret+"%", "%"+secret+"%", "%"+secret+"%",
+		).Scan(&bodyHits); err != nil {
+			t.Fatal(err)
+		}
+		if bodyHits != 0 {
+			t.Errorf("SQLite exchange_bodies leaked %q (%d rows) after mid-flight delete + LRU overflow", secret, bodyHits)
+		}
+	}
+
+	// Verify bob's order response body shows [hidden] and preserves IDOR evidence.
+	bobOrderID := out.Endpoints[0].Results[1].ExchangeID
+	if bobOrderID == "" {
+		t.Fatalf("missing bob order exchange_id: %+v", out.Endpoints[0])
+	}
+	xBob, err := m.tr.AccessExchange(t.Context(), 7, bobOrderID)
+	if err != nil {
+		t.Fatalf("AccessExchange(%s): %v", bobOrderID, err)
+	}
+	bobBody := string(xBob.Answer.Body)
+	if !strings.Contains(bobBody, `"email":"alice@shop.test"`) || !strings.Contains(bobBody, `"id":1001`) {
+		t.Errorf("IDOR fields missing from blind body: %s", bobBody)
+	}
+	if !strings.Contains(bobBody, `[hidden]`) {
+		t.Errorf("reflected secrets were not redacted to [hidden] in body: %s", bobBody)
+	}
+	if strings.Contains(bobBody, bobCookie) || strings.Contains(bobBody, bobToken) || strings.Contains(bobBody, aliceOpaque) {
+		t.Errorf("reflected secret leaked in recorded body: %s", bobBody)
+	}
+}

@@ -419,7 +419,7 @@ func TestSessionVaultRedactionHeuristicVariantsAndPersistence(t *testing.T) {
 		Cookies: []SessionCookie{
 			{Name: "sid", Value: rawSid, Domain: "app.example.com", HostOnly: true, HTTPOnly: true},
 			{Name: "custom_blob", Value: mixedLong, Domain: "app.example.com", HostOnly: true},
-			{Name: "short", Value: "tiny", Domain: "app.example.com", HostOnly: true, HTTPOnly: true},
+			{Name: "short", Value: "tiny", Domain: "app.example.com", HostOnly: true, HTTPOnly: false},
 			{Name: "user_id", Value: "123456789012", Domain: "app.example.com", HostOnly: true, HTTPOnly: false},
 			{Name: "email", Value: "alice@shop.test", Domain: "app.example.com", HostOnly: true, HTTPOnly: false},
 			{Name: "theme", Value: "dark-mode-preference-enabled", Domain: "app.example.com", HostOnly: true},
@@ -511,23 +511,25 @@ func TestSessionVaultKnownCredentialRedactionBypassesHeuristics(t *testing.T) {
 		Sites: []string{"app.example.com"},
 		Cookies: []SessionCookie{
 			// Known credentials: credential-named cookies and HttpOnly cookies bypass
-			// pure-digit and "@" exclusions (while still skipping tiny <8 values).
+			// length (<8), pure-digit, and "@" exclusions.
 			{Name: "sid", Value: "123456789012", Domain: "app.example.com", HostOnly: true, HTTPOnly: false},
 			{Name: "token", Value: "alice@secret-token", Domain: "app.example.com", HostOnly: true, HTTPOnly: false},
 			{Name: "opaque_num", Value: "554433221100", Domain: "app.example.com", HostOnly: true, HTTPOnly: true},
 			{Name: "opaque_at", Value: "ops@internal-sess", Domain: "app.example.com", HostOnly: true, HTTPOnly: true},
-			{Name: "sid_tiny", Value: "1234567", Domain: "app.example.com", HostOnly: true, HTTPOnly: true},
+			{Name: "sid_tiny", Value: "s765432", Domain: "app.example.com", HostOnly: true, HTTPOnly: false},
+			{Name: "opaque_short", Value: "hq777", Domain: "app.example.com", HostOnly: true, HTTPOnly: true},
 			// Generic non-credential, non-HttpOnly cookies retain the heuristic so
-			// numeric IDs and emails remain visible for IDOR detection.
+			// numeric IDs, emails, and short preferences remain visible for IDOR detection.
 			{Name: "user_id", Value: "123456789", Domain: "app.example.com", HostOnly: true, HTTPOnly: false},
 			{Name: "email", Value: "alice@example.com", Domain: "app.example.com", HostOnly: true, HTTPOnly: false},
 			{Name: "theme", Value: "dark", Domain: "app.example.com", HostOnly: true, HTTPOnly: false},
 		},
 		Tokens: []SessionToken{
-			{Host: "app.example.com", Name: "X-Api-Key", Value: "987654321098"},
+			{Host: "app.example.com", Name: "X-Auth-Key", Value: "987654321098"},
 			{Host: "app.example.com", Name: "Authorization", Value: "Bearer 112233445566"},
+			{Host: "app.example.com", Name: "Proxy-Authorization", Value: "Bearer b9988"},
 			{Host: "app.example.com", Name: "X-Auth-Token", Value: "bob@header-secret"},
-			{Host: "app.example.com", Name: "X-Short-Key", Value: "short77"},
+			{Host: "app.example.com", Name: "X-Api-Key", Value: "short77"},
 		},
 	})
 	if err != nil {
@@ -543,11 +545,14 @@ func TestSessionVaultKnownCredentialRedactionBypassesHeuristics(t *testing.T) {
 		"api_key=987654321098",
 		"bearer=Bearer 112233445566",
 		"bearer_bare=112233445566",
+		"short_bearer=Bearer b9988",
+		"short_bearer_bare=b9988",
 		"hdr_at=bob@header-secret",
 		"user_id=123456789",
 		"email=alice@example.com",
 		"theme=dark",
-		"tiny_sid=1234567",
+		"tiny_sid=s765432",
+		"tiny_http_only=hq777",
 		"tiny_hdr=short77",
 	}, " ")
 	got := string(v.RedactBytes([]byte(body)))
@@ -561,7 +566,12 @@ func TestSessionVaultKnownCredentialRedactionBypassesHeuristics(t *testing.T) {
 		"987654321098",
 		"Bearer 112233445566",
 		"112233445566",
+		"Bearer b9988",
+		"b9988",
 		"bob@header-secret",
+		"s765432",
+		"hq777",
+		"short77",
 	} {
 		if strings.Contains(got, mustRedact) {
 			t.Errorf("RedactBytes leaked known credential %q in %s", mustRedact, got)
@@ -571,13 +581,185 @@ func TestSessionVaultKnownCredentialRedactionBypassesHeuristics(t *testing.T) {
 		"user_id=123456789",
 		"email=alice@example.com",
 		"theme=dark",
-		"tiny_sid=1234567",
-		"tiny_hdr=short77",
 	} {
 		if !strings.Contains(got, mustKeep) {
 			t.Errorf("RedactBytes over-redacted non-secret %q in %s", mustKeep, got)
 		}
 	}
+}
+
+func TestSessionVaultPathEscapeRedaction(t *testing.T) {
+	t.Parallel()
+	v := NewSessionVault()
+	const (
+		rawSecret     = "opaque+session/token999"
+		escapedSecret = "encoded+tok%2Fval999"
+	)
+	if _, err := v.Upsert(SessionUpsert{
+		Label: "alice",
+		Jar:   "normal",
+		Sites: []string{"app.example.com"},
+		Cookies: []SessionCookie{
+			{Name: "sid", Value: rawSecret, Domain: "app.example.com", HostOnly: true, HTTPOnly: true},
+			{Name: "tok", Value: escapedSecret, Domain: "app.example.com", HostOnly: true, HTTPOnly: true},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	pathEsc := url.PathEscape(rawSecret)
+	if pathEsc != "opaque+session%2Ftoken999" {
+		t.Fatalf("unexpected url.PathEscape(%q) = %q", rawSecret, pathEsc)
+	}
+	pathUnesc, err := url.PathUnescape(escapedSecret)
+	if err != nil || pathUnesc != "encoded+tok/val999" {
+		t.Fatalf("unexpected url.PathUnescape(%q) = %q (err=%v)", escapedSecret, pathUnesc, err)
+	}
+
+	body := fmt.Sprintf(`{"path_esc":"%s","path_unesc":"%s","ok":true}`, pathEsc, pathUnesc)
+	gotBody := string(v.RedactBytes([]byte(body)))
+	if gotBody != `{"path_esc":"[hidden]","path_unesc":"[hidden]","ok":true}` {
+		t.Fatalf("RedactBytes = %s, want both path-escaped and path-unescaped variants redacted", gotBody)
+	}
+
+	head := "HTTP/1.1 302 Found\r\nLocation: /u/" + pathEsc + "\r\nX-Debug: " + pathUnesc + "\r\n\r\n"
+	gotHead := string(v.RedactHead([]byte(head)))
+	if !strings.Contains(gotHead, "Location: /u/[hidden]\r\n") || !strings.Contains(gotHead, "X-Debug: [hidden]\r\n") {
+		t.Fatalf("RedactHead did not scrub path-escaped variants:\n%s", gotHead)
+	}
+}
+
+func TestSessionVaultPinSecretsSurvivesDeleteAndLRUOverflow(t *testing.T) {
+	t.Parallel()
+	v := NewSessionVault()
+	const (
+		primaryCookie = "pinned-active-secret-1234"
+		primaryOpaque = "776655443322"
+	)
+	if _, err := v.Upsert(SessionUpsert{
+		Label: "primary",
+		Jar:   "normal",
+		Sites: []string{"app.example.com"},
+		Cookies: []SessionCookie{
+			{Name: "sid", Value: primaryCookie, Domain: "app.example.com", HostOnly: true, HTTPOnly: true},
+			{Name: "opaque_num", Value: primaryOpaque, Domain: "app.example.com", HostOnly: true, HTTPOnly: true},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Pin via ResolveSessionCredentials (atomic snapshot + pin).
+	credsByURL, release, err := v.ResolveSessionCredentials("primary", []string{"https://app.example.com/api/orders/1"})
+	if err != nil {
+		t.Fatalf("ResolveSessionCredentials: %v", err)
+	}
+	if len(credsByURL["https://app.example.com/api/orders/1"]) == 0 {
+		t.Fatalf("expected resolved credentials, got %#v", credsByURL)
+	}
+
+	// Ref-count should be 2 (live session + in-flight pin).
+	v.mu.RLock()
+	refBefore := v.activeSecrets[primaryCookie]
+	opaqueRefBefore := v.activeSecrets[primaryOpaque]
+	v.mu.RUnlock()
+	if refBefore != 2 || opaqueRefBefore != 2 {
+		t.Fatalf("active ref-counts before delete = (%d, %d), want (2, 2)", refBefore, opaqueRefBefore)
+	}
+
+	// Delete the live session mid-flight and overflow historicalSecrets (>5,000 entries).
+	if !v.Delete("primary") {
+		t.Fatal("Delete(primary) = false")
+	}
+	for s := range 8 {
+		cookies := make([]SessionCookie, maxVaultCookiesPerSession)
+		for i := range maxVaultCookiesPerSession {
+			cookies[i] = SessionCookie{
+				Name:     fmt.Sprintf("sid_%03d", i),
+				Value:    fmt.Sprintf("churn-%d-%03d&val", s, i),
+				Domain:   "app.example.com",
+				HostOnly: true,
+				HTTPOnly: true,
+			}
+		}
+		label := fmt.Sprintf("churn_%d", s)
+		if _, err := v.Upsert(SessionUpsert{
+			Label:   label,
+			Jar:     "incognito",
+			Sites:   []string{"app.example.com"},
+			Cookies: cookies,
+		}); err != nil {
+			t.Fatalf("Upsert %s: %v", label, err)
+		}
+		if !v.Delete(label) {
+			t.Fatalf("Delete %s = false", label)
+		}
+	}
+
+	// Both primary secrets MUST still be pinned in activeSecrets (ref=1) and redacted.
+	v.mu.RLock()
+	refDuring := v.activeSecrets[primaryCookie]
+	opaqueRefDuring := v.activeSecrets[primaryOpaque]
+	histCount := len(v.historicalSecrets)
+	v.mu.RUnlock()
+	if histCount != maxVaultRedactionValues {
+		t.Fatalf("historicalSecrets count = %d, want %d", histCount, maxVaultRedactionValues)
+	}
+	if refDuring != 1 || opaqueRefDuring != 1 {
+		t.Fatalf("pinned ref-counts during overflow = (%d, %d), want (1, 1)", refDuring, opaqueRefDuring)
+	}
+	if got := string(v.RedactBytes([]byte(primaryCookie + " " + primaryOpaque))); got != "[hidden] [hidden]" {
+		t.Fatalf("pinned secrets were evicted during historical LRU overflow: got %q", got)
+	}
+
+	// Release (and verify idempotent second call) moves secrets cleanly out of activeSecrets into historicalSecrets.
+	release()
+	release()
+	v.mu.RLock()
+	refAfter := v.activeSecrets[primaryCookie]
+	_, inHist := v.historicalSecrets[primaryCookie]
+	v.mu.RUnlock()
+	if refAfter != 0 || !inHist {
+		t.Fatalf("after release: activeRef=%d inHist=%v, want 0 and true", refAfter, inHist)
+	}
+
+	// ResolveSessionCredentials on scope mismatch must NOT leak activeSecrets ref-counts.
+	if _, err := v.Upsert(SessionUpsert{
+		Label: "scoped",
+		Jar:   "normal",
+		Sites: []string{"app.example.com"},
+		Cookies: []SessionCookie{
+			{Name: "sid", Value: "scoped-secret-9999", Domain: "app.example.com", HostOnly: true, HTTPOnly: true},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := v.ResolveSessionCredentials("scoped", []string{"https://other.example.com/"}); !errors.Is(err, ErrSessionScopeMismatch) {
+		t.Fatalf("scope mismatch err = %v, want ErrSessionScopeMismatch", err)
+	}
+	v.mu.RLock()
+	scopedRef := v.activeSecrets["scoped-secret-9999"]
+	v.mu.RUnlock()
+	if scopedRef != 1 {
+		t.Fatalf("scope mismatch leaked ref-count: activeSecrets[scoped-secret-9999] = %d, want 1", scopedRef)
+	}
+
+	// PinSessionSecrets and PinCredentials also increment/release cleanly.
+	relLabel := v.PinSessionSecrets("scoped")
+	relCred := v.PinCredentials([]HARHeader{{Name: "X-Api-Key", Value: "direct-pin-key-77"}})
+	v.mu.RLock()
+	if v.activeSecrets["scoped-secret-9999"] != 2 || v.activeSecrets["direct-pin-key-77"] != 1 {
+		v.mu.RUnlock()
+		t.Fatalf("PinSessionSecrets / PinCredentials ref-counts mismatch")
+	}
+	v.mu.RUnlock()
+	relLabel()
+	relCred()
+	v.mu.RLock()
+	if v.activeSecrets["scoped-secret-9999"] != 1 || v.activeSecrets["direct-pin-key-77"] != 0 {
+		v.mu.RUnlock()
+		t.Fatalf("PinSessionSecrets / PinCredentials did not release cleanly")
+	}
+	v.mu.RUnlock()
 }
 
 func TestSessionVaultRedactionLRUCap(t *testing.T) {
