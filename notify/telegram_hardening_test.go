@@ -102,3 +102,19 @@ func TestTelegramEndpointJoinPath(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
+
+func TestTelegramEndpointRejectsMalformedToken(t *testing.T) {
+	for _, tok := range []string{"123:bad%", "123:abc/../../other", "123:abc?x=1", "123:abc#frag"} {
+		_, err := telegramEndpoint(map[string]any{
+			"base_url":  "https://proxy.example.com/tg/",
+			"bot_token": tok,
+		})
+		if err == nil {
+			t.Errorf("telegramEndpoint accepted malformed token %q, want error", tok)
+			continue
+		}
+		if strings.Contains(err.Error(), tok) {
+			t.Errorf("telegramEndpoint error leaked token %q: %v", tok, err)
+		}
+	}
+}

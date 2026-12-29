@@ -104,6 +104,9 @@ func telegramEndpoint(cfg map[string]any) (string, error) {
 		base = "https://api.telegram.org"
 	}
 	token := cfgString(cfg, "bot_token")
+	if _, err := url.PathUnescape(token); err != nil || strings.ContainsAny(token, "/?#\\") {
+		return "", fmt.Errorf("failed to build API URL (base URL: %s)", redactRequestTarget(base))
+	}
 	u, err := url.Parse(base)
 	if err != nil {
 		// Do not pass err through: the URL contains the Bot Token, and at this
