@@ -724,6 +724,28 @@ test("port-scoped value parsing and formatting cover host:port, ip:port, [ipv6]:
     value: "api.example.com",
     port: 8443,
   });
+  assert.deepEqual(splitScopeValuePort("exact_host", "https://b%C3%BCcher.test:8443/v1"), {
+    ok: true,
+    value: "bücher.test",
+    port: 8443,
+  });
+  assert.deepEqual(splitScopeValuePort("subdomain", "https://b%C3%BCcher.test/v1"), {
+    ok: true,
+    value: "bücher.test",
+    port: 0,
+  });
+  assert.deepEqual(splitScopeValuePort("exact_host", "https://bad%ZZ.test:8443/v1"), {
+    ok: false,
+    reason: "invalid_syntax",
+  });
+  assert.deepEqual(splitScopeValuePort("exact_host", "https://evil%00.test:8443/v1"), {
+    ok: false,
+    reason: "invalid_syntax",
+  });
+  assert.deepEqual(splitScopeValuePort("exact_host", "https://evil%2Fpath.test:8443/v1"), {
+    ok: false,
+    reason: "invalid_syntax",
+  });
   assert.deepEqual(splitScopeValuePort("ip", "203.0.113.10:8080"), {
     ok: true,
     value: "203.0.113.10",

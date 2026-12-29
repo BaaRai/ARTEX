@@ -185,7 +185,19 @@ test("mock handler serves poc-bundle formats and validates verify-replay", async
   assert.equal(jsonResp.bundle.completeness, "executable");
   assert.ok(jsonResp.bundle.steps.length >= 2);
   assert.ok(jsonResp.repro_py.includes("urllib.request"));
+  assert.ok(jsonResp.repro_py.includes('os.environ.get("ARTEX_POC_AUTH_HEADER"'));
+  assert.ok(jsonResp.repro_py.includes('"Authorization"'));
   assert.ok(jsonResp.repro_sh.includes("curl"));
+  assert.ok(jsonResp.repro_sh.includes(`-H "Authorization: Bearer \${ARTEX_POC_AUTH_HEADER}"`));
+
+  // Mutating POST finding f-12 includes request headers and body in generated demo scripts.
+  const postResp = await mockHandle("GET", "/exploration/findings/f-12/poc-bundle?format=json");
+  assert.ok(postResp.repro_py.includes("JdbcRowSetImpl"));
+  assert.ok(postResp.repro_py.includes("data="));
+  assert.ok(postResp.repro_py.includes('"Content-Type"'));
+  assert.ok(postResp.repro_sh.includes("-d "));
+  assert.ok(postResp.repro_sh.includes("JdbcRowSetImpl"));
+  assert.ok(postResp.repro_sh.includes('-H "Content-Type:'));
 
   const pyDownload = await mockHandle("GET", "/exploration/findings/f-2/poc-bundle?format=python");
   assert.equal(pyDownload.filename, "finding-f-2-repro.py");
@@ -198,6 +210,15 @@ test("mock handler serves poc-bundle formats and validates verify-replay", async
   const zipDownload = await mockHandle("GET", "/exploration/findings/f-2/poc-bundle?format=zip");
   assert.equal(zipDownload.filename, "finding-f-2-poc.zip");
   assert.equal(zipDownload.mime, "application/zip");
+  assert.ok(zipDownload.content instanceof Uint8Array);
+  // Local file header starts with PK\x03\x04 and EOCD starts with PK\x05\x06.
+  assert.deepEqual([...zipDownload.content.slice(0, 4)], [0x50, 0x4b, 0x03, 0x04]);
+  assert.deepEqual([...zipDownload.content.slice(-22, -18)], [0x50, 0x4b, 0x05, 0x06]);
+  const zipText = new TextDecoder().decode(zipDownload.content);
+  assert.ok(zipText.includes("poc.json"));
+  assert.ok(zipText.includes("repro.py"));
+  assert.ok(zipText.includes("repro.sh"));
+  assert.ok(zipText.includes("artex.poc_bundle.v1"));
 
   // Missing required auth parameter on IDOR finding f-2 fails cleanly.
   await assert.rejects(

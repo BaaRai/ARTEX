@@ -242,6 +242,31 @@ function hasURLScheme(raw: string): boolean {
   return /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(raw);
 }
 
+function hasUnsafeURLHostChar(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code <= 0x20 || code === 0x7f) return true;
+  }
+  return /[/:@?#\\]/.test(text);
+}
+
+// decodeURLHost safely percent-decodes a URL hostname (matching Go's url.Parse)
+// while rejecting malformed escape sequences, control characters, whitespace,
+// or structural delimiter characters.
+function decodeURLHost(rawHost: string): string | null {
+  if (!rawHost) return null;
+  let decoded = rawHost;
+  if (rawHost.includes("%")) {
+    try {
+      decoded = decodeURIComponent(rawHost);
+    } catch {
+      return null;
+    }
+  }
+  if (!decoded || hasUnsafeURLHostChar(decoded)) return null;
+  return decoded;
+}
+
 // splitScopeValuePort extracts an optional inline :port suffix (numeric 1..65535
 // or :http / :https) from a domain, IP, CIDR, or URL input, mirroring
 // db/task_scope.go splitScopeDomainPort / parseTaskScopeIPCIDRPort.
@@ -259,9 +284,12 @@ export function splitScopeValuePort(kind: TaskScopeRow["kind"], raw: string): Pa
       const hostPort = atIdx >= 0 ? rawAuthority.slice(atIdx + 1) : rawAuthority;
       if (!hostPort || hostPort.startsWith("[")) return { ok: false, reason: "invalid_syntax" };
       const colon = hostPort.indexOf(":");
-      if (colon < 0) return { ok: true, value: hostPort, port: 0 };
+      if (colon < 0) {
+        const decoded = decodeURLHost(hostPort);
+        return decoded ? { ok: true, value: decoded, port: 0 } : { ok: false, reason: "invalid_syntax" };
+      }
       if (hostPort.indexOf(":", colon + 1) >= 0) return { ok: false, reason: "invalid_syntax" };
-      const host = hostPort.slice(0, colon);
+      const host = decodeURLHost(hostPort.slice(0, colon));
       const port = parseScopePort(hostPort.slice(colon + 1));
       if (!host) return { ok: false, reason: "invalid_syntax" };
       if (port === null) return { ok: false, reason: "invalid_port" };

@@ -219,6 +219,128 @@ function mockNumericFindingID(findingID: string): number {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
 }
 
+const POC_PARAM_PLACEHOLDER_RE = /\$\{(ARTEX_POC_[A-Z0-9_]+)\}|\{\{(ARTEX_POC_[A-Z0-9_]+)\}\}/g;
+
+function mockPyStringWithEnv(value: string): string {
+  const parts: string[] = [];
+  let cursor = 0;
+  for (const match of value.matchAll(POC_PARAM_PLACEHOLDER_RE)) {
+    const start = match.index ?? 0;
+    if (start > cursor) parts.push(JSON.stringify(value.slice(cursor, start)));
+    const paramName = match[1] ?? match[2];
+    parts.push(`os.environ.get(${JSON.stringify(paramName)}, "")`);
+    cursor = start + match[0].length;
+  }
+  if (cursor < value.length || parts.length === 0) {
+    parts.push(JSON.stringify(value.slice(cursor)));
+  }
+  return parts.join(" + ");
+}
+
+function mockShellDoubleQuoteWithEnv(value: string): string {
+  const escapeLiteral = (text: string) =>
+    text.replaceAll("\\", "\\\\").replaceAll('"', '\\"').replaceAll("$", "\\$").replaceAll("`", "\\`");
+  let out = '"';
+  let cursor = 0;
+  for (const match of value.matchAll(POC_PARAM_PLACEHOLDER_RE)) {
+    const start = match.index ?? 0;
+    if (start > cursor) out += escapeLiteral(value.slice(cursor, start));
+    const paramName = match[1] ?? match[2];
+    out += `\${${paramName}}`;
+    cursor = start + match[0].length;
+  }
+  if (cursor < value.length) out += escapeLiteral(value.slice(cursor));
+  return `${out}"`;
+}
+
+function mockShellSingleQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+function crc32Bytes(data: Uint8Array): number {
+  let crc = 0xffffffff;
+  for (const byte of data) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit++) {
+      crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+// Build a valid uncompressed (store, method 0) ZIP archive for demo downloads.
+function mockBuildStoredZip(entries: Array<{ name: string; content: string }>): Uint8Array<ArrayBuffer> {
+  const encoder = new TextEncoder();
+  const prepared = entries.map((entry) => {
+    const nameBytes = encoder.encode(entry.name);
+    const dataBytes = encoder.encode(entry.content);
+    return { nameBytes, dataBytes, crc: crc32Bytes(dataBytes), offset: 0 };
+  });
+
+  let localTotal = 0;
+  let centralTotal = 0;
+  for (const item of prepared) {
+    item.offset = localTotal;
+    localTotal += 30 + item.nameBytes.length + item.dataBytes.length;
+    centralTotal += 46 + item.nameBytes.length;
+  }
+
+  const buffer = new ArrayBuffer(localTotal + centralTotal + 22);
+  const bytes = new Uint8Array(buffer);
+  const view = new DataView(buffer);
+  let pos = 0;
+
+  for (const item of prepared) {
+    view.setUint32(pos, 0x04034b50, true);
+    view.setUint16(pos + 4, 20, true);
+    view.setUint16(pos + 6, 0x0800, true);
+    view.setUint16(pos + 8, 0, true);
+    view.setUint16(pos + 10, 0, true);
+    view.setUint16(pos + 12, 0x0021, true);
+    view.setUint32(pos + 14, item.crc, true);
+    view.setUint32(pos + 18, item.dataBytes.length, true);
+    view.setUint32(pos + 22, item.dataBytes.length, true);
+    view.setUint16(pos + 26, item.nameBytes.length, true);
+    view.setUint16(pos + 28, 0, true);
+    bytes.set(item.nameBytes, pos + 30);
+    bytes.set(item.dataBytes, pos + 30 + item.nameBytes.length);
+    pos += 30 + item.nameBytes.length + item.dataBytes.length;
+  }
+
+  const centralOffset = pos;
+  for (const item of prepared) {
+    view.setUint32(pos, 0x02014b50, true);
+    view.setUint16(pos + 4, 20, true);
+    view.setUint16(pos + 6, 20, true);
+    view.setUint16(pos + 8, 0x0800, true);
+    view.setUint16(pos + 10, 0, true);
+    view.setUint16(pos + 12, 0, true);
+    view.setUint16(pos + 14, 0x0021, true);
+    view.setUint32(pos + 16, item.crc, true);
+    view.setUint32(pos + 20, item.dataBytes.length, true);
+    view.setUint32(pos + 24, item.dataBytes.length, true);
+    view.setUint16(pos + 28, item.nameBytes.length, true);
+    view.setUint16(pos + 30, 0, true);
+    view.setUint16(pos + 32, 0, true);
+    view.setUint16(pos + 34, 0, true);
+    view.setUint16(pos + 36, 0, true);
+    view.setUint32(pos + 38, 0, true);
+    view.setUint32(pos + 42, item.offset, true);
+    bytes.set(item.nameBytes, pos + 46);
+    pos += 46 + item.nameBytes.length;
+  }
+
+  view.setUint32(pos, 0x06054b50, true);
+  view.setUint16(pos + 4, 0, true);
+  view.setUint16(pos + 6, 0, true);
+  view.setUint16(pos + 8, prepared.length, true);
+  view.setUint16(pos + 10, prepared.length, true);
+  view.setUint32(pos + 12, centralTotal, true);
+  view.setUint32(pos + 16, centralOffset, true);
+  view.setUint16(pos + 20, 0, true);
+  return bytes;
+}
+
 function mockBuildPoCBundleResponse(finding: (typeof mockFindings)[number]): PoCBundleResponse {
   const bindings = mockTrafficBindings(finding.id);
   const numericFindingID = mockNumericFindingID(finding.id);
@@ -243,6 +365,9 @@ function mockBuildPoCBundleResponse(finding: (typeof mockFindings)[number]): PoC
     const mutating = !["GET", "HEAD", "OPTIONS"].includes(method);
     const body = mockEvidenceBodies[snap.source_traffic_id] ?? { req: "", resp: "" };
     const headers: PoCStep["headers"] = [{ name: "Host", value: port ? `${host}:${port}` : host }];
+    if (body.req && snap.content_type) {
+      headers.push({ name: "Content-Type", value: snap.content_type });
+    }
     if (finding.vulnclass.toLowerCase().includes("idor")) {
       const paramName = "ARTEX_POC_AUTH_HEADER";
       headers.push({
@@ -323,10 +448,17 @@ function mockBuildPoCBundleResponse(finding: (typeof mockFindings)[number]): PoC
           "import os, urllib.request",
           "",
           ...params.map((p) => `${p.name} = os.environ["${p.name}"]`),
-          ...steps.map(
-            (s) =>
-              `# Step ${s.index + 1} (${s.role}): ${s.method} ${s.raw_target}\nreq = urllib.request.Request(${JSON.stringify(s.raw_target)}, method=${JSON.stringify(s.method)})\nwith urllib.request.urlopen(req, timeout=15) as resp:\n    assert resp.status == ${s.expected.status_code ?? 200}`,
-          ),
+          ...steps.map((s) => {
+            const extraHeaders = (s.headers ?? []).filter((h) => h.name.toLowerCase() !== "host");
+            const args = [JSON.stringify(s.raw_target)];
+            if (s.body_text) args.push(`data=${JSON.stringify(s.body_text)}.encode("utf-8")`);
+            if (extraHeaders.length > 0) {
+              const entries = extraHeaders.map((h) => `${JSON.stringify(h.name)}: ${mockPyStringWithEnv(h.value)}`);
+              args.push(`headers={${entries.join(", ")}}`);
+            }
+            args.push(`method=${JSON.stringify(s.method)}`);
+            return `# Step ${s.index + 1} (${s.role}): ${s.method} ${s.raw_target}\nreq = urllib.request.Request(${args.join(", ")})\nwith urllib.request.urlopen(req, timeout=15) as resp:\n    assert resp.status == ${s.expected.status_code ?? 200}`;
+          }),
           'print("PoC steps completed")',
         ].join("\n")
       : "";
@@ -338,7 +470,17 @@ function mockBuildPoCBundleResponse(finding: (typeof mockFindings)[number]): PoC
           "set -euo pipefail",
           `# ARTEX PoC bundle for finding #${numericFindingID}: ${bundle.title}`,
           ...params.map((p) => `: "\${${p.name}:?Set ${p.name} before running}"`),
-          ...steps.map((s) => `curl -fsS -X ${s.method} ${JSON.stringify(s.raw_target)} >/dev/null`),
+          ...steps.map((s) => {
+            const parts = ["curl", "-fsS", "-X", s.method];
+            for (const h of (s.headers ?? []).filter((item) => item.name.toLowerCase() !== "host")) {
+              parts.push("-H", mockShellDoubleQuoteWithEnv(`${h.name}: ${h.value}`));
+            }
+            if (s.body_text) {
+              parts.push("-d", mockShellSingleQuote(s.body_text));
+            }
+            parts.push(JSON.stringify(s.raw_target), ">/dev/null");
+            return parts.join(" ");
+          }),
         ].join("\n")
       : "";
 
@@ -2270,8 +2412,13 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       return { content: resp.repro_sh, mime: "text/x-shellscript", filename: pocDownloadFilename(finding.id, "shell") };
     }
     if (format === "zip") {
+      const zipEntries: Array<{ name: string; content: string }> = [
+        { name: "poc.json", content: JSON.stringify(resp.bundle, null, 2) },
+      ];
+      if (resp.repro_py) zipEntries.push({ name: "repro.py", content: resp.repro_py });
+      if (resp.repro_sh) zipEntries.push({ name: "repro.sh", content: resp.repro_sh });
       return {
-        content: JSON.stringify(resp.bundle, null, 2),
+        content: mockBuildStoredZip(zipEntries),
         mime: "application/zip",
         filename: pocDownloadFilename(finding.id, "zip"),
       };

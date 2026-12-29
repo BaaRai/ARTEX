@@ -1045,7 +1045,10 @@ export const api = {
     let blob: Blob;
     let filename: string;
     if (MOCK) {
-      const res = await mockHandle<{ content: string; mime: string; filename: string }>("GET", path);
+      const res = await mockHandle<{ content: string | Uint8Array<ArrayBuffer>; mime: string; filename: string }>(
+        "GET",
+        path,
+      );
       blob = new Blob([res.content], { type: res.mime });
       filename = res.filename || pocDownloadFilename(id, format);
     } else {
