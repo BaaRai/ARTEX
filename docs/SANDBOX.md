@@ -45,8 +45,10 @@ See the [Landlock guide](LANDLOCK.md) for the worker filesystem policy and its s
    remove the old per-task bridges so the runner can recreate them. Workspaces
    are separate from these networks. [Docker Engine 28 release notes](https://docs.docker.com/engine/release-notes/28/)
 4. **`artex-egress-<id>` (`artex-egress-proxy:local`)**: Attached to
-   `artex-task-<id>` and `egress-net`. Enforces the task's domain suffix and CIDR
-   allowlists (deny by default, blocking RFC1918, loopback, link-local, metadata
+   `artex-task-<id>` and `egress-net`. Enforces the task's domain suffix, exact-host,
+   and CIDR allowlists — including optional per-entry `:port` restrictions
+   (`10.0.0.2/32:19321`, `[2001:db8::1]/128:8443`, `example.com:8443`,
+   `=api.example.com:8443`) — deny by default, blocking RFC1918, loopback, link-local, metadata
    endpoints `169.254.169.254`, `fd00:ec2::254`, `168.63.129.16`, `100.100.100.200`, `192.0.0.192`,
    and non-public/special-use IPv6 outside global unicast `2000::/3` unless explicitly in `ARTEX_SCOPE_CIDRS`) on both HTTP/HTTPS CONNECT
    (`:3128`) and SOCKS5 (`:1080`) with DNS pinning (no rebinding window).
@@ -724,6 +726,64 @@ What it does not cover:
 A proxy on the Docker host is `host.docker.internal` with
 `ARTEX_TASK_EXTRA_HOSTS=host.docker.internal:host-gateway`, and it has to listen on the address of the
 Docker bridge; `127.0.0.1` would be the egress proxy container itself.
+
+### Port-level task scope
+
+Network task-scope entries (`ip`, `cidr`, `subdomain`, `exact_host`) optionally
+restrict access to a single TCP port (`1..65535`). A port of `0` (omitted)
+preserves host-wide scope and permits all ports on that target.
+
+Accepted operator inputs (`POST /api/tasks/{id}/scope` and scope-line parsers):
+
+| Input | Stored scope | Permitted destinations |
+|---|---|---|
+| `10.0.0.2` or `10.0.0.2/32` | `kind="ip"`, `net="10.0.0.2/32"`, `port=0` | `10.0.0.2` on any port (`1..65535`) |
+| `10.0.0.2:19321` or `http://10.0.0.2:19321` | `kind="ip"`, `net="10.0.0.2/32"`, `port=19321` | `10.0.0.2` on port `19321` only |
+| `[2001:db8::1]:8443` | `kind="ip"`, `net="2001:db8::1/128"`, `port=8443` | `2001:db8::1` on port `8443` only |
+| `10.0.0.0/24:8080` | `kind="cidr"`, `net="10.0.0.0/24"`, `port=8080` | `10.0.0.0/24` on port `8080` only |
+| `api.example.com:8443` (`subdomain`) | `kind="subdomain"`, `domain="api.example.com"`, `port=8443` | `api.example.com` and subdomains on port `8443` only |
+| `api.example.com:8443` (`exact_host`) | `kind="exact_host"`, `domain="api.example.com"`, `port=8443` | `api.example.com` exact host on port `8443` only |
+
+`POST /api/tasks/{id}/scope` also accepts an optional integer `"port"` field
+(`1..65535`); if both `value` carries `:port` and `"port"` is supplied, they
+must match. Ports outside `1..65535` (such as `:0`, `:65536`, `:-1`, or
+non-numeric values) and ports on non-network kinds (`company`, `icp`, `keyword`,
+`app`) are rejected. Multiple port-specific rows on the same host or CIDR (for
+example `10.0.0.2:19321` and `10.0.0.2:19322`) coexist as separate entries and
+union their permitted ports.
+
+Enforcement and semantics:
+
+- **No silent widening**: A port-restricted scope row (`port > 0`) covers only
+  candidates with the exact same port; it never covers another port or a
+  portless (`port = 0`) request. Agent additions (`add_task_scope`) and Turbo
+  auto-promotions for a different port or for the whole host stay unapproved
+  (`expanded = true`, `approved_by_operator = false`).
+- **Egress policy & per-task proxy**: Port-restricted entries travel on the
+  existing `ARTEX_SCOPE_DOMAINS` (`example.com:8443`, `=api.example.com:8443`)
+  and `ARTEX_SCOPE_CIDRS` (`10.0.0.2/32:19321`, `[2001:db8::1]/128:8443`,
+  `10.0.0.0/24:8080`) wire lists, so changing a scope port changes the task's
+  scope fingerprint and reconciles `artex-egress-<id>`. `EgressPolicy` enforces
+  port matching uniformly across HTTP/HTTPS (`:3128`), SOCKS5 (`:1080`),
+  panel-dial (`:3130`), and panel-side tools (`RawHTTP`, `RaceHTTP`,
+  `DesyncProbe`, `WAFDifferential`, `AuthMatrix`, `WebFetch`, `verify_graphql`,
+  `verify_jwt_oidc`, `cve_lookup`). When a connection matches an in-scope
+  host/CIDR only on another port, it is refused and logged with
+  `decision: "deny_port"` in `/app/data/egress-audit/<id>/egress.jsonl`. Deny
+  rules and hard-denied ranges (`ARTEX_NEVER_CIDRS`, loopback, link-local,
+  metadata) continue to override port-allowed entries.
+- **Target gate**: Operator scope grants in `TaskEgressGrants` carry `Port`. A
+  port-restricted grant covers only tool calls targeting that exact port; calls
+  to another port or without a matching port still stop at the target gate.
+- **Coverage & asset accounting**: When the declared scope for a host or IP
+  contains only port-restricted rows, services and endpoints on other ports of
+  that host are excluded from in-scope coverage (`TaskCoverage`,
+  `BuildCoverageGraph`, `ListUntestedAssets`). Adding a portless row (`port=0`)
+  covers all ports as before.
+- **Optional `egress-guard` overlay**: Because `egress-guard` uses host/IP-only
+  sets without per-port filtering, port-restricted entries are skipped (fail
+  closed) when exporting to `egress-guard`, while remaining enforced by
+  `artex-egress-<id>`.
 
 ### Operator Scope Writers & Archive Restore Semantics
 

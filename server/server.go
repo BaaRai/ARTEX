@@ -3178,14 +3178,23 @@ func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Kind   string `json:"kind"`
 		Value  string `json:"value"`
+		Port   *int   `json:"port,omitempty"`
 		Reason string `json:"reason"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, 400, "invalid JSON")
 		return
 	}
+	explicitPort := 0
+	if body.Port != nil {
+		if *body.Port < 0 || *body.Port > 65535 {
+			writeErr(w, 400, fmt.Sprintf("invalid port %d: must be between 0 and 65535", *body.Port))
+			return
+		}
+		explicitPort = *body.Port
+	}
 	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
-	ts, err := as.AddOperatorScope(taskID, body.Kind, body.Value, body.Reason)
+	ts, err := as.AddOperatorScopeWithPort(taskID, body.Kind, body.Value, explicitPort, body.Reason)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
@@ -3215,7 +3224,13 @@ func notifyScopeApproval(t *Task, ts db.TaskScope) bool {
 
 // scopeApprovalTarget names a task scope row in an approval trigger.
 func scopeApprovalTarget(ts db.TaskScope) string {
-	for _, label := range []string{ts.Domain, ts.Net, ts.Value, ts.CompanyName} {
+	if ts.Domain != "" {
+		return db.FormatScopeDomainWire(ts.Domain, false, ts.Port)
+	}
+	if ts.Net != "" {
+		return db.FormatScopeCIDRWire(ts.Net, ts.Port)
+	}
+	for _, label := range []string{ts.Value, ts.CompanyName} {
 		if label != "" {
 			return label
 		}
