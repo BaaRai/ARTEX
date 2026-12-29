@@ -2650,6 +2650,46 @@ var wrapperSpecs = map[string]wrapperSpec{
 		shortArg:   "BEIOTmo",
 		longArg:    strSet("log-in", "log-out", "log-io", "log-timing", "logging-format", "echo", "output-limit"),
 	},
+	// numactl runs the rest of its argv under a NUMA policy. The
+	// --show and --hardware modes only report the policy and topology,
+	// and the shared-memory modes operate on a segment, so none of
+	// them runs a command.
+	"numactl": {
+		shortNoArg: "la",
+		shortArg:   "ipmNC",
+		stopShort:  "sH",
+		longNoArg: strSet("localalloc", "all", "balancing", "strict", "touch", "huge",
+			"verify", "dump", "dumpshm"),
+		longArg: strSet("interleave", "preferred", "preferred-many", "membind",
+			"cpunodebind", "physcpubind", "offset", "length", "shmmode", "shmid",
+			"file", "shm"),
+		stopLong: strSet("show", "hardware"),
+	},
+	// runcon runs the rest of its argv in a SELinux context, given
+	// either by the -u/-r/-t/-l options or as a leading CONTEXT
+	// positional; stripOneWrapperCandidates adds the second reading
+	// for the positional form.
+	"runcon": {
+		shortNoArg: "c",
+		shortArg:   "urtl",
+		longNoArg:  strSet("compute"),
+		longArg:    strSet("user", "role", "type", "range"),
+	},
+	// aa-exec runs the rest of its argv under an AppArmor profile.
+	"aa-exec": {
+		shortNoArg: "d",
+		shortArg:   "p",
+		stopShort:  "h",
+		longNoArg:  strSet("debug"),
+		longArg:    strSet("profile"),
+	},
+	// chpst (runit) runs the rest of its argv with a changed process
+	// state: user, environment directory, resource limits, root.
+	"chpst": {
+		shortNoArg: "vP012",
+		shortArg:   "uUemdopfcrslt/n",
+		stopShort:  "h",
+	},
 }
 
 // stripOneWrapperCandidates returns the possible wrapped-command slices after
@@ -2968,6 +3008,15 @@ func stripOneWrapperCandidates(prog string, args []callWord) (out [][]callWord, 
 			return
 		}
 		addCandidate(args[i:])
+		// runcon also takes the context as a leading positional in
+		// user:role:type[:range] form, with the command after it.
+		// The option form has no such word, so both readings are
+		// kept: the context word itself is never a command head,
+		// and a command named with two colons is not a real one.
+		if prog == "runcon" && i+1 < len(args) && args[i].Literal &&
+			strings.Count(args[i].Value, ":") >= 2 {
+			addCandidate(args[i+1:])
+		}
 	}
 	walk(0, 0, false)
 	return out, truncated
