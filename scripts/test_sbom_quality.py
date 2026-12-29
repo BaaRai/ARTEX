@@ -32,6 +32,17 @@ class SBOMQualityTests(unittest.TestCase):
             {"name": "custom", "version": "3.0", "purl": "invalid"}, {"name": "nested"},
         ])
 
+    def test_requires_a_package_name_before_counting_an_ecosystem(self):
+        malformed = ["pkg:npm/@1.0", "pkg:golang/@1.0", "pkg:npm/scope/", "pkg:npm/%20@1.0", "pkg:npm/foo@"]
+        valid = ["pkg:npm/%40scope/example@1.0?repository_url=https%3A%2F%2Fexample.com",
+                 "pkg:golang/example.com/module@v1.0#subdir"]
+        doc = {"bomFormat": "CycloneDX", "components": [{"purl": purl} for purl in malformed]}
+        result = audit(doc)
+        self.assertEqual(result["ecosystems"], [])
+        self.assertEqual(result["missing_purls"], [{"purl": purl} for purl in malformed])
+        doc["components"].extend({"purl": purl} for purl in valid)
+        self.assertEqual(audit(doc)["ecosystems"], ["golang", "npm"])
+
     def test_rejects_invalid_document(self):
         for doc in ({}, {"bomFormat": "CycloneDX", "components": [1]},
                     {"bomFormat": "CycloneDX", "components": [{"components": {}}]}):

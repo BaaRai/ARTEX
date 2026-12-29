@@ -5,9 +5,10 @@ import json
 from pathlib import Path
 import re
 import sys
+from urllib.parse import unquote
 
 
-PURL = re.compile(r"^pkg:([a-z][a-z0-9.+-]*)/[^\s]+$")
+PURL = re.compile(r"^pkg:([a-z][a-z0-9.+-]*)/([^\s?#]+)(?:\?[^\s#]+)?(?:#[^\s]+)?$")
 UNKNOWN = {"none", "noassertion", "unknown"}
 
 
@@ -46,6 +47,29 @@ def components(document):
                 pending.append(component["components"])
 
 
+def purl_ecosystem(value):
+    """Recognize the package type and a nonempty name in a basic PURL shape."""
+    match = PURL.fullmatch(value) if isinstance(value, str) else None
+    if match is None:
+        return None
+    coordinate = match.group(2)
+    segments = coordinate.split("/")
+    if any(not segment for segment in segments):
+        return None
+    name, separator, version = segments[-1].partition("@")
+    if not name or (separator and not version) or re.search(r"%(?![0-9a-fA-F]{2})", coordinate):
+        return None
+    try:
+        decoded_name = unquote(name, errors="strict")
+    except UnicodeDecodeError:
+        return None
+    if not decoded_name.strip() or decoded_name in (".", "..") or any(
+        ch.isspace() or ord(ch) < 32 for ch in decoded_name
+    ):
+        return None
+    return match.group(1)
+
+
 def audit(document):
     report = {"components": 0, "missing_licenses": [], "missing_versions": [], "missing_purls": []}
     ecosystems = set()
@@ -56,12 +80,11 @@ def audit(document):
             report["missing_licenses"].append(identity)
         if not known_text(component.get("version")):
             report["missing_versions"].append(identity)
-        purl = component.get("purl")
-        match = PURL.fullmatch(purl) if isinstance(purl, str) else None
-        if match is None:
+        ecosystem = purl_ecosystem(component.get("purl"))
+        if ecosystem is None:
             report["missing_purls"].append(identity)
         else:
-            ecosystems.add(match.group(1))
+            ecosystems.add(ecosystem)
     report["ecosystems"] = sorted(ecosystems)
     return report
 
