@@ -100,7 +100,7 @@ func (s *AssetStore) SeedInitialGoalOperatorScope(taskID int64, kind, value, tar
 				return false, nil
 			}
 		}
-		if _, err := scoped.addScopeInternal(taskID, kind, insertVal, reason, "manual", true, false); err != nil {
+		if _, err := scoped.addScopeInternal(taskID, kind, insertVal, 0, reason, "manual", true, false); err != nil {
 			return false, err
 		}
 		return true, nil
