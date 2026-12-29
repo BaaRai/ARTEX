@@ -6,6 +6,7 @@ import { isCancelledError, useMutation, useQuery, useQueryClient } from "@tansta
 import { BotIcon, ListFilterIcon, PencilIcon, PlusIcon, ShieldAlertIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 
+import { PageHeader } from "@/components/page-header";
 import { ReadErrorNotice } from "@/components/read-error-notice";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -624,17 +625,13 @@ export default function InterceptPage() {
   return (
     <div className="flex flex-1 flex-col gap-5 p-6">
       {/* ---- header ---- */}
-      <div className="flex items-center gap-2.5">
-        <ShieldAlertIcon className="h-5 w-5 shrink-0" />
-        <div>
-          <h1 className="text-lg font-semibold leading-tight">{t("Command interception")}</h1>
-          <p className="text-sm text-muted-foreground mt-0.5">
-            {t(
-              "Tools are matched against interception rules before execution; unmatched commands can be judged by the model fallback",
-            )}
-          </p>
-        </div>
-      </div>
+      <PageHeader
+        icon={ShieldAlertIcon}
+        title={t("Command interception")}
+        description={t(
+          "Tools are matched against interception rules before execution; unmatched commands can be judged by the model fallback",
+        )}
+      />
 
       {/* ---- interception scope info bar (shared by rule matching and the model fallback: tools outside the scope are handled by neither) ---- */}
       <div

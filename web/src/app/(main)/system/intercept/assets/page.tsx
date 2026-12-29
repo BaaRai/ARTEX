@@ -6,6 +6,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BanIcon, PencilIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 
+import { PageHeader } from "@/components/page-header";
 import { ReadErrorNotice } from "@/components/read-error-notice";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -172,17 +173,13 @@ export default function AssetInterceptPage() {
   return (
     <div className="flex flex-1 flex-col gap-5 p-6">
       {/* header */}
-      <div className="flex items-center gap-2.5">
-        <BanIcon className="h-5 w-5 shrink-0" />
-        <div>
-          <h1 className="text-lg font-semibold leading-tight">{t("Asset interception")}</h1>
-          <p className="text-sm text-muted-foreground mt-0.5">
-            {t(
-              "Global asset blocklist: matching domains / IPs / URLs / networks are intercepted; no operations run against them",
-            )}
-          </p>
-        </div>
-      </div>
+      <PageHeader
+        icon={BanIcon}
+        title={t("Asset interception")}
+        description={t(
+          "Global asset blocklist: matching domains / IPs / URLs / networks are intercepted; no operations run against them",
+        )}
+      />
 
       <div className="flex items-center justify-between gap-3">
         <p className="text-xs text-muted-foreground">
