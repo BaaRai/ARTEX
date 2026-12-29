@@ -253,7 +253,9 @@ worker remains confined to the intent it claimed.
     (authenticated) on the configured ARTEX server. Binary bodies (images, fonts) are skipped,
     bodies are truncated at 256 KiB, batches are capped at 50 entries;
   - Captured requests may contain session data. Capture only the intended tab and press **Stop**
-    when done, even if Traffic capture is turned off in System settings.
+    when done, even if Traffic capture is turned off in System settings;
+  - For simultaneous two-account testing (Normal + Incognito live browser sessions with `AuthMatrix`),
+    see [docs/browser-sessions.md](docs/browser-sessions.md).
 
   </details>
 - **Opt-in shared browser with live view and take-over** (Function → Browser): disabled by default
