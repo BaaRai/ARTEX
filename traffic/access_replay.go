@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -194,8 +195,8 @@ func SplitAccessHeaders(headers []HARHeader) (credentials, carried []HARHeader) 
 		switch {
 		case accessDropHeaders[name] || strings.HasPrefix(name, ":") || strings.TrimSpace(h.Value) == "",
 			name == "referer" && strings.Contains(h.Value, "?"): // its query can hold a token
-		case name != "user-agent" && !strings.HasPrefix(name, "sec-") && accessCredentialHeaderRe.MatchString(name),
-			len(accessJWTs(h.Value)) > 0:
+		case name != "user-agent" && (!strings.HasPrefix(name, "sec-") || accessCSRFParamRe.MatchString(name)) && accessCredentialHeaderRe.MatchString(name),
+			accessValueHasJWT(h.Value):
 			credentials = append(credentials, h)
 		default:
 			carried = append(carried, h)
@@ -212,6 +213,51 @@ func accessJWTs(s string) []string {
 		}
 	}
 	return out
+}
+
+func accessTextHasJWT(s string) bool {
+	return len(accessJWTs(accessJWTDelimiterReplacer.Replace(s))) > 0
+}
+
+func accessValueHasJWT(v string) bool {
+	if len(v) < 10 {
+		return false
+	}
+	if accessTextHasJWT(v) {
+		return true
+	}
+	checkUnescaped := func(start string) bool {
+		if !strings.ContainsAny(start, "%+") {
+			return false
+		}
+		for _, unescape := range []func(string) (string, error){url.PathUnescape, url.QueryUnescape} {
+			cur := start
+			for range 4 {
+				next, err := unescape(cur)
+				if err != nil || next == cur {
+					break
+				}
+				if accessTextHasJWT(next) {
+					return true
+				}
+				cur = next
+			}
+		}
+		return false
+	}
+	if checkUnescaped(v) {
+		return true
+	}
+	if strings.ContainsRune(v, '%') {
+		for _, tok := range strings.FieldsFunc(accessJWTDelimiterReplacer.Replace(v), func(r rune) bool {
+			return strings.ContainsRune(" \t;,=:\"'&", r)
+		}) {
+			if len(tok) >= 10 && strings.ContainsAny(tok, "%+") && checkUnescaped(tok) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // SameAccessAccount reports whether two sets of credentials name one account:
@@ -522,7 +568,7 @@ func stripAccessCookiePrefix(name string) string {
 }
 
 func isAccessSessionCookie(name, value string) bool {
-	return accessSessionCookieRe.MatchString(stripAccessCookiePrefix(name)) || len(accessJWTs(value)) > 0
+	return accessSessionCookieRe.MatchString(stripAccessCookiePrefix(name)) || accessValueHasJWT(value)
 }
 
 func isAccessCSRFCookieCandidate(name, value string) bool {
@@ -616,7 +662,7 @@ func analyzeAccessCookieCSRF(x AccessExchange, owner []HARHeader) (AccessCookieC
 	seenHdr := map[string]bool{}
 	for _, h := range reqCreds {
 		name, val := strings.TrimSpace(h.Name), strings.TrimSpace(h.Value)
-		if name == "" || val == "" || accessNonCSRFHeaderRe.MatchString(name) || len(accessJWTs(val)) > 0 {
+		if name == "" || val == "" || accessNonCSRFHeaderRe.MatchString(name) || accessValueHasJWT(val) {
 			continue
 		}
 		lower := strings.ToLower(name)
@@ -636,7 +682,7 @@ func analyzeAccessCookieCSRF(x AccessExchange, owner []HARHeader) (AccessCookieC
 	if len(x.Body) == 0 {
 		return csrf, false
 	}
-	if len(accessJWTs(accessJWTDelimiterReplacer.Replace(string(x.Body)))) > 0 {
+	if accessValueHasJWT(string(x.Body)) {
 		return csrf, true
 	}
 	contentType := findHeaderValue(x.Headers, "Content-Type")
@@ -1045,6 +1091,30 @@ func scanMultipartParts(body []byte, boundary string) ([]rawMultipartSpan, bool)
 	}
 }
 
+func decodeAccessMultipartBase64(raw []byte) ([]byte, bool) {
+	var cleaned strings.Builder
+	cleaned.Grow(len(raw))
+	for _, b := range raw {
+		if b == ' ' || b == '\t' || b == '\r' || b == '\n' {
+			continue
+		}
+		cleaned.WriteByte(b)
+	}
+	s := cleaned.String()
+	if s == "" {
+		return nil, true
+	}
+	enc := base64.StdEncoding
+	if !strings.ContainsRune(s, '=') {
+		enc = base64.RawStdEncoding
+	}
+	dec, err := enc.DecodeString(s)
+	if err != nil {
+		return nil, false
+	}
+	return dec, true
+}
+
 func visitAccessMultipartCredentials(body []byte, boundary string, visit func(accessBodyField) bool, visitNonCSRF func(string) bool) bool {
 	rawSpans, ok := scanMultipartParts(body, boundary)
 	if !ok {
@@ -1062,6 +1132,15 @@ func visitAccessMultipartCredentials(body []byte, boundary string, visit func(ac
 		}
 		sp := rawSpans[idx]
 		idx++
+		cteValues := part.Header.Values("Content-Transfer-Encoding")
+		if len(cteValues) > 1 {
+			_ = part.Close()
+			return false
+		}
+		cte := ""
+		if len(cteValues) == 1 {
+			cte = strings.ToLower(strings.TrimSpace(cteValues[0]))
+		}
 		name := part.FormName()
 		if visitNonCSRF != nil && (!visitNonCSRF(name) || !visitNonCSRF(part.FileName())) {
 			_ = part.Close()
@@ -1080,7 +1159,6 @@ func visitAccessMultipartCredentials(body []byte, boundary string, visit func(ac
 		if isCredField && !bytes.Equal(rawData, body[sp.bodyStart:sp.bodyEnd]) {
 			return false
 		}
-		cte := strings.ToLower(strings.TrimSpace(part.Header.Get("Content-Transfer-Encoding")))
 		var val string
 		var encoding accessCookieCSRFBodyEncoding
 		switch cte {
@@ -1094,14 +1172,17 @@ func visitAccessMultipartCredentials(body []byte, boundary string, visit func(ac
 			}
 			val = string(dec)
 			encoding = accessCookieCSRFBodyMultipartQuotedPrintable
-		default:
+		case "base64":
 			if isCredField {
 				return false
 			}
-			if visitNonCSRF != nil && !visitNonCSRF(string(rawData)) {
+			dec, decOK := decodeAccessMultipartBase64(rawData)
+			if !decOK || len(dec) > identityBodyLimit {
 				return false
 			}
-			continue
+			val = string(dec)
+		default:
+			return false
 		}
 		if !isCredField {
 			if visitNonCSRF != nil && !visitNonCSRF(val) {
@@ -1147,7 +1228,7 @@ func analyzeAccessBodyCSRFCookies(body []byte, contentType string, ownerCookies,
 	var spans []accessCookieCSRFBodySpan
 	seen := map[string]bool{}
 	ok := visitAccessBodyCredentials(body, contentType, func(f accessBodyField) bool {
-		if !f.isStr {
+		if !f.isStr || accessValueHasJWT(f.value) || accessValueHasJWT(f.rawValue) {
 			return false
 		}
 		cookie, form, matched := matchAccessCSRFCookie(f.value, ownerCookies)
@@ -1400,7 +1481,7 @@ func accessCredentialParams(values url.Values) bool {
 
 var (
 	accessPartNameRe           = regexp.MustCompile(`(?i)content-disposition:[^\r\n]*[; ]name="?([^";\r\n]+)`)
-	accessJWTDelimiterReplacer = strings.NewReplacer("/", " ", "?", " ", "{", " ", "}", " ")
+	accessJWTDelimiterReplacer = strings.NewReplacer("/", " ", "?", " ", "{", " ", "}", " ", "[", " ", "]", " ", "<", " ", ">", " ", "\r", " ", "\n", " ")
 )
 
 // accessCredentialText reports whether a text holds a JWT or one of the owner's
@@ -1413,7 +1494,7 @@ func accessCredentialTextExcluding(text string, owner []HARHeader, matchedCookie
 	if len(text) < 10 {
 		return false
 	}
-	if len(accessJWTs(accessJWTDelimiterReplacer.Replace(text))) > 0 {
+	if accessValueHasJWT(text) {
 		return true
 	}
 	containsSecret := func(v string) bool {
