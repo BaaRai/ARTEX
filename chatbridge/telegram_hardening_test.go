@@ -100,4 +100,22 @@ func TestTelegramEndpointUsesJoinPath(t *testing.T) {
 	if gotClean != wantClean {
 		t.Fatalf("got %q, want %q", gotClean, wantClean)
 	}
+
+	cases := []struct {
+		base string
+		want string
+	}{
+		{"https://proxy.example/tenant//tg", "https://proxy.example/tenant//tg/bot" + testToken + "/sendMessage"},
+		{"https://proxy.example/tg///", "https://proxy.example/tg/bot" + testToken + "/sendMessage"},
+		{"https://proxy.example/tenant%201//tg", "https://proxy.example/tenant%201//tg/bot" + testToken + "/sendMessage"},
+	}
+	for _, tc := range cases {
+		got, err := telegramEndpoint(tc.base, testToken, "sendMessage")
+		if err != nil {
+			t.Fatalf("telegramEndpoint(%q): %v", tc.base, err)
+		}
+		if got != tc.want {
+			t.Fatalf("telegramEndpoint(%q) = %q, want %q", tc.base, got, tc.want)
+		}
+	}
 }

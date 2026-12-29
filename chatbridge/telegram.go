@@ -127,8 +127,9 @@ func telegramCheckBaseURL(base string) error {
 	return nil
 }
 
-// telegramEndpoint appends /bot<token>/<method> via url.URL.JoinPath with
-// query and fragment cleared so delimiters cannot swallow the token segment.
+// telegramEndpoint appends /bot<token>/<method> to the parsed base URL with
+// query and fragment cleared so delimiters cannot swallow the token segment,
+// while preserving interior slashes and escaping in configured proxy prefixes.
 func telegramEndpoint(base, token, method string) (string, error) {
 	u, err := url.Parse(base)
 	if err != nil {
@@ -138,7 +139,12 @@ func telegramEndpoint(base, token, method string) (string, error) {
 	u.ForceQuery = false
 	u.Fragment = ""
 	u.RawFragment = ""
-	return u.JoinPath("bot"+token, method).String(), nil
+	suffix := "/bot" + token + "/" + method
+	u.Path = strings.TrimRight(u.Path, "/") + suffix
+	if u.RawPath != "" {
+		u.RawPath = strings.TrimRight(u.RawPath, "/") + suffix
+	}
+	return u.String(), nil
 }
 
 func (telegramTransport) ValidateUserID(id string) error {
