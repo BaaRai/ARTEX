@@ -1126,7 +1126,7 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 			} else {
 				withOlderCaps = t.withOlderCapabilities(factNodes)
 			}
-			chainFacts = t.withClosingFacts(slices.Concat(withOlderCaps, olderRecorded), history)
+			chainFacts = t.withClosingFacts(slices.Concat(withOlderCaps, olderRecorded, t.olderSurfaceFacts(factNodes)), history)
 		}
 		chains, allChains := selectUnlockedChains(chainFacts, vulnNodes, activeIntents, credsMeta, history, func(room int) []UnlockedChain {
 			return variantSweeps(chainFacts, vulnNodes, activeIntents, history, room,

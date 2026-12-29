@@ -75,6 +75,7 @@ refuses a database with applied files it does not ship.
 | `egress` | Noise governor | Per-host token bucket, jitter, concurrency caps, 429/503 backoff; default profile is strict passthrough |
 | `llmpool` / `llmrec` | Provider pool / recorder | Rotation, health, usage + raw wire capture |
 | `mcphttp` | MCP client | HTTP/SSE transport for configured MCP servers |
+| `cloudgraph` | Cloud and cluster exports | Reads snapshots of AWS, Google Cloud, Azure and Kubernetes offline and computes the ways to administrator rights; see [Cloud and Kubernetes exports](cloud-graph.md) |
 | `notify` | Outbound notifications | Email, webhook, Telegram, Slack, Microsoft Teams, Feishu, DingTalk, WeCom with masking and SSRF guards |
 | `report` | Deliverables | Markdown, CSV and JSON rendering of findings |
 | `sidequestion` | Operator Q&A | Asks a human mid-run and suspends intent until answered |

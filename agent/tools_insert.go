@@ -926,6 +926,8 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// node_detail: once a worker has an intent_id/node id, it can look up that node's
 		// full detail (pairs with the review above).
 		t.nodeDetail(),
+		// exports of cloud accounts and Kubernetes clusters, analysed in code (cloud_tools.go).
+		t.ingestCloudSurface(), t.cloudAttackPaths(),
 		// knowledge_lookup: cite a stable ATT&CK/WSTG/CWE id when reporting a
 		// finding or a fact, or look up a test while executing an intent.
 		t.knowledgeLookup(),

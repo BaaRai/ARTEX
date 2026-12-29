@@ -234,7 +234,7 @@ func platformRecordTools() map[string]bool {
 			continue
 		}
 		// py_exec runs programs as Bash does, so its calls are work.
-		if name != "py_exec" && !strings.HasPrefix(name, "ghidra_") && !strings.HasPrefix(name, "ingest_") {
+		if name != "py_exec" && name != cloudPathsTool && !strings.HasPrefix(name, "ghidra_") && !strings.HasPrefix(name, "ingest_") {
 			out[name] = true
 		}
 	}
