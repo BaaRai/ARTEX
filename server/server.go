@@ -712,7 +712,8 @@ func (s *Server) Wait(ctx context.Context) error {
 	}()
 	select {
 	case <-done:
-		return nil
+		// Producers may have published after the side-question ticker stopped.
+		return s.flushSideSnapshotsAt(ctx, time.Time{}, 0)
 	case <-ctx.Done():
 		return ctx.Err()
 	}
