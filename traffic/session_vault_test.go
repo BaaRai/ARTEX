@@ -1,0 +1,528 @@
+package traffic
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestSessionVaultUpsertListDeleteClear(t *testing.T) {
+	t.Parallel()
+	fixedNow := time.Date(2026, 12, 29, 0, 25, 0, 123456789, time.UTC)
+	v := NewSessionVault()
+	v.clock = func() time.Time { return fixedNow }
+
+	// Empty list is non-nil [] for JSON marshaling.
+	if got := v.List(); got == nil || len(got) != 0 {
+		t.Fatalf("empty List() = %#v, want empty non-nil slice", got)
+	}
+
+	sumB, err := v.Upsert(SessionUpsert{
+		Label: " Account_B ",
+		Jar:   "INCOGNITO",
+		Sites: []string{"app.example.com", "*.api.example.com", "APP.EXAMPLE.COM."},
+		Cookies: []SessionCookie{
+			{
+				Name:     "sid",
+				Value:    "secret-bob-session-value",
+				Domain:   ".example.com",
+				Path:     "/",
+				Secure:   true,
+				HTTPOnly: true,
+				HostOnly: false,
+				Expires:  float64(fixedNow.Add(time.Hour).Unix()),
+			},
+		},
+		Tokens: []SessionToken{
+			{Host: "app.example.com", Name: "X-CSRF-Token", Value: "csrf-bob-12345678"},
+			{Host: "app.example.com", Name: "Authorization", Value: "Bearer bob-jwt-token-secret-999"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Upsert account_b: %v", err)
+	}
+	if sumB.Label != "account_b" || sumB.Jar != "incognito" || sumB.CookieCount != 1 {
+		t.Fatalf("unexpected summary: %+v", sumB)
+	}
+	if !slices.Equal(sumB.Sites, []string{"app.example.com", "*.api.example.com"}) {
+		t.Fatalf("sites = %v", sumB.Sites)
+	}
+	if !slices.Equal(sumB.TokenHeaders, []string{"authorization", "x-csrf-token"}) {
+		t.Fatalf("token_headers = %v", sumB.TokenHeaders)
+	}
+	if !sumB.UpdatedAt.Equal(time.Date(2026, 12, 29, 0, 25, 0, 0, time.UTC)) {
+		t.Fatalf("updated_at = %v", sumB.UpdatedAt)
+	}
+
+	sumA, err := v.Upsert(SessionUpsert{
+		Label: "account_a",
+		Jar:   "normal",
+		Sites: []string{"app.example.com"},
+		Cookies: []SessionCookie{
+			{Name: "sid", Value: "secret-alice-session-value", Domain: "app.example.com", HostOnly: true},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Upsert account_a: %v", err)
+	}
+	if sumA.TokenHeaders == nil || len(sumA.TokenHeaders) != 0 {
+		t.Fatalf("empty token_headers should be non-nil empty slice: %#v", sumA.TokenHeaders)
+	}
+
+	// List must be sorted by label and never expose secret values.
+	list := v.List()
+	if len(list) != 2 || list[0].Label != "account_a" || list[1].Label != "account_b" {
+		t.Fatalf("List() = %+v", list)
+	}
+	rawJSON, err := json.Marshal(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"secret-alice-session-value", "secret-bob-session-value", "csrf-bob-12345678", "bob-jwt-token-secret-999"} {
+		if strings.Contains(string(rawJSON), secret) {
+			t.Fatalf("List() JSON leaked secret %q: %s", secret, rawJSON)
+		}
+	}
+
+	// Delete single session.
+	if !v.Delete("ACCOUNT_A") {
+		t.Fatal("Delete(ACCOUNT_A) = false, want true")
+	}
+	if v.Delete("account_a") {
+		t.Fatal("second Delete(account_a) = true, want false")
+	}
+	if len(v.List()) != 1 {
+		t.Fatalf("List() after Delete = %d, want 1", len(v.List()))
+	}
+
+	// Clear remaining sessions.
+	if n := v.Clear(); n != 1 {
+		t.Fatalf("Clear() = %d, want 1", n)
+	}
+	if n := v.Clear(); n != 0 {
+		t.Fatalf("second Clear() = %d, want 0", n)
+	}
+}
+
+func TestSessionVaultValidationAndBounds(t *testing.T) {
+	t.Parallel()
+	valid := func() SessionUpsert {
+		return SessionUpsert{
+			Label: "acct_1",
+			Jar:   "normal",
+			Sites: []string{"app.example.com"},
+			Cookies: []SessionCookie{
+				{Name: "sid", Value: "val-12345678", Domain: "app.example.com", Path: "/", HostOnly: true},
+			},
+		}
+	}
+
+	cases := []struct {
+		name   string
+		mutate func(*SessionUpsert)
+	}{
+		{"empty label", func(u *SessionUpsert) { u.Label = "" }},
+		{"label too long", func(u *SessionUpsert) { u.Label = strings.Repeat("a", 25) }},
+		{"label bad chars", func(u *SessionUpsert) { u.Label = "acct.1" }},
+		{"reserved anon", func(u *SessionUpsert) { u.Label = "Anon" }},
+		{"reserved signed_out", func(u *SessionUpsert) { u.Label = "signed_out" }},
+		{"reserved signed-out", func(u *SessionUpsert) { u.Label = "signed-out" }},
+		{"invalid jar", func(u *SessionUpsert) { u.Jar = "private" }},
+		{"empty sites", func(u *SessionUpsert) { u.Sites = nil }},
+		{"too many sites", func(u *SessionUpsert) {
+			u.Sites = make([]string, maxVaultSitesPerSession+1)
+			for i := range u.Sites {
+				u.Sites[i] = fmt.Sprintf("s%d.example.com", i)
+			}
+		}},
+		{"wildcard without dot", func(u *SessionUpsert) { u.Sites = []string{"*.com"} }},
+		{"bare wildcard", func(u *SessionUpsert) { u.Sites = []string{"*"} }},
+		{"mid wildcard", func(u *SessionUpsert) { u.Sites = []string{"a.*.example.com"} }},
+		{"wildcard IP", func(u *SessionUpsert) { u.Sites = []string{"*.127.0.0.1"} }},
+		{"site with port", func(u *SessionUpsert) { u.Sites = []string{"app.example.com:8443"} }},
+		{"site with path", func(u *SessionUpsert) { u.Sites = []string{"app.example.com/api"} }},
+		{"site with userinfo", func(u *SessionUpsert) { u.Sites = []string{"user@app.example.com"} }},
+		{"site with space", func(u *SessionUpsert) { u.Sites = []string{"app .example.com"} }},
+		{"cookie empty name", func(u *SessionUpsert) { u.Cookies[0].Name = "" }},
+		{"cookie space in name", func(u *SessionUpsert) { u.Cookies[0].Name = "s id" }},
+		{"cookie semicolon in name", func(u *SessionUpsert) { u.Cookies[0].Name = "sid;bad" }},
+		{"cookie equals in name", func(u *SessionUpsert) { u.Cookies[0].Name = "sid=1" }},
+		{"cookie CRLF in value", func(u *SessionUpsert) { u.Cookies[0].Value = "abc\r\nX-Inject: 1" }},
+		{"cookie NUL in value", func(u *SessionUpsert) { u.Cookies[0].Value = "abc\x00def" }},
+		{"cookie negative expires", func(u *SessionUpsert) { u.Cookies[0].Expires = -5 }},
+		{"cookie bad path", func(u *SessionUpsert) { u.Cookies[0].Path = "relative" }},
+		{"cookie unrelated domain", func(u *SessionUpsert) {
+			u.Cookies[0].Domain = "evil.example.org"
+			u.Cookies[0].HostOnly = false
+		}},
+		{"cookie hostOnly parent domain", func(u *SessionUpsert) {
+			u.Cookies[0].Domain = "example.com"
+			u.Cookies[0].HostOnly = true
+		}},
+		{"cookie TLD suffix domain", func(u *SessionUpsert) {
+			u.Cookies[0].Domain = ".com"
+			u.Cookies[0].HostOnly = false
+		}},
+		{"cookie lookalike suffix", func(u *SessionUpsert) {
+			u.Sites = []string{"evilapp.example.com"}
+			u.Cookies[0].Domain = "app.example.com"
+			u.Cookies[0].HostOnly = false
+		}},
+		{"too many cookies", func(u *SessionUpsert) {
+			u.Cookies = make([]SessionCookie, maxVaultCookiesPerSession+1)
+			for i := range u.Cookies {
+				u.Cookies[i] = SessionCookie{Name: fmt.Sprintf("c%d", i), Value: "v", Domain: "app.example.com", HostOnly: true}
+			}
+		}},
+		{"token host outside sites", func(u *SessionUpsert) {
+			u.Tokens = []SessionToken{{Host: "other.example.com", Name: "Authorization", Value: "Bearer tok12345"}}
+		}},
+		{"token cookie header forbidden", func(u *SessionUpsert) {
+			u.Tokens = []SessionToken{{Host: "app.example.com", Name: "Cookie", Value: "sid=12345678"}}
+		}},
+		{"token set-cookie header forbidden", func(u *SessionUpsert) {
+			u.Tokens = []SessionToken{{Host: "app.example.com", Name: "Set-Cookie", Value: "sid=12345678"}}
+		}},
+		{"token host header forbidden", func(u *SessionUpsert) {
+			u.Tokens = []SessionToken{{Host: "app.example.com", Name: "Host", Value: "evil.com"}}
+		}},
+		{"token content-length forbidden", func(u *SessionUpsert) {
+			u.Tokens = []SessionToken{{Host: "app.example.com", Name: "Content-Length", Value: "0"}}
+		}},
+		{"token non-credential header forbidden", func(u *SessionUpsert) {
+			u.Tokens = []SessionToken{{Host: "app.example.com", Name: "Accept", Value: "application/json"}}
+		}},
+		{"token CRLF in value", func(u *SessionUpsert) {
+			u.Tokens = []SessionToken{{Host: "app.example.com", Name: "Authorization", Value: "Bearer abc\r\nX: 1"}}
+		}},
+		{"token empty value", func(u *SessionUpsert) {
+			u.Tokens = []SessionToken{{Host: "app.example.com", Name: "Authorization", Value: "   "}}
+		}},
+		{"too many tokens", func(u *SessionUpsert) {
+			u.Tokens = make([]SessionToken, maxVaultTokensPerSession+1)
+			for i := range u.Tokens {
+				u.Tokens[i] = SessionToken{Host: "app.example.com", Name: fmt.Sprintf("X-Auth-%d", i), Value: "secret-val-1234"}
+			}
+		}},
+	}
+
+	v := NewSessionVault()
+	for _, tc := range cases {
+		u := valid()
+		tc.mutate(&u)
+		if _, err := v.Upsert(u); err == nil {
+			t.Errorf("%s: Upsert succeeded, want error", tc.name)
+		}
+	}
+
+	// Max 16 distinct sessions, with in-place update allowed at cap.
+	for i := range maxVaultSessions {
+		u := valid()
+		u.Label = fmt.Sprintf("acct_%02d", i)
+		if _, err := v.Upsert(u); err != nil {
+			t.Fatalf("Upsert #%d: %v", i, err)
+		}
+	}
+	// Updating an existing label at capacity succeeds.
+	upd := valid()
+	upd.Label = "acct_00"
+	if _, err := v.Upsert(upd); err != nil {
+		t.Fatalf("updating existing session at max capacity failed: %v", err)
+	}
+	// Adding a 17th distinct label fails.
+	extra := valid()
+	extra.Label = "acct_overflow"
+	if _, err := v.Upsert(extra); err == nil {
+		t.Fatal("17th distinct session succeeded, want error")
+	}
+}
+
+func TestSessionVaultCredentialsForURLRFC6265(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	v := NewSessionVault()
+	v.clock = func() time.Time { return now }
+
+	_, err := v.Upsert(SessionUpsert{
+		Label: "alice",
+		Jar:   "normal",
+		Sites: []string{"app.example.com", "*.api.example.com"},
+		Cookies: []SessionCookie{
+			{Name: "root_dom", Value: "r1", Domain: ".example.com", Path: "/", Secure: false, HostOnly: false},
+			{Name: "sec_only", Value: "s1", Domain: ".example.com", Path: "/", Secure: true, HostOnly: false},
+			{Name: "expired", Value: "e1", Domain: ".example.com", Path: "/", Expires: float64(now.Add(-time.Second).Unix())},
+			{Name: "future", Value: "f1", Domain: ".example.com", Path: "/", Expires: float64(now.Add(time.Hour).Unix())},
+			{Name: "host_app", Value: "h1", Domain: "app.example.com", Path: "/", HostOnly: true},
+			{Name: "api_path", Value: "p1", Domain: "app.example.com", Path: "/api", HostOnly: true},
+			{Name: "api_orders", Value: "o1", Domain: "app.example.com", Path: "/api/orders/", HostOnly: true},
+			{Name: "v1_sub", Value: "v1", Domain: "v1.api.example.com", Path: "/", HostOnly: true},
+		},
+		Tokens: []SessionToken{
+			{Host: "app.example.com", Name: "X-CSRF-Token", Value: "csrf-alice-12345"},
+			{Host: "app.example.com", Name: "Authorization", Value: "Bearer jwt-alice-12345"},
+			{Host: "v1.api.example.com", Name: "Authorization", Value: "Bearer jwt-v1-12345"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Upsert: %v", err)
+	}
+
+	// Missing label.
+	if _, err := v.CredentialsForURL("missing", "https://app.example.com/"); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("missing label err = %v, want ErrSessionNotFound", err)
+	}
+
+	// Host outside sites (and lookalike evil suffix).
+	for _, badURL := range []string{
+		"https://other.example.com/api",
+		"https://evilexample.com/api",
+		"https://api.example.com/v1", // *.api.example.com does not match apex
+		"ftp://app.example.com/file",
+	} {
+		if _, err := v.CredentialsForURL("alice", badURL); !errors.Is(err, ErrSessionScopeMismatch) {
+			t.Errorf("URL %s: err = %v, want ErrSessionScopeMismatch", badURL, err)
+		}
+	}
+
+	// HTTPS /api/orders/42: matches /api/orders/, /api, and / (longest Path first, then Name) + app tokens.
+	hdrs, err := v.CredentialsForURL("alice", "https://app.example.com/api/orders/42")
+	if err != nil {
+		t.Fatalf("https /api/orders/42: %v", err)
+	}
+	want := []HARHeader{
+		{Name: "Cookie", Value: "api_orders=o1; api_path=p1; future=f1; host_app=h1; root_dom=r1; sec_only=s1"},
+		{Name: "Authorization", Value: "Bearer jwt-alice-12345"},
+		{Name: "X-CSRF-Token", Value: "csrf-alice-12345"},
+	}
+	if !slices.Equal(hdrs, want) {
+		t.Fatalf("https /api/orders/42 headers =\n%#v\nwant:\n%#v", hdrs, want)
+	}
+
+	// HTTP /apiv2: Secure cookie skipped, /api path does NOT match /apiv2 (RFC 6265 boundary!), /api/orders/ does NOT match.
+	hdrs, err = v.CredentialsForURL("alice", "http://app.example.com/apiv2")
+	if err != nil {
+		t.Fatalf("http /apiv2: %v", err)
+	}
+	if hdrs[0].Value != "future=f1; host_app=h1; root_dom=r1" {
+		t.Fatalf("http /apiv2 cookie = %q", hdrs[0].Value)
+	}
+
+	// Exact /api path matches /api cookie, not /api/orders/.
+	hdrs, err = v.CredentialsForURL("alice", "http://app.example.com/api")
+	if err != nil {
+		t.Fatalf("http /api: %v", err)
+	}
+	if hdrs[0].Value != "api_path=p1; future=f1; host_app=h1; root_dom=r1" {
+		t.Fatalf("http /api cookie = %q", hdrs[0].Value)
+	}
+
+	// Subdomain v1.api.example.com gets domain cookie (.example.com), v1 hostOnly cookie, and v1 token — NOT app hostOnly cookie or app tokens.
+	hdrs, err = v.CredentialsForURL("alice", "https://v1.api.example.com/data")
+	if err != nil {
+		t.Fatalf("v1.api.example.com: %v", err)
+	}
+	wantSub := []HARHeader{
+		{Name: "Cookie", Value: "future=f1; root_dom=r1; sec_only=s1; v1_sub=v1"},
+		{Name: "Authorization", Value: "Bearer jwt-v1-12345"},
+	}
+	if !slices.Equal(hdrs, wantSub) {
+		t.Fatalf("v1.api.example.com headers =\n%#v\nwant:\n%#v", hdrs, wantSub)
+	}
+
+	// Session with only Secure+path-restricted cookie returns ErrSessionEmpty when nothing matches.
+	_, err = v.Upsert(SessionUpsert{
+		Label: "strict",
+		Jar:   "normal",
+		Sites: []string{"app.example.com"},
+		Cookies: []SessionCookie{
+			{Name: "adm", Value: "secret-admin-999", Domain: "app.example.com", Path: "/admin", Secure: true, HostOnly: true},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.CredentialsForURL("strict", "http://app.example.com/admin"); !errors.Is(err, ErrSessionEmpty) {
+		t.Fatalf("Secure cookie on http err = %v, want ErrSessionEmpty", err)
+	}
+	if _, err := v.CredentialsForURL("strict", "https://app.example.com/other"); !errors.Is(err, ErrSessionEmpty) {
+		t.Fatalf("path mismatch err = %v, want ErrSessionEmpty", err)
+	}
+}
+
+func TestSessionVaultRedactionHeuristicVariantsAndPersistence(t *testing.T) {
+	t.Parallel()
+	v := NewSessionVault()
+	rawSid := `s+id/val&"12345`
+	rawJWT := "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhbGljZSJ9.sig987654321"
+	mixedLong := "9f8e7d6c5b4a3210fedcba98"
+
+	_, err := v.Upsert(SessionUpsert{
+		Label: "alice",
+		Jar:   "normal",
+		Sites: []string{"app.example.com"},
+		Cookies: []SessionCookie{
+			{Name: "sid", Value: rawSid, Domain: "app.example.com", HostOnly: true, HTTPOnly: true},
+			{Name: "custom_blob", Value: mixedLong, Domain: "app.example.com", HostOnly: true},
+			{Name: "short", Value: "tiny", Domain: "app.example.com", HostOnly: true, HTTPOnly: true},
+			{Name: "user_id", Value: "123456789012", Domain: "app.example.com", HostOnly: true, HTTPOnly: true},
+			{Name: "email", Value: "alice@shop.test", Domain: "app.example.com", HostOnly: true, HTTPOnly: true},
+			{Name: "theme", Value: "dark-mode-preference-enabled", Domain: "app.example.com", HostOnly: true},
+		},
+		Tokens: []SessionToken{
+			{Host: "app.example.com", Name: "Authorization", Value: "Bearer " + rawJWT},
+			{Host: "app.example.com", Name: "X-Custom-JWT", Value: rawJWT},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Delete and Clear: redaction set MUST survive deletion until process restart.
+	if !v.Delete("alice") {
+		t.Fatal("Delete(alice) failed")
+	}
+
+	jb, _ := json.Marshal(rawSid)
+	jsonEsc := string(jb[1 : len(jb)-1])
+	urlEsc := url.QueryEscape(rawSid)
+
+	body := fmt.Sprintf(
+		`{"id":123456789012,"email":"alice@shop.test","theme":"dark-mode-preference-enabled","short":"tiny","raw":%q,"json":"%s","url":"%s","auth":"Bearer %s","jwt":"%s","blob":"%s"}`,
+		rawSid, jsonEsc, urlEsc, rawJWT, rawJWT, mixedLong,
+	)
+	gotBody := string(v.RedactBytes([]byte(body)))
+
+	// Secrets must be gone.
+	for _, secret := range []string{rawSid, jsonEsc, urlEsc, rawJWT, "Bearer " + rawJWT, mixedLong} {
+		if strings.Contains(gotBody, secret) {
+			t.Errorf("RedactBytes leaked %q in %s", secret, gotBody)
+		}
+	}
+	// Longest-first: "Bearer <jwt>" becomes "[hidden]", not "Bearer [hidden]".
+	if strings.Contains(gotBody, `"auth":"Bearer [hidden]"`) {
+		t.Errorf("expected longest-first replacement of Bearer + token, got %s", gotBody)
+	}
+	// Non-secrets (IDs, emails, short values, non-mixed preferences) MUST stay visible for IDOR detection.
+	for _, keep := range []string{"123456789012", "alice@shop.test", "dark-mode-preference-enabled", "tiny"} {
+		if !strings.Contains(gotBody, keep) {
+			t.Errorf("RedactBytes over-redacted non-secret %q: %s", keep, gotBody)
+		}
+	}
+
+	// RedactHead scrubs credential headers, Set-Cookie, custom registered token headers,
+	// and secrets reflected in request line or Location.
+	rawHead := "GET /api/orders/1?echo=" + urlEsc + " HTTP/1.1\r\n" +
+		"Host: app.example.com\r\n" +
+		"Cookie: sid=" + rawSid + "; theme=dark\r\n" +
+		"Authorization: Bearer " + rawJWT + "\r\n" +
+		"Proxy-Authorization: Basic dXNlcjpwYXNz\r\n" +
+		"X-Custom-JWT: " + rawJWT + "\r\n" +
+		"X-Api-Key: secret-api-key-val\r\n" +
+		"Location: /err?tok=" + rawJWT + "\r\n" +
+		"Set-Cookie: sid=fresh-rotated-secret-999; HttpOnly\r\n" +
+		"Content-Type: application/json\r\n\r\n"
+
+	gotHead := string(v.RedactHead([]byte(rawHead)))
+	for _, wantLine := range []string{
+		"GET /api/orders/1?echo=[hidden] HTTP/1.1\r\n",
+		"Host: app.example.com\r\n",
+		"Cookie: [hidden]\r\n",
+		"Authorization: [hidden]\r\n",
+		"Proxy-Authorization: [hidden]\r\n",
+		"X-Custom-JWT: [hidden]\r\n",
+		"X-Api-Key: [hidden]\r\n",
+		"Location: /err?tok=[hidden]\r\n",
+		"Set-Cookie: [hidden]\r\n",
+		"Content-Type: application/json\r\n",
+	} {
+		if !strings.Contains(gotHead, wantLine) {
+			t.Errorf("RedactHead missing %q in:\n%s", wantLine, gotHead)
+		}
+	}
+	for _, leak := range []string{rawSid, urlEsc, rawJWT, "dXNlcjpwYXNz", "secret-api-key-val", "fresh-rotated-secret-999"} {
+		if strings.Contains(gotHead, leak) {
+			t.Errorf("RedactHead leaked %q in:\n%s", leak, gotHead)
+		}
+	}
+}
+
+func TestSessionVaultRedactionLRUCap(t *testing.T) {
+	t.Parallel()
+	v := NewSessionVault()
+	// Insert more than maxVaultRedactionValues distinct secret tokens across updates.
+	const total = maxVaultRedactionValues + 150
+	for i := range total {
+		val := fmt.Sprintf("tokval_%08d_secret", i)
+		v.mu.Lock()
+		v.rememberSecretLocked(val)
+		v.mu.Unlock()
+	}
+	v.mu.Lock()
+	v.rebuildReplacerLocked()
+	nMap := len(v.redactionMap)
+	nLRU := v.redactionLRU.Len()
+	v.mu.Unlock()
+
+	if nMap != maxVaultRedactionValues || nLRU != maxVaultRedactionValues {
+		t.Fatalf("redaction size = map:%d lru:%d, want %d", nMap, nLRU, maxVaultRedactionValues)
+	}
+	// Oldest entry evicted, newest retained.
+	oldest := fmt.Sprintf("tokval_%08d_secret", 0)
+	newest := fmt.Sprintf("tokval_%08d_secret", total-1)
+	if got := string(v.RedactBytes([]byte(oldest))); got != oldest {
+		t.Errorf("oldest entry should be evicted, got %q", got)
+	}
+	if got := string(v.RedactBytes([]byte(newest))); got != vaultRedactedPlaceholder {
+		t.Errorf("newest entry should be redacted, got %q", got)
+	}
+}
+
+func TestSessionVaultConcurrencyAndRAMOnly(t *testing.T) {
+	t.Parallel()
+	tr, err := Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tr.Close() })
+
+	var wg sync.WaitGroup
+	for g := range 8 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			label := fmt.Sprintf("worker_%d", id)
+			for i := range 25 {
+				val := fmt.Sprintf("sess-%d-%04d-secretval", id, i)
+				_, err := tr.Sessions().Upsert(SessionUpsert{
+					Label: label,
+					Jar:   "normal",
+					Sites: []string{"app.example.com"},
+					Cookies: []SessionCookie{
+						{Name: "sid", Value: val, Domain: "app.example.com", HostOnly: true, HTTPOnly: true},
+					},
+				})
+				if err != nil {
+					t.Errorf("Upsert %s: %v", label, err)
+					return
+				}
+				_ = tr.SessionSummaries()
+				_, _ = tr.SessionCredentialsForURL(label, "https://app.example.com/api")
+				_ = tr.RedactSessionBytes([]byte("body " + val))
+				_ = tr.RedactSessionHead([]byte("GET / HTTP/1.1\r\nCookie: sid=" + val + "\r\n\r\n"))
+			}
+			tr.Sessions().Delete(label)
+		}(g)
+	}
+	wg.Wait()
+
+	// Verify RAM-only invariant: zero rows in SQLite traffic tables.
+	if n, err := tr.Count(); err != nil || n != 0 {
+		t.Fatalf("SQLite exchange count = %d (err=%v), want 0", n, err)
+	}
+}
