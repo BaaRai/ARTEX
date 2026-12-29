@@ -313,8 +313,14 @@ func (d *DB) loadFindingAssetRows(ids map[int64]bool) (map[int64]*assetRow, erro
 	// backfills one layer in bulk; the number of layers is fixed
 	// (endpoint→service→subdomain/ip→root_domain), so 4 rounds are enough to
 	// converge.
+	asked := map[string]bool{} // hosts whose services were already fetched
 	for range 4 {
 		want := missingParents(byID)
+		// An endpoint without a service on its own port would ask in every round.
+		want.services = slices.DeleteFunc(want.services, func(host string) bool { return asked[host] })
+		for _, host := range want.services {
+			asked[host] = true
+		}
 		if want.empty() {
 			break
 		}
