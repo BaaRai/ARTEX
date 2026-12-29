@@ -221,6 +221,7 @@ type Server struct {
 	provCacheMu   sync.Mutex
 	provByProfile map[int64]*provEntry
 	provCacheGen  uint64
+	llmLimits     llmpool.ProfileLimits // shared by old and new clients across profile reloads
 
 	// llmHealth is the process-wide circuit-breaker state for LLM failover (failover pool).
 	// It deliberately lives OUTSIDE the provider caches: rebuilding the chain
@@ -300,6 +301,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		})
 	}
 	s.llmHealth, s.llmHealthSync = newLLMHealthRegistry(ctx, m.pg)
+	maxInFlight, _ := strconv.Atoi(strings.TrimSpace(os.Getenv("ARTEX_LLM_MAX_IN_FLIGHT_PER_PROFILE")))
+	s.llmLimits = llmpool.NewProfileLimits(maxInFlight)
 	for _, o := range opts {
 		o(s)
 	}
@@ -1176,6 +1179,8 @@ func (s *Server) prepareProfileProvider(p *db.LLMProfile, cfg agent.Config) *pro
 	}
 	prov = llmrec.Wrap(prov, s.m.PG(), cfg.Model, p.Name, cfg.ThinkingType, cfg.ReasoningEffort, s.m.LLMRecordEnabled).WithFormat(cfg.Format)
 	prov = bindSideProvider(prov, cfg, p.ID, p.Name)
+	// Wait outside both recorders so a cancelled waiter never starts a call.
+	prov = s.llmLimits.Wrap(p.ID, prov)
 	return &provEntry{name: p.Name, prov: prov, cfg: cfg}
 }
 
