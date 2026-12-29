@@ -462,6 +462,20 @@ function cookiePartitionAllowed(cookie, owner) {
   return cookiePartitionMatchesTab(topParsed, owner);
 }
 
+function updatePartitionContextFromUrl(owner, rawUrl) {
+  if (!owner || !rawUrl) return false;
+  const parsed = parseHttpUrl(rawUrl);
+  if (!parsed) return false;
+  const nextScheme = parsed.protocol;
+  const nextHost = parsed.hostname;
+  if (owner.partitionScheme === nextScheme && owner.partitionHost === nextHost) {
+    return false;
+  }
+  owner.partitionScheme = nextScheme;
+  owner.partitionHost = nextHost;
+  return true;
+}
+
 function cookieCarriesToken(cookie, token) {
   const tok = String(token || "").trim();
   if (!tok || !cookie) return false;
@@ -506,8 +520,10 @@ function createJarSession(jar) {
     allowedHosts: [],
     partitionScheme: "",
     partitionHost: "",
+    serverUrl: "",
     serverOrigin: null,
     token: "",
+    retainedIngest: null, // { serverUrl, token } kept in RAM only while an idle owner still has queued exchanges
     redactHeaders: false,
     syncSession: false,
     sessionSynced: false,
@@ -721,6 +737,7 @@ function restoreStateOnce() {
 
       let restoredAny = false;
       let needsSave = false;
+      const toSyncAfterRestore = [];
       const claimedTabs = new Set();
       const claimedLabels = new Set();
 
@@ -774,7 +791,6 @@ function restoreStateOnce() {
         }
 
         const restored = createJarSession(jar);
-        const fallbackTabParsed = tabObj ? parseHttpUrl(tabObj.url || "") : null;
         restored.storeId =
           typeof saved.storeId === "string" && saved.storeId ? saved.storeId : defaultStoreIdForJar(jar);
         restored.label = label;
@@ -785,16 +801,16 @@ function restoreStateOnce() {
         restored.allowedHosts = allowedHosts;
         restored.partitionScheme =
           typeof saved.partitionScheme === "string" && saved.partitionScheme
-            ? saved.partitionScheme
-            : fallbackTabParsed
-            ? fallbackTabParsed.protocol
+            ? saved.partitionScheme.toLowerCase()
             : "";
         restored.partitionHost =
           typeof saved.partitionHost === "string" && saved.partitionHost
             ? normalizeHost(saved.partitionHost)
-            : fallbackTabParsed
-            ? fallbackTabParsed.hostname
             : "";
+        const partitionUpdated = Boolean(
+          tabObj && tabObj.url && updatePartitionContextFromUrl(restored, tabObj.url)
+        );
+        restored.serverUrl = serverCheck.url;
         restored.serverOrigin = serverCheck.parsed;
         restored.token = cfg.token;
         restored.redactHeaders = Boolean(saved.redactHeaders);
@@ -823,7 +839,10 @@ function restoreStateOnce() {
         claimedTabs.add(tabId);
         claimedLabels.add(normLabel);
         restoredAny = true;
-        if (saved.queued || saved.sessionSynced) needsSave = true;
+        if (saved.queued || saved.sessionSynced || partitionUpdated) needsSave = true;
+        if (partitionUpdated && restored.syncSession) {
+          toSyncAfterRestore.push(restored);
+        }
       }
 
       if (restoredAny || needsSave) {
@@ -836,6 +855,9 @@ function restoreStateOnce() {
           ? sessionsByJar.incognito
           : sessionsByJar.normal;
         await saveState(primary);
+      }
+      for (const owner of toSyncAfterRestore) {
+        scheduleSessionSync(owner, true);
       }
     } catch (_) {
       // Never block service worker startup if session storage is unavailable.
@@ -1439,6 +1461,40 @@ async function start(msg) {
   let next = null;
 
   try {
+    if (sessionsByJar[jar] === existing && (existing.queue.length > 0 || existing.flushInFlight)) {
+      let canFlush = true;
+      while (canFlush && isCurrentOwner(existing) && (existing.queue.length > 0 || existing.flushInFlight)) {
+        if (pendingStarts.get(jar) !== reservation || reservation.cancelled) {
+          return { ok: false, error: "Capture start was cancelled." };
+        }
+        if (existing.flushInFlight) {
+          const failBeforeWait = existing.flushFailCount;
+          while (existing.flushInFlight) {
+            await Promise.allSettled([existing.flushInFlight]);
+          }
+          if (existing.flushFailCount !== failBeforeWait) canFlush = false;
+          continue;
+        }
+        const before = existing.queue.length;
+        const ok = await flush(existing);
+        if (!ok || existing.queue.length >= before) break;
+      }
+      if (pendingStarts.get(jar) !== reservation || reservation.cancelled) {
+        return { ok: false, error: "Capture start was cancelled." };
+      }
+      if (isCurrentOwner(existing) && (existing.queue.length > 0 || existing.flushInFlight)) {
+        await saveState(existing);
+        const detail = existing.lastError ? ` (${existing.lastError})` : "";
+        return {
+          ok: false,
+          error: `Could not flush ${existing.queue.length} retained queued exchange(s) from the previous capture${detail}; retry once the previous destination is reachable.`,
+        };
+      }
+      if (isCurrentOwner(existing) && existing.pending.size === 0) {
+        existing.retainedIngest = null;
+      }
+    }
+
     const storeId = await resolveStoreId(tab, jar);
     await waitForLabelOps(normalizedLabel);
     if (pendingStarts.get(jar) !== reservation || reservation.cancelled) {
@@ -1487,6 +1543,7 @@ async function start(msg) {
     next.allowedHosts = allowedHosts;
     next.partitionScheme = tabParsed.protocol;
     next.partitionHost = tabParsed.hostname;
+    next.serverUrl = serverCheck.url;
     next.serverOrigin = serverCheck.parsed;
     next.token = cfg.token;
     next.redactHeaders = redactHeaders;
@@ -1575,6 +1632,13 @@ async function stopJar(jar) {
     if (isCurrentOwner(owner)) {
       cancelTimer(owner.flushTimer);
       owner.flushTimer = null;
+      if (owner.queue.length > 0 || owner.pending.size > 0) {
+        if (!owner.retainedIngest && owner.serverUrl && owner.token) {
+          owner.retainedIngest = { serverUrl: owner.serverUrl, token: owner.token };
+        }
+      } else {
+        owner.retainedIngest = null;
+      }
       owner.capturing = false;
       owner.stopping = false;
       owner.mode = "idle";
@@ -1583,6 +1647,7 @@ async function stopJar(jar) {
       owner.allowedHosts = [];
       owner.partitionScheme = "";
       owner.partitionHost = "";
+      owner.serverUrl = "";
       owner.serverOrigin = null;
       owner.token = "";
       owner.tokens.clear();
@@ -1991,7 +2056,8 @@ async function flush(owner) {
 
 async function flushOnce(owner) {
   if (!owner || owner.queue.length === 0) return true;
-  const { serverUrl, token } = await getConfig();
+  const retained = !owner.capturing && owner.retainedIngest ? owner.retainedIngest : null;
+  const { serverUrl, token } = retained || (await getConfig());
   if (!serverUrl || !token) {
     owner.lastError = "missing server URL or token";
     owner.flushFailCount++;
@@ -2016,6 +2082,9 @@ async function flushOnce(owner) {
     owner.dropped += rawBatch.length - batch.length;
   }
   if (batch.length === 0) {
+    if (!owner.capturing && !owner.stopping && owner.queue.length === 0 && owner.pending.size === 0) {
+      owner.retainedIngest = null;
+    }
     await saveState(owner);
     return true;
   }
@@ -2057,6 +2126,9 @@ async function flushOnce(owner) {
     if (abortHandle && owner.flushAbort === abortHandle) {
       owner.flushAbort = null;
     }
+  }
+  if (!owner.capturing && !owner.stopping && owner.queue.length === 0 && owner.pending.size === 0) {
+    owner.retainedIngest = null;
   }
   await saveState(owner);
   if (
@@ -2190,6 +2262,13 @@ function handleDebuggerDetach(source) {
   // accepted keep their snapshotted filtering context until they settle.
   cancelTimer(owner.flushTimer);
   owner.flushTimer = null;
+  if (owner.queue.length > 0 || owner.pending.size > 0) {
+    if (!owner.retainedIngest && owner.serverUrl && owner.token) {
+      owner.retainedIngest = { serverUrl: owner.serverUrl, token: owner.token };
+    }
+  } else {
+    owner.retainedIngest = null;
+  }
   owner.capturing = false;
   owner.mode = "idle";
   owner.fallbackReason = "";
@@ -2197,6 +2276,7 @@ function handleDebuggerDetach(source) {
   owner.allowedHosts = [];
   owner.partitionScheme = "";
   owner.partitionHost = "";
+  owner.serverUrl = "";
   owner.serverOrigin = null;
   owner.token = "";
   owner.evictedTokenSeq.clear();
@@ -2403,12 +2483,20 @@ if (hasWebRequestApi()) {
 }
 
 if (chrome.tabs && chrome.tabs.onUpdated && typeof chrome.tabs.onUpdated.addListener === "function") {
-  chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+  chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     whenStateReady(() => {
-      if (!changeInfo || changeInfo.status !== "complete") return;
-      const owner = findSessionByTabId(tabId, "webRequest");
+      const owner = findSessionByTabId(tabId);
       if (!owner || owner.stopping) return;
-      tryUpgradeDebugger(owner);
+      const nextUrl = (changeInfo && changeInfo.url) || (tab && tab.url) || "";
+      if (nextUrl && updatePartitionContextFromUrl(owner, nextUrl)) {
+        saveState(owner);
+        if (owner.syncSession) {
+          scheduleSessionSync(owner, true);
+        }
+      }
+      if (changeInfo && changeInfo.status === "complete" && owner.mode === "webRequest") {
+        tryUpgradeDebugger(owner);
+      }
     });
   });
 }

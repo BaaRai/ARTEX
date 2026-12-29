@@ -2488,3 +2488,378 @@ test("cached redirect hop without ExtraInfo never steals early ExtraInfo tokens 
   await h.send({ type: "stop" });
 });
 
+test("restarting after a failed stop flushes retained queue to the previous owner's destination before starting the new session", async () => {
+  let failOldIngest = true;
+  const h = createHarness({
+    serverUrl: "https://artex-old.example",
+    token: "old-panel-jwt",
+    redactHeaders: true,
+    tabs: [{ id: 10, url: "https://app.example.com/", incognito: false }],
+    cookies: [{ name: "sid", value: "s1", domain: "app.example.com", path: "/", hostOnly: true, storeId: "0" }],
+    onFetch: async (url, init, defaultFetch) => {
+      if (url === "https://artex-old.example/api/traffic/ingest" && failOldIngest) {
+        return {
+          ok: false,
+          status: 503,
+          text: async () => "old server unavailable",
+          json: async () => ({}),
+        };
+      }
+      return defaultFetch(url, init);
+    },
+  });
+
+  // Session 1 captures two exchanges (with redactHeaders: true) and Stop's final flush fails.
+  assert.equal((await h.send({ type: "start", label: "sess_old" })).ok, true);
+  emitCdpSimple(h.cdpEvent, 10, "old-1", "GET", "https://app.example.com/api/first", {
+    Authorization: "Bearer app-secret-1",
+  });
+  emitCdpSimple(h.cdpEvent, 10, "old-2", "POST", "https://app.example.com/api/second", {
+    Cookie: "sid=s1",
+  });
+  await new Promise((r) => setTimeout(r, 20));
+
+  const stopOld = await h.send({ type: "stop" });
+  assert.equal(stopOld.ok, true);
+  const stAfterStop = await h.send({ type: "getState" });
+  assert.equal(stAfterStop.capturing, false);
+  assert.equal(stAfterStop.queued, 2, "failed stop must retain both exchanges in prev.queue");
+  assert.equal(h.ingestCalls.length, 0);
+
+  // Switch configured destination to a NEW ARTEX server/token/redaction policy, and bring the OLD server back up.
+  h.store.serverUrl = "https://artex-new.example";
+  h.store.token = "new-panel-jwt";
+  h.store.redactHeaders = false;
+  failOldIngest = false;
+
+  // Starting Session 2 on the same jar MUST first flush prev.queue to the OLD owner's destination.
+  const startedNew = await h.send({ type: "start", label: "sess_new" });
+  assert.equal(startedNew.ok, true);
+  assert.equal(startedNew.label, "sess_new");
+
+  assert.equal(h.ingestCalls.length, 1, "retained queue must be flushed before replacing prev owner");
+  assert.equal(h.ingestCalls[0].url, "https://artex-old.example/api/traffic/ingest");
+  assert.equal(h.ingestCalls[0].headers.Authorization, "Bearer old-panel-jwt");
+  assert.deepEqual(
+    h.ingestCalls[0].body.exchanges.map((e) => e.url),
+    ["https://app.example.com/api/first", "https://app.example.com/api/second"]
+  );
+  assert.equal(
+    h.ingestCalls[0].body.exchanges[0].requestHeaders.Authorization,
+    "[REDACTED]",
+    "retained exchanges must keep the previous session's redaction"
+  );
+
+  // Session 2 synced to the NEW destination and captures new traffic to the NEW destination without redaction.
+  assert.equal(h.sessionPosts.at(-1).url, "https://artex-new.example/api/traffic/sessions");
+  assert.equal(h.sessionPosts.at(-1).headers.Authorization, "Bearer new-panel-jwt");
+  emitCdpSimple(h.cdpEvent, 10, "new-1", "GET", "https://app.example.com/api/third", {
+    Authorization: "Bearer new-app-tok",
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  await h.send({ type: "stop" });
+
+  assert.equal(h.ingestCalls.length, 2);
+  assert.equal(h.ingestCalls[1].url, "https://artex-new.example/api/traffic/ingest");
+  assert.equal(h.ingestCalls[1].headers.Authorization, "Bearer new-panel-jwt");
+  assert.deepEqual(
+    h.ingestCalls[1].body.exchanges.map((e) => e.url),
+    ["https://app.example.com/api/third"]
+  );
+  assert.equal(h.ingestCalls[1].body.exchanges[0].requestHeaders.Authorization, "Bearer new-app-tok");
+
+  // Retained credentials must never be persisted to chrome.storage.session.
+  const dumpedSessionStorage = JSON.stringify(h.sessionStorageWrites);
+  assert.equal(dumpedSessionStorage.includes("old-panel-jwt"), false);
+  assert.equal(dumpedSessionStorage.includes("new-panel-jwt"), false);
+});
+
+test("failed retained-queue flush on restart aborts start, preserves prev.queue, serializes concurrent starts, and allows retry after recovery", async () => {
+  let failOldIngest = true;
+  let gateNextOldIngest = false;
+  let releaseOldIngest = null;
+  let oldIngestAttempts = 0;
+
+  const h = createHarness({
+    serverUrl: "https://artex-old.example",
+    token: "old-panel-jwt",
+    tabs: [{ id: 10, url: "https://app.example.com/", incognito: false }],
+    cookies: [{ name: "sid", value: "s1", domain: "app.example.com", path: "/", hostOnly: true, storeId: "0" }],
+    onFetch: async (url, init, defaultFetch) => {
+      if (url === "https://artex-old.example/api/traffic/ingest") {
+        oldIngestAttempts++;
+        if (gateNextOldIngest) {
+          gateNextOldIngest = false;
+          await new Promise((resolve) => {
+            releaseOldIngest = resolve;
+          });
+        }
+        if (failOldIngest) {
+          return {
+            ok: false,
+            status: 503,
+            text: async () => "still down",
+            json: async () => ({}),
+          };
+        }
+      }
+      return defaultFetch(url, init);
+    },
+  });
+
+  // Session 1 captures an exchange and Stop fails to flush it.
+  assert.equal((await h.send({ type: "start", label: "sess_retry" })).ok, true);
+  assert.equal(h.attachCalls.length, 1);
+  emitCdpSimple(h.cdpEvent, 10, "keep-1", "GET", "https://app.example.com/api/keep");
+  await new Promise((r) => setTimeout(r, 20));
+  await h.send({ type: "stop" });
+  assert.equal(oldIngestAttempts, 1);
+  assert.equal((await h.send({ type: "getState" })).queued, 1);
+
+  // Switch configured destination, then restart while old server is STILL failing (gated so we can test concurrency).
+  h.store.serverUrl = "https://artex-new.example";
+  h.store.token = "new-panel-jwt";
+  gateNextOldIngest = true;
+
+  const restartP = h.send({ type: "start", label: "sess_after_fail" });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(oldIngestAttempts, 2, "restart must attempt to flush retained queue to old destination");
+
+  // Concurrent start on the same jar while retained-queue flush is in flight must be rejected via pendingStarts.
+  const concurrentRes = await h.send({ type: "start", label: "sess_concurrent" });
+  assert.equal(concurrentRes.ok, false);
+  assert.match(concurrentRes.error, /already in progress/i);
+  assert.equal(oldIngestAttempts, 2, "concurrent start must not launch a duplicate flush");
+
+  // Let the retry flush fail with 503.
+  releaseOldIngest();
+  const failedRestart = await restartP;
+  assert.equal(failedRestart.ok, false);
+  assert.match(failedRestart.error, /retained.*queued/i);
+  assert.match(failedRestart.error, /503/);
+
+  // prev owner and its retained queue MUST remain intact; no debugger attach or new-server session sync happened.
+  assert.equal(h.attachCalls.length, 1, "failed retained-queue flush must not attach debugger for a new session");
+  assert.equal(
+    h.sessionPosts.some((p) => p.url.startsWith("https://artex-new.example")),
+    false,
+    "failed restart must not sync to the new server"
+  );
+  const stPreserved = await h.send({ type: "getState" });
+  assert.equal(stPreserved.capturing, false);
+  assert.equal(stPreserved.mode, "idle");
+  assert.equal(stPreserved.queued, 1, "prev.queue must be preserved intact on failed restart");
+  assert.equal(h.sessionStore.jars.normal.queued, 1, "saved session state must reflect preserved queue");
+
+  // Once the old server recovers, retrying start succeeds (proving pendingStarts was cleaned up in finally).
+  failOldIngest = false;
+  const recoveredStart = await h.send({ type: "start", label: "sess_after_recovery" });
+  assert.equal(recoveredStart.ok, true);
+  assert.equal(h.attachCalls.length, 2);
+  assert.equal(h.ingestCalls.length, 1);
+  assert.equal(h.ingestCalls[0].url, "https://artex-old.example/api/traffic/ingest");
+  assert.equal(h.ingestCalls[0].headers.Authorization, "Bearer old-panel-jwt");
+  assert.deepEqual(
+    h.ingestCalls[0].body.exchanges.map((e) => e.url),
+    ["https://app.example.com/api/keep"]
+  );
+  assert.equal(h.sessionPosts.at(-1).url, "https://artex-new.example/api/traffic/sessions");
+
+  await h.send({ type: "stop" });
+});
+
+test("top-level tab navigation and service-worker restoration refresh partition context for CHIPS partitioned cookies", async () => {
+  // 1. Live top-level navigation refreshes partitionHost/partitionScheme and triggers immediate session sync.
+  const h = createHarness({
+    allowedHosts: "a.example, b.example, shared.example",
+    tabs: [{ id: 10, url: "https://a.example/home", incognito: false }],
+    cookies: [
+      {
+        name: "sid",
+        value: "a-part",
+        domain: "shared.example",
+        path: "/",
+        hostOnly: true,
+        partitionKey: { topLevelSite: "https://a.example" },
+        storeId: "0",
+      },
+      {
+        name: "existing_b",
+        value: "b-pre",
+        domain: "shared.example",
+        path: "/",
+        hostOnly: true,
+        partitionKey: { topLevelSite: "https://b.example" },
+        storeId: "0",
+      },
+    ],
+  });
+
+  assert.equal((await h.send({ type: "start", label: "nav_part" })).ok, true);
+  assert.equal(h.sessionPosts.length, 1);
+  assert.deepEqual(
+    h.sessionPosts[0].body.cookies.map((c) => `${c.name}=${c.value}`),
+    ["sid=a-part"],
+    "before navigation only https://a.example partitioned cookies are synced"
+  );
+
+  // Non-http(s) URL (about:blank) must NOT clobber partition context or trigger a spurious sync.
+  h.listeners.tabUpdated(10, { url: "about:blank" }, { id: 10, url: "about:blank", incognito: false });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(h.sessionPosts.length, 1);
+  assert.equal((await h.send({ type: "getState" })).jars.normal.partitionHost, "a.example");
+
+  // Top-level navigation from https://a.example -> https://b.example updates partition context, saves state,
+  // and immediately triggers a fresh session sync with https://b.example partitioned cookies.
+  h.listeners.tabUpdated(
+    10,
+    { url: "https://b.example/dashboard" },
+    { id: 10, url: "https://b.example/dashboard", incognito: false }
+  );
+  await new Promise((r) => setTimeout(r, 20));
+
+  const stNav = await h.send({ type: "getState" });
+  assert.equal(stNav.jars.normal.partitionHost, "b.example");
+  assert.equal(stNav.jars.normal.partitionScheme, "https:");
+  assert.equal(h.sessionStore.jars.normal.partitionHost, "b.example");
+  assert.equal(h.sessionPosts.length, 2, "top-level partition change must immediately sync session");
+  assert.deepEqual(
+    h.sessionPosts[1].body.cookies.map((c) => `${c.name}=${c.value}`),
+    ["existing_b=b-pre"]
+  );
+
+  // A new cookie for shared.example partitioned under https://b.example created after navigation is synced!
+  h.emitCookieChange(
+    {
+      name: "sid_b",
+      value: "b-created",
+      domain: "shared.example",
+      path: "/",
+      hostOnly: true,
+      partitionKey: { topLevelSite: "https://b.example" },
+      storeId: "0",
+    },
+    false
+  );
+  await new Promise((r) => setTimeout(r, 460));
+  assert.equal(h.sessionPosts.length, 3);
+  assert.deepEqual(
+    h.sessionPosts[2].body.cookies.map((c) => `${c.name}=${c.value}`).sort(),
+    ["existing_b=b-pre", "sid_b=b-created"],
+    "CHIPS cookie under https://b.example must be synced to /api/traffic/sessions after navigation"
+  );
+  await h.send({ type: "stop" });
+
+  // 2. Service-worker restoration reconciles stale saved partitionHost with live chrome.tabs.get(tabId)
+  // before triggering the restored session sync.
+  const sharedLocalStore = {
+    serverUrl: "http://127.0.0.1:8787",
+    token: "artex-panel-jwt-secret",
+    allowedHosts: "a.example, b.example, shared.example",
+    redactHeaders: false,
+    syncSession: true,
+  };
+  const sharedSessionStore = {};
+  const sharedTabs = [{ id: 10, url: "https://a.example/start", incognito: false }];
+  const sharedCookies = [
+    {
+      name: "sid",
+      value: "a-stale",
+      domain: "shared.example",
+      path: "/",
+      hostOnly: true,
+      partitionKey: { topLevelSite: "https://a.example" },
+      storeId: "0",
+    },
+  ];
+
+  const vm1 = createHarness({
+    localStore: sharedLocalStore,
+    sessionStore: sharedSessionStore,
+    tabs: sharedTabs,
+    cookies: sharedCookies,
+    withTabsGet: true,
+    attachFailCount: 1, // enter webRequest fallback mode
+  });
+  const startedWr = await vm1.send({ type: "start", label: "restore_part" });
+  assert.equal(startedWr.ok, true);
+  assert.equal(startedWr.mode, "webRequest");
+  assert.equal(sharedSessionStore.jars.normal.partitionHost, "a.example");
+
+  // While the service worker is suspended, the tab navigates to https://b.example and acquires a b.example CHIPS cookie.
+  sharedTabs[0].url = "https://b.example/after-suspend";
+  sharedCookies.push({
+    name: "sid_b_restored",
+    value: "b-fresh",
+    domain: "shared.example",
+    path: "/",
+    hostOnly: true,
+    partitionKey: { topLevelSite: "https://b.example" },
+    storeId: "0",
+  });
+
+  const vm2 = createHarness({
+    localStore: sharedLocalStore,
+    sessionStore: sharedSessionStore,
+    tabs: sharedTabs,
+    cookies: sharedCookies,
+    withTabsGet: true,
+  });
+  const restoredState = await vm2.send({ type: "getState" });
+  assert.equal(restoredState.capturing, true);
+  assert.equal(restoredState.jars.normal.partitionHost, "b.example");
+  assert.equal(restoredState.jars.normal.partitionScheme, "https:");
+  assert.equal(sharedSessionStore.jars.normal.partitionHost, "b.example");
+
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(vm2.sessionPosts.length >= 1, true, "reconciled partition context on restore must sync session");
+  assert.deepEqual(
+    vm2.sessionPosts.at(-1).body.cookies.map((c) => `${c.name}=${c.value}`),
+    ["sid_b_restored=b-fresh"],
+    "restored session sync must use reconciled https://b.example partition"
+  );
+  await vm2.send({ type: "stop" });
+
+  // 3. Restoration when chrome.tabs.get is unavailable still preserves saved partition metadata gracefully.
+  const noTabsGetSessionStore = {
+    jars: {
+      normal: {
+        jar: "normal",
+        storeId: "0",
+        label: "legacy_restore",
+        capturing: true,
+        mode: "webRequest",
+        tabId: 10,
+        allowedHosts: ["a.example", "b.example", "shared.example"],
+        partitionScheme: "https:",
+        partitionHost: "a.example",
+        redactHeaders: false,
+        syncSession: true,
+        syncEpoch: 1,
+        sessionSynced: false,
+        syncedCookieCount: 0,
+        syncedTokenHeaders: [],
+        lastSyncAt: "",
+        lastSyncError: "",
+        ingested: 0,
+        failed: 0,
+        dropped: 0,
+        queued: 0,
+        lastError: "",
+      },
+      incognito: { jar: "incognito", capturing: false, mode: "idle" },
+    },
+  };
+  const vmLegacy = createHarness({
+    localStore: sharedLocalStore,
+    sessionStore: noTabsGetSessionStore,
+    tabs: sharedTabs,
+    cookies: sharedCookies,
+    withTabsGet: false,
+  });
+  const legacyState = await vmLegacy.send({ type: "getState" });
+  assert.equal(legacyState.capturing, true);
+  assert.equal(legacyState.jars.normal.partitionHost, "a.example");
+  await vmLegacy.send({ type: "stop" });
+});
+
