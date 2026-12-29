@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"mime"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -121,6 +122,8 @@ type SessionVault struct {
 	knownTokenHeaders map[string]struct{}
 	sortedSecrets     []string
 	replacer          *strings.Replacer
+	pathReplacer      *strings.Replacer
+	queryReplacer     *strings.Replacer
 	replacerDirty     bool
 	clock             func() time.Time
 }
@@ -1187,6 +1190,8 @@ func (v *SessionVault) rebuildReplacerLocked() {
 	if total == 0 {
 		v.sortedSecrets = nil
 		v.replacer = nil
+		v.pathReplacer = nil
+		v.queryReplacer = nil
 		v.replacerDirty = false
 		return
 	}
@@ -1214,6 +1219,46 @@ func (v *SessionVault) rebuildReplacerLocked() {
 	}
 	v.sortedSecrets = keys
 	v.replacer = strings.NewReplacer(pairs...)
+
+	hasKey := func(target string) bool {
+		if v.activeSecrets[target] > 0 {
+			return true
+		}
+		_, ok := v.historicalSecrets[target]
+		return ok
+	}
+	if hasKey("/") {
+		pathPairs := make([]string, 0, len(pairs))
+		for _, k := range keys {
+			if k == "/" {
+				continue
+			}
+			pathPairs = append(pathPairs, k, vaultRedactedPlaceholder)
+		}
+		if len(pathPairs) == 0 {
+			v.pathReplacer = nil
+		} else {
+			v.pathReplacer = strings.NewReplacer(pathPairs...)
+		}
+	} else {
+		v.pathReplacer = v.replacer
+	}
+	if hasKey("&") || hasKey("=") {
+		queryPairs := make([]string, 0, len(pairs))
+		for _, k := range keys {
+			if k == "&" || k == "=" {
+				continue
+			}
+			queryPairs = append(queryPairs, k, vaultRedactedPlaceholder)
+		}
+		if len(queryPairs) == 0 {
+			v.queryReplacer = nil
+		} else {
+			v.queryReplacer = strings.NewReplacer(queryPairs...)
+		}
+	} else {
+		v.queryReplacer = v.replacer
+	}
 	v.replacerDirty = false
 }
 
@@ -1235,7 +1280,10 @@ func (v *SessionVault) getReplacer() *strings.Replacer {
 	return repl
 }
 
-func (v *SessionVault) getReplacerAndTokens() (*strings.Replacer, map[string]struct{}) {
+func (v *SessionVault) getRedactors() (repl, pathRepl, queryRepl *strings.Replacer, knownTokens map[string]struct{}) {
+	if v == nil {
+		return nil, nil, nil, nil
+	}
 	copyTokens := func() map[string]struct{} {
 		if len(v.knownTokenHeaders) == 0 {
 			return nil
@@ -1248,10 +1296,12 @@ func (v *SessionVault) getReplacerAndTokens() (*strings.Replacer, map[string]str
 	}
 	v.mu.RLock()
 	if !v.replacerDirty {
-		repl := v.replacer
-		toks := copyTokens()
+		repl = v.replacer
+		pathRepl = v.pathReplacer
+		queryRepl = v.queryReplacer
+		knownTokens = copyTokens()
 		v.mu.RUnlock()
-		return repl, toks
+		return repl, pathRepl, queryRepl, knownTokens
 	}
 	v.mu.RUnlock()
 
@@ -1259,10 +1309,22 @@ func (v *SessionVault) getReplacerAndTokens() (*strings.Replacer, map[string]str
 	if v.replacerDirty {
 		v.rebuildReplacerLocked()
 	}
-	repl := v.replacer
-	toks := copyTokens()
+	repl = v.replacer
+	pathRepl = v.pathReplacer
+	queryRepl = v.queryReplacer
+	knownTokens = copyTokens()
 	v.mu.Unlock()
-	return repl, toks
+	return repl, pathRepl, queryRepl, knownTokens
+}
+
+func redactPlainTextWith(s string, repl *strings.Replacer) string {
+	if s == "" {
+		return ""
+	}
+	if repl != nil {
+		s = repl.Replace(s)
+	}
+	return redactHeadNonCredentialLine(s)
 }
 
 // RedactBytes replaces all active and remembered historical secret values
@@ -1281,29 +1343,420 @@ func (v *SessionVault) RedactBytes(raw []byte) []byte {
 	return []byte(repl.Replace(string(raw)))
 }
 
+// RedactURL scrubs remembered vault secrets (including multi-segment path
+// secrets and cross-delimiter query secrets) and JWTs from URL userinfo, path,
+// query, and fragment while preserving Scheme, Host, and valid URL syntax.
+func (v *SessionVault) RedactURL(rawURL string) string {
+	repl, pathRepl, queryRepl, _ := v.getRedactors()
+	return redactURLWithRedactors(rawURL, repl, pathRepl, queryRepl)
+}
+
+func redactURLWithRedactors(rawURL string, repl, pathRepl, queryRepl *strings.Replacer) string {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return redactPlainTextWith(redactURLUserinfo(trimmed), repl)
+	}
+	// Non-hierarchical opaque URIs (e.g. "secret:tok" or "mailto:a@b") carry no
+	// host to preserve; redact the whole value so secrets spanning ':' are caught.
+	if u.Host == "" && u.Opaque != "" {
+		return redactPlainTextWith(trimmed, repl)
+	}
+	if u.User != nil {
+		u.User = url.User(vaultRedactedPlaceholder)
+	}
+
+	redactURLPath(u, pathRepl, repl)
+	if u.RawQuery != "" {
+		u.RawQuery = redactURLQuery(u.RawQuery, queryRepl, repl)
+	}
+	redactURLFragment(u, repl)
+
+	res := u.String()
+	if _, err := url.Parse(res); err != nil {
+		u.RawPath = ""
+		u.RawQuery = sanitizeURLQuery(u.RawQuery)
+		u.RawFragment = ""
+		res = u.String()
+	}
+	return res
+}
+
+func applyOutsidePlaceholder(s string, fn func(string) string) string {
+	if s == "" {
+		return ""
+	}
+	if !strings.Contains(s, vaultRedactedPlaceholder) {
+		return fn(s)
+	}
+	parts := strings.Split(s, vaultRedactedPlaceholder)
+	for i, part := range parts {
+		if part != "" {
+			parts[i] = fn(part)
+		}
+	}
+	return strings.Join(parts, vaultRedactedPlaceholder)
+}
+
+func isHexDigit(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
+func unhexDigit(b byte) byte {
+	switch {
+	case b >= '0' && b <= '9':
+		return b - '0'
+	case b >= 'a' && b <= 'f':
+		return b - 'a' + 10
+	default:
+		return b - 'A' + 10
+	}
+}
+
+func hasValidPercentEscapes(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] == '%' {
+			if i+2 >= len(s) || !isHexDigit(s[i+1]) || !isHexDigit(s[i+2]) {
+				return false
+			}
+			i += 2
+		}
+	}
+	return true
+}
+
+func redactURLPath(u *url.URL, pathRepl, fullRepl *strings.Replacer) {
+	rawPath := u.EscapedPath()
+	if rawPath == "" {
+		return
+	}
+	needLeadingSlash := strings.HasPrefix(rawPath, "/") || u.Host != ""
+	restoreLeadingSlash := func(p string) string {
+		if needLeadingSlash && p != "" && !strings.HasPrefix(p, "/") {
+			return "/" + p
+		}
+		return p
+	}
+
+	p1 := redactPlainTextWith(rawPath, pathRepl)
+	if dec1, err1 := url.PathUnescape(p1); err1 == nil {
+		// If literal "/" is a vault secret (pathRepl != fullRepl), also scrub
+		// percent-encoded "/" (e.g. lowercase %2f) inside individual segments
+		// before unescaping the full path.
+		segChanged := false
+		if pathRepl != fullRepl && strings.Contains(p1, "%") {
+			segs := strings.Split(p1, "/")
+			for i, seg := range segs {
+				if !strings.Contains(seg, "%") {
+					continue
+				}
+				redSeg := applyOutsidePlaceholder(seg, func(chunk string) string {
+					if dec, err := url.PathUnescape(chunk); err == nil {
+						if r := redactPlainTextWith(dec, fullRepl); r != dec {
+							segChanged = true
+							return escapePathTokenPreservingPlaceholder(r)
+						}
+					}
+					return chunk
+				})
+				segs[i] = redSeg
+			}
+			if segChanged {
+				p1 = strings.Join(segs, "/")
+				if d, err := url.PathUnescape(p1); err == nil {
+					dec1 = d
+				}
+			}
+		}
+
+		dec2 := applyOutsidePlaceholder(dec1, func(chunk string) string {
+			return redactPlainTextWith(chunk, pathRepl)
+		})
+		if p1 == rawPath && !segChanged && dec2 == dec1 {
+			return
+		}
+		if dec2 == dec1 {
+			p1 = restoreLeadingSlash(p1)
+			dec1 = restoreLeadingSlash(dec1)
+			u.Path = dec1
+			u.RawPath = sanitizeURLPath(p1)
+			return
+		}
+		dec2 = restoreLeadingSlash(dec2)
+		u.Path = dec2
+		u.RawPath = ""
+		return
+	}
+
+	// p1 broke a %XX escape (e.g. 1-char hex secret matching inside "%21");
+	// fall back to decoded u.Path without corrupting unrelated %XX sequences.
+	dec2 := redactPlainTextWith(u.Path, pathRepl)
+	changed := dec2 != u.Path
+	if pathRepl != fullRepl && strings.Contains(rawPath, "%") {
+		segs := strings.Split(rawPath, "/")
+		for i, seg := range segs {
+			if !strings.Contains(seg, "%") {
+				continue
+			}
+			if dec, err := url.PathUnescape(seg); err == nil {
+				if r := redactPlainTextWith(dec, fullRepl); r != dec {
+					segs[i] = escapePathTokenPreservingPlaceholder(r)
+					changed = true
+				}
+			}
+		}
+		if changed && dec2 == u.Path {
+			joined := restoreLeadingSlash(strings.Join(segs, "/"))
+			if d, err := url.PathUnescape(joined); err == nil {
+				u.Path = d
+				u.RawPath = sanitizeURLPath(joined)
+				return
+			}
+		}
+	}
+	if !changed {
+		return
+	}
+	u.Path = restoreLeadingSlash(dec2)
+	u.RawPath = ""
+}
+
+func escapePathTokenPreservingPlaceholder(s string) string {
+	const encodedPlaceholder = "%5Bhidden%5D"
+	if s == vaultRedactedPlaceholder {
+		return encodedPlaceholder
+	}
+	parts := strings.Split(s, vaultRedactedPlaceholder)
+	for i, p := range parts {
+		if p != "" {
+			parts[i] = url.PathEscape(p)
+		}
+	}
+	return strings.Join(parts, encodedPlaceholder)
+}
+
+func escapeQueryTokenPreservingPlaceholder(s string) string {
+	const encodedPlaceholder = "%5Bhidden%5D"
+	if s == vaultRedactedPlaceholder {
+		return encodedPlaceholder
+	}
+	parts := strings.Split(s, vaultRedactedPlaceholder)
+	for i, p := range parts {
+		if p != "" {
+			parts[i] = url.QueryEscape(p)
+		}
+	}
+	return strings.Join(parts, encodedPlaceholder)
+}
+
+func sanitizeURLPath(raw string) string {
+	const upperHex = "0123456789ABCDEF"
+	var b strings.Builder
+	b.Grow(len(raw) + 16)
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if c == '%' && i+2 < len(raw) && isHexDigit(raw[i+1]) && isHexDigit(raw[i+2]) {
+			b.WriteString(raw[i : i+3])
+			i += 2
+			continue
+		}
+		if isSafePathChar(c) {
+			b.WriteByte(c)
+			continue
+		}
+		b.WriteByte('%')
+		b.WriteByte(upperHex[c>>4])
+		b.WriteByte(upperHex[c&0x0f])
+	}
+	return b.String()
+}
+
+func isSafePathChar(c byte) bool {
+	if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
+		return true
+	}
+	switch c {
+	case '-', '.', '_', '~', '!', '$', '&', '\'', '(', ')', '*', '+', ',', ';', '=', ':', '@', '/':
+		return true
+	}
+	return false
+}
+
+func sanitizeURLQuery(raw string) string {
+	const upperHex = "0123456789ABCDEF"
+	var b strings.Builder
+	b.Grow(len(raw) + 16)
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if c == '%' && i+2 < len(raw) && isHexDigit(raw[i+1]) && isHexDigit(raw[i+2]) {
+			b.WriteString(raw[i : i+3])
+			i += 2
+			continue
+		}
+		if isSafeQueryChar(c) {
+			b.WriteByte(c)
+			continue
+		}
+		b.WriteByte('%')
+		b.WriteByte(upperHex[c>>4])
+		b.WriteByte(upperHex[c&0x0f])
+	}
+	return b.String()
+}
+
+func isSafeQueryChar(c byte) bool {
+	return isSafePathChar(c) || c == '?'
+}
+
+// unescapeQueryNonDelimiters decodes %XX (except %26 '&' and %3D '=') and '+'
+// so cross-delimiter secrets with arbitrary percent-encoding can be matched on
+// the whole query string without splitting unrelated encoded '&' or '=' values.
+func unescapeQueryNonDelimiters(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '+' {
+			b.WriteByte(' ')
+			continue
+		}
+		if c == '%' && i+2 < len(s) && isHexDigit(s[i+1]) && isHexDigit(s[i+2]) {
+			decoded := (unhexDigit(s[i+1]) << 4) | unhexDigit(s[i+2])
+			if decoded == '&' || decoded == '=' {
+				b.WriteString(s[i : i+3])
+			} else {
+				b.WriteByte(decoded)
+			}
+			i += 2
+			continue
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
+}
+
+func redactURLQuery(rawQuery string, queryRepl, fullRepl *strings.Replacer) string {
+	if rawQuery == "" {
+		return ""
+	}
+	cur := rawQuery
+	changed := false
+
+	// Pass 1: run whole-query redaction on rawQuery first to catch cross-'=' and
+	// cross-'&' secrets (e.g. "alpha=beta-session987", "foo&bar-secret").
+	if q1 := redactPlainTextWith(rawQuery, queryRepl); q1 != rawQuery && hasValidPercentEscapes(q1) {
+		cur = q1
+		changed = true
+	}
+
+	// Pass 2: run whole-query redaction on non-delimiter-unescaped text outside
+	// existing placeholders to catch cross-delimiter secrets with arbitrary %XX.
+	decChanged := false
+	q2 := applyOutsidePlaceholder(cur, func(chunk string) string {
+		dec := unescapeQueryNonDelimiters(chunk)
+		red := redactPlainTextWith(dec, queryRepl)
+		if red != dec {
+			decChanged = true
+			return red
+		}
+		return chunk
+	})
+	if decChanged {
+		cur = q2
+		changed = true
+	}
+
+	// Pass 3: check decoded individual query keys and values with fullRepl so
+	// encoded %2F / %26 / %3D / '+' forms match raw secrets (including 1-char
+	// '&' or '=' credentials and fallback when Pass 1 broke a %XX escape).
+	pairs := strings.Split(cur, "&")
+	pairChanged := false
+	redactTok := func(tok string) string {
+		if tok == "" {
+			return ""
+		}
+		return applyOutsidePlaceholder(tok, func(chunk string) string {
+			if dec, err := url.QueryUnescape(chunk); err == nil {
+				if red := redactPlainTextWith(dec, fullRepl); red != dec {
+					pairChanged = true
+					return escapeQueryTokenPreservingPlaceholder(red)
+				}
+				return chunk
+			}
+			if red := redactPlainTextWith(chunk, fullRepl); red != chunk {
+				pairChanged = true
+				return escapeQueryTokenPreservingPlaceholder(red)
+			}
+			return chunk
+		})
+	}
+	for i, pair := range pairs {
+		if pair == "" {
+			continue
+		}
+		k, v, hasEq := strings.Cut(pair, "=")
+		rk := redactTok(k)
+		if !hasEq {
+			pairs[i] = rk
+			continue
+		}
+		rv := redactTok(v)
+		pairs[i] = rk + "=" + rv
+	}
+	if pairChanged {
+		cur = strings.Join(pairs, "&")
+		changed = true
+	}
+
+	if !changed {
+		return rawQuery
+	}
+	return sanitizeURLQuery(cur)
+}
+
+func redactURLFragment(u *url.URL, fullRepl *strings.Replacer) {
+	if u.Fragment == "" && u.RawFragment == "" {
+		return
+	}
+	rawFrag := u.EscapedFragment()
+	f1 := redactPlainTextWith(rawFrag, fullRepl)
+	if dec1, err1 := url.PathUnescape(f1); err1 == nil {
+		dec2 := applyOutsidePlaceholder(dec1, func(chunk string) string {
+			return redactPlainTextWith(chunk, fullRepl)
+		})
+		if f1 == rawFrag && dec2 == dec1 {
+			return
+		}
+		u.Fragment = dec2
+		u.RawFragment = ""
+		return
+	}
+	if dec2 := redactPlainTextWith(u.Fragment, fullRepl); dec2 != u.Fragment {
+		u.Fragment = dec2
+		u.RawFragment = ""
+	}
+}
+
 // RedactHead scrubs Cookie, Authorization, Proxy-Authorization, Set-Cookie,
 // and any credential/token header values in an HTTP request or response head to
 // "[hidden]", while preserving HTTP start-line framing, header names, and
-// framing/routing header values (Host, valid Content-Length, Transfer-Encoding,
-// Content-Encoding, Connection, Content-Type) even when short known credentials
-// (such as an HttpOnly 1-char cookie) are registered in the vault.
+// strictly validated framing/routing header values (Host, ASCII-digit
+// Content-Length, allowlisted Transfer-Encoding/Content-Encoding/Connection,
+// and Content-Type media-type/standard-charset) even when short known
+// credentials (such as an HttpOnly 1-char cookie) are registered in the vault.
 func (v *SessionVault) RedactHead(rawHead []byte) []byte {
 	if len(rawHead) == 0 {
 		return append([]byte(nil), rawHead...)
 	}
-	var repl *strings.Replacer
-	var knownTokens map[string]struct{}
-	if v != nil {
-		repl, knownTokens = v.getReplacerAndTokens()
-	}
-	redactStr := func(s string) string {
-		if repl == nil || s == "" {
-			return s
-		}
-		return repl.Replace(s)
-	}
+	repl, pathRepl, queryRepl, knownTokens := v.getRedactors()
 	redactValue := func(s string) string {
-		return redactHeadNonCredentialLine(redactStr(s))
+		return redactPlainTextWith(s, repl)
+	}
+	redactURL := func(raw string) string {
+		return redactURLWithRedactors(raw, repl, pathRepl, queryRepl)
 	}
 
 	s := string(rawHead)
@@ -1328,7 +1781,7 @@ func (v *SessionVault) RedactHead(rawHead []byte) []byte {
 			s = s[nl+1:]
 		}
 		if lineIdx == 0 {
-			out.WriteString(redactHeadStartLine(line, redactValue))
+			out.WriteString(redactHeadStartLine(line, redactValue, redactURL))
 			out.WriteString(eol)
 			lineIdx++
 			continue
@@ -1357,11 +1810,6 @@ func (v *SessionVault) RedactHead(rawHead []byte) []byte {
 			continue
 		}
 		lower := strings.ToLower(strings.TrimSpace(name))
-		if isPreservedHeadHeader(lower, rest) {
-			out.WriteString(line)
-			out.WriteString(eol)
-			continue
-		}
 		// Never redact the header name itself; redact only the value portion.
 		wsLen := 0
 		for wsLen < len(rest) && (rest[wsLen] == ' ' || rest[wsLen] == '\t') {
@@ -1371,9 +1819,36 @@ func (v *SessionVault) RedactHead(rawHead []byte) []byte {
 		out.WriteByte(':')
 		out.WriteString(rest[:wsLen])
 		val := rest[wsLen:]
-		if lower == "location" {
-			out.WriteString(redactHeadLocation(val, redactValue))
-		} else {
+		switch lower {
+		case "host":
+			if hostHeaderValueSafe(val, redactValue) {
+				out.WriteString(val)
+			} else {
+				out.WriteString(redactValue(val))
+			}
+		case "content-length":
+			if isValidContentLengthValue(val) {
+				out.WriteString(val)
+			} else {
+				out.WriteString(redactValue(val))
+			}
+		case "transfer-encoding", "content-encoding":
+			if isAllowedEncodingHeaderValue(val) {
+				out.WriteString(val)
+			} else {
+				out.WriteString(redactValue(val))
+			}
+		case "connection":
+			if isAllowedConnectionHeaderValue(val) {
+				out.WriteString(val)
+			} else {
+				out.WriteString(redactValue(val))
+			}
+		case "content-type":
+			out.WriteString(redactContentTypeValue(val, redactValue))
+		case "location":
+			out.WriteString(redactURL(val))
+		default:
 			out.WriteString(redactValue(val))
 		}
 		out.WriteString(eol)
@@ -1381,28 +1856,193 @@ func (v *SessionVault) RedactHead(rawHead []byte) []byte {
 	return []byte(out.String())
 }
 
-func isPreservedHeadHeader(lower, rawVal string) bool {
-	switch lower {
-	case "host", "transfer-encoding", "content-encoding", "connection", "content-type":
-		return true
-	case "content-length":
-		return isValidContentLengthValue(rawVal)
-	default:
-		return false
-	}
+func isValidContentLengthValue(rawVal string) bool {
+	return isAllDecimalDigits(strings.TrimSpace(rawVal))
 }
 
-func isValidContentLengthValue(rawVal string) bool {
+func isValidHostPort(port string) bool {
+	if len(port) == 0 || len(port) > 5 || !isAllDecimalDigits(port) {
+		return false
+	}
+	n, err := strconv.Atoi(port)
+	return err == nil && n >= 1 && n <= 65535
+}
+
+func hostHeaderValueSafe(rawVal string, redactValue func(string) string) bool {
+	trimmed := strings.TrimSpace(rawVal)
+	if trimmed == "" || hasForbiddenHostChars(trimmed) {
+		return false
+	}
+	var rawHost, host string
+	if strings.HasPrefix(trimmed, "[") {
+		end := strings.IndexByte(trimmed, ']')
+		if end < 0 {
+			return false
+		}
+		hostBracket := trimmed[:end+1]
+		normHost, err := NormalizeSessionHost(hostBracket)
+		if err != nil {
+			return false
+		}
+		rest := trimmed[end+1:]
+		if rest != "" {
+			if !strings.HasPrefix(rest, ":") || !isValidHostPort(rest[1:]) {
+				return false
+			}
+		}
+		rawHost = hostBracket
+		host = normHost
+	} else {
+		if strings.ContainsAny(trimmed, "[]") {
+			return false
+		}
+		h, port, hasColon := strings.Cut(trimmed, ":")
+		if hasColon {
+			if !isValidHostPort(port) {
+				return false
+			}
+		}
+		normHost, err := NormalizeSessionHost(h)
+		if err != nil {
+			return false
+		}
+		rawHost = h
+		host = normHost
+	}
+	if redactValue(trimmed) == vaultRedactedPlaceholder ||
+		redactValue(rawHost) == vaultRedactedPlaceholder ||
+		redactValue(host) == vaultRedactedPlaceholder {
+		return false
+	}
+	return true
+}
+
+func isAllowedEncodingHeaderValue(rawVal string) bool {
 	trimmed := strings.TrimSpace(rawVal)
 	if trimmed == "" {
 		return false
 	}
 	for _, part := range strings.Split(trimmed, ",") {
-		if !isAllDecimalDigits(strings.TrimSpace(part)) {
+		switch strings.ToLower(strings.TrimSpace(part)) {
+		case "chunked", "gzip", "x-gzip", "deflate", "br", "zstd", "compress", "identity":
+		default:
 			return false
 		}
 	}
 	return true
+}
+
+func isAllowedConnectionHeaderValue(rawVal string) bool {
+	trimmed := strings.TrimSpace(rawVal)
+	if trimmed == "" {
+		return false
+	}
+	for _, part := range strings.Split(trimmed, ",") {
+		switch strings.ToLower(strings.TrimSpace(part)) {
+		case "keep-alive", "close", "upgrade", "te", "http2-settings":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func isStandardCharset(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "utf-8", "iso-8859-1", "ascii", "us-ascii":
+		return true
+	default:
+		return false
+	}
+}
+
+func isSafeMediaTypeToken(s string) bool {
+	if s == "" || len(s) > 127 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
+			continue
+		}
+		switch c {
+		case '!', '#', '$', '&', '^', '_', '.', '+', '-':
+			continue
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func needsContentTypeParamQuotes(s string) bool {
+	if s == "" {
+		return true
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c <= 0x20 || c >= 0x7f || c == ';' || c == '"' || c == '\\' {
+			return true
+		}
+	}
+	return false
+}
+
+func redactContentTypeValue(rawVal string, redactValue func(string) string) string {
+	mediaType, params, err := mime.ParseMediaType(rawVal)
+	if err != nil {
+		return redactValue(rawVal)
+	}
+	typ, sub, ok := strings.Cut(mediaType, "/")
+	if !ok || !isSafeMediaTypeToken(typ) || !isSafeMediaTypeToken(sub) {
+		return redactValue(rawVal)
+	}
+	if redactValue(mediaType) == vaultRedactedPlaceholder ||
+		redactValue(typ) == vaultRedactedPlaceholder ||
+		redactValue(sub) == vaultRedactedPlaceholder {
+		return redactValue(rawVal)
+	}
+	if len(params) == 0 {
+		return mediaType
+	}
+	keys := make([]string, 0, len(params))
+	for k := range params {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+
+	var b strings.Builder
+	b.Grow(len(rawVal))
+	b.WriteString(mediaType)
+	for _, k := range keys {
+		b.WriteString("; ")
+		v := params[k]
+		if k == "charset" && isStandardCharset(v) {
+			b.WriteString("charset=")
+			b.WriteString(v)
+			continue
+		}
+		rk := k
+		if k != "charset" {
+			rk = redactValue(k)
+		}
+		rv := redactValue(v)
+		b.WriteString(rk)
+		b.WriteByte('=')
+		if needsContentTypeParamQuotes(rv) {
+			b.WriteByte('"')
+			for i := 0; i < len(rv); i++ {
+				if rv[i] == '"' || rv[i] == '\\' {
+					b.WriteByte('\\')
+				}
+				b.WriteByte(rv[i])
+			}
+			b.WriteByte('"')
+		} else {
+			b.WriteString(rv)
+		}
+	}
+	return b.String()
 }
 
 func isHTTPVersion(s string) bool {
@@ -1467,7 +2107,7 @@ func splitHTTPRequestLine(line string) (method, target, version string, ok bool)
 	return method, line[sp1+1 : sp2], version, true
 }
 
-func redactHeadStartLine(line string, redactValue func(string) string) string {
+func redactHeadStartLine(line string, redactValue, redactURL func(string) string) string {
 	if line == "" {
 		return ""
 	}
@@ -1483,208 +2123,18 @@ func redactHeadStartLine(line string, redactValue func(string) string) string {
 		return prefix + reasonSep + redactValue(reason)
 	}
 	if method, target, version, ok := splitHTTPRequestLine(line); ok {
-		if target == "*" || strings.EqualFold(method, "CONNECT") {
+		if target == "*" {
 			return line
 		}
-		return method + " " + redactHeadURL(target, redactValue) + " " + version
+		if strings.EqualFold(method, "CONNECT") {
+			if hostHeaderValueSafe(target, redactValue) {
+				return line
+			}
+			return method + " " + redactValue(target) + " " + version
+		}
+		return method + " " + redactURL(target) + " " + version
 	}
 	return redactValue(line)
-}
-
-func redactHeadLocation(val string, redactValue func(string) string) string {
-	if val == "" {
-		return ""
-	}
-	if u, err := url.Parse(val); err == nil && (u.Scheme == "" || u.Host != "" || strings.HasPrefix(val, "/")) {
-		return redactHeadURL(val, redactValue)
-	}
-	return redactValue(val)
-}
-
-func isValidURLScheme(s string) bool {
-	if s == "" {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if i == 0 {
-			if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
-				return false
-			}
-			continue
-		}
-		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.') {
-			return false
-		}
-	}
-	return true
-}
-
-func redactHeadURL(raw string, redactValue func(string) string) string {
-	if raw == "" {
-		return ""
-	}
-	var prefix, authority, tail string
-	hasAuthority := false
-	if strings.HasPrefix(raw, "//") {
-		prefix = "//"
-		rest := raw[2:]
-		end := strings.IndexAny(rest, "/?#")
-		if end < 0 {
-			authority = rest
-		} else {
-			authority = rest[:end]
-			tail = rest[end:]
-		}
-		hasAuthority = true
-	} else if idx := strings.Index(raw, "://"); idx > 0 && isValidURLScheme(raw[:idx]) {
-		prefix = raw[:idx+3]
-		rest := raw[idx+3:]
-		end := strings.IndexAny(rest, "/?#")
-		if end < 0 {
-			authority = rest
-		} else {
-			authority = rest[:end]
-			tail = rest[end:]
-		}
-		hasAuthority = true
-	} else {
-		tail = raw
-	}
-	if hasAuthority {
-		if at := strings.LastIndexByte(authority, '@'); at >= 0 {
-			authority = vaultRedactedPlaceholder + "@" + authority[at+1:]
-		}
-	}
-	return prefix + authority + redactHeadRelativeURL(tail, redactValue)
-}
-
-func redactHeadRelativeURL(tail string, redactValue func(string) string) string {
-	if tail == "" {
-		return ""
-	}
-	beforeFrag, frag, hasFrag := strings.Cut(tail, "#")
-	pathPart, queryPart, hasQuery := strings.Cut(beforeFrag, "?")
-
-	redPath := pathPart
-	if pathPart != "" {
-		segs := strings.Split(pathPart, "/")
-		pathChanged := false
-		for i, seg := range segs {
-			if seg == "" {
-				continue
-			}
-			redSeg, changed := redactHeadURLSegment(seg, false, redactValue)
-			if changed {
-				pathChanged = true
-				segs[i] = redSeg
-			}
-		}
-		if pathChanged {
-			redPath = strings.Join(segs, "/")
-		} else if redactValue("/") == "/" {
-			if decPath, err := url.PathUnescape(pathPart); err == nil {
-				if redWhole := redactValue(decPath); redWhole != decPath {
-					if strings.HasPrefix(pathPart, "/") && !strings.HasPrefix(redWhole, "/") {
-						redWhole = "/" + redWhole
-					}
-					redPath = escapeHeadPathPreservingPlaceholder(redWhole)
-				}
-			}
-		}
-	}
-
-	redQuery := queryPart
-	if hasQuery && queryPart != "" {
-		pairs := strings.Split(queryPart, "&")
-		for i, pair := range pairs {
-			if pair == "" {
-				continue
-			}
-			k, v, hasEq := strings.Cut(pair, "=")
-			rk, _ := redactHeadURLSegment(k, true, redactValue)
-			if !hasEq {
-				pairs[i] = rk
-				continue
-			}
-			rv, _ := redactHeadURLSegment(v, true, redactValue)
-			pairs[i] = rk + "=" + rv
-		}
-		redQuery = strings.Join(pairs, "&")
-	}
-
-	redFrag := frag
-	if hasFrag && frag != "" {
-		rf, _ := redactHeadURLSegment(frag, false, redactValue)
-		redFrag = rf
-	}
-
-	var b strings.Builder
-	b.Grow(len(redPath) + len(redQuery) + len(redFrag) + 2)
-	b.WriteString(redPath)
-	if hasQuery {
-		b.WriteByte('?')
-		b.WriteString(redQuery)
-	}
-	if hasFrag {
-		b.WriteByte('#')
-		b.WriteString(redFrag)
-	}
-	return b.String()
-}
-
-func redactHeadURLSegment(seg string, isQuery bool, redactValue func(string) string) (string, bool) {
-	if seg == "" {
-		return "", false
-	}
-	var dec string
-	var err error
-	if isQuery {
-		dec, err = url.QueryUnescape(seg)
-	} else {
-		dec, err = url.PathUnescape(seg)
-	}
-	if err == nil {
-		red := redactValue(dec)
-		if red == dec {
-			return seg, false
-		}
-		return escapeHeadSegmentPreservingPlaceholder(red, isQuery), true
-	}
-	red := redactValue(seg)
-	if red == seg {
-		return seg, false
-	}
-	return escapeHeadSegmentPreservingPlaceholder(red, isQuery), true
-}
-
-func escapeHeadSegmentPreservingPlaceholder(red string, isQuery bool) string {
-	if red == vaultRedactedPlaceholder {
-		return vaultRedactedPlaceholder
-	}
-	parts := strings.Split(red, vaultRedactedPlaceholder)
-	for i, p := range parts {
-		if p == "" {
-			continue
-		}
-		if isQuery {
-			parts[i] = url.QueryEscape(p)
-		} else {
-			parts[i] = url.PathEscape(p)
-		}
-	}
-	return strings.Join(parts, vaultRedactedPlaceholder)
-}
-
-func escapeHeadPathPreservingPlaceholder(redPath string) string {
-	segs := strings.Split(redPath, "/")
-	for i, seg := range segs {
-		if seg == "" {
-			continue
-		}
-		segs[i] = escapeHeadSegmentPreservingPlaceholder(seg, false)
-	}
-	return strings.Join(segs, "/")
 }
 
 func isRedactedHeadHeader(name string, knownTokens map[string]struct{}) bool {
@@ -1736,4 +2186,14 @@ func (t *Traffic) PinSessionCredentials(creds []HARHeader) func() {
 		return func() {}
 	}
 	return t.Sessions().PinCredentials(creds)
+}
+
+// RedactSessionURL scrubs remembered session secrets and JWTs from URL
+// userinfo, path, query, and fragment while preserving Scheme, Host, and valid
+// URL syntax.
+func (t *Traffic) RedactSessionURL(rawURL string) string {
+	if t == nil {
+		return (*SessionVault)(nil).RedactURL(rawURL)
+	}
+	return t.Sessions().RedactURL(rawURL)
 }

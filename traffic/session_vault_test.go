@@ -480,14 +480,14 @@ func TestSessionVaultRedactionHeuristicVariantsAndPersistence(t *testing.T) {
 
 	gotHead := string(v.RedactHead([]byte(rawHead)))
 	for _, wantLine := range []string{
-		"GET /api/orders/1?echo=[hidden] HTTP/1.1\r\n",
+		"GET /api/orders/1?echo=%5Bhidden%5D HTTP/1.1\r\n",
 		"Host: app.example.com\r\n",
 		"Cookie: [hidden]\r\n",
 		"Authorization: [hidden]\r\n",
 		"Proxy-Authorization: [hidden]\r\n",
 		"X-Custom-JWT: [hidden]\r\n",
 		"X-Api-Key: [hidden]\r\n",
-		"Location: /err?tok=[hidden]\r\n",
+		"Location: /err?tok=%5Bhidden%5D\r\n",
 		"Set-Cookie: [hidden]\r\n",
 		"Content-Type: application/json\r\n",
 	} {
@@ -624,7 +624,7 @@ func TestSessionVaultPathEscapeRedaction(t *testing.T) {
 
 	head := "HTTP/1.1 302 Found\r\nLocation: /u/" + pathEsc + "\r\nX-Debug: " + pathUnesc + "\r\n\r\n"
 	gotHead := string(v.RedactHead([]byte(head)))
-	if !strings.Contains(gotHead, "Location: /u/[hidden]\r\n") || !strings.Contains(gotHead, "X-Debug: [hidden]\r\n") {
+	if !strings.Contains(gotHead, "Location: /u/%5Bhidden%5D\r\n") || !strings.Contains(gotHead, "X-Debug: [hidden]\r\n") {
 		t.Fatalf("RedactHead did not scrub path-escaped variants:\n%s", gotHead)
 	}
 }
@@ -658,7 +658,7 @@ func TestSessionVaultRedactHeadPreservesFramingWithShortCredentials(t *testing.T
 
 	gotReq := string(v.RedactHead([]byte(reqHead)))
 	for _, want := range []string{
-		"GET /api/orders/42?note=ok&tok=[hidden]&seen=[hidden] HTTP/1.1\r\n",
+		"GET /api/orders/42?note=ok&tok=%5Bhidden%5D&seen=%5Bhidden%5D HTTP/1.1\r\n",
 		"Host: 127.0.0.1:18080\r\n",
 		"Content-Length: 123\r\n",
 		"Transfer-Encoding: chunked\r\n",
@@ -688,7 +688,7 @@ func TestSessionVaultRedactHeadPreservesFramingWithShortCredentials(t *testing.T
 		"HTTP/1.1 200 OK\r\n",
 		"Content-Length: 15\r\n",
 		"Content-Type: application/json\r\n",
-		"Location: http://127.0.0.1:18080/next/42?tok=[hidden]&seen=[hidden]#f[hidden]\r\n",
+		"Location: http://127.0.0.1:18080/next/42?tok=%5Bhidden%5D&seen=%5Bhidden%5D#f%5Bhidden%5D\r\n",
 		"Set-Cookie: [hidden]\r\n",
 		"X-Echo: [hidden]\r\n",
 	} {
@@ -725,6 +725,214 @@ func TestSessionVaultRedactHeadPreservesFramingWithShortCredentials(t *testing.T
 	gotSlash := string(vSlash.RedactHead([]byte("GET /api/orders/42 HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n")))
 	if !strings.HasPrefix(gotSlash, "GET /api/orders/42 HTTP/1.1\r\n") {
 		t.Errorf("1-char '/' credential mangled request line: %q", gotSlash)
+	}
+}
+
+func TestSessionVaultRedactURLCrossDelimiterAndMultiSegment(t *testing.T) {
+	t.Parallel()
+	v := NewSessionVault()
+	const (
+		segSecret      = "opaque-session-1234"
+		multiSegSecret = "alpha/beta-session987"
+		eqQuerySecret  = "alpha=beta-session987"
+		ampQuerySecret = "foo&bar-secret"
+	)
+	if _, err := v.Upsert(SessionUpsert{
+		Label: "cross_delim",
+		Jar:   "normal",
+		Sites: []string{"127.0.0.1"},
+		Cookies: []SessionCookie{
+			{Name: "sid", Value: segSecret, Domain: "127.0.0.1", HostOnly: true, HTTPOnly: true},
+			{Name: "multi", Value: multiSegSecret, Domain: "127.0.0.1", HostOnly: true, HTTPOnly: true},
+			{Name: "qeq", Value: eqQuerySecret, Domain: "127.0.0.1", HostOnly: true, HTTPOnly: true},
+			{Name: "qamp", Value: ampQuerySecret, Domain: "127.0.0.1", HostOnly: true, HTTPOnly: true},
+			{Name: "seen", Value: "1", Domain: "127.0.0.1", HostOnly: true, HTTPOnly: true},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name     string
+		in       string
+		wantHost string
+		wantSub  string
+		forbid   []string
+	}{
+		{
+			name:    "single-segment and multi-segment path secrets both redacted",
+			in:      "/" + segSecret + "/" + multiSegSecret,
+			wantSub: "/%5Bhidden%5D/%5Bhidden%5D",
+			forbid:  []string{segSecret, multiSegSecret, "alpha", "beta-session987"},
+		},
+		{
+			name:     "percent-encoded multi-segment secret after changed segment",
+			in:       "http://127.0.0.1:8080/" + segSecret + "/%61lpha%2Fbeta-session987",
+			wantHost: "127.0.0.1:8080",
+			wantSub:  "http://127.0.0.1:8080/%5Bhidden%5D/%5Bhidden%5D",
+			forbid:   []string{segSecret, multiSegSecret, "beta-session987"},
+		},
+		{
+			name:    "cross-equals query secret redacted",
+			in:      "/next?" + eqQuerySecret,
+			wantSub: "/next?%5Bhidden%5D",
+			forbid:  []string{eqQuerySecret, "alpha=beta", "beta-session987"},
+		},
+		{
+			name:    "cross-ampersand query secret redacted while preserving sibling param",
+			in:      "/next?a=" + ampQuerySecret + "&c=ok",
+			wantSub: "/next?a=%5Bhidden%5D&c=ok",
+			forbid:  []string{ampQuerySecret, "bar-secret"},
+		},
+		{
+			name:     "short HttpOnly 1-char cookie preserves valid host and port",
+			in:       "http://127.0.0.1:8080/api/orders/42",
+			wantHost: "127.0.0.1:8080",
+			wantSub:  "http://127.0.0.1:8080/api/orders/42",
+		},
+		{
+			name:     "short HttpOnly 1-char cookie does not corrupt %21 percent-escapes",
+			in:       "http://127.0.0.1:8080/search/%21ok?q=hello%21world&seen=1",
+			wantHost: "127.0.0.1:8080",
+			wantSub:  "seen=%5Bhidden%5D",
+			forbid:   []string{"seen=1"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := v.RedactURL(tc.in)
+			u, err := url.Parse(got)
+			if err != nil {
+				t.Fatalf("RedactURL(%q) = %q is not a valid URL: %v", tc.in, got, err)
+			}
+			if tc.wantHost != "" && u.Host != tc.wantHost {
+				t.Errorf("RedactURL(%q) host = %q, want %q (full=%q)", tc.in, u.Host, tc.wantHost, got)
+			}
+			if tc.wantSub != "" && !strings.Contains(got, tc.wantSub) {
+				t.Errorf("RedactURL(%q) = %q, want substring %q", tc.in, got, tc.wantSub)
+			}
+			for _, bad := range tc.forbid {
+				if strings.Contains(got, bad) {
+					t.Errorf("RedactURL(%q) leaked %q in %q", tc.in, bad, got)
+				}
+			}
+		})
+	}
+
+	// Verify RedactHead uses the exact same unified RedactURL for BOTH request line and Location.
+	reqHead := "GET /" + segSecret + "/" + multiSegSecret + "?" + eqQuerySecret + " HTTP/1.1\r\n" +
+		"Host: 127.0.0.1:8080\r\n\r\n"
+	gotReq := string(v.RedactHead([]byte(reqHead)))
+	if !strings.HasPrefix(gotReq, "GET /%5Bhidden%5D/%5Bhidden%5D?%5Bhidden%5D HTTP/1.1\r\n") {
+		t.Errorf("RedactHead request line unexpected:\n%s", gotReq)
+	}
+	if !strings.Contains(gotReq, "Host: 127.0.0.1:8080\r\n") {
+		t.Errorf("RedactHead Host mangled:\n%s", gotReq)
+	}
+
+	respHead := "HTTP/1.1 302 Found\r\n" +
+		"Location: http://127.0.0.1:8080/" + segSecret + "/" + multiSegSecret + "?a=" + ampQuerySecret + "&c=ok\r\n\r\n"
+	gotResp := string(v.RedactHead([]byte(respHead)))
+	wantLoc := "Location: http://127.0.0.1:8080/%5Bhidden%5D/%5Bhidden%5D?a=%5Bhidden%5D&c=ok\r\n"
+	if !strings.Contains(gotResp, wantLoc) {
+		t.Errorf("RedactHead Location missing %q:\n%s", wantLoc, gotResp)
+	}
+	for _, bad := range []string{segSecret, multiSegSecret, eqQuerySecret, ampQuerySecret} {
+		if strings.Contains(gotReq+gotResp, bad) {
+			t.Errorf("RedactHead leaked %q:\nREQ:\n%s\nRESP:\n%s", bad, gotReq, gotResp)
+		}
+	}
+}
+
+func TestSessionVaultRedactHeadTightensPreservedHeaders(t *testing.T) {
+	t.Parallel()
+	v := NewSessionVault()
+	const secret = "opaque-session-1234"
+	if _, err := v.Upsert(SessionUpsert{
+		Label: "strict_headers",
+		Jar:   "normal",
+		Sites: []string{"127.0.0.1"},
+		Cookies: []SessionCookie{
+			{Name: "sid", Value: secret, Domain: "127.0.0.1", HostOnly: true, HTTPOnly: true},
+			{Name: "seen", Value: "1", Domain: "127.0.0.1", HostOnly: true, HTTPOnly: true},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Valid standard framing headers stay intact even when HttpOnly seen=1 is active.
+	validHead := "HTTP/1.1 200 OK\r\n" +
+		"Host: 127.0.0.1:8080\r\n" +
+		"Content-Length: 15\r\n" +
+		"Transfer-Encoding: gzip, chunked\r\n" +
+		"Content-Encoding: br\r\n" +
+		"Connection: keep-alive\r\n" +
+		"Content-Type: application/json; charset=utf-8\r\n\r\n"
+	gotValid := string(v.RedactHead([]byte(validHead)))
+	for _, want := range []string{
+		"Host: 127.0.0.1:8080\r\n",
+		"Content-Length: 15\r\n",
+		"Transfer-Encoding: gzip, chunked\r\n",
+		"Content-Encoding: br\r\n",
+		"Connection: keep-alive\r\n",
+		"Content-Type: application/json; charset=utf-8\r\n",
+	} {
+		if !strings.Contains(gotValid, want) {
+			t.Errorf("valid header was altered, missing %q in:\n%s", want, gotValid)
+		}
+	}
+
+	// Standard ISO-8859-1 charset (contains '1') is also preserved when seen=1 is active.
+	isoHead := "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=ISO-8859-1\r\n\r\n"
+	if gotISO := string(v.RedactHead([]byte(isoHead))); !strings.Contains(gotISO, "Content-Type: text/html; charset=ISO-8859-1\r\n") {
+		t.Errorf("ISO-8859-1 charset was altered:\n%s", gotISO)
+	}
+
+	// Parameterized, extension, or secret-carrying values in preserved header names MUST be redacted.
+	leakyHead := "HTTP/1.1 200 OK\r\n" +
+		"Content-Type: text/plain; echo=" + secret + "\r\n" +
+		"Connection: " + secret + "\r\n" +
+		"Transfer-Encoding: chunked; ext=" + secret + "\r\n" +
+		"Content-Encoding: gzip; x=" + secret + "\r\n" +
+		"Host: 127.0.0.1:8080; secret=" + secret + "\r\n" +
+		"Content-Length: 15; echo=" + secret + "\r\n\r\n"
+	gotLeaky := string(v.RedactHead([]byte(leakyHead)))
+	if strings.Contains(gotLeaky, secret) {
+		t.Fatalf("RedactHead leaked secret %q in header values:\n%s", secret, gotLeaky)
+	}
+	for _, want := range []string{
+		"Content-Type: text/plain; echo=[hidden]\r\n",
+		"Connection: [hidden]\r\n",
+		"Transfer-Encoding: chunked; ext=[hidden]\r\n",
+		"Content-Encoding: gzip; x=[hidden]\r\n",
+		"Host: [hidden]27.0.0.[hidden]:8080; secret=[hidden]\r\n",
+		"Content-Length: [hidden]5; echo=[hidden]\r\n",
+	} {
+		if !strings.Contains(gotLeaky, want) {
+			t.Errorf("expected %q in redacted head:\n%s", want, gotLeaky)
+		}
+	}
+
+	// Host matching a vault secret directly is also redacted, as are non-standard Content-Type charsets and malformed Content-Type.
+	extraHead := "GET / HTTP/1.1\r\n" +
+		"Host: " + secret + "\r\n" +
+		"Connection: keep-alive, " + secret + "\r\n" +
+		"Content-Type: text/plain; charset=" + secret + "\r\n" +
+		"Content-Type: invalid;;; " + secret + "\r\n\r\n"
+	gotExtra := string(v.RedactHead([]byte(extraHead)))
+	if strings.Contains(gotExtra, secret) {
+		t.Fatalf("RedactHead leaked secret %q in extra header values:\n%s", secret, gotExtra)
+	}
+	for _, want := range []string{
+		"Host: [hidden]\r\n",
+		"Connection: keep-alive, [hidden]\r\n",
+		"Content-Type: text/plain; charset=[hidden]\r\n",
+		"Content-Type: invalid;;; [hidden]\r\n",
+	} {
+		if !strings.Contains(gotExtra, want) {
+			t.Errorf("expected %q in redacted extra head:\n%s", want, gotExtra)
+		}
 	}
 }
 

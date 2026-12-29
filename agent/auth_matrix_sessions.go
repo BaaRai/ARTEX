@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http/httputil"
-	"net/url"
 	"strconv"
 	"strings"
 
@@ -35,6 +34,7 @@ type sessionVaultReader interface {
 	SessionSummaries() []traffic.SessionSummary
 	RedactSessionHead(raw []byte) []byte
 	RedactSessionBytes(raw []byte) []byte
+	RedactSessionURL(rawURL string) string
 }
 
 var _ sessionVaultReader = (*traffic.Traffic)(nil)
@@ -177,124 +177,11 @@ func recordBlindWireExchange(ctx context.Context, req wire.RawHTTPRequest, res w
 	return recordWireExchange(ctx, redactedReq, redactedRes, redactedFailure, policyStart...)
 }
 
-// redactBlindURL redacts remembered vault secrets from URL userinfo, path
-// segments, query keys/values, and fragment without modifying Scheme or Host
-// so RecordWireExchange always receives a valid URL even when short known
-// credentials (like an HttpOnly 1-char cookie) are active.
+// redactBlindURL delegates to the unified SessionVault URL redactor so blind
+// wire recording and HTTP head redaction share identical multi-segment path and
+// cross-delimiter query scrubbing while preserving Scheme, Host, and valid URL syntax.
 func redactBlindURL(vault sessionVaultReader, rawURL string) string {
-	trimmed := strings.TrimSpace(rawURL)
-	if trimmed == "" {
-		return ""
-	}
-	redact := func(s string) string {
-		if s == "" {
-			return ""
-		}
-		return string(vault.RedactSessionBytes([]byte(s)))
-	}
-	u, err := url.Parse(trimmed)
-	if err != nil {
-		return redact(trimmed)
-	}
-	if u.User != nil {
-		if _, hasPass := u.User.Password(); hasPass {
-			u.User = url.UserPassword("[hidden]", "[hidden]")
-		} else {
-			u.User = url.User("[hidden]")
-		}
-	}
-	if u.Opaque != "" {
-		u.Opaque = redact(u.Opaque)
-	}
-	rawPath := u.EscapedPath()
-	if rawPath != "" {
-		segs := strings.Split(rawPath, "/")
-		decodedSegs := make([]string, len(segs))
-		escapedSegs := make([]string, len(segs))
-		pathChanged := false
-		for i, seg := range segs {
-			if seg == "" {
-				continue
-			}
-			if dec, err := url.PathUnescape(seg); err == nil {
-				red := redact(dec)
-				if red != dec {
-					pathChanged = true
-					decodedSegs[i] = red
-					escapedSegs[i] = url.PathEscape(red)
-					continue
-				}
-				decodedSegs[i] = dec
-				escapedSegs[i] = seg
-			} else {
-				red := redact(seg)
-				if red != seg {
-					pathChanged = true
-				}
-				decodedSegs[i] = red
-				escapedSegs[i] = url.PathEscape(red)
-			}
-		}
-		if pathChanged {
-			u.Path = strings.Join(decodedSegs, "/")
-			u.RawPath = strings.Join(escapedSegs, "/")
-		} else if u.Path != "" && redact("/") == "/" {
-			if redWhole := redact(u.Path); redWhole != u.Path {
-				if strings.HasPrefix(u.Path, "/") && !strings.HasPrefix(redWhole, "/") {
-					redWhole = "/" + redWhole
-				}
-				u.Path = redWhole
-				u.RawPath = ""
-			}
-		}
-	}
-	if u.RawQuery != "" {
-		pairs := strings.Split(u.RawQuery, "&")
-		queryChanged := false
-		for i, pair := range pairs {
-			if pair == "" {
-				continue
-			}
-			rawKey, rawVal, hasEq := strings.Cut(pair, "=")
-			encKey, keyChanged := redactBlindQueryComponent(rawKey, redact)
-			if keyChanged {
-				queryChanged = true
-			}
-			if !hasEq {
-				pairs[i] = encKey
-				continue
-			}
-			encVal, valChanged := redactBlindQueryComponent(rawVal, redact)
-			if valChanged {
-				queryChanged = true
-			}
-			pairs[i] = encKey + "=" + encVal
-		}
-		if queryChanged {
-			u.RawQuery = strings.Join(pairs, "&")
-		}
-	}
-	if u.Fragment != "" || u.RawFragment != "" {
-		if redFrag := redact(u.Fragment); redFrag != u.Fragment {
-			u.Fragment = redFrag
-			u.RawFragment = ""
-		}
-	}
-	return u.String()
-}
-
-func redactBlindQueryComponent(raw string, redact func(string) string) (string, bool) {
-	if raw == "" {
-		return "", false
-	}
-	if dec, err := url.QueryUnescape(raw); err == nil {
-		red := redact(dec)
-		if red != dec {
-			return url.QueryEscape(red), true
-		}
-		return raw, false
-	}
-	return url.QueryEscape(redact(raw)), true
+	return vault.RedactSessionURL(rawURL)
 }
 
 func redactBlindResponseBody(vault sessionVaultReader, res wire.RawHTTPResult, redactedHead *[]byte) ([]byte, bool) {

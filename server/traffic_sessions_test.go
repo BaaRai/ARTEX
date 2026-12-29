@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/traffic"
 )
@@ -359,5 +360,107 @@ func TestTrafficSessionsRejectsPanelHostCallerJWTAndOversizedBody(t *testing.T) 
 	sNil.listTrafficSessions(w, httptest.NewRequest(http.MethodGet, "/api/traffic/sessions", nil))
 	if w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("nil traffic store status = %d, want 503", w.Code)
+	}
+}
+
+func TestTrafficSessionsCallerTokenBFSBudgetAndNoExponentialHang(t *testing.T) {
+	t.Parallel()
+	s, tr, tok := newTrafficSessionsTestServer(t)
+	h := s.Handler()
+
+	post := func(body string) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodPost, "https://panel.corp/api/traffic/sessions", strings.NewReader(body))
+		r.Host = "panel.corp"
+		r.TLS = &tls.ConnectionState{}
+		r.Header.Set("Authorization", "Bearer "+tok)
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+
+	// 14-layer `s = "x=" + url.QueryEscape(s)` on a clean non-matching value must
+	// complete quickly (no exponential blowup) and return HTTP 200.
+	nested14 := "unrelated"
+	for range 14 {
+		nested14 = "x=" + url.QueryEscape(nested14)
+	}
+	cleanBody := fmt.Sprintf(
+		`{"label":"deep_clean","jar":"normal","sites":["app.example.com"],"cookies":[{"name":"sid","value":%q,"domain":"app.example.com","hostOnly":true}]}`,
+		nested14,
+	)
+	start := time.Now()
+	w := post(cleanBody)
+	elapsed := time.Since(start)
+	if w.Code != http.StatusOK {
+		t.Fatalf("14-layer clean input status = %d body=%s, want 200", w.Code, w.Body.String())
+	}
+	if elapsed > 200*time.Millisecond {
+		t.Fatalf("14-layer clean input took %v, expected fast polynomial BFS (<200ms)", elapsed)
+	}
+	tr.Sessions().Clear()
+
+	// 14-layer `s = "x=" + url.QueryEscape(s)` wrapping the caller JWT must be caught and rejected with HTTP 400.
+	nested14JWT := tok
+	for range 14 {
+		nested14JWT = "x=" + url.QueryEscape(nested14JWT)
+	}
+	jwtBody14 := fmt.Sprintf(
+		`{"label":"deep_jwt","jar":"normal","sites":["app.example.com"],"cookies":[{"name":"sid","value":%q,"domain":"app.example.com","hostOnly":true}]}`,
+		nested14JWT,
+	)
+	if wJWT := post(jwtBody14); wJWT.Code != http.StatusBadRequest {
+		t.Fatalf("14-layer caller JWT status = %d body=%s, want 400", wJWT.Code, wJWT.Body.String())
+	}
+	if got := tr.Sessions().List(); len(got) != 0 {
+		t.Fatalf("vault holds %d sessions after 14-layer JWT reject, want 0", len(got))
+	}
+
+	// Pathological inputs exceeding the request-wide BFS work budget MUST fail
+	// closed with HTTP 400 and leave the vault completely empty.
+	var kvParts []string
+	for i := range maxCallerTokenWorkSteps {
+		kvParts = append(kvParts, fmt.Sprintf("k%d=v%d", i, i))
+	}
+	overBudgetKV := strings.Join(kvParts, ";")
+
+	jsonElems := make([]string, maxCallerTokenWorkSteps+64)
+	for i := range jsonElems {
+		jsonElems[i] = fmt.Sprintf(`"item-%d"`, i)
+	}
+	overBudgetJSON := "[" + strings.Join(jsonElems, ",") + "]"
+
+	overBudgetEscaped := "unrelated"
+	for range 100 {
+		overBudgetEscaped = "x=" + url.QueryEscape(overBudgetEscaped)
+	}
+
+	for _, tc := range []struct {
+		name string
+		val  string
+	}{
+		{"over-budget semicolon k=v pairs", overBudgetKV},
+		{"over-budget JSON array elements", overBudgetJSON},
+		{"over-budget 100-layer nested x=QueryEscape", overBudgetEscaped},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := fmt.Sprintf(
+				`{"label":"pathological","jar":"normal","sites":["app.example.com"],"cookies":[{"name":"sid","value":%q,"domain":"app.example.com","hostOnly":true}]}`,
+				tc.val,
+			)
+			t0 := time.Now()
+			resp := post(body)
+			dur := time.Since(t0)
+			if resp.Code != http.StatusBadRequest {
+				t.Fatalf("%s: status = %d body=%s, want 400 (fail closed)", tc.name, resp.Code, resp.Body.String())
+			}
+			if dur > 500*time.Millisecond {
+				t.Fatalf("%s: took %v, expected fast fail-closed budget exit", tc.name, dur)
+			}
+			if got := tr.Sessions().List(); len(got) != 0 {
+				t.Fatalf("%s: vault has %d sessions after fail-closed 400, want 0", tc.name, len(got))
+			}
+		})
 	}
 }

@@ -1029,7 +1029,7 @@ func TestRecordBlindWireExchangePreservesURLAndFramingWithShortCredentials(t *te
 		if !strings.Contains(respHead, "Content-Length: 15\r\n") {
 			t.Errorf("ResponseHead Content-Length mangled:\n%s", respHead)
 		}
-		if !strings.Contains(respHead, "Location: http://127.0.0.1:"+port+"/next/42?tok=[hidden]&seen=[hidden]\r\n") {
+		if !strings.Contains(respHead, "Location: http://127.0.0.1:"+port+"/next/42?tok=%5Bhidden%5D&seen=%5Bhidden%5D\r\n") {
 			t.Errorf("ResponseHead Location unexpected:\n%s", respHead)
 		}
 		if !strings.Contains(respHead, "X-Echo: sid=[hidden]; seen=[hidden]\r\n") {
@@ -1079,7 +1079,7 @@ func TestRecordBlindWireExchangePreservesURLAndFramingWithShortCredentials(t *te
 				t.Errorf("recorded URL leaked %q: %q", leak, storedURL)
 			}
 		}
-		if !strings.HasPrefix(reqHead, "GET /api/orders/[hidden]?tok=[hidden]&seen=[hidden] HTTP/1.1\r\n") {
+		if !strings.HasPrefix(reqHead, "GET /api/orders/%5Bhidden%5D?tok=%5Bhidden%5D&seen=%5Bhidden%5D HTTP/1.1\r\n") {
 			t.Errorf("RequestHead start line unexpected:\n%s", reqHead)
 		}
 		if !strings.Contains(reqHead, "Host: 127.0.0.1:"+port+"\r\n") {
@@ -1097,6 +1097,123 @@ func TestRecordBlindWireExchangePreservesURLAndFramingWithShortCredentials(t *te
 			t.Errorf("ResponseHead missing updated %q:\n%s", wantCL, respHead)
 		}
 	})
+}
+
+func TestRecordBlindWireExchangeRedactsMultiSegmentAndCrossDelimiterURLs(t *testing.T) {
+	t.Parallel()
+	m := newMatrixRun(t)
+	const (
+		segSecret      = "opaque-session-1234"
+		multiSegSecret = "alpha/beta-session987"
+		eqQuerySecret  = "alpha=beta-session987"
+		ampQuerySecret = "foo&bar-secret"
+	)
+	if _, err := m.tr.Sessions().Upsert(traffic.SessionUpsert{
+		Label: "cross_delim",
+		Jar:   "normal",
+		Sites: []string{"127.0.0.1"},
+		Cookies: []traffic.SessionCookie{
+			{Name: "sid", Value: segSecret, Domain: "127.0.0.1", Path: "/", HostOnly: true, HTTPOnly: true},
+			{Name: "multi", Value: multiSegSecret, Domain: "127.0.0.1", Path: "/", HostOnly: true, HTTPOnly: true},
+			{Name: "qeq", Value: eqQuerySecret, Domain: "127.0.0.1", Path: "/", HostOnly: true, HTTPOnly: true},
+			{Name: "qamp", Value: ampQuerySecret, Domain: "127.0.0.1", Path: "/", HostOnly: true, HTTPOnly: true},
+			{Name: "seen", Value: "1", Domain: "127.0.0.1", Path: "/", HostOnly: true, HTTPOnly: true},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name     string
+		rawURL   string
+		reqPath  string
+		loc      string
+		wantHost string
+		forbid   []string
+	}{
+		{
+			name:     "multi-segment path secret after single-segment secret",
+			rawURL:   "http://127.0.0.1:8080/" + segSecret + "/" + multiSegSecret,
+			reqPath:  "/" + segSecret + "/" + multiSegSecret,
+			loc:      "/" + segSecret + "/" + multiSegSecret,
+			wantHost: "127.0.0.1:8080",
+			forbid:   []string{segSecret, multiSegSecret, "beta-session987"},
+		},
+		{
+			name:     "cross-equals query secret",
+			rawURL:   "http://127.0.0.1:8080/next?" + eqQuerySecret,
+			reqPath:  "/next?" + eqQuerySecret,
+			loc:      "/next?" + eqQuerySecret,
+			wantHost: "127.0.0.1:8080",
+			forbid:   []string{eqQuerySecret, "alpha=beta", "beta-session987"},
+		},
+		{
+			name:     "cross-ampersand query secret",
+			rawURL:   "http://127.0.0.1:8080/next?a=" + ampQuerySecret + "&c=ok",
+			reqPath:  "/next?a=" + ampQuerySecret + "&c=ok",
+			loc:      "/next?a=" + ampQuerySecret + "&c=ok",
+			wantHost: "127.0.0.1:8080",
+			forbid:   []string{ampQuerySecret, "bar-secret"},
+		},
+		{
+			name:     "valid URL preserved with HttpOnly seen=1",
+			rawURL:   "http://127.0.0.1:8080/api/orders/42",
+			reqPath:  "/api/orders/42",
+			loc:      "http://127.0.0.1:8080/api/orders/42",
+			wantHost: "127.0.0.1:8080",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			id, err := recordBlindWireExchange(m.ctx, wire.RawHTTPRequest{
+				Method: "GET",
+				URL:    tc.rawURL,
+			}, wire.RawHTTPResult{
+				StatusCode: 302,
+				RequestHead: []byte(
+					"GET " + tc.reqPath + " HTTP/1.1\r\n" +
+						"Host: " + tc.wantHost + "\r\n" +
+						"Cookie: sid=" + segSecret + "; seen=1\r\n\r\n",
+				),
+				ResponseHead: []byte(
+					"HTTP/1.1 302 Found\r\n" +
+						"Location: " + tc.loc + "\r\n" +
+						"Content-Type: text/plain; echo=" + segSecret + "\r\n" +
+						"Connection: " + segSecret + "\r\n\r\n",
+				),
+			}, "")
+			if err != nil || id == "" {
+				t.Fatalf("recordBlindWireExchange: id=%q err=%v", id, err)
+			}
+
+			var storedURL, reqHead, respHead string
+			if err := m.tr.DB().QueryRow(
+				`SELECT e.url, b.req_head, b.resp_head FROM exchanges e JOIN exchange_bodies b ON b.id = e.id WHERE e.id = ?`, id,
+			).Scan(&storedURL, &reqHead, &respHead); err != nil {
+				t.Fatal(err)
+			}
+			parsed, err := url.Parse(storedURL)
+			if err != nil || parsed.Scheme != "http" || parsed.Host != tc.wantHost {
+				t.Fatalf("storedURL = %q invalid or host mismatch (err=%v)", storedURL, err)
+			}
+			combined := storedURL + "\n" + reqHead + "\n" + respHead
+			for _, bad := range tc.forbid {
+				if strings.Contains(combined, bad) {
+					t.Errorf("recorded exchange leaked %q:\nURL: %s\nREQ:\n%s\nRESP:\n%s", bad, storedURL, reqHead, respHead)
+				}
+			}
+			if strings.Contains(respHead, segSecret) {
+				t.Errorf("ResponseHead leaked %q:\n%s", segSecret, respHead)
+			}
+			if !strings.Contains(respHead, "Content-Type: text/plain; echo=[hidden]\r\n") {
+				t.Errorf("ResponseHead Content-Type param not redacted:\n%s", respHead)
+			}
+			if !strings.Contains(respHead, "Connection: [hidden]\r\n") {
+				t.Errorf("ResponseHead Connection secret not redacted:\n%s", respHead)
+			}
+		})
+	}
 }
 
 func TestAuthMatrixMidFlightDeleteAndHistoricalLRUOverflowStillRedacts(t *testing.T) {

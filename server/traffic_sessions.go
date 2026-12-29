@@ -138,159 +138,217 @@ func sessionSiteCoversPanelHost(normSite, panelHost string) bool {
 	return normSite == panelHost || (isLoopbackIngestHost(normSite) && isLoopbackIngestHost(panelHost))
 }
 
+const (
+	maxCallerTokenWorkSteps = 4096
+	maxCallerTokenWorkBytes = 1 << 20 // 1 MiB total candidate bytes per request (2x max body size)
+)
+
+// callerTokenChecker performs a single non-recursive, request-wide BFS over
+// decoded/unwrapped cookie and token candidates with a shared visited set and
+// bounded step and byte budgets. If either budget is exceeded while unresolved
+// input remains, it fails closed (returns true -> HTTP 400).
+type callerTokenChecker struct {
+	callerTokens []string
+	visited      map[string]struct{}
+	queue        []string
+	steps        int
+	workBytes    int
+}
+
+func newCallerTokenChecker(callerTokens []string) *callerTokenChecker {
+	return &callerTokenChecker{
+		callerTokens: callerTokens,
+		visited:      make(map[string]struct{}, 32),
+		queue:        make([]string, 0, 32),
+	}
+}
+
+// enqueue registers cand in the request-wide BFS worklist if unseen. Returns
+// true (fail closed) if the request-wide step or byte budget is exceeded.
+func (c *callerTokenChecker) enqueue(cand string) bool {
+	cand = strings.TrimSpace(cand)
+	if cand == "" {
+		return false
+	}
+	if _, seen := c.visited[cand]; seen {
+		return false
+	}
+	if len(c.visited) >= maxCallerTokenWorkSteps {
+		return true
+	}
+	c.workBytes += len(cand)
+	if c.workBytes > maxCallerTokenWorkBytes {
+		return true
+	}
+	c.visited[cand] = struct{}{}
+	c.queue = append(c.queue, cand)
+	return false
+}
+
+func (c *callerTokenChecker) enqueueSub(parent, cand string) bool {
+	cand = strings.TrimSpace(cand)
+	if cand == "" || len(cand) >= len(parent) {
+		return false
+	}
+	return c.enqueue(cand)
+}
+
+func (c *callerTokenChecker) directMatch(s string) bool {
+	if constantTimeTokenMatch(s, c.callerTokens) {
+		return true
+	}
+	trimmedQuotes := strings.Trim(s, "\"")
+	if constantTimeTokenMatch(trimmedQuotes, c.callerTokens) {
+		return true
+	}
+	if tok := extractIngestBearerToken(s); constantTimeTokenMatch(tok, c.callerTokens) {
+		return true
+	}
+	if tok := extractIngestBearerToken(trimmedQuotes); constantTimeTokenMatch(tok, c.callerTokens) {
+		return true
+	}
+	return false
+}
+
+func (c *callerTokenChecker) run() bool {
+	for head := 0; head < len(c.queue); head++ {
+		s := c.queue[head]
+		c.steps++
+		if c.steps > maxCallerTokenWorkSteps {
+			return true // fail closed
+		}
+		if c.directMatch(s) {
+			return true
+		}
+
+		// URL-decoding layers (both path and query forms; QueryUnescape only differs
+		// from PathUnescape when '+' is present).
+		hasPct := strings.IndexByte(s, '%') >= 0
+		if hasPct {
+			if unesc, err := url.PathUnescape(s); err == nil && unesc != s {
+				if c.enqueue(unesc) {
+					return true
+				}
+			}
+		}
+		if strings.IndexByte(s, '+') >= 0 {
+			if unesc, err := url.QueryUnescape(s); err == nil && unesc != s {
+				if c.enqueue(unesc) {
+					return true
+				}
+			}
+		}
+
+		// JSON string or container unwrapping.
+		if len(s) >= 2 {
+			switch s[0] {
+			case '"':
+				var unwrapped string
+				if err := json.Unmarshal([]byte(s), &unwrapped); err == nil {
+					if c.enqueueSub(s, unwrapped) {
+						return true
+					}
+				}
+				if s[len(s)-1] == '"' {
+					if c.enqueueSub(s, s[1:len(s)-1]) {
+						return true
+					}
+				}
+			case '{', '[':
+				var decoded any
+				if err := json.Unmarshal([]byte(s), &decoded); err != nil {
+					if strings.Contains(err.Error(), "max depth") {
+						return true // fail closed on pathological JSON nesting
+					}
+				} else {
+					stack := []any{decoded}
+					for len(stack) > 0 {
+						c.steps++
+						if c.steps > maxCallerTokenWorkSteps {
+							return true // fail closed
+						}
+						n := len(stack) - 1
+						node := stack[n]
+						stack = stack[:n]
+						switch x := node.(type) {
+						case string:
+							if c.enqueueSub(s, x) {
+								return true
+							}
+						case []any:
+							for _, elem := range x {
+								stack = append(stack, elem)
+							}
+						case map[string]any:
+							for k, val := range x {
+								if c.enqueueSub(s, k) {
+									return true
+								}
+								stack = append(stack, val)
+							}
+						}
+					}
+				}
+			}
+		}
+
+		// Delimiter splits preserving spaces inside ';'- / '&'-delimited values
+		// (e.g. a=1;data={"token": "Bearer <jwt>"}) and comma-separated auth lists.
+		if strings.ContainsAny(s, ";&=") {
+			for _, part := range strings.FieldsFunc(s, func(r rune) bool {
+				return r == ';' || r == '&'
+			}) {
+				if c.enqueueSub(s, part) {
+					return true
+				}
+				if _, rhs, ok := strings.Cut(strings.TrimSpace(part), "="); ok {
+					if c.enqueueSub(s, rhs) {
+						return true
+					}
+				}
+			}
+		}
+		if strings.IndexByte(s, ',') >= 0 {
+			for _, part := range strings.Split(s, ",") {
+				if c.enqueueSub(s, part) {
+					return true
+				}
+			}
+		}
+
+		// Field/whitespace splits and k=v RHS extraction (only needed when s
+		// contains whitespace, commas, or quotes not already split by ';' / '&').
+		if strings.IndexFunc(s, func(r rune) bool {
+			return unicode.IsSpace(r) || r == ',' || r == '"'
+		}) >= 0 {
+			for _, field := range strings.FieldsFunc(s, func(r rune) bool {
+				return unicode.IsSpace(r) || r == ';' || r == ',' || r == '&'
+			}) {
+				if c.enqueueSub(s, strings.Trim(field, "\",;")) {
+					return true
+				}
+				if _, rhs, ok := strings.Cut(strings.Trim(field, ",;"), "="); ok {
+					if c.enqueueSub(s, rhs) {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
 func sessionUpsertCarriesToken(req traffic.SessionUpsert, callerTokens []string) bool {
+	checker := newCallerTokenChecker(callerTokens)
 	for _, c := range req.Cookies {
-		if valueCarriesCallerToken(c.Value, callerTokens) {
+		if checker.enqueue(c.Value) {
 			return true
 		}
 	}
 	for _, tok := range req.Tokens {
-		if valueCarriesCallerToken(tok.Value, callerTokens) {
+		if checker.enqueue(tok.Value) {
 			return true
 		}
 	}
-	return false
-}
-
-const (
-	maxCallerTokenUnwrapSteps    = 64
-	maxCallerTokenRecursionDepth = 64
-)
-
-func valueCarriesCallerToken(raw string, callerTokens []string) bool {
-	return valueCarriesCallerTokenDepth(raw, callerTokens, 0)
-}
-
-func valueCarriesCallerTokenDepth(raw string, callerTokens []string, depth int) bool {
-	if depth > maxCallerTokenRecursionDepth {
-		return false
-	}
-	cur := strings.TrimSpace(raw)
-	for step := 0; step < maxCallerTokenUnwrapSteps && cur != ""; step++ {
-		if directCarriesCallerToken(cur, callerTokens, depth) {
-			return true
-		}
-		if len(cur) >= 2 && (cur[0] == '{' || cur[0] == '[') {
-			if jsonContainerCarriesCallerToken(cur, callerTokens, depth) {
-				return true
-			}
-		}
-		if len(cur) >= 2 && cur[0] == '"' {
-			var unwrapped string
-			if err := json.Unmarshal([]byte(cur), &unwrapped); err == nil && len(unwrapped) < len(cur) {
-				cur = strings.TrimSpace(unwrapped)
-				continue
-			}
-			if cur[len(cur)-1] == '"' {
-				if stripped := strings.TrimSpace(cur[1 : len(cur)-1]); len(stripped) < len(cur) {
-					cur = stripped
-					continue
-				}
-			}
-		}
-		if unesc, err := url.PathUnescape(cur); err == nil && len(unesc) < len(cur) {
-			cur = strings.TrimSpace(unesc)
-			continue
-		}
-		if unesc, err := url.QueryUnescape(cur); err == nil && unesc != cur && len(unesc) <= len(cur) {
-			cur = strings.TrimSpace(unesc)
-			continue
-		}
-		break
-	}
-	return false
-}
-
-func jsonContainerCarriesCallerToken(raw string, callerTokens []string, depth int) bool {
-	if depth >= maxCallerTokenRecursionDepth || len(raw) < 2 {
-		return false
-	}
-	var decoded any
-	if err := json.Unmarshal([]byte(raw), &decoded); err != nil {
-		return false
-	}
-	stack := []any{decoded}
-	for len(stack) > 0 {
-		n := len(stack) - 1
-		node := stack[n]
-		stack = stack[:n]
-		switch x := node.(type) {
-		case string:
-			if len(x) < len(raw) && valueCarriesCallerTokenDepth(x, callerTokens, depth+1) {
-				return true
-			}
-		case []any:
-			for _, elem := range x {
-				stack = append(stack, elem)
-			}
-		case map[string]any:
-			for k, val := range x {
-				if len(k) < len(raw) && valueCarriesCallerTokenDepth(k, callerTokens, depth+1) {
-					return true
-				}
-				stack = append(stack, val)
-			}
-		}
-	}
-	return false
-}
-
-func directCarriesCallerToken(trimmed string, callerTokens []string, depth int) bool {
-	if constantTimeTokenMatch(trimmed, callerTokens) || constantTimeTokenMatch(strings.Trim(trimmed, "\""), callerTokens) {
-		return true
-	}
-	for _, part := range strings.Split(trimmed, ",") {
-		if tok := extractIngestBearerToken(part); constantTimeTokenMatch(tok, callerTokens) {
-			return true
-		}
-		if tok := extractIngestBearerToken(strings.Trim(strings.TrimSpace(part), "\"")); constantTimeTokenMatch(tok, callerTokens) {
-			return true
-		}
-	}
-	var seenRHS map[string]struct{}
-	checkRHS := func(rhs string) bool {
-		rhs = strings.TrimSpace(rhs)
-		if rhs == "" || len(rhs) >= len(trimmed) {
-			return false
-		}
-		if constantTimeTokenMatch(strings.Trim(rhs, "\""), callerTokens) {
-			return true
-		}
-		if depth >= maxCallerTokenRecursionDepth {
-			return false
-		}
-		if seenRHS == nil {
-			seenRHS = make(map[string]struct{}, 4)
-		}
-		if _, dup := seenRHS[rhs]; dup {
-			return false
-		}
-		seenRHS[rhs] = struct{}{}
-		return valueCarriesCallerTokenDepth(rhs, callerTokens, depth+1)
-	}
-	// Check ';'- and '&'-delimited k=v pairs first so spaces inside JSON values stay intact.
-	for _, part := range strings.FieldsFunc(trimmed, func(r rune) bool {
-		return r == ';' || r == '&'
-	}) {
-		if _, rhs, ok := strings.Cut(strings.TrimSpace(part), "="); ok {
-			if checkRHS(rhs) {
-				return true
-			}
-		}
-	}
-	fields := strings.FieldsFunc(trimmed, func(r rune) bool {
-		return unicode.IsSpace(r) || r == ';' || r == ',' || r == '&'
-	})
-	for _, field := range fields {
-		clean := strings.Trim(field, "\",;")
-		if constantTimeTokenMatch(clean, callerTokens) {
-			return true
-		}
-		if _, rhs, ok := strings.Cut(strings.Trim(field, ",;"), "="); ok {
-			if checkRHS(rhs) {
-				return true
-			}
-		}
-	}
-	return false
+	return checker.run()
 }
