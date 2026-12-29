@@ -49,14 +49,16 @@ export async function errorMessage(r: Response, fallback: string): Promise<strin
 // Any other response is returned for the caller to read.
 export async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
   const token = getToken();
+  // RequestInit.headers accepts Headers, tuple arrays, and plain objects.
+  // Normalize all three forms before merging so valid caller headers are
+  // not silently dropped when they are not plain objects.
+  const headers = new Headers(token ? { Authorization: `Bearer ${token}` } : undefined);
+  new Headers(init?.headers).forEach((value, name) => headers.set(name, value));
   const r = await fetch(`/api${path}`, {
     ...init,
     credentials: "same-origin",
     redirect: "error",
-    headers: {
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(init?.headers as Record<string, string> | undefined),
-    },
+    headers,
   });
   if (r.status === 401) {
     // /auth/login answers 401 for bad credentials; every other 401 is an
@@ -90,5 +92,4 @@ export async function signOut(): Promise<void> {
   } finally {
     clearTimeout(timer);
   }
-  clearSession();
 }
