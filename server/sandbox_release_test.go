@@ -44,7 +44,7 @@ func (c *recordingSandboxClient) Exec(context.Context, string, sandbox.ExecReque
 func (c *recordingSandboxClient) CancelExec(context.Context, string, string) error { return nil }
 
 func (c *recordingSandboxClient) Kill(context.Context, string) (sandbox.KillResponse, error) {
-	return sandbox.KillResponse{}, nil
+	return sandbox.KillResponse{Killed: true}, nil
 }
 
 func (c *recordingSandboxClient) DeleteIfCurrent(ctx context.Context, id, generation string) (sandbox.DeleteResponse, error) {

@@ -261,16 +261,32 @@ func (e *Engine) SetSandbox(client SandboxClient, mode, dataDir string) {
 }
 
 func (e *Engine) killSandboxTask(taskID string) error {
-	if e.sandboxClient == nil || e.sandboxMode != sandbox.ModeRequired {
+	return e.killSandboxTaskContext(context.Background(), taskID)
+}
+
+func (e *Engine) killSandboxTaskContext(ctx context.Context, taskID string) error {
+	if e.sandboxMode != sandbox.ModeRequired {
 		return nil
 	}
-	kctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if _, err := e.sandboxClient.Kill(kctx, taskID); err != nil && !errors.Is(err, sandbox.ErrNotFound) {
-		log.Printf("[sandbox] kill task %s: %v", taskID, err)
+	if e.sandboxClient == nil {
+		return sandbox.ErrRunnerUnavailable
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return nil
+	kctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	resp, err := e.sandboxClient.Kill(kctx, taskID)
+	if errors.Is(err, sandbox.ErrNotFound) {
+		return nil
+	}
+	if err == nil && !resp.Killed {
+		err = errors.New("runner did not confirm task cleanup")
+	}
+	if err != nil {
+		log.Printf("[sandbox] kill task %s: %v", taskID, err)
+	}
+	return err
 }
 
 func (e *Engine) withBashLoopHooks(ctx context.Context) context.Context {

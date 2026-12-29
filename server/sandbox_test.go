@@ -61,6 +61,49 @@ func (c *stubSandboxClient) Delete(_ context.Context, taskID string) (sandbox.De
 	return sandbox.DeleteResponse{Deleted: true}, nil
 }
 
+type cleanupConfirmationClient struct {
+	stubSandboxClient
+	response sandbox.KillResponse
+	killErr  error
+	calls    int
+}
+
+func (c *cleanupConfirmationClient) Kill(context.Context, string) (sandbox.KillResponse, error) {
+	c.calls++
+	return c.response, c.killErr
+}
+
+func TestKillSandboxTaskRequiresCleanupConfirmation(t *testing.T) {
+	engine := NewEngine(nil)
+	engine.SetSandbox(nil, sandbox.ModeOff, "")
+	if err := engine.killSandboxTask("42"); err != nil {
+		t.Fatalf("sandbox disabled: %v", err)
+	}
+	engine.SetSandbox(nil, sandbox.ModeRequired, "")
+	if err := engine.killSandboxTask("42"); !errors.Is(err, sandbox.ErrRunnerUnavailable) {
+		t.Fatalf("missing required runner: %v", err)
+	}
+	client := &cleanupConfirmationClient{}
+	engine.SetSandbox(client, sandbox.ModeRequired, "")
+	if err := engine.killSandboxTask("42"); err == nil || !strings.Contains(err.Error(), "did not confirm") {
+		t.Fatalf("unconfirmed cleanup: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := engine.killSandboxTaskContext(ctx, "42"); !errors.Is(err, context.Canceled) || client.calls != 1 {
+		t.Fatalf("cancelled cleanup: err=%v calls=%d", err, client.calls)
+	}
+	client.response.Killed = true
+	if err := engine.killSandboxTask("42"); err != nil || client.calls != 2 {
+		t.Fatalf("confirmed cleanup: err=%v calls=%d", err, client.calls)
+	}
+	client.response.Killed = false
+	client.killErr = sandbox.ErrNotFound
+	if err := engine.killSandboxTask("42"); err != nil {
+		t.Fatalf("already absent: %v", err)
+	}
+}
+
 func TestSandboxRequiredRoutesBashAndPausesWhenRunnerDown(t *testing.T) {
 	prev := agent.CurrentSandboxExecutor()
 	t.Cleanup(func() { agent.SetSandboxExecutor(prev) })
