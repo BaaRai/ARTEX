@@ -25,6 +25,7 @@
   "Remove company link": "Bỏ liên kết công ty",
   "Removing the company link failed: {error}": "Bỏ liên kết công ty thất bại: {error}",
   "Storage type": "Loại lưu trữ",
+  "The companies attached to this task. Only an approved link filters the task list and attributes the task's assets to that company.": "Các công ty được gắn với nhiệm vụ này. Chỉ liên kết đã duyệt mới lọc danh sách nhiệm vụ và gán tài sản của nhiệm vụ cho công ty đó.",
   "Uploading and verifying": "Đang tải lên và kiểm tra",
   "— (task deleted)": "— (tác vụ đã bị xóa)",
   "— agent generates —": "— agent tạo —",

@@ -25,6 +25,7 @@
   "Remove company link": "Quitar vínculo de empresa",
   "Removing the company link failed: {error}": "No se pudo quitar el vínculo de empresa: {error}",
   "Storage type": "Tipo de almacenamiento",
+  "The companies attached to this task. Only an approved link filters the task list and attributes the task's assets to that company.": "Las empresas vinculadas a esta tarea. Solo un vínculo aprobado filtra la lista de tareas y atribuye los activos de la tarea a esa empresa.",
   "Uploading and verifying": "Subiendo y verificando",
   "— (task deleted)": "— (tarea eliminada)",
   "— agent generates —": "— lo genera el agente —",

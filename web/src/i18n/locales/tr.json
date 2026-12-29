@@ -25,6 +25,7 @@
   "Remove company link": "Şirket bağını kaldır",
   "Removing the company link failed: {error}": "Şirket bağı kaldırılamadı: {error}",
   "Storage type": "Depolama türü",
+  "The companies attached to this task. Only an approved link filters the task list and attributes the task's assets to that company.": "Bu göreve bağlı şirketler. Yalnızca onaylı bir bağ, görev listesini filtreler ve görevin varlıklarını o şirkete atar.",
   "Uploading and verifying": "Karşıya yükleniyor ve doğrulanıyor",
   "— (task deleted)": "— (görev silinmiş)",
   "— agent generates —": "— ajan oluşturur —",

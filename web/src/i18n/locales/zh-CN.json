@@ -25,6 +25,7 @@
   "Remove company link": "移除公司关联",
   "Removing the company link failed: {error}": "移除公司关联失败：{error}",
   "Storage type": "存储类型",
+  "The companies attached to this task. Only an approved link filters the task list and attributes the task's assets to that company.": "关联到此任务的公司。只有已批准的关联才会过滤任务列表，并把任务资产归属到该公司。",
   "Uploading and verifying": "正在上传并校验",
   "— (task deleted)": "—（任务已删除）",
   "— agent generates —": "— 由智能体生成 —",
