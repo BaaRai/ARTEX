@@ -1738,6 +1738,9 @@ export const api = {
     get<{ content: string; file: string }>(`/skills/${name}/files/${file}`).then((r) => r.content),
   writeSkillFile: (name: string, file: string, content: string) =>
     put<{ ok: boolean }>(`/skills/${name}/files/${file}`, { content }),
+  // Fails when the file already exists; writeSkillFile would overwrite it.
+  createSkillFile: (name: string, file: string) =>
+    put<{ ok: boolean }>(`/skills/${name}/files/${file}`, { content: "", create: true }),
   deleteSkillPath: (skill: string, path: string) => del<{ deleted: string }>(`/skills/${skill}/files/${path}`),
   skillUsage: (name: string, limit = 50) =>
     get<{ calls: SkillCall[] }>(`/skills/${name}/usage?limit=${limit}`).then((r) => arr(r.calls)),

@@ -520,7 +520,7 @@ export default function SkillsPage() {
         toast.success(t("Folder created: {path}", { path: fullPath }));
         dispatch({ type: "pathExpanded", skill: c.skill, dirPath: fullPath });
       } else {
-        await api.writeSkillFile(c.skill, fullPath, "");
+        await api.createSkillFile(c.skill, fullPath);
         toast.success(t("File created: {path}", { path: fullPath }));
         dispatch({ type: "selected", selected: { skill: c.skill, path: fullPath } });
         dispatch({ type: "pathExpanded", skill: c.skill, dirPath: c.inDir });

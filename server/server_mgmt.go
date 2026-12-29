@@ -2175,6 +2175,8 @@ func (s *Server) fsWriteFile(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		Content string `json:"content"`
+		// Create asks for a new file: an existing one is refused, not overwritten.
+		Create bool `json:"create"`
 	}
 	if err := decode(w, r, &body); err != nil {
 		writeErr(w, 400, err.Error())
@@ -2198,11 +2200,29 @@ func (s *Server) fsWriteFile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, safeFSErr(err))
 		return
 	}
-	if err := os.WriteFile(cp.realPath, []byte(body.Content), 0o644); err != nil {
+	write := os.WriteFile
+	if body.Create {
+		write = writeNewFile
+	}
+	if err := write(cp.realPath, []byte(body.Content), 0o644); err != nil {
+		if body.Create && errors.Is(err, fs.ErrExist) {
+			writeErr(w, 409, "file already exists")
+			return
+		}
 		writeErr(w, 500, safeFSErr(err))
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+// writeNewFile is os.WriteFile for a file that must not exist yet.
+func writeNewFile(path string, data []byte, perm os.FileMode) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	return errors.Join(err, f.Close())
 }
 
 func (s *Server) fsCreateDir(w http.ResponseWriter, r *http.Request) {
