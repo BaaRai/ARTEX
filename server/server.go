@@ -397,6 +397,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 				Headed:              s.sharedBrowserHeaded,
 				OperatorLockTimeout: s.sharedBrowserLockTimeout,
 				TaskProxy:           s.browserProxyForTask,
+				Harvest:             s.cdpHarvestHooks(),
 			})
 		}
 		wireAgentAugment(m.pg, s.skillDir, s.hostTools, s.execPriv, s.browser, s.browserProxyForTask) // wire visible skills/MCP + traffic/orchestration host tools into the agent toolset
@@ -1415,6 +1416,10 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/traffic/stream", perm.Authenticated, s.getTrafficStream)
 	s.handle(mux, "GET /api/traffic/blob", perm.Authenticated, s.getTrafficBlob)
 	s.handle(mux, "POST /api/traffic/ingest", perm.Authenticated, s.ingestTraffic)
+	s.handle(mux, "GET /api/traffic/sessions", perm.Authenticated, s.listTrafficSessions)
+	s.handle(mux, "POST /api/traffic/sessions", perm.Authenticated, s.upsertTrafficSession)
+	s.handle(mux, "DELETE /api/traffic/sessions/{label}", perm.Authenticated, s.deleteTrafficSession)
+	s.handle(mux, "DELETE /api/traffic/sessions", perm.Authenticated, s.clearTrafficSessions)
 	s.handle(mux, "POST /api/traffic/replay", perm.Authenticated, s.replayTraffic)
 	s.handle(mux, "POST /api/traffic/import/har", perm.Authenticated, s.importTrafficHAR)
 	s.handle(mux, "GET /api/traffic/export/har", perm.Authenticated, s.exportTrafficHAR)

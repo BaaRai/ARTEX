@@ -253,7 +253,9 @@ worker remains confined to the intent it claimed.
     (authenticated) on the configured ARTEX server. Binary bodies (images, fonts) are skipped,
     bodies are truncated at 256 KiB, batches are capped at 50 entries;
   - Captured requests may contain session data. Capture only the intended tab and press **Stop**
-    when done, even if Traffic capture is turned off in System settings.
+    when done, even if Traffic capture is turned off in System settings;
+  - For simultaneous two-account testing (Normal + Incognito live browser sessions with `AuthMatrix`),
+    see [docs/browser-sessions.md](docs/browser-sessions.md).
 
   </details>
 - **Opt-in shared browser with live view and take-over** (Function → Browser): disabled by default
@@ -285,6 +287,11 @@ worker remains confined to the intent it claimed.
   user namespaces. A renderer exploit is therefore contained only by the container and the executor
   uid, which can read every task's transcripts and workspaces: open only pages you are prepared to
   expose to that, and keep the image current with Chromium security releases.
+  While an agent of a task drives the shared browser, ARTEX also notes which XHR, fetch, GraphQL,
+  event stream and WebSocket routes its pages ask for on the hosts approved for the task.
+  `traffic_surface` lists the ones without a recorded exchange as `browser_only`, for example a
+  request the browser blocked. Only route templates and names are kept, in memory;
+  `ARTEX_CDP_HARVEST=off` turns this off.
 - **Verified findings**: findings carry a POE level, a verification status and a note; a finding is
   `verified` only when a bound proof/response and verbatim evidence quotes support it. Gzip/deflate
   bodies are decoded before the quote check. The findings table supports bulk status updates, and
@@ -381,6 +388,9 @@ worker remains confined to the intent it claimed.
 - **Optional Ghidra static analysis**: a self-hosted sidecar gives the agent `ghidra_*` tools to
   decompile functions, extract strings and rank attack surface in native binaries; see
   [`docs/ghidra.md`](docs/ghidra.md).
+- **Metadata of compiled programs**: `ingest_binary_surface` reads architecture, hardening checks,
+  imports and embedded addresses of ELF, PE and Mach-O files without a sidecar and without running
+  them; see [`docs/binary-surface.md`](docs/binary-surface.md).
 - **Web search**: the agent's search tool uses Brave, Tavily or the opt-in Keenable backend,
   configured in **System → Settings** with the key encrypted at rest; search can also egress
   through its own proxy.
