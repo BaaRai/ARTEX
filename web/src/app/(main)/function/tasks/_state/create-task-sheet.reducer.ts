@@ -1,3 +1,4 @@
+import { EMPTY_PROGRAM_SCOPE_VALUE, type ProgramScopeValue } from "@/lib/program-scope";
 import {
   createRequests,
   isRequestAction,
@@ -58,6 +59,8 @@ export type CreateTaskForm = {
   coverageProfile: CoverageProfile;
   /** Task-level asset intercept rules (this task only, never entering the global table). */
   interceptRules: AssetInterceptRuleInput[];
+  /** Pasted bug bounty program scope (#519): in-scope lines become task scope, out-of-scope lines block rules. */
+  programScope: ProgramScopeValue;
   /**
    * Target gate: the switch that decides whether the block rules above are matched against outbound network
    * targets at all. "auto" sends nothing, so the backend keeps its default (on for scoped tasks, off otherwise).
@@ -134,6 +137,7 @@ export const initialCreateTaskForm: CreateTaskForm = {
   workerMemoryProfile: "standard",
   coverageProfile: "web_api",
   interceptRules: [],
+  programScope: EMPTY_PROGRAM_SCOPE_VALUE,
   targetGateMode: "auto",
   turbo: true,
   credentials: [],
