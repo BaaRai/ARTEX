@@ -60,6 +60,80 @@ func TestAdmissionRejectsTrapCommittedAfterTerminalSnapshot(t *testing.T) {
 	}
 }
 
+func TestTrapRevivalRejectsMalformedPersistedTaskID(t *testing.T) {
+	engine := &Engine{m: &Manager{pg: &db.DB{}}}
+	for _, taskID := range []string{"", "invalid", "0", "-7"} {
+		if !engine.trapBlocksRevive(taskID) {
+			t.Fatalf("invalid task ID %q did not fail closed", taskID)
+		}
+	}
+}
+
+func TestConfirmTrapStopRejectsOtherInflightOperations(t *testing.T) {
+	engine := NewEngine(nil)
+	engine.localCleanup = func(string, ExecPrivilege) error { return nil }
+	const taskID = "42"
+	if !engine.beginTaskOperation(taskID) {
+		t.Fatal("could not register fixture control operation")
+	}
+	defer engine.decInflight(taskID)
+	if !engine.beginTaskOperation(taskID) {
+		t.Fatal("could not register fixture execution operation")
+	}
+	err := engine.confirmTrapStop(taskID)
+	engine.decInflight(taskID)
+	if err == nil || !strings.Contains(err.Error(), "still in flight") {
+		t.Fatalf("unconfirmed drain: %v", err)
+	}
+	if err := engine.confirmTrapStop(taskID); err != nil {
+		t.Fatalf("confirmed drain: %v", err)
+	}
+}
+
+func TestClearLastTrapRequiresConfirmedStop(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	defer m.Close()
+	task, err := m.CreateTask("trap cleanup confirmation", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) }()
+	taskID, _ := strconv.ParseInt(task.ID, 10, 64)
+	hash := strings.Repeat("e", 64)
+	if _, err := m.RecordTaskTrapAndStop(task.ID, hash, "", "pending report", "worker", nil); err != nil {
+		t.Fatal(err)
+	}
+	trap, err := m.pg.TaskTrapByHash(taskID, hash)
+	if err != nil || trap == nil {
+		t.Fatalf("trap: %+v %v", trap, err)
+	}
+	s := newAdmissionTestServer(m, nil)
+	cleanupErr := errors.New("fixture cleanup unavailable")
+	s.engine.localCleanup = func(string, ExecPrivilege) error { return cleanupErr }
+	if result, err := s.clearTaskTrap(task, trap.ID, trap.ReviewVersion, false); !errors.Is(err, cleanupErr) || result.TrapCleared {
+		t.Fatalf("unconfirmed stop cleared report: %+v %v", result, err)
+	}
+	if pending, err := m.pg.TaskTrapPending(taskID); err != nil || !pending || !s.engine.isTaskTrapHeld(task.ID) || !s.engine.isTrapStopping(task.ID) {
+		t.Fatalf("unconfirmed stop released protection: pending=%v err=%v", pending, err)
+	}
+	cleanupErr = nil
+	if !s.engine.beginTaskOperation(task.ID) {
+		t.Fatal("could not register fixture operation")
+	}
+	result, err := s.clearTaskTrap(task, trap.ID, trap.ReviewVersion, false)
+	s.engine.decInflight(task.ID)
+	if err == nil || result.TrapCleared || !s.engine.isTrapStopping(task.ID) {
+		t.Fatalf("inflight operation released protection: %+v %v", result, err)
+	}
+	result, err = s.clearTaskTrap(task, trap.ID, trap.ReviewVersion, false)
+	if err != nil || !result.TrapCleared || s.engine.isTaskTrapHeld(task.ID) || s.engine.isTrapStopping(task.ID) || s.engine.Started(task.ID) {
+		t.Fatalf("confirmed stopped task review did not clear safely: %+v %v", result, err)
+	}
+}
+
 func TestClearTaskTrapReleasesSchedulerHold(t *testing.T) {
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {

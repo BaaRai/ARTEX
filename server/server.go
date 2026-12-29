@@ -598,7 +598,7 @@ func (s *Server) holdUnclearedReportTrap(t *Task) bool {
 		return false
 	}
 	n, err := strconv.ParseInt(t.ID, 10, 64)
-	if err != nil {
+	if err != nil || n <= 0 {
 		log.Printf("[trap] task %s: bad id, not resuming", t.ID)
 		s.engine.holdTaskTrap(t.ID)
 		s.engine.beginTrapStop(t.ID)

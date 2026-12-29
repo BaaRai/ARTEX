@@ -33,8 +33,9 @@ func (e *Engine) trapBlocksRevive(taskID string) bool {
 		return false
 	}
 	n, err := strconv.ParseInt(taskID, 10, 64)
-	if err != nil {
-		return false
+	if err != nil || n <= 0 {
+		log.Printf("[trap] task %q: invalid task id, blocking revival", taskID)
+		return true
 	}
 	pending, err := e.m.pg.TaskTrapPending(n)
 	if err != nil {
@@ -101,6 +102,30 @@ func (e *Engine) trapDrainCount(taskID string, selfAdmitted bool) int64 {
 		return 0
 	}
 	return n
+}
+
+// confirmTrapStop rechecks a report-owned stop before the last pending
+// report is cleared. The caller holds the containment lock and registers one
+// inflight control operation. Any other operation or uncertain cleanup keeps
+// the report pending, so its execution barrier cannot be released prematurely.
+func (e *Engine) confirmTrapStop(taskID string) error {
+	e.cancelExec(taskID, agent.AbortTrapped)
+	if e.cancelTaskChat != nil {
+		e.cancelTaskChat(taskID, agent.AbortArtifactTrap)
+	}
+	var err error
+	if e.sandboxMode == sandbox.ModeRequired {
+		err = e.killSandboxTask(taskID)
+	} else {
+		err = e.killLocalTask(taskID)
+	}
+	if err != nil {
+		return err
+	}
+	if remaining := e.inflightCount(taskID) - 1; remaining > 0 {
+		return fmt.Errorf("%d execution operation(s) are still in flight", remaining)
+	}
+	return nil
 }
 
 // trapTask persists one worker's report_trap call (agent.TrapReport) and stops

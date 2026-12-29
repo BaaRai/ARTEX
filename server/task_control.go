@@ -329,15 +329,27 @@ func (s *Server) clearTaskTrap(t *Task, trapID int64, reviewVersion string, resu
 			return err
 		}
 		found := false
+		currentPendingReview := false
+		pendingBeforeClear := 0
 		for _, trap := range traps {
+			if !trap.Cleared {
+				pendingBeforeClear++
+			}
 			if trap.ID == trapID {
 				found = true
 				clearedHash = trap.ArtifactHash
-				break
+				currentPendingReview = !trap.Cleared && trap.ReviewVersion == reviewVersion
 			}
 		}
 		if !found {
 			return fmt.Errorf("trap %d does not belong to task %s", trapID, t.ID)
+		}
+		if currentPendingReview && pendingBeforeClear == 1 {
+			s.engine.holdTaskTrap(t.ID)
+			s.engine.beginTrapStop(t.ID)
+			if err := s.engine.confirmTrapStop(t.ID); err != nil {
+				return fmt.Errorf("trap remains pending until execution stops: %w", err)
+			}
 		}
 		cleared, err := s.m.pg.ClearTaskTrap(n, trapID, reviewVersion, "operator")
 		if err != nil {
