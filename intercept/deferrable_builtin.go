@@ -7,6 +7,7 @@ import "strings"
 // (agent/deferred_builtin.go). A tool that is not listed stays in sight.
 var deferrableBuiltins = strSet(
 	"ingest_bbot", "ingest_scan_output", "ingest_android_surface", "ingest_source_surface",
+	"code_symbols", "code_callgraph", "code_taint_slice", "code_auth_matrix", "git_diff_surface",
 	"traffic_object_flow", "traffic_blind_diff", "traffic_ai_surface", "diff_identity",
 	"cve_lookup", "knowledge_lookup",
 	"ingest_openapi_surface",

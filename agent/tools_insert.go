@@ -886,6 +886,7 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// Grey-box web source surface JSON/dir: scoped target_host check, framed
 		// source_surface fact, and canonical coverage frontier candidates.
 		t.ingestSourceSurface(),
+		codeSymbols(t), codeCallgraph(t), codeTaintSlice(t), codeAuthMatrix(t), gitDiffSurface(t),
 		// Task credentials (#3): reuse user-declared test accounts, record
 		// self-registered ones so they are not forgotten.
 		t.saveTaskCredential(), t.listTaskCredentials(),
