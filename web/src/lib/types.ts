@@ -45,6 +45,7 @@ export interface Task {
   company_ids?: number[]; // associated company scopes; current company assets join the task at creation
   coverage_enabled?: boolean; // asset coverage feature switch (fixed at creation, on by default); false = do not compute/show coverage
   task_mode?: TaskMode | string; // "goal" (default), "coverage" (Active-SLAM frontier mode) or "ctf" (isolated lab)
+  worker_memory_profile?: "standard" | "heavy" | string; // immutable worker memory profile (standard default; heavy opt-in)
   coverage_profile?: string; // built-in coverage profile name when in coverage mode
   coverage_risk_classes?: string[]; // normalized risk classes tracked in coverage mode
   planning?: TaskPlanning; // planner recovery state; task detail only, absent without a planner_progress row
@@ -1171,6 +1172,11 @@ export interface Settings {
   // a token; sending the mask back keeps it, "" clears it (the check then tests reachability only).
   proxy_check_url?: string;
   proxy_check_url_set?: boolean;
+  // Read only: sandbox execution mode ("required" | "off" | "") and whether the
+  // sandbox runner reports ARTEX_EGRESS_UPSTREAM_PROXY configured (null/absent
+  // when sandbox is off or runner health is unavailable).
+  sandbox_mode?: string;
+  egress_upstream_proxy_configured?: boolean | null;
 }
 
 // How a change of the global proxy was applied (proxy pool activation, or a new address on the active entry).
@@ -1659,6 +1665,8 @@ export interface InterceptPending {
   created_at: string;
   // Deterministic risk score, computed by the server when a pending row is read.
   risk?: InterceptRisk;
+  // Canonical command/code string derived server-side with Go struct decoding.
+  effective_command?: string;
 }
 
 export interface InterceptRisk {
