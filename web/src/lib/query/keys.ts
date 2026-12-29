@@ -59,6 +59,7 @@ export const queryKeys = {
   tasks: (companyId: number | null = null) => ["tasks", companyId] as const,
   taskTemplates: () => ["taskTemplates"] as const,
   taskCategories: () => ["taskCategories"] as const,
+  taskArchivesAll: () => ["taskArchives"] as const,
   taskArchives: (q: { page: number; size: number; q: string; state?: string }) => ["taskArchives", q] as const,
   interceptRules: () => ["interceptRules"] as const,
   interceptGetToolConfig: () => ["interceptGetToolConfig"] as const,

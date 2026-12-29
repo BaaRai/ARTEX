@@ -366,6 +366,7 @@ export default function TasksPage() {
   const tasks = tasksQuery.data ?? NO_TASKS;
   const tasksFailed = tasksQuery.isError && !tasksQuery.data;
   const tasksSeen = useReadState(queryKeys.tasks(companyId), { silent: true }).seen;
+  const readTasks = tasksSeen ? tasks : NO_TASKS;
   const categoriesQuery = useQuery({ queryKey: queryKeys.taskCategories(), queryFn: api.taskCategories });
   const categories = categoriesQuery.data ?? NO_CATEGORIES;
   const categoriesError = categoriesQuery.isError && (
@@ -974,12 +975,12 @@ export default function TasksPage() {
                 categories={categories}
                 ready={categoriesFresh}
                 readError={categoriesError}
-                tasks={tasks}
+                tasks={readTasks}
                 onChanged={refreshCategoriesAndTasks}
                 onTaskMoved={applyTaskCategoryMove}
               />
               <CreateTaskSheet
-                tasks={tasks}
+                tasks={readTasks}
                 categories={categories}
                 categoriesError={categoriesError}
                 onCreated={refreshCategoriesAndTasks}
@@ -1333,7 +1334,7 @@ const TaskRow = React.memo(function TaskRow({
       </TableCell>
       <TableCell className="font-medium">
         <div className="flex max-w-xs items-center gap-2">
-          <TaskNameEditor task={task} onRename={onRename} />
+          <TaskNameEditor task={task} disabled={stale} onRename={onRename} />
           {task.active && <StarIcon className="size-4 shrink-0 fill-amber-400 text-amber-400" />}
           {taskIsPinned(task) && <PinIcon className="size-4 shrink-0 text-primary" aria-label={t("Pinned")} />}
         </div>
@@ -1445,7 +1446,15 @@ const TaskRow = React.memo(function TaskRow({
   );
 });
 
-function TaskNameEditor({ task, onRename }: { task: Task; onRename: (task: Task, name: string) => Promise<void> }) {
+function TaskNameEditor({
+  task,
+  disabled,
+  onRename,
+}: {
+  task: Task;
+  disabled: boolean;
+  onRename: (task: Task, name: string) => Promise<void>;
+}) {
   const [editing, setEditing] = React.useState(false);
   const [name, setName] = React.useState(task.name ?? "");
   const [saving, setSaving] = React.useState(false);
@@ -1528,6 +1537,7 @@ function TaskNameEditor({ task, onRename }: { task: Task; onRename: (task: Task,
         className="shrink-0 opacity-100 transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-focus-within:opacity-100 [@media(hover:hover)]:group-hover:opacity-100"
         aria-label={t("Rename task #{id}", { id: task.id })}
         title={t("Rename")}
+        disabled={disabled}
         onClick={() => {
           setName(task.name ?? "");
           setEditing(true);
@@ -2067,7 +2077,7 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
 
   const afterAction = () => {
     dispatch({ type: "selection/cleared" });
-    void refreshQueries(queryClient, { queryKey: queryKeys.taskArchives(archivesInput) });
+    void refreshQueries(queryClient, { queryKey: queryKeys.taskArchivesAll() });
     onChanged();
   };
 
