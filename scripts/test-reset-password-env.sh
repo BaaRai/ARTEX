@@ -110,4 +110,24 @@ check "colon record: password" 'POSTGRES_PASSWORD: secret123' 'secret123'
 printf 'POSTGRES_PASSWORD:secret123\n' > "$TMP/.env"
 review "colon without space is refused: password" 0 'cannot read POSTGRES_PASSWORD'
 
+for eol in $'\n' $'\r\n'; do
+  label=LF; [[ $eol == $'\n' ]] || label=CRLF
+  for pair in 'POSTGRES_DB -d' 'POSTGRES_USER -U'; do
+    read -r key flag <<<"$pair"
+    printf '\xef\xbb\xbf%s=staging%s' "$key" "$eol" > "$TMP/.env"
+    review "BOM before $key ($label)" 1 "$flag staging "
+  done
+  check "BOM before POSTGRES_PASSWORD ($label)" \
+    $'\xef\xbb\xbfPOSTGRES_PASSWORD=secret123'"${eol%$'\n'}" 'secret123'
+done
+
+check 'unquoted $$ is a literal $'       'POSTGRES_PASSWORD=pa$$word'     'pa$word'
+check 'double-quoted $$ is a literal $'  'POSTGRES_PASSWORD="pa$$word"'   'pa$word'
+check 'single-quoted $$ is kept'         "POSTGRES_PASSWORD='pa\$\$word'" 'pa$$word'
+check '$$ before braces is literal'      'POSTGRES_PASSWORD=$${NAME}'     '${NAME}'
+for line in 'POSTGRES_PASSWORD=${NAME}' 'POSTGRES_PASSWORD=$$${NAME}' 'POSTGRES_PASSWORD="$NAME"'; do
+  printf '%s\n' "$line" > "$TMP/.env"
+  review "interpolation is refused: $line" 0 'cannot read POSTGRES_PASSWORD'
+done
+
 exit "$failed"
