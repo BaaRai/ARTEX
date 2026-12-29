@@ -69,6 +69,11 @@ func TestParseTaskScopePortInputs(t *testing.T) {
 		{"exact_host", "https://api.example.com:8443/path", "api.example.com", 8443, false},
 		{"subdomain", "api.example.com", "api.example.com", 0, false},
 		{"subdomain", "https://api.example.com/path", "api.example.com", 0, false},
+		// Well-known HTTP/HTTPS service port names resolve to 80/443 (case-insensitive).
+		{"subdomain", "example.com:https", "example.com", 443, false},
+		{"subdomain", "example.com:HTTPS", "example.com", 443, false},
+		{"subdomain", "example.com:http", "example.com", 80, false},
+		{"exact_host", "api.example.com:https", "api.example.com", 443, false},
 		// Invalid ports rejected.
 		{"subdomain", "api.example.com:0", "", 0, true},
 		{"subdomain", "api.example.com:65536", "", 0, true},
@@ -233,12 +238,14 @@ func TestCompanyScopeRejectsNonzeroPorts(t *testing.T) {
 		{Value: "10.0.0.2:8443"},
 		{Value: "[2001:db8::1]:8443"},
 		{Value: "https://api.example.com:8443/path"},
+		{Value: "example.com:https"},
+		{Value: "example.com:http"},
 		{Value: "198.51.100.0/24"},
 		{Value: "10.0.0.2"},
 		{Value: "example.com"},
 	})
-	if invalid != 4 || len(errs) != 4 {
-		t.Fatalf("expected 4 invalid port-qualified company scope entries, got invalid=%d errs=%v", invalid, errs)
+	if invalid != 6 || len(errs) != 6 {
+		t.Fatalf("expected 6 invalid port-qualified company scope entries, got invalid=%d errs=%v", invalid, errs)
 	}
 	for _, msg := range errs {
 		if !strings.Contains(msg, "company scope does not support port restrictions") {

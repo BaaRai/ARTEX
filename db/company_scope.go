@@ -180,6 +180,15 @@ func scopeHostname(raw string) (host string, port int, wildcard bool, err error)
 	if candidate == "" {
 		return "", 0, false, fmt.Errorf("hostname is empty")
 	}
+	if !strings.Contains(candidate, "://") && !strings.HasPrefix(candidate, "//") && !strings.Contains(candidate, "/") {
+		if h, ps, serr := net.SplitHostPort(candidate); serr == nil {
+			p, perr := parseScopePort(ps)
+			if perr != nil {
+				return "", 0, false, perr
+			}
+			candidate = "http://" + net.JoinHostPort(h, fmt.Sprintf("%d", p))
+		}
+	}
 	if strings.HasPrefix(candidate, "//") {
 		candidate = "http:" + candidate
 	} else if !strings.Contains(candidate, "://") {

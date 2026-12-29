@@ -110,8 +110,15 @@ func ipToHostCIDR(ip string) string {
 	return p.String() + "/128"
 }
 
-// parseScopePort strictly parses a numeric TCP/UDP port in 1..65535.
+// parseScopePort parses a numeric TCP/UDP port in 1..65535 or the standard
+// HTTP/HTTPS service names ("http" -> 80, "https" -> 443, case-insensitive).
 func parseScopePort(raw string) (int, error) {
+	switch strings.ToLower(raw) {
+	case "http":
+		return 80, nil
+	case "https":
+		return 443, nil
+	}
 	if raw == "" {
 		return 0, fmt.Errorf("invalid port %q: must be an integer between 1 and 65535", raw)
 	}
