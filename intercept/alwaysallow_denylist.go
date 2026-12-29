@@ -26,6 +26,7 @@ var alwaysAllowDenylist = func() map[string]bool {
 			"taskset chrt prlimit setarch linux32 linux64 uname26 ld.so ld-linux ld-musl " +
 			"unbuffer rlwrap firejail bwrap proot proxychains proxychains4 torsocks tar zip vim vi nvim emacs less more man tmux screen " +
 			"numactl runcon aa-exec chpst",
+		"xvfb-run dbus-run-session eatmydata chronic faketime",
 		// package managers and build tools: run package scripts and hooks
 		"npm npx pnpm yarn bunx corepack pip pipx uv uvx poetry conda composer gem bundle bundler rake cargo go " +
 			"mvn gradle dotnet apt apt-get dpkg dnf yum rpm pacman apk brew snap flatpak",
