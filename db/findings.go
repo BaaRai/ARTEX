@@ -1012,6 +1012,7 @@ func (d *DB) DeleteFindingsByTask(taskID int64) (int64, error) {
 var ErrFindingParentNotFound = errors.New("parent finding not found")
 
 var ErrFindingParentSelf = errors.New("finding cannot be its own parent")
+
 // SetFindingStatus updates one finding's triage state and mirrors it onto the
 // originating exploration node's payload under "status" (same path as
 // setFindingColTx). Agents read that node; the findings row alone is not enough.
