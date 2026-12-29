@@ -578,3 +578,382 @@ func TestLongRunAssignmentContextRedaction(t *testing.T) {
 		}
 	}
 }
+
+// Regression test (Major #19): credential value spans must suppress URLs in ALL
+// pieces — single-piece runs, complete assignments inside a multi-piece run,
+// and final pieces — in both ASCII and UTF-16LE, while preserving benign URLs
+// outside the credential.
+func TestCredentialSpansSuppressURLsInAllPieces(t *testing.T) {
+	const credMarker = "SYNTHETIC_CREDENTIAL_MARKER"
+	const credURL = "https://credential.vendor.test/" + credMarker
+	const benignURL = "https://benign.vendor.test/ok"
+	pad3000 := strings.Repeat("p", 3000)
+
+	cases := []struct {
+		name    string
+		payload string
+	}{
+		{
+			name:    "single_piece_zero_leading_padding",
+			payload: `password="` + credURL + pad3000 + `" ` + benignURL,
+		},
+		{
+			name:    "single_piece_with_leading_padding",
+			payload: strings.Repeat("z", 2000) + ` password="` + credURL + pad3000 + `" ` + benignURL,
+		},
+		{
+			name:    "multi_piece_complete_assignment_in_first_piece",
+			payload: strings.Repeat("z", 500) + ` password="` + credURL + pad3000 + `" ` + benignURL + " " + strings.Repeat("w", 6000),
+		},
+		{
+			name:    "multi_piece_assignment_in_final_piece",
+			payload: strings.Repeat("z", 7000) + ` password="` + credURL + pad3000 + `" ` + benignURL,
+		},
+		{
+			name:    "unquoted_password_single_piece",
+			payload: `password=` + credURL + " " + benignURL,
+		},
+		{
+			name:    "bearer_token_single_piece",
+			payload: `Authorization: Bearer ` + credURL + " " + benignURL,
+		},
+		{
+			name:    "sensitive_header_single_piece",
+			payload: benignURL + "\x00X-API-Key: " + credURL,
+		},
+		{
+			name:    "query_signature_single_piece",
+			payload: benignURL + "?sig=" + credURL,
+		},
+	}
+
+	for _, tc := range cases {
+		for _, wide := range []bool{false, true} {
+			raw := append([]byte{0, 0}, []byte(tc.payload+"\x00")...)
+			if wide {
+				raw = append([]byte{0, 0}, utf16le(tc.payload+"\x00")...)
+			}
+			s := withText(t, raw)
+			for _, e := range s.Endpoints {
+				if strings.Contains(e.Value, credMarker) || strings.Contains(e.Host, "credential.vendor.test") {
+					t.Errorf("%s wide=%v: credential URL leaked in Endpoints: %+v", tc.name, wide, e)
+				}
+			}
+			if b, _ := json.Marshal(s); bytes.Contains(b, []byte(credMarker)) || bytes.Contains(b, []byte("credential.vendor.test")) {
+				t.Errorf("%s wide=%v: credential URL leaked in JSON: %s", tc.name, wide, b)
+			}
+			if !slices.Contains(values(s, "url"), benignURL) {
+				t.Errorf("%s wide=%v: benign URL %q missing from Endpoints: %+v", tc.name, wide, benignURL, s.Endpoints)
+			}
+		}
+	}
+}
+
+// Regression test (Major #20): a PEM private key exceeding maxKeyBlock must
+// fail closed: flag secrets truncation, omit any partial-key SHA-256 digest,
+// and extend the exclusion span past maxKeyBlock so later body lines cannot
+// leak into Strings or Endpoints (ASCII and UTF-16LE).
+func TestOversizedPEMKeyFailsClosed(t *testing.T) {
+	const afterCapNote = "/tmp/after-cap"
+	const afterCapURL = "https://after-cap.vendor.test/leak"
+	const outsideNote = "/tmp/outside-after-oversized-key"
+
+	// Build a PEM body exceeding maxKeyBlock (16 KiB) with note & URL markers past the cap.
+	var keyBody strings.Builder
+	keyBody.WriteString("-----BEGIN RSA PRIVATE KEY-----\n")
+	line := "QUJD" + strings.Repeat("A", 60) + "\n"
+	for keyBody.Len() < maxKeyBlock+512 {
+		keyBody.WriteString(line)
+	}
+	keyBody.WriteString("MIIE" + afterCapNote + "01234567890123456789012345678901234567890123\n")
+	keyBody.WriteString("MIIE" + afterCapURL + "\n")
+	keyBody.WriteString(line)
+	keyBody.WriteString("-----END RSA PRIVATE KEY-----")
+
+	partialHash := sha256.Sum256([]byte(keyBody.String()[:maxKeyBlock]))
+	partialDigest := hex.EncodeToString(partialHash[:])
+
+	payload := "\x00" + keyBody.String() + "\n" + outsideNote + "\x00"
+	for _, wide := range []bool{false, true} {
+		raw := append([]byte{0, 0}, []byte(payload)...)
+		if wide {
+			raw = append([]byte{0, 0}, utf16le(payload)...)
+		}
+		s := withText(t, raw)
+		if !slices.Contains(s.Truncated, "secrets") {
+			t.Errorf("wide=%v: expected secrets in Truncated, got %q", wide, s.Truncated)
+		}
+		if len(s.Secrets) != 1 || s.Secrets[0].Kind != "private_key" || s.Secrets[0].Preview != "-----BEGIN RSA PRIVATE KEY-----" {
+			t.Fatalf("wide=%v: secrets = %+v", wide, s.Secrets)
+		}
+		if s.Secrets[0].SHA256 != "" || s.Secrets[0].SHA256 == partialDigest {
+			t.Errorf("wide=%v: oversized key reported partial SHA256 %q (partial=%q)", wide, s.Secrets[0].SHA256, partialDigest)
+		}
+		for _, n := range s.Strings {
+			if strings.Contains(n.Value, afterCapNote) {
+				t.Errorf("wide=%v: body past maxKeyBlock leaked in Strings: %+v", wide, n)
+			}
+		}
+		for _, e := range s.Endpoints {
+			if strings.Contains(e.Value, "after-cap.vendor.test") {
+				t.Errorf("wide=%v: URL past maxKeyBlock leaked in Endpoints: %+v", wide, e)
+			}
+		}
+		if b, _ := json.Marshal(s); bytes.Contains(b, []byte(afterCapNote)) || bytes.Contains(b, []byte("after-cap.vendor.test")) || bytes.Contains(b, []byte(partialDigest)) {
+			t.Errorf("wide=%v: oversized key content or partial digest leaked in JSON: %s", wide, b)
+		}
+		foundOutside := false
+		for _, n := range s.Strings {
+			if n.Category == "file_path" && n.Value == outsideNote {
+				foundOutside = true
+				break
+			}
+		}
+		if !foundOutside {
+			t.Errorf("wide=%v: benign note %q after oversized PEM END was dropped: %+v", wide, outsideNote, s.Strings)
+		}
+	}
+}
+
+// Regression test (Major #24): connection URLs with passwords containing
+// embedded '@' must redact the entire password up to the LAST '@' in the
+// authority (ASCII and UTF-16LE).
+func TestURLPasswordWithEmbeddedAtRedacted(t *testing.T) {
+	const leak = "SYNTHETIC_PASSWORD_SUFFIX"
+	cases := []struct {
+		name    string
+		payload string
+		wantVal string
+	}{
+		{
+			name:    "postgres_embedded_at",
+			payload: "curl -d postgres://user:secret1@" + leak + "@host.vendor.test/db",
+			wantVal: "curl -d postgres://user:[REDACTED]@host.vendor.test/db",
+		},
+		{
+			name:    "redis_empty_user_embedded_at",
+			payload: "curl -d redis://:secret1@" + leak + "@cache.vendor.test:6379/0",
+			wantVal: "curl -d redis://:[REDACTED]@cache.vendor.test:6379/0",
+		},
+		{
+			name:    "ipv6_host_embedded_at",
+			payload: "curl -d http://user:p1@" + leak + "@[2001:db8::1]:8080/api",
+			wantVal: "curl -d http://user:[REDACTED]@[2001:db8::1]:8080/api",
+		},
+	}
+
+	for _, tc := range cases {
+		for _, wide := range []bool{false, true} {
+			raw := append([]byte{0, 0}, []byte(tc.payload+"\x00")...)
+			if wide {
+				raw = append([]byte{0, 0}, utf16le(tc.payload+"\x00")...)
+			}
+			s := withText(t, raw)
+			for _, n := range s.Strings {
+				if strings.Contains(n.Value, leak) {
+					t.Errorf("%s wide=%v: password suffix leaked in Strings: %+v", tc.name, wide, n)
+				}
+			}
+			for _, e := range s.Endpoints {
+				if strings.Contains(e.Value, leak) || strings.Contains(e.Host, leak) {
+					t.Errorf("%s wide=%v: password suffix leaked in Endpoints: %+v", tc.name, wide, e)
+				}
+			}
+			if b, _ := json.Marshal(s); bytes.Contains(b, []byte(leak)) {
+				t.Errorf("%s wide=%v: password suffix leaked in JSON: %s", tc.name, wide, b)
+			}
+			found := false
+			for _, n := range s.Strings {
+				if n.Category == "command_line" && n.Value == tc.wantVal {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Errorf("%s wide=%v: expected redacted note %q, got %+v", tc.name, wide, tc.wantVal, s.Strings)
+			}
+		}
+	}
+
+	// A username without password before a host:port must not be over-redacted.
+	if got := redactURLCredentials("http://user@host.vendor.test:8080/path"); got != "http://user@host.vendor.test:8080/path" {
+		t.Errorf("username without password was altered: %q", got)
+	}
+}
+
+// Regression test (Minor #21): runOverlap boundary checks in addNotes must use
+// original-text coordinates so redacting a secret after (or before) an
+// edge-positioned note never shrinks `to` past the note.
+func TestNoteAtRunOverlapEdgeRetainedWithRedactedSecret(t *testing.T) {
+	const edgeNote = "/tmp/edge-note"
+	akia := "AKIA" + strings.Repeat("Z", 16)
+	const notePos = 6170
+
+	// Build a run > maxRun with /tmp/edge-note at char 6170, followed by 100
+	// padding chars and a non-boundary AKIA token (shrinking redacted text by 10 bytes).
+	runBytes := bytes.Repeat([]byte("a"), maxRun+500)
+	runBytes[notePos-1] = ' '
+	copy(runBytes[notePos:], edgeNote)
+	runBytes[notePos+len(edgeNote)] = ' '
+	copy(runBytes[notePos+len(edgeNote)+101:], "x"+akia)
+
+	for _, wide := range []bool{false, true} {
+		raw := append([]byte{0, 0}, append(slices.Clone(runBytes), 0)...)
+		step := int64(1)
+		if wide {
+			raw = append([]byte{0, 0}, utf16le(string(runBytes)+"\x00")...)
+			step = 2
+		}
+		file := elfSpec{data: raw}.build()
+		s, _ := read(t, file)
+		wantStart := []byte(edgeNote)
+		if wide {
+			wantStart = utf16le(edgeNote)
+		}
+		wantOff := int64(bytes.Index(file, wantStart))
+		found := false
+		for _, n := range s.Strings {
+			if n.Category == "file_path" && n.Value == edgeNote && n.Offset == wantOff {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("wide=%v (step=%d): %q at char %d (offset %d) was dropped: %+v", wide, step, edgeNote, notePos, wantOff, s.Strings)
+		}
+		if b, _ := json.Marshal(s); bytes.Contains(b, []byte(akia)) {
+			t.Errorf("wide=%v: AKIA token leaked in JSON: %s", wide, b)
+		}
+		if len(s.Secrets) != 1 || s.Secrets[0].Kind != "aws_access_key_id" {
+			t.Errorf("wide=%v: expected AKIA secret, got %+v", wide, s.Secrets)
+		}
+	}
+}
+
+// Regression test (Minor #22): each extracted note must carry its own original
+// source byte span(s) rather than falling back to the whole-run span, so benign
+// notes before and after an inline PEM block in the same run are preserved.
+func TestInlinePEMPreservesSurroundingNotes(t *testing.T) {
+	shortKey := "-----BEGIN PRIVATE KEY-----\\n" + strings.Repeat("QUJD", 16) + "\\n-----END PRIVATE KEY-----"
+	cases := []struct {
+		name      string
+		payload   string
+		wantParts []string
+	}{
+		{
+			name:      "long_inline_pem_run",
+			payload:   "/tmp/before " + fakeKey(`\n`) + " /tmp/after",
+			wantParts: []string{"/tmp/before", "/tmp/after"},
+		},
+		{
+			name:      "short_inline_pem_run",
+			payload:   "/tmp/before " + shortKey + " /tmp/after",
+			wantParts: []string{"/tmp/before", "/tmp/after"},
+		},
+		{
+			name:      "multiline_pem_with_adjacent_notes",
+			payload:   "/tmp/before " + fakeKey("\n") + " /tmp/after",
+			wantParts: []string{"/tmp/before", "/tmp/after"},
+		},
+	}
+
+	for _, tc := range cases {
+		for _, wide := range []bool{false, true} {
+			raw := append([]byte{0, 0}, []byte(tc.payload+"\x00")...)
+			if wide {
+				raw = append([]byte{0, 0}, utf16le(tc.payload+"\x00")...)
+			}
+			s := withText(t, raw)
+			if len(s.Secrets) != 1 || s.Secrets[0].Kind != "private_key" {
+				t.Fatalf("%s wide=%v: secrets = %+v", tc.name, wide, s.Secrets)
+			}
+			for _, want := range tc.wantParts {
+				found := false
+				for _, n := range s.Strings {
+					if n.Category == "file_path" && strings.Contains(n.Value, want) {
+						found = true
+						break
+					}
+				}
+				if !found {
+					t.Errorf("%s wide=%v: expected note containing %q, got %+v", tc.name, wide, want, s.Strings)
+				}
+			}
+			if b, _ := json.Marshal(s); bytes.Contains(b, []byte(strings.Repeat("x", 30))) || bytes.Contains(b, []byte("QUJDQUJD")) {
+				t.Errorf("%s wide=%v: PEM key body leaked in JSON: %s", tc.name, wide, b)
+			}
+		}
+	}
+}
+
+// Regression test (Minor #23): occurrences inside a PEM private-key block must
+// not record into seen/runs or consume category caps and suppress later
+// occurrences outside the key block.
+func TestPrivateKeyOccurrencesDoNotSuppressOutsideNotes(t *testing.T) {
+	const shared = "/tmp/shared-path"
+	const outsideAfterCap = "/tmp/outside-after-key-quota"
+
+	// Case 1: identical /tmp/shared-path inside PEM block first, then outside.
+	pem := "-----BEGIN RSA PRIVATE KEY-----\n" +
+		"QUJD" + strings.Repeat("x", 60) + "\n" +
+		shared + "\n" +
+		"QUJD" + strings.Repeat("y", 60) + "\n" +
+		"-----END RSA PRIVATE KEY-----\n" +
+		shared + "\x00"
+
+	for _, wide := range []bool{false, true} {
+		raw := append([]byte{0, 0}, []byte(pem)...)
+		if wide {
+			raw = append([]byte{0, 0}, utf16le(pem)...)
+		}
+		file := elfSpec{data: raw}.build()
+		s, _ := read(t, file)
+		wantBytes := []byte(shared)
+		if wide {
+			wantBytes = utf16le(shared)
+		}
+		outsideOff := int64(bytes.LastIndex(file, wantBytes))
+		found := false
+		for _, n := range s.Strings {
+			if n.Category == "file_path" && n.Value == shared && n.Offset == outsideOff {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("shared wide=%v: outside %q (offset %d) was suppressed by key occurrence: %+v", wide, shared, outsideOff, s.Strings)
+		}
+	}
+
+	// Case 2: > maxNotes distinct /tmp/ lines inside a PEM block must not eat
+	// file_path quota or mark strings truncated for outside notes.
+	var quotaPEM strings.Builder
+	quotaPEM.WriteString("-----BEGIN RSA PRIVATE KEY-----\n")
+	quotaPEM.WriteString("QUJD" + strings.Repeat("x", 60) + "\n")
+	for i := range maxNotes + 5 {
+		fmt.Fprintf(&quotaPEM, "/tmp/in-key-%02d\n", i)
+	}
+	quotaPEM.WriteString("-----END RSA PRIVATE KEY-----\n")
+	quotaPEM.WriteString(outsideAfterCap + "\x00")
+
+	for _, wide := range []bool{false, true} {
+		raw := append([]byte{0, 0}, []byte(quotaPEM.String())...)
+		if wide {
+			raw = append([]byte{0, 0}, utf16le(quotaPEM.String())...)
+		}
+		s := withText(t, raw)
+		if slices.Contains(s.Truncated, "strings") {
+			t.Errorf("quota wide=%v: PEM key lines falsely triggered strings truncation: %q", wide, s.Truncated)
+		}
+		found := false
+		for _, n := range s.Strings {
+			if n.Category == "file_path" && n.Value == outsideAfterCap {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("quota wide=%v: outside note %q was suppressed by key-block lines: %+v", wide, outsideAfterCap, s.Strings)
+		}
+	}
+}

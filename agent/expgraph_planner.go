@@ -715,15 +715,12 @@ func (in *gapInput) assignCarriedHosts(carried map[string][]*db.Node, yieldsOf m
 	type termHost struct{ term, host string }
 	base := in.held
 	best := make(map[termHost]int, len(base))
-	betterHeld := func(term string, cand, cur int64) bool {
-		if isGadget(term) {
-			return cand < cur
-		}
-		return cand > cur
-	}
 	for i, h := range base {
+		if isGadget(h.term) {
+			continue
+		}
 		k := termHost{h.term, h.host}
-		if cur, ok := best[k]; !ok || betterHeld(h.term, h.id, base[cur].id) {
+		if cur, ok := best[k]; !ok || h.id > base[cur].id {
 			best[k] = i
 		}
 	}
@@ -734,7 +731,7 @@ func (in *gapInput) assignCarriedHosts(carried map[string][]*db.Node, yieldsOf m
 			continue
 		}
 		term, host, ok := strings.Cut(rest, "@")
-		if !ok || host == "" {
+		if !ok || host == "" || isGadget(term) {
 			continue
 		}
 		for _, n := range intents {
@@ -743,14 +740,14 @@ func (in *gapInput) assignCarriedHosts(carried map[string][]*db.Node, yieldsOf m
 				continue
 			}
 			for _, h := range base {
-				if h.term != term || !slices.Contains(yields, h.id) {
+				if isGadget(h.term) || h.term != term || !slices.Contains(yields, h.id) {
 					continue
 				}
 				k := termHost{term, host}
-				if idx, ok := best[k]; ok && !betterHeld(term, h.id, base[idx].id) {
+				if idx, ok := best[k]; ok && h.id <= base[idx].id {
 					continue
 				}
-				if prev, ok := added[k]; !ok || betterHeld(term, h.id, prev.id) {
+				if prev, ok := added[k]; !ok || h.id > prev.id {
 					added[k] = heldTerm{id: h.id, host: host, term: term}
 				}
 			}
@@ -764,7 +761,7 @@ func (in *gapInput) assignCarriedHosts(carried map[string][]*db.Node, yieldsOf m
 	})
 	for _, k := range keys {
 		h := added[k]
-		if idx, ok := best[k]; ok && !isGadget(k.term) {
+		if idx, ok := best[k]; ok {
 			in.held[idx] = h
 			continue
 		}

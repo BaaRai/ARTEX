@@ -173,7 +173,7 @@ type Endpoint struct {
 type Secret struct {
 	Kind    string `json:"kind"`
 	Preview string `json:"preview"`
-	SHA256  string `json:"sha256"`
+	SHA256  string `json:"sha256,omitempty"`
 	Offset  int64  `json:"offset"`
 }
 

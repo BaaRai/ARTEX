@@ -1647,3 +1647,56 @@ func TestGapChainManyIntentsYieldingSameCapability(t *testing.T) {
 		t.Fatalf("deduplicated (know_signing_key, %s) = %+v, want single entry with newest id %d", gapHost, matched, newerCap.ID)
 	}
 }
+
+// Regression test (Minor #18): assignCarriedHosts must never carry a
+// functional_gadget observed on host B onto host A, while powers (such as
+// know_signing_key) continue to be carried.
+func TestGapChainDoesNotCarryFunctionalGadgetAcrossHosts(t *testing.T) {
+	const hostA = "host-a.example.test"
+	const hostB = "host-b.example.test"
+	const needsUploadA = "gap_needs_file_upload@" + hostA
+	const tryUploadA = "gap_try_file_upload_with_read_file@" + hostA
+
+	readFileA := grantOf(t, 7, "held", "read_file", hostA)
+	uploadOnB := gadgetFact(t, 21, "file_upload", hostB, nil)
+	noUploadOnA := gadgetFact(t, 22, "file_upload", hostA, map[string]any{"outcome": "negative"})
+	intent := historyIntent(t, 20, "done", "check upload ["+needsUploadA+"]")
+
+	// Exact 4-step scenario: host A holds read_file, intent carries
+	// gap_needs_file_upload@A and yields file_upload on host B plus negative
+	// file_upload on host A -> no false chain on host A.
+	gaps := gapChains(
+		[]*db.Node{readFileA, uploadOnB, noUploadOnA},
+		nil, nil, nil,
+		chainHistory{intents: []*db.Node{intent}, yieldsOf: map[int64][]int64{20: {21, 22}}},
+	)
+	for _, g := range gaps {
+		if g.Host == hostA && (g.ID == tryUploadA || g.ID == needsUploadA) {
+			t.Errorf("unexpected host-A upload chain carried from host B: %+v", g)
+		}
+	}
+
+	// Even without a negative gadget fact on host A, a gadget observed on host B
+	// must never be carried onto host A as a held gadget.
+	gapsNoNeg := gapChains(
+		[]*db.Node{readFileA, uploadOnB},
+		nil, nil, nil,
+		chainHistory{intents: []*db.Node{intent}, yieldsOf: map[int64][]int64{20: {21}}},
+	)
+	if gapOf(gapsNoNeg, tryUploadA) != nil {
+		t.Errorf("functional_gadget on %s was carried onto %s: %v", hostB, hostA, gapIDs(gapsNoNeg))
+	}
+
+	// Powers (like know_signing_key) continue to be carried across hosts.
+	ssoA := gadgetFact(t, 30, "sso_callback", hostA, nil)
+	keyOnB := bridgeCapability(t, 31, "held", "attacker", "know_signing_key", "key in https://"+hostB+"/config.yml")
+	keyIntent := historyIntent(t, 32, "done", "find key [gap_needs_know_signing_key@"+hostA+"]")
+	keyGaps := gapChains(
+		[]*db.Node{ssoA, keyOnB},
+		nil, nil, nil,
+		chainHistory{intents: []*db.Node{keyIntent}, yieldsOf: map[int64][]int64{32: {31}}},
+	)
+	if gapOf(keyGaps, "gap_try_sso_callback_with_know_signing_key@"+hostA) == nil {
+		t.Errorf("power know_signing_key stopped being carried: %v", gapIDs(keyGaps))
+	}
+}
