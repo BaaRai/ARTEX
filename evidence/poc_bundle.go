@@ -10,10 +10,14 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
+	"mime"
+	"mime/multipart"
 	"net"
+	"net/textproto"
 	"net/url"
 	"regexp"
 	"slices"
@@ -34,10 +38,12 @@ const (
 	PoCBundleSchema = "artex.poc_bundle.v1"
 
 	// PoCCompletenessExecutable means the bundle has at least one replayable
-	// HTTP step, concrete baseline assertions, and no missing external secrets.
+	// proof-bearing HTTP step, strong differentiating assertions, and no missing
+	// external secrets or non-replayable steps.
 	PoCCompletenessExecutable = "executable"
 	// PoCCompletenessPartial means the bundle has bound HTTP steps, but requires
-	// operator-supplied credentials, has weak assertions, or truncated bodies.
+	// operator-supplied credentials, has weak assertions, lacks proof steps, or
+	// contains non-replayable/truncated/withheld steps.
 	PoCCompletenessPartial = "partial"
 	// PoCCompletenessNarrativeOnly means the finding has no replayable bound HTTP
 	// traffic snapshots.
@@ -83,6 +89,7 @@ type PoCParam struct {
 	HeaderName  string `json:"header_name,omitempty"`
 	FieldName   string `json:"field_name,omitempty"`
 	Scheme      string `json:"scheme,omitempty"`
+	Encoding    string `json:"encoding,omitempty"` // literal | url_path | url_query | form | json_string | json_number | json_bool | xml_text
 	Required    bool   `json:"required"`
 	Description string `json:"description"`
 	StepIndices []int  `json:"step_indices,omitempty"`
@@ -111,24 +118,28 @@ type PoCAssertion struct {
 
 // PoCStep is one ordered, replayable HTTP step derived from a bound snapshot.
 type PoCStep struct {
-	Index           int          `json:"index"`
-	BindingID       int64        `json:"binding_id"`
-	SourceTrafficID string       `json:"source_traffic_id,omitempty"`
-	Role            string       `json:"role"`
-	Note            string       `json:"note,omitempty"`
-	Method          string       `json:"method"`
-	Scheme          string       `json:"scheme"`
-	Host            string       `json:"host"`
-	Port            int          `json:"port,omitempty"`
-	Path            string       `json:"path"`
-	RawTarget       string       `json:"raw_target"`
-	Headers         []PoCHeader  `json:"headers,omitempty"`
-	BodyText        string       `json:"body_text,omitempty"`
-	BodyBase64      string       `json:"body_base64,omitempty"`
-	BodyTruncated   bool         `json:"body_truncated,omitempty"`
-	ContentType     string       `json:"content_type,omitempty"`
-	Mutating        bool         `json:"mutating"`
-	Expected        PoCAssertion `json:"expected"`
+	Index                int          `json:"index"`
+	BindingID            int64        `json:"binding_id"`
+	SourceTrafficID      string       `json:"source_traffic_id,omitempty"`
+	Role                 string       `json:"role"`
+	Note                 string       `json:"note,omitempty"`
+	Method               string       `json:"method"`
+	Scheme               string       `json:"scheme"`
+	Host                 string       `json:"host"`
+	Port                 int          `json:"port,omitempty"`
+	Path                 string       `json:"path"`
+	RawTarget            string       `json:"raw_target"`
+	Headers              []PoCHeader  `json:"headers,omitempty"`
+	BodyText             string       `json:"body_text,omitempty"`
+	BodyBase64           string       `json:"body_base64,omitempty"`
+	BodyEncoding         string       `json:"body_encoding,omitempty"` // json | form | xml | multipart | text
+	BodyTruncated        bool         `json:"body_truncated,omitempty"`
+	NonReplayable        bool         `json:"non_replayable,omitempty"`
+	NonReplayableReasons []string     `json:"non_replayable_reasons,omitempty"`
+	WeakAssertion        bool         `json:"weak_assertion,omitempty"`
+	ContentType          string       `json:"content_type,omitempty"`
+	Mutating             bool         `json:"mutating"`
+	Expected             PoCAssertion `json:"expected"`
 }
 
 // ObservedHTTPResponse is the normalized outcome of replaying one PoCStep.
@@ -149,6 +160,7 @@ type StepEvalResult struct {
 	Method                  string   `json:"method"`
 	Path                    string   `json:"path"`
 	Passed                  bool     `json:"passed"`
+	WeakAssertion           bool     `json:"weak_assertion,omitempty"`
 	LatencyMS               int64    `json:"latency_ms"`
 	ExpectedStatus          int      `json:"expected_status,omitempty"`
 	ObservedStatus          int      `json:"observed_status,omitempty"`
@@ -298,10 +310,13 @@ func BuildPoCBundle(f *db.DBFinding, store *Store, now time.Time) (*PoCBundle, e
 		binding     db.FindingTrafficBinding
 		parsedURL   *url.URL
 		method      string
+		badMethod   bool
 		reqHeaders  []rawHeader
 		respHeaders []rawHeader
 		reqBody     []byte
 		reqTrunc    bool
+		reqDecoded  bool
+		reqDecFail  bool
 		respBody    []byte
 		respBinary  bool
 		respText    string
@@ -311,6 +326,7 @@ func BuildPoCBundle(f *db.DBFinding, store *Store, now time.Time) (*PoCBundle, e
 
 	var prepared []rawBindingData
 	var baselineTexts []string
+	var baselineObs []ObservedHTTPResponse
 
 	for _, binding := range ordered {
 		snap := binding.Snapshot
@@ -332,26 +348,36 @@ func BuildPoCBundle(f *db.DBFinding, store *Store, now time.Time) (*PoCBundle, e
 		reqLine, reqHeaders := parseRawHead(snap.ReqHead)
 		_, respHeaders := parseRawHead(snap.RespHead)
 
-		method := strings.ToUpper(strings.TrimSpace(snap.Method))
-		if method == "" {
+		rawMethod := strings.TrimSpace(snap.Method)
+		if rawMethod == "" {
 			if parts := strings.Fields(reqLine); len(parts) > 0 {
-				method = strings.ToUpper(parts[0])
+				rawMethod = parts[0]
 			}
 		}
-		if method == "" {
-			method = "GET"
+		if rawMethod == "" {
+			rawMethod = "GET"
+		}
+		badMethod := !isValidHTTPMethodToken(rawMethod)
+		method := sanitizeHTTPMethodToken(rawMethod)
+
+		reqCE := firstHeaderValue(reqHeaders, "content-encoding")
+		reqBody, reqTrunc, reqErr := readSnapshotBodyBounded(store, snap, "request", reqCE, PoCMaxBodyBytes)
+		reqDecoded := false
+		reqDecFail := false
+		if reqErr != nil {
+			if isBlobStorageError(reqErr) {
+				return nil, fmt.Errorf("read request body for binding %d: %w", binding.ID, reqErr)
+			}
+			// Unsupported or corrupt request Content-Encoding: do not export raw bytes unsanitized.
+			reqDecFail = true
+			reqBody = nil
+		} else if strings.TrimSpace(reqCE) != "" && !isIdentityEncoding(reqCE) {
+			reqDecoded = true
 		}
 
-		reqBody, reqTrunc, err := readSnapshotBodyBounded(store, snap, "request", "", PoCMaxBodyBytes)
-		if err != nil {
-			return nil, fmt.Errorf("read request body for binding %d: %w", binding.ID, err)
-		}
 		respCE := firstHeaderValue(respHeaders, "content-encoding")
-		respBody, _, respErr := readSnapshotBodyBounded(store, snap, "response", respCE, PoCMaxBodyBytes)
+		respBody, respTrunc, respErr := readSnapshotBodyBounded(store, snap, "response", respCE, PoCMaxBodyBytes)
 		if respErr != nil {
-			// If storage itself failed (e.g. corrupt blob), fail closed.
-			// If only response Content-Encoding failed to decode, continue with
-			// header/status assertions and surface a warning.
 			if isBlobStorageError(respErr) {
 				return nil, fmt.Errorf("read response body for binding %d: %w", binding.ID, respErr)
 			}
@@ -359,6 +385,11 @@ func BuildPoCBundle(f *db.DBFinding, store *Store, now time.Time) (*PoCBundle, e
 			respBody = nil
 		}
 
+		// Trim an incomplete trailing multibyte UTF-8 rune split by the 256 KiB cap
+		// before binary/UTF-8 classification so truncated UTF-8 text keeps markers.
+		if respTrunc && len(respBody) > 0 {
+			respBody = trimTruncatedUTF8(respBody)
+		}
 		respBinary := len(respBody) > 0 && (bytes.IndexByte(respBody, 0) >= 0 || !utf8.Valid(respBody))
 		respText := ""
 		if !respBinary && len(respBody) > 0 {
@@ -370,18 +401,29 @@ func BuildPoCBundle(f *db.DBFinding, store *Store, now time.Time) (*PoCBundle, e
 			respCT = normalizeContentType(snap.ContentType)
 		}
 
-		if strings.EqualFold(binding.Role, "baseline") && respText != "" {
-			baselineTexts = append(baselineTexts, respText)
+		if strings.EqualFold(binding.Role, "baseline") {
+			if respText != "" {
+				baselineTexts = append(baselineTexts, respText)
+			}
+			baselineObs = append(baselineObs, ObservedHTTPResponse{
+				StatusCode:  respStatus,
+				ContentType: respCT,
+				Location:    strings.TrimSpace(firstHeaderValue(respHeaders, "location")),
+				Body:        respBody,
+			})
 		}
 
 		prepared = append(prepared, rawBindingData{
 			binding:     binding,
 			parsedURL:   u,
 			method:      method,
+			badMethod:   badMethod,
 			reqHeaders:  reqHeaders,
 			respHeaders: respHeaders,
 			reqBody:     reqBody,
 			reqTrunc:    reqTrunc,
+			reqDecoded:  reqDecoded,
+			reqDecFail:  reqDecFail,
 			respBody:    respBody,
 			respBinary:  respBinary,
 			respText:    respText,
@@ -399,10 +441,10 @@ func BuildPoCBundle(f *db.DBFinding, store *Store, now time.Time) (*PoCBundle, e
 
 	findingQuotes := extractFindingCandidateQuotes(f)
 
-	anyMutating := false
-	anyBodyTruncated := false
+	anyNonReplayable := false
 	anyStrongProof := false
-	hasProofRole := false
+	hasExplicitProofRole := false
+	proofBearingCount := 0
 	primaryOrigin := ""
 
 	for idx, item := range prepared {
@@ -411,8 +453,30 @@ func BuildPoCBundle(f *db.DBFinding, store *Store, now time.Time) (*PoCBundle, e
 		host := u.Hostname()
 		port := parsePortOrDefault(scheme, u.Port())
 
+		var nonReplayReasons []string
+		addNonReplay := func(reason string) {
+			if reason == "" {
+				return
+			}
+			if !slices.Contains(nonReplayReasons, reason) {
+				nonReplayReasons = append(nonReplayReasons, reason)
+			}
+			warnings.add(reason)
+		}
+
+		if item.badMethod {
+			addNonReplay("invalid_http_method")
+		}
 		if u.User != nil {
 			warnings.add("url_userinfo_stripped")
+		}
+
+		// Detect explicit Host-header overrides that differ from the URL authority
+		// so host-header injection steps are never silently replayed to the wrong Host.
+		if capturedHost := firstHeaderValue(item.reqHeaders, "host"); capturedHost != "" {
+			if !hostHeaderMatchesAuthority(capturedHost, scheme, host, port) {
+				addNonReplay("host_header_override")
+			}
 		}
 
 		// Sanitize path segments and raw query preserving non-secret payload encoding.
@@ -424,112 +488,158 @@ func BuildPoCBundle(f *db.DBFinding, store *Store, now time.Time) (*PoCBundle, e
 		origin := formatOrigin(scheme, host, port)
 		rawTarget := origin + sanitizedPath
 
-		// Sanitize headers, skipping hop-by-hop headers and parameterizing credentials.
-		headers, reqCT, headerParamHit := sanitizeRequestHeaders(item.reqHeaders, idx, params)
+		// Sanitize headers, skipping hop-by-hop headers (and Content-Encoding if decoded)
+		// and parameterizing credentials.
+		headers, rawReqCT, reqCT, headerParamHit := sanitizeRequestHeaders(item.reqHeaders, item.reqDecoded, idx, params)
 		if headerParamHit {
 			warnings.add("credentials_parameterized")
 		}
 
-		// Sanitize request body.
-		var bodyText, bodyB64 string
-		if item.reqTrunc {
-			anyBodyTruncated = true
-			warnings.add("request_body_truncated")
+		// Sanitize request body with UTF-8 boundary trimming, multipart/XML/JSON/form
+		// awareness, and fail-closed withholding for unsafe binary/unparseable bodies.
+		var bodyText, bodyB64, bodyEncoding string
+		if item.reqDecFail {
+			addNonReplay("request_decode_failed")
 		}
-		if len(item.reqBody) > 0 {
-			if bytes.IndexByte(item.reqBody, 0) >= 0 || !utf8.Valid(item.reqBody) {
-				bodyB64 = base64.StdEncoding.EncodeToString(item.reqBody)
-				warnings.add("binary_body_base64")
+		if item.reqTrunc {
+			addNonReplay("request_body_truncated")
+		}
+		if len(item.reqBody) > 0 && !item.reqDecFail {
+			reqBytes := item.reqBody
+			if item.reqTrunc {
+				reqBytes = trimTruncatedUTF8(reqBytes)
+			}
+			bodyRes := sanitizeRequestBodyBytes(reqBytes, rawReqCT, reqCT, idx, params)
+			if bodyRes.paramHit {
+				warnings.add("credentials_parameterized")
+			}
+			if bodyRes.withheldReason != "" {
+				addNonReplay(bodyRes.withheldReason)
 			} else {
-				var bodyParamHit bool
-				bodyText, bodyParamHit = sanitizeRequestBody(string(item.reqBody), reqCT, idx, params)
-				if bodyParamHit {
-					warnings.add("credentials_parameterized")
+				bodyText = bodyRes.text
+				bodyB64 = bodyRes.base64
+				bodyEncoding = bodyRes.encoding
+				if bodyB64 != "" {
+					warnings.add("binary_body_base64")
 				}
 			}
 		}
 
 		mutating := !isSafeHTTPMethod(item.method)
 		if mutating {
-			anyMutating = true
 			warnings.add("non_idempotent_method")
 		}
 
-		// Build deterministic assertions from recorded response.
-		isBaseline := strings.EqualFold(item.binding.Role, "baseline")
+		role := strings.ToLower(strings.TrimSpace(item.binding.Role))
+		if role == "" {
+			role = "supporting"
+		}
+		isBaseline := role == "baseline"
 		var contrastBodies []string
 		if !isBaseline {
 			contrastBodies = baselineTexts
 		}
 		expected := buildAssertion(item.respStatus, item.respCT, item.respHeaders, item.respBody, item.respText, item.respBinary, u, findingQuotes, contrastBodies)
 
-		role := strings.ToLower(strings.TrimSpace(item.binding.Role))
-		if role == "" {
-			role = "supporting"
+		step := PoCStep{
+			Index:                idx,
+			BindingID:            item.binding.ID,
+			SourceTrafficID:      item.binding.Snapshot.SourceTrafficID,
+			Role:                 role,
+			Note:                 truncateRunes(redactText(strings.TrimSpace(item.binding.Note)), 200),
+			Method:               item.method,
+			Scheme:               scheme,
+			Host:                 host,
+			Port:                 port,
+			Path:                 sanitizedPath,
+			RawTarget:            rawTarget,
+			Headers:              headers,
+			BodyText:             bodyText,
+			BodyBase64:           bodyB64,
+			BodyEncoding:         bodyEncoding,
+			BodyTruncated:        item.reqTrunc,
+			NonReplayable:        len(nonReplayReasons) > 0,
+			NonReplayableReasons: nonReplayReasons,
+			ContentType:          reqCT,
+			Mutating:             mutating,
+			Expected:             expected,
 		}
-		if role == "proof" || role == "verification" {
-			hasProofRole = true
-			if primaryOrigin == "" {
-				primaryOrigin = origin
-			}
-			if isStrongAssertion(expected) {
-				anyStrongProof = true
+
+		if step.NonReplayable {
+			anyNonReplayable = true
+		}
+
+		// Evaluate non-baseline proof assertions against every recorded baseline
+		// response. If a baseline satisfies the proof assertion, mark it weak so
+		// normal behavior can never produce a false "reproduced" verdict.
+		if !isBaseline && len(baselineObs) > 0 {
+			for _, bo := range baselineObs {
+				if EvaluatePoCStep(step, bo).Passed {
+					step.WeakAssertion = true
+					warnings.add("weak_assertions")
+					break
+				}
 			}
 		}
 
-		step := PoCStep{
-			Index:           idx,
-			BindingID:       item.binding.ID,
-			SourceTrafficID: item.binding.Snapshot.SourceTrafficID,
-			Role:            role,
-			Note:            redactText(truncateRunes(strings.TrimSpace(item.binding.Note), 200)),
-			Method:          item.method,
-			Scheme:          scheme,
-			Host:            host,
-			Port:            port,
-			Path:            sanitizedPath,
-			RawTarget:       rawTarget,
-			Headers:         headers,
-			BodyText:        bodyText,
-			BodyBase64:      bodyB64,
-			BodyTruncated:   item.reqTrunc,
-			ContentType:     reqCT,
-			Mutating:        mutating,
-			Expected:        expected,
+		if role == "proof" || role == "verification" {
+			hasExplicitProofRole = true
+			proofBearingCount++
+			if primaryOrigin == "" {
+				primaryOrigin = origin
+			}
+			if isStrongAssertion(step.Expected) && !step.WeakAssertion {
+				anyStrongProof = true
+			}
+		} else if !isBaseline {
+			proofBearingCount++
 		}
+
 		b.Steps = append(b.Steps, step)
 	}
 
 	if primaryOrigin == "" && len(b.Steps) > 0 {
-		primaryOrigin = formatOrigin(b.Steps[0].Scheme, b.Steps[0].Host, b.Steps[0].Port)
+		for _, s := range b.Steps {
+			if s.Role != "baseline" {
+				primaryOrigin = formatOrigin(s.Scheme, s.Host, s.Port)
+				break
+			}
+		}
+		if primaryOrigin == "" {
+			primaryOrigin = formatOrigin(b.Steps[0].Scheme, b.Steps[0].Host, b.Steps[0].Port)
+		}
 	}
 	b.TargetOrigin = primaryOrigin
 	b.Parameters = params.list()
 
-	// If no explicit proof/verification step existed, evaluate assertion strength
-	// over all steps so supporting-only bundles can still classify cleanly.
-	if !hasProofRole {
+	// Fallback to supporting steps ONLY when no explicit proof/verification step
+	// exists. Baseline steps never prove a vulnerability.
+	if !hasExplicitProofRole {
 		for _, s := range b.Steps {
-			if isStrongAssertion(s.Expected) {
+			if s.Role != "baseline" && isStrongAssertion(s.Expected) && !s.WeakAssertion {
 				anyStrongProof = true
 				break
 			}
 		}
 	}
+	if proofBearingCount == 0 {
+		warnings.add("no_proof_steps")
+	}
 
 	switch {
+	case proofBearingCount == 0:
+		b.Completeness = PoCCompletenessPartial
+	case anyNonReplayable:
+		b.Completeness = PoCCompletenessPartial
 	case len(b.Parameters) > 0:
 		b.Completeness = PoCCompletenessPartial
 	case !anyStrongProof:
 		warnings.add("weak_assertions")
 		b.Completeness = PoCCompletenessPartial
-	case anyBodyTruncated:
-		b.Completeness = PoCCompletenessPartial
 	default:
 		b.Completeness = PoCCompletenessExecutable
 	}
 
-	_ = anyMutating
 	b.Warnings = warnings.list()
 	return b, nil
 }
@@ -542,6 +652,7 @@ func EvaluatePoCStep(step PoCStep, obs ObservedHTTPResponse) StepEvalResult {
 		Role:                   step.Role,
 		Method:                 step.Method,
 		Path:                   step.Path,
+		WeakAssertion:          step.WeakAssertion,
 		LatencyMS:              obs.LatencyMS,
 		ExpectedStatus:         step.Expected.StatusCode,
 		ObservedStatus:         obs.StatusCode,
@@ -553,7 +664,7 @@ func EvaluatePoCStep(step PoCStep, obs ObservedHTTPResponse) StepEvalResult {
 	}
 
 	if strings.TrimSpace(obs.Error) != "" {
-		res.Error = redactText(truncateRunes(obs.Error, 300))
+		res.Error = truncateRunes(redactText(obs.Error), 300)
 		res.Passed = false
 		res.FailureReasons = []string{"transport_error"}
 		return res
@@ -629,45 +740,62 @@ func EvaluatePoCVerdict(bundle *PoCBundle, results []StepEvalResult) (verdict st
 		}
 	}
 
-	hasProof := false
+	hasExplicitProof := false
 	for _, r := range results {
 		if r.Role == "proof" || r.Role == "verification" {
-			hasProof = true
+			hasExplicitProof = true
 			break
 		}
 	}
 
-	proofTotal, proofPassed := 0, 0
+	proofTotal, proofPassed, strongProofPassed := 0, 0, 0
 	baselineTotal, baselineFailed := 0, 0
 	unexpectedGatewayError := false
 
 	for _, r := range results {
-		isProof := (!hasProof) || r.Role == "proof" || r.Role == "verification"
-		if isProof {
-			proofTotal++
-			if r.Passed {
-				proofPassed++
-			} else if isUnexpectedAvailabilityStatus(r.ExpectedStatus, r.ObservedStatus) {
-				unexpectedGatewayError = true
-			}
-		} else if r.Role == "baseline" {
+		if r.Role == "baseline" {
 			baselineTotal++
 			if !r.Passed {
 				baselineFailed++
 			}
+			continue
+		}
+		isProof := r.Role == "proof" || r.Role == "verification" || !hasExplicitProof
+		if !isProof {
+			continue
+		}
+		proofTotal++
+		if r.Passed {
+			proofPassed++
+			if !r.WeakAssertion {
+				strongProofPassed++
+			}
+		} else if isUnexpectedAvailabilityStatus(r.ExpectedStatus, r.ObservedStatus) {
+			unexpectedGatewayError = true
 		}
 	}
 
-	if proofTotal > 0 && proofPassed == proofTotal {
-		return PoCVerdictReproduced, fmt.Sprintf("all %d proof step(s) matched recorded vulnerability assertions", proofTotal)
+	// Never treat baseline-only bundles as proof of reproduction or fix.
+	if proofTotal == 0 {
+		return PoCVerdictInconclusive, "no proof-bearing steps were executed"
+	}
+	// Baseline control failures invalidate both reproduced and fixed conclusions.
+	if baselineTotal > 0 && baselineFailed > 0 {
+		return PoCVerdictInconclusive, fmt.Sprintf("%d of %d baseline control step(s) failed; environment or authentication state may have changed", baselineFailed, baselineTotal)
 	}
 	if unexpectedGatewayError {
 		return PoCVerdictInconclusive, "target returned an unexpected availability or rate-limit status (429/502/503/504)"
 	}
-	if baselineTotal > 0 && baselineFailed > 0 {
-		return PoCVerdictInconclusive, fmt.Sprintf("%d of %d baseline control step(s) also failed; environment or authentication state may have changed", baselineFailed, baselineTotal)
+	if proofPassed == proofTotal {
+		if strongProofPassed == 0 {
+			return PoCVerdictInconclusive, "proof assertions do not differentiate from recorded baseline responses"
+		}
+		return PoCVerdictReproduced, fmt.Sprintf("all %d proof step(s) matched recorded vulnerability assertions", proofTotal)
 	}
-	return PoCVerdictNotReproduced, fmt.Sprintf("%d of %d proof step(s) no longer matched vulnerability assertions", proofTotal-proofPassed, proofTotal)
+	if proofPassed > 0 {
+		return PoCVerdictInconclusive, fmt.Sprintf("partial proof match: %d of %d proof step(s) still matched vulnerability assertions", proofPassed, proofTotal)
+	}
+	return PoCVerdictNotReproduced, fmt.Sprintf("all %d proof step(s) no longer matched vulnerability assertions", proofTotal)
 }
 
 func isUnexpectedAvailabilityStatus(expected, observed int) bool {
@@ -679,6 +807,162 @@ func isUnexpectedAvailabilityStatus(expected, observed int) bool {
 		return true
 	}
 	return false
+}
+
+// ---------- Context-aware credential substitution (shared by server replay) ----------
+
+var (
+	reJSONNumberLiteral = regexp.MustCompile(`^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$`)
+)
+
+// ValidatePoCParamValue verifies that supplied value val is valid for param p's
+// encoding context (e.g. strict JSON number or boolean when required).
+func ValidatePoCParamValue(p PoCParam, val string) error {
+	switch p.Encoding {
+	case "json_number":
+		if !reJSONNumberLiteral.MatchString(strings.TrimSpace(val)) {
+			return fmt.Errorf("parameter %s requires a valid JSON number", p.Name)
+		}
+	case "json_bool":
+		v := strings.TrimSpace(val)
+		if v != "true" && v != "false" {
+			return fmt.Errorf("parameter %s requires JSON boolean true or false", p.Name)
+		}
+	}
+	return nil
+}
+
+// SubstitutePoCHeaderValue replaces {{ARTEX_POC_*}} placeholders literally in a header value.
+func SubstitutePoCHeaderValue(val string, values map[string]string) string {
+	return substituteWithEncoder(val, values, func(_ string, v string) string { return v })
+}
+
+// SubstitutePoCPath replaces {{ARTEX_POC_*}} placeholders in a request path and
+// query string using URL path escaping before '?' and URL query escaping after '?'.
+func SubstitutePoCPath(rawPath string, values map[string]string) string {
+	if rawPath == "" || len(values) == 0 {
+		return rawPath
+	}
+	pathPart, queryPart, hasQuery := strings.Cut(rawPath, "?")
+	outPath := substituteWithEncoder(pathPart, values, func(_ string, v string) string {
+		return url.PathEscape(v)
+	})
+	if !hasQuery {
+		return outPath
+	}
+	outQuery := substituteWithEncoder(queryPart, values, func(_ string, v string) string {
+		return url.QueryEscape(v)
+	})
+	return outPath + "?" + outQuery
+}
+
+// SubstitutePoCURL replaces {{ARTEX_POC_*}} placeholders in a full target URL
+// using context-aware URL path/query escaping.
+func SubstitutePoCURL(rawTarget string, values map[string]string) string {
+	if rawTarget == "" || len(values) == 0 {
+		return rawTarget
+	}
+	idx := strings.Index(rawTarget, "://")
+	if idx < 0 {
+		return SubstitutePoCPath(rawTarget, values)
+	}
+	afterScheme := rawTarget[idx+3:]
+	slash := strings.IndexByte(afterScheme, '/')
+	if slash < 0 {
+		return rawTarget
+	}
+	origin := rawTarget[:idx+3+slash]
+	rest := afterScheme[slash:]
+	return origin + SubstitutePoCPath(rest, values)
+}
+
+// SubstitutePoCBody replaces {{ARTEX_POC_*}} placeholders in step.BodyText using
+// context-appropriate encoding (form URL-encoding, JSON string escaping or raw
+// validated JSON number/boolean, XML text escaping, or literal).
+func SubstitutePoCBody(body, bodyEncoding string, params []PoCParam, values map[string]string) (string, error) {
+	if body == "" || len(values) == 0 {
+		return body, nil
+	}
+	paramEnc := make(map[string]string, len(params))
+	for _, p := range params {
+		paramEnc[p.Name] = p.Encoding
+	}
+	var firstErr error
+	out := substituteWithEncoder(body, values, func(name, v string) string {
+		switch bodyEncoding {
+		case "form":
+			return url.QueryEscape(v)
+		case "json":
+			switch paramEnc[name] {
+			case "json_number":
+				trimmed := strings.TrimSpace(v)
+				if !reJSONNumberLiteral.MatchString(trimmed) {
+					if firstErr == nil {
+						firstErr = fmt.Errorf("parameter %s requires a valid JSON number", name)
+					}
+					return ""
+				}
+				return trimmed
+			case "json_bool":
+				trimmed := strings.TrimSpace(v)
+				if trimmed != "true" && trimmed != "false" {
+					if firstErr == nil {
+						firstErr = fmt.Errorf("parameter %s requires JSON boolean true or false", name)
+					}
+					return ""
+				}
+				return trimmed
+			default:
+				return jsonEscapeInner(v)
+			}
+		case "xml":
+			return xmlEscapeText(v)
+		default:
+			return v
+		}
+	})
+	if firstErr != nil {
+		return "", firstErr
+	}
+	return out, nil
+}
+
+func substituteWithEncoder(s string, values map[string]string, encode func(name, val string) string) string {
+	if s == "" || len(values) == 0 {
+		return s
+	}
+	return rePlaceholderTok.ReplaceAllStringFunc(s, func(match string) string {
+		sub := rePlaceholderTok.FindStringSubmatch(match)
+		if len(sub) == 2 {
+			if val, ok := values[sub[1]]; ok {
+				return encode(sub[1], val)
+			}
+		}
+		return match
+	})
+}
+
+func jsonEscapeInner(s string) string {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(s)
+	raw := strings.TrimSuffix(buf.String(), "\n")
+	if len(raw) >= 2 && raw[0] == '"' && raw[len(raw)-1] == '"' {
+		return raw[1 : len(raw)-1]
+	}
+	return raw
+}
+
+func xmlEscapeText(s string) string {
+	r := strings.NewReplacer(
+		"&", "&amp;",
+		"<", "&lt;",
+		">", "&gt;",
+		`"`, "&quot;",
+		"'", "&#39;",
+	)
+	return r.Replace(s)
 }
 
 // ---------- Python 3 standalone repro script renderer ----------
@@ -728,6 +1012,7 @@ func RenderReproPython(b *PoCBundle) string {
 	out.WriteString("import json\n")
 	out.WriteString("import os\n")
 	out.WriteString("import re\n")
+	out.WriteString("import socket\n")
 	out.WriteString("import ssl\n")
 	out.WriteString("import sys\n")
 	out.WriteString("import time\n")
@@ -748,6 +1033,15 @@ func RenderReproPython(b *PoCBundle) string {
 }
 
 const reproPythonRuntime = `_PLACEHOLDER_RE = re.compile(r"\{\{(ARTEX_POC_[A-Z0-9_]+)\}\}")
+_JSON_NUM_RE = re.compile(r"^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$")
+
+
+class UnsupportedEncodingError(ValueError):
+    pass
+
+
+class RequestDeadlineExceeded(TimeoutError):
+    pass
 
 
 def normalize_content_type(val):
@@ -756,10 +1050,22 @@ def normalize_content_type(val):
     return val.split(";", 1)[0].strip().lower()
 
 
+def format_origin(scheme, host, port):
+    is_default = (scheme == "http" and port == 80) or (scheme == "https" and port == 443)
+    host_fmt = f"[{host}]" if ":" in host and not host.startswith("[") else host
+    if is_default:
+        return f"{scheme}://{host_fmt}"
+    return f"{scheme}://{host_fmt}:{port}"
+
+
 def decode_body(raw, content_encoding):
-    enc = (content_encoding or "").strip().lower()
-    if not enc or enc in ("identity", "none") or not raw:
+    parts = [p.strip().lower() for p in (content_encoding or "").split(",") if p.strip()]
+    codings = [p for p in parts if p not in ("identity", "none")]
+    if not codings or not raw:
         return raw[:MAX_BODY_BYTES]
+    if len(codings) > 1:
+        raise UnsupportedEncodingError("unsupported_response_encoding")
+    enc = codings[0]
     if enc == "gzip":
         try:
             decomp = zlib.decompressobj(16 + zlib.MAX_WBITS)
@@ -774,11 +1080,12 @@ def decode_body(raw, content_encoding):
         except zlib.error:
             decomp = zlib.decompressobj(-zlib.MAX_WBITS)
             return decomp.decompress(raw, MAX_BODY_BYTES)
-    return raw[:MAX_BODY_BYTES]
+    raise UnsupportedEncodingError("unsupported_response_encoding")
 
 
 def parse_cli_headers(raw_headers):
-    parsed = {}
+    pairs = []
+    by_lower = {}
     for item in raw_headers or []:
         if ":" not in item:
             raise ValueError("header must be formatted as Name:Value")
@@ -786,17 +1093,72 @@ def parse_cli_headers(raw_headers):
         name = name.strip()
         if not name or any(c in name for c in "\r\n \t") or any(c in val for c in "\r\n\x00"):
             raise ValueError("invalid header name or value")
-        parsed[name.lower()] = (name, val.strip())
-    return parsed
+        val = val.strip()
+        pairs.append((name, val))
+        by_lower.setdefault(name.lower(), []).append((name, val))
+    return pairs, by_lower
 
 
-def substitute_placeholders(text, values):
-    if not text:
+def xml_escape_text(val):
+    return (
+        val.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace('"', "&quot;")
+        .replace("'", "&#39;")
+    )
+
+
+def substitute_with_encoder(text, values, encoder):
+    if not text or not values:
         return text
-    return _PLACEHOLDER_RE.sub(lambda m: values[m.group(1)] if m.group(1) in values else m.group(0), text)
+    return _PLACEHOLDER_RE.sub(
+        lambda m: encoder(m.group(1), values[m.group(1)]) if m.group(1) in values else m.group(0),
+        text,
+    )
+
+
+def substitute_path(path_text, values):
+    if not path_text or not values:
+        return path_text
+    if "?" in path_text:
+        path_part, query_part = path_text.split("?", 1)
+        p_out = substitute_with_encoder(path_part, values, lambda _n, v: urllib.parse.quote(v, safe=""))
+        q_out = substitute_with_encoder(query_part, values, lambda _n, v: urllib.parse.quote_plus(v))
+        return p_out + "?" + q_out
+    return substitute_with_encoder(path_text, values, lambda _n, v: urllib.parse.quote(v, safe=""))
+
+
+def substitute_body(body_text, body_encoding, param_encodings, values):
+    if not body_text or not values:
+        return body_text
+    def encode(name, val):
+        if body_encoding == "form":
+            return urllib.parse.quote_plus(val)
+        if body_encoding == "json":
+            enc = param_encodings.get(name, "")
+            if enc == "json_number":
+                trimmed = val.strip()
+                if not _JSON_NUM_RE.match(trimmed):
+                    raise ValueError("invalid_json_number_param")
+                return trimmed
+            if enc == "json_bool":
+                trimmed = val.strip()
+                if trimmed not in ("true", "false"):
+                    raise ValueError("invalid_json_bool_param")
+                return trimmed
+            return json.dumps(val, ensure_ascii=False)[1:-1]
+        if body_encoding == "xml":
+            return xml_escape_text(val)
+        return val
+    return substitute_with_encoder(body_text, values, encode)
 
 
 def resolve_target(step, base_url):
+    orig_scheme = (step.get("scheme") or "http").lower()
+    orig_host = step.get("host") or ""
+    orig_port = int(step.get("port") or (443 if orig_scheme == "https" else 80))
+    orig_origin = format_origin(orig_scheme, orig_host, orig_port)
     if base_url:
         u = urllib.parse.urlsplit(base_url)
         if u.scheme not in ("http", "https") or not u.hostname:
@@ -805,14 +1167,49 @@ def resolve_target(step, base_url):
         host = u.hostname
         port = u.port or (443 if scheme == "https" else 80)
         prefix = u.path.rstrip("/")
-        return scheme, host, port, prefix
-    scheme = (step.get("scheme") or "http").lower()
-    host = step.get("host") or ""
-    port = int(step.get("port") or (443 if scheme == "https" else 80))
-    return scheme, host, port, ""
+        override_origin = format_origin(scheme, host, port)
+        return scheme, host, port, prefix, orig_origin, override_origin
+    return orig_scheme, orig_host, orig_port, "", orig_origin, ""
 
 
-def evaluate_step(step, status, content_type, location, body_bytes, latency_ms, err_msg):
+def remap_expected_location(exp_loc, orig_origin, override_origin):
+    if not exp_loc or not override_origin or not orig_origin:
+        return exp_loc
+    if exp_loc == orig_origin or exp_loc.startswith(orig_origin + "/"):
+        return override_origin + exp_loc[len(orig_origin):]
+    return exp_loc
+
+
+def read_response_bounded(conn, resp, deadline):
+    chunks = []
+    total = 0
+    cap = MAX_BODY_BYTES + 1
+    while total < cap:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RequestDeadlineExceeded("request_timeout")
+        if conn.sock is not None:
+            conn.sock.settimeout(remaining)
+        want = min(8192, cap - total)
+        part = resp.read(want)
+        if not part:
+            break
+        chunks.append(part)
+        total += len(part)
+    return b"".join(chunks)
+
+
+def safe_error_label(exc):
+    if isinstance(exc, (RequestDeadlineExceeded, TimeoutError, socket.timeout)):
+        return "request_timeout"
+    if isinstance(exc, UnsupportedEncodingError):
+        return "unsupported_response_encoding"
+    if isinstance(exc, ssl.SSLError):
+        return "tls_error"
+    return type(exc).__name__
+
+
+def evaluate_step(step, status, content_type, location, body_bytes, latency_ms, err_msg, orig_origin="", override_origin=""):
     exp = step.get("expected") or {}
     res = {
         "index": step.get("index", 0),
@@ -821,6 +1218,7 @@ def evaluate_step(step, status, content_type, location, body_bytes, latency_ms, 
         "method": step.get("method", "GET"),
         "path": step.get("path", "/"),
         "passed": False,
+        "weak_assertion": bool(step.get("weak_assertion", False)),
         "latency_ms": latency_ms,
         "expected_status": exp.get("status_code", 0),
         "observed_status": status,
@@ -846,7 +1244,7 @@ def evaluate_step(step, status, content_type, location, body_bytes, latency_ms, 
         passed = False
         res["failure_reasons"].append(f"content_type {obs_ct!r} != expected {exp_ct!r}")
 
-    exp_loc = exp.get("location_prefix") or ""
+    exp_loc = remap_expected_location(exp.get("location_prefix") or "", orig_origin, override_origin)
     if exp_loc:
         matched = bool(location) and location.strip().startswith(exp_loc)
         res["expected_location_prefix"] = exp_loc
@@ -895,33 +1293,45 @@ def evaluate_verdict(results):
         if r.get("error"):
             return "inconclusive", f"step {r['index']} ({r['method']} {r['path']}) encountered a transport error"
 
-    has_proof = any(r.get("role") in ("proof", "verification") for r in results)
+    has_explicit_proof = any(r.get("role") in ("proof", "verification") for r in results)
     proof_total = 0
     proof_passed = 0
+    strong_proof_passed = 0
     baseline_total = 0
     baseline_failed = 0
     unexpected_gateway = False
 
     for r in results:
-        is_proof = (not has_proof) or r.get("role") in ("proof", "verification")
-        if is_proof:
-            proof_total += 1
-            if r.get("passed"):
-                proof_passed += 1
-            elif r.get("observed_status") in (429, 502, 503, 504) and r.get("observed_status") != r.get("expected_status"):
-                unexpected_gateway = True
-        elif r.get("role") == "baseline":
+        role = r.get("role")
+        if role == "baseline":
             baseline_total += 1
             if not r.get("passed"):
                 baseline_failed += 1
+            continue
+        is_proof = role in ("proof", "verification") or (not has_explicit_proof)
+        if not is_proof:
+            continue
+        proof_total += 1
+        if r.get("passed"):
+            proof_passed += 1
+            if not r.get("weak_assertion"):
+                strong_proof_passed += 1
+        elif r.get("observed_status") in (429, 502, 503, 504) and r.get("observed_status") != r.get("expected_status"):
+            unexpected_gateway = True
 
-    if proof_total > 0 and proof_passed == proof_total:
-        return "reproduced", f"all {proof_total} proof step(s) matched recorded vulnerability assertions"
+    if proof_total == 0:
+        return "inconclusive", "no proof-bearing steps were executed"
+    if baseline_total > 0 and baseline_failed > 0:
+        return "inconclusive", f"{baseline_failed} of {baseline_total} baseline control step(s) failed"
     if unexpected_gateway:
         return "inconclusive", "target returned an unexpected availability or rate-limit status (429/502/503/504)"
-    if baseline_total > 0 and baseline_failed > 0:
-        return "inconclusive", f"{baseline_failed} of {baseline_total} baseline control step(s) also failed"
-    return "not_reproduced", f"{proof_total - proof_passed} of {proof_total} proof step(s) no longer matched vulnerability assertions"
+    if proof_passed == proof_total:
+        if strong_proof_passed == 0:
+            return "inconclusive", "proof assertions do not differentiate from recorded baseline responses"
+        return "reproduced", f"all {proof_total} proof step(s) matched recorded vulnerability assertions"
+    if proof_passed > 0:
+        return "inconclusive", f"partial proof match: {proof_passed} of {proof_total} proof step(s) still matched vulnerability assertions"
+    return "not_reproduced", f"all {proof_total} proof step(s) no longer matched vulnerability assertions"
 
 
 def emit_output(as_json, payload, text_lines):
@@ -952,8 +1362,26 @@ def main():
         emit_output(args.as_json, {"finding_id": BUNDLE.get("finding_id"), "verdict": "inconclusive", "summary": msg, "steps": []}, [f"INCONCLUSIVE: {msg}"])
         return 2
 
+    # Refuse truncated or non-replayable steps before sending any traffic.
+    non_replayable = []
+    for s in steps:
+        if s.get("body_truncated") or s.get("non_replayable"):
+            reasons = list(s.get("non_replayable_reasons") or [])
+            if s.get("body_truncated") and "request_body_truncated" not in reasons:
+                reasons.append("request_body_truncated")
+            non_replayable.append(f"step {s.get('index', 0)} ({', '.join(reasons) or 'non_replayable'})")
+    if non_replayable:
+        msg = "bundle contains non-replayable step(s): " + "; ".join(non_replayable)
+        emit_output(args.as_json, {"finding_id": BUNDLE.get("finding_id"), "verdict": "inconclusive", "summary": msg, "steps": []}, [f"INCONCLUSIVE: {msg}"])
+        return 2
+
+    if not any(s.get("role") != "baseline" for s in steps):
+        msg = "bundle has no proof-bearing HTTP steps (baseline only)"
+        emit_output(args.as_json, {"finding_id": BUNDLE.get("finding_id"), "verdict": "inconclusive", "summary": msg, "steps": []}, [f"INCONCLUSIVE: {msg}"])
+        return 2
+
     try:
-        cli_headers = parse_cli_headers(args.header)
+        cli_header_pairs, cli_headers_by_lower = parse_cli_headers(args.header)
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
@@ -967,29 +1395,46 @@ def main():
     # Validate required parameterized credentials before sending any traffic.
     params = BUNDLE.get("parameters") or []
     header_param_counts = {}
+    param_encodings = {}
     for p in params:
+        param_encodings[p["name"]] = p.get("encoding") or ""
         hn = (p.get("header_name") or "").lower()
         if hn:
             header_param_counts[hn] = header_param_counts.get(hn, 0) + 1
 
     param_values = {}
     missing = []
+    invalid_params = []
     for p in params:
         name = p["name"]
-        env_val = os.environ.get(name, "")
-        if env_val:
-            param_values[name] = env_val
+        val = os.environ.get(name, "")
+        if not val:
+            hn = (p.get("header_name") or "").lower()
+            if hn and header_param_counts.get(hn, 0) == 1 and hn in cli_headers_by_lower:
+                val = cli_headers_by_lower[hn][-1][1]
+        if not val:
+            if p.get("required", True):
+                missing.append(name)
             continue
-        hn = (p.get("header_name") or "").lower()
-        if hn and header_param_counts.get(hn, 0) == 1 and hn in cli_headers:
-            param_values[name] = cli_headers[hn][1]
+        enc = p.get("encoding") or ""
+        if enc == "json_number" and not _JSON_NUM_RE.match(val.strip()):
+            invalid_params.append(f"{name} (expected JSON number)")
             continue
-        if p.get("required", True):
-            missing.append(name)
+        if enc == "json_bool" and val.strip() not in ("true", "false"):
+            invalid_params.append(f"{name} (expected true/false)")
+            continue
+        if p.get("kind") in ("header", "cookie") and any(c in val for c in "\r\n\x00"):
+            invalid_params.append(f"{name} (invalid header control characters)")
+            continue
+        param_values[name] = val
 
     if missing:
         msg = "missing required credential environment variable(s): " + ", ".join(missing)
         emit_output(args.as_json, {"finding_id": BUNDLE.get("finding_id"), "verdict": "inconclusive", "summary": msg, "missing_parameters": missing, "steps": []}, [f"INCONCLUSIVE: {msg}"])
+        return 2
+    if invalid_params:
+        msg = "invalid credential parameter value(s): " + ", ".join(invalid_params)
+        emit_output(args.as_json, {"finding_id": BUNDLE.get("finding_id"), "verdict": "inconclusive", "summary": msg, "steps": []}, [f"INCONCLUSIVE: {msg}"])
         return 2
 
     ssl_ctx = ssl.create_default_context()
@@ -1001,61 +1446,77 @@ def main():
     results = []
     for step in steps:
         t0 = time.monotonic()
+        deadline = t0 + args.timeout
+        orig_origin = ""
+        override_origin = ""
         try:
-            scheme, host, port, prefix = resolve_target(step, args.base_url)
-            req_path = substitute_placeholders(step.get("path") or "/", param_values)
+            scheme, host, port, prefix, orig_origin, override_origin = resolve_target(step, args.base_url)
+            req_path = substitute_path(step.get("path") or "/", param_values)
             if prefix:
                 if not req_path.startswith("/"):
                     req_path = "/" + req_path
                 req_path = prefix + req_path
 
-            headers = {}
-            header_order = []
+            # Preserve repeated headers; CLI --header overrides all values of matching name.
+            send_pairs = []
+            used_cli_keys = set()
             for h in step.get("headers") or []:
                 hname = h["name"]
-                hval = substitute_placeholders(h["value"], param_values)
-                headers[hname.lower()] = (hname, hval)
-                header_order.append(hname.lower())
-            for k, pair in cli_headers.items():
-                if k not in headers:
-                    header_order.append(k)
-                headers[k] = pair
-
-            send_headers = {}
-            seen = set()
-            for k in header_order:
-                if k in seen:
+                lower = hname.lower()
+                if lower in cli_headers_by_lower:
+                    if lower not in used_cli_keys:
+                        used_cli_keys.add(lower)
+                        send_pairs.extend(cli_headers_by_lower[lower])
                     continue
-                seen.add(k)
-                hname, hval = headers[k]
-                send_headers[hname] = hval
+                hval = substitute_with_encoder(h["value"], param_values, lambda _n, v: v)
+                if any(c in hval for c in "\r\n\x00"):
+                    raise ValueError("invalid_header_value")
+                send_pairs.append((hname, hval))
+            for hname, hval in cli_header_pairs:
+                if hname.lower() not in used_cli_keys:
+                    send_pairs.append((hname, hval))
 
             if step.get("body_base64"):
                 body_bytes = base64.b64decode(step["body_base64"])
             elif step.get("body_text"):
-                body_bytes = substitute_placeholders(step["body_text"], param_values).encode("utf-8")
+                rendered_body = substitute_body(step["body_text"], step.get("body_encoding") or "", param_encodings, param_values)
+                body_bytes = rendered_body.encode("utf-8")
             else:
                 body_bytes = None
 
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                raise RequestDeadlineExceeded("request_timeout")
             if scheme == "https":
-                conn = http.client.HTTPSConnection(host, port, timeout=args.timeout, context=ssl_ctx)
+                conn = http.client.HTTPSConnection(host, port, timeout=rem, context=ssl_ctx)
             else:
-                conn = http.client.HTTPConnection(host, port, timeout=args.timeout)
+                conn = http.client.HTTPConnection(host, port, timeout=rem)
             try:
-                conn.request(step.get("method", "GET"), req_path, body=body_bytes, headers=send_headers)
+                conn.putrequest(step.get("method", "GET"), req_path)
+                has_cl = any(n.lower() == "content-length" for n, _ in send_pairs)
+                for hname, hval in send_pairs:
+                    conn.putheader(hname, hval)
+                if body_bytes is not None and not has_cl:
+                    conn.putheader("Content-Length", str(len(body_bytes)))
+                conn.endheaders(body_bytes)
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    raise RequestDeadlineExceeded("request_timeout")
+                if conn.sock is not None:
+                    conn.sock.settimeout(rem)
                 resp = conn.getresponse()
-                raw = resp.read(MAX_BODY_BYTES + 1)
+                raw = read_response_bounded(conn, resp, deadline)
                 ct = resp.getheader("Content-Type", "")
                 ce = resp.getheader("Content-Encoding", "")
                 loc = resp.getheader("Location", "")
                 decoded = decode_body(raw, ce)
                 latency_ms = int((time.monotonic() - t0) * 1000)
-                results.append(evaluate_step(step, resp.status, ct, loc, decoded, latency_ms, ""))
+                results.append(evaluate_step(step, resp.status, ct, loc, decoded, latency_ms, "", orig_origin, override_origin))
             finally:
                 conn.close()
         except Exception as exc:
             latency_ms = int((time.monotonic() - t0) * 1000)
-            results.append(evaluate_step(step, 0, "", "", b"", latency_ms, f"{type(exc).__name__}: {exc}"))
+            results.append(evaluate_step(step, 0, "", "", b"", latency_ms, safe_error_label(exc), orig_origin, override_origin))
 
     verdict, summary = evaluate_verdict(results)
     duration_ms = int((time.monotonic() - started) * 1000)
@@ -1094,8 +1555,10 @@ if __name__ == "__main__":
 // ---------- POSIX sh curl repro script renderer ----------
 
 // RenderReproShell generates a POSIX-compliant `#!/usr/bin/env sh` curl script
-// using strict single-quote shell escaping for all untrusted HTTP data and
-// `${VAR:?set VAR}` expansion only for ARTEX_POC_* credential placeholders.
+// using strict single-quote shell escaping for all untrusted HTTP data,
+// per-step origins (overridden only when $1 or ARTEX_BASE_URL is set), stdin
+// body piping (`--data-binary @-`) to prevent `@file` reads and ARG_MAX limits,
+// context-aware POSIX encoding helpers, and `${VAR:?set VAR}` credential guards.
 func RenderReproShell(b *PoCBundle) string {
 	var out strings.Builder
 	out.WriteString("#!/usr/bin/env sh\n")
@@ -1106,7 +1569,7 @@ func RenderReproShell(b *PoCBundle) string {
 		return out.String()
 	}
 
-	fmt.Fprintf(&out, "# ARTEX Proof-Carrying curl Reproduction Script\n")
+	out.WriteString("# ARTEX Proof-Carrying curl Reproduction Script\n")
 	fmt.Fprintf(&out, "# Finding #%d: %s\n", b.FindingID, sanitizeSingleLineComment(b.Title))
 	fmt.Fprintf(&out, "# Severity: %s | Completeness: %s\n", sanitizeSingleLineComment(b.Severity), sanitizeSingleLineComment(b.Completeness))
 
@@ -1116,32 +1579,69 @@ func RenderReproShell(b *PoCBundle) string {
 		return out.String()
 	}
 
+	// Refuse truncated or non-replayable steps before emitting any network calls.
+	var nonReplayMsgs []string
+	for _, s := range b.Steps {
+		if s.BodyTruncated || s.NonReplayable {
+			reasons := slices.Clone(s.NonReplayableReasons)
+			if s.BodyTruncated && !slices.Contains(reasons, "request_body_truncated") {
+				reasons = append(reasons, "request_body_truncated")
+			}
+			if len(reasons) == 0 {
+				reasons = []string{"non_replayable"}
+			}
+			nonReplayMsgs = append(nonReplayMsgs, fmt.Sprintf("step %d (%s)", s.Index, strings.Join(reasons, ", ")))
+		}
+	}
+	if len(nonReplayMsgs) > 0 {
+		fmt.Fprintf(&out, "printf 'Refusing replay: bundle contains non-replayable step(s): %%s\\n' %s >&2\n",
+			shellSingleQuote(strings.Join(nonReplayMsgs, "; ")))
+		out.WriteString("exit 2\n")
+		return out.String()
+	}
+
+	hasProofBearing := false
+	for _, s := range b.Steps {
+		if s.Role != "baseline" {
+			hasProofBearing = true
+			break
+		}
+	}
+	if !hasProofBearing {
+		out.WriteString("printf 'Refusing replay: bundle has no proof-bearing HTTP steps (baseline only)\\n' >&2\n")
+		out.WriteString("exit 2\n")
+		return out.String()
+	}
+
 	out.WriteString("\n")
-	fmt.Fprintf(&out, "BASE_URL=${ARTEX_BASE_URL:-%s}\n", shellSingleQuote(b.TargetOrigin))
+	out.WriteString("OVERRIDE_BASE_URL=${ARTEX_BASE_URL:-}\n")
 	out.WriteString("if [ \"${1:-}\" != \"\" ]; then\n")
-	out.WriteString("  BASE_URL=\"$1\"\n")
+	out.WriteString("  OVERRIDE_BASE_URL=\"$1\"\n")
 	out.WriteString("fi\n")
-	out.WriteString("BASE_URL=${BASE_URL%/}\n")
+	out.WriteString("OVERRIDE_BASE_URL=${OVERRIDE_BASE_URL%/}\n")
 	out.WriteString("TIMEOUT=${ARTEX_TIMEOUT:-15}\n\n")
 
 	var mutatingMethods []string
 	for _, s := range b.Steps {
-		if s.Mutating && !slices.Contains(mutatingMethods, s.Method) {
-			mutatingMethods = append(mutatingMethods, s.Method)
+		m := sanitizeHTTPMethodToken(s.Method)
+		if s.Mutating && !slices.Contains(mutatingMethods, m) {
+			mutatingMethods = append(mutatingMethods, m)
 		}
 	}
 	if len(mutatingMethods) > 0 {
-		fmt.Fprintf(&out, "if [ \"${ALLOW_MUTATING:-0}\" != \"1\" ]; then\n")
-		fmt.Fprintf(&out, "  printf 'Refusing mutating HTTP step(s) (%s); re-run with ALLOW_MUTATING=1\\n' >&2\n",
-			sanitizeSingleLineComment(strings.Join(mutatingMethods, ", ")))
+		out.WriteString("if [ \"${ALLOW_MUTATING:-0}\" != \"1\" ]; then\n")
+		fmt.Fprintf(&out, "  printf 'Refusing mutating HTTP step(s) (%%s); re-run with ALLOW_MUTATING=1\\n' %s >&2\n",
+			shellSingleQuote(strings.Join(mutatingMethods, ", ")))
 		out.WriteString("  exit 2\n")
 		out.WriteString("fi\n\n")
 	}
 
 	knownParams := make(map[string]bool, len(b.Parameters))
+	paramEnc := make(map[string]string, len(b.Parameters))
 	for _, p := range b.Parameters {
 		if isValidParamEnvName(p.Name) {
 			knownParams[p.Name] = true
+			paramEnc[p.Name] = p.Encoding
 			if p.Required {
 				fmt.Fprintf(&out, ": \"${%s:?set %s}\"\n", p.Name, p.Name)
 			}
@@ -1151,44 +1651,278 @@ func RenderReproShell(b *PoCBundle) string {
 		out.WriteString("\n")
 	}
 
-	for _, step := range b.Steps {
-		fmt.Fprintf(&out, "# Step %d (%s): expected status %d\n", step.Index, sanitizeSingleLineComment(step.Role), step.Expected.StatusCode)
-		fmt.Fprintf(&out, "printf '\\n=== Step %d (%s) %s ===\\n'\n",
-			step.Index,
-			sanitizeSingleLineComment(step.Role),
-			sanitizeSingleLineComment(step.Method))
+	// Emit only the POSIX awk encoding helpers actually required by this bundle.
+	needURL, needJSONStr, needJSONNum, needJSONBool, needXML := detectShellEncodingNeeds(b, knownParams, paramEnc)
+	if needURL {
+		out.WriteString(shellHelperURLEncode)
+	}
+	if needJSONStr {
+		out.WriteString(shellHelperJSONEscape)
+	}
+	if needJSONNum {
+		out.WriteString(shellHelperJSONNumber)
+	}
+	if needJSONBool {
+		out.WriteString(shellHelperJSONBool)
+	}
+	if needXML {
+		out.WriteString(shellHelperXMLEscape)
+	}
 
+	// Validate typed JSON parameters up front before any curl pipeline runs.
+	validatedTyped := false
+	for _, p := range b.Parameters {
+		if !isValidParamEnvName(p.Name) {
+			continue
+		}
+		switch p.Encoding {
+		case "json_number":
+			fmt.Fprintf(&out, "_ARTEX_V=\"${%s}\" artex_json_number >/dev/null\n", p.Name)
+			validatedTyped = true
+		case "json_bool":
+			fmt.Fprintf(&out, "_ARTEX_V=\"${%s}\" artex_json_bool >/dev/null\n", p.Name)
+			validatedTyped = true
+		}
+	}
+	if validatedTyped {
+		out.WriteString("\n")
+	}
+
+	for _, step := range b.Steps {
 		method := sanitizeHTTPMethodToken(step.Method)
+		stepOrigin := formatOrigin(step.Scheme, step.Host, parsePortOrDefault(step.Scheme, strconv.Itoa(step.Port)))
 		stepPath := step.Path
 		if !strings.HasPrefix(stepPath, "/") {
 			stepPath = "/" + stepPath
 		}
-		targetExpr := `"$BASE_URL"` + shellQuoteWithPlaceholders(stepPath, knownParams)
 
-		var curlCmd strings.Builder
-		if step.BodyBase64 != "" {
-			fmt.Fprintf(&curlCmd, "printf '%%s' %s | base64 -d | ", shellSingleQuote(step.BodyBase64))
-		}
-		curlCmd.WriteString("curl -sS -i --max-time \"$TIMEOUT\" -X ")
-		curlCmd.WriteString(shellSingleQuote(method))
+		fmt.Fprintf(&out, "# Step %d (%s): expected status %d\n", step.Index, sanitizeSingleLineComment(step.Role), step.Expected.StatusCode)
+		fmt.Fprintf(&out, "printf '\\n=== Step %%d (%%s) %%s ===\\n' %d %s %s\n",
+			step.Index,
+			shellSingleQuote(step.Role),
+			shellSingleQuote(method))
+		fmt.Fprintf(&out, "STEP_ORIGIN=${OVERRIDE_BASE_URL:-%s}\n", shellSingleQuote(stepOrigin))
+
+		targetExpr := `"$STEP_ORIGIN"` + shellQuotePathWithPlaceholders(stepPath, knownParams)
+
+		var curlArgs strings.Builder
+		curlArgs.WriteString("curl -sS -i --path-as-is --globoff --max-time \"$TIMEOUT\" -X ")
+		curlArgs.WriteString(shellSingleQuote(method))
 		for _, h := range step.Headers {
 			headerLine := h.Name + ": " + h.Value
-			curlCmd.WriteString(" \\\n  -H ")
-			curlCmd.WriteString(shellQuoteWithPlaceholders(headerLine, knownParams))
+			curlArgs.WriteString(" \\\n  -H ")
+			curlArgs.WriteString(shellQuoteWithPlaceholders(headerLine, knownParams))
 		}
-		if step.BodyBase64 != "" {
-			curlCmd.WriteString(" \\\n  --data-binary @-")
-		} else if step.BodyText != "" {
-			curlCmd.WriteString(" \\\n  --data-binary ")
-			curlCmd.WriteString(shellQuoteWithPlaceholders(step.BodyText, knownParams))
+
+		hasBody := step.BodyBase64 != "" || step.BodyText != ""
+		if hasBody {
+			curlArgs.WriteString(" \\\n  --data-binary @-")
 		}
-		curlCmd.WriteString(" \\\n  ")
-		curlCmd.WriteString(targetExpr)
-		curlCmd.WriteString("\n\n")
-		out.WriteString(curlCmd.String())
+		curlArgs.WriteString(" \\\n  ")
+		curlArgs.WriteString(targetExpr)
+
+		switch {
+		case step.BodyBase64 != "":
+			writeShellBase64HeredocPipe(&out, step.BodyBase64, curlArgs.String())
+		case step.BodyText != "":
+			writeShellTextBodyPipe(&out, step.BodyText, step.BodyEncoding, knownParams, paramEnc, curlArgs.String())
+		default:
+			out.WriteString(curlArgs.String())
+			out.WriteString("\n\n")
+		}
 	}
 
 	return out.String()
+}
+
+const shellHelperURLEncode = `artex_urlencode() {
+  LC_ALL=C awk 'BEGIN{
+    for(i=1;i<256;i++) ord[sprintf("%c",i)]=i
+    s=ENVIRON["_ARTEX_V"]; out=""
+    for(i=1;i<=length(s);i++){
+      c=substr(s,i,1)
+      if(c ~ /^[A-Za-z0-9._~-]$/) out=out c
+      else out=out sprintf("%%%02X", ord[c])
+    }
+    printf "%s", out
+  }'
+}
+
+`
+
+const shellHelperJSONEscape = `artex_json_escape() {
+  LC_ALL=C awk 'BEGIN{
+    for(i=1;i<32;i++) ctrl[sprintf("%c",i)]=sprintf("\\u%04x",i)
+    ctrl["\b"]="\\b"; ctrl["\f"]="\\f"; ctrl["\n"]="\\n"; ctrl["\r"]="\\r"; ctrl["\t"]="\\t"
+    s=ENVIRON["_ARTEX_V"]; out=""
+    for(i=1;i<=length(s);i++){
+      c=substr(s,i,1)
+      if(c=="\\") out=out "\\\\"
+      else if(c=="\"") out=out "\\\""
+      else if(c in ctrl) out=out ctrl[c]
+      else out=out c
+    }
+    printf "%s", out
+  }'
+}
+
+`
+
+const shellHelperJSONNumber = `artex_json_number() {
+  LC_ALL=C awk 'BEGIN{
+    s=ENVIRON["_ARTEX_V"]
+    gsub(/^[ \t\r\n]+|[ \t\r\n]+$/, "", s)
+    if(s !~ /^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$/) exit 2
+    printf "%s", s
+  }'
+}
+
+`
+
+const shellHelperJSONBool = `artex_json_bool() {
+  LC_ALL=C awk 'BEGIN{
+    s=ENVIRON["_ARTEX_V"]
+    gsub(/^[ \t\r\n]+|[ \t\r\n]+$/, "", s)
+    if(s != "true" && s != "false") exit 2
+    printf "%s", s
+  }'
+}
+
+`
+
+const shellHelperXMLEscape = `artex_xml_escape() {
+  LC_ALL=C awk 'BEGIN{
+    s=ENVIRON["_ARTEX_V"]; out=""
+    for(i=1;i<=length(s);i++){
+      c=substr(s,i,1)
+      if(c=="&") out=out "&amp;"
+      else if(c=="<") out=out "&lt;"
+      else if(c==">") out=out "&gt;"
+      else if(c=="\"") out=out "&quot;"
+      else if(c=="\047") out=out "&#39;"
+      else out=out c
+    }
+    printf "%s", out
+  }'
+}
+
+`
+
+func detectShellEncodingNeeds(b *PoCBundle, knownParams map[string]bool, paramEnc map[string]string) (needURL, needJSONStr, needJSONNum, needJSONBool, needXML bool) {
+	for _, s := range b.Steps {
+		for _, m := range rePlaceholderTok.FindAllStringSubmatch(s.Path, -1) {
+			if len(m) == 2 && knownParams[m[1]] {
+				needURL = true
+			}
+		}
+		for _, m := range rePlaceholderTok.FindAllStringSubmatch(s.BodyText, -1) {
+			if len(m) != 2 || !knownParams[m[1]] {
+				continue
+			}
+			switch s.BodyEncoding {
+			case "form":
+				needURL = true
+			case "json":
+				switch paramEnc[m[1]] {
+				case "json_number":
+					needJSONNum = true
+				case "json_bool":
+					needJSONBool = true
+				default:
+					needJSONStr = true
+				}
+			case "xml":
+				needXML = true
+			}
+		}
+	}
+	return
+}
+
+func writeShellBase64HeredocPipe(out *strings.Builder, b64, curlCmd string) {
+	out.WriteString("base64 -d <<'ARTEX_BODY_EOF' | ")
+	out.WriteString(curlCmd)
+	out.WriteString("\n")
+	for i := 0; i < len(b64); i += 76 {
+		end := min(i+76, len(b64))
+		out.WriteString(b64[i:end])
+		out.WriteByte('\n')
+	}
+	out.WriteString("ARTEX_BODY_EOF\n\n")
+}
+
+// writeShellTextBodyPipe streams step.BodyText to curl via stdin (`--data-binary @-`)
+// so payloads starting with '@' never read local files and bodies up to 256 KiB
+// never hit ARG_MAX. Literal chunks use base64 heredocs when large or printf '%s'
+// when short; placeholders invoke the context-appropriate POSIX encoding helper.
+func writeShellTextBodyPipe(out *strings.Builder, body, bodyEncoding string, knownParams map[string]bool, paramEnc map[string]string, curlCmd string) {
+	clean := strings.ReplaceAll(body, "\x00", "")
+	locs := rePlaceholderTok.FindAllStringSubmatchIndex(clean, -1)
+	hasKnown := false
+	for _, loc := range locs {
+		if knownParams[clean[loc[2]:loc[3]]] {
+			hasKnown = true
+			break
+		}
+	}
+	if !hasKnown {
+		writeShellBase64HeredocPipe(out, base64.StdEncoding.EncodeToString([]byte(clean)), curlCmd)
+		return
+	}
+
+	writeLiteral := func(chunk string) {
+		if chunk == "" {
+			return
+		}
+		if len(chunk) <= 2048 {
+			fmt.Fprintf(out, "  printf '%%s' %s\n", shellSingleQuote(chunk))
+			return
+		}
+		b64 := base64.StdEncoding.EncodeToString([]byte(chunk))
+		out.WriteString("  base64 -d <<'ARTEX_CHUNK_EOF'\n")
+		for i := 0; i < len(b64); i += 76 {
+			end := min(i+76, len(b64))
+			out.WriteString(b64[i:end])
+			out.WriteByte('\n')
+		}
+		out.WriteString("ARTEX_CHUNK_EOF\n")
+	}
+
+	out.WriteString("{\n")
+	pos := 0
+	for _, loc := range locs {
+		varName := clean[loc[2]:loc[3]]
+		if !knownParams[varName] || !isValidParamEnvName(varName) {
+			continue
+		}
+		if loc[0] > pos {
+			writeLiteral(clean[pos:loc[0]])
+		}
+		switch bodyEncoding {
+		case "form":
+			fmt.Fprintf(out, "  _ARTEX_V=\"${%s:?set %s}\" artex_urlencode\n", varName, varName)
+		case "json":
+			switch paramEnc[varName] {
+			case "json_number":
+				fmt.Fprintf(out, "  _ARTEX_V=\"${%s:?set %s}\" artex_json_number\n", varName, varName)
+			case "json_bool":
+				fmt.Fprintf(out, "  _ARTEX_V=\"${%s:?set %s}\" artex_json_bool\n", varName, varName)
+			default:
+				fmt.Fprintf(out, "  _ARTEX_V=\"${%s:?set %s}\" artex_json_escape\n", varName, varName)
+			}
+		case "xml":
+			fmt.Fprintf(out, "  _ARTEX_V=\"${%s:?set %s}\" artex_xml_escape\n", varName, varName)
+		default:
+			fmt.Fprintf(out, "  printf '%%s' \"${%s:?set %s}\"\n", varName, varName)
+		}
+		pos = loc[1]
+	}
+	if pos < len(clean) {
+		writeLiteral(clean[pos:])
+	}
+	out.WriteString("} | ")
+	out.WriteString(curlCmd)
+	out.WriteString("\n\n")
 }
 
 // ---------- Internal compilation, redaction, and assertion helpers ----------
@@ -1235,9 +1969,15 @@ func newParamRegistry() *paramRegistry {
 	}
 }
 
-func (r *paramRegistry) register(prefix, kind, headerName, fieldName, scheme, description, rawSecret string, stepIdx int) string {
+func (r *paramRegistry) register(prefix, kind, headerName, fieldName, scheme, encoding, description, rawSecret string, stepIdx int) string {
+	// Keep typed JSON primitives distinct from text secrets while deduplicating
+	// identical secrets within the same category.
+	encGroup := "text"
+	if encoding == "json_number" || encoding == "json_bool" {
+		encGroup = encoding
+	}
 	sum := sha256.Sum256([]byte(rawSecret))
-	key := prefix + "\x00" + strings.ToLower(headerName) + "\x00" + strings.ToLower(fieldName) + "\x00" + hex.EncodeToString(sum[:])
+	key := prefix + "\x00" + strings.ToLower(headerName) + "\x00" + strings.ToLower(fieldName) + "\x00" + encGroup + "\x00" + hex.EncodeToString(sum[:])
 	if idx, ok := r.byKey[key]; ok {
 		if !slices.Contains(r.params[idx].StepIndices, stepIdx) {
 			r.params[idx].StepIndices = append(r.params[idx].StepIndices, stepIdx)
@@ -1253,6 +1993,7 @@ func (r *paramRegistry) register(prefix, kind, headerName, fieldName, scheme, de
 		HeaderName:  headerName,
 		FieldName:   fieldName,
 		Scheme:      scheme,
+		Encoding:    encoding,
 		Required:    true,
 		Description: description,
 		StepIndices: []int{stepIdx},
@@ -1286,6 +2027,21 @@ func isSafeHTTPMethod(method string) bool {
 		return true
 	}
 	return false
+}
+
+// isValidHTTPMethodToken requires a plain ASCII alphabetic/hyphen HTTP method
+// token (no quotes, backticks, whitespace, or shell metacharacters).
+func isValidHTTPMethodToken(method string) bool {
+	if method == "" || len(method) > 32 {
+		return false
+	}
+	for i := 0; i < len(method); i++ {
+		c := method[i]
+		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
 }
 
 func sanitizeHTTPMethodToken(method string) string {
@@ -1324,6 +2080,26 @@ func formatOrigin(scheme, host string, port int) string {
 		return fmt.Sprintf("%s://%s", scheme, host)
 	}
 	return fmt.Sprintf("%s://%s", scheme, net.JoinHostPort(host, strconv.Itoa(port)))
+}
+
+func hostHeaderMatchesAuthority(capturedHost, scheme, urlHost string, urlPort int) bool {
+	capturedHost = strings.TrimSpace(capturedHost)
+	if capturedHost == "" {
+		return true
+	}
+	h := capturedHost
+	p := parsePortOrDefault(scheme, "")
+	if parsedHost, parsedPort, err := net.SplitHostPort(capturedHost); err == nil {
+		h = parsedHost
+		if pn, perr := strconv.Atoi(parsedPort); perr == nil && pn > 0 && pn <= 65535 {
+			p = pn
+		} else {
+			return false
+		}
+	} else {
+		h = strings.TrimPrefix(strings.TrimSuffix(h, "]"), "[")
+	}
+	return strings.EqualFold(strings.TrimSuffix(h, "."), strings.TrimSuffix(urlHost, ".")) && p == urlPort
 }
 
 func parseRawHead(head string) (firstLine string, headers []rawHeader) {
@@ -1374,6 +2150,24 @@ func normalizeContentType(raw string) string {
 	return strings.ToLower(strings.TrimSpace(raw))
 }
 
+func isIdentityEncoding(ce string) bool {
+	for part := range strings.SplitSeq(ce, ",") {
+		switch strings.ToLower(strings.TrimSpace(part)) {
+		case "", "identity", "none":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func trimTruncatedUTF8(b []byte) []byte {
+	for i := 0; i < utf8.UTFMax-1 && len(b) > 0 && !utf8.Valid(b); i++ {
+		b = b[:len(b)-1]
+	}
+	return b
+}
+
 type blobStorageError struct{ err error }
 
 func (e blobStorageError) Error() string { return e.err.Error() }
@@ -1400,7 +2194,7 @@ func readSnapshotBodyBounded(store *Store, snap db.TrafficEvidenceSnapshot, side
 		return nil, false, blobStorageError{err: err}
 	}
 	defer f.Close()
-	if side == "response" && strings.TrimSpace(contentEncoding) != "" {
+	if strings.TrimSpace(contentEncoding) != "" && !isIdentityEncoding(contentEncoding) {
 		return DecodeHTTPBody(contentEncoding, f, limit)
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
@@ -1425,7 +2219,7 @@ func isHopByHopHeader(lower string) bool {
 	return false
 }
 
-// classifySensitiveHeader returns (prefix, kind, sensitive) for sensitive request headers.
+// classifySensitiveHeader returns (prefix, kind, scheme, sensitive) for sensitive request headers.
 func classifySensitiveHeader(name, value string) (prefix, kind, scheme string, sensitive bool) {
 	lower := strings.ToLower(strings.TrimSpace(name))
 	switch lower {
@@ -1488,13 +2282,17 @@ func isASCIIWord(s string) bool {
 	return true
 }
 
-func sanitizeRequestHeaders(in []rawHeader, stepIdx int, params *paramRegistry) (out []PoCHeader, contentType string, paramHit bool) {
+func sanitizeRequestHeaders(in []rawHeader, dropContentEncoding bool, stepIdx int, params *paramRegistry) (out []PoCHeader, rawContentType, contentType string, paramHit bool) {
 	for _, h := range in {
 		lower := strings.ToLower(h.name)
 		if isHopByHopHeader(lower) {
 			continue
 		}
+		if dropContentEncoding && lower == "content-encoding" {
+			continue
+		}
 		if lower == "content-type" {
+			rawContentType = h.value
 			contentType = normalizeContentType(h.value)
 		}
 		if prefix, kind, scheme, sensitive := classifySensitiveHeader(h.name, h.value); sensitive {
@@ -1505,7 +2303,7 @@ func sanitizeRequestHeaders(in []rawHeader, stepIdx int, params *paramRegistry) 
 			if scheme != "" {
 				desc = fmt.Sprintf("Value for request header %s (e.g. %s <token>)", h.name, scheme)
 			}
-			envName := params.register(prefix, kind, h.name, "", scheme, desc, h.value, stepIdx)
+			envName := params.register(prefix, kind, h.name, "", scheme, "literal", desc, h.value, stepIdx)
 			out = append(out, PoCHeader{
 				Name:          h.name,
 				Value:         "{{" + envName + "}}",
@@ -1521,7 +2319,7 @@ func sanitizeRequestHeaders(in []rawHeader, stepIdx int, params *paramRegistry) 
 		if lower == "referer" {
 			val = redactURLString(val)
 		} else if redacted := sourceintel.RedactSecrets(val); redacted != val {
-			envName := params.register("ARTEX_POC_SECRET_HEADER", "header", h.name, "", "", fmt.Sprintf("Value for request header %s", h.name), h.value, stepIdx)
+			envName := params.register("ARTEX_POC_SECRET_HEADER", "header", h.name, "", "", "literal", fmt.Sprintf("Value for request header %s", h.name), h.value, stepIdx)
 			out = append(out, PoCHeader{
 				Name:          h.name,
 				Value:         "{{" + envName + "}}",
@@ -1533,7 +2331,7 @@ func sanitizeRequestHeaders(in []rawHeader, stepIdx int, params *paramRegistry) 
 		}
 		out = append(out, PoCHeader{Name: h.name, Value: val})
 	}
-	return out, contentType, paramHit
+	return out, rawContentType, contentType, paramHit
 }
 
 func sanitizeURLPathAndQuery(u *url.URL, stepIdx int, params *paramRegistry) (string, bool) {
@@ -1553,7 +2351,7 @@ func sanitizeURLPathAndQuery(u *url.URL, stepIdx int, params *paramRegistry) (st
 			decoded = seg
 		}
 		if looksLikeHighConfidenceSecretToken(decoded) {
-			envName := params.register("ARTEX_POC_PATH_TOKEN", "path", "", "", "", "Secret token in URL path segment", decoded, stepIdx)
+			envName := params.register("ARTEX_POC_PATH_TOKEN", "path", "", "", "", "url_path", "Secret token in URL path segment", decoded, stepIdx)
 			segs[i] = "{{" + envName + "}}"
 			paramHit = true
 		}
@@ -1583,7 +2381,7 @@ func sanitizeURLPathAndQuery(u *url.URL, stepIdx int, params *paramRegistry) (st
 		}
 		if isSensitiveFieldName(kDec) || looksLikeSecretValue(vDec) {
 			prefix := queryParamPrefix(kDec)
-			envName := params.register(prefix, "query", "", kDec, "", fmt.Sprintf("Secret value for query parameter %q", kDec), vDec, stepIdx)
+			envName := params.register(prefix, "query", "", kDec, "", "url_query", fmt.Sprintf("Secret value for query parameter %q", kDec), vDec, stepIdx)
 			parts[i] = kRaw + "={{" + envName + "}}"
 			paramHit = true
 		}
@@ -1641,33 +2439,85 @@ func isSensitiveFieldName(name string) bool {
 	return false
 }
 
-func sanitizeRequestBody(body, contentType string, stepIdx int, params *paramRegistry) (string, bool) {
-	trimmed := strings.TrimSpace(body)
-	if trimmed == "" {
-		return body, false
+type sanitizedBodyResult struct {
+	text           string
+	base64         string
+	encoding       string
+	paramHit       bool
+	withheldReason string
+}
+
+// sanitizeRequestBodyBytes handles multipart, binary safety screening, JSON
+// (including duplicate-key/NDJSON detection and non-string credentials), form,
+// XML, and generic text bodies. Any body that cannot be proven secret-free or
+// safely parameterized is withheld (withheldReason != "") instead of leaking
+// raw credentials or emitting literal "[REDACTED]".
+func sanitizeRequestBodyBytes(raw []byte, rawContentType, contentType string, stepIdx int, params *paramRegistry) sanitizedBodyResult {
+	// Multipart may mix UTF-8 credential fields with binary file parts; inspect
+	// multipart before generic binary screening.
+	if strings.HasPrefix(contentType, "multipart/") || looksLikeMultipartBytes(raw) {
+		return sanitizeMultipartBody(raw, rawContentType, stepIdx, params)
 	}
 
-	// JSON request body: recursively parameterize sensitive fields & secret values.
+	// Binary body screening: never export unsanitized binary bytes carrying secrets.
+	if bytes.IndexByte(raw, 0) >= 0 || !utf8.Valid(raw) {
+		if !isBinaryBodySafe(raw, contentType) {
+			return sanitizedBodyResult{withheldReason: "binary_body_withheld"}
+		}
+		return sanitizedBodyResult{base64: base64.StdEncoding.EncodeToString(raw)}
+	}
+
+	body := string(raw)
+	trimmed := strings.TrimSpace(body)
+	if trimmed == "" {
+		return sanitizedBodyResult{text: body, encoding: "text"}
+	}
+
+	// JSON request body: preserve duplicate keys / NDJSON if secret-free,
+	// parameterize string, numeric, and boolean secrets, and withhold if secrets
+	// appear alongside duplicate keys or multi-value streams.
 	if strings.Contains(contentType, "json") || (strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}")) || (strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]")) {
-		var parsed any
-		dec := json.NewDecoder(strings.NewReader(body))
-		dec.UseNumber()
-		if err := dec.Decode(&parsed); err == nil {
-			changed := false
-			sanitized := sanitizeJSONValue(parsed, "", stepIdx, params, &changed)
-			if changed {
-				var buf bytes.Buffer
-				enc := json.NewEncoder(&buf)
-				enc.SetEscapeHTML(false)
-				if err := enc.Encode(sanitized); err == nil {
-					return strings.TrimRight(buf.String(), "\n"), true
+		hasDupOrTrailing, validJSON := inspectJSONStructure(body)
+		if validJSON {
+			var parsed any
+			dec := json.NewDecoder(strings.NewReader(body))
+			dec.UseNumber()
+			if err := dec.Decode(&parsed); err == nil {
+				// Use a tentative registry check via rawSentinels to detect if any
+				// sensitive values exist; if duplicate keys / trailing JSON also exist,
+				// fail closed rather than silently rewriting the payload.
+				if hasDupOrTrailing {
+					if jsonContainsSensitiveData(body, parsed) || hasResidualSecret(body) {
+						return sanitizedBodyResult{withheldReason: "duplicate_or_multi_value_json"}
+					}
+					return sanitizedBodyResult{text: body, encoding: "json"}
 				}
+				changed := false
+				var rawPlaceholders []string
+				sanitized := sanitizeJSONValue(parsed, "", stepIdx, params, &changed, &rawPlaceholders)
+				if changed {
+					var buf bytes.Buffer
+					enc := json.NewEncoder(&buf)
+					enc.SetEscapeHTML(false)
+					if err := enc.Encode(sanitized); err != nil {
+						return sanitizedBodyResult{withheldReason: "unparameterizable_secret"}
+					}
+					encoded := strings.TrimRight(buf.String(), "\n")
+					for _, name := range rawPlaceholders {
+						encoded = strings.ReplaceAll(encoded, `"`+jsonRawSentinelPrefix+name+`__"`, "{{"+name+"}}")
+					}
+					if hasResidualSecret(encoded) {
+						return sanitizedBodyResult{withheldReason: "unparameterizable_secret"}
+					}
+					return sanitizedBodyResult{text: encoded, encoding: "json", paramHit: true}
+				}
+				if hasResidualSecret(body) {
+					return sanitizedBodyResult{withheldReason: "unparameterizable_secret"}
+				}
+				return sanitizedBodyResult{text: body, encoding: "json"}
 			}
-			// Even if structured pass didn't change, verify no raw secret remains.
-			if redacted := redactText(body); redacted != body {
-				return redacted, true
-			}
-			return body, false
+		} else if strings.Contains(contentType, "json") && hasResidualSecret(body) {
+			return sanitizedBodyResult{withheldReason: "unparameterizable_secret"}
 		}
 	}
 
@@ -1690,22 +2540,458 @@ func sanitizeRequestBody(body, contentType string, stepIdx int, params *paramReg
 			}
 			if isSensitiveFieldName(kDec) || looksLikeSecretValue(vDec) {
 				prefix := queryParamPrefix(kDec)
-				envName := params.register(prefix, "body_field", "", kDec, "", fmt.Sprintf("Secret value for form field %q", kDec), vDec, stepIdx)
+				envName := params.register(prefix, "body_field", "", kDec, "", "form", fmt.Sprintf("Secret value for form field %q", kDec), vDec, stepIdx)
 				parts[i] = kRaw + "={{" + envName + "}}"
 				changed = true
 			}
 		}
-		if changed {
-			return strings.Join(parts, "&"), true
+		out := strings.Join(parts, "&")
+		if hasResidualSecret(out) {
+			return sanitizedBodyResult{withheldReason: "unparameterizable_secret"}
+		}
+		return sanitizedBodyResult{text: out, encoding: "form", paramHit: changed}
+	}
+
+	// XML request body: parse elements & attributes and parameterize sensitive values.
+	if strings.Contains(contentType, "xml") || looksLikeXMLBody(trimmed) {
+		return sanitizeXMLBody(body, stepIdx, params)
+	}
+
+	// Generic text body fallback (GraphQL, plain text, etc.).
+	replaced, changed := replaceSecretTokensInText(body, stepIdx, params)
+	if hasResidualSecret(replaced) {
+		return sanitizedBodyResult{withheldReason: "unparameterizable_secret"}
+	}
+	return sanitizedBodyResult{text: replaced, encoding: "text", paramHit: changed}
+}
+
+const jsonRawSentinelPrefix = "__ARTEX_RAW_JSON_PARAM__"
+
+// hasResidualSecret checks whether text (ignoring valid {{ARTEX_POC_*}}
+// placeholders) still triggers any secret detector.
+func hasResidualSecret(s string) bool {
+	if s == "" {
+		return false
+	}
+	probe := rePlaceholderTok.ReplaceAllString(s, "")
+	return redactText(probe) != probe
+}
+
+// isBinaryBodySafe conservatively verifies that a raw binary body does not
+// contain embedded ASCII/UTF-16 credentials, serialized credential formats, or
+// sensitive key/value patterns. Anything suspect returns false so the body is
+// withheld instead of exported as base64.
+func isBinaryBodySafe(raw []byte, contentType string) bool {
+	switch contentType {
+	case "application/x-protobuf", "application/protobuf", "application/grpc",
+		"application/msgpack", "application/x-msgpack", "application/cbor",
+		"application/x-java-serialized-object", "application/bson", "application/avro":
+		return false
+	}
+
+	// Build printable ASCII view and NUL-stripped ASCII view (catches both
+	// "\x00password=secret" and UTF-16LE/BE "p\x00a\x00s\x00s\x00").
+	var asciiRuns, nulStripped strings.Builder
+	for _, b := range raw {
+		if b >= 0x20 && b <= 0x7e || b == '\t' || b == '\n' || b == '\r' {
+			asciiRuns.WriteByte(b)
+			nulStripped.WriteByte(b)
+		} else if b == 0 {
+			asciiRuns.WriteByte(' ')
+			// Omit NUL in nulStripped so UTF-16 text coalesces cleanly.
+		} else {
+			asciiRuns.WriteByte(' ')
+			nulStripped.WriteByte(' ')
 		}
 	}
 
-	// Generic text body fallback (XML, GraphQL, multipart, raw text).
-	replaced, changed := replaceSecretTokensInText(body, stepIdx, params)
-	if redacted := redactText(replaced); redacted != replaced {
-		return redacted, true
+	for _, view := range []string{asciiRuns.String(), nulStripped.String()} {
+		if view == "" {
+			continue
+		}
+		if looksLikeSecretValue(view) || redactText(view) != view {
+			return false
+		}
+		lower := strings.ToLower(view)
+		for _, kw := range []string{
+			"password", "passwd", "pwd=", "secret", "token", "cookie",
+			"authorization", "bearer ", "basic ", "apikey", "api_key", "api-key",
+			"session", "csrf", "xsrf", "jwt", "credential", "private key", "private_key",
+		} {
+			if strings.Contains(lower, kw) {
+				return false
+			}
+		}
 	}
-	return replaced, changed
+	return true
+}
+
+func looksLikeMultipartBytes(raw []byte) bool {
+	return bytes.HasPrefix(raw, []byte("--")) && bytes.Contains(raw, []byte("Content-Disposition:"))
+}
+
+func sanitizeMultipartBody(raw []byte, rawContentType string, stepIdx int, params *paramRegistry) sanitizedBodyResult {
+	boundary := ""
+	if rawContentType != "" {
+		if _, mediaParams, err := mime.ParseMediaType(rawContentType); err == nil {
+			boundary = mediaParams["boundary"]
+		}
+	}
+	if boundary == "" {
+		// Extract boundary from first "--<boundary>\r\n" or "--<boundary>\n" line.
+		firstLine, _, found := bytes.Cut(raw, []byte("\n"))
+		firstLine = bytes.TrimSuffix(firstLine, []byte("\r"))
+		if found && bytes.HasPrefix(firstLine, []byte("--")) && len(firstLine) > 2 {
+			cand := string(bytes.TrimPrefix(firstLine, []byte("--")))
+			if !strings.HasSuffix(cand, "--") && !strings.ContainsAny(cand, " \t\r\n") {
+				boundary = cand
+			}
+		}
+	}
+	if boundary == "" {
+		return sanitizedBodyResult{withheldReason: "multipart_parse_failed"}
+	}
+
+	mr := multipart.NewReader(bytes.NewReader(raw), boundary)
+	var outBuf bytes.Buffer
+	mw := multipart.NewWriter(&outBuf)
+	if err := mw.SetBoundary(boundary); err != nil {
+		return sanitizedBodyResult{withheldReason: "multipart_parse_failed"}
+	}
+
+	partCount := 0
+	paramHit := false
+	hasBinaryPart := false
+
+	for {
+		part, err := mr.NextRawPart()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return sanitizedBodyResult{withheldReason: "multipart_parse_failed"}
+		}
+		partCount++
+		partBytes, rerr := io.ReadAll(io.LimitReader(part, PoCMaxBodyBytes+1))
+		_ = part.Close()
+		if rerr != nil || len(partBytes) > PoCMaxBodyBytes {
+			return sanitizedBodyResult{withheldReason: "multipart_parse_failed"}
+		}
+
+		name := part.FormName()
+		partCT := normalizeContentType(part.Header.Get("Content-Type"))
+		isBin := bytes.IndexByte(partBytes, 0) >= 0 || !utf8.Valid(partBytes)
+		var outBytes []byte
+
+		if isBin {
+			if isSensitiveFieldName(name) || !isBinaryBodySafe(partBytes, partCT) {
+				return sanitizedBodyResult{withheldReason: "binary_body_withheld"}
+			}
+			hasBinaryPart = true
+			outBytes = partBytes
+		} else {
+			text := string(partBytes)
+			if len(partBytes) > 0 && (isSensitiveFieldName(name) || looksLikeSecretValue(text)) {
+				prefix := queryParamPrefix(name)
+				desc := fmt.Sprintf("Secret value for multipart field %q", name)
+				if name == "" {
+					desc = "Secret value in multipart body"
+				}
+				envName := params.register(prefix, "body_field", "", name, "", "literal", desc, text, stepIdx)
+				outBytes = []byte("{{" + envName + "}}")
+				paramHit = true
+			} else {
+				replaced, ch := replaceSecretTokensInText(text, stepIdx, params)
+				if ch {
+					paramHit = true
+				}
+				if hasResidualSecret(replaced) {
+					return sanitizedBodyResult{withheldReason: "unparameterizable_secret"}
+				}
+				outBytes = []byte(replaced)
+			}
+		}
+
+		hdr := textproto.MIMEHeader{}
+		for k, vals := range part.Header {
+			hdr[k] = slices.Clone(vals)
+		}
+		pw, err := mw.CreatePart(hdr)
+		if err != nil {
+			return sanitizedBodyResult{withheldReason: "multipart_parse_failed"}
+		}
+		if _, err := pw.Write(outBytes); err != nil {
+			return sanitizedBodyResult{withheldReason: "multipart_parse_failed"}
+		}
+	}
+
+	if partCount == 0 {
+		return sanitizedBodyResult{withheldReason: "multipart_parse_failed"}
+	}
+	if err := mw.Close(); err != nil {
+		return sanitizedBodyResult{withheldReason: "multipart_parse_failed"}
+	}
+
+	rebuilt := outBuf.Bytes()
+	if hasBinaryPart {
+		// Placeholders inside base64-encoded binary multipart bodies cannot be
+		// substituted reliably; withhold if both are present.
+		if paramHit {
+			return sanitizedBodyResult{withheldReason: "binary_body_withheld"}
+		}
+		return sanitizedBodyResult{base64: base64.StdEncoding.EncodeToString(rebuilt)}
+	}
+	return sanitizedBodyResult{text: string(rebuilt), encoding: "multipart", paramHit: paramHit}
+}
+
+func looksLikeXMLBody(trimmed string) bool {
+	if !strings.HasPrefix(trimmed, "<") || !strings.HasSuffix(trimmed, ">") {
+		return false
+	}
+	return strings.Contains(trimmed, "</") || strings.Contains(trimmed, "/>")
+}
+
+var reXMLEntityDecl = regexp.MustCompile(`<!ENTITY\s+(?:%\s+)?([A-Za-z_][A-Za-z0-9._:-]*)\s+`)
+
+func sanitizeXMLBody(body string, stepIdx int, params *paramRegistry) sanitizedBodyResult {
+	dec := xml.NewDecoder(strings.NewReader(body))
+	dec.Strict = true
+	dec.Entity = map[string]string{}
+	// Pre-populate any DTD-declared entity names so legitimate XXE PoC payloads
+	// parse strictly while still catching malformed XML.
+	for _, m := range reXMLEntityDecl.FindAllStringSubmatch(body, 64) {
+		if len(m) == 2 {
+			// encoding/xml treats empty-string values in Entity as missing.
+			dec.Entity[m[1]] = "x"
+		}
+	}
+
+	type spanRepl struct {
+		start, end int
+		repl       string
+	}
+	var repls []spanRepl
+	var stack []string
+	paramHit := false
+
+	for {
+		prevOff := int(dec.InputOffset())
+		tok, err := dec.RawToken()
+		afterOff := int(dec.InputOffset())
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return sanitizedBodyResult{withheldReason: "xml_parse_failed"}
+		}
+		if prevOff < 0 || afterOff > len(body) || prevOff > afterOff {
+			return sanitizedBodyResult{withheldReason: "xml_parse_failed"}
+		}
+
+		switch t := tok.(type) {
+		case xml.StartElement:
+			stack = append(stack, t.Name.Local)
+			if len(t.Attr) > 0 {
+				seg := body[prevOff:afterOff]
+				updatedSeg := seg
+				segChanged := false
+				for _, attr := range t.Attr {
+					if attr.Value == "" {
+						continue
+					}
+					if isSensitiveFieldName(attr.Name.Local) || looksLikeSecretValue(attr.Value) {
+						prefix := queryParamPrefix(attr.Name.Local)
+						envName := params.register(prefix, "body_field", "", attr.Name.Local, "", "xml_text", fmt.Sprintf("Secret value for XML attribute %q", attr.Name.Local), attr.Value, stepIdx)
+						nextSeg, ok := replaceXMLAttrInSegment(updatedSeg, attr.Name.Local, attr.Value, "{{"+envName+"}}")
+						if !ok {
+							return sanitizedBodyResult{withheldReason: "xml_parse_failed"}
+						}
+						updatedSeg = nextSeg
+						segChanged = true
+						paramHit = true
+					}
+				}
+				if segChanged {
+					repls = append(repls, spanRepl{start: prevOff, end: afterOff, repl: updatedSeg})
+				}
+			}
+		case xml.EndElement:
+			if len(stack) == 0 || stack[len(stack)-1] != t.Name.Local {
+				return sanitizedBodyResult{withheldReason: "xml_parse_failed"}
+			}
+			stack = stack[:len(stack)-1]
+		case xml.CharData:
+			rawSeg := body[prevOff:afterOff]
+			val := strings.TrimSpace(string(t))
+			if val == "" {
+				continue
+			}
+			curElem := ""
+			if len(stack) > 0 {
+				curElem = stack[len(stack)-1]
+			}
+			if isSensitiveFieldName(curElem) || looksLikeSecretValue(val) {
+				prefix := queryParamPrefix(curElem)
+				desc := fmt.Sprintf("Secret value for XML element <%s>", curElem)
+				if curElem == "" {
+					desc = "Secret value in XML body"
+				}
+				envName := params.register(prefix, "body_field", "", curElem, "", "xml_text", desc, val, stepIdx)
+				// Preserve surrounding whitespace in rawSeg while replacing inner value.
+				lead := rawSeg[:len(rawSeg)-len(strings.TrimLeft(rawSeg, " \t\r\n"))]
+				trail := rawSeg[len(strings.TrimRight(rawSeg, " \t\r\n")):]
+				repls = append(repls, spanRepl{start: prevOff, end: afterOff, repl: lead + "{{" + envName + "}}" + trail})
+				paramHit = true
+			} else {
+				replaced, ch := replaceSecretTokensInText(rawSeg, stepIdx, params)
+				if ch {
+					repls = append(repls, spanRepl{start: prevOff, end: afterOff, repl: replaced})
+					paramHit = true
+				}
+			}
+		}
+	}
+
+	if len(stack) != 0 {
+		return sanitizedBodyResult{withheldReason: "xml_parse_failed"}
+	}
+
+	out := body
+	if len(repls) > 0 {
+		sort.Slice(repls, func(i, j int) bool { return repls[i].start > repls[j].start })
+		var b bytes.Buffer
+		cur := out
+		for _, r := range repls {
+			if r.start < 0 || r.end > len(cur) || r.start > r.end {
+				return sanitizedBodyResult{withheldReason: "xml_parse_failed"}
+			}
+			b.Reset()
+			b.WriteString(cur[:r.start])
+			b.WriteString(r.repl)
+			b.WriteString(cur[r.end:])
+			cur = b.String()
+		}
+		out = cur
+	}
+	if hasResidualSecret(out) {
+		return sanitizedBodyResult{withheldReason: "unparameterizable_secret"}
+	}
+	return sanitizedBodyResult{text: out, encoding: "xml", paramHit: paramHit}
+}
+
+func replaceXMLAttrInSegment(seg, localName, attrVal, placeholder string) (string, bool) {
+	// Match localName="val" or ns:localName='val' (allowing XML-escaped raw form).
+	escaped := xmlEscapeText(attrVal)
+	pat := regexp.MustCompile(`(?:\b[A-Za-z0-9_.-]+:)?` + regexp.QuoteMeta(localName) + `\s*=\s*(?:"([^"]*)"|'([^']*)')`)
+	replaced := false
+	out := pat.ReplaceAllStringFunc(seg, func(m string) string {
+		if replaced {
+			return m
+		}
+		sub := pat.FindStringSubmatchIndex(m)
+		if len(sub) < 6 {
+			return m
+		}
+		start, end := sub[2], sub[3]
+		if start < 0 {
+			start, end = sub[4], sub[5]
+		}
+		if start < 0 {
+			return m
+		}
+		rawVal := m[start:end]
+		if rawVal == attrVal || rawVal == escaped {
+			replaced = true
+			return m[:start] + placeholder + m[end:]
+		}
+		return m
+	})
+	return out, replaced
+}
+
+// inspectJSONStructure verifies whether body is a valid JSON value and reports
+// if any object contains duplicate keys or if trailing tokens follow the first value.
+func inspectJSONStructure(body string) (hasDupOrTrailing, valid bool) {
+	dec := json.NewDecoder(strings.NewReader(body))
+	var walk func(depth int) error
+	walk = func(depth int) error {
+		if depth > 256 {
+			return errors.New("too deep")
+		}
+		tok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		d, ok := tok.(json.Delim)
+		if !ok {
+			return nil
+		}
+		var seen map[string]bool
+		if d == '{' {
+			seen = map[string]bool{}
+		}
+		for dec.More() {
+			if d == '{' {
+				kt, err := dec.Token()
+				key, isStr := kt.(string)
+				if err != nil || !isStr {
+					return errors.New("invalid object key")
+				}
+				if seen[key] {
+					hasDupOrTrailing = true
+				}
+				seen[key] = true
+			}
+			if err := walk(depth + 1); err != nil {
+				return err
+			}
+		}
+		if _, err := dec.Token(); err != nil {
+			return err
+		}
+		return nil
+	}
+	if err := walk(1); err != nil {
+		return false, false
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		hasDupOrTrailing = true
+	}
+	return hasDupOrTrailing, true
+}
+
+func jsonContainsSensitiveData(raw string, v any) bool {
+	if hasResidualSecret(raw) {
+		return true
+	}
+	var walk func(cur any, key string) bool
+	walk = func(cur any, key string) bool {
+		switch tv := cur.(type) {
+		case map[string]any:
+			for k, val := range tv {
+				if isSensitiveFieldName(k) && val != nil {
+					if s, ok := val.(string); !ok || s != "" {
+						return true
+					}
+				}
+				if walk(val, k) {
+					return true
+				}
+			}
+		case []any:
+			for _, elem := range tv {
+				if walk(elem, key) {
+					return true
+				}
+			}
+		case string:
+			return tv != "" && (isSensitiveFieldName(key) || looksLikeSecretValue(tv))
+		case json.Number, bool:
+			return isSensitiveFieldName(key)
+		}
+		return false
+	}
+	return walk(v, "")
 }
 
 func looksLikeFormBody(s string) bool {
@@ -1721,7 +3007,7 @@ func looksLikeFormBody(s string) bool {
 	return true
 }
 
-func sanitizeJSONValue(v any, key string, stepIdx int, params *paramRegistry, changed *bool) any {
+func sanitizeJSONValue(v any, key string, stepIdx int, params *paramRegistry, changed *bool, rawPlaceholders *[]string) any {
 	switch tv := v.(type) {
 	case map[string]any:
 		keys := make([]string, 0, len(tv))
@@ -1731,13 +3017,13 @@ func sanitizeJSONValue(v any, key string, stepIdx int, params *paramRegistry, ch
 		sort.Strings(keys)
 		out := make(map[string]any, len(tv))
 		for _, k := range keys {
-			out[k] = sanitizeJSONValue(tv[k], k, stepIdx, params, changed)
+			out[k] = sanitizeJSONValue(tv[k], k, stepIdx, params, changed, rawPlaceholders)
 		}
 		return out
 	case []any:
 		out := make([]any, len(tv))
 		for i, elem := range tv {
-			out[i] = sanitizeJSONValue(elem, key, stepIdx, params, changed)
+			out[i] = sanitizeJSONValue(elem, key, stepIdx, params, changed, rawPlaceholders)
 		}
 		return out
 	case string:
@@ -1747,9 +3033,33 @@ func sanitizeJSONValue(v any, key string, stepIdx int, params *paramRegistry, ch
 			if key != "" {
 				desc = fmt.Sprintf("Secret value for JSON field %q", key)
 			}
-			envName := params.register(prefix, "body_field", "", key, "", desc, tv, stepIdx)
+			envName := params.register(prefix, "body_field", "", key, "", "json_string", desc, tv, stepIdx)
 			*changed = true
 			return "{{" + envName + "}}"
+		}
+		return tv
+	case json.Number:
+		if isSensitiveFieldName(key) {
+			prefix := queryParamPrefix(key)
+			desc := fmt.Sprintf("Numeric secret value for JSON field %q", key)
+			envName := params.register(prefix, "body_field", "", key, "", "json_number", desc, tv.String(), stepIdx)
+			*changed = true
+			if !slices.Contains(*rawPlaceholders, envName) {
+				*rawPlaceholders = append(*rawPlaceholders, envName)
+			}
+			return jsonRawSentinelPrefix + envName + "__"
+		}
+		return tv
+	case bool:
+		if isSensitiveFieldName(key) {
+			prefix := queryParamPrefix(key)
+			desc := fmt.Sprintf("Boolean secret value for JSON field %q", key)
+			envName := params.register(prefix, "body_field", "", key, "", "json_bool", desc, strconv.FormatBool(tv), stepIdx)
+			*changed = true
+			if !slices.Contains(*rawPlaceholders, envName) {
+				*rawPlaceholders = append(*rawPlaceholders, envName)
+			}
+			return jsonRawSentinelPrefix + envName + "__"
 		}
 		return tv
 	default:
@@ -1785,7 +3095,7 @@ func looksLikeSecretValue(s string) bool {
 func replaceSecretTokensInText(s string, stepIdx int, params *paramRegistry) (string, bool) {
 	changed := false
 	out := reHighConfSecret.ReplaceAllStringFunc(s, func(match string) string {
-		envName := params.register("ARTEX_POC_TOKEN", "token", "", "", "", "Secret token in request body", match, stepIdx)
+		envName := params.register("ARTEX_POC_TOKEN", "token", "", "", "", "literal", "Secret token in request body", match, stepIdx)
 		changed = true
 		return "{{" + envName + "}}"
 	})
@@ -1806,7 +3116,7 @@ func replaceSecretTokensInText(s string, stepIdx int, params *paramRegistry) (st
 			return match
 		}
 		prefix := queryParamPrefix(key)
-		envName := params.register(prefix, "body_field", "", key, "", fmt.Sprintf("Secret value for field %q", key), val, stepIdx)
+		envName := params.register(prefix, "body_field", "", key, "", "literal", fmt.Sprintf("Secret value for field %q", key), val, stepIdx)
 		changed = true
 		return key + sep + quote + "{{" + envName + "}}" + quote
 	})
@@ -2308,6 +3618,37 @@ func shellQuoteWithPlaceholders(s string, knownParams map[string]bool) string {
 		varName := s[loc[2]:loc[3]]
 		if knownParams[varName] && isValidParamEnvName(varName) {
 			fmt.Fprintf(&b, `"${%s:?set %s}"`, varName, varName)
+		} else {
+			b.WriteString(shellSingleQuote(s[loc[0]:loc[1]]))
+		}
+		pos = loc[1]
+	}
+	if pos < len(s) {
+		b.WriteString(shellSingleQuote(s[pos:]))
+	}
+	if b.Len() == 0 {
+		return "''"
+	}
+	return b.String()
+}
+
+// shellQuotePathWithPlaceholders quotes a URL path+query with shellSingleQuote
+// while encoding any known {{ARTEX_POC_*}} placeholder via artex_urlencode.
+func shellQuotePathWithPlaceholders(s string, knownParams map[string]bool) string {
+	s = strings.ReplaceAll(s, "\x00", "")
+	locs := rePlaceholderTok.FindAllStringSubmatchIndex(s, -1)
+	if len(locs) == 0 {
+		return shellSingleQuote(s)
+	}
+	var b strings.Builder
+	pos := 0
+	for _, loc := range locs {
+		if loc[0] > pos {
+			b.WriteString(shellSingleQuote(s[pos:loc[0]]))
+		}
+		varName := s[loc[2]:loc[3]]
+		if knownParams[varName] && isValidParamEnvName(varName) {
+			fmt.Fprintf(&b, `"$(_ARTEX_V="${%s:?set %s}" artex_urlencode)"`, varName, varName)
 		} else {
 			b.WriteString(shellSingleQuote(s[loc[0]:loc[1]]))
 		}

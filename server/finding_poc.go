@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -10,7 +11,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -48,7 +48,6 @@ type verifyReplayStepMeta struct {
 
 var (
 	errVerifyReplayBlocked = errors.New("verify-replay blocked by task egress policy or block rule")
-	reVerifyPlaceholder    = regexp.MustCompile(`\{\{(ARTEX_POC_[A-Z0-9_]+)\}\}`)
 	reVerifyParamName      = regexp.MustCompile(`^ARTEX_POC_[A-Z0-9_]+$`)
 )
 
@@ -225,8 +224,8 @@ func (s *Server) verifyFindingReplay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Pre-flight bundle completeness, mutating-method opt-in, and credential checks
-	// before consulting egress or dialing the network.
+	// Pre-flight bundle completeness, replayability, mutating-method opt-in, and
+	// credential checks before consulting egress or dialing the network.
 	if errCode, errMsg := preflightVerifyReplayBundle(bundle, req); errCode != 0 {
 		writeErr(w, errCode, errMsg)
 		return
@@ -242,7 +241,7 @@ func (s *Server) verifyFindingReplay(w http.ResponseWriter, r *http.Request) {
 
 	dialCtx, dialer, preflightFn, err := s.buildVerifyReplayTransport(r.Context(), tid, taskID, stepTimeout)
 	if err != nil {
-		writeErr(w, http.StatusForbidden, "replay blocked: task egress policy unavailable")
+		writeErr(w, http.StatusForbidden, "replay blocked: "+err.Error())
 		return
 	}
 
@@ -343,6 +342,30 @@ func preflightVerifyReplayBundle(bundle *evidence.PoCBundle, req verifyReplayReq
 		return http.StatusConflict, "finding has no replayable bound HTTP traffic (narrative_only)"
 	}
 
+	var nonReplayable []string
+	hasProofBearing := false
+	for _, step := range bundle.Steps {
+		if step.Role != "baseline" {
+			hasProofBearing = true
+		}
+		if step.BodyTruncated || step.NonReplayable {
+			reasons := slices.Clone(step.NonReplayableReasons)
+			if step.BodyTruncated && !slices.Contains(reasons, "request_body_truncated") {
+				reasons = append(reasons, "request_body_truncated")
+			}
+			if len(reasons) == 0 {
+				reasons = []string{"non_replayable"}
+			}
+			nonReplayable = append(nonReplayable, fmt.Sprintf("step %d (%s)", step.Index, strings.Join(reasons, ", ")))
+		}
+	}
+	if len(nonReplayable) > 0 {
+		return http.StatusConflict, fmt.Sprintf("replay refused: bundle contains non-replayable step(s): %s", strings.Join(nonReplayable, "; "))
+	}
+	if !hasProofBearing {
+		return http.StatusConflict, "replay refused: bundle has no proof-bearing HTTP steps (baseline only)"
+	}
+
 	var mutating []string
 	for _, step := range bundle.Steps {
 		if step.Mutating && !slices.Contains(mutating, step.Method) {
@@ -353,9 +376,16 @@ func preflightVerifyReplayBundle(bundle *evidence.PoCBundle, req verifyReplayReq
 		return http.StatusConflict, fmt.Sprintf("replay refused: bundle contains mutating HTTP step(s) (%s); set allow_mutating=true to opt in", strings.Join(mutating, ", "))
 	}
 
-	_, missing := resolveVerifyReplayParams(bundle.Parameters, req.Headers, req.Params)
+	resolved, missing := resolveVerifyReplayParams(bundle.Parameters, req.Headers, req.Params)
 	if len(missing) > 0 {
 		return http.StatusConflict, fmt.Sprintf("replay refused: missing required credential parameter(s): %s; supply values via headers or params", strings.Join(missing, ", "))
+	}
+	for _, p := range bundle.Parameters {
+		if val, ok := resolved[p.Name]; ok {
+			if err := evidence.ValidatePoCParamValue(p, val); err != nil {
+				return http.StatusBadRequest, err.Error()
+			}
+		}
 	}
 	return 0, ""
 }
@@ -395,6 +425,195 @@ func resolveVerifyReplayParams(params []evidence.PoCParam, headers, explicitPara
 	return resolved, missing
 }
 
+// resolveVerifyReplayTargetGate determines whether Target Gate enforcement is
+// active for tid, failing closed whenever the in-memory task handle is missing
+// and PostgreSQL either reports target_gate=true or cannot confirm it is off.
+func resolveVerifyReplayTargetGate(ctx context.Context, task *Task, hasLiveTask bool, queryDB func(ctx context.Context) (bool, error)) (bool, error) {
+	if hasLiveTask && task != nil {
+		return task.targetGate.Load(), nil
+	}
+	if queryDB == nil {
+		return true, errors.New("task target-gate state unavailable")
+	}
+	enabled, err := queryDB(ctx)
+	if err != nil {
+		return true, errors.New("task target-gate state unavailable")
+	}
+	if enabled {
+		return true, errors.New("task target gate is enabled while task runtime handle is unavailable")
+	}
+	return false, nil
+}
+
+type pinnedBlockCheckFunc func(ctx context.Context, origHost string, port int, scheme, targetURL, pinnedIP string) error
+
+// newVerifyReplayDialer wraps egress policy resolution, pinned-IP block-rule
+// enforcement (including fuzzy_ip/exact_url/fuzzy_url), Target Gate checks, and
+// either direct dialing (via SandboxScopeDialContext) or authenticated sandbox
+// tunnel dialing (via SandboxTaskDialPinned). Crucially, pinned-IP block rules
+// run BEFORE opening either a direct socket or a sandbox tunnel even when Target
+// Gate is disabled.
+func newVerifyReplayDialer(
+	pol *sandbox.EgressPolicy,
+	checkPinnedBlock pinnedBlockCheckFunc,
+	targetGateEnabled bool,
+	routeDial func(ctx context.Context, network, addr string) (net.Conn, error),
+	tunnelDial func(ctx context.Context, toolName, network, addr, pinnedIP string) (net.Conn, error),
+	useSandboxProxy bool,
+) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	if pol == nil {
+		return func(context.Context, string, string) (net.Conn, error) {
+			return nil, fmt.Errorf("%w: missing task egress policy", errVerifyReplayBlocked)
+		}
+	}
+
+	if !useSandboxProxy {
+		baseDial := func(dctx context.Context, network, pinnedAddr string) (net.Conn, error) {
+			pinnedHost, pinnedPortStr, serr := net.SplitHostPort(pinnedAddr)
+			if serr != nil {
+				return nil, fmt.Errorf("%w: invalid address", errVerifyReplayBlocked)
+			}
+			pinnedPort, serr := strconv.Atoi(pinnedPortStr)
+			if serr != nil || pinnedPort <= 0 || pinnedPort > 65535 {
+				return nil, fmt.Errorf("%w: invalid port", errVerifyReplayBlocked)
+			}
+			origHost := pinnedHost
+			scheme := probeTargetScheme("", pinnedPort)
+			targetURL := ""
+			if meta, ok := dctx.Value(verifyReplayStepMetaKey{}).(verifyReplayStepMeta); ok {
+				if meta.host != "" {
+					origHost = meta.host
+				}
+				if meta.scheme != "" {
+					scheme = meta.scheme
+				}
+				targetURL = meta.targetURL
+			}
+			if checkPinnedBlock != nil {
+				if err := checkPinnedBlock(dctx, origHost, pinnedPort, scheme, targetURL, pinnedHost); err != nil {
+					return nil, err
+				}
+			}
+			if targetGateEnabled {
+				return intercept.PinnedDialerVia("finding_verify_replay", true, routeDial)(dctx, network, pinnedAddr)
+			}
+			return routeDial(dctx, network, pinnedAddr)
+		}
+		return agent.SandboxScopeDialContext("finding_verify_replay", pol, baseDial)
+	}
+
+	// Sandbox tunnel path (ARTEX_SANDBOX=required): resolve & pin once via pol,
+	// enforce pinned-IP block rules BEFORE opening the tunnel, enforce Target Gate
+	// when enabled, and forward pinnedIP to artex-egress-<id>:3130.
+	return func(dctx context.Context, network, addr string) (net.Conn, error) {
+		host, portStr, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, fmt.Errorf("%w: invalid target address", errVerifyReplayBlocked)
+		}
+		port, err := strconv.Atoi(portStr)
+		if err != nil || port <= 0 || port > 65535 {
+			return nil, fmt.Errorf("%w: invalid target port", errVerifyReplayBlocked)
+		}
+		scheme := probeTargetScheme("", port)
+		targetURL := ""
+		if meta, ok := dctx.Value(verifyReplayStepMetaKey{}).(verifyReplayStepMeta); ok {
+			if meta.scheme != "" {
+				scheme = meta.scheme
+			}
+			targetURL = meta.targetURL
+		}
+		targetHostPort := net.JoinHostPort(host, strconv.Itoa(port))
+
+		pinnedIP, err := pol.ResolveAndCheck(dctx, host)
+		if err != nil {
+			if errors.Is(err, sandbox.ErrEgressDNS) && !targetGateEnabled && pol.AllowsDomain(host) {
+				if checkPinnedBlock != nil {
+					if berr := checkPinnedBlock(dctx, host, port, scheme, targetURL, ""); berr != nil {
+						pol.LogDecision(host, port, "", "http", "deny", 0)
+						return nil, berr
+					}
+				}
+				return tunnelDial(dctx, "finding_verify_replay", network, targetHostPort, "")
+			}
+			ipStr := ""
+			if pinnedIP.IsValid() {
+				ipStr = pinnedIP.String()
+			}
+			decision := "deny"
+			if errors.Is(err, sandbox.ErrEgressDNS) {
+				decision = sandbox.EgressDecisionResolveFailed
+			}
+			pol.LogDecision(host, port, ipStr, "http", decision, 0)
+			return nil, fmt.Errorf("%w: %w", errVerifyReplayBlocked, err)
+		}
+
+		// Enforce pinned-IP + URL + fuzzy-IP block rules BEFORE opening the tunnel.
+		if checkPinnedBlock != nil {
+			if berr := checkPinnedBlock(dctx, host, port, scheme, targetURL, pinnedIP.String()); berr != nil {
+				pol.LogDecision(host, port, pinnedIP.String(), "http", "deny", 0)
+				return nil, berr
+			}
+		}
+
+		dctx = intercept.WithSandboxIdentity(dctx, host, pinnedIP)
+		pinnedAddr := net.JoinHostPort(pinnedIP.String(), strconv.Itoa(port))
+		if targetGateEnabled {
+			tunnelOpen := func(octx context.Context, netw, dialedAddr string) (net.Conn, error) {
+				dialHost, _, herr := net.SplitHostPort(dialedAddr)
+				if herr != nil {
+					return nil, errVerifyReplayBlocked
+				}
+				return tunnelDial(octx, "finding_verify_replay", netw, targetHostPort, dialHost)
+			}
+			conn, derr := intercept.PinnedDialerVia("finding_verify_replay", true, tunnelOpen)(dctx, network, pinnedAddr)
+			if derr != nil {
+				if _, blocked := intercept.IsTargetBlocked(derr); blocked {
+					pol.LogDecision(host, port, pinnedIP.String(), "http", "deny", 0)
+				}
+				return nil, derr
+			}
+			return conn, nil
+		}
+		return tunnelDial(dctx, "finding_verify_replay", network, targetHostPort, pinnedIP.String())
+	}
+}
+
+func (s *Server) checkVerifyReplayBlockRules(ctx context.Context, tid int64, origHost string, port int, scheme, targetURL, pinnedIP string) error {
+	global, err := s.m.pg.ListAssetInterceptRulesContext(ctx)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errVerifyReplayBlocked, err)
+	}
+	block, _, err := s.m.pg.Assets().TaskInterceptRulesSplitContext(ctx, tid)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errVerifyReplayBlocked, err)
+	}
+	rules := append(global, block...)
+	if pinnedIP != "" && probeTargetRuleBlocked(rules, origHost, port, pinnedIP, scheme) {
+		return errVerifyReplayBlocked
+	}
+	domains, ips := []string{}, []string{}
+	if h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(origHost)), "."); h != "" {
+		if net.ParseIP(h) != nil {
+			ips = append(ips, h)
+		} else {
+			domains = append(domains, h)
+		}
+	}
+	if p := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(pinnedIP)), "."); p != "" {
+		if net.ParseIP(p) != nil && !slices.Contains(ips, p) {
+			ips = append(ips, p)
+		}
+	}
+	var urls []string
+	if targetURL != "" {
+		urls = []string{targetURL}
+	}
+	if _, _, hit := db.MatchAssetInterceptRules(rules, domains, ips, urls); hit {
+		return errVerifyReplayBlocked
+	}
+	return nil
+}
+
 func (s *Server) buildVerifyReplayTransport(
 	ctx context.Context,
 	tid int64,
@@ -410,11 +629,21 @@ func (s *Server) buildVerifyReplayTransport(
 	pctx := agent.WithSandboxRunInfo(ctx, info)
 	pol := agent.SandboxEgressPolicy(pctx)
 	if pol == nil {
-		return nil, nil, nil, errors.New("missing task egress policy")
+		return nil, nil, nil, errors.New("task egress policy unavailable")
 	}
 
 	task, hasLiveTask := s.m.Task(taskID)
-	targetGateEnabled := hasLiveTask && task != nil && task.targetGate.Load()
+	targetGateEnabled, gateErr := resolveVerifyReplayTargetGate(ctx, task, hasLiveTask, func(qctx context.Context) (bool, error) {
+		var enabled bool
+		qerr := s.m.pg.QueryRowContext(qctx, `SELECT target_gate FROM tasks WHERE id=$1`, tid).Scan(&enabled)
+		if errors.Is(qerr, sql.ErrNoRows) {
+			return true, qerr
+		}
+		return enabled, qerr
+	})
+	if gateErr != nil {
+		return nil, nil, nil, gateErr
+	}
 	if targetGateEnabled {
 		pctx = intercept.WithTargetScope(pctx, task.targetScope(0))
 	}
@@ -431,66 +660,18 @@ func (s *Server) buildVerifyReplayTransport(
 		routeDial = d.DialContext
 	}
 
-	// baseDial is invoked by agent.SandboxScopeDialContext with the already-validated
-	// pinned IP:port (and sandbox identity on dctx) when not exiting through
-	// artex-egress-<id>. Re-check URL/fuzzy-IP block rules and Target Gate on that
-	// exact pinned IP before opening the socket.
-	baseDial := func(dctx context.Context, network, pinnedAddr string) (net.Conn, error) {
-		pinnedHost, pinnedPortStr, serr := net.SplitHostPort(pinnedAddr)
-		if serr != nil {
-			return nil, fmt.Errorf("%w: invalid address", errVerifyReplayBlocked)
-		}
-		pinnedPort, serr := strconv.Atoi(pinnedPortStr)
-		if serr != nil || pinnedPort <= 0 || pinnedPort > 65535 {
-			return nil, fmt.Errorf("%w: invalid port", errVerifyReplayBlocked)
-		}
-		origHost := pinnedHost
-		scheme := probeTargetScheme("", pinnedPort)
-		targetURL := ""
-		if meta, ok := dctx.Value(verifyReplayStepMetaKey{}).(verifyReplayStepMeta); ok {
-			if meta.host != "" {
-				origHost = meta.host
-			}
-			if meta.scheme != "" {
-				scheme = meta.scheme
-			}
-			targetURL = meta.targetURL
-		}
-		if blocked, berr := s.probeTargetBlocked(dctx, taskID, origHost, pinnedPort, pinnedHost, pinnedPort, scheme); berr != nil || blocked {
-			return nil, errVerifyReplayBlocked
-		}
-		if targetURL != "" {
-			global, gerr := s.m.pg.ListAssetInterceptRulesContext(dctx)
-			if gerr != nil {
-				return nil, fmt.Errorf("%w: %w", errVerifyReplayBlocked, gerr)
-			}
-			block, _, berr := s.m.pg.Assets().TaskInterceptRulesSplitContext(dctx, tid)
-			if berr != nil {
-				return nil, fmt.Errorf("%w: %w", errVerifyReplayBlocked, berr)
-			}
-			domains, ips := []string{}, []string{pinnedHost}
-			if net.ParseIP(origHost) != nil {
-				if origHost != pinnedHost {
-					ips = append(ips, origHost)
-				}
-			} else if origHost != "" {
-				domains = append(domains, origHost)
-			}
-			if _, _, hit := db.MatchAssetInterceptRules(append(global, block...), domains, ips, []string{targetURL}); hit {
-				return nil, errVerifyReplayBlocked
-			}
-		}
-		if targetGateEnabled {
-			return intercept.PinnedDialerVia("finding_verify_replay", true, routeDial)(dctx, network, pinnedAddr)
-		}
-		return routeDial(dctx, network, pinnedAddr)
+	checkPinnedBlock := func(bctx context.Context, origHost string, port int, scheme, targetURL, pinnedIP string) error {
+		return s.checkVerifyReplayBlockRules(bctx, tid, origHost, port, scheme, targetURL, pinnedIP)
 	}
 
-	// Canonical sandbox-scoped dialer: enforces ScopeDomains, ScopeCIDRs,
-	// DenyRules, NeverCIDRs, loopback/RFC1918/IMDS/management-net, and routes
-	// through SandboxTaskDialPinned (artex-egress-<id>:3130) whenever
-	// ARTEX_SANDBOX=required is active.
-	scopedDial := agent.SandboxScopeDialContext("finding_verify_replay", pol, baseDial)
+	scopedDial := newVerifyReplayDialer(
+		pol,
+		checkPinnedBlock,
+		targetGateEnabled,
+		routeDial,
+		agent.SandboxTaskDialPinned,
+		agent.SandboxTaskDialEnabled(),
+	)
 
 	preflight = func(fctx context.Context, step evidence.PoCStep, targetURL string) error {
 		u, uerr := url.Parse(targetURL)
@@ -498,15 +679,6 @@ func (s *Server) buildVerifyReplayTransport(
 			return fmt.Errorf("%w: invalid target URL", errVerifyReplayBlocked)
 		}
 		host := u.Hostname()
-		if err := pol.CheckURL(fctx, targetURL); err != nil {
-			// In ARTEX_SANDBOX=required mode with task-internal DNS, allow
-			// in-scope domains whose panel DNS lookup fails to proceed to
-			// SandboxScopeDialContext -> SandboxTaskDial so artex-egress-<id>
-			// performs the authoritative resolution and policy check.
-			if !(agent.SandboxTaskDialEnabled() && errors.Is(err, sandbox.ErrEgressDNS) && !targetGateEnabled && pol.AllowsDomain(host)) {
-				return fmt.Errorf("%w: %w", errVerifyReplayBlocked, err)
-			}
-		}
 		port := step.Port
 		if port <= 0 {
 			if u.Scheme == "https" {
@@ -515,23 +687,23 @@ func (s *Server) buildVerifyReplayTransport(
 				port = 80
 			}
 		}
-		global, gerr := s.m.pg.ListAssetInterceptRulesContext(fctx)
-		if gerr != nil {
-			return fmt.Errorf("%w: %w", errVerifyReplayBlocked, gerr)
+		pinned, err := pol.Check(fctx, host, port, "http")
+		pinnedStr := ""
+		if err != nil {
+			// In ARTEX_SANDBOX=required mode with task-internal DNS, allow
+			// in-scope domains whose panel DNS lookup fails to proceed to
+			// SandboxTaskDial so artex-egress-<id> performs authoritative DNS.
+			if !(agent.SandboxTaskDialEnabled() && errors.Is(err, sandbox.ErrEgressDNS) && !targetGateEnabled && pol.AllowsDomain(host)) {
+				return fmt.Errorf("%w: %w", errVerifyReplayBlocked, err)
+			}
+		} else if pinned.IsValid() {
+			pinnedStr = pinned.String()
 		}
-		block, _, berr := s.m.pg.Assets().TaskInterceptRulesSplitContext(fctx, tid)
-		if berr != nil {
-			return fmt.Errorf("%w: %w", errVerifyReplayBlocked, berr)
-		}
-		domains, ips := []string{host}, []string(nil)
-		if ip := net.ParseIP(host); ip != nil {
-			domains, ips = nil, []string{host}
-		}
-		if _, _, hit := db.MatchAssetInterceptRules(append(global, block...), domains, ips, []string{targetURL}); hit {
-			return errVerifyReplayBlocked
+		if err := checkPinnedBlock(fctx, host, port, u.Scheme, targetURL, pinnedStr); err != nil {
+			return err
 		}
 		if targetGateEnabled {
-			if !s.probeTargetGateAllowedPinned(fctx, taskID, host, port, u.Scheme, targetURL, netip.Addr{}) {
+			if !s.probeTargetGateAllowedPinned(fctx, taskID, host, port, u.Scheme, targetURL, pinned) {
 				return errVerifyReplayBlocked
 			}
 		}
@@ -560,16 +732,30 @@ func executeVerifyReplay(
 
 	paramValues, _ := resolveVerifyReplayParams(bundle.Parameters, req.Headers, req.Params)
 
-	// Pre-flight every step's target URL against egress/block/gate rules before
-	// emitting any traffic so partial side effects cannot occur on blocked chains.
+	// Pre-flight every step's target URL against egress/block/gate rules and
+	// validate context-encoded request bodies before emitting any traffic.
 	resolvedURLs := make([]string, len(bundle.Steps))
+	resolvedBodies := make([][]byte, len(bundle.Steps))
 	for i, step := range bundle.Steps {
-		targetURL := substituteVerifyPlaceholders(step.RawTarget, paramValues)
+		targetURL := evidence.SubstitutePoCURL(step.RawTarget, paramValues)
 		u, err := url.Parse(targetURL)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
 			return nil, http.StatusBadRequest, fmt.Sprintf("step %d has an invalid target URL", step.Index)
 		}
 		resolvedURLs[i] = targetURL
+		if step.BodyBase64 != "" {
+			decoded, err := base64.StdEncoding.DecodeString(step.BodyBase64)
+			if err != nil {
+				return nil, http.StatusBadRequest, fmt.Sprintf("step %d has an invalid base64 body", step.Index)
+			}
+			resolvedBodies[i] = decoded
+		} else if step.BodyText != "" {
+			rendered, err := evidence.SubstitutePoCBody(step.BodyText, step.BodyEncoding, bundle.Parameters, paramValues)
+			if err != nil {
+				return nil, http.StatusBadRequest, err.Error()
+			}
+			resolvedBodies[i] = []byte(rendered)
+		}
 		if preflight != nil {
 			if err := preflight(ctx, step, targetURL); err != nil {
 				return nil, http.StatusForbidden, "replay blocked by task egress policy or block rule"
@@ -609,18 +795,8 @@ func executeVerifyReplay(
 	for i, step := range bundle.Steps {
 		stepStart := time.Now()
 		var bodyReader io.Reader
-		if step.BodyBase64 != "" {
-			decoded, err := base64.StdEncoding.DecodeString(step.BodyBase64)
-			if err != nil {
-				results = append(results, evidence.EvaluatePoCStep(step, evidence.ObservedHTTPResponse{
-					LatencyMS: time.Since(stepStart).Milliseconds(),
-					Error:     "invalid base64 request body in bundle",
-				}))
-				continue
-			}
-			bodyReader = bytes.NewReader(decoded)
-		} else if step.BodyText != "" {
-			bodyReader = strings.NewReader(substituteVerifyPlaceholders(step.BodyText, paramValues))
+		if len(resolvedBodies[i]) > 0 {
+			bodyReader = bytes.NewReader(resolvedBodies[i])
 		}
 
 		stepCtx, cancel := context.WithTimeout(ctx, stepTimeout)
@@ -647,7 +823,7 @@ func executeVerifyReplay(
 				applied[lower] = true
 				continue
 			}
-			httpReq.Header.Add(h.Name, substituteVerifyPlaceholders(h.Value, paramValues))
+			httpReq.Header.Add(h.Name, evidence.SubstitutePoCHeaderValue(h.Value, paramValues))
 			applied[lower] = true
 		}
 		for lower, ov := range overrideHeaders {
@@ -695,21 +871,6 @@ func executeVerifyReplay(
 		DurationMS: time.Since(started).Milliseconds(),
 		Steps:      results,
 	}, 0, ""
-}
-
-func substituteVerifyPlaceholders(s string, values map[string]string) string {
-	if s == "" || len(values) == 0 {
-		return s
-	}
-	return reVerifyPlaceholder.ReplaceAllStringFunc(s, func(match string) string {
-		sub := reVerifyPlaceholder.FindStringSubmatch(match)
-		if len(sub) == 2 {
-			if val, ok := values[sub[1]]; ok {
-				return val
-			}
-		}
-		return match
-	})
 }
 
 func isVerifyReplayBlockedError(err error) bool {

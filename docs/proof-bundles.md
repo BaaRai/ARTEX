@@ -18,9 +18,11 @@ Each finding with bound HTTP traffic compiles into a structured `PoCBundle` cont
 
 Raw credentials are **never** emitted into `poc.json`, `repro.py`, `repro.sh`, or `/verify-replay` responses:
 
-- Sensitive headers (`Authorization`, `Cookie`, `X-API-Key`, `X-Auth-Token`, `X-CSRF-Token`, `X-XSRF-Token`, and custom auth/secret/token headers or values carrying tokens) are replaced with `{{ARTEX_POC_*}}` placeholders and listed in `parameters`.
-- Identical credential values across steps reuse the same placeholder name; distinct identities (e.g., IDOR User A vs User B) receive distinct numbered placeholders (`ARTEX_POC_COOKIE_1`, `ARTEX_POC_COOKIE_2`).
-- Secret query parameters, JSON/form password or token fields, and URL userinfo are parameterized or stripped.
+- **Secret Parameterization**:
+  - Sensitive headers (`Authorization`, `Cookie`, `X-API-Key`, `X-Auth-Token`, `X-CSRF-Token`, `X-XSRF-Token`, and custom auth/secret/token headers or values carrying tokens) are replaced with `{{ARTEX_POC_*}}` placeholders and listed in `parameters`.
+  - Identical credential values across steps reuse the same placeholder name; distinct identities (e.g., IDOR User A vs User B) receive distinct numbered placeholders (`ARTEX_POC_COOKIE_1`, `ARTEX_POC_COOKIE_2`).
+  - Secret query parameters, URL path tokens, URL userinfo, JSON (string, numeric, and boolean), form-urlencoded, multipart form fields, and XML elements/attributes are parameterized with context-aware encoding during replay (`url_path`, `url_query`, `form`, `json_string`, `json_number`, `json_bool`, `xml_text`, `literal`).
+  - Unsafe or unparseable binary/structured request bodies that cannot be proven secret-free are withheld (`non_replayable: true`, e.g. `binary_body_withheld`) instead of exporting raw secrets or literal `[REDACTED]`.
 
 ## Exporting PoC Bundles
 
@@ -68,11 +70,11 @@ Supported flags:
 
 | Code | Verdict | Meaning |
 | --- | --- | --- |
-| `0` | `reproduced` | All proof step assertions matched; vulnerability still reproduces. |
-| `1` | `not_reproduced` | Proof assertions failed while baseline/target responded cleanly; fix verified. |
-| `2` | `inconclusive` | Transport error, unexpected `429/502/503/504`, baseline control failure, missing required credential env var, mutating guard refusal, or `narrative_only` bundle. |
+| `0` | `reproduced` | Baseline controls passed and all proof step assertions matched with differentiating assertions; vulnerability still reproduces. |
+| `1` | `not_reproduced` | Baseline controls passed and all proof step assertions failed cleanly; fix verified. |
+| `2` | `inconclusive` | Transport/timeout error, unsupported encoding, unexpected `429/502/503/504`, baseline control failure, partial proof match, baseline-indistinguishable proof assertions, missing/invalid credential env var, mutating guard refusal, non-replayable/truncated step, or `narrative_only` bundle. |
 
-`repro.sh` uses strict POSIX single-quoting and `${VAR:?set VAR}` guards for parameterized secrets. Pass a base URL via `$1` or `ARTEX_BASE_URL`, and set `ALLOW_MUTATING=1` to run mutating requests.
+`repro.sh` uses strict POSIX single-quoting, per-step origins (overridden only when `$1` or `ARTEX_BASE_URL` is explicitly passed), `--path-as-is --globoff`, stdin body streaming (`--data-binary @-`), context-aware POSIX encoding helpers, and `${VAR:?set VAR}` guards for parameterized secrets. Set `ALLOW_MUTATING=1` to run mutating requests.
 
 ## Deterministic Zero-LLM Fix Verification API
 
@@ -96,8 +98,8 @@ For multi-identity bundles (e.g. `ARTEX_POC_COOKIE_1` and `ARTEX_POC_COOKIE_2`),
 
 ### Safety and Egress Controls
 
-- Returns **`409 Conflict`** without sending traffic if the finding is `narrative_only`, if any step is mutating and `allow_mutating` is `false`, or if any required credential parameter is missing (never silently probes unauthenticated and falsely reports a fix).
-- Returns **`403 Forbidden`** if the finding has no owning task or if any target host, resolved IP, or URL is denied by the task's `SandboxEgressPolicy` (`ScopeDomains`, `ScopeCIDRs`, `DenyRules`, `NeverCIDRs`, global/task block rules, or Target Gate).
+- Returns **`409 Conflict`** without sending traffic if the finding is `narrative_only`, lacks proof-bearing steps (baseline only), contains any truncated or non-replayable step (`request_body_truncated`, `binary_body_withheld`, `host_header_override`, etc.), if any step is mutating and `allow_mutating` is `false`, or if any required credential parameter is missing (never silently probes unauthenticated and falsely reports a fix).
+- Returns **`403 Forbidden`** if the finding has no owning task, if `target_gate` is enabled while the in-memory task handle is unavailable (fail closed), or if any target host, resolved/pinned IP, or URL is denied by the task's `SandboxEgressPolicy` (`ScopeDomains`, `ScopeCIDRs`, `DenyRules`, `NeverCIDRs`, global/task block rules including `fuzzy_ip`, or Target Gate) on either direct or sandbox tunnel paths.
 - Dials strictly through the task's canonical sandbox egress dialer (`agent.SandboxScopeDialContext` -> `agent.SandboxTaskDialPinned` when `ARTEX_SANDBOX=required` is active).
 - Caps decoded response reads at 256 KiB per step and disables automatic redirect following (`http.ErrUseLastResponse`).
 - Returns `200 OK` with `{ finding_id, verdict, summary, verified_at, duration_ms, steps }` where `verdict` is `reproduced`, `not_reproduced`, or `inconclusive`.

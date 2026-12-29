@@ -612,3 +612,210 @@ func TestFindingPoCRoutesAuthAndInputValidationNoDB(t *testing.T) {
 		t.Fatalf("unknown json field on verify-replay: got %d, want 400 (%s)", w.Code, w.Body)
 	}
 }
+
+// Regression test for CodeRabbit Minor #2, Major #6, Major #10, and Major #23 on server replay.
+func TestServerVerifyReplayMajor2_6_10_23NonReplayableAndContextEncoding(t *testing.T) {
+	t.Parallel()
+	var hits atomic.Int32
+	valQuery := `a+b&c=d`
+	valJSONStr := `a"b\c`
+	valJSONNum := `654321`
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.URL.Query().Get("api_key") != valQuery {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var obj map[string]any
+		dec := json.NewDecoder(r.Body)
+		dec.UseNumber()
+		if err := dec.Decode(&obj); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		num, isNum := obj["password"].(json.Number)
+		if !isNum || num.String() != valJSONNum || obj["token"] != valJSONStr {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"status":"verified_ok"}`))
+	}))
+	defer ts.Close()
+
+	u, _ := url.Parse(ts.URL)
+	port, _ := strconv.Atoi(u.Port())
+	directDial := (&net.Dialer{Timeout: 5 * time.Second}).DialContext
+
+	// #2: Truncated request body must be refused with 409 before sending traffic.
+	truncBundle := &evidence.PoCBundle{
+		Schema:       evidence.PoCBundleSchema,
+		FindingID:    401,
+		Completeness: evidence.PoCCompletenessPartial,
+		Steps: []evidence.PoCStep{{
+			Index: 0, Role: "proof", Method: "POST", Scheme: "http", Host: "127.0.0.1", Port: port,
+			Path: "/x", RawTarget: ts.URL + "/x", BodyTruncated: true, Mutating: true,
+			Expected: evidence.PoCAssertion{StatusCode: 200},
+		}},
+	}
+	if _, code, _ := executeVerifyReplay(t.Context(), truncBundle, verifyReplayRequest{AllowMutating: true, TimeoutSeconds: 5}, directDial, nil); code != http.StatusConflict || hits.Load() != 0 {
+		t.Fatalf("#2 truncated body expected 409 with 0 hits, got code=%d hits=%d", code, hits.Load())
+	}
+
+	// #6: Baseline-only bundle must be refused with 409 before sending traffic.
+	baseOnly := &evidence.PoCBundle{
+		Schema:       evidence.PoCBundleSchema,
+		FindingID:    402,
+		Completeness: evidence.PoCCompletenessPartial,
+		Steps: []evidence.PoCStep{{
+			Index: 0, Role: "baseline", Method: "GET", Scheme: "http", Host: "127.0.0.1", Port: port,
+			Path: "/x", RawTarget: ts.URL + "/x", Expected: evidence.PoCAssertion{StatusCode: 200},
+		}},
+	}
+	if _, code, _ := executeVerifyReplay(t.Context(), baseOnly, verifyReplayRequest{TimeoutSeconds: 5}, directDial, nil); code != http.StatusConflict || hits.Load() != 0 {
+		t.Fatalf("#6 baseline-only expected 409 with 0 hits, got code=%d hits=%d", code, hits.Load())
+	}
+
+	// #10 + #23: Context-aware encoding for query + JSON string + JSON numeric password.
+	encBundle := &evidence.PoCBundle{
+		Schema:       evidence.PoCBundleSchema,
+		FindingID:    403,
+		Completeness: evidence.PoCCompletenessPartial,
+		Parameters: []evidence.PoCParam{
+			{Name: "ARTEX_POC_API_KEY_1", Kind: "query", FieldName: "api_key", Encoding: "url_query", Required: true},
+			{Name: "ARTEX_POC_TOKEN_1", Kind: "body_field", FieldName: "token", Encoding: "json_string", Required: true},
+			{Name: "ARTEX_POC_PASSWORD_1", Kind: "body_field", FieldName: "password", Encoding: "json_number", Required: true},
+		},
+		Steps: []evidence.PoCStep{{
+			Index: 0, Role: "proof", Method: "POST", Scheme: "http", Host: "127.0.0.1", Port: port,
+			Path:         "/api?api_key={{ARTEX_POC_API_KEY_1}}",
+			RawTarget:    ts.URL + "/api?api_key={{ARTEX_POC_API_KEY_1}}",
+			BodyText:     `{"password":{{ARTEX_POC_PASSWORD_1}},"token":"{{ARTEX_POC_TOKEN_1}}"}`,
+			BodyEncoding: "json",
+			Mutating:     true,
+			Expected:     evidence.PoCAssertion{StatusCode: 200, ContentTypePrefix: "application/json", BodyContains: []string{"verified_ok"}},
+		}},
+	}
+
+	// Non-numeric json_number rejected with 400 before sending traffic.
+	if _, code, _ := executeVerifyReplay(t.Context(), encBundle, verifyReplayRequest{
+		AllowMutating:  true,
+		TimeoutSeconds: 5,
+		Params: map[string]string{
+			"ARTEX_POC_API_KEY_1":  valQuery,
+			"ARTEX_POC_TOKEN_1":    valJSONStr,
+			"ARTEX_POC_PASSWORD_1": "not-numeric",
+		},
+	}, directDial, nil); code != http.StatusBadRequest || hits.Load() != 0 {
+		t.Fatalf("#23 invalid json_number expected 400 with 0 hits, got code=%d hits=%d", code, hits.Load())
+	}
+
+	// Valid reserved-char credentials succeed with verdict=reproduced and zero secret echo.
+	resp, code, msg := executeVerifyReplay(t.Context(), encBundle, verifyReplayRequest{
+		AllowMutating:  true,
+		TimeoutSeconds: 5,
+		Params: map[string]string{
+			"ARTEX_POC_API_KEY_1":  valQuery,
+			"ARTEX_POC_TOKEN_1":    valJSONStr,
+			"ARTEX_POC_PASSWORD_1": valJSONNum,
+		},
+	}, directDial, nil)
+	if code != 0 || resp == nil || resp.Verdict != evidence.PoCVerdictReproduced {
+		t.Fatalf("#10/#23 server replay failed: resp=%+v code=%d msg=%q", resp, code, msg)
+	}
+	rawResp, _ := json.Marshal(resp)
+	for _, sec := range []string{valQuery, valJSONStr, valJSONNum} {
+		if strings.Contains(string(rawResp), sec) {
+			t.Fatalf("secret %q echoed in verify-replay response: %s", sec, rawResp)
+		}
+	}
+}
+
+// Regression test for CodeRabbit Major #24:
+// Missing in-memory task handle must fail closed when DB says target_gate=true or
+// DB lookup fails; only proceed when DB explicitly confirms target_gate=false.
+func TestMajor24ResolveVerifyReplayTargetGateFailClosed(t *testing.T) {
+	t.Parallel()
+	// Live task handle with gate enabled -> true, nil.
+	liveOn := &Task{}
+	liveOn.targetGate.Store(true)
+	if enabled, err := resolveVerifyReplayTargetGate(t.Context(), liveOn, true, nil); err != nil || !enabled {
+		t.Fatalf("live task gate=on: got (%v, %v), want (true, nil)", enabled, err)
+	}
+	// Missing handle + DB says target_gate=true -> fail closed!
+	if _, err := resolveVerifyReplayTargetGate(t.Context(), nil, false, func(context.Context) (bool, error) { return true, nil }); err == nil {
+		t.Fatal("missing handle with DB target_gate=true must fail closed")
+	}
+	// Missing handle + DB query error -> fail closed!
+	if _, err := resolveVerifyReplayTargetGate(t.Context(), nil, false, func(context.Context) (bool, error) { return false, io.ErrUnexpectedEOF }); err == nil {
+		t.Fatal("missing handle with DB error must fail closed")
+	}
+	// Missing handle + DB confirms target_gate=false -> allowed with gate off.
+	if enabled, err := resolveVerifyReplayTargetGate(t.Context(), nil, false, func(context.Context) (bool, error) { return false, nil }); err != nil || enabled {
+		t.Fatalf("missing handle with DB target_gate=false: got (%v, %v), want (false, nil)", enabled, err)
+	}
+}
+
+// Regression test for CodeRabbit Major #25:
+// Pinned-IP block rules (including fuzzy_ip) must run BEFORE opening a sandbox
+// tunnel even when Target Gate is disabled.
+func TestMajor25SandboxTunnelEnforcesPinnedIPBlockRules(t *testing.T) {
+	t.Parallel()
+	pol, err := sandbox.NewEgressPolicy("1", []string{"localhost"}, []string{"127.0.0.1/32"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// fuzzy_ip is a substring match on the resolved IP address ("127.0.0.").
+	fuzzyRule := []db.AssetInterceptRule{{Enabled: true, Kind: "fuzzy_ip", Pattern: "127.0.0."}}
+	checkBlock := func(_ context.Context, origHost string, port int, scheme, targetURL, pinnedIP string) error {
+		if pinnedIP != "" && probeTargetRuleBlocked(fuzzyRule, origHost, port, pinnedIP, scheme) {
+			return errVerifyReplayBlocked
+		}
+		return nil
+	}
+
+	var tunnelCalls atomic.Int32
+	fakeTunnel := func(_ context.Context, _, _, _, _ string) (net.Conn, error) {
+		tunnelCalls.Add(1)
+		c1, c2 := net.Pipe()
+		_ = c2.Close()
+		return c1, nil
+	}
+
+	// Tunnel path with targetGateEnabled=false and fuzzy_ip blocking 127.0.0.1
+	// for an in-scope hostname ("localhost"): MUST block before fakeTunnel is ever called!
+	blockedDial := newVerifyReplayDialer(pol, checkBlock, false, nil, fakeTunnel, true)
+	bundle := &evidence.PoCBundle{
+		Schema:       evidence.PoCBundleSchema,
+		FindingID:    425,
+		Completeness: evidence.PoCCompletenessExecutable,
+		Steps: []evidence.PoCStep{{
+			Index: 0, Role: "proof", Method: "GET", Scheme: "http", Host: "localhost", Port: 8080,
+			Path: "/test", RawTarget: "http://localhost:8080/test",
+			Expected: evidence.PoCAssertion{StatusCode: 200},
+		}},
+	}
+	if _, code, _ := executeVerifyReplay(t.Context(), bundle, verifyReplayRequest{TimeoutSeconds: 5}, blockedDial, nil); code != http.StatusForbidden {
+		t.Fatalf("#25 fuzzy_ip block on sandbox tunnel expected 403, got %d", code)
+	}
+	if tunnelCalls.Load() != 0 {
+		t.Fatalf("#25 sandbox tunnel was dialed %d time(s) despite pinned-IP block rule", tunnelCalls.Load())
+	}
+
+	// When pinned IP is NOT blocked, sandbox tunnel IS invoked with pinnedIP == "127.0.0.1".
+	var gotPinned string
+	allowCheck := func(context.Context, string, int, string, string, string) error { return nil }
+	captureTunnel := func(_ context.Context, _, _, _, pinnedIP string) (net.Conn, error) {
+		tunnelCalls.Add(1)
+		gotPinned = pinnedIP
+		return nil, io.EOF
+	}
+	allowedDial := newVerifyReplayDialer(pol, allowCheck, false, nil, captureTunnel, true)
+	_, _ = allowedDial(t.Context(), "tcp", "127.0.0.1:8080")
+	if tunnelCalls.Load() != 1 || gotPinned != "127.0.0.1" {
+		t.Fatalf("#25 allowed sandbox tunnel expected 1 call with pinned 127.0.0.1, got calls=%d pinned=%q", tunnelCalls.Load(), gotPinned)
+	}
+}
