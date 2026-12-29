@@ -4169,6 +4169,43 @@ func (t *ToolSet) steerWorkTool() actool.CoreTool {
 		})
 }
 
+// workerIntentLookupError explains why a get_worker_trace/get_worker_output node
+// cannot be used as an intent. Unknown ids keep the historical not-found message;
+// an existing node of another kind names its kind. Tool hints are added only for
+// roles whose toolset actually contains them: workers have task_brief/node_detail/
+// list_findings, planner/mainagent have node_detail/list_findings, and unknown or
+// cross-task orchestration callers (whose own toolset is not known here) get the
+// neutral message without tool names.
+func (t *ToolSet) workerIntentLookupError(id int64, node *db.Node) string {
+	if node == nil {
+		return "intent_id does not belong to this task or its directly related tasks"
+	}
+	if node.Kind == db.KindIntent {
+		return ""
+	}
+	kind := strings.TrimSpace(node.Kind)
+	msg := fmt.Sprintf("node %d is not an intent; pass an intent node id", id)
+	if kind != "" {
+		msg = fmt.Sprintf("node %d is a %s, not an intent; pass an intent node id", id, kind)
+	}
+	if t == nil {
+		return msg
+	}
+	worker := strings.TrimSpace(t.worker)
+	switch {
+	case strings.HasPrefix(worker, "work#"):
+		msg += fmt.Sprintf(" from task_brief (node_detail(%d) reads this node", id)
+	case worker == "planner" || worker == "human":
+		msg += fmt.Sprintf(" (node_detail(%d) reads this node", id)
+	default:
+		return msg
+	}
+	if kind == db.KindFinding {
+		msg += "; list_findings lists findings"
+	}
+	return msg + ")"
+}
+
 // getWorkerOutput returns a work's final (or as-of-abort) conclusion text by intent id.
 func (t *ToolSet) getWorkerOutput() actool.CoreTool {
 	return t.readExpTool("get_worker_output", "Fetch the final output conclusion of an intent (work) in this task or a directly related task. Related-task results carry source_task_id/inherited=true and are read-only. A normally finished work returns its summary; a terminated (stopped)/failed work returns its last output as of abort.",
@@ -4186,8 +4223,8 @@ func (t *ToolSet) getWorkerOutput() actool.CoreTool {
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
-			if intentNode == nil || intentNode.Kind != db.KindIntent {
-				return actool.Errorf("intent_id does not belong to this task or its directly related tasks"), nil
+			if msg := t.workerIntentLookupError(id, intentNode); msg != "" {
+				return actool.Errorf(msg), nil
 			}
 			resultAct, fallback, err := latestWorkerOutputActivity(t.ts, id, true)
 			if err != nil {
@@ -4293,8 +4330,8 @@ func (t *ToolSet) getWorkerTrace() actool.CoreTool {
 					return actool.Errorf(err.Error()), nil
 				}
 			}
-			if intentNode == nil || intentNode.Kind != db.KindIntent {
-				return actool.Errorf("intent_id does not belong to this task or its directly related tasks"), nil
+			if msg := t.workerIntentLookupError(id, intentNode); msg != "" {
+				return actool.Errorf(msg), nil
 			}
 			// ③ detail drill-down by step ids, thinking excluded by the store.
 			if len(a.StepIDs) > 0 {
