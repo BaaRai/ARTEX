@@ -2238,3 +2238,190 @@ func TestAuthMatrixBlindRecordRedactsAdaptedHeadersAndEchoedJSON(t *testing.T) {
 		t.Errorf("cell.ChangedFields = %+v", cell.ChangedFields)
 	}
 }
+
+func TestAuthMatrixBlindRecordRedactsHTMLEntityQuoteVariants(t *testing.T) {
+	t.Parallel()
+	const (
+		seedAliceSID    = "seed-alice-htmlq-sid-1111"
+		seedAliceCookie = "alice%22%27token1234"
+		seedAliceJSON   = `alice\"'token1234`
+
+		liveAliceSID    = "live-alice-htmlq-sid-2222"
+		liveAliceCookie = "alice%22%27live4321"
+		liveAliceRaw    = `alice"'live4321`
+
+		liveBobSID    = "live-bob-htmlq-sid-3333"
+		liveBobCookie = "bob%22%27token5678"
+		liveBobRaw    = `bob"'token5678`
+		liveBobJSON   = `bob\"'token5678`
+
+		keepHTML = `<p>status &amp; &quot;ok&quot;</p>`
+	)
+	bobHTMLEntityForms := []string{
+		"bob&quot;&apos;token5678",
+		"bob&#34;&#39;token5678",
+		"bob&#x22;&#X27;token5678",
+		"bob&#0034;&#x00027;token5678",
+		"bob&quot;&#x0027;token5678",
+	}
+
+	type wireHit struct {
+		who     string
+		rawBody string
+	}
+	var (
+		mu   sync.Mutex
+		hits []wireHit
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		cookieMap := map[string]string{}
+		for _, c := range r.Cookies() {
+			cookieMap[c.Name] = c.Value
+		}
+		who := "anon"
+		switch cookieMap["sid"] {
+		case seedAliceSID:
+			who = "seed_alice"
+		case liveAliceSID:
+			who = "alice"
+		case liveBobSID:
+			who = "bob"
+		}
+		mu.Lock()
+		hits = append(hits, wireHit{who: who, rawBody: string(body)})
+		mu.Unlock()
+
+		w.Header().Set("X-Normal-Header", "keep-me")
+		if who == "anon" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		decCookie, err := url.PathUnescape(cookieMap["XSRF-TOKEN"])
+		if err != nil || decCookie == "" {
+			http.Error(w, "missing_csrf", http.StatusForbidden)
+			return
+		}
+		var payload struct {
+			OrderID int    `json:"order_id"`
+			CSRF    string `json:"_csrf"`
+			Status  string `json:"status"`
+		}
+		if json.Unmarshal(body, &payload) != nil || payload.CSRF != decCookie {
+			http.Error(w, "invalid_csrf", http.StatusForbidden)
+			return
+		}
+
+		// Encode quotes in all 5 HTML entity styles for the echoed token while keeping ordinary HTML nearby.
+		enc := func(raw, dq, sq string) string {
+			s := strings.ReplaceAll(raw, `"`, dq)
+			return strings.ReplaceAll(s, `'`, sq)
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("X-Echo-Html", `<span title="`+enc(payload.CSRF, "&quot;", "&#x0027;")+`">status &amp; &quot;ok&quot;</span>`)
+		fmt.Fprintf(w,
+			"<html><body>%s<div id=\"e1\">%s</div><div id=\"e2\">%s</div><div id=\"e3\">%s</div><div id=\"e4\">%s</div><div id=\"e5\">%s</div></body></html>",
+			keepHTML,
+			enc(payload.CSRF, "&quot;", "&apos;"),
+			enc(payload.CSRF, "&#34;", "&#39;"),
+			enc(payload.CSRF, "&#x22;", "&#X27;"),
+			enc(payload.CSRF, "&#0034;", "&#x00027;"),
+			enc(payload.CSRF, "&quot;", "&#x0027;"),
+		)
+	}))
+	t.Cleanup(srv.Close)
+
+	m := newMatrixRun(t)
+	seedBody := `{"order_id":1003,"_csrf":"` + seedAliceJSON + `","status":"ok"}`
+	seedID := m.record("POST", srv.URL+"/api/orders/1003/html-echo", seedBody,
+		wire.Header{Name: "Cookie", Value: "sid=" + seedAliceSID + "; XSRF-TOKEN=" + seedAliceCookie},
+		wire.Header{Name: "Content-Type", Value: "application/json"},
+		wire.Header{Name: "Content-Length", Value: strconv.Itoa(len(seedBody))},
+	)
+
+	for _, up := range []traffic.SessionUpsert{
+		{
+			Label: "alice_htmlq",
+			Jar:   "normal",
+			Sites: []string{"127.0.0.1"},
+			Cookies: []traffic.SessionCookie{
+				{Name: "sid", Value: liveAliceSID, Domain: "127.0.0.1", Path: "/", HostOnly: true, HTTPOnly: true},
+				{Name: "XSRF-TOKEN", Value: liveAliceCookie, Domain: "127.0.0.1", Path: "/", HostOnly: true},
+			},
+		},
+		{
+			Label: "bob_htmlq",
+			Jar:   "incognito",
+			Sites: []string{"127.0.0.1"},
+			Cookies: []traffic.SessionCookie{
+				{Name: "sid", Value: liveBobSID, Domain: "127.0.0.1", Path: "/", HostOnly: true, HTTPOnly: true},
+				{Name: "XSRF-TOKEN", Value: liveBobCookie, Domain: "127.0.0.1", Path: "/", HostOnly: true},
+			},
+		},
+	} {
+		if _, err := m.tr.Sessions().Upsert(up); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	mu.Lock()
+	hits = nil
+	mu.Unlock()
+
+	out, text := m.call(m.ctx, map[string]any{
+		"endpoints":       []string{seedID},
+		"allow_mutations": true,
+		"owner":           map[string]any{"session": "alice_htmlq"},
+		"identities":      []any{map[string]any{"label": "bob", "session": "bob_htmlq"}},
+	})
+	if len(out.Endpoints) != 1 || out.Endpoints[0].classes() != "anon=denied bob=access_gap" {
+		t.Fatalf("html entity quote classes = %q, want anon=denied bob=access_gap (%s)", out.Endpoints[0].classes(), text)
+	}
+
+	// Verify live wire request sent for Bob was completely unchanged.
+	mu.Lock()
+	gotHits := slices.Clone(hits)
+	mu.Unlock()
+	if len(gotHits) != 2 {
+		t.Fatalf("gotHits (%d) = %+v, want 2", len(gotHits), gotHits)
+	}
+	wantBobWireBody := `{"order_id":1003,"_csrf":"` + liveBobJSON + `","status":"ok"}`
+	if gotHits[1].who != "bob" || gotHits[1].rawBody != wantBobWireBody {
+		t.Errorf("bob wire hit = %+v, want rawBody=%q", gotHits[1], wantBobWireBody)
+	}
+
+	// Verify ZERO live secret spellings (including all 5 HTML-entity variants) leaked in output or SQLite.
+	allSecrets := append([]string{
+		liveAliceSID, liveAliceCookie, liveAliceRaw,
+		liveBobSID, liveBobCookie, liveBobRaw, liveBobJSON,
+	}, bobHTMLEntityForms...)
+	for _, secret := range allSecrets {
+		if strings.Contains(text, secret) {
+			t.Fatalf("AuthMatrix output leaked secret %q", secret)
+		}
+	}
+	assertNoSQLiteSecretLeak(t, m.tr, allSecrets)
+
+	// Verify recorded Bob exchange redacted every HTML-entity echo in body and header while leaving ordinary HTML intact.
+	bobID := out.Endpoints[0].Results[1].ExchangeID
+	var reqHead, respHead string
+	var reqBody, respBody []byte
+	if err := m.tr.DB().QueryRow(`SELECT req_head, req_body, resp_head, resp_body FROM exchange_bodies WHERE id = ?`, bobID).Scan(&reqHead, &reqBody, &respHead, &respBody); err != nil {
+		t.Fatalf("query bob html-entity exchange: %v", err)
+	}
+	wantReqBody := `{"order_id":1003,"_csrf":"[hidden]","status":"ok"}`
+	if string(reqBody) != wantReqBody {
+		t.Errorf("bob req_body = %q, want %q", reqBody, wantReqBody)
+	}
+	if !strings.Contains(reqHead, "Cookie: [hidden]") {
+		t.Errorf("bob req_head missing Cookie: [hidden]:\n%s", reqHead)
+	}
+	wantRespBody := "<html><body>" + keepHTML + `<div id="e1">[hidden]</div><div id="e2">[hidden]</div><div id="e3">[hidden]</div><div id="e4">[hidden]</div><div id="e5">[hidden]</div></body></html>`
+	if string(respBody) != wantRespBody {
+		t.Errorf("bob resp_body =\n%q\nwant\n%q", respBody, wantRespBody)
+	}
+	if !strings.Contains(respHead, `X-Echo-Html: <span title="[hidden]">status &amp; &quot;ok&quot;</span>`) || !strings.Contains(respHead, "X-Normal-Header: keep-me") {
+		t.Errorf("bob resp_head unexpected:\n%s", respHead)
+	}
+}

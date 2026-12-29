@@ -708,6 +708,16 @@ func matchAccessCSRFCookie(val string, ownerCookies []HARHeader) (HARHeader, acc
 			if _, ok := matchAccessCookieValue(val, c.Value); ok {
 				return HARHeader{}, 0, false
 			}
+			if strings.ContainsRune(val, '%') {
+				lVal := lowerPercentHex(val)
+				qEnc := url.QueryEscape(c.Value)
+				if lVal == lowerPercentHex(c.Value) ||
+					lVal == lowerPercentHex(qEnc) ||
+					lVal == lowerPercentHex(strings.ReplaceAll(qEnc, "+", "%20")) ||
+					lVal == lowerPercentHex(url.PathEscape(c.Value)) {
+					return HARHeader{}, 0, false
+				}
+			}
 		}
 	}
 	for _, preferCSRF := range []bool{true, false} {
@@ -826,12 +836,29 @@ func accessMetaHeadersContainMatchedCSRF(metaHeaderVals []string, csrf AccessCoo
 }
 
 func accessValueContainsCSRFCookieVariants(texts []string, cookieVal string) bool {
+	var lowerPctTexts []string
+	for i, text := range texts {
+		if strings.ContainsRune(text, '%') {
+			if lowerPctTexts == nil {
+				lowerPctTexts = make([]string, len(texts))
+			}
+			lowerPctTexts[i] = lowerPercentHex(text)
+		}
+	}
 	check := func(needle string, minLen int) bool {
 		if len(needle) < minLen {
 			return false
 		}
-		for _, text := range texts {
+		needleHasPct := lowerPctTexts != nil && strings.ContainsRune(needle, '%')
+		var lowerNeedle string
+		if needleHasPct {
+			lowerNeedle = lowerPercentHex(needle)
+		}
+		for i, text := range texts {
 			if strings.Contains(text, needle) {
+				return true
+			}
+			if needleHasPct && lowerPctTexts[i] != "" && strings.Contains(lowerPctTexts[i], lowerNeedle) {
 				return true
 			}
 		}
@@ -1542,8 +1569,16 @@ func accessCSRFRemnantNeedles(spans []accessCookieCSRFBodySpan) []string {
 }
 
 func accessTextContainsAny(text string, needles []string) bool {
+	hasPct := strings.ContainsRune(text, '%')
+	var lowerPctText string
+	if hasPct {
+		lowerPctText = lowerPercentHex(text)
+	}
 	for _, n := range needles {
 		if strings.Contains(text, n) {
+			return true
+		}
+		if hasPct && strings.ContainsRune(n, '%') && strings.Contains(lowerPctText, lowerPercentHex(n)) {
 			return true
 		}
 	}
@@ -1897,11 +1932,16 @@ func addAdaptedCSRFSecretForms(add func(string), v string, includeDecoded bool) 
 		}
 		hEnc := html.EscapeString(s)
 		add(hEnc)
-		if strings.Contains(hEnc, "&#34;") {
+		hasDQuote := strings.Contains(hEnc, "&#34;")
+		hasSQuote := strings.Contains(hEnc, "&#39;")
+		if hasDQuote {
 			add(strings.ReplaceAll(hEnc, "&#34;", "&quot;"))
 		}
-		if strings.Contains(hEnc, "&#39;") {
+		if hasSQuote {
 			add(strings.ReplaceAll(hEnc, "&#39;", "&apos;"))
+		}
+		if hasDQuote && hasSQuote {
+			add(strings.ReplaceAll(strings.ReplaceAll(hEnc, "&#34;", "&quot;"), "&#39;", "&apos;"))
 		}
 		qEnc := url.QueryEscape(s)
 		addSingle(qEnc)
@@ -1990,21 +2030,138 @@ func newAdaptedSecretVault(adapted []string) *SessionVault {
 	return v
 }
 
+func scanHTMLEntityEnd(s string, start int) int {
+	limit := min(len(s), start+64)
+	for j := start + 1; j < limit; j++ {
+		c := s[j]
+		if c == ';' {
+			if j > start+1 {
+				return j + 1
+			}
+			return -1
+		}
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
+			continue
+		}
+		if c == '#' && j == start+1 {
+			continue
+		}
+		return -1
+	}
+	return -1
+}
+
+func redactHTMLEntityEncodedSecrets(s string, secrets []string) string {
+	if s == "" || len(secrets) == 0 || !strings.ContainsRune(s, '&') {
+		return s
+	}
+	decoded := make([]byte, 0, len(s))
+	origStart := make([]int, 0, len(s))
+	origEnd := make([]int, 0, len(s))
+	anyDecoded := false
+
+	for i := 0; i < len(s); {
+		if s[i] == '&' {
+			if end := scanHTMLEntityEnd(s, i); end > i {
+				rawEnt := s[i:end]
+				if unesc := html.UnescapeString(rawEnt); unesc != rawEnt {
+					anyDecoded = true
+					for k := 0; k < len(unesc); k++ {
+						decoded = append(decoded, unesc[k])
+						origStart = append(origStart, i)
+						origEnd = append(origEnd, end)
+					}
+					i = end
+					continue
+				}
+			}
+		}
+		decoded = append(decoded, s[i])
+		origStart = append(origStart, i)
+		origEnd = append(origEnd, i+1)
+		i++
+	}
+	if !anyDecoded {
+		return s
+	}
+
+	decodedStr := string(decoded)
+	type byteSpan struct {
+		start int
+		end   int
+	}
+	var spans []byteSpan
+	for _, secret := range secrets {
+		if len(strings.TrimSpace(secret)) < accessMinSessionSecretLen || len(secret) > len(decodedStr) {
+			continue
+		}
+		for pos := 0; pos <= len(decodedStr)-len(secret); {
+			rel := strings.Index(decodedStr[pos:], secret)
+			if rel < 0 {
+				break
+			}
+			mStart := pos + rel
+			mEnd := mStart + len(secret)
+			spans = append(spans, byteSpan{
+				start: origStart[mStart],
+				end:   origEnd[mEnd-1],
+			})
+			pos = mEnd
+		}
+	}
+	if len(spans) == 0 {
+		return s
+	}
+
+	slices.SortFunc(spans, func(a, b byteSpan) int {
+		if d := cmp.Compare(a.start, b.start); d != 0 {
+			return d
+		}
+		return cmp.Compare(b.end, a.end)
+	})
+	merged := spans[:0]
+	for _, sp := range spans {
+		if len(merged) > 0 && sp.start < merged[len(merged)-1].end {
+			if sp.end > merged[len(merged)-1].end {
+				merged[len(merged)-1].end = sp.end
+			}
+			continue
+		}
+		merged = append(merged, sp)
+	}
+
+	var out strings.Builder
+	out.Grow(len(s))
+	cursor := 0
+	for _, sp := range merged {
+		out.WriteString(s[cursor:sp.start])
+		out.WriteString(vaultRedactedPlaceholder)
+		cursor = sp.end
+	}
+	out.WriteString(s[cursor:])
+	return out.String()
+}
+
 // RedactBlindAdaptedText replaces every adapted CSRF secret spelling in s
-// (longest-first) with "[hidden]".
+// (longest-first, including arbitrary named/numeric HTML-entity encodings) with
+// "[hidden]".
 func RedactBlindAdaptedText(s string, adapted []string) string {
 	if s == "" || len(adapted) == 0 {
 		return s
 	}
-	v := newAdaptedSecretVault(adapted)
-	if v == nil {
+	norm := normalizeAdaptedSecrets(adapted)
+	if len(norm) == 0 {
 		return s
 	}
-	repl := v.getReplacer()
-	if repl == nil {
-		return s
+	pairs := make([]string, 0, len(norm)*2)
+	for _, secret := range norm {
+		pairs = append(pairs, secret, vaultRedactedPlaceholder)
 	}
-	return repl.Replace(s)
+	out := strings.NewReplacer(pairs...).Replace(s)
+	if strings.ContainsRune(out, '&') {
+		out = redactHTMLEntityEncodedSecrets(out, norm)
+	}
+	return out
 }
 
 // RedactBlindAdaptedBytes replaces every adapted CSRF secret spelling in raw
@@ -2059,7 +2216,11 @@ func RedactBlindAdaptedHead(rawHead []byte, redactedHeaders []string, adapted []
 		if r.repl == nil {
 			return s
 		}
-		return r.repl.Replace(s)
+		out := r.repl.Replace(s)
+		if strings.ContainsRune(out, '&') {
+			out = redactHTMLEntityEncodedSecrets(out, r.sortedSecrets)
+		}
+		return out
 	}
 	redactURL := func(raw string) string {
 		if v == nil {
@@ -2397,21 +2558,43 @@ func accessCredentialTextExcluding(text string, owner []HARHeader, matchedCookie
 	if accessValueHasJWT(text) {
 		return true
 	}
+	hasPct := strings.ContainsRune(text, '%')
+	var lowerPctText string
+	if hasPct {
+		lowerPctText = lowerPercentHex(text)
+	}
+	containsNeedle := func(needle string) bool {
+		if strings.Contains(text, needle) {
+			return true
+		}
+		if hasPct && strings.ContainsRune(needle, '%') {
+			return strings.Contains(lowerPctText, lowerPercentHex(needle))
+		}
+		return false
+	}
 	containsSecret := func(v string, minLen int) bool {
 		if len(v) < minLen {
 			return false
 		}
-		if strings.Contains(text, v) || strings.Contains(text, url.QueryEscape(v)) {
+		if containsNeedle(v) {
 			return true
 		}
-		if pathEnc := url.PathEscape(v); pathEnc != v && strings.Contains(text, pathEnc) {
+		qEnc := url.QueryEscape(v)
+		if qEnc != v && containsNeedle(qEnc) {
+			return true
+		}
+		pEnc := strings.ReplaceAll(qEnc, "+", "%20")
+		if pEnc != qEnc && pEnc != v && containsNeedle(pEnc) {
+			return true
+		}
+		if pathEnc := url.PathEscape(v); pathEnc != v && pathEnc != qEnc && pathEnc != pEnc && containsNeedle(pathEnc) {
 			return true
 		}
 		minDecLen := min(minLen, 8)
-		if dec, err := url.PathUnescape(v); err == nil && dec != v && len(strings.TrimSpace(dec)) >= minDecLen && strings.Contains(text, dec) {
+		if dec, err := url.PathUnescape(v); err == nil && dec != v && len(strings.TrimSpace(dec)) >= minDecLen && containsNeedle(dec) {
 			return true
 		}
-		if dec, err := url.QueryUnescape(v); err == nil && dec != v && len(strings.TrimSpace(dec)) >= minDecLen && strings.Contains(text, dec) {
+		if dec, err := url.QueryUnescape(v); err == nil && dec != v && len(strings.TrimSpace(dec)) >= minDecLen && containsNeedle(dec) {
 			return true
 		}
 		return false

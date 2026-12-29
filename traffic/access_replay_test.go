@@ -1427,6 +1427,61 @@ func TestAnalyzeAndApplyAccessCookieCSRF(t *testing.T) {
 		if scrubbedHTML != `{"go_json":"[hidden]","php_json":"[hidden]","plain":"[hidden]","html":"[hidden]","status":"ok"}` {
 			t.Errorf("scrubbedHTML = %q", scrubbedHTML)
 		}
+
+		// Combined named, decimal, hex, zero-padded, and mixed HTML quote entities for target cookie XSRF-TOKEN=bob%22%27token5678.
+		bobQuotes := []HARHeader{{Name: "Cookie", Value: "sid=sess-bob-1a2b3c4d5e6f; XSRF-TOKEN=bob%22%27token5678"}}
+		liveHeaders, liveBody, liveQuoteReason := ApplyAccessCookieCSRFWithReason(csrfJSON, csrfJSON.StripCarried(carriedJSON), bobQuotes, jsonBody)
+		if liveQuoteReason != "" || len(liveHeaders) != 0 || string(liveBody) != `{"_csrf":"bob\"'token5678","note":"ok"}` {
+			t.Fatalf("live quote swap: headers=%+v body=%q reason=%q", liveHeaders, liveBody, liveQuoteReason)
+		}
+		blindQuotes, quoteReason := ApplyAccessCookieCSRFForBlindRecord(csrfJSON, csrfJSON.StripCarried(carriedJSON), bobQuotes, jsonBody)
+		if quoteReason != "" {
+			t.Fatalf("blindQuotes reason = %q", quoteReason)
+		}
+		if string(blindQuotes.Body) != `{"_csrf":"[hidden]","note":"ok"}` {
+			t.Errorf("blindQuotes.Body = %q", blindQuotes.Body)
+		}
+		const keepHTML = `<p>status &amp; &quot;ok&quot;</p>`
+		quoteEchoes := []struct {
+			name string
+			echo string
+		}{
+			{"combined named", "bob&quot;&apos;token5678"},
+			{"decimal", "bob&#34;&#39;token5678"},
+			{"hex lower/upper", "bob&#x22;&#X27;token5678"},
+			{"zero-padded numeric + hex", "bob&#0034;&#x00027;token5678"},
+			{"mixed named + zero-padded hex", "bob&quot;&#x0027;token5678"},
+		}
+		for _, qe := range quoteEchoes {
+			doc := keepHTML + `<input value="` + qe.echo + `">`
+			want := keepHTML + `<input value="[hidden]">`
+			if got := RedactBlindAdaptedText(doc, blindQuotes.AdaptedSecrets); got != want {
+				t.Errorf("%s (full adapted): got %q, want %q", qe.name, got, want)
+			}
+			// Also prove span-aware HTML-entity decoding works directly from the raw decoded secret alone.
+			if got := RedactBlindAdaptedText(doc, []string{`bob"'token5678`}); got != want {
+				t.Errorf("%s (raw secret only): got %q, want %q", qe.name, got, want)
+			}
+			// Verify RedactBlindAdaptedHead scrubs HTML-entity echoes in response headers while keeping ordinary HTML intact.
+			hdr := []byte("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nX-Echo-Html: " + keepHTML + `<span title="` + qe.echo + `"></span>` + "\r\n\r\n")
+			gotHdr := string(RedactBlindAdaptedHead(hdr, nil, blindQuotes.AdaptedSecrets))
+			wantHdrLine := "X-Echo-Html: " + keepHTML + `<span title="[hidden]"></span>` + "\r\n"
+			if !strings.Contains(gotHdr, wantHdrLine) {
+				t.Errorf("%s (header): got %q, want substring %q", qe.name, gotHdr, wantHdrLine)
+			}
+		}
+		// Combined document containing all 5 entity spellings at once plus ordinary HTML.
+		allDoc := keepHTML +
+			`<p>a=bob&quot;&apos;token5678</p>` +
+			`<p>b=bob&#34;&#39;token5678</p>` +
+			`<p>c=bob&#x22;&#X27;token5678</p>` +
+			`<p>d=bob&#0034;&#x00027;token5678</p>` +
+			`<p>e=bob&quot;&#x0027;token5678</p>` +
+			keepHTML
+		wantAllDoc := keepHTML + `<p>a=[hidden]</p><p>b=[hidden]</p><p>c=[hidden]</p><p>d=[hidden]</p><p>e=[hidden]</p>` + keepHTML
+		if got := RedactBlindAdaptedText(allDoc, blindQuotes.AdaptedSecrets); got != wantAllDoc {
+			t.Errorf("combined HTML doc:\n got  %q\n want %q", got, wantAllDoc)
+		}
 	})
 }
 
@@ -1565,11 +1620,39 @@ func TestAccessReplayRefusalCookieCSRFSecurity(t *testing.T) {
 		{"refused short x-api-key leaked in json note alongside csrf", "https://a.test/x", jsonType, `{"_csrf":"alice-token-1234","note":"k9x8y7z6"}`, []HARHeader{{Name: "Cookie", Value: "XSRF-TOKEN=alice-token-1234"}, {Name: "X-Api-Key", Value: "k9x8y7z6"}}, "credential_in_body"},
 		{"allowed short preference theme cookie alongside short session cookie", "https://a.test/x", jsonType, `{"_csrf":"alice-token-1234","note":"dark mode"}`, []HARHeader{{Name: "Cookie", Value: "sid=r4Nd0m8xyZ1; theme=dark; XSRF-TOKEN=alice-token-1234"}}, ""},
 		{"allowed short preference lang cookie alongside short session cookie", "https://a.test/x", jsonType, `{"_csrf":"alice-token-1234","note":"en-US"}`, []HARHeader{{Name: "Cookie", Value: "sid=r4Nd0m8xyZ1; lang=en-US; XSRF-TOKEN=alice-token-1234"}}, ""},
+		{"refused lowercase percent-escaped session cookie in json note", "https://a.test/x", jsonType, `{"_csrf":"alice-token-1234","note":"sess%2falice%2f123456"}`, slashSessOwner, "credential_in_body"},
+		{"refused uppercase percent-escaped session cookie in json note", "https://a.test/x", jsonType, `{"_csrf":"alice-token-1234","note":"sess%2Falice%2F123456"}`, slashSessOwner, "credential_in_body"},
+		{"refused mixed-case percent-escaped session cookie in json note", "https://a.test/x", jsonType, `{"_csrf":"alice-token-1234","note":"sess%2falice%2F123456"}`, slashSessOwner, "credential_in_body"},
+		{"allowed valid csrf-only json body alongside slash session cookie", "https://a.test/x", jsonType, `{"_csrf":"alice-token-1234","note":"plain-public-note"}`, slashSessOwner, ""},
+		{"refused lowercase percent-escaped cookie value matching uppercase percent-encoded session cookie", "https://a.test/x", jsonType, `{"_csrf":"alice-token-1234","note":"sess%2falice%2f123456"}`, []HARHeader{{Name: "Cookie", Value: "sid=sess%2Falice%2F123456; XSRF-TOKEN=alice-token-1234"}}, "credential_in_body"},
+		{"refused space-plus-slash session cookie leaked with %20 and lowercase %2f", "https://a.test/x", jsonType, `{"_csrf":"alice-token-1234","note":"sess%20alice%2f123456"}`, []HARHeader{{Name: "Cookie", Value: "sid=sess alice/123456; XSRF-TOKEN=alice-token-1234"}}, "credential_in_body"},
+		{"refused short csrf cookie leaked in json note with lowercase %2f", "https://a.test/x", jsonType, `{"_csrf":"tok/1234","note":"tok%2f1234"}`, []HARHeader{{Name: "Cookie", Value: "XSRF-TOKEN=tok/1234"}}, "credential_in_body"},
+		{"refused lowercase percent-escaped session cookie in URL query", "https://a.test/x?note=sess%2falice%2f123456", jsonType, `{"_csrf":"alice-token-1234"}`, slashSessOwner, "credential_in_url"},
+		{"refused lowercase percent-escaped csrf cookie in User-Agent alongside literal percent", "https://a.test/x", []HARHeader{{Name: "Content-Type", Value: "application/json"}, {Name: "User-Agent", Value: "App/1.0 (100% alice%2ftoken1234)"}}, `{"_csrf":"alice/token1234"}`, []HARHeader{{Name: "Cookie", Value: "sid=sess-alice-9f8e7d6c5b4a; XSRF-TOKEN=alice/token1234"}}, "credential_in_body"},
+		{"allowed non-percent case difference in session cookie text", "https://a.test/x", jsonType, `{"_csrf":"alice-token-1234","note":"sess%2fALICE%2f123456"}`, slashSessOwner, ""},
 	} {
 		refusal, _ := AccessReplayRefusal(AccessExchange{Method: "POST", URL: c.url, Headers: c.headers, Body: []byte(c.body)}, c.owner)
 		if refusal != c.want {
 			t.Errorf("%s: refusal = %q, want %q", c.name, refusal, c.want)
 		}
+	}
+
+	// Verify control valid CSRF-only JSON body with slash session cookie is still admitted and swapped cleanly.
+	ctrlExchange := AccessExchange{
+		Method:  "POST",
+		URL:     "https://a.test/x",
+		Headers: append(slices.Clone(slashSessOwner), jsonType...),
+		Body:    []byte(`{"_csrf":"alice-token-1234","note":"plain-public-note"}`),
+	}
+	csrfCtrl := AnalyzeAccessCookieCSRF(ctrlExchange, slashSessOwner)
+	if !csrfCtrl.HasBody() {
+		t.Fatalf("expected control JSON body to have CSRF body swap, got %+v", csrfCtrl)
+	}
+	_, carriedCtrl := SplitAccessHeaders(ctrlExchange.Headers)
+	bobCtrl := []HARHeader{{Name: "Cookie", Value: "sid=sess/bob/654321; XSRF-TOKEN=bob-token-9999"}}
+	extraCtrl, swappedCtrl, swapReason := ApplyAccessCookieCSRFWithReason(csrfCtrl, csrfCtrl.StripCarried(carriedCtrl), bobCtrl, ctrlExchange.Body)
+	if swapReason != "" || len(extraCtrl) != 0 || string(swappedCtrl) != `{"_csrf":"bob-token-9999","note":"plain-public-note"}` {
+		t.Fatalf("control swap: extra=%+v body=%q reason=%q", extraCtrl, swappedCtrl, swapReason)
 	}
 }
 
