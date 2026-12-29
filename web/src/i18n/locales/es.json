@@ -3099,5 +3099,9 @@
   "Heavy worker memory profile is no longer available. Switched to standard.": "El perfil de memoria del worker pesado ya no está disponible. Se cambió a estándar.",
   "Could not verify the worker memory profile. Switched to standard.": "No se pudo verificar el perfil de memoria del worker. Se cambió a estándar.",
   "Task creation could not be confirmed. Check the task list before retrying.": "No se pudo confirmar la creación de la tarea. Revisa la lista de tareas antes de volver a intentarlo.",
-  "The server did not confirm the heavy profile. Check the task list before retrying.": "El servidor no confirmó el perfil pesado. Revisa la lista de tareas antes de volver a intentarlo."
+  "The server did not confirm the heavy profile. Check the task list before retrying.": "El servidor no confirmó el perfil pesado. Revisa la lista de tareas antes de volver a intentarlo.",
+  "Default (none for gpt-6-luna)": "Predeterminado (none para gpt-6-luna)",
+  "max_completion_tokens (default for gpt-6-luna)": "max_completion_tokens (predeterminado para gpt-6-luna)",
+  "For gpt-6-luna, leaving this unset sends reasoning_effort=none: the model otherwise defaults to medium, which /v1/chat/completions rejects with function tools. Pick a value to override it.": "Para gpt-6-luna, dejarlo sin configurar envía reasoning_effort=none: de lo contrario el modelo usa medium por defecto, que /v1/chat/completions rechaza con herramientas de función. Elige un valor para sobrescribirlo.",
+  "Which key carries the cap. gpt-6-luna only accepts max_completion_tokens and rejects max_tokens with unsupported_parameter, so an unset value resolves to max_completion_tokens.": "Qué clave transporta el límite. gpt-6-luna solo acepta max_completion_tokens y rechaza max_tokens con unsupported_parameter, así que un valor vacío se resuelve como max_completion_tokens."
 }
