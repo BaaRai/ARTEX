@@ -80,9 +80,7 @@ export function TargetGatePostureBanner() {
     posture.kind === "unavailable"
       ? t("Target-gate status is unavailable")
       : [
-          posture.ungated > 0
-            ? t("{count} tasks without target approval", { count: posture.ungated })
-            : null,
+          posture.ungated > 0 ? t("{count} tasks without target approval", { count: posture.ungated }) : null,
           posture.turbo > 0 ? t("{count} tasks in Turbo", { count: posture.turbo }) : null,
         ]
           .filter(Boolean)
@@ -90,15 +88,16 @@ export function TargetGatePostureBanner() {
 
   return (
     <>
-      <button
-        type="button"
-        role="alert"
-        onClick={() => setOpen(true)}
-        className="flex shrink-0 items-center justify-center gap-1.5 border-b border-amber-500/40 bg-amber-500/10 px-4 py-1.5 text-amber-900 text-xs dark:text-amber-200 md:hidden"
-      >
-        <span className="truncate">{shortText}</span>
-        <ChevronRightIcon className="size-3.5 shrink-0" />
-      </button>
+      <div role="alert" className="md:hidden">
+        <button
+          type="button"
+          onClick={() => setOpen(true)}
+          className="flex w-full items-center justify-center gap-1.5 border-b border-amber-500/40 bg-amber-500/10 px-4 py-1.5 text-amber-900 text-xs dark:text-amber-200"
+        >
+          <span className="truncate">{shortText}</span>
+          <ChevronRightIcon className="size-3.5 shrink-0" />
+        </button>
+      </div>
       <div
         role="alert"
         className="hidden shrink-0 flex-wrap items-center justify-center gap-x-2 border-amber-500/40 border-b bg-amber-500/10 px-4 py-1 text-amber-900 text-xs dark:text-amber-200 md:flex"

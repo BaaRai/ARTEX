@@ -17,7 +17,6 @@ import { toast } from "sonner";
 import { ReadErrorNotice } from "@/components/read-error-notice";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { SettingsDescription } from "./settings-description";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -49,6 +48,7 @@ import {
 } from "./_state/system-settings-page.reducer";
 import { NoiseProfileCard } from "./noise-profile-card";
 import { ProxyPoolCard } from "./proxy-pool-card";
+import { SettingsDescription } from "./settings-description";
 import { SSRFVerificationCard } from "./ssrf-verification-card";
 
 // Renders a translated string, turning <b>…</b> and <code>…</code> spans into elements, so a sentence with emphasis stays one key.

@@ -6,11 +6,12 @@ import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { SettingsDescription } from "./settings-description";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+
+import { SettingsDescription } from "./settings-description";
 
 export function SSRFVerificationCard() {
   const [url, setURL] = React.useState("");

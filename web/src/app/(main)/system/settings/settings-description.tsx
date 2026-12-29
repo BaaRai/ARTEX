@@ -11,13 +11,7 @@ import { cn } from "@/lib/utils";
 // Settings cards used to carry 5–10 line explanations always open, which pushed the
 // actual controls off the phone screen. Each card now shows title + current state +
 // control; the full text sits behind "Details".
-export function SettingsDescription({
-  id,
-  children,
-}: {
-  id?: string;
-  children: React.ReactNode;
-}) {
+export function SettingsDescription({ id, children }: { id?: string; children: React.ReactNode }) {
   const [open, setOpen] = React.useState(false);
   return (
     <Collapsible open={open} onOpenChange={setOpen}>

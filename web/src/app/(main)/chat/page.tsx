@@ -3,9 +3,9 @@
 import * as React from "react";
 
 import {
+  ArrowLeftIcon,
   ArrowUpIcon,
   Bot,
-  ArrowLeftIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   ListChecksIcon,
@@ -1448,10 +1448,7 @@ export default function ChatPage() {
   const cancelRename = React.useCallback(() => dispatch({ type: "renameChanged", patch: { id: null } }), []);
 
   return (
-    <div
-      data-content-padding="false"
-      className="flex h-full min-w-0 flex-col overflow-hidden p-3 sm:p-4 md:p-6"
-    >
+    <div data-content-padding="false" className="flex h-full min-w-0 flex-col overflow-hidden p-3 sm:p-4 md:p-6">
       <div className="grid min-h-0 min-w-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)] gap-3 md:grid-cols-[18rem_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)] md:gap-4">
         {/* left: conversation list (a full screen on phones until one is picked) */}
         <div

@@ -52,12 +52,7 @@ export function MobileNav() {
         const Icon = d.icon;
         const active = d.match(pathname);
         return (
-          <Link
-            key={d.href}
-            href={d.href}
-            aria-current={active ? "page" : undefined}
-            className={itemClass(active)}
-          >
+          <Link key={d.href} href={d.href} aria-current={active ? "page" : undefined} className={itemClass(active)}>
             <span className={pillClass(active)}>
               <Icon className="size-5" />
             </span>
