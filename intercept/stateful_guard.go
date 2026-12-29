@@ -2095,7 +2095,7 @@ func scriptPayloadMatchesMutatingHTTP(prog, payload string, depth int, budget *r
 		if first == "" {
 			continue
 		}
-		firstTok := strings.ToLower(path.Base(first))
+		firstTok := canonicalWrapperProg(strings.ToLower(path.Base(first)))
 		if !httpClientProgs[firstTok] && !isCommandWrapperName(firstTok) {
 			continue
 		}
