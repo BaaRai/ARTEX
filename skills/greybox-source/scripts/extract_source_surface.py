@@ -709,13 +709,14 @@ def last_handler_arg(args: str) -> str:
     return bound_snippet(last, 80)
 
 
-def python_auth_ctx(lines: list[str], idx: int) -> str:
+def python_auth_ctx(
+    lines: list[str],
+    idx: int,
+    source: str,
+    code_only_source: str,
+    line_offsets: list[int],
+) -> str:
     """Return the decorator block and complete function signature context."""
-    source = "\n".join(lines)
-    line_offsets = [0]
-    for match in re.finditer("\n", source):
-        line_offsets.append(match.end())
-
     if idx < 0 or idx >= len(lines):
         return ""
 
@@ -723,7 +724,6 @@ def python_auth_ctx(lines: list[str], idx: int) -> str:
     while start_line > 0 and lines[start_line - 1].lstrip().startswith("@"):
         start_line -= 1
 
-    code_only_source = mask_python_non_code(source)
     def_match = re.search(
         r"(?m)^[ \t]*(?:async[ \t]+)?def[ \t]+"
         r"[A-Za-z_][A-Za-z0-9_]*[ \t]*\(",
@@ -918,6 +918,9 @@ def extract_routes(lang: str, rel_path: str, lines: list[str]) -> list[dict[str,
     elif lang == "python":
 
         source = "\n".join(lines)
+        line_offsets = [0]
+        for offset_match in re.finditer("\n", source):
+            line_offsets.append(offset_match.end())
         code_only_source = mask_python_non_code(source)
 
         code_only_lines = code_only_source.splitlines()
@@ -945,7 +948,10 @@ def extract_routes(lang: str, rel_path: str, lines: list[str]) -> list[dict[str,
             raw_path, methods = parsed
             rpath = normalize_route_path(raw_path)
             handler = find_py_handler(line_idx)
-            auth = classify_auth(rpath, python_auth_ctx(lines, line_idx))
+            auth = classify_auth(
+                rpath,
+                python_auth_ctx(lines, line_idx, source, code_only_source, line_offsets),
+            )
 
             for meth in methods:
                 routes.append(
@@ -972,7 +978,10 @@ def extract_routes(lang: str, rel_path: str, lines: list[str]) -> list[dict[str,
                         "file": rel_path,
                         "line": i + 1,
                         "handler": find_py_handler(i),
-                        "auth_hint": classify_auth(rpath, python_auth_ctx(lines, i)),
+                        "auth_hint": classify_auth(
+                            rpath,
+                            python_auth_ctx(lines, i, source, code_only_source, line_offsets),
+                        ),
                     }
                 )
                 continue
