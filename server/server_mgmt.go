@@ -2561,7 +2561,7 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var id int64
-	if stored != nil && strings.TrimSpace(p.APIKey) == "" && sameRoute {
+	if stored != nil && strings.TrimSpace(p.APIKey) == "" {
 		id, err = pg.SaveProfileIfRouteUnchanged(&p, stored.Format, stored.BaseURL, stored.Proxy)
 	} else {
 		id, err = pg.SaveProfile(&p)

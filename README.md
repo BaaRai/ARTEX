@@ -784,6 +784,10 @@ docker compose -f docker-compose.yml -f docker-compose.bedrock.yml up -d
 docker compose -f docker-compose.ghcr.yml -f docker-compose.bedrock.yml up -d
 ```
 
+For source builds, set `COMPOSE_FILE=docker-compose.yml:docker-compose.bedrock.yml`
+in `.env` before running `./update.sh` (include any other overlays you use).
+For prebuilt images, include both `-f` arguments from the GHCR command above when pulling and recreating the stack.
+
 ARTEX captures AWS environment credentials at startup when `ARTEX_LLM_PROVIDER=bedrock`
 is set or a direct Bedrock profile is already saved. If neither was the case at startup and
 you add Bedrock in the UI with environment credentials, set `ARTEX_LLM_PROVIDER=bedrock` and

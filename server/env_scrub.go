@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/Autumn-27/artex/agent"
@@ -60,13 +61,19 @@ func captureAndScrubBedrockAWSEnv(ctx context.Context, listProfiles func(context
 	if !hasAWSCredentialEnv() {
 		return nil
 	}
-	profiles, err := listProfiles(ctx)
-	if err != nil {
-		log.Print("[engine] skipping startup AWS credential capture for Bedrock because saved LLM profiles could not be checked")
-		return nil
-	}
-	if !directBedrockConfigured(os.Getenv("ARTEX_LLM_PROVIDER"), profiles) {
-		return nil
+	if !strings.EqualFold(strings.TrimSpace(os.Getenv("ARTEX_LLM_PROVIDER")), string(agent.FormatBedrock)) {
+		profiles, err := listProfiles(ctx)
+		if err != nil {
+			log.Print("[engine] skipping startup AWS credential capture for Bedrock because saved LLM profiles could not be checked")
+			return nil
+		}
+		// Any saved profile can be used by a task or chat, including profiles
+		// excluded from the global failover pool.
+		if !slices.ContainsFunc(profiles, func(profile *db.LLMProfile) bool {
+			return profile.Format == string(agent.FormatBedrock)
+		}) {
+			return nil
+		}
 	}
 	// The SDK ignores empty values but uses whitespace as given. The role session
 	// name isn't secret, but STS rejects a blank one.
@@ -80,20 +87,6 @@ func captureAndScrubBedrockAWSEnv(ctx context.Context, listProfiles func(context
 		log.Printf("[engine] capture AWS credentials for Bedrock failed: %v", err)
 	}
 	return credentials
-}
-
-func directBedrockConfigured(envProvider string, profiles []*db.LLMProfile) bool {
-	if strings.EqualFold(strings.TrimSpace(envProvider), string(agent.FormatBedrock)) {
-		return true
-	}
-	// Any saved profile can be used by a task or chat, including profiles
-	// excluded from the global failover pool.
-	for _, profile := range profiles {
-		if profile.Format == string(agent.FormatBedrock) {
-			return true
-		}
-	}
-	return false
 }
 
 // ScrubSecretEnv removes secretEnv from the process environment once startup has

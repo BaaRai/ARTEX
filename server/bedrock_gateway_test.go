@@ -70,7 +70,8 @@ func TestCaptureAndScrubBedrockAWSEnv(t *testing.T) {
 		{name: "standby profile", provider: "openai", profiles: []*db.LLMProfile{{Format: "openai", IsDefault: true}, {Format: "bedrock"}}, capture: true},
 		{name: "pool-excluded profile", profiles: []*db.LLMProfile{{Format: "bedrock", PoolExclude: true}}, capture: true},
 		{name: "gateway", provider: "bedrock-gateway", profiles: []*db.LLMProfile{{Format: "bedrock-gateway"}}},
-		{name: "profile lookup failed", provider: "bedrock", listErr: errors.New("profile lookup failed")},
+		{name: "profile lookup failed", provider: "openai", listErr: errors.New("profile lookup failed")},
+		{name: "env Bedrock with failing profile lookup", provider: "bedrock", listErr: errors.New("profile lookup failed"), capture: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			isolateBedrockProfileAWSCredentials(t)
@@ -86,6 +87,9 @@ func TestCaptureAndScrubBedrockAWSEnv(t *testing.T) {
 			captured := captureAndScrubBedrockAWSEnv(t.Context(), func(context.Context) ([]*db.LLMProfile, error) {
 				if tc.blank {
 					t.Error("blank credentials triggered a profile lookup")
+				}
+				if strings.EqualFold(strings.TrimSpace(tc.provider), "bedrock") {
+					t.Error("explicit Bedrock selection triggered a profile lookup")
 				}
 				return tc.profiles, tc.listErr
 			})

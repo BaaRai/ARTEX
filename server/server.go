@@ -2171,7 +2171,9 @@ func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg.Options, cfg.SessionHeaderKey = profile.Options, profile.SessionHeaderKey
 	cfg = cfg.WithBedrockAWSCredentials(s.bedrockAWSCredentials)
-	if _, err := cfg.NewProvider(); err != nil {
+	providerCtx, cancelProvider := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancelProvider()
+	if _, err := cfg.NewProviderWithContext(providerCtx); err != nil {
 		writeErr(w, 400, "provider init failed: "+err.Error())
 		return
 	}
@@ -2185,7 +2187,9 @@ func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 	}
 	// Build the runtime provider from the complete persisted configuration.
 	// This also keeps global and profile-bound calls on the same settings.
-	cfg, ok, err := s.reloadLLM(s.loadLLMConfig)
+	reloadCtx, cancelReload := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Second)
+	defer cancelReload()
+	cfg, ok, err := s.reloadLLMWithContext(reloadCtx, s.loadLLMConfig)
 	if !ok {
 		writeErr(w, 500, "saved provider is unavailable")
 		return

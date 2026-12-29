@@ -718,6 +718,10 @@ docker compose -f docker-compose.yml -f docker-compose.bedrock.yml up -d
 docker compose -f docker-compose.ghcr.yml -f docker-compose.bedrock.yml up -d
 ```
 
+Untuk build dari kode sumber, setel `COMPOSE_FILE=docker-compose.yml:docker-compose.bedrock.yml`
+di `.env` sebelum menjalankan `./update.sh` (sertakan overlay lain yang Anda gunakan).
+Untuk image siap pakai, sertakan kedua argumen `-f` dari perintah GHCR di atas saat menarik image dan membuat ulang stack.
+
 ARTEX mengambil kredensial AWS dari environment saat startup jika
 `ARTEX_LLM_PROVIDER=bedrock` disetel atau sudah ada profil Bedrock langsung yang tersimpan.
 Jika keduanya tidak berlaku saat startup dan Anda menambahkan Bedrock lewat UI dengan
