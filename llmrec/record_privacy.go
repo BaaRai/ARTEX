@@ -17,15 +17,16 @@ import (
 const RecordPrivacyEnv = "ARTEX_LLM_RECORD_PRIVACY"
 
 const (
-	privacyMode              = "structured-credentials"
-	privacyMask              = "[REDACTED:credential]"
-	privacyAmbiguous         = "[WITHHELD:ambiguous JSON object]"
-	privacyUnavailable       = "[WITHHELD:unavailable structured content]"
-	privacyKeyCollision      = "[WITHHELD:credential key collision]"
-	privacyIncomplete        = "[WITHHELD:incomplete credential scan]"
-	maxEmbeddedJSONDepth     = 8
-	maxEmbeddedJSONScanDepth = 16
-	maxRecordJSONDepth       = 64
+	privacyMode               = "structured-credentials"
+	privacyMask               = "[REDACTED:credential]"
+	privacyAmbiguous          = "[WITHHELD:ambiguous JSON object]"
+	privacyUnavailable        = "[WITHHELD:unavailable structured content]"
+	privacyKeyCollision       = "[WITHHELD:credential key collision]"
+	privacyIncomplete         = "[WITHHELD:incomplete credential scan]"
+	maxEmbeddedJSONDepth      = 8
+	maxEmbeddedJSONScanDepth  = 16
+	maxEmbeddedJSONCandidates = 512
+	maxRecordJSONDepth        = 64
 )
 
 func privacyRecordingEnabled() bool {
@@ -89,6 +90,13 @@ type encodedObject struct {
 	prefix, suffix string
 }
 
+// Embedded JSON in prose retains the surrounding text and projects each value.
+type embeddedJSONText struct {
+	original string
+	parts    []encodedObject
+	suffix   string
+}
+
 // An ambiguous object may contain values that a header classifier has not seen.
 type ambiguousObject struct{}
 
@@ -97,7 +105,7 @@ func credentialRecordField(key string) (secret, header bool) {
 	key = strings.ReplaceAll(strings.ReplaceAll(key, "_", ""), "-", "")
 	switch key {
 	case "password", "passwd", "secret", "targetsecret", "clientsecret", "privatekey",
-		"apikey", "apitoken", "token", "accesstoken", "refreshtoken", "authtoken", "sessiontoken",
+		"apikey", "apitoken", "token", "bearertoken", "accesstoken", "refreshtoken", "authtoken", "sessiontoken",
 		"secretaccesskey":
 		return true, false
 	case "authorization", "proxyauthorization", "cookie", "setcookie",
@@ -255,13 +263,61 @@ func (p *recordRedactor) read(d *json.Decoder, sensitive bool, embeddedDepth, de
 			}
 			return encodedObject{value: value, original: v, prefix: prefix, suffix: suffix}, nil
 		}
-		return v, nil
+		return p.readEmbeddedJSON(v, sensitive, embeddedDepth), nil
 	case json.Number:
 		if sensitive {
 			p.remember(v.String())
 		}
 	}
 	return token, nil
+}
+
+// Locate complete JSON objects and arrays amid ordinary text. Advance past
+// each decoded value, and bound the work spent on invalid opening delimiters.
+func (p *recordRedactor) readEmbeddedJSON(text string, sensitive bool, embeddedDepth int) any {
+	result := embeddedJSONText{original: text}
+	start, scan := 0, 0
+	remainingWork := 8*len(text) + 64*1024
+	for candidates := 0; scan < len(text); candidates++ {
+		opening := strings.IndexAny(text[scan:], "{[")
+		if opening < 0 {
+			break
+		}
+		if candidates >= maxEmbeddedJSONCandidates || remainingWork <= 0 {
+			p.incomplete = true
+			return privacyIncomplete
+		}
+		opening += scan
+		reader := strings.NewReader(text[opening:])
+		d := json.NewDecoder(reader)
+		var raw json.RawMessage
+		err := d.Decode(&raw)
+		remainingWork -= len(text) - opening - reader.Len()
+		if err != nil {
+			scan = opening + 1
+			continue
+		}
+		if embeddedDepth >= maxEmbeddedJSONScanDepth {
+			p.incomplete = true
+			return privacyIncomplete
+		}
+		value, err := p.decode(string(raw), sensitive, embeddedDepth+1)
+		if err != nil {
+			p.incomplete = true
+			return privacyIncomplete
+		}
+		if embeddedDepth >= maxEmbeddedJSONDepth {
+			value = privacyUnavailable
+		}
+		result.parts = append(result.parts, encodedObject{value: value, original: string(raw), prefix: text[start:opening]})
+		start = opening + int(d.InputOffset())
+		scan = start
+	}
+	if len(result.parts) == 0 {
+		return text
+	}
+	result.suffix = text[start:]
+	return result
 }
 
 // An authorization decision has a recognized status and a scalar review ID.
@@ -308,6 +364,12 @@ func (p *recordRedactor) redactHeader(value any, preserveAuthorization bool) any
 		}
 		p.remember(v.original)
 		p.redactHeader(v.value, false)
+		return privacyMask
+	case embeddedJSONText:
+		p.remember(v.original)
+		for _, part := range v.parts {
+			p.redactHeader(part, false)
+		}
 		return privacyMask
 	case ambiguousObject:
 		p.incomplete = true
@@ -474,15 +536,18 @@ func (p *recordRedactor) finish(value any, replacer *strings.Replacer, position 
 		return v
 	case ambiguousObject:
 		return privacyAmbiguous
-	case encodedObject:
+	case embeddedJSONText:
 		if p.incomplete {
 			return privacyIncomplete
 		}
-		raw, err := json.Marshal(p.finish(v.value, replacer, genericPosition))
-		if err != nil {
-			return privacyUnavailable
+		var text strings.Builder
+		for _, part := range v.parts {
+			text.WriteString(p.renderEncodedObject(part, replacer))
 		}
-		return replacer.Replace(v.prefix) + string(raw) + replacer.Replace(v.suffix)
+		text.WriteString(p.maskText(v.suffix, replacer))
+		return text.String()
+	case encodedObject:
+		return p.renderEncodedObject(v, replacer)
 	case string:
 		if position == toolNamesPosition {
 			return v
@@ -494,4 +559,15 @@ func (p *recordRedactor) finish(value any, replacer *strings.Replacer, position 
 		}
 	}
 	return value
+}
+
+func (p *recordRedactor) renderEncodedObject(v encodedObject, replacer *strings.Replacer) string {
+	if p.incomplete {
+		return privacyIncomplete
+	}
+	raw, err := json.Marshal(p.finish(v.value, replacer, genericPosition))
+	if err != nil {
+		return privacyUnavailable
+	}
+	return p.maskText(v.prefix, replacer) + string(raw) + p.maskText(v.suffix, replacer)
 }

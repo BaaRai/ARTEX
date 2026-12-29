@@ -31,16 +31,19 @@ The mode applies to newly started calls when **Recording** is on;
 the existing recording toggle remains off by default.
 
 - The normalized request and response retain message and tool identities,
-  non-secret content, status and usage. Explicit structured credential fields
-  are masked, including JSON-encoded objects inside message text. Known
-  credentials from the same record are also masked in textual echoes; short
-  values are matched only when an entire text value equals the credential.
+  non-secret content, status and usage. Recognized structured credential fields
+  (such as passwords, API keys, and bearer tokens) are masked. JSON-encoded
+  objects and arrays are scanned within text values, including within surrounding
+  prose or matching tool-output frames. Known credentials from the same record
+  are also masked in textual echoes. Short values are matched only when an
+  entire text value equals the credential.
   Recognized header aliases, header name/value pairs, textual echoes using the
   standard Go JSON/string-quoted spellings, and generic payload keys are
   covered. Other arbitrary escape spellings in free text may remain. Structured
   authorization decisions with a recognized status and review ID retain those
-  fields. If credential discovery encounters ambiguous credential content or
-  cannot complete within its bounds, potentially sensitive content is withheld
+  fields when credential discovery completes successfully. If credential
+  discovery encounters ambiguous credential content or cannot complete within
+  its bounds, potentially sensitive content is withheld
   with an explicit marker while the known message/tool identities and usage
   are retained.
 - Raw provider request/response bodies and provider error details are omitted

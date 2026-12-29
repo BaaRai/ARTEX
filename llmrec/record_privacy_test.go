@@ -344,6 +344,73 @@ func TestPrivateRecordProjectionDeepStructuredScan(t *testing.T) {
 	}
 }
 
+func TestPrivateRecordProjectionMasksBearerTokenField(t *testing.T) {
+	const secret = "fixture-structured-bearer-token"
+	record := db.LLMRecord{
+		RequestBody:  `{"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"fixture-bearer-call","name":"fixture_tool","input":{"bearer_token":"` + secret + `"}}]}]}`,
+		ResponseBody: `{"text":"echo ` + secret + `","stop_reason":"end_turn"}`,
+	}
+	projectPrivateRecord(&record, nil)
+	if strings.Contains(record.RequestBody, secret) || strings.Contains(record.ResponseBody, secret) || !strings.Contains(record.RequestBody, `"bearer_token":"`+privacyMask+`"`) || !strings.Contains(record.ResponseBody, privacyMask) {
+		t.Fatal("bearer token credential or its echo reached the record")
+	}
+}
+
+func TestPrivateRecordProjectionMixedJSONText(t *testing.T) {
+	const first = "fixture-mixed-api-key"
+	const second = "fixture-mixed-password"
+	for _, tc := range []struct {
+		name string
+		text string
+		want string
+	}{
+		{"prefix", `result: {"api_key":"` + first + `"}`, `result: {"api_key":"` + privacyMask + `"}`},
+		{"suffix", `{"api_key":"` + first + `"}` + "\n[exit code 127]", `{"api_key":"` + privacyMask + `"}` + "\n[exit code 127]"},
+		{"multiple", `first {"api_key":"` + first + `"}; second [{"password":"` + second + `"}] done`, `first {"api_key":"` + privacyMask + `"}; second [{"password":"` + privacyMask + `"}] done`},
+		{"ordinary prose", "ordinary prose {with braces} and [a note]", "ordinary prose {with braces} and [a note]"},
+		{"frame", "<<<UNTRUSTED_OUTPUT fixture>>>>\n" + `result: {"api_key":"` + first + `"}` + "\n<<<END_UNTRUSTED_OUTPUT fixture>>>>", "<<<UNTRUSTED_OUTPUT fixture>>>>\n" + `result: {"api_key":"` + privacyMask + `"}` + "\n<<<END_UNTRUSTED_OUTPUT fixture>>>>"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request, err := json.Marshal(map[string]any{"messages": []any{map[string]any{"role": "user", "content": []any{map[string]any{"type": "text", "text": tc.text}}}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			response, err := json.Marshal(map[string]string{"text": "echo " + first + " " + second})
+			if err != nil {
+				t.Fatal(err)
+			}
+			record := db.LLMRecord{RequestBody: string(request), ResponseBody: string(response)}
+			projectPrivateRecord(&record, nil)
+			want, err := json.Marshal(tc.want)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(record.RequestBody, string(want)) {
+				t.Fatalf("unexpected projected text: %s", record.RequestBody)
+			}
+			for _, secret := range []string{first, second} {
+				if strings.Contains(tc.text, secret) && (strings.Contains(record.RequestBody, secret) || strings.Contains(record.ResponseBody, secret)) {
+					t.Fatal("credential in embedded JSON or its echo reached the record")
+				}
+			}
+		})
+	}
+}
+
+func TestPrivateRecordProjectionBoundsMixedJSONScan(t *testing.T) {
+	const secret = "fixture-mixed-secret-after-scan-limit"
+	message := strings.Repeat("[invalid] ", maxEmbeddedJSONCandidates+1) + `{"api_key":"` + secret + `"}`
+	request, err := json.Marshal(map[string]string{"system": message})
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := db.LLMRecord{RequestBody: string(request), ResponseBody: `{"text":"echo ` + secret + `","stop_reason":"end_turn"}`}
+	projectPrivateRecord(&record, nil)
+	if strings.Contains(record.RequestBody, secret) || strings.Contains(record.ResponseBody, secret) || !strings.Contains(record.ResponseBody, `"credential_scan_incomplete":true`) || !strings.Contains(record.ResponseBody, `"stop_reason":"end_turn"`) {
+		t.Fatal("incomplete embedded scan did not withhold sensitive text and preserve metadata")
+	}
+}
+
 func TestPrivateRecordProjectionWithoutRecognizedSecrets(t *testing.T) {
 	record := db.LLMRecord{RequestBody: `{"messages":[{"role":"user","content":[{"type":"text","text":"ordinary text"}]}],"max_tokens":500}`, ResponseBody: `{"text":"ordinary reply","stop_reason":"end_turn"}`}
 	projectPrivateRecord(&record, nil)
