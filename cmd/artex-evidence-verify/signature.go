@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 
 	"github.com/Autumn-27/artex/evidence/exportverify"
 )
@@ -53,7 +52,7 @@ func verifySignature(digest, keyPath, signaturePath string) error {
 }
 
 func readSignatureFile(path string, maximum int64) ([]byte, error) {
-	f, err := os.Open(path)
+	f, err := openSignatureFile(path)
 	if err != nil {
 		return nil, err
 	}

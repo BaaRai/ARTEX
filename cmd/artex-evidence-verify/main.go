@@ -57,13 +57,19 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	if (*publicKey == "") != (*signature == "") {
-		fmt.Fprintln(stderr, "artex-evidence-verify: -public-key and -signature must be supplied together")
+	signatureRequested := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "public-key" || f.Name == "signature" {
+			signatureRequested = true
+		}
+	})
+	if signatureRequested && (*publicKey == "" || *signature == "") {
+		fmt.Fprintln(stderr, "artex-evidence-verify: -public-key and -signature must be supplied together with nonempty values")
 		return 2
 	}
 
 	res := verificationOutput{Result: exportverify.VerifyFile(fs.Arg(0), *expected, limits)}
-	if *signature != "" {
+	if signatureRequested {
 		if res.Outcome == exportverify.OutcomeRefused {
 			res.Signature = "unverified"
 		} else if err := verifySignature(res.SHA256, *publicKey, *signature); err != nil {

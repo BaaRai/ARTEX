@@ -62,6 +62,9 @@ func TestDetachedSignatureCLI(t *testing.T) {
 		{"bindings required", []string{"-require-bindings", "-public-key", key, "-signature", sig, path}, 3, "verified", "no-bound-traffic"},
 		{"missing public key", []string{"-signature", sig, path}, 2, "", ""},
 		{"missing signature", []string{"-public-key", key, path}, 2, "", ""},
+		{"explicitly empty signature", []string{"-signature", "", path}, 2, "", ""},
+		{"explicitly empty key", []string{"-public-key", "", path}, 2, "", ""},
+		{"both flags explicitly empty", []string{"-public-key", "", "-signature", "", path}, 2, "", ""},
 		{"refused archive", []string{"-max-archive-bytes", "10", "-public-key", key, "-signature", sig, path}, 1, "unverified", "refused"},
 	}
 	for _, tc := range cases {
