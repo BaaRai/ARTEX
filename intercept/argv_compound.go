@@ -2691,6 +2691,38 @@ var wrapperSpecs = map[string]wrapperSpec{
 		shortArg:   "uUemdopfcrslt/nbCL",
 		stopShort:  "h",
 	},
+	// xvfb-run runs the rest of its argv in a virtual X server.
+	"xvfb-run": {
+		shortNoArg: "al",
+		shortArg:   "efnpsw",
+		stopShort:  "h",
+		longNoArg:  strSet("auto-servernum", "listen-tcp"),
+		longArg: strSet("error-file", "auth-file", "server-num",
+			"xauth-protocol", "server-args", "wait"),
+	},
+	// dbus-run-session runs the rest of its argv with a private
+	// session bus.
+	"dbus-run-session": {
+		longArg: strSet("dbus-daemon", "config-file"),
+	},
+	// eatmydata runs the rest of its argv with fsync disabled; it
+	// takes no options of its own.
+	"eatmydata": {},
+	// chronic (moreutils) runs the rest of its argv and only shows
+	// the output when the command fails.
+	"chronic": {
+		shortNoArg: "ve",
+		stopShort:  "h",
+	},
+	// faketime runs the command after its timestamp positional under
+	// a faked clock.
+	"faketime": {
+		shortNoArg:   "x",
+		shortArg:     "fm",
+		longNoArg:    strSet("exclude-monotonic"),
+		longArg:      strSet("file", "multi"),
+		posBeforeCmd: 1, // TIMESTAMP
+	},
 }
 
 // runconContextOption resolves a runcon long-option name to the
@@ -2851,6 +2883,13 @@ func stripOneWrapperCandidates(prog string, args []callWord) (out [][]callWord, 
 					walk(i+2, remote, selector, contextOpt)
 				}
 				return
+			}
+
+			// A faketime relative timestamp (-2d, -10m) starts with
+			// a dash and a digit; it is the positional, not an
+			// option cluster.
+			if prog == "faketime" && len(tok) > 2 && tok[1] >= '0' && tok[1] <= '9' {
+				break
 			}
 
 			if prog == "screen" {
