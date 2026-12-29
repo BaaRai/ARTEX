@@ -13,7 +13,22 @@ import (
 	actool "github.com/Autumn-27/norma/tool"
 )
 
-const findingIDGuidance = "\n\n**Finding ID conventions**: finding_id is the standalone vulnerability record ID; finding_node_id is the exploration node ID. The id returned by list_findings / list_task_findings / node_detail / get_task_node_detail remains the exploration node ID; read the standalone ID from the finding_id in the same response. get_finding_traffic / bind_finding_traffic use the standalone finding_id. The legacy update_finding_report's finding_id parameter still takes finding_node_id. Do not feed the number on the first line of report_finding to the evidence tools, and do not guess other numbers after an ID error."
+// findingIDGuidanceFor names only the finding/node read tools the agent actually
+// has: a worker has list_findings/node_detail, while reporter/auto orchestration
+// roles have list_task_findings/get_task_node_detail.
+func findingIDGuidanceFor(has map[string]bool) string {
+	var sources []string
+	for _, name := range []string{"list_findings", "list_task_findings", "node_detail", "get_task_node_detail"} {
+		if has[name] {
+			sources = append(sources, name)
+		}
+	}
+	sourceText := strings.Join(sources, " / ")
+	if sourceText == "" {
+		sourceText = "the finding list and detail tools available to you"
+	}
+	return "\n\n**Finding ID conventions**: finding_id is the standalone vulnerability record ID; finding_node_id is the exploration node ID. The id returned by " + sourceText + " remains the exploration node ID; read the standalone ID from the finding_id in the same response. get_finding_traffic / bind_finding_traffic use the standalone finding_id. The legacy update_finding_report's finding_id parameter still takes finding_node_id. Do not feed the number on the first line of report_finding to the evidence tools, and do not guess other numbers after an ID error."
+}
 
 // The server supplies the persisted setting. A missing setting/host is off.
 // Consulted at assembly and again on writes so an already-running session
@@ -195,8 +210,10 @@ func findingWorkflowTools(agentKey string, tools []actool.CoreTool) ([]actool.Co
 		out = append(out, tool)
 	}
 	has := map[string]bool{}
-	for i, tool := range out {
+	for _, tool := range out {
 		has[tool.Name()] = true
+	}
+	for i, tool := range out {
 		note := ""
 		switch tool.Name() {
 		case "report_finding":
@@ -204,7 +221,7 @@ func findingWorkflowTools(agentKey string, tools []actool.CoreTool) ([]actool.Co
 		case "add_hint", "add_task_hint":
 			note = "\nWhen handing off a confirmed vulnerability, keep the verified traffic's IDs, purpose, notes, and order in the corresponding hint's traffic_refs (top-level for a single hint, inside the corresponding hints element for a batch), and state in text exactly which vulnerability it proves. The caller must not hand off only text while dropping existing traffic references. Unverified candidates must not be passed as evidence."
 		case "get_finding_traffic", "bind_finding_traffic", "list_findings", "list_task_findings", "node_detail", "get_task_node_detail", "update_finding_report":
-			note = findingIDGuidance
+			note = findingIDGuidanceFor(has)
 		}
 		if capNote := trafficCaptureOffToolNote(tool.Name(), captureOff); capNote != "" {
 			note += capNote
@@ -230,7 +247,7 @@ func findingWorkflowTools(agentKey string, tools []actool.CoreTool) ([]actool.Co
 		guidance += findingVerificationGuidance
 	}
 	if guidance != "" || has["get_finding_traffic"] || has["update_finding_report"] {
-		guidance += findingIDGuidance
+		guidance += findingIDGuidanceFor(has)
 	}
 	return out, guidance
 }
