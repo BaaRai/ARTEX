@@ -133,6 +133,182 @@ func TestRecordFindingTxParentFinding(t *testing.T) {
 	}
 }
 
+func TestDeleteFindingClearsParentOnChild(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+
+	parentID, err := d.AddFinding(0, 0, "sqli", "parent", "high", "parent", "", "worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	childID, err := d.AddFindingWithParent(0, 0, parentID, "sqli", "child", "high", "child", "", "worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = d.DeleteFinding(childID)
+		_, _ = d.DeleteFinding(parentID)
+	})
+
+	n, err := d.DeleteFinding(parentID)
+	if err != nil || n != 1 {
+		t.Fatalf("DeleteFinding(parent): n=%d err=%v", n, err)
+	}
+	child, err := d.GetFinding(childID)
+	if err != nil || child == nil {
+		t.Fatalf("GetFinding(child): %+v err=%v", child, err)
+	}
+	if child.ParentFindingID != nil {
+		t.Fatalf("child parent should be cleared after parent deletion, got %d", *child.ParentFindingID)
+	}
+}
+
+func TestListFindingsFilteredParentFilter(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+
+	const vc = "__test_parent_filter__"
+	cleanup := func() { _, _ = d.Exec(`DELETE FROM findings WHERE vulnclass=$1`, vc) }
+	cleanup()
+	defer cleanup()
+
+	parentID, err := d.AddFinding(0, 0, vc, "parent", "high", "parent", "", "worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	childID, err := d.AddFindingWithParent(0, 0, parentID, vc, "child", "high", "child", "", "worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	roots, err := d.ListFindingsFiltered(FindingFilter{VulnClass: vc, ParentFindingID: "__none__"}, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(roots) != 1 || roots[0].ID != parentID {
+		t.Fatalf("roots = %+v", roots)
+	}
+
+	children, err := d.ListFindingsFiltered(FindingFilter{VulnClass: vc, ParentFindingID: strconv.FormatInt(parentID, 10)}, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(children) != 1 || children[0].ID != childID || children[0].ParentFindingID == nil || *children[0].ParentFindingID != parentID {
+		t.Fatalf("children = %+v", children)
+	}
+
+	all, err := d.ListFindingsFiltered(FindingFilter{VulnClass: vc}, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 2 {
+		t.Fatalf("all count = %d, want 2", len(all))
+	}
+}
+
+func TestSetFindingParent(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+
+	parentID, err := d.AddFinding(0, 0, "sqli", "parent", "high", "parent", "", "worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	childID, err := d.AddFinding(0, 0, "sqli", "child", "high", "child", "", "worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM findings WHERE id IN ($1,$2)`, childID, parentID) })
+
+	n, err := d.SetFindingParent(childID, &parentID)
+	if err != nil || n != 1 {
+		t.Fatalf("SetFindingParent set: n=%d err=%v", n, err)
+	}
+	got, _ := d.GetFinding(childID)
+	if got == nil || got.ParentFindingID == nil || *got.ParentFindingID != parentID {
+		t.Fatalf("parent after set = %+v", got)
+	}
+
+	n, err = d.SetFindingParent(childID, nil)
+	if err != nil || n != 1 {
+		t.Fatalf("SetFindingParent clear: n=%d err=%v", n, err)
+	}
+	got, _ = d.GetFinding(childID)
+	if got == nil || got.ParentFindingID != nil {
+		t.Fatalf("parent after clear = %+v", got)
+	}
+
+	n, err = d.SetFindingParent(childID, ptrInt64(999999999))
+	if !errors.Is(err, ErrFindingParentNotFound) || n != 0 {
+		t.Fatalf("missing parent: n=%d err=%v", n, err)
+	}
+}
+
+func TestClearMissingArchivedParents(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+
+	liveParentID, err := d.AddFinding(0, 0, "sqli", "live-parent", "high", "parent", "", "worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM findings WHERE id=$1`, liveParentID) })
+
+	raw, err := json.Marshal([]map[string]any{
+		{"id": float64(1001), "parent_finding_id": float64(1002)},                       // parent in snapshot -> keep
+		{"id": float64(1002), "parent_finding_id": nil},
+		{"id": float64(1003), "parent_finding_id": float64(liveParentID)},                // parent live only -> keep
+		{"id": float64(1004), "parent_finding_id": float64(999999999)},                   // missing everywhere -> clear
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tx, err := d.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback() //nolint:errcheck
+
+	out, err := clearMissingArchivedParents(tx, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var rows []map[string]any
+	if err := json.Unmarshal(out, &rows); err != nil {
+		t.Fatal(err)
+	}
+	byID := map[int64]any{}
+	for _, row := range rows {
+		id, _ := jsonInt64(row["id"])
+		byID[id] = row["parent_finding_id"]
+	}
+	if byID[1001] != float64(1002) {
+		t.Fatalf("snapshot parent was cleared: %v", byID[1001])
+	}
+	if byID[1003] != float64(liveParentID) {
+		t.Fatalf("live parent was cleared: %v", byID[1003])
+	}
+	if byID[1004] != nil {
+		t.Fatalf("missing parent should be cleared, got %v", byID[1004])
+	}
+}
+
+func ptrInt64(v int64) *int64 { return &v }
+
 func TestSetFindingStatusMirrorsNodePayload(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {
