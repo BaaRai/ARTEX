@@ -1347,6 +1347,12 @@ func (b *KubernetesBackend) ensureTaskCapture(ctx context.Context, taskID string
 	if b.cfg.SELinuxLevel != "" {
 		rawScope += "|selinux=" + b.cfg.SELinuxLevel
 	}
+	// A worker with an obsolete defense fingerprint cannot stay verified,
+	// even when a subsequent health probe fails.
+	gitEnv := gitpolicy.EnvFingerprint()
+	if kt.workerGitEnv != gitEnv {
+		kt.verified = false
+	}
 	sh := sha256Hex(rawScope)
 	proxyOK, err := b.podAlive(ctx, kt.proxyPod, kt.proxyUID)
 	workerOK := false
@@ -1356,9 +1362,8 @@ func (b *KubernetesBackend) ensureTaskCapture(ctx context.Context, taskID string
 	if err != nil {
 		return nil, err // the pods may be fine: fail this exec only
 	}
-	gitEnv := gitpolicy.EnvFingerprint()
 	captureMountOK := !captureOn || kt.workerCapture
-	if kt.verified && kt.scopeHash == sh && kt.proxyIP != "" && proxyOK && workerOK && kt.workerLandlock == b.LandlockMode() && captureMountOK && kt.workerGitEnv == gitEnv {
+	if kt.verified && kt.scopeHash == sh && kt.proxyIP != "" && proxyOK && workerOK && kt.workerLandlock == b.LandlockMode() && captureMountOK {
 		return kt, nil
 	}
 	kt.verified = false
