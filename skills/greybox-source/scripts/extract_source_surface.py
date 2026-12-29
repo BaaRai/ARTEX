@@ -173,17 +173,22 @@ def find_python_call_end(source: str, open_paren: int) -> int | None:
 
 
 def get_literal_python_string(node: ast.AST) -> str | None:
-    """Resolve a string literal, including concatenations of string literals."""
-    if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        return node.value
+    """Resolve string literals and literal concatenations without recursion."""
+    parts: list[str] = []
+    pending = [node]
 
-    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-        left = get_literal_python_string(node.left)
-        right = get_literal_python_string(node.right)
-        if left is not None and right is not None:
-            return left + right
+    while pending:
+        current = pending.pop()
+        if isinstance(current, ast.Constant) and isinstance(current.value, str):
+            parts.append(current.value)
+        elif isinstance(current, ast.BinOp) and isinstance(current.op, ast.Add):
+            # Push right first so the left operand is processed first.
+            pending.append(current.right)
+            pending.append(current.left)
+        else:
+            return None
 
-    return None
+    return "".join(parts)
 
 
 def mask_python_non_code(source: str) -> str:
@@ -946,6 +951,8 @@ def extract_routes(lang: str, rel_path: str, lines: list[str]) -> list[dict[str,
                 continue
 
             raw_path, methods = parsed
+            if raw_path is None:
+                continue
             rpath = normalize_route_path(raw_path)
             handler = find_py_handler(line_idx)
             auth = classify_auth(
