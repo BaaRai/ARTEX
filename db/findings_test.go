@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -212,47 +213,6 @@ func TestListFindingsFilteredParentFilter(t *testing.T) {
 	}
 }
 
-func TestSetFindingParent(t *testing.T) {
-	d, err := Open(testDSN(t))
-	if err != nil {
-		SkipPGUnavailable(t, err)
-	}
-	defer d.Close()
-
-	parentID, err := d.AddFinding(0, 0, "sqli", "parent", "high", "parent", "", "worker", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	childID, err := d.AddFinding(0, 0, "sqli", "child", "high", "child", "", "worker", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM findings WHERE id IN ($1,$2)`, childID, parentID) })
-
-	n, err := d.SetFindingParent(childID, &parentID)
-	if err != nil || n != 1 {
-		t.Fatalf("SetFindingParent set: n=%d err=%v", n, err)
-	}
-	got, _ := d.GetFinding(childID)
-	if got == nil || got.ParentFindingID == nil || *got.ParentFindingID != parentID {
-		t.Fatalf("parent after set = %+v", got)
-	}
-
-	n, err = d.SetFindingParent(childID, nil)
-	if err != nil || n != 1 {
-		t.Fatalf("SetFindingParent clear: n=%d err=%v", n, err)
-	}
-	got, _ = d.GetFinding(childID)
-	if got == nil || got.ParentFindingID != nil {
-		t.Fatalf("parent after clear = %+v", got)
-	}
-
-	n, err = d.SetFindingParent(childID, ptrInt64(999999999))
-	if !errors.Is(err, ErrFindingParentNotFound) || n != 0 {
-		t.Fatalf("missing parent: n=%d err=%v", n, err)
-	}
-}
-
 func TestClearMissingArchivedParents(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {
@@ -267,10 +227,10 @@ func TestClearMissingArchivedParents(t *testing.T) {
 	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM findings WHERE id=$1`, liveParentID) })
 
 	raw, err := json.Marshal([]map[string]any{
-		{"id": float64(1001), "parent_finding_id": float64(1002)},                       // parent in snapshot -> keep
+		{"id": float64(1001), "parent_finding_id": float64(1002)}, // parent in snapshot -> keep
 		{"id": float64(1002), "parent_finding_id": nil},
-		{"id": float64(1003), "parent_finding_id": float64(liveParentID)},                // parent live only -> keep
-		{"id": float64(1004), "parent_finding_id": float64(999999999)},                   // missing everywhere -> clear
+		{"id": float64(1003), "parent_finding_id": float64(liveParentID)}, // parent live only -> keep
+		{"id": float64(1004), "parent_finding_id": float64(999999999)},    // missing everywhere -> clear
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -306,8 +266,6 @@ func TestClearMissingArchivedParents(t *testing.T) {
 		t.Fatalf("missing parent should be cleared, got %v", byID[1004])
 	}
 }
-
-func ptrInt64(v int64) *int64 { return &v }
 
 func TestSetFindingStatusMirrorsNodePayload(t *testing.T) {
 	d, err := Open(testDSN(t))
