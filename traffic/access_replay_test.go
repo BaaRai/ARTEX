@@ -180,6 +180,19 @@ func TestSameAccessAccount(t *testing.T) {
 	if SameAccessAccount(nil, alice) {
 		t.Error("anonymous is an account")
 	}
+	pctAlice1 := strings.ReplaceAll(accessJWT("alice", "c2lnMQ"), ".", "%2E")
+	pctAlice2 := strings.ReplaceAll(accessJWT("alice", "c2lnMg"), ".", "%2E")
+	dblPctAlice2 := strings.ReplaceAll(accessJWT("alice", "c2lnMg"), ".", "%252E")
+	pctBob := strings.ReplaceAll(accessJWT("bob", "c2lnMQ"), ".", "%2E")
+	if !SameAccessAccount([]HARHeader{{"X-Custom", pctAlice1}}, []HARHeader{{"X-Custom", pctAlice2}}) {
+		t.Error("percent-encoded JWTs of one subject in X-Custom are another account")
+	}
+	if !SameAccessAccount([]HARHeader{{"X-Custom", pctAlice1}}, []HARHeader{{"X-Custom", dblPctAlice2}}) {
+		t.Error("double-percent-encoded JWT of one subject in X-Custom is another account")
+	}
+	if SameAccessAccount([]HARHeader{{"X-Custom", pctAlice1}}, []HARHeader{{"X-Custom", pctBob}}) {
+		t.Error("percent-encoded JWTs of two subjects in X-Custom are one account")
+	}
 }
 
 func TestAccessReplayRefusal(t *testing.T) {
@@ -552,8 +565,20 @@ func TestAnalyzeAndApplyAccessCookieCSRF(t *testing.T) {
 		if parts := readParts(t, bobSameBody); parts["title"] != "hello" || parts["csrf_token"] != "bob-token-9999" {
 			t.Errorf("bob control same parts = %v", parts)
 		}
-		// Even when owner spelling matched raw==decoded, a target with '=' still gets quoted-printable encoded.
-		_, bobEqBody, ok := ApplyAccessCookieCSRF(csrfSame, carried, bobDiff, bodySame)
+		// Plain unreserved owner value cannot distinguish raw vs URL-encoded for bobDiff ('='); fails closed.
+		if _, _, ok := ApplyAccessCookieCSRF(csrfSame, carried, bobDiff, bodySame); ok {
+			t.Errorf("expected ok=false for ambiguous raw vs query-encoded target '='")
+		}
+		// When owner QP spelling matches raw==decoded without URL-encoding (contains '/'),
+		// a target with '=' is unambiguous and still gets quoted-printable encoded.
+		ownerSameSlash := []HARHeader{{Name: "Cookie", Value: "sid=sess-alice-9f8e7d6c5b4a; XSRF-TOKEN=alice-token/1234"}}
+		bodySameSlash := []byte("--b\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nhello\r\n--b\r\nContent-Disposition: form-data; name=\"csrf_token\"\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nalice-token/1234\r\n--b--")
+		xSameSlash := AccessExchange{Method: "POST", URL: "https://a.test/x", Headers: slices.Concat(ownerSameSlash, carried), Body: bodySameSlash}
+		if refusal, _ := AccessReplayRefusal(xSameSlash, ownerSameSlash); refusal != "" {
+			t.Fatalf("quoted-printable same slash refusal = %q, want allowed", refusal)
+		}
+		csrfSameSlash := AnalyzeAccessCookieCSRF(xSameSlash, ownerSameSlash)
+		_, bobEqBody, ok := ApplyAccessCookieCSRF(csrfSameSlash, carried, bobDiff, bodySameSlash)
 		if !ok || !strings.Contains(string(bobEqBody), "bob-token=3D9999") {
 			t.Fatalf("bob control eq body=%q ok=%v", bobEqBody, ok)
 		}
@@ -812,6 +837,71 @@ func TestAnalyzeAndApplyAccessCookieCSRF(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("preserve encoding ambiguity when owner raw and decoded values are equal", func(t *testing.T) {
+		carried := []HARHeader{{Name: "Content-Type", Value: "application/json"}}
+		for _, tc := range []struct {
+			name        string
+			ownerCookie string
+			ownerEcho   string
+			target      string
+			wantOK      bool
+			wantVal     string
+		}{
+			{"plain owner and plain target succeed", "alice-token1234", "alice-token1234", "bob-token5678", true, "bob-token5678"},
+			{"encoded owner echoed decoded with encoded target succeeds", "alice%2Ftoken1234", "alice/token1234", "bob%2Ftoken5678", true, "bob/token5678"},
+			{"encoded owner echoed raw with encoded target succeeds", "alice%2Ftoken1234", "alice%2Ftoken1234", "bob%2Ftoken5678", true, "bob%2Ftoken5678"},
+			{"plain owner echoed raw with encoded target is ambiguous", "alice-token1234", "alice-token1234", "bob%2Ftoken5678", false, ""},
+			{"decoded owner with plus target is ambiguous between path and query unescape", "alice%2Ftoken1234", "alice/token1234", "bob+token5678", false, ""},
+		} {
+			// Verify header swap contract.
+			ownerHdr := []HARHeader{
+				{Name: "Cookie", Value: "sid=sess-alice-9f8e7d6c5b4a; XSRF-TOKEN=" + tc.ownerCookie},
+				{Name: "X-XSRF-TOKEN", Value: tc.ownerEcho},
+			}
+			xHdr := AccessExchange{
+				Method:  "POST",
+				URL:     "https://a.test/api/orders/1001/cancel",
+				Headers: slices.Concat(ownerHdr, carried),
+				Body:    []byte(`{"reason":"dup"}`),
+			}
+			csrfHdr := AnalyzeAccessCookieCSRF(xHdr, ownerHdr)
+			if len(csrfHdr.Headers) != 1 {
+				t.Fatalf("%s header analyze: csrf=%+v", tc.name, csrfHdr)
+			}
+			target := []HARHeader{{Name: "Cookie", Value: "sid=sess-bob-1a2b3c4d5e6f; XSRF-TOKEN=" + tc.target}}
+			extra, _, ok := ApplyAccessCookieCSRF(csrfHdr, carried, target, xHdr.Body)
+			if ok != tc.wantOK {
+				t.Errorf("%s header apply: ok=%v extra=%+v, want ok=%v", tc.name, ok, extra, tc.wantOK)
+			}
+			if tc.wantOK && !slices.Equal(extra, []HARHeader{{Name: "X-XSRF-TOKEN", Value: tc.wantVal}}) {
+				t.Errorf("%s header apply: extra=%+v, want %q", tc.name, extra, tc.wantVal)
+			}
+
+			// Verify JSON body swap contract.
+			ownerBody := []HARHeader{{Name: "Cookie", Value: "sid=sess-alice-9f8e7d6c5b4a; XSRF-TOKEN=" + tc.ownerCookie}}
+			xBody := AccessExchange{
+				Method:  "POST",
+				URL:     "https://a.test/api/orders/1001/cancel",
+				Headers: slices.Concat(ownerBody, carried),
+				Body:    []byte(`{"_csrf":"` + tc.ownerEcho + `"}`),
+			}
+			if refusal, _ := AccessReplayRefusal(xBody, ownerBody); refusal != "" {
+				t.Fatalf("%s body refusal = %q, want allowed", tc.name, refusal)
+			}
+			csrfBody := AnalyzeAccessCookieCSRF(xBody, ownerBody)
+			if len(csrfBody.Bodies) != 1 {
+				t.Fatalf("%s body analyze: csrf=%+v", tc.name, csrfBody)
+			}
+			_, newBody, ok := ApplyAccessCookieCSRF(csrfBody, carried, target, xBody.Body)
+			if ok != tc.wantOK {
+				t.Errorf("%s body apply: ok=%v body=%q, want ok=%v", tc.name, ok, newBody, tc.wantOK)
+			}
+			if tc.wantOK && string(newBody) != `{"_csrf":"`+tc.wantVal+`"}` {
+				t.Errorf("%s body apply: body=%q, want %q", tc.name, newBody, `{"_csrf":"`+tc.wantVal+`"}`)
+			}
+		}
+	})
 }
 
 func TestAccessReplayRefusalCookieCSRFSecurity(t *testing.T) {
@@ -918,6 +1008,10 @@ func TestAccessReplayRefusalCookieCSRFSecurity(t *testing.T) {
 		{"refused quoted-printable =2E JWT in multipart _csrf", "https://a.test/x", multipartType, "--b\r\nContent-Disposition: form-data; name=\"_csrf\"\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n" + qpJWT + "\r\n--b--", []HARHeader{{Name: "Cookie", Value: "XSRF-TOKEN=" + accessJWT("alice", "c2ln")}}, "credential_in_body"},
 		{"refused quoted-printable =2E JWT in multipart non-csrf note", "https://a.test/x", multipartType, "--b\r\nContent-Disposition: form-data; name=\"_csrf\"\r\n\r\nalice-token-1234\r\n--b\r\nContent-Disposition: form-data; name=\"note\"\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n" + qpJWT + "\r\n--b--", slashSessOwner, "credential_in_body"},
 		{"allowed normal alice-token-1234 json _csrf", "https://a.test/x", jsonType, `{"_csrf":"alice-token-1234"}`, slashSessOwner, ""},
+		{"allowed raw percent-encoded csrf cookie alone", "https://a.test/x", jsonType, `{"_csrf":"alice%2Ftoken1234"}`, []HARHeader{{Name: "Cookie", Value: "XSRF-TOKEN=alice%2Ftoken1234"}}, ""},
+		{"refused path-decoded remnant of raw percent-encoded csrf cookie in note", "https://a.test/x", jsonType, `{"_csrf":"alice%2Ftoken1234","note":"alice/token1234"}`, []HARHeader{{Name: "Cookie", Value: "XSRF-TOKEN=alice%2Ftoken1234"}}, "credential_in_body"},
+		{"refused query-decoded remnant of raw plus csrf cookie in note", "https://a.test/x", jsonType, `{"_csrf":"alice+token1234","note":"alice token1234"}`, []HARHeader{{Name: "Cookie", Value: "XSRF-TOKEN=alice+token1234"}}, "credential_in_body"},
+		{"refused path-escaped remnant of raw space csrf cookie in note", "https://a.test/x", jsonType, `{"_csrf":"alice token1234","note":"alice%20token1234"}`, []HARHeader{{Name: "Cookie", Value: "XSRF-TOKEN=alice token1234"}}, "credential_in_body"},
 	} {
 		refusal, _ := AccessReplayRefusal(AccessExchange{Method: "POST", URL: c.url, Headers: c.headers, Body: []byte(c.body)}, c.owner)
 		if refusal != c.want {
