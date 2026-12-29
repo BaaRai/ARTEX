@@ -3618,6 +3618,10 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "bad json: "+err.Error())
 		return
 	}
+	if len(body.CVSSScore) > 0 || len(body.CVSSRating) > 0 {
+		writeErr(w, 400, "cvss_score and cvss_rating are computed from cvss_vector and cannot be set")
+		return
+	}
 	parentPresent := body.ParentFindingID != nil
 	if body.Status == nil && body.ReportState == nil && body.Severity == nil && body.Name == nil && body.VulnClass == nil && body.CVSSVector == nil && !parentPresent {
 		writeErr(w, 400, "nothing to update: provide status/severity/name/vulnclass/report_state/cvss_vector/parent_finding_id")

@@ -28,10 +28,12 @@ func TestPatchFindingValidatesEveryFieldBeforeWriting(t *testing.T) {
 		{"valid severity, NUL in vulnclass", `{"severity":"high","vulnclass":"xss\u0000"}`},
 		{"valid name, malformed parent", `{"name":"renamed","parent_finding_id":"abc"}`},
 		{"valid name, boolean parent", `{"name":"renamed","parent_finding_id":true}`},
-		{"valid name, numeric parent type", `{"name":"renamed","parent_finding_id":7}`},
+		{"valid name, numeric parent type rejected", `{"name":"renamed","parent_finding_id":7}`},
 		{"valid name, zero parent", `{"name":"renamed","parent_finding_id":"0"}`},
 		{"valid name, negative parent", `{"name":"renamed","parent_finding_id":"-3"}`},
 		{"valid name, self parent", `{"name":"renamed","parent_finding_id":"7"}`},
+		{"valid name, cvss_score cannot be set", `{"name":"renamed","cvss_score":9.8}`},
+		{"valid name, cvss_rating cannot be set", `{"name":"renamed","cvss_rating":"critical"}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -72,6 +74,8 @@ func TestPatchFindingRequestValidation(t *testing.T) {
 		{"numeric parent type rejected", `{"parent_finding_id":7}`, http.StatusBadRequest},
 		{"non-positive parent", `{"parent_finding_id":"0"}`, http.StatusBadRequest},
 		{"self parent", `{"parent_finding_id":"7"}`, http.StatusBadRequest},
+		{"cvss_score cannot be set", `{"cvss_score":9.8}`, http.StatusBadRequest},
+		{"cvss_rating cannot be set", `{"cvss_rating":"critical"}`, http.StatusBadRequest},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
