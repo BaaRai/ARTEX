@@ -478,11 +478,16 @@ function cookiePartitionMatchesTab(topParsed, owner) {
   return !isIpLiteral(tabHost) && !isIpLiteral(topHost) && topHost.includes(".") && tabHost.endsWith("." + topHost);
 }
 
-function cookiePartitionAllowed(cookie, owner) {
+function cookiePartitionAllowed(cookie, owner, excludedOrigins = null) {
   if (!cookie || !cookie.partitionKey || !cookie.partitionKey.topLevelSite) return true;
   const topParsed = parseHttpUrl(cookie.partitionKey.topLevelSite);
   if (!topParsed) return false;
   if (sameOriginAsServer(topParsed, owner.serverOrigin)) return false;
+  if (Array.isArray(excludedOrigins)) {
+    for (const origin of excludedOrigins) {
+      if (sameOriginAsServer(topParsed, origin)) return false;
+    }
+  }
   if (!hostnameMatchesScope(topParsed.hostname, owner.allowedHosts)) return false;
   return cookiePartitionMatchesTab(topParsed, owner);
 }
@@ -546,6 +551,7 @@ function createJarSession(jar) {
     partitionScheme: "",
     partitionHost: "",
     serverUrl: "",
+    syncedServerUrl: "",
     serverOrigin: null,
     token: "",
     retainedIngest: null, // { serverUrl, token } kept in RAM only while an idle owner still has queued exchanges
@@ -653,6 +659,7 @@ function jarSummary(owner) {
     allowedHosts: [...owner.allowedHosts],
     partitionScheme: owner.partitionScheme,
     partitionHost: owner.partitionHost,
+    serverUrl: owner.serverUrl || "",
     redactHeaders: Boolean(owner.redactHeaders),
     syncSession: owner.syncSession,
     syncEpoch: owner.syncEpoch,
@@ -755,6 +762,10 @@ function formatRestartQueueLossError(lostQueued, priorError) {
   return `${base} (previous error: ${prior})`;
 }
 
+function hasSavedQueueLossNotice(saved) {
+  return Boolean(saved && typeof saved.lastError === "string" && saved.lastError.startsWith("Lost "));
+}
+
 function restoreStateOnce() {
   if (stateReady) return readyPromise || Promise.resolve();
   if (readyPromise) return readyPromise;
@@ -770,7 +781,10 @@ function restoreStateOnce() {
       const anySavedQueued = ["normal", "incognito"].some(
         (j) => lostQueuedCount(savedJars[j]) > 0
       );
-      if (!anySavedCapturing && !anySavedQueued) return;
+      const anySavedLossNotice = ["normal", "incognito"].some(
+        (j) => hasSavedQueueLossNotice(savedJars[j])
+      );
+      if (!anySavedCapturing && !anySavedQueued && !anySavedLossNotice) return;
 
       let cfg = null;
       let serverCheck = { ok: false };
@@ -801,6 +815,19 @@ function restoreStateOnce() {
         needsSave = true;
       };
 
+      const restoreIdleQueueLossNotice = (jar, saved) => {
+        if (!hasSavedQueueLossNotice(saved)) return;
+        const owner = sessionsByJar[jar];
+        if (owner.capturing || owner.stopping || pendingStarts.has(jar) || owner.lastError) return;
+        owner.ingested =
+          typeof saved.ingested === "number" && Number.isFinite(saved.ingested) ? saved.ingested : owner.ingested;
+        owner.failed =
+          typeof saved.failed === "number" && Number.isFinite(saved.failed) ? saved.failed : owner.failed;
+        owner.dropped =
+          typeof saved.dropped === "number" && Number.isFinite(saved.dropped) ? saved.dropped : owner.dropped;
+        owner.lastError = saved.lastError;
+      };
+
       for (const jar of ["normal", "incognito"]) {
         const saved = savedJars[jar];
         if (!saved) continue;
@@ -808,6 +835,8 @@ function restoreStateOnce() {
         if (!saved.capturing) {
           if (lostQueued > 0) {
             applyIdleQueueLoss(jar, saved, lostQueued);
+          } else if (hasSavedQueueLossNotice(saved)) {
+            restoreIdleQueueLossNotice(jar, saved);
           }
           continue;
         }
@@ -818,11 +847,32 @@ function restoreStateOnce() {
         const label = labelCheck.ok ? labelCheck.label : defaultLabelForJar(jar);
         const normLabel = label.toLowerCase();
 
-        if (saved.mode !== "webRequest" || !hasWebRequestApi() || !configValid) {
-          if (saved.syncSession && configValid && labelCheck.ok) {
-            revokeStaleLabel(label, serverCheck.url, cfg.token);
+        const savedServerUrl = typeof saved.serverUrl === "string" ? saved.serverUrl.trim() : "";
+        let jarServerCheck = serverCheck;
+        let jarConfigValid = configValid;
+        if (savedServerUrl) {
+          const savedCheck = validateServerUrl(savedServerUrl);
+          jarServerCheck = savedCheck;
+          jarConfigValid = Boolean(
+            configValid &&
+              savedCheck.ok &&
+              canonicalServerUrl(savedCheck.url) === canonicalServerUrl(serverCheck.url)
+          );
+        }
+
+        const preserveIdleLoss = () => {
+          if (lostQueued > 0) {
+            applyIdleQueueLoss(jar, saved, lostQueued);
+          } else if (hasSavedQueueLossNotice(saved)) {
+            restoreIdleQueueLossNotice(jar, saved);
           }
-          applyIdleQueueLoss(jar, saved, lostQueued);
+        };
+
+        if (saved.mode !== "webRequest" || !hasWebRequestApi() || !jarConfigValid) {
+          if (saved.syncSession && jarConfigValid && labelCheck.ok) {
+            revokeStaleLabel(label, jarServerCheck.url, cfg.token);
+          }
+          preserveIdleLoss();
           needsSave = true;
           continue;
         }
@@ -830,9 +880,9 @@ function restoreStateOnce() {
         const allowedHosts = parseAllowedHosts(saved.allowedHosts);
         if (tabId == null || allowedHosts.length === 0 || claimedTabs.has(tabId) || claimedLabels.has(normLabel)) {
           if (saved.syncSession && labelCheck.ok && !claimedLabels.has(normLabel)) {
-            revokeStaleLabel(label, serverCheck.url, cfg.token);
+            revokeStaleLabel(label, jarServerCheck.url, cfg.token);
           }
-          applyIdleQueueLoss(jar, saved, lostQueued);
+          preserveIdleLoss();
           needsSave = true;
           continue;
         }
@@ -842,17 +892,17 @@ function restoreStateOnce() {
             tabObj = await chrome.tabs.get(tabId);
             if (!tabObj || jarForTab(tabObj) !== jar) {
               if (saved.syncSession && labelCheck.ok) {
-                revokeStaleLabel(label, serverCheck.url, cfg.token);
+                revokeStaleLabel(label, jarServerCheck.url, cfg.token);
               }
-              applyIdleQueueLoss(jar, saved, lostQueued);
+              preserveIdleLoss();
               needsSave = true;
               continue;
             }
           } catch (_) {
             if (saved.syncSession && labelCheck.ok) {
-              revokeStaleLabel(label, serverCheck.url, cfg.token);
+              revokeStaleLabel(label, jarServerCheck.url, cfg.token);
             }
-            applyIdleQueueLoss(jar, saved, lostQueued);
+            preserveIdleLoss();
             needsSave = true;
             continue;
           }
@@ -881,8 +931,9 @@ function restoreStateOnce() {
         const partitionUpdated = Boolean(
           tabObj && tabObj.url && updatePartitionContextFromUrl(restored, tabObj.url)
         );
-        restored.serverUrl = serverCheck.url;
-        restored.serverOrigin = serverCheck.parsed;
+        restored.serverUrl = jarServerCheck.url;
+        restored.syncedServerUrl = "";
+        restored.serverOrigin = jarServerCheck.parsed;
         restored.token = cfg.token;
         restored.redactHeaders = Boolean(saved.redactHeaders);
         restored.syncSession = Boolean(saved.syncSession) && hasCookiesApi();
@@ -1041,8 +1092,24 @@ async function getAllCookiesForDomain(domain, storeId) {
   }
 }
 
-async function readScopedCookies(owner, currentToken) {
+async function readScopedCookies(owner, excludedOrigins = [], excludedTokens = null) {
   if (!hasCookiesApi() || !owner || !owner.allowedHosts.length) return [];
+  const origins = [];
+  if (owner.serverOrigin) origins.push(owner.serverOrigin);
+  for (const origin of excludedOrigins || []) {
+    if (origin) origins.push(origin);
+  }
+  const tokens = new Set();
+  if (owner.token) {
+    const trimmed = String(owner.token).trim();
+    if (trimmed) tokens.add(trimmed);
+  }
+  if (excludedTokens) {
+    for (const tok of excludedTokens) {
+      const trimmed = String(tok || "").trim();
+      if (trimmed) tokens.add(trimmed);
+    }
+  }
   const domains = queryDomainsForScope(owner.allowedHosts);
   // Key strictly by the server SessionVault's flat RFC 6265 key:
   // (name, normalizedDomain, path, hostOnly).
@@ -1060,10 +1127,17 @@ async function readScopedCookies(owner, currentToken) {
       if (typeof c.expirationDate === "number" && c.expirationDate > 0 && c.expirationDate <= nowSec) {
         continue;
       }
-      if (!cookiePartitionAllowed(c, owner)) continue;
-      if (cookieBelongsToServer(c, owner.serverOrigin)) continue;
+      if (!cookiePartitionAllowed(c, owner, origins)) continue;
+      if (origins.some((origin) => cookieBelongsToServer(c, origin))) continue;
       if (!cookieMatchesScope(c, owner.allowedHosts)) continue;
-      if (cookieCarriesToken(c, owner.token) || cookieCarriesToken(c, currentToken)) continue;
+      let carriesExcludedToken = false;
+      for (const tok of tokens) {
+        if (cookieCarriesToken(c, tok)) {
+          carriesExcludedToken = true;
+          break;
+        }
+      }
+      if (carriesExcludedToken) continue;
       const rawDomain = String(c.domain || "").trim();
       const hostOnly = c.hostOnly != null ? Boolean(c.hostOnly) : !rawDomain.startsWith(".");
       const bareDomain = cookieDomainHost(rawDomain);
@@ -1232,6 +1306,105 @@ function scheduleSessionSync(owner, immediate = false) {
   }, SESSION_SYNC_DEBOUNCE_MS);
 }
 
+function resolvePinnedTarget(
+  owner,
+  currentCfg,
+  {
+    pinnedServerUrl = undefined,
+    pinnedToken = undefined,
+    failClosedOnDowngrade = false,
+  } = {}
+) {
+  const cfg = currentCfg || { serverUrl: "", token: "" };
+  const currentServerParsed = cfg.serverUrl ? parseHttpUrl(cfg.serverUrl) : null;
+  const currentServerCheck = cfg.serverUrl ? validateServerUrl(cfg.serverUrl) : null;
+
+  // Fail closed during active capture if stored serverUrl was downgraded to an
+  // insecure or invalid URL (preserves security invariant tested by scope.test.mjs).
+  if (failClosedOnDowngrade && owner && owner.capturing && currentServerCheck && !currentServerCheck.ok) {
+    return { ok: false, error: currentServerCheck.error };
+  }
+
+  const rawPinnedUrl =
+    pinnedServerUrl !== undefined
+      ? pinnedServerUrl
+      : (owner && (owner.serverUrl || owner.syncedServerUrl)) || "";
+  const rawPinnedToken =
+    pinnedToken !== undefined ? pinnedToken : (owner && owner.token) || "";
+  const hasPinnedDest = Boolean(rawPinnedUrl);
+  const destUrl = hasPinnedDest ? rawPinnedUrl : cfg.serverUrl;
+  if (!destUrl) {
+    return { ok: false, error: "missing server URL or token" };
+  }
+  const serverCheck = validateServerUrl(destUrl);
+  if (!serverCheck.ok) {
+    return { ok: false, error: serverCheck.error };
+  }
+
+  const priorOwnerToken = (owner && owner.token) || "";
+  const priorRetainedToken = (owner && owner.retainedIngest && owner.retainedIngest.token) || "";
+  const destCanonical = canonicalServerUrl(serverCheck.url);
+  const sameDestAsCurrent = Boolean(
+    currentServerCheck &&
+      currentServerCheck.ok &&
+      destCanonical &&
+      canonicalServerUrl(currentServerCheck.url) === destCanonical
+  );
+
+  // Adopt a replacement credential from currentCfg ONLY when currentCfg points
+  // to the same canonical destination as destUrl; never send a different server's
+  // token to destUrl.
+  let token = "";
+  if (sameDestAsCurrent && cfg.token) {
+    token = cfg.token;
+    if (owner) {
+      if (owner.retainedIngest && canonicalServerUrl(owner.retainedIngest.serverUrl) === destCanonical) {
+        owner.retainedIngest.token = token;
+      }
+      if (owner.serverUrl && canonicalServerUrl(owner.serverUrl) === destCanonical) {
+        owner.token = token;
+      }
+    }
+  } else if (hasPinnedDest) {
+    token = rawPinnedToken || "";
+  } else {
+    token = cfg.token || "";
+  }
+  if (!token) {
+    return { ok: false, error: "missing server URL or token" };
+  }
+
+  // Exclude panel origins and ARTEX JWTs across BOTH the pinned/submission
+  // destination and the current configuration so switching settings mid-capture
+  // or before a retained flush never leaks another panel's traffic, cookies, or JWT.
+  const excludedOrigins = [];
+  if (serverCheck.parsed) excludedOrigins.push(serverCheck.parsed);
+  if (owner && owner.serverOrigin) excludedOrigins.push(owner.serverOrigin);
+  if (owner && owner.syncedServerUrl) {
+    const syncedParsed = parseHttpUrl(owner.syncedServerUrl);
+    if (syncedParsed) excludedOrigins.push(syncedParsed);
+  }
+  if (owner && owner.retainedIngest && owner.retainedIngest.serverUrl) {
+    const retainedParsed = parseHttpUrl(owner.retainedIngest.serverUrl);
+    if (retainedParsed) excludedOrigins.push(retainedParsed);
+  }
+  if (currentServerParsed) excludedOrigins.push(currentServerParsed);
+
+  const excludedTokens = new Set();
+  for (const tok of [token, priorOwnerToken, rawPinnedToken, priorRetainedToken, cfg.token]) {
+    const trimmed = String(tok || "").trim();
+    if (trimmed) excludedTokens.add(trimmed);
+  }
+
+  return {
+    ok: true,
+    serverCheck,
+    token,
+    excludedOrigins,
+    excludedTokens,
+  };
+}
+
 async function syncSessionNow(owner) {
   if (!owner || !isCurrentOwner(owner) || !owner.capturing || owner.stopping || !owner.syncSession) {
     return { ok: false, skipped: true };
@@ -1255,33 +1428,30 @@ async function syncSessionNow(owner) {
       if (!isCurrentOwner(owner) || !owner.capturing || owner.stopping || !owner.syncSession || owner.syncEpoch !== epoch) {
         return { ok: false, skipped: true };
       }
-      if (!cfg.serverUrl || !cfg.token) {
-        owner.lastSyncError = "missing server URL or token";
+      const target = resolvePinnedTarget(owner, cfg, { failClosedOnDowngrade: true });
+      if (!target.ok) {
+        owner.lastSyncError = target.error;
         await saveState(owner);
-        return { ok: false, error: owner.lastSyncError };
-      }
-      const serverCheck = validateServerUrl(cfg.serverUrl);
-      if (!serverCheck.ok) {
-        owner.lastSyncError = serverCheck.error;
-        await saveState(owner);
-        return { ok: false, error: serverCheck.error };
+        return { ok: false, error: target.error };
       }
       let abortHandle = null;
       try {
-        const cookies = await readScopedCookies(owner, cfg.token);
+        const cookies = await readScopedCookies(owner, target.excludedOrigins, target.excludedTokens);
         if (!isCurrentOwner(owner) || !owner.capturing || owner.stopping || !owner.syncSession || owner.syncEpoch !== epoch) {
           return { ok: false, skipped: true };
         }
         const tokens = [];
         for (const entry of owner.tokens.values()) {
           if (!hostnameMatchesScope(entry.host, owner.allowedHosts)) continue;
-          if (sameOriginAsServer(entry.parsedUrl, serverCheck.parsed)) continue;
-          if (
-            headersCarryToken({ [entry.name]: entry.value }, owner.token) ||
-            headersCarryToken({ [entry.name]: entry.value }, cfg.token)
-          ) {
-            continue;
+          if (target.excludedOrigins.some((origin) => sameOriginAsServer(entry.parsedUrl, origin))) continue;
+          let carriesExcluded = false;
+          for (const tok of target.excludedTokens) {
+            if (headersCarryToken({ [entry.name]: entry.value }, tok)) {
+              carriesExcluded = true;
+              break;
+            }
           }
+          if (carriesExcluded) continue;
           tokens.push({ host: entry.host, name: entry.name, value: entry.value });
         }
         const payload = {
@@ -1294,11 +1464,11 @@ async function syncSessionNow(owner) {
         abortHandle = createAbortHandle();
         owner.syncAbort = abortHandle;
         const res = await fetchBounded(
-          `${serverCheck.url}/api/traffic/sessions`,
+          `${target.serverCheck.url}/api/traffic/sessions`,
           {
             method: "POST",
             headers: {
-              Authorization: `Bearer ${cfg.token}`,
+              Authorization: `Bearer ${target.token}`,
               "Content-Type": "application/json",
             },
             body: JSON.stringify(payload),
@@ -1328,6 +1498,7 @@ async function syncSessionNow(owner) {
           return { ok: false, skipped: true };
         }
         const meta = body && body.session ? body.session : {};
+        owner.syncedServerUrl = target.serverCheck.url;
         owner.sessionSynced = true;
         owner.syncedCookieCount =
           typeof meta.cookie_count === "number" ? meta.cookie_count : cookies.length;
@@ -1377,11 +1548,14 @@ async function revokeSession(owner) {
   );
   const label = owner.label;
   const normalizedLabel = String(label || "").trim().toLowerCase();
+  const pinnedServerUrl = owner.serverUrl || owner.syncedServerUrl || "";
+  const pinnedToken = owner.token || "";
   const priorSync = owner.syncInFlight;
   owner.tokens.clear();
   owner.evictedTokenSeq.clear();
   owner.syncSession = false;
   owner.sessionSynced = false;
+  owner.syncedServerUrl = "";
   owner.syncedCookieCount = 0;
   owner.syncedTokenHeaders = [];
   owner.lastSyncAt = "";
@@ -1401,15 +1575,25 @@ async function revokeSession(owner) {
       }
     }
     try {
-      const cfg = await getConfig();
-      if (!cfg.serverUrl || !cfg.token) return;
-      const serverCheck = validateServerUrl(cfg.serverUrl);
-      if (!serverCheck.ok) return;
+      const currentCfg = await getConfig();
+      const effectivePinnedToken =
+        pinnedServerUrl &&
+        owner.serverUrl &&
+        owner.token &&
+        canonicalServerUrl(owner.serverUrl) === canonicalServerUrl(pinnedServerUrl)
+          ? owner.token
+          : pinnedToken;
+      const target = resolvePinnedTarget(owner, currentCfg, {
+        pinnedServerUrl,
+        pinnedToken: effectivePinnedToken,
+        failClosedOnDowngrade: false,
+      });
+      if (!target.ok) return;
       await fetchBounded(
-        `${serverCheck.url}/api/traffic/sessions/${encodeURIComponent(label)}`,
+        `${target.serverCheck.url}/api/traffic/sessions/${encodeURIComponent(label)}`,
         {
           method: "DELETE",
-          headers: { Authorization: `Bearer ${cfg.token}` },
+          headers: { Authorization: `Bearer ${target.token}` },
         },
         SESSION_REVOKE_TIMEOUT_MS
       );
@@ -1749,6 +1933,7 @@ async function stopJar(jar) {
       owner.partitionScheme = "";
       owner.partitionHost = "";
       owner.serverUrl = "";
+      owner.syncedServerUrl = "";
       owner.serverOrigin = null;
       owner.token = "";
       owner.tokens.clear();
@@ -2178,92 +2363,23 @@ async function flush(owner) {
 async function flushOnce(owner) {
   if (!owner || owner.queue.length === 0) return true;
   const currentCfg = await getConfig();
-  const currentServerParsed = currentCfg.serverUrl ? parseHttpUrl(currentCfg.serverUrl) : null;
-  const currentServerCheck = currentCfg.serverUrl ? validateServerUrl(currentCfg.serverUrl) : null;
-
-  // Fail closed during active capture if stored serverUrl was downgraded to an
-  // insecure or invalid URL (preserves security invariant tested by scope.test.mjs).
-  if (owner.capturing && currentServerCheck && !currentServerCheck.ok) {
-    owner.lastError = currentServerCheck.error;
-    owner.flushFailCount++;
-    await saveState(owner);
-    return false;
-  }
-
   // Pin active submissions and retained retries to one consistent destination:
   // retainedIngest -> startup owner.serverUrl -> currentCfg.serverUrl.
   const pinnedIngest =
     owner.retainedIngest ||
     (owner.serverUrl ? { serverUrl: owner.serverUrl, token: owner.token } : null);
-  const destUrl = pinnedIngest ? pinnedIngest.serverUrl : currentCfg.serverUrl;
-  if (!destUrl) {
-    owner.lastError = "missing server URL or token";
+  const target = resolvePinnedTarget(owner, currentCfg, {
+    pinnedServerUrl: pinnedIngest ? pinnedIngest.serverUrl : "",
+    pinnedToken: pinnedIngest ? pinnedIngest.token : "",
+    failClosedOnDowngrade: true,
+  });
+  if (!target.ok) {
+    owner.lastError = target.error;
     owner.flushFailCount++;
     await saveState(owner);
     return false;
   }
-  const serverCheck = validateServerUrl(destUrl);
-  if (!serverCheck.ok) {
-    owner.lastError = serverCheck.error;
-    owner.flushFailCount++;
-    await saveState(owner);
-    return false;
-  }
-
-  const priorOwnerToken = owner.token || "";
-  const priorRetainedToken = (owner.retainedIngest && owner.retainedIngest.token) || "";
-  const destCanonical = canonicalServerUrl(serverCheck.url);
-  const sameDestAsCurrent = Boolean(
-    currentServerCheck &&
-      currentServerCheck.ok &&
-      destCanonical &&
-      canonicalServerUrl(currentServerCheck.url) === destCanonical
-  );
-
-  // Adopt a replacement credential from currentCfg ONLY when currentCfg points
-  // to the same canonical destination as destUrl; never send a different server's
-  // token to destUrl.
-  let submitToken = "";
-  if (sameDestAsCurrent && currentCfg.token) {
-    submitToken = currentCfg.token;
-    if (
-      owner.retainedIngest &&
-      canonicalServerUrl(owner.retainedIngest.serverUrl) === destCanonical
-    ) {
-      owner.retainedIngest.token = submitToken;
-    }
-    if (owner.serverUrl && canonicalServerUrl(owner.serverUrl) === destCanonical) {
-      owner.token = submitToken;
-    }
-  } else if (pinnedIngest) {
-    submitToken = pinnedIngest.token || "";
-  } else {
-    submitToken = currentCfg.token || "";
-  }
-  if (!submitToken) {
-    owner.lastError = "missing server URL or token";
-    owner.flushFailCount++;
-    await saveState(owner);
-    return false;
-  }
-
-  // Exclude panel origins and ARTEX JWTs across BOTH the pinned/submission
-  // destination and the current configuration so switching settings mid-capture
-  // or before a retained flush never leaks another panel's traffic or JWT.
-  const excludedOrigins = [];
-  if (serverCheck.parsed) excludedOrigins.push(serverCheck.parsed);
-  if (owner.serverOrigin) excludedOrigins.push(owner.serverOrigin);
-  if (owner.retainedIngest && owner.retainedIngest.serverUrl) {
-    const retainedParsed = parseHttpUrl(owner.retainedIngest.serverUrl);
-    if (retainedParsed) excludedOrigins.push(retainedParsed);
-  }
-  if (currentServerParsed) excludedOrigins.push(currentServerParsed);
-
-  const excludedTokens = new Set();
-  for (const tok of [submitToken, priorOwnerToken, priorRetainedToken, currentCfg.token]) {
-    const trimmed = String(tok || "").trim();
-    if (trimmed) excludedTokens.add(trimmed);
-  }
+  const { serverCheck, token: submitToken, excludedOrigins, excludedTokens } = target;
 
   const rawBatch = owner.queue.splice(0, FLUSH_AT);
   const batch = rawBatch.filter((ex) => {
@@ -2466,6 +2582,9 @@ function handleDebuggerDetach(source) {
   } else {
     owner.retainedIngest = null;
   }
+  if (owner.syncSession || owner.sessionSynced || owner.syncInFlight) {
+    revokeSession(owner);
+  }
   owner.capturing = false;
   owner.mode = "idle";
   owner.fallbackReason = "";
@@ -2474,6 +2593,7 @@ function handleDebuggerDetach(source) {
   owner.partitionScheme = "";
   owner.partitionHost = "";
   owner.serverUrl = "";
+  owner.syncedServerUrl = "";
   owner.serverOrigin = null;
   owner.token = "";
   owner.evictedTokenSeq.clear();
@@ -2484,9 +2604,6 @@ function handleDebuggerDetach(source) {
     cleanupExtras(owner, id, entry);
   }
   owner.lastError = "debugger detached (DevTools opened?)";
-  if (owner.syncSession || owner.sessionSynced || owner.syncInFlight) {
-    revokeSession(owner);
-  }
   updateActionBadge();
   saveState(owner);
 }

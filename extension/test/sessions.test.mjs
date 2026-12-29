@@ -707,10 +707,23 @@ test("stop and disconnectSession revoke server session via DELETE and wipe in-me
   assert.equal(h.sessionPosts.length, 3);
   assert.deepEqual(h.sessionPosts[2].body.tokens, [], "tokens from prior session must be wiped");
 
-  // Downgrading serverUrl to plain remote http prevents sending DELETE with Bearer token.
+  // Downgrading serverUrl to plain remote http blocks active sync fail-closed, while
+  // stop still revokes ONLY against the validated pinned capture server (never attacker.example).
   h.store.serverUrl = "http://attacker.example:8787";
+  const downgradedSync = await h.send({ type: "syncNow" });
+  assert.equal(downgradedSync.ok, false);
+  assert.match(downgradedSync.error, /Plain http:\/\//);
+  assert.equal(h.sessionPosts.length, 3, "must not sync while serverUrl is downgraded to remote http");
+
   await h.send({ type: "stop" });
-  assert.equal(h.sessionDeletes.length, 1, "must not send DELETE over plain http to non-loopback host");
+  assert.equal(h.sessionDeletes.length, 2, "stop must still revoke against the validated pinned server");
+  assert.equal(h.sessionDeletes[1].url, "http://127.0.0.1:8787/api/traffic/sessions/qa_tester");
+  assert.equal(h.sessionDeletes[1].headers.Authorization, "Bearer artex-panel-jwt-secret");
+  assert.equal(
+    h.allFetches.some((f) => f.url.includes("attacker.example")),
+    false,
+    "must not send DELETE or Bearer token over plain http to non-loopback host"
+  );
 });
 
 test("chrome.debugger.attach failure errors without webRequest, and falls back + upgrades cleanly when webRequest is available", async () => {
@@ -3388,5 +3401,277 @@ test("service-worker restart reports lost queued exchanges in lastError instead 
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(vmDbg.sessionDeletes.length, 1);
   assert.equal(vmDbg.sessionDeletes[0].url, "http://127.0.0.1:8787/api/traffic/sessions/dbg_loss");
+});
+
+test("session sync and revocation stay pinned to capture destination without leaking switched server origin or token", async () => {
+  const h = createHarness({
+    serverUrl: "https://panel-a.example.com",
+    token: "jwt-panel-a-secret",
+    allowedHosts: "*.example.com",
+    syncSession: true,
+    tabs: [{ id: 10, url: "https://app.example.com/home", incognito: false }],
+    cookies: [
+      { name: "sid", value: "app-cookie-val", domain: "app.example.com", path: "/", hostOnly: true, storeId: "0" },
+      { name: "panel_a_sid", value: "panel-a-cookie", domain: "panel-a.example.com", path: "/", hostOnly: true, storeId: "0" },
+      { name: "panel_b_sid", value: "panel-b-cookie-secret", domain: "panel-b.example.com", path: "/", hostOnly: true, storeId: "0" },
+      {
+        name: "part_panel_b",
+        value: "panel-b-part-secret",
+        domain: "app.example.com",
+        path: "/",
+        hostOnly: true,
+        partitionKey: { topLevelSite: "https://panel-b.example.com" },
+        storeId: "0",
+      },
+      { name: "jwt_b_cookie", value: "jwt-panel-b-secret", domain: "app.example.com", path: "/", hostOnly: true, storeId: "0" },
+    ],
+  });
+
+  // Start capture against Server A.
+  const started = await h.send({ type: "start", label: "pin_sess" });
+  assert.equal(started.ok, true);
+  assert.equal(h.sessionPosts.length, 1);
+  assert.equal(h.sessionPosts[0].url, "https://panel-a.example.com/api/traffic/sessions");
+  assert.equal(h.sessionPosts[0].headers.Authorization, "Bearer jwt-panel-a-secret");
+
+  // Switch popup settings mid-capture to Server B + Token B.
+  h.store.serverUrl = "https://panel-b.example.com";
+  h.store.token = "jwt-panel-b-secret";
+
+  // Emit target traffic alongside traffic to Server B's panel and a request carrying Server B's JWT.
+  emitCdpSimple(h.cdpEvent, 10, "ok-1", "GET", "https://app.example.com/api/me", {
+    Authorization: "Bearer target-app-tok",
+  });
+  emitCdpSimple(h.cdpEvent, 10, "panel-b-1", "GET", "https://panel-b.example.com/api/tasks", {
+    Authorization: "Bearer panel-b-session-tok",
+  });
+  emitCdpSimple(h.cdpEvent, 10, "leak-b-jwt", "GET", "https://app.example.com/api/leak", {
+    "X-CSRF-Token": "jwt-panel-b-secret",
+  });
+  await new Promise((r) => setTimeout(r, 20));
+
+  // syncNow must POST ONLY to Server A with Token A, excluding Server B's cookies, origin, and JWT!
+  const syncRes = await h.send({ type: "syncNow" });
+  assert.equal(syncRes.ok, true);
+  assert.equal(h.sessionPosts.length, 2);
+  assert.equal(h.sessionPosts[1].url, "https://panel-a.example.com/api/traffic/sessions");
+  assert.equal(h.sessionPosts[1].headers.Authorization, "Bearer jwt-panel-a-secret");
+  assert.deepEqual(
+    h.sessionPosts[1].body.cookies.map((c) => `${c.name}=${c.value}`),
+    ["sid=app-cookie-val"],
+    "Server B panel cookies, partitioned cookies, and JWT cookies must never leak to Server A"
+  );
+  assert.deepEqual(
+    h.sessionPosts[1].body.tokens.map((t) => `${t.host}|${t.name}=${t.value}`),
+    ["app.example.com|Authorization=Bearer target-app-tok"],
+    "Server B panel origin tokens and Server B JWT must never leak to Server A"
+  );
+
+  // Stop must DELETE ONLY from Server A with Token A (never Server B!).
+  await h.send({ type: "stop" });
+  assert.equal(h.sessionDeletes.length, 1);
+  assert.equal(h.sessionDeletes[0].url, "https://panel-a.example.com/api/traffic/sessions/pin_sess");
+  assert.equal(h.sessionDeletes[0].headers.Authorization, "Bearer jwt-panel-a-secret");
+  assert.equal(
+    h.allFetches.some((f) => f.url.includes("panel-b.example.com")),
+    false,
+    "session sync and revocation must never hit Server B"
+  );
+  const latestPostDump = JSON.stringify(h.sessionPosts[1]);
+  assert.equal(latestPostDump.includes("jwt-panel-b-secret"), false);
+  assert.equal(latestPostDump.includes("panel-b.example.com"), false);
+  assert.equal(latestPostDump.includes("panel-b-cookie-secret"), false);
+  assert.equal(latestPostDump.includes("panel-b-part-secret"), false);
+  assert.equal(latestPostDump.includes("panel-b-session-tok"), false);
+
+  // Debugger detach after mid-capture settings switch also revokes ONLY at pinned Server A with Token A.
+  h.store.serverUrl = "https://panel-a.example.com";
+  h.store.token = "jwt-panel-a-secret";
+  assert.equal((await h.send({ type: "start", label: "pin_detach" })).ok, true);
+  h.store.serverUrl = "https://panel-b.example.com";
+  h.store.token = "jwt-panel-b-secret";
+  h.listeners.debuggerDetach({ tabId: 10 });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(h.sessionDeletes.length, 2);
+  assert.equal(h.sessionDeletes[1].url, "https://panel-a.example.com/api/traffic/sessions/pin_detach");
+  assert.equal(h.sessionDeletes[1].headers.Authorization, "Bearer jwt-panel-a-secret");
+  assert.equal(
+    h.allFetches.some((f) => f.url.includes("panel-b.example.com")),
+    false,
+    "debugger detach revocation must never target Server B"
+  );
+
+  // SW restart after settings switched from Server A to Server B must not send Token B to A or revoke B.
+  const restartSessionStore = {};
+  const restartLocalStore = {
+    serverUrl: "https://panel-a.example.com",
+    token: "jwt-panel-a-secret",
+    allowedHosts: "app.example.com",
+    redactHeaders: false,
+    syncSession: true,
+  };
+  const sharedTabs = [{ id: 10, url: "https://app.example.com/home", incognito: false }];
+  const vm1 = createHarness({
+    localStore: restartLocalStore,
+    sessionStore: restartSessionStore,
+    tabs: sharedTabs,
+    withTabsGet: true,
+    attachFailCount: 1,
+  });
+  assert.equal((await vm1.send({ type: "start", label: "pin_sw" })).ok, true);
+  assert.equal(restartSessionStore.jars.normal.serverUrl, "https://panel-a.example.com");
+  assert.equal(JSON.stringify(restartSessionStore).includes("jwt-panel-a-secret"), false, "token must never be in chrome.storage.session");
+
+  restartLocalStore.serverUrl = "https://panel-b.example.com";
+  restartLocalStore.token = "jwt-panel-b-secret";
+  const vm2 = createHarness({
+    localStore: restartLocalStore,
+    sessionStore: restartSessionStore,
+    tabs: sharedTabs,
+    withTabsGet: true,
+  });
+  const stAfterSwitch = await vm2.send({ type: "getState" });
+  assert.equal(stAfterSwitch.capturing, false);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(vm2.allFetches.length, 0, "restart with switched server must not send Token B to A or revoke on B");
+});
+
+test("session sync and revocation adopt a replacement token for the same canonical destination", async () => {
+  const h = createHarness({
+    serverUrl: "https://artex-a.example:443",
+    token: "token-a1",
+    syncSession: true,
+    tabs: [{ id: 10, url: "https://app.example.com/", incognito: false }],
+    cookies: [
+      { name: "sid", value: "s1", domain: "app.example.com", path: "/", hostOnly: true, storeId: "0" },
+      { name: "old_jwt", value: "token-a1", domain: "app.example.com", path: "/", hostOnly: true, storeId: "0" },
+      { name: "new_jwt", value: "token-a2", domain: "app.example.com", path: "/", hostOnly: true, storeId: "0" },
+    ],
+  });
+
+  // Start capture on Server A with token-a1.
+  assert.equal((await h.send({ type: "start", label: "rot_sess" })).ok, true);
+  assert.equal(h.sessionPosts.length, 1);
+  assert.equal(h.sessionPosts[0].url, "https://artex-a.example:443/api/traffic/sessions");
+  assert.equal(h.sessionPosts[0].headers.Authorization, "Bearer token-a1");
+
+  // Rotate token to token-a2 for the SAME canonical Server A (different casing, trailing slash, default port).
+  h.store.serverUrl = "https://ARTEX-A.example/";
+  h.store.token = "token-a2";
+
+  const syncRes = await h.send({ type: "syncNow" });
+  assert.equal(syncRes.ok, true);
+  assert.equal(h.sessionPosts.length, 2);
+  assert.equal(h.sessionPosts[1].url, "https://artex-a.example:443/api/traffic/sessions");
+  assert.equal(h.sessionPosts[1].headers.Authorization, "Bearer token-a2");
+  assert.deepEqual(
+    h.sessionPosts[1].body.cookies.map((c) => c.name),
+    ["sid"],
+    "both old and rotated ARTEX tokens must be excluded from synced cookies"
+  );
+
+  // Stop uses replacement token-a2 against Server A.
+  await h.send({ type: "stop" });
+  assert.equal(h.sessionDeletes.length, 1);
+  assert.equal(h.sessionDeletes[0].url, "https://artex-a.example:443/api/traffic/sessions/rot_sess");
+  assert.equal(h.sessionDeletes[0].headers.Authorization, "Bearer token-a2");
+
+  // Verify updated owner.token persists if settings later switch to Server B before stop:
+  // start with token-a1 -> rotate to token-a2 + syncNow -> switch to Server B (token-b) -> stop uses token-a2 against A!
+  h.store.serverUrl = "https://artex-a.example:443";
+  h.store.token = "token-a1";
+  assert.equal((await h.send({ type: "start", label: "rot_then_switch" })).ok, true);
+  h.store.serverUrl = "https://ARTEX-A.example/";
+  h.store.token = "token-a2";
+  assert.equal((await h.send({ type: "syncNow" })).ok, true);
+  assert.equal(h.sessionPosts.at(-1).headers.Authorization, "Bearer token-a2");
+
+  h.store.serverUrl = "https://artex-b.example";
+  h.store.token = "token-b";
+  await h.send({ type: "stop" });
+  assert.equal(h.sessionDeletes.length, 2);
+  assert.equal(h.sessionDeletes[1].url, "https://artex-a.example:443/api/traffic/sessions/rot_then_switch");
+  assert.equal(h.sessionDeletes[1].headers.Authorization, "Bearer token-a2");
+  assert.equal(h.allFetches.some((f) => f.url.includes("artex-b.example")), false);
+});
+
+test("queue-loss notice persists across consecutive service-worker restarts until a new capture starts", async () => {
+  const sharedLocalStore = {
+    serverUrl: "http://127.0.0.1:8787",
+    token: "artex-panel-jwt-secret",
+    allowedHosts: "app.example.com",
+    redactHeaders: false,
+    syncSession: true,
+  };
+  const sharedSessionStore = {};
+  const sharedTabs = [{ id: 10, url: "https://app.example.com/normal", incognito: false }];
+
+  // Initial VM: capture 2 exchanges and fail Stop so queued: 2 is persisted.
+  const vm1 = createHarness({
+    localStore: sharedLocalStore,
+    sessionStore: sharedSessionStore,
+    tabs: sharedTabs,
+    withTabsGet: true,
+    onFetch: async (url, init, defaultFetch) => {
+      if (url.endsWith("/api/traffic/ingest")) {
+        return { ok: false, status: 503, text: async () => "ingest offline", json: async () => ({}) };
+      }
+      return defaultFetch(url, init);
+    },
+  });
+  assert.equal((await vm1.send({ type: "start", label: "loss_twice" })).ok, true);
+  emitCdpSimple(vm1.cdpEvent, 10, "q1", "GET", "https://app.example.com/api/1");
+  emitCdpSimple(vm1.cdpEvent, 10, "q2", "GET", "https://app.example.com/api/2");
+  await new Promise((r) => setTimeout(r, 20));
+  await vm1.send({ type: "stop" });
+  assert.equal(sharedSessionStore.jars.normal.capturing, false);
+  assert.equal(sharedSessionStore.jars.normal.queued, 2);
+
+  // Restart #1: reports Lost 2 queued exchanges and persists queued: 0 with lastError set.
+  const vm2 = createHarness({
+    localStore: sharedLocalStore,
+    sessionStore: sharedSessionStore,
+    tabs: sharedTabs,
+    withTabsGet: true,
+  });
+  const afterRestart1 = await vm2.send({ type: "getState" });
+  assert.equal(afterRestart1.capturing, false);
+  assert.equal(afterRestart1.queued, 0);
+  assert.match(afterRestart1.lastError, /^Lost 2 queued exchanges after extension restart/);
+  assert.equal(sharedSessionStore.jars.normal.queued, 0);
+  assert.equal(sharedSessionStore.jars.normal.lastError, afterRestart1.lastError);
+
+  // Restart #2: fresh VM using persisted sessionStore MUST still surface the exact same notice without spurious writes!
+  const vm3 = createHarness({
+    localStore: sharedLocalStore,
+    sessionStore: sharedSessionStore,
+    tabs: sharedTabs,
+    withTabsGet: true,
+  });
+  const afterRestart2 = await vm3.send({ type: "getState" });
+  assert.equal(afterRestart2.capturing, false);
+  assert.equal(afterRestart2.queued, 0);
+  assert.equal(afterRestart2.lastError, afterRestart1.lastError);
+  assert.equal(vm3.sessionStorageWrites.length, 0, "restoring an already-saved loss notice must not trigger spurious writes");
+
+  // Starting a fresh capture clears the notice both in live state and persisted storage.
+  assert.equal((await vm3.send({ type: "start", label: "fresh_capture" })).ok, true);
+  const afterFreshStart = await vm3.send({ type: "getState" });
+  assert.equal(afterFreshStart.capturing, true);
+  assert.equal(afterFreshStart.lastError, "");
+  assert.equal(sharedSessionStore.jars.normal.lastError, "");
+  await vm3.send({ type: "stop" });
+
+  // Restart #3 after clean stop confirms the cleared notice does not return.
+  const vm4 = createHarness({
+    localStore: sharedLocalStore,
+    sessionStore: sharedSessionStore,
+    tabs: sharedTabs,
+    withTabsGet: true,
+  });
+  const afterCleanRestart = await vm4.send({ type: "getState" });
+  assert.equal(afterCleanRestart.capturing, false);
+  assert.equal(afterCleanRestart.queued, 0);
+  assert.equal(afterCleanRestart.lastError, "");
 });
 
