@@ -9,6 +9,8 @@ import {
   isCompanyScopeKind,
   normalizeCompanyScopeValue,
 } from "../company-scope";
+import { isValidPoCParamName, pocDownloadFilename, summarizePoCBundle } from "../finding-poc";
+import { normalizeScopePort, scopeKindSupportsPort, splitScopeValuePort } from "../scope-approval";
 import { foldText } from "../task-list";
 import type {
   Activity,
@@ -24,7 +26,12 @@ import type {
   FindingTrafficBinding,
   IntentAsset,
   NotificationFilter,
+  PoCBundle,
+  PoCBundleResponse,
+  PoCParam,
+  PoCStep,
   ScopeRow,
+  StepEvalResult,
   Task,
   TaskArchive,
   TaskAssetMutation,
@@ -35,6 +42,7 @@ import type {
   TaskTemplate,
   TrafficEvidenceRole,
   TrafficEvidenceSnapshot,
+  VerifyReplayResponse,
 } from "../types";
 import * as D from "./data";
 
@@ -202,6 +210,281 @@ function mockTrafficCount(findingID: string): number {
 
 function mockEvidencePreview(text: string): EvidenceBodyPreview {
   return { content: text, offset: 0, total: text.length, next_offset: text.length, truncated: false, binary: false };
+}
+
+function mockNumericFindingID(findingID: string): number {
+  const idx = D.findings.findIndex((item) => item.id === findingID);
+  if (idx >= 0) return idx + 1;
+  const parsed = Number.parseInt(findingID.replace(/\D/g, ""), 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
+}
+
+const POC_PARAM_PLACEHOLDER_RE = /\$\{(ARTEX_POC_[A-Z0-9_]+)\}|\{\{(ARTEX_POC_[A-Z0-9_]+)\}\}/g;
+
+function mockPyStringWithEnv(value: string): string {
+  const parts: string[] = [];
+  let cursor = 0;
+  for (const match of value.matchAll(POC_PARAM_PLACEHOLDER_RE)) {
+    const start = match.index ?? 0;
+    if (start > cursor) parts.push(JSON.stringify(value.slice(cursor, start)));
+    const paramName = match[1] ?? match[2];
+    parts.push(`os.environ.get(${JSON.stringify(paramName)}, "")`);
+    cursor = start + match[0].length;
+  }
+  if (cursor < value.length || parts.length === 0) {
+    parts.push(JSON.stringify(value.slice(cursor)));
+  }
+  return parts.join(" + ");
+}
+
+function mockShellDoubleQuoteWithEnv(value: string): string {
+  const escapeLiteral = (text: string) =>
+    text.replaceAll("\\", "\\\\").replaceAll('"', '\\"').replaceAll("$", "\\$").replaceAll("`", "\\`");
+  let out = '"';
+  let cursor = 0;
+  for (const match of value.matchAll(POC_PARAM_PLACEHOLDER_RE)) {
+    const start = match.index ?? 0;
+    if (start > cursor) out += escapeLiteral(value.slice(cursor, start));
+    const paramName = match[1] ?? match[2];
+    out += `\${${paramName}}`;
+    cursor = start + match[0].length;
+  }
+  if (cursor < value.length) out += escapeLiteral(value.slice(cursor));
+  return `${out}"`;
+}
+
+function mockShellSingleQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+function crc32Bytes(data: Uint8Array): number {
+  let crc = 0xffffffff;
+  for (const byte of data) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit++) {
+      crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+// Build a valid uncompressed (store, method 0) ZIP archive for demo downloads.
+function mockBuildStoredZip(entries: Array<{ name: string; content: string }>): Uint8Array<ArrayBuffer> {
+  const encoder = new TextEncoder();
+  const prepared = entries.map((entry) => {
+    const nameBytes = encoder.encode(entry.name);
+    const dataBytes = encoder.encode(entry.content);
+    return { nameBytes, dataBytes, crc: crc32Bytes(dataBytes), offset: 0 };
+  });
+
+  let localTotal = 0;
+  let centralTotal = 0;
+  for (const item of prepared) {
+    item.offset = localTotal;
+    localTotal += 30 + item.nameBytes.length + item.dataBytes.length;
+    centralTotal += 46 + item.nameBytes.length;
+  }
+
+  const buffer = new ArrayBuffer(localTotal + centralTotal + 22);
+  const bytes = new Uint8Array(buffer);
+  const view = new DataView(buffer);
+  let pos = 0;
+
+  for (const item of prepared) {
+    view.setUint32(pos, 0x04034b50, true);
+    view.setUint16(pos + 4, 20, true);
+    view.setUint16(pos + 6, 0x0800, true);
+    view.setUint16(pos + 8, 0, true);
+    view.setUint16(pos + 10, 0, true);
+    view.setUint16(pos + 12, 0x0021, true);
+    view.setUint32(pos + 14, item.crc, true);
+    view.setUint32(pos + 18, item.dataBytes.length, true);
+    view.setUint32(pos + 22, item.dataBytes.length, true);
+    view.setUint16(pos + 26, item.nameBytes.length, true);
+    view.setUint16(pos + 28, 0, true);
+    bytes.set(item.nameBytes, pos + 30);
+    bytes.set(item.dataBytes, pos + 30 + item.nameBytes.length);
+    pos += 30 + item.nameBytes.length + item.dataBytes.length;
+  }
+
+  const centralOffset = pos;
+  for (const item of prepared) {
+    view.setUint32(pos, 0x02014b50, true);
+    view.setUint16(pos + 4, 20, true);
+    view.setUint16(pos + 6, 20, true);
+    view.setUint16(pos + 8, 0x0800, true);
+    view.setUint16(pos + 10, 0, true);
+    view.setUint16(pos + 12, 0, true);
+    view.setUint16(pos + 14, 0x0021, true);
+    view.setUint32(pos + 16, item.crc, true);
+    view.setUint32(pos + 20, item.dataBytes.length, true);
+    view.setUint32(pos + 24, item.dataBytes.length, true);
+    view.setUint16(pos + 28, item.nameBytes.length, true);
+    view.setUint16(pos + 30, 0, true);
+    view.setUint16(pos + 32, 0, true);
+    view.setUint16(pos + 34, 0, true);
+    view.setUint16(pos + 36, 0, true);
+    view.setUint32(pos + 38, 0, true);
+    view.setUint32(pos + 42, item.offset, true);
+    bytes.set(item.nameBytes, pos + 46);
+    pos += 46 + item.nameBytes.length;
+  }
+
+  view.setUint32(pos, 0x06054b50, true);
+  view.setUint16(pos + 4, 0, true);
+  view.setUint16(pos + 6, 0, true);
+  view.setUint16(pos + 8, prepared.length, true);
+  view.setUint16(pos + 10, prepared.length, true);
+  view.setUint32(pos + 12, centralTotal, true);
+  view.setUint32(pos + 16, centralOffset, true);
+  view.setUint16(pos + 20, 0, true);
+  return bytes;
+}
+
+function mockBuildPoCBundleResponse(finding: (typeof mockFindings)[number]): PoCBundleResponse {
+  const bindings = mockTrafficBindings(finding.id);
+  const numericFindingID = mockNumericFindingID(finding.id);
+  const params: PoCParam[] = [];
+  const steps: PoCStep[] = bindings.map((binding, index) => {
+    const snap = binding.snapshot;
+    const rawUrl = snap.url || "https://example.com/";
+    let scheme = "https";
+    let host = "example.com";
+    let port: number | undefined;
+    let path = "/";
+    try {
+      const parsed = new URL(rawUrl);
+      scheme = parsed.protocol.replace(":", "") || "https";
+      host = parsed.hostname || "example.com";
+      port = parsed.port ? Number(parsed.port) : undefined;
+      path = `${parsed.pathname}${parsed.search}` || "/";
+    } catch {
+      // Keep defaults for non-URL mock entries.
+    }
+    const method = (snap.method || "GET").toUpperCase();
+    const mutating = !["GET", "HEAD", "OPTIONS"].includes(method);
+    const body = mockEvidenceBodies[snap.source_traffic_id] ?? { req: "", resp: "" };
+    const headers: PoCStep["headers"] = [{ name: "Host", value: port ? `${host}:${port}` : host }];
+    if (body.req && snap.content_type) {
+      headers.push({ name: "Content-Type", value: snap.content_type });
+    }
+    if (finding.vulnclass.toLowerCase().includes("idor")) {
+      const paramName = "ARTEX_POC_AUTH_HEADER";
+      headers.push({
+        name: "Authorization",
+        value: `Bearer \${${paramName}}`,
+        parameterized: true,
+        param_name: paramName,
+      });
+      if (!params.some((p) => p.name === paramName)) {
+        params.push({
+          name: paramName,
+          kind: "header",
+          header_name: "Authorization",
+          scheme: "Bearer",
+          required: true,
+          description: "Bearer token or session header for an authenticated test account.",
+          step_indices: [index],
+        });
+      }
+    }
+    const marker = body.resp.slice(0, Math.min(32, body.resp.length)).trim();
+    return {
+      index,
+      binding_id: Number(binding.id) || index + 1,
+      source_traffic_id: snap.source_traffic_id,
+      role: binding.role,
+      note: binding.note || undefined,
+      method,
+      scheme,
+      host,
+      port,
+      path,
+      raw_target: rawUrl,
+      headers,
+      body_text: body.req || undefined,
+      content_type: snap.content_type || undefined,
+      mutating,
+      expected: {
+        status_code: snap.status || 200,
+        content_type_prefix: snap.content_type || undefined,
+        body_contains: marker ? [marker] : undefined,
+        min_response_bytes: snap.resp_len > 0 ? Math.max(1, Math.floor(snap.resp_len / 2)) : undefined,
+      },
+    };
+  });
+
+  const first = steps[0];
+  const targetOrigin = first ? `${first.scheme}://${first.host}${first.port ? `:${first.port}` : ""}` : undefined;
+  const completeness: PoCBundle["completeness"] = steps.length === 0 ? "narrative_only" : "executable";
+  const warnings: string[] = [];
+  if (steps.length === 0) {
+    warnings.push("No HTTP traffic evidence is linked to this finding; export is narrative-only.");
+  }
+  if (steps.some((step) => step.mutating)) {
+    warnings.push("Bundle contains mutating HTTP step(s); replay requires explicit opt-in.");
+  }
+
+  const bundle: PoCBundle = {
+    schema: "artex.poc_bundle.v1",
+    finding_id: numericFindingID,
+    title: finding.name || finding.vulnclass,
+    vuln_class: finding.vulnclass,
+    severity: finding.severity,
+    proof_basis: steps.length > 0 ? "linked_traffic" : "narrative",
+    generated_at: new Date().toISOString(),
+    completeness,
+    target_origin: targetOrigin,
+    warnings: warnings.length > 0 ? warnings : undefined,
+    parameters: params.length > 0 ? params : undefined,
+    steps,
+  };
+
+  const reproPy =
+    steps.length > 0
+      ? [
+          "#!/usr/bin/env python3",
+          `"""ARTEX PoC bundle for finding #${numericFindingID}: ${bundle.title}."""`,
+          "import os, urllib.request",
+          "",
+          ...params.map((p) => `${p.name} = os.environ["${p.name}"]`),
+          ...steps.map((s) => {
+            const extraHeaders = (s.headers ?? []).filter((h) => h.name.toLowerCase() !== "host");
+            const args = [JSON.stringify(s.raw_target)];
+            if (s.body_text) args.push(`data=${JSON.stringify(s.body_text)}.encode("utf-8")`);
+            if (extraHeaders.length > 0) {
+              const entries = extraHeaders.map((h) => `${JSON.stringify(h.name)}: ${mockPyStringWithEnv(h.value)}`);
+              args.push(`headers={${entries.join(", ")}}`);
+            }
+            args.push(`method=${JSON.stringify(s.method)}`);
+            return `# Step ${s.index + 1} (${s.role}): ${s.method} ${s.raw_target}\nreq = urllib.request.Request(${args.join(", ")})\nwith urllib.request.urlopen(req, timeout=15) as resp:\n    assert resp.status == ${s.expected.status_code ?? 200}`;
+          }),
+          'print("PoC steps completed")',
+        ].join("\n")
+      : "";
+
+  const reproSh =
+    steps.length > 0
+      ? [
+          "#!/usr/bin/env bash",
+          "set -euo pipefail",
+          `# ARTEX PoC bundle for finding #${numericFindingID}: ${bundle.title}`,
+          ...params.map((p) => `: "\${${p.name}:?Set ${p.name} before running}"`),
+          ...steps.map((s) => {
+            const parts = ["curl", "-fsS", "-X", s.method];
+            for (const h of (s.headers ?? []).filter((item) => item.name.toLowerCase() !== "host")) {
+              parts.push("-H", mockShellDoubleQuoteWithEnv(`${h.name}: ${h.value}`));
+            }
+            if (s.body_text) {
+              parts.push("-d", mockShellSingleQuote(s.body_text));
+            }
+            parts.push(JSON.stringify(s.raw_target), ">/dev/null");
+            return parts.join(" ");
+          }),
+        ].join("\n")
+      : "";
+
+  return { bundle, repro_py: reproPy, repro_sh: reproSh };
 }
 
 function advanceMockRetests() {
@@ -1634,20 +1917,40 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
 
   // ── Task test scope (add/remove/query) ──
   if (seg[0] === "tasks" && seg[2] === "scope" && seg.length === 3 && m === "GET") {
-    return { scope: mockTaskScopes.get(seg[1]) ?? [] };
+    return { scope: mockTaskScopes.get(seg[1]) ?? [], egress: [] };
   }
   if (seg[0] === "tasks" && seg[2] === "scope" && seg.length === 3 && m === "POST") {
     const current = mockTaskScopes.get(seg[1]) ?? [];
     const kind = String(b.kind ?? "") as TaskScopeRow["kind"];
-    const value = String(b.value ?? "").trim();
+    const rawValue = String(b.value ?? "").trim();
+    const rawPort = typeof b.port === "number" ? b.port : 0;
+    if (!Number.isInteger(rawPort) || rawPort < 0 || rawPort > 65535) {
+      throw new ApiError(`invalid port ${rawPort}: must be between 0 and 65535`, 400);
+    }
+    if (!scopeKindSupportsPort(kind) && rawPort > 0) {
+      throw new ApiError("port is only supported for host, IP, and CIDR scope entries", 400);
+    }
+    const split = splitScopeValuePort(kind, rawValue);
+    if (!split.ok) {
+      throw new ApiError(`invalid scope value: ${rawValue}`, 400);
+    }
+    if (split.port > 0 && rawPort > 0 && split.port !== rawPort) {
+      throw new ApiError(
+        `conflicting port: value specifies port ${split.port} but port field specifies ${rawPort}`,
+        400,
+      );
+    }
+    const port = normalizeScopePort(split.port || rawPort);
+    const value = split.value;
     const row: TaskScopeRow = {
       id: Date.now(),
       task_id: mockTaskAssetID(seg[1]) ?? Number(seg[1]),
       kind,
       source: "manual",
       approved_by_operator: true,
+      ...(port > 0 ? { port } : {}),
     };
-    if (kind === "root_domain" || kind === "subdomain") row.domain = value;
+    if (kind === "root_domain" || kind === "subdomain" || kind === "exact_host") row.domain = value;
     else if (kind === "ip" || kind === "cidr") row.net = value;
     else row.value = value;
     mockTaskScopes.set(seg[1], [...current, row]);
@@ -2096,6 +2399,90 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
           status: item.status,
         })),
     };
+  }
+  if (seg[0] === "exploration" && seg[1] === "findings" && seg[3] === "poc-bundle" && seg.length === 4 && m === "GET") {
+    const finding = mockFindings.find((item) => item.id === seg[2]);
+    if (!finding) throw new ApiError("finding not found", 404);
+    const resp = mockBuildPoCBundleResponse(finding);
+    const format = (q.get("format") ?? "json").toLowerCase();
+    if (format === "python") {
+      return { content: resp.repro_py, mime: "text/x-python", filename: pocDownloadFilename(finding.id, "python") };
+    }
+    if (format === "shell") {
+      return { content: resp.repro_sh, mime: "text/x-shellscript", filename: pocDownloadFilename(finding.id, "shell") };
+    }
+    if (format === "zip") {
+      const zipEntries: Array<{ name: string; content: string }> = [
+        { name: "poc.json", content: JSON.stringify(resp.bundle, null, 2) },
+      ];
+      if (resp.repro_py) zipEntries.push({ name: "repro.py", content: resp.repro_py });
+      if (resp.repro_sh) zipEntries.push({ name: "repro.sh", content: resp.repro_sh });
+      return {
+        content: mockBuildStoredZip(zipEntries),
+        mime: "application/zip",
+        filename: pocDownloadFilename(finding.id, "zip"),
+      };
+    }
+    return resp;
+  }
+  if (
+    seg[0] === "exploration" &&
+    seg[1] === "findings" &&
+    seg[3] === "verify-replay" &&
+    seg.length === 4 &&
+    m === "POST"
+  ) {
+    const finding = mockFindings.find((item) => item.id === seg[2]);
+    if (!finding) throw new ApiError("finding not found", 404);
+    const { bundle } = mockBuildPoCBundleResponse(finding);
+    const summary = summarizePoCBundle(bundle);
+    if (!summary.canVerifyReplay) {
+      throw new ApiError("bundle has no replayable HTTP steps", 400);
+    }
+    if (summary.hasMutating && b.allow_mutating !== true) {
+      throw new ApiError("bundle contains mutating HTTP steps; set allow_mutating=true to proceed", 400);
+    }
+    const rawParams =
+      b.params && typeof b.params === "object" && !Array.isArray(b.params) ? (b.params as Record<string, unknown>) : {};
+    for (const key of Object.keys(rawParams)) {
+      if (!isValidPoCParamName(key)) {
+        throw new ApiError(`invalid parameter name: ${key}`, 400);
+      }
+    }
+    for (const param of summary.requiredParams) {
+      const value = rawParams[param.name];
+      if (typeof value !== "string" || !value.trim()) {
+        throw new ApiError(`missing required parameter: ${param.name}`, 400);
+      }
+    }
+    const steps: StepEvalResult[] = bundle.steps.map((step) => ({
+      index: step.index,
+      binding_id: step.binding_id,
+      role: step.role,
+      method: step.method,
+      path: step.path,
+      passed: false,
+      weak_assertion: step.weak_assertion,
+      latency_ms: 18,
+      expected_status: step.expected.status_code,
+      observed_status: step.expected.status_code,
+      expected_content_type: step.expected.content_type_prefix,
+      observed_content_type: step.expected.content_type_prefix,
+      matched_markers: step.expected.body_contains,
+      expected_min_bytes: step.expected.min_response_bytes,
+      observed_bytes: Math.max(64, step.expected.min_response_bytes ?? 64),
+      failure_reasons: ["Demo mode does not transmit real HTTP requests to external targets."],
+    }));
+    const result: VerifyReplayResponse = {
+      finding_id: bundle.finding_id,
+      verdict: "inconclusive",
+      summary: "Demo mode did not send real traffic to the target; run verification against a live backend.",
+      partial_traffic_sent: false,
+      verified_at: new Date().toISOString(),
+      duration_ms: steps.reduce((acc, s) => acc + s.latency_ms, 0),
+      steps,
+    };
+    return result;
   }
   if (seg[0] === "exploration" && seg[1] === "findings" && seg[3] === "retests") {
     const finding = mockFindings.find((item) => item.id === seg[2]);
