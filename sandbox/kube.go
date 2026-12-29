@@ -162,9 +162,10 @@ type kubeTask struct {
 	// task's current proxy pod and NetworkPolicy.
 	capture      bool
 	captureToken string
-	// rateCap is the enforced per-run rate cap the create request carried, set
-	// into the proxy pod's environment. The zero value is off.
-	rateCap ratecap.RateCap
+	// rateCap and mutationCap are the enforced per-run caps the create request
+	// carried, set into the proxy pod's environment. The zero values are off.
+	rateCap     ratecap.RateCap
+	mutationCap ratecap.MutationCap
 	// selinuxStale marks an adopted task with a pod that does not run at the
 	// configured SELinux level: its pods are replaced on first use.
 	selinuxStale bool
@@ -953,6 +954,9 @@ func (b *KubernetesBackend) proxyPodObj(name string, kt *kubeTask, scopeDomains,
 	for _, kv := range RateCapEnvPairs(kt.rateCap) {
 		env = append(env, map[string]any{"name": kv[0], "value": kv[1]})
 	}
+	for _, kv := range MutationCapEnvPairs(kt.mutationCap) {
+		env = append(env, map[string]any{"name": kv[0], "value": kv[1]})
+	}
 	ports := []any{
 		map[string]any{"name": "http-proxy", "containerPort": DefaultProxyPort, "protocol": "TCP"},
 		map[string]any{"name": "socks", "containerPort": DefaultSocksPort, "protocol": "TCP"},
@@ -1544,11 +1548,16 @@ func (b *KubernetesBackend) ensureTaskCapture(ctx context.Context, taskID string
 	// or drop it. The accepted cap goes into the fingerprint, so a run that gains
 	// or tightens its cap gets a new proxy that reads the new cap.
 	newRate := kt.rateCap
+	newMutation := kt.mutationCap
 	if capture != nil {
 		if !kt.rateCap.Off() && capture.rate.LooserThan(kt.rateCap) {
 			return nil, fmt.Errorf("%w: the rate cap for task %s may not be loosened or dropped while the run is live", ErrBadRequest, taskID)
 		}
+		if !kt.mutationCap.Off() && capture.mutation.LooserThan(kt.mutationCap) {
+			return nil, fmt.Errorf("%w: the mutation cap for task %s may not be loosened or dropped while the run is live", ErrBadRequest, taskID)
+		}
 		newRate = capture.rate
+		newMutation = capture.mutation
 	}
 	rawScope := scopeFingerprint(scopeDomains, scopeCIDRs, denyRules)
 	if captureOn {
@@ -1556,6 +1565,9 @@ func (b *KubernetesBackend) ensureTaskCapture(ctx context.Context, taskID string
 	}
 	if !newRate.Off() {
 		rawScope += "|rate=" + newRate.Fingerprint()
+	}
+	if !newMutation.Off() {
+		rawScope += "|mutation=" + newMutation.Fingerprint()
 	}
 	// Pods of another level lose the shared volume. Only a set level is added,
 	// so the pods of installations without one keep their hash.
@@ -1584,6 +1596,7 @@ func (b *KubernetesBackend) ensureTaskCapture(ctx context.Context, taskID string
 	kt.capture = captureOn
 	kt.captureToken = captureToken
 	kt.rateCap = newRate
+	kt.mutationCap = newMutation
 	// A scope, capture or SELinux level change replaces both pods, so the probes
 	// run in a worker no command has touched (a hostile process in a used worker
 	// could fake them).
@@ -2036,6 +2049,9 @@ func (b *KubernetesBackend) Exec(ctx context.Context, taskID string, req ExecReq
 	}
 	if req.RateCap != nil {
 		state.rate = *req.RateCap
+	}
+	if req.MutationCap != nil {
+		state.mutation = *req.MutationCap
 	}
 	start := time.Now()
 	kt, err := b.ensureTaskCapture(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, state, req.WorkerMemoryProfile)

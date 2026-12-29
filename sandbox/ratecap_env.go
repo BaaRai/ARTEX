@@ -75,3 +75,48 @@ func RateCapEnvPairs(c ratecap.RateCap) [][2]string {
 		{EnvRateMaxWait, c.MaxWait.String()},
 	}
 }
+
+// MutationCapFromEnv reads the enforced per-run mutation cap from the
+// environment (EnvMutation*). All unset is off. A present but malformed value,
+// or a half-set cap (see ratecap.MutationCap.Validate), is an error.
+func MutationCapFromEnv() (ratecap.MutationCap, error) {
+	var c ratecap.MutationCap
+	if v := strings.TrimSpace(os.Getenv(EnvMutationWindow)); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			return ratecap.MutationCap{}, fmt.Errorf("%s: %q is not a duration", EnvMutationWindow, v)
+		}
+		c.Window = d
+	}
+	if v := strings.TrimSpace(os.Getenv(EnvMutationMax)); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			return ratecap.MutationCap{}, fmt.Errorf("%s: %q is not a number", EnvMutationMax, v)
+		}
+		c.Max = n
+	}
+	if v := strings.TrimSpace(os.Getenv(EnvMutationPause)); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			return ratecap.MutationCap{}, fmt.Errorf("%s: %q is not a duration", EnvMutationPause, v)
+		}
+		c.Pause = d
+	}
+	if err := c.Validate(); err != nil {
+		return ratecap.MutationCap{}, err
+	}
+	return c, nil
+}
+
+// MutationCapEnvPairs renders c as the environment MutationCapFromEnv reads
+// back. An off cap renders nothing.
+func MutationCapEnvPairs(c ratecap.MutationCap) [][2]string {
+	if c.Off() {
+		return nil
+	}
+	return [][2]string{
+		{EnvMutationWindow, c.Window.String()},
+		{EnvMutationMax, strconv.Itoa(c.Max)},
+		{EnvMutationPause, c.Pause.String()},
+	}
+}

@@ -92,10 +92,11 @@ type MCPRequest struct {
 	Capture *ExecCapture `json:"capture,omitempty"`
 	// WorkerMemoryProfile selects the task's worker memory profile; empty is standard.
 	WorkerMemoryProfile WorkerMemoryProfile `json:"worker_memory_profile,omitempty"`
-	// RateCap is the task's enforced per-run rate cap, as an exec request carries
-	// it: both build the same proxy environment, so a task's MCP path keeps the
-	// same cap instead of rebuilding its proxy without one.
-	RateCap *ratecap.RateCap `json:"rate_cap,omitempty"`
+	// RateCap and MutationCap are the task's enforced per-run caps, as an exec
+	// request carries them: both build the same proxy environment, so a task's
+	// MCP path keeps the same caps instead of rebuilding its proxy without them.
+	RateCap     *ratecap.RateCap     `json:"rate_cap,omitempty"`
+	MutationCap *ratecap.MutationCap `json:"mutation_cap,omitempty"`
 }
 
 type MCPTool struct {
@@ -139,7 +140,7 @@ func (rs *RunnerServer) handleMCP(w http.ResponseWriter, r *http.Request) {
 		writeRunnerErr(w, 400, "invalid MCP request")
 		return
 	}
-	scope := ExecRequest{Argv: []string{"true"}, ScopeDomains: req.ScopeDomains, ScopeCIDRs: req.ScopeCIDRs, DenyRules: req.DenyRules, Capture: req.Capture, RateCap: req.RateCap}
+	scope := ExecRequest{Argv: []string{"true"}, ScopeDomains: req.ScopeDomains, ScopeCIDRs: req.ScopeCIDRs, DenyRules: req.DenyRules, Capture: req.Capture, RateCap: req.RateCap, MutationCap: req.MutationCap}
 	if err := ValidateExecRequest(&scope); err != nil {
 		writeRunnerErr(w, 400, "invalid MCP scope")
 		return
@@ -150,7 +151,7 @@ func (rs *RunnerServer) handleMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.WorkerMemoryProfile = profile
-	req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, req.Capture, req.RateCap = scope.ScopeDomains, scope.ScopeCIDRs, scope.DenyRules, scope.Capture, scope.RateCap
+	req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, req.Capture, req.RateCap, req.MutationCap = scope.ScopeDomains, scope.ScopeCIDRs, scope.DenyRules, scope.Capture, scope.RateCap, scope.MutationCap
 	b, ok := rs.backend.(MCPRunner)
 	if !ok {
 		writeRunnerErr(w, 400, "task-scoped stdio MCP requires the Docker backend")

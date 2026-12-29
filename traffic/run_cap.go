@@ -1,0 +1,105 @@
+package traffic
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Autumn-27/artex/internal/ratecap"
+	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
+)
+
+// runEnforcer holds one run's enforced per-request caps in the recording proxy:
+// the rate cap (A, per request, for every connection of the run) and the
+// mutation cap (B, the pause for loops of state-changing requests). One run has
+// one enforcer, so its buckets and counts are shared across all its requests. A
+// nil *runEnforcer enforces nothing.
+type runEnforcer struct {
+	rate *ratecap.RunLimiter
+	mut  *ratecap.MutationGuard
+}
+
+// SetRunCapResolver installs the function the recording proxy asks for a task's
+// enforced per-run caps. The server sets it from the task's stored caps. Until
+// it is set, and for a task it answers with off caps, the recording proxy
+// enforces nothing new and the request path is unchanged.
+func (t *Traffic) SetRunCapResolver(fn func(taskID string) (ratecap.RateCap, ratecap.MutationCap)) {
+	if t == nil {
+		return
+	}
+	t.runCaps.Store(&fn)
+}
+
+// runEnforcerFor returns the enforcer for taskID, building it once from the
+// resolver and caching it. A task with off caps, or no resolver, caches a nil
+// enforcer, so the resolver is asked at most once per task. The returned pointer
+// may be nil; its enforce method is nil-safe.
+func (t *Traffic) runEnforcerFor(taskID string) *runEnforcer {
+	if t == nil || taskID == "" {
+		return nil
+	}
+	if v, ok := t.runEnforcers.Load(taskID); ok {
+		return v.(*runEnforcer)
+	}
+	var e *runEnforcer
+	if fnp := t.runCaps.Load(); fnp != nil {
+		rate, mut := (*fnp)(taskID)
+		if !rate.Off() || !mut.Off() {
+			e = &runEnforcer{}
+			if !rate.Off() {
+				e.rate = ratecap.NewRunLimiter(rate, nil)
+			}
+			if !mut.Off() {
+				e.mut = ratecap.NewMutationGuard(mut, nil)
+			}
+		}
+	}
+	v, _ := t.runEnforcers.LoadOrStore(taskID, e)
+	return v.(*runEnforcer)
+}
+
+// enforce applies the run's caps to one request the recording proxy is about to
+// forward. It returns a refusal response to set on the flow, or nil to let the
+// request go. A refused or cancelled request is never forwarded, so a capped run
+// never sends over the cap. ctx is the request's context; the bounded rate wait
+// honors it. The per-host bucket is keyed by the target host without the port,
+// so a scan of ports cannot multiply the rate.
+func (e *runEnforcer) enforce(ctx context.Context, method string, u *url.URL) *mproxy.Response {
+	if e == nil || u == nil {
+		return nil
+	}
+	if e.rate != nil {
+		key := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+		if retry, err := e.rate.Acquire(ctx, key); err != nil {
+			if errors.Is(err, ratecap.ErrRateLimited) {
+				return runCapRefusal("[ARTEX-PROXY: run rate cap exceeded, retry later]", retry)
+			}
+			// The request's context ended while the cap held it: the caller is
+			// gone, so the request is not forwarded.
+			return runCapRefusal("[ARTEX-PROXY: request stopped while the rate cap held it]", 0)
+		}
+	}
+	if e.mut != nil {
+		if retry, ok := e.mut.Check(u.Hostname(), method, u.Path); !ok {
+			return runCapRefusal("[ARTEX-PROXY: this endpoint is paused after a loop of state-changing requests, retry later]", retry)
+		}
+	}
+	return nil
+}
+
+// runCapRefusal answers a request the run's cap refused, with Retry-After when a
+// wait is known. It is the proxyRefusal shape (429, plain text) plus the header.
+func runCapRefusal(body string, retry time.Duration) *mproxy.Response {
+	h := http.Header{
+		"Content-Type":   []string{"text/plain; charset=utf-8"},
+		"Content-Length": []string{strconv.Itoa(len(body))},
+	}
+	if retry > 0 {
+		h.Set("Retry-After", ratecap.RetryAfterSeconds(retry))
+	}
+	return &mproxy.Response{StatusCode: http.StatusTooManyRequests, Header: h, Body: []byte(body)}
+}

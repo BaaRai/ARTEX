@@ -88,6 +88,84 @@ func plainGET(t *testing.T, proxyAddr, origin string) (int, http.Header) {
 	return resp.StatusCode, resp.Header
 }
 
+// mutationProxy serves an egress proxy on policy 127.0.0.0/8 with a mutation
+// guard set, and an HTTP origin that counts the requests that reach it.
+func mutationProxy(t *testing.T, mc ratecap.MutationCap, now func() time.Time) (httpAddr, origin, logPath string, originHits *atomic.Int64) {
+	t.Helper()
+	logPath = filepath.Join(t.TempDir(), "egress.jsonl")
+	pol, err := NewEgressPolicy("mut", nil, []string{"127.0.0.0/8"}, NewEgressLogger("mut", logPath, io.Discard))
+	if err != nil {
+		t.Fatal(err)
+	}
+	listen := func() net.Listener {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { ln.Close() })
+		return ln
+	}
+	originHits = &atomic.Int64{}
+	originLn := listen()
+	originSrv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		originHits.Add(1)
+		io.WriteString(w, "ok")
+	})}
+	go func() { _ = originSrv.Serve(originLn) }()
+	t.Cleanup(func() { originSrv.Close() })
+
+	p := NewEgressProxy(pol)
+	if !mc.Off() {
+		p.Mutation = ratecap.NewMutationGuard(mc, now)
+	}
+	h := listen()
+	go func() { _ = p.httpServer.Serve(h) }()
+	t.Cleanup(func() { p.httpServer.Close() })
+	return h.Addr().String(), originLn.Addr().String(), logPath, originHits
+}
+
+func TestEgressMutationPausesLoopPlainHTTP(t *testing.T) {
+	// Max 2 state-changing requests per endpoint; the third is held.
+	httpAddr, origin, logPath, hits := mutationProxy(t, ratecap.MutationCap{Window: time.Minute, Max: 2, Pause: 5 * time.Minute}, frozen())
+
+	for i := 0; i < 2; i++ {
+		if code, _ := plainDELETE(t, httpAddr, origin, "/x"); code != http.StatusOK {
+			t.Fatalf("DELETE %d: %d, want 200", i, code)
+		}
+	}
+	code, hdr := plainDELETE(t, httpAddr, origin, "/x")
+	if code != http.StatusTooManyRequests {
+		t.Fatalf("third DELETE: %d, want 429", code)
+	}
+	if hdr.Get("Retry-After") == "" {
+		t.Error("paused DELETE: no Retry-After header")
+	}
+	if got := hits.Load(); got != 2 {
+		t.Errorf("origin saw %d DELETEs, want 2: a paused request reached the target", got)
+	}
+	// GET on the same endpoint still goes while DELETE is paused.
+	if code, _ := plainGET(t, httpAddr, origin); code != http.StatusOK {
+		t.Fatalf("GET while DELETE paused: %d, want 200", code)
+	}
+	raw, _ := os.ReadFile(logPath)
+	if n := strings.Count(string(raw), `"mutation_paused"`); n != 1 {
+		t.Errorf("%d mutation_paused audit lines, want 1:\n%s", n, raw)
+	}
+}
+
+func plainDELETE(t *testing.T, proxyAddr, origin, path string) (int, http.Header) {
+	t.Helper()
+	c := dialT(t, proxyAddr)
+	fmt.Fprintf(c, "DELETE http://%s%s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", origin, path, origin)
+	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	return resp.StatusCode, resp.Header
+}
+
 func TestEgressRatePlainHTTPBurstThenRefuse(t *testing.T) {
 	// Run-wide burst of 2, frozen clock, no waiting: the third request is refused
 	// and never reaches the origin.

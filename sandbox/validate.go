@@ -281,6 +281,11 @@ func ValidateExecRequest(req *ExecRequest) error {
 			return fmt.Errorf("%w: rate_cap: %v", ErrBadRequest, err)
 		}
 	}
+	if req.MutationCap != nil {
+		if err := req.MutationCap.Validate(); err != nil {
+			return fmt.Errorf("%w: mutation_cap: %v", ErrBadRequest, err)
+		}
+	}
 	if len(req.DenyRules) > 0 {
 		raw, err := json.Marshal(req.DenyRules)
 		if err != nil {

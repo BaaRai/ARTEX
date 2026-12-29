@@ -124,6 +124,15 @@ const (
 	EnvRateHostBurst = "ARTEX_RATE_HOST_BURST" // per-host bucket size
 	EnvRateMaxWait   = "ARTEX_RATE_MAX_WAIT"   // Go duration a request waits before refusal; empty is 0, refuse at once
 
+	// Enforced per-run mutation cap (egress.MutationCap): a pause for loops of
+	// state-changing requests. Same handling as the rate cap: set by the runner,
+	// invalid stops the proxy, off by default. The egress proxy enforces it on
+	// plain HTTP; HTTPS verbs are visible only to the recording proxy, so with a
+	// mutation cap on the egress proxy does not open its verb-blind SOCKS5 path.
+	EnvMutationWindow = "ARTEX_MUTATION_WINDOW" // Go duration of the sliding window
+	EnvMutationMax    = "ARTEX_MUTATION_MAX"    // most state-changing requests per endpoint per window
+	EnvMutationPause  = "ARTEX_MUTATION_PAUSE"  // Go duration an endpoint is held once the count is passed
+
 	DefaultTimeoutMS = 600000
 	MaxTimeoutMS     = 3600000
 	MaxOutputBytes   = 1 << 20 // 1 MiB per stream
@@ -303,6 +312,9 @@ type ExecRequest struct {
 	// raise it from inside the sandbox. Nil or an off cap leaves the proxy a
 	// strict passthrough. An invalid cap is refused by ValidateExecRequest.
 	RateCap *ratecap.RateCap `json:"rate_cap,omitempty"`
+	// MutationCap is the enforced per-run pause for loops of state-changing
+	// requests. Same source and rules as RateCap.
+	MutationCap *ratecap.MutationCap `json:"mutation_cap,omitempty"`
 
 	// droppedScope holds the scope entries ValidateExecRequest dropped as
 	// invalid, for the runner's log.

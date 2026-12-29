@@ -1468,6 +1468,10 @@ const (
 	// not a scope refusal and not a target failure, so a run record can count the
 	// cap's effect on its own.
 	EgressDecisionRateLimited = "rate_limited"
+	// EgressDecisionMutationPaused records a state-changing request refused
+	// because the run's mutation cap is holding that endpoint after a loop of
+	// such requests. GET and the other safe verbs are never held.
+	EgressDecisionMutationPaused = "mutation_paused"
 )
 
 // resolve looks up the spelling DNS knows: Go's resolver does not map Unicode

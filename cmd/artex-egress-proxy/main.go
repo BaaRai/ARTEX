@@ -112,6 +112,24 @@ func main() {
 		proxy.Rate = ratecap.NewRunLimiter(rateCap, nil)
 	}
 
+	// Enforced per-run mutation cap: a pause for loops of state-changing requests.
+	// The egress proxy enforces it on plain HTTP, where it sees the verb. HTTPS
+	// request verbs are visible only to the recording proxy, so a mutation cap
+	// needs traffic capture on; without it the proxy stops rather than run with a
+	// cap that cannot see HTTPS. SOCKS5 carries no verb, so it is closed for a run
+	// with a mutation cap (see socksAddr below).
+	mutationCap, err := sandbox.MutationCapFromEnv()
+	if err != nil {
+		log.Fatalf("[egress-proxy] invalid mutation cap: %v", err)
+	}
+	mutationOn := !mutationCap.Off()
+	if mutationOn {
+		if strings.TrimSpace(os.Getenv(sandbox.EnvCaptureUpstream)) == "" {
+			log.Fatalf("[egress-proxy] a mutation cap is set but traffic capture is off: HTTPS request verbs would be invisible, so the cap cannot be honored; enable capture or drop the mutation cap")
+		}
+		proxy.Mutation = ratecap.NewMutationGuard(mutationCap, nil)
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -162,6 +180,14 @@ func main() {
 
 	httpAddr := fmt.Sprintf(":%d", httpPort)
 	socksAddr := fmt.Sprintf(":%d", socksPort)
+	if mutationOn {
+		// SOCKS5 carries no request verb, so the mutation cap cannot see its
+		// traffic. Close it for this run rather than run with a cap blind to a
+		// whole path. The run reaches targets over HTTP and HTTPS, where the cap
+		// and the recording proxy see the verb.
+		socksAddr = ""
+		log.Printf("[egress-proxy] task=%s mutation cap on: SOCKS5 is closed for this run (no request verb on SOCKS5)", taskID)
+	}
 	log.Printf("[egress-proxy] task=%s http=%s socks5=%s domains=%d cidrs=%d never=%d deny=%d adb=%d adb_serial=%t upstream_proxy=%t", taskID, httpAddr, socksAddr, len(domains), len(cidrs), len(policy.Never), len(deny), len(policy.ADBEndpoints), policy.ADBSerial != "", upstreamProxy != "")
 	if err := proxy.ListenAndServe(ctx, httpAddr, socksAddr); err != nil {
 		log.Fatalf("[egress-proxy] failed: %v", err)

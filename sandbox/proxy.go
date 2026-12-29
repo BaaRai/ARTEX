@@ -60,6 +60,11 @@ type EgressProxy struct {
 	// Per-request capping inside a tunnel belongs to the recording proxy.
 	// Off (nil, or an off cap) leaves every path unchanged.
 	Rate *ratecap.RunLimiter
+	// Mutation, when set, is the enforced per-run pause for loops of
+	// state-changing requests. The egress proxy applies it to plain HTTP, where
+	// it sees the verb; HTTPS verbs are the recording proxy's part, and SOCKS5 is
+	// closed for a run with a mutation cap. Nil or an off cap changes nothing.
+	Mutation *ratecap.MutationGuard
 
 	// panelDialMode restricts this EgressProxy instance to authenticated raw
 	// TCP CONNECT tunnels for panel-executed target dialers (NewPanelDialProxy).
@@ -495,6 +500,18 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request, ov
 			fail("egress rate cap exceeded, retry later", http.StatusTooManyRequests)
 		}
 		return
+	}
+	// The run's mutation cap holds a loop of state-changing requests to one
+	// endpoint. The egress proxy sees the verb for plain HTTP, so it enforces the
+	// cap here; GET and the other safe verbs are never held. The direct leg does
+	// not enforce: its requests are the recording proxy's, which enforces there.
+	if p.Mutation != nil && !p.FromRecorder {
+		if retry, ok := p.Mutation.Check(host, r.Method, r.URL.Path); !ok {
+			p.Policy.logDecision(host, port, "", p.proto("http"), EgressDecisionMutationPaused, 0)
+			w.Header().Set("Retry-After", ratecap.RetryAfterSeconds(retry))
+			fail("egress mutation cap: this endpoint is paused after a loop of state-changing requests, retry later", http.StatusTooManyRequests)
+			return
+		}
 	}
 	outReq := r.Clone(r.Context())
 	outReq.RequestURI = ""

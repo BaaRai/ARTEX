@@ -79,6 +79,33 @@ func TestValidateExecRequestRateCap(t *testing.T) {
 	}
 }
 
+func TestMutationCapFromEnvRoundTrip(t *testing.T) {
+	want := ratecap.MutationCap{Window: time.Minute, Max: 5, Pause: 10 * time.Minute}
+	for _, kv := range MutationCapEnvPairs(want) {
+		t.Setenv(kv[0], kv[1])
+	}
+	got, err := MutationCapFromEnv()
+	if err != nil {
+		t.Fatalf("round trip parse: %v", err)
+	}
+	if got != want {
+		t.Fatalf("round trip: got %+v, want %+v", got, want)
+	}
+}
+
+func TestMutationCapFromEnvOffAndErrors(t *testing.T) {
+	c, err := MutationCapFromEnv()
+	if err != nil || !c.Off() {
+		t.Fatalf("unset: cap %+v err %v, want off and no error", c, err)
+	}
+	// A half-set cap (window and pause but no count) is an error.
+	t.Setenv(EnvMutationWindow, "1m")
+	t.Setenv(EnvMutationPause, "5m")
+	if _, err := MutationCapFromEnv(); err == nil {
+		t.Fatal("window+pause with no max: want an error")
+	}
+}
+
 func TestRateCapFromEnvErrors(t *testing.T) {
 	cases := []struct {
 		name string

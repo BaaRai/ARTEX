@@ -111,6 +111,9 @@ func (b *DockerBackend) MCP(ctx context.Context, taskID string, req MCPRequest) 
 	if req.RateCap != nil {
 		capReq.rate = *req.RateCap
 	}
+	if req.MutationCap != nil {
+		capReq.mutation = *req.MutationCap
+	}
 	var admitted taskAdmission
 	tc, err = b.ensureTaskStateCaptureAdmitted(ctx, tc, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, &epoch, capReq, req.WorkerMemoryProfile, &admitted)
 	if err != nil {

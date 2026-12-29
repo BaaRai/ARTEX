@@ -119,6 +119,9 @@ type captureRequest struct {
 	// independent of capture: it gates connections and plain-HTTP requests even
 	// when traffic capture is off. The zero value is off.
 	rate ratecap.RateCap
+	// mutation is the enforced per-run mutation cap the create request carried.
+	// The zero value is off.
+	mutation ratecap.MutationCap
 }
 
 // labelCaptureCA marks a worker created with the capture CA mount.
@@ -187,9 +190,10 @@ type taskContainers struct {
 	workerCapture        bool
 	workerExtraHosts     string
 	workerRecovered      bool
-	// rateCap is the enforced per-run rate cap the create request carried, set
-	// into the egress proxy's environment. The zero value is off.
-	rateCap ratecap.RateCap
+	// rateCap and mutationCap are the enforced per-run caps the create request
+	// carried, set into the egress proxy's environment. The zero values are off.
+	rateCap     ratecap.RateCap
+	mutationCap ratecap.MutationCap
 	// cleanupMu serializes creation, recovery on exec, and cleanup for this task.
 	// Commands may execute concurrently, but lifecycle changes share this lock.
 	cleanupMu sync.Mutex
@@ -2186,16 +2190,23 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 		if !tc.rateCap.Off() && capture.rate.LooserThan(tc.rateCap) {
 			return nil, fmt.Errorf("%w: the rate cap for task %s may not be loosened or dropped while the run is live", ErrBadRequest, taskID)
 		}
+		if !tc.mutationCap.Off() && capture.mutation.LooserThan(tc.mutationCap) {
+			return nil, fmt.Errorf("%w: the mutation cap for task %s may not be loosened or dropped while the run is live", ErrBadRequest, taskID)
+		}
 		tc.rateCap = capture.rate
+		tc.mutationCap = capture.mutation
 	}
 	// Capture off keeps the fingerprint of before, so the proxy of a task
 	// that never turns capture on is not recreated. A new capture token (the
 	// panel restarted) recreates a chained proxy, which holds the old one.
 	sh := scopeFingerprint(scopeDomains, scopeCIDRs, denyRules)
-	// The cap is part of the fingerprint, so a run that gains or tightens its cap
+	// The caps are part of the fingerprint, so a run that gains or tightens a cap
 	// gets a new proxy that reads the new cap from its environment.
 	if !tc.rateCap.Off() {
 		sh += "|rate=" + tc.rateCap.Fingerprint()
+	}
+	if !tc.mutationCap.Off() {
+		sh += "|mutation=" + tc.mutationCap.Fingerprint()
 	}
 	extraHostsHash := extraHostsFingerprint(b.cfg.TaskExtraHosts)
 	if tc.capture {
@@ -2542,6 +2553,9 @@ func (b *DockerBackend) ensureProxyLocked(ctx context.Context, tc *taskContainer
 	for _, kv := range RateCapEnvPairs(tc.rateCap) {
 		proxyEnv = append(proxyEnv, kv[0]+"="+kv[1])
 	}
+	for _, kv := range MutationCapEnvPairs(tc.mutationCap) {
+		proxyEnv = append(proxyEnv, kv[0]+"="+kv[1])
+	}
 	proxySpec := map[string]any{
 		"Image": b.cfg.ProxyImage,
 		"User":  fmt.Sprintf("%d:%d", WorkerUID, WorkerGID),
@@ -2770,6 +2784,9 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 	}
 	if req.RateCap != nil {
 		state.rate = *req.RateCap
+	}
+	if req.MutationCap != nil {
+		state.mutation = *req.MutationCap
 	}
 	// The snapshot is read inside the admission hold, not after it: a Kill
 	// that takes cleanupMu next bumps the epoch past the snapshot, so the
