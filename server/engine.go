@@ -1001,7 +1001,7 @@ func warningAppliesToTool(msg, name string, input []byte) bool {
 		return false
 	}
 	switch name {
-	case "node_detail", "lease_status", "wait_for_lease", "SearchExtraTools":
+	case "node_detail", "lease_status", "wait_for_lease", "SearchExtraTools", "oob_check":
 		return false
 	}
 	if strings.HasPrefix(name, "traffic_") || strings.HasPrefix(name, "list_") ||
