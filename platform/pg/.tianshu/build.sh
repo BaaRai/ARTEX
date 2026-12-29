@@ -17,6 +17,11 @@ JAR_SHA256="14a5cf546aee7d327a2f5b46be6c571f2f724a2b485c270d46f3e44a1ac3df18"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
+if ! command -v unzip >/dev/null 2>&1 || ! command -v xz >/dev/null 2>&1; then
+  apt-get update -qq
+  apt-get install -y -qq --no-install-recommends unzip xz-utils >/dev/null
+fi
+
 curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 "$JAR_URL" -o "$TMP/pg.jar"
 echo "${JAR_SHA256}  ${TMP}/pg.jar" | sha256sum -c -
 
