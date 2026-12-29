@@ -3392,8 +3392,10 @@ func runnerCommandReadings(prog string, rest []callWord) (next [][]callWord, tru
 			// literal part for host collection, but report
 			// the reading as left out (truncated), as the
 			// capsh branch does, so it is not treated as
-			// fully inspected.
-			more = more || opaque
+			// fully inspected. A decoded find or parallel
+			// child word stays literal with its expansion
+			// recorded on it, so that metadata counts too.
+			more = more || opaque || wordsExpandAtRuntime(candidate)
 			next = append(next, shellCommandWords(payload))
 		}
 		if len(next) > 0 {
@@ -3412,8 +3414,9 @@ func runnerCommandReadings(prog string, rest []callWord) (next [][]callWord, tru
 			payload, opaque := evalPayload(candidate)
 			// Same incomplete signal as run0 above: a
 			// runtime word in the joined command line is
-			// not a fully inspected command.
-			more = more || opaque
+			// not a fully inspected command, and neither
+			// is a decoded child word that expands.
+			more = more || opaque || wordsExpandAtRuntime(candidate)
 			next = append(next, shellCommandWords(payload))
 		}
 		if len(next) > 0 {
@@ -3659,6 +3662,20 @@ func sgCommandPayload(args []callWord) (string, bool) {
 	return payload, true
 }
 
+// wordsExpandAtRuntime reports whether any word holds a live
+// expansion the literal flag does not show: a decoded find or
+// parallel child word stays literal with expands set, and an env -S
+// word env expands a ${NAME} in carries envExpands. Either way the
+// text is only settled when the command runs.
+func wordsExpandAtRuntime(words []callWord) bool {
+	for _, w := range words {
+		if w.expands || w.envExpands {
+			return true
+		}
+	}
+	return false
+}
+
 // capshCommandPayload finds the shell command line of a capsh
 // invocation: capsh [options] -- [shell arguments]. The words after
 // the separator are the shell's own arguments. Option parsing does
@@ -3715,6 +3732,14 @@ func capshCommandPayload(args []callWord) (payload string, shellArgs []callWord,
 			i++
 			if i < len(args) && args[i].Literal {
 				payload, consumed := joinQuotedPayloadFragments(args[i].Value, args, i)
+				if wordsExpandAtRuntime(args[i : consumed+1]) {
+					// A decoded child word can stay
+					// literal while holding a live
+					// expansion: the payload is
+					// built at run time, as a
+					// non-literal word would be.
+					return "", nil, false, true
+				}
 				return payload, args[consumed+1:], true, false
 			}
 			return "", nil, false, true
@@ -3766,6 +3791,12 @@ func capshCommandPayload(args []callWord) (payload string, shellArgs []callWord,
 				return "", nil, false, false
 			}
 			payload, consumed := joinQuotedPayloadFragments(tok, args, i)
+			if wordsExpandAtRuntime(args[i : consumed+1]) {
+				// As after the separator above: a
+				// literal word that expands is a
+				// runtime-built payload.
+				return "", nil, false, true
+			}
 			return payload, args[consumed+1:], true, false
 		}
 	}

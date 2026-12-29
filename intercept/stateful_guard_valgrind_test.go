@@ -111,25 +111,58 @@ func TestClassifyHTTPActionValgrindFakerootRun0Capsh(t *testing.T) {
 
 // A shell payload built at run time cannot be read, so the
 // classification is incomplete and fails closed as possibly mutating
-// instead of falling through to read-only. No host is known, so these
-// cases assert the mutating verdict only. The run0 and watch readings
-// join their words into a shell command line the same way, so a
-// runtime word there must keep the same incomplete signal instead of
-// looking like a fully inspected command.
+// instead of falling through to read-only. No host is known for the
+// bare runtime words, so those cases assert the mutating verdict
+// only. The run0 and watch readings join their words into a shell
+// command line the same way, so a runtime word there must keep the
+// same incomplete signal instead of looking like a fully inspected
+// command. A find or parallel child arrives as rendered text whose
+// decoded words stay literal with the expansion recorded on them, so
+// the same payload behind a child must fail closed too, with the
+// host it names still collected.
 func TestClassifyHTTPActionCapshRuntimePayload(t *testing.T) {
-	for _, command := range []string{
-		`capsh -- -c "$CMD"`,
-		`capsh -- -lc "$CMD"`,
-		`capsh -- -c "curl -X POST https://api.example.test/$P"`,
-		`run0 --via-shell "$CMD"`,
-		`run0 -i "$CMD"`,
-		`run0 --via-shell "curl -X POST https://api.example.test/$P"`,
-		`run0 -i "curl -X POST https://api.example.test/$P"`,
-		`watch "$CMD"`,
-		`watch "curl -X POST https://api.example.test/$P"`,
+	for _, tc := range []struct {
+		command  string
+		wantHost bool
+	}{
+		{`capsh -- -c "$CMD"`, false},
+		{`capsh -- -lc "$CMD"`, false},
+		{`capsh -- -c "curl -X POST https://api.example.test/$P"`, true},
+		{`run0 --via-shell "$CMD"`, false},
+		{`run0 -i "$CMD"`, false},
+		{`run0 --via-shell "curl -X POST https://api.example.test/$P"`, true},
+		{`run0 -i "curl -X POST https://api.example.test/$P"`, true},
+		{`watch "$CMD"`, false},
+		{`watch "curl -X POST https://api.example.test/$P"`, true},
+		{`watch "curl $FLAGS https://api.example.test/x"`, true},
+		{`find . -exec watch "curl $FLAGS https://api.example.test/x" \;`, true},
+		{`parallel watch "curl $FLAGS https://api.example.test/x" ::: a`, true},
+		{`find . -exec run0 --via-shell "curl $FLAGS https://api.example.test/x" \;`, true},
+		{`parallel run0 --via-shell "curl $FLAGS https://api.example.test/x" ::: a`, true},
+		{`find . -exec capsh -- -c "curl $FLAGS https://api.example.test/x" \;`, true},
+		{`parallel capsh -- -c "curl $FLAGS https://api.example.test/x" ::: a`, true},
+		{`find . -exec capsh -- -c -- "curl $FLAGS https://api.example.test/x" \;`, true},
+		{`parallel capsh -- -c -- "curl $FLAGS https://api.example.test/x" ::: a`, true},
 	} {
-		if _, mutating := ClassifyHTTPAction("Bash", json.RawMessage(`{}`), command, ""); !mutating {
-			t.Errorf("mutating = false, want true for %q", command)
+		hosts, mutating := ClassifyHTTPAction("Bash", json.RawMessage(`{}`), tc.command, "")
+		if !mutating {
+			t.Errorf("mutating = false, want true for %q", tc.command)
+		}
+		if tc.wantHost && !slices.Contains(hosts, "api.example.test") {
+			t.Errorf("hosts = %v, want api.example.test for %q", hosts, tc.command)
+		}
+	}
+	// Fixed child payloads keep their verdict: a read-only request
+	// and printed request text behind a child stay reads.
+	for _, command := range []string{
+		`find . -exec watch 'curl https://api.example.test/x' \;`,
+		`parallel watch 'curl https://api.example.test/x' ::: a`,
+		`find . -exec run0 --via-shell 'echo curl -X POST https://api.example.test/x' \;`,
+		`parallel capsh -- -c 'curl https://api.example.test/x' ::: a`,
+		`find . -exec capsh -- -c -- 'echo curl -X POST https://api.example.test/x' \;`,
+	} {
+		if _, mutating := ClassifyHTTPAction("Bash", json.RawMessage(`{}`), command, ""); mutating {
+			t.Errorf("mutating = true, want false for %q", command)
 		}
 	}
 }
