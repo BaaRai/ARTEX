@@ -396,7 +396,7 @@ export function AssetDslSearch({
         )}
       </div>
       {query.trim() && !open && (
-        <p className="ps-1 text-[11px] text-muted-foreground">
+        <p className="ps-1 text-2xs text-muted-foreground">
           {loading ? (
             t("Searching…")
           ) : error ? (

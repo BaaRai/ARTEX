@@ -929,7 +929,7 @@ function ApprovalTable({
                     <span className="block max-w-full truncate text-xs" title={approvalTitle(row)}>
                       {approvalTitle(row)}
                     </span>
-                    <code className="block max-w-full truncate text-muted-foreground text-[11px]">{row.tool_name}</code>
+                    <code className="block max-w-full truncate text-muted-foreground text-2xs">{row.tool_name}</code>
                     <RiskBadge risk={row.risk} />
                   </div>
                 </TableCell>

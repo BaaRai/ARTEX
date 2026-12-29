@@ -869,7 +869,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                     return (
                       <div key={key} className="flex flex-col gap-2 rounded-md border px-2.5 py-1.5 text-xs">
                         <div className="flex flex-wrap items-center gap-2">
-                          <Badge variant="outline" className="font-mono text-[11px]">
+                          <Badge variant="outline" className="font-mono text-2xs">
                             {cell.risk_area}
                           </Badge>
                           <code className="min-w-0 flex-1 truncate font-mono">{cell.surface}</code>
@@ -884,7 +884,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                             </span>
                           )}
                           {cell.requires_device && (
-                            <Badge variant="secondary" className="font-mono text-[11px]">
+                            <Badge variant="secondary" className="font-mono text-2xs">
                               device
                             </Badge>
                           )}

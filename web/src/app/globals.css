@@ -51,6 +51,9 @@
   --color-sidebar-ring: var(--sidebar-ring);
   --font-heading: var(--font-sans);
   --font-sans: var(--font-sans);
+  /* Extra-small step below text-xs for dense UI (stat tiles, badges, meta),
+     replacing ad-hoc text-[8px..11px] values. */
+  --text-2xs: 0.625rem;
 }
 
 /* Default theme styles (used when no data-theme-preset is set or when 'default' is selected).
