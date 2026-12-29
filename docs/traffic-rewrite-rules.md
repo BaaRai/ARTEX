@@ -273,8 +273,11 @@ Task archives export captured traffic into `traffic/traffic.json` using **format
   and distinct, and `blobs` are sorted so re-exporting the same data produces a byte-identical
   `traffic.json`.
 - Version 3 adds `stream_messages` to an `ArchiveExchange`: the recorded messages in `seq` order,
-  including the `meta` row that counts dropped messages. Large payloads are listed in `blobs`.
-  Builds that only know version 2 refuse such an archive instead of dropping the messages.
+  including the `meta` row that counts dropped messages. `event`, `event_id` and `payload` are
+  base64, because they need not be UTF-8. The blob of a large payload is listed in `blobs` and its
+  preview stays in the message. A message whose blob is missing or damaged is exported with
+  `truncated: true` and the preview only, a binary one without payload. Builds that only know
+  version 2 refuse such an archive instead of dropping the messages.
 - `ImportArchive` accepts versions 1 to 3 and refuses any other version. Version 1 entries import
   as unrewritten with no rule IDs. Version 2 entries marked `rewritten: true` reconstruct minimal
   applied rows in `exchange_rewrites` (`phase = 'archived'`, `outcome = 'applied'`,

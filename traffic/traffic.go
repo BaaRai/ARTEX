@@ -1806,6 +1806,8 @@ func validHostTreeName(name string) bool {
 	return trimmed != "" && filepath.IsLocal(name) && filepath.Base(name) == name && !storeDir(trimmed)
 }
 
+var errBlobMissing = errors.New("does not exist")
+
 var blobHashRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // blobPath locates a stored blob. Current writes use one bucket level; blobs
@@ -1822,11 +1824,15 @@ func (t *Traffic) blobPath(hash string) (string, error) {
 		filepath.Join(t.dir, "_blobs", "sha256", hash[:2], hash+".bin"),
 		filepath.Join(t.dir, "_blobs", "sha256", hash[:2], hash[2:4], hash+".bin"),
 	} {
-		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+		st, err := os.Stat(p)
+		if err == nil && !st.IsDir() {
 			return p, nil
 		}
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return "", fmt.Errorf("blob %s: %w", hash, err)
+		}
 	}
-	return "", fmt.Errorf("blob %s does not exist", hash)
+	return "", fmt.Errorf("blob %s %w", hash, errBlobMissing)
 }
 
 // Blob opens a spilled body for streaming; the caller must close the file.
