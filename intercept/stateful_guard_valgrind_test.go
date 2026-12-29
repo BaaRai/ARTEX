@@ -143,6 +143,12 @@ func TestClassifyHTTPActionCapshRuntimePayload(t *testing.T) {
 		{`parallel capsh -- -c "curl $FLAGS https://api.example.test/x" ::: a`, true},
 		{`find . -exec capsh -- -c -- "curl $FLAGS https://api.example.test/x" \;`, true},
 		{`parallel capsh -- -c -- "curl $FLAGS https://api.example.test/x" ::: a`, true},
+		// An option word built at run time can carry the -c itself:
+		// with OPTS=-c the next word is the payload, so an expanding
+		// option word must fail closed instead of reading as a
+		// script name or a bundle without c.
+		{`find . -exec capsh -- "$OPTS" 'curl -X POST https://api.example.test/x' \;`, true},
+		{`find . -exec capsh -- -"$OPTS" 'curl -X POST https://api.example.test/x' \;`, true},
 	} {
 		hosts, mutating := ClassifyHTTPAction("Bash", json.RawMessage(`{}`), tc.command, "")
 		if !mutating {
@@ -160,6 +166,13 @@ func TestClassifyHTTPActionCapshRuntimePayload(t *testing.T) {
 		`find . -exec run0 --via-shell 'echo curl -X POST https://api.example.test/x' \;`,
 		`parallel capsh -- -c 'curl https://api.example.test/x' ::: a`,
 		`find . -exec capsh -- -c -- 'echo curl -X POST https://api.example.test/x' \;`,
+		`find . -exec capsh -- -c 'echo curl -X POST https://api.example.test/x' \;`,
+		// A dollar sign that starts no expansion is literal text:
+		// trailing, before a slash or a dot, and before a space.
+		`find . -exec capsh -- -c "curl https://api.example.test/$" \;`,
+		`find . -exec capsh -- -c "curl https://api.example.test/$/x" \;`,
+		`find . -exec capsh -- -c "curl https://api.example.test/$.json" \;`,
+		`parallel capsh -- -c "curl https://api.example.test/$" ::: a`,
 	} {
 		if _, mutating := ClassifyHTTPAction("Bash", json.RawMessage(`{}`), command, ""); mutating {
 			t.Errorf("mutating = true, want false for %q", command)

@@ -3715,7 +3715,13 @@ func capshCommandPayload(args []callWord) (payload string, shellArgs []callWord,
 	}
 	command := false
 	for i < len(args) {
-		if !args[i].Literal {
+		if !args[i].Literal || wordsExpandAtRuntime(args[i:i+1]) {
+			// An option word built at run time can carry the
+			// -c itself (OPTS=-c, or a bundle like -"$OPTS"),
+			// so it must fail closed before its unexpanded
+			// text is read as a script name or a bundle
+			// without c. A decoded child word stays literal
+			// with the expansion recorded on it.
 			return "", nil, false, true
 		}
 		tok := args[i].Value
