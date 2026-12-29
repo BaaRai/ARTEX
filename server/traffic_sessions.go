@@ -152,99 +152,130 @@ func sessionUpsertCarriesToken(req traffic.SessionUpsert, callerTokens []string)
 	return false
 }
 
-const maxCallerTokenDecodeDepth = 4
+const (
+	maxCallerTokenUnwrapSteps    = 64
+	maxCallerTokenRecursionDepth = 64
+)
 
 func valueCarriesCallerToken(raw string, callerTokens []string) bool {
-	return valueCarriesCallerTokenDepth(raw, callerTokens, maxCallerTokenDecodeDepth)
+	return valueCarriesCallerTokenDepth(raw, callerTokens, 0)
 }
 
 func valueCarriesCallerTokenDepth(raw string, callerTokens []string, depth int) bool {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
+	if depth > maxCallerTokenRecursionDepth {
 		return false
 	}
-	candidates := []string{trimmed}
-	addCandidate := func(s string) {
-		s = strings.TrimSpace(s)
-		if s == "" {
-			return
-		}
-		for _, existing := range candidates {
-			if existing == s {
-				return
-			}
-		}
-		candidates = append(candidates, s)
-	}
-	if unesc, err := url.QueryUnescape(trimmed); err == nil {
-		addCandidate(unesc)
-	}
-	if unesc, err := url.PathUnescape(trimmed); err == nil {
-		addCandidate(unesc)
-	}
-	for _, cand := range candidates {
-		if candidateCarriesCallerTokenDepth(cand, callerTokens, depth) {
+	cur := strings.TrimSpace(raw)
+	for step := 0; step < maxCallerTokenUnwrapSteps && cur != ""; step++ {
+		if directCarriesCallerToken(cur, callerTokens, depth) {
 			return true
 		}
+		if len(cur) >= 2 && (cur[0] == '{' || cur[0] == '[') {
+			if jsonContainerCarriesCallerToken(cur, callerTokens, depth) {
+				return true
+			}
+		}
+		if len(cur) >= 2 && cur[0] == '"' {
+			var unwrapped string
+			if err := json.Unmarshal([]byte(cur), &unwrapped); err == nil && len(unwrapped) < len(cur) {
+				cur = strings.TrimSpace(unwrapped)
+				continue
+			}
+			if cur[len(cur)-1] == '"' {
+				if stripped := strings.TrimSpace(cur[1 : len(cur)-1]); len(stripped) < len(cur) {
+					cur = stripped
+					continue
+				}
+			}
+		}
+		if unesc, err := url.PathUnescape(cur); err == nil && len(unesc) < len(cur) {
+			cur = strings.TrimSpace(unesc)
+			continue
+		}
+		if unesc, err := url.QueryUnescape(cur); err == nil && unesc != cur && len(unesc) <= len(cur) {
+			cur = strings.TrimSpace(unesc)
+			continue
+		}
+		break
 	}
 	return false
 }
 
-func jsonCarriesCallerToken(raw string, callerTokens []string, depth int) bool {
-	if depth <= 0 || len(raw) < 2 {
-		return false
-	}
-	switch raw[0] {
-	case '{', '[', '"':
-	default:
+func jsonContainerCarriesCallerToken(raw string, callerTokens []string, depth int) bool {
+	if depth >= maxCallerTokenRecursionDepth || len(raw) < 2 {
 		return false
 	}
 	var decoded any
 	if err := json.Unmarshal([]byte(raw), &decoded); err != nil {
 		return false
 	}
-	var walk func(v any) bool
-	walk = func(v any) bool {
-		switch x := v.(type) {
+	stack := []any{decoded}
+	for len(stack) > 0 {
+		n := len(stack) - 1
+		node := stack[n]
+		stack = stack[:n]
+		switch x := node.(type) {
 		case string:
-			if len(x) < len(raw) && valueCarriesCallerTokenDepth(x, callerTokens, depth-1) {
+			if len(x) < len(raw) && valueCarriesCallerTokenDepth(x, callerTokens, depth+1) {
 				return true
 			}
 		case []any:
 			for _, elem := range x {
-				if walk(elem) {
-					return true
-				}
+				stack = append(stack, elem)
 			}
 		case map[string]any:
 			for k, val := range x {
-				if len(k) < len(raw) && valueCarriesCallerTokenDepth(k, callerTokens, depth-1) {
+				if len(k) < len(raw) && valueCarriesCallerTokenDepth(k, callerTokens, depth+1) {
 					return true
 				}
-				if walk(val) {
-					return true
-				}
+				stack = append(stack, val)
 			}
 		}
-		return false
 	}
-	return walk(decoded)
+	return false
 }
 
-func candidateCarriesCallerToken(trimmed string, callerTokens []string) bool {
-	return candidateCarriesCallerTokenDepth(trimmed, callerTokens, maxCallerTokenDecodeDepth)
-}
-
-func candidateCarriesCallerTokenDepth(trimmed string, callerTokens []string, depth int) bool {
+func directCarriesCallerToken(trimmed string, callerTokens []string, depth int) bool {
 	if constantTimeTokenMatch(trimmed, callerTokens) || constantTimeTokenMatch(strings.Trim(trimmed, "\""), callerTokens) {
-		return true
-	}
-	if jsonCarriesCallerToken(trimmed, callerTokens, depth) {
 		return true
 	}
 	for _, part := range strings.Split(trimmed, ",") {
 		if tok := extractIngestBearerToken(part); constantTimeTokenMatch(tok, callerTokens) {
 			return true
+		}
+		if tok := extractIngestBearerToken(strings.Trim(strings.TrimSpace(part), "\"")); constantTimeTokenMatch(tok, callerTokens) {
+			return true
+		}
+	}
+	var seenRHS map[string]struct{}
+	checkRHS := func(rhs string) bool {
+		rhs = strings.TrimSpace(rhs)
+		if rhs == "" || len(rhs) >= len(trimmed) {
+			return false
+		}
+		if constantTimeTokenMatch(strings.Trim(rhs, "\""), callerTokens) {
+			return true
+		}
+		if depth >= maxCallerTokenRecursionDepth {
+			return false
+		}
+		if seenRHS == nil {
+			seenRHS = make(map[string]struct{}, 4)
+		}
+		if _, dup := seenRHS[rhs]; dup {
+			return false
+		}
+		seenRHS[rhs] = struct{}{}
+		return valueCarriesCallerTokenDepth(rhs, callerTokens, depth+1)
+	}
+	// Check ';'- and '&'-delimited k=v pairs first so spaces inside JSON values stay intact.
+	for _, part := range strings.FieldsFunc(trimmed, func(r rune) bool {
+		return r == ';' || r == '&'
+	}) {
+		if _, rhs, ok := strings.Cut(strings.TrimSpace(part), "="); ok {
+			if checkRHS(rhs) {
+				return true
+			}
 		}
 	}
 	fields := strings.FieldsFunc(trimmed, func(r rune) bool {
@@ -256,28 +287,8 @@ func candidateCarriesCallerTokenDepth(trimmed string, callerTokens []string, dep
 			return true
 		}
 		if _, rhs, ok := strings.Cut(strings.Trim(field, ",;"), "="); ok {
-			rhsClean := strings.Trim(rhs, "\"")
-			if constantTimeTokenMatch(rhsClean, callerTokens) {
+			if checkRHS(rhs) {
 				return true
-			}
-			if len(rhs) < len(trimmed) && jsonCarriesCallerToken(strings.TrimSpace(rhs), callerTokens, depth-1) {
-				return true
-			}
-			if unesc, err := url.QueryUnescape(rhsClean); err == nil && unesc != rhsClean {
-				if constantTimeTokenMatch(strings.Trim(unesc, "\""), callerTokens) {
-					return true
-				}
-				if len(unesc) < len(trimmed) && jsonCarriesCallerToken(strings.TrimSpace(unesc), callerTokens, depth-1) {
-					return true
-				}
-			}
-			if unesc, err := url.PathUnescape(rhsClean); err == nil && unesc != rhsClean {
-				if constantTimeTokenMatch(strings.Trim(unesc, "\""), callerTokens) {
-					return true
-				}
-				if len(unesc) < len(trimmed) && jsonCarriesCallerToken(strings.TrimSpace(unesc), callerTokens, depth-1) {
-					return true
-				}
 			}
 		}
 	}

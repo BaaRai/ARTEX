@@ -200,6 +200,24 @@ func TestTrafficSessionsRejectsPanelHostCallerJWTAndOversizedBody(t *testing.T) 
 	}
 
 	// Caller ARTEX JWT must NEVER enter the vault via cookie or token header.
+	wrapJSONStringLayers := func(s string, layers int) string {
+		t.Helper()
+		cur := s
+		for range layers {
+			b, err := json.Marshal(cur)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cur = string(b)
+		}
+		return cur
+	}
+	jwtJSON := fmt.Sprintf(`{"token":%q}`, tok)
+	doubleEscapedJSON := url.QueryEscape(url.QueryEscape(jwtJSON))
+	doubleEscapedSpacedJSON := url.QueryEscape(url.QueryEscape(fmt.Sprintf(`{"token": "Bearer %s"}`, tok)))
+	nested6JWT := wrapJSONStringLayers(tok, 6)
+	nested6JSON := wrapJSONStringLayers(jwtJSON, 6)
+
 	jwtCases := []struct {
 		name string
 		body string
@@ -250,15 +268,15 @@ func TestTrafficSessionsRejectsPanelHostCallerJWTAndOversizedBody(t *testing.T) 
 		},
 		{
 			"json-wrapped jwt in cookie",
-			fmt.Sprintf(`{"label":"acct","jar":"normal","sites":["app.example.com"],"cookies":[{"name":"sid","value":%q,"domain":"app.example.com","hostOnly":true}]}`, fmt.Sprintf(`{"token":%q}`, tok)),
+			fmt.Sprintf(`{"label":"acct","jar":"normal","sites":["app.example.com"],"cookies":[{"name":"sid","value":%q,"domain":"app.example.com","hostOnly":true}]}`, jwtJSON),
 		},
 		{
 			"query-escaped json-wrapped jwt in cookie",
-			fmt.Sprintf(`{"label":"acct","jar":"normal","sites":["app.example.com"],"cookies":[{"name":"sid","value":%q,"domain":"app.example.com","hostOnly":true}]}`, url.QueryEscape(fmt.Sprintf(`{"token":%q}`, tok))),
+			fmt.Sprintf(`{"label":"acct","jar":"normal","sites":["app.example.com"],"cookies":[{"name":"sid","value":%q,"domain":"app.example.com","hostOnly":true}]}`, url.QueryEscape(jwtJSON)),
 		},
 		{
 			"path-escaped json-wrapped jwt in cookie",
-			fmt.Sprintf(`{"label":"acct","jar":"normal","sites":["app.example.com"],"cookies":[{"name":"sid","value":%q,"domain":"app.example.com","hostOnly":true}]}`, url.PathEscape(fmt.Sprintf(`{"token":%q}`, tok))),
+			fmt.Sprintf(`{"label":"acct","jar":"normal","sites":["app.example.com"],"cookies":[{"name":"sid","value":%q,"domain":"app.example.com","hostOnly":true}]}`, url.PathEscape(jwtJSON)),
 		},
 		{
 			"nested json bearer jwt in cookie",
@@ -274,11 +292,39 @@ func TestTrafficSessionsRejectsPanelHostCallerJWTAndOversizedBody(t *testing.T) 
 		},
 		{
 			"json-wrapped jwt in token header",
-			fmt.Sprintf(`{"label":"acct","jar":"normal","sites":["app.example.com"],"tokens":[{"host":"app.example.com","name":"X-Auth-Token","value":%q}]}`, fmt.Sprintf(`{"token":%q}`, tok)),
+			fmt.Sprintf(`{"label":"acct","jar":"normal","sites":["app.example.com"],"tokens":[{"host":"app.example.com","name":"X-Auth-Token","value":%q}]}`, jwtJSON),
 		},
 		{
 			"query-escaped json-wrapped jwt in token header",
-			fmt.Sprintf(`{"label":"acct","jar":"normal","sites":["app.example.com"],"tokens":[{"host":"app.example.com","name":"X-Auth-Token","value":%q}]}`, url.QueryEscape(fmt.Sprintf(`{"token":%q}`, tok))),
+			fmt.Sprintf(`{"label":"acct","jar":"normal","sites":["app.example.com"],"tokens":[{"host":"app.example.com","name":"X-Auth-Token","value":%q}]}`, url.QueryEscape(jwtJSON)),
+		},
+		{
+			"6-layer nested json string jwt in cookie",
+			fmt.Sprintf(`{"label":"acct","jar":"normal","sites":["app.example.com"],"cookies":[{"name":"sid","value":%q,"domain":"app.example.com","hostOnly":true}]}`, nested6JWT),
+		},
+		{
+			"6-layer nested json string object jwt in cookie",
+			fmt.Sprintf(`{"label":"acct","jar":"normal","sites":["app.example.com"],"cookies":[{"name":"sid","value":%q,"domain":"app.example.com","hostOnly":true}]}`, nested6JSON),
+		},
+		{
+			"6-layer nested json string jwt in token header",
+			fmt.Sprintf(`{"label":"acct","jar":"normal","sites":["app.example.com"],"tokens":[{"host":"app.example.com","name":"X-Auth-Token","value":%q}]}`, nested6JWT),
+		},
+		{
+			"6-layer nested json string object jwt in token header",
+			fmt.Sprintf(`{"label":"acct","jar":"normal","sites":["app.example.com"],"tokens":[{"host":"app.example.com","name":"X-Auth-Token","value":%q}]}`, nested6JSON),
+		},
+		{
+			"double url-encoded json jwt in cookie",
+			fmt.Sprintf(`{"label":"acct","jar":"normal","sites":["app.example.com"],"cookies":[{"name":"sid","value":%q,"domain":"app.example.com","hostOnly":true}]}`, doubleEscapedJSON),
+		},
+		{
+			"double url-encoded spaced json bearer jwt in cookie",
+			fmt.Sprintf(`{"label":"acct","jar":"normal","sites":["app.example.com"],"cookies":[{"name":"sid","value":%q,"domain":"app.example.com","hostOnly":true}]}`, doubleEscapedSpacedJSON),
+		},
+		{
+			"double url-encoded json jwt in token header",
+			fmt.Sprintf(`{"label":"acct","jar":"normal","sites":["app.example.com"],"tokens":[{"host":"app.example.com","name":"X-Auth-Token","value":%q}]}`, doubleEscapedJSON),
 		},
 	}
 	for _, tc := range jwtCases {

@@ -629,6 +629,105 @@ func TestSessionVaultPathEscapeRedaction(t *testing.T) {
 	}
 }
 
+func TestSessionVaultRedactHeadPreservesFramingWithShortCredentials(t *testing.T) {
+	t.Parallel()
+	v := NewSessionVault()
+	const activeSecret = "active-secret-1234"
+	if _, err := v.Upsert(SessionUpsert{
+		Label: "short_creds",
+		Jar:   "normal",
+		Sites: []string{"127.0.0.1"},
+		Cookies: []SessionCookie{
+			{Name: "sid", Value: activeSecret, Domain: "127.0.0.1", HostOnly: true, HTTPOnly: true},
+			{Name: "seen", Value: "1", Domain: "127.0.0.1", HostOnly: true, HTTPOnly: true},
+			{Name: "flag", Value: "O", Domain: "127.0.0.1", HostOnly: true, HTTPOnly: true},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	reqHead := "GET /api/orders/42?note=ok&tok=" + activeSecret + "&seen=1 HTTP/1.1\r\n" +
+		"Host: 127.0.0.1:18080\r\n" +
+		"Content-Length: 123\r\n" +
+		"Transfer-Encoding: chunked\r\n" +
+		"Content-Encoding: gzip\r\n" +
+		"Connection: keep-alive\r\n" +
+		"Content-Type: application/json\r\n" +
+		"Cookie: sid=" + activeSecret + "; seen=1\r\n" +
+		"X-Custom-1: sid=" + activeSecret + "; seen=1\r\n\r\n"
+
+	gotReq := string(v.RedactHead([]byte(reqHead)))
+	for _, want := range []string{
+		"GET /api/orders/42?note=ok&tok=[hidden]&seen=[hidden] HTTP/1.1\r\n",
+		"Host: 127.0.0.1:18080\r\n",
+		"Content-Length: 123\r\n",
+		"Transfer-Encoding: chunked\r\n",
+		"Content-Encoding: gzip\r\n",
+		"Connection: keep-alive\r\n",
+		"Content-Type: application/json\r\n",
+		"Cookie: [hidden]\r\n",
+		"X-Custom-1: sid=[hidden]; seen=[hidden]\r\n",
+	} {
+		if !strings.Contains(gotReq, want) {
+			t.Errorf("RedactHead(req) missing %q in:\n%s", want, gotReq)
+		}
+	}
+	if strings.Contains(gotReq, activeSecret) {
+		t.Errorf("RedactHead(req) leaked %q:\n%s", activeSecret, gotReq)
+	}
+
+	respHead := "HTTP/1.1 200 OK\r\n" +
+		"Content-Length: 15\r\n" +
+		"Content-Type: application/json\r\n" +
+		"Location: http://127.0.0.1:18080/next/42?tok=" + activeSecret + "&seen=1#f1\r\n" +
+		"Set-Cookie: seen=1; HttpOnly\r\n" +
+		"X-Echo: " + activeSecret + "\r\n\r\n"
+
+	gotResp := string(v.RedactHead([]byte(respHead)))
+	for _, want := range []string{
+		"HTTP/1.1 200 OK\r\n",
+		"Content-Length: 15\r\n",
+		"Content-Type: application/json\r\n",
+		"Location: http://127.0.0.1:18080/next/42?tok=[hidden]&seen=[hidden]#f[hidden]\r\n",
+		"Set-Cookie: [hidden]\r\n",
+		"X-Echo: [hidden]\r\n",
+	} {
+		if !strings.Contains(gotResp, want) {
+			t.Errorf("RedactHead(resp) missing %q in:\n%s", want, gotResp)
+		}
+	}
+	if strings.Contains(gotResp, activeSecret) {
+		t.Errorf("RedactHead(resp) leaked %q:\n%s", activeSecret, gotResp)
+	}
+
+	// Non-standard status reason phrase and malformed Content-Length still get redacted.
+	customResp := "HTTP/1.1 500 secret " + activeSecret + "\r\nContent-Length: " + activeSecret + "\r\n\r\n"
+	gotCustom := string(v.RedactHead([]byte(customResp)))
+	if !strings.HasPrefix(gotCustom, "HTTP/1.1 500 secret [hidden]\r\n") {
+		t.Errorf("non-standard status reason phrase = %q", gotCustom)
+	}
+	if !strings.Contains(gotCustom, "Content-Length: [hidden]\r\n") {
+		t.Errorf("malformed Content-Length not redacted: %q", gotCustom)
+	}
+
+	// Even a 1-char "/" known credential must not corrupt URL path separators.
+	vSlash := NewSessionVault()
+	if _, err := vSlash.Upsert(SessionUpsert{
+		Label: "slash",
+		Jar:   "normal",
+		Sites: []string{"127.0.0.1"},
+		Cookies: []SessionCookie{
+			{Name: "sep", Value: "/", Domain: "127.0.0.1", HostOnly: true, HTTPOnly: true},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	gotSlash := string(vSlash.RedactHead([]byte("GET /api/orders/42 HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n")))
+	if !strings.HasPrefix(gotSlash, "GET /api/orders/42 HTTP/1.1\r\n") {
+		t.Errorf("1-char '/' credential mangled request line: %q", gotSlash)
+	}
+}
+
 func TestSessionVaultPinSecretsSurvivesDeleteAndLRUOverflow(t *testing.T) {
 	t.Parallel()
 	v := NewSessionVault()

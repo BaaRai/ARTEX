@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -1281,8 +1283,10 @@ func (v *SessionVault) RedactBytes(raw []byte) []byte {
 
 // RedactHead scrubs Cookie, Authorization, Proxy-Authorization, Set-Cookie,
 // and any credential/token header values in an HTTP request or response head to
-// "[hidden]", and replaces any remembered vault secrets appearing anywhere else
-// in the head (including request lines, Location, or custom headers).
+// "[hidden]", while preserving HTTP start-line framing, header names, and
+// framing/routing header values (Host, valid Content-Length, Transfer-Encoding,
+// Content-Encoding, Connection, Content-Type) even when short known credentials
+// (such as an HttpOnly 1-char cookie) are registered in the vault.
 func (v *SessionVault) RedactHead(rawHead []byte) []byte {
 	if len(rawHead) == 0 {
 		return append([]byte(nil), rawHead...)
@@ -1297,6 +1301,9 @@ func (v *SessionVault) RedactHead(rawHead []byte) []byte {
 			return s
 		}
 		return repl.Replace(s)
+	}
+	redactValue := func(s string) string {
+		return redactHeadNonCredentialLine(redactStr(s))
 	}
 
 	s := string(rawHead)
@@ -1321,13 +1328,13 @@ func (v *SessionVault) RedactHead(rawHead []byte) []byte {
 			s = s[nl+1:]
 		}
 		if lineIdx == 0 {
-			out.WriteString(redactStr(line))
+			out.WriteString(redactHeadStartLine(line, redactValue))
 			out.WriteString(eol)
 			lineIdx++
 			continue
 		}
 		if !inHeaders {
-			out.WriteString(redactStr(line))
+			out.WriteString(redactValue(line))
 			out.WriteString(eol)
 			continue
 		}
@@ -1336,9 +1343,9 @@ func (v *SessionVault) RedactHead(rawHead []byte) []byte {
 			out.WriteString(eol)
 			continue
 		}
-		name, _, ok := strings.Cut(line, ":")
+		name, rest, ok := strings.Cut(line, ":")
 		if !ok || strings.TrimSpace(name) == "" {
-			out.WriteString(redactStr(line))
+			out.WriteString(redactValue(line))
 			out.WriteString(eol)
 			continue
 		}
@@ -1347,12 +1354,337 @@ func (v *SessionVault) RedactHead(rawHead []byte) []byte {
 			out.WriteString(": ")
 			out.WriteString(vaultRedactedPlaceholder)
 			out.WriteString(eol)
-		} else {
-			out.WriteString(redactHeadNonCredentialLine(redactStr(line)))
-			out.WriteString(eol)
+			continue
 		}
+		lower := strings.ToLower(strings.TrimSpace(name))
+		if isPreservedHeadHeader(lower, rest) {
+			out.WriteString(line)
+			out.WriteString(eol)
+			continue
+		}
+		// Never redact the header name itself; redact only the value portion.
+		wsLen := 0
+		for wsLen < len(rest) && (rest[wsLen] == ' ' || rest[wsLen] == '\t') {
+			wsLen++
+		}
+		out.WriteString(name)
+		out.WriteByte(':')
+		out.WriteString(rest[:wsLen])
+		val := rest[wsLen:]
+		if lower == "location" {
+			out.WriteString(redactHeadLocation(val, redactValue))
+		} else {
+			out.WriteString(redactValue(val))
+		}
+		out.WriteString(eol)
 	}
 	return []byte(out.String())
+}
+
+func isPreservedHeadHeader(lower, rawVal string) bool {
+	switch lower {
+	case "host", "transfer-encoding", "content-encoding", "connection", "content-type":
+		return true
+	case "content-length":
+		return isValidContentLengthValue(rawVal)
+	default:
+		return false
+	}
+}
+
+func isValidContentLengthValue(rawVal string) bool {
+	trimmed := strings.TrimSpace(rawVal)
+	if trimmed == "" {
+		return false
+	}
+	for _, part := range strings.Split(trimmed, ",") {
+		if !isAllDecimalDigits(strings.TrimSpace(part)) {
+			return false
+		}
+	}
+	return true
+}
+
+func isHTTPVersion(s string) bool {
+	if len(s) < 6 || !strings.HasPrefix(s, "HTTP/") {
+		return false
+	}
+	ver := s[5:]
+	hasDigit := false
+	for i := 0; i < len(ver); i++ {
+		c := ver[i]
+		if c >= '0' && c <= '9' {
+			hasDigit = true
+			continue
+		}
+		if c == '.' {
+			continue
+		}
+		return false
+	}
+	return hasDigit
+}
+
+func splitHTTPStatusLine(line string) (prefix, codeStr, reasonSep, reason string, ok bool) {
+	sp1 := strings.IndexByte(line, ' ')
+	if sp1 <= 0 || !isHTTPVersion(line[:sp1]) {
+		return "", "", "", "", false
+	}
+	i := sp1
+	for i < len(line) && line[i] == ' ' {
+		i++
+	}
+	codeStart := i
+	for i < len(line) && line[i] != ' ' {
+		i++
+	}
+	codeStr = line[codeStart:i]
+	if len(codeStr) != 3 || !isAllDecimalDigits(codeStr) {
+		return "", "", "", "", false
+	}
+	prefix = line[:i]
+	if i >= len(line) {
+		return prefix, codeStr, "", "", true
+	}
+	sepStart := i
+	for i < len(line) && line[i] == ' ' {
+		i++
+	}
+	return prefix, codeStr, line[sepStart:i], line[i:], true
+}
+
+func splitHTTPRequestLine(line string) (method, target, version string, ok bool) {
+	sp1 := strings.IndexByte(line, ' ')
+	sp2 := strings.LastIndexByte(line, ' ')
+	if sp1 <= 0 || sp2 <= sp1+1 || sp2 >= len(line)-1 {
+		return "", "", "", false
+	}
+	method = line[:sp1]
+	version = line[sp2+1:]
+	if !vaultHeaderNameRe.MatchString(method) || !isHTTPVersion(version) {
+		return "", "", "", false
+	}
+	return method, line[sp1+1 : sp2], version, true
+}
+
+func redactHeadStartLine(line string, redactValue func(string) string) string {
+	if line == "" {
+		return ""
+	}
+	if prefix, codeStr, reasonSep, reason, ok := splitHTTPStatusLine(line); ok {
+		if reason == "" {
+			return line
+		}
+		if code, err := strconv.Atoi(codeStr); err == nil {
+			if std := http.StatusText(code); std != "" && strings.EqualFold(strings.TrimSpace(reason), std) {
+				return line
+			}
+		}
+		return prefix + reasonSep + redactValue(reason)
+	}
+	if method, target, version, ok := splitHTTPRequestLine(line); ok {
+		if target == "*" || strings.EqualFold(method, "CONNECT") {
+			return line
+		}
+		return method + " " + redactHeadURL(target, redactValue) + " " + version
+	}
+	return redactValue(line)
+}
+
+func redactHeadLocation(val string, redactValue func(string) string) string {
+	if val == "" {
+		return ""
+	}
+	if u, err := url.Parse(val); err == nil && (u.Scheme == "" || u.Host != "" || strings.HasPrefix(val, "/")) {
+		return redactHeadURL(val, redactValue)
+	}
+	return redactValue(val)
+}
+
+func isValidURLScheme(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if i == 0 {
+			if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+				return false
+			}
+			continue
+		}
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.') {
+			return false
+		}
+	}
+	return true
+}
+
+func redactHeadURL(raw string, redactValue func(string) string) string {
+	if raw == "" {
+		return ""
+	}
+	var prefix, authority, tail string
+	hasAuthority := false
+	if strings.HasPrefix(raw, "//") {
+		prefix = "//"
+		rest := raw[2:]
+		end := strings.IndexAny(rest, "/?#")
+		if end < 0 {
+			authority = rest
+		} else {
+			authority = rest[:end]
+			tail = rest[end:]
+		}
+		hasAuthority = true
+	} else if idx := strings.Index(raw, "://"); idx > 0 && isValidURLScheme(raw[:idx]) {
+		prefix = raw[:idx+3]
+		rest := raw[idx+3:]
+		end := strings.IndexAny(rest, "/?#")
+		if end < 0 {
+			authority = rest
+		} else {
+			authority = rest[:end]
+			tail = rest[end:]
+		}
+		hasAuthority = true
+	} else {
+		tail = raw
+	}
+	if hasAuthority {
+		if at := strings.LastIndexByte(authority, '@'); at >= 0 {
+			authority = vaultRedactedPlaceholder + "@" + authority[at+1:]
+		}
+	}
+	return prefix + authority + redactHeadRelativeURL(tail, redactValue)
+}
+
+func redactHeadRelativeURL(tail string, redactValue func(string) string) string {
+	if tail == "" {
+		return ""
+	}
+	beforeFrag, frag, hasFrag := strings.Cut(tail, "#")
+	pathPart, queryPart, hasQuery := strings.Cut(beforeFrag, "?")
+
+	redPath := pathPart
+	if pathPart != "" {
+		segs := strings.Split(pathPart, "/")
+		pathChanged := false
+		for i, seg := range segs {
+			if seg == "" {
+				continue
+			}
+			redSeg, changed := redactHeadURLSegment(seg, false, redactValue)
+			if changed {
+				pathChanged = true
+				segs[i] = redSeg
+			}
+		}
+		if pathChanged {
+			redPath = strings.Join(segs, "/")
+		} else if redactValue("/") == "/" {
+			if decPath, err := url.PathUnescape(pathPart); err == nil {
+				if redWhole := redactValue(decPath); redWhole != decPath {
+					if strings.HasPrefix(pathPart, "/") && !strings.HasPrefix(redWhole, "/") {
+						redWhole = "/" + redWhole
+					}
+					redPath = escapeHeadPathPreservingPlaceholder(redWhole)
+				}
+			}
+		}
+	}
+
+	redQuery := queryPart
+	if hasQuery && queryPart != "" {
+		pairs := strings.Split(queryPart, "&")
+		for i, pair := range pairs {
+			if pair == "" {
+				continue
+			}
+			k, v, hasEq := strings.Cut(pair, "=")
+			rk, _ := redactHeadURLSegment(k, true, redactValue)
+			if !hasEq {
+				pairs[i] = rk
+				continue
+			}
+			rv, _ := redactHeadURLSegment(v, true, redactValue)
+			pairs[i] = rk + "=" + rv
+		}
+		redQuery = strings.Join(pairs, "&")
+	}
+
+	redFrag := frag
+	if hasFrag && frag != "" {
+		rf, _ := redactHeadURLSegment(frag, false, redactValue)
+		redFrag = rf
+	}
+
+	var b strings.Builder
+	b.Grow(len(redPath) + len(redQuery) + len(redFrag) + 2)
+	b.WriteString(redPath)
+	if hasQuery {
+		b.WriteByte('?')
+		b.WriteString(redQuery)
+	}
+	if hasFrag {
+		b.WriteByte('#')
+		b.WriteString(redFrag)
+	}
+	return b.String()
+}
+
+func redactHeadURLSegment(seg string, isQuery bool, redactValue func(string) string) (string, bool) {
+	if seg == "" {
+		return "", false
+	}
+	var dec string
+	var err error
+	if isQuery {
+		dec, err = url.QueryUnescape(seg)
+	} else {
+		dec, err = url.PathUnescape(seg)
+	}
+	if err == nil {
+		red := redactValue(dec)
+		if red == dec {
+			return seg, false
+		}
+		return escapeHeadSegmentPreservingPlaceholder(red, isQuery), true
+	}
+	red := redactValue(seg)
+	if red == seg {
+		return seg, false
+	}
+	return escapeHeadSegmentPreservingPlaceholder(red, isQuery), true
+}
+
+func escapeHeadSegmentPreservingPlaceholder(red string, isQuery bool) string {
+	if red == vaultRedactedPlaceholder {
+		return vaultRedactedPlaceholder
+	}
+	parts := strings.Split(red, vaultRedactedPlaceholder)
+	for i, p := range parts {
+		if p == "" {
+			continue
+		}
+		if isQuery {
+			parts[i] = url.QueryEscape(p)
+		} else {
+			parts[i] = url.PathEscape(p)
+		}
+	}
+	return strings.Join(parts, vaultRedactedPlaceholder)
+}
+
+func escapeHeadPathPreservingPlaceholder(redPath string) string {
+	segs := strings.Split(redPath, "/")
+	for i, seg := range segs {
+		if seg == "" {
+			continue
+		}
+		segs[i] = escapeHeadSegmentPreservingPlaceholder(seg, false)
+	}
+	return strings.Join(segs, "/")
 }
 
 func isRedactedHeadHeader(name string, knownTokens map[string]struct{}) bool {

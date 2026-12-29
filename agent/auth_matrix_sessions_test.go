@@ -955,6 +955,150 @@ func TestRecordBlindWireExchangeRedactsPathEscapedSecret(t *testing.T) {
 	}
 }
 
+func TestRecordBlindWireExchangePreservesURLAndFramingWithShortCredentials(t *testing.T) {
+	t.Parallel()
+	m := newMatrixRun(t)
+	const (
+		activeSecret = "active-secret-1234"
+		port         = "18080"
+	)
+	if _, err := m.tr.Sessions().Upsert(traffic.SessionUpsert{
+		Label: "short_known",
+		Jar:   "normal",
+		Sites: []string{"127.0.0.1"},
+		Cookies: []traffic.SessionCookie{
+			{Name: "sid", Value: activeSecret, Domain: "127.0.0.1", Path: "/", HostOnly: true, HTTPOnly: true},
+			{Name: "seen", Value: "1", Domain: "127.0.0.1", Path: "/", HostOnly: true, HTTPOnly: true},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("valid URL and framing preserved with unchanged 15-byte body", func(t *testing.T) {
+		rawURL := "http://127.0.0.1:" + port + "/api/orders/42"
+		body := []byte(`{"status":"ok"}`)
+		if len(body) != 15 {
+			t.Fatalf("test body len = %d, want 15", len(body))
+		}
+		id, err := recordBlindWireExchange(m.ctx, wire.RawHTTPRequest{
+			Method: "GET",
+			URL:    rawURL,
+		}, wire.RawHTTPResult{
+			StatusCode: 200,
+			RequestHead: []byte(
+				"GET /api/orders/42 HTTP/1.1\r\n" +
+					"Host: 127.0.0.1:" + port + "\r\n" +
+					"Cookie: sid=" + activeSecret + "; seen=1\r\n\r\n",
+			),
+			ResponseHead: []byte(
+				"HTTP/1.1 200 OK\r\n" +
+					"Content-Type: application/json\r\n" +
+					"Content-Length: 15\r\n" +
+					"Location: http://127.0.0.1:" + port + "/next/42?tok=" + activeSecret + "&seen=1\r\n" +
+					"X-Echo: sid=" + activeSecret + "; seen=1\r\n\r\n",
+			),
+			ResponseBody: body,
+		}, "")
+		if err != nil || id == "" {
+			t.Fatalf("recordBlindWireExchange: id=%q err=%v", id, err)
+		}
+
+		var storedURL, reqHead, respHead string
+		var respBody []byte
+		if err := m.tr.DB().QueryRow(
+			`SELECT e.url, b.req_head, b.resp_head, b.resp_body FROM exchanges e JOIN exchange_bodies b ON b.id = e.id WHERE e.id = ?`, id,
+		).Scan(&storedURL, &reqHead, &respHead, &respBody); err != nil {
+			t.Fatal(err)
+		}
+		parsedURL, err := url.Parse(storedURL)
+		if err != nil || parsedURL.Scheme != "http" || parsedURL.Host != "127.0.0.1:"+port || parsedURL.Path != "/api/orders/42" {
+			t.Fatalf("recorded URL invalid or mangled: %q (err=%v)", storedURL, err)
+		}
+		if !strings.HasPrefix(reqHead, "GET /api/orders/42 HTTP/1.1\r\n") {
+			t.Errorf("RequestHead start line mangled:\n%s", reqHead)
+		}
+		if !strings.Contains(reqHead, "Host: 127.0.0.1:"+port+"\r\n") {
+			t.Errorf("RequestHead Host mangled:\n%s", reqHead)
+		}
+		if !strings.Contains(reqHead, "Cookie: [hidden]\r\n") {
+			t.Errorf("RequestHead Cookie not redacted:\n%s", reqHead)
+		}
+		if !strings.HasPrefix(respHead, "HTTP/1.1 200 OK\r\n") {
+			t.Errorf("ResponseHead status line mangled:\n%s", respHead)
+		}
+		if !strings.Contains(respHead, "Content-Length: 15\r\n") {
+			t.Errorf("ResponseHead Content-Length mangled:\n%s", respHead)
+		}
+		if !strings.Contains(respHead, "Location: http://127.0.0.1:"+port+"/next/42?tok=[hidden]&seen=[hidden]\r\n") {
+			t.Errorf("ResponseHead Location unexpected:\n%s", respHead)
+		}
+		if !strings.Contains(respHead, "X-Echo: sid=[hidden]; seen=[hidden]\r\n") {
+			t.Errorf("ResponseHead X-Echo not redacted:\n%s", respHead)
+		}
+		if strings.Contains(reqHead+respHead+string(respBody), activeSecret) || strings.Contains(reqHead+respHead, "seen=1") {
+			t.Errorf("secret leaked in recorded exchange:\nREQ:\n%s\nRESP:\n%s\nBODY:%s", reqHead, respHead, respBody)
+		}
+	})
+
+	t.Run("URL userinfo/path/query/fragment and echoed body redacted while keeping host valid", func(t *testing.T) {
+		rawURL := "http://user:pass@127.0.0.1:" + port + "/api/orders/1?tok=" + activeSecret + "&seen=1#frag1"
+		rawBody := []byte("sid=" + activeSecret + ";seen=1")
+		id, err := recordBlindWireExchange(m.ctx, wire.RawHTTPRequest{
+			Method: "GET",
+			URL:    rawURL,
+		}, wire.RawHTTPResult{
+			StatusCode: 200,
+			RequestHead: []byte(
+				"GET /api/orders/1?tok=" + activeSecret + "&seen=1 HTTP/1.1\r\n" +
+					"Host: 127.0.0.1:" + port + "\r\n" +
+					"Cookie: sid=" + activeSecret + "; seen=1\r\n\r\n",
+			),
+			ResponseHead: []byte(fmt.Sprintf(
+				"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: %d\r\n\r\n",
+				len(rawBody),
+			)),
+			ResponseBody: rawBody,
+		}, "")
+		if err != nil || id == "" {
+			t.Fatalf("recordBlindWireExchange: id=%q err=%v", id, err)
+		}
+
+		var storedURL, reqHead, respHead string
+		var respBody []byte
+		if err := m.tr.DB().QueryRow(
+			`SELECT e.url, b.req_head, b.resp_head, b.resp_body FROM exchanges e JOIN exchange_bodies b ON b.id = e.id WHERE e.id = ?`, id,
+		).Scan(&storedURL, &reqHead, &respHead, &respBody); err != nil {
+			t.Fatal(err)
+		}
+		parsedURL, err := url.Parse(storedURL)
+		if err != nil || parsedURL.Scheme != "http" || parsedURL.Host != "127.0.0.1:"+port {
+			t.Fatalf("recorded URL invalid or host mangled: %q (err=%v)", storedURL, err)
+		}
+		for _, leak := range []string{"user:pass", activeSecret, "seen=1"} {
+			if strings.Contains(storedURL, leak) {
+				t.Errorf("recorded URL leaked %q: %q", leak, storedURL)
+			}
+		}
+		if !strings.HasPrefix(reqHead, "GET /api/orders/[hidden]?tok=[hidden]&seen=[hidden] HTTP/1.1\r\n") {
+			t.Errorf("RequestHead start line unexpected:\n%s", reqHead)
+		}
+		if !strings.Contains(reqHead, "Host: 127.0.0.1:"+port+"\r\n") {
+			t.Errorf("RequestHead Host mangled:\n%s", reqHead)
+		}
+		if !strings.HasPrefix(respHead, "HTTP/1.1 200 OK\r\n") {
+			t.Errorf("ResponseHead status line mangled:\n%s", respHead)
+		}
+		wantBody := "sid=[hidden];seen=[hidden]"
+		if string(respBody) != wantBody {
+			t.Errorf("ResponseBody = %q, want %q", respBody, wantBody)
+		}
+		wantCL := fmt.Sprintf("Content-Length: %d\r\n", len(wantBody))
+		if !strings.Contains(respHead, wantCL) {
+			t.Errorf("ResponseHead missing updated %q:\n%s", wantCL, respHead)
+		}
+	})
+}
+
 func TestAuthMatrixMidFlightDeleteAndHistoricalLRUOverflowStillRedacts(t *testing.T) {
 	t.Parallel()
 	const (
