@@ -2017,3 +2017,193 @@ func TestR5Major50AndMinor1(t *testing.T) {
 		t.Fatalf("#1b truncated 4-byte UTF-8 response lost markers: %v", bunUTF8Resp.Steps[0].Expected.BodyContains)
 	}
 }
+
+func TestR6NestedSensitiveJSONLinearSentinelsAndGraphQLUnicode(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	store := New(nil, nil, dir)
+
+	// 1. Nested sensitive JSON objects inside arrays/containers preserve sensitive
+	// ancestor context across both application/json and application/javascript.
+	nestedBodies := []struct {
+		name      string
+		ct        string
+		body      string
+		forbidden []string
+	}{
+		{
+			name:      "json_credentials_array_objects",
+			ct:        "application/json",
+			body:      `{"credentials":[{"type":"password","value":"probe-nested-value"}],"action":"login"}`,
+			forbidden: []string{"probe-nested-value"},
+		},
+		{
+			name:      "js_credentials_array_objects",
+			ct:        "application/javascript",
+			body:      `{"credentials":[{"type":"password","value":"probe-nested-value"}],"action":"login"}`,
+			forbidden: []string{"probe-nested-value"},
+		},
+		{
+			name:      "deep_nested_typed_secrets",
+			ct:        "application/json",
+			body:      `{"secrets":{"nested":[{"pin":987654,"active":true,"data":"probe-deep-secret"}]},"public":"keep-visible"}`,
+			forbidden: []string{"987654", "probe-deep-secret"},
+		},
+	}
+	for i, tc := range nestedBodies {
+		b := makePoCBinding(t, dir, int64(760+i), 1, "proof", "POST", "https://r6.example.test/nested",
+			"POST /nested HTTP/1.1\r\nHost: r6.example.test\r\nContent-Type: "+tc.ct+"\r\n\r\n",
+			"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n",
+			200, "application/json", []byte(tc.body), []byte(`{"status":"authenticated_marker"}`))
+		bun, err := BuildPoCBundle(&db.DBFinding{ID: int64(760 + i), Name: tc.name, Severity: "high", TrafficBindings: []db.FindingTrafficBinding{b}}, store, time.Now())
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if bun.Steps[0].NonReplayable || bun.Steps[0].BodyEncoding != "json" || len(bun.Parameters) == 0 {
+			t.Fatalf("%s: expected replayable parameterized JSON step; got params=%d step=%+v", tc.name, len(bun.Parameters), bun.Steps[0])
+		}
+		rawJSON, _ := MarshalPoCBundleJSON(bun)
+		py := RenderReproPython(bun)
+		sh := RenderReproShell(bun)
+		for _, secret := range tc.forbidden {
+			for label, doc := range map[string]string{"poc.json": string(rawJSON), "repro.py": py, "repro.sh": sh} {
+				if strings.Contains(doc, secret) {
+					t.Fatalf("%s: secret %q leaked into %s", tc.name, secret, label)
+				}
+			}
+		}
+		if tc.name == "deep_nested_typed_secrets" && !strings.Contains(bun.Steps[0].BodyText, "keep-visible") {
+			t.Fatalf("%s: non-sensitive sibling field was unexpectedly altered: %s", tc.name, bun.Steps[0].BodyText)
+		}
+	}
+
+	// 2. Harmless Unicode escapes in secret-free application/graphql remain replayable,
+	// while escaped sensitive keys or malformed \u escapes still fail closed.
+	gqlSafeUnicode := []byte(`{ user(id: "\u0031", emoji: "\uD83D\uDE00") { id } }`)
+	bGQLSafe := makePoCBinding(t, dir, 766, 1, "proof", "POST", "https://r6.example.test/graphql",
+		"POST /graphql HTTP/1.1\r\nHost: r6.example.test\r\nContent-Type: application/graphql\r\n\r\n",
+		"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n",
+		200, "application/json", gqlSafeUnicode, []byte(`{"data":{"user":{"id":"1"}}}`))
+	bunGQLSafe, err := BuildPoCBundle(&db.DBFinding{ID: 766, Name: "R6 GraphQL safe unicode", Severity: "medium", TrafficBindings: []db.FindingTrafficBinding{bGQLSafe}}, store, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bunGQLSafe.Steps[0].NonReplayable || bunGQLSafe.Steps[0].BodyEncoding != "text" || bunGQLSafe.Steps[0].BodyText != string(gqlSafeUnicode) {
+		t.Fatalf("secret-free GraphQL with \\u escapes should stay replayable; got step=%+v", bunGQLSafe.Steps[0])
+	}
+
+	for i, bad := range []struct {
+		name   string
+		body   string
+		secret string
+	}{
+		{name: "gql_escaped_password_braced", body: `{ login(pass\u{77}ord: "secret-val") { ok } }`, secret: "secret-val"},
+		{name: "gql_escaped_password_4hex", body: `{ login(pass\u0077ord: "secret-val") { ok } }`, secret: "secret-val"},
+		{name: "gql_mutation_escaped_password", body: `mutation { login(pass\u0077ord: "secret-val") { ok } }`, secret: "secret-val"},
+		{name: "gql_malformed_unicode", body: `{ user(id: "\u003") { id } }`, secret: ""},
+		{name: "gql_lone_surrogate", body: `{ user(id: "\uD800") { id } }`, secret: ""},
+	} {
+		bBad := makePoCBinding(t, dir, int64(767+i), 1, "proof", "POST", "https://r6.example.test/graphql",
+			"POST /graphql HTTP/1.1\r\nHost: r6.example.test\r\nContent-Type: application/graphql\r\n\r\n",
+			"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n",
+			200, "application/json", []byte(bad.body), []byte(`{"data":{"ok":true}}`))
+		bunBad, err := BuildPoCBundle(&db.DBFinding{ID: int64(767 + i), Name: bad.name, Severity: "high", TrafficBindings: []db.FindingTrafficBinding{bBad}}, store, time.Now())
+		if err != nil {
+			t.Fatalf("%s: %v", bad.name, err)
+		}
+		rawBad, _ := MarshalPoCBundleJSON(bunBad)
+		if !bunBad.Steps[0].NonReplayable {
+			t.Fatalf("%s: expected step to be withheld (NonReplayable=true); got step=%+v", bad.name, bunBad.Steps[0])
+		}
+		if bad.secret != "" && strings.Contains(string(rawBad), bad.secret) {
+			t.Fatalf("%s: leaked secret %q into poc.json", bad.name, bad.secret)
+		}
+	}
+}
+
+func TestR6LinearJSONSentinelReplacementMemory(t *testing.T) {
+	dir := t.TempDir()
+	store := New(nil, nil, dir)
+
+	// Single-pass O(N) typed JSON sentinel replacement on 4,000 numeric credentials.
+	var arr strings.Builder
+	arr.Grow(4000 * 20)
+	arr.WriteByte('[')
+	for i := 1; i <= 4000; i++ {
+		if i > 1 {
+			arr.WriteByte(',')
+		}
+		fmt.Fprintf(&arr, `{"password":%d}`, 100000+i)
+	}
+	arr.WriteByte(']')
+	bulkBytes := []byte(arr.String())
+	bBulk := makePoCBinding(t, dir, 765, 1, "proof", "POST", "https://r6.example.test/bulk",
+		"POST /bulk HTTP/1.1\r\nHost: r6.example.test\r\nContent-Type: application/json\r\n\r\n",
+		"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n",
+		200, "application/json", bulkBytes, []byte(`{"status":"bulk_ok_marker"}`))
+
+	// Direct micro-check on replaceJSONRawSentinels: 4,000 distinct sentinels
+	// must run in a single O(N) pass (< 4 MiB, vs >800 MiB with quadratic ReplaceAll).
+	directSet := make(map[string]struct{}, 4000)
+	var encodedWithSentinels strings.Builder
+	encodedWithSentinels.Grow(4000 * 64)
+	encodedWithSentinels.WriteByte('[')
+	for i := 1; i <= 4000; i++ {
+		if i > 1 {
+			encodedWithSentinels.WriteByte(',')
+		}
+		name := fmt.Sprintf("ARTEX_POC_PASSWORD_%d", i)
+		directSet[name] = struct{}{}
+		fmt.Fprintf(&encodedWithSentinels, `{"password":"%s%s__"}`, jsonRawSentinelPrefix, name)
+	}
+	encodedWithSentinels.WriteByte(']')
+	directIn := encodedWithSentinels.String()
+	var dirBefore, dirAfter runtime.MemStats
+	runtime.ReadMemStats(&dirBefore)
+	directOut := replaceJSONRawSentinels(directIn, jsonRawSentinelPrefix, directSet)
+	runtime.ReadMemStats(&dirAfter)
+	if strings.Contains(directOut, jsonRawSentinelPrefix) ||
+		!strings.Contains(directOut, `"password":{{ARTEX_POC_PASSWORD_1}}`) ||
+		!strings.Contains(directOut, `"password":{{ARTEX_POC_PASSWORD_4000}}`) {
+		t.Fatalf("replaceJSONRawSentinels did not rewrite all 4,000 sentinels cleanly")
+	}
+	if dirAlloc := dirAfter.TotalAlloc - dirBefore.TotalAlloc; dirAlloc > 4<<20 {
+		t.Fatalf("replaceJSONRawSentinels allocated %d bytes (>4 MiB) on 4,000 sentinels; expected O(N) single pass", dirAlloc)
+	}
+
+	// Warm up lazy one-time secret-detector regex compilation before measuring
+	// end-to-end sanitizeRequestBodyBytes allocations on 4,000 numeric credentials.
+	_ = redactText("warmup")
+
+	params := newParamRegistry()
+	var memBefore, memAfter runtime.MemStats
+	runtime.ReadMemStats(&memBefore)
+	res := sanitizeRequestBodyBytes(bulkBytes, "application/json", "application/json", 0, params)
+	runtime.ReadMemStats(&memAfter)
+
+	if res.withheldReason != "" || len(params.list()) != 4000 {
+		t.Fatalf("bulk numeric JSON: withheld=%q params=%d, want empty & 4000", res.withheldReason, len(params.list()))
+	}
+	if strings.Contains(res.text, "100001") || strings.Contains(res.text, "104000") ||
+		strings.Contains(res.text, jsonRawSentinelPrefix) {
+		t.Fatalf("bulk numeric JSON leaked raw value or unresolved sentinel")
+	}
+	if !strings.Contains(res.text, `"password":{{ARTEX_POC_PASSWORD_1}}`) ||
+		!strings.Contains(res.text, `"password":{{ARTEX_POC_PASSWORD_4000}}`) {
+		t.Fatalf("bulk numeric JSON missing expected unquoted placeholders")
+	}
+	// Quadratic strings.ReplaceAll previously allocated >800 MiB; single-pass O(N)
+	// stays well below 128 MiB even with -race sync.Pool overhead in redactText.
+	if allocDelta := memAfter.TotalAlloc - memBefore.TotalAlloc; allocDelta > 128<<20 {
+		t.Fatalf("bulk 4000-sentinel sanitizeRequestBodyBytes allocated %d bytes (>128 MiB), possible regression to quadratic replacement", allocDelta)
+	}
+
+	// Also verify full BuildPoCBundle end-to-end on the 4,000-entry payload.
+	bunBulk, err := BuildPoCBundle(&db.DBFinding{ID: 765, Name: "R6 bulk numeric sentinels", Severity: "high", TrafficBindings: []db.FindingTrafficBinding{bBulk}}, store, time.Now())
+	if err != nil {
+		t.Fatalf("BuildPoCBundle bulk numeric JSON: %v", err)
+	}
+	if bunBulk.Steps[0].NonReplayable || len(bunBulk.Parameters) != 4000 {
+		t.Fatalf("BuildPoCBundle bulk numeric JSON: NonReplayable=%v params=%d, want false & 4000", bunBulk.Steps[0].NonReplayable, len(bunBulk.Parameters))
+	}
+}

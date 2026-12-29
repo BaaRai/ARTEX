@@ -27,6 +27,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
@@ -2484,14 +2485,14 @@ func isSensitiveFieldName(name string) bool {
 	}
 	// Exact matches for sensitive keys (avoids false positives on e.g. "tokenizer" or "keyword").
 	switch lower {
-	case "password", "passwd", "pwd", "pass", "passphrase", "new_password", "old_password", "current_password", "confirm_password",
+	case "password", "passwords", "passwd", "pwd", "pass", "passphrase", "new_password", "old_password", "current_password", "confirm_password",
 		"newpassword", "oldpassword", "currentpassword", "confirmpassword",
-		"secret", "client_secret", "clientsecret", "app_secret", "appsecret", "webhook_secret", "shared_secret", "sharedsecret", "signing_secret",
+		"secret", "secrets", "client_secret", "clientsecret", "app_secret", "appsecret", "webhook_secret", "shared_secret", "sharedsecret", "signing_secret",
 		"api_key", "apikey", "x-api-key", "access_key", "accesskey", "secret_key", "secretkey", "private_key", "privatekey", "subscription_key",
-		"token", "access_token", "accesstoken", "refresh_token", "refreshtoken", "id_token", "idtoken", "auth_token", "authtoken",
+		"token", "tokens", "access_token", "accesstoken", "refresh_token", "refreshtoken", "id_token", "idtoken", "auth_token", "authtoken",
 		"session_token", "sessiontoken", "bearer_token", "reset_token", "verify_token",
 		"csrf", "xsrf", "csrf_token", "csrftoken", "xsrf_token", "xsrftoken", "_csrf", "authenticity_token",
-		"cookie", "session", "session_id", "sessionid", "sid", "phpsessid", "jsessionid",
+		"cookie", "cookies", "session", "session_id", "sessionid", "sid", "phpsessid", "jsessionid",
 		"authorization", "auth", "jwt", "credential", "credentials",
 		"x-amz-signature", "x-amz-security-token", "x-amz-credential", "sig", "signature":
 		return true
@@ -2547,16 +2548,22 @@ func sanitizeRequestBodyBytes(raw []byte, rawContentType, contentType string, st
 	// Content-Type so mislabelled JSON payloads (e.g. application/javascript with
 	// \uXXXX-escaped keys) still go through JSON sanitization. If structural
 	// inspection fails, fail closed for declared JSON, empty/generic media types,
-	// or bodies carrying sensitive tokens / \u escapes; only explicitly non-JSON
-	// types without \u escapes (such as application/graphql queries) fall through
-	// to text sanitization.
+	// or bodies carrying sensitive tokens; for explicitly non-JSON types carrying
+	// \u escapes (such as GraphQL queries), decode \u escapes on a scratch copy
+	// and allow fallthrough only when every escape is valid and secret-free.
 	isDeclaredJSON := strings.Contains(contentType, "json")
 	isGenericCT := contentType == "" || contentType == "text/plain" || contentType == "application/octet-stream"
 	if isDeclaredJSON || looksLikeJSONBody(trimmed) {
 		hasDupOrTrailing, hasSensitiveToken, validJSON := inspectJSONStructure(body)
 		if !validJSON {
-			if isDeclaredJSON || isGenericCT || hasSensitiveToken || strings.Contains(body, `\u`) {
+			if isDeclaredJSON || isGenericCT || hasSensitiveToken {
 				return sanitizedBodyResult{withheldReason: "json_parse_failed"}
+			}
+			if strings.Contains(body, `\u`) {
+				decoded, ok := decodeUnicodeEscapes(body, true)
+				if !ok || decodedTextHasSensitiveKeyOrSecret(decoded) {
+					return sanitizedBodyResult{withheldReason: "json_parse_failed"}
+				}
 			}
 		} else {
 			var parsed any
@@ -2576,8 +2583,8 @@ func sanitizeRequestBodyBytes(raw []byte, rawContentType, contentType string, st
 			}
 			sentinelPrefix := uniqueJSONSentinelPrefix(body, parsed)
 			changed := false
-			var rawPlaceholders []string
-			sanitized := sanitizeJSONValue(parsed, "", stepIdx, params, sentinelPrefix, &changed, &rawPlaceholders)
+			rawPlaceholders := map[string]struct{}{}
+			sanitized := sanitizeJSONValue(parsed, "", "", stepIdx, params, sentinelPrefix, &changed, rawPlaceholders)
 			if changed {
 				var buf bytes.Buffer
 				enc := json.NewEncoder(&buf)
@@ -2585,10 +2592,7 @@ func sanitizeRequestBodyBytes(raw []byte, rawContentType, contentType string, st
 				if err := enc.Encode(sanitized); err != nil {
 					return sanitizedBodyResult{withheldReason: "unparameterizable_secret"}
 				}
-				encoded := strings.TrimRight(buf.String(), "\n")
-				for _, name := range rawPlaceholders {
-					encoded = strings.ReplaceAll(encoded, `"`+sentinelPrefix+name+`__"`, "{{"+name+"}}")
-				}
+				encoded := replaceJSONRawSentinels(strings.TrimRight(buf.String(), "\n"), sentinelPrefix, rawPlaceholders)
 				if hasResidualSecret(encoded) {
 					return sanitizedBodyResult{withheldReason: "unparameterizable_secret"}
 				}
@@ -2638,6 +2642,13 @@ func sanitizeRequestBodyBytes(raw []byte, rawContentType, contentType string, st
 	}
 
 	// Generic text body fallback (GraphQL, plain text, etc.).
+	if strings.Contains(body, `\u`) {
+		strictUnicode := contentType == "application/graphql" || strings.Contains(contentType, "javascript")
+		decoded, ok := decodeUnicodeEscapes(body, strictUnicode)
+		if !ok || decodedTextHasSensitiveKeyOrSecret(decoded) {
+			return sanitizedBodyResult{withheldReason: "unparameterizable_secret"}
+		}
+	}
 	replaced, changed := replaceSecretTokensInText(body, stepIdx, params)
 	if hasResidualSecret(replaced) {
 		return sanitizedBodyResult{withheldReason: "unparameterizable_secret"}
@@ -3055,8 +3066,8 @@ func replaceXMLAttrInSegment(seg, localName, attrVal, placeholder string) (strin
 func inspectJSONStructure(body string) (hasDupOrTrailing, hasSensitive, valid bool) {
 	dec := json.NewDecoder(strings.NewReader(body))
 	dec.UseNumber()
-	var walk func(depth int, parentKey string) error
-	walk = func(depth int, parentKey string) error {
+	var walk func(depth int, parentKey string, inSensitive bool) error
+	walk = func(depth int, parentKey string, inSensitive bool) error {
 		if depth > 256 {
 			return errors.New("too deep")
 		}
@@ -3072,6 +3083,7 @@ func inspectJSONStructure(body string) (hasDupOrTrailing, hasSensitive, valid bo
 			}
 			for dec.More() {
 				childKey := parentKey
+				childSensitive := inSensitive
 				if tv == '{' {
 					kt, err := dec.Token()
 					key, isStr := kt.(string)
@@ -3080,6 +3092,7 @@ func inspectJSONStructure(body string) (hasDupOrTrailing, hasSensitive, valid bo
 					}
 					if isSensitiveFieldName(key) {
 						hasSensitive = true
+						childSensitive = true
 					}
 					if seen[key] {
 						hasDupOrTrailing = true
@@ -3087,7 +3100,7 @@ func inspectJSONStructure(body string) (hasDupOrTrailing, hasSensitive, valid bo
 					seen[key] = true
 					childKey = key
 				}
-				if err := walk(depth+1, childKey); err != nil {
+				if err := walk(depth+1, childKey, childSensitive); err != nil {
 					return err
 				}
 			}
@@ -3095,17 +3108,17 @@ func inspectJSONStructure(body string) (hasDupOrTrailing, hasSensitive, valid bo
 				return err
 			}
 		case string:
-			if tv != "" && (isSensitiveFieldName(parentKey) || looksLikeSecretValue(tv)) {
+			if tv != "" && (inSensitive || isSensitiveFieldName(parentKey) || looksLikeSecretValue(tv)) {
 				hasSensitive = true
 			}
 		case json.Number, bool:
-			if isSensitiveFieldName(parentKey) {
+			if inSensitive || isSensitiveFieldName(parentKey) {
 				hasSensitive = true
 			}
 		}
 		return nil
 	}
-	if err := walk(1, ""); err != nil {
+	if err := walk(1, "", false); err != nil {
 		return false, hasSensitive, false
 	}
 	// Inspect any trailing JSON values (e.g. NDJSON) so secrets in trailing
@@ -3113,7 +3126,7 @@ func inspectJSONStructure(body string) (hasDupOrTrailing, hasSensitive, valid bo
 	// fails to parse so unread trailing bytes cannot bypass sanitization.
 	for dec.More() {
 		hasDupOrTrailing = true
-		if err := walk(1, ""); err != nil {
+		if err := walk(1, "", false); err != nil {
 			return true, hasSensitive, false
 		}
 	}
@@ -3127,34 +3140,35 @@ func jsonContainsSensitiveData(raw string, v any) bool {
 	if hasResidualSecret(raw) {
 		return true
 	}
-	var walk func(cur any, key string) bool
-	walk = func(cur any, key string) bool {
+	var walk func(cur any, key string, inSensitive bool) bool
+	walk = func(cur any, key string, inSensitive bool) bool {
 		switch tv := cur.(type) {
 		case map[string]any:
 			for k, val := range tv {
+				childSensitive := inSensitive || isSensitiveFieldName(k)
 				if isSensitiveFieldName(k) && val != nil {
 					if s, ok := val.(string); !ok || s != "" {
 						return true
 					}
 				}
-				if walk(val, k) {
+				if walk(val, k, childSensitive) {
 					return true
 				}
 			}
 		case []any:
 			for _, elem := range tv {
-				if walk(elem, key) {
+				if walk(elem, key, inSensitive) {
 					return true
 				}
 			}
 		case string:
-			return tv != "" && (isSensitiveFieldName(key) || looksLikeSecretValue(tv))
+			return tv != "" && (inSensitive || isSensitiveFieldName(key) || looksLikeSecretValue(tv))
 		case json.Number, bool:
-			return isSensitiveFieldName(key)
+			return inSensitive || isSensitiveFieldName(key)
 		}
 		return false
 	}
-	return walk(v, "")
+	return walk(v, "", false)
 }
 
 func looksLikeFormBody(s string) bool {
@@ -3218,7 +3232,61 @@ func uniqueJSONSentinelPrefix(body string, decoded any) string {
 	}
 }
 
-func sanitizeJSONValue(v any, key string, stepIdx int, params *paramRegistry, sentinelPrefix string, changed *bool, rawPlaceholders *[]string) any {
+// replaceJSONRawSentinels rewrites all quoted typed-JSON parameter sentinels
+// ("<sentinelPrefix><NAME>__") to unquoted {{<NAME>}} placeholders in a single
+// linear O(N) pass.
+func replaceJSONRawSentinels(encoded, sentinelPrefix string, rawPlaceholders map[string]struct{}) string {
+	if len(rawPlaceholders) == 0 || sentinelPrefix == "" {
+		return encoded
+	}
+	needle := `"` + sentinelPrefix
+	if !strings.Contains(encoded, needle) {
+		return encoded
+	}
+	var out strings.Builder
+	out.Grow(len(encoded))
+	pos := 0
+	for {
+		idx := strings.Index(encoded[pos:], needle)
+		if idx < 0 {
+			out.WriteString(encoded[pos:])
+			break
+		}
+		matchStart := pos + idx
+		nameStart := matchStart + len(needle)
+		endRel := strings.Index(encoded[nameStart:], `__"`)
+		if endRel >= 0 {
+			name := encoded[nameStart : nameStart+endRel]
+			if _, ok := rawPlaceholders[name]; ok {
+				out.WriteString(encoded[pos:matchStart])
+				out.WriteString("{{")
+				out.WriteString(name)
+				out.WriteString("}}")
+				pos = nameStart + endRel + len(`__"`)
+				continue
+			}
+		}
+		out.WriteString(encoded[pos : matchStart+len(needle)])
+		pos = matchStart + len(needle)
+	}
+	return out.String()
+}
+
+func resolveJSONParamField(key, sensitiveAncestor string) (prefixField, fieldName string) {
+	prefixField = key
+	if !isSensitiveFieldName(prefixField) && sensitiveAncestor != "" {
+		prefixField = sensitiveAncestor
+	}
+	fieldName = key
+	if fieldName == "" {
+		fieldName = sensitiveAncestor
+	} else if sensitiveAncestor != "" && !strings.EqualFold(fieldName, sensitiveAncestor) && !isSensitiveFieldName(fieldName) {
+		fieldName = sensitiveAncestor + "." + fieldName
+	}
+	return prefixField, fieldName
+}
+
+func sanitizeJSONValue(v any, key, sensitiveAncestor string, stepIdx int, params *paramRegistry, sentinelPrefix string, changed *bool, rawPlaceholders map[string]struct{}) any {
 	switch tv := v.(type) {
 	case map[string]any:
 		keys := make([]string, 0, len(tv))
@@ -3228,48 +3296,52 @@ func sanitizeJSONValue(v any, key string, stepIdx int, params *paramRegistry, se
 		sort.Strings(keys)
 		out := make(map[string]any, len(tv))
 		for _, k := range keys {
-			out[k] = sanitizeJSONValue(tv[k], k, stepIdx, params, sentinelPrefix, changed, rawPlaceholders)
+			childSensitive := sensitiveAncestor
+			if isSensitiveFieldName(k) {
+				childSensitive = k
+			}
+			out[k] = sanitizeJSONValue(tv[k], k, childSensitive, stepIdx, params, sentinelPrefix, changed, rawPlaceholders)
 		}
 		return out
 	case []any:
 		out := make([]any, len(tv))
 		for i, elem := range tv {
-			out[i] = sanitizeJSONValue(elem, key, stepIdx, params, sentinelPrefix, changed, rawPlaceholders)
+			out[i] = sanitizeJSONValue(elem, key, sensitiveAncestor, stepIdx, params, sentinelPrefix, changed, rawPlaceholders)
 		}
 		return out
 	case string:
-		if tv != "" && (isSensitiveFieldName(key) || looksLikeSecretValue(tv)) {
-			prefix := queryParamPrefix(key)
+		inSensitive := sensitiveAncestor != "" || isSensitiveFieldName(key)
+		if tv != "" && (inSensitive || looksLikeSecretValue(tv)) {
+			prefixField, fieldName := resolveJSONParamField(key, sensitiveAncestor)
+			prefix := queryParamPrefix(prefixField)
 			desc := "Secret value in JSON request body"
-			if key != "" {
-				desc = fmt.Sprintf("Secret value for JSON field %q", key)
+			if fieldName != "" {
+				desc = fmt.Sprintf("Secret value for JSON field %q", fieldName)
 			}
-			envName := params.register(prefix, "body_field", "", key, "", "json_string", desc, tv, stepIdx)
+			envName := params.register(prefix, "body_field", "", fieldName, "", "json_string", desc, tv, stepIdx)
 			*changed = true
 			return "{{" + envName + "}}"
 		}
 		return tv
 	case json.Number:
-		if isSensitiveFieldName(key) {
-			prefix := queryParamPrefix(key)
-			desc := fmt.Sprintf("Numeric secret value for JSON field %q", key)
-			envName := params.register(prefix, "body_field", "", key, "", "json_number", desc, tv.String(), stepIdx)
+		if sensitiveAncestor != "" || isSensitiveFieldName(key) {
+			prefixField, fieldName := resolveJSONParamField(key, sensitiveAncestor)
+			prefix := queryParamPrefix(prefixField)
+			desc := fmt.Sprintf("Numeric secret value for JSON field %q", fieldName)
+			envName := params.register(prefix, "body_field", "", fieldName, "", "json_number", desc, tv.String(), stepIdx)
 			*changed = true
-			if !slices.Contains(*rawPlaceholders, envName) {
-				*rawPlaceholders = append(*rawPlaceholders, envName)
-			}
+			rawPlaceholders[envName] = struct{}{}
 			return sentinelPrefix + envName + "__"
 		}
 		return tv
 	case bool:
-		if isSensitiveFieldName(key) {
-			prefix := queryParamPrefix(key)
-			desc := fmt.Sprintf("Boolean secret value for JSON field %q", key)
-			envName := params.register(prefix, "body_field", "", key, "", "json_bool", desc, strconv.FormatBool(tv), stepIdx)
+		if sensitiveAncestor != "" || isSensitiveFieldName(key) {
+			prefixField, fieldName := resolveJSONParamField(key, sensitiveAncestor)
+			prefix := queryParamPrefix(prefixField)
+			desc := fmt.Sprintf("Boolean secret value for JSON field %q", fieldName)
+			envName := params.register(prefix, "body_field", "", fieldName, "", "json_bool", desc, strconv.FormatBool(tv), stepIdx)
 			*changed = true
-			if !slices.Contains(*rawPlaceholders, envName) {
-				*rawPlaceholders = append(*rawPlaceholders, envName)
-			}
+			rawPlaceholders[envName] = struct{}{}
 			return sentinelPrefix + envName + "__"
 		}
 		return tv
@@ -3278,12 +3350,120 @@ func sanitizeJSONValue(v any, key string, stepIdx int, params *paramRegistry, se
 	}
 }
 
+func parseHexUint(s string) (uint32, bool) {
+	if len(s) == 0 || len(s) > 6 {
+		return 0, false
+	}
+	var v uint32
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		var d uint32
+		switch {
+		case c >= '0' && c <= '9':
+			d = uint32(c - '0')
+		case c >= 'a' && c <= 'f':
+			d = uint32(c-'a') + 10
+		case c >= 'A' && c <= 'F':
+			d = uint32(c-'A') + 10
+		default:
+			return 0, false
+		}
+		v = (v << 4) | d
+	}
+	return v, true
+}
+
+// decodeUnicodeEscapes decodes \uXXXX (including UTF-16 surrogate pairs) and
+// braced \u{H...} escapes on a temporary copy for secret inspection. When
+// strict is true, any malformed \u escape, lone surrogate, or \u0000 returns
+// ("", false) so callers fail closed.
+func decodeUnicodeEscapes(s string, strict bool) (string, bool) {
+	var out strings.Builder
+	out.Grow(len(s))
+	for i := 0; i < len(s); {
+		if s[i] == '\\' && i+1 < len(s) {
+			if s[i+1] == '\\' {
+				out.WriteString(`\\`)
+				i += 2
+				continue
+			}
+			if s[i+1] == 'u' {
+				if i+2 < len(s) && s[i+2] == '{' {
+					closeRel := strings.IndexByte(s[i+3:], '}')
+					if closeRel > 0 && closeRel <= 6 {
+						if v, ok := parseHexUint(s[i+3 : i+3+closeRel]); ok && v != 0 && v <= utf8.MaxRune && !(v >= 0xD800 && v <= 0xDFFF) {
+							out.WriteRune(rune(v))
+							i += 3 + closeRel + 1
+							continue
+						}
+					}
+					if strict {
+						return "", false
+					}
+					out.WriteString(`\u`)
+					i += 2
+					continue
+				}
+				if i+6 <= len(s) {
+					if v1, ok := parseHexUint(s[i+2 : i+6]); ok && v1 != 0 {
+						r1 := rune(v1)
+						if utf16.IsSurrogate(r1) {
+							if r1 >= 0xD800 && r1 <= 0xDBFF && i+12 <= len(s) && s[i+6] == '\\' && s[i+7] == 'u' {
+								if v2, ok2 := parseHexUint(s[i+8 : i+12]); ok2 {
+									r2 := rune(v2)
+									if r2 >= 0xDC00 && r2 <= 0xDFFF {
+										out.WriteRune(utf16.DecodeRune(r1, r2))
+										i += 12
+										continue
+									}
+								}
+							}
+							if strict {
+								return "", false
+							}
+							out.WriteString(`\u`)
+							i += 2
+							continue
+						}
+						out.WriteRune(r1)
+						i += 6
+						continue
+					}
+				}
+				if strict {
+					return "", false
+				}
+				out.WriteString(`\u`)
+				i += 2
+				continue
+			}
+		}
+		out.WriteByte(s[i])
+		i++
+	}
+	return out.String(), true
+}
+
+func decodedTextHasSensitiveKeyOrSecret(decoded string) bool {
+	if hasResidualSecret(decoded) || looksLikeSecretValue(decoded) || reInlineAuthScheme.MatchString(decoded) {
+		return true
+	}
+	for _, m := range reKeyAssign.FindAllStringSubmatch(decoded, -1) {
+		if len(m) >= 2 && isSensitiveFieldName(m[1]) {
+			return true
+		}
+	}
+	return false
+}
+
 var (
-	reHighConfSecret = regexp.MustCompile(`(?i)(?:eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|xox[baprs]-[A-Za-z0-9-]{16,}|AIza[0-9A-Za-z_-]{30,}|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----)`)
-	reAuthBearerVal  = regexp.MustCompile(`(?i)^\s*(?:Bearer|Basic|Digest|Token|AWS4-HMAC-SHA256)\s+\S{6,}`)
-	reInlineAssign   = regexp.MustCompile(`(?i)\b(password|passwd|pwd|api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|secret[_-]?key|csrf[_-]?token|xsrf[_-]?token|session[_-]?id)\b(\s*[:=]\s*)(?:"([^"\r\n]{1,512})"|'([^'\r\n]{1,512})'|([^\s&;,<>'"\r\n]{4,512}))`)
-	rePlaceholderTok = regexp.MustCompile(`\{\{(ARTEX_POC_[A-Z0-9_]+)\}\}`)
-	reValidParamEnv  = regexp.MustCompile(`^ARTEX_POC_[A-Z0-9_]+$`)
+	reHighConfSecret   = regexp.MustCompile(`(?i)(?:eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|xox[baprs]-[A-Za-z0-9-]{16,}|AIza[0-9A-Za-z_-]{30,}|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----)`)
+	reAuthBearerVal    = regexp.MustCompile(`(?i)^\s*(?:Bearer|Basic|Digest|Token|AWS4-HMAC-SHA256)\s+\S{6,}`)
+	reInlineAuthScheme = regexp.MustCompile(`(?i)\b(?:Bearer|Basic|AWS4-HMAC-SHA256)\s+[A-Za-z0-9._~+/=-]{6,}`)
+	reKeyAssign        = regexp.MustCompile(`([A-Za-z0-9_-]+)\s*["']?\s*[:=]`)
+	reInlineAssign     = regexp.MustCompile(`(?i)\b(password|passwd|pwd|api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|secret[_-]?key|csrf[_-]?token|xsrf[_-]?token|session[_-]?id)\b(\s*[:=]\s*)(?:"([^"\r\n]{1,512})"|'([^'\r\n]{1,512})'|([^\s&;,<>'"\r\n]{4,512}))`)
+	rePlaceholderTok   = regexp.MustCompile(`\{\{(ARTEX_POC_[A-Z0-9_]+)\}\}`)
+	reValidParamEnv    = regexp.MustCompile(`^ARTEX_POC_[A-Z0-9_]+$`)
 )
 
 func looksLikeHighConfidenceSecretToken(s string) bool {
