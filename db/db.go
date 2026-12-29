@@ -1130,7 +1130,7 @@ func (d *DB) seedDefaultInterceptRules() error {
 			name:     "[built-in] Disk formatting mkfs",
 			target:   "tool_input",
 			typ:      "regex",
-			pattern:  `\bmkfs\b`,
+			pattern:  mkfsPattern,
 			action:   "deny",
 			message:  "Formatting disks is forbidden (mkfs)",
 			priority: 100,
@@ -1139,7 +1139,7 @@ func (d *DB) seedDefaultInterceptRules() error {
 			name:     "[built-in] Overwrite disk device dd",
 			target:   "tool_input",
 			typ:      "regex",
-			pattern:  `\bdd\b[^|\n]{0,100}\bof=\s*/dev/[a-zA-Z]`,
+			pattern:  ddDiskDevicePattern,
 			action:   "deny",
 			message:  "Using dd to overwrite disk devices is forbidden",
 			priority: 100,
@@ -1148,7 +1148,7 @@ func (d *DB) seedDefaultInterceptRules() error {
 			name:     "[built-in] Fork bomb",
 			target:   "tool_input",
 			typ:      "regex",
-			pattern:  `:\(\)\s*\{[^}]*:\|:`,
+			pattern:  forkBombPattern,
 			action:   "deny",
 			message:  "Executing a fork bomb is forbidden",
 			priority: 100,
@@ -1175,7 +1175,7 @@ func (d *DB) seedDefaultInterceptRules() error {
 			name:     "[built-in] Disk wipe shred / wipe",
 			target:   "tool_input",
 			typ:      "regex",
-			pattern:  `\b(?:shred|wipe)\b[^|\n]{0,80}/dev/[a-zA-Z]`,
+			pattern:  shredDiskDevicePattern,
 			action:   "deny",
 			message:  "Running shred/wipe erasure against disk devices is forbidden",
 			priority: 100,
@@ -1412,6 +1412,53 @@ var destructiveSystemCommandsPattern = `(?i)\b(?:rm(?:[ \t]+` + rmNonTermToken +
 // shutdown|reboot) superseded by v10; seedDefaultInterceptRulesV10 rewrites
 // unmodified rows.
 const v9DestructiveSystemCommandsPattern = `(?i)\b(?:rm(?:[ \t]+` + rmNonTermToken + `)*[ \t]+` + rmRFBody + `(?:[ \t]+` + rmAnyToken + `)*[ \t]+(?:\\?["'])?/|rm(?:[ \t]+` + rmNonTermToken + `)*[ \t]+(?:\\?["'])?/` + rmTokChar + `*(?:[ \t]+` + rmNonTermToken + `)*[ \t]+` + rmRFBody + rmFlagEnd + `|mkfs|dd\s+if=|shutdown|reboot)|:\(\)\s*\{|>[|&]?\s*(?:\\?"|')?/dev/(?:(?:sd[a-z]{1,3}|x?vd[a-z]{1,2}|hd[a-z])\d*\b|nvme\d|mmcblk\d)`
+
+const (
+	mkfsPattern            = `\bmkfs\b`
+	ddDiskDevicePattern    = `\bdd\b[^|\n]{0,100}\bof=\s*/dev/[a-zA-Z]`
+	forkBombPattern        = `:\(\)\s*\{[^}]*:\|:`
+	shredDiskDevicePattern = `\b(?:shred|wipe)\b[^|\n]{0,80}/dev/[a-zA-Z]`
+)
+
+// builtinDestructiveCommandPatterns are the seeded deny rules that judge a
+// destructive command (rm -rf and its equivalents, mkfs, dd onto a device,
+// shutdown, and the rest of the priority-100 system set, plus the v2
+// destructive-system-commands rule), keyed by rule name. They describe what a
+// command does when it runs, so the intercept layer scopes them to calls that
+// run something: the same text inside Write/Edit/MultiEdit file content is
+// data, not a command, and must not be refused. Identity needs both the
+// seeded name and the exact seeded pattern, so an operator-edited row or a
+// custom rule keeps its ordinary raw-text semantics.
+var builtinDestructiveCommandPatterns = map[string]string{
+	"[built-in] Recursive force delete rm -rf":                        recursiveForceDeletePattern,
+	"[built-in] Recursive delete equivalents (find -delete / rmtree)": recursiveDeleteEquivalentsPattern,
+	"[built-in] Delete critical system directories":                   deleteCriticalDirsPattern,
+	"[built-in] Disk formatting mkfs":                                 mkfsPattern,
+	"[built-in] Overwrite disk device dd":                             ddDiskDevicePattern,
+	"[built-in] Fork bomb":                                            forkBombPattern,
+	"[built-in] Shutdown / reboot":                                    shutdownRebootPattern,
+	"[built-in] Kill all processes":                                   killAllProcessesPattern,
+	"[built-in] Disk wipe shred / wipe":                               shredDiskDevicePattern,
+	"[built-in] Flush firewall rules":                                 flushFirewallPattern,
+	"[built-in] Destructive system commands":                          destructiveSystemCommandsPattern,
+}
+
+// BuiltinDestructiveCommandRule reports whether name and pattern are exactly
+// one of the seeded destructive-command deny rules above.
+func BuiltinDestructiveCommandRule(name, pattern string) bool {
+	seeded, ok := builtinDestructiveCommandPatterns[name]
+	return ok && seeded == pattern
+}
+
+// BuiltinDestructiveCommandPatterns returns a copy of the seeded
+// destructive-command rule patterns, keyed by rule name.
+func BuiltinDestructiveCommandPatterns() map[string]string {
+	out := make(map[string]string, len(builtinDestructiveCommandPatterns))
+	for name, pattern := range builtinDestructiveCommandPatterns {
+		out[name] = pattern
+	}
+	return out
+}
 
 // v6DestructiveSystemCommandsPattern is the v6 text (requiring flags directly
 // after rm) superseded by v9; seedDefaultInterceptRulesV9 rewrites unmodified rows.
