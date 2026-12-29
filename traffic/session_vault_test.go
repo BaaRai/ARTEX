@@ -1448,3 +1448,46 @@ func TestSessionVaultConcurrencyAndRAMOnly(t *testing.T) {
 		t.Fatalf("SQLite exchange count = %d (err=%v), want 0", n, err)
 	}
 }
+
+func TestSessionVaultRedactURLCredentialEmbeddingPlaceholder(t *testing.T) {
+	v := NewSessionVault()
+	secret := "alpha[hidden]beta987"
+	mixedSecret := "gamma=delta&[hidden]999"
+	_, err := v.Upsert(SessionUpsert{
+		Label: "alice",
+		Jar:   "normal",
+		Sites: []string{"app.example.com"},
+		Cookies: []SessionCookie{
+			{Name: "sid", Value: secret, Domain: "app.example.com", Path: "/", HTTPOnly: true},
+			{Name: "mix", Value: mixedSecret, Domain: "app.example.com", Path: "/", HTTPOnly: true},
+			{Name: "seen", Value: "1", Domain: "app.example.com", Path: "/", HTTPOnly: true},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Upsert: %v", err)
+	}
+
+	// Encoded placeholder inside credential value reflected in Location header & URL.
+	rawLoc := "/next?x=alpha%5Bhidden%5Dbeta987&ok=2"
+	gotURL := v.RedactURL("https://app.example.com" + rawLoc)
+	if strings.Contains(gotURL, "alpha") || strings.Contains(gotURL, "beta987") {
+		t.Fatalf("RedactURL leaked placeholder-embedding credential: %q", gotURL)
+	}
+	rawHead := "HTTP/1.1 302 Found\r\nLocation: " + rawLoc + "\r\n\r\n"
+	gotHead := string(v.RedactHead([]byte(rawHead)))
+	if strings.Contains(gotHead, "alpha") || strings.Contains(gotHead, "beta987") {
+		t.Fatalf("RedactHead Location leaked placeholder-embedding credential: %q", gotHead)
+	}
+
+	// Mixed-encoded delimiters + embedded placeholder in credential value.
+	mixedURL := v.RedactURL("https://app.example.com/next?gamma=delta%26%5Bhidden%5D999")
+	if strings.Contains(mixedURL, "gamma") || strings.Contains(mixedURL, "delta") || strings.Contains(mixedURL, "999") {
+		t.Fatalf("RedactURL leaked mixed-encoded placeholder credential: %q", mixedURL)
+	}
+
+	// Both credentials together in one query string.
+	bothURL := v.RedactURL("https://app.example.com/next?x=alpha%5Bhidden%5Dbeta987&y=gamma=delta%26%5Bhidden%5D999")
+	if strings.Contains(bothURL, "alpha") || strings.Contains(bothURL, "beta987") || strings.Contains(bothURL, "gamma") || strings.Contains(bothURL, "999") {
+		t.Fatalf("RedactURL leaked one of two placeholder credentials: %q", bothURL)
+	}
+}
