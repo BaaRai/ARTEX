@@ -6,6 +6,7 @@ COPY landlock/ ./landlock/
 COPY sandbox/ ./sandbox/
 COPY internal/managementnet/ ./internal/managementnet/
 COPY internal/proxyguard/ ./internal/proxyguard/
+COPY internal/ratecap/ ./internal/ratecap/
 COPY cmd/artex-egress-proxy/ ./cmd/artex-egress-proxy/
 ARG TARGETOS=linux
 ARG TARGETARCH

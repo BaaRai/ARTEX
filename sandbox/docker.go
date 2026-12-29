@@ -2180,12 +2180,23 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 	if capture != nil {
 		tc.capture = capture.on && b.cfg.CaptureUpstream != ""
 		tc.captureToken = capture.token
+		// A run keeps its cap: a later request may hold or tighten it, never
+		// loosen or drop it. Refusing the loosening request keeps a compromised
+		// or buggy caller from lifting the cap mid-run.
+		if !tc.rateCap.Off() && capture.rate.LooserThan(tc.rateCap) {
+			return nil, fmt.Errorf("%w: the rate cap for task %s may not be loosened or dropped while the run is live", ErrBadRequest, taskID)
+		}
 		tc.rateCap = capture.rate
 	}
 	// Capture off keeps the fingerprint of before, so the proxy of a task
 	// that never turns capture on is not recreated. A new capture token (the
 	// panel restarted) recreates a chained proxy, which holds the old one.
 	sh := scopeFingerprint(scopeDomains, scopeCIDRs, denyRules)
+	// The cap is part of the fingerprint, so a run that gains or tightens its cap
+	// gets a new proxy that reads the new cap from its environment.
+	if !tc.rateCap.Off() {
+		sh += "|rate=" + tc.rateCap.Fingerprint()
+	}
 	extraHostsHash := extraHostsFingerprint(b.cfg.TaskExtraHosts)
 	if tc.capture {
 		sh += "|capture=" + b.cfg.CaptureUpstream + "|" + b.cfg.CaptureNet + "|" + tc.captureToken

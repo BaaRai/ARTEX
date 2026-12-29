@@ -6,6 +6,7 @@ COPY go.mod go.sum ./
 COPY sandbox/ ./sandbox/
 COPY internal/managementnet/ ./internal/managementnet/
 COPY internal/proxyguard/ ./internal/proxyguard/
+COPY internal/ratecap/ ./internal/ratecap/
 COPY cmd/artex-mcp-bridge/ ./cmd/artex-mcp-bridge/
 COPY landlock/ ./landlock/
 COPY cmd/artex-exec-wrap/ ./cmd/artex-exec-wrap/

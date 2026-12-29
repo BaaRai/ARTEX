@@ -55,9 +55,10 @@ type EgressProxy struct {
 	// the target, and never logged.
 	CaptureDirectToken string
 	// Rate, when set, is the enforced per-run rate cap. The front proxy of a run
-	// holds one; the direct leg leaves it nil, because the recording proxy behind
-	// it already caps each request and a second cap here would charge the same
-	// request twice. Off (nil, or an off cap) leaves every path unchanged.
+	// holds one; the direct leg leaves it nil. The direct leg is the recording
+	// proxy's return path, not a fresh egress path, so it does not add a cap.
+	// Per-request capping inside a tunnel belongs to the recording proxy.
+	// Off (nil, or an off cap) leaves every path unchanged.
 	Rate *ratecap.RunLimiter
 
 	// panelDialMode restricts this EgressProxy instance to authenticated raw
@@ -202,19 +203,26 @@ func (c *bufferedConn) CloseWrite() error {
 
 func (p *EgressProxy) proto(name string) string { return p.LogPrefix + name }
 
-// rateAcquire waits for the run's rate cap to admit a request to host:port, or
+// rateAcquire waits for the run's rate cap to admit a request to a target, or
 // decides to refuse it. It returns nil to forward the request, ratecap.ErrRateLimited
 // (with retryAfter set, for a Retry-After header) to refuse it, or ctx.Err()
 // when the client went away during the bounded wait. A nil cap, an off cap, or
-// the direct leg of a chained proxy admits at once: the direct leg's requests
-// come from the recording proxy, which already caps each one. The bucket key is
-// the host and port together, so a run's bucket for a host is its own within
-// this proxy; the recording proxy keeps its own buckets for the same run.
-func (p *EgressProxy) rateAcquire(ctx context.Context, host string, port int) (retryAfter time.Duration, err error) {
+// the direct leg of a chained proxy admits at once: the direct leg is the
+// recording proxy's return path, not a fresh egress path.
+//
+// The per-host bucket is keyed by the pinned address when the caller already
+// has it (the CONNECT path, after Check), so two names of one address share one
+// bucket; otherwise by the host name. The port is never part of the key: a
+// target behind many ports is one host for the cap, so a scan of ports cannot
+// multiply the rate.
+func (p *EgressProxy) rateAcquire(ctx context.Context, host string, addr netip.Addr) (retryAfter time.Duration, err error) {
 	if p.Rate == nil || p.FromRecorder {
 		return 0, nil
 	}
-	key := net.JoinHostPort(strings.ToLower(strings.TrimSuffix(host, ".")), strconv.Itoa(port))
+	key := strings.ToLower(strings.TrimSuffix(host, "."))
+	if addr.IsValid() {
+		key = addr.Unmap().String()
+	}
 	return p.Rate.Acquire(ctx, key)
 }
 
@@ -370,10 +378,10 @@ func (p *EgressProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The run's rate cap gates opening the tunnel. One tunnel can carry many
-	// requests, so this is a coarse per-connection brake; the recording proxy
-	// caps each request inside the tunnel. Gated here, before a tunnel slot is
-	// taken, so a waiting connection holds no slot.
-	if retry, err := p.rateAcquire(r.Context(), host, port); err != nil {
+	// requests, so this is a coarse per-connection brake; per-request capping
+	// inside a tunnel belongs to the recording proxy. Gated here, before a tunnel
+	// slot is taken, so a waiting connection holds no slot.
+	if retry, err := p.rateAcquire(r.Context(), host, addr); err != nil {
 		if errors.Is(err, ratecap.ErrRateLimited) {
 			pol.logDecision(host, port, addr.String(), p.proto("https-connect"), EgressDecisionRateLimited, 0)
 			w.Header().Set("Retry-After", ratecap.RetryAfterSeconds(retry))
@@ -478,9 +486,9 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request, ov
 	// The run's rate cap gates the request. The egress proxy sees the verb for
 	// plain HTTP, so this path carries the cap for plain-HTTP requests; HTTPS and
 	// SOCKS5 are gated at the connection instead. The direct leg does not gate
-	// (rateAcquire returns at once there): its requests already passed the
-	// recording proxy's per-request cap.
-	if retry, err := p.rateAcquire(r.Context(), host, port); err != nil {
+	// (rateAcquire returns at once there): it is the recording proxy's return
+	// path, where per-request capping belongs.
+	if retry, err := p.rateAcquire(r.Context(), host, netip.Addr{}); err != nil {
 		if errors.Is(err, ratecap.ErrRateLimited) {
 			p.Policy.logDecision(host, port, "", p.proto("http"), EgressDecisionRateLimited, 0)
 			w.Header().Set("Retry-After", ratecap.RetryAfterSeconds(retry))
@@ -693,7 +701,7 @@ func (p *EgressProxy) handleSOCKS5Conn(ctx context.Context, c net.Conn) {
 	// verb and no Retry-After, so a refusal is a general failure reply; the
 	// decision in the audit log records the cause. Gated before a tunnel slot is
 	// taken, as the CONNECT path is.
-	if _, err := p.rateAcquire(ctx, host, port); err != nil {
+	if _, err := p.rateAcquire(ctx, host, netip.Addr{}); err != nil {
 		if errors.Is(err, ratecap.ErrRateLimited) {
 			pol.logDecision(host, port, "", p.proto("socks5"), EgressDecisionRateLimited, 0)
 			_, _ = c.Write([]byte{0x05, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0})

@@ -33,20 +33,24 @@ type RateCap struct {
 	MaxWait   time.Duration // the longest a request waits for a token before it is refused; 0 refuses unless a token is free now
 }
 
-// off reports whether neither bucket constrains anything.
-func (c RateCap) off() bool { return c.RunRPS <= 0 && c.HostRPS <= 0 }
+// off reports whether no bucket constrains anything. Off is every rate and
+// burst at or below zero; a negative value does not count as off, it is refused
+// by Validate.
+func (c RateCap) off() bool {
+	return c.RunRPS <= 0 && c.RunBurst <= 0 && c.HostRPS <= 0 && c.HostBurst <= 0
+}
 
 // Off reports whether the cap constrains nothing, so callers can keep the
-// default path byte for byte unchanged.
-func (c RateCap) Off() bool { return c.off() }
+// default path byte for byte unchanged. Off means every value is unset or zero;
+// a cap that Validate would refuse is not off.
+func (c RateCap) Off() bool { return c.off() && c.MaxWait <= 0 }
 
-// Validate reports the first value that would make the cap meaningless or
-// unbounded, so a proxy can stop at startup rather than enforce a cap nobody
-// set on purpose. An off cap is valid.
+// Validate refuses a cap that is neither off nor fully formed, so a bad value is
+// an error rather than a silent off. A negative rate or burst, a burst without
+// its rate, a rate without a burst that can admit a request, a non-finite
+// number, a negative wait, and a wait set with no bucket are all errors. The
+// zero RateCap (every value unset) is off and valid.
 func (c RateCap) Validate() error {
-	if c.off() {
-		return nil
-	}
 	for _, f := range []struct {
 		name string
 		v    float64
@@ -54,15 +58,34 @@ func (c RateCap) Validate() error {
 		if math.IsNaN(f.v) || math.IsInf(f.v, 0) {
 			return fmt.Errorf("rate cap %s is not a finite number", f.name)
 		}
-	}
-	if c.RunRPS > 0 && c.RunBurst < 1 {
-		return fmt.Errorf("rate cap RunRPS is %g but RunBurst is %g: a burst below 1 can never admit a request", c.RunRPS, c.RunBurst)
-	}
-	if c.HostRPS > 0 && c.HostBurst < 1 {
-		return fmt.Errorf("rate cap HostRPS is %g but HostBurst is %g: a burst below 1 can never admit a request", c.HostRPS, c.HostBurst)
+		if f.v < 0 {
+			return fmt.Errorf("rate cap %s is negative (%g); off is zero, not a negative number", f.name, f.v)
+		}
 	}
 	if c.MaxWait < 0 {
 		return fmt.Errorf("rate cap MaxWait is negative (%s)", c.MaxWait)
+	}
+	if err := validateBucket("Run", c.RunRPS, c.RunBurst); err != nil {
+		return err
+	}
+	if err := validateBucket("Host", c.HostRPS, c.HostBurst); err != nil {
+		return err
+	}
+	if c.MaxWait > 0 && c.off() {
+		return fmt.Errorf("rate cap MaxWait is %s but no bucket is set: a wait with no cap limits nothing", c.MaxWait)
+	}
+	return nil
+}
+
+// validateBucket refuses a half-set bucket: a rate without a burst that can
+// admit a request, or a burst without a rate to refill it. Both values at zero
+// is the bucket being off, which is allowed. Negatives are refused before this.
+func validateBucket(name string, rps, burst float64) error {
+	switch {
+	case rps > 0 && burst < 1:
+		return fmt.Errorf("rate cap %sRPS is %g but %sBurst is %g: a burst below 1 can never admit a request", name, rps, name, burst)
+	case burst > 0 && rps == 0:
+		return fmt.Errorf("rate cap %sBurst is %g but %sRPS is 0: a burst with no rate never refills", name, burst, name)
 	}
 	return nil
 }
@@ -70,6 +93,40 @@ func (c RateCap) Validate() error {
 // ErrRateLimited is returned by Acquire when a request is refused because the
 // run or host bucket would make it wait longer than MaxWait.
 var ErrRateLimited = errors.New("ratecap: run rate cap exceeded")
+
+// LooserThan reports whether c admits more than base on any axis: a higher rate
+// or burst, a longer wait, or a bucket that base limited and c leaves off. It is
+// how a run keeps its cap: a later request may hold or tighten the cap, never
+// loosen or drop it. An off bucket (rate at or below zero) is the loosest, so
+// turning a limited bucket off counts as loosening.
+func (c RateCap) LooserThan(base RateCap) bool {
+	return bucketLooser(c.RunRPS, c.RunBurst, base.RunRPS, base.RunBurst) ||
+		bucketLooser(c.HostRPS, c.HostBurst, base.HostRPS, base.HostBurst) ||
+		c.MaxWait > base.MaxWait
+}
+
+// bucketLooser reports whether the bucket (rps, burst) admits more than
+// (baseRPS, baseBurst). Off (rps at or below zero) is unlimited, so it is looser
+// than any set bucket; setting a bucket that was off is tighter, never looser.
+func bucketLooser(rps, burst, baseRPS, baseBurst float64) bool {
+	off := rps <= 0
+	baseOff := baseRPS <= 0
+	if off {
+		return !baseOff
+	}
+	if baseOff {
+		return false
+	}
+	return rps > baseRPS || burst > baseBurst
+}
+
+// Fingerprint is a stable short string identifying the cap, for the proxy
+// recreation fingerprint: a run whose cap changes gets a new proxy that reads
+// the new cap from its environment.
+func (c RateCap) Fingerprint() string {
+	g := func(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
+	return g(c.RunRPS) + "/" + g(c.RunBurst) + "/" + g(c.HostRPS) + "/" + g(c.HostBurst) + "/" + c.MaxWait.String()
+}
 
 // runLimiterHostsMax bounds the per-host buckets one run keeps. A scan of many
 // hosts would otherwise keep a bucket for each for the life of the run. The

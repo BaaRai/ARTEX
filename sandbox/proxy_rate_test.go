@@ -161,15 +161,15 @@ func TestEgressRateSocks5Refuse(t *testing.T) {
 	}
 }
 
-// The per-host bucket limits each host on its own while the run-wide bucket has
-// room, so one host being exhausted does not refuse another. The bucket key is
-// host:port, so a second origin on another port is a second host bucket and
-// needs no second loopback address (macOS does not alias 127.0.0.2 by default).
-func TestEgressRatePerHostIndependent(t *testing.T) {
-	// Run-wide allows plenty; each host allows one.
-	httpAddr, _, _, originA, _, _ := rateProxy(t, ratecap.RateCap{RunRPS: 100, RunBurst: 100, HostRPS: 1, HostBurst: 1, MaxWait: 0}, frozen())
+// The per-host bucket key drops the port, so a scan of many ports of one host
+// cannot multiply the rate: a second port of the same host shares the first's
+// bucket. (Per-host independence across distinct hosts is covered by the
+// limiter's own unit tests.)
+func TestEgressRatePortDoesNotMultiplyPlainHTTP(t *testing.T) {
+	// Host bucket of one, no run-wide bucket.
+	httpAddr, _, _, originA, _, _ := rateProxy(t, ratecap.RateCap{HostRPS: 1, HostBurst: 1, MaxWait: 0}, frozen())
 
-	// A second HTTP origin on its own port, within the same 127.0.0.0/8 scope.
+	// A second HTTP origin on another port of 127.0.0.1.
 	lnB, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -181,13 +181,40 @@ func TestEgressRatePerHostIndependent(t *testing.T) {
 	originB := lnB.Addr().String()
 
 	if code, _ := plainGET(t, httpAddr, originA); code != http.StatusOK {
-		t.Fatalf("host A first: %d", code)
+		t.Fatalf("port A first: %d, want 200", code)
 	}
-	if code, _ := plainGET(t, httpAddr, originA); code != http.StatusTooManyRequests {
-		t.Fatalf("host A second: %d, want 429 (per-host bucket empty)", code)
+	// Different port, same host: the bucket is shared, so this is refused.
+	if code, _ := plainGET(t, httpAddr, originB); code != http.StatusTooManyRequests {
+		t.Fatalf("port B: %d, want 429 (the port must not open a second bucket)", code)
 	}
-	if code, _ := plainGET(t, httpAddr, originB); code != http.StatusOK {
-		t.Fatalf("host B first: %d, want 200 (its own bucket)", code)
+}
+
+// CONNECT keys the bucket by the pinned address, so two ports of one address
+// share a bucket as well.
+func TestEgressRatePortDoesNotMultiplyConnect(t *testing.T) {
+	httpAddr, _, echo, _, _, _ := rateProxy(t, ratecap.RateCap{HostRPS: 1, HostBurst: 1, MaxWait: 0}, frozen())
+	// A second TCP target on another port of 127.0.0.1.
+	lnB, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { lnB.Close() })
+	go func() {
+		for {
+			c, err := lnB.Accept()
+			if err != nil {
+				return
+			}
+			go func() { defer c.Close(); _, _ = io.Copy(c, c) }()
+		}
+	}()
+
+	if _, _, resp := connect(t, httpAddr, echo); resp.StatusCode != http.StatusOK {
+		t.Fatalf("target A first: %s, want 200", resp.Status)
+	}
+	// Different port, same 127.0.0.1 address: shared bucket, refused.
+	if _, _, resp := connect(t, httpAddr, lnB.Addr().String()); resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("target B: %s, want 429 (the port must not open a second bucket)", resp.Status)
 	}
 }
 

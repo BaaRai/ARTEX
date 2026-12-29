@@ -1540,9 +1540,22 @@ func (b *KubernetesBackend) ensureTaskCapture(ctx context.Context, taskID string
 			captureToken = ""
 		}
 	}
+	// A run keeps its cap: a later request may hold or tighten it, never loosen
+	// or drop it. The accepted cap goes into the fingerprint, so a run that gains
+	// or tightens its cap gets a new proxy that reads the new cap.
+	newRate := kt.rateCap
+	if capture != nil {
+		if !kt.rateCap.Off() && capture.rate.LooserThan(kt.rateCap) {
+			return nil, fmt.Errorf("%w: the rate cap for task %s may not be loosened or dropped while the run is live", ErrBadRequest, taskID)
+		}
+		newRate = capture.rate
+	}
 	rawScope := scopeFingerprint(scopeDomains, scopeCIDRs, denyRules)
 	if captureOn {
 		rawScope += "|capture=" + b.cfg.CaptureUpstream + "|" + captureToken
+	}
+	if !newRate.Off() {
+		rawScope += "|rate=" + newRate.Fingerprint()
 	}
 	// Pods of another level lose the shared volume. Only a set level is added,
 	// so the pods of installations without one keep their hash.
@@ -1570,9 +1583,7 @@ func (b *KubernetesBackend) ensureTaskCapture(ctx context.Context, taskID string
 	kt.verified = false
 	kt.capture = captureOn
 	kt.captureToken = captureToken
-	if capture != nil {
-		kt.rateCap = capture.rate
-	}
+	kt.rateCap = newRate
 	// A scope, capture or SELinux level change replaces both pods, so the probes
 	// run in a worker no command has touched (a hostile process in a used worker
 	// could fake them).

@@ -236,11 +236,54 @@ func TestValidate(t *testing.T) {
 		{RunRPS: 5, RunBurst: 0},              // burst below 1 admits nothing
 		{HostRPS: 5, HostBurst: 0.5},          // same per host
 		{RunRPS: 1, RunBurst: 1, MaxWait: -1}, // negative wait
+		{RunRPS: -1, RunBurst: 1},             // negative rate is not off
+		{HostRPS: -2},                         // negative rate is not off
+		{RunBurst: 5},                         // burst with no rate never refills
+		{HostBurst: 5},                        // same per host
+		{MaxWait: time.Second},                // a wait with no bucket limits nothing
 	}
 	for i, cp := range bad {
 		if err := cp.Validate(); err == nil {
 			t.Errorf("bad[%d] %+v: want an error, got nil", i, cp)
 		}
+	}
+}
+
+func TestLooserThan(t *testing.T) {
+	base := RateCap{RunRPS: 5, RunBurst: 10, HostRPS: 2, HostBurst: 4, MaxWait: time.Second}
+	looser := []RateCap{
+		{RunRPS: 6, RunBurst: 10, HostRPS: 2, HostBurst: 4, MaxWait: time.Second},     // higher run rate
+		{RunRPS: 5, RunBurst: 11, HostRPS: 2, HostBurst: 4, MaxWait: time.Second},     // higher run burst
+		{RunRPS: 5, RunBurst: 10, HostRPS: 3, HostBurst: 4, MaxWait: time.Second},     // higher host rate
+		{RunRPS: 5, RunBurst: 10, HostRPS: 2, HostBurst: 9, MaxWait: time.Second},     // higher host burst
+		{RunRPS: 5, RunBurst: 10, HostRPS: 2, HostBurst: 4, MaxWait: 2 * time.Second}, // longer wait
+		{RunRPS: 0, RunBurst: 0, HostRPS: 2, HostBurst: 4, MaxWait: time.Second},      // run bucket dropped
+		{RunRPS: 5, RunBurst: 10, HostRPS: 0, HostBurst: 0, MaxWait: time.Second},     // host bucket dropped
+		{}, // everything dropped
+	}
+	for i, c := range looser {
+		if !c.LooserThan(base) {
+			t.Errorf("looser[%d] %+v: LooserThan(base) = false, want true", i, c)
+		}
+	}
+	notLooser := []RateCap{
+		base, // equal
+		{RunRPS: 4, RunBurst: 9, HostRPS: 1, HostBurst: 3, MaxWait: 0},            // tighter on every axis
+		{RunRPS: 5, RunBurst: 10, HostRPS: 2, HostBurst: 4, MaxWait: time.Second}, // equal again
+	}
+	for i, c := range notLooser {
+		if c.LooserThan(base) {
+			t.Errorf("notLooser[%d] %+v: LooserThan(base) = true, want false", i, c)
+		}
+	}
+	// Setting a bucket that the base left off is tighter, not looser.
+	off := RateCap{RunRPS: 5, RunBurst: 10}
+	withHost := RateCap{RunRPS: 5, RunBurst: 10, HostRPS: 1, HostBurst: 1}
+	if withHost.LooserThan(off) {
+		t.Error("adding a host bucket should be tighter, not looser")
+	}
+	if !off.LooserThan(withHost) {
+		t.Error("dropping the host bucket should be looser")
 	}
 }
 
