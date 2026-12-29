@@ -3675,3 +3675,329 @@ test("queue-loss notice persists across consecutive service-worker restarts unti
   assert.equal(afterCleanRestart.lastError, "");
 });
 
+test("replacing the ARTEX submission token preserves prior token exclusions across subsequent syncs and traffic capture", async () => {
+  const h = createHarness({
+    serverUrl: "https://artex-a.example:443",
+    token: "artex-token-t1",
+    redactHeaders: false,
+    syncSession: true,
+    tabs: [{ id: 10, url: "https://app.example.com/", incognito: false }],
+    cookies: [
+      { name: "sid", value: "ordinary-cookie", domain: "app.example.com", path: "/", hostOnly: true, storeId: "0" },
+      { name: "t1_cookie", value: "artex-token-t1", domain: "app.example.com", path: "/", hostOnly: true, storeId: "0" },
+      { name: "t2_cookie", value: "artex-token-t2", domain: "app.example.com", path: "/", hostOnly: true, storeId: "0" },
+    ],
+  });
+
+  // Start CDP capture with T1.
+  assert.equal((await h.send({ type: "start", label: "keep_t1_excl" })).ok, true);
+  assert.equal(h.sessionPosts.length, 1);
+  assert.equal(h.sessionPosts[0].headers.Authorization, "Bearer artex-token-t1");
+
+  // Rotate to T2 for the SAME canonical server.
+  h.store.serverUrl = "https://ARTEX-A.example/";
+  h.store.token = "artex-token-t2";
+
+  // syncNow #1 adopts T2 as owner.token and excludes BOTH T1 and T2 cookies.
+  const sync1 = await h.send({ type: "syncNow" });
+  assert.equal(sync1.ok, true);
+  assert.equal(h.sessionPosts.length, 2);
+  assert.equal(h.sessionPosts[1].headers.Authorization, "Bearer artex-token-t2");
+  assert.deepEqual(
+    h.sessionPosts[1].body.cookies.map((c) => `${c.name}=${c.value}`),
+    ["sid=ordinary-cookie"],
+    "syncNow #1 must exclude both T1 and T2 cookies"
+  );
+
+  // After T2 has replaced owner.token: emit an in-scope request carrying T1 in Authorization,
+  // an in-scope request carrying T1 in ExtraInfo Cookie, and an ordinary in-scope request.
+  emitCdpSimple(h.cdpEvent, 10, "leak-t1-auth", "GET", "https://app.example.com/api/leak-t1", {
+    Authorization: "Bearer artex-token-t1",
+    "X-CSRF-Token": "dropped-with-t1",
+  });
+  h.cdpEvent(10, "Network.requestWillBeSent", {
+    requestId: "leak-t1-extra",
+    request: { method: "GET", url: "https://app.example.com/api/leak-t1-extra", headers: { "X-Api-Key": "dropped-extra" } },
+  });
+  h.cdpEvent(10, "Network.requestWillBeSentExtraInfo", {
+    requestId: "leak-t1-extra",
+    headers: { Cookie: "artex_jwt=artex-token-t1" },
+  });
+  h.cdpEvent(10, "Network.responseReceived", {
+    requestId: "leak-t1-extra",
+    hasExtraInfo: true,
+    response: { status: 200, headers: { "content-type": "application/json" } },
+  });
+  h.cdpEvent(10, "Network.responseReceivedExtraInfo", {
+    requestId: "leak-t1-extra",
+    headers: { "content-type": "application/json" },
+  });
+  h.cdpEvent(10, "Network.loadingFinished", { requestId: "leak-t1-extra" });
+
+  emitCdpSimple(h.cdpEvent, 10, "ok-req", "GET", "https://app.example.com/api/ok", {
+    Authorization: "Bearer target-app-token",
+  });
+  await new Promise((r) => setTimeout(r, 25));
+
+  // syncNow #2 MUST still exclude BOTH the T1 cookie AND T1 token header, while keeping ordinary cookie/token.
+  const sync2 = await h.send({ type: "syncNow" });
+  assert.equal(sync2.ok, true);
+  assert.equal(h.sessionPosts.length, 3);
+  assert.equal(h.sessionPosts[2].headers.Authorization, "Bearer artex-token-t2");
+  assert.deepEqual(
+    h.sessionPosts[2].body.cookies.map((c) => `${c.name}=${c.value}`),
+    ["sid=ordinary-cookie"],
+    "syncNow #2 must STILL exclude T1 cookie after owner.token rotated to T2"
+  );
+  assert.deepEqual(
+    h.sessionPosts[2].body.tokens.map((t) => `${t.name}=${t.value}`),
+    ["Authorization=Bearer target-app-token"],
+    "syncNow #2 must exclude T1-carrying request tokens while preserving ordinary tokens"
+  );
+
+  // Queue an exchange carrying T3 before T3 is configured, then rotate T2 -> T3 -> T4
+  // so T3 is a replaced intermediate token (neither owner.token nor cfg.token) when Stop flushes!
+  emitCdpSimple(h.cdpEvent, 10, "queued-t3-later", "GET", "https://app.example.com/api/queued-later-t3", {
+    "X-CSRF-Token": "artex-token-t3",
+  });
+  await new Promise((r) => setTimeout(r, 25));
+  h.store.token = "artex-token-t3";
+  assert.equal((await h.send({ type: "syncNow" })).ok, true);
+  assert.equal(h.sessionPosts.at(-1).headers.Authorization, "Bearer artex-token-t3");
+  assert.deepEqual(
+    h.sessionPosts.at(-1).body.tokens.map((t) => `${t.name}=${t.value}`),
+    ["Authorization=Bearer target-app-token"],
+    "previously observed token matching newly rotated T3 must be excluded on syncNow #3"
+  );
+  h.store.token = "artex-token-t4";
+  assert.equal((await h.send({ type: "syncNow" })).ok, true);
+  assert.equal(h.sessionPosts.at(-1).headers.Authorization, "Bearer artex-token-t4");
+
+  // Stop flushes ONLY the ordinary request to /api/traffic/ingest with T4;
+  // T1 requests were dropped at capture time and the queued T3 request is stripped by flushOnce!
+  await h.send({ type: "stop" });
+  assert.equal(h.ingestCalls.length, 1);
+  assert.equal(h.ingestCalls[0].headers.Authorization, "Bearer artex-token-t4");
+  assert.deepEqual(
+    h.postedExchanges.map((e) => e.url),
+    ["https://app.example.com/api/ok"]
+  );
+  const postedDump = JSON.stringify(h.postedExchanges);
+  assert.equal(postedDump.includes("artex-token-t1"), false, "T1 must never appear in posted exchanges");
+  assert.equal(postedDump.includes("artex-token-t2"), false, "T2 must never appear in posted exchanges");
+  assert.equal(postedDump.includes("artex-token-t3"), false, "replaced T3 must be stripped by flushOnce");
+  assert.equal(postedDump.includes("artex-token-t4"), false, "T4 must never appear in posted exchanges");
+  const sessionDump = JSON.stringify(h.sessionStorageWrites);
+  assert.equal(sessionDump.includes("artex-token-t1"), false, "excludedTokens must never be persisted to storage");
+  assert.equal(sessionDump.includes("artex-token-t2"), false, "excludedTokens must never be persisted to storage");
+  assert.equal(sessionDump.includes("artex-token-t3"), false, "excludedTokens must never be persisted to storage");
+  assert.equal(sessionDump.includes("artex-token-t4"), false, "excludedTokens must never be persisted to storage");
+
+  // Also verify webRequest fallback mode preserves T1 exclusion after rotating T1 -> T2.
+  const hWr = createHarness({
+    serverUrl: "https://artex-a.example:443",
+    token: "wr-token-t1",
+    redactHeaders: false,
+    syncSession: true,
+    attachFailCount: 1,
+    tabs: [{ id: 10, url: "https://app.example.com/", incognito: false }],
+    cookies: [
+      { name: "sid", value: "wr-ok-cookie", domain: "app.example.com", path: "/", hostOnly: true, storeId: "0" },
+      { name: "old_wr_jwt", value: "wr-token-t1", domain: "app.example.com", path: "/", hostOnly: true, storeId: "0" },
+    ],
+  });
+  const wrStart = await hWr.send({ type: "start", label: "wr_t1_excl" });
+  assert.equal(wrStart.ok, true);
+  assert.equal(wrStart.mode, "webRequest");
+
+  hWr.store.token = "wr-token-t2";
+  assert.equal((await hWr.send({ type: "syncNow" })).ok, true);
+
+  hWr.listeners.webRequest.onBeforeSendHeaders({
+    requestId: "wr-leak-t1",
+    tabId: 10,
+    method: "GET",
+    url: "https://app.example.com/api/wr-leak",
+    requestHeaders: [{ name: "Authorization", value: "Bearer wr-token-t1" }],
+  });
+  hWr.listeners.webRequest.onCompleted({
+    requestId: "wr-leak-t1",
+    tabId: 10,
+    statusCode: 200,
+    responseHeaders: [],
+  });
+  hWr.listeners.webRequest.onBeforeSendHeaders({
+    requestId: "wr-ok",
+    tabId: 10,
+    method: "GET",
+    url: "https://app.example.com/api/wr-ok",
+    requestHeaders: [{ name: "Authorization", value: "Bearer wr-app-token" }],
+  });
+  hWr.listeners.webRequest.onCompleted({
+    requestId: "wr-ok",
+    tabId: 10,
+    statusCode: 200,
+    responseHeaders: [{ name: "Content-Type", value: "application/json" }],
+  });
+
+  assert.equal((await hWr.send({ type: "syncNow" })).ok, true);
+  assert.deepEqual(
+    hWr.sessionPosts.at(-1).body.cookies.map((c) => c.name),
+    ["sid"]
+  );
+  assert.deepEqual(
+    hWr.sessionPosts.at(-1).body.tokens.map((t) => `${t.name}=${t.value}`),
+    ["Authorization=Bearer wr-app-token"]
+  );
+  await hWr.send({ type: "stop" });
+  assert.deepEqual(
+    hWr.postedExchanges.map((e) => e.url),
+    ["https://app.example.com/api/wr-ok"]
+  );
+  assert.equal(JSON.stringify(hWr.ingestCalls).includes("wr-token-t1"), false);
+});
+
+test("service-worker restart preserves unrevoked stale-session reference across restarts and revokes once server settings return", async () => {
+  const sharedLocalStore = {
+    serverUrl: "https://panel-a.example.com",
+    token: "token-a-secret",
+    allowedHosts: "app.example.com",
+    redactHeaders: false,
+    syncSession: true,
+  };
+  const sharedSessionStore = {};
+  const sharedTabs = [{ id: 10, url: "https://app.example.com/home", incognito: false }];
+
+  // Start webRequest capture with syncSession: true on Server A (label: "acct_a").
+  const vm1 = createHarness({
+    localStore: sharedLocalStore,
+    sessionStore: sharedSessionStore,
+    tabs: sharedTabs,
+    withTabsGet: true,
+    attachFailCount: 1,
+  });
+  const started = await vm1.send({ type: "start", label: "acct_a" });
+  assert.equal(started.ok, true);
+  assert.equal(started.mode, "webRequest");
+  assert.equal(vm1.sessionPosts.length, 1);
+  assert.equal(vm1.sessionPosts[0].url, "https://panel-a.example.com/api/traffic/sessions");
+
+  // Switch popup config to Server B + Token B before SW restart #1.
+  sharedLocalStore.serverUrl = "https://panel-b.example.com";
+  sharedLocalStore.token = "token-b-secret";
+
+  // Restart #1: must NOT send Token B to Server A, must warn naming acct_a & Server A,
+  // and must retain non-secret staleSyncServerUrl / staleSyncLabel with zero secrets in storage.
+  const vm2 = createHarness({
+    localStore: sharedLocalStore,
+    sessionStore: sharedSessionStore,
+    tabs: sharedTabs,
+    withTabsGet: true,
+  });
+  const state1 = await vm2.send({ type: "getState" });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(vm2.allFetches.length, 0, "must never send Server B token to Server A or revoke on Server B");
+  assert.equal(state1.capturing, false);
+  assert.equal(state1.mode, "idle");
+  assert.match(state1.lastError, /acct_a/);
+  assert.match(state1.lastError, /https:\/\/panel-a\.example\.com/);
+  assert.equal(state1.jars.normal.staleSyncServerUrl, "https://panel-a.example.com");
+  assert.equal(state1.jars.normal.staleSyncLabel, "acct_a");
+  assert.equal(sharedSessionStore.jars.normal.staleSyncServerUrl, "https://panel-a.example.com");
+  assert.equal(sharedSessionStore.jars.normal.staleSyncLabel, "acct_a");
+  assert.equal(sharedSessionStore.jars.normal.serverUrl, "");
+  assert.equal(sharedSessionStore.jars.normal.syncSession, false);
+  const dump1 = JSON.stringify(sharedSessionStore);
+  assert.equal(dump1.includes("token-a-secret"), false, "token A must never be persisted to session storage");
+  assert.equal(dump1.includes("token-b-secret"), false, "token B must never be persisted to session storage");
+
+  // Restart #2 still pointing to Server B: notice & stale reference remain preserved with ZERO redundant writes.
+  const vm3 = createHarness({
+    localStore: sharedLocalStore,
+    sessionStore: sharedSessionStore,
+    tabs: sharedTabs,
+    withTabsGet: true,
+  });
+  const state2 = await vm3.send({ type: "getState" });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(vm3.allFetches.length, 0);
+  assert.equal(vm3.sessionStorageWrites.length, 0, "unchanged stale-sync reference must not trigger redundant writes");
+  assert.equal(state2.lastError, state1.lastError);
+  assert.equal(state2.jars.normal.staleSyncServerUrl, "https://panel-a.example.com");
+  assert.equal(state2.jars.normal.staleSyncLabel, "acct_a");
+
+  // Switch localStore back to Server A + Token A and Restart #3:
+  // DELETE /api/traffic/sessions/acct_a IS sent to Server A with Token A, and staleSync fields + notice clear!
+  sharedLocalStore.serverUrl = "https://panel-a.example.com";
+  sharedLocalStore.token = "token-a-secret";
+  const vm4 = createHarness({
+    localStore: sharedLocalStore,
+    sessionStore: sharedSessionStore,
+    tabs: sharedTabs,
+    withTabsGet: true,
+  });
+  const state3 = await vm4.send({ type: "getState" });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(vm4.sessionDeletes.length, 1);
+  assert.equal(vm4.sessionDeletes[0].url, "https://panel-a.example.com/api/traffic/sessions/acct_a");
+  assert.equal(vm4.sessionDeletes[0].headers.Authorization, "Bearer token-a-secret");
+  assert.equal(state3.lastError, "");
+  assert.equal(state3.jars.normal.staleSyncServerUrl, "");
+  assert.equal(state3.jars.normal.staleSyncLabel, "");
+  assert.equal(sharedSessionStore.jars.normal.staleSyncServerUrl, "");
+  assert.equal(sharedSessionStore.jars.normal.staleSyncLabel, "");
+  assert.equal(sharedSessionStore.jars.normal.lastError, "");
+
+  // Combined queue-loss + unrevoked stale-sync notice keeps the "Lost " prefix across restarts
+  // and strips only the stale-sync suffix once revoked on Server A.
+  const combinedStore = {
+    jars: {
+      normal: {
+        jar: "normal",
+        storeId: "0",
+        label: "acct_combo",
+        capturing: true,
+        mode: "webRequest",
+        tabId: 10,
+        allowedHosts: ["app.example.com"],
+        serverUrl: "https://panel-a.example.com",
+        syncSession: true,
+        queued: 2,
+        lastError: "",
+      },
+      incognito: { jar: "incognito", capturing: false, mode: "idle", queued: 0, lastError: "" },
+    },
+  };
+  sharedLocalStore.serverUrl = "https://panel-b.example.com";
+  sharedLocalStore.token = "token-b-secret";
+  const vmCombo1 = createHarness({
+    localStore: sharedLocalStore,
+    sessionStore: combinedStore,
+    tabs: sharedTabs,
+    withTabsGet: true,
+  });
+  const combo1 = await vmCombo1.send({ type: "getState" });
+  assert.equal(combo1.lastError.startsWith("Lost 2 queued exchanges after extension restart"), true);
+  assert.match(combo1.lastError, /acct_combo/);
+  assert.match(combo1.lastError, /https:\/\/panel-a\.example\.com/);
+  assert.equal(combinedStore.jars.normal.staleSyncServerUrl, "https://panel-a.example.com");
+  assert.equal(combinedStore.jars.normal.staleSyncLabel, "acct_combo");
+
+  // Switching back to Server A and calling disconnectSession (without restarting SW) revokes the stale session,
+  // clears staleSync fields, and preserves the "Lost 2 queued exchanges..." notice!
+  sharedLocalStore.serverUrl = "https://panel-a.example.com";
+  sharedLocalStore.token = "token-a-secret";
+  const disc = await vmCombo1.send({ type: "disconnectSession" });
+  assert.equal(disc.ok, true);
+  assert.equal(vmCombo1.sessionDeletes.length, 1);
+  assert.equal(vmCombo1.sessionDeletes[0].url, "https://panel-a.example.com/api/traffic/sessions/acct_combo");
+  assert.equal(vmCombo1.sessionDeletes[0].headers.Authorization, "Bearer token-a-secret");
+  const afterDisc = await vmCombo1.send({ type: "getState" });
+  assert.equal(afterDisc.jars.normal.staleSyncServerUrl, "");
+  assert.equal(afterDisc.jars.normal.staleSyncLabel, "");
+  assert.equal(afterDisc.lastError, "Lost 2 queued exchanges after extension restart");
+  assert.equal(combinedStore.jars.normal.staleSyncServerUrl, "");
+  assert.equal(combinedStore.jars.normal.staleSyncLabel, "");
+  assert.equal(combinedStore.jars.normal.lastError, "Lost 2 queued exchanges after extension restart");
+});
+

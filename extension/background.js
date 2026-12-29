@@ -21,6 +21,7 @@ const MAX_BODY = 256 * 1024;
 const MAX_TRACKED = 500; // unfinished requests kept in memory per jar
 const MAX_LIVE_TOKENS = 200; // live credential/CSRF headers kept in memory per jar
 const MAX_EVICTED_TOKEN_SEQ = 2000; // bounded per-key seq history for evicted tokens
+const MAX_EXCLUDED_TOKENS = 32; // RAM-only ARTEX tokens excluded per jar (initial + most recent 31)
 const EXTRA_WAIT_MS = 500; // longest wait for the headers of an *ExtraInfo event
 const WEBREQUEST_FLUSH_DELAY_MS = 3000; // prompt flush in webRequest mode before MV3 idle suspension
 const WEBREQUEST_FLUSH_RETRY_MS = 5000; // retry delay when a webRequest auto-flush fails
@@ -375,27 +376,102 @@ function sameOriginAsServer(parsedReq, serverParsed) {
   return parsedReq.effectivePort === reqDefault || parsedReq.effectivePort === serverParsed.effectivePort;
 }
 
-function headersCarryToken(headers, token) {
-  const tok = String(token || "").trim();
-  if (!tok || !headers) return false;
+function normalizeTokenList(tokenOrTokens) {
+  if (!tokenOrTokens) return [];
+  if (typeof tokenOrTokens === "string") {
+    const trimmed = tokenOrTokens.trim();
+    return trimmed ? [trimmed] : [];
+  }
+  const out = [];
+  const seen = new Set();
+  if (Array.isArray(tokenOrTokens) || tokenOrTokens instanceof Set) {
+    for (const tok of tokenOrTokens) {
+      const trimmed = String(tok || "").trim();
+      if (trimmed && !seen.has(trimmed)) {
+        seen.add(trimmed);
+        out.push(trimmed);
+      }
+    }
+  }
+  return out;
+}
+
+function rememberExcludedToken(owner, tok) {
+  if (!owner || !owner.excludedTokens) return;
+  const trimmed = String(tok || "").trim();
+  if (!trimmed) return;
+  const first = owner.excludedTokens.values().next().value;
+  if (owner.excludedTokens.has(trimmed)) {
+    if (trimmed !== first) {
+      owner.excludedTokens.delete(trimmed);
+      owner.excludedTokens.add(trimmed);
+    }
+    return;
+  }
+  while (owner.excludedTokens.size >= MAX_EXCLUDED_TOKENS) {
+    const iter = owner.excludedTokens.values();
+    iter.next(); // preserve the initial token
+    const oldestRecent = iter.next().value;
+    if (oldestRecent === undefined) break;
+    owner.excludedTokens.delete(oldestRecent);
+  }
+  owner.excludedTokens.add(trimmed);
+}
+
+function excludedTokensFor(owner, ...extra) {
+  const out = [];
+  const seen = new Set();
+  const add = (tok) => {
+    const trimmed = String(tok || "").trim();
+    if (trimmed && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      out.push(trimmed);
+    }
+  };
+  if (owner) {
+    if (owner.excludedTokens) {
+      for (const tok of owner.excludedTokens) add(tok);
+    }
+    add(owner.token);
+    if (owner.retainedIngest) add(owner.retainedIngest.token);
+  }
+  for (const item of extra) {
+    if (!item) continue;
+    if (typeof item === "string") {
+      add(item);
+    } else if (Array.isArray(item) || item instanceof Set) {
+      for (const tok of item) add(tok);
+    } else {
+      add(item);
+    }
+  }
+  return out;
+}
+
+function headersCarryToken(headers, tokenOrTokens) {
+  const tokens = normalizeTokenList(tokenOrTokens);
+  if (tokens.length === 0 || !headers) return false;
+  const tokenSet = tokens.length > 1 ? new Set(tokens) : null;
+  const singleTok = tokens[0];
+  const matches = (val) => (tokenSet ? tokenSet.has(val) : val === singleTok);
   const entries = Array.isArray(headers)
     ? headers.filter((h) => h && h.name != null).map((h) => [String(h.name), h.value])
     : Object.entries(headers);
   for (const [k, v] of entries) {
     const lk = String(k).toLowerCase();
     const raw = String(v ?? "");
-    if (raw.trim() === tok) return true;
+    if (matches(raw.trim())) return true;
     if (lk === "authorization" || lk === "proxy-authorization") {
       for (const part of raw.split(",")) {
         const m = /^\s*bearer\s+(\S+)\s*$/i.exec(part);
-        if (m && m[1] === tok) return true;
+        if (m && matches(m[1])) return true;
       }
     }
     if (lk === "cookie" || lk === "set-cookie") {
       for (const line of raw.split("\n")) {
         for (const pair of line.split(";")) {
           const eq = pair.indexOf("=");
-          if (eq >= 0 && pair.slice(eq + 1).trim() === tok) return true;
+          if (eq >= 0 && matches(pair.slice(eq + 1).trim())) return true;
         }
       }
     }
@@ -506,11 +582,14 @@ function updatePartitionContextFromUrl(owner, rawUrl) {
   return true;
 }
 
-function cookieCarriesToken(cookie, token) {
-  const tok = String(token || "").trim();
-  if (!tok || !cookie) return false;
-  if (String(cookie.value ?? "").trim() === tok) return true;
-  return headersCarryToken({ Cookie: `${cookie.name}=${cookie.value ?? ""}` }, tok);
+function cookieCarriesToken(cookie, tokenOrTokens) {
+  const tokens = normalizeTokenList(tokenOrTokens);
+  if (tokens.length === 0 || !cookie) return false;
+  const val = String(cookie.value ?? "").trim();
+  for (const tok of tokens) {
+    if (val === tok) return true;
+  }
+  return headersCarryToken({ Cookie: `${cookie.name}=${cookie.value ?? ""}` }, tokens);
 }
 
 function queryDomainsForScope(allowedHosts) {
@@ -552,8 +631,11 @@ function createJarSession(jar) {
     partitionHost: "",
     serverUrl: "",
     syncedServerUrl: "",
+    staleSyncServerUrl: "",
+    staleSyncLabel: "",
     serverOrigin: null,
     token: "",
+    excludedTokens: new Set(), // RAM-only ARTEX tokens to exclude; never persisted
     retainedIngest: null, // { serverUrl, token } kept in RAM only while an idle owner still has queued exchanges
     redactHeaders: false,
     syncSession: false,
@@ -660,6 +742,8 @@ function jarSummary(owner) {
     partitionScheme: owner.partitionScheme,
     partitionHost: owner.partitionHost,
     serverUrl: owner.serverUrl || "",
+    staleSyncServerUrl: owner.staleSyncServerUrl || "",
+    staleSyncLabel: owner.staleSyncLabel || "",
     redactHeaders: Boolean(owner.redactHeaders),
     syncSession: owner.syncSession,
     syncEpoch: owner.syncEpoch,
@@ -766,6 +850,48 @@ function hasSavedQueueLossNotice(saved) {
   return Boolean(saved && typeof saved.lastError === "string" && saved.lastError.startsWith("Lost "));
 }
 
+function savedStaleSyncRef(saved) {
+  if (!saved || typeof saved !== "object") return null;
+  const rawUrl = typeof saved.staleSyncServerUrl === "string" ? saved.staleSyncServerUrl.trim() : "";
+  const rawLabel = typeof saved.staleSyncLabel === "string" ? saved.staleSyncLabel.trim() : "";
+  if (!rawUrl || !rawLabel) return null;
+  const urlCheck = validateServerUrl(rawUrl);
+  const labelCheck = validateLabel(rawLabel, saved.jar);
+  if (!urlCheck.ok || !labelCheck.ok) return null;
+  return { serverUrl: urlCheck.url, label: labelCheck.label };
+}
+
+function formatStaleSyncNotice(label, serverUrl) {
+  return `Could not revoke live session "${label}" on ${serverUrl} after extension restart; reconnect that ARTEX server to revoke it.`;
+}
+
+function combineErrorWithStaleSyncNotice(baseError, label, serverUrl) {
+  const notice = formatStaleSyncNotice(label, serverUrl);
+  const base = String(baseError || "").trim();
+  if (!base) return notice;
+  if (base.includes(notice)) return base;
+  return `${base}; ${notice}`;
+}
+
+function stripStaleSyncNotice(lastError, label, serverUrl) {
+  const current = String(lastError || "").trim();
+  if (!current) return "";
+  const notice = formatStaleSyncNotice(label, serverUrl);
+  if (current === notice) return "";
+  const suffixed = `; ${notice}`;
+  if (current.endsWith(suffixed)) {
+    return current.slice(0, -suffixed.length).trim();
+  }
+  if (current.includes(notice)) {
+    return current
+      .replace(suffixed, "")
+      .replace(notice, "")
+      .replace(/^;\s*|;\s*$/g, "")
+      .trim();
+  }
+  return current;
+}
+
 function restoreStateOnce() {
   if (stateReady) return readyPromise || Promise.resolve();
   if (readyPromise) return readyPromise;
@@ -784,12 +910,15 @@ function restoreStateOnce() {
       const anySavedLossNotice = ["normal", "incognito"].some(
         (j) => hasSavedQueueLossNotice(savedJars[j])
       );
-      if (!anySavedCapturing && !anySavedQueued && !anySavedLossNotice) return;
+      const anySavedStaleSync = ["normal", "incognito"].some(
+        (j) => Boolean(savedStaleSyncRef(savedJars[j]))
+      );
+      if (!anySavedCapturing && !anySavedQueued && !anySavedLossNotice && !anySavedStaleSync) return;
 
       let cfg = null;
       let serverCheck = { ok: false };
       let configValid = false;
-      if (anySavedCapturing) {
+      if (anySavedCapturing || anySavedStaleSync) {
         cfg = await getConfig();
         serverCheck = cfg.serverUrl ? validateServerUrl(cfg.serverUrl) : { ok: false };
         configValid = Boolean(cfg.serverUrl && cfg.token && serverCheck.ok);
@@ -828,18 +957,71 @@ function restoreStateOnce() {
         owner.lastError = saved.lastError;
       };
 
+      const handleSavedStaleSync = (jar, saved) => {
+        const staleRef = savedStaleSyncRef(saved);
+        if (!staleRef) return;
+        const owner = sessionsByJar[jar];
+        if (owner.capturing || owner.stopping || pendingStarts.has(jar)) return;
+        const staleCanon = canonicalServerUrl(staleRef.serverUrl);
+        const normStaleLabel = staleRef.label.toLowerCase();
+        const supersededByActive = ["normal", "incognito"].some((j) => {
+          const cur = sessionsByJar[j];
+          return (
+            cur !== owner &&
+            cur.capturing &&
+            cur.syncSession &&
+            cur.label.toLowerCase() === normStaleLabel &&
+            canonicalServerUrl(cur.serverUrl) === staleCanon
+          );
+        });
+        if (supersededByActive) {
+          owner.staleSyncServerUrl = "";
+          owner.staleSyncLabel = "";
+          owner.lastError = stripStaleSyncNotice(owner.lastError, staleRef.label, staleRef.serverUrl);
+          needsSave = true;
+          return;
+        }
+        const canRevokeStale = Boolean(
+          hasCookiesApi() &&
+            configValid &&
+            canonicalServerUrl(serverCheck.url) === staleCanon
+        );
+        if (canRevokeStale) {
+          revokeStaleLabel(staleRef.label, serverCheck.url, cfg.token);
+          owner.staleSyncServerUrl = "";
+          owner.staleSyncLabel = "";
+          owner.lastError = stripStaleSyncNotice(owner.lastError, staleRef.label, staleRef.serverUrl);
+          needsSave = true;
+          return;
+        }
+        owner.ingested =
+          typeof saved.ingested === "number" && Number.isFinite(saved.ingested) ? saved.ingested : owner.ingested;
+        owner.failed =
+          typeof saved.failed === "number" && Number.isFinite(saved.failed) ? saved.failed : owner.failed;
+        owner.dropped =
+          typeof saved.dropped === "number" && Number.isFinite(saved.dropped) ? saved.dropped : owner.dropped;
+        owner.staleSyncServerUrl = staleRef.serverUrl;
+        owner.staleSyncLabel = staleRef.label;
+        owner.lastError = combineErrorWithStaleSyncNotice(
+          owner.lastError || saved.lastError,
+          staleRef.label,
+          staleRef.serverUrl
+        );
+        if (
+          saved.staleSyncServerUrl !== owner.staleSyncServerUrl ||
+          saved.staleSyncLabel !== owner.staleSyncLabel ||
+          saved.lastError !== owner.lastError
+        ) {
+          needsSave = true;
+        }
+      };
+
+      // Pass 1: restore or tear down previously capturing jars so active labels
+      // and tabs are claimed before idle stale-session references are processed.
       for (const jar of ["normal", "incognito"]) {
         const saved = savedJars[jar];
-        if (!saved) continue;
+        if (!saved || !saved.capturing) continue;
         const lostQueued = lostQueuedCount(saved);
-        if (!saved.capturing) {
-          if (lostQueued > 0) {
-            applyIdleQueueLoss(jar, saved, lostQueued);
-          } else if (hasSavedQueueLossNotice(saved)) {
-            restoreIdleQueueLossNotice(jar, saved);
-          }
-          continue;
-        }
         if (sessionsByJar[jar].capturing || sessionsByJar[jar].stopping || pendingStarts.has(jar)) {
           continue;
         }
@@ -868,11 +1050,33 @@ function restoreStateOnce() {
           }
         };
 
-        if (saved.mode !== "webRequest" || !hasWebRequestApi() || !jarConfigValid) {
-          if (saved.syncSession && jarConfigValid && labelCheck.ok) {
-            revokeStaleLabel(label, jarServerCheck.url, cfg.token);
+        const preserveUnrevokedSync = () => {
+          if (saved.syncSession && labelCheck.ok && savedServerUrl && jarServerCheck.ok) {
+            const owner = sessionsByJar[jar];
+            if (owner.capturing || owner.stopping || pendingStarts.has(jar)) return;
+            owner.ingested =
+              typeof saved.ingested === "number" && Number.isFinite(saved.ingested) ? saved.ingested : owner.ingested;
+            owner.failed =
+              typeof saved.failed === "number" && Number.isFinite(saved.failed) ? saved.failed : owner.failed;
+            owner.dropped =
+              typeof saved.dropped === "number" && Number.isFinite(saved.dropped) ? saved.dropped : owner.dropped;
+            owner.staleSyncServerUrl = jarServerCheck.url;
+            owner.staleSyncLabel = label;
+            owner.lastError = combineErrorWithStaleSyncNotice(owner.lastError, label, jarServerCheck.url);
+            return;
           }
-          preserveIdleLoss();
+          handleSavedStaleSync(jar, saved);
+        };
+
+        if (saved.mode !== "webRequest" || !hasWebRequestApi() || !jarConfigValid) {
+          if (saved.syncSession && jarConfigValid && hasCookiesApi() && labelCheck.ok) {
+            revokeStaleLabel(label, jarServerCheck.url, cfg.token);
+            preserveIdleLoss();
+            handleSavedStaleSync(jar, saved);
+          } else {
+            preserveIdleLoss();
+            preserveUnrevokedSync();
+          }
           needsSave = true;
           continue;
         }
@@ -880,9 +1084,18 @@ function restoreStateOnce() {
         const allowedHosts = parseAllowedHosts(saved.allowedHosts);
         if (tabId == null || allowedHosts.length === 0 || claimedTabs.has(tabId) || claimedLabels.has(normLabel)) {
           if (saved.syncSession && labelCheck.ok && !claimedLabels.has(normLabel)) {
-            revokeStaleLabel(label, jarServerCheck.url, cfg.token);
+            if (hasCookiesApi()) {
+              revokeStaleLabel(label, jarServerCheck.url, cfg.token);
+              preserveIdleLoss();
+              handleSavedStaleSync(jar, saved);
+            } else {
+              preserveIdleLoss();
+              preserveUnrevokedSync();
+            }
+          } else {
+            preserveIdleLoss();
+            handleSavedStaleSync(jar, saved);
           }
-          preserveIdleLoss();
           needsSave = true;
           continue;
         }
@@ -892,17 +1105,35 @@ function restoreStateOnce() {
             tabObj = await chrome.tabs.get(tabId);
             if (!tabObj || jarForTab(tabObj) !== jar) {
               if (saved.syncSession && labelCheck.ok) {
-                revokeStaleLabel(label, jarServerCheck.url, cfg.token);
+                if (hasCookiesApi()) {
+                  revokeStaleLabel(label, jarServerCheck.url, cfg.token);
+                  preserveIdleLoss();
+                  handleSavedStaleSync(jar, saved);
+                } else {
+                  preserveIdleLoss();
+                  preserveUnrevokedSync();
+                }
+              } else {
+                preserveIdleLoss();
+                handleSavedStaleSync(jar, saved);
               }
-              preserveIdleLoss();
               needsSave = true;
               continue;
             }
           } catch (_) {
             if (saved.syncSession && labelCheck.ok) {
-              revokeStaleLabel(label, jarServerCheck.url, cfg.token);
+              if (hasCookiesApi()) {
+                revokeStaleLabel(label, jarServerCheck.url, cfg.token);
+                preserveIdleLoss();
+                handleSavedStaleSync(jar, saved);
+              } else {
+                preserveIdleLoss();
+                preserveUnrevokedSync();
+              }
+            } else {
+              preserveIdleLoss();
+              handleSavedStaleSync(jar, saved);
             }
-            preserveIdleLoss();
             needsSave = true;
             continue;
           }
@@ -935,6 +1166,7 @@ function restoreStateOnce() {
         restored.syncedServerUrl = "";
         restored.serverOrigin = jarServerCheck.parsed;
         restored.token = cfg.token;
+        rememberExcludedToken(restored, cfg.token);
         restored.redactHeaders = Boolean(saved.redactHeaders);
         restored.syncSession = Boolean(saved.syncSession) && hasCookiesApi();
         restored.syncEpoch =
@@ -960,6 +1192,28 @@ function restoreStateOnce() {
             ? formatRestartQueueLossError(lostQueued, saved.lastError)
             : String(saved.lastError || "");
 
+        const priorStaleRef = savedStaleSyncRef(saved);
+        if (priorStaleRef) {
+          const sameAsRestored = Boolean(
+            restored.syncSession &&
+              canonicalServerUrl(restored.serverUrl) === canonicalServerUrl(priorStaleRef.serverUrl) &&
+              priorStaleRef.label.toLowerCase() === normLabel
+          );
+          if (sameAsRestored) {
+            needsSave = true;
+          } else if (
+            hasCookiesApi() &&
+            configValid &&
+            canonicalServerUrl(serverCheck.url) === canonicalServerUrl(priorStaleRef.serverUrl)
+          ) {
+            revokeStaleLabel(priorStaleRef.label, serverCheck.url, cfg.token);
+            needsSave = true;
+          } else {
+            restored.staleSyncServerUrl = priorStaleRef.serverUrl;
+            restored.staleSyncLabel = priorStaleRef.label;
+          }
+        }
+
         sessionsByJar[jar] = restored;
         claimedTabs.add(tabId);
         claimedLabels.add(normLabel);
@@ -968,6 +1222,19 @@ function restoreStateOnce() {
         if (partitionUpdated && restored.syncSession) {
           toSyncAfterRestore.push(restored);
         }
+      }
+
+      // Pass 2: restore idle notices and revoke or preserve any saved stale-session references.
+      for (const jar of ["normal", "incognito"]) {
+        const saved = savedJars[jar];
+        if (!saved || saved.capturing) continue;
+        const lostQueued = lostQueuedCount(saved);
+        if (lostQueued > 0) {
+          applyIdleQueueLoss(jar, saved, lostQueued);
+        } else if (hasSavedQueueLossNotice(saved)) {
+          restoreIdleQueueLossNotice(jar, saved);
+        }
+        handleSavedStaleSync(jar, saved);
       }
 
       if (restoredAny || needsSave) {
@@ -1099,17 +1366,7 @@ async function readScopedCookies(owner, excludedOrigins = [], excludedTokens = n
   for (const origin of excludedOrigins || []) {
     if (origin) origins.push(origin);
   }
-  const tokens = new Set();
-  if (owner.token) {
-    const trimmed = String(owner.token).trim();
-    if (trimmed) tokens.add(trimmed);
-  }
-  if (excludedTokens) {
-    for (const tok of excludedTokens) {
-      const trimmed = String(tok || "").trim();
-      if (trimmed) tokens.add(trimmed);
-    }
-  }
+  const tokens = excludedTokensFor(owner, excludedTokens);
   const domains = queryDomainsForScope(owner.allowedHosts);
   // Key strictly by the server SessionVault's flat RFC 6265 key:
   // (name, normalizedDomain, path, hostOnly).
@@ -1130,14 +1387,7 @@ async function readScopedCookies(owner, excludedOrigins = [], excludedTokens = n
       if (!cookiePartitionAllowed(c, owner, origins)) continue;
       if (origins.some((origin) => cookieBelongsToServer(c, origin))) continue;
       if (!cookieMatchesScope(c, owner.allowedHosts)) continue;
-      let carriesExcludedToken = false;
-      for (const tok of tokens) {
-        if (cookieCarriesToken(c, tok)) {
-          carriesExcludedToken = true;
-          break;
-        }
-      }
-      if (carriesExcludedToken) continue;
+      if (cookieCarriesToken(c, tokens)) continue;
       const rawDomain = String(c.domain || "").trim();
       const hostOnly = c.hostOnly != null ? Boolean(c.hostOnly) : !rawDomain.startsWith(".");
       const bareDomain = cookieDomainHost(rawDomain);
@@ -1224,7 +1474,8 @@ function observeRequestTokens(owner, rawUrl, headers, reqSeq = null) {
   if (!headers) return false;
   const parsed = parseHttpUrl(rawUrl);
   if (!parsed || !isUrlInScope(rawUrl, owner)) return false;
-  if (headersCarryToken(headers, owner.token)) return false;
+  const excluded = excludedTokensFor(owner);
+  if (headersCarryToken(headers, excluded)) return false;
 
   const entries = Array.isArray(headers)
     ? headers.filter((h) => h && h.name != null).map((h) => [String(h.name), h.value])
@@ -1237,7 +1488,7 @@ function observeRequestTokens(owner, rawUrl, headers, reqSeq = null) {
     const name = String(rawName).trim();
     const value = String(rawVal ?? "").replaceAll("\n", ", ").trim();
     if (!value || value === REDACTED_MARKER) continue;
-    if (headersCarryToken({ [name]: value }, owner.token)) continue;
+    if (headersCarryToken({ [name]: value }, excluded)) continue;
     const key = `${parsed.hostname}\0${name.toLowerCase()}`;
     const prev = owner.tokens.get(key);
     const evictedSeq = owner.evictedTokenSeq.get(key) || 0;
@@ -1282,7 +1533,7 @@ function tryObserveCdpRequestTokens(owner, info) {
   }
   const merged = oneLineHeaders(mergeHeaders(info.headers || {}, extraReqHeaders));
   info.tokensObserved = true;
-  if (!isUrlInScope(info.url, owner) || headersCarryToken(merged, owner.token)) {
+  if (!isUrlInScope(info.url, owner) || headersCarryToken(merged, excludedTokensFor(owner))) {
     info.jwtRejected = true;
     return;
   }
@@ -1319,18 +1570,35 @@ function resolvePinnedTarget(
   const currentServerParsed = cfg.serverUrl ? parseHttpUrl(cfg.serverUrl) : null;
   const currentServerCheck = cfg.serverUrl ? validateServerUrl(cfg.serverUrl) : null;
 
-  // Fail closed during active capture if stored serverUrl was downgraded to an
-  // insecure or invalid URL (preserves security invariant tested by scope.test.mjs).
-  if (failClosedOnDowngrade && owner && owner.capturing && currentServerCheck && !currentServerCheck.ok) {
-    return { ok: false, error: currentServerCheck.error };
-  }
-
   const rawPinnedUrl =
     pinnedServerUrl !== undefined
       ? pinnedServerUrl
       : (owner && (owner.serverUrl || owner.syncedServerUrl)) || "";
   const rawPinnedToken =
     pinnedToken !== undefined ? pinnedToken : (owner && owner.token) || "";
+  const priorOwnerToken = (owner && owner.token) || "";
+  const priorRetainedToken = (owner && owner.retainedIngest && owner.retainedIngest.token) || "";
+  const ownerRetainsExclusions = Boolean(
+    owner &&
+      (owner.capturing ||
+        owner.stopping ||
+        owner.retainedIngest ||
+        owner.queue.length > 0 ||
+        owner.pending.size > 0 ||
+        owner.flushInFlight)
+  );
+  if (ownerRetainsExclusions) {
+    rememberExcludedToken(owner, priorOwnerToken);
+    rememberExcludedToken(owner, rawPinnedToken);
+    rememberExcludedToken(owner, priorRetainedToken);
+    rememberExcludedToken(owner, cfg.token);
+  }
+
+  // Fail closed during active capture if stored serverUrl was downgraded to an
+  // insecure or invalid URL (preserves security invariant tested by scope.test.mjs).
+  if (failClosedOnDowngrade && owner && owner.capturing && currentServerCheck && !currentServerCheck.ok) {
+    return { ok: false, error: currentServerCheck.error };
+  }
   const hasPinnedDest = Boolean(rawPinnedUrl);
   const destUrl = hasPinnedDest ? rawPinnedUrl : cfg.serverUrl;
   if (!destUrl) {
@@ -1341,8 +1609,6 @@ function resolvePinnedTarget(
     return { ok: false, error: serverCheck.error };
   }
 
-  const priorOwnerToken = (owner && owner.token) || "";
-  const priorRetainedToken = (owner && owner.retainedIngest && owner.retainedIngest.token) || "";
   const destCanonical = canonicalServerUrl(serverCheck.url);
   const sameDestAsCurrent = Boolean(
     currentServerCheck &&
@@ -1373,6 +1639,9 @@ function resolvePinnedTarget(
   if (!token) {
     return { ok: false, error: "missing server URL or token" };
   }
+  if (ownerRetainsExclusions) {
+    rememberExcludedToken(owner, token);
+  }
 
   // Exclude panel origins and ARTEX JWTs across BOTH the pinned/submission
   // destination and the current configuration so switching settings mid-capture
@@ -1390,11 +1659,9 @@ function resolvePinnedTarget(
   }
   if (currentServerParsed) excludedOrigins.push(currentServerParsed);
 
-  const excludedTokens = new Set();
-  for (const tok of [token, priorOwnerToken, rawPinnedToken, priorRetainedToken, cfg.token]) {
-    const trimmed = String(tok || "").trim();
-    if (trimmed) excludedTokens.add(trimmed);
-  }
+  const excludedTokens = new Set(
+    excludedTokensFor(owner, token, priorOwnerToken, rawPinnedToken, priorRetainedToken, cfg.token)
+  );
 
   return {
     ok: true,
@@ -1444,14 +1711,7 @@ async function syncSessionNow(owner) {
         for (const entry of owner.tokens.values()) {
           if (!hostnameMatchesScope(entry.host, owner.allowedHosts)) continue;
           if (target.excludedOrigins.some((origin) => sameOriginAsServer(entry.parsedUrl, origin))) continue;
-          let carriesExcluded = false;
-          for (const tok of target.excludedTokens) {
-            if (headersCarryToken({ [entry.name]: entry.value }, tok)) {
-              carriesExcluded = true;
-              break;
-            }
-          }
-          if (carriesExcluded) continue;
+          if (headersCarryToken({ [entry.name]: entry.value }, target.excludedTokens)) continue;
           tokens.push({ host: entry.host, name: entry.name, value: entry.value });
         }
         const payload = {
@@ -1602,6 +1862,7 @@ async function revokeSession(owner) {
     }
   })().finally(() => {
     owner.revokeInFlight = null;
+    clearRetainedIngestIfDrained(owner);
   });
 
   owner.revokeInFlight = run;
@@ -1609,6 +1870,64 @@ async function revokeSession(owner) {
     trackLabelOp(normalizedLabel, run);
   }
   return run;
+}
+
+async function revokePendingStaleSync(owner, currentCfg = null) {
+  if (!owner || !owner.staleSyncServerUrl || !owner.staleSyncLabel) return false;
+  if (!hasCookiesApi()) return false;
+  const staleUrl = owner.staleSyncServerUrl;
+  const staleLabel = owner.staleSyncLabel;
+  const staleCheck = validateServerUrl(staleUrl);
+  if (!staleCheck.ok) {
+    owner.staleSyncServerUrl = "";
+    owner.staleSyncLabel = "";
+    return false;
+  }
+  const cfg = currentCfg || (await getConfig());
+  const cfgCheck = cfg && cfg.serverUrl ? validateServerUrl(cfg.serverUrl) : { ok: false };
+  const staleCanon = canonicalServerUrl(staleCheck.url);
+  if (!cfg || !cfg.token || !cfgCheck.ok || canonicalServerUrl(cfgCheck.url) !== staleCanon) {
+    return false;
+  }
+  const normStaleLabel = staleLabel.toLowerCase();
+  for (const j of ["normal", "incognito"]) {
+    const cur = sessionsByJar[j];
+    if (
+      cur !== owner &&
+      cur.capturing &&
+      cur.syncSession &&
+      cur.label.toLowerCase() === normStaleLabel &&
+      canonicalServerUrl(cur.serverUrl) === staleCanon
+    ) {
+      owner.staleSyncServerUrl = "";
+      owner.staleSyncLabel = "";
+      owner.lastError = stripStaleSyncNotice(owner.lastError, staleLabel, staleUrl);
+      return true;
+    }
+  }
+  const run = (async () => {
+    try {
+      const res = await fetchBounded(
+        `${cfgCheck.url}/api/traffic/sessions/${encodeURIComponent(staleLabel)}`,
+        {
+          method: "DELETE",
+          headers: { Authorization: `Bearer ${cfg.token}` },
+        },
+        SESSION_REVOKE_TIMEOUT_MS
+      );
+      return Boolean(res && (res.ok || res.status === 404));
+    } catch (_) {
+      return false;
+    }
+  })();
+  trackLabelOp(staleLabel, run);
+  const revoked = await run;
+  if (revoked && owner.staleSyncServerUrl === staleUrl && owner.staleSyncLabel === staleLabel) {
+    owner.staleSyncServerUrl = "";
+    owner.staleSyncLabel = "";
+    owner.lastError = stripStaleSyncNotice(owner.lastError, staleLabel, staleUrl);
+  }
+  return revoked;
 }
 
 async function start(msg) {
@@ -1772,6 +2091,17 @@ async function start(msg) {
       }
       if (isCurrentOwner(existing)) {
         existing.retainedIngest = null;
+        existing.excludedTokens.clear();
+      }
+    }
+
+    if (isCurrentOwner(existing) && existing.staleSyncServerUrl && existing.staleSyncLabel) {
+      const revokedStale = await revokePendingStaleSync(existing, cfg);
+      if (revokedStale && isCurrentOwner(existing)) {
+        await saveState(existing);
+      }
+      if (pendingStarts.get(jar) !== reservation || reservation.cancelled) {
+        return { ok: false, error: "Capture start was cancelled." };
       }
     }
 
@@ -1826,12 +2156,28 @@ async function start(msg) {
     next.serverUrl = serverCheck.url;
     next.serverOrigin = serverCheck.parsed;
     next.token = cfg.token;
+    rememberExcludedToken(next, cfg.token);
     next.redactHeaders = redactHeaders;
     next.syncSession = syncSession;
+    const carryStaleSync = Boolean(
+      sessionsByJar[jar] === existing &&
+        existing.staleSyncServerUrl &&
+        existing.staleSyncLabel &&
+        !(
+          syncSession &&
+          canonicalServerUrl(serverCheck.url) === canonicalServerUrl(existing.staleSyncServerUrl) &&
+          normalizedLabel === existing.staleSyncLabel.toLowerCase()
+        )
+    );
+    if (carryStaleSync) {
+      next.staleSyncServerUrl = existing.staleSyncServerUrl;
+      next.staleSyncLabel = existing.staleSyncLabel;
+    }
 
     // Atomically transfer ownership from pendingStarts to sessionsByJar[jar].
     if (sessionsByJar[jar] === existing) {
       existing.retainedIngest = null;
+      existing.excludedTokens.clear();
     }
     sessionsByJar[jar] = next;
     if (pendingStarts.get(jar) === reservation) {
@@ -1923,6 +2269,7 @@ async function stopJar(jar) {
         }
       } else {
         owner.retainedIngest = null;
+        owner.excludedTokens.clear();
       }
       owner.capturing = false;
       owner.stopping = false;
@@ -2173,6 +2520,7 @@ function clearRetainedIngestIfDrained(owner) {
     !owner.flushInFlight
   ) {
     owner.retainedIngest = null;
+    owner.excludedTokens.clear();
   }
 }
 
@@ -2217,6 +2565,7 @@ async function queueExchange(owner, info, response, includeBody = true) {
       allowedHosts: Array.isArray(owner.allowedHosts) ? [...owner.allowedHosts] : [],
       serverOrigin: owner.serverOrigin,
       token: owner.token,
+      excludedTokens: excludedTokensFor(owner),
       redactHeaders: owner.redactHeaders,
     };
     const respHeaders = headersArrayToObject(response.headers || {}, true);
@@ -2247,11 +2596,12 @@ async function queueExchange(owner, info, response, includeBody = true) {
 
     let reqHeaders = oneLineHeaders(mergeHeaders(info.headers || {}, extra.request));
     let finalRespHeaders = oneLineHeaders(respHeaders);
+    const excluded = excludedTokensFor(owner, filterCtx.excludedTokens);
     if (
       info.jwtRejected ||
       !isUrlInScope(info.url, filterCtx) ||
-      headersCarryToken(reqHeaders, filterCtx.token) ||
-      headersCarryToken(finalRespHeaders, filterCtx.token)
+      headersCarryToken(reqHeaders, excluded) ||
+      headersCarryToken(finalRespHeaders, excluded)
     ) {
       info.tokensObserved = true;
       owner.dropped++;
@@ -2306,10 +2656,11 @@ function queueWebRequestExchange(owner, info, statusCode, rawResponseHeaders) {
   if (!owner || !isCurrentOwner(owner) || !info) return;
   let reqHeaders = oneLineHeaders(info.headers || {});
   let respHeaders = oneLineHeaders(headersArrayToObject(rawResponseHeaders || [], true));
+  const excluded = excludedTokensFor(owner);
   if (
     !isUrlInScope(info.url, owner) ||
-    headersCarryToken(reqHeaders, owner.token) ||
-    headersCarryToken(respHeaders, owner.token)
+    headersCarryToken(reqHeaders, excluded) ||
+    headersCarryToken(respHeaders, excluded)
   ) {
     info.tokensObserved = true;
     owner.dropped++;
@@ -2388,10 +2739,11 @@ async function flushOnce(owner) {
     for (const origin of excludedOrigins) {
       if (sameOriginAsServer(parsed, origin)) return false;
     }
-    for (const tok of excludedTokens) {
-      if (headersCarryToken(ex.requestHeaders, tok) || headersCarryToken(ex.responseHeaders, tok)) {
-        return false;
-      }
+    if (
+      headersCarryToken(ex.requestHeaders, excludedTokens) ||
+      headersCarryToken(ex.responseHeaders, excludedTokens)
+    ) {
+      return false;
     }
     return true;
   });
@@ -2494,7 +2846,7 @@ function handleDebuggerEvent(source, method, params) {
     }
     const hop = extras.nextHop;
     const previousHop = extras.lastHop;
-    if (!isUrlInScope(params.request.url, owner) || headersCarryToken(params.request.headers, owner.token)) {
+    if (!isUrlInScope(params.request.url, owner) || headersCarryToken(params.request.headers, excludedTokensFor(owner))) {
       owner.requests.delete(reqId);
       owner.dropped++;
       saveState(owner);
@@ -2581,6 +2933,7 @@ function handleDebuggerDetach(source) {
     }
   } else {
     owner.retainedIngest = null;
+    owner.excludedTokens.clear();
   }
   if (owner.syncSession || owner.sessionSynced || owner.syncInFlight) {
     revokeSession(owner);
@@ -2625,7 +2978,7 @@ if (hasCookiesApi() && chrome.cookies.onChanged && typeof chrome.cookies.onChang
         if (!cookiePartitionAllowed(cookie, owner)) continue;
         if (cookieBelongsToServer(cookie, owner.serverOrigin)) continue;
         if (!cookieMatchesScope(cookie, owner.allowedHosts)) continue;
-        if (cookieCarriesToken(cookie, owner.token)) continue;
+        if (cookieCarriesToken(cookie, excludedTokensFor(owner))) continue;
         scheduleSessionSync(owner);
       }
     });
@@ -2692,7 +3045,7 @@ if (hasWebRequestApi()) {
         // attach headers to an entry already started via onBeforeRequest.
         if (owner.mode !== "webRequest" && (!prev || prev.headersSent)) return;
         const reqHeaders = headersArrayToObject(details.requestHeaders || [], false);
-        if (!isUrlInScope(details.url, owner) || headersCarryToken(reqHeaders, owner.token)) {
+        if (!isUrlInScope(details.url, owner) || headersCarryToken(reqHeaders, excludedTokensFor(owner))) {
           owner.webRequests.delete(details.requestId);
           owner.dropped++;
           saveState(owner);
@@ -2881,6 +3234,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         const jar = await resolveTargetJar(msg, true);
         const owner = sessionsByJar[jar];
         await revokeSession(owner);
+        await revokePendingStaleSync(owner);
         if (isCurrentOwner(owner)) await saveState(owner);
         sendResponse({ ok: true, jar });
         return;
