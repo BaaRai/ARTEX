@@ -1,0 +1,105 @@
+package traffic
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// An exchange keeps its place inside one second (the resolution of ts) with
+// exchanges.ordinal, written once and carried by task archives and HAR exports.
+// It is the capture time in nanoseconds, moved forward where needed so that it
+// grows with every recording. That way it needs no counter that a purge could
+// reset, and rows from another installation still line up.
+//
+// Exchanges stored or exported before the column existed get a value made from
+// what they have, see legacyOrdinal.
+const (
+	ordinalSecond = int64(time.Second)
+	// maxOrdinalTS (year 2255) keeps ordinals inside int64. A later ts is still
+	// sorted by ts itself.
+	maxOrdinalTS = 9_000_000_000
+	maxOrdinal   = (maxOrdinalTS + 1) * ordinalSecond
+	// Legacy exchanges use the first two slots of their second: imported ones by
+	// position, then recorded ones by the counter in their id.
+	legacyOrdinalSlot = 1_000_000
+)
+
+// nextOrdinal returns the ordinal of an exchange recorded at now.
+func (t *Traffic) nextOrdinal(now time.Time) int64 {
+	for {
+		last := t.lastOrdinal.Load()
+		next := max(last+1, now.UnixNano())
+		if t.lastOrdinal.CompareAndSwap(last, next) {
+			return next
+		}
+	}
+}
+
+// ordinalAt returns the ordinal at offset nanoseconds into the second ts.
+func ordinalAt(ts, offset int64) int64 {
+	return min(max(ts, 0), maxOrdinalTS)*ordinalSecond + min(max(offset, 0), ordinalSecond-1)
+}
+
+// legacyOrdinal orders an exchange that has no stored ordinal. A recorded id is
+// "<second>-<counter>", so it gives the same result whether the exchange comes
+// from the database, an archive or a HAR file. The price is that an old second in
+// which the counter rolled over stays in the order of the ids. Any other id says
+// nothing about the order, there position decides, the place (from 1) among the
+// exchanges of that second in the database or in the file.
+func legacyOrdinal(id string, ts, position int64) int64 {
+	if sec, counter, ok := strings.Cut(id, "-"); ok && isDigits(sec) && isDigits(counter) {
+		n, _ := strconv.ParseInt(counter, 10, 64) // the largest int64 when out of range
+		return ordinalAt(ts, legacyOrdinalSlot+min(n, legacyOrdinalSlot-1))
+	}
+	return ordinalAt(ts, min(position, legacyOrdinalSlot-1))
+}
+
+// backfillOrdinals is legacyOrdinal in SQL, with the order of the rows in the
+// database as the position.
+var backfillOrdinals = fmt.Sprintf(`UPDATE exchanges SET ordinal=min(max(COALESCE(ts,0),0),%d)*%d+
+  CASE WHEN id GLOB '[0-9]*-[0-9]*' AND replace(id,'-','') NOT GLOB '*[^0-9]*' AND instr(substr(id,instr(id,'-')+1),'-')=0
+  THEN %d+min(CAST(substr(id,instr(id,'-')+1) AS INTEGER),%d) ELSE min(position,%[4]d) END
+FROM (SELECT rowid AS row, row_number() OVER (PARTITION BY ts ORDER BY rowid) AS position FROM exchanges WHERE ordinal=0)
+WHERE exchanges.rowid=row`, int64(maxOrdinalTS), ordinalSecond, legacyOrdinalSlot, legacyOrdinalSlot-1)
+
+func isDigits(s string) bool {
+	return s != "" && strings.Trim(s, "0123456789") == ""
+}
+
+// storedOrdinal reports whether v, read from an archive or a HAR file, can be
+// kept as it is.
+func storedOrdinal(v int64) bool {
+	return v > 0 && v < maxOrdinal
+}
+
+// ensureExchangesOrdinal adds the ordinal column to indexes created before it,
+// and gives an ordinal to every row without one. An older build that ran on this
+// database in between leaves such rows too, so this looks at every start. The
+// index makes that cheap, and the list sorted by time needs it.
+func ensureExchangesOrdinal(ctx context.Context, conn *sql.Conn) error {
+	var has bool
+	if err := conn.QueryRowContext(ctx, `SELECT COUNT(*)>0 FROM pragma_table_info('exchanges') WHERE name='ordinal'`).Scan(&has); err != nil {
+		return err
+	}
+	if !has {
+		if _, err := conn.ExecContext(ctx, `ALTER TABLE exchanges ADD COLUMN ordinal INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+	}
+	var missing bool
+	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM exchanges WHERE ordinal=0)`).Scan(&missing); err != nil {
+		return err
+	}
+	if missing {
+		if _, err := conn.ExecContext(ctx, backfillOrdinals); err != nil {
+			return err
+		}
+	}
+	// Replaces idx_ex_ts(ts).
+	_, err := conn.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_ex_ts_ordinal ON exchanges(ts, ordinal); DROP INDEX IF EXISTS idx_ex_ts`)
+	return err
+}

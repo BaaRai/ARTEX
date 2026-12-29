@@ -64,14 +64,14 @@ CREATE TABLE IF NOT EXISTS exchanges (
   task_id      TEXT NOT NULL DEFAULT '',
   duration_ms  INTEGER NOT NULL DEFAULT 0,
   incomplete   INTEGER NOT NULL DEFAULT 0,
-  wire_error   TEXT NOT NULL DEFAULT ''
+  wire_error   TEXT NOT NULL DEFAULT '',
+  ordinal      INTEGER NOT NULL DEFAULT 0 -- order inside one second, see ordinal.go
 );
 -- Replaces idx_ex_host(host): host lists skip the ts sort and Hosts() reads only the index.
 CREATE INDEX IF NOT EXISTS idx_ex_host_ts ON exchanges(host, ts);
 CREATE INDEX IF NOT EXISTS idx_ex_host_lower_ts ON exchanges(lower(host), ts);
 DROP INDEX IF EXISTS idx_ex_host;
 CREATE INDEX IF NOT EXISTS idx_ex_tmpl ON exchanges(host, url_template);
-CREATE INDEX IF NOT EXISTS idx_ex_ts   ON exchanges(ts);
 CREATE INDEX IF NOT EXISTS idx_ex_status ON exchanges(status);
 CREATE INDEX IF NOT EXISTS idx_ex_resp   ON exchanges(resp_len);
 
@@ -260,6 +260,7 @@ type Traffic struct {
 	sigCache           map[string]signalCacheEntry
 	sigScanBeforeCache func() // test-only hook invoked after SQLite scan, before caching
 	seq                atomic.Int64
+	lastOrdinal        atomic.Int64 // see nextOrdinal
 	proxy              *mproxy.Proxy
 	// fts reports whether the full-text index is available. False on a driver
 	// build without FTS5: recording and metadata search still work, body search
@@ -705,6 +706,9 @@ func (t *Traffic) initIndex() error {
 		return err
 	}
 	if err := ensureExchangesWireStateColumns(ctx, conn); err != nil {
+		return err
+	}
+	if err := ensureExchangesOrdinal(ctx, conn); err != nil {
 		return err
 	}
 	if err := ensureExchangeRewritesHookColumns(ctx, conn); err != nil {
@@ -1370,6 +1374,7 @@ func (t *Traffic) writeViews(rq requestView, rs responseView, lines []rewrite.Tr
 	var (
 		now         time.Time
 		id          string
+		ordinal     int64
 		reqB, respB storedBody
 		trace       []storedBody
 		job         *ftsJob
@@ -1378,7 +1383,7 @@ func (t *Traffic) writeViews(rq requestView, rs responseView, lines []rewrite.Tr
 	// can run under the same lock without racing a concurrent record.
 	causalGen, err := t.write(func() {
 		now = time.Now()
-		id = t.newExchangeID(now)
+		id, ordinal = t.newExchangeID(now), t.nextOrdinal(now)
 		reqB = t.spillStaged(rq.body, rq.header.Get("Content-Type"), maxInlineBody, reqStaged)
 		respB = t.spillStaged(rs.body, ct, maxInlineBody, respStaged)
 		if reqDecoded {
@@ -1397,10 +1402,10 @@ func (t *Traffic) writeViews(rq requestView, rs responseView, lines []rewrite.Tr
 		}
 		// path stays empty for db-resident exchanges; a non-empty path marks a legacy
 		// row whose bodies still live in the old on-disk tree (see Get).
-		res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,task_id,duration_ms)
-VALUES(?,?,?,?,?,?,?,?,?,?,'',?,?)`,
+		res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,task_id,duration_ms,ordinal)
+VALUES(?,?,?,?,?,?,?,?,?,?,'',?,?,?)`,
 			id, now.Unix(), host, method, tmpl, url, rs.status, ct,
-			len(rq.body), len(rs.body), taskID, durationMs)
+			len(rq.body), len(rs.body), taskID, durationMs, ordinal)
 		if err != nil {
 			return &recordError{"writing index", err}
 		}
@@ -1918,7 +1923,7 @@ func (t *Traffic) Search(host string, page, size int) ([]ExchangeMeta, error) {
 		q += ` WHERE host=?`
 		args = append(args, host)
 	}
-	q += ` ORDER BY ts DESC LIMIT ? OFFSET ?`
+	q += ` ORDER BY ts DESC, ordinal DESC, id DESC LIMIT ? OFFSET ?`
 	args = append(args, size, page*size)
 	rows, err := t.db.Query(q, args...)
 	if err != nil {
@@ -2280,20 +2285,17 @@ func (t *Traffic) Page(f PageQuery, page, size int) (rows []ExchangeMeta, total 
 	if strings.EqualFold(strings.TrimSpace(f.Order), "asc") {
 		dir = "ASC"
 	}
-	// Rows that tie are ordered by time, newest first; sorted by time itself, one
-	// second (the resolution of ts) reads in the requested direction like the rest
-	// of the list. A recorded id is "<second>-<counter>" and gives that order, also
-	// after a restore from an archive, which assigns new rowids. The id of a HAR
-	// import is a hash, so those rows get the same form from ts and rowid. Every
-	// key is unique, which keeps pagination stable. Keep it one term: with two,
-	// SQLite no longer uses the index of the sort column and sorts the whole table.
-	tie := "DESC"
+	// ts has a resolution of one second, so ordinal keeps the order inside it, and
+	// a list sorted by time reads in the requested direction there too. Rows that
+	// tie in another column go by ordinal, newest first. The id makes every
+	// key unique, which keeps pagination stable. No index has that order, and one
+	// term more would double the time SQLite takes to sort, so there the two are one.
+	order := col + ` ` + dir + `, printf('%019d ',ordinal)||id DESC`
 	if col == "ts" {
-		tie = dir
+		order = `ts ` + dir + `, ordinal ` + dir + `, id ` + dir
 	}
-	const key = `CASE WHEN id GLOB 'har-*' THEN printf('%010d- %019d',ts,rowid) ELSE id END`
 	sel := `SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,path,task_id,` + rewrittenExistsSQL + ` FROM exchanges` +
-		where + ` ORDER BY ` + col + ` ` + dir + `, ` + key + ` ` + tie + ` LIMIT ? OFFSET ?`
+		where + ` ORDER BY ` + order + ` LIMIT ? OFFSET ?`
 	qargs := append(append([]any{}, args...), size, page*size)
 	rs, err := t.db.Query(sel, qargs...)
 	if err != nil {
@@ -3437,7 +3439,7 @@ func (t *Traffic) queryForTasks(host, contains, bodyContains string, page, limit
 		q += cond
 		args = append(args, taskArgs...)
 	}
-	q += ` ORDER BY ts DESC LIMIT ? OFFSET ?`
+	q += ` ORDER BY ts DESC, ordinal DESC, id DESC LIMIT ? OFFSET ?`
 	args = append(args, limit, page*limit)
 	rows, err := t.db.Query(q, args...)
 	if err != nil {

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 )
 
 // The list sorted by time must keep the order of exchanges inside one second,
@@ -80,8 +81,8 @@ func TestPageOrderAfterArchiveRestore(t *testing.T) {
 	tr, _ := openTraffic(t)
 	insert := func(id string, ts int64, host string) {
 		t.Helper()
-		if _, err := tr.DB().Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
-VALUES(?,?,?,'GET','/','http://x/',200,'text/plain',0,0,'')`, id, ts, host); err != nil {
+		if _, err := tr.DB().Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,ordinal)
+VALUES(?,?,?,'GET','/','http://x/',200,'text/plain',0,0,'',?)`, id, ts, host, tr.nextOrdinal(time.Unix(ts, 0))); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := tr.DB().Exec(`INSERT INTO exchange_bodies(id,req_head,resp_head) VALUES(?,'','')`, id); err != nil {

@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -92,6 +93,9 @@ type HAREntry struct {
 	Cache           HARCache    `json:"cache"`
 	Timings         HARTimings  `json:"timings"`
 	ArtexExchangeID string      `json:"_artexExchangeId,omitempty"`
+	// A string, as nanoseconds do not fit a JavaScript number. Anything else is
+	// ignored and does not make the file invalid.
+	ArtexOrdinal any `json:"_artexOrdinal,omitempty"`
 }
 
 type HARRequest struct {
@@ -233,6 +237,7 @@ func (t *Traffic) ImportHAR(raw []byte, opts HARImportOptions) (HARImportResult,
 	}
 
 	var totalBytes int64
+	positions := map[int64]int64{} // entries so far in each second
 	for i, entry := range doc.Log.Entries {
 		parsed, err := parseHAREntry(entry)
 		if err != nil {
@@ -249,6 +254,8 @@ func (t *Traffic) ImportHAR(raw []byte, opts HARImportOptions) (HARImportResult,
 			break
 		}
 
+		positions[parsed.ts]++
+		parsed.ordinal = harOrdinal(entry.ArtexOrdinal, parsed, positions[parsed.ts])
 		inserted, err := t.insertHARExchange(parsed)
 		if err != nil {
 			res.Failed++
@@ -293,6 +300,8 @@ func decodeHARDocument(raw []byte) (HAR, error) {
 type parsedHARExchange struct {
 	id          string
 	ts          int64
+	startNS     int64 // the part of the start time below one second
+	ordinal     int64
 	host        string
 	method      string
 	urlTemplate string
@@ -411,6 +420,7 @@ func parseHAREntry(entry HAREntry) (parsedHARExchange, error) {
 	return parsedHARExchange{
 		id:          id,
 		ts:          ts,
+		startNS:     int64(parsedTS.Nanosecond()),
 		host:        u.Hostname(),
 		method:      method,
 		urlTemplate: db.TemplatePath(u.EscapedPath()),
@@ -435,6 +445,21 @@ func harExchangeID(ts int64, method, rawURL string, status int, reqBody, respBod
 	h := sha256.New()
 	fmt.Fprintf(h, "%d\x00%s\x00%s\x00%d\x00%x\x00%x", ts, method, rawURL, status, reqSum, respSum)
 	return "har-" + hex.EncodeToString(h.Sum(nil))
+}
+
+// harOrdinal keeps the ordinal of an ARTEX export. Any other entry gets one from
+// its own start time and, as many tools write whole seconds only, its place among
+// the entries of that second. Nothing else goes in, so importing the file again
+// after a purge puts each exchange back where it was.
+func harOrdinal(stored any, ex parsedHARExchange, position int64) int64 {
+	text, _ := stored.(string)
+	if v, err := strconv.ParseInt(text, 10, 64); err == nil && storedOrdinal(v) {
+		return v
+	}
+	if ex.startNS > 0 {
+		return ordinalAt(ex.ts, ex.startNS+position)
+	}
+	return legacyOrdinal(ex.id, ex.ts, position)
 }
 
 func validArtexExchangeID(id string) bool {
@@ -699,9 +724,9 @@ func (t *Traffic) insertHARExchange(ex parsedHARExchange) (bool, error) {
 	}
 	defer tx.Rollback() //nolint:errcheck
 
-	res, err := tx.Exec(`INSERT OR IGNORE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
-VALUES(?,?,?,?,?,?,?,?,?,?,'')`,
-		ex.id, ex.ts, ex.host, ex.method, ex.urlTemplate, ex.rawURL, ex.status, ex.respCT, len(ex.reqBody), len(ex.respBody))
+	res, err := tx.Exec(`INSERT OR IGNORE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,ordinal)
+VALUES(?,?,?,?,?,?,?,?,?,?,'',?)`,
+		ex.id, ex.ts, ex.host, ex.method, ex.urlTemplate, ex.rawURL, ex.status, ex.respCT, len(ex.reqBody), len(ex.respBody), ex.ordinal)
 	if err != nil {
 		return false, fmt.Errorf("writing index: %w", err)
 	}
@@ -739,7 +764,7 @@ VALUES(?,?,?,?,?,?,?)`,
 }
 
 // ExportHAR exports exchanges matching f as a valid HAR 1.2 document in stable
-// chronological order (ts ASC, rowid ASC), capped by opts.MaxEntries,
+// chronological order (ts ASC, ordinal ASC, id ASC), capped by opts.MaxEntries,
 // opts.MaxTotalBytes (raw headers + bodies), and opts.MaxJSONBytes (marshaled
 // JSON size). Truncation is reported in both HARExportMeta and the HAR 1.2
 // custom fields _truncated / _truncatedReason / _totalMatched.
@@ -770,6 +795,7 @@ func (t *Traffic) ExportHAR(f PageQuery, opts HARExportOptions) (HAR, HARExportM
 	type exRow struct {
 		id          string
 		ts          int64
+		ordinal     int64
 		host        string
 		method      string
 		rawURL      string
@@ -779,11 +805,9 @@ func (t *Traffic) ExportHAR(f PageQuery, opts HARExportOptions) (HAR, HARExportM
 	}
 
 	// Fetch at most MaxEntries+1 rows so we know whether the entry cap fired.
-	// ts has a resolution of one second, so the rowid keeps the order inside it.
-	// The id cannot: an imported entry has a hash, and the counter in a recorded
-	// one rolls over.
-	sel := `SELECT id,ts,host,method,url,status,content_type,path FROM exchanges` +
-		where + ` ORDER BY ts ASC, rowid ASC LIMIT ?`
+	// The order is the one of the list sorted by time, see Page.
+	sel := `SELECT id,ts,ordinal,host,method,url,status,content_type,path FROM exchanges` +
+		where + ` ORDER BY ts ASC, ordinal ASC, id ASC LIMIT ?`
 	qargs := append(append([]any{}, args...), opts.MaxEntries+1)
 	rows, err := t.db.Query(sel, qargs...)
 	if err != nil {
@@ -792,7 +816,7 @@ func (t *Traffic) ExportHAR(f PageQuery, opts HARExportOptions) (HAR, HARExportM
 	var matched []exRow
 	for rows.Next() {
 		var r exRow
-		if err := rows.Scan(&r.id, &r.ts, &r.host, &r.method, &r.rawURL, &r.status, &r.contentType, &r.legacyPath); err != nil {
+		if err := rows.Scan(&r.id, &r.ts, &r.ordinal, &r.host, &r.method, &r.rawURL, &r.status, &r.contentType, &r.legacyPath); err != nil {
 			rows.Close()
 			return HAR{}, HARExportMeta{}, err
 		}
@@ -883,6 +907,7 @@ func (t *Traffic) ExportHAR(f PageQuery, opts HARExportOptions) (HAR, HARExportM
 			Cache:           HARCache{},
 			Timings:         HARTimings{Send: -1, Wait: -1, Receive: -1},
 			ArtexExchangeID: r.id,
+			ArtexOrdinal:    strconv.FormatInt(r.ordinal, 10),
 		}
 
 		entryJSON, err := json.Marshal(entry)
