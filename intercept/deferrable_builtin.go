@@ -9,6 +9,7 @@ var deferrableBuiltins = strSet(
 	"ingest_bbot", "ingest_scan_output", "ingest_android_surface", "ingest_source_surface",
 	"traffic_object_flow", "traffic_blind_diff", "traffic_ai_surface", "diff_identity",
 	"cve_lookup", "knowledge_lookup",
+	"ingest_openapi_surface",
 )
 
 // DeferrableBuiltin reports whether name is a built-in tool that the worker can
