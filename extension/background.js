@@ -11,6 +11,8 @@
 // (POST /api/traffic/sessions) and revoked on stop (DELETE /api/traffic/sessions/<label>).
 // Synced cookies and token headers live strictly in service-worker memory and
 // are never persisted to chrome.storage.local or chrome.storage.session.
+// Only non-secret capture ownership metadata is persisted to chrome.storage.session
+// so webRequest fallback mode survives MV3 service-worker suspension.
 
 const FLUSH_AT = 10; // entries per batch
 // JavaScript string length, in UTF-16 code units, not bytes. The server
@@ -18,7 +20,10 @@ const FLUSH_AT = 10; // entries per batch
 const MAX_BODY = 256 * 1024;
 const MAX_TRACKED = 500; // unfinished requests kept in memory per jar
 const MAX_LIVE_TOKENS = 200; // live credential/CSRF headers kept in memory per jar
+const MAX_EVICTED_TOKEN_SEQ = 2000; // bounded per-key seq history for evicted tokens
 const EXTRA_WAIT_MS = 500; // longest wait for the headers of an *ExtraInfo event
+const WEBREQUEST_FLUSH_DELAY_MS = 3000; // prompt flush in webRequest mode before MV3 idle suspension
+const WEBREQUEST_FLUSH_RETRY_MS = 5000; // retry delay when a webRequest auto-flush fails
 const SESSION_SYNC_DEBOUNCE_MS = 400; // debounce window for cookie/token re-sync
 const SESSION_SYNC_TIMEOUT_MS = 5000; // max wait for POST /api/traffic/sessions
 const SESSION_REVOKE_TIMEOUT_MS = 3000; // max wait for DELETE /api/traffic/sessions/<label>
@@ -473,7 +478,11 @@ function createJarSession(jar) {
     syncEpoch: 0,
     nextTokenSeq: 1,
     tokens: new Map(), // `${host}\0${headerLower}` -> { host, parsedUrl, name, value, seq }
+    evictedTokenSeq: new Map(), // `${host}\0${headerLower}` -> highest evicted seq
+    pendingTokenInfos: new Set(), // in-flight queueExchange infos awaiting token observation
     queue: [], // pending ExternalExchange objects
+    flushTimer: null, // auto-flush timer in webRequest fallback mode
+    flushInFlight: null, // serializes concurrent flush() calls
     requests: new Map(), // debugger requestId -> partial request info
     extras: new Map(), // debugger requestId -> headers from *ExtraInfo events, one entry per hop
     webRequests: new Map(), // webRequest requestId -> partial request info
@@ -554,7 +563,9 @@ function jarSummary(owner) {
     fallbackReason: owner.fallbackReason,
     tabId: owner.tabId,
     allowedHosts: [...owner.allowedHosts],
+    redactHeaders: Boolean(owner.redactHeaders),
     syncSession: owner.syncSession,
+    syncEpoch: owner.syncEpoch,
     sessionSynced: owner.sessionSynced,
     syncedCookieCount: owner.syncedCookieCount,
     syncedTokenHeaders: [...owner.syncedTokenHeaders],
@@ -591,20 +602,196 @@ function updateActionBadge() {
 }
 
 async function saveState(primary = sessionsByJar.normal) {
+  if (
+    typeof chrome === "undefined" ||
+    !chrome ||
+    !chrome.storage ||
+    !chrome.storage.session ||
+    typeof chrome.storage.session.set !== "function"
+  ) {
+    return;
+  }
   const s = primary || sessionsByJar.normal;
-  await chrome.storage.session.set({
-    capturing: s.capturing,
-    tabId: s.tabId,
-    allowedHosts: s.allowedHosts,
-    ingested: s.ingested,
-    failed: s.failed,
-    dropped: s.dropped,
-    lastError: s.lastError,
-    queued: s.queue.length,
-    jars: {
-      normal: jarSummary(sessionsByJar.normal),
-      incognito: jarSummary(sessionsByJar.incognito),
+  try {
+    await chrome.storage.session.set({
+      capturing: s.capturing,
+      tabId: s.tabId,
+      allowedHosts: s.allowedHosts,
+      ingested: s.ingested,
+      failed: s.failed,
+      dropped: s.dropped,
+      lastError: s.lastError,
+      queued: s.queue.length,
+      jars: {
+        normal: jarSummary(sessionsByJar.normal),
+        incognito: jarSummary(sessionsByJar.incognito),
+      },
+    });
+  } catch (_) {}
+}
+
+let stateReady = !(
+  typeof chrome !== "undefined" &&
+  chrome &&
+  chrome.storage &&
+  chrome.storage.session &&
+  typeof chrome.storage.session.get === "function"
+);
+let readyPromise = stateReady ? Promise.resolve() : null;
+
+function revokeStaleLabel(label, serverUrl, token) {
+  if (!hasCookiesApi() || !label || !serverUrl || !token) return;
+  const run = fetchBounded(
+    `${serverUrl}/api/traffic/sessions/${encodeURIComponent(label)}`,
+    {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${token}` },
     },
+    SESSION_REVOKE_TIMEOUT_MS
+  ).catch(() => {});
+  trackLabelOp(label, run);
+}
+
+function restoreStateOnce() {
+  if (stateReady) return readyPromise || Promise.resolve();
+  if (readyPromise) return readyPromise;
+  readyPromise = (async () => {
+    try {
+      const stored = await chrome.storage.session.get(["jars"]);
+      const savedJars = stored && stored.jars && typeof stored.jars === "object" ? stored.jars : null;
+      if (!savedJars) return;
+
+      const anySavedCapturing = ["normal", "incognito"].some(
+        (j) => savedJars[j] && savedJars[j].capturing
+      );
+      if (!anySavedCapturing) return;
+
+      const cfg = await getConfig();
+      const serverCheck = cfg.serverUrl ? validateServerUrl(cfg.serverUrl) : { ok: false };
+      const configValid = Boolean(cfg.serverUrl && cfg.token && serverCheck.ok);
+
+      let restoredAny = false;
+      let needsSave = false;
+      const claimedTabs = new Set();
+      const claimedLabels = new Set();
+
+      for (const jar of ["normal", "incognito"]) {
+        const saved = savedJars[jar];
+        if (!saved || !saved.capturing) continue;
+        if (sessionsByJar[jar].capturing || sessionsByJar[jar].stopping || pendingStarts.has(jar)) {
+          continue;
+        }
+        const labelCheck = validateLabel(saved.label, jar);
+        const label = labelCheck.ok ? labelCheck.label : defaultLabelForJar(jar);
+        const normLabel = label.toLowerCase();
+
+        if (saved.mode !== "webRequest" || !hasWebRequestApi() || !configValid) {
+          if (saved.syncSession && configValid && labelCheck.ok) {
+            revokeStaleLabel(label, serverCheck.url, cfg.token);
+          }
+          needsSave = true;
+          continue;
+        }
+        const tabId = typeof saved.tabId === "number" ? saved.tabId : null;
+        const allowedHosts = parseAllowedHosts(saved.allowedHosts);
+        if (tabId == null || allowedHosts.length === 0 || claimedTabs.has(tabId) || claimedLabels.has(normLabel)) {
+          if (saved.syncSession && labelCheck.ok && !claimedLabels.has(normLabel)) {
+            revokeStaleLabel(label, serverCheck.url, cfg.token);
+          }
+          needsSave = true;
+          continue;
+        }
+        if (chrome.tabs && typeof chrome.tabs.get === "function") {
+          try {
+            const tab = await chrome.tabs.get(tabId);
+            if (!tab || jarForTab(tab) !== jar) {
+              if (saved.syncSession && labelCheck.ok) {
+                revokeStaleLabel(label, serverCheck.url, cfg.token);
+              }
+              needsSave = true;
+              continue;
+            }
+          } catch (_) {
+            if (saved.syncSession && labelCheck.ok) {
+              revokeStaleLabel(label, serverCheck.url, cfg.token);
+            }
+            needsSave = true;
+            continue;
+          }
+        }
+        if (sessionsByJar[jar].capturing || sessionsByJar[jar].stopping || pendingStarts.has(jar)) {
+          continue;
+        }
+
+        const restored = createJarSession(jar);
+        restored.storeId =
+          typeof saved.storeId === "string" && saved.storeId ? saved.storeId : defaultStoreIdForJar(jar);
+        restored.label = label;
+        restored.capturing = true;
+        restored.mode = "webRequest";
+        restored.fallbackReason = String(saved.fallbackReason || "");
+        restored.tabId = tabId;
+        restored.allowedHosts = allowedHosts;
+        restored.serverOrigin = serverCheck.parsed;
+        restored.token = cfg.token;
+        restored.redactHeaders = Boolean(saved.redactHeaders);
+        restored.syncSession = Boolean(saved.syncSession) && hasCookiesApi();
+        restored.syncEpoch =
+          typeof saved.syncEpoch === "number" && Number.isFinite(saved.syncEpoch) ? saved.syncEpoch : 0;
+        restored.sessionSynced = Boolean(saved.sessionSynced);
+        restored.syncedCookieCount =
+          typeof saved.syncedCookieCount === "number" && Number.isFinite(saved.syncedCookieCount)
+            ? saved.syncedCookieCount
+            : 0;
+        restored.syncedTokenHeaders = Array.isArray(saved.syncedTokenHeaders)
+          ? saved.syncedTokenHeaders.map((h) => String(h))
+          : [];
+        restored.lastSyncAt = String(saved.lastSyncAt || "");
+        restored.lastSyncError = String(saved.lastSyncError || "");
+        restored.ingested =
+          typeof saved.ingested === "number" && Number.isFinite(saved.ingested) ? saved.ingested : 0;
+        restored.failed =
+          typeof saved.failed === "number" && Number.isFinite(saved.failed) ? saved.failed : 0;
+        restored.dropped =
+          typeof saved.dropped === "number" && Number.isFinite(saved.dropped) ? saved.dropped : 0;
+        restored.lastError = String(saved.lastError || "");
+
+        sessionsByJar[jar] = restored;
+        claimedTabs.add(tabId);
+        claimedLabels.add(normLabel);
+        restoredAny = true;
+        if (saved.queued) needsSave = true;
+      }
+
+      if (restoredAny || needsSave) {
+        updateActionBadge();
+      }
+      if (needsSave) {
+        const primary = sessionsByJar.normal.capturing
+          ? sessionsByJar.normal
+          : sessionsByJar.incognito.capturing
+          ? sessionsByJar.incognito
+          : sessionsByJar.normal;
+        await saveState(primary);
+      }
+    } catch (_) {
+      // Never block service worker startup if session storage is unavailable.
+    } finally {
+      stateReady = true;
+    }
+  })();
+  return readyPromise;
+}
+
+function whenStateReady(fn) {
+  if (stateReady) {
+    fn();
+    return;
+  }
+  restoreStateOnce().then(() => {
+    try {
+      fn();
+    } catch (_) {}
   });
 }
 
@@ -733,6 +920,46 @@ async function readScopedCookies(owner, currentToken) {
   return Array.from(dedup.values());
 }
 
+function getUnobservedTokenState(owner) {
+  let minSeq = owner.nextTokenSeq;
+  let hosts = null;
+  const consider = (info) => {
+    if (!info || info.tokensObserved || typeof info.tokenSeq !== "number") return;
+    if (info.tokenSeq < minSeq) minSeq = info.tokenSeq;
+    if (info.tokenHost) {
+      if (!hosts) hosts = new Set();
+      hosts.add(info.tokenHost);
+    }
+  };
+  for (const info of owner.requests.values()) consider(info);
+  for (const info of owner.webRequests.values()) consider(info);
+  for (const info of owner.pendingTokenInfos) consider(info);
+  return { minSeq, hosts };
+}
+
+function pruneEvictedTokenSeq(owner) {
+  if (owner.evictedTokenSeq.size <= MAX_LIVE_TOKENS) return;
+  const { minSeq, hosts } = getUnobservedTokenState(owner);
+  for (const [k, evictedSeq] of owner.evictedTokenSeq) {
+    if (evictedSeq < minSeq) {
+      owner.evictedTokenSeq.delete(k);
+    }
+  }
+  if (owner.evictedTokenSeq.size <= MAX_EVICTED_TOKEN_SEQ) return;
+  for (const [k] of owner.evictedTokenSeq) {
+    const sep = k.indexOf("\0");
+    const host = sep >= 0 ? k.slice(0, sep) : "";
+    if (!hosts || !hosts.has(host)) {
+      owner.evictedTokenSeq.delete(k);
+      if (owner.evictedTokenSeq.size <= MAX_EVICTED_TOKEN_SEQ) return;
+    }
+  }
+  while (owner.evictedTokenSeq.size > MAX_EVICTED_TOKEN_SEQ) {
+    const oldest = owner.evictedTokenSeq.keys().next().value;
+    owner.evictedTokenSeq.delete(oldest);
+  }
+}
+
 function observeRequestTokens(owner, rawUrl, headers, reqSeq = null) {
   if (!owner || !owner.syncSession || !owner.capturing || owner.stopping || !hasCookiesApi()) return false;
   if (!headers) return false;
@@ -754,17 +981,29 @@ function observeRequestTokens(owner, rawUrl, headers, reqSeq = null) {
     if (headersCarryToken({ [name]: value }, owner.token)) continue;
     const key = `${parsed.hostname}\0${name.toLowerCase()}`;
     const prev = owner.tokens.get(key);
+    const evictedSeq = owner.evictedTokenSeq.get(key) || 0;
     if (prev) {
-      if (seq < prev.seq) continue;
+      if (seq < prev.seq || seq < evictedSeq) continue;
       if (prev.value === value && prev.name === name) {
         if (seq > prev.seq) prev.seq = seq;
         continue;
       }
       owner.tokens.delete(key);
-    } else if (owner.tokens.size >= MAX_LIVE_TOKENS) {
-      const oldest = owner.tokens.keys().next().value;
-      owner.tokens.delete(oldest);
+    } else {
+      if (seq <= evictedSeq) continue;
+      if (owner.tokens.size >= MAX_LIVE_TOKENS) {
+        const oldestKey = owner.tokens.keys().next().value;
+        const oldestEntry = owner.tokens.get(oldestKey);
+        owner.tokens.delete(oldestKey);
+        if (oldestEntry) {
+          const prevFloor = owner.evictedTokenSeq.get(oldestKey) || 0;
+          owner.evictedTokenSeq.delete(oldestKey);
+          owner.evictedTokenSeq.set(oldestKey, Math.max(prevFloor, oldestEntry.seq));
+        }
+        pruneEvictedTokenSeq(owner);
+      }
     }
+    owner.evictedTokenSeq.delete(key);
     owner.tokens.set(key, { host: parsed.hostname, parsedUrl: parsed, name, value, seq });
     changed = true;
   }
@@ -773,6 +1012,17 @@ function observeRequestTokens(owner, rawUrl, headers, reqSeq = null) {
     scheduleSessionSync(owner);
   }
   return changed;
+}
+
+function tryObserveCdpRequestTokens(owner, info, extraReqHeaders) {
+  if (!owner || !info || info.tokensObserved) return;
+  const merged = oneLineHeaders(mergeHeaders(info.headers || {}, extraReqHeaders));
+  info.tokensObserved = true;
+  if (!isUrlInScope(info.url, owner) || headersCarryToken(merged, owner.token)) {
+    info.jwtRejected = true;
+    return;
+  }
+  observeRequestTokens(owner, info.url, merged, info.tokenSeq);
 }
 
 function scheduleSessionSync(owner, immediate = false) {
@@ -939,6 +1189,7 @@ async function revokeSession(owner) {
   const normalizedLabel = String(label || "").trim().toLowerCase();
   const priorSync = owner.syncInFlight;
   owner.tokens.clear();
+  owner.evictedTokenSeq.clear();
   owner.syncSession = false;
   owner.sessionSynced = false;
   owner.syncedCookieCount = 0;
@@ -1190,6 +1441,8 @@ async function stopJar(jar) {
   // Take no new exchange, and finish the ones already accepted (including any
   // that were still waiting for ExtraInfo when debugger detach fired).
   owner.stopping = true;
+  cancelTimer(owner.flushTimer);
+  owner.flushTimer = null;
   cancelTimer(owner.syncTimer);
   owner.syncTimer = null;
   owner.syncDirty = false;
@@ -1200,7 +1453,11 @@ async function stopJar(jar) {
   try {
     while (owner.pending.size) await Promise.allSettled(owner.pending);
     if (isCurrentOwner(owner)) {
-      await flush(owner);
+      while (owner.queue.length > 0) {
+        const before = owner.queue.length;
+        await flush(owner);
+        if (owner.queue.length >= before) break;
+      }
     }
     if (tabId != null && wasDebugger) {
       try {
@@ -1217,6 +1474,8 @@ async function stopJar(jar) {
     await revokeSession(owner);
   } finally {
     if (isCurrentOwner(owner)) {
+      cancelTimer(owner.flushTimer);
+      owner.flushTimer = null;
       owner.capturing = false;
       owner.stopping = false;
       owner.mode = "idle";
@@ -1226,6 +1485,8 @@ async function stopJar(jar) {
       owner.serverOrigin = null;
       owner.token = "";
       owner.tokens.clear();
+      owner.evictedTokenSeq.clear();
+      owner.pendingTokenInfos.clear();
       owner.requests.clear();
       owner.webRequests.clear();
       for (const [id, entry] of owner.extras) {
@@ -1273,6 +1534,8 @@ async function tryUpgradeDebugger(owner) {
     }
     owner.mode = "debugger";
     owner.fallbackReason = "";
+    cancelTimer(owner.flushTimer);
+    owner.flushTimer = null;
     // Retain any already in-flight webRequest entries so they finish cleanly
     // through onHeadersReceived / onBeforeRedirect / onCompleted / onErrorOccurred.
     updateActionBadge();
@@ -1475,73 +1738,100 @@ function trackCapture(owner, reqId, extras, exchange) {
 }
 
 async function queueExchange(owner, info, response, includeBody = true) {
-  const tabId = owner.tabId;
-  // Snapshot filtering context when the exchange is accepted so debugger detach
-  // clearing session state does not drop already-accepted exchanges or disable
-  // token checks / redaction for them.
-  const filterCtx = {
-    allowedHosts: Array.isArray(owner.allowedHosts) ? [...owner.allowedHosts] : [],
-    serverOrigin: owner.serverOrigin,
-    token: owner.token,
-    redactHeaders: owner.redactHeaders,
-  };
-  const respHeaders = headersArrayToObject(response.headers || {}, true);
-  const mime = respHeaders["content-type"] || "";
+  const trackPendingToken = !info.tokensObserved;
+  if (trackPendingToken) owner.pendingTokenInfos.add(info);
+  try {
+    const tabId = owner.tabId;
+    // Snapshot filtering context when the exchange is accepted so debugger detach
+    // clearing session state does not drop already-accepted exchanges or disable
+    // token checks / redaction for them.
+    const filterCtx = {
+      allowedHosts: Array.isArray(owner.allowedHosts) ? [...owner.allowedHosts] : [],
+      serverOrigin: owner.serverOrigin,
+      token: owner.token,
+      redactHeaders: owner.redactHeaders,
+    };
+    const respHeaders = headersArrayToObject(response.headers || {}, true);
+    const mime = respHeaders["content-type"] || "";
 
-  let reqBody = info.postData || "";
-  let respBody = "";
-  if (includeBody && !skipBody(mime) && tabId != null) {
-    try {
-      const body = await chrome.debugger.sendCommand(
-        { tabId },
-        "Network.getResponseBody",
-        { requestId: info.requestId }
-      );
-      if (body && !body.base64Encoded) {
-        respBody = truncate(body.body || "");
+    let reqBody = info.postData || "";
+    let respBody = "";
+    if (includeBody && !skipBody(mime) && tabId != null) {
+      try {
+        const body = await chrome.debugger.sendCommand(
+          { tabId },
+          "Network.getResponseBody",
+          { requestId: info.requestId }
+        );
+        if (body && !body.base64Encoded) {
+          respBody = truncate(body.body || "");
+        }
+      } catch (_) {
+        // body already discarded by the browser; capture the pair without bodies
       }
-    } catch (_) {
-      // body already discarded by the browser; capture the pair without bodies
     }
+
+    // After the body: the browser may discard it while this waits.
+    const extra = await waitForExtras(info, owner);
+    for (const [k, v] of Object.entries(extra.response || {})) respHeaders[k.toLowerCase()] = v;
+    await info.previousHop;
+    if (!isCurrentOwner(owner)) return; // another capture started during the wait
+
+    let reqHeaders = oneLineHeaders(mergeHeaders(info.headers || {}, extra.request));
+    let finalRespHeaders = oneLineHeaders(respHeaders);
+    if (
+      info.jwtRejected ||
+      !isUrlInScope(info.url, filterCtx) ||
+      headersCarryToken(reqHeaders, filterCtx.token) ||
+      headersCarryToken(finalRespHeaders, filterCtx.token)
+    ) {
+      info.tokensObserved = true;
+      owner.dropped++;
+      await saveState(owner);
+      return;
+    }
+
+    // Observe live credential/CSRF headers BEFORE redaction so RAM-only session
+    // sync still receives fresh tokens even when recorded traffic is redacted.
+    if (!info.tokensObserved) {
+      info.tokensObserved = true;
+      observeRequestTokens(owner, info.url, reqHeaders, info.tokenSeq);
+    }
+
+    if (filterCtx.redactHeaders) {
+      reqHeaders = redactSensitiveHeaders(reqHeaders);
+      finalRespHeaders = redactSensitiveHeaders(finalRespHeaders);
+    }
+
+    owner.queue.push({
+      method: info.method,
+      url: info.url,
+      status: response.status || 0,
+      requestHeaders: reqHeaders,
+      requestBody: reqBody,
+      responseHeaders: finalRespHeaders,
+      responseBody: respBody,
+    });
+    if (owner.queue.length >= FLUSH_AT) await flush(owner);
+  } finally {
+    if (trackPendingToken) owner.pendingTokenInfos.delete(info);
   }
+}
 
-  // After the body: the browser may discard it while this waits.
-  const extra = await waitForExtras(info, owner);
-  for (const [k, v] of Object.entries(extra.response || {})) respHeaders[k.toLowerCase()] = v;
-  await info.previousHop;
-  if (!isCurrentOwner(owner)) return; // another capture started during the wait
-
-  let reqHeaders = oneLineHeaders(mergeHeaders(info.headers || {}, extra.request));
-  let finalRespHeaders = oneLineHeaders(respHeaders);
-  if (
-    !isUrlInScope(info.url, filterCtx) ||
-    headersCarryToken(reqHeaders, filterCtx.token) ||
-    headersCarryToken(finalRespHeaders, filterCtx.token)
-  ) {
-    owner.dropped++;
-    await saveState(owner);
+function scheduleWebRequestFlush(owner, delayMs = WEBREQUEST_FLUSH_DELAY_MS) {
+  if (!owner || !isCurrentOwner(owner) || !owner.capturing || owner.stopping || owner.mode !== "webRequest") {
     return;
   }
-
-  // Observe live credential/CSRF headers BEFORE redaction so RAM-only session
-  // sync still receives fresh tokens even when recorded traffic is redacted.
-  observeRequestTokens(owner, info.url, reqHeaders, info.tokenSeq);
-
-  if (filterCtx.redactHeaders) {
-    reqHeaders = redactSensitiveHeaders(reqHeaders);
-    finalRespHeaders = redactSensitiveHeaders(finalRespHeaders);
-  }
-
-  owner.queue.push({
-    method: info.method,
-    url: info.url,
-    status: response.status || 0,
-    requestHeaders: reqHeaders,
-    requestBody: reqBody,
-    responseHeaders: finalRespHeaders,
-    responseBody: respBody,
-  });
-  if (owner.queue.length >= FLUSH_AT) await flush(owner);
+  if (owner.queue.length === 0 || owner.flushTimer != null) return;
+  if (typeof setTimeout !== "function") return;
+  owner.flushTimer = scheduleTimer(() => {
+    owner.flushTimer = null;
+    if (!isCurrentOwner(owner) || !owner.capturing || owner.stopping || owner.mode !== "webRequest") {
+      return;
+    }
+    if (owner.queue.length === 0) return;
+    track(owner, flush(owner));
+  }, delayMs);
 }
 
 function queueWebRequestExchange(owner, info, statusCode, rawResponseHeaders) {
@@ -1553,11 +1843,15 @@ function queueWebRequestExchange(owner, info, statusCode, rawResponseHeaders) {
     headersCarryToken(reqHeaders, owner.token) ||
     headersCarryToken(respHeaders, owner.token)
   ) {
+    info.tokensObserved = true;
     owner.dropped++;
     saveState(owner);
     return;
   }
-  observeRequestTokens(owner, info.url, reqHeaders, info.tokenSeq);
+  if (!info.tokensObserved) {
+    info.tokensObserved = true;
+    observeRequestTokens(owner, info.url, reqHeaders, info.tokenSeq);
+  }
   if (owner.redactHeaders) {
     reqHeaders = redactSensitiveHeaders(reqHeaders);
     respHeaders = redactSensitiveHeaders(respHeaders);
@@ -1572,11 +1866,29 @@ function queueWebRequestExchange(owner, info, statusCode, rawResponseHeaders) {
     responseBody: "",
   });
   if (owner.queue.length >= FLUSH_AT) {
+    cancelTimer(owner.flushTimer);
+    owner.flushTimer = null;
     track(owner, flush(owner));
+  } else if (owner.mode === "webRequest") {
+    scheduleWebRequestFlush(owner);
+    saveState(owner);
   }
 }
 
 async function flush(owner) {
+  if (!owner) return;
+  while (owner.flushInFlight) {
+    await Promise.allSettled([owner.flushInFlight]);
+  }
+  if (owner.queue.length === 0) return;
+  const run = flushOnce(owner).finally(() => {
+    if (owner.flushInFlight === run) owner.flushInFlight = null;
+  });
+  owner.flushInFlight = run;
+  return run;
+}
+
+async function flushOnce(owner) {
   if (!owner || owner.queue.length === 0) return;
   const { serverUrl, token } = await getConfig();
   if (!serverUrl || !token) {
@@ -1622,14 +1934,30 @@ async function flush(owner) {
     owner.lastError = e.message;
   }
   await saveState(owner);
+  if (
+    isCurrentOwner(owner) &&
+    owner.capturing &&
+    !owner.stopping &&
+    owner.mode === "webRequest" &&
+    owner.queue.length > 0
+  ) {
+    scheduleWebRequestFlush(owner, owner.lastError ? WEBREQUEST_FLUSH_RETRY_MS : 0);
+  }
 }
 
-chrome.debugger.onEvent.addListener((source, method, params) => {
+function handleDebuggerEvent(source, method, params) {
   if (!source || !source.tabId) return;
   const owner = findSessionByTabId(source.tabId, "debugger");
   if (!owner) return;
   if (method === "Network.requestWillBeSentExtraInfo") {
-    extrasFor(params.requestId, owner).request.push(params.headers || {});
+    const extras = extrasFor(params.requestId, owner);
+    extras.request.push(params.headers || {});
+    if (!owner.stopping) {
+      const info = owner.requests.get(params.requestId);
+      if (info && !info.tokensObserved && extras.request[info.hop]) {
+        tryObserveCdpRequestTokens(owner, info, extras.request[info.hop]);
+      }
+    }
   } else if (method === "Network.responseReceivedExtraInfo") {
     extrasFor(params.requestId, owner).response.push(params.headers || {});
   } else if (owner.stopping) {
@@ -1661,15 +1989,16 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
       saveState(owner);
       return;
     }
-    // Defer CDP token observation until queueExchange merges complete ExtraInfo
-    // headers and runs the extension-JWT exclusion check.
+    // Defer CDP token observation until complete ExtraInfo headers arrive
+    // (or responseReceived confirms hasExtraInfo is false) and pass the JWT filter.
     const tokenSeq = owner.nextTokenSeq++;
+    const parsedReqUrl = parseHttpUrl(params.request.url);
     const postData = truncate(params.request.postData || "");
     if (!owner.requests.has(reqId) && owner.requests.size >= MAX_TRACKED) {
       const oldest = owner.requests.keys().next().value;
       owner.requests.delete(oldest);
     }
-    owner.requests.set(reqId, {
+    const info = {
       requestId: reqId,
       method: params.request.method,
       url: params.request.url,
@@ -1679,12 +2008,22 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
       hop, // absolute index into extras; hops without ExtraInfo do not advance it
       previousHop, // keeps accepted hops in a redirect chain in order across excluded hops
       tokenSeq,
-    });
+      tokenHost: parsedReqUrl ? parsedReqUrl.hostname : "",
+      tokensObserved: false,
+      jwtRejected: false,
+    };
+    owner.requests.set(reqId, info);
+    if (extras.request[hop]) {
+      tryObserveCdpRequestTokens(owner, info, extras.request[hop]);
+    }
   } else if (method === "Network.responseReceived") {
     const info = owner.requests.get(params.requestId);
     if (info) {
       info.response = params.response;
       info.hasExtra = !!params.hasExtraInfo;
+      if (!info.hasExtra && !info.tokensObserved) {
+        tryObserveCdpRequestTokens(owner, info, null);
+      }
     }
   } else if (method === "Network.loadingFailed") {
     const reqId = params.requestId;
@@ -1709,15 +2048,21 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     info.extras.chainOpen = false;
     trackCapture(owner, reqId, info.extras, queueExchange(owner, info, info.response));
   }
+}
+
+chrome.debugger.onEvent.addListener((source, method, params) => {
+  whenStateReady(() => handleDebuggerEvent(source, method, params));
 });
 
-chrome.debugger.onDetach.addListener((source) => {
+function handleDebuggerDetach(source) {
   if (!source || source.tabId == null) return;
   const owner = findSessionByTabId(source.tabId, "debugger");
   if (!owner) return;
   // DevTools opened, or the tab navigated somewhere undebaggable: stop
   // cleanly instead of silently dropping events. Pending exchanges already
   // accepted keep their snapshotted filtering context until they settle.
+  cancelTimer(owner.flushTimer);
+  owner.flushTimer = null;
   owner.capturing = false;
   owner.mode = "idle";
   owner.fallbackReason = "";
@@ -1725,6 +2070,7 @@ chrome.debugger.onDetach.addListener((source) => {
   owner.allowedHosts = [];
   owner.serverOrigin = null;
   owner.token = "";
+  owner.evictedTokenSeq.clear();
   owner.requests.clear();
   owner.webRequests.clear();
   for (const [id, entry] of owner.extras) {
@@ -1737,23 +2083,29 @@ chrome.debugger.onDetach.addListener((source) => {
   }
   updateActionBadge();
   saveState(owner);
+}
+
+chrome.debugger.onDetach.addListener((source) => {
+  whenStateReady(() => handleDebuggerDetach(source));
 });
 
 if (hasCookiesApi() && chrome.cookies.onChanged && typeof chrome.cookies.onChanged.addListener === "function") {
   chrome.cookies.onChanged.addListener((changeInfo) => {
-    if (!changeInfo || !changeInfo.cookie) return;
-    const cookie = changeInfo.cookie;
-    const cookieStoreId = String(cookie.storeId ?? "0");
-    for (const jar of ["normal", "incognito"]) {
-      const owner = sessionsByJar[jar];
-      if (!owner.capturing || owner.stopping || !owner.syncSession) continue;
-      if (String(owner.storeId) !== cookieStoreId) continue;
-      if (!cookiePartitionAllowed(cookie, owner)) continue;
-      if (cookieBelongsToServer(cookie, owner.serverOrigin)) continue;
-      if (!cookieMatchesScope(cookie, owner.allowedHosts)) continue;
-      if (cookieCarriesToken(cookie, owner.token)) continue;
-      scheduleSessionSync(owner);
-    }
+    whenStateReady(() => {
+      if (!changeInfo || !changeInfo.cookie) return;
+      const cookie = changeInfo.cookie;
+      const cookieStoreId = String(cookie.storeId ?? "0");
+      for (const jar of ["normal", "incognito"]) {
+        const owner = sessionsByJar[jar];
+        if (!owner.capturing || owner.stopping || !owner.syncSession) continue;
+        if (String(owner.storeId) !== cookieStoreId) continue;
+        if (!cookiePartitionAllowed(cookie, owner)) continue;
+        if (cookieBelongsToServer(cookie, owner.serverOrigin)) continue;
+        if (!cookieMatchesScope(cookie, owner.allowedHosts)) continue;
+        if (cookieCarriesToken(cookie, owner.token)) continue;
+        scheduleSessionSync(owner);
+      }
+    });
   });
 }
 
@@ -1776,24 +2128,29 @@ if (hasWebRequestApi()) {
     addWebRequestListener(
       chrome.webRequest.onBeforeRequest,
       (details) => {
-        if (!details || details.tabId == null || details.tabId < 0) return;
-        const owner = findSessionByTabId(details.tabId, "webRequest");
-        if (!owner || owner.stopping) return;
-        if (!isUrlInScope(details.url, owner)) return;
-        const postData = extractWebRequestBody(details.requestBody);
-        if (!owner.webRequests.has(details.requestId) && owner.webRequests.size >= MAX_TRACKED) {
-          const oldest = owner.webRequests.keys().next().value;
-          owner.webRequests.delete(oldest);
-        }
-        owner.webRequests.set(details.requestId, {
-          requestId: details.requestId,
-          method: details.method || "GET",
-          url: details.url,
-          headers: {},
-          postData,
-          statusCode: 0,
-          responseHeaders: [],
-          headersSent: false,
+        whenStateReady(() => {
+          if (!details || details.tabId == null || details.tabId < 0) return;
+          const owner = findSessionByTabId(details.tabId, "webRequest");
+          if (!owner || owner.stopping) return;
+          if (!isUrlInScope(details.url, owner)) return;
+          const parsedUrl = parseHttpUrl(details.url);
+          const postData = extractWebRequestBody(details.requestBody);
+          if (!owner.webRequests.has(details.requestId) && owner.webRequests.size >= MAX_TRACKED) {
+            const oldest = owner.webRequests.keys().next().value;
+            owner.webRequests.delete(oldest);
+          }
+          owner.webRequests.set(details.requestId, {
+            requestId: details.requestId,
+            method: details.method || "GET",
+            url: details.url,
+            headers: {},
+            postData,
+            statusCode: 0,
+            responseHeaders: [],
+            headersSent: false,
+            tokenHost: parsedUrl ? parsedUrl.hostname : "",
+            tokensObserved: false,
+          });
         });
       },
       ["requestBody"]
@@ -1803,36 +2160,41 @@ if (hasWebRequestApi()) {
   addWebRequestListener(
     chrome.webRequest.onBeforeSendHeaders,
     (details) => {
-      if (!details || details.tabId == null || details.tabId < 0) return;
-      const owner = findSessionByTabId(details.tabId);
-      if (!owner || owner.stopping) return;
-      const prev = owner.webRequests.get(details.requestId);
-      // Once upgraded to debugger mode, ignore new webRequest starts and only
-      // attach headers to an entry already started via onBeforeRequest.
-      if (owner.mode !== "webRequest" && (!prev || prev.headersSent)) return;
-      const reqHeaders = headersArrayToObject(details.requestHeaders || [], false);
-      if (!isUrlInScope(details.url, owner) || headersCarryToken(reqHeaders, owner.token)) {
-        owner.webRequests.delete(details.requestId);
-        owner.dropped++;
-        saveState(owner);
-        return;
-      }
-      const tokenSeq = prev && typeof prev.tokenSeq === "number" ? prev.tokenSeq : owner.nextTokenSeq++;
-      observeRequestTokens(owner, details.url, reqHeaders, tokenSeq);
-      if (!prev && owner.webRequests.size >= MAX_TRACKED) {
-        const oldest = owner.webRequests.keys().next().value;
-        owner.webRequests.delete(oldest);
-      }
-      owner.webRequests.set(details.requestId, {
-        requestId: details.requestId,
-        method: details.method || (prev && prev.method) || "GET",
-        url: details.url,
-        headers: reqHeaders,
-        postData: (prev && prev.postData) || "",
-        statusCode: (prev && prev.statusCode) || 0,
-        responseHeaders: (prev && prev.responseHeaders) || [],
-        headersSent: true,
-        tokenSeq,
+      whenStateReady(() => {
+        if (!details || details.tabId == null || details.tabId < 0) return;
+        const owner = findSessionByTabId(details.tabId);
+        if (!owner || owner.stopping) return;
+        const prev = owner.webRequests.get(details.requestId);
+        // Once upgraded to debugger mode, ignore new webRequest starts and only
+        // attach headers to an entry already started via onBeforeRequest.
+        if (owner.mode !== "webRequest" && (!prev || prev.headersSent)) return;
+        const reqHeaders = headersArrayToObject(details.requestHeaders || [], false);
+        if (!isUrlInScope(details.url, owner) || headersCarryToken(reqHeaders, owner.token)) {
+          owner.webRequests.delete(details.requestId);
+          owner.dropped++;
+          saveState(owner);
+          return;
+        }
+        const tokenSeq = prev && typeof prev.tokenSeq === "number" ? prev.tokenSeq : owner.nextTokenSeq++;
+        const parsedUrl = parseHttpUrl(details.url);
+        observeRequestTokens(owner, details.url, reqHeaders, tokenSeq);
+        if (!prev && owner.webRequests.size >= MAX_TRACKED) {
+          const oldest = owner.webRequests.keys().next().value;
+          owner.webRequests.delete(oldest);
+        }
+        owner.webRequests.set(details.requestId, {
+          requestId: details.requestId,
+          method: details.method || (prev && prev.method) || "GET",
+          url: details.url,
+          headers: reqHeaders,
+          postData: (prev && prev.postData) || "",
+          statusCode: (prev && prev.statusCode) || 0,
+          responseHeaders: (prev && prev.responseHeaders) || [],
+          headersSent: true,
+          tokenSeq,
+          tokenHost: parsedUrl ? parsedUrl.hostname : "",
+          tokensObserved: true,
+        });
       });
     },
     ["requestHeaders"]
@@ -1842,13 +2204,15 @@ if (hasWebRequestApi()) {
     addWebRequestListener(
       chrome.webRequest.onBeforeRedirect,
       (details) => {
-        if (!details || details.tabId == null || details.tabId < 0) return;
-        const owner = findSessionByTabId(details.tabId);
-        if (!owner || owner.stopping) return;
-        const info = owner.webRequests.get(details.requestId);
-        if (!info) return;
-        owner.webRequests.delete(details.requestId);
-        queueWebRequestExchange(owner, info, details.statusCode || 302, details.responseHeaders || []);
+        whenStateReady(() => {
+          if (!details || details.tabId == null || details.tabId < 0) return;
+          const owner = findSessionByTabId(details.tabId);
+          if (!owner || owner.stopping) return;
+          const info = owner.webRequests.get(details.requestId);
+          if (!info) return;
+          owner.webRequests.delete(details.requestId);
+          queueWebRequestExchange(owner, info, details.statusCode || 302, details.responseHeaders || []);
+        });
       },
       ["responseHeaders"]
     );
@@ -1858,14 +2222,16 @@ if (hasWebRequestApi()) {
     addWebRequestListener(
       chrome.webRequest.onHeadersReceived,
       (details) => {
-        if (!details || details.tabId == null || details.tabId < 0) return;
-        const owner = findSessionByTabId(details.tabId);
-        if (!owner || owner.stopping) return;
-        const info = owner.webRequests.get(details.requestId);
-        if (info) {
-          info.statusCode = details.statusCode || info.statusCode;
-          if (details.responseHeaders) info.responseHeaders = details.responseHeaders;
-        }
+        whenStateReady(() => {
+          if (!details || details.tabId == null || details.tabId < 0) return;
+          const owner = findSessionByTabId(details.tabId);
+          if (!owner || owner.stopping) return;
+          const info = owner.webRequests.get(details.requestId);
+          if (info) {
+            info.statusCode = details.statusCode || info.statusCode;
+            if (details.responseHeaders) info.responseHeaders = details.responseHeaders;
+          }
+        });
       },
       ["responseHeaders"]
     );
@@ -1875,15 +2241,17 @@ if (hasWebRequestApi()) {
     addWebRequestListener(
       chrome.webRequest.onCompleted,
       (details) => {
-        if (!details || details.tabId == null || details.tabId < 0) return;
-        const owner = findSessionByTabId(details.tabId);
-        if (!owner || owner.stopping) return;
-        const info = owner.webRequests.get(details.requestId);
-        if (!info) return;
-        owner.webRequests.delete(details.requestId);
-        const status = details.statusCode || info.statusCode || 0;
-        const respHeaders = details.responseHeaders || info.responseHeaders || [];
-        queueWebRequestExchange(owner, info, status, respHeaders);
+        whenStateReady(() => {
+          if (!details || details.tabId == null || details.tabId < 0) return;
+          const owner = findSessionByTabId(details.tabId);
+          if (!owner || owner.stopping) return;
+          const info = owner.webRequests.get(details.requestId);
+          if (!info) return;
+          owner.webRequests.delete(details.requestId);
+          const status = details.statusCode || info.statusCode || 0;
+          const respHeaders = details.responseHeaders || info.responseHeaders || [];
+          queueWebRequestExchange(owner, info, status, respHeaders);
+        });
       },
       ["responseHeaders"]
     );
@@ -1893,10 +2261,12 @@ if (hasWebRequestApi()) {
     addWebRequestListener(
       chrome.webRequest.onErrorOccurred,
       (details) => {
-        if (!details || details.tabId == null || details.tabId < 0) return;
-        const owner = findSessionByTabId(details.tabId);
-        if (!owner) return;
-        owner.webRequests.delete(details.requestId);
+        whenStateReady(() => {
+          if (!details || details.tabId == null || details.tabId < 0) return;
+          const owner = findSessionByTabId(details.tabId);
+          if (!owner) return;
+          owner.webRequests.delete(details.requestId);
+        });
       },
       []
     );
@@ -1905,18 +2275,22 @@ if (hasWebRequestApi()) {
 
 if (chrome.tabs && chrome.tabs.onUpdated && typeof chrome.tabs.onUpdated.addListener === "function") {
   chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
-    if (!changeInfo || changeInfo.status !== "complete") return;
-    const owner = findSessionByTabId(tabId, "webRequest");
-    if (!owner || owner.stopping) return;
-    tryUpgradeDebugger(owner);
+    whenStateReady(() => {
+      if (!changeInfo || changeInfo.status !== "complete") return;
+      const owner = findSessionByTabId(tabId, "webRequest");
+      if (!owner || owner.stopping) return;
+      tryUpgradeDebugger(owner);
+    });
   });
 }
 
 if (chrome.tabs && chrome.tabs.onRemoved && typeof chrome.tabs.onRemoved.addListener === "function") {
   chrome.tabs.onRemoved.addListener((tabId) => {
-    const owner = findSessionByTabId(tabId, "webRequest");
-    if (!owner || owner.stopping) return;
-    stopJar(owner.jar);
+    whenStateReady(() => {
+      const owner = findSessionByTabId(tabId, "webRequest");
+      if (!owner || owner.stopping) return;
+      stopJar(owner.jar);
+    });
   });
 }
 
@@ -1952,9 +2326,10 @@ async function stateSnapshot(owner) {
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   (async () => {
+    await restoreStateOnce();
     switch (msg?.type) {
       case "getState": {
-        const jar = await resolveTargetJar(msg);
+        const jar = await resolveTargetJar(msg, true);
         const owner = sessionsByJar[jar];
         const snapshot = await stateSnapshot(owner);
         sendResponse({
@@ -1994,6 +2369,8 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       case "flushNow": {
         const jar = await resolveTargetJar(msg, true);
         const owner = sessionsByJar[jar];
+        cancelTimer(owner.flushTimer);
+        owner.flushTimer = null;
         if (!owner.capturing) {
           while (owner.pending.size) await Promise.allSettled(owner.pending);
         }
@@ -2007,3 +2384,6 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   })();
   return true; // async sendResponse
 });
+
+// Eagerly restore any active webRequest fallback capture metadata on worker start.
+restoreStateOnce();

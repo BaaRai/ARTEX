@@ -16,6 +16,10 @@ function createHarness({
   withCookies = true,
   withWebRequest = true,
   withAbortController = true,
+  withSessionGet = true,
+  withTabsGet = false,
+  sessionStore = null,
+  localStore = null,
   rejectExtraHeaders = false,
   attachFailCount = 0,
   onAttach = null,
@@ -36,12 +40,13 @@ function createHarness({
   const sessionStorageWrites = [];
   const localStorageWrites = [];
   const badgeHistory = [];
-  const store = { serverUrl, token, allowedHosts, redactHeaders };
-  if (syncSession !== undefined) store.syncSession = syncSession;
+  const store = localStore || { serverUrl, token, allowedHosts, redactHeaders };
+  if (!localStore && syncSession !== undefined) store.syncSession = syncSession;
+  const sessionBacking = sessionStore || {};
 
   let currentActiveTab = tabs[activeTabIndex] || tabs[0];
   let remainingAttachFails = attachFailCount;
-  const cookieJar = [...cookies];
+  const cookieJar = Array.isArray(cookies) ? cookies : [];
 
   function matchesCookieDomainQuery(cookieDomain, queryDomain) {
     const cd = String(cookieDomain || "").replace(/^\.+/, "").toLowerCase();
@@ -49,13 +54,43 @@ function createHarness({
     return cd === qd || cd.endsWith("." + qd);
   }
 
+  const sessionApi = {
+    set: async (data) => {
+      const snap = JSON.parse(JSON.stringify(data));
+      Object.assign(sessionBacking, snap);
+      sessionStorageWrites.push(snap);
+    },
+  };
+  if (withSessionGet) {
+    sessionApi.get = async (keys) => {
+      if (keys == null) return JSON.parse(JSON.stringify(sessionBacking));
+      const keyList = Array.isArray(keys) ? keys : [keys];
+      const out = {};
+      for (const k of keyList) {
+        if (Object.prototype.hasOwnProperty.call(sessionBacking, k)) {
+          out[k] = JSON.parse(JSON.stringify(sessionBacking[k]));
+        }
+      }
+      return out;
+    };
+  }
+
+  const tabsApi = {
+    query: async () => (currentActiveTab ? [currentActiveTab] : []),
+    onUpdated: { addListener: (fn) => (listeners.tabUpdated = fn) },
+    onRemoved: { addListener: (fn) => (listeners.tabRemoved = fn) },
+  };
+  if (withTabsGet) {
+    tabsApi.get = async (tabId) => {
+      const found = tabs.find((t) => t && t.id === tabId);
+      if (!found) throw new Error(`No tab with id: ${tabId}`);
+      return { ...found };
+    };
+  }
+
   const chrome = {
     storage: {
-      session: {
-        set: async (data) => {
-          sessionStorageWrites.push(JSON.parse(JSON.stringify(data)));
-        },
-      },
+      session: sessionApi,
       local: {
         get: async () => ({ ...store }),
         set: async (data) => {
@@ -64,11 +99,7 @@ function createHarness({
         },
       },
     },
-    tabs: {
-      query: async () => (currentActiveTab ? [currentActiveTab] : []),
-      onUpdated: { addListener: (fn) => (listeners.tabUpdated = fn) },
-      onRemoved: { addListener: (fn) => (listeners.tabRemoved = fn) },
-    },
+    tabs: tabsApi,
     debugger: {
       attach: async (target, version) => {
         attachCalls.push({ target, version });
@@ -240,6 +271,7 @@ function createHarness({
 
   return {
     store,
+    sessionStore: sessionBacking,
     cookieJar,
     listeners,
     ingestCalls,
@@ -1580,5 +1612,494 @@ test("popup.js tracks retryError separately from localError and clears retryErro
   elements.get("serverUrl").value = "https://artex.example";
   await elements.get("save").click();
   assert.equal(elements.get("error").textContent, "");
+});
+
+test("unscoped getState selects sole active incognito capture from a normal tab while preserving explicit jar and dual-jar defaults", async () => {
+  const normalTab = { id: 10, url: "https://app.example.com/normal", incognito: false };
+  const incogTab = { id: 20, url: "https://app.example.com/incog", incognito: true };
+  const h = createHarness({
+    tabs: [normalTab, incogTab],
+    cookies: [
+      { name: "sid", value: "incog-1", domain: "app.example.com", path: "/", hostOnly: true, storeId: "1" },
+    ],
+  });
+
+  // Neither jar capturing -> unscoped getState follows active tab.
+  h.setActiveTab(normalTab);
+  const idleNormal = await h.send({ type: "getState" });
+  assert.equal(idleNormal.jar, "normal");
+  assert.equal(idleNormal.capturing, false);
+
+  h.setActiveTab(incogTab);
+  const idleIncog = await h.send({ type: "getState" });
+  assert.equal(idleIncog.jar, "incognito");
+  assert.equal(idleIncog.capturing, false);
+
+  // Start ONLY incognito capture, then switch active tab back to Normal window.
+  assert.equal((await h.send({ type: "start" })).ok, true);
+  h.setActiveTab(normalTab);
+
+  // Unscoped getState returns the sole active incognito capture.
+  const soleActive = await h.send({ type: "getState" });
+  assert.equal(soleActive.capturing, true);
+  assert.equal(soleActive.jar, "incognito");
+  assert.equal(soleActive.tabId, 20);
+  assert.equal(soleActive.label, "account_b");
+
+  // Explicit msg.jar still targets the explicitly requested jar.
+  const explicitNormal = await h.send({ type: "getState", jar: "normal" });
+  assert.equal(explicitNormal.capturing, false);
+  assert.equal(explicitNormal.jar, "normal");
+  assert.equal(explicitNormal.tabId, null);
+
+  // When BOTH jars are capturing, unscoped getState follows the active tab.
+  assert.equal((await h.send({ type: "start" })).ok, true);
+  h.setActiveTab(normalTab);
+  const dualNormal = await h.send({ type: "getState" });
+  assert.equal(dualNormal.jar, "normal");
+  assert.equal(dualNormal.tabId, 10);
+
+  h.setActiveTab(incogTab);
+  const dualIncog = await h.send({ type: "getState" });
+  assert.equal(dualIncog.jar, "incognito");
+  assert.equal(dualIncog.tabId, 20);
+
+  await h.send({ type: "stop", jar: "normal" });
+  await h.send({ type: "stop", jar: "incognito" });
+});
+
+test("stale pending request cannot re-insert an older token after newer value was evicted past 200 keys", async () => {
+  const h = createHarness({
+    allowedHosts: "*.example.com",
+    tabs: [{ id: 10, url: "https://app.example.com/", incognito: false }],
+    cookies: [{ name: "sid", value: "s1", domain: ".example.com", path: "/", hostOnly: false, storeId: "0" }],
+  });
+
+  await h.send({ type: "start", label: "evict_seq" });
+
+  // Request A starts first (older tokenSeq), waits for ExtraInfo.
+  h.cdpEvent(10, "Network.requestWillBeSent", {
+    requestId: "req-stale-A",
+    request: { method: "POST", url: "https://app.example.com/api/a", headers: {} },
+  });
+
+  // Request B starts second (newer tokenSeq) and completes immediately with newer X-CSRF-Token.
+  emitCdpSimple(h.cdpEvent, 10, "req-fresh-B", "POST", "https://app.example.com/api/b", {
+    "X-CSRF-Token": "csrf-newer-B",
+  });
+
+  // 205 distinct host/header keys arrive and evict app.example.com's X-CSRF-Token from the 200-entry map.
+  for (let i = 0; i < 205; i++) {
+    emitCdpSimple(h.cdpEvent, 10, `fill-${i}`, "GET", `https://svc${i}.example.com/api`, {
+      Authorization: `Bearer fill-${i}`,
+    });
+  }
+  await new Promise((r) => setTimeout(r, 30));
+
+  await h.send({ type: "syncNow" });
+  const beforeStale = h.sessionPosts.at(-1).body.tokens;
+  assert.equal(beforeStale.length, 200);
+  assert.equal(
+    beforeStale.some((t) => t.host === "app.example.com" && t.name === "X-CSRF-Token"),
+    false,
+    "X-CSRF-Token should have been evicted from the 200-entry map"
+  );
+
+  // Now older Request A finally delivers ExtraInfo with stale X-CSRF-Token AND an unrelated X-Api-Key.
+  h.cdpEvent(10, "Network.requestWillBeSentExtraInfo", {
+    requestId: "req-stale-A",
+    headers: {
+      "X-CSRF-Token": "csrf-stale-A",
+      "X-Api-Key": "unrelated-key-A",
+    },
+  });
+  h.cdpEvent(10, "Network.responseReceived", {
+    requestId: "req-stale-A",
+    hasExtraInfo: true,
+    response: { status: 200, headers: { "content-type": "application/json" } },
+  });
+  h.cdpEvent(10, "Network.responseReceivedExtraInfo", {
+    requestId: "req-stale-A",
+    headers: { "content-type": "application/json" },
+  });
+  h.cdpEvent(10, "Network.loadingFinished", { requestId: "req-stale-A" });
+  await new Promise((r) => setTimeout(r, 30));
+
+  await h.send({ type: "syncNow" });
+  const afterStale = h.sessionPosts.at(-1).body.tokens;
+  assert.equal(
+    afterStale.some((t) => t.host === "app.example.com" && t.name === "X-CSRF-Token"),
+    false,
+    "stale request A must not re-insert evicted X-CSRF-Token"
+  );
+  assert.equal(
+    afterStale.some((t) => t.host === "app.example.com" && t.name === "X-Api-Key" && t.value === "unrelated-key-A"),
+    true,
+    "unrelated key from request A must still be accepted"
+  );
+
+  // A genuinely newer request for app.example.com X-CSRF-Token IS accepted.
+  emitCdpSimple(h.cdpEvent, 10, "req-newest-C", "POST", "https://app.example.com/api/c", {
+    "X-CSRF-Token": "csrf-newest-C",
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  await h.send({ type: "syncNow" });
+  const afterNewest = h.sessionPosts.at(-1).body.tokens;
+  assert.equal(
+    afterNewest.some((t) => t.host === "app.example.com" && t.name === "X-CSRF-Token" && t.value === "csrf-newest-C"),
+    true,
+    "newer observation after eviction must be accepted"
+  );
+
+  await h.send({ type: "stop" });
+});
+
+test("MV3 service-worker restart restores webRequest fallback capture and upgrades cleanly without persisting secrets", async () => {
+  const sharedLocalStore = {
+    serverUrl: "http://127.0.0.1:8787",
+    token: "artex-panel-jwt-secret",
+    allowedHosts: "app.example.com",
+    redactHeaders: true,
+    syncSession: true,
+  };
+  const sharedSessionStore = {};
+  const sharedCookies = [
+    { name: "sid", value: "secret-wr-cookie", domain: "app.example.com", path: "/", hostOnly: true, storeId: "0" },
+  ];
+  const sharedTabs = [{ id: 10, url: "https://app.example.com/login", incognito: false }];
+
+  const scheduledDelays = [];
+  const scaledTimers = (realSetTimeout) => (fn, ms) => {
+    scheduledDelays.push(ms);
+    return realSetTimeout(fn, ms >= 1000 ? 35 : ms);
+  };
+
+  // --- VM 1: start capture in webRequest fallback mode and capture first exchange ---
+  const vm1 = createHarness({
+    localStore: sharedLocalStore,
+    sessionStore: sharedSessionStore,
+    cookies: sharedCookies,
+    tabs: sharedTabs,
+    withTabsGet: true,
+    attachFailCount: 1,
+    timerWrap: scaledTimers,
+  });
+
+  const started = await vm1.send({ type: "start", label: "sso_user" });
+  assert.equal(started.ok, true);
+  assert.equal(started.mode, "webRequest");
+
+  vm1.listeners.webRequest.onBeforeRequest({
+    requestId: "wr-1",
+    tabId: 10,
+    method: "POST",
+    url: "https://app.example.com/api/step1",
+    requestBody: { formData: { step: ["1"] } },
+  });
+  vm1.listeners.webRequest.onBeforeSendHeaders({
+    requestId: "wr-1",
+    tabId: 10,
+    method: "POST",
+    url: "https://app.example.com/api/step1",
+    requestHeaders: [
+      { name: "Authorization", value: "Bearer secret-wr1-tok" },
+      { name: "Cookie", value: "sid=secret-wr-cookie" },
+    ],
+  });
+  vm1.listeners.webRequest.onCompleted({
+    requestId: "wr-1",
+    tabId: 10,
+    statusCode: 200,
+    responseHeaders: [{ name: "Content-Type", value: "application/json" }],
+  });
+
+  // Auto-flush timer (3000ms, scaled to 35ms) drains queued webRequest work before MV3 suspension.
+  await new Promise((r) => setTimeout(r, 80));
+  assert.ok(scheduledDelays.includes(3000), `expected 3000ms webRequest flush delay in ${JSON.stringify(scheduledDelays)}`);
+  assert.equal(vm1.postedExchanges.length, 1);
+  assert.equal(vm1.postedExchanges[0].url, "https://app.example.com/api/step1");
+  assert.equal(vm1.postedExchanges[0].requestHeaders.Authorization, "[REDACTED]");
+
+  // Verify chrome.storage.session and chrome.storage.local NEVER hold target secrets
+  // (and chrome.storage.session NEVER holds the ARTEX panel JWT).
+  const sessionDump1 = JSON.stringify(sharedSessionStore);
+  assert.equal(sessionDump1.includes("secret-wr-cookie"), false, "cookie value must never be in chrome.storage.session");
+  assert.equal(sessionDump1.includes("secret-wr1-tok"), false, "token value must never be in chrome.storage.session");
+  assert.equal(sessionDump1.includes("artex-panel-jwt-secret"), false, "ARTEX JWT must never be in chrome.storage.session");
+  const localDump1 = JSON.stringify(sharedLocalStore);
+  assert.equal(localDump1.includes("secret-wr-cookie"), false, "cookie value must never be in chrome.storage.local");
+  assert.equal(localDump1.includes("secret-wr1-tok"), false, "token value must never be in chrome.storage.local");
+
+  // --- VM 2: simulate MV3 service-worker restart sharing ONLY storage, cookies, and tabs ---
+  const vm2 = createHarness({
+    localStore: sharedLocalStore,
+    sessionStore: sharedSessionStore,
+    cookies: sharedCookies,
+    tabs: sharedTabs,
+    withTabsGet: true,
+    attachFailCount: 0, // debugger attach succeeds once tab navigates
+    timerWrap: scaledTimers,
+  });
+
+  // Fire webRequest events IMMEDIATELY on wake-up (before awaiting getState) to prove zero readyPromise race.
+  vm2.listeners.webRequest.onBeforeRequest({
+    requestId: "wr-2",
+    tabId: 10,
+    method: "POST",
+    url: "https://app.example.com/api/step2",
+    requestBody: { formData: { step: ["2"] } },
+  });
+  vm2.listeners.webRequest.onBeforeSendHeaders({
+    requestId: "wr-2",
+    tabId: 10,
+    method: "POST",
+    url: "https://app.example.com/api/step2",
+    requestHeaders: [
+      { name: "Authorization", value: "Bearer secret-wr2-tok" },
+      { name: "Cookie", value: "sid=secret-wr-cookie" },
+    ],
+  });
+  vm2.listeners.webRequest.onCompleted({
+    requestId: "wr-2",
+    tabId: 10,
+    statusCode: 201,
+    responseHeaders: [{ name: "Content-Type", value: "application/json" }],
+  });
+
+  // Request carrying the ARTEX panel JWT after restart must still be excluded using reloaded config token.
+  vm2.listeners.webRequest.onBeforeSendHeaders({
+    requestId: "wr-jwt",
+    tabId: 10,
+    method: "GET",
+    url: "https://app.example.com/api/leak",
+    requestHeaders: [{ name: "Authorization", value: "Bearer artex-panel-jwt-secret" }],
+  });
+  vm2.listeners.webRequest.onCompleted({
+    requestId: "wr-jwt",
+    tabId: 10,
+    statusCode: 200,
+    responseHeaders: [],
+  });
+
+  const restoredState = await vm2.send({ type: "getState" });
+  assert.equal(restoredState.capturing, true);
+  assert.equal(restoredState.mode, "webRequest");
+  assert.equal(restoredState.tabId, 10);
+  assert.equal(restoredState.label, "sso_user");
+  assert.equal(vm2.badgeHistory[0], "WR");
+
+  // Wait for scaled auto-flush + debounced session sync on VM 2.
+  await new Promise((r) => setTimeout(r, 460));
+  assert.equal(vm2.postedExchanges.length, 1);
+  assert.equal(vm2.postedExchanges[0].url, "https://app.example.com/api/step2");
+  assert.equal(vm2.postedExchanges[0].status, 201);
+  assert.equal(vm2.postedExchanges[0].requestBody, "step=2");
+  assert.equal(vm2.postedExchanges[0].requestHeaders.Authorization, "[REDACTED]");
+  assert.equal(vm2.sessionPosts.length >= 1, true);
+  assert.deepEqual(
+    vm2.sessionPosts.at(-1).body.tokens.map((t) => `${t.name}=${t.value}`),
+    ["Authorization=Bearer secret-wr2-tok"]
+  );
+
+  // Confirm storage still has zero secrets after restart capture.
+  const sessionDump2 = JSON.stringify(sharedSessionStore);
+  assert.equal(sessionDump2.includes("secret-wr-cookie"), false);
+  assert.equal(sessionDump2.includes("secret-wr2-tok"), false);
+  assert.equal(sessionDump2.includes("artex-panel-jwt-secret"), false);
+
+  // Navigation complete on restarted worker upgrades cleanly to debugger mode!
+  vm2.listeners.tabUpdated(10, { status: "complete" });
+  await new Promise((r) => setTimeout(r, 30));
+  const upgraded = await vm2.send({ type: "getState" });
+  assert.equal(upgraded.capturing, true);
+  assert.equal(upgraded.mode, "debugger");
+  assert.equal(upgraded.ingested, 2);
+
+  emitCdpSimple(vm2.cdpEvent, 10, "cdp-after-restart", "GET", "https://app.example.com/api/step3");
+  await vm2.send({ type: "stop" });
+  assert.equal(vm2.postedExchanges.length, 2);
+  assert.equal(vm2.postedExchanges[1].url, "https://app.example.com/api/step3");
+  assert.equal(vm2.postedExchanges[1].responseBody, '{"cdp":true}');
+  assert.equal(vm2.sessionDeletes.length, 1);
+  assert.equal(vm2.sessionDeletes[0].url, "http://127.0.0.1:8787/api/traffic/sessions/sso_user");
+
+  // --- VM 3: restart after stop stays idle ---
+  const vm3 = createHarness({
+    localStore: sharedLocalStore,
+    sessionStore: sharedSessionStore,
+    cookies: sharedCookies,
+    tabs: sharedTabs,
+    withTabsGet: true,
+  });
+  const idleAfterStop = await vm3.send({ type: "getState" });
+  assert.equal(idleAfterStop.capturing, false);
+  assert.equal(idleAfterStop.mode, "idle");
+
+  // --- VM 4: restart when tab was closed while suspended cleans up and revokes stale session ---
+  const closedSessionStore = {
+    jars: {
+      normal: {
+        jar: "normal",
+        storeId: "0",
+        label: "gone_tab_user",
+        capturing: true,
+        mode: "webRequest",
+        tabId: 999,
+        allowedHosts: ["app.example.com"],
+        redactHeaders: false,
+        syncSession: true,
+        syncEpoch: 1,
+        sessionSynced: true,
+        syncedCookieCount: 1,
+        syncedTokenHeaders: [],
+        lastSyncAt: "",
+        lastSyncError: "",
+        ingested: 0,
+        failed: 0,
+        dropped: 0,
+        queued: 0,
+        lastError: "",
+      },
+      incognito: { jar: "incognito", capturing: false, mode: "idle" },
+    },
+  };
+  const vm4 = createHarness({
+    localStore: sharedLocalStore,
+    sessionStore: closedSessionStore,
+    cookies: sharedCookies,
+    tabs: sharedTabs, // tab 999 does not exist
+    withTabsGet: true,
+  });
+  const deadTabState = await vm4.send({ type: "getState" });
+  assert.equal(deadTabState.capturing, false);
+  assert.equal(deadTabState.mode, "idle");
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(vm4.sessionDeletes.length, 1);
+  assert.equal(vm4.sessionDeletes[0].url, "http://127.0.0.1:8787/api/traffic/sessions/gone_tab_user");
+});
+
+test("CDP observes approved token headers on open streaming requests as soon as ExtraInfo arrives while rejecting JWT-bearing ExtraInfo", async () => {
+  const h = createHarness({
+    token: "artex-panel-jwt-secret",
+    tabs: [{ id: 10, url: "https://app.example.com/", incognito: false }],
+    cookies: [{ name: "sid", value: "s1", domain: "app.example.com", path: "/", hostOnly: true, storeId: "0" }],
+  });
+
+  await h.send({ type: "start", label: "stream_user" });
+
+  // 1. Streaming / SSE request with base X-CSRF-Token and ExtraInfo Authorization (no loadingFinished!).
+  h.cdpEvent(10, "Network.requestWillBeSent", {
+    requestId: "sse-1",
+    request: {
+      method: "GET",
+      url: "https://app.example.com/events",
+      headers: { Accept: "text/event-stream", "X-CSRF-Token": "sse-csrf-1" },
+    },
+  });
+
+  // Before ExtraInfo arrives, base headers must NOT be admitted prematurely.
+  await h.send({ type: "syncNow" });
+  assert.deepEqual(h.sessionPosts.at(-1).body.tokens, []);
+
+  // ExtraInfo arrives with complete headers (and NO extension JWT) — stream remains open (no loadingFinished).
+  h.cdpEvent(10, "Network.requestWillBeSentExtraInfo", {
+    requestId: "sse-1",
+    headers: { Authorization: "Bearer sse-live-token", Cookie: "sid=s1" },
+  });
+  h.cdpEvent(10, "Network.responseReceived", {
+    requestId: "sse-1",
+    hasExtraInfo: true,
+    response: { status: 200, headers: { "content-type": "text/event-stream" } },
+  });
+
+  await h.send({ type: "syncNow" });
+  assert.deepEqual(
+    h.sessionPosts.at(-1).body.tokens.map((t) => `${t.name}=${t.value}`).sort(),
+    ["Authorization=Bearer sse-live-token", "X-CSRF-Token=sse-csrf-1"],
+    "streaming request tokens must sync as soon as approved ExtraInfo arrives without waiting for loadingFinished"
+  );
+
+  // 2. Open request carrying base X-CSRF-Token + extension JWT inside ExtraInfo Cookie must NEVER admit tokens.
+  h.cdpEvent(10, "Network.requestWillBeSent", {
+    requestId: "sse-jwt",
+    request: {
+      method: "GET",
+      url: "https://app.example.com/events-jwt",
+      headers: { "X-CSRF-Token": "blocked-csrf" },
+    },
+  });
+  h.cdpEvent(10, "Network.requestWillBeSentExtraInfo", {
+    requestId: "sse-jwt",
+    headers: {
+      Cookie: "artex_token=artex-panel-jwt-secret",
+      "X-Api-Key": "blocked-companion-key",
+    },
+  });
+
+  await h.send({ type: "syncNow" });
+  assert.deepEqual(
+    h.sessionPosts.at(-1).body.tokens.map((t) => `${t.name}=${t.value}`).sort(),
+    ["Authorization=Bearer sse-live-token", "X-CSRF-Token=sse-csrf-1"],
+    "JWT-bearing ExtraInfo must reject all companion headers"
+  );
+
+  // Finishing sse-jwt later still drops it from recorded traffic.
+  h.cdpEvent(10, "Network.responseReceived", {
+    requestId: "sse-jwt",
+    hasExtraInfo: true,
+    response: { status: 200, headers: { "content-type": "text/plain" } },
+  });
+  h.cdpEvent(10, "Network.responseReceivedExtraInfo", {
+    requestId: "sse-jwt",
+    headers: { "content-type": "text/plain" },
+  });
+  h.cdpEvent(10, "Network.loadingFinished", { requestId: "sse-jwt" });
+  await new Promise((r) => setTimeout(r, 20));
+
+  // 3. Open streaming request where responseReceived confirms hasExtraInfo: false (no loadingFinished!).
+  h.cdpEvent(10, "Network.requestWillBeSent", {
+    requestId: "sse-noextra",
+    request: {
+      method: "GET",
+      url: "https://app.example.com/stream-noextra",
+      headers: { "X-Api-Key": "noextra-stream-key" },
+    },
+  });
+  await h.send({ type: "syncNow" });
+  assert.equal(
+    h.sessionPosts.at(-1).body.tokens.some((t) => t.name === "X-Api-Key"),
+    false,
+    "must not admit base headers before responseReceived confirms hasExtraInfo is false"
+  );
+  h.cdpEvent(10, "Network.responseReceived", {
+    requestId: "sse-noextra",
+    hasExtraInfo: false,
+    response: { status: 200, headers: { "content-type": "text/event-stream" } },
+  });
+  await h.send({ type: "syncNow" });
+  assert.equal(
+    h.sessionPosts.at(-1).body.tokens.some((t) => t.name === "X-Api-Key" && t.value === "noextra-stream-key"),
+    true,
+    "hasExtraInfo: false stream must observe tokens immediately on responseReceived"
+  );
+
+  // 4. Early ExtraInfo arriving before requestWillBeSent on an open stream (no loadingFinished!).
+  h.cdpEvent(10, "Network.requestWillBeSentExtraInfo", {
+    requestId: "sse-early",
+    headers: { "X-Session-Token": "early-stream-tok" },
+  });
+  h.cdpEvent(10, "Network.requestWillBeSent", {
+    requestId: "sse-early",
+    request: { method: "GET", url: "https://app.example.com/stream-early", headers: {} },
+  });
+  await h.send({ type: "syncNow" });
+  assert.equal(
+    h.sessionPosts.at(-1).body.tokens.some((t) => t.name === "X-Session-Token" && t.value === "early-stream-tok"),
+    true,
+    "early ExtraInfo followed by requestWillBeSent must observe tokens immediately"
+  );
+
+  await h.send({ type: "stop" });
+  assert.deepEqual(h.postedExchanges, [], "JWT-bearing request must not be ingested");
 });
 

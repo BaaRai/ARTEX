@@ -84,8 +84,10 @@ the LLM.
   evidence.
 - **RAM-only in the extension**: Synced cookies and observed credential headers
   are never written to `chrome.storage.local` or `chrome.storage.session`
-  (extension storage holds only your server URL, ARTEX token, host scope, and
-  account labels).
+  (`chrome.storage.local` holds only your server URL, ARTEX token, host scope,
+  and account labels; `chrome.storage.session` holds only non-secret capture
+  ownership metadata so `webRequest` fallback survives MV3 service-worker
+  suspension).
 - **Strict scoping**: Only cookies and token headers belonging to
   `allowedHosts` are synced. Partitioned cookies require a matching
   `partitionKey.topLevelSite`. Cookies and requests for the ARTEX panel origin
@@ -109,6 +111,10 @@ the extension automatically falls back to **`webRequest` mode**:
   mode).
 - Applies the same host scope, panel-origin exclusion, extension-JWT exclusion,
   and optional header redaction.
+- Flushes queued exchanges promptly before MV3 idle suspension and restores
+  non-secret capture ownership from `chrome.storage.session` if Chrome suspends
+  the service worker while in fallback mode (keeping all cookies and token
+  values strictly RAM-only).
 - Automatically upgrades back to **`debugger` mode** (restoring full response
   body capture) once the tab finishes its next navigation, or immediately when
   you click **Retry debugger**, without losing queued exchanges or synced
