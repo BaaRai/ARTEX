@@ -1265,8 +1265,8 @@ func (d *DB) ExtendTaskTimeout(id int64, addSeconds int) (int, *time.Time, error
 UPDATE tasks
    SET timeout_seconds = timeout_seconds + $2,
        deadline_at = CASE
-           WHEN deadline_at IS NOT NULL THEN GREATEST(deadline_at, COALESCE(paused_at, now())) + make_interval(secs => $2)
-           WHEN first_run_at IS NOT NULL THEN COALESCE(paused_at, now()) + make_interval(secs => $2)
+           WHEN deadline_at IS NOT NULL THEN GREATEST(deadline_at, COALESCE(CASE WHEN paused THEN paused_at END, now())) + make_interval(secs => $2)
+           WHEN first_run_at IS NOT NULL THEN COALESCE(CASE WHEN paused THEN paused_at END, now()) + make_interval(secs => $2)
            ELSE NULL END
  WHERE id = $1
    AND deleted_at IS NULL

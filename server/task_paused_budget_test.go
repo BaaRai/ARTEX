@@ -2,6 +2,8 @@ package server
 
 import (
 	"bytes"
+	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -103,8 +105,23 @@ func TestArchiveRestoreKeepsPausedBudget(t *testing.T) {
 	if err := d.CompleteTaskArchive(archive.ID, snapshot, "/tmp/paused-budget.tar.zst", "abc", 100, 50); err != nil {
 		t.Fatal(err)
 	}
-	// Ten days in cold storage: move the stored pause time instead of waiting.
-	if _, err := d.Exec(`UPDATE tasks SET paused_at=paused_at-interval '10 days' WHERE id=$1`, id); err != nil {
+	// Ten days in cold storage: move the archived times back instead of waiting.
+	// The row that stays behind gets another pause time, which must not count.
+	if _, err := d.Exec(`UPDATE tasks SET paused_at=paused_at-interval '20 days' WHERE id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	var rows []map[string]any
+	if err := json.Unmarshal(snapshot.Tables["tasks"], &rows); err != nil || len(rows) != 1 {
+		t.Fatalf("archived task rows = %d, %v", len(rows), err)
+	}
+	for _, col := range []string{"first_run_at", "paused_at", "deadline_at"} {
+		at, err := time.Parse(time.RFC3339Nano, fmt.Sprint(rows[0][col]))
+		if err != nil {
+			t.Fatalf("archived %s: %v", col, err)
+		}
+		rows[0][col] = at.AddDate(0, 0, -10)
+	}
+	if snapshot.Tables["tasks"], err = json.Marshal(rows); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := d.QueueTaskArchiveRestore(archive.ID); err != nil {
