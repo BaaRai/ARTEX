@@ -10,7 +10,7 @@
 //
 // To translate the UI into another language, add locales/<code>.json and register it below.
 
-export type Locale = "tr" | "en" | "es" | "fr" | "id" | "pt-BR" | "zh-CN" | "zh-TW" | "vi" | "ar-EG";
+export type Locale = "tr" | "en" | "es" | "fr" | "id" | "pt-BR" | "zh-CN" | "zh-TW" | "vi" | "de" | "ar-EG";
 
 export type Direction = "ltr" | "rtl";
 
@@ -26,6 +26,7 @@ const DIRECTIONS: Record<Locale, Direction> = {
   "zh-CN": "ltr",
   "zh-TW": "ltr",
   vi: "ltr",
+  de: "ltr",
   "ar-EG": "rtl",
 };
 
@@ -43,6 +44,7 @@ export const LOCALES: { code: Locale; label: string }[] = [
   { code: "zh-CN", label: "简体中文" },
   { code: "zh-TW", label: "繁體中文（台灣）" },
   { code: "vi", label: "Tiếng Việt" },
+  { code: "de", label: "Deutsch" },
   { code: "ar-EG", label: "العربية" },
 ];
 
@@ -59,6 +61,7 @@ const DICTIONARIES: Record<Exclude<Locale, "en">, () => Promise<{ default: Dicti
   "zh-CN": () => import("./locales/zh-CN.json"),
   "zh-TW": () => import("./locales/zh-TW.json"),
   vi: () => import("./locales/vi.json"),
+  de: () => import("./locales/de.json"),
   "ar-EG": () => import("./locales/ar-EG.json"),
 };
 
@@ -72,6 +75,7 @@ const INTL_LOCALES: Record<Locale, string> = {
   "zh-CN": "zh-CN",
   "zh-TW": "zh-TW",
   vi: "vi-VN",
+  de: "de-DE",
   // All other numbers in the UI are Latin digits, so dates use them too.
   "ar-EG": "ar-EG-u-nu-latn",
 };

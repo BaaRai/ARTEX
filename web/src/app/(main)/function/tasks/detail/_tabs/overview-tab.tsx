@@ -473,6 +473,18 @@ export function OverviewTab({ taskId }: { taskId: string }) {
             <div className="text-xs font-medium text-muted-foreground">{t("Goal")}</div>
             <p className="text-sm whitespace-pre-wrap break-words">{task?.goal?.trim() || "—"}</p>
           </div>
+          <div className="flex flex-col gap-1.5 sm:col-span-2">
+            <div className="text-xs font-medium text-muted-foreground">{t("Worker memory profile")}</div>
+            <div>
+              {task?.id === taskId ? (
+                <Badge variant={task.worker_memory_profile === "heavy" ? "default" : "secondary"}>
+                  {task.worker_memory_profile === "heavy" ? t("Heavy") : t("Standard")}
+                </Badge>
+              ) : (
+                <span className="text-sm text-muted-foreground">—</span>
+              )}
+            </div>
+          </div>
         </CardContent>
       </Card>
       {/* Goal management: view/add/edit/delete this task's exploration goals. Adds and edits notify the planner and revive the task;
