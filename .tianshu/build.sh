@@ -156,7 +156,7 @@ fetch "$gh/projectdiscovery/nuclei/releases/download/v3.11.1" "nuclei_3.11.1_lin
 fetch "$gh/projectdiscovery/httpx/releases/download/v1.12.0" "httpx_1.12.0_linux_amd64.zip" "9d8439e8b6c9aa7d1e2314817a392e00d5178da3af5652f7475f88868f418f76" httpx
 fetch "$gh/projectdiscovery/subfinder/releases/download/v2.17.0" "subfinder_2.17.0_linux_amd64.zip" "a39c3e5c7a26ef3c430915c4d6cbf7716a00f26769a75e9405aba796142eba37" subfinder
 fetch "$gh/projectdiscovery/katana/releases/download/v1.8.0" "katana_1.8.0_linux_amd64.zip" "cb027ae99d0757061b70c07a15c7a80f62c5a535ab52c4a329f80c4b0a7309d2" katana
-fetch "$gh/ffuf/ffuf/releases/download/v2.3.0" "ffuf_2.3.0_linux_amd64.tar.gz" "b2a3c725fcb9da175159682f54d6e914f9f2905b00d84d155e7efc5d599975ceb" ffuf
+fetch "$gh/ffuf/ffuf/releases/download/v2.3.0" "ffuf_2.3.0_linux_amd64.tar.gz" "b2a3c725fcb9da175159682f54d6e9149f2905b00d84d155e7efc5d599975ceb" ffuf
 fetch "$gh/hahwul/dalfox/releases/download/v3.2.4" "dalfox-v3.2.4-linux-x86_64-musl.tar.gz" "c11cfd2f8261973f0a2a2a1eba5a147ce77712a29acfa6343f9847fb8bb7eca2" dalfox
 
 # sqlmap（固定提交）
