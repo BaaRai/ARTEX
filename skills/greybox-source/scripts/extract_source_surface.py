@@ -735,13 +735,13 @@ def python_auth_ctx(
         code_only_source[line_offsets[idx]:],
     )
     if not def_match:
-        return "\n".join(lines[start_line:])
+        return code_only_source[line_offsets[start_line]:]
 
     open_paren = line_offsets[idx] + def_match.end() - 1
     close_paren = find_python_call_end(source, open_paren)
     end = close_paren + 1 if close_paren is not None else len(source)
 
-    return source[line_offsets[start_line]:end]
+    return code_only_source[line_offsets[start_line]:end]
 
 
 def java_auth_ctx(lines: list[str], idx: int) -> str:
