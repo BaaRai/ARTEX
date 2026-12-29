@@ -413,7 +413,7 @@ function DraftChat({
       await api.sendConversationMessage(created.c.id, msg);
       return created.c;
     },
-    onSuccess: (c) => onStarted(c),
+    onSuccess: (c) => onStarted(c, undefined, mounted.current),
     onError: (e, { msg, created }) => {
       toast.error(t("Send failed: {error}", { error: e.message }));
       // The conversation already exists: keep the text in it, and open it unless the user has moved on.
@@ -436,7 +436,7 @@ function DraftChat({
       const r = await api.chatUpload("session", `conv-${created.c.id}`, files);
       return { c: created.c, attachments: r.attachments };
     },
-    onSuccess: ({ c, attachments }, { input }) => onStarted(c, { input, attachments }),
+    onSuccess: ({ c, attachments }, { input }) => onStarted(c, { input, attachments }, mounted.current),
     onError: (e, { input, created }) => {
       toast.error(t("Upload failed: {error}", { error: e.message }));
       uploadFirst.reset();
@@ -1187,8 +1187,10 @@ export default function ChatPage() {
     refetchInterval: 2000,
     ...POLL,
   });
-  const convs = conversationsQuery.data ?? NO_CONVERSATIONS;
-  const convsLoaded = useReadState(queryKeys.conversations(), { silent: true }).fresh;
+  const convsRead = useReadState(queryKeys.conversations(), { silent: true });
+  const listed = convsRead.seen ? conversationsQuery.data : undefined;
+  const convs = listed ?? NO_CONVERSATIONS;
+  const convsLoaded = convsRead.fresh;
   const [conversationID] = useQueryState("c", "");
   const selectedId = /^[1-9]\d*$/.test(conversationID) ? Number(conversationID) : null;
   const setSelectedId = React.useCallback((next: React.SetStateAction<number | null>) => {
@@ -1289,9 +1291,9 @@ export default function ChatPage() {
   const [started, setStarted] = React.useState<Conversation[]>([]);
   startedRef.current = started;
   const selected = React.useMemo(() => {
-    const items = conversationsQuery.data ?? started;
+    const items = listed ?? started;
     return items.find((c) => c.id === selectedId) ?? null;
-  }, [conversationsQuery.data, started, selectedId]);
+  }, [listed, started, selectedId]);
   const agentByKey = React.useMemo(() => new Map(agents.map((agent) => [agent.key, agent])), [agents]);
   const filteredConversations = React.useMemo(
     () => (agentFilter === null ? convs : convs.filter((conversation) => conversation.agent_key === agentFilter)),
@@ -1539,7 +1541,7 @@ export default function ChatPage() {
             className="min-h-0 min-w-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:block!"
           >
             <div className="flex min-w-0 flex-col gap-0.5 p-2">
-              {conversationsQuery.data === undefined ? (
+              {listed === undefined ? (
                 conversationsQuery.isError ? (
                   <ReadErrorNotice error={conversationsQuery.error} onRetry={() => void conversationsQuery.refetch()} />
                 ) : (
