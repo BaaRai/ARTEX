@@ -145,11 +145,7 @@ func telegramEndpoint(base, token, method string) (string, error) {
 		return "", err
 	}
 	u.Path = decoded
-	if escaped == decoded {
-		u.RawPath = ""
-	} else {
-		u.RawPath = escaped
-	}
+	u.RawPath = escaped
 	return u.String(), nil
 }
 
