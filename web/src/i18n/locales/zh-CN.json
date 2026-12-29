@@ -2294,6 +2294,7 @@
   "Supports exact and fuzzy matching for domains / IPs / URLs, plus CIDR networks; ships with built-in fuzzy blocks for government (.gov / .gov.cn) and education (.edu / .edu.cn) sites": "支持域名 / IP / URL 的精确与模糊匹配，以及 CIDR 网段；内置政府（.gov / .gov.cn）和教育（.edu / .edu.cn）站点的模糊阻止规则",
   "Sync assets into the store from external data sources": "从外部数据源同步资产入库",
   "Sync failed: {error}": "同步失败：{error}",
+  "Sync finished for the previous data source; {count} assets ingested in total": "上一个数据源的同步已完成，共入库 {count} 个资产",
   "Sync finished; {count} assets ingested in total": "同步完成，共入库 {count} 个资产",
   "Sync selected": "同步选中",
   "System": "系统",

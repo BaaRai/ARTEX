@@ -2294,6 +2294,7 @@
   "Supports exact and fuzzy matching for domains / IPs / URLs, plus CIDR networks; ships with built-in fuzzy blocks for government (.gov / .gov.cn) and education (.edu / .edu.cn) sites": "Mendukung pencocokan tepat dan fuzzy untuk domain / IP / URL, serta jaringan CIDR; dilengkapi blok fuzzy bawaan untuk situs pemerintah (.gov / .gov.cn) dan pendidikan (.edu / .edu.cn)",
   "Sync assets into the store from external data sources": "Sinkronkan aset ke dalam penyimpanan dari sumber data eksternal",
   "Sync failed: {error}": "Sinkronisasi gagal: {error}",
+  "Sync finished for the previous data source; {count} assets ingested in total": "Sinkronisasi untuk sumber data sebelumnya selesai; total {count} aset telah dimasukkan",
   "Sync finished; {count} assets ingested in total": "Sinkronisasi selesai; total {count} aset telah dimasukkan",
   "Sync selected": "Sinkronkan yang dipilih",
   "System": "Sistem",

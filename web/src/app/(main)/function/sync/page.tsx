@@ -87,14 +87,22 @@ function ScopeSentryPanel() {
   const [source, renewSource] = useSourceToken(
     status ? JSON.stringify([status.url ?? "", status.exists, status.configured, status.enabled]) : null,
   );
-  const [settling, setSettling] = React.useState(false);
+  const [settling, setSettling] = React.useState<"reading" | "unread" | null>(null);
+  if (settling === "unread" && statusFresh && !loadingStatus) {
+    renewSource();
+    setSettling(null);
+  }
   const ready = !settling && statusRead.seen && !!status && status.exists && status.configured && status.enabled;
 
   const sync = useMutation({
     mutationFn: ({ source: _, ...request }: SyncRequest) => api.ssSync(request),
-    onSuccess: (r) => {
+    onSuccess: (r, variables) => {
       const total = Object.values(r.synced ?? {}).reduce((a, b) => a + b, 0);
-      toast.success(t("Sync finished; {count} assets ingested in total", { count: total }));
+      toast.success(
+        variables.source === source
+          ? t("Sync finished; {count} assets ingested in total", { count: total })
+          : t("Sync finished for the previous data source; {count} assets ingested in total", { count: total }),
+      );
     },
     onError: (e) => toast.error(t("Sync failed: {error}", { error: e.message })),
   });
@@ -106,13 +114,13 @@ function ScopeSentryPanel() {
         status={status}
         loading={loadingStatus}
         error={statusQuery.isError && !status ? statusQuery.error : null}
+        readFailed={statusQuery.isError}
         onRefresh={() => void refreshQueries(queryClient, { queryKey: queryKeys.ssStatus(), exact: true })}
         onChanged={() => {
-          setSettling(true);
-          void refreshQueries(queryClient, { queryKey: queryKeys.ssStatus(), exact: true }).finally(() => {
-            renewSource();
-            setSettling(false);
-          });
+          setSettling("reading");
+          void refreshQueries(queryClient, { queryKey: queryKeys.ssStatus(), exact: true }).finally(() =>
+            setSettling("unread"),
+          );
         }}
       />
       {ready ? (
@@ -135,6 +143,7 @@ function DataSourceCard({
   status,
   loading,
   error,
+  readFailed,
   onChanged,
   onRefresh,
 }: {
@@ -142,6 +151,7 @@ function DataSourceCard({
   status: SSStatus | null;
   loading: boolean;
   error: Error | null;
+  readFailed: boolean;
   onChanged: () => void;
   onRefresh: () => void;
 }) {
@@ -200,7 +210,7 @@ function DataSourceCard({
       <CardHeader className="flex flex-row items-center justify-between">
         <CardTitle className="flex items-center gap-2 text-base">
           <PlugZapIcon className="size-4" /> {t("Data source status")}
-          <StatusBadge status={status} loading={loading} failed={!!error} />
+          <StatusBadge status={status} loading={loading} failed={readFailed} />
         </CardTitle>
         <Button variant="ghost" size="sm" onClick={onRefresh} disabled={loading}>
           <RefreshCwIcon className={loading ? "size-4 animate-spin" : "size-4"} /> {t("Refresh")}

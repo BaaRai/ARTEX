@@ -2294,6 +2294,7 @@
   "Supports exact and fuzzy matching for domains / IPs / URLs, plus CIDR networks; ships with built-in fuzzy blocks for government (.gov / .gov.cn) and education (.edu / .edu.cn) sites": "Hỗ trợ khớp chính xác và khớp mờ cho tên miền / IP / URL, cùng mạng CIDR; tích hợp sẵn chặn mờ cho các trang chính phủ (.gov / .gov.cn) và giáo dục (.edu / .edu.cn)",
   "Sync assets into the store from external data sources": "Đồng bộ tài sản vào kho từ các nguồn dữ liệu bên ngoài",
   "Sync failed: {error}": "Đồng bộ thất bại: {error}",
+  "Sync finished for the previous data source; {count} assets ingested in total": "Đồng bộ xong cho nguồn dữ liệu trước đó; tổng cộng {count} tài sản đã nạp vào",
   "Sync finished; {count} assets ingested in total": "Đồng bộ xong; tổng cộng {count} tài sản đã nạp vào",
   "Sync selected": "Đồng bộ mục đã chọn",
   "System": "Hệ thống",
