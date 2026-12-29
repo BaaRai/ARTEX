@@ -32,8 +32,10 @@ case "${1:-start}" in
       chmod 0700 "$DATA" 2>/dev/null || true
       USER_NAME="${ARTEX_PG_USER:-artex}"
       if [ -n "${ARTEX_PG_PASSWORD:-}" ]; then
+        PGPW="$ARTEX_PG_PASSWORD"
         PW="$RUN/.pw"
-        printf '%s' "$ARTEX_PG_PASSWORD" > "$PW"
+        printf '%s' "$PGPW" > "$PW"
+        unset PGPW
         chown 65534:65534 "$PW" 2>/dev/null || true
         chmod 0600 "$PW"
         $AS "$PG/bin/initdb" -D "$DATA" -U "$USER_NAME" --pwfile="$PW" \

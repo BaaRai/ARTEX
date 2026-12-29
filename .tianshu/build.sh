@@ -6,7 +6,7 @@
 # 产物：$TS_ARTIFACT_DIR/{artex,skills/,wordlists/,...}（平台部署时放到容器 /app）
 set -euo pipefail
 
-cd "$(cd "$(dirname "$0")/.." && pwd)"
+cd "${TS_WORKSPACE:-$PWD}"
 : "${TS_ARTIFACT_DIR:?TS_ARTIFACT_DIR 未设置}"
 ARTIFACT_DIR="$TS_ARTIFACT_DIR"
 mkdir -p "$ARTIFACT_DIR"
