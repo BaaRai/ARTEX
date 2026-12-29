@@ -1329,12 +1329,15 @@ func assetKey(id int64) string   { return "a:" + strconv.FormatInt(id, 10) }
 func companyKey(id int64) string { return "c:" + strconv.FormatInt(id, 10) }
 
 // hostPortOf returns the (host, port) a service / endpoint node hangs off — the
-// domain if set, otherwise the URL host, otherwise the IP.
+// domain if set, otherwise the URL host, otherwise the IP. A missing port comes
+// from the URL, also when the domain is set.
 func hostPortOf(n *CoverageGraphNode) (string, int) {
 	host, port := n.Domain, n.Port
-	if host == "" && n.URL != "" {
+	if n.URL != "" && (host == "" || port == 0) {
 		h, p, _ := parseURL(normalizeURL(n.URL))
-		host = h
+		if host == "" {
+			host = h
+		}
 		if port == 0 {
 			port = p
 		}
