@@ -46,6 +46,9 @@ func (telegramChannel) Validate(cfg map[string]any) error {
 		return errors.New("missing Chat ID")
 	}
 	if base := cfgString(cfg, "base_url"); base != "" {
+		if err := lineCheckBaseURL(base); err != nil {
+			return err
+		}
 		if err := validateHTTPURL(base); err != nil {
 			return fmt.Errorf("invalid API URL: %w", err)
 		}
@@ -100,16 +103,16 @@ func telegramEndpoint(cfg map[string]any) (string, error) {
 	if base == "" {
 		base = "https://api.telegram.org"
 	}
-	base = strings.TrimSuffix(base, "/")
 	token := cfgString(cfg, "bot_token")
-	raw := base + "/bot" + token + "/sendMessage"
-	u, err := url.Parse(raw)
+	u, err := url.Parse(base)
 	if err != nil {
 		// Do not pass err through: the URL contains the Bot Token, and at this
 		// point not even the address should be echoed.
 		return "", fmt.Errorf("failed to build API URL (base URL: %s)", redactRequestTarget(base))
 	}
-	return u.String(), nil
+	endpoint := u.JoinPath("bot"+token, "sendMessage")
+	endpoint.RawQuery, endpoint.Fragment = "", ""
+	return endpoint.String(), nil
 }
 
 // telegramHTML renders the HTML body and returns it together with the number of
