@@ -249,7 +249,7 @@ ORDER BY is_default DESC, priority DESC, id ASC`)
 
 // SaveProfile inserts (id==0) or updates a profile. Empty apiKey on update keeps existing.
 func (d *DB) SaveProfile(p *LLMProfile) (int64, error) {
-	return d.saveProfile(p, nil)
+	return d.saveProfile(p, nil, false)
 }
 
 type llmProfileRoute struct {
@@ -260,10 +260,16 @@ type llmProfileRoute struct {
 // still matches the row the caller validated. It is used when a blank credential
 // makes the update depend on secrets from that earlier row.
 func (d *DB) SaveProfileIfRouteUnchanged(p *LLMProfile, format, baseURL, proxy string) (int64, error) {
-	return d.saveProfile(p, &llmProfileRoute{format: format, baseURL: baseURL, proxy: proxy})
+	return d.saveProfile(p, &llmProfileRoute{format: format, baseURL: baseURL, proxy: proxy}, false)
 }
 
-func (d *DB) saveProfile(p *LLMProfile, expectedRoute *llmProfileRoute) (int64, error) {
+// SaveProfileWithRouteSnapshot checks the validated route and prevents a
+// blank-key route change from carrying a key added after the snapshot.
+func (d *DB) SaveProfileWithRouteSnapshot(p, stored *LLMProfile, routeChanged bool) (int64, error) {
+	return d.saveProfile(p, &llmProfileRoute{format: stored.Format, baseURL: stored.BaseURL, proxy: stored.Proxy}, routeChanged && stored.APIKey == "")
+}
+
+func (d *DB) saveProfile(p *LLMProfile, expectedRoute *llmProfileRoute, rejectNewKey bool) (int64, error) {
 	{
 		opts, err := p.Options.Normalize(p.SessionHeaderKey)
 		if err != nil {
@@ -323,8 +329,9 @@ func (d *DB) saveProfile(p *LLMProfile, expectedRoute *llmProfileRoute) (int64, 
 	if id != 0 && expectedRoute != nil {
 		var current llmProfileRoute
 		var sealedProxy string
-		err = tx.QueryRow(`SELECT format,COALESCE(base_url,''),COALESCE(proxy,'') FROM llm_profiles WHERE id=$1 FOR UPDATE`, id).
-			Scan(&current.format, &current.baseURL, &sealedProxy)
+		var hasKey bool
+		err = tx.QueryRow(`SELECT format,COALESCE(base_url,''),COALESCE(proxy,''),COALESCE(api_key,'') <> '' FROM llm_profiles WHERE id=$1 FOR UPDATE`, id).
+			Scan(&current.format, &current.baseURL, &sealedProxy, &hasKey)
 		if err == sql.ErrNoRows {
 			return 0, ErrLLMProfileNotFound
 		}
@@ -336,6 +343,12 @@ func (d *DB) saveProfile(p *LLMProfile, expectedRoute *llmProfileRoute) (int64, 
 			return 0, err
 		}
 		if current != *expectedRoute {
+			return 0, ErrLLMProfileRouteChanged
+		}
+		// Match the blank-key UPDATE's key-clearing rules below.
+		clearsKey := p.Format == "bedrock" ||
+			(p.Format == "bedrock-gateway" && (current.format != p.Format || current.baseURL != p.BaseURL))
+		if rejectNewKey && p.APIKey == "" && hasKey && !clearsKey {
 			return 0, ErrLLMProfileRouteChanged
 		}
 	}
