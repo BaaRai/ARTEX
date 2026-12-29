@@ -45,7 +45,7 @@ func TestStateTwinToolWiringAndBoundaries(t *testing.T) {
 
 	// findingWorkflowTools keeps traffic_state_twin for workers and strips it
 	// for reporter when traffic binding is off (matching other traffic_* tools).
-	prev := findingTrafficBindingEnabled
+	prev := FindingTrafficBindingEnabled()
 	t.Cleanup(func() { SetFindingTrafficBindingEnabled(prev) })
 	SetFindingTrafficBindingEnabled(func() bool { return false })
 
@@ -57,6 +57,9 @@ func TestStateTwinToolWiringAndBoundaries(t *testing.T) {
 	if len(reporterOut) != 0 {
 		t.Fatalf("reporter with traffic binding off should strip traffic_state_twin, got %d tools", len(reporterOut))
 	}
+	// Verify restoring the previous hook does not cause recursive self-invocation.
+	SetFindingTrafficBindingEnabled(prev)
+	_ = findingTrafficBindingEnabled()
 
 	// Without task context, the scoped tool fails closed.
 	res, err := stateTwin.Call(context.Background(), json.RawMessage(`{"host":"api.shop.test"}`), nil)

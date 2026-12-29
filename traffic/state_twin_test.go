@@ -668,3 +668,387 @@ func TestStateTwinToolContract(t *testing.T) {
 		t.Fatal("traffic_state_twin missing from SeedToolMetas()")
 	}
 }
+
+func TestStateTwinRedactsNumericSessionVaultSecrets(t *testing.T) {
+	t.Parallel()
+	tr, _ := openTraffic(t)
+	const numericCookie = "12345678"
+	if _, err := tr.Sessions().Upsert(SessionUpsert{
+		Label: "num_jar", Jar: "normal", Sites: []string{"api.num.test"},
+		Cookies: []SessionCookie{{Name: "sid", Value: numericCookie, Domain: "api.num.test", Path: "/", HostOnly: true}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	alice := http.Header{"Authorization": {"Bearer alice-num-token"}}
+	seedStateExchange(t, tr, "1", "GET", "https://api.num.test/v1/wallets/42",
+		alice, nil, 200, nil, []byte(`{"id":42,"balance":12345678,"status":"active"}`))
+
+	rep, err := tr.StateTwin(context.Background(), StateTwinOptions{Host: "num.test", TaskIDs: []int64{1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(rep)
+	if strings.Contains(string(raw), numericCookie) {
+		t.Fatalf("numeric SessionVault secret %q leaked into report: %s", numericCookie, string(raw))
+	}
+	if len(rep.Objects) != 1 || rep.Objects[0].ObjectID != "42" || rep.Objects[0].CurrentState["status"] != "active" {
+		t.Fatalf("expected non-secret fields preserved, got %+v", rep.Objects)
+	}
+	if _, leaked := rep.Objects[0].CurrentState["balance"]; leaked {
+		t.Fatalf("balance matching numeric SessionVault secret should be dropped: %+v", rep.Objects[0].CurrentState)
+	}
+}
+
+func TestStateTwinSanitizesFallbackPathSegments(t *testing.T) {
+	t.Parallel()
+	tr, _ := openTraffic(t)
+	const (
+		dottedJWT   = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NSJ9.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+		emailSeg    = "alice@example.com"
+		vaultSecret = "VAULT_PATH_SECRET_TOKEN_999"
+		skPrefix    = "sk_live_abc123456"
+	)
+	if _, err := tr.Sessions().Upsert(SessionUpsert{
+		Label: "path_jar", Jar: "normal", Sites: []string{"api.path.test"},
+		Cookies: []SessionCookie{{Name: "sid", Value: vaultSecret, Domain: "api.path.test", Path: "/", HostOnly: true}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	alice := http.Header{"Authorization": {"Bearer alice-path-token"}}
+	seedStateExchange(t, tr, "1", "POST", "https://api.path.test/v1/reset/"+dottedJWT,
+		alice, []byte(`{"status":"verified"}`), 200, nil, []byte(`{"status":"verified"}`))
+	seedStateExchange(t, tr, "1", "POST", "https://api.path.test/v1/users/"+emailSeg+"/activate",
+		alice, nil, 200, nil, []byte(`{"status":"active"}`))
+	seedStateExchange(t, tr, "1", "POST", "https://api.path.test/v1/callback/"+vaultSecret+"/confirm",
+		alice, nil, 200, nil, []byte(`{"status":"confirmed"}`))
+	seedStateExchange(t, tr, "1", "POST", "https://api.path.test/v1/hooks/"+skPrefix+"/approve",
+		alice, nil, 200, nil, []byte(`{"status":"approved"}`))
+
+	rep, err := tr.StateTwin(context.Background(), StateTwinOptions{Host: "path.test", TaskIDs: []int64{1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(rep)
+	s := string(raw)
+	for _, secret := range []string{dottedJWT, emailSeg, vaultSecret, skPrefix} {
+		if strings.Contains(s, secret) {
+			t.Fatalf("sensitive fallback path segment %q leaked into report: %s", secret, s)
+		}
+	}
+	if !strings.Contains(s, "{redacted}") {
+		t.Fatalf("expected {redacted} placeholder for sanitized path segments: %s", s)
+	}
+}
+
+func TestStateTwinOwningResourceBoundaryNotHijackedByNestedObject(t *testing.T) {
+	t.Parallel()
+	tr, _ := openTraffic(t)
+	alice := http.Header{"Authorization": {"Bearer alice-nested-obj-token"}}
+
+	// Nested customer object comes alphabetically before top-level id/status; must NOT hijack parent order.
+	seedStateExchange(t, tr, "1", "POST", "https://api.res.test/v1/orders",
+		alice, []byte(`{"item":"desk"}`),
+		201, nil, []byte(`{"customer":{"id":42,"status":"active","role":"vip"},"id":100,"status":"draft"}`))
+
+	// Standard envelope wrapper {"data":{...}} MUST still unwrap cleanly.
+	seedStateExchange(t, tr, "1", "POST", "https://api.res.test/v1/invoices",
+		alice, []byte(`{"amount":50}`),
+		201, nil, []byte(`{"data":{"invoice_id":"inv_200","status":"pending"}}`))
+
+	rep, err := tr.StateTwin(context.Background(), StateTwinOptions{Host: "res.test", TaskIDs: []int64{1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawOrder100, sawInv200 bool
+	for _, obj := range rep.Objects {
+		if obj.ObjectID == "42" {
+			t.Fatalf("nested customer id 42 hijacked parent order object: %+v", rep.Objects)
+		}
+		if obj.RoutePattern == "/v1/orders" && obj.ObjectID == "100" {
+			sawOrder100 = true
+			if obj.CurrentState["status"] != "draft" {
+				t.Errorf("order 100 status = %q, want draft (nested customer status must not hijack)", obj.CurrentState["status"])
+			}
+			if _, leakedRole := obj.CurrentState["role"]; leakedRole {
+				t.Errorf("nested customer role bled into parent order state: %+v", obj.CurrentState)
+			}
+		}
+		if obj.RoutePattern == "/v1/invoices" && obj.ObjectID == "inv_200" && obj.CurrentState["status"] == "pending" {
+			sawInv200 = true
+		}
+	}
+	if !sawOrder100 || !sawInv200 {
+		t.Fatalf("expected order 100 and enveloped inv_200, got %+v", rep.Objects)
+	}
+}
+
+func TestStateTwinIsolatesSubdomainsAndParentResources(t *testing.T) {
+	t.Parallel()
+	tr, _ := openTraffic(t)
+	alice := http.Header{"Authorization": {"Bearer alice-iso-token"}}
+	bob := http.Header{"Authorization": {"Bearer bob-iso-token"}}
+
+	// Different subdomains with identical route and object ID must stay separate.
+	seedStateExchange(t, tr, "1", "PATCH", "https://a.shop.test/v1/orders/42",
+		alice, []byte(`{"status":"pending"}`), 200, nil, []byte(`{"id":42,"status":"pending"}`))
+	seedStateExchange(t, tr, "1", "PATCH", "https://b.shop.test/v1/orders/42",
+		bob, []byte(`{"status":"pending"}`), 200, nil, []byte(`{"id":42,"status":"pending"}`))
+
+	// Different parent org IDs with identical child order ID must stay separate.
+	seedStateExchange(t, tr, "1", "PATCH", "https://a.shop.test/v1/orgs/10/orders/42",
+		alice, []byte(`{"status":"pending"}`), 200, nil, []byte(`{"id":42,"status":"pending"}`))
+	seedStateExchange(t, tr, "1", "PATCH", "https://a.shop.test/v1/orgs/20/orders/42",
+		bob, []byte(`{"status":"pending"}`), 200, nil, []byte(`{"id":42,"status":"pending"}`))
+
+	rep, err := tr.StateTwin(context.Background(), StateTwinOptions{Host: "shop.test", TaskIDs: []int64{1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.TrackedObjects != 4 {
+		t.Fatalf("tracked_objects = %d, want 4 distinct objects across subdomains/parents: %+v", rep.TrackedObjects, rep.Objects)
+	}
+	for _, c := range rep.Candidates {
+		if c.Kind == "cross_actor_state_mutation" && c.Subtype == "cross_actor_2xx_overlap" {
+			t.Fatalf("false cross_actor_2xx_overlap across distinct origins/parents: %+v", c)
+		}
+	}
+}
+
+func TestStateTwinReqStateCapIsDeterministic(t *testing.T) {
+	t.Parallel()
+	tr, _ := openTraffic(t)
+	alice := http.Header{"Authorization": {"Bearer alice-cap-token"}}
+
+	// 28 state-bearing keys in request body with 204 No Content response (> stMaxStateFieldsPerSnap=24).
+	body := `{"active":true,"admin":false,"amount":10,"approved":false,"available":5,"balance":100,"claimed":false,` +
+		`"coins":2,"completed":false,"confirmed":false,"count":1,"credit":3,"credits":4,"discount":5,"enabled":true,` +
+		`"finalized":false,"inventory":6,"is_active":true,"is_admin":false,"is_approved":false,"is_completed":false,` +
+		`"is_confirmed":false,"is_enabled":true,"is_paid":false,"is_staff":false,"is_superuser":false,"level":1,"limit":9}`
+	seedStateExchange(t, tr, "1", "PATCH", "https://api.cap.test/v1/orders/ord_300",
+		alice, []byte(body), 204, nil, nil)
+
+	rep0, err := tr.StateTwin(context.Background(), StateTwinOptions{Host: "cap.test", TaskIDs: []int64{1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep0.Objects) != 1 || len(rep0.Objects[0].CurrentState) != stMaxStateFieldsPerSnap {
+		t.Fatalf("expected 1 object with %d capped fields, got %+v", stMaxStateFieldsPerSnap, rep0.Objects)
+	}
+	raw0, _ := json.Marshal(rep0)
+	for i := range 10 {
+		repN, err := tr.StateTwin(context.Background(), StateTwinOptions{Host: "cap.test", TaskIDs: []int64{1}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rawN, _ := json.Marshal(repN)
+		if !bytes.Equal(raw0, rawN) {
+			t.Fatalf("non-deterministic reqState cap on run %d", i)
+		}
+	}
+}
+
+func TestStateTwinDoesNotCommitHTTP202RequestedState(t *testing.T) {
+	t.Parallel()
+	tr, _ := openTraffic(t)
+	alice := http.Header{"Authorization": {"Bearer alice-202-token"}}
+
+	seedStateExchange(t, tr, "1", "POST", "https://api.async.test/v1/orders",
+		alice, []byte(`{"item":"chair"}`), 201, nil, []byte(`{"order_id":"ord_400","status":"draft"}`))
+	seedStateExchange(t, tr, "1", "PATCH", "https://api.async.test/v1/orders/ord_400",
+		alice, []byte(`{"status":"shipped"}`), 202, nil, []byte(`{"queued":true}`))
+
+	rep, err := tr.StateTwin(context.Background(), StateTwinOptions{Host: "async.test", TaskIDs: []int64{1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Objects) != 1 || rep.Objects[0].CurrentState["status"] != "draft" {
+		t.Fatalf("HTTP 202 erroneously committed requested state: %+v", rep.Objects)
+	}
+	for _, c := range rep.Candidates {
+		if c.Kind == "workflow_step_skip" && c.Subtype == "direct_terminal_jump" {
+			t.Fatalf("HTTP 202 queued response triggered false direct_terminal_jump: %+v", c)
+		}
+	}
+}
+
+func TestStateTwinCollectionCreationPrefersResponseOrLocationID(t *testing.T) {
+	t.Parallel()
+	tr, _ := openTraffic(t)
+	alice := http.Header{"Authorization": {"Bearer alice-create-token"}}
+
+	// POST collection with foreign key product_id in request body; response returns created order_id.
+	seedStateExchange(t, tr, "1", "POST", "https://api.create.test/v1/orders",
+		alice, []byte(`{"product_id":"prod_42"}`),
+		201, nil, []byte(`{"order_id":"ord_500","status":"draft"}`))
+
+	// POST collection with foreign key product_id in request body; Location header returns created ID.
+	seedStateExchange(t, tr, "1", "POST", "https://api.create.test/v1/orders",
+		alice, []byte(`{"product_id":"prod_43"}`),
+		201, http.Header{"Content-Type": {"application/json"}, "Location": {"/v1/orders/ord_501"}},
+		[]byte(`{"status":"draft"}`))
+
+	rep, err := tr.StateTwin(context.Background(), StateTwinOptions{Host: "create.test", TaskIDs: []int64{1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]bool{}
+	for _, o := range rep.Objects {
+		ids[o.ObjectID] = true
+	}
+	if !ids["ord_500"] || !ids["ord_501"] || ids["prod_42"] || ids["prod_43"] {
+		t.Fatalf("collection creation used foreign request-body ID instead of response/Location ID: %+v", rep.Objects)
+	}
+}
+
+func TestStateTwinMultiStepTracksLatestMutationPastCapAndSkipsGETReplay(t *testing.T) {
+	t.Parallel()
+	tr, _ := openTraffic(t)
+	alice := http.Header{"Authorization": {"Bearer alice-cap-step-token"}}
+
+	// Case A: >32 transitions on ord_600 ending with POST /ship at transition #35.
+	seedStateExchange(t, tr, "1", "POST", "https://api.step.test/v1/orders",
+		alice, []byte(`{"item":"a"}`), 201, nil, []byte(`{"order_id":"ord_600","status":"draft","balance":1000}`))
+	for i := 1; i <= 33; i++ {
+		seedStateExchange(t, tr, "1", "PATCH", "https://api.step.test/v1/orders/ord_600",
+			alice, []byte(`{"status":"pending"}`), 200, nil, []byte(fmt.Sprintf(`{"order_id":"ord_600","status":"pending","balance":%d}`, 1000-i)))
+	}
+	shipEx := seedStateExchange(t, tr, "1", "POST", "https://api.step.test/v1/orders/ord_600/ship",
+		alice, nil, 200, nil, []byte(`{"order_id":"ord_600","status":"shipped","balance":967}`))
+	// Trailing GET snapshot must NOT replace latestMutTr as replay target!
+	seedStateExchange(t, tr, "1", "GET", "https://api.step.test/v1/orders/ord_600",
+		alice, nil, 200, nil, []byte(`{"order_id":"ord_600","status":"delivered","balance":967}`))
+
+	// Case B: GET-only lifecycle on /v1/tickets (no mutating endpoints captured).
+	seedStateExchange(t, tr, "1", "GET", "https://api.step.test/v1/tickets/tkt_1",
+		alice, nil, 200, nil, []byte(`{"ticket_id":"tkt_1","status":"draft"}`))
+	seedStateExchange(t, tr, "1", "GET", "https://api.step.test/v1/tickets/tkt_1",
+		alice, nil, 200, nil, []byte(`{"ticket_id":"tkt_1","status":"completed"}`))
+
+	rep, err := tr.StateTwin(context.Background(), StateTwinOptions{Host: "step.test", TaskIDs: []int64{1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawOrderMulti, sawTicketPassive bool
+	for _, c := range rep.Candidates {
+		if c.Kind != "workflow_step_skip" || c.Subtype != "multi_step_lifecycle" {
+			continue
+		}
+		if c.RoutePattern == "/v1/orders" {
+			sawOrderMulti = true
+			if c.SampleID != shipEx || c.Route != "POST /v1/orders/{id}/ship" {
+				t.Errorf("orders multi_step_lifecycle should track latest mutating transition past cap (#35 %s), got route=%q sample=%q", shipEx, c.Route, c.SampleID)
+			}
+			if strings.HasPrefix(c.Route, "GET ") {
+				t.Errorf("orders multi_step_lifecycle must not recommend replaying GET: %+v", c)
+			}
+		}
+		if c.RoutePattern == "/v1/tickets" {
+			sawTicketPassive = true
+			if c.RecommendedTool != "" || strings.Contains(c.NextStep, "replay GET") {
+				t.Errorf("GET-only lifecycle must not recommend replaying GET: %+v", c)
+			}
+		}
+	}
+	if !sawOrderMulti || !sawTicketPassive {
+		t.Fatalf("missing multi_step_lifecycle assertions: order=%v ticket=%v cands=%+v", sawOrderMulti, sawTicketPassive, rep.Candidates)
+	}
+}
+
+func TestStateTwinLiveSessionJarLeadIgnoresActorCountGate(t *testing.T) {
+	t.Parallel()
+	tr, _ := openTraffic(t)
+	alice := http.Header{"Authorization": {"Bearer alice-gate-token"}}
+	bob := http.Header{"Authorization": {"Bearer bob-gate-token"}}
+	carol := http.Header{"Authorization": {"Bearer carol-gate-token"}}
+
+	// Only 1 live SessionVault jar on api.gate.test, while 3 recorded actors touch ord_700 (1x 200 + 2x 403).
+	if _, err := tr.Sessions().Upsert(SessionUpsert{
+		Label: "live_jar", Jar: "incognito", Sites: []string{"api.gate.test"},
+		Cookies: []SessionCookie{{Name: "sid", Value: "LIVE_GATE_COOKIE_SECRET_1234", Domain: "api.gate.test", Path: "/", HostOnly: true}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mutEx := seedStateExchange(t, tr, "1", "PATCH", "https://api.gate.test/v1/orders/ord_700",
+		alice, []byte(`{"status":"pending"}`), 200, nil, []byte(`{"order_id":"ord_700","status":"pending"}`))
+	seedStateExchange(t, tr, "1", "PATCH", "https://api.gate.test/v1/orders/ord_700",
+		bob, []byte(`{"status":"pending"}`), 403, nil, []byte(`{"error":"forbidden"}`))
+	seedStateExchange(t, tr, "1", "PATCH", "https://api.gate.test/v1/orders/ord_700",
+		carol, []byte(`{"status":"pending"}`), 403, nil, []byte(`{"error":"forbidden"}`))
+
+	rep, err := tr.StateTwin(context.Background(), StateTwinOptions{Host: "gate.test", TaskIDs: []int64{1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawLive bool
+	for _, c := range rep.Candidates {
+		if c.Kind == "cross_actor_state_mutation" && c.Subtype == "live_session_untested" && c.SampleID == mutEx {
+			sawLive = true
+			if strings.Join(c.SessionJars, ",") != "live_jar" {
+				t.Errorf("SessionJars = %v, want [live_jar]", c.SessionJars)
+			}
+		}
+	}
+	if !sawLive {
+		t.Fatalf("live_session_untested was suppressed by recorded actor count: %+v", rep.Candidates)
+	}
+}
+
+func TestStateTwinSanitizesIDFieldComponents(t *testing.T) {
+	t.Parallel()
+	tr, _ := openTraffic(t)
+	alice := http.Header{"Authorization": {"Bearer alice-idfield-token"}}
+
+	// Envelope keyed by email PII and query param carrying email PII.
+	seedStateExchange(t, tr, "1", "POST", "https://api.idfield.test/v1/orders",
+		alice, []byte(`{"item":"a"}`), 201, nil, []byte(`{"alice@example.com":{"order_id":"ord_800","status":"draft"}}`))
+	seedStateExchange(t, tr, "1", "POST", "https://api.idfield.test/v1/orders/approve?alice@example.com_id=ord_801",
+		alice, nil, 200, nil, []byte(`{"status":"approved"}`))
+
+	rep, err := tr.StateTwin(context.Background(), StateTwinOptions{Host: "idfield.test", TaskIDs: []int64{1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(rep)
+	if strings.Contains(string(raw), "alice@example.com") {
+		t.Fatalf("email PII leaked via IDField: %s", string(raw))
+	}
+	var sawSanitized bool
+	for _, o := range rep.Objects {
+		if o.ObjectID == "ord_800" && o.IDField == "[redacted].order_id" {
+			sawSanitized = true
+		}
+	}
+	if !sawSanitized {
+		t.Fatalf("expected sanitized IDField '[redacted].order_id' for ord_800, got %+v", rep.Objects)
+	}
+}
+
+func TestStateTwinExactPrecisionRaceDeltaAbove2Pow53(t *testing.T) {
+	t.Parallel()
+	tr, _ := openTraffic(t)
+	alice := http.Header{"Authorization": {"Bearer alice-big-token"}}
+
+	// 9007199254740993 and 9007199254740992 both round to 9007199254740992 in float64!
+	seedStateExchange(t, tr, "1", "GET", "https://api.big.test/v1/wallets/wal_big1",
+		alice, nil, 200, nil, []byte(`{"wallet_id":"wal_big1","balance":9007199254740993}`))
+	withdrawEx := seedStateExchange(t, tr, "1", "POST", "https://api.big.test/v1/wallets/wal_big1/withdraw",
+		alice, []byte(`{"amount":1}`), 200, nil, []byte(`{"wallet_id":"wal_big1","balance":9007199254740992}`))
+
+	rep, err := tr.StateTwin(context.Background(), StateTwinOptions{Host: "big.test", TaskIDs: []int64{1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawExact bool
+	for _, c := range rep.Candidates {
+		if c.Kind == "race_window_candidate" && c.SampleID == withdrawEx {
+			if c.Severity == "high" && strings.Contains(c.Delta, "balance: 9007199254740993 -> 9007199254740992 (-1)") {
+				sawExact = true
+			} else {
+				t.Fatalf("unexpected big-int race delta: %+v", c)
+			}
+		}
+	}
+	if !sawExact {
+		t.Fatalf("missing high-severity exact-precision race candidate: %+v", rep.Candidates)
+	}
+}

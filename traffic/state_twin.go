@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"math/big"
 	"net"
 	"net/url"
 	"regexp"
@@ -28,7 +29,6 @@ const (
 	stMaxTrackedObjects     = 2000
 	stMaxTransitionsPerObj  = 32
 	stMaxStateFieldsPerSnap = 24
-	stMaxJSONDepth          = 6
 	stMaxListItems          = 20
 	stMaxObjectsInReport    = 30
 	stMaxCandidateFields    = 16
@@ -119,6 +119,7 @@ type StateTwinReport struct {
 
 var (
 	stSafeEnumRe      = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,32}$`)
+	stNumericScalarRe = regexp.MustCompile(`^-?[0-9]+(?:\.[0-9]+)?$`)
 	stFormKeyRe       = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.\-\[\]]{0,63}$`)
 	stHexOnlyRe       = regexp.MustCompile(`^[0-9a-fA-F]{16,}$`)
 	stCamelBoundary   = regexp.MustCompile(`([a-z0-9])([A-Z])`)
@@ -300,15 +301,6 @@ func stNormalizeKey(k string) string {
 	return strings.ToLower(strings.TrimSpace(k))
 }
 
-func stHasSecretPathSegment(path string) bool {
-	for seg := range strings.SplitSeq(path, ".") {
-		if pcIsSecretKey(seg) {
-			return true
-		}
-	}
-	return false
-}
-
 func stIsSecretPrefixedID(val string) bool {
 	lv := strings.ToLower(strings.TrimSpace(val))
 	for _, pfx := range stSecretIDPrefixes {
@@ -453,14 +445,16 @@ func stSanitizeStateScalar(normKey string, raw any, vault *SessionVault) (string
 		return "false", true
 	case json.Number:
 		s := strings.TrimSpace(v.String())
-		if s == "" || len(s) > 24 {
+		if s == "" || len(s) > 24 || !stNumericScalarRe.MatchString(s) {
 			return "", false
 		}
-		f, err := strconv.ParseFloat(s, 64)
-		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+		if _, ok := new(big.Rat).SetString(s); !ok {
 			return "", false
 		}
-		if !stSafeEnumRe.MatchString(s) {
+		if vault != nil && string(vault.RedactBytes([]byte(s))) != s {
+			return "", false
+		}
+		if redactSignalText(s) != s {
 			return "", false
 		}
 		return s, true
@@ -469,7 +463,13 @@ func stSanitizeStateScalar(normKey string, raw any, vault *SessionVault) (string
 			return "", false
 		}
 		s := strconv.FormatFloat(v, 'f', -1, 64)
-		if len(s) > 24 || !stSafeEnumRe.MatchString(s) {
+		if len(s) > 24 || !stNumericScalarRe.MatchString(s) {
+			return "", false
+		}
+		if vault != nil && string(vault.RedactBytes([]byte(s))) != s {
+			return "", false
+		}
+		if redactSignalText(s) != s {
 			return "", false
 		}
 		return s, true
@@ -535,10 +535,97 @@ func stMutates(method string) bool {
 	return false
 }
 
+// stSanitizePathSegment privacy-filters a non-ID fallback path segment so
+// dotted JWTs, emails, live SessionVault secrets, secret-prefixed tokens, or
+// high-entropy segments never appear raw in Route or RoutePattern.
+func stSanitizePathSegment(seg string, vault *SessionVault) string {
+	unesc := seg
+	if dec, err := url.PathUnescape(seg); err == nil {
+		unesc = dec
+	}
+	if len(seg) > stMaxStateTokenLen || len(unesc) > stMaxStateTokenLen {
+		return "{redacted}"
+	}
+	if vault != nil && (string(vault.RedactBytes([]byte(seg))) != seg || string(vault.RedactBytes([]byte(unesc))) != unesc) {
+		return "{redacted}"
+	}
+	if redactSignalText(seg) != seg || redactSignalText(unesc) != unesc {
+		return "{redacted}"
+	}
+	if !stSafeEnumRe.MatchString(seg) || !stSafeEnumRe.MatchString(unesc) {
+		return "{redacted}"
+	}
+	if strings.Contains(unesc, "@") || len(accessJWTs(unesc)) > 0 || stLooksHighEntropyToken(unesc) {
+		return "{redacted}"
+	}
+	return seg
+}
+
+// stSanitizeFieldSegments scrubs unsafe or target-controlled path components
+// (emails, secrets, vault values, long/high-entropy keys) from IDField values.
+func stSanitizeFieldSegments(prefix string, segs []string, vault *SessionVault) string {
+	if len(segs) == 0 {
+		return ""
+	}
+	if len(segs) > 6 {
+		segs = segs[:6]
+	}
+	clean := make([]string, 0, len(segs))
+	for _, seg := range segs {
+		seg = strings.TrimSpace(seg)
+		if seg == "" {
+			continue
+		}
+		unsafe := pcIsSecretKey(seg) ||
+			len(seg) > stMaxStateTokenLen ||
+			!stSafeEnumRe.MatchString(seg) ||
+			strings.Contains(seg, "@") ||
+			len(accessJWTs(seg)) > 0 ||
+			stLooksHighEntropyToken(seg) ||
+			redactSignalText(seg) != seg ||
+			(vault != nil && string(vault.RedactBytes([]byte(seg))) != seg)
+		if unsafe {
+			clean = append(clean, "[redacted]")
+		} else {
+			clean = append(clean, seg)
+		}
+	}
+	if len(clean) == 0 {
+		return prefix + "[redacted]"
+	}
+	out := prefix + strings.Join(clean, ".")
+	if len(out) > 64 {
+		out = out[:64]
+	}
+	return out
+}
+
+// stCanonicalOrigin extracts scheme://host[:port] for scoping object and route
+// family correlation so subdomains or ports never collide.
+func stCanonicalOrigin(rawURL, fallbackHost string) string {
+	if orig := AccessOrigin(rawURL); orig != "" {
+		return orig
+	}
+	if u, err := url.Parse(rawURL); err == nil && u.Host != "" {
+		scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+		if scheme == "" {
+			scheme = "https"
+		}
+		return scheme + "://" + strings.ToLower(strings.TrimSpace(u.Host))
+	}
+	if h := strings.ToLower(strings.TrimSpace(fallbackHost)); h != "" {
+		return "https://" + h
+	}
+	return ""
+}
+
 // stParseRouteAndPathID normalizes a URL path into (routeTemplate, routePattern,
-// pathObjectID, stepAction). Any path segment that classifies as an object ID
-// (UUID, hex, numeric, or prefixed ID) is collapsed to {id}.
-func stParseRouteAndPathID(rawURL, storedTmpl string, vault *SessionVault) (routeTmpl, routePattern, pathObjID, stepAction string) {
+// concreteParentPath, pathObjectID, stepAction). Any path segment that classifies
+// as an object ID (UUID, hex, numeric, or prefixed ID) is collapsed to {id} in
+// routeTemplate/routePattern, while concreteParentPath preserves parent resource
+// IDs so sibling tenant/parent sub-resources stay isolated. Non-ID fallback
+// segments are privacy-filtered to prevent JWT/secret/PII leakage into routes.
+func stParseRouteAndPathID(rawURL, storedTmpl string, vault *SessionVault) (routeTmpl, routePattern, parentPath, pathObjID, stepAction string) {
 	var rawPath string
 	if u, err := url.Parse(rawURL); err == nil {
 		rawPath = u.EscapedPath()
@@ -557,13 +644,15 @@ func stParseRouteAndPathID(rawURL, storedTmpl string, vault *SessionVault) (rout
 		}
 	}
 	if len(cleanedSegs) == 0 {
-		return "/", "/", "", ""
+		return "/", "/", "/", "", ""
 	}
 	normSegs := make([]string, 0, len(cleanedSegs))
+	concreteSegs := make([]string, 0, len(cleanedSegs))
 	lastSegLower := strings.ToLower(cleanedSegs[len(cleanedSegs)-1])
 	for i, seg := range cleanedSegs {
 		if seg == "{id}" || seg == "{uuid}" || seg == "{hex}" || seg == "{token}" {
 			normSegs = append(normSegs, "{id}")
+			concreteSegs = append(concreteSegs, "{id}")
 			continue
 		}
 		if val, _, ok := stClassifyObjectID(seg, true, vault); ok {
@@ -572,32 +661,38 @@ func stParseRouteAndPathID(rawURL, storedTmpl string, vault *SessionVault) (rout
 				pathObjID = val
 			}
 			normSegs = append(normSegs, "{id}")
+			concreteSegs = append(concreteSegs, val)
 			continue
 		}
 		// Fallback to db.TemplatePath for long high-entropy segments.
 		if templated := db.TemplatePath("/" + seg); templated != "/"+seg {
 			normSegs = append(normSegs, "{id}")
+			concreteSegs = append(concreteSegs, "{id}")
 			continue
 		}
-		normSegs = append(normSegs, seg)
+		safeSeg := stSanitizePathSegment(seg, vault)
+		normSegs = append(normSegs, safeSeg)
+		concreteSegs = append(concreteSegs, safeSeg)
 	}
 	routeTmpl = "/" + strings.Join(normSegs, "/")
 	last := strings.ToLower(normSegs[len(normSegs)-1])
 	if stStepActionSegments[last] {
 		stepAction = last
 	}
-	patSegs := normSegs
-	if len(patSegs) >= 2 && patSegs[len(patSegs)-2] == "{id}" && stActionPathSegments[last] {
-		patSegs = patSegs[:len(patSegs)-2]
-	} else if len(patSegs) >= 1 && patSegs[len(patSegs)-1] == "{id}" {
-		patSegs = patSegs[:len(patSegs)-1]
+	patLen := len(normSegs)
+	if patLen >= 2 && normSegs[patLen-2] == "{id}" && stActionPathSegments[last] {
+		patLen -= 2
+	} else if patLen >= 1 && normSegs[patLen-1] == "{id}" {
+		patLen--
 	}
-	if len(patSegs) == 0 {
+	if patLen == 0 {
 		routePattern = "/"
+		parentPath = "/"
 	} else {
-		routePattern = "/" + strings.Join(patSegs, "/")
+		routePattern = "/" + strings.Join(normSegs[:patLen], "/")
+		parentPath = "/" + strings.Join(concreteSegs[:patLen], "/")
 	}
-	return routeTmpl, routePattern, pathObjID, stepAction
+	return routeTmpl, routePattern, parentPath, pathObjID, stepAction
 }
 
 func stExtractFormMap(reqCT string, body []byte) (map[string]any, bool) {
@@ -627,112 +722,279 @@ func stExtractFormMap(reqCT string, body []byte) (map[string]any, bool) {
 	return out, true
 }
 
-// stWalkPayload extracts (objectIDs, stateFields, allNormalizedKeys) from a
-// decoded JSON map or form map, strictly skipping any secret key subtree.
-func stWalkPayload(v any, prefix string, depth int, vault *SessionVault,
-	onID func(val, kind, field string),
-	onState func(normKey, val string),
-	onKey func(normKey string),
-) {
-	if depth > stMaxJSONDepth || v == nil {
-		return
-	}
-	switch node := v.(type) {
-	case map[string]any:
-		keys := make([]string, 0, len(node))
-		for k := range node {
-			keys = append(keys, k)
-		}
-		slices.Sort(keys)
-		for _, k := range keys {
-			path := k
-			if prefix != "" {
-				path = prefix + "." + k
-			}
-			if pcIsSecretKey(k) || stHasSecretPathSegment(path) {
-				continue
-			}
-			norm := stNormalizeKey(k)
-			if norm == "" || pcIsSecretKey(norm) {
-				continue
-			}
-			if onKey != nil {
-				onKey(norm)
-			}
-			child := node[k]
-			if onID != nil && pcIsIDKey(k) && !stOwnershipKeys[norm] {
-				switch c := child.(type) {
-				case string:
-					if val, kind, ok := stClassifyObjectID(c, true, vault); ok {
-						onID(val, kind, path)
-					}
-				case json.Number:
-					if val, kind, ok := stClassifyObjectID(c.String(), true, vault); ok {
-						onID(val, kind, path)
-					}
-				}
-			}
-			if onState != nil && stStateKeys[norm] {
-				if clean, ok := stSanitizeStateScalar(norm, child, vault); ok {
-					onState(norm, clean)
-				}
-			}
-			switch child.(type) {
-			case map[string]any, []any:
-				stWalkPayload(child, path, depth+1, vault, onID, onState, onKey)
-			}
-		}
-	case []any:
-		lim := min(len(node), stMaxListItems)
-		for i := range lim {
-			stWalkPayload(node[i], prefix, depth+1, vault, onID, onState, onKey)
-		}
-	}
-}
-
 type stExtractedItem struct {
 	objectID string
 	idField  string
 	state    map[string]string
 }
 
-// stExtractObjectItems extracts one or more (objectID, state) items from a JSON
-// response body. A single-object response (including wrappers like {"data":{...}})
-// produces one item; a list response ([{...}] or {"items":[{...}]}) produces up
-// to stMaxListItems per-element items.
-func stExtractObjectItems(parsed any, vault *SessionVault) []stExtractedItem {
-	extractSingle := func(m map[string]any) (stExtractedItem, bool) {
-		var item stExtractedItem
-		item.state = map[string]string{}
-		stWalkPayload(m, "", 0, vault,
-			func(val, _, field string) {
-				if item.objectID == "" {
-					item.objectID = val
-					item.idField = field
+var stPrimaryIDKeyExact = map[string]bool{
+	"id": true, "uuid": true, "guid": true, "uid": true, "oid": true,
+}
+
+var stEnvelopeKeys = map[string]bool{
+	"data": true, "item": true, "result": true, "payload": true,
+	"resource": true, "record": true, "object": true, "entity": true,
+	"order": true, "invoice": true, "user": true, "account": true,
+	"wallet": true, "coupon": true, "payment": true, "payout": true,
+	"ticket": true, "profile": true, "subscription": true, "document": true,
+}
+
+// stRouteNoun extracts the singularized resource noun from a routePattern
+// (e.g. "/v1/orders" -> "order", "/v1/invoices" -> "invoice") for scoring
+// resource-owned ID fields over foreign keys.
+func stRouteNoun(routePattern string) string {
+	segs := strings.Split(strings.Trim(routePattern, "/"), "/")
+	for i := len(segs) - 1; i >= 0; i-- {
+		s := strings.ToLower(strings.TrimSpace(segs[i]))
+		if s == "" || strings.HasPrefix(s, "{") || stActionPathSegments[s] {
+			continue
+		}
+		if len(s) > 3 && strings.HasSuffix(s, "ies") {
+			return s[:len(s)-3] + "y"
+		}
+		if len(s) > 2 && strings.HasSuffix(s, "s") && !strings.HasSuffix(s, "ss") {
+			return s[:len(s)-1]
+		}
+		return s
+	}
+	return ""
+}
+
+// stHasDirectResourceSignal reports whether m directly owns an object ID or a
+// state-bearing field at its own level (not inside nested related objects).
+func stHasDirectResourceSignal(m map[string]any, vault *SessionVault) bool {
+	for k, child := range m {
+		if pcIsSecretKey(k) {
+			continue
+		}
+		norm := stNormalizeKey(k)
+		if norm == "" || pcIsSecretKey(norm) {
+			continue
+		}
+		if pcIsIDKey(k) && !stOwnershipKeys[norm] {
+			switch c := child.(type) {
+			case string:
+				if _, _, ok := stClassifyObjectID(c, true, vault); ok {
+					return true
 				}
-			},
-			func(normKey, val string) {
-				if len(item.state) < stMaxStateFieldsPerSnap {
-					if _, exists := item.state[normKey]; !exists {
-						item.state[normKey] = val
+			case json.Number:
+				if _, _, ok := stClassifyObjectID(c.String(), true, vault); ok {
+					return true
+				}
+			}
+		}
+		if stStateKeys[norm] {
+			if _, ok := stSanitizeStateScalar(norm, child, vault); ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// stUnwrapResourceEnvelope unwraps wrapper envelopes such as {"data":{...}} or
+// {"order":{...}} when the outer map carries no direct resource ID or state
+// fields itself, keeping extraction strictly inside the owning resource boundary.
+func stUnwrapResourceEnvelope(m map[string]any, vault *SessionVault) (map[string]any, []string) {
+	cur := m
+	var envSegs []string
+	for depth := 0; depth < 2; depth++ {
+		if stHasDirectResourceSignal(cur, vault) {
+			return cur, envSegs
+		}
+		keys := slices.Sorted(maps.Keys(cur))
+		var nextMap map[string]any
+		var nextKey string
+		mapCount := 0
+		for _, k := range keys {
+			if pcIsSecretKey(k) {
+				continue
+			}
+			child, isMap := cur[k].(map[string]any)
+			if !isMap {
+				continue
+			}
+			mapCount++
+			norm := stNormalizeKey(k)
+			if stEnvelopeKeys[norm] && nextMap == nil {
+				nextMap = child
+				nextKey = k
+			} else if nextMap == nil {
+				nextMap = child
+				nextKey = k
+			}
+		}
+		if nextMap == nil || (mapCount > 1 && !stEnvelopeKeys[stNormalizeKey(nextKey)]) {
+			return cur, envSegs
+		}
+		envSegs = append(envSegs, nextKey)
+		cur = nextMap
+	}
+	return cur, envSegs
+}
+
+// stExtractDirectResource extracts identity and state fields strictly from m's
+// own level (after optional envelope unwrapping), preferring the owning
+// resource's primary ID ("id" or "<noun>_id") over foreign keys and preventing
+// nested related objects (e.g. {"customer":{"id":42,"status":"active"}}) from
+// hijacking the parent resource's ID or state.
+func stExtractDirectResource(m map[string]any, routePattern string, vault *SessionVault) (stExtractedItem, bool) {
+	target, envSegs := stUnwrapResourceEnvelope(m, vault)
+	var item stExtractedItem
+	item.state = map[string]string{}
+	noun := stRouteNoun(routePattern)
+	bestIDRank := 99
+
+	keys := slices.Sorted(maps.Keys(target))
+	for _, k := range keys {
+		if pcIsSecretKey(k) {
+			continue
+		}
+		segSecret := false
+		for _, es := range envSegs {
+			if pcIsSecretKey(es) {
+				segSecret = true
+				break
+			}
+		}
+		if segSecret {
+			continue
+		}
+		norm := stNormalizeKey(k)
+		if norm == "" || pcIsSecretKey(norm) {
+			continue
+		}
+		child := target[k]
+		if pcIsIDKey(k) && !stOwnershipKeys[norm] {
+			var rawID string
+			switch c := child.(type) {
+			case string:
+				rawID = c
+			case json.Number:
+				rawID = c.String()
+			}
+			if rawID != "" {
+				if val, _, ok := stClassifyObjectID(rawID, true, vault); ok {
+					rank := 2
+					switch {
+					case stPrimaryIDKeyExact[norm]:
+						rank = 0
+					case noun != "" && (norm == noun+"_id" || norm == noun+"id" || norm == noun):
+						rank = 0
+					default:
+						rank = 1
+					}
+					if rank < bestIDRank {
+						bestIDRank = rank
+						item.objectID = val
+						pathSegs := append(append([]string(nil), envSegs...), k)
+						item.idField = stSanitizeFieldSegments("", pathSegs, vault)
 					}
 				}
-			},
-			nil,
-		)
-		if item.objectID == "" && len(item.state) == 0 {
-			return stExtractedItem{}, false
+			}
 		}
-		return item, true
+		if stStateKeys[norm] && len(item.state) < stMaxStateFieldsPerSnap {
+			if clean, ok := stSanitizeStateScalar(norm, child, vault); ok {
+				if _, exists := item.state[norm]; !exists {
+					item.state[norm] = clean
+				}
+			}
+		}
 	}
+	if item.objectID == "" && len(item.state) == 0 {
+		return stExtractedItem{}, false
+	}
+	return item, true
+}
 
+// stCollectResourceKeys records non-secret normalized keys belonging to the
+// owning resource (unwrapping response envelopes or list items, without
+// bleeding unrelated nested sub-object attributes into the parent schema).
+func stCollectResourceKeys(parsed any, vault *SessionVault, onKey func(normKey string)) {
+	if onKey == nil || parsed == nil {
+		return
+	}
+	collectMap := func(m map[string]any) {
+		target, _ := stUnwrapResourceEnvelope(m, vault)
+		for _, k := range slices.Sorted(maps.Keys(target)) {
+			if pcIsSecretKey(k) {
+				continue
+			}
+			norm := stNormalizeKey(k)
+			if norm == "" || pcIsSecretKey(norm) {
+				continue
+			}
+			onKey(norm)
+		}
+	}
+	switch root := parsed.(type) {
+	case []any:
+		lim := min(len(root), stMaxListItems)
+		for i := range lim {
+			if m, ok := root[i].(map[string]any); ok {
+				collectMap(m)
+			}
+		}
+	case map[string]any:
+		if !stHasDirectResourceSignal(root, vault) {
+			for _, k := range slices.Sorted(maps.Keys(root)) {
+				if pcIsSecretKey(k) {
+					continue
+				}
+				norm := stNormalizeKey(k)
+				if arr, ok := root[k].([]any); ok && len(arr) > 0 && !stArrayStateKeys[norm] {
+					if _, isMap := arr[0].(map[string]any); isMap {
+						lim := min(len(arr), stMaxListItems)
+						for i := range lim {
+							if m, ok := arr[i].(map[string]any); ok {
+								collectMap(m)
+							}
+						}
+						return
+					}
+				}
+			}
+		}
+		collectMap(root)
+	}
+}
+
+// stResponseIsAsyncOrRejected reports whether a 2xx JSON response explicitly
+// indicates asynchronous queueing or logical rejection without applying state.
+func stResponseIsAsyncOrRejected(parsed any) bool {
+	m, ok := parsed.(map[string]any)
+	if !ok {
+		return false
+	}
+	for k, v := range m {
+		norm := stNormalizeKey(k)
+		if b, isBool := v.(bool); isBool {
+			switch norm {
+			case "queued", "async", "deferred":
+				if b {
+					return true
+				}
+			case "ok", "success":
+				if !b {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// stExtractObjectItems extracts one or more (objectID, state) items from a JSON
+// response body within each owning resource boundary.
+func stExtractObjectItems(parsed any, routePattern string, vault *SessionVault) []stExtractedItem {
 	switch root := parsed.(type) {
 	case []any:
 		lim := min(len(root), stMaxListItems)
 		var out []stExtractedItem
 		for i := range lim {
 			if m, ok := root[i].(map[string]any); ok {
-				if it, ok := extractSingle(m); ok && it.objectID != "" {
+				if it, ok := stExtractDirectResource(m, routePattern, vault); ok && it.objectID != "" {
 					out = append(out, it)
 				}
 			}
@@ -741,30 +1003,26 @@ func stExtractObjectItems(parsed any, vault *SessionVault) []stExtractedItem {
 	case map[string]any:
 		// Check if this is a list wrapper (e.g. {"orders":[...]} or {"data":[...]}).
 		var listSlice []any
-		var hasTopScalarState bool
-		keys := slices.Sorted(maps.Keys(root))
-		for _, k := range keys {
-			if pcIsSecretKey(k) {
-				continue
-			}
-			norm := stNormalizeKey(k)
-			if stStateKeys[norm] {
-				if _, ok := stSanitizeStateScalar(norm, root[k], vault); ok {
-					hasTopScalarState = true
+		hasTopSignal := stHasDirectResourceSignal(root, vault)
+		if !hasTopSignal {
+			for _, k := range slices.Sorted(maps.Keys(root)) {
+				if pcIsSecretKey(k) {
+					continue
 				}
-			}
-			if arr, ok := root[k].([]any); ok && len(arr) > 0 && listSlice == nil && !stArrayStateKeys[norm] {
-				if _, isMap := arr[0].(map[string]any); isMap {
-					listSlice = arr
+				norm := stNormalizeKey(k)
+				if arr, ok := root[k].([]any); ok && len(arr) > 0 && listSlice == nil && !stArrayStateKeys[norm] {
+					if _, isMap := arr[0].(map[string]any); isMap {
+						listSlice = arr
+					}
 				}
 			}
 		}
-		if listSlice != nil && !hasTopScalarState {
+		if listSlice != nil {
 			lim := min(len(listSlice), stMaxListItems)
 			var out []stExtractedItem
 			for i := range lim {
 				if m, ok := listSlice[i].(map[string]any); ok {
-					if it, ok := extractSingle(m); ok && it.objectID != "" {
+					if it, ok := stExtractDirectResource(m, routePattern, vault); ok && it.objectID != "" {
 						out = append(out, it)
 					}
 				}
@@ -773,7 +1031,7 @@ func stExtractObjectItems(parsed any, vault *SessionVault) []stExtractedItem {
 				return out
 			}
 		}
-		if it, ok := extractSingle(root); ok {
+		if it, ok := stExtractDirectResource(root, routePattern, vault); ok {
 			return []stExtractedItem{it}
 		}
 	}
@@ -781,8 +1039,15 @@ func stExtractObjectItems(parsed any, vault *SessionVault) []stExtractedItem {
 }
 
 type stObjectKey struct {
+	origin       string
+	parentPath   string
 	routePattern string
 	objectID     string
+}
+
+type stFamilyKey struct {
+	origin       string
+	routePattern string
 }
 
 type stObjectAcc struct {
@@ -806,11 +1071,15 @@ type stObjectAcc struct {
 	transitionCount int
 	transTruncated  bool
 	transitions     []StateTwinTransition
+	firstTr         *StateTwinTransition
+	latestTr        *StateTwinTransition
+	latestMutTr     *StateTwinTransition
 	observedStages  map[int]bool
 	stepEndpoints   map[string]string // route -> sampleID
 }
 
 type stRouteFamilyAcc struct {
+	key            stFamilyKey
 	routePattern   string
 	respFields     map[string]string            // normField -> sampleID
 	mutReqRoutes   map[string]*stMutRouteSchema // "METHOD /tmpl" -> schema
@@ -834,6 +1103,7 @@ type stStepEndpointHit struct {
 }
 
 type stRaceHit struct {
+	origin       string
 	routePattern string
 	route        string
 	objectID     string
@@ -844,6 +1114,11 @@ type stRaceHit struct {
 	fields       []string
 	delta        string
 	detail       string
+}
+
+type stTaggedCandidate struct {
+	origin string
+	cand   StateTwinCandidate
 }
 
 // StateTwin reconstructs per-object stateful lifecycles from recorded HTTP
@@ -879,27 +1154,29 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 	observedHosts := map[string]bool{}
 	objects := map[stObjectKey]*stObjectAcc{}
 	objectsTruncated := false
-	families := map[string]*stRouteFamilyAcc{}
-	raceHits := map[string]*stRaceHit{} // key: routePattern + "|" + route
-	var directJumpCands []StateTwinCandidate
+	families := map[stFamilyKey]*stRouteFamilyAcc{}
+	raceHits := map[string]*stRaceHit{} // key: origin + "|" + routePattern + "|" + route
+	var directJumpCands []stTaggedCandidate
 
-	getFamily := func(routePattern string) *stRouteFamilyAcc {
-		f, ok := families[routePattern]
+	getFamily := func(origin, routePattern string) *stRouteFamilyAcc {
+		fk := stFamilyKey{origin: origin, routePattern: routePattern}
+		f, ok := families[fk]
 		if !ok {
 			f = &stRouteFamilyAcc{
+				key:            fk,
 				routePattern:   routePattern,
 				respFields:     map[string]string{},
 				mutReqRoutes:   map[string]*stMutRouteSchema{},
 				stepEndpoints:  map[string]stStepEndpointHit{},
 				observedStages: map[int]bool{},
 			}
-			families[routePattern] = f
+			families[fk] = f
 		}
 		return f
 	}
 
-	getObject := func(routePattern, objID, idField, host string, explicitID bool) *stObjectAcc {
-		k := stObjectKey{routePattern: routePattern, objectID: objID}
+	getObject := func(origin, parentPath, routePattern, objID, idField, host string, explicitID bool) *stObjectAcc {
+		k := stObjectKey{origin: origin, parentPath: parentPath, routePattern: routePattern, objectID: objID}
 		if o, ok := objects[k]; ok {
 			if o.idField == "" && idField != "" {
 				o.idField = idField
@@ -953,22 +1230,19 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 			observedHosts[rowHost] = true
 		}
 
-		routeTmpl, routePattern, pathObjID, stepAction := stParseRouteAndPathID(rawURL, tmpl, vault)
+		origin := stCanonicalOrigin(rawURL, rowHost)
+		routeTmpl, routePattern, parentPath, pathObjID, stepAction := stParseRouteAndPathID(rawURL, tmpl, vault)
 		route := method + " " + routeTmpl
 		isMut := stMutates(method)
 		is2xx := status >= 200 && status < 300
-		fam := getFamily(routePattern)
+		fam := getFamily(origin, routePattern)
 
 		// Parse request headers/body (JSON or urlencoded form).
 		_, reqHeaders := parseStoredRequestHead(reqHead)
 		reqCT := findHeaderValue(reqHeaders, "Content-Type")
 		reqState := map[string]string{}
 		reqKeys := map[string]bool{}
-		var reqObjID, reqObjField string
-		if pathObjID != "" {
-			reqObjID = pathObjID
-			reqObjField = "path"
-		}
+		var queryObjID, queryObjField string
 		// Check query params for object IDs as fallback.
 		if u, perr := url.Parse(rawURL); perr == nil {
 			qvals := u.Query()
@@ -978,11 +1252,11 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 					continue
 				}
 				norm := stNormalizeKey(qk)
-				if reqObjID == "" && pcIsIDKey(qk) && !stOwnershipKeys[norm] {
+				if queryObjID == "" && pcIsIDKey(qk) && !stOwnershipKeys[norm] {
 					for _, qv := range qvals[qk] {
 						if val, _, ok := stClassifyObjectID(qv, true, vault); ok {
-							reqObjID = val
-							reqObjField = "query:" + qk
+							queryObjID = val
+							queryObjField = stSanitizeFieldSegments("query:", []string{qk}, vault)
 							break
 						}
 					}
@@ -1001,25 +1275,24 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 				hasStructuredReqBody = true
 			}
 		}
+		var bodyObjID, bodyObjField string
 		if parsedReq != nil {
-			stWalkPayload(parsedReq, "", 0, vault,
-				func(val, _, field string) {
-					if reqObjID == "" {
-						reqObjID = val
-						reqObjField = "body:" + field
-					}
-				},
-				func(normKey, val string) {
-					if len(reqState) < stMaxStateFieldsPerSnap {
-						if _, exists := reqState[normKey]; !exists {
-							reqState[normKey] = val
+			stCollectResourceKeys(parsedReq, vault, func(normKey string) {
+				reqKeys[normKey] = true
+			})
+			if reqMap, ok := parsedReq.(map[string]any); ok {
+				if item, ok := stExtractDirectResource(reqMap, routePattern, vault); ok {
+					if item.objectID != "" {
+						bodyObjID = item.objectID
+						if item.idField != "" {
+							bodyObjField = "body:" + item.idField
+						} else {
+							bodyObjField = "body:[redacted]"
 						}
 					}
-				},
-				func(normKey string) {
-					reqKeys[normKey] = true
-				},
-			)
+					reqState = item.state
+				}
+			}
 		}
 
 		// Record mutating request body schema for mass_assignment_candidate.
@@ -1066,16 +1339,27 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 		}
 
 		var respItems []stExtractedItem
+		respAsyncOrRejected := false
 		if is2xx && len(decodedResp) > 0 {
 			if parsedResp, ok := identityJSON(decodedResp); ok {
-				// Record all non-secret response keys on this route family for mass assignment.
-				stWalkPayload(parsedResp, "", 0, vault, nil, nil, func(normKey string) {
+				respAsyncOrRejected = stResponseIsAsyncOrRejected(parsedResp)
+				// Record non-secret response keys belonging to the owning resource for mass assignment.
+				stCollectResourceKeys(parsedResp, vault, func(normKey string) {
 					if _, exists := fam.respFields[normKey]; !exists {
 						fam.respFields[normKey] = id
 					}
 				})
-				respItems = stExtractObjectItems(parsedResp, vault)
+				respItems = stExtractObjectItems(parsedResp, routePattern, vault)
 			}
+		}
+
+		// Request-side object ID used for step endpoints and non-2xx cross-actor tracking.
+		reqTargetID := pathObjID
+		if reqTargetID == "" {
+			reqTargetID = queryObjID
+		}
+		if reqTargetID == "" {
+			reqTargetID = bodyObjID
 		}
 
 		// Record exposed step-action mutating endpoints (even if response had no JSON body).
@@ -1085,7 +1369,7 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 					route:      route,
 					stepAction: stepAction,
 					sampleID:   id,
-					objectID:   reqObjID,
+					objectID:   reqTargetID,
 					actor:      actor,
 				}
 			}
@@ -1093,8 +1377,8 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 
 		// Track non-2xx cross-actor mutation attempts on an explicit object so we know
 		// which authenticated actors already probed this object's mutating route.
-		if isMut && !is2xx && reqObjID != "" && actor != "anon" {
-			if existing, ok := objects[stObjectKey{routePattern: routePattern, objectID: reqObjID}]; ok {
+		if isMut && !is2xx && reqTargetID != "" && actor != "anon" {
+			if existing, ok := objects[stObjectKey{origin: origin, parentPath: parentPath, routePattern: routePattern, objectID: reqTargetID}]; ok {
 				existing.mutTriedAuth[actor] = true
 			}
 			continue
@@ -1133,27 +1417,42 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 				respIDField = respItems[0].idField
 				maps.Copy(mergedState, respItems[0].state)
 			}
-			if isMut {
-				for k, v := range reqState {
-					if _, exists := mergedState[k]; !exists && len(mergedState) < stMaxStateFieldsPerSnap {
-						mergedState[k] = v
+			// Never commit requested state as observed state on 202 Accepted or
+			// responses that signal asynchronous queueing / logical rejection.
+			if isMut && status != 202 && !respAsyncOrRejected {
+				for _, k := range slices.Sorted(maps.Keys(reqState)) {
+					if len(mergedState) >= stMaxStateFieldsPerSnap {
+						break
+					}
+					if _, exists := mergedState[k]; !exists {
+						mergedState[k] = reqState[k]
 					}
 				}
 			}
-			// Choose primary object ID: path/request ID > response JSON ID > Location ID > singleton.
+			// Choose primary object ID:
+			// - When URL path explicitly names an object (pathObjID != ""), prefer pathObjID.
+			// - For collection creation / non-path routes (pathObjID == ""), prefer the
+			//   response JSON ID or Location header ID over arbitrary request-body foreign keys.
 			var objID, idField string
 			var explicitID bool
-			targetsExistingID := reqObjID != "" || method == "PUT" || method == "PATCH" || method == "DELETE"
 			switch {
-			case reqObjID != "":
-				objID, idField, explicitID = reqObjID, reqObjField, true
+			case pathObjID != "":
+				objID, idField, explicitID = pathObjID, "path", true
 			case respID != "":
 				objID, idField, explicitID = respID, respIDField, true
 			case locObjID != "":
 				objID, idField, explicitID = locObjID, "header.Location", true
+			case queryObjID != "":
+				objID, idField, explicitID = queryObjID, queryObjField, true
+			case bodyObjID != "":
+				objID, idField, explicitID = bodyObjID, bodyObjField, true
 			case len(mergedState) > 0 || (isMut && stRouteHasRaceKeyword(routeTmpl)):
 				objID, idField, explicitID = "self_"+strings.ReplaceAll(actor, ":", "_"), "singleton", false
 			}
+			targetsExistingID := pathObjID != "" ||
+				method == "PUT" || method == "PATCH" || method == "DELETE" ||
+				(queryObjID != "" && queryObjID == objID) ||
+				(bodyObjID != "" && bodyObjID == objID)
 			if objID != "" && (len(mergedState) > 0 || isMut) {
 				observations = append(observations, obs{
 					objectID:          objID,
@@ -1166,7 +1465,7 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 		}
 
 		for _, ob := range observations {
-			acc := getObject(routePattern, ob.objectID, ob.idField, rowHost, ob.explicitID)
+			acc := getObject(origin, parentPath, routePattern, ob.objectID, ob.idField, rowHost, ob.explicitID)
 			if acc == nil {
 				continue
 			}
@@ -1194,7 +1493,7 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 			// Check direct terminal jump before updating acc.observedStages.
 			if isMut {
 				if cand, ok := stDetectDirectTerminalJump(acc, fam, route, id, actor, fromDiff, toDiff, hasPriorState); ok {
-					directJumpCands = append(directJumpCands, cand)
+					directJumpCands = append(directJumpCands, stTaggedCandidate{origin: origin, cand: cand})
 				}
 			}
 
@@ -1239,20 +1538,30 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 			// Record transition when state changed, initial state observed, or mutating step occurred.
 			if len(toDiff) > 0 || (isMut && stepAction != "") {
 				acc.transitionCount++
+				tr := StateTwinTransition{
+					Actor:      actor,
+					Method:     method,
+					Route:      route,
+					StatusCode: status,
+					ExchangeID: id,
+				}
+				if len(fromDiff) > 0 {
+					tr.FromState = fromDiff
+				}
+				if len(toDiff) > 0 {
+					tr.ToState = toDiff
+				}
+				if acc.firstTr == nil {
+					firstCopy := tr
+					acc.firstTr = &firstCopy
+				}
+				latestCopy := tr
+				acc.latestTr = &latestCopy
+				if isMut {
+					mutCopy := tr
+					acc.latestMutTr = &mutCopy
+				}
 				if len(acc.transitions) < stMaxTransitionsPerObj {
-					tr := StateTwinTransition{
-						Actor:      actor,
-						Method:     method,
-						Route:      route,
-						StatusCode: status,
-						ExchangeID: id,
-					}
-					if len(fromDiff) > 0 {
-						tr.FromState = fromDiff
-					}
-					if len(toDiff) > 0 {
-						tr.ToState = toDiff
-					}
 					acc.transitions = append(acc.transitions, tr)
 				} else {
 					acc.transTruncated = true
@@ -1277,14 +1586,16 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 
 	// Assemble candidates from all 4 deterministic detectors, deduplicated cleanly.
 	type candDedupKey struct {
+		origin       string
 		kind         string
 		subtype      string
 		routePattern string
 		route        string
 	}
 	candMap := map[candDedupKey]StateTwinCandidate{}
-	addCand := func(c StateTwinCandidate) {
+	addCand := func(origin string, c StateTwinCandidate) {
 		k := candDedupKey{
+			origin:       origin,
 			kind:         c.Kind,
 			subtype:      c.Subtype,
 			routePattern: c.RoutePattern,
@@ -1297,55 +1608,127 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 		}
 	}
 
+	// Deterministic key orders for families and objects.
+	famKeys := make([]stFamilyKey, 0, len(families))
+	for fk := range families {
+		famKeys = append(famKeys, fk)
+	}
+	sort.Slice(famKeys, func(i, j int) bool {
+		if famKeys[i].origin != famKeys[j].origin {
+			return famKeys[i].origin < famKeys[j].origin
+		}
+		return famKeys[i].routePattern < famKeys[j].routePattern
+	})
+
+	objKeys := make([]stObjectKey, 0, len(objects))
+	for k := range objects {
+		objKeys = append(objKeys, k)
+	}
+	sort.Slice(objKeys, func(i, j int) bool {
+		if objKeys[i].origin != objKeys[j].origin {
+			return objKeys[i].origin < objKeys[j].origin
+		}
+		if objKeys[i].parentPath != objKeys[j].parentPath {
+			return objKeys[i].parentPath < objKeys[j].parentPath
+		}
+		if objKeys[i].routePattern != objKeys[j].routePattern {
+			return objKeys[i].routePattern < objKeys[j].routePattern
+		}
+		return objKeys[i].objectID < objKeys[j].objectID
+	})
+
 	// Detector 1a: workflow_step_skip — direct terminal jumps observed during scan.
-	for _, c := range directJumpCands {
-		addCand(c)
+	for _, tc := range directJumpCands {
+		addCand(tc.origin, tc.cand)
 	}
 
 	// Detector 1b & 1c: workflow_step_skip — multi-step lifecycles and step-specific endpoints.
-	for _, fam := range families {
+	for _, fk := range famKeys {
+		fam := families[fk]
 		// Multi-step lifecycle detected across objects in this route family.
 		if len(fam.observedStages) >= 2 {
-			// Pick the object with the richest transition sequence in this family.
+			// Pick the object with the richest transition sequence in this family,
+			// preferring objects with at least one observed mutating transition.
 			var best *stObjectAcc
-			for _, obj := range objects {
-				if obj.key.routePattern != fam.routePattern {
+			for _, okKey := range objKeys {
+				obj := objects[okKey]
+				if obj.key.origin != fam.key.origin || obj.key.routePattern != fam.routePattern {
 					continue
 				}
-				if best == nil || obj.transitionCount > best.transitionCount ||
-					(obj.transitionCount == best.transitionCount && obj.key.objectID < best.key.objectID) {
+				if obj.firstTr == nil || obj.latestTr == nil || obj.transitionCount < 2 {
+					continue
+				}
+				objHasMut := obj.latestMutTr != nil
+				bestHasMut := best != nil && best.latestMutTr != nil
+				if best == nil ||
+					(objHasMut && !bestHasMut) ||
+					(objHasMut == bestHasMut && obj.transitionCount > best.transitionCount) ||
+					(objHasMut == bestHasMut && obj.transitionCount == best.transitionCount && obj.key.objectID < best.key.objectID) {
 					best = obj
 				}
 			}
-			if best != nil && len(best.transitions) >= 2 {
-				firstTr := best.transitions[0]
-				lastTr := best.transitions[len(best.transitions)-1]
-				var related []string
-				if firstTr.ExchangeID != lastTr.ExchangeID {
-					related = []string{firstTr.ExchangeID}
+			if best != nil {
+				firstTr := best.firstTr
+				targetTr := best.latestMutTr
+				recTool := "RawHTTP"
+				var detail, nextStep string
+				if targetTr != nil {
+					toState := stFormatStateMap(targetTr.ToState)
+					if toState == "" {
+						toState = stFormatStateMap(best.latestTr.ToState)
+					}
+					var related []string
+					if firstTr.ExchangeID != targetTr.ExchangeID {
+						related = []string{firstTr.ExchangeID}
+					}
+					detail = fmt.Sprintf("multi-step lifecycle (%d transitions across %d stages) observed on %s; test jumping directly from initial state to terminal transition", best.transitionCount, len(fam.observedStages), fam.routePattern)
+					nextStep = fmt.Sprintf("create a fresh test object on %s and replay %s (sample %s) directly before intermediate steps to verify server-side state machine enforcement", fam.routePattern, targetTr.Route, targetTr.ExchangeID)
+					addCand(fam.key.origin, StateTwinCandidate{
+						Kind:            "workflow_step_skip",
+						Subtype:         "multi_step_lifecycle",
+						Severity:        "medium",
+						RoutePattern:    fam.routePattern,
+						Route:           targetTr.Route,
+						ObjectID:        best.key.objectID,
+						SampleID:        targetTr.ExchangeID,
+						RelatedIDs:      related,
+						Actors:          sortedStrings(best.actors),
+						FromState:       stFormatStateMap(firstTr.ToState),
+						ToState:         toState,
+						Detail:          detail,
+						RecommendedTool: recTool,
+						NextStep:        nextStep,
+					})
+				} else {
+					// Lifecycle observed only passively via read responses; do not recommend replaying a GET.
+					lastRead := best.latestTr
+					var related []string
+					if firstTr.ExchangeID != lastRead.ExchangeID {
+						related = []string{firstTr.ExchangeID}
+					}
+					addCand(fam.key.origin, StateTwinCandidate{
+						Kind:         "workflow_step_skip",
+						Subtype:      "multi_step_lifecycle",
+						Severity:     "low",
+						RoutePattern: fam.routePattern,
+						Route:        lastRead.Route,
+						ObjectID:     best.key.objectID,
+						SampleID:     lastRead.ExchangeID,
+						RelatedIDs:   related,
+						Actors:       sortedStrings(best.actors),
+						FromState:    stFormatStateMap(firstTr.ToState),
+						ToState:      stFormatStateMap(lastRead.ToState),
+						Detail:       fmt.Sprintf("multi-step lifecycle (%d transitions across %d stages) observed passively in read responses on %s with no mutating endpoint recorded yet", best.transitionCount, len(fam.observedStages), fam.routePattern),
+						NextStep:     fmt.Sprintf("capture the state-mutating endpoints for %s before probing out-of-order state transitions on a freshly created test object", fam.routePattern),
+					})
 				}
-				addCand(StateTwinCandidate{
-					Kind:            "workflow_step_skip",
-					Subtype:         "multi_step_lifecycle",
-					Severity:        "medium",
-					RoutePattern:    fam.routePattern,
-					Route:           lastTr.Route,
-					ObjectID:        best.key.objectID,
-					SampleID:        lastTr.ExchangeID,
-					RelatedIDs:      related,
-					Actors:          sortedStrings(best.actors),
-					FromState:       stFormatStateMap(firstTr.ToState),
-					ToState:         stFormatStateMap(lastTr.ToState),
-					Detail:          fmt.Sprintf("multi-step lifecycle (%d transitions across %d stages) observed on %s; test jumping directly from initial state to terminal transition", best.transitionCount, len(fam.observedStages), fam.routePattern),
-					RecommendedTool: "RawHTTP",
-					NextStep:        fmt.Sprintf("create a fresh test object on %s and replay %s (sample %s) directly before intermediate steps to verify server-side state machine enforcement", fam.routePattern, lastTr.Route, lastTr.ExchangeID),
-				})
 			}
 		}
 
 		// Exposed step-specific mutating endpoints (/approve, /confirm, /ship, /complete, etc.).
-		for _, hit := range fam.stepEndpoints {
-			addCand(StateTwinCandidate{
+		for _, rk := range slices.Sorted(maps.Keys(fam.stepEndpoints)) {
+			hit := fam.stepEndpoints[rk]
+			addCand(fam.key.origin, StateTwinCandidate{
 				Kind:            "workflow_step_skip",
 				Subtype:         "step_endpoint_exposed",
 				Severity:        "medium",
@@ -1362,12 +1745,13 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 	}
 
 	// Detector 2: race_window_candidate.
-	for _, h := range raceHits {
+	for _, hk := range slices.Sorted(maps.Keys(raceHits)) {
+		h := raceHits[hk]
 		var related []string
 		if h.relatedID != "" && h.relatedID != h.sampleID {
 			related = []string{h.relatedID}
 		}
-		addCand(StateTwinCandidate{
+		addCand(h.origin, StateTwinCandidate{
 			Kind:            "race_window_candidate",
 			Subtype:         "scarcity_or_balance_mutation",
 			Severity:        h.severity,
@@ -1386,15 +1770,18 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 	}
 
 	// Detector 3: mass_assignment_candidate.
-	for _, fam := range families {
+	for _, fk := range famKeys {
+		fam := families[fk]
 		if len(fam.respFields) == 0 || len(fam.mutReqRoutes) == 0 {
 			continue
 		}
-		for _, ms := range fam.mutReqRoutes {
+		for _, rk := range slices.Sorted(maps.Keys(fam.mutReqRoutes)) {
+			ms := fam.mutReqRoutes[rk]
 			var missing []string
 			relatedSet := map[string]bool{}
 			highSev := false
-			for field, respSample := range fam.respFields {
+			for _, field := range slices.Sorted(maps.Keys(fam.respFields)) {
+				respSample := fam.respFields[field]
 				if !stMassAssignPrivilegedFields[field] || pcIsSecretKey(field) {
 					continue
 				}
@@ -1424,7 +1811,7 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 			if len(related) > 4 {
 				related = related[:4]
 			}
-			addCand(StateTwinCandidate{
+			addCand(fam.key.origin, StateTwinCandidate{
 				Kind:            "mass_assignment_candidate",
 				Subtype:         "response_only_privileged_fields",
 				Severity:        sev,
@@ -1441,16 +1828,6 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 	}
 
 	// Detector 4: cross_actor_state_mutation.
-	objKeys := make([]stObjectKey, 0, len(objects))
-	for k := range objects {
-		objKeys = append(objKeys, k)
-	}
-	sort.Slice(objKeys, func(i, j int) bool {
-		if objKeys[i].routePattern != objKeys[j].routePattern {
-			return objKeys[i].routePattern < objKeys[j].routePattern
-		}
-		return objKeys[i].objectID < objKeys[j].objectID
-	})
 	for _, k := range objKeys {
 		acc := objects[k]
 		if !acc.explicitID || len(acc.mutActors2xx) == 0 {
@@ -1466,7 +1843,7 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 			if len(hostJars) > 0 {
 				next += fmt.Sprintf("; re-verify with AuthMatrix using live SessionVault jar(s) [%s]", strings.Join(hostJars, ", "))
 			}
-			addCand(StateTwinCandidate{
+			addCand(acc.key.origin, StateTwinCandidate{
 				Kind:            "cross_actor_state_mutation",
 				Subtype:         "cross_actor_2xx_overlap",
 				Severity:        "high",
@@ -1484,8 +1861,9 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 			continue
 		}
 
-		// Untested object-targeting mutation: recommend AuthMatrix with live SessionVault jars
-		// (preferred) or untested recorded actors.
+		// Object-targeting mutation: recommend AuthMatrix with live SessionVault jars
+		// (whenever host-matching jars are available, since jar credentials are never
+		// compared to recorded actors) or untested recorded actors.
 		if acc.firstObjMutID == "" {
 			continue
 		}
@@ -1493,8 +1871,8 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 		if acc.creatorSampleID != "" && acc.creatorSampleID != acc.firstObjMutID {
 			related = []string{acc.creatorSampleID}
 		}
-		if len(hostJars) > 0 && (len(acc.mutTriedAuth) <= 1 || len(hostJars) > len(acc.mutTriedAuth)) {
-			addCand(StateTwinCandidate{
+		if len(hostJars) > 0 {
+			addCand(acc.key.origin, StateTwinCandidate{
 				Kind:            "cross_actor_state_mutation",
 				Subtype:         "live_session_untested",
 				Severity:        "medium",
@@ -1505,7 +1883,7 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 				RelatedIDs:      related,
 				Actors:          sortedStrings(acc.mutActors2xx),
 				SessionJars:     hostJars,
-				Detail:          fmt.Sprintf("stateful mutation %s on object %s has not been cross-actor tested against live SessionVault jar(s) [%s]", acc.firstObjMutRte, acc.key.objectID, strings.Join(hostJars, ", ")),
+				Detail:          fmt.Sprintf("stateful mutation %s on object %s has live SessionVault jar(s) [%s] available on %s for cross-actor write authorization testing (jar credentials are not matched against recorded actors)", acc.firstObjMutRte, acc.key.objectID, strings.Join(hostJars, ", "), acc.host),
 				RecommendedTool: "AuthMatrix",
 				NextStep:        fmt.Sprintf("run AuthMatrix on endpoints=[%q] with allow_mutations=true and live SessionVault jar(s) [%s] (via identities[].session / owner.session) on a dedicated test object to verify cross-actor write authorization", acc.firstObjMutID, strings.Join(hostJars, ", ")),
 			})
@@ -1519,7 +1897,7 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 				}
 			}
 			if len(untested) > 0 {
-				addCand(StateTwinCandidate{
+				addCand(acc.key.origin, StateTwinCandidate{
 					Kind:            "cross_actor_state_mutation",
 					Subtype:         "cross_actor_untested",
 					Severity:        "low",
@@ -1571,41 +1949,59 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 	}
 
 	// Build bounded, deterministically sorted object lifecycle summaries.
-	allObjs := make([]StateTwinObject, 0, len(objects))
-	for _, acc := range objects {
+	type objEntry struct {
+		key stObjectKey
+		obj StateTwinObject
+	}
+	allObjEntries := make([]objEntry, 0, len(objects))
+	for _, k := range objKeys {
+		acc := objects[k]
 		if len(acc.transitions) == 0 && len(acc.currentState) == 0 {
 			continue
 		}
 		curCopy := make(map[string]string, len(acc.currentState))
 		maps.Copy(curCopy, acc.currentState)
-		allObjs = append(allObjs, StateTwinObject{
-			RoutePattern:         acc.key.routePattern,
-			ObjectID:             acc.key.objectID,
-			IDField:              acc.idField,
-			CreatorActor:         acc.creatorActor,
-			Actors:               sortedStrings(acc.actors),
-			CurrentState:         curCopy,
-			TransitionCount:      acc.transitionCount,
-			TransitionsTruncated: acc.transTruncated,
-			Transitions:          acc.transitions,
+		allObjEntries = append(allObjEntries, objEntry{
+			key: acc.key,
+			obj: StateTwinObject{
+				RoutePattern:         acc.key.routePattern,
+				ObjectID:             acc.key.objectID,
+				IDField:              acc.idField,
+				CreatorActor:         acc.creatorActor,
+				Actors:               sortedStrings(acc.actors),
+				CurrentState:         curCopy,
+				TransitionCount:      acc.transitionCount,
+				TransitionsTruncated: acc.transTruncated,
+				Transitions:          acc.transitions,
+			},
 		})
 	}
-	sort.Slice(allObjs, func(i, j int) bool {
-		if allObjs[i].TransitionCount != allObjs[j].TransitionCount {
-			return allObjs[i].TransitionCount > allObjs[j].TransitionCount
+	sort.Slice(allObjEntries, func(i, j int) bool {
+		if allObjEntries[i].obj.TransitionCount != allObjEntries[j].obj.TransitionCount {
+			return allObjEntries[i].obj.TransitionCount > allObjEntries[j].obj.TransitionCount
 		}
-		if len(allObjs[i].Actors) != len(allObjs[j].Actors) {
-			return len(allObjs[i].Actors) > len(allObjs[j].Actors)
+		if len(allObjEntries[i].obj.Actors) != len(allObjEntries[j].obj.Actors) {
+			return len(allObjEntries[i].obj.Actors) > len(allObjEntries[j].obj.Actors)
 		}
-		if allObjs[i].RoutePattern != allObjs[j].RoutePattern {
-			return allObjs[i].RoutePattern < allObjs[j].RoutePattern
+		if allObjEntries[i].key.routePattern != allObjEntries[j].key.routePattern {
+			return allObjEntries[i].key.routePattern < allObjEntries[j].key.routePattern
 		}
-		return allObjs[i].ObjectID < allObjs[j].ObjectID
+		if allObjEntries[i].key.objectID != allObjEntries[j].key.objectID {
+			return allObjEntries[i].key.objectID < allObjEntries[j].key.objectID
+		}
+		if allObjEntries[i].key.origin != allObjEntries[j].key.origin {
+			return allObjEntries[i].key.origin < allObjEntries[j].key.origin
+		}
+		return allObjEntries[i].key.parentPath < allObjEntries[j].key.parentPath
 	})
-	trackedCount := len(allObjs)
-	if len(allObjs) > stMaxObjectsInReport {
-		allObjs = allObjs[:stMaxObjectsInReport]
+	trackedCount := len(allObjEntries)
+	if len(allObjEntries) > stMaxObjectsInReport {
+		allObjEntries = allObjEntries[:stMaxObjectsInReport]
 		objectsTruncated = true
+	}
+	allObjs := make([]StateTwinObject, len(allObjEntries))
+	for i, e := range allObjEntries {
+		allObjs[i] = e.obj
 	}
 
 	return StateTwinReport{
@@ -1708,6 +2104,46 @@ func stRouteHasRaceKeyword(routeTmpl string) bool {
 	return false
 }
 
+func stDecimalPlaces(s string) int {
+	if dot := strings.IndexByte(s, '.'); dot >= 0 {
+		return len(s) - dot - 1
+	}
+	return 0
+}
+
+// stExactNumericDelta computes an exact signed decimal delta between two
+// preserved numeric strings using math/big.Rat so integers above 2^53 (such as
+// 9007199254740993 -> 9007199254740992) never lose precision.
+func stExactNumericDelta(oldStr, newStr string) (deltaStr string, changed bool, ok bool) {
+	if !stNumericScalarRe.MatchString(oldStr) || !stNumericScalarRe.MatchString(newStr) {
+		return "", false, false
+	}
+	oldRat, ok1 := new(big.Rat).SetString(oldStr)
+	newRat, ok2 := new(big.Rat).SetString(newStr)
+	if !ok1 || !ok2 {
+		return "", false, false
+	}
+	if oldRat.Cmp(newRat) == 0 {
+		return "0", false, true
+	}
+	diff := new(big.Rat).Sub(newRat, oldRat)
+	var formatted string
+	if diff.IsInt() {
+		formatted = diff.Num().String()
+	} else {
+		prec := max(stDecimalPlaces(oldStr), stDecimalPlaces(newStr))
+		formatted = diff.FloatString(prec)
+		if strings.ContainsRune(formatted, '.') {
+			formatted = strings.TrimRight(formatted, "0")
+			formatted = strings.TrimRight(formatted, ".")
+		}
+	}
+	if diff.Sign() > 0 && !strings.HasPrefix(formatted, "+") {
+		formatted = "+" + formatted
+	}
+	return formatted, true, true
+}
+
 func stRecordRaceHit(hits map[string]*stRaceHit, acc *stObjectAcc, route, routeTmpl, sampleID, actor string, fromDiff, toDiff, obsState map[string]string) {
 	routeRace := stRouteHasRaceKeyword(routeTmpl)
 	var deltaParts []string
@@ -1721,15 +2157,8 @@ func stRecordRaceHit(hits map[string]*stRaceHit, acc *stObjectAcc, route, routeT
 		}
 		newVal := toDiff[k]
 		if oldVal, hadOld := fromDiff[k]; hadOld {
-			oldF, errOld := strconv.ParseFloat(oldVal, 64)
-			newF, errNew := strconv.ParseFloat(newVal, 64)
-			if errOld == nil && errNew == nil && oldF != newF {
-				diff := newF - oldF
-				sign := "+"
-				if diff < 0 {
-					sign = ""
-				}
-				deltaParts = append(deltaParts, fmt.Sprintf("%s: %s -> %s (%s%s)", k, oldVal, newVal, sign, strconv.FormatFloat(diff, 'f', -1, 64)))
+			if diffStr, changed, ok := stExactNumericDelta(oldVal, newVal); ok && changed {
+				deltaParts = append(deltaParts, fmt.Sprintf("%s: %s -> %s (%s)", k, oldVal, newVal, diffStr))
 				matchedFields = append(matchedFields, k)
 				highSev = true
 				continue
@@ -1768,18 +2197,19 @@ func stRecordRaceHit(hits map[string]*stRaceHit, acc *stObjectAcc, route, routeT
 	if highSev {
 		sev = "high"
 	}
-	key := acc.key.routePattern + "|" + route
+	key := acc.key.origin + "|" + acc.key.routePattern + "|" + route
 	prev, exists := hits[key]
 	if exists && stSeverityRank(prev.severity) <= stSeverityRank(sev) {
 		return
 	}
 	relatedID := ""
-	if len(acc.transitions) > 0 {
-		relatedID = acc.transitions[len(acc.transitions)-1].ExchangeID
+	if acc.latestTr != nil {
+		relatedID = acc.latestTr.ExchangeID
 	}
 	delta := strings.Join(deltaParts, "; ")
 	detail := fmt.Sprintf("mutating route %s modified scarcity/balance state (%s)", route, delta)
 	hits[key] = &stRaceHit{
+		origin:       acc.key.origin,
 		routePattern: acc.key.routePattern,
 		route:        route,
 		objectID:     acc.key.objectID,
