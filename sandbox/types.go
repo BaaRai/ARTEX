@@ -101,14 +101,15 @@ const (
 	// Panel-executed target dialers open authenticated raw TCP CONNECT tunnels
 	// through artex-egress-<id> on DefaultPanelDialPort instead of dialling
 	// target hosts directly from the panel network namespace.
-	EnvPanelDialPort       = "ARTEX_PANEL_DIAL_PORT"
-	EnvPanelDialToken      = "ARTEX_PANEL_DIAL_TOKEN"
-	DefaultPanelDialPort   = 3130
-	PanelDialUser          = "panel"
-	PanelDialToolHeader    = "X-Artex-Tool"
-	PanelDialAuthErrHeader = "X-Artex-Auth-Error"
-	MinPanelDialTokenLen   = 32
-	MaxPanelDialTokenLen   = 128
+	EnvPanelDialPort        = "ARTEX_PANEL_DIAL_PORT"
+	EnvPanelDialToken       = "ARTEX_PANEL_DIAL_TOKEN"
+	DefaultPanelDialPort    = 3130
+	PanelDialUser           = "panel"
+	PanelDialToolHeader     = "X-Artex-Tool"
+	PanelDialPinnedIPHeader = "X-Artex-Pinned-IP"
+	PanelDialAuthErrHeader  = "X-Artex-Auth-Error"
+	MinPanelDialTokenLen    = 32
+	MaxPanelDialTokenLen    = 128
 
 	DefaultTimeoutMS = 600000
 	MaxTimeoutMS     = 3600000

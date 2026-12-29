@@ -205,6 +205,11 @@ func NewEgressProxy(policy *EgressPolicy) *EgressProxy {
 // ServeHTTP handles both HTTP CONNECT tunnels and plain HTTP proxy requests.
 func (p *EgressProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if p.panelDialMode {
+		// Panel-dial never reads wire Host overrides; stop recording immediately
+		// so rejected/unauthenticated keep-alive requests cannot retain headers.
+		if wc, ok := r.Context().Value(wireConnKey{}).(*wireConn); ok {
+			wc.stop()
+		}
 		p.handlePanelDial(w, r)
 		return
 	}
@@ -642,7 +647,11 @@ func (p *EgressProxy) ListenAndServe(ctx context.Context, httpAddr, socksAddr st
 	p.httpLn = hln
 	errCh := make(chan error, 2)
 	go func() {
-		if err := p.httpServer.Serve(wireListener{hln}); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		ln := net.Listener(wireListener{hln})
+		if p.panelDialMode {
+			ln = hln
+		}
+		if err := p.httpServer.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
 	}()

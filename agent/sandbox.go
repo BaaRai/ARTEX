@@ -375,11 +375,38 @@ func sandboxCheckURL(ctx context.Context, pol *sandbox.EgressPolicy, rawURL, aud
 	return pol.CheckURLProtocol(ctx, rawURL, proto)
 }
 
+var panelDialStartupBackoffs = []time.Duration{
+	50 * time.Millisecond,
+	150 * time.Millisecond,
+	300 * time.Millisecond,
+	400 * time.Millisecond,
+}
+
+func extractPinnedIP(addr string) string {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(addr))
+	if err != nil {
+		return ""
+	}
+	parsed, err := netip.ParseAddr(host)
+	if err != nil || parsed.Zone() != "" {
+		return ""
+	}
+	return parsed.Unmap().String()
+}
+
 // SandboxTaskDial opens a raw TCP connection to addr ("host:port") through the
 // task's per-task egress proxy (artex-egress-<id>:3130) via authenticated HTTP
 // CONNECT. In ARTEX_SANDBOX=required mode it fails closed and never falls back
 // to dialling target hosts directly from the panel network namespace.
 func SandboxTaskDial(ctx context.Context, toolName, network, addr string) (net.Conn, error) {
+	return SandboxTaskDialPinned(ctx, toolName, network, addr, "")
+}
+
+// SandboxTaskDialPinned is SandboxTaskDial carrying an optional panel-checked
+// pinned IP (sent in X-Artex-Pinned-IP) so artex-egress-<id> dials the exact
+// address approved by the target gate (or fails closed with 403 if DNS drifted
+// or the IP is not approved).
+func SandboxTaskDialPinned(ctx context.Context, toolName, network, addr, pinnedIP string) (net.Conn, error) {
 	switch network {
 	case "tcp", "tcp4", "tcp6":
 	default:
@@ -398,22 +425,71 @@ func SandboxTaskDial(ctx context.Context, toolName, network, addr string) (net.C
 		return nil, fmt.Errorf("sandbox %s egress proxy unavailable: %w", toolName, err)
 	}
 	tool := panelDialToolName(toolName)
-	conn, err := sandbox.DialPanelProxy(ctx, ep.Addr, ep.Token, tool, addr)
-	if err != nil && (errors.Is(err, sandbox.ErrPanelDialAuth) || errors.Is(err, sandbox.ErrPanelDialUnavailable)) && ctx.Err() == nil {
-		// The task proxy container may have been recreated with a fresh IP or
-		// rotated panel-dial token (for example after a concurrent Exec).
-		// Refresh once from the runner and retry; if it still fails, fail closed.
+	refreshed := false
+	refreshEndpoint := func() error {
+		refreshed = true
 		ex.invalidateEgressDial(info.TaskID, ep.Addr, ep.Token)
 		ep2, rerr := ex.resolveEgressDial(ctx, info, true)
 		if rerr != nil {
-			return nil, fmt.Errorf("sandbox %s egress proxy unavailable: %w", toolName, rerr)
+			return fmt.Errorf("sandbox %s egress proxy unavailable: %w", toolName, rerr)
 		}
-		conn, err = sandbox.DialPanelProxy(ctx, ep2.Addr, ep2.Token, tool, addr)
+		ep = ep2
+		return nil
 	}
-	if err != nil {
+
+	conn, err := sandbox.DialPanelProxyPinned(ctx, ep.Addr, ep.Token, tool, addr, pinnedIP)
+	if err == nil {
+		return conn, nil
+	}
+	// Policy denials, DNS failures, upstream target errors, and context
+	// cancellation must NEVER be retried.
+	if ctx.Err() != nil || (!errors.Is(err, sandbox.ErrPanelDialAuth) && !errors.Is(err, sandbox.ErrPanelDialUnavailable)) {
 		return nil, err
 	}
-	return conn, nil
+
+	// Token rotation or proxy container replacement: refresh once from the
+	// runner and retry immediately.
+	if err := refreshEndpoint(); err != nil {
+		return nil, err
+	}
+	conn, err = sandbox.DialPanelProxyPinned(ctx, ep.Addr, ep.Token, tool, addr, pinnedIP)
+	if err == nil {
+		return conn, nil
+	}
+	if ctx.Err() != nil || !errors.Is(err, sandbox.ErrPanelDialUnavailable) {
+		return nil, err
+	}
+
+	// Bounded startup readiness retry for a freshly started artex-egress-<id>
+	// container still binding :3130 (e.g. while resolving an upstream proxy).
+	// Total wait stays <= 1s and stops immediately on ctx.Done() or any
+	// non-unavailable error such as HTTP 403 policy denial.
+	for _, wait := range panelDialStartupBackoffs {
+		timer := time.NewTimer(wait)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		}
+		conn, err = sandbox.DialPanelProxyPinned(ctx, ep.Addr, ep.Token, tool, addr, pinnedIP)
+		if err == nil {
+			return conn, nil
+		}
+		if errors.Is(err, sandbox.ErrPanelDialAuth) && !refreshed && ctx.Err() == nil {
+			if rerr := refreshEndpoint(); rerr != nil {
+				return nil, rerr
+			}
+			conn, err = sandbox.DialPanelProxyPinned(ctx, ep.Addr, ep.Token, tool, addr, pinnedIP)
+			if err == nil {
+				return conn, nil
+			}
+		}
+		if ctx.Err() != nil || !errors.Is(err, sandbox.ErrPanelDialUnavailable) {
+			return nil, err
+		}
+	}
+	return nil, err
 }
 
 // neverPrefixesState returns the effective infrastructure hard-deny prefixes on
@@ -1570,7 +1646,7 @@ func SandboxProxyHop(proxy string) string {
 // one place), under the values of the tool's own dial context. Without a
 // registered pin for hop the dial is refused, so a tool never reaches a proxy
 // that would dial unchecked.
-func dialRecordingProxyHop(ctx context.Context, label string, policy *sandbox.EgressPolicy, policyFn func(context.Context) *sandbox.EgressPolicy, hop, network string, baseDial func(ctx context.Context, network, addr string) (net.Conn, error)) (net.Conn, error) {
+func dialRecordingProxyHop(ctx context.Context, label string, policy *sandbox.EgressPolicy, policyFn func(context.Context) *sandbox.EgressPolicy, hop string, scoped bool, network string, baseDial func(ctx context.Context, network, addr string) (net.Conn, error)) (net.Conn, error) {
 	reg := recordingProxy.Load()
 	if reg == nil || reg.pin == nil || reg.hop != hop {
 		return nil, fmt.Errorf("sandbox %s blocked: the recording proxy %s cannot pin its upstream connections", label, hop)
@@ -1588,7 +1664,7 @@ func dialRecordingProxyHop(ctx context.Context, label string, policy *sandbox.Eg
 		dialCtx, cancel := context.WithCancel(values)
 		defer cancel()
 		defer context.AfterFunc(legCtx, cancel)()
-		return sandboxScopeDialContextDynamic(label, policyFn, "", open)(dialCtx, network, target)
+		return sandboxScopeDialContextDynamicScoped(label, policyFn, "", scoped, open)(dialCtx, network, target)
 	})
 	if err != nil {
 		conn.Close()
@@ -1647,6 +1723,10 @@ func SandboxScopeDialContextVia(label string, policy *sandbox.EgressPolicy, hop 
 }
 
 func sandboxScopeDialContextDynamic(label string, policyFn func(context.Context) *sandbox.EgressPolicy, hop string, baseDial func(ctx context.Context, network, addr string) (net.Conn, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return sandboxScopeDialContextDynamicScoped(label, policyFn, hop, false, baseDial)
+}
+
+func sandboxScopeDialContextDynamicScoped(label string, policyFn func(context.Context) *sandbox.EgressPolicy, hop string, scoped bool, baseDial func(ctx context.Context, network, addr string) (net.Conn, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		var policy *sandbox.EgressPolicy
 		if policyFn != nil {
@@ -1658,7 +1738,7 @@ func sandboxScopeDialContextDynamic(label string, policyFn func(context.Context)
 		if hop != "" && addr == hop {
 			// The recording proxy itself, not a target: the proxy connects to
 			// the target, and the pin makes that connection one of policy's.
-			return dialRecordingProxyHop(ctx, label, policy, policyFn, hop, network, baseDial)
+			return dialRecordingProxyHop(ctx, label, policy, policyFn, hop, scoped, network, baseDial)
 		}
 		host, portStr, err := net.SplitHostPort(addr)
 		if err != nil {
@@ -1673,14 +1753,23 @@ func sandboxScopeDialContextDynamic(label string, policyFn func(context.Context)
 		useSandboxProxy := SandboxTaskDialEnabled()
 		pinnedIP, err := policy.ResolveAndCheck(ctx, host)
 		if err != nil {
-			if useSandboxProxy && errors.Is(err, sandbox.ErrEgressDNS) && !intercept.GateOn(ctx) && policy.AllowsDomain(host) {
-				// Let artex-egress-<id> resolve using its own ARTEX_TASK_DNS /
-				// ARTEX_TASK_EXTRA_HOSTS and log the authoritative decision.
-				conn, derr := SandboxTaskDial(ctx, label, network, targetHostPort)
-				if derr != nil && errors.Is(derr, sandbox.ErrEgressDenied) {
-					return nil, fmt.Errorf("sandbox %s blocked: %w", label, derr)
+			if useSandboxProxy && errors.Is(err, sandbox.ErrEgressDNS) {
+				if _, ctxScoped := intercept.TargetScopeFromContext(ctx); scoped && !ctxScoped {
+					// Fail closed with TARGET_GATE_UNAVAILABLE when a scoped
+					// tool is invoked without its session target scope.
+					_, gateErr := intercept.PinnedDialerVia(label, true, nil)(ctx, network, targetHostPort)
+					policy.LogDecision(host, port, "", proto, "deny", 0)
+					return nil, gateErr
 				}
-				return conn, derr
+				if !intercept.GateOn(ctx) && policy.AllowsDomain(host) {
+					// Let artex-egress-<id> resolve using its own ARTEX_TASK_DNS /
+					// ARTEX_TASK_EXTRA_HOSTS and log the authoritative decision.
+					conn, derr := SandboxTaskDial(ctx, label, network, targetHostPort)
+					if derr != nil && errors.Is(derr, sandbox.ErrEgressDenied) {
+						return nil, fmt.Errorf("sandbox %s blocked: %w", label, derr)
+					}
+					return conn, derr
+				}
 			}
 			ipStr := ""
 			if pinnedIP.IsValid() {
@@ -1702,16 +1791,10 @@ func sandboxScopeDialContextDynamic(label string, policyFn func(context.Context)
 		// policy-checked pinnedAddr below is unchanged from before.
 		ctx = intercept.WithSandboxIdentity(ctx, host, pinnedIP)
 		if useSandboxProxy {
-			tunnelOpen := func(octx context.Context, netw, _ string) (net.Conn, error) {
-				return SandboxTaskDial(octx, label, netw, targetHostPort)
+			tunnelOpen := func(octx context.Context, netw, dialedAddr string) (net.Conn, error) {
+				return SandboxTaskDialPinned(octx, label, netw, targetHostPort, extractPinnedIP(dialedAddr))
 			}
-			var conn net.Conn
-			var derr error
-			if _, scoped := intercept.TargetScopeFromContext(ctx); scoped {
-				conn, derr = intercept.PinnedDialerVia(label, true, tunnelOpen)(ctx, network, pinnedAddr)
-			} else {
-				conn, derr = tunnelOpen(ctx, network, pinnedAddr)
-			}
+			conn, derr := intercept.PinnedDialerVia(label, scoped, tunnelOpen)(ctx, network, pinnedAddr)
 			if derr != nil {
 				if _, blocked := intercept.IsTargetBlocked(derr); blocked {
 					policy.LogDecision(host, port, pinnedIP.String(), proto, "deny", 0)

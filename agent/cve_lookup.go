@@ -136,7 +136,7 @@ func (c *cveLookupClient) requestClient(ctx context.Context, proxy, caCert strin
 				return proxyFor(request)
 			}
 		}
-		baseDial := sandboxScopeDialContextDynamic("cve_lookup", policyFn, SandboxProxyHop(proxy), dial)
+		baseDial := sandboxScopeDialContextDynamicScoped("cve_lookup", policyFn, SandboxProxyHop(proxy), scoped, dial)
 		dial = func(callCtx context.Context, network, addr string) (net.Conn, error) {
 			return baseDial(inheritSandboxRunInfo(callCtx, ctx), network, addr)
 		}

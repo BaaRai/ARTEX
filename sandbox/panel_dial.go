@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
@@ -153,13 +154,35 @@ func (p *EgressProxy) handlePanelDial(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var pinnedAddr netip.Addr
+	if pinnedVals := r.Header.Values(PanelDialPinnedIPHeader); len(pinnedVals) > 0 {
+		if len(pinnedVals) > 1 {
+			http.Error(w, "duplicate "+PanelDialPinnedIPHeader+" header", http.StatusBadRequest)
+			return
+		}
+		rawPinned := strings.TrimSpace(pinnedVals[0])
+		if rawPinned != "" {
+			parsed, perr := netip.ParseAddr(rawPinned)
+			if perr != nil || parsed.Zone() != "" {
+				http.Error(w, "bad "+PanelDialPinnedIPHeader+" header", http.StatusBadRequest)
+				return
+			}
+			pinnedAddr = parsed.Unmap()
+		}
+	}
+
 	pol, err := p.Policy.current(r.Context())
 	if err != nil {
 		p.Policy.logDecision(host, port, "", proto, EgressDecisionError, 0)
 		http.Error(w, err.Error(), egressErrorStatus(err))
 		return
 	}
-	addr, err := pol.Check(r.Context(), host, port, proto)
+	var addr netip.Addr
+	if pinnedAddr.IsValid() {
+		addr, err = pol.CheckPinned(r.Context(), host, port, pinnedAddr, proto)
+	} else {
+		addr, err = pol.Check(r.Context(), host, port, proto)
+	}
 	if err != nil {
 		http.Error(w, err.Error(), egressErrorStatus(err))
 		return
@@ -214,9 +237,19 @@ func (p *EgressProxy) handlePanelDial(w http.ResponseWriter, r *http.Request) {
 // tool is sent in X-Artex-Tool after strict sanitization. Token values are
 // never included in returned errors.
 func DialPanelProxy(ctx context.Context, proxyAddr, token, tool, targetAddr string) (net.Conn, error) {
+	return DialPanelProxyPinned(ctx, proxyAddr, token, tool, targetAddr, "")
+}
+
+// DialPanelProxyPinned is DialPanelProxy with an optional panel-checked pinned
+// IP (sent in X-Artex-Pinned-IP). When non-empty, artex-egress-<id> verifies
+// the pinned IP against its own policy and DNS resolution for targetAddr and
+// dials that exact IP (refusing with 403 if DNS drifted or the IP is not
+// approved).
+func DialPanelProxyPinned(ctx context.Context, proxyAddr, token, tool, targetAddr, pinnedIP string) (net.Conn, error) {
 	proxyAddr = strings.TrimSpace(proxyAddr)
 	token = strings.TrimSpace(token)
 	targetAddr = strings.TrimSpace(targetAddr)
+	pinnedIP = strings.TrimSpace(pinnedIP)
 	if proxyAddr == "" {
 		return nil, fmt.Errorf("%w: empty panel dial proxy address", ErrPanelDialUnavailable)
 	}
@@ -230,6 +263,13 @@ func DialPanelProxy(ctx context.Context, proxyAddr, token, tool, targetAddr stri
 		return nil, deniedf("invalid CONNECT target %q: %v", targetAddr, err)
 	} else if port, perr := strconv.Atoi(portStr); perr != nil || port < 1 || port > 65535 {
 		return nil, deniedf("invalid CONNECT port %q", portStr)
+	}
+	if pinnedIP != "" {
+		parsed, err := netip.ParseAddr(pinnedIP)
+		if err != nil || parsed.Zone() != "" {
+			return nil, deniedf("invalid pinned IP %q", pinnedIP)
+		}
+		pinnedIP = parsed.Unmap().String()
 	}
 
 	dialer := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
@@ -254,9 +294,14 @@ func DialPanelProxy(ctx context.Context, proxyAddr, token, tool, targetAddr stri
 
 	auth := base64.StdEncoding.EncodeToString([]byte(PanelDialUser + ":" + token))
 	sanitizedTool := SanitizePanelDialTool(tool)
-	reqWire := fmt.Sprintf("CONNECT %s HTTP/1.1\r\nHost: %s\r\nProxy-Authorization: Basic %s\r\n%s: %s\r\n\r\n",
+	var reqBuf strings.Builder
+	fmt.Fprintf(&reqBuf, "CONNECT %s HTTP/1.1\r\nHost: %s\r\nProxy-Authorization: Basic %s\r\n%s: %s\r\n",
 		targetAddr, targetAddr, auth, PanelDialToolHeader, sanitizedTool)
-	if _, err := io.WriteString(conn, reqWire); err != nil {
+	if pinnedIP != "" {
+		fmt.Fprintf(&reqBuf, "%s: %s\r\n", PanelDialPinnedIPHeader, pinnedIP)
+	}
+	reqBuf.WriteString("\r\n")
+	if _, err := io.WriteString(conn, reqBuf.String()); err != nil {
 		stopWatch()
 		_ = conn.Close()
 		if ctx.Err() != nil {
@@ -297,6 +342,8 @@ func DialPanelProxy(ctx context.Context, proxyAddr, token, tool, targetAddr stri
 				return nil, fmt.Errorf("%w: %s", ErrEgressDNS, msg)
 			}
 			return nil, fmt.Errorf("%w: %s", ErrEgressUpstream, msg)
+		case http.StatusBadRequest:
+			return nil, deniedf("CONNECT %s: %s", resp.Status, msg)
 		case http.StatusServiceUnavailable:
 			return nil, fmt.Errorf("%w: %s", ErrEgressUpstream, msg)
 		default:

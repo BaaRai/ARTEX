@@ -44,7 +44,7 @@ func withWebFetch(ctx context.Context, tools []actool.CoreTool, proxy, caCert st
 			}
 			return SandboxEgressPolicy(ctx)
 		}
-		baseDialer := sandboxScopeDialContextDynamic("WebFetch", policyFn, SandboxProxyHop(proxy), dialer)
+		baseDialer := sandboxScopeDialContextDynamicScoped("WebFetch", policyFn, SandboxProxyHop(proxy), scoped, dialer)
 		dialer = func(callCtx context.Context, network, addr string) (net.Conn, error) {
 			return baseDialer(inheritSandboxRunInfo(callCtx, ctx), network, addr)
 		}

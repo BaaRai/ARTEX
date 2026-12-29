@@ -1190,6 +1190,111 @@ func (p *EgressPolicy) Check(ctx context.Context, host string, port int, protoco
 	return addr, nil
 }
 
+// CheckPinned enforces the policy on host:port when the panel has already
+// checked and pinned a specific resolved address (via X-Artex-Pinned-IP).
+// It NEVER widens scope or bypasses Never/DenyRules/DNS verification:
+//   - For literal IP hosts, pinned must equal the target IP and pass Check.
+//   - For domain hosts, the domain must pass DenyRules and ScopeDomains,
+//     pinned must pass management/deny/never/scope IP checks, and pinned must
+//     appear in the proxy's own resolved address set for host (no resolved
+//     address may match a DenyRule). If DNS drifted or pinned does not match,
+//     it logs "deny_pinned_mismatch" and refuses with ErrEgressDenied.
+func (p *EgressPolicy) CheckPinned(ctx context.Context, host string, port int, pinned netip.Addr, protocol string) (netip.Addr, error) {
+	if p.Reload != nil {
+		current, err := p.current(ctx)
+		if err != nil {
+			p.logDecision(host, port, "", protocol, EgressDecisionError, 0)
+			return netip.Addr{}, err
+		}
+		return current.CheckPinned(ctx, host, port, pinned, protocol)
+	}
+	if port <= 0 || port > 65535 {
+		p.logDecision(host, port, "", protocol, "deny", 0)
+		return netip.Addr{}, deniedf("invalid port %d", port)
+	}
+	if p.failClosedErr != nil {
+		p.logDecision(host, port, "", protocol, "deny", 0)
+		return netip.Addr{}, p.failClosedErr
+	}
+	if !pinned.IsValid() || pinned.Zone() != "" {
+		p.logDecision(host, port, "", protocol, "deny", 0)
+		return netip.Addr{}, deniedf("invalid pinned address")
+	}
+	pinned = pinned.Unmap()
+
+	h := strings.TrimSpace(host)
+	h = strings.TrimPrefix(strings.TrimSuffix(h, "]"), "[")
+	if h == "" {
+		p.logDecision(host, port, pinned.String(), protocol, "deny", 0)
+		return netip.Addr{}, deniedf("empty host")
+	}
+
+	// Literal IP host: pinned MUST match the literal IP, then run full Check.
+	if hostAddr, err := netip.ParseAddr(h); err == nil {
+		if hostAddr.Zone() != "" || hostAddr.Unmap() != pinned {
+			p.logDecision(host, port, pinned.String(), protocol, "deny_pinned_mismatch", 0)
+			return pinned, deniedf("pinned address %s does not match target %s", pinned, h)
+		}
+		return p.Check(ctx, host, port, protocol)
+	}
+
+	// Domain host: enforce block rules and allowlist before any lookup.
+	if r, hit := p.deniedDomain(h); hit {
+		p.logDecision(host, port, pinned.String(), protocol, "deny", 0)
+		return pinned, deniedf("domain %q is %s", h, denyReason(r))
+	}
+	if !p.domainAllowed(h) {
+		p.logDecision(host, port, pinned.String(), protocol, "deny", 0)
+		return pinned, deniedf("domain %q is not in task scope%s", h, egressScopeHint)
+	}
+
+	// Enforce IP-level safety rules on the requested pinned address.
+	if managementnet.Contains(pinned) {
+		p.logDecision(host, port, pinned.String(), protocol, "deny", 0)
+		return pinned, errManagementNetwork
+	}
+	if r, hit := p.deniedAddr(pinned); hit {
+		p.logDecision(host, port, pinned.String(), protocol, "deny", 0)
+		return pinned, deniedf("%q pinned to %s, %s", h, pinned, denyReason(r))
+	}
+	pinnedAllowed := p.ipInScopeCIDR(pinned) || (!needsScopeCIDR(pinned) && !p.inNever(pinned))
+	if !pinnedAllowed {
+		p.logDecision(host, port, pinned.String(), protocol, "deny", 0)
+		if !isDefaultDeniedAddr(pinned) && isLocalInterface(pinned) {
+			return pinned, deniedf("%q pinned to %s, an address of the host ARTEX runs on; only a scope CIDR covering it opens it", h, pinned)
+		}
+		return pinned, deniedf("%q pinned to disallowed/private/non-public address %s", h, pinned)
+	}
+
+	// Resolve host on the proxy too: never trust a client-supplied IP unless
+	// the proxy's own DNS agrees that host resolves to it (and no resolved
+	// address hits a block rule).
+	addrs, err := p.resolve(ctx, h)
+	if err != nil || len(addrs) == 0 {
+		if err == nil {
+			err = errors.New("no addresses")
+		}
+		p.logDecision(host, port, "", protocol, EgressDecisionResolveFailed, 0)
+		return netip.Addr{}, fmt.Errorf("TARGET_RESOLVE_FAILED: %q is in task scope but %w (%v); the host has no address to connect to, which is not a scope refusal", h, ErrEgressDNS, err)
+	}
+	matched := false
+	for _, rawAddr := range addrs {
+		addr := rawAddr.Unmap()
+		if r, hit := p.deniedAddr(addr); hit {
+			p.logDecision(host, port, addr.String(), protocol, "deny", 0)
+			return addr, deniedf("%q resolves to %s, %s", h, addr, denyReason(r))
+		}
+		if rawAddr.Zone() == "" && addr == pinned {
+			matched = true
+		}
+	}
+	if !matched {
+		p.logDecision(host, port, pinned.String(), protocol, "deny_pinned_mismatch", 0)
+		return pinned, deniedf("pinned address %s does not match resolved host %q", pinned, h)
+	}
+	return pinned, nil
+}
+
 // checkTarget adds the SOCKS5-only exact ADB endpoint allowance in front of
 // ResolveAndCheck. Only a literal IP destination over SOCKS5 that matches a
 // configured ip:port is exempted from the scope CIDR and never-list checks;

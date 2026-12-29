@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/wire"
 	actool "github.com/Autumn-27/norma/tool"
@@ -76,7 +77,9 @@ type inProcessPanelDialBackend struct {
 	mu            sync.Mutex
 	failNext      error
 	overrideAddr  string
+	overrideToken string
 	ensureCalls   int
+	dialedTargets []string
 	lastReq       sandbox.EgressDialRequest
 	proxySrv      *httptest.Server
 	proxyToken    string
@@ -127,7 +130,10 @@ func (b *inProcessPanelDialBackend) EnsureEgressDial(_ context.Context, taskID s
 		return sandbox.EgressDialResponse{}, b.failNext
 	}
 	if b.overrideAddr != "" {
-		tok := b.proxyToken
+		tok := b.overrideToken
+		if tok == "" {
+			tok = b.proxyToken
+		}
 		if tok == "" {
 			tok = randomHexToken(b.t)
 			b.proxyToken = tok
@@ -150,7 +156,10 @@ func (b *inProcessPanelDialBackend) EnsureEgressDial(_ context.Context, taskID s
 		return sandbox.EgressDialResponse{}, err
 	}
 	pol.Resolver = b.proxyResolve
-	pol.Dialer = func(ctx context.Context, network, _ string) (net.Conn, error) {
+	pol.Dialer = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		b.mu.Lock()
+		b.dialedTargets = append(b.dialedTargets, addr)
+		b.mu.Unlock()
 		var d net.Dialer
 		return d.DialContext(ctx, network, b.targetAddr)
 	}
@@ -735,4 +744,359 @@ func TestLocalPanelAuditLoggerWritesAllowDenyRedactsSecretsAndBoundsCache(t *tes
 			t.Fatalf("task %s audit entries = %+v, want 1 deny", tid, got)
 		}
 	}
+}
+
+func TestScopedWebFetchFailsClosedWhenTargetScopeMissingFromDialCtx(t *testing.T) {
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "SCOPED-LEAK")
+	}))
+	defer targetSrv.Close()
+	targetPort := targetSrv.Listener.Addr().(*net.TCPAddr).Port
+	const targetHost = "scoped-target.example.test"
+
+	resolve := func(_ context.Context, host string) ([]netip.Addr, error) {
+		if strings.EqualFold(strings.TrimSuffix(host, "."), targetHost) {
+			return []netip.Addr{netip.MustParseAddr("198.51.100.42")}, nil
+		}
+		return nil, errors.New("nxdomain")
+	}
+
+	auditPath := filepath.Join(t.TempDir(), "task-scoped", "egress.jsonl")
+	backend := &inProcessPanelDialBackend{
+		t:            t,
+		auditPath:    auditPath,
+		targetAddr:   targetSrv.Listener.Addr().String(),
+		proxyResolve: resolve,
+	}
+	defer backend.Close()
+
+	const runnerTok = "test-runner-token-scoped-wf"
+	rs, err := sandbox.NewRunnerServer(runnerTok, "test", backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runnerSrv := httptest.NewServer(rs.Handler())
+	defer runnerSrv.Close()
+	client := sandbox.NewClient(runnerSrv.URL, runnerTok)
+
+	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired, Runner: client})
+	t.Cleanup(func() { SetSandboxExecutor(nil) })
+
+	// 1. Direct dialer built with scoped=true invoked with a context missing
+	// TargetScope MUST fail closed with TARGET_GATE_UNAVAILABLE without calling
+	// EnsureEgressDial or dialling the panel proxy (both resolvable and proxy-only hosts!).
+	runInfo := SandboxRunInfo{
+		TaskID:       "task-scoped",
+		AuditLogPath: auditPath,
+		ScopeDomains: []string{targetHost, "proxy-only.example.test"},
+	}
+	unscopedDialCtx := sandbox.WithResolver(WithSandboxRunInfo(context.Background(), runInfo), resolve)
+	policyFn := func(callCtx context.Context) *sandbox.EgressPolicy {
+		return SandboxEgressPolicy(callCtx)
+	}
+	scopedDialer := sandboxScopeDialContextDynamicScoped("WebFetch", policyFn, "", true, nil)
+
+	for _, addr := range []string{
+		fmt.Sprintf("%s:%d", targetHost, targetPort),
+		fmt.Sprintf("proxy-only.example.test:%d", targetPort),
+	} {
+		_, err := scopedDialer(unscopedDialCtx, "tcp", addr)
+		code, blocked := intercept.IsTargetBlocked(err)
+		if !blocked || code != intercept.TargetGateUnavailable {
+			t.Fatalf("scoped dialer(%s) err = %v (code=%q blocked=%t), want TARGET_GATE_UNAVAILABLE", addr, err, code, blocked)
+		}
+	}
+
+	// 2. WebFetch built from a scoped session context invoked with a context
+	// missing TargetScope MUST also fail closed with TARGET_GATE_UNAVAILABLE
+	// and never call EnsureEgressDial.
+	scopedSessionCtx := intercept.WithTargetScope(unscopedDialCtx, intercept.TargetScope{
+		TaskID:  "task-scoped",
+		Enabled: func() bool { return true },
+	})
+	wf := NewWebFetchTool(scopedSessionCtx, "", "")
+	wfIn, _ := json.Marshal(map[string]any{"url": fmt.Sprintf("http://%s:%d/secret", targetHost, targetPort)})
+	res, err := wf.Call(unscopedDialCtx, wfIn, &actool.ToolContext{})
+	if err == nil && !res.IsError {
+		t.Fatalf("scoped WebFetch succeeded without TargetScope on call ctx: %s", res.Flatten())
+	}
+	if !strings.Contains(res.Flatten(), intercept.TargetGateUnavailable) {
+		t.Fatalf("scoped WebFetch error = %q, want %s", res.Flatten(), intercept.TargetGateUnavailable)
+	}
+	backend.mu.Lock()
+	ensureCalls := backend.ensureCalls
+	backend.mu.Unlock()
+	if ensureCalls != 0 {
+		t.Fatalf("EnsureEgressDial called %d times on missing TargetScope, want 0", ensureCalls)
+	}
+
+	// 3. Legitimate unscoped WebFetch (scoped=false) still works cleanly.
+	unscopedWF := NewWebFetchTool(unscopedDialCtx, "", "")
+	resOK, err := unscopedWF.Call(unscopedDialCtx, wfIn, &actool.ToolContext{})
+	if err != nil || resOK.IsError || !strings.Contains(resOK.Flatten(), "SCOPED-LEAK") {
+		t.Fatalf("unscoped WebFetch failed: err=%v res=%s", err, resOK.Flatten())
+	}
+}
+
+func TestPanelDialPreservesPinnedIPAndRefusesDNSDriftEndToEnd(t *testing.T) {
+	var targetHits atomic.Int32
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits.Add(1)
+		_, _ = io.WriteString(w, "PIN-E2E-OK")
+	}))
+	defer targetSrv.Close()
+	targetPort := targetSrv.Listener.Addr().(*net.TCPAddr).Port
+	const targetHost = "drift.example.test"
+
+	panelResolve := func(_ context.Context, host string) ([]netip.Addr, error) {
+		if strings.EqualFold(strings.TrimSuffix(host, "."), targetHost) {
+			return []netip.Addr{netip.MustParseAddr("198.51.100.10")}, nil
+		}
+		return nil, errors.New("nxdomain")
+	}
+	var proxyDNSmu sync.Mutex
+	proxyAddrs := []netip.Addr{
+		netip.MustParseAddr("198.51.100.20"),
+		netip.MustParseAddr("198.51.100.10"),
+	}
+	proxyResolve := func(_ context.Context, host string) ([]netip.Addr, error) {
+		if strings.EqualFold(strings.TrimSuffix(host, "."), targetHost) {
+			proxyDNSmu.Lock()
+			defer proxyDNSmu.Unlock()
+			return slices.Clone(proxyAddrs), nil
+		}
+		return nil, errors.New("nxdomain")
+	}
+
+	auditPath := filepath.Join(t.TempDir(), "task-drift", "egress.jsonl")
+	backend := &inProcessPanelDialBackend{
+		t:            t,
+		auditPath:    auditPath,
+		targetAddr:   targetSrv.Listener.Addr().String(),
+		proxyResolve: proxyResolve,
+	}
+	defer backend.Close()
+
+	const runnerTok = "test-runner-token-pin-drift"
+	rs, err := sandbox.NewRunnerServer(runnerTok, "test", backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runnerSrv := httptest.NewServer(rs.Handler())
+	defer runnerSrv.Close()
+	client := sandbox.NewClient(runnerSrv.URL, runnerTok)
+
+	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired, Runner: client})
+	t.Cleanup(func() { SetSandboxExecutor(nil) })
+
+	ctx := sandbox.WithResolver(context.Background(), panelResolve)
+	ctx = WithSandboxRunInfo(ctx, SandboxRunInfo{
+		TaskID:       "task-drift",
+		AuditLogPath: auditPath,
+		ScopeDomains: []string{targetHost}, // domain-only scope!
+	})
+	ctx = WithWireRecorder(ctx, &fakeWireRecorder{})
+	ts := NewToolSet(nil, "worker")
+	wf := NewWebFetchTool(ctx, "", "")
+	targetURL := fmt.Sprintf("http://%s:%d/check", targetHost, targetPort)
+
+	// 1. Panel pinned 198.51.100.10; proxy resolves [.20, .10] and MUST dial .10!
+	rawIn, _ := json.Marshal(map[string]any{"method": "GET", "url": targetURL})
+	if res, err := ts.rawHTTPTool().Call(ctx, rawIn, &actool.ToolContext{}); err != nil || res.IsError || !strings.Contains(res.Flatten(), "PIN-E2E-OK") {
+		t.Fatalf("RawHTTP matching pin failed: err=%v res=%s", err, res.Flatten())
+	}
+	wfIn, _ := json.Marshal(map[string]any{"url": targetURL})
+	if res, err := wf.Call(ctx, wfIn, &actool.ToolContext{}); err != nil || res.IsError || !strings.Contains(res.Flatten(), "PIN-E2E-OK") {
+		t.Fatalf("WebFetch matching pin failed: err=%v res=%s", err, res.Flatten())
+	}
+	wantDialed := fmt.Sprintf("198.51.100.10:%d", targetPort)
+	backend.mu.Lock()
+	dialed := slices.Clone(backend.dialedTargets)
+	backend.dialedTargets = nil
+	backend.mu.Unlock()
+	if len(dialed) != 2 || dialed[0] != wantDialed || dialed[1] != wantDialed {
+		t.Fatalf("proxy dialed %v, want two dials to exact pinned IP %s", dialed, wantDialed)
+	}
+
+	// 2. DNS drift: proxy now resolves ONLY 198.51.100.20 while panel pinned .10.
+	// Both RawHTTP and WebFetch MUST be refused with 403 and NEVER dial .20!
+	proxyDNSmu.Lock()
+	proxyAddrs = []netip.Addr{netip.MustParseAddr("198.51.100.20")}
+	proxyDNSmu.Unlock()
+	hitsBefore := targetHits.Load()
+
+	if res, err := ts.rawHTTPTool().Call(ctx, rawIn, &actool.ToolContext{}); err == nil && !res.IsError {
+		t.Fatalf("RawHTTP silently connected across DNS drift: %s", res.Flatten())
+	}
+	if res, err := wf.Call(ctx, wfIn, &actool.ToolContext{}); err == nil && !res.IsError {
+		t.Fatalf("WebFetch silently connected across DNS drift: %s", res.Flatten())
+	}
+	if targetHits.Load() != hitsBefore {
+		t.Fatalf("target received hits during DNS drift: before=%d after=%d", hitsBefore, targetHits.Load())
+	}
+	sawMismatch := false
+	for _, e := range readAgentAuditEntries(t, auditPath) {
+		if e.Decision == "deny_pinned_mismatch" {
+			sawMismatch = true
+			break
+		}
+	}
+	if !sawMismatch {
+		t.Fatalf("audit log missing deny_pinned_mismatch entry")
+	}
+}
+
+func TestSandboxTaskDialStartupReadinessRetryAndNoRetryOn403(t *testing.T) {
+	// Target echo server.
+	targetLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer targetLn.Close()
+	go func() {
+		for {
+			c, err := targetLn.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				_, _ = io.WriteString(conn, "STARTUP-RETRY-OK")
+			}(c)
+		}
+	}()
+
+	// Subtest A: listener starts ~120ms after EnsureEgressDial returns its port.
+	t.Run("retries transient ECONNREFUSED until proxy binds", func(t *testing.T) {
+		reserved, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		delayedAddr := reserved.Addr().String()
+		_ = reserved.Close()
+
+		tok := randomHexToken(t)
+		pol, err := sandbox.NewEgressPolicy("task-startup", nil, []string{"127.0.0.1/32"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ep, err := sandbox.NewPanelDialProxy(pol, tok)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		backend := &inProcessPanelDialBackend{
+			t:             t,
+			auditPath:     filepath.Join(t.TempDir(), "egress.jsonl"),
+			overrideAddr:  delayedAddr,
+			overrideToken: tok,
+		}
+		defer backend.Close()
+
+		const runnerTok = "test-runner-token-startup-retry"
+		rs, err := sandbox.NewRunnerServer(runnerTok, "test", backend)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runnerSrv := httptest.NewServer(rs.Handler())
+		defer runnerSrv.Close()
+		client := sandbox.NewClient(runnerSrv.URL, runnerTok)
+
+		SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired, Runner: client})
+		t.Cleanup(func() { SetSandboxExecutor(nil) })
+
+		var delayedSrv *http.Server
+		var srvMu sync.Mutex
+		started := make(chan error, 1)
+		go func() {
+			time.Sleep(120 * time.Millisecond)
+			ln, lerr := net.Listen("tcp", delayedAddr)
+			if lerr != nil {
+				started <- lerr
+				return
+			}
+			srv := &http.Server{Handler: ep}
+			srvMu.Lock()
+			delayedSrv = srv
+			srvMu.Unlock()
+			started <- nil
+			_ = srv.Serve(ln)
+		}()
+		t.Cleanup(func() {
+			srvMu.Lock()
+			srv := delayedSrv
+			srvMu.Unlock()
+			if srv != nil {
+				_ = srv.Close()
+			}
+		})
+
+		ctx := WithSandboxRunInfo(context.Background(), SandboxRunInfo{
+			TaskID:     "task-startup",
+			ScopeCIDRs: []string{"127.0.0.1/32"},
+		})
+		conn, err := SandboxTaskDial(ctx, "RawHTTP", "tcp", targetLn.Addr().String())
+		if serr := <-started; serr != nil {
+			t.Skipf("reserved port %s reclaimed concurrently before delayed bind: %v", delayedAddr, serr)
+		}
+		if err != nil {
+			t.Fatalf("SandboxTaskDial failed across 120ms startup delay: %v", err)
+		}
+		got, err := io.ReadAll(conn)
+		_ = conn.Close()
+		if err != nil || string(got) != "STARTUP-RETRY-OK" {
+			t.Fatalf("reply = %q, err = %v, want STARTUP-RETRY-OK", string(got), err)
+		}
+	})
+
+	// Subtest B: HTTP 403 policy denial MUST fail immediately with 0 retries!
+	t.Run("never retries 403 policy denial", func(t *testing.T) {
+		tok := randomHexToken(t)
+		pol, err := sandbox.NewEgressPolicy("task-403", []string{"only-allowed.example.test"}, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ep, err := sandbox.NewPanelDialProxy(pol, tok)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var proxyAttempts atomic.Int32
+		countingSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			proxyAttempts.Add(1)
+			ep.ServeHTTP(w, r)
+		}))
+		defer countingSrv.Close()
+
+		backend := &inProcessPanelDialBackend{
+			t:             t,
+			auditPath:     filepath.Join(t.TempDir(), "egress.jsonl"),
+			overrideAddr:  countingSrv.Listener.Addr().String(),
+			overrideToken: tok,
+		}
+		defer backend.Close()
+
+		const runnerTok = "test-runner-token-no-retry-403"
+		rs, err := sandbox.NewRunnerServer(runnerTok, "test", backend)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runnerSrv := httptest.NewServer(rs.Handler())
+		defer runnerSrv.Close()
+		client := sandbox.NewClient(runnerSrv.URL, runnerTok)
+
+		SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired, Runner: client})
+		t.Cleanup(func() { SetSandboxExecutor(nil) })
+
+		ctx := WithSandboxRunInfo(context.Background(), SandboxRunInfo{
+			TaskID:       "task-403",
+			ScopeDomains: []string{"only-allowed.example.test"},
+		})
+		_, err = SandboxTaskDial(ctx, "RawHTTP", "tcp", "blocked.example.test:443")
+		if !errors.Is(err, sandbox.ErrEgressDenied) {
+			t.Fatalf("err = %v, want ErrEgressDenied", err)
+		}
+		if got := proxyAttempts.Load(); got != 1 {
+			t.Fatalf("proxyAttempts = %d on 403 policy denial, want 1 (no retries)", got)
+		}
+	})
 }

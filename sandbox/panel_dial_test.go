@@ -919,3 +919,299 @@ func TestAppendEgressLoggerAppendsAndRefusesSymlink(t *testing.T) {
 		t.Fatalf("append logger wrote through symlink: %q", string(raw))
 	}
 }
+
+func TestPanelDialStopsWireConnOnRejectedKeepAliveRequests(t *testing.T) {
+	pol, err := NewEgressPolicy("t-wireconn", []string{"app.example.test"}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := newPanelDialToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ep, err := NewPanelDialProxy(pol, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wires := make(chan *wireConn, 4)
+	ep.httpServer.ConnContext = func(ctx context.Context, c net.Conn) context.Context {
+		if wc, ok := c.(*wireConn); ok {
+			wires <- wc
+		}
+		return withWireConn(ctx, c)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = ep.httpServer.Serve(wireListener{ln}) }()
+	t.Cleanup(func() { _ = ep.Close(); _ = ln.Close() })
+
+	conn, err := net.DialTimeout("tcp", ln.Addr().String(), 5*time.Second)
+	if err != nil {
+		t.Fatalf("dial proxy: %v", err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
+
+	br := bufio.NewReader(conn)
+	pad := strings.Repeat("A", 8192)
+	const reqCount = 128
+	for i := 0; i < reqCount; i++ {
+		req := fmt.Sprintf("GET /reject-%d HTTP/1.1\r\nHost: panel.local\r\nX-Pad: %s\r\nConnection: keep-alive\r\n\r\n", i, pad)
+		if _, err := io.WriteString(conn, req); err != nil {
+			t.Fatalf("write request %d: %v", i, err)
+		}
+		resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodGet})
+		if err != nil {
+			t.Fatalf("read response %d: %v", i, err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusMethodNotAllowed {
+			t.Fatalf("request %d status = %d, want 405", i, resp.StatusCode)
+		}
+	}
+
+	wc := <-wires
+	wc.mu.Lock()
+	off := wc.off
+	retained := len(wc.head)
+	wc.mu.Unlock()
+	if !off || retained != 0 {
+		t.Fatalf("wireConn after %d rejected keep-alive GETs: off=%t retained=%d bytes, want off=true retained=0", reqCount, off, retained)
+	}
+}
+
+func TestPanelDialProxyPinnedIPEnforcement(t *testing.T) {
+	// Raw TCP echo server verifying we actually dial the target when allowed.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	targetPort := ln.Addr().(*net.TCPAddr).Port
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				_, _ = io.WriteString(conn, "PINNED-OK")
+			}(c)
+		}
+	}()
+
+	auditPath := filepath.Join(t.TempDir(), "egress.jsonl")
+	logger := NewEgressLogger("t-pin", auditPath, io.Discard)
+	defer logger.Close()
+
+	// Domain-only scope (no ScopeCIDRs!) to prove X-Artex-Pinned-IP works with
+	// domain-scoped targets without widening scope.
+	pol, err := NewEgressPolicy("t-pin", []string{"app.example.test"}, nil, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pol.SetDeny([]DenyRule{
+		{Kind: "cidr", Pattern: "198.51.100.99/32"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pol.Never = []netip.Prefix{netip.MustParsePrefix("198.51.100.200/32")}
+	pol.ADBEndpoints = []netip.AddrPort{netip.MustParseAddrPort("198.51.100.55:5037")}
+	pol.ADBSerial = "emulator-5554"
+
+	var resolveMu sync.Mutex
+	resolvedAddrs := []netip.Addr{
+		netip.MustParseAddr("198.51.100.11"),
+		netip.MustParseAddr("198.51.100.22"),
+		netip.MustParseAddr("198.51.100.55"),
+	}
+	pol.Resolver = func(_ context.Context, host string) ([]netip.Addr, error) {
+		if strings.EqualFold(strings.TrimSuffix(host, "."), "app.example.test") {
+			resolveMu.Lock()
+			defer resolveMu.Unlock()
+			return slices.Clone(resolvedAddrs), nil
+		}
+		return nil, errors.New("nxdomain")
+	}
+
+	var dialMu sync.Mutex
+	var dialed []string
+	pol.Dialer = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		dialMu.Lock()
+		dialed = append(dialed, addr)
+		dialMu.Unlock()
+		var d net.Dialer
+		return d.DialContext(ctx, network, ln.Addr().String())
+	}
+
+	token, err := newPanelDialToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ep, err := NewPanelDialProxy(pol, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(ep)
+	defer srv.Close()
+	proxyAddr := srv.Listener.Addr().String()
+	targetHostPort := fmt.Sprintf("app.example.test:%d", targetPort)
+
+	// 1. Valid domain-only scope + matching X-Artex-Pinned-IP selects that exact
+	// IP (198.51.100.22 instead of first answer 198.51.100.11).
+	conn, err := DialPanelProxyPinned(context.Background(), proxyAddr, token, "rawhttp", targetHostPort, "198.51.100.22")
+	if err != nil {
+		t.Fatalf("valid pinned dial failed: %v", err)
+	}
+	got, err := io.ReadAll(conn)
+	_ = conn.Close()
+	if err != nil || string(got) != "PINNED-OK" {
+		t.Fatalf("valid pinned dial reply = %q, err = %v", string(got), err)
+	}
+	dialMu.Lock()
+	if !slices.Equal(dialed, []string{fmt.Sprintf("198.51.100.22:%d", targetPort)}) {
+		t.Fatalf("dialed = %v, want [198.51.100.22:%d]", dialed, targetPort)
+	}
+	dialed = nil
+	dialMu.Unlock()
+
+	// 2. Spoofed X-Artex-Pinned-IP cases MUST ALL be refused with 403 and never dial.
+	for _, tc := range []struct {
+		name   string
+		target string
+		pinned string
+	}{
+		{"private IP on allowed domain", targetHostPort, "10.0.0.1"},
+		{"never CIDR on allowed domain", targetHostPort, "198.51.100.200"},
+		{"deny CIDR on allowed domain", targetHostPort, "198.51.100.99"},
+		{"unrelated public IP not in DNS", targetHostPort, "203.0.113.55"},
+		{"out-of-scope domain with allowed IP", fmt.Sprintf("evil.other.test:%d", targetPort), "198.51.100.22"},
+		{"ADB endpoint via pinned IP", "app.example.test:5037", "198.51.100.55"},
+		{"literal IP host mismatch", fmt.Sprintf("198.51.100.11:%d", targetPort), "198.51.100.22"},
+	} {
+		if _, err := DialPanelProxyPinned(context.Background(), proxyAddr, token, "rawhttp", tc.target, tc.pinned); !errors.Is(err, ErrEgressDenied) {
+			t.Errorf("%s: err = %v, want ErrEgressDenied", tc.name, err)
+		}
+	}
+
+	// 3. DNS drift: panel pinned 198.51.100.22, proxy now resolves only 198.51.100.77.
+	resolveMu.Lock()
+	resolvedAddrs = []netip.Addr{netip.MustParseAddr("198.51.100.77")}
+	resolveMu.Unlock()
+	if _, err := DialPanelProxyPinned(context.Background(), proxyAddr, token, "rawhttp", targetHostPort, "198.51.100.22"); !errors.Is(err, ErrEgressDenied) {
+		t.Fatalf("DNS drift err = %v, want ErrEgressDenied", err)
+	}
+
+	// 4. Malformed / duplicate X-Artex-Pinned-IP -> 400 Bad Request.
+	sendWithRawPinned := func(hdrLines string) int {
+		c, err := net.DialTimeout("tcp", proxyAddr, 5*time.Second)
+		if err != nil {
+			t.Fatalf("dial proxy: %v", err)
+		}
+		defer c.Close()
+		auth := base64.StdEncoding.EncodeToString([]byte(PanelDialUser + ":" + token))
+		raw := fmt.Sprintf("CONNECT %s HTTP/1.1\r\nHost: %s\r\nProxy-Authorization: Basic %s\r\n%s\r\n", targetHostPort, targetHostPort, auth, hdrLines)
+		_, _ = io.WriteString(c, raw)
+		resp, err := http.ReadResponse(bufio.NewReader(c), &http.Request{Method: http.MethodConnect})
+		if err != nil {
+			t.Fatalf("read response: %v", err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	for _, bad := range []string{
+		PanelDialPinnedIPHeader + ": not-an-ip\r\n",
+		PanelDialPinnedIPHeader + ": fe80::1%eth0\r\n",
+		PanelDialPinnedIPHeader + ": 198.51.100.77\r\n" + PanelDialPinnedIPHeader + ": 198.51.100.77\r\n",
+	} {
+		if code := sendWithRawPinned(bad); code != http.StatusBadRequest {
+			t.Errorf("bad header %q status = %d, want 400", bad, code)
+		}
+	}
+
+	dialMu.Lock()
+	if len(dialed) != 0 {
+		t.Fatalf("refused/drift/malformed pinned requests dialed target: %v", dialed)
+	}
+	dialMu.Unlock()
+
+	// 5. Proxy-only hostname (no X-Artex-Pinned-IP) still connects via proxy DNS.
+	conn2, err := DialPanelProxy(context.Background(), proxyAddr, token, "rawhttp", targetHostPort)
+	if err != nil {
+		t.Fatalf("unpinned proxy-DNS dial failed: %v", err)
+	}
+	got2, err := io.ReadAll(conn2)
+	_ = conn2.Close()
+	if err != nil || string(got2) != "PINNED-OK" {
+		t.Fatalf("unpinned dial reply = %q, err = %v", string(got2), err)
+	}
+	dialMu.Lock()
+	if !slices.Equal(dialed, []string{fmt.Sprintf("198.51.100.77:%d", targetPort)}) {
+		t.Fatalf("unpinned dialed = %v, want [198.51.100.77:%d]", dialed, targetPort)
+	}
+	dialMu.Unlock()
+
+	// 6. Upstream proxy honors matching pinned IP and refuses mismatched pinned IP.
+	var upMu sync.Mutex
+	var upTargets []string
+	upSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upMu.Lock()
+		upTargets = append(upTargets, r.Host)
+		upMu.Unlock()
+		hj, _ := w.(http.Hijacker)
+		c, _, err := hj.Hijack()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_, _ = io.WriteString(c, "HTTP/1.1 200 Connection Established\r\n\r\nUPSTREAM-PINNED")
+	}))
+	defer upSrv.Close()
+	upTCP := upSrv.Listener.Addr().(*net.TCPAddr)
+	pol.upstream = &upstreamProxy{
+		scheme:  "http",
+		addr:    netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), uint16(upTCP.Port)),
+		timeout: upstreamProxyTimeout,
+	}
+	if _, err := DialPanelProxyPinned(context.Background(), proxyAddr, token, "rawhttp", targetHostPort, "198.51.100.22"); !errors.Is(err, ErrEgressDenied) {
+		t.Fatalf("upstream mismatched pin err = %v, want ErrEgressDenied", err)
+	}
+	conn3, err := DialPanelProxyPinned(context.Background(), proxyAddr, token, "rawhttp", targetHostPort, "198.51.100.77")
+	if err != nil {
+		t.Fatalf("upstream matching pin failed: %v", err)
+	}
+	got3, err := io.ReadAll(conn3)
+	_ = conn3.Close()
+	if err != nil || string(got3) != "UPSTREAM-PINNED" {
+		t.Fatalf("upstream reply = %q, err = %v", string(got3), err)
+	}
+	upMu.Lock()
+	if !slices.Equal(upTargets, []string{fmt.Sprintf("198.51.100.77:%d", targetPort)}) {
+		t.Fatalf("upstream targets = %v, want [198.51.100.77:%d]", upTargets, targetPort)
+	}
+	upMu.Unlock()
+
+	// Verify deny_pinned_mismatch was audited.
+	deadline := time.Now().Add(3 * time.Second)
+	sawMismatch := false
+	for time.Now().Before(deadline) {
+		for _, e := range readAuditEntries(t, auditPath) {
+			if e.Decision == "deny_pinned_mismatch" {
+				sawMismatch = true
+				break
+			}
+		}
+		if sawMismatch {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !sawMismatch {
+		t.Errorf("egress.jsonl missing deny_pinned_mismatch entry")
+	}
+}
