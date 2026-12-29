@@ -377,11 +377,13 @@ else
   }
   # The result goes to REPLY: $(...) would drop trailing newlines.
   env_value() {
-    local key="$1" line v="" re quoted open="" q
+    local key="$1" line v="" re bare quoted open="" q
     REPLY=""
     if [[ -n "${!key+x}" ]]; then REPLY="${!key}"; return 0; fi
     [[ -f .env ]] || return 0
-    re="^[[:space:]]*(export[[:space:]]+)?${key}[[:space:]]*=[[:space:]]*(.*)$"
+    # As in scripts/backup.sh: KEY=value, or KEY: value with space after the colon.
+    re="^[[:space:]]*(export[[:space:]]+)?${key}[[:space:]]*(=|:([[:space:]]|$))[[:space:]]*(.*)$"
+    bare="^[[:space:]]*(export[[:space:]]+)?${key}[[:space:]]*:[^[:space:]]"
     quoted="^[[:space:]]*(export[[:space:]]+)?[^#=:[:space:]]+[[:space:]]*[=:][[:space:]]*([\"'])(.*)$"
     while IFS= read -r line || [[ -n "$line" ]]; do
       line="${line%$'\r'}"
@@ -390,7 +392,9 @@ else
         if closes_quote "$line" "$open"; then open=""; fi
         continue
       fi
-      if [[ "$line" =~ $re ]]; then v="${BASH_REMATCH[2]}"; fi
+      # KEY:value is refused, so that it never falls back to a default.
+      if [[ "$line" =~ $bare ]]; then return 1; fi
+      if [[ "$line" =~ $re ]]; then v="${BASH_REMATCH[4]}"; fi
       if [[ "$line" =~ $quoted ]]; then
         q="${BASH_REMATCH[2]}"
         if ! closes_quote "${BASH_REMATCH[3]}" "$q"; then open="$q"; fi
