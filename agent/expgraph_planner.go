@@ -708,6 +708,70 @@ func offeredChains(leads []UnlockedChain, facts, findings []*db.Node, history ch
 	return slices.Concat(leads, perceiveUnlockedChains(facts, findings, nil, nil, history))
 }
 
+// assignCarriedHosts binds powers yielded by a gap_needs intent to the host that
+// intent asked about, iterating a fixed snapshot of in.held and deduplicating
+// by (term, host) so one capability node yielded by many intents never multiplies.
+func (in *gapInput) assignCarriedHosts(carried map[string][]*db.Node, yieldsOf map[int64][]int64) {
+	type termHost struct{ term, host string }
+	base := in.held
+	best := make(map[termHost]int, len(base))
+	betterHeld := func(term string, cand, cur int64) bool {
+		if isGadget(term) {
+			return cand < cur
+		}
+		return cand > cur
+	}
+	for i, h := range base {
+		k := termHost{h.term, h.host}
+		if cur, ok := best[k]; !ok || betterHeld(h.term, h.id, base[cur].id) {
+			best[k] = i
+		}
+	}
+	added := map[termHost]heldTerm{}
+	for id, intents := range carried {
+		rest, ok := strings.CutPrefix(id, "gap_needs_")
+		if !ok {
+			continue
+		}
+		term, host, ok := strings.Cut(rest, "@")
+		if !ok || host == "" {
+			continue
+		}
+		for _, n := range intents {
+			yields := yieldsOf[n.ID]
+			if len(yields) == 0 || !intentCarriesChain(n, id) {
+				continue
+			}
+			for _, h := range base {
+				if h.term != term || !slices.Contains(yields, h.id) {
+					continue
+				}
+				k := termHost{term, host}
+				if idx, ok := best[k]; ok && !betterHeld(term, h.id, base[idx].id) {
+					continue
+				}
+				if prev, ok := added[k]; !ok || betterHeld(term, h.id, prev.id) {
+					added[k] = heldTerm{id: h.id, host: host, term: term}
+				}
+			}
+		}
+	}
+	if len(added) == 0 {
+		return
+	}
+	keys := slices.SortedFunc(maps.Keys(added), func(a, b termHost) int {
+		return cmp.Or(cmp.Compare(a.term, b.term), cmp.Compare(a.host, b.host))
+	})
+	for _, k := range keys {
+		h := added[k]
+		if idx, ok := best[k]; ok && !isGadget(k.term) {
+			in.held[idx] = h
+			continue
+		}
+		in.held = append(in.held, h)
+	}
+}
+
 // gapChains returns the entries to show, at most maxGapChains. A step that offered
 // (offeredChains) names is not repeated under another name, neither in this round nor while
 // an intent takes it.
@@ -720,16 +784,7 @@ func gapChains(facts, findings, active []*db.Node, offered []UnlockedChain, hist
 	}
 	// A power counts on the host it was looked for, also when its object names the place
 	// where it was found.
-	for id, intents := range carried {
-		term, host, _ := strings.Cut(strings.TrimPrefix(id, "gap_needs_"), "@")
-		for _, n := range intents {
-			for _, h := range in.held {
-				if h.term == term && slices.Contains(history.yieldsOf[n.ID], h.id) && intentCarriesChain(n, id) {
-					in.held = append(in.held, heldTerm{id: h.id, host: host, term: term})
-				}
-			}
-		}
-	}
+	in.assignCarriedHosts(carried, history.yieldsOf)
 	goals, hosts := in.goals(), in.hosts()
 	// tried says that a hop on host ended negative toward a requirement there.
 	tried := func(host string, from heldTerm, hop capabilityHop) bool {

@@ -1576,3 +1576,74 @@ func TestGadgetOutlivesTheFactWindow(t *testing.T) {
 		t.Errorf("gaps = %+v, want one from fact %d", gaps, gadget)
 	}
 }
+
+// Regression test: one capability node yielded by many gap_needs intents across
+// different hosts must grow held entries linearly (<= distinct (term, host) pairs)
+// rather than multiplying exponentially.
+func TestGapChainManyIntentsYieldingSameCapability(t *testing.T) {
+	const numHosts = 20
+	capNode := bridgeCapability(t, 21, "held", "attacker", "know_signing_key", "the shared key stored in https://git.example.test/shop/config.yml")
+	facts := []*db.Node{capNode}
+	intents := make([]*db.Node, 0, numHosts)
+	yieldsOf := make(map[int64][]int64, numHosts)
+	for i := range numHosts {
+		host := fmt.Sprintf("h%02d.example.test", i)
+		facts = append(facts, gadgetFact(t, int64(100+i), "sso_callback", host, nil))
+		intentID := int64(200 + i)
+		intents = append(intents, historyIntent(t, intentID, "done", fmt.Sprintf("find key [gap_needs_know_signing_key@%s]", host)))
+		yieldsOf[intentID] = []int64{capNode.ID}
+	}
+
+	in := readGapInput(facts, nil)
+	carried := namedChains(intents)
+	start := time.Now()
+	in.assignCarriedHosts(carried, yieldsOf)
+	if took := time.Since(start); took > time.Second {
+		t.Fatalf("assignCarriedHosts took %v (expected linear time)", took)
+	}
+
+	type termHost struct{ term, host string }
+	distinct := map[termHost]int{}
+	for _, h := range in.held {
+		distinct[termHost{h.term, h.host}]++
+	}
+	// Expected distinct (term, host) pairs: 20 sso_callback gadgets + 1 git.example.test + 20 assigned know_signing_key hosts = 41.
+	if len(in.held) > len(distinct) || len(in.held) != 2*numHosts+1 {
+		t.Fatalf("in.held has %d entries across %d distinct (term, host) pairs, want %d", len(in.held), len(distinct), 2*numHosts+1)
+	}
+
+	// End-to-end gapChains must complete quickly and unlock complete chains on the hosts.
+	start = time.Now()
+	gaps := gapChains(facts, nil, nil, nil, chainHistory{intents: intents, yieldsOf: yieldsOf})
+	if took := time.Since(start); took > time.Second {
+		t.Fatalf("gapChains took %v (expected linear time)", took)
+	}
+	if len(gaps) != maxGapChains {
+		t.Fatalf("got %d gap chains, want %d: %v", len(gaps), maxGapChains, gapIDs(gaps))
+	}
+	for _, g := range gaps {
+		if !strings.HasPrefix(g.ID, "gap_try_sso_callback_with_know_signing_key@h") {
+			t.Errorf("unexpected gap chain %s (want complete sso_callback+know_signing_key chain)", g.ID)
+		}
+	}
+
+	// Duplicate intents for the same (term, host) deduplicate and keep the newest capability evidence.
+	newerCap := bridgeCapability(t, 25, "held", "attacker", "know_signing_key", "rotated key in https://git2.example.test/config.yml")
+	dupFacts := []*db.Node{capNode, newerCap}
+	dupIntents := []*db.Node{
+		historyIntent(t, 300, "done", "first lookup [gap_needs_know_signing_key@"+gapHost+"]"),
+		historyIntent(t, 301, "done", "second lookup [gap_needs_know_signing_key@"+gapHost+"]"),
+	}
+	dupYields := map[int64][]int64{300: {capNode.ID}, 301: {newerCap.ID}}
+	dupIn := readGapInput(dupFacts, nil)
+	dupIn.assignCarriedHosts(namedChains(dupIntents), dupYields)
+	var matched []heldTerm
+	for _, h := range dupIn.held {
+		if h.term == "know_signing_key" && h.host == gapHost {
+			matched = append(matched, h)
+		}
+	}
+	if len(matched) != 1 || matched[0].id != newerCap.ID {
+		t.Fatalf("deduplicated (know_signing_key, %s) = %+v, want single entry with newest id %d", gapHost, matched, newerCap.ID)
+	}
+}

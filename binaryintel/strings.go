@@ -125,6 +125,20 @@ type mark struct {
 	off        int64
 }
 
+type byteSpan struct{ start, end int64 }
+
+type textSpan struct{ start, end int }
+
+type spannedEndpoint struct {
+	endpoint Endpoint
+	span     byteSpan
+}
+
+type spannedNote struct {
+	note Note
+	span byteSpan
+}
+
 // scanner reads the strings of the whole file in one pass, with its hash.
 type scanner struct {
 	a        *analysis
@@ -133,10 +147,11 @@ type scanner struct {
 
 	marks     []mark
 	seen      map[string]bool // what is listed already, by kind and value
-	endpoints []Endpoint
+	endpoints []spannedEndpoint
 	secrets   []Secret
-	keyBlocks []run // where a private key seems to start
-	notes     []Note
+	keyBlocks []run      // where a private key seems to start
+	keySpans  []byteSpan // byte ranges of confirmed private key blocks
+	notes     []spannedNote
 	perNote   map[string]int
 	full      map[string]bool // categories and lists that take nothing more
 	runs      map[string]bool // short strings that were read for notes
@@ -157,12 +172,35 @@ type run struct {
 	more bool // the text goes on after this piece
 }
 
+type redactKind uint8
+
+const (
+	redactNone redactKind = iota
+	redactQuoted
+	redactUnquoted
+	redactAuthToken
+	redactQuerySig
+	redactAmzSig
+	redactRestOfRun
+)
+
+// redactState carries an open credential-assignment or header context across
+// split pieces of a single long run.
+type redactState struct {
+	kind         redactKind
+	quote        byte // for redactQuoted: '"', '\'', or '`'
+	escaped      bool // for redactQuoted: byte before piece boundary was unescaped '\'
+	commaInValue bool // for redactUnquoted
+	start        int  // index in the next piece where the credential value begins
+}
+
 // lane follows the strings of one encoding and alignment through the windows.
 type lane struct {
-	step  int64
-	pos   int64 // the next byte to look at
-	start int64 // of the open string, -1 when there is none
-	cont  bool
+	step   int64
+	pos    int64 // the next byte to look at
+	start  int64 // of the open string, -1 when there is none
+	cont   bool
+	redact redactState
 }
 
 func (s *scanner) run(r io.ReaderAt, size int64, sum hash.Hash) error {
@@ -247,7 +285,7 @@ func (s *scanner) emit(l *lane, raw []byte, ends bool) {
 	}
 	if ends {
 		s.text(l, raw, false)
-		l.start, l.cont = -1, false
+		l.start, l.cont, l.redact = -1, false, redactState{}
 	}
 }
 
@@ -262,6 +300,23 @@ func (s *scanner) text(l *lane, raw []byte, more bool) {
 			t.text[i] = raw[2*i]
 		}
 	}
+	const pieceStep = maxRun - runOverlap
+	incoming := l.redact
+	var openSpan textSpan
+	if more {
+		l.redact, openSpan = nextRedactState(t.text, incoming, pieceStep)
+	}
+	maskedStart, maskedEnd := applyCarry(t.text, incoming)
+	hasCarry := incoming.kind != redactNone
+	skipNotes := hasCarry && (maskedEnd >= len(t.text) || more && maskedEnd >= pieceStep+runContext)
+	noteStart := 0
+	if hasCarry && !skipNotes {
+		noteStart = maskedEnd
+	}
+	inRedacted := func(at int) bool {
+		return hasCarry && at >= maskedStart && at < maskedEnd ||
+			openSpan.start < openSpan.end && at >= openSpan.start && at < openSpan.end
+	}
 	notes := false
 	t.each(t.text, func(at int, lit literal) {
 		switch kind, isMark := strings.CutPrefix(lit.category, litMark); {
@@ -270,15 +325,38 @@ func (s *scanner) text(l *lane, raw []byte, more bool) {
 			s.addMark(kind, t, at, len(lit.text))
 		case s.full["endpoints"] && lit.category == litURL, s.full["secrets"] && lit.category == litSecret:
 		case lit.category == litURL:
-			s.addURL(t, at)
+			if !inRedacted(at) {
+				s.addURL(t, at)
+			}
 		case lit.category == litSecret:
 			s.addSecret(t, at)
-		case !s.full["strings"]:
-			notes = true
+		case !s.full["strings"] && !skipNotes:
+			if !hasCarry || at >= noteStart {
+				notes = true
+			}
 		}
 	})
+	// When a carried credential closes before runContext, also inspect the
+	// suffix up to runContext so a benign note immediately after the closing
+	// quote/delimiter is never missed.
+	if !notes && !skipNotes && hasCarry && noteStart < runContext && !s.full["strings"] {
+		limit := min(runContext, len(t.text)-1)
+		for i := noteStart; i < limit && !notes; i++ {
+			set := literalAt[int(lower[t.text[i]])<<8|int(lower[t.text[i+1]])]
+			if set == 0 {
+				continue
+			}
+			for _, lit := range literalSet[set] {
+				if lit.category != litURL && lit.category != litSecret && !strings.HasPrefix(lit.category, litMark) &&
+					!s.full[lit.category] && hasFold(t.text[i:], lit.text) {
+					notes = true
+					break
+				}
+			}
+		}
+	}
 	if notes {
-		s.addNotes(t)
+		s.addNotes(t, hasCarry, noteStart, openSpan)
 	}
 	if !t.cont && !more && len(t.text) <= 260 && !s.full["endpoints"] {
 		s.addAddress(t)
@@ -450,17 +528,28 @@ func (s *scanner) addURL(t run, at int) {
 		return
 	}
 	_, password := u.User.Password()
-	clear := url.URL{Scheme: u.Scheme, Host: strings.ToLower(u.Host), Path: u.Path, RawPath: u.RawPath}
+	redactedHost := lowerRedactedHost(u.Host)
+	var val string
+	if redactedHost == strings.ToLower(u.Host) {
+		clear := url.URL{Scheme: u.Scheme, Host: redactedHost, Path: u.Path, RawPath: u.RawPath}
+		val = clear.String()
+	} else {
+		clear := url.URL{Path: u.Path, RawPath: u.RawPath}
+		val = u.Scheme + "://" + redactedHost + clear.EscapedPath()
+		host = lowerRedactedHost(u.Hostname())
+	}
 	s.seen["url "+scheme+string(rest)] = true // costs a unit of the budget each
-	s.addEndpoint(Endpoint{Kind: "url", Value: clean(clear.String()), Host: host, Credentials: password,
-		Offset: t.off + int64(at-len(scheme))*t.step})
+	start := t.off + int64(at-len(scheme))*t.step
+	end := t.off + int64(at+3+len(rest))*t.step
+	s.addEndpoint(Endpoint{Kind: "url", Value: clean(val), Host: host, Credentials: password,
+		Offset: start}, byteSpan{start, end})
 }
 
-func (s *scanner) addEndpoint(e Endpoint) {
+func (s *scanner) addEndpoint(e Endpoint, sp byteSpan) {
 	if s.first("endpoints", len(s.endpoints), maxEndpoints, e.Value) {
 		e.Host = clean(e.Host)
 		e.ThirdParty = android.IsThirdPartySDKHost(e.Host)
-		s.endpoints = append(s.endpoints, e)
+		s.endpoints = append(s.endpoints, spannedEndpoint{endpoint: e, span: sp})
 	}
 }
 
@@ -481,10 +570,12 @@ func (s *scanner) addAddress(t run) {
 	if len(text) == 0 || text[len(text)-1] < '0' || text[len(text)-1] > '9' || !bytes.ContainsAny(text, ".:") || !s.spend("endpoints", len(text)) {
 		return
 	}
-	value := strings.ToLower(string(text))
+	sp := byteSpan{t.off, t.off + int64(len(t.text))*t.step}
+	raw := string(text)
+	value := strings.ToLower(raw)
 	if ip, err := netip.ParseAddr(value); err == nil {
 		if ip.Is4() && looksUsed(ip.As4()) || ip.Is6() && !ip.IsUnspecified() && strings.Count(value, ":") > 2 {
-			s.addEndpoint(Endpoint{Kind: "ip", Value: value, Host: value, Offset: t.off})
+			s.addEndpoint(Endpoint{Kind: "ip", Value: value, Host: value, Offset: t.off}, sp)
 		}
 		return
 	}
@@ -502,7 +593,12 @@ func (s *scanner) addAddress(t run) {
 	if dot := strings.LastIndexByte(host, '.'); notIP != nil && host != "localhost" && (dot < 0 || !topLevel(host[dot+1:])) {
 		return
 	}
-	s.addEndpoint(Endpoint{Kind: "host_port", Value: value, Host: host, Offset: t.off})
+	if redacted := lowerRedactedHost(raw); redacted != value {
+		value = redacted
+		rawHost := strings.TrimSuffix(strings.TrimPrefix(raw[:i], "["), "]")
+		host = lowerRedactedHost(rawHost)
+	}
+	s.addEndpoint(Endpoint{Kind: "host_port", Value: value, Host: host, Offset: t.off}, sp)
 }
 
 func looksUsed(b [4]byte) bool {
@@ -532,16 +628,17 @@ func topLevel(label string) bool {
 var secretRes = []struct {
 	kind, prefix string
 	re           *regexp.Regexp
+	webhook      bool
 }{
-	{"google_api_key", "AIza", regexp.MustCompile(`^AIza[0-9A-Za-z_\-]{35}`)},
-	{"aws_access_key_id", "AKIA", regexp.MustCompile(`^AKIA[0-9A-Z]{16}`)},
-	{"jwt", "eyJ", regexp.MustCompile(`^eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`)},
-	{"slack_token", "xox", regexp.MustCompile(`^xox[baprs]-[0-9A-Za-z-]{10,}`)},
-	{"github_token", "gh", regexp.MustCompile(`^gh[pousr]_[A-Za-z0-9]{36}`)},
-	{"stripe_live_key", "sk_live_", regexp.MustCompile(`^sk_live_[0-9A-Za-z]{24,}`)},
-	{"slack_webhook", "hooks.slack", regexp.MustCompile(`^hooks\.slack(?:-gov)?\.com/\w+/T\w+/\w+/(?:\w+/)?\w{16,}`)},
-	{"discord_webhook", "discord", regexp.MustCompile(`^discord(?:app)?\.com/api/(?:v\d+/)?webhooks/\d+/[\w-]{16,}`)},
-	{"telegram_bot_token", "api.telegram", regexp.MustCompile(`^api\.telegram\.org/(?:file/)?bot\d+:[\w-]{16,}`)},
+	{"google_api_key", "AIza", regexp.MustCompile(`^AIza[0-9A-Za-z_\-]{35}`), false},
+	{"aws_access_key_id", "AKIA", regexp.MustCompile(`^AKIA[0-9A-Z]{16}`), false},
+	{"jwt", "eyJ", regexp.MustCompile(`^eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`), false},
+	{"slack_token", "xox", regexp.MustCompile(`^xox[baprs]-[0-9A-Za-z-]{10,}`), false},
+	{"github_token", "gh", regexp.MustCompile(`^gh[pousr]_[A-Za-z0-9]{36}`), false},
+	{"stripe_live_key", "sk_live_", regexp.MustCompile(`^sk_live_[0-9A-Za-z]{24,}`), false},
+	{"slack_webhook", "hooks.slack", regexp.MustCompile(`^hooks\.slack(?:-gov)?\.com/\w+/T\w+/\w+/(?:\w+/)?\w{16,}`), true},
+	{"discord_webhook", "discord", regexp.MustCompile(`^discord(?:app)?\.com/api/(?:v\d+/)?webhooks/\d+/[\w-]{16,}`), true},
+	{"telegram_bot_token", "api.telegram", regexp.MustCompile(`^api\.telegram\.org/(?:file/)?bot\d+:[\w-]{16,}`), true},
 }
 
 var webhookRe = regexp.MustCompile(`(hooks\.slack(?:-gov)?\.com/\w+/|discord(?:app)?\.com/api/(?:v\d+/)?webhooks/\d+/|` +
@@ -549,6 +646,450 @@ var webhookRe = regexp.MustCompile(`(hooks\.slack(?:-gov)?\.com/\w+/|discord(?:a
 
 // hideWebhooks leaves of such an address what is no secret.
 func hideWebhooks(s string) string { return webhookRe.ReplaceAllString(s, "${1}[REDACTED]") }
+
+func isJWTChar(c byte) bool {
+	return c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '-'
+}
+
+// hideSecretTokens masks every webhook token and every non-webhook token span
+// recognized by addSecret, without requiring word boundaries.
+func hideSecretTokens(s string) string {
+	s = hideWebhooks(s)
+	var spans []textSpan
+	for _, p := range secretRes {
+		if p.webhook {
+			continue
+		}
+		jwtRunEnd, jwtLast2Dot := -1, -1
+		for pos := 0; pos < len(s); {
+			i := strings.Index(s[pos:], p.prefix)
+			if i < 0 {
+				break
+			}
+			at := pos + i
+			if p.kind == "jwt" {
+				if at >= jwtRunEnd {
+					runEnd, lastDot, prevDot := at, -1, -1
+					for runEnd < len(s) && (isJWTChar(s[runEnd]) || s[runEnd] == '.') {
+						if s[runEnd] == '.' {
+							prevDot, lastDot = lastDot, runEnd
+						}
+						runEnd++
+					}
+					jwtRunEnd, jwtLast2Dot = runEnd, prevDot
+				}
+				if jwtLast2Dot < 0 || at > jwtLast2Dot {
+					pos = jwtRunEnd
+					continue
+				}
+				if loc := p.re.FindStringIndex(s[at:jwtRunEnd]); loc != nil {
+					end := at + loc[1]
+					spans = append(spans, textSpan{at, end})
+					if end < jwtRunEnd && s[end] == '.' {
+						if dot := strings.IndexByte(s[at:end], '.'); dot >= 0 {
+							pos = at + dot + 1
+							continue
+						}
+					}
+					pos = end
+					continue
+				}
+				if dot := strings.IndexByte(s[at:jwtRunEnd], '.'); dot >= 0 {
+					pos = at + dot + 1
+				} else {
+					pos = jwtRunEnd
+				}
+				continue
+			}
+			if loc := p.re.FindStringIndex(s[at:]); loc != nil {
+				end := at + loc[1]
+				spans = append(spans, textSpan{at, end})
+				switch p.kind {
+				case "slack_token", "stripe_live_key":
+					pos = end
+				default:
+					pos = at + 1
+				}
+				continue
+			}
+			pos = at + 1
+		}
+	}
+	if len(spans) == 0 {
+		return s
+	}
+	slices.SortFunc(spans, func(a, b textSpan) int {
+		return cmp.Or(cmp.Compare(a.start, b.start), cmp.Compare(a.end, b.end))
+	})
+	var b strings.Builder
+	b.Grow(len(s))
+	cur := 0
+	for _, sp := range spans {
+		if sp.start < cur {
+			if sp.end > cur {
+				cur = sp.end
+			}
+			continue
+		}
+		b.WriteString(s[cur:sp.start])
+		b.WriteString("[REDACTED]")
+		cur = sp.end
+	}
+	b.WriteString(s[cur:])
+	return b.String()
+}
+
+// redactSecrets applies sourceintel redaction and then masks any remaining token
+// spans recognized by addSecret (including tokens without word boundaries).
+func redactSecrets(s string) string {
+	return hideSecretTokens(sourceintel.RedactSecrets(s))
+}
+
+// lowerRedactedHost redacts secret tokens in a raw host (before lowercasing
+// could alter case-sensitive token prefixes) and lowercases only the non-redacted parts.
+func lowerRedactedHost(raw string) string {
+	redacted := hideSecretTokens(raw)
+	if redacted == raw {
+		return strings.ToLower(raw)
+	}
+	parts := strings.Split(redacted, "[REDACTED]")
+	for i, part := range parts {
+		parts[i] = strings.ToLower(part)
+	}
+	return strings.Join(parts, "[REDACTED]")
+}
+
+var (
+	assignPrefixRe    = regexp.MustCompile(`(?i)\b([a-z0-9_.-]*(?:secret|password|passwd|pwd|api[_-]?key|apikey|access[_-]?token|auth[_-]?token|private[_-]?key|client[_-]?secret|signing[_-]?key|jwt[_-]?secret|db[_-]?pass(?:word)?|token)[a-z0-9_.-]*)\b["']?\s*(?::=|=|:)\s*`)
+	authStructuredRe  = regexp.MustCompile(`(?i)\b(?:proxy-)?authorization\s*:\s*(?:Digest|Negotiate|AWS4-HMAC-SHA256|ApiKey|Mutual|Token)\s+`)
+	sensitiveHeaderRe = regexp.MustCompile(`(?i)\b(?:(?:set-)?cookie|x-api-key|api-key|x-auth-token|x-amz-security-token|proxy-authorization)\s*:\s*`)
+	authHeaderValRe   = regexp.MustCompile(`(?i)\b(?:Bearer|Basic)\s+([A-Za-z0-9._~+/=:,\-]{8,})`)
+	amzSignatureRe    = regexp.MustCompile(`(?i)\bx-amz-signature["']?\s*[:=]\s*("?)([A-Za-z0-9%._~+/=-]{8,})`)
+	querySignatureRe  = regexp.MustCompile(`(?i)[?&;](?:sig|signature|x-goog-signature|x-amz-signature)=([^&\s"'<>]{6,})`)
+)
+
+func isOrdinaryAssignKey(key []byte) bool {
+	switch strings.ToLower(string(key)) {
+	case "tokenizer", "tokenizers", "tokenize", "tokenizing":
+		return true
+	}
+	return false
+}
+
+func isAssignStop(c byte, commaInValue bool) bool {
+	switch c {
+	case ' ', '\t', '\r', '\n', '&', ';', '"', '\'', '<', '>', ')', ']', '}', '[', '`':
+		return true
+	case ',':
+		return !commaInValue
+	}
+	return false
+}
+
+func isAuthTokenByte(c byte) bool {
+	return c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' ||
+		strings.IndexByte("._~+/=:,-", c) >= 0
+}
+
+func isQuerySigStop(c byte) bool {
+	switch c {
+	case '&', ' ', '\t', '\r', '\n', '"', '\'', '<', '>':
+		return true
+	}
+	return false
+}
+
+func isAmzSigByte(c byte) bool {
+	return c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' ||
+		strings.IndexByte("%._~+/=-", c) >= 0
+}
+
+func isCredentialShaped(val []byte) bool {
+	if len(val) < 6 {
+		return false
+	}
+	if len(val) >= 12 {
+		return true
+	}
+	for _, c := range val {
+		if c >= '0' && c <= '9' || strings.IndexByte("-_.+/=:!@$~^*?#%", c) >= 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func scanQuoted(text []byte, start, limit int, quote byte, escaped bool) (int, bool, bool) {
+	esc := escaped
+	for i := start; i < limit; i++ {
+		c := text[i]
+		if esc {
+			esc = false
+			continue
+		}
+		if c == '\\' {
+			esc = true
+			continue
+		}
+		if c == quote {
+			return i, false, true
+		}
+	}
+	return limit, esc, false
+}
+
+// applyCarry returns the span [start, end) in text that belongs to a credential
+// carried over from the preceding piece of the same run.
+func applyCarry(text []byte, st redactState) (int, int) {
+	if st.kind == redactNone {
+		return 0, 0
+	}
+	if st.start >= len(text) {
+		return len(text), len(text)
+	}
+	switch st.kind {
+	case redactRestOfRun:
+		return st.start, len(text)
+	case redactQuoted:
+		closeIdx, _, _ := scanQuoted(text, st.start, len(text), st.quote, st.escaped)
+		return st.start, closeIdx
+	case redactUnquoted:
+		i := st.start
+		for i < len(text) && !isAssignStop(text[i], st.commaInValue) {
+			i++
+		}
+		return st.start, i
+	case redactAuthToken:
+		i := st.start
+		for i < len(text) && isAuthTokenByte(text[i]) {
+			i++
+		}
+		return st.start, i
+	case redactQuerySig:
+		i := st.start
+		for i < len(text) && !isQuerySigStop(text[i]) {
+			i++
+		}
+		return st.start, i
+	case redactAmzSig:
+		i := st.start
+		for i < len(text) && isAmzSigByte(text[i]) {
+			i++
+		}
+		return st.start, i
+	}
+	return 0, 0
+}
+
+func scanGapState(text []byte, gapStart, gapEnd, cut int) (redactState, textSpan) {
+	if gapStart >= gapEnd || gapStart >= cut {
+		return redactState{}, textSpan{}
+	}
+	gap := text[gapStart:gapEnd]
+	if loc := sensitiveHeaderRe.FindIndex(gap); loc != nil && gapStart+loc[0] < cut {
+		valStart := gapStart + loc[1]
+		return redactState{kind: redactRestOfRun, start: max(0, valStart-cut)}, textSpan{valStart, len(text)}
+	}
+	if loc := authStructuredRe.FindIndex(gap); loc != nil && gapStart+loc[0] < cut {
+		valStart := gapStart + loc[1]
+		return redactState{kind: redactRestOfRun, start: max(0, valStart-cut)}, textSpan{valStart, len(text)}
+	}
+	if gapEnd < cut {
+		return redactState{}, textSpan{}
+	}
+	for p := gapStart; p < cut; {
+		loc := authHeaderValRe.FindSubmatchIndex(text[p:gapEnd])
+		if loc == nil || p+loc[0] >= cut {
+			break
+		}
+		valStart, valEnd := p+loc[2], p+loc[3]
+		if valEnd >= cut {
+			return redactState{kind: redactAuthToken, start: max(0, valStart-cut)}, textSpan{valStart, valEnd}
+		}
+		p = valEnd
+	}
+	for p := gapStart; p < cut; {
+		loc := querySignatureRe.FindSubmatchIndex(text[p:gapEnd])
+		if loc == nil || p+loc[0] >= cut {
+			break
+		}
+		valStart, valEnd := p+loc[2], p+loc[3]
+		if valEnd >= cut {
+			return redactState{kind: redactQuerySig, start: max(0, valStart-cut)}, textSpan{valStart, valEnd}
+		}
+		p = valEnd
+	}
+	for p := gapStart; p < cut; {
+		loc := amzSignatureRe.FindSubmatchIndex(text[p:gapEnd])
+		if loc == nil || p+loc[0] >= cut {
+			break
+		}
+		quoted := loc[3] > loc[2]
+		valStart, valEnd := p+loc[4], p+loc[5]
+		if quoted {
+			closeIdx, esc, closed := scanQuoted(text, valStart, cut, '"', false)
+			if !closed {
+				end := len(text)
+				if c2, _, ok := scanQuoted(text, max(cut, valStart), len(text), '"', esc); ok {
+					end = c2
+				}
+				return redactState{kind: redactQuoted, quote: '"', escaped: esc, start: max(0, valStart-cut)}, textSpan{valStart, end}
+			}
+			p = closeIdx + 1
+			continue
+		}
+		if valEnd >= cut {
+			return redactState{kind: redactAmzSig, start: max(0, valStart-cut)}, textSpan{valStart, valEnd}
+		}
+		p = valEnd
+	}
+	return redactState{}, textSpan{}
+}
+
+// nextRedactState computes the credential-assignment state entering the next
+// piece (which starts at offset cut in text), along with the span in text of
+// any credential that remains open across cut.
+func nextRedactState(text []byte, incoming redactState, cut int) (redactState, textSpan) {
+	pos := 0
+	if incoming.kind != redactNone {
+		if incoming.kind == redactRestOfRun {
+			return redactState{kind: redactRestOfRun}, textSpan{incoming.start, len(text)}
+		}
+		if incoming.start >= cut {
+			st := incoming
+			st.start -= cut
+			return st, textSpan{incoming.start, len(text)}
+		}
+		switch incoming.kind {
+		case redactQuoted:
+			closeIdx, esc, closed := scanQuoted(text, incoming.start, cut, incoming.quote, incoming.escaped)
+			if !closed {
+				end := len(text)
+				if c2, _, ok := scanQuoted(text, cut, len(text), incoming.quote, esc); ok {
+					end = c2
+				}
+				return redactState{kind: redactQuoted, quote: incoming.quote, escaped: esc}, textSpan{incoming.start, end}
+			}
+			pos = closeIdx + 1
+		case redactUnquoted:
+			i := incoming.start
+			for i < cut && !isAssignStop(text[i], incoming.commaInValue) {
+				i++
+			}
+			if i == cut {
+				end := cut
+				for end < len(text) && !isAssignStop(text[end], incoming.commaInValue) {
+					end++
+				}
+				return redactState{kind: redactUnquoted, commaInValue: incoming.commaInValue}, textSpan{incoming.start, end}
+			}
+			pos = i
+		case redactAuthToken:
+			i := incoming.start
+			for i < cut && isAuthTokenByte(text[i]) {
+				i++
+			}
+			if i == cut {
+				end := cut
+				for end < len(text) && isAuthTokenByte(text[end]) {
+					end++
+				}
+				return redactState{kind: redactAuthToken}, textSpan{incoming.start, end}
+			}
+			pos = i
+		case redactQuerySig:
+			i := incoming.start
+			for i < cut && !isQuerySigStop(text[i]) {
+				i++
+			}
+			if i == cut {
+				end := cut
+				for end < len(text) && !isQuerySigStop(text[end]) {
+					end++
+				}
+				return redactState{kind: redactQuerySig}, textSpan{incoming.start, end}
+			}
+			pos = i
+		case redactAmzSig:
+			i := incoming.start
+			for i < cut && isAmzSigByte(text[i]) {
+				i++
+			}
+			if i == cut {
+				end := cut
+				for end < len(text) && isAmzSigByte(text[end]) {
+					end++
+				}
+				return redactState{kind: redactAmzSig}, textSpan{incoming.start, end}
+			}
+			pos = i
+		}
+	}
+	if bytes.IndexByte(text[pos:], '=') < 0 && bytes.IndexByte(text[pos:], ':') < 0 &&
+		bytes.IndexByte(text[pos:], 'b') < 0 && bytes.IndexByte(text[pos:], 'B') < 0 {
+		return redactState{}, textSpan{}
+	}
+	for pos < cut {
+		loc := assignPrefixRe.FindSubmatchIndex(text[pos:])
+		matchStart := len(text)
+		if loc != nil && pos+loc[0] < cut {
+			matchStart = pos + loc[0]
+		}
+		if st, sp := scanGapState(text, pos, matchStart, cut); st.kind != redactNone {
+			return st, sp
+		}
+		if matchStart >= cut {
+			break
+		}
+		key := text[pos+loc[2] : pos+loc[3]]
+		valStart := pos + loc[1]
+		if valStart >= len(text) {
+			break
+		}
+		switch q := text[valStart]; q {
+		case '"', '\'', '`':
+			v := valStart + 1
+			if v >= cut {
+				closeIdx, _, closed := scanQuoted(text, v, len(text), q, false)
+				if closed && closeIdx-v < 4 {
+					return redactState{}, textSpan{}
+				}
+				end := len(text)
+				if closed {
+					end = closeIdx
+				}
+				return redactState{kind: redactQuoted, quote: q, start: v - cut}, textSpan{v, end}
+			}
+			closeIdx, esc, closed := scanQuoted(text, v, cut, q, false)
+			if !closed {
+				end := len(text)
+				if c2, _, ok := scanQuoted(text, cut, len(text), q, esc); ok {
+					end = c2
+				}
+				return redactState{kind: redactQuoted, quote: q, escaped: esc}, textSpan{v, end}
+			}
+			pos = closeIdx + 1
+		default:
+			if isOrdinaryAssignKey(key) {
+				pos = valStart
+				continue
+			}
+			end := valStart
+			for end < len(text) && !isAssignStop(text[end], true) {
+				end++
+			}
+			if end < cut {
+				pos = end
+				continue
+			}
+			if end == len(text) || isCredentialShaped(text[valStart:end]) {
+				return redactState{kind: redactUnquoted, commaInValue: true, start: max(0, valStart-cut)}, textSpan{valStart, end}
+			}
+			return redactState{}, textSpan{}
+		}
+	}
+	return redactState{}, textSpan{}
+}
 
 var keyBeginRe = regexp.MustCompile(`^-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----`)
 
@@ -592,7 +1133,11 @@ func (s *scanner) readKey(r io.ReaderAt, size int64, at run) {
 	}
 	if at.step == 2 {
 		for i := range len(b) / 2 {
-			b[i] = b[2*i]
+			if b[2*i+1] != 0 {
+				b[i] = 0
+			} else {
+				b[i] = b[2*i]
+			}
 		}
 		b = b[:len(b)/2]
 	}
@@ -618,6 +1163,7 @@ func (s *scanner) readKey(r io.ReaderAt, size int64, at run) {
 		}
 	}
 	if chars >= 64 {
+		s.keySpans = append(s.keySpans, byteSpan{at.off, at.off + int64(begin+len(body))*at.step})
 		s.keepSecret("private_key", string(b[:begin+len(body)]), string(b[:begin]), at.off)
 	}
 }
@@ -628,48 +1174,85 @@ var noise = strings.Fields(`/usr/include /usr/lib/gcc /rustc/ cargo/registry car
 
 // addNotes lists the strings of a run that belong to a category. The text is
 // redacted first, so a cut cannot leave a part of a secret behind.
-func (s *scanner) addNotes(t run) {
-	if short := len(t.text) <= maxText; short && s.runs[string(t.text)] {
+func (s *scanner) addNotes(t run, hasCarry bool, noteStart int, openSpan textSpan) {
+	work := t
+	if hasCarry {
+		work = run{
+			text: t.text[noteStart:],
+			off:  t.off + int64(noteStart)*t.step,
+			step: t.step,
+			cont: false,
+			more: t.more,
+		}
+	}
+	trimmedOpen := false
+	if work.more && openSpan.end > 0 && openSpan.start >= noteStart {
+		// An open credential in this piece already crosses pieceStep; everything
+		// from openSpan.end onward belongs to the next piece, so trimming here
+		// prevents redactions in the overlap tail from shrinking `to` too far.
+		work.text = t.text[noteStart:openSpan.end]
+		trimmedOpen = true
+	}
+	if len(work.text) < 2 {
+		return
+	}
+	if short := len(work.text) <= maxText && !t.cont && !t.more; short && s.runs[string(work.text)] {
 		return
 	} else if short && len(s.runs) < maxRunsKept {
-		s.runs[string(t.text)] = true
+		s.runs[string(work.text)] = true
 	}
-	if !s.spend("strings", redactCost+16*len(t.text)) {
+	if !s.spend("strings", redactCost+16*len(work.text)) {
 		return
 	}
-	text := []byte(sourceintel.RedactSecrets(string(t.text)))
-	same := len(text) == len(t.text)
+	text := []byte(redactSecrets(string(work.text)))
+	same := len(text) == len(work.text)
+	longRun := len(text) > maxText || t.cont || t.more
+	from, to := 0, len(text)-1
+	if work.cont {
+		from = runContext
+	}
+	if work.more && !trimmedOpen {
+		to = min(to, len(text)-runOverlap+runContext)
+	}
 	shown := map[string]int{} // where the last value of a category ends
-	t.each(text, func(at int, lit literal) {
-		if lit.category == litURL || lit.category == litSecret || strings.HasPrefix(lit.category, litMark) ||
-			at < shown[lit.category] || !s.wanted(lit, text, at) {
-			return
+	for at := from; at < to; at++ {
+		set := literalAt[int(lower[text[at]])<<8|int(lower[text[at+1]])]
+		if set == 0 {
+			continue
 		}
-		value, off := text, t.off
-		if len(text) > maxText || t.cont || t.more {
-			value = text[at:min(at+maxPiece, len(text))]
-			if lit.category != "sql" && lit.category != "command_line" {
-				if end := bytes.IndexAny(value, " \t\"'<>,;()"); end >= len(lit.text) {
-					value = value[:end]
+		for _, lit := range literalSet[set] {
+			if lit.category == litURL || lit.category == litSecret || strings.HasPrefix(lit.category, litMark) ||
+				!hasFold(text[at:], lit.text) || at < shown[lit.category] || !s.wanted(lit, text, at) {
+				continue
+			}
+			value, off := text, work.off
+			sp := byteSpan{work.off, work.off + int64(len(work.text))*work.step}
+			if longRun {
+				value = text[at:min(at+maxPiece, len(text))]
+				if lit.category != "sql" && lit.category != "command_line" {
+					if end := bytes.IndexAny(value, " \t\"'<>,;()"); end >= len(lit.text) {
+						value = value[:end]
+					}
+				}
+				shown[lit.category] = at + len(value)
+				if same {
+					off += int64(at) * work.step
+					sp = byteSpan{off, off + int64(len(value))*work.step}
 				}
 			}
-			shown[lit.category] = at + len(value)
-			if same {
-				off += int64(at) * t.step
+			v := clean(string(value))
+			switch key := lit.category + " " + v; {
+			case s.seen[key]:
+			case s.perNote[lit.category] == maxNotes:
+				s.full[lit.category] = true
+				s.a.cut("strings")
+			default:
+				s.seen[key] = true
+				s.perNote[lit.category]++
+				s.notes = append(s.notes, spannedNote{note: Note{Category: lit.category, Value: v, Offset: off}, span: sp})
 			}
 		}
-		v := clean(string(value))
-		switch key := lit.category + " " + v; {
-		case s.seen[key]:
-		case s.perNote[lit.category] == maxNotes:
-			s.full[lit.category] = true
-			s.a.cut("strings")
-		default:
-			s.seen[key] = true
-			s.perNote[lit.category]++
-			s.notes = append(s.notes, Note{Category: lit.category, Value: v, Offset: off})
-		}
-	})
+	}
 }
 
 // wanted judges a literal by what stands around it.
@@ -717,7 +1300,13 @@ func sqlStatement(verb string, text []byte, at int) bool {
 // drop forgets the endpoints of a part of the file: the addresses in the
 // certificates of a signature are those of the certificate authority.
 func (s *scanner) drop(from, to int64) {
-	s.endpoints = slices.DeleteFunc(s.endpoints, func(e Endpoint) bool { return e.Offset >= from && e.Offset < to })
+	s.endpoints = slices.DeleteFunc(s.endpoints, func(e spannedEndpoint) bool { return e.endpoint.Offset >= from && e.endpoint.Offset < to })
+}
+
+func (s *scanner) overlapsKey(sp byteSpan) bool {
+	return slices.ContainsFunc(s.keySpans, func(k byteSpan) bool {
+		return sp.start < k.end && k.start < sp.end
+	})
 }
 
 func (s *scanner) result(r io.ReaderAt, size int64) ([]Endpoint, []Secret, []Note) {
@@ -731,14 +1320,26 @@ func (s *scanner) result(r io.ReaderAt, size int64) ([]Endpoint, []Secret, []Not
 			}
 		})
 	}
-	slices.SortFunc(s.endpoints, func(x, y Endpoint) int {
+	endpoints := make([]Endpoint, 0, len(s.endpoints))
+	for _, e := range s.endpoints {
+		if !s.overlapsKey(e.span) {
+			endpoints = append(endpoints, e.endpoint)
+		}
+	}
+	notes := make([]Note, 0, len(s.notes))
+	for _, n := range s.notes {
+		if !s.overlapsKey(n.span) {
+			notes = append(notes, n.note)
+		}
+	}
+	slices.SortFunc(endpoints, func(x, y Endpoint) int {
 		return cmp.Or(cmp.Compare(x.Host, y.Host), cmp.Compare(x.Value, y.Value))
 	})
 	slices.SortFunc(s.secrets, func(x, y Secret) int {
 		return cmp.Or(cmp.Compare(x.Kind, y.Kind), cmp.Compare(x.SHA256, y.SHA256))
 	})
-	slices.SortFunc(s.notes, func(x, y Note) int {
+	slices.SortFunc(notes, func(x, y Note) int {
 		return cmp.Or(cmp.Compare(x.Category, y.Category), cmp.Compare(x.Value, y.Value))
 	})
-	return s.endpoints, s.secrets, s.notes
+	return endpoints, s.secrets, notes
 }

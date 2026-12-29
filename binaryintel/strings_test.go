@@ -377,3 +377,204 @@ func TestListsAreSorted(t *testing.T) {
 		t.Errorf("notes %q", notes)
 	}
 }
+
+// Regression test (Major #14): tokens recognized by addSecret without word boundaries
+// must also be redacted in Strings notes and Endpoint values/hosts (ASCII and UTF-16LE).
+func TestNonBoundarySecretTokensAreRedacted(t *testing.T) {
+	akia := "AKIA" + strings.Repeat("Q", 16)
+	cases := []struct {
+		name, kind, key string
+	}{
+		{"aws", "aws_access_key_id", akia},
+		{"google", "google_api_key", "AIza" + strings.Repeat("A", 35)},
+		{"jwt", "jwt", "eyJ" + strings.Repeat("a", 9) + "." + strings.Repeat("b", 9) + "." + strings.Repeat("c", 9)},
+		{"slack", "slack_token", "xoxb-" + strings.Repeat("9", 12) + "-fake"},
+		{"github", "github_token", "ghp_" + strings.Repeat("Z", 36)},
+		{"stripe", "stripe_live_key", "sk_live_" + strings.Repeat("8", 24)},
+	}
+	for _, tc := range cases {
+		for _, wide := range []bool{false, true} {
+			noteInput := "/tmp/x" + tc.key
+			urlInput := "https://api.vendor.test/x" + tc.key
+			payload := strings.Join([]string{noteInput, urlInput, ""}, "\x00")
+			raw := []byte("\x00\x00" + payload)
+			if wide {
+				raw = append([]byte{0, 0}, utf16le(payload)...)
+			}
+			s := withText(t, raw)
+			foundSecret := false
+			for _, sec := range s.Secrets {
+				if sec.Kind == tc.kind {
+					foundSecret = true
+					break
+				}
+			}
+			if !foundSecret {
+				t.Errorf("%s wide=%v: expected secret of kind %s, got %+v", tc.name, wide, tc.kind, s.Secrets)
+			}
+			if len(s.Strings) == 0 {
+				t.Errorf("%s wide=%v: expected redacted /tmp/ note, got none", tc.name, wide)
+			}
+			if len(s.Endpoints) == 0 {
+				t.Errorf("%s wide=%v: expected redacted endpoint, got none", tc.name, wide)
+			}
+			for _, n := range s.Strings {
+				if strings.Contains(n.Value, tc.key) {
+					t.Errorf("%s wide=%v: raw key leaked into Strings: %+v", tc.name, wide, n)
+				}
+			}
+			for _, e := range s.Endpoints {
+				if strings.Contains(e.Value, tc.key) || strings.Contains(e.Host, tc.key) {
+					t.Errorf("%s wide=%v: raw key leaked into Endpoints: %+v", tc.name, wide, e)
+				}
+			}
+			if b, _ := json.Marshal(s); bytes.Contains(b, []byte(tc.key)) {
+				t.Errorf("%s wide=%v: raw key present in serialized surface: %s", tc.name, wide, b)
+			}
+		}
+	}
+
+	// Host-embedded AKIA must not leak even after hostname lowercasing.
+	for _, wide := range []bool{false, true} {
+		payload := "https://x" + akia + ".vendor.test/v1\x00"
+		raw := []byte("\x00\x00" + payload)
+		if wide {
+			raw = append([]byte{0, 0}, utf16le(payload)...)
+		}
+		s := withText(t, raw)
+		if len(s.Secrets) != 1 || s.Secrets[0].Kind != "aws_access_key_id" {
+			t.Errorf("host wide=%v: secrets = %+v", wide, s.Secrets)
+		}
+		b, _ := json.Marshal(s)
+		if bytes.Contains(bytes.ToLower(b), bytes.ToLower([]byte(akia))) {
+			t.Errorf("host wide=%v: key leaked in endpoint host: %s", wide, b)
+		}
+	}
+}
+
+// Regression test (Major #15): base64 body lines of a detected PEM private key
+// that happen to match note literals (like /tmp/) must be removed from Strings.
+func TestPrivateKeyBodyNotesRemoved(t *testing.T) {
+	const keyBodyLine = "MIIE/tmp/SYNTHETICKEYBODY012345678901234567890123456789012345678"
+	const outsideNote = "/tmp/benign_outside.sock"
+	for _, nl := range []string{"\n", "\r\n"} {
+		pem := "-----BEGIN RSA " + "PRIVATE KEY-----" + nl +
+			"QUJD" + strings.Repeat("x", 60) + nl +
+			keyBodyLine + nl +
+			"QUJD" + strings.Repeat("y", 60) + nl +
+			"-----END RSA " + "PRIVATE KEY-----"
+		payload := "\x00" + pem + nl + outsideNote + "\x00"
+		for _, wide := range []bool{false, true} {
+			raw := []byte("\x00\x00" + payload)
+			if wide {
+				raw = append([]byte{0, 0}, utf16le(payload)...)
+			}
+			s := withText(t, raw)
+			if len(s.Secrets) != 1 || s.Secrets[0].Kind != "private_key" || s.Secrets[0].Preview != "-----BEGIN RSA PRIVATE KEY-----" {
+				t.Fatalf("nl=%q wide=%v: secrets = %+v", nl, wide, s.Secrets)
+			}
+			foundOutside := false
+			for _, n := range s.Strings {
+				if strings.Contains(n.Value, "SYNTHETICKEYBODY") {
+					t.Errorf("nl=%q wide=%v: raw PEM key body leaked in Strings: %+v", nl, wide, n)
+				}
+				if n.Category == "file_path" && n.Value == outsideNote {
+					foundOutside = true
+				}
+			}
+			if !foundOutside {
+				t.Errorf("nl=%q wide=%v: benign note outside key block was dropped: %+v", nl, wide, s.Strings)
+			}
+			if b, _ := json.Marshal(s); bytes.Contains(b, []byte("SYNTHETICKEYBODY")) {
+				t.Errorf("nl=%q wide=%v: key body leaked in JSON: %s", nl, wide, b)
+			}
+		}
+	}
+}
+
+// Regression test (Major #16): credential-assignment redaction context must be
+// preserved across split pieces of long runs (both ASCII and UTF-16LE), while
+// keeping benign notes and endpoints outside the credential boundary.
+func TestLongRunAssignmentContextRedaction(t *testing.T) {
+	const leak = "SYNTHETIC_CREDENTIAL_SUFFIX"
+	pad6200 := strings.Repeat("a", 6200)
+	pad3000 := strings.Repeat("b", 3000)
+
+	cases := []struct {
+		name      string
+		payload   string
+		wantNotes []string
+		wantURLs  []string
+	}{
+		{
+			name:      "quoted_password_with_benign_before_and_after",
+			payload:   "/tmp/benign_before password=\"" + pad6200 + "/tmp/" + leak + " https://cred.vendor.test/" + leak + pad3000 + "\" /tmp/benign_after https://ok.vendor.test/after",
+			wantNotes: []string{"/tmp/benign_before", "/tmp/benign_after"},
+			wantURLs:  []string{"https://ok.vendor.test/after"},
+		},
+		{
+			name:      "unquoted_token_with_benign_after",
+			payload:   "token=" + pad6200 + "/tmp/" + leak + pad3000 + " /tmp/benign_unquoted",
+			wantNotes: []string{"/tmp/benign_unquoted"},
+		},
+		{
+			name:      "single_quoted_escaped_quote_at_piece_boundary",
+			payload:   "secret='" + strings.Repeat("a", maxRun-runOverlap-len("secret='")-1) + `\'` + "/tmp/" + leak + pad3000 + "' /tmp/benign_single",
+			wantNotes: []string{"/tmp/benign_single"},
+		},
+		{
+			name:    "unclosed_quoted_password_to_end_of_run",
+			payload: "password=\"" + pad6200 + "/tmp/" + leak + pad3000,
+		},
+		{
+			name:      "prefix_straddling_piece_boundary",
+			payload:   strings.Repeat("x", maxRun-runOverlap-4) + "password=\"" + pad3000 + "/tmp/" + leak + "\" /tmp/benign_straddle",
+			wantNotes: []string{"/tmp/benign_straddle"},
+		},
+		{
+			name:      "two_long_passwords_across_three_pieces",
+			payload:   "/tmp/benign_p1 password=\"" + pad6200 + "/tmp/" + leak + "\" /tmp/benign_p2 password=\"" + pad6200 + "/tmp/" + leak + "\" /tmp/benign_p3",
+			wantNotes: []string{"/tmp/benign_p1", "/tmp/benign_p2", "/tmp/benign_p3"},
+		},
+	}
+
+	for _, tc := range cases {
+		for _, wide := range []bool{false, true} {
+			raw := append([]byte{0, 0}, []byte(tc.payload+"\x00")...)
+			if wide {
+				raw = append([]byte{0, 0}, utf16le(tc.payload+"\x00")...)
+			}
+			s := withText(t, raw)
+			for _, n := range s.Strings {
+				if strings.Contains(n.Value, leak) {
+					t.Errorf("%s wide=%v: credential leaked in Strings: %+v", tc.name, wide, n)
+				}
+			}
+			for _, e := range s.Endpoints {
+				if strings.Contains(e.Value, leak) || strings.Contains(e.Host, leak) {
+					t.Errorf("%s wide=%v: credential leaked in Endpoints: %+v", tc.name, wide, e)
+				}
+			}
+			if b, _ := json.Marshal(s); bytes.Contains(b, []byte(leak)) {
+				t.Errorf("%s wide=%v: credential leaked in JSON: %s", tc.name, wide, b)
+			}
+			for _, wantNote := range tc.wantNotes {
+				found := false
+				for _, n := range s.Strings {
+					if n.Value == wantNote {
+						found = true
+						break
+					}
+				}
+				if !found {
+					t.Errorf("%s wide=%v: benign note %q missing from Strings: %+v", tc.name, wide, wantNote, s.Strings)
+				}
+			}
+			for _, wantURL := range tc.wantURLs {
+				if !slices.Contains(values(s, "url"), wantURL) {
+					t.Errorf("%s wide=%v: benign URL %q missing from Endpoints: %+v", tc.name, wide, wantURL, s.Endpoints)
+				}
+			}
+		}
+	}
+}

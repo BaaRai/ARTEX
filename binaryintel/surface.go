@@ -358,7 +358,7 @@ func clean(s string) string {
 		}
 		return r
 	}, s)
-	return sourceintel.BoundSnippet(hideWebhooks(s), maxText)
+	return sourceintel.BoundSnippet(redactSecrets(s), maxText)
 }
 
 // region is a section or segment, whatever the format calls it.
