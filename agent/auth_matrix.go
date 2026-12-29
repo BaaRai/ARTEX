@@ -360,15 +360,17 @@ func (row *authMatrixRow) request(as authMatrixIdentity) wire.RawHTTPRequest {
 
 func (row *authMatrixRow) requestFor(as authMatrixIdentity, owner bool) (wire.RawHTTPRequest, string) {
 	req := wire.RawHTTPRequest{Method: row.source.Method, URL: row.source.URL, Body: row.source.Body, TimeoutMS: authMatrixTimeoutMS}
+	carried := row.carried
 	var extra []traffic.HARHeader
 	if row.csrf.HasCSRF() && !(owner && !row.ownerOverridden) {
+		carried = row.csrf.StripCarried(carried)
 		var reason string
-		extra, req.Body, reason = traffic.ApplyAccessCookieCSRFWithReason(row.csrf, row.carried, as.credentials, row.source.Body)
+		extra, req.Body, reason = traffic.ApplyAccessCookieCSRFWithReason(row.csrf, carried, as.credentials, row.source.Body)
 		if reason != "" {
 			return req, reason
 		}
 	}
-	for _, headers := range [][]traffic.HARHeader{row.carried, as.credentials, extra} {
+	for _, headers := range [][]traffic.HARHeader{carried, as.credentials, extra} {
 		for _, h := range headers {
 			req.Headers = append(req.Headers, wire.Header(h))
 		}

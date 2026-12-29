@@ -721,12 +721,32 @@ func AnalyzeAccessCookieCSRF(x AccessExchange, owner []HARHeader) AccessCookieCS
 	return csrf
 }
 
+// StripCarried returns a copy of carried with any header whose name matches
+// a double-submit CSRF header in c removed.
+func (c AccessCookieCSRF) StripCarried(carried []HARHeader) []HARHeader {
+	if len(c.Headers) == 0 || len(carried) == 0 {
+		return carried
+	}
+	drop := make(map[string]bool, len(c.Headers))
+	for _, h := range c.Headers {
+		drop[strings.ToLower(strings.TrimSpace(h.HeaderName))] = true
+	}
+	out := make([]HARHeader, 0, len(carried))
+	for _, h := range carried {
+		if drop[strings.ToLower(strings.TrimSpace(h.Name))] {
+			continue
+		}
+		out = append(out, h)
+	}
+	return out
+}
+
 func analyzeAccessCookieCSRF(x AccessExchange, owner []HARHeader) (AccessCookieCSRF, bool) {
 	ownerCookies := parseAccessCSRFCookies(owner)
 	var csrf AccessCookieCSRF
-	reqCreds, _ := SplitAccessHeaders(x.Headers)
+	reqCreds, reqCarried := SplitAccessHeaders(x.Headers)
 	seenHdr := map[string]bool{}
-	for _, h := range reqCreds {
+	for _, h := range slices.Concat(reqCreds, reqCarried) {
 		name, val := strings.TrimSpace(h.Name), strings.TrimSpace(h.Value)
 		if name == "" || val == "" || accessNonCSRFHeaderRe.MatchString(name) || accessValueHasJWT(val) {
 			continue
@@ -1452,6 +1472,9 @@ func encodeQuotedPrintableValue(s string) (string, bool) {
 func encodeAccessBodyCSRFValue(val string, enc accessCookieCSRFBodyEncoding) (string, bool) {
 	switch enc {
 	case accessCookieCSRFBodyJSONString:
+		if !utf8.ValidString(val) {
+			return "", false
+		}
 		return encodeJSONStringInner(val), true
 	case accessCookieCSRFBodyFormValue:
 		return url.QueryEscape(val), true

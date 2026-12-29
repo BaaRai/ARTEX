@@ -997,6 +997,57 @@ func TestAnalyzeAndApplyAccessCookieCSRF(t *testing.T) {
 			t.Errorf("raw multipart CRLF reason = %q, want csrf_encoding_ambiguous", reason)
 		}
 	})
+
+	t.Run("carried header carrying CSRF cookie is stripped for anon and swapped for target", func(t *testing.T) {
+		owner := []HARHeader{{Name: "Cookie", Value: "sid=sess-alice-9f8e7d6c5b4a; XSRF-TOKEN=alice-token-1234"}}
+		headers := []HARHeader{
+			owner[0],
+			{Name: "Content-Type", Value: "application/json"},
+			{Name: "X-Nonce", Value: "alice-token-1234"},
+		}
+		body := []byte(`{"_csrf":"alice-token-1234"}`)
+		x := AccessExchange{Method: "POST", URL: "https://a.test/x", Headers: headers, Body: body}
+		if refusal, _ := AccessReplayRefusal(x, owner); refusal != "" {
+			t.Fatalf("AccessReplayRefusal = %q, want empty", refusal)
+		}
+		csrf := AnalyzeAccessCookieCSRF(x, owner)
+		if len(csrf.Headers) != 1 || csrf.Headers[0].HeaderName != "X-Nonce" {
+			t.Fatalf("csrf.Headers = %+v, want X-Nonce", csrf.Headers)
+		}
+		_, origCarried := SplitAccessHeaders(headers)
+		strippedCarried := csrf.StripCarried(origCarried)
+		if hasAccessHeader(strippedCarried, "X-Nonce") {
+			t.Fatalf("StripCarried kept X-Nonce: %+v", strippedCarried)
+		}
+		// Anon: X-Nonce omitted and body blanked.
+		extraAnon, anonBody, reason := ApplyAccessCookieCSRFWithReason(csrf, strippedCarried, nil, body)
+		if reason != "" || len(extraAnon) != 0 || string(anonBody) != `{"_csrf":""}` {
+			t.Fatalf("anon = extra=%+v body=%q reason=%q", extraAnon, anonBody, reason)
+		}
+		// Bob: X-Nonce synthesized with Bob's cookie and body swapped.
+		bob := []HARHeader{{Name: "Cookie", Value: "sid=sess-bob-1a2b3c4d5e6f; XSRF-TOKEN=bob-token-5678"}}
+		extraBob, bobBody, reason := ApplyAccessCookieCSRFWithReason(csrf, strippedCarried, bob, body)
+		if reason != "" || len(extraBob) != 1 || extraBob[0].Name != "X-Nonce" || extraBob[0].Value != "bob-token-5678" || string(bobBody) != `{"_csrf":"bob-token-5678"}` {
+			t.Fatalf("bob = extra=%+v body=%q reason=%q", extraBob, bobBody, reason)
+		}
+		// Charlie without CSRF cookie: missing_csrf_cookie.
+		charlie := []HARHeader{{Name: "Cookie", Value: "sid=sess-charlie-11223344"}}
+		if _, _, reason := ApplyAccessCookieCSRFWithReason(csrf, strippedCarried, charlie, body); reason != "missing_csrf_cookie" {
+			t.Fatalf("charlie reason = %q, want missing_csrf_cookie", reason)
+		}
+	})
+
+	t.Run("invalid UTF-8 decoded target token fails closed before JSON encoding", func(t *testing.T) {
+		owner := []HARHeader{{Name: "Cookie", Value: "sid=sess-alice-9f8e7d6c5b4a; XSRF-TOKEN=alice%2Ftoken1234"}}
+		headers := []HARHeader{owner[0], {Name: "Content-Type", Value: "application/json"}}
+		body := []byte(`{"_csrf":"alice/token1234"}`)
+		x := AccessExchange{Method: "POST", URL: "https://a.test/x", Headers: headers, Body: body}
+		csrf := AnalyzeAccessCookieCSRF(x, owner)
+		badUTF8 := []HARHeader{{Name: "Cookie", Value: "sid=sess-bob-1a2b3c4d5e6f; XSRF-TOKEN=bob%FFtoken5678"}}
+		if _, _, reason := ApplyAccessCookieCSRFWithReason(csrf, headers[1:], badUTF8, body); reason != "csrf_encoding_ambiguous" {
+			t.Fatalf("invalid UTF-8 target reason = %q, want csrf_encoding_ambiguous", reason)
+		}
+	})
 }
 
 func TestAccessReplayRefusalCookieCSRFSecurity(t *testing.T) {
