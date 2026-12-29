@@ -25,6 +25,7 @@ func specialisedTools() []string {
 	names := []string{
 		"cve_lookup", "diff_identity",
 		"ingest_android_surface", "ingest_bbot", "ingest_scan_output", "ingest_source_surface",
+		"ingest_binary_surface",
 		"knowledge_lookup", "traffic_ai_surface", "traffic_blind_diff", "traffic_object_flow",
 	}
 	for _, tool := range agent.NewToolSet(nil, "").WorkerTools() {
