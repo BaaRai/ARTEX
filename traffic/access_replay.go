@@ -430,8 +430,9 @@ type AccessCookieCSRFBody struct {
 // AccessCookieCSRF describes double-submit CSRF cookies echoed in a recorded
 // request's headers or body.
 type AccessCookieCSRF struct {
-	Headers []AccessCookieCSRFHeader
-	Bodies  []AccessCookieCSRFBody
+	Headers           []AccessCookieCSRFHeader
+	Bodies            []AccessCookieCSRFBody
+	MultipartBoundary string
 
 	bodySpans []accessCookieCSRFBodySpan
 }
@@ -715,6 +716,7 @@ func AnalyzeAccessCookieCSRF(x AccessExchange, owner []HARHeader) AccessCookieCS
 	if bodyUnsafe {
 		csrf.Bodies = nil
 		csrf.bodySpans = nil
+		csrf.MultipartBoundary = ""
 	}
 	return csrf
 }
@@ -762,14 +764,22 @@ func analyzeAccessCookieCSRF(x AccessExchange, owner []HARHeader) (AccessCookieC
 		return csrf, true
 	}
 	if len(bodies) > 0 {
-		stripped, ok := applyAccessBodySpans(x.Body, spans, nil)
-		if !ok || !accessBodyCredentialsCleared(stripped, contentType, spans) ||
+		var boundary string
+		for _, sp := range spans {
+			if sp.encoding == accessCookieCSRFBodyMultipartRaw || sp.encoding == accessCookieCSRFBodyMultipartQuotedPrintable {
+				boundary = accessMultipartBoundary(contentType)
+				break
+			}
+		}
+		stripped, reason := applyAccessBodySpans(x.Body, spans, nil, boundary)
+		if reason != "" || !accessBodyCredentialsCleared(stripped, contentType, spans) ||
 			accessCredentialText(string(stripped), owner) ||
 			accessStrippedBodyStillHasCSRF(stripped, spans) {
 			return csrf, true
 		}
 		csrf.Bodies = bodies
 		csrf.bodySpans = spans
+		csrf.MultipartBoundary = boundary
 	}
 	return csrf, false
 }
@@ -1268,6 +1278,14 @@ func visitAccessMultipartCredentials(body []byte, boundary string, visit func(ac
 	}
 }
 
+func accessMultipartBoundary(contentType string) string {
+	mediaType, params, err := mime.ParseMediaType(contentType)
+	if err != nil || !strings.HasPrefix(strings.ToLower(mediaType), "multipart/") {
+		return ""
+	}
+	return params["boundary"]
+}
+
 func visitAccessBodyCredentials(body []byte, contentType string, visit func(accessBodyField) bool, visitNonCSRF func(string) bool) bool {
 	if isJSON, ok := visitAccessJSONCredentials(body, visit, visitNonCSRF); isJSON {
 		return ok
@@ -1275,9 +1293,8 @@ func visitAccessBodyCredentials(body []byte, contentType string, visit func(acce
 	if strings.Contains(strings.ToLower(contentType), "form-urlencoded") {
 		return visitAccessFormCredentials(body, visit, visitNonCSRF)
 	}
-	if mediaType, params, err := mime.ParseMediaType(contentType); err == nil &&
-		strings.HasPrefix(strings.ToLower(mediaType), "multipart/") && params["boundary"] != "" {
-		return visitAccessMultipartCredentials(body, params["boundary"], visit, visitNonCSRF)
+	if boundary := accessMultipartBoundary(contentType); boundary != "" {
+		return visitAccessMultipartCredentials(body, boundary, visit, visitNonCSRF)
 	}
 	for _, m := range accessPartNameRe.FindAllSubmatch(body, -1) {
 		if accessCredentialParamRe.Match(m[1]) {
@@ -1351,11 +1368,11 @@ func accessCSRFRemnantNeedles(spans []accessCookieCSRFBodySpan) []string {
 		add(qEnc, accessMinCSRFCookieLen)
 		add(strings.ReplaceAll(qEnc, "+", "%20"), accessMinCSRFCookieLen)
 		add(url.PathEscape(v), accessMinCSRFCookieLen)
-		if dec, err := url.PathUnescape(v); err == nil && len(strings.TrimSpace(dec)) >= accessMinCSRFCookieLen {
-			add(dec, accessMinCSRFCookieLen)
+		if dec, err := url.PathUnescape(v); err == nil && len(strings.TrimSpace(dec)) >= accessMinCSRFDecodedLen {
+			add(dec, accessMinCSRFDecodedLen)
 		}
-		if dec, err := url.QueryUnescape(v); err == nil && len(strings.TrimSpace(dec)) >= accessMinCSRFCookieLen {
-			add(dec, accessMinCSRFCookieLen)
+		if dec, err := url.QueryUnescape(v); err == nil && len(strings.TrimSpace(dec)) >= accessMinCSRFDecodedLen {
+			add(dec, accessMinCSRFDecodedLen)
 		}
 	}
 	for _, sp := range spans {
@@ -1450,9 +1467,59 @@ func encodeAccessBodyCSRFValue(val string, enc accessCookieCSRFBodyEncoding) (st
 	}
 }
 
-func applyAccessBodySpans(body []byte, spans []accessCookieCSRFBodySpan, targetCookies map[string]string) ([]byte, bool) {
+func multipartLineCollidesWithBoundary(line, dashBoundary []byte) bool {
+	if !bytes.HasPrefix(line, dashBoundary) {
+		return false
+	}
+	rest := line[len(dashBoundary):]
+	if bytes.HasPrefix(rest, []byte("--")) {
+		return true
+	}
+	return len(bytes.TrimRight(rest, " \t")) == 0
+}
+
+func multipartReplacementCollidesWithBoundary(body []byte, sp accessCookieCSRFBodySpan, replacement, boundary string) bool {
+	if boundary == "" {
+		return true
+	}
+	lineStart := sp.start
+	for lineStart > 0 && body[lineStart-1] != '\n' {
+		lineStart--
+	}
+	lineEnd := sp.end
+	for lineEnd < len(body) && body[lineEnd] != '\n' {
+		lineEnd++
+	}
+	var segment bytes.Buffer
+	segment.Grow((sp.start - lineStart) + len(replacement) + (lineEnd - sp.end))
+	segment.Write(body[lineStart:sp.start])
+	segment.WriteString(replacement)
+	segment.Write(body[sp.end:lineEnd])
+	dashBoundary := []byte("--" + boundary)
+	data := segment.Bytes()
+	for {
+		nl := bytes.IndexByte(data, '\n')
+		var line []byte
+		if nl >= 0 {
+			line = data[:nl]
+		} else {
+			line = data
+		}
+		line = bytes.TrimSuffix(line, []byte("\r"))
+		if multipartLineCollidesWithBoundary(line, dashBoundary) {
+			return true
+		}
+		if nl < 0 {
+			break
+		}
+		data = data[nl+1:]
+	}
+	return false
+}
+
+func applyAccessBodySpans(body []byte, spans []accessCookieCSRFBodySpan, targetCookies map[string]string, multipartBoundary string) ([]byte, string) {
 	if len(spans) == 0 {
-		return body, true
+		return body, ""
 	}
 	ordered := slices.Clone(spans)
 	slices.SortFunc(ordered, func(a, b accessCookieCSRFBodySpan) int {
@@ -1464,7 +1531,7 @@ func applyAccessBodySpans(body []byte, spans []accessCookieCSRFBodySpan, targetC
 	prevEnd := 0
 	for _, sp := range ordered {
 		if sp.start < prevEnd || sp.end < sp.start || sp.end > len(body) {
-			return nil, false
+			return nil, "csrf_encoding_ambiguous"
 		}
 		prevEnd = sp.end
 	}
@@ -1476,18 +1543,22 @@ func applyAccessBodySpans(body []byte, spans []accessCookieCSRFBodySpan, targetC
 		if targetCookies != nil {
 			tv, ok := targetCookies[sp.cookieName]
 			if !ok || tv == "" {
-				return nil, false
+				return nil, "missing_csrf_cookie"
 			}
 			if tv == sp.ownerValue {
 				buf.Write(body[sp.start:sp.end])
 			} else {
 				formatted, fmtOK := formatAccessCookieValue(tv, sp.form)
 				if !fmtOK {
-					return nil, false
+					return nil, "csrf_encoding_ambiguous"
 				}
 				replacement, encOK := encodeAccessBodyCSRFValue(formatted, sp.encoding)
 				if !encOK {
-					return nil, false
+					return nil, "csrf_encoding_ambiguous"
+				}
+				if (sp.encoding == accessCookieCSRFBodyMultipartRaw || sp.encoding == accessCookieCSRFBodyMultipartQuotedPrintable) &&
+					multipartReplacementCollidesWithBoundary(body, sp, replacement, multipartBoundary) {
+					return nil, "csrf_encoding_ambiguous"
 				}
 				buf.WriteString(replacement)
 			}
@@ -1495,7 +1566,7 @@ func applyAccessBodySpans(body []byte, spans []accessCookieCSRFBodySpan, targetC
 		pos = sp.end
 	}
 	buf.Write(body[pos:])
-	return buf.Bytes(), true
+	return buf.Bytes(), ""
 }
 
 // ApplyAccessCookieCSRF adapts double-submit CSRF headers and body tokens for
@@ -1507,34 +1578,49 @@ func applyAccessBodySpans(body []byte, spans []accessCookieCSRFBodySpan, targetC
 // is false when targetCreds lacks a required CSRF cookie or when the cookie
 // value encoding is ambiguous for targetCreds.
 func ApplyAccessCookieCSRF(csrf AccessCookieCSRF, carried, targetCreds []HARHeader, body []byte) (extraHeaders []HARHeader, newBody []byte, ok bool) {
+	extraHeaders, newBody, reason := ApplyAccessCookieCSRFWithReason(csrf, carried, targetCreds, body)
+	return extraHeaders, newBody, reason == ""
+}
+
+// ApplyAccessCookieCSRFWithReason behaves like ApplyAccessCookieCSRF, returning
+// "" on success, "missing_csrf_cookie" when targetCreds lacks a required CSRF
+// cookie, or "csrf_encoding_ambiguous" when formatting is ambiguous, unsafe, or
+// collides with a multipart boundary.
+func ApplyAccessCookieCSRFWithReason(csrf AccessCookieCSRF, carried, targetCreds []HARHeader, body []byte) (extraHeaders []HARHeader, newBody []byte, reason string) {
 	if !csrf.HasCSRF() {
-		return nil, body, true
+		return nil, body, ""
 	}
 	if len(targetCreds) == 0 {
 		if len(csrf.Bodies) == 0 {
-			return nil, body, true
+			return nil, body, ""
 		}
 		if len(csrf.bodySpans) == 0 {
-			return nil, nil, false
+			return nil, nil, "csrf_encoding_ambiguous"
 		}
-		stripped, ok := applyAccessBodySpans(body, csrf.bodySpans, nil)
-		if !ok {
-			return nil, nil, false
+		stripped, spanReason := applyAccessBodySpans(body, csrf.bodySpans, nil, csrf.MultipartBoundary)
+		if spanReason != "" {
+			return nil, nil, spanReason
 		}
-		return nil, stripped, true
+		return nil, stripped, ""
 	}
 	targetCookies := accessCookieMap(parseAccessCSRFCookies(targetCreds))
 	for _, h := range csrf.Headers {
-		tv, found := targetCookies[h.CookieName]
-		if !found || tv == "" {
-			return nil, nil, false
+		if targetCookies[h.CookieName] == "" {
+			return nil, nil, "missing_csrf_cookie"
 		}
+	}
+	for _, b := range csrf.Bodies {
+		if targetCookies[b.CookieName] == "" {
+			return nil, nil, "missing_csrf_cookie"
+		}
+	}
+	for _, h := range csrf.Headers {
 		if hasAccessHeader(targetCreds, h.HeaderName) || hasAccessHeader(carried, h.HeaderName) {
 			continue
 		}
-		formatted, fmtOK := formatAccessCookieValue(tv, h.form)
-		if !fmtOK {
-			return nil, nil, false
+		formatted, fmtOK := formatAccessCookieValue(targetCookies[h.CookieName], h.form)
+		if !fmtOK || strings.ContainsAny(formatted, "\r\n\x00") {
+			return nil, nil, "csrf_encoding_ambiguous"
 		}
 		extraHeaders = append(extraHeaders, HARHeader{
 			Name:  h.HeaderName,
@@ -1542,21 +1628,16 @@ func ApplyAccessCookieCSRF(csrf AccessCookieCSRF, carried, targetCreds []HARHead
 		})
 	}
 	if len(csrf.Bodies) == 0 {
-		return extraHeaders, body, true
+		return extraHeaders, body, ""
 	}
 	if len(csrf.bodySpans) == 0 {
-		return nil, nil, false
+		return nil, nil, "csrf_encoding_ambiguous"
 	}
-	for _, b := range csrf.Bodies {
-		if tv := targetCookies[b.CookieName]; tv == "" {
-			return nil, nil, false
-		}
+	swapped, spanReason := applyAccessBodySpans(body, csrf.bodySpans, targetCookies, csrf.MultipartBoundary)
+	if spanReason != "" {
+		return nil, nil, spanReason
 	}
-	swapped, ok := applyAccessBodySpans(body, csrf.bodySpans, targetCookies)
-	if !ok {
-		return nil, nil, false
-	}
-	return extraHeaders, swapped, true
+	return extraHeaders, swapped, ""
 }
 
 func accessCredentialParams(values url.Values) bool {
@@ -1580,14 +1661,26 @@ func accessCredentialText(text string, owner []HARHeader) bool {
 }
 
 func accessCredentialTextExcluding(text string, owner []HARHeader, matchedCookies map[string]bool, csrfHeaders []AccessCookieCSRFHeader) bool {
-	if len(text) < 10 {
+	if len(text) < 8 {
 		return false
 	}
 	if accessValueHasJWT(text) {
 		return true
 	}
 	containsSecret := func(v string) bool {
-		return len(v) >= 12 && (strings.Contains(text, v) || strings.Contains(text, url.QueryEscape(v)))
+		if len(v) < 12 {
+			return false
+		}
+		if strings.Contains(text, v) || strings.Contains(text, url.QueryEscape(v)) {
+			return true
+		}
+		if dec, err := url.PathUnescape(v); err == nil && dec != v && len(strings.TrimSpace(dec)) >= 8 && strings.Contains(text, dec) {
+			return true
+		}
+		if dec, err := url.QueryUnescape(v); err == nil && dec != v && len(strings.TrimSpace(dec)) >= 8 && strings.Contains(text, dec) {
+			return true
+		}
+		return false
 	}
 	isExemptHeader := func(h HARHeader) bool {
 		if len(matchedCookies) == 0 || len(csrfHeaders) == 0 {
@@ -1637,7 +1730,8 @@ func accessCredentialTextExcluding(text string, owner []HARHeader, matchedCookie
 			if _, v, ok := strings.Cut(f, "="); ok && len(v) >= 12 {
 				f = v
 			}
-			if containsSecret(f) {
+			unquoted := unquoteAccessCookieValue(f)
+			if containsSecret(f) || (unquoted != f && containsSecret(unquoted)) {
 				return true
 			}
 		}

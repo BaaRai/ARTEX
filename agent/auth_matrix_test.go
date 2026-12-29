@@ -1,10 +1,14 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -766,6 +770,48 @@ func TestAuthMatrixDoubleSubmitCSRF(t *testing.T) {
 				return
 			}
 			fmt.Fprint(w, `{"cancelled":true,"order_id":1001}`)
+		case "/api/orders/1001/cancel-multipart":
+			if who == "anon" {
+				http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+				return
+			}
+			c, err := r.Cookie("XSRF-TOKEN")
+			if err != nil || c.Value == "" {
+				http.Error(w, `{"error":"Invalid CSRF"}`, http.StatusForbidden)
+				return
+			}
+			dec, decErr := url.PathUnescape(c.Value)
+			if decErr != nil || dec == "" {
+				http.Error(w, `{"error":"Invalid CSRF"}`, http.StatusForbidden)
+				return
+			}
+			_, params, mtErr := mime.ParseMediaType(r.Header.Get("Content-Type"))
+			if mtErr != nil || params["boundary"] == "" {
+				http.Error(w, `{"error":"Invalid multipart"}`, http.StatusBadRequest)
+				return
+			}
+			mr := multipart.NewReader(bytes.NewReader(body), params["boundary"])
+			var gotCSRF string
+			for {
+				p, pErr := mr.NextPart()
+				if errors.Is(pErr, io.EOF) {
+					break
+				}
+				if pErr != nil {
+					http.Error(w, `{"error":"Invalid multipart"}`, http.StatusBadRequest)
+					return
+				}
+				b, _ := io.ReadAll(p)
+				_ = p.Close()
+				if p.FormName() == "_csrf" {
+					gotCSRF = string(b)
+				}
+			}
+			if gotCSRF != dec {
+				http.Error(w, `{"error":"Invalid CSRF"}`, http.StatusForbidden)
+				return
+			}
+			fmt.Fprint(w, `{"cancelled":true,"order_id":1001}`)
 		default:
 			http.NotFound(w, r)
 		}
@@ -1058,6 +1104,90 @@ func TestAuthMatrixDoubleSubmitCSRF(t *testing.T) {
 		gotHits := getHits()
 		if len(gotHits) != 2 || gotHits[0].who != "anon" || gotHits[1].who != "bob" {
 			t.Fatalf("server hits = %+v, want only anon and bob", gotHits)
+		}
+	})
+
+	t.Run("ambiguous CSRF encoding reports csrf_encoding_ambiguous while absent cookie reports missing_csrf_cookie", func(t *testing.T) {
+		const (
+			daveSession = "sess-dave-deadbeef0001"
+			eveSession  = "sess-eve-deadbeef0002"
+		)
+		// Plain unreserved owner cookie echoed in JSON cannot distinguish raw vs
+		// decoded encoding for a target whose cookie contains '%2F'.
+		aliceJSON := record("POST", "/api/orders/1001/cancel-json", `{"order_id":1001,"csrf_token":"`+aliceFormCSRF+`"}`,
+			wire.Header{Name: "Cookie", Value: "sid=" + aliceSession + "; csrftoken=" + aliceFormCSRF},
+			wire.Header{Name: "Content-Type", Value: "application/json"},
+		)
+		out, text := callMatrix(map[string]any{
+			"endpoints":       []string{aliceJSON},
+			"allow_mutations": true,
+			"identities": []any{
+				map[string]any{"label": "charlie", "exchange_id": charlieGET},
+				map[string]any{
+					"label": "dave",
+					"headers": []wire.Header{
+						{Name: "Cookie", Value: "sid=" + daveSession + "; csrftoken=dave%2Ftoken-1234"},
+					},
+				},
+				map[string]any{"label": "bob", "exchange_id": bobGET},
+			},
+		})
+		row := out.Endpoints[0]
+		if got := row.classes(); got != "anon=denied charlie=inconclusive dave=inconclusive bob=access_gap" {
+			t.Fatalf("classes = %q, want anon=denied charlie=inconclusive dave=inconclusive bob=access_gap (%s)", got, text)
+		}
+		if !slices.Equal(row.Results[1].Reasons, []string{"missing_csrf_cookie"}) || row.Results[1].ExchangeID != "" {
+			t.Errorf("charlie cell = %+v, want missing_csrf_cookie without sending", row.Results[1])
+		}
+		if !slices.Equal(row.Results[2].Reasons, []string{"csrf_encoding_ambiguous"}) || row.Results[2].ExchangeID != "" {
+			t.Errorf("dave cell = %+v, want csrf_encoding_ambiguous without sending", row.Results[2])
+		}
+		if gotHits := getHits(); len(gotHits) != 2 || gotHits[0].who != "anon" || gotHits[1].who != "bob" {
+			t.Fatalf("server hits = %+v, want only anon and bob (charlie and dave must not be sent)", gotHits)
+		}
+
+		// Multipart boundary collision (--b--) also reports csrf_encoding_ambiguous without sending.
+		mpBody := "--b\r\nContent-Disposition: form-data; name=\"_csrf\"\r\n\r\n" + aliceXSRFDec + "\r\n--b\r\nContent-Disposition: form-data; name=\"reason\"\r\n\r\ndup\r\n--b--"
+		aliceMP := record("POST", "/api/orders/1001/cancel-multipart", mpBody,
+			wire.Header{Name: "Cookie", Value: "sid=" + aliceSession + "; XSRF-TOKEN=" + aliceXSRF},
+			wire.Header{Name: "Content-Type", Value: "multipart/form-data; boundary=b"},
+		)
+		out, text = callMatrix(map[string]any{
+			"endpoints":       []string{aliceMP},
+			"allow_mutations": true,
+			"identities": []any{
+				map[string]any{
+					"label": "eve",
+					"headers": []wire.Header{
+						{Name: "Cookie", Value: "sid=" + eveSession + "; XSRF-TOKEN=--b--"},
+					},
+				},
+				map[string]any{"label": "bob", "exchange_id": bobGET},
+			},
+		})
+		row = out.Endpoints[0]
+		if got := row.classes(); got != "anon=denied eve=inconclusive bob=access_gap" {
+			t.Fatalf("boundary collision classes = %q (%s)", got, text)
+		}
+		if !slices.Equal(row.Results[1].Reasons, []string{"csrf_encoding_ambiguous"}) || row.Results[1].ExchangeID != "" {
+			t.Errorf("eve cell = %+v, want csrf_encoding_ambiguous without sending", row.Results[1])
+		}
+		if gotHits := getHits(); len(gotHits) != 2 || gotHits[0].who != "anon" || gotHits[1].who != "bob" {
+			t.Fatalf("boundary collision hits = %+v, want only anon and bob", gotHits)
+		}
+
+		// Owner override with ambiguous header CSRF encoding reports csrf_encoding_ambiguous on Owner.
+		aliceRead := record("GET", "/api/orders/1001/read-csrf", "",
+			wire.Header{Name: "Cookie", Value: "sid=" + aliceSession + "; XSRF-TOKEN=" + aliceXSRF},
+			wire.Header{Name: "X-XSRF-TOKEN", Value: aliceXSRFDec},
+		)
+		out, _ = callMatrix(map[string]any{
+			"endpoints":  []string{aliceRead},
+			"owner":      map[string]any{"headers": []wire.Header{{Name: "Cookie", Value: "sid=" + aliceSession + "; XSRF-TOKEN=alice+fresh-4455"}}},
+			"identities": []any{map[string]any{"label": "bob", "exchange_id": bobGET}},
+		})
+		if row := out.Endpoints[0]; row.Owner == nil || row.Owner.Error != "csrf_encoding_ambiguous" || len(getHits()) != 0 {
+			t.Errorf("owner ambiguous csrf cookie: owner=%+v hits=%+v", row.Owner, getHits())
 		}
 	})
 }

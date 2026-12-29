@@ -358,14 +358,14 @@ func (row *authMatrixRow) request(as authMatrixIdentity) wire.RawHTTPRequest {
 	return req
 }
 
-func (row *authMatrixRow) requestFor(as authMatrixIdentity, owner bool) (wire.RawHTTPRequest, bool) {
+func (row *authMatrixRow) requestFor(as authMatrixIdentity, owner bool) (wire.RawHTTPRequest, string) {
 	req := wire.RawHTTPRequest{Method: row.source.Method, URL: row.source.URL, Body: row.source.Body, TimeoutMS: authMatrixTimeoutMS}
 	var extra []traffic.HARHeader
 	if row.csrf.HasCSRF() && !(owner && !row.ownerOverridden) {
-		var ok bool
-		extra, req.Body, ok = traffic.ApplyAccessCookieCSRF(row.csrf, row.carried, as.credentials, row.source.Body)
-		if !ok {
-			return req, false
+		var reason string
+		extra, req.Body, reason = traffic.ApplyAccessCookieCSRFWithReason(row.csrf, row.carried, as.credentials, row.source.Body)
+		if reason != "" {
+			return req, reason
 		}
 	}
 	for _, headers := range [][]traffic.HARHeader{row.carried, as.credentials, extra} {
@@ -377,7 +377,7 @@ func (row *authMatrixRow) requestFor(as authMatrixIdentity, owner bool) (wire.Ra
 	if n := len(req.Body); n > 0 || req.Method == http.MethodPost || req.Method == http.MethodPut || req.Method == http.MethodPatch {
 		req.Headers = append(req.Headers, wire.Header{Name: "Content-Length", Value: strconv.Itoa(n)})
 	}
-	return req, true
+	return req, ""
 }
 
 // authMatrixSender sends one request at a time, for AuthMatrix and for the probe
@@ -413,9 +413,9 @@ func (s *authMatrixSender) row(row *authMatrixRow, identities []authMatrixIdenti
 		// The owner's request is not repeated: the recorded answer stands for it.
 		row.Owner = &authMatrixAnswer{Status: baseline.Status, Bytes: len(baseline.Body), ExchangeID: row.SourceExchangeID}
 	} else {
-		answer, shown, ok := s.send(row, row.owner, true)
-		if !ok {
-			row.Owner = &authMatrixAnswer{Error: "missing_csrf_cookie"}
+		answer, shown, reason := s.send(row, row.owner, true)
+		if reason != "" {
+			row.Owner = &authMatrixAnswer{Error: reason}
 			return
 		}
 		row.Owner = &shown
@@ -436,9 +436,9 @@ func (s *authMatrixSender) row(row *authMatrixRow, identities []authMatrixIdenti
 			row.Results = append(row.Results, cell)
 			continue
 		}
-		got, shown, ok := s.send(row, as, false)
-		if !ok {
-			cell.Reasons = []string{"missing_csrf_cookie"}
+		got, shown, reason := s.send(row, as, false)
+		if reason != "" {
+			cell.Reasons = []string{reason}
 			row.Results = append(row.Results, cell)
 			continue
 		}
@@ -479,15 +479,15 @@ func authMatrixMayHaveApplied(d traffic.AccessDelta, got traffic.AccessAnswer) b
 	return d.Outcome == "accepted" || d.Outcome == "unclear" && !rejected
 }
 
-// send sends the request of a row as one identity. ok is false when the
-// identity lacks a CSRF cookie that the request double-submits.
-func (s *authMatrixSender) send(row *authMatrixRow, as authMatrixIdentity, owner bool) (traffic.AccessAnswer, authMatrixAnswer, bool) {
-	req, ok := row.requestFor(as, owner)
-	if !ok {
-		return traffic.AccessAnswer{}, authMatrixAnswer{}, false
+// send sends the request of a row as one identity. reason is non-empty when
+// double-submit CSRF adaptation cannot build the request.
+func (s *authMatrixSender) send(row *authMatrixRow, as authMatrixIdentity, owner bool) (traffic.AccessAnswer, authMatrixAnswer, string) {
+	req, reason := row.requestFor(as, owner)
+	if reason != "" {
+		return traffic.AccessAnswer{}, authMatrixAnswer{}, reason
 	}
 	answer, shown := s.deliver(req, row.Mutation)
-	return answer, shown, true
+	return answer, shown, ""
 }
 
 // deliver sends one request and records it. Errors are fixed words: the text of
