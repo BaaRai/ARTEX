@@ -353,3 +353,93 @@ test("a 401 from /auth/login without a JSON body falls back to Unauthorized", as
   assert.equal(b.storage.get("artex_token"), "synthetic-session");
   assert.equal(b.window.location.href, "/tasks");
 });
+
+test("changePassword keeps the session on a wrong current password", async () => {
+  const b = browser(() => ({ status: 403, body: '{"error":"Current password is wrong"}' }));
+  const err = await b.api.changePassword("old", "new").then(
+    () => assert.fail("change-password should fail"),
+    (e) => e,
+  );
+  assert.ok(err instanceof b.ForbiddenError, String(err));
+  assert.equal(err.status, 403);
+  assert.equal(err.message, "Current password is wrong");
+  assert.equal(b.storage.get("artex_token"), "synthetic-session");
+  assert.equal(b.window.location.href, "/tasks");
+});
+
+test("FormData uploads leave Content-Type to the browser", async () => {
+  for (const call of [
+    (b) => b.api.workspaceUpload("dir", []),
+    (b) => b.api.chatUpload("task", "1", []),
+    (b) => b.api.uploadSkill({ name: "s.zip" }),
+  ]) {
+    const b = browser(() => ({ status: 200, body: "{}" }));
+    await call(b);
+    assert.equal(b.requests.length, 1);
+    assert.equal(new Headers(b.requests[0].init.headers).get("Content-Type"), null);
+  }
+});
+
+// Only the shared helper and the SSE client touch the network directly.
+test("no other source file calls the network directly", () => {
+  const src = new URL("../src/", import.meta.url);
+  const allowed = new Set(["lib/api-fetch.ts", "lib/sse.ts"]);
+
+  const direct = (file, text) => {
+    const kinds = {
+      tsx: ts.ScriptKind.TSX,
+      jsx: ts.ScriptKind.JSX,
+      js: ts.ScriptKind.JS,
+      mjs: ts.ScriptKind.JS,
+      cjs: ts.ScriptKind.JS,
+    };
+    const kind = kinds[file.slice(file.lastIndexOf(".") + 1)] ?? ts.ScriptKind.TS;
+    const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, kind);
+    let found = false;
+
+    const visit = (node) => {
+      if (found) return;
+      if (ts.isCallExpression(node)) {
+        const callee = node.expression;
+        if (ts.isIdentifier(callee)) {
+          if (callee.text === "fetch" || callee.text === "sendBeacon") found = true;
+        } else if (ts.isPropertyAccessExpression(callee)) {
+          const name = callee.name.text;
+          const base = callee.expression;
+          if (name === "fetch" && ts.isIdentifier(base) && ["window", "globalThis", "self"].includes(base.text)) {
+            found = true;
+          }
+          if (name === "sendBeacon") found = true;
+        }
+      } else if (ts.isNewExpression(node)) {
+        const callee = node.expression;
+        if (ts.isIdentifier(callee) && ["XMLHttpRequest", "EventSource"].includes(callee.text)) {
+          found = true;
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+
+    visit(sf);
+    return found;
+  };
+
+  const offenders = [];
+  for (const entry of readdirSync(src, { recursive: true })) {
+    const file = String(entry).split(sep).join("/");
+    if (!/\.(ts|tsx|js|mjs|cjs|jsx)$/.test(file) || allowed.has(file)) continue;
+    if (/\.(test|spec)\.[cm]?[jt]sx?$/.test(file)) continue;
+    if (direct(file, readFileSync(new URL(file, src), "utf8"))) offenders.push(file);
+  }
+
+  assert.deepEqual(offenders, []);
+});
+
+test("the side menu asks for the number of pending approvals, not for their contents", async () => {
+  const { api, requests } = browser(() => ({ status: 200, body: '{"count":3}' }));
+  assert.equal(await api.interceptPendingCount(), 3);
+  assert.deepEqual(
+    requests.map((r) => r.url),
+    ["/api/intercept/pending/count"],
+  );
+});
