@@ -138,6 +138,14 @@ func ParseAutoScopeLine(line string) (ParsedScope, error) {
 	if ip := net.ParseIP(raw); ip != nil {
 		return ParseScopeLine(raw)
 	}
+	if strings.HasPrefix(raw, "[") && strings.IndexFunc(raw, unicode.IsSpace) < 0 {
+		if h, _, err := net.SplitHostPort(raw); err == nil && net.ParseIP(h) != nil {
+			return ParseScopeLine(raw)
+		}
+		if strings.HasSuffix(raw, "]") && net.ParseIP(raw[1:len(raw)-1]) != nil {
+			return ParseScopeLine(raw)
+		}
+	}
 	if slash := strings.LastIndexByte(raw, '/'); slash > 0 {
 		address := strings.TrimSpace(strings.Trim(raw[:slash], "[]"))
 		if net.ParseIP(address) != nil || looksLikeIPAddress(address) {

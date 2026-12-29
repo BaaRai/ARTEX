@@ -109,14 +109,18 @@ func splitWireCIDRPort(s string) (string, int) {
 	return s, 0
 }
 
-// egressDenials reduces the audit entries (oldest first) to the hosts whose
-// last decision is a deny, deny_port, or resolve_failed and marks the ones the grants cover.
+// egressDenials reduces the audit entries (oldest first) to the (host, port)
+// destinations whose last decision is a deny, deny_port, or resolve_failed and
+// marks the ones the grants cover.
 func egressDenials(entries []sandbox.EgressLogEntry, grants []db.ScopeEgress) []agent.EgressDeniedHost {
+	type destKey struct {
+		host string
+		port int
+	}
 	type last struct {
 		decision, ts string
-		port         int
 	}
-	latest := map[string]last{}
+	latest := map[destKey]last{}
 	for _, e := range entries {
 		// The proxy logs the destination as the worker sent it: a record
 		// whose host is not a host name never reaches the planner.
@@ -124,22 +128,29 @@ func egressDenials(entries []sandbox.EgressLogEntry, grants []db.ScopeEgress) []
 		if !ok {
 			continue
 		}
-		latest[h] = last{decision: e.Decision, ts: e.TS, port: e.Port}
+		port := e.Port
+		if port < 0 || port > 65535 {
+			port = 0
+		}
+		latest[destKey{host: h, port: port}] = last{decision: e.Decision, ts: e.TS}
 	}
 	var out []agent.EgressDeniedHost
-	for h, l := range latest {
+	for k, l := range latest {
 		switch l.decision {
 		case "deny", sandbox.EgressDecisionDenyPort:
-			out = append(out, agent.EgressDeniedHost{Host: h, LastDeny: l.ts, Approved: egressGrantedPort(h, l.port, grants)})
+			out = append(out, agent.EgressDeniedHost{Host: k.host, Port: k.port, LastDeny: l.ts, Approved: egressGrantedPort(k.host, k.port, grants)})
 		case sandbox.EgressDecisionResolveFailed:
-			out = append(out, agent.EgressDeniedHost{Host: h, LastDeny: l.ts, Approved: egressGrantedPort(h, l.port, grants), Unresolved: true})
+			out = append(out, agent.EgressDeniedHost{Host: k.host, Port: k.port, LastDeny: l.ts, Approved: egressGrantedPort(k.host, k.port, grants), Unresolved: true})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].LastDeny != out[j].LastDeny {
 			return out[i].LastDeny > out[j].LastDeny
 		}
-		return out[i].Host < out[j].Host
+		if out[i].Host != out[j].Host {
+			return out[i].Host < out[j].Host
+		}
+		return out[i].Port < out[j].Port
 	})
 	return out
 }

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/sandbox"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -104,5 +105,46 @@ func TestSandboxWebFetchAndWireDialPortScope(t *testing.T) {
 	}
 	if !sawDenyPort {
 		t.Fatalf("expected panel-rawhttp deny_port entry in %s", auditFile)
+	}
+}
+
+func TestAddTaskScopePortSchemaAndDecodeErrors(t *testing.T) {
+	t.Parallel()
+
+	ts := NewToolSet(nil, "planner")
+	ts.SetTaskID(42)
+	ts.SetAssetStore(&db.AssetStore{}, nil)
+	tool := ts.addTaskScope()
+
+	// 1. Both single-mode top-level schema and batch entries.items schema declare "port".
+	schema := tool.InputSchema()
+	props, _ := schema["properties"].(map[string]any)
+	topPort, _ := props["port"].(map[string]any)
+	if topPort == nil || topPort["type"] != "integer" {
+		t.Fatalf("single-mode schema missing integer port property: %+v", props)
+	}
+	entriesProp, _ := props["entries"].(map[string]any)
+	items, _ := entriesProp["items"].(map[string]any)
+	itemProps, _ := items["properties"].(map[string]any)
+	batchPort, _ := itemProps["port"].(map[string]any)
+	if batchPort == nil || batchPort["type"] != "integer" {
+		t.Fatalf("batch entries.items schema missing integer port property: %+v", items)
+	}
+
+	// 2. Malformed port JSON values are rejected BEFORE writing any scope row
+	// (AssetStore has a nil *DB, so any accidental write would panic).
+	for _, payload := range []string{
+		`{"kind":"ip","value":"10.0.0.2","port":"8443","reason":"string port"}`,
+		`{"kind":"ip","value":"10.0.0.2","port":8443.5,"reason":"float port"}`,
+		`{"entries":[{"kind":"ip","value":"10.0.0.2","port":"8443"}],"reason":"batch string port"}`,
+		`{"entries":[{"kind":"ip","value":"10.0.0.2","port":8443.5}],"reason":"batch float port"}`,
+	} {
+		res, err := tool.Call(context.Background(), json.RawMessage(payload), &actool.ToolContext{})
+		if err != nil {
+			t.Fatalf("payload %s unexpected Go error: %v", payload, err)
+		}
+		if !res.IsError || !strings.Contains(res.Flatten(), "invalid add_task_scope arguments") {
+			t.Fatalf("payload %s should have returned decode error, got isError=%v text=%q", payload, res.IsError, res.Flatten())
+		}
 	}
 }

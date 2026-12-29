@@ -631,10 +631,22 @@ func (t *ToolSet) addTaskScope() actool.CoreTool {
 			"value: for company pass the company name or id (the company must already exist); for root_domain/subdomain pass a domain; for ip/cidr pass an IP or range; for icp/keyword pass an ICP number or company keyword; for app pass the Android package id (e.g. com.example.app).\n"+
 			"Always give reason explaining the basis (auditable). Use the entries array for multiple entries.",
 		obj(map[string]any{
-			"entries": map[string]any{"type": "array", "description": "batch: [{kind, value}]. kind ∈ company/root_domain/subdomain/ip/cidr/icp/keyword/app.", "items": map[string]any{"type": "object"}},
-			"kind":    str("[single] company / root_domain / subdomain / ip / cidr / icp / keyword / app"),
-			"value":   str("[single] company name or id / domain / IP / CIDR / ICP / keyword / Android package id"),
-			"reason":  str("basis for adding (for audit); required"),
+			"entries": map[string]any{
+				"type":        "array",
+				"description": "batch: [{kind, value, port?}]. kind ∈ company/root_domain/subdomain/ip/cidr/icp/keyword/app; optional port (1..65535) for network kinds.",
+				"items": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"kind":  str("company / root_domain / subdomain / ip / cidr / icp / keyword / app"),
+						"value": str("company name or id / domain / IP / CIDR / ICP / keyword / Android package id"),
+						"port":  map[string]any{"type": "integer", "minimum": 1, "maximum": 65535, "description": "optional exact TCP port (1..65535) for host/IP/CIDR kinds"},
+					},
+				},
+			},
+			"kind":   str("[single] company / root_domain / subdomain / ip / cidr / icp / keyword / app"),
+			"value":  str("[single] company name or id / domain / IP / CIDR / ICP / keyword / Android package id"),
+			"port":   map[string]any{"type": "integer", "minimum": 1, "maximum": 65535, "description": "[single] optional exact TCP port (1..65535) for host/IP/CIDR kinds"},
+			"reason": str("basis for adding (for audit); required"),
 		}),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			if t.as == nil {
@@ -653,7 +665,9 @@ func (t *ToolSet) addTaskScope() actool.CoreTool {
 				scopeEntry              // single mode
 				Reason     string       `json:"reason"`
 			}
-			_ = json.Unmarshal(in, &a)
+			if err := json.Unmarshal(in, &a); err != nil {
+				return actool.Errorf("invalid add_task_scope arguments: " + err.Error()), nil
+			}
 			items := a.Entries
 			if len(items) == 0 {
 				items = []scopeEntry{a.scopeEntry}

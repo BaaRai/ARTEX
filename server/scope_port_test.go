@@ -29,18 +29,35 @@ func TestEgressDenialsAndGrantedPortScope(t *testing.T) {
 		t.Fatal("api.example.com:443 must NOT be marked granted by port-8443 grant")
 	}
 
-	// egressDenials must include deny_port decisions and track approval per port.
+	// egressDenials must key by (host, port) so an allow on api.example.com:8443
+	// does NOT erase a pending deny_port on api.example.com:443, and must preserve
+	// Port on both deny_port and resolve_failed entries.
 	entries := []sandbox.EgressLogEntry{
 		{TS: "2026-12-29T10:00:00Z", Host: "10.0.0.2", Port: 18431, Decision: sandbox.EgressDecisionDenyPort},
 		{TS: "2026-12-29T10:00:01Z", Host: "api.example.com", Port: 443, Decision: sandbox.EgressDecisionDenyPort},
+		{TS: "2026-12-29T10:00:02Z", Host: "api.example.com", Port: 8443, Decision: "allow"},
+		{TS: "2026-12-29T10:00:03Z", Host: "missing.example.com", Port: 8443, Decision: sandbox.EgressDecisionResolveFailed},
 	}
 	denials := egressDenials(entries, grants)
-	if len(denials) != 2 {
-		t.Fatalf("egressDenials = %+v, want 2 port denials", denials)
+	if len(denials) != 3 {
+		t.Fatalf("egressDenials = %+v, want 3 entries (18431 deny_port, 443 deny_port, 8443 resolve_failed)", denials)
+	}
+	wantByKey := map[string]struct {
+		port       int
+		approved   bool
+		unresolved bool
+	}{
+		"10.0.0.2":            {port: 18431, approved: false, unresolved: false},
+		"api.example.com":     {port: 443, approved: false, unresolved: false},
+		"missing.example.com": {port: 8443, approved: false, unresolved: true},
 	}
 	for _, d := range denials {
-		if d.Approved {
-			t.Errorf("port-mismatched denial %+v must NOT be marked Approved", d)
+		w, ok := wantByKey[d.Host]
+		if !ok {
+			t.Fatalf("unexpected denial entry: %+v", d)
+		}
+		if d.Port != w.port || d.Approved != w.approved || d.Unresolved != w.unresolved {
+			t.Errorf("denial %+v mismatch, want port=%d approved=%v unresolved=%v", d, w.port, w.approved, w.unresolved)
 		}
 	}
 }

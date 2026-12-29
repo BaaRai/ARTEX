@@ -225,6 +225,36 @@ func TestAddScopeInternalPortValidation(t *testing.T) {
 	}
 }
 
+func TestCompanyScopeRejectsNonzeroPorts(t *testing.T) {
+	t.Parallel()
+
+	rules, invalid, errs := parseScopeInputs([]ScopeInput{
+		{Value: "198.51.100.0/24:8443"},
+		{Value: "10.0.0.2:8443"},
+		{Value: "[2001:db8::1]:8443"},
+		{Value: "https://api.example.com:8443/path"},
+		{Value: "198.51.100.0/24"},
+		{Value: "10.0.0.2"},
+		{Value: "example.com"},
+	})
+	if invalid != 4 || len(errs) != 4 {
+		t.Fatalf("expected 4 invalid port-qualified company scope entries, got invalid=%d errs=%v", invalid, errs)
+	}
+	for _, msg := range errs {
+		if !strings.Contains(msg, "company scope does not support port restrictions") {
+			t.Errorf("unexpected error message %q", msg)
+		}
+	}
+	if len(rules) != 3 {
+		t.Fatalf("expected 3 valid portless rules, got %+v", rules)
+	}
+
+	// Defense-in-depth: insertScopeRuleTx also rejects any rule with Port > 0 before touching tx.
+	if _, err := insertScopeRuleTx(nil, 1, ParsedScope{Kind: "cidr", Net: "198.51.100.0/24", Port: 8443}, "test", true); err == nil || !strings.Contains(err.Error(), "company scope does not support port restrictions") {
+		t.Fatalf("insertScopeRuleTx with Port=8443 err=%v, want port rejection", err)
+	}
+}
+
 func TestAssetEffectivePortSQLRegex(t *testing.T) {
 	t.Parallel()
 	// Verify the regex embedded in assetEffectivePortSQL parses explicit ports accurately.
