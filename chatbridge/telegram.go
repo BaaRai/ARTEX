@@ -139,10 +139,16 @@ func telegramEndpoint(base, token, method string) (string, error) {
 	u.ForceQuery = false
 	u.Fragment = ""
 	u.RawFragment = ""
-	suffix := "/bot" + token + "/" + method
-	u.Path = strings.TrimRight(u.Path, "/") + suffix
-	if u.RawPath != "" {
-		u.RawPath = strings.TrimRight(u.RawPath, "/") + suffix
+	escaped := strings.TrimRight(u.EscapedPath(), "/") + "/bot" + token + "/" + method
+	decoded, err := url.PathUnescape(escaped)
+	if err != nil {
+		return "", err
+	}
+	u.Path = decoded
+	if escaped == decoded {
+		u.RawPath = ""
+	} else {
+		u.RawPath = escaped
 	}
 	return u.String(), nil
 }

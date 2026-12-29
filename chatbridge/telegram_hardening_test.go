@@ -108,6 +108,8 @@ func TestTelegramEndpointUsesJoinPath(t *testing.T) {
 		{"https://proxy.example/tenant//tg", "https://proxy.example/tenant//tg/bot" + testToken + "/sendMessage"},
 		{"https://proxy.example/tg///", "https://proxy.example/tg/bot" + testToken + "/sendMessage"},
 		{"https://proxy.example/tenant%201//tg", "https://proxy.example/tenant%201//tg/bot" + testToken + "/sendMessage"},
+		{"https://proxy.example/tenant%2F", "https://proxy.example/tenant%2F/bot" + testToken + "/sendMessage"},
+		{"https://proxy.example/tenant%2f///", "https://proxy.example/tenant%2f/bot" + testToken + "/sendMessage"},
 	}
 	for _, tc := range cases {
 		got, err := telegramEndpoint(tc.base, testToken, "sendMessage")
