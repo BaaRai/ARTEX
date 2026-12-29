@@ -145,14 +145,15 @@ func (c *SystemOneClient) Duplicate(ctx context.Context, cand TriageCandidate, e
 	if len(existing) == 0 || strings.TrimSpace(cand.Summary) == "" {
 		return DuplicateAnswer{}, nil
 	}
+	state, kept := buildDuplicateState(cand, existing)
 	body, err := json.Marshal(map[string]any{
 		"model": c.Model,
-		"state": buildDuplicateState(cand, existing),
+		"state": state,
 		"questions": map[string]any{
 			"duplicate_of": map[string]any{
 				"type":         "choice",
 				"instructions": duplicateInstructions,
-				"criteria":     duplicateCriteria(existing),
+				"criteria":     duplicateCriteria(kept),
 			},
 		},
 	})
@@ -183,8 +184,11 @@ func (c *SystemOneClient) Duplicate(ctx context.Context, cand TriageCandidate, e
 	if resp.StatusCode != http.StatusOK {
 		return DuplicateAnswer{}, fmt.Errorf("triage: status %d: %s", resp.StatusCode, triageFirstLine(raw))
 	}
-	ids := make(map[int64]bool, len(existing))
-	for _, e := range existing {
+	// Accept only ids the model was actually offered (kept), not the full input:
+	// a dropped record is absent from both the state and the criteria, so naming
+	// its id would be a choice the question never presented.
+	ids := make(map[int64]bool, len(kept))
+	for _, e := range kept {
 		ids[e.FindingID] = true
 	}
 	return parseDuplicateAnswer(raw, ids)
@@ -194,25 +198,37 @@ const duplicateInstructions = "The CANDIDATE finding is new. Decide whether it i
 	"the REGISTERED findings (same endpoint, same parameter, same root cause) or a genuinely distinct finding. " +
 	"Answer 'none' when the candidate is distinct even if it shares the vulnerability class with a registered one."
 
-// buildDuplicateState renders the question's state. Deterministic: findings in the
-// order given, candidate first.
-func buildDuplicateState(cand TriageCandidate, existing []TriageCandidate) string {
+// buildDuplicateState renders the question's state and returns the registered
+// findings it actually included. Deterministic: findings in the order given
+// (most relevant first), candidate first. On overflow it drops whole trailing
+// records rather than byte-cutting the last one: a mid-record cut would leave
+// duplicateCriteria offering an id whose line is absent or garbled in the state,
+// so the model would be asked to choose among findings it cannot see. The caller
+// MUST build the criteria (and the accepted-id set) from the returned kept slice,
+// not the full input, so the two stay consistent.
+func buildDuplicateState(cand TriageCandidate, existing []TriageCandidate) (string, []TriageCandidate) {
 	var b strings.Builder
 	fmt.Fprintf(&b, "CANDIDATE FINDING\nclass: %s\nseverity: %s\nname: %s\nsummary: %s\n\nREGISTERED FINDINGS\n",
 		cand.VulnClass, cand.Severity, cand.Name, capText(cand.Summary, triageMaxSummaryChars))
+	kept := make([]TriageCandidate, 0, len(existing))
 	for _, e := range existing {
 		rel := ""
 		if e.RelatedTask > 0 {
 			rel = fmt.Sprintf(" (related task %d)", e.RelatedTask)
 		}
-		fmt.Fprintf(&b, "[%d]%s class=%s severity=%s name=%s | %s\n",
+		line := fmt.Sprintf("[%d]%s class=%s severity=%s name=%s | %s\n",
 			e.FindingID, rel, e.VulnClass, e.Severity, e.Name, capText(e.Summary, triageMaxSummaryChars))
+		// Record-boundary cut: stop before the first record that would push the
+		// assembled state past the safety cap, so every included record is whole
+		// and every kept id stays describable in the criteria. Records arrive
+		// most-relevant first, so the dropped tail is the least relevant.
+		if b.Len()+len(line) > triageMaxStateChars {
+			break
+		}
+		b.WriteString(line)
+		kept = append(kept, e)
 	}
-	out := b.String()
-	if len(out) > triageMaxStateChars {
-		out = cutRunes(out, triageMaxStateChars)
-	}
-	return out
+	return b.String(), kept
 }
 
 // duplicateCriteria builds the closed list: "none" plus one key per finding id.
@@ -259,11 +275,15 @@ func parseDuplicateAnswer(raw []byte, existingIDs map[int64]bool) (DuplicateAnsw
 	if !ok {
 		return DuplicateAnswer{}, fmt.Errorf("triage: answer has no duplicate_of")
 	}
+	// Trim before both uses: the probabilities map is keyed by the clean choice
+	// label, so looking it up with a whitespace-padded a.Choice would miss and
+	// silently drop the confidence to 0 — which then fails the suppression
+	// threshold and lets a real duplicate through.
+	choice := strings.TrimSpace(a.Choice)
 	conf := a.Confidence
 	if conf == 0 && a.Probabilities != nil {
-		conf = a.Probabilities[a.Choice] // some runtimes only fill probabilities
+		conf = a.Probabilities[choice] // some runtimes only fill probabilities
 	}
-	choice := strings.TrimSpace(a.Choice)
 	if choice == "" || choice == "none" {
 		return DuplicateAnswer{Confidence: conf}, nil
 	}

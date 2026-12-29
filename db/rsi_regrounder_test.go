@@ -55,11 +55,15 @@ func lessonStatus(t *testing.T, d *DB, cue string) string {
 	return s
 }
 
+// taskSeesLesson reports whether a lesson with the given cue is selected for
+// INJECTION (gated path), which is what the freshness and provenance tests
+// assert. Operator-read visibility is covered separately by the scope tests
+// that call TaskLessons directly.
 func taskSeesLesson(t *testing.T, d *DB, taskID int64, cue string) bool {
 	t.Helper()
-	ls, err := d.TaskLessons(t.Context(), taskID, 50)
+	ls, err := d.TaskLessonsForInjection(t.Context(), taskID, 50)
 	if err != nil {
-		t.Fatalf("TaskLessons: %v", err)
+		t.Fatalf("TaskLessonsForInjection: %v", err)
 	}
 	for _, l := range ls {
 		if l.Cue == cue {
@@ -129,18 +133,23 @@ func TestTaskLessonsFreshnessFilter(t *testing.T) {
 	}
 }
 
-// TestRegroundStaleLessonsRetiresDrifted proves the retire half: a lesson whose
-// only live evidence is a drifted finding row is withdrawn and the lesson
-// retired. The suite drains any pre-existing drift first, so the counts this
-// call returns are exactly the one row and one lesson created here.
-func TestRegroundStaleLessonsRetiresDrifted(t *testing.T) {
+// TestRegroundStaleLessonsRegroundsDrifted proves a lesson whose only live
+// evidence is a drifted finding row (the finding still exists, its
+// evidence_version merely moved) is RE-GROUNDED in place — the grounded version
+// is advanced to the finding's current version, the evidence row stays live, and
+// the lesson is NOT retired. The finding still supports the lesson, so retiring
+// it (the earlier behavior) was silent data loss: a traffic-evidence edit bumps
+// the version without triggering extraction, so nothing would re-add the row.
+// The suite drains any pre-existing drift first, so the count this call returns
+// is exactly the one row created here.
+func TestRegroundStaleLessonsRegroundsDrifted(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {
 		SkipPGUnavailable(t, err)
 	}
 	t.Cleanup(func() { d.Close() })
 
-	if _, _, err := d.RegroundStaleLessons(t.Context()); err != nil {
+	if _, _, _, err := d.RegroundStaleLessons(t.Context()); err != nil {
 		t.Fatalf("drain: %v", err)
 	}
 	_, findingID, cue := groundedTask(t, d, "drift")
@@ -148,26 +157,32 @@ func TestRegroundStaleLessonsRetiresDrifted(t *testing.T) {
 		t.Fatalf("bump evidence_version: %v", err)
 	}
 
-	withdrawn, retired, err := d.RegroundStaleLessons(t.Context())
+	regrounded, withdrawn, retired, err := d.RegroundStaleLessons(t.Context())
 	if err != nil {
 		t.Fatalf("RegroundStaleLessons: %v", err)
 	}
-	if withdrawn != 1 {
-		t.Fatalf("withdrawn = %d, want 1", withdrawn)
+	if regrounded != 1 {
+		t.Fatalf("regrounded = %d, want 1", regrounded)
 	}
-	if retired != 1 {
-		t.Fatalf("retired = %d, want 1", retired)
+	if withdrawn != 0 {
+		t.Fatalf("withdrawn = %d, want 0 (a present finding's evidence must not be withdrawn)", withdrawn)
 	}
-	if s := lessonStatus(t, d, cue); s != "retired" {
-		t.Fatalf("lesson status = %q, want retired", s)
+	if retired != 0 {
+		t.Fatalf("retired = %d, want 0 (a still-supported lesson must not be retired)", retired)
+	}
+	if s := lessonStatus(t, d, cue); s == "retired" {
+		t.Fatalf("lesson status = %q, want still live", s)
+	}
+	if got := groundedVersionOf(t, d, findingID); got != 2 {
+		t.Fatalf("grounded version after reground = %d, want 2 (advanced to current)", got)
 	}
 	var live int
 	if err := d.QueryRow(`SELECT COUNT(*) FROM rsi_lesson_evidence
 		WHERE source_kind='finding' AND source_id=$1 AND withdrawn_at IS NULL`, findingID).Scan(&live); err != nil {
 		t.Fatalf("count live evidence: %v", err)
 	}
-	if live != 0 {
-		t.Fatalf("live finding evidence after reground = %d, want 0", live)
+	if live != 1 {
+		t.Fatalf("live finding evidence after reground = %d, want 1 (kept, re-grounded)", live)
 	}
 }
 
@@ -181,14 +196,17 @@ func TestRegroundStaleLessonsLeavesFresh(t *testing.T) {
 	}
 	t.Cleanup(func() { d.Close() })
 
-	if _, _, err := d.RegroundStaleLessons(t.Context()); err != nil {
+	if _, _, _, err := d.RegroundStaleLessons(t.Context()); err != nil {
 		t.Fatalf("drain: %v", err)
 	}
 	_, findingID, cue := groundedTask(t, d, "keep")
 
-	withdrawn, retired, err := d.RegroundStaleLessons(t.Context())
+	regrounded, withdrawn, retired, err := d.RegroundStaleLessons(t.Context())
 	if err != nil {
 		t.Fatalf("RegroundStaleLessons: %v", err)
+	}
+	if regrounded != 0 {
+		t.Fatalf("regrounded = %d, want 0 (fresh evidence must not move)", regrounded)
 	}
 	if withdrawn != 0 {
 		t.Fatalf("withdrawn = %d, want 0 (fresh evidence must not move)", withdrawn)
@@ -214,7 +232,7 @@ func TestRegroundStaleLessonsRetiresOrphaned(t *testing.T) {
 	}
 	t.Cleanup(func() { d.Close() })
 
-	if _, _, err := d.RegroundStaleLessons(t.Context()); err != nil {
+	if _, _, _, err := d.RegroundStaleLessons(t.Context()); err != nil {
 		t.Fatalf("drain: %v", err)
 	}
 	_, findingID, cue := groundedTask(t, d, "orphan")
@@ -223,9 +241,12 @@ func TestRegroundStaleLessonsRetiresOrphaned(t *testing.T) {
 		t.Fatalf("delete finding: %v", err)
 	}
 
-	withdrawn, retired, err := d.RegroundStaleLessons(t.Context())
+	regrounded, withdrawn, retired, err := d.RegroundStaleLessons(t.Context())
 	if err != nil {
 		t.Fatalf("RegroundStaleLessons: %v", err)
+	}
+	if regrounded != 0 {
+		t.Fatalf("regrounded = %d, want 0 (a gone finding cannot be re-grounded)", regrounded)
 	}
 	if withdrawn != 1 {
 		t.Fatalf("withdrawn = %d, want 1", withdrawn)
@@ -235,6 +256,66 @@ func TestRegroundStaleLessonsRetiresOrphaned(t *testing.T) {
 	}
 	if s := lessonStatus(t, d, cue); s != "retired" {
 		t.Fatalf("orphaned lesson status = %q, want retired", s)
+	}
+}
+
+// TestRegroundStaleLessonsSerializesOnEvidenceLock proves the re-grounding pass
+// takes the shared finding-evidence advisory lock (the fix for the regrounder vs
+// extraction lock-order deadlock). Extraction holds findingEvidenceLockKey for
+// its whole transaction via WithEvidenceTx and locks lesson rows before evidence
+// rows; the regrounder locks evidence rows before lesson rows. If the regrounder
+// did not take the lock, the two could interleave and deadlock (40P01). Here a
+// separate transaction holds the lock: the regrounder must block until it is
+// released, then complete. The positive twin — the regrounder completing with no
+// lock held — is exercised by every other test in this file.
+func TestRegroundStaleLessonsSerializesOnEvidenceLock(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { d.Close() })
+
+	// A second connection holds findingEvidenceLockKey for the length of its tx.
+	holder, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { holder.Close() })
+	htx, err := holder.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatalf("begin holder tx: %v", err)
+	}
+	if _, err := htx.ExecContext(t.Context(), `SELECT pg_advisory_xact_lock($1)`, findingEvidenceLockKey); err != nil {
+		t.Fatalf("holder acquire lock: %v", err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, _, _, e := d.RegroundStaleLessons(t.Context())
+		done <- e
+	}()
+
+	// Blocked: with the lock held, the regrounder must not complete. It is a
+	// sub-second operation otherwise, so still running after 1.5s means it is
+	// waiting on the advisory lock.
+	select {
+	case e := <-done:
+		htx.Rollback()
+		t.Fatalf("regrounder completed while the evidence lock was held (err=%v); it did not take the lock", e)
+	case <-time.After(1500 * time.Millisecond):
+	}
+
+	// Release the lock; the regrounder must now acquire it and finish.
+	if err := htx.Rollback(); err != nil {
+		t.Fatalf("release holder lock: %v", err)
+	}
+	select {
+	case e := <-done:
+		if e != nil {
+			t.Fatalf("regrounder after lock release: %v", e)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("regrounder did not complete after the evidence lock was released")
 	}
 }
 

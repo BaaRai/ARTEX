@@ -169,7 +169,19 @@ func lessonExtractCompanyID(companyIDs []int64) int64 {
 // not gain a lesson, but a reversed disposition still withdraws evidence written
 // while it had one company. Returns the number of distinct lessons written.
 func (d *DB) ExtractLessonsForTask(ctx context.Context, taskID int64) (int, error) {
-	return extractLessonsForTaskQ(ctx, d.DB, taskID)
+	// Run inside WithEvidenceTx so this standalone extraction holds the same
+	// findingEvidenceLockKey every other evidence/lesson mutator takes. Without
+	// it this path (lesson rows → evidence rows) can interleave with the
+	// re-grounding sweep (evidence rows → lesson rows) in the inverse order and
+	// deadlock (40P01). Callers here (terminal-status extraction, the manual
+	// backfill endpoint) never already hold the lock, so there is no self-wait.
+	var n int
+	err := d.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
+		var e error
+		n, e = extractLessonsForTaskQ(ctx, tx, taskID)
+		return e
+	})
+	return n, err
 }
 
 // ExtractLessonsForTaskTx runs lesson extraction/retraction inside the caller's
@@ -287,12 +299,18 @@ func extractLessonsForTaskQ(ctx context.Context, q sqlExecQuerier, taskID int64)
 
 		switch FindingDisposition(status) {
 		case DispositionConfirmed:
+			// The positive action embeds the cue and the label, so a
+			// reclassification (vulnclass xss->sqli) or a rename restamps it;
+			// hold the current action to spare it from the stale-evidence
+			// retraction below.
+			confirmedAction := lessonText("Confirmed "+cue+": "+label, lessonActionMax)
+			reproducedAction := lessonText("Reproduced "+cue+" on retest: "+label, lessonActionMax)
 			if write {
-				if err := add("positive", "Confirmed "+cue+": "+label, "finding", findingID, evidenceVersion, sourceDetail); err != nil {
+				if err := add("positive", confirmedAction, "finding", findingID, evidenceVersion, sourceDetail); err != nil {
 					return 0, err
 				}
 				if retestID > 0 && verdict == "reproduced" {
-					if err := add("positive", "Reproduced "+cue+" on retest: "+label, "retest", retestID, 0, "verdict=reproduced"); err != nil {
+					if err := add("positive", reproducedAction, "retest", retestID, 0, "verdict=reproduced"); err != nil {
 						return 0, err
 					}
 				}
@@ -303,6 +321,29 @@ func extractLessonsForTaskQ(ctx context.Context, q sqlExecQuerier, taskID int64)
 						"retest", retestID, 0, "verdict="+verdict); err != nil {
 						return 0, err
 					}
+				}
+			}
+			// Withdraw this finding's own positive evidence from any positive
+			// lesson carrying a different action. After a reclassification or
+			// rename the old "Confirmed xss" would otherwise stay live and
+			// injectable beside the new "Confirmed sqli"; the Confirmed branch
+			// previously retracted only negatives, so that stale positive was
+			// never cleaned up. The current action is spared so a steady-state
+			// repeat run does not retire and restore it, and when write is off
+			// (multi-company) this is a pure retract-only reconciliation.
+			if err := retractLessonEvidenceQ(ctx, q, "finding", findingID, "positive", confirmedAction); err != nil {
+				return 0, err
+			}
+			// The reproduced-retest positive embeds the cue too; when the latest
+			// retest still reproduces, withdraw its stale-action rows (from a
+			// reclassification or rename) while sparing the current one. Retest
+			// outcomes are otherwise cumulative evidence — a later fixed retest
+			// does not erase that the finding once reproduced (see
+			// TestExtractLessonsRetractsAllRetests), only a disposition change
+			// does — so verdict flips are deliberately NOT reconciled here.
+			if retestID > 0 && verdict == "reproduced" {
+				if err := retractFindingRetestEvidenceQ(ctx, q, findingID, "positive", reproducedAction); err != nil {
+					return 0, err
 				}
 			}
 			if err := retractLessonEvidenceQ(ctx, q, "finding", findingID, "negative", ""); err != nil {
@@ -334,10 +375,10 @@ func extractLessonsForTaskQ(ctx context.Context, q sqlExecQuerier, taskID int64)
 			if err := retractLessonEvidenceQ(ctx, q, "finding", findingID, "positive", ""); err != nil {
 				return 0, err
 			}
-			if err := retractFindingRetestEvidenceQ(ctx, q, findingID, "positive"); err != nil {
+			if err := retractFindingRetestEvidenceQ(ctx, q, findingID, "positive", ""); err != nil {
 				return 0, err
 			}
-			if err := retractFindingRetestEvidenceQ(ctx, q, findingID, "caution"); err != nil {
+			if err := retractFindingRetestEvidenceQ(ctx, q, findingID, "caution", ""); err != nil {
 				return 0, err
 			}
 		}
@@ -426,8 +467,11 @@ func retractLessonEvidenceQ(ctx context.Context, q sqlExecQuerier, sourceKind st
 }
 
 // retractFindingRetestEvidenceQ withdraws every retest of this finding from
-// lessons of fromKind, not only the latest row.
-func retractFindingRetestEvidenceQ(ctx context.Context, q sqlExecQuerier, findingID int64, fromKind string) error {
+// lessons of fromKind, not only the latest row. A non-empty keepAction spares
+// lessons with that action (compared without case, as the dedupe key does), so
+// a re-extraction after a reclassification can withdraw the stale-action retest
+// lessons while keeping the current one.
+func retractFindingRetestEvidenceQ(ctx context.Context, q sqlExecQuerier, findingID int64, fromKind, keepAction string) error {
 	rows, err := q.QueryContext(ctx, `
 		UPDATE rsi_lesson_evidence e
 		SET withdrawn_at=now()
@@ -438,7 +482,8 @@ func retractFindingRetestEvidenceQ(ctx context.Context, q sqlExecQuerier, findin
 		  AND e.source_kind='retest'
 		  AND e.source_id=r.id
 		  AND r.finding_id=$2
-		RETURNING e.lesson_id`, fromKind, findingID)
+		  AND ($3 = '' OR lower(l.action) <> lower($3))
+		RETURNING e.lesson_id`, fromKind, findingID, keepAction)
 	if err != nil {
 		return err
 	}
@@ -502,7 +547,23 @@ func retireLessonsIfEmptyQ(ctx context.Context, q sqlExecQuerier, ids []int64) (
 // companies sees only lessons of those companies. Category NULL still matches
 // any category inside that company filter. Scope matches rank first, then
 // positive before negative before caution, then support.
+// TaskLessons returns the lessons in scope for a task, scope-ranked, for
+// operator-facing reads. It does NOT apply injection gating: a candidate,
+// stale, or dream-only lesson is still shown to a human. Automatic injection
+// uses TaskLessonsForInjection, which additionally requires fresh,
+// finding/retest-corroborated evidence.
 func (d *DB) TaskLessons(ctx context.Context, taskID int64, limit int) ([]Lesson, error) {
+	return d.taskLessons(ctx, taskID, limit, false)
+}
+
+// TaskLessonsForInjection is TaskLessons plus the two injection gates:
+// staleness freshness and dream-provenance. Only the planner/worker injection
+// path (wireTaskLessons) uses it; operator reads must not be gated this way.
+func (d *DB) TaskLessonsForInjection(ctx context.Context, taskID int64, limit int) ([]Lesson, error) {
+	return d.taskLessons(ctx, taskID, limit, true)
+}
+
+func (d *DB) taskLessons(ctx context.Context, taskID int64, limit int, injectable bool) ([]Lesson, error) {
 	categoryID, companyIDs, err := taskLessonScope(ctx, d, taskID)
 	if err != nil {
 		return nil, err
@@ -533,7 +594,7 @@ func (d *DB) TaskLessons(ctx context.Context, taskID int64, limit int) ([]Lesson
 		  -- exists and its evidence_version matches what the row was grounded on.
 		  -- A lesson resting entirely on moved ground drops out until a later
 		  -- extraction re-grounds it (or the re-grounder retires it).
-		  AND EXISTS (
+		  AND (NOT $5::bool OR EXISTS (
 		        SELECT 1 FROM rsi_lesson_evidence e
 		        WHERE e.lesson_id=l.id AND e.withdrawn_at IS NULL
 		          AND (
@@ -544,17 +605,27 @@ func (d *DB) TaskLessons(ctx context.Context, taskID int64, limit int) ([]Lesson
 		                      AND f.evidence_version=e.grounded_evidence_version
 		                )
 		          )
-		      )
-		  -- Dream-provenance gating: inject a lesson only once a real pentest
-		  -- outcome corroborates it. stall/dream candidates (planner stalls and
-		  -- Dreamer proposals) are recorded but held out of injection until a
-		  -- finding or retest also grounds the same lesson. Observed = finding or
-		  -- retest; speculative = stall or dream.
-		  AND EXISTS (
+		      ))
+		  -- Dream-provenance gating: a lesson is auto-injected only when it carries
+		  -- at least one OBSERVED (finding or retest) evidence row. Observed =
+		  -- finding or retest; speculative = stall or dream.
+		  --
+		  -- Purely speculative candidates (planner stalls and Dreamer proposals) are
+		  -- deliberately NEVER auto-injected: they are emitted under their own fixed
+		  -- cue ('planner stall' / 'dreamer proposal'), so their dedupe identity is
+		  -- disjoint from any finding/retest-extracted lesson (whose cue is the
+		  -- finding's vulnclass) and no observed evidence ever attaches to the same
+		  -- lesson row. They are still recorded and surfaced to humans through the
+		  -- UNGATED operator read (TaskLessons / GET /api/tasks/{id}/lessons), which
+		  -- does not apply this gate. Promoting a speculative candidate into
+		  -- injection on a corroborating outcome would require explicit provenance
+		  -- linkage (stall/dream -> the finding it predicted); that is a feature,
+		  -- not wired here, and must not be approximated by loosening this gate.
+		  AND (NOT $5::bool OR EXISTS (
 		        SELECT 1 FROM rsi_lesson_evidence e
 		        WHERE e.lesson_id=l.id AND e.withdrawn_at IS NULL
 		          AND e.source_kind IN ('finding','retest')
-		      )
+		      ))
 		  AND (
 		        ($3::bool AND l.company_id IS NULL)
 		        OR l.company_id = ANY($1::bigint[])
@@ -564,7 +635,7 @@ func (d *DB) TaskLessons(ctx context.Context, taskID int64, limit int) ([]Lesson
 		         (l.category_id IS NOT NULL AND l.category_id=$2) DESC,
 		         CASE l.kind WHEN 'positive' THEN 0 WHEN 'negative' THEN 1 ELSE 2 END,
 		         support DESC, l.id DESC
-		LIMIT $4`, companyIDs, categoryID, unscoped, limit)
+		LIMIT $4`, companyIDs, categoryID, unscoped, limit, injectable)
 	if err != nil {
 		return nil, err
 	}
@@ -785,8 +856,11 @@ func syncLessonsForFindingsTx(ctx context.Context, tx *sql.Tx, findingIDs []int6
 // RenderLessons builds the prompt block. The text is data, not instructions:
 // lesson fields come from task evidence and can contain target-controlled
 // strings, so they are flattened to one line and length-capped here.
-// renderedIDs are the lessons that actually fit in the block; callers that log
-// usage should record these, not the full selection.
+// renderedIDs are the lessons that actually fit in the block. NOTE: a caller
+// that also applies the structured lesson signal (SetLessonSignal), which is
+// built from the full selection, must log usage for the FULL selection, not
+// just renderedIDs — a lesson trimmed from the prose block still steers intent
+// ranking through the signal and so must still be recorded as used.
 func RenderLessons(lessons []Lesson, maxChars int) (block string, renderedIDs []int64) {
 	if len(lessons) == 0 {
 		return "", nil

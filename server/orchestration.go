@@ -638,6 +638,7 @@ func (s *Server) seedOrchestrationTools() {
 	s.seedTaskCredentialBindings() // save/list_task_credential onto worker + pentest (one-time, #3)
 	s.healListTaskCredentialsSchema()
 	s.seedAutoReportFindingBinding()
+	s.seedFindingTriageBindings() // set_finding_status onto every finding-creating agent (mainagent/planner/worker/pentest) so report_finding has a triage path (one-time)
 	s.unbindGoalMetDefault()
 	s.reseedGoalsPrompt()             // goals prompt gains the "extract operation constraints" step → old DBs append a new default version (one-time)
 	s.reseedMainAgentPrompt()         // mainagent prompt updated to orchestration-only (no shell/file/HTTP tools) → old DBs append a new default version (one-time)
@@ -1085,6 +1086,39 @@ func (s *Server) seedPlannerDefaultBindings() {
 	}
 	if err := s.m.pg.AddAgentToToolBinding("planner", []string{"report_finding"}); err != nil {
 		log.Printf("[planner] report_finding default binding failed: %v", err)
+		return
+	}
+	_ = s.m.pg.SetSetting(flag, "true")
+}
+
+// seedFindingTriageBindings adds set_finding_status to every agent that can call
+// report_finding (mainagent/planner/worker/pentest; "auto" already has it as a
+// platform tool). report_finding only creates a finding at its default "pending"
+// status; set_finding_status is the triage action that moves it to a disposition.
+// Without this binding, those agents' prompts tell them to triage a finding they
+// cannot, so every finding strands at pending and is invisible to lesson
+// extraction, retest eligibility, and reporting. One-shot + flag-guarded so a user
+// who later unbinds an agent isn't overridden. Additive (AddAgentToToolBinding
+// no-ops where the agent is already bound).
+func (s *Server) seedFindingTriageBindings() {
+	const flag = "finding_triage_bindings_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	if err := s.m.pg.AddAgentToToolBinding("mainagent", []string{"set_finding_status"}); err != nil {
+		log.Printf("[triage] mainagent set_finding_status binding failed: %v", err)
+		return
+	}
+	if err := s.m.pg.AddAgentToToolBinding("planner", []string{"set_finding_status"}); err != nil {
+		log.Printf("[triage] planner set_finding_status binding failed: %v", err)
+		return
+	}
+	if err := s.m.pg.AddAgentToToolBinding("worker", []string{"set_finding_status"}); err != nil {
+		log.Printf("[triage] worker set_finding_status binding failed: %v", err)
+		return
+	}
+	if err := s.m.pg.AddAgentToToolBinding("pentest", []string{"set_finding_status"}); err != nil {
+		log.Printf("[triage] pentest set_finding_status binding failed: %v", err)
 		return
 	}
 	_ = s.m.pg.SetSetting(flag, "true")

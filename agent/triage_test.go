@@ -129,6 +129,31 @@ func TestParseDuplicateAnswer_FallsBackToProbability(t *testing.T) {
 	}
 }
 
+// TestParseDuplicateAnswer_ProbabilityLookupTrimsChoice is #12: the choice is
+// trimmed before the probabilities fallback, so a whitespace-padded choice still
+// reads its confidence instead of silently falling to 0 (which would fail the
+// suppression threshold and let a real duplicate through).
+func TestParseDuplicateAnswer_ProbabilityLookupTrimsChoice(t *testing.T) {
+	raw := []byte(`{"answers":{"duplicate_of":{"type":"choice","choice":" 98 ","probabilities":{"none":0.1,"98":0.8,"102":0.1}}}}`)
+	ans, err := parseDuplicateAnswer(raw, map[int64]bool{98: true, 102: true})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if ans.DuplicateOf != 98 || ans.Confidence != 0.8 {
+		t.Fatalf("answer = %+v, want 98 @0.8 (padded choice must still read its probability)", ans)
+	}
+	// Twin: an explicit confidence is used as-is, so the trim governs only the
+	// probabilities fallback, not the confidence field.
+	raw2 := []byte(`{"answers":{"duplicate_of":{"type":"choice","choice":" 98 ","confidence":0.42,"probabilities":{"98":0.8}}}}`)
+	ans2, err := parseDuplicateAnswer(raw2, map[int64]bool{98: true})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if ans2.DuplicateOf != 98 || ans2.Confidence != 0.42 {
+		t.Fatalf("answer2 = %+v, want 98 @0.42 (explicit confidence wins)", ans2)
+	}
+}
+
 func TestSystemOneClient_ErrorOnBadStatus(t *testing.T) {
 	srv, _ := newTriageServer(t, nil, http.StatusInternalServerError)
 	c := &SystemOneClient{BaseURL: srv.URL + "/v1", APIKey: "testkey", Model: "decider"}
@@ -183,7 +208,7 @@ func TestTriageCandidates_SkipsNodesWithoutFindingRow(t *testing.T) {
 	if got[1].FindingID != 98 || got[1].RelatedTask != 0 {
 		t.Fatalf("own finding must carry no related task: %+v", got[1])
 	}
-	st := buildDuplicateState(TriageCandidate{Summary: "cand"}, got)
+	st, _ := buildDuplicateState(TriageCandidate{Summary: "cand"}, got)
 	if !strings.Contains(st, "(related task 7)") {
 		t.Fatalf("state must mark an inherited finding:\n%s", st)
 	}
@@ -213,7 +238,7 @@ func TestTriageRelevant_PrefersRelevanceOverRecency(t *testing.T) {
 
 func TestBuildDuplicateState_CapsPerEntry(t *testing.T) {
 	long := strings.Repeat("y", 500)
-	st := buildDuplicateState(
+	st, _ := buildDuplicateState(
 		TriageCandidate{Summary: long},
 		[]TriageCandidate{{FindingID: 1, Summary: long}, {FindingID: 2, Summary: long}})
 	// every offered finding stays present and its line is capped, not the whole state
@@ -230,12 +255,97 @@ func TestBuildDuplicateState_CapsPerEntry(t *testing.T) {
 	}
 }
 
+// TestBuildDuplicateState_RecordBoundaryAndCriteriaConsistent is #6: on
+// overflow the state is cut at a RECORD boundary, never mid-record, and the
+// criteria offers exactly the ids whose records are present — never one whose
+// line was dropped. A byte-level cut left criteria naming findings absent from
+// the state, so the decision model was asked to choose among records it could
+// not see.
+func TestBuildDuplicateState_RecordBoundaryAndCriteriaConsistent(t *testing.T) {
+	summary := strings.Repeat("A", triageMaxSummaryChars) // 400 bytes, at the per-record cap
+	var existing []TriageCandidate
+	for i := int64(1); i <= 40; i++ {
+		existing = append(existing, TriageCandidate{
+			FindingID: i, VulnClass: "xss", Severity: "high", Name: "n", Summary: summary,
+		})
+	}
+	state, kept := buildDuplicateState(TriageCandidate{Summary: "cand"}, existing)
+
+	// Detect overflow from the STATE, not from kept, so the criteria/state
+	// consistency check below stays load-bearing even if a regression returns
+	// every record as kept while the state drops some.
+	inState := func(id int64) bool {
+		return strings.Contains(state, "["+strconv.FormatInt(id, 10)+"]")
+	}
+	present := 0
+	for _, e := range existing {
+		if inState(e.FindingID) {
+			present++
+		}
+	}
+	if present == len(existing) {
+		t.Fatalf("test did not force overflow: all %d records are in the state", present)
+	}
+	if present == 0 {
+		t.Fatal("no records in the state; the candidate header alone overflowed")
+	}
+	if len(state) > triageMaxStateChars {
+		t.Fatalf("state over the safety cap: %d > %d", len(state), triageMaxStateChars)
+	}
+	// Record-boundary cut: a complete state ends with the newline of its last
+	// whole record. A mid-record byte cut would end mid-line.
+	if !strings.HasSuffix(state, "\n") {
+		t.Fatalf("state does not end at a record boundary (mid-record cut):\n...%q", state[len(state)-40:])
+	}
+
+	crit := duplicateCriteria(kept)
+	if _, ok := crit["none"]; !ok {
+		t.Fatal("criteria lost the 'none' option")
+	}
+	delete(crit, "none")
+	// CORE invariant: criteria offers exactly the ids whose records are in the
+	// state — never one that was dropped (which the model could not see), and
+	// never missing one that is present.
+	for key := range crit {
+		id, err := strconv.ParseInt(key, 10, 64)
+		if err != nil {
+			t.Fatalf("criteria has a non-id key %q", key)
+		}
+		if !inState(id) {
+			t.Fatalf("criteria offers id %s whose record is absent from the state", key)
+		}
+	}
+	for _, e := range existing {
+		if inState(e.FindingID) {
+			if _, ok := crit[strconv.FormatInt(e.FindingID, 10)]; !ok {
+				t.Fatalf("record [%d] is in the state but not offered by criteria", e.FindingID)
+			}
+		}
+	}
+
+	// Positive twin: a set that fits keeps every record and offers every id.
+	small := []TriageCandidate{{FindingID: 7, Summary: "s7"}, {FindingID: 8, Summary: "s8"}}
+	st2, kept2 := buildDuplicateState(TriageCandidate{Summary: "c"}, small)
+	if len(kept2) != 2 {
+		t.Fatalf("twin: kept %d records, want 2", len(kept2))
+	}
+	c2 := duplicateCriteria(kept2)
+	for _, id := range []string{"7", "8"} {
+		if _, ok := c2[id]; !ok {
+			t.Fatalf("twin: criteria missing id %s", id)
+		}
+		if !strings.Contains(st2, "["+id+"]") {
+			t.Fatalf("twin: record [%s] missing from state", id)
+		}
+	}
+}
+
 func TestBuildDuplicateState_Caps(t *testing.T) {
 	var many []TriageCandidate
 	for i := range 200 {
 		many = append(many, TriageCandidate{FindingID: int64(i), Summary: strings.Repeat("x", 200)})
 	}
-	st := buildDuplicateState(triageCandidate(), many)
+	st, _ := buildDuplicateState(triageCandidate(), many)
 	if len(st) > triageMaxStateChars {
 		t.Fatalf("state not capped: %d", len(st))
 	}
