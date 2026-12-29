@@ -333,6 +333,10 @@ func parallelWords(rest []callWord) []parallelWord {
 
 // shellWordAt returns the shell word that starts at words[i], without its quotes
 // and escapes, whether it holds an expansion, and the index after it.
+// An unquoted glob, tilde or brace group is an expansion the same way
+// a parameter or command substitution is, as the parsed path reads
+// it, so a decoded word keeps that state for the checks that render
+// or classify it. Quoted or escaped spellings stay literal text.
 // wrapperWords splits on every space, so a quoted or escaped space spreads one
 // shell word over several of its words.
 func shellWordAt(words []callWord, i int) (word string, expands bool, next int) {
@@ -340,6 +344,11 @@ func shellWordAt(words []callWord, i int) (word string, expands bool, next int) 
 	var quote byte
 	ansi := false // inside $'…', where a backslash escapes
 	cut := false  // a NUL drops the rest of that $'…'
+	braceOpen, braceClose, braceList := false, false, false
+	var lastUnquoted byte
+	wordExpands := func() bool {
+		return expands || (braceOpen && braceClose && braceList)
+	}
 	for ; i < len(words); i++ {
 		v := words[i].Value
 		escaped := false
@@ -377,11 +386,26 @@ func shellWordAt(words []callWord, i int) (word string, expands bool, next int) 
 				if (c == '$' || c == '`') && quote != '\'' {
 					expands = true
 				}
+				if quote == 0 {
+					switch c {
+					case '*', '?', '[', ']', '~':
+						expands = true
+					case '{':
+						braceOpen = true
+					case '}':
+						braceClose = true
+					case ',':
+						braceList = braceList || (braceOpen && !braceClose)
+					case '.':
+						braceList = braceList || (braceOpen && !braceClose && lastUnquoted == '.')
+					}
+					lastUnquoted = c
+				}
 				sb.WriteByte(c)
 			}
 		}
 		if quote == 0 && !escaped {
-			return sb.String(), expands, i + 1
+			return sb.String(), wordExpands(), i + 1
 		}
 		if escaped && quote != 0 {
 			sb.WriteByte('\\')
@@ -390,7 +414,7 @@ func shellWordAt(words []callWord, i int) (word string, expands bool, next int) 
 			sb.WriteByte(' ')
 		}
 	}
-	return sb.String(), expands, i
+	return sb.String(), wordExpands(), i
 }
 
 // ansiCEscape decodes the $'…' escape in s, which starts after the backslash,

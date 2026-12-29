@@ -3389,21 +3389,40 @@ func sgCommandPayload(args []callWord) (string, bool) {
 // checks: the program and its arguments, each quoted when it holds
 // anything a shell would split or expand, so a payload word with spaces
 // stays one word and a flag spelled inside a value stays a value. A
-// word built at run time renders as its fixed literal prefix, so an
-// attached option (-d"$BODY", --data="$BODY") keeps the option the
-// flag checks look for instead of collapsing to an empty word; the
-// expanded remainder is not fixed text and stays out.
+// word built at run time keeps an expansion marker (see
+// renderReadingWord), so a value only the shell knows, such as the
+// method in a wrapped find or parallel child (curl -X "$METHOD"),
+// still reads as unknown when the rendered child is classified,
+// instead of as the literal text the quoting would make of it.
 func renderReadingText(prog string, rest []callWord) string {
 	parts := make([]string, 0, len(rest)+1)
 	parts = append(parts, shellQuoteReadingWord(prog))
 	for _, w := range rest {
-		v := w.Value
-		if !w.Literal {
-			v = wordPrefix(w)
-		}
-		parts = append(parts, shellQuoteReadingWord(v))
+		parts = append(parts, renderReadingWord(w))
 	}
 	return strings.Join(parts, " ")
+}
+
+// renderReadingWord renders one argument of a reading. A fixed word
+// is quoted as written, so quoted text that merely spells an
+// expansion ('$METHOD', 'P*') stays literal. A word with a live
+// expansion, or one the parser left non-literal, renders as its
+// fixed text (the whole decoded word, or the literal prefix of a
+// parsed word, which keeps an attached option such as -d"$BODY" or
+// --data="$BODY" visible to the flag checks) followed by an opaque
+// expansion in the same word. The placeholder carries the unknown
+// remainder without spelling the original expansion back into a
+// command line the classifier reparses, and it keeps the word one
+// argument, so a flag inside a value stays a value.
+func renderReadingWord(w callWord) string {
+	if w.Literal && !w.expands && !w.envExpands {
+		return shellQuoteReadingWord(w.Value)
+	}
+	v := w.Value
+	if !w.Literal {
+		v = wordPrefix(w)
+	}
+	return shellQuoteReadingWord(v) + `"$__opaque"`
 }
 
 func shellQuoteReadingWord(v string) string {

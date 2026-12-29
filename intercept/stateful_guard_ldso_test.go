@@ -53,6 +53,24 @@ func TestClassifyHTTPActionDynamicLoader(t *testing.T) {
 		{"argv0 in a python argv list with a genuine child body", `python3 -c 'import subprocess; subprocess.run(["ld-linux-x86-64.so.2", "--argv0", "worker", "curl", "-d", "body", "https://api.example.test/x"])'`, true},
 		{"concatenated script flag text still mutates", `python3 -c 'import subprocess; subprocess.run("curl " + "-X POST https://api.example.test/x", shell=True)'`, true},
 		{"raw request line in the statement still mutates", `ld.so --argv0 'POST /x HTTP/1.1' curl https://api.example.test/x`, true},
+		// A method value that only exists at run time stays unknown
+		// when a wrapper sits between the exec wrapper and the
+		// client: rendering the unwrapped child must not quote the
+		// expansion into a literal method.
+		{"wrapped find child expanded method", `find /dev/null -exec sudo curl -X "$METHOD" https://api.example.test/x \;`, true},
+		{"loader find child expanded method", `find /dev/null -exec /lib64/ld-linux-x86-64.so.2 curl -X "$METHOD" https://api.example.test/x \;`, true},
+		{"wrapped parallel child expanded method", `parallel sudo curl -X "$METHOD" https://api.example.test/x ::: a`, true},
+		{"loader parallel child expanded method", `parallel ld.so curl -X "$METHOD" https://api.example.test/x ::: a`, true},
+		{"wrapper outside find expanded method", `sudo find /dev/null -exec curl -X "$METHOD" https://api.example.test/x \;`, true},
+		{"wrapper outside parallel expanded method", `sudo parallel curl -X "$METHOD" https://api.example.test/x ::: a`, true},
+		{"wrapped find child attached expanded method", `find /dev/null -exec sudo curl -X"$METHOD" https://api.example.test/x \;`, true},
+		{"wrapped parallel child attached expanded method", `parallel sudo curl --request="$METHOD" https://api.example.test/x ::: a`, true},
+		{"wrapped find child glob method", `find /dev/null -exec sudo curl -X P* https://api.example.test/x \;`, true},
+		{"wrapped parallel child glob method", `parallel sudo curl -X P* https://api.example.test/x ::: a`, true},
+		{"wrapped find child literal method text", `find /dev/null -exec sudo curl -X '$METHOD' https://api.example.test/x \;`, false},
+		{"wrapped find child quoted glob method", `find /dev/null -exec sudo curl -X 'P*' https://api.example.test/x \;`, false},
+		{"wrapped parallel child read-only", `parallel sudo curl https://api.example.test/x ::: a`, false},
+		{"argv0 value in a find child is not a client flag", `find /dev/null -exec ld.so --argv0 --data=foo curl https://api.example.test/x \;`, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
