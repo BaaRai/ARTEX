@@ -3328,9 +3328,11 @@ func unwrapWrapperWords(queued queuedReading) (cmd wrappedCommand, others []queu
 
 // runnerCommandReadings returns the command lines a runner that takes its
 // command as text may run: su, runuser and script with -c or --command, sg
-// with its command after the group name, and watch without -x, which joins
-// its remaining arguments with spaces and runs them through sh -c, so a
-// quoted or compound command is one shell command line rather than an argv.
+// with its command after the group name, capsh with the shell arguments
+// after its -- separator, run0 --via-shell, and watch without -x, which
+// joins its remaining arguments with spaces and runs them through sh -c,
+// so a quoted or compound command is one shell command line rather than
+// an argv.
 // runuser -u USER without -c runs its command directly, as a wrapper. The
 // argv deny and ask rules already unwrap all of these (runnerMatchesArgv,
 // sgMatchesArgv and the watch case in callMatchesArgv); without the same
@@ -3361,6 +3363,27 @@ func runnerCommandReadings(prog string, rest []callWord) (next [][]callWord, tru
 	case "sg":
 		if payload, found := sgCommandPayload(rest); found {
 			return [][]callWord{shellCommandWords(payload)}, false, true
+		}
+	case "capsh":
+		if payload, shellArgs, found, _ := capshCommandPayload(rest); found {
+			return [][]callWord{shellCommandWords(payload, shellArgs...)}, false, true
+		}
+	case "run0":
+		// Without --via-shell or -i, run0 runs its argv directly
+		// and the wrapper unwrap below reads it. With either, the
+		// command runs through the target user's login shell, so
+		// the remaining words join into one shell command line,
+		// the same shape as watch without -x.
+		candidates, more := wrappedCandidates(prog, rest)
+		for _, candidate := range candidates {
+			if len(candidate) == 0 || !run0UsesViaShell(rest[:len(rest)-len(candidate)]) {
+				continue
+			}
+			payload, _ := evalPayload(candidate)
+			next = append(next, shellCommandWords(payload))
+		}
+		if len(next) > 0 {
+			return next, more, true
 		}
 	case "watch":
 		candidates, more := wrappedCandidates(prog, rest)
@@ -3616,6 +3639,68 @@ func sgCommandPayload(args []callWord) (string, bool) {
 		return "", false
 	}
 	return payload, true
+}
+
+// capshCommandPayload finds the shell command line of a capsh
+// invocation: capsh [options] -- [shell arguments]. The words after
+// the separator are the shell's own arguments, so the payload is the
+// word after a -c flag, alone or in a bundle such as -lc, with the
+// words after it as the shell's positional arguments. Shell options
+// before the -c are skipped, the value-taking --rcfile and
+// --init-file with their values. A first non-option word is a script
+// file the shell reads, not a command line, and without the separator
+// capsh runs no command at all. blocked reports a -c whose payload is
+// built at run time or missing.
+func capshCommandPayload(args []callWord) (payload string, shellArgs []callWord, found, blocked bool) {
+	i := 0
+	seenSep := false
+	for i < len(args) {
+		if args[i].Literal && args[i].Value == "--" {
+			i++
+			seenSep = true
+			break
+		}
+		if args[i].Literal && !strings.HasPrefix(args[i].Value, "-") {
+			// A bare word before the separator is a usage
+			// error: capsh prints its help and runs nothing.
+			return "", nil, false, false
+		}
+		i++
+	}
+	if !seenSep {
+		return "", nil, false, false
+	}
+	for ; i < len(args); i++ {
+		if !args[i].Literal {
+			return "", nil, false, true
+		}
+		tok := args[i].Value
+		switch {
+		case tok == "--rcfile" || tok == "--init-file":
+			i++
+		case strings.HasPrefix(tok, "--"):
+			// A long shell option with no separate value:
+			// --login, --noprofile, --norc, --posix, and the
+			// --rcfile=FILE form.
+		case strings.HasPrefix(tok, "-") && tok != "-":
+			for j := 1; j < len(tok); j++ {
+				if tok[j] != 'c' {
+					continue
+				}
+				if j+1 < len(tok) {
+					return tok[j+1:], args[i+1:], true, false
+				}
+				if i+1 < len(args) && args[i+1].Literal {
+					payload, consumed := joinQuotedPayloadFragments(args[i+1].Value, args, i+1)
+					return payload, args[consumed+1:], true, false
+				}
+				return "", nil, false, true
+			}
+		default:
+			return "", nil, false, false
+		}
+	}
+	return "", nil, false, false
 }
 
 // renderReadingText renders one reading as a command line for the flag

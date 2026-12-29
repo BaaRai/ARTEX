@@ -1539,7 +1539,7 @@ func firstWordRunsHTTP(text string) bool {
 	}
 	switch prog {
 	case "find", "parallel", "tmux", "bwrap", "su", "runuser", "script",
-		"sg", "watch", "ssh", "gdb", "make", "adb", "xargs":
+		"sg", "watch", "ssh", "gdb", "make", "adb", "xargs", "capsh":
 		return true
 	}
 	return false

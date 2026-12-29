@@ -3341,6 +3341,52 @@ var wrapperSpecs = map[string]wrapperSpec{
 		longArg:   strSet("library-path", "preload", "argv0", "inhibit-rpath", "audit"),
 		stopLong:  strSet("list", "verify", "list-diagnostics", "list-tunables"),
 	},
+	// valgrind, fakeroot and run0 run the rest of their argv as a
+	// command, the same shape as strace and sudo. Valgrind's valued
+	// options only take an attached value (--tool=memcheck), so they
+	// never consume the next word; a bare --tool leaves the next word
+	// as the program valgrind would reject the line for.
+	"valgrind": {
+		shortNoArg: "vqsd",
+		stopShort:  "h",
+		longNoArg:  strSet("verbose", "quiet", "stats"),
+		longOptVal: strSet("tool", "trace-children", "trace-children-skip", "child-silent-after-fork",
+			"vgdb", "vgdb-error", "vgdb-poll", "error-exitcode", "error-limit", "max-stackframe",
+			"main-stacksize", "run-libc-freeres", "demangle", "num-callers", "show-below-main",
+			"fullpath-after", "read-var-info", "fair-sched", "kernel-variant", "sim-hints",
+			"expensive-definedness-checks", "track-origins", "undef-value-errors", "partial-loads-ok",
+			"freelist-vol", "redzone-size", "aspace-minaddr", "valgrind-stacksize", "soname-synonyms",
+			"require-text-symbol", "extra-debuginfo-path", "debuginfod-enable", "input-fd",
+			"max-threads", "show-emwarns", "smc-check", "read-inline-info", "merge-recursive-frames",
+			"keep-debuginfo", "allow-mismatched-debuginfo", "alignment", "log-file", "log-fd",
+			"log-socket", "xml", "xml-file", "xml-fd", "suppressions", "gen-suppressions",
+			"leak-check", "leak-resolution", "show-reachable", "show-leak-kinds", "errors-for-leak-kinds",
+			"track-fds", "time-stamp", "trace-signals", "trace-syscalls",
+			"trace-fds", "trace-malloc", "trace-free", "trace-calloc", "trace-realloc", "trace-memalign",
+			"cache-sim", "branch-sim", "callgrind-out-file", "massif-out-file", "dhat-out-file"),
+		stopLong: strSet("help-debug"),
+	},
+	"fakeroot": {
+		shortNoArg: "u",
+		shortArg:   "lisb",
+		stopShort:  "hv",
+		longNoArg:  strSet("unknown-is-real"),
+		longArg:    strSet("lib", "faked", "fd-base"),
+	},
+	// run0 is systemd's sudo alternative. Its --via-shell and -i modes
+	// run the command through the target user's login shell instead;
+	// see runnerCommandReadings. The timestamp and validate modes run
+	// no command at all.
+	"run0": {
+		shortNoArg: "in",
+		shortArg:   "ugD",
+		stopShort:  "hkKvV",
+		longNoArg: strSet("via-shell", "empower", "slice-inherit", "pty", "pty-late", "pipe",
+			"same-root-dir", "no-ask-password", "non-interactive", "no-pager"),
+		longArg: strSet("unit", "property", "description", "slice", "user", "group", "nice",
+			"chdir", "setenv", "background", "shell-prompt-prefix", "lightweight", "area", "machine"),
+		stopLong: strSet("reset-timestamp", "remove-timestamp", "validate"),
+	},
 }
 
 // runconContextOption resolves a runcon long-option name to the
