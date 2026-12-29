@@ -1,7 +1,6 @@
+import { getClientCookie } from "./cookie.client.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
-
-import { getClientCookie } from "./cookie.client.ts";
 
 test("getClientCookie preserves complete cookie values", () => {
   const originalDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
