@@ -1,6 +1,6 @@
 # ARTEX へのコントリビューション
 
-[English](CONTRIBUTING.md) · [Deutsch](CONTRIBUTING.de.md) · [日本語](CONTRIBUTING.ja.md) · [Русский](CONTRIBUTING.ru.md)
+[English](CONTRIBUTING.md) · [Deutsch](CONTRIBUTING.de.md) · [日本語](CONTRIBUTING.ja.md) · [Русский](CONTRIBUTING.ru.md) · [简体中文](CONTRIBUTING.zh-CN.md)
 
 > このドキュメントは [CONTRIBUTING.md](CONTRIBUTING.md) の日本語訳です。内容に相違がある場合は英語版が公式の参照元となります。
 
