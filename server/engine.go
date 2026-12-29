@@ -1011,6 +1011,10 @@ func warningAppliesToTool(msg, name string, input []byte) bool {
 	if strings.HasPrefix(msg, "[Target health]") {
 		return true
 	}
+	// A pending stagnation warning must not prevent a request for human input.
+	if name == "ask_operator" {
+		return false
+	}
 	switch name {
 	case "RaceHTTP", "AuthMatrix", "verify_sqli", "verify_timing", "verify_graphql", "verify_jwt_oidc", "oob_probe", "Read", "Write", "Edit", "MultiEdit", "LS", "Glob", "Grep":
 		return false
