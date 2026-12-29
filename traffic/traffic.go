@@ -2280,10 +2280,16 @@ func (t *Traffic) Page(f PageQuery, page, size int) (rows []ExchangeMeta, total 
 	if strings.EqualFold(strings.TrimSpace(f.Order), "asc") {
 		dir = "ASC"
 	}
-	// id embeds capture timestamp + sequence, so a trailing id DESC makes the order
-	// total and pagination stable even when the sort column has many ties.
+	// ts has whole seconds, so many rows tie. The rowid grows with every insert and
+	// makes the order total, which keeps pagination stable. Sorted by time it
+	// follows the requested direction, so one second reads in the same direction
+	// as the rest of the list. The id cannot do this: it is a hash for HAR imports.
+	tie := "DESC"
+	if col == "ts" {
+		tie = dir
+	}
 	sel := `SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,path,task_id,` + rewrittenExistsSQL + ` FROM exchanges` +
-		where + ` ORDER BY ` + col + ` ` + dir + `, id DESC LIMIT ? OFFSET ?`
+		where + ` ORDER BY ` + col + ` ` + dir + `, rowid ` + tie + ` LIMIT ? OFFSET ?`
 	qargs := append(append([]any{}, args...), size, page*size)
 	rs, err := t.db.Query(sel, qargs...)
 	if err != nil {
