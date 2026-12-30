@@ -1411,6 +1411,7 @@ def build_site_profile(
     legal: Any = None,
     scripts: Sequence[tuple[str, str]] | None = None,
     well_known: dict[str, Any] | None = None,
+    api_docs: dict[str, Any] | None = None,
     logger: Callable[[str, str], None] | None = None,
 ) -> dict[str, Any]:
     """Gather the critical information of a target into one profile in which EVERY category
@@ -1564,6 +1565,20 @@ def build_site_profile(
                     observed=f"Disallow: {path}",
                     remediation="Do not rely on robots.txt to hide sensitive areas; protect them with authentication."),
                     meta_ev))
+    if api_docs:
+        oa = parse_openapi(api_docs.get("openapi"))
+        gq = graphql_introspection_summary(api_docs.get("graphql"))
+        if oa.get("present") or gq.get("introspection_enabled"):
+            api_ev = _save("api_surface", {"openapi": oa, "graphql": gq},
+                           f"API surface for {target}: {oa.get('operation_count', 0)} operations")
+            if gq.get("introspection_enabled"):
+                sec_findings.append(attach_evidence(new_finding(
+                    title="GraphQL introspection is enabled", severity="medium", tool="graphql",
+                    target=target, owasp="A05",
+                    description="The GraphQL endpoint answers introspection, so anyone can read the whole schema "
+                                "(every type and operation).",
+                    observed=f"{gq.get('type_count', 0)} types exposed",
+                    remediation="Turn introspection off in production, or require a login for it."), api_ev))
 
     profile["security_gaps"] = finalize_findings(sec_findings) if sec_findings else []
     # Turn the fixable gaps into a config the owner can paste in (the 'patch' step).
@@ -1901,6 +1916,50 @@ def parse_sitemap_xml(text: str) -> dict[str, Any]:
     """Read a sitemap.xml (or sitemap index): the URLs it lists."""
     locs = re.findall(r"<loc>\s*([^<\s]+)\s*</loc>", text or "", re.I)
     return {"present": bool(locs), "url_count": len(locs), "urls": locs[:500]}
+
+
+_HTTP_METHODS = {"get", "post", "put", "patch", "delete", "options", "head", "trace"}
+
+
+def parse_openapi(data: Any) -> dict[str, Any]:
+    """Read an OpenAPI 3 or Swagger 2 document into the API's operations (path + methods)."""
+    d = _as_json(data)
+    if not isinstance(d, dict):
+        return {"present": False}
+    info = d.get("info", {}) if isinstance(d.get("info"), dict) else {}
+    paths = d.get("paths", {}) if isinstance(d.get("paths"), dict) else {}
+    ops = []
+    for p, item in paths.items():
+        if isinstance(item, dict):
+            ms = [m.upper() for m in item if str(m).lower() in _HTTP_METHODS]
+            if ms:
+                ops.append({"path": p, "methods": ms})
+    servers = [s.get("url") for s in d.get("servers", []) if isinstance(s, dict) and s.get("url")]
+    if not servers and d.get("host"):
+        servers = [str(d.get("host"))]
+    spec = (f"openapi {d.get('openapi')}" if d.get("openapi")
+            else f"swagger {d.get('swagger')}" if d.get("swagger") else "")
+    return {"present": bool(ops), "title": info.get("title", ""), "version": str(info.get("version", "")),
+            "spec": spec, "servers": servers, "operation_count": sum(len(o["methods"]) for o in ops),
+            "paths": ops[:200]}
+
+
+def graphql_introspection_summary(data: Any) -> dict[str, Any]:
+    """Read a GraphQL introspection reply. If it answers, the schema is exposed to everyone."""
+    d = _as_json(data)
+    if not isinstance(d, dict):
+        return {"introspection_enabled": False}
+    schema = None
+    if isinstance(d.get("data"), dict):
+        schema = d["data"].get("__schema")
+    schema = schema or d.get("__schema")
+    if not isinstance(schema, dict):
+        return {"introspection_enabled": False}
+    types = [t.get("name") for t in schema.get("types", [])
+             if isinstance(t, dict) and t.get("name") and not str(t["name"]).startswith("__")]
+    return {"introspection_enabled": True, "type_count": len(types), "types": types[:200],
+            "query_type": (schema.get("queryType") or {}).get("name") if isinstance(schema.get("queryType"), dict) else "",
+            "mutation_type": (schema.get("mutationType") or {}).get("name") if isinstance(schema.get("mutationType"), dict) else ""}
 
 
 def parse_rdap_ip(data: Any) -> dict[str, Any]:

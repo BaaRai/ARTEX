@@ -12793,11 +12793,33 @@ def run_webscan_command(args: argparse.Namespace, gr: "GuardrailEngine") -> int:
             except Exception:
                 pass
 
+    api_docs: dict[str, Any] = {}
+    if not args.ws_quick:
+        import urllib.parse as _uapi
+        for doc_path in ("/openapi.json", "/swagger.json", "/v2/api-docs",
+                         "/api-docs", "/swagger/v1/swagger.json"):
+            try:
+                dr = ws.fetch_reply(_uapi.urljoin(url, doc_path), timeout=8.0)
+                if dr.get("ok") and dr.get("status") == 200:
+                    doc = json.loads(dr.get("body") or "{}")
+                    if isinstance(doc, dict) and (doc.get("openapi") or doc.get("swagger") or doc.get("paths")):
+                        api_docs["openapi"] = doc
+                        break
+            except Exception:
+                pass
+        try:
+            gq = _uapi.quote("{__schema{queryType{name} mutationType{name} types{name}}}")
+            grq = ws.fetch_reply(_uapi.urljoin(url, "/graphql?query=" + gq), timeout=8.0)
+            if grq.get("ok") and grq.get("status") == 200 and "__schema" in (grq.get("body") or ""):
+                api_docs["graphql"] = json.loads(grq.get("body") or "{}")
+        except Exception:
+            pass
+
     try:
         profile = ws.build_site_profile(
             host, record_evidence=rec, reply=reply, tls=tls, dns=dns, whois=whois,
             subdomains=subs, open_ports=ports, ip_rdap=ip_rdap, legal=legal,
-            scripts=scripts, well_known=well_known, logger=logger,
+            scripts=scripts, well_known=well_known, api_docs=api_docs, logger=logger,
         )
     except ValueError as exc:
         log_err("WEBSCAN", _said(exc, "The information profile could not be put together.", "profile_failed", source))

@@ -639,6 +639,38 @@ def test_more_secret_patterns():
     assert "Exposed GCP service account key" in hits
 
 
+def test_parse_openapi():
+    doc = {"openapi": "3.0.0", "info": {"title": "Shop API", "version": "1.2"},
+           "servers": [{"url": "https://api.example.com"}],
+           "paths": {"/users": {"get": {}, "post": {}}, "/users/{id}": {"delete": {}}}}
+    o = ws.parse_openapi(doc)
+    assert o["present"] and o["title"] == "Shop API" and o["operation_count"] == 3
+    assert o["servers"] == ["https://api.example.com"]
+    assert any(p["path"] == "/users" and set(p["methods"]) == {"GET", "POST"} for p in o["paths"])
+    assert ws.parse_openapi({"not": "a spec"})["present"] is False
+
+
+def test_graphql_introspection():
+    data = {"data": {"__schema": {"queryType": {"name": "Query"}, "mutationType": {"name": "Mutation"},
+            "types": [{"name": "User"}, {"name": "Order"}, {"name": "__Type"}]}}}
+    g = ws.graphql_introspection_summary(data)
+    assert g["introspection_enabled"] and g["type_count"] == 2  # __Type excluded
+    assert g["query_type"] == "Query"
+    assert ws.graphql_introspection_summary({"errors": ["nope"]})["introspection_enabled"] is False
+
+
+def test_profile_api_surface_and_graphql_finding():
+    rec = _Recorder()
+    profile = ws.build_site_profile(
+        "example.com", record_evidence=rec,
+        reply={"headers": {"Server": "nginx"}, "status": 200, "body": "<html></html>",
+               "final_url": "https://example.com"},
+        api_docs={"openapi": {"openapi": "3.0.0", "paths": {"/x": {"get": {}}}},
+                  "graphql": {"data": {"__schema": {"types": [{"name": "User"}]}}}})
+    assert "api_surface" in profile["categories"]
+    assert any("introspection" in g["title"] for g in profile["security_gaps"])
+
+
 def test_render_report_md_smoke():
     rec = _Recorder()
     report = ws.scan_web(
